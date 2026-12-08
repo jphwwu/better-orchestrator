@@ -12,13 +12,18 @@ type thinkingStream struct {
 	count   int
 
 	messageID string
-	streamed  map[thinkingReplay]int
+	streamed  map[thinkingReplay][]streamedThinkingBlock
 	active    map[int]string
 }
 
 type thinkingReplay struct {
 	messageID string
 	blockType string
+}
+
+type streamedThinkingBlock struct {
+	itemID string
+	index  int
 }
 
 func (block contentBlock) isThinking() bool {
@@ -49,7 +54,7 @@ func (s *thinkingStream) startBlock(index int, block contentBlock) {
 	}
 	if s.active == nil {
 		s.active = make(map[int]string)
-		s.streamed = make(map[thinkingReplay]int)
+		s.streamed = make(map[thinkingReplay][]streamedThinkingBlock)
 	}
 
 	itemID := s.nextItemID()
@@ -58,7 +63,8 @@ func (s *thinkingStream) startBlock(index int, block contentBlock) {
 		s.active[index] = itemID
 	}
 
-	s.streamed[thinkingReplay{s.messageID, block.Type}]++
+	replay := thinkingReplay{s.messageID, block.Type}
+	s.streamed[replay] = append(s.streamed[replay], streamedThinkingBlock{itemID: itemID, index: index})
 	s.observe(runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: itemID, Delta: block.thinkingText(), Done: redacted})
 }
 
@@ -85,16 +91,27 @@ func (s *thinkingStream) completeBlock(messageID string, block contentBlock) {
 	// each block by type because an assistant message can also carry a
 	// redacted block that was absent from the partial stream.
 	replay := thinkingReplay{messageID, block.Type}
-	if count := s.streamed[replay]; count > 0 {
-		if count == 1 {
-			delete(s.streamed, replay)
-		} else {
-			s.streamed[replay]--
-		}
+	text := block.thinkingText()
+	pending := s.streamed[replay]
+	if len(pending) == 0 {
+		s.observe(runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: s.nextItemID(), Delta: text, Done: true})
 		return
 	}
 
-	s.observe(runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: s.nextItemID(), Delta: block.thinkingText(), Done: true})
+	streamed := pending[0]
+	if len(pending) == 1 {
+		delete(s.streamed, replay)
+	} else {
+		s.streamed[replay] = pending[1:]
+	}
+	if text == "" {
+		return
+	}
+
+	if s.active[streamed.index] == streamed.itemID {
+		delete(s.active, streamed.index)
+	}
+	s.observe(runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: streamed.itemID, Text: &text, Done: true})
 }
 
 func (s *thinkingStream) nextItemID() string {

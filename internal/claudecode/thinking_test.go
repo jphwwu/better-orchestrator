@@ -37,11 +37,13 @@ func TestClaudeCodeStreamsThinkingAndKeepsRedactedBlocksEmpty(t *testing.T) {
 		turn.observe(event)
 	}
 
+	completed := "First line\nSecond line"
 	want := []runtime.ThinkingUpdate{
 		{TurnID: "turn", ItemID: "1"},
 		{TurnID: "turn", ItemID: "1", Delta: "First line"},
 		{TurnID: "turn", ItemID: "1", Delta: "\nSecond line"},
 		{TurnID: "turn", ItemID: "1", Done: true},
+		{TurnID: "turn", ItemID: "1", Text: &completed, Done: true},
 		{TurnID: "turn", ItemID: "2", Done: true},
 		{TurnID: "turn", ItemID: "3", Done: true},
 		{TurnID: "turn", ItemID: "4", Delta: "Complete summary", Done: true},
@@ -49,5 +51,38 @@ func TestClaudeCodeStreamsThinkingAndKeepsRedactedBlocksEmpty(t *testing.T) {
 	}
 	if !reflect.DeepEqual(updates, want) || events != len(lines) {
 		t.Fatalf("thinking updates = %+v, runtime events = %d", updates, events)
+	}
+}
+
+func TestClaudeCodeFillsEmptyStreamedThinkingFromCompletedAssistantBlocks(t *testing.T) {
+	var updates []runtime.ThinkingUpdate
+	turn := turnUpdates{thinking: thinkingStream{
+		turnID: "turn", observe: func(update runtime.ThinkingUpdate) { updates = append(updates, update) },
+	}}
+	for _, line := range []string{
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_stop","index":0}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}}`,
+		`{"type":"assistant","message":{"id":"msg","content":[{"type":"thinking","thinking":"First completed thought"},{"type":"thinking","thinking":"Second completed thought"}]}}`,
+		`{"type":"stream_event","event":{"type":"content_block_stop","index":1}}`,
+	} {
+		var event streamEvent
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		turn.observe(event)
+	}
+
+	first, second := "First completed thought", "Second completed thought"
+	want := []runtime.ThinkingUpdate{
+		{TurnID: "turn", ItemID: "1"},
+		{TurnID: "turn", ItemID: "1", Done: true},
+		{TurnID: "turn", ItemID: "2"},
+		{TurnID: "turn", ItemID: "1", Text: &first, Done: true},
+		{TurnID: "turn", ItemID: "2", Text: &second, Done: true},
+	}
+	if !reflect.DeepEqual(updates, want) {
+		t.Fatalf("thinking updates = %+v, want completed text in the original item IDs", updates)
 	}
 }

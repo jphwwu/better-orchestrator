@@ -18,9 +18,10 @@ type turnUpdates struct {
 	tool  func(runtime.ToolUpdate)
 	reply func(string)
 
-	thinking     func(runtime.ThinkingUpdate)
-	thoughtID    string
-	thoughtCount int
+	thinking         func(runtime.ThinkingUpdate)
+	thoughtID        string
+	thoughtMessageID string
+	thoughtCount     int
 
 	approvals   *runtime.ApprovalObserver
 	questions   *worker.QuestionObserver
@@ -135,8 +136,8 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 	}
 }
 
-// Older OpenCode versions omit the message ID. Group their adjacent thought
-// chunks until the model starts a reply or a tool call.
+// The message ID distinguishes adjacent chunks, but OpenCode can reuse it
+// after a tool call. Give each block its own ID for the request history.
 func (turn *turnUpdates) observeThought(messageID string, content json.RawMessage) {
 	if turn.thinking == nil {
 		return
@@ -150,13 +151,13 @@ func (turn *turnUpdates) observeThought(messageID string, content json.RawMessag
 		block.Text = ""
 	}
 
-	if messageID != "" && turn.thoughtID != "message:"+messageID {
+	if messageID != "" && turn.thoughtMessageID != messageID {
 		turn.finishThought()
-		turn.thoughtID = "message:" + messageID
 	}
 	if turn.thoughtID == "" {
 		turn.thoughtCount++
 		turn.thoughtID = strconv.Itoa(turn.thoughtCount)
+		turn.thoughtMessageID = messageID
 	}
 	turn.thinking(runtime.ThinkingUpdate{TurnID: turn.id, ItemID: turn.thoughtID, Delta: block.Text})
 }
@@ -165,6 +166,7 @@ func (turn *turnUpdates) finishThought() {
 	if turn.thoughtID != "" {
 		turn.thinking(runtime.ThinkingUpdate{TurnID: turn.id, ItemID: turn.thoughtID, Done: true})
 		turn.thoughtID = ""
+		turn.thoughtMessageID = ""
 	}
 }
 
