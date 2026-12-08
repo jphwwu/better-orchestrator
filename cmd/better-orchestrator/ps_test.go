@@ -308,8 +308,8 @@ func TestWorkerTableColorsTheStateOnlyForATerminal(t *testing.T) {
 	}
 }
 
-func TestReadmeDocumentsTheWorkerTableCommand(t *testing.T) {
-	data, err := os.ReadFile("../../README.md")
+func TestReferenceDocumentsTheWorkerTableCommand(t *testing.T) {
+	data, err := os.ReadFile("../../docs/reference.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestReadmeDocumentsTheWorkerTableCommand(t *testing.T) {
 		"aligned and fit 100 columns", "no access to another session's workers",
 		"prints one line saying so and exits successfully"} {
 		if !strings.Contains(string(data), text) {
-			t.Errorf("README is missing %q", text)
+			t.Errorf("reference is missing %q", text)
 		}
 	}
 }

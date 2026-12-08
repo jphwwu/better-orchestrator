@@ -8,9 +8,13 @@ import (
 	"testing"
 )
 
-func TestBeginnersDocumentsLinksAndCommands(t *testing.T) {
-	for _, name := range []string{"getting-started.md", "how-it-works.md", "cheat-sheet.md"} {
-		path := filepath.Join("../../docs", name)
+func TestDocumentationLinksAndCheatSheetCommands(t *testing.T) {
+	for _, name := range []string{
+		"README.md", "GLOSSARY.md", "SECURITY.md",
+		"docs/getting-started.md", "docs/how-it-works.md", "docs/cheat-sheet.md",
+		"docs/coordinating-agent.md", "docs/reference.md", "docs/screenshots.md",
+	} {
+		path := filepath.Join("../..", name)
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Error(err)
@@ -25,7 +29,7 @@ func TestBeginnersDocumentsLinksAndCommands(t *testing.T) {
 				t.Errorf("%s: link %q: %v", name, target, err)
 			}
 		}
-		if name == "cheat-sheet.md" {
+		if name == "docs/cheat-sheet.md" {
 			sections := strings.SplitN(string(data), "## Commands", 2)
 			if len(sections) != 2 {
 				t.Error("cheat sheet has no commands section")

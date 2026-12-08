@@ -405,7 +405,7 @@ func TestSectionCloseScrollsAndShowsHowManyLinesRemain(t *testing.T) {
 	find(t, m, "4 lines below")
 }
 
-func TestSectionCloseIsListedInTheFooterKeyHelpAndReadme(t *testing.T) {
+func TestSectionCloseIsListedInTheFooterKeyHelpAndReference(t *testing.T) {
 	for _, width := range []int{50, 80, 150} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			m := sectionCloseModel(width, 24, local.GroupByRun)
@@ -419,13 +419,13 @@ func TestSectionCloseIsListedInTheFooterKeyHelpAndReadme(t *testing.T) {
 		})
 	}
 
-	readme, err := os.ReadFile("../../README.md")
+	reference, err := os.ReadFile("../../docs/reference.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, text := range []string{"selected header in the conversation, run or state view", "F1 close section", "Enter close section"} {
-		if !strings.Contains(string(readme), text) {
-			t.Errorf("the README lacks %q", text)
+		if !strings.Contains(string(reference), text) {
+			t.Errorf("the reference lacks %q", text)
 		}
 	}
 }
