@@ -237,6 +237,37 @@ func serveSessionFixture() error {
 			}
 
 			switch task {
+			case thinkingTask:
+				tool := func(id, call string) error {
+					return emit("item/completed", packet{"item": packet{
+						"id": id, "type": "commandExecution", "command": call, "status": "completed", "exitCode": 0,
+					}})
+				}
+				reasoning := func(method string, summary []string) error {
+					return emit(method, packet{"item": packet{"id": "thought", "type": "reasoning", "summary": summary, "content": []string{}}})
+				}
+				delta := func(text string) error {
+					return emit("item/reasoning/summaryTextDelta", packet{"itemId": "thought", "summaryIndex": 0, "delta": text})
+				}
+				for _, step := range []func() error{
+					func() error { return tool("first", "before-check") },
+					func() error { return reasoning("item/started", []string{}) },
+					func() error { return delta(thinkingFirstLine) },
+					func() error { return waitForThinkingFixture(nextThinkingChunk) },
+					func() error { return delta("\n" + thinkingLatestLine) },
+					func() error { return waitForThinkingFixture(finishThinkingTurn) },
+					func() error {
+						return reasoning("item/completed", []string{thinkingFirstLine + "\n" + thinkingLatestLine})
+					},
+					func() error { return tool("second", "after-check") },
+					func() error {
+						return emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": thinkingReply}})
+					},
+				} {
+					if err := step(); err != nil {
+						return err
+					}
+				}
 			case pendingQuestionTask, disconnectedQuestionTask:
 				if err := enc.Encode(packet{
 					"id": 911, "method": "item/tool/requestUserInput", "params": packet{

@@ -85,6 +85,7 @@ func (s *Service) readHistoryRecord(workers map[string]*workerRun, entry os.DirE
 
 func (s *Service) restoreRequest(workers map[string]*workerRun, record historyRecord, name string) error {
 	r, worker := record.Request, record.Worker
+	r.thinking = record.Thinking
 	worker.RunLabel = workerLabel(worker.RunLabel)
 	worker.WorkerOwner = WorkerOwner(record.recordedWorkerOwner).normalized()
 	// Records from before delivery existed stay delivered even if recovery interrupts them.

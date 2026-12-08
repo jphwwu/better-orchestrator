@@ -262,6 +262,9 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 			s.recordToolUpdate(run, request, update, tested)
 			s.checkNestedRepositoriesAfter(run, request, update)
 		},
+		ObserveThinking: func(update runtime.ThinkingUpdate) {
+			s.recordThinking(run, request, update)
+		},
 		ObserveReply: func(text string) {
 			s.mu.Lock()
 			defer s.mu.Unlock()

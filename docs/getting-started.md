@@ -27,6 +27,8 @@ The receipt includes a `worker_id` for the worker and a `request_id` for this ta
 
 Run the `tui_command` from the receipt in another terminal. Select the worker with ↑/↓ on the left to follow its conversation on the right. Press Ctrl+U or Ctrl+D to scroll and Ctrl+O to expand a step. Press `?` in an empty input for [all keys](images/keys.png). Ctrl+C closes the TUI while work continues. [Cheat sheet](cheat-sheet.md)
 
+When a worker streams thinking, a collapsed **Thinking** line shows the latest line as it arrives. Move to it with Ctrl+P or Ctrl+N, then press Ctrl+O to read the block. When a request finishes, open its summary to see its steps and thinking blocks again. The summary counts tool steps only.
+
 ![Working Quick start worker selected on the left with its task and expanded command output on the right](images/watch.png)
 
 ## 4. Answer when needed

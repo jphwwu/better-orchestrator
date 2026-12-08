@@ -319,8 +319,8 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	mux.HandleFunc("GET /workers", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, service.List())
 	})
-	// The snapshot carries worker owner IDs for the TUI's grouping. A coordinating
-	// agent that read them could receive another conversation's deliveries.
+	// The TUI snapshot carries provider thinking and worker owner IDs.
+	// A coordinator with another conversation's owner ID could receive its deliveries.
 	if actor == user {
 		mux.HandleFunc("GET /snapshot", func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusOK, service.Snapshot())

@@ -39,6 +39,9 @@ type toolItem struct {
 	Failure          json.RawMessage `json:"failure"`
 	Prompt           string          `json:"prompt"`
 	AgentsStates     json.RawMessage `json:"agentsStates"`
+
+	ReasoningSummary json.RawMessage `json:"summary"`
+	ReasoningContent json.RawMessage `json:"content"`
 }
 
 func (item toolItem) update(turnID string, completed bool) (ToolUpdate, bool) {

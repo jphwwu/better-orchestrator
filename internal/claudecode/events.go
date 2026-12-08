@@ -35,10 +35,11 @@ type streamEvent struct {
 }
 
 type contentBlock struct {
-	Type  string
-	ID    string
-	Name  string
-	Input struct {
+	Type     string
+	ID       string
+	Name     string
+	Thinking string
+	Input    struct {
 		Path       string
 		FilePath   string `json:"file_path"`
 		Pattern    string
@@ -54,6 +55,8 @@ type turnUpdates struct {
 	id    string
 	tool  func(runtime.ToolUpdate)
 	reply func(string)
+
+	thinking thinkingStream
 	// observeEvent is worker.Request.ObserveEvent, called for every stream event.
 	observeEvent      func()
 	observePlanLimits func(PlanLimits)
@@ -150,11 +153,14 @@ func (t *turnUpdates) observeRetry(event streamEvent) {
 
 func (t *turnUpdates) observePartial(data json.RawMessage) {
 	var event struct {
-		Type  string
-		Block contentBlock `json:"content_block"`
-		Delta struct {
-			Type string
-			Text string
+		Type    string
+		Index   int
+		Message struct{ ID string }
+		Block   contentBlock `json:"content_block"`
+		Delta   struct {
+			Type     string
+			Text     string
+			Thinking string
 		}
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
@@ -162,28 +168,83 @@ func (t *turnUpdates) observePartial(data json.RawMessage) {
 	}
 
 	switch {
+	case event.Type == "message_start":
+		t.thinking.startMessage(event.Message.ID)
+	case event.Type == "message_stop":
+		t.thinking.finishMessage()
 	case event.Type == "content_block_delta" && event.Delta.Type == "text_delta":
 		t.text.WriteString(event.Delta.Text)
 		t.reply(t.text.String())
 	case event.Type == "content_block_start" && event.Block.Type == "tool_use":
+		t.thinking.recordPosition(event.Index, runtime.ThinkingAnchor{TurnID: t.id, ItemID: event.Block.ID, Tool: true})
 		t.startTool(event.Block)
+	case event.Type == "content_block_start" && event.Block.isThinking():
+		t.thinking.startBlock(event.Index, event.Block)
+	case event.Type == "content_block_delta" && event.Delta.Type == "thinking_delta":
+		t.thinking.appendBlock(event.Index, event.Delta.Thinking)
+	case event.Type == "content_block_stop":
+		t.thinking.finishBlock(event.Index)
 	}
 }
 
 func (t *turnUpdates) observeMessage(data json.RawMessage) {
-	var message struct{ Content []contentBlock }
+	var message struct {
+		ID      string
+		Content []contentBlock
+	}
 	if err := json.Unmarshal(data, &message); err != nil {
 		return
 	}
 
-	for _, block := range message.Content {
+	// A completed message can reveal a thinking block whose later blocks
+	// already streamed. Place it before the next recorded item in the message.
+	var pending []runtime.ThinkingUpdate
+	emitThinking := func(before *runtime.ThinkingAnchor) {
+		for _, update := range pending {
+			update.Before = before
+			t.thinking.observe(update)
+		}
+		pending = nil
+	}
+
+	positions := t.thinking.positions[message.ID]
+	split := len(message.Content) == 1
+	for index, block := range message.Content {
+		contentIndex := index
+		if split {
+			contentIndex = -1
+		}
+		if positions != nil {
+			contentIndex = positions.completeBlock(contentIndex, block)
+		}
+
 		switch block.Type {
+		case "thinking", "redacted_thinking":
+			if t.thinking.observe == nil {
+				continue
+			}
+
+			update, streamed := t.thinking.completeBlock(message.ID, block, contentIndex)
+			if !streamed {
+				pending = append(pending, update)
+				if split && positions != nil {
+					emitThinking(positions.anchorAfter(contentIndex))
+				}
+				continue
+			}
+
+			emitThinking(&runtime.ThinkingAnchor{TurnID: update.TurnID, ItemID: update.ItemID})
+			if update.Text != nil {
+				t.thinking.observe(update)
+			}
 		case "tool_use":
+			emitThinking(&runtime.ThinkingAnchor{TurnID: t.id, ItemID: block.ID, Tool: true})
 			t.startTool(block)
 		case "tool_result":
 			t.finishTool(block)
 		}
 	}
+	emitThinking(nil)
 }
 
 func (t *turnUpdates) startTool(block contentBlock) {

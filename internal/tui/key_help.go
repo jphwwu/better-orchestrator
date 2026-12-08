@@ -81,9 +81,9 @@ func helpGroups() []helpGroup {
 			bound("Scroll a page", "pgup", "pgdown"),
 			bound("Details of the worker", "ctrl+e"),
 			bound("Rendered or raw text", "ctrl+t"),
-			bound("Previous or next tool group", "ctrl+p", "ctrl+n"),
+			bound("Previous or next history entry", "ctrl+p", "ctrl+n"),
 			bound("The same, from the keyboard of a laptop", "alt+up", "alt+down"),
-			bound("Expand or collapse the tool group", "ctrl+o"),
+			bound("Expand or collapse the selected history entry", "ctrl+o"),
 			bound("The same", "alt+enter"),
 		}},
 		{"Sessions and the app", []helpEntry{

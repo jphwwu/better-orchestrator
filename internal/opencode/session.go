@@ -30,7 +30,8 @@ type Session struct {
 	Questions *worker.QuestionObserver
 	// ObserveEvent is worker.Request.ObserveEvent, called for every message
 	// OpenCode sends while a call waits for its answer.
-	ObserveEvent func()
+	ObserveEvent    func()
+	ObserveThinking func(runtime.ThinkingUpdate)
 
 	context context.Context
 	process *exec.Cmd
@@ -500,6 +501,7 @@ func (s *Session) Run(
 
 	turn := turnUpdates{
 		tool: observeTool, reply: observeReply, id: strconv.Itoa(s.nextID + 1),
+		thinking:  s.ObserveThinking,
 		approvals: s.Approvals, questions: s.Questions, shellCalls: make(map[string]approvalCall[shellInput]), fetchCalls: make(map[string]approvalCall[fetchInput]), callbackIDs: make(map[string]bool),
 	}
 	var result struct {
@@ -514,6 +516,7 @@ func (s *Session) Run(
 	var err error
 	for {
 		err = s.call(ctx, "session/prompt", params, &result, &turn)
+		turn.finishThought()
 		turn.endHostRuns()
 		if err != nil || ctx.Err() != nil {
 			break
