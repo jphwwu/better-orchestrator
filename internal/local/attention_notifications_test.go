@@ -29,8 +29,8 @@ func TestWorkerAttentionNotificationsUseLivePreferencesAndSafeLabels(t *testing.
 	}
 
 	var notices []string
-	notify := workerAttentionNotifier(t.Context(), "shared", func(_ context.Context, title, body string) error {
-		notices = append(notices, title+" / "+body)
+	notify := workerAttentionNotifier(t.Context(), "shared", func(_ context.Context, notification Notification) error {
+		notices = append(notices, notification.Title+" / "+notification.Body)
 		return nil
 	})
 	notice := core.WorkerAttention{Kind: core.AttentionApproval, WorkerID: "worker_one", WorkerName: "Rock \" \\ Roll\x00", OwnerLabel: "Release\nplanning"}
@@ -67,6 +67,33 @@ func TestWorkerAttentionNotificationsUseLivePreferencesAndSafeLabels(t *testing.
 	}
 }
 
+func TestWorkerAttentionNotificationCarriesTitleTextAndClickTarget(t *testing.T) {
+	t.Setenv(stateDirectoryEnv, filepath.Join(t.TempDir(), "no-settings"))
+	var shown []Notification
+	notify := workerAttentionNotifier(t.Context(), "shared", func(_ context.Context, notification Notification) error {
+		shown = append(shown, notification)
+		return nil
+	})
+
+	notify(core.WorkerAttention{Kind: core.AttentionApproval, WorkerName: "Rock", TUIOpen: true, HostApp: "com.anthropic.claudefordesktop"})
+	notify(core.WorkerAttention{Kind: core.AttentionQuestion, WorkerName: "Publisher"})
+
+	want := []Notification{
+		{Title: "Better Orchestrator", Body: "Rock in shared needs approval.", HostApp: "com.anthropic.claudefordesktop", TUIOpen: true},
+		{Title: "Better Orchestrator", Body: "Publisher in shared has a question."},
+	}
+	// The age of an event decides whether a late fallback is dropped.
+	for i := range shown {
+		if time.Since(shown[i].Created) > time.Minute || shown[i].Created.IsZero() {
+			t.Fatalf("notification %d was created at %v, want just now", i, shown[i].Created)
+		}
+		shown[i].Created = time.Time{}
+	}
+	if !slices.Equal(shown, want) {
+		t.Fatalf("notifications = %+v, want %+v", shown, want)
+	}
+}
+
 func TestNotificationDisplayFailureIsLoggedOnce(t *testing.T) {
 	t.Setenv(stateDirectoryEnv, filepath.Join(t.TempDir(), "no-settings"))
 	var output bytes.Buffer
@@ -75,7 +102,7 @@ func TestNotificationDisplayFailureIsLoggedOnce(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(writer) })
 
 	attempts := 0
-	notify := workerAttentionNotifier(t.Context(), "shared", func(context.Context, string, string) error {
+	notify := workerAttentionNotifier(t.Context(), "shared", func(context.Context, Notification) error {
 		attempts++
 		return errors.New("no GUI session")
 	})
@@ -171,7 +198,7 @@ func TestTUIHearsAttentionWhileItsNotificationsAreOn(t *testing.T) {
 	heard := make(chan core.WorkerAttention, 3)
 	watching := make(chan error, 1)
 	go func() {
-		watching <- client.WatchAttention(ctx, true, func(event core.WorkerAttention) { heard <- event })
+		watching <- client.WatchAttention(ctx, core.AttentionWatchOptions{ClaimNotifications: true}, func(event core.WorkerAttention) { heard <- event })
 	}()
 	if claimed := <-claims; !claimed {
 		t.Fatal("a TUI that shows notifications did not claim them")
@@ -270,7 +297,7 @@ func TestTUIInAnUnsupportedTerminalDoesNotClaimNotifications(t *testing.T) {
 	}}
 	client := &Client{actor: user, http: &http.Client{Transport: transport}}
 
-	_ = client.WatchAttention(t.Context(), false, func(core.WorkerAttention) {})
+	_ = client.WatchAttention(t.Context(), core.AttentionWatchOptions{ClaimNotifications: false}, func(core.WorkerAttention) {})
 	if <-claims {
 		t.Fatal("a TUI whose terminal shows no notifications claimed them")
 	}

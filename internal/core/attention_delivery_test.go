@@ -66,7 +66,7 @@ func TestDesktopNotifiesOnceWhenTheTUINeverClaims(t *testing.T) {
 	shortClaimWindow(t)
 	service, ask, notified := startAskingWorker(t)
 	// The TUI hears each notice but exits before it claims it.
-	events, stopWatching := service.WatchAttention(true)
+	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})
 	defer stopWatching()
 
 	close(ask)
@@ -83,7 +83,7 @@ func TestDesktopNotifiesOnceWhenTheTUINeverClaims(t *testing.T) {
 
 func TestClaimInTimeLeavesTheNotificationToTheTUI(t *testing.T) {
 	service, ask, notified := startAskingWorker(t)
-	events, stopWatching := service.WatchAttention(true)
+	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})
 	defer stopWatching()
 
 	close(ask)
@@ -103,7 +103,7 @@ func TestClaimInTimeLeavesTheNotificationToTheTUI(t *testing.T) {
 func TestClaimAfterTheWindowIsRefused(t *testing.T) {
 	shortClaimWindow(t)
 	service, ask, notified := startAskingWorker(t)
-	events, stopWatching := service.WatchAttention(true)
+	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})
 	defer stopWatching()
 
 	close(ask)
@@ -121,7 +121,7 @@ func TestClaimAfterTheWindowIsRefused(t *testing.T) {
 
 func TestOnlyOneClaimPerEventSucceeds(t *testing.T) {
 	service, ask, notified := startAskingWorker(t)
-	events, stopWatching := service.WatchAttention(true)
+	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})
 	defer stopWatching()
 
 	close(ask)
@@ -157,13 +157,13 @@ func TestUnknownClaimIsRefused(t *testing.T) {
 
 func TestOnlyTheNewestClaimingTUINotifies(t *testing.T) {
 	service, ask, notified := startAskingWorker(t)
-	older, stopOlder := service.WatchAttention(true)
+	older, stopOlder := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})
 	defer stopOlder()
-	newer, stopNewer := service.WatchAttention(true)
+	newer, stopNewer := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})
 	defer stopNewer()
 	// A TUI in a terminal without clickable notifications still hears the
 	// event to move its selection, but leaves the notice to the desktop.
-	silent, stopSilent := service.WatchAttention(false)
+	silent, stopSilent := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: false})
 	defer stopSilent()
 
 	close(ask)
@@ -186,7 +186,7 @@ func TestOnlyTheNewestClaimingTUINotifies(t *testing.T) {
 
 func TestDesktopNotifiesWhenOnlyNonClaimingTUIsWatch(t *testing.T) {
 	service, ask, notified := startAskingWorker(t)
-	events, stopWatching := service.WatchAttention(false)
+	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: false})
 	defer stopWatching()
 
 	close(ask)
