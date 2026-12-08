@@ -71,7 +71,36 @@ Keep that terminal open and run `better-orchestrator` in another terminal to ope
 
 ### Update
 
-Let active work finish and close the MCP clients. [Stop the shared service](#stop-the-shared-service), then repeat `go install` or run `git pull --ff-only` and rebuild in the clone. Start the new binary with `serve` and reopen your MCP client. If the binary moved, register its new path.
+Let active work finish and close the MCP clients. Then stop the shared service, install the new version and start it again.
+
+1. Stop the shared service. Check that the PID belongs to Better Orchestrator before you stop it. With a custom state directory, read `service.pid` there instead.
+
+   ```sh
+   pid=$(cat ~/.better-orchestrator/service.pid)
+   ps -p "$pid" -o command=
+   kill "$pid"
+   ```
+
+2. Get the new version. If you installed with `go install`:
+
+   ```sh
+   go install github.com/jphwwu/better-orchestrator/cmd/better-orchestrator@latest
+   ```
+
+   If you built from a clone, run this in the clone:
+
+   ```sh
+   git pull --ff-only
+   go build -o bin/better-orchestrator ./cmd/better-orchestrator
+   ```
+
+3. Start the service again and reopen your MCP client.
+
+   ```sh
+   "$BO_BIN" serve
+   ```
+
+The MCP registrations stay valid as long as the binary keeps its path. If it moved, remove the registration and add it again with the new path.
 
 ### Uninstall
 
