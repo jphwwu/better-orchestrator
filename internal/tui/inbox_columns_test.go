@@ -98,43 +98,82 @@ func TestTimeColumnKeepsTheLastRequestDurationAfterTheWorkerFinishes(t *testing.
 	}
 }
 
-func TestDefaultColumnOrderAndNarrowWidthsDropBranchAndContextFirst(t *testing.T) {
-	order := []string{"TIME", "CHANGES", "MODEL", "ROLE", "RUNTIME", "BRANCH", "CONTEXT"}
-	previous := len(order) + 1
-	for _, width := range []int{200, 110, 90, 75, 50} {
-		m := columnsModel(width)
-		m.data.Workers[0].Worktree = &core.Worktree{Path: "/wt", Branch: "better-orchestrator/worker_X3UH"}
-		percent := 42.0
-		m.data.Workers[0].Usage = &core.WorkerUsage{ContextPercent: &percent}
+// mixedModel lists a Codex worker with a context window, a Claude Code
+// reviewer and an OpenCode worker.
+func mixedModel(width int) model {
+	m := columnsModel(width)
+	percent := 43.0
+	m.data.Workers = []core.Worker{
+		{ID: "w1", Runtime: core.RuntimeCodex, Role: "writing", Status: "working",
+			Worktree:      &core.Worktree{Path: "/wt", Branch: "better-orchestrator/worker_X3UH"},
+			ModelSettings: codex.ModelSettings{Model: "gpt-6.2-sol", Effort: "medium"},
+			Usage:         &core.WorkerUsage{ContextPercent: &percent}},
+		{ID: "w2", Runtime: core.RuntimeClaudeCode, Role: "read-only", Status: "ready",
+			ModelSettings: codex.ModelSettings{Model: "claude-opus-4-7", Effort: "high"}},
+		{ID: "w3", Runtime: core.RuntimeOpenCode, Role: "writing", Status: "ready",
+			ModelSettings: codex.ModelSettings{Model: "openai/gpt-5.1", Effort: "medium"}},
+	}
+	m.data.Workers[0].Kind, m.data.Workers[0].Name = "implementer", "api"
+	m.data.Workers[1].Kind, m.data.Workers[1].Name = "reviewer", "Documentation reviewer"
+	m.data.Workers[2].Name = "billing"
+	m.changeCounts = map[string]changeCount{"w1": {changed: 1, untracked: 2, known: true}}
 
-		titles := optionalTitles(headingOf(t, m))
-		if !slices.Equal(titles, order[:len(titles)]) {
-			t.Errorf("width %d: columns %v are not the start of the default order %v", width, titles, order)
+	return m
+}
+
+func TestWidthsKeepExactlyTheColumnsThatFitAndDropBranchAndContextFirst(t *testing.T) {
+	for _, tc := range []struct {
+		width int
+		want  []string
+	}{
+		{200, []string{"TIME", "CHANGES", "MODEL", "ROLE", "RUNTIME", "BRANCH", "CONTEXT"}},
+		{120, []string{"TIME", "CHANGES", "MODEL", "ROLE", "RUNTIME"}},
+		{100, []string{"TIME", "CHANGES", "MODEL", "ROLE", "RUNTIME"}},
+		{80, []string{"TIME", "CHANGES", "MODEL", "ROLE"}},
+		{50, []string{"TIME"}},
+	} {
+		m := mixedModel(tc.width)
+		if got := optionalTitles(headingOf(t, m)); !slices.Equal(got, tc.want) {
+			t.Errorf("width %d: columns %v, want %v", tc.width, got, tc.want)
 		}
-		if len(titles) > previous || len(titles) == 0 {
-			t.Errorf("width %d: %d columns after %d at a wider terminal", width, len(titles), previous)
-		}
-		previous = len(titles)
-		if width == 200 && len(titles) != len(order) {
-			t.Errorf("the widest table shows %v, want every column", titles)
-		}
-		if width == 50 && !slices.Equal(titles, []string{"TIME"}) {
-			t.Errorf("the narrowest table shows %v, want TIME only", titles)
-		}
+		fitsTheTerminal(t, m)
 	}
 
-	// Somewhere between, BRANCH and CONTEXT are gone while ROLE stays.
-	found := false
-	for width := 60; width <= 150; width++ {
-		m := columnsModel(width)
-		m.data.Workers[0].Worktree = &core.Worktree{Path: "/wt", Branch: "better-orchestrator/worker_X3UH"}
-		percent := 42.0
-		m.data.Workers[0].Usage = &core.WorkerUsage{ContextPercent: &percent}
+	// MODEL with its effort is whole at 100 columns, and so are the other
+	// engines'.
+	m := mixedModel(100)
+	for _, want := range []string{"claude-opus-4-7 · high", "openai/gpt-5.1 · medium", "sol · medium"} {
+		find(t, m, want)
+	}
+}
+
+func TestNoColumnIsSqueezedWhileBranchOrContextCouldLeave(t *testing.T) {
+	// From the width where everything but BRANCH fits whole, BRANCH leaves
+	// alone; CONTEXT leaves before MODEL, ROLE or RUNTIME lose a letter.
+	for width := 60; width <= 200; width++ {
+		m := mixedModel(width)
 		heading := headingOf(t, m)
-		found = found || (hasTitle(heading, "ROLE") && !hasTitle(heading, "BRANCH") && !hasTitle(heading, "CONTEXT"))
+		if !hasTitle(heading, "MODEL") {
+			continue
+		}
+		if hasTitle(heading, "BRANCH") && !hasTitle(heading, "CONTEXT") {
+			t.Errorf("width %d: BRANCH shows without CONTEXT: %v", width, heading)
+		}
+		if (hasTitle(heading, "BRANCH") || hasTitle(heading, "CONTEXT")) && strings.Contains(strings.Join(screen(m), "\n"), "…") {
+			t.Errorf("width %d: a column is cut while BRANCH or CONTEXT still shows", width)
+		}
 	}
-	if !found {
-		t.Error("no width drops BRANCH and CONTEXT while keeping ROLE")
+}
+
+func TestFitColumnsWithoutStayFlagsKeepsTheFirstThreeColumns(t *testing.T) {
+	columns := make([]tableColumn, 5)
+	for index := range columns {
+		columns[index] = tableColumn{title: "COLUMN", least: 6, yields: 1, cells: []string{"cell"}, style: func(_ int, text string) string { return text }}
+	}
+
+	fitted := fitColumns(columns, 1)
+	if len(fitted) != stableColumns {
+		t.Fatalf("%d columns left, want the first %d", len(fitted), stableColumns)
 	}
 }
 
@@ -232,4 +271,30 @@ func TestSettingsDialogTurnsColumnsOnAndOffAndKeepsTheChoice(t *testing.T) {
 	restarted = applySettingsInput(restarted, tea.KeyMsg{Type: tea.KeyEnter})
 	shown(t, restarted, "ROLE")
 	gone(t, restarted, "RUNTIME")
+}
+
+func TestSettingsDialogSaysWhyContextIsHiddenAndHintsTheKeysInTheLocalNotation(t *testing.T) {
+	writeSettingsFixture(t, `{"context_warning_threshold":80}`, 0600)
+	m := columnsModel(150)
+	m.loadSettings()
+	m = applySettingsInput(m, tea.KeyMsg{Type: tea.KeyF9})
+	find(t, m, "[x] CONTEXT · shown once a worker reports it")
+	find(t, m, "click, or "+m.keys.altRange("1", "7"))
+
+	percent := 42.0
+	m.data.Workers[0].Usage = &core.WorkerUsage{ContextPercent: &percent}
+	if text := strings.Join(screen(m), "\n"); strings.Contains(text, "shown once") {
+		t.Fatalf("the dialog still explains CONTEXT although a worker reports it:\n%s", text)
+	}
+
+	if got := notationFor("darwin").altRange("1", "7"); !strings.Contains(got, "⌥1") || !strings.Contains(got, "Meta") {
+		t.Errorf("mac hint = %q, want Option notation with the Meta reminder", got)
+	}
+}
+
+func TestCardShowsModelEffortAndContextLikeTheTable(t *testing.T) {
+	m := mixedModel(150)
+	if card := workerModelSummary(m.data.Workers[0], 40); card != "sol · medium · 43%" {
+		t.Fatalf("card = %q, want model, effort and context", card)
+	}
 }

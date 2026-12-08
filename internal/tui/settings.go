@@ -17,8 +17,8 @@ type settingsDialog struct {
 	autoCloseIndex        int
 	notificationsDisabled bool
 	sounds                bool
-	// hiddenColumns holds the ids of the optional worker columns turned off.
-	hiddenColumns map[string]bool
+	// hiddenColumns holds the optional worker columns turned off.
+	hiddenColumns local.WorkerColumns
 }
 
 const settingsThemeRow = 2
@@ -181,10 +181,7 @@ func (m *model) openSettings() {
 	m.settingsDialog = &settingsDialog{
 		draft: draft{text: value, cursor: len(value)}, original: original, themeIndex: themeIndex(original.Theme),
 		notificationsDisabled: original.DesktopNotificationsDisabled, sounds: original.WorkerSounds,
-		hiddenColumns: map[string]bool{},
-	}
-	for _, id := range strings.Split(original.HiddenWorkerColumns, ",") {
-		m.settingsDialog.hiddenColumns[id] = true
+		hiddenColumns: original.HiddenWorkerColumns,
 	}
 	for i, option := range autoCloseOptions {
 		if option.delay == original.AutoClose {
@@ -246,7 +243,7 @@ func (m model) updateSettings(action string) (tea.Model, tea.Cmd) {
 	}
 
 	if id, ok := strings.CutPrefix(action, "column:"); ok {
-		dialog.hiddenColumns[id] = !dialog.hiddenColumns[id]
+		dialog.hiddenColumns = dialog.hiddenColumns.Toggle(id)
 		return m, nil
 	}
 
@@ -277,34 +274,13 @@ func (m model) updateSettings(action string) (tea.Model, tea.Cmd) {
 		settings.DesktopNotificationsDisabled = dialog.notificationsDisabled
 		settings.WorkerSounds = dialog.sounds
 		settings.Theme = themes[dialog.themeIndex].id
-		settings.HiddenWorkerColumns = dialog.hiddenColumnList(original.HiddenWorkerColumns)
+		settings.HiddenWorkerColumns = dialog.hiddenColumns
 		dialog.pending, dialog.err = true, nil
 		cmd := m.queueSettingsEdit(&settingsEdit{dialog: dialog, original: original, revised: settings})
 		return m, cmd
 	}
 
 	return m, nil
-}
-
-// hiddenColumnList is the hidden columns in table order. Names this version
-// does not know stay as the file had them.
-func (dialog *settingsDialog) hiddenColumnList(saved string) string {
-	var hidden []string
-	for _, id := range strings.Split(saved, ",") {
-		if id == "" {
-			continue
-		}
-		if !isOptionalColumn(id) {
-			hidden = append(hidden, id)
-		}
-	}
-	for _, column := range optionalColumns {
-		if dialog.hiddenColumns[column.id] {
-			hidden = append(hidden, column.id)
-		}
-	}
-
-	return strings.Join(hidden, ",")
 }
 
 func (m model) settingsLines(width, rows int) []string {
@@ -362,15 +338,20 @@ func (m model) settingsLayout(width, rows int) ([]string, int) {
 	lines = append(lines,
 		s.muted.Render("Set 0 to turn off the warning."),
 		s.styledStatus("ready")+"  "+s.styledStatus("awaiting approval")+"  "+s.styledStatus("failed"),
-		s.bold.Render("Worker columns")+s.muted.Render(" · Alt+1 to Alt+"+strconv.Itoa(len(optionalColumns))+" or click"),
+		s.bold.Render("Worker columns")+s.muted.Render(" · click, or "+m.keys.altRange("1", strconv.Itoa(len(optionalColumns)))),
 	)
+	contextReported := m.anyContextReported()
 	first := len(lines)
 	for index, column := range optionalColumns {
 		box := "[x] "
-		if m.settingsDialog.hiddenColumns[column.id] {
+		if m.settingsDialog.hiddenColumns.Has(column.id) {
 			box = "[ ] "
 		}
-		lines = append(lines, s.accent.Render(box+column.title)+s.muted.Render(" · Alt+"+strconv.Itoa(index+1)))
+		note := " · " + m.keys.alt(strconv.Itoa(index+1))
+		if column.id == "context" && !contextReported && !m.settingsDialog.hiddenColumns.Has(column.id) {
+			note = " · shown once a worker reports it"
+		}
+		lines = append(lines, s.accent.Render(box+column.title)+s.muted.Render(note))
 	}
 
 	return lines, first

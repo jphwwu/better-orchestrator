@@ -362,7 +362,7 @@ func TestInboxTableCutsANameOnlyWhenNoOtherColumnHasRoom(t *testing.T) {
 	find(t, m, "…")
 	fitsTheTerminal(t, m)
 
-	columns := fitColumns(m.workerColumns(50), 30)
+	columns := fitColumns(m.workerColumns(), 30)
 	for _, c := range columns[2:] {
 		if c.yields > 0 && c.width > c.least {
 			t.Errorf("%s keeps %d cells while the name is cut", c.title, c.width)
