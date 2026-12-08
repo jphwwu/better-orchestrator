@@ -52,6 +52,53 @@ func TestPremiumInteractionsWinsWhenThePlanIncludesIt(t *testing.T) {
 	}
 }
 
+func TestFractionalCreditsParse(t *testing.T) {
+	result := `{"quotaSnapshots":{"premium_interactions":{
+		"entitlementRequests":1500.5,"usedRequests":571.25,"remainingPercentage":61.93,"resetDate":"2027-01-01T00:00:00.000Z","hasQuota":true}}}`
+
+	quota, err := Parse([]byte(result))
+
+	if err != nil || quota.RemainingPercent != 61.93 || quota.ResetsAt.IsZero() {
+		t.Fatalf("Parse = %+v, %v; want 61.93%% left with a reset date", quota, err)
+	}
+}
+
+func TestChatIsUsedOnlyWhenPremiumInteractionsIsMissingOrExcluded(t *testing.T) {
+	chat := `"chat":{"entitlementRequests":200,"remainingPercentage":40,"hasQuota":true}`
+	for name, snapshots := range map[string]string{
+		"missing":  chat,
+		"excluded": chat + `,"premium_interactions":{"entitlementRequests":0,"remainingPercentage":0,"hasQuota":false}`,
+	} {
+		quota, err := Parse([]byte(`{"quotaSnapshots":{` + snapshots + `}}`))
+		if err != nil || quota.RemainingPercent != 40 {
+			t.Errorf("%s: Parse = %+v, %v; want the chat snapshot", name, quota, err)
+		}
+	}
+}
+
+func TestPremiumInteractionsWithoutHasQuotaIsUsedWhateverItsNumbers(t *testing.T) {
+	unlimitedChat := `"chat":{"entitlementRequests":-1,"isUnlimitedEntitlement":true,"remainingPercentage":100}`
+	for name, premium := range map[string]string{
+		"entitlement 0":         `{"entitlementRequests":0,"remainingPercentage":0}`,
+		"entitlement 0, has it": `{"entitlementRequests":0,"remainingPercentage":0,"hasQuota":true}`,
+	} {
+		quota, err := Parse([]byte(`{"quotaSnapshots":{"premium_interactions":` + premium + `,` + unlimitedChat + `}}`))
+		if err != nil || quota.Unlimited || quota.RemainingPercent != 0 {
+			t.Errorf("%s: Parse = %+v, %v; want 0%% left, not the unlimited chat snapshot", name, quota, err)
+		}
+	}
+}
+
+func TestOverageShowsZeroPercentLeft(t *testing.T) {
+	result := `{"quotaSnapshots":{"premium_interactions":{"entitlementRequests":1500,"usedRequests":1650,"overage":150,"remainingPercentage":-10,"hasQuota":true}}}`
+
+	quota, err := Parse([]byte(result))
+
+	if err != nil || quota.Unlimited || quota.RemainingPercent != 0 {
+		t.Fatalf("Parse = %+v, %v; want 0%% left", quota, err)
+	}
+}
+
 func TestUnlimitedEntitlementIsUnlimited(t *testing.T) {
 	for name, result := range map[string]string{
 		"minus one": `{"quotaSnapshots":{"premium_interactions":{"entitlementRequests":-1,"remainingPercentage":100}}}`,
@@ -69,7 +116,7 @@ func TestNoUsableSnapshotIsNone(t *testing.T) {
 		"no snapshots":      `{"quotaSnapshots":{}}`,
 		"only completions":  `{"quotaSnapshots":{"completions":{"entitlementRequests":2000,"remainingPercentage":100,"hasQuota":true}}}`,
 		"plan has no quota": `{"quotaSnapshots":{"premium_interactions":{"entitlementRequests":0,"remainingPercentage":0,"hasQuota":false}}}`,
-		"percent too large": `{"quotaSnapshots":{"chat":{"entitlementRequests":200,"remainingPercentage":150}}}`,
+		"chat has no quota": `{"quotaSnapshots":{"chat":{"entitlementRequests":0,"remainingPercentage":0,"hasQuota":false}}}`,
 	} {
 		if quota, err := Parse([]byte(result)); !errors.Is(err, ErrNone) {
 			t.Errorf("%s: Parse = %+v, %v; want ErrNone", name, quota, err)

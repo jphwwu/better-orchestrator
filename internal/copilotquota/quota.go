@@ -14,20 +14,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 )
 
-// BinaryEnv names the variable that points to the Copilot CLI when it is not
-// on PATH.
-const BinaryEnv = "BETTER_ORCHESTRATOR_COPILOT"
-
-// Binary is the Copilot CLI to run: the configured path or "copilot".
+// Binary is the Copilot CLI to run, found on PATH.
 func Binary() string {
-	if configured := os.Getenv(BinaryEnv); configured != "" {
-		return configured
-	}
-
 	return "copilot"
 }
 
@@ -74,7 +65,9 @@ func SignedIn(ctx context.Context, binary string) error {
 }
 
 type snapshot struct {
-	EntitlementRequests    int64      `json:"entitlementRequests"`
+	// The counts are fractional when the credits are, so they are floats.
+	EntitlementRequests    float64    `json:"entitlementRequests"`
+	UsedRequests           float64    `json:"usedRequests"`
 	IsUnlimitedEntitlement bool       `json:"isUnlimitedEntitlement"`
 	RemainingPercentage    float64    `json:"remainingPercentage"`
 	ResetDate              *time.Time `json:"resetDate"`
@@ -83,14 +76,21 @@ type snapshot struct {
 	HasQuota *bool `json:"hasQuota"`
 }
 
-// creditKeys lists the snapshots that can carry AI credits, best first. A paid
-// plan reports its credits as premium_interactions; on the Free plan
-// premium_interactions has no quota and the monthly credits are in chat. The
-// completions snapshot counts code completions, not credits.
-var creditKeys = []string{"premium_interactions", "chat"}
+// included reports whether the plan includes this quota.
+func (s snapshot) included() bool {
+	return s.HasQuota == nil || *s.HasQuota
+}
 
-// Parse reads the result of account.getQuota. It takes the first snapshot of
-// creditKeys that the plan includes and returns ErrNone when there is none.
+// Parse reads the result of account.getQuota. AI credits are the
+// premium_interactions snapshot whenever the plan includes it, whatever its
+// numbers say. Only when it is missing or has hasQuota false, the credits are
+// the chat snapshot. The completions snapshot counts code completions, not
+// credits. With neither snapshot, Parse returns ErrNone.
+//
+// Unverified: the choice of premium_interactions for paid plans is an
+// assumption. The only recording is from the Copilot Free plan, where
+// premium_interactions has hasQuota false and chat carries the monthly credits
+// (testdata/getquota-free-plan.json).
 func Parse(result []byte) (Quota, error) {
 	var answer struct {
 		QuotaSnapshots map[string]snapshot `json:"quotaSnapshots"`
@@ -99,26 +99,23 @@ func Parse(result []byte) (Quota, error) {
 		return Quota{}, fmt.Errorf("read quota: %w", err)
 	}
 
-	for _, key := range creditKeys {
-		entry, found := answer.QuotaSnapshots[key]
-		if !found || entry.HasQuota != nil && !*entry.HasQuota {
-			continue
+	entry, found := answer.QuotaSnapshots["premium_interactions"]
+	if !found || !entry.included() {
+		entry, found = answer.QuotaSnapshots["chat"]
+		if !found || !entry.included() {
+			return Quota{}, ErrNone
 		}
-
-		if entry.IsUnlimitedEntitlement || entry.EntitlementRequests == -1 {
-			return Quota{Unlimited: true}, nil
-		}
-		if entry.EntitlementRequests <= 0 || entry.RemainingPercentage < 0 || entry.RemainingPercentage > 100 {
-			continue
-		}
-
-		quota := Quota{RemainingPercent: entry.RemainingPercentage}
-		if entry.ResetDate != nil {
-			quota.ResetsAt = *entry.ResetDate
-		}
-
-		return quota, nil
 	}
 
-	return Quota{}, ErrNone
+	if entry.IsUnlimitedEntitlement || entry.EntitlementRequests == -1 {
+		return Quota{Unlimited: true}, nil
+	}
+
+	// Usage past the allowance (overage) reports a negative share: 0 % left.
+	quota := Quota{RemainingPercent: min(max(entry.RemainingPercentage, 0), 100)}
+	if entry.ResetDate != nil {
+		quota.ResetsAt = *entry.ResetDate
+	}
+
+	return quota, nil
 }

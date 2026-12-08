@@ -134,16 +134,11 @@ func (p runtimeProbe) check(ctx context.Context, env Environment) (Check, runtim
 // Orchestrator uses the CLI's own sign-in, so a missing CLI or sign-in only
 // leaves the quota out; it is a note, never a failure.
 func checkCopilot(ctx context.Context, env Environment) Check {
-	binary := "copilot"
-	if configured := env.Getenv(copilotquota.BinaryEnv); configured != "" {
-		binary = configured
-	}
-
-	path, err := env.LookPath(binary)
+	path, err := env.LookPath(copilotquota.Binary())
 	if err != nil {
 		return Check{
 			ID: "copilot", Status: Note, Fix: "install: https://docs.github.com/copilot/how-tos/copilot-cli",
-			Summary: "GitHub Copilot CLI: not found (optional, shows the remaining AI credits of Copilot workers; set " + copilotquota.BinaryEnv + " if it lives elsewhere)",
+			Summary: "GitHub Copilot CLI: not found (optional, shows the remaining AI credits of Copilot workers)",
 		}
 	}
 

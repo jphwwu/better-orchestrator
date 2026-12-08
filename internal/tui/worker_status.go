@@ -84,12 +84,8 @@ func (m model) workerDetailLines(width int) []string {
 		}
 
 		lines = append(lines, statusLines(billing, width, s.muted)...)
-		// A Copilot worker without a quota shows nothing: the query failed or
-		// the plan reports no credits.
-		if worker.AccountQuota != nil || worker.BillingMode != opencode.BillingCopilot {
-			for _, line := range accountQuotaLines(worker.AccountQuota, time.Now()) {
-				lines = append(lines, statusLines(line, width, s.muted)...)
-			}
+		for _, line := range accountQuotaLines(worker.AccountQuota, time.Now()) {
+			lines = append(lines, statusLines(line, width, s.muted)...)
 		}
 	}
 
@@ -126,8 +122,14 @@ func (m model) workerDetailLines(width int) []string {
 	return lines
 }
 
+// accountQuotaLines describes a quota the service reported. No quota at all
+// shows nothing: the service omits it where nothing is known, for example for
+// a Copilot worker whose query failed, and says "unavailable" where it is.
 func accountQuotaLines(quota *core.AccountQuota, now time.Time) []string {
-	if quota == nil || len(quota.Windows) == 0 && !quota.Unlimited {
+	if quota == nil {
+		return nil
+	}
+	if len(quota.Windows) == 0 && !quota.Unlimited {
 		return []string{"Quota unavailable"}
 	}
 

@@ -429,7 +429,7 @@ func TestMissingCopilotCLIOrSignInIsANoteWithTheFix(t *testing.T) {
 
 	report := Run(context.Background(), f.env)
 	if check := f.check(report, "copilot"); check.Status != Note || !strings.Contains(check.Summary, "not found") ||
-		!strings.Contains(check.Summary, "BETTER_ORCHESTRATOR_COPILOT") || !strings.Contains(check.Fix, "install") || !report.OK {
+		!strings.Contains(check.Fix, "install") || !report.OK {
 		t.Errorf("missing CLI = %+v, report ok = %v; want a note that does not fail the report", check, report.OK)
 	}
 
@@ -448,21 +448,6 @@ func TestMissingCopilotCLIOrSignInIsANoteWithTheFix(t *testing.T) {
 	f.env.CopilotSignedIn = func(context.Context, string) error { return nil }
 	if check := f.check(Run(context.Background(), f.env), "copilot"); check.Status != OK || !strings.Contains(check.Summary, "signed in") {
 		t.Errorf("signed-in CLI = %+v, want ok", check)
-	}
-}
-
-func TestCopilotCLIPathComesFromTheEnvironment(t *testing.T) {
-	f := newFixture(t)
-	f.binaries["/elsewhere/copilot"] = "/elsewhere/copilot"
-	f.env.Getenv = func(name string) string {
-		if name == "BETTER_ORCHESTRATOR_COPILOT" {
-			return "/elsewhere/copilot"
-		}
-		return ""
-	}
-
-	if check := f.check(Run(context.Background(), f.env), "copilot"); check.Status != OK || !strings.Contains(check.Summary, "/elsewhere/copilot") {
-		t.Errorf("copilot = %+v, want the configured path", check)
 	}
 }
 
