@@ -62,16 +62,23 @@ func (capture *reviewCapture) inspectDiff(ctx context.Context, path string, env,
 		return err
 	}
 
-	excluded, err := capture.excludedFromPatch(ctx, path, env, entries)
-	if err != nil || len(excluded) == len(changes.Files) {
+	textPaths, textSides, err := capture.classifyDiff(ctx, path, env, entries)
+	if err != nil {
 		return err
 	}
 
 	patch := capture.patch()
-	if err := changes.readPatch(ctx, path, env, comparison, patch, excluded...); err != nil {
+	if err := writeReviewGitPatches(ctx, path, env, comparison, patch, textPaths, len(entries)); err != nil {
 		return err
 	}
+	for _, side := range textSides {
+		if err := side.writePatch(ctx, path, env, patch); err != nil {
+			capture.incomplete(fmt.Errorf("incomplete capture of %q: %w", side.name, err))
+		}
+	}
 
+	changes.Patch = patch.text.String()
+	changes.Truncated = patch.truncated()
 	capture.bytes += patch.size
 	switch {
 	case changes.Truncated || !utf8.ValidString(changes.Patch) || strings.ContainsRune(changes.Patch, 0):
@@ -81,6 +88,36 @@ func (capture *reviewCapture) inspectDiff(ctx context.Context, path string, env,
 	}
 
 	return nil
+}
+
+func writeReviewGitPatches(ctx context.Context, path string, env, comparison []string, patch *limitedPatch, textPaths []string, totalPaths int) error {
+	if len(textPaths) == totalPaths {
+		return writeGitPatch(ctx, path, env, comparison, patch)
+	}
+
+	// Leave room for Git's fixed arguments, the environment and argv pointers.
+	const maxPathspecBytes = 32 << 10
+	var batch []string
+	batchBytes := 0
+	for _, name := range textPaths {
+		pathspec := reviewPathspec(name)
+		argumentBytes := len(pathspec) + 1
+		if batchBytes+argumentBytes > maxPathspecBytes && len(batch) > 0 {
+			if err := writeGitPatch(ctx, path, env, comparison, patch, batch...); err != nil {
+				return err
+			}
+			batch = batch[:0]
+			batchBytes = 0
+		}
+		batch = append(batch, pathspec)
+		batchBytes += argumentBytes
+	}
+
+	if len(batch) == 0 {
+		return nil
+	}
+
+	return writeGitPatch(ctx, path, env, comparison, patch, batch...)
 }
 
 type reviewDiffEntry struct {
@@ -103,7 +140,6 @@ func (capture *reviewCapture) diffEntries(records []string, changes *ChangeSet) 
 		changes.Files = append(changes.Files, name)
 		if fields[0] == "160000" || fields[1] == "160000" {
 			capture.submodules = true
-			continue
 		}
 
 		entries = append(entries, reviewDiffEntry{name: name, modes: [2]string{fields[0], fields[1]}, objects: [2]string{fields[2], fields[3]}})
@@ -112,12 +148,12 @@ func (capture *reviewCapture) diffEntries(records []string, changes *ChangeSet) 
 	return entries, nil
 }
 
-func (capture *reviewCapture) excludedFromPatch(ctx context.Context, path string, env []string, entries []reviewDiffEntry) ([]string, error) {
+func (capture *reviewCapture) classifyDiff(ctx context.Context, path string, env []string, entries []reviewDiffEntry) ([]string, []reviewTextSide, error) {
 	var objects []string
 	seen := make(map[string]bool)
 	for _, entry := range entries {
-		for _, object := range entry.objects {
-			if !zeroObjectID(object) && !seen[object] {
+		for side, object := range entry.objects {
+			if entry.modes[side] != "160000" && !zeroObjectID(object) && !seen[object] {
 				objects = append(objects, object)
 				seen[object] = true
 			}
@@ -126,35 +162,41 @@ func (capture *reviewCapture) excludedFromPatch(ctx context.Context, path string
 
 	blobs, err := readReviewBlobs(ctx, path, env, objects)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	var excluded []string
+	var textPaths []string
+	var textSides []reviewTextSide
 	for _, entry := range entries {
-		if capture.omitsDiff(ctx, path, entry, blobs) {
-			excluded = append(excluded, excludeReviewPath(entry.name))
+		omitted, text := capture.classifyDiffEntry(ctx, path, entry, blobs)
+		if !omitted {
+			textPaths = append(textPaths, entry.name)
+		} else if text.name != "" {
+			textSides = append(textSides, text)
 		}
 	}
 
-	return excluded, nil
+	return textPaths, textSides, nil
 }
 
 var reviewPathEscapes = strings.NewReplacer("\\", "\\\\", "*", "\\*", "?", "\\?", "[", "\\[")
 
-func excludeReviewPath(name string) string {
+func reviewPathspec(name string) string {
 	pattern := reviewPathEscapes.Replace(name)
 	if !strings.HasPrefix(pattern, "\\") {
 		// Force Git to match the file name as a glob, without matching its descendants.
 		pattern = "\\" + pattern
 	}
 
-	return ":(top,glob,exclude)" + pattern
+	return ":(top,glob)" + pattern
 }
 
-func (capture *reviewCapture) omitsDiff(ctx context.Context, path string, entry reviewDiffEntry, blobs map[string]reviewContent) bool {
-	var binary, text, unavailable bool
+func (capture *reviewCapture) classifyDiffEntry(ctx context.Context, path string, entry reviewDiffEntry, blobs map[string]reviewContent) (bool, reviewTextSide) {
+	var omitted bool
+	var text reviewTextSide
 	for side, object := range entry.objects {
-		if entry.modes[side] == "000000" {
+		mode := entry.modes[side]
+		if mode == "000000" || mode == "160000" {
 			continue
 		}
 
@@ -164,16 +206,16 @@ func (capture *reviewCapture) omitsDiff(ctx context.Context, path string, entry 
 		}
 		if content.err != nil {
 			capture.incomplete(fmt.Errorf("incomplete capture of %q: %w", entry.name, content.err))
-			unavailable = true
+			omitted = true
 			continue
 		}
 
-		if content.kind == "" || entry.modes[side] == "120000" {
-			text = text || content.size > 0
+		if content.kind == "" || mode == "120000" {
+			text = reviewTextSide{name: entry.name, mode: mode, object: object, before: side == 0}
 			continue
 		}
 
-		binary = true
+		omitted = true
 		if !utf8.ValidString(entry.name) {
 			capture.incomplete(fmt.Errorf("binary file name %q cannot be represented in the review", entry.name))
 			continue
@@ -181,11 +223,7 @@ func (capture *reviewCapture) omitsDiff(ctx context.Context, path string, entry 
 		capture.binaries[entry.name] = binaryFileMetadata(entry.name, content.kind, content.size)
 	}
 
-	if binary && text {
-		capture.incomplete(fmt.Errorf("incomplete capture of %q: the change mixes text and binary content", entry.name))
-	}
-
-	return binary || unavailable
+	return omitted, text
 }
 
 func zeroObjectID(object string) bool {
@@ -199,30 +237,48 @@ type reviewContent struct {
 }
 
 func reviewWorktreeContent(ctx context.Context, path, name string) reviewContent {
-	root, err := os.OpenRoot(path)
-	if err != nil {
-		return reviewContent{err: err}
-	}
-	defer root.Close()
-
-	info, err := root.Lstat(name)
-	if err != nil {
-		return reviewContent{err: err}
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return reviewContent{size: info.Size()}
-	}
-	if !info.Mode().IsRegular() {
-		return reviewContent{err: errors.New("not a regular source file")}
-	}
-
-	file, err := openRevisionFile(root, name, info)
+	file, size, symlink, err := openReviewWorktreeContent(path, name)
 	if err != nil {
 		return reviewContent{err: err}
 	}
 	defer file.Close()
 
-	return probeReviewContent(revisionReader{ctx, file}, info.Size())
+	if symlink {
+		return reviewContent{size: size}
+	}
+
+	return probeReviewContent(revisionReader{ctx, file}, size)
+}
+
+func openReviewWorktreeContent(path, name string) (file io.ReadCloser, size int64, symlink bool, err error) {
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer root.Close()
+
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := root.Readlink(name)
+		if err != nil {
+			return nil, 0, true, err
+		}
+
+		return io.NopCloser(strings.NewReader(target)), int64(len(target)), true, nil
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, false, errors.New("not a regular source file")
+	}
+
+	regular, err := openRevisionFile(root, name, info)
+	if err != nil {
+		return nil, 0, false, err
+	}
+
+	return regular, info.Size(), false, nil
 }
 
 func readReviewBlobs(ctx context.Context, path string, env, objects []string) (map[string]reviewContent, error) {
@@ -300,6 +356,9 @@ func reviewBinaryType(prefix []byte) (string, error) {
 		return "", errors.New("UTF-16 text cannot be represented in the review")
 	case !bytes.ContainsRune(prefix, 0), bytes.HasPrefix(prefix, []byte("\xef\xbb\xbf")):
 		return "", nil
+	}
+	if looksLikeBOMlessUnicode(prefix) {
+		return "", errors.New("possible UTF-16 or UTF-32 text cannot be represented in the review")
 	}
 
 	// Media signatures alone can match source text, such as a line starting with BM.

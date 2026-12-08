@@ -179,7 +179,17 @@ func (changes *ChangeSet) inspect(ctx context.Context, path string, env, compari
 	return changes.readPatch(ctx, path, env, comparison, &limitedPatch{limit: maxPatchBytes})
 }
 
-func (changes *ChangeSet) readPatch(ctx context.Context, path string, env, comparison []string, patch *limitedPatch, pathspecs ...string) error {
+func (changes *ChangeSet) readPatch(ctx context.Context, path string, env, comparison []string, patch *limitedPatch) error {
+	if err := writeGitPatch(ctx, path, env, comparison, patch); err != nil {
+		return err
+	}
+
+	changes.Patch = patch.text.String()
+	changes.Truncated = patch.truncated()
+	return nil
+}
+
+func writeGitPatch(ctx context.Context, path string, env, comparison []string, patch *limitedPatch, pathspecs ...string) error {
 	args := append(changeDiffArgs(comparison, "--patch"), pathspecs...)
 	command := reviewGitCommand(ctx, path, env, args...)
 	var stderr strings.Builder
@@ -188,8 +198,6 @@ func (changes *ChangeSet) readPatch(ctx context.Context, path string, env, compa
 		return fmt.Errorf("read Git patch: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 
-	changes.Patch = patch.text.String()
-	changes.Truncated = patch.truncated()
 	return nil
 }
 

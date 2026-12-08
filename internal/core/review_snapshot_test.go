@@ -25,15 +25,7 @@ func TestIndependentReviewCoversLargePatchAndListsBinaryFilesMarkedAsText(t *tes
 		fixture.write(fmt.Sprintf("guide-%02d.md", i), []byte(strings.Repeat(line, 90)+"End of guide\n"))
 	}
 
-	pngData := func(width int) []byte {
-		t.Helper()
-		var data bytes.Buffer
-		if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, width, 1))); err != nil {
-			t.Fatal(err)
-		}
-		return data.Bytes()
-	}
-	original, updated := pngData(1), pngData(2)
+	original, updated := reviewTestPNG(t, 1), reviewTestPNG(t, 2)
 	const committedImage = "committed[1].png"
 	fixture.write(committedImage, original)
 	fixture.git("add", ".")
@@ -116,30 +108,109 @@ func TestIndependentReviewCoversLargePatchAndListsBinaryFilesMarkedAsText(t *tes
 	}
 }
 
-func TestIndependentReviewFlagsUnsupportedUTF16Text(t *testing.T) {
-	for _, tracked := range []bool{false, true} {
-		name := "untracked"
-		if tracked {
-			name = "tracked"
-		}
-		t.Run(name, func(t *testing.T) {
+func TestIndependentReviewFlagsUnsupportedUnicodeText(t *testing.T) {
+	for _, test := range []struct {
+		name, contents, encoding string
+		tracked                  bool
+	}{
+		{"untracked UTF-16LE with BOM", "\xff\xfeN\x00o\x00t\x00e\x00s\x00\n\x00", "UTF-16", false},
+		{"tracked UTF-16LE with BOM", "\xff\xfeN\x00o\x00t\x00e\x00s\x00\n\x00", "UTF-16", true},
+		{"untracked UTF-16LE without BOM", "N\x00o\x00t\x00e\x00s\x00\n\x00", "UTF-16", false},
+		{"tracked UTF-16BE without BOM", "\x00N\x00o\x00t\x00e\x00s\x00\n", "UTF-16", true},
+		{"untracked UTF-16LE without ASCII", "\x00\x01\x00\x02\xa3\x03", "UTF-16", false},
+		{"untracked UTF-32BE without BOM", "\x00\x00\x00N\x00\x00\x00o\x00\x00\x00t\x00\x00\x00e", "UTF-32", false},
+		{"tracked UTF-32LE without BOM", "N\x00\x00\x00o\x00\x00\x00t\x00\x00\x00e\x00\x00\x00", "UTF-32", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			fixture := newSnapshotTest(t, ReviewerOptions{Runtime: RuntimeOpenCode})
-			fixture.write("notes.txt", []byte("\xff\xfeN\x00o\x00t\x00e\x00s\x00\n\x00"))
-			if tracked {
+			fixture.write("notes.txt", []byte(test.contents))
+			if test.tracked {
 				fixture.git("add", "notes.txt")
 				fixture.commit()
 			}
-			fixture.writer.reply <- "Added UTF-16 notes"
+			fixture.writer.reply <- "Added notes"
 
 			parent := fixture.wait(fixture.original.RequestID)
 			fixture.turn(fixture.reviewer)
 			fixture.reviewer.reply <- `{"verdict":"clean"}`
 			result := fixture.wait(parent.Review.ReviewerRequestID)
 			if result.Review.Status != "incomplete" || len(result.Review.BinaryFilesNotRead) != 0 ||
-				!strings.Contains(result.Review.CaptureError, "UTF-16") {
+				!strings.Contains(result.Review.CaptureError, test.encoding) {
 				t.Fatalf("review = %+v", result.Review)
 			}
 		})
+	}
+}
+
+func TestIndependentReviewRetainsTextOnEitherSideOfABinaryChange(t *testing.T) {
+	fixture := newSnapshotTest(t, ReviewerOptions{Runtime: RuntimeOpenCode})
+	image := reviewTestPNG(t, 1)
+	fixture.write("old-image.png", image)
+	fixture.write("new-image.png", []byte("Prior text without a final newline"))
+	fixture.git("add", ".")
+	fixture.commit()
+
+	const pointer = "version https://git-lfs.github.com/spec/v1\n" +
+		"oid sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nsize 100\n"
+	fixture.write("old-image.png", []byte(pointer))
+	fixture.git("add", "old-image.png")
+	fixture.write("new-image.png", image)
+	fixture.writer.reply <- "Changed the assets"
+
+	parent := fixture.wait(fixture.original.RequestID)
+	read := fixture.turn(fixture.reviewer)
+	for patch, want := range map[string]string{
+		"staged.patch":   "+" + strings.ReplaceAll(strings.TrimSuffix(pointer, "\n"), "\n", "\n+") + "\n",
+		"unstaged.patch": "-Prior text without a final newline\n\\ No newline at end of file\n",
+	} {
+		data, err := os.ReadFile(filepath.Join(read.Checkout, patch))
+		if err != nil || !bytes.Contains(data, []byte(want)) || bytes.ContainsRune(data, 0) {
+			t.Errorf("%s = %q, %v", patch, data, err)
+		}
+	}
+
+	fixture.reviewer.reply <- `{"verdict":"clean"}`
+	result := fixture.wait(parent.Review.ReviewerRequestID)
+	binaries := []ReviewBinaryFile{
+		{Path: "new-image.png", SizeBytes: int64(len(image)), Type: "image/png"},
+		{Path: "old-image.png", SizeBytes: int64(len(image)), Type: "image/png"},
+	}
+	if result.Review.Status != "clean" || !slices.Equal(result.Review.BinaryFilesNotRead, binaries) {
+		t.Fatalf("review = %+v", result.Review)
+	}
+}
+
+func TestIndependentReviewCapturesTextAlongsideManyLongBinaryPaths(t *testing.T) {
+	fixture := newSnapshotTest(t, ReviewerOptions{Runtime: RuntimeOpenCode})
+	dir := strings.Repeat("a", 125) + "/" + strings.Repeat("b", 125)
+	if err := os.MkdirAll(filepath.Join(fixture.checkout, dir), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	const binaryCount, textCount = 1100, 150
+	image := reviewTestPNG(t, 1)
+	for i := range binaryCount {
+		fixture.write(fmt.Sprintf("%s/image-%04d.png", dir, i), image)
+	}
+	for i := range textCount {
+		fixture.write(fmt.Sprintf("%s/guide-%04d.md", dir, i), []byte("Review this guide.\n"))
+	}
+	fixture.git("add", ".")
+	fixture.commit()
+	fixture.writer.reply <- "Added the documentation"
+
+	parent := fixture.wait(fixture.original.RequestID)
+	read := fixture.turn(fixture.reviewer)
+	patch, err := os.ReadFile(filepath.Join(read.Checkout, "committed.patch"))
+	if err != nil || bytes.Count(patch, []byte("+Review this guide.\n")) != textCount || bytes.Contains(patch, []byte(".png")) {
+		t.Fatalf("text capture was incomplete or contained images: patch %d bytes, error %v", len(patch), err)
+	}
+
+	fixture.reviewer.reply <- `{"verdict":"clean"}`
+	result := fixture.wait(parent.Review.ReviewerRequestID)
+	if result.Review.Status != "clean" || len(result.Review.BinaryFilesNotRead) != binaryCount {
+		t.Fatalf("review status = %s, capture error = %q, binary files = %d",
+			result.Review.Status, result.Review.CaptureError, len(result.Review.BinaryFilesNotRead))
 	}
 }
 
@@ -150,6 +221,9 @@ func TestOversizedReviewSkipsReviewersAndStopsCorrections(t *testing.T) {
 	}
 	fixture := newSnapshotTest(t, options)
 	line := strings.Repeat("x", 1023) + "\n"
+	fixture.write("staged.txt", reviewTestPNG(t, 1))
+	fixture.git("add", "staged.txt")
+	fixture.commit()
 	fixture.write("staged.txt", []byte(strings.Repeat(line, 4*1024)))
 	fixture.git("add", "staged.txt")
 	fixture.write("untracked.txt", []byte(strings.Repeat(line, 5*1024)))
@@ -234,6 +308,16 @@ func TestIndependentReviewRemainsIncompleteWhenGitOmitsTextOrSubmoduleContent(t 
 			}
 		})
 	}
+}
+
+func reviewTestPNG(t *testing.T, width int) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, width, 1))); err != nil {
+		t.Fatal(err)
+	}
+
+	return data.Bytes()
 }
 
 type snapshotTest struct {
