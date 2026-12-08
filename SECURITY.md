@@ -1,6 +1,6 @@
 # Security policy
 
-Better Orchestrator is a prototype. Only the latest commit on `main` is supported; there are no releases.
+Only the latest commit on `main` is supported.
 
 ## Report a vulnerability
 
@@ -17,4 +17,4 @@ Better Orchestrator runs coding agents under your login. Reports are most useful
 - something other than the user decides an approval or a worker question;
 - a coordinating agent reaches another conversation's workers.
 
-Out of scope: programs that already run under your login, since they can reach the local sockets like the TUI does (see "Approval trust boundary" in the [README](README.md)), and anything a worker does within the rights the user saw and allowed in the approval. The sandbox limits are described in [docs/worktree-commands.md](docs/worktree-commands.md).
+Out of scope: programs that already run under your login, since they can reach the local sockets like the TUI does (see "Approval trust boundary" in the [reference](docs/reference.md#use-the-cli-and-the-shared-service)), and anything a worker does within the rights the user saw and allowed in the approval. The sandbox limits are described in [docs/worktree-commands.md](docs/worktree-commands.md).

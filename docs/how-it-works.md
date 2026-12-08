@@ -2,6 +2,8 @@
 
 A [worker](../GLOSSARY.md#roles) is a local coding agent given a task by a [coordinating agent](../GLOSSARY.md#roles), the agent you talk to. Better Orchestrator connects them and lets you supervise their conversation.
 
+![The TUI groups local workers by conversation and shows the selected worker's task and output](images/watch.svg)
+
 ```text
 Coordinating agent -- MCP over stdio --> private session service
         |                                    ^
@@ -35,4 +37,4 @@ An [approval](../GLOSSARY.md#conversations-and-history) is the user's permission
 
 ## State and restart
 
-The state directory defaults to `~/.better-orchestrator`; `BETTER_ORCHESTRATOR_STATE_DIR` changes it. It holds the request history (`request_*.json`), settings, the local sockets (`coordinator.sock`, `tui.sock`), `service.pid`, the shared service log (`service.log`, empty while nothing goes wrong) and the writing workers' worktrees under `worktrees/`. History and settings survive a restart; sockets belong to running services, and interrupted requests may need retrying. Private sessions keep their own history under `sessions/`. `BETTER_ORCHESTRATOR_NO_ALERTS`, set to any value, keeps a service from showing macOS notifications and playing worker sounds; the integration tests set it, because each of their services reads its own preferences. After a push to `main`, `scripts/update-service.sh` in the main checkout rebuilds the binary and restarts the shared service once no worker is busy. [Local package](../internal/local), [session decision](adr/0006-session-owned-services.md), [README](../README.md#use-the-cli-and-the-shared-service)
+The state directory defaults to `~/.better-orchestrator`; `BETTER_ORCHESTRATOR_STATE_DIR` changes it. It holds the request history (`request_*.json`), settings, the local sockets (`coordinator.sock`, `tui.sock`), `service.pid`, the shared service log (`service.log`, empty while nothing goes wrong) and the writing workers' worktrees under `worktrees/`. History and settings survive a restart; sockets belong to running services, and interrupted requests may need retrying. Private sessions keep their own history under `sessions/`. `BETTER_ORCHESTRATOR_NO_ALERTS`, set to any value, keeps a service from showing macOS notifications and playing worker sounds; the integration tests set it, because each of their services reads its own preferences. After a push to `main`, `scripts/update-service.sh` in the main checkout rebuilds the binary and restarts the shared service once no worker is busy. [Local package](../internal/local), [session decision](adr/0006-session-owned-services.md), [reference](reference.md#use-the-cli-and-the-shared-service)

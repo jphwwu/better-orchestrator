@@ -82,8 +82,8 @@ func TestAutomaticCloseShowsTheWorkerNameOnceAndTheReasonInTheArchive(t *testing
 	}
 }
 
-func TestReadmeAndGlossaryDescribeFinishedWorkers(t *testing.T) {
-	for _, path := range []string{"../../README.md", "../../GLOSSARY.md"} {
+func TestReferenceAndGlossaryDescribeFinishedWorkers(t *testing.T) {
+	for _, path := range []string{"../../docs/reference.md", "../../GLOSSARY.md"} {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

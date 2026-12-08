@@ -1,302 +1,105 @@
 # Better Orchestrator
 
-New here? Follow the [getting-started guide](docs/getting-started.md), then keep the [cheat sheet](docs/cheat-sheet.md) nearby. The README remains the full reference.
+Your chat agent hands coding tasks to Codex, Claude Code, and OpenCode workers while you watch them work, answer questions, and review approvals in one terminal UI.
 
-Better Orchestrator is a terminal user interface (TUI) for following the work that an agent in Claude Desktop, ChatGPT Desktop, or the GitHub Copilot app assigns to coding agents. The user can see what each worker is doing, ask questions, approve requests, and cancel work. Each answer goes back to whoever asked.
+![Better Orchestrator showing workers on the left and a running task with command output on the right](docs/images/watch.svg)
 
-The prototype runs local Codex, OpenCode, and Claude Code workers for review and implementation. Its predecessor was a private Python prototype for Codex workers.
+## Why Better Orchestrator
 
-## Run the prototype
+- Follow live progress and command output, then read the result in the same conversation. Your coordinating agent can collect the reply too.
+- Run multiple workers locally. Each writing worker gets its own Git worktree and branch.
+- Workers run in a sandbox without approval prompts by default. You can opt in to approvals for a writing worker and decide them in the TUI. Workers never push. Your coordinating agent handles the merge.
 
-Use Go 1.25 or newer to build the executable from the repository root. Codex workers run on macOS or Linux with a signed-in Codex CLI and App Server support. OpenCode and Claude Code workers use their own installations and require macOS.
+## Requirements
 
-Read-only and writing Codex workers respect your existing folder trust decisions. When a repository has no decision yet, the worker trusts its project-local Codex settings for that thread only. Starting a worker leaves the project entries in your Codex `config.toml` unchanged.
+| Component | Requirement |
+| --- | --- |
+| Build and install | Go 1.25 or newer. Git for source checkouts and worker worktrees. |
+| Codex workers | macOS or Linux with a signed-in Codex CLI that supports App Server. |
+| Claude Code workers | macOS with a signed-in Claude Code CLI. |
+| OpenCode workers | macOS with the OpenCode CLI configured and signed in to your provider. |
 
-On macOS, when the service adds the selected Xcode developer tools to `PATH`, read-only Codex workers run a non-login shell. They inherit the service’s `PATH` with the developer tool directories inserted before `/usr/bin`. Their login profile’s `PATH` settings do not apply.
+Set up the runtimes you plan to use.
+
+## Install
+
+### Install with Go
 
 ```sh
+go install github.com/jphwwu/better-orchestrator/cmd/better-orchestrator@latest
+```
+
+Add Go's binary directory to your `PATH` (`GOBIN` if set, otherwise the `bin` directory under the first entry in `GOPATH`, usually `~/go/bin`). Save the absolute path for the commands below.
+
+```sh
+BO_BIN="$(command -v better-orchestrator)"
+```
+
+### Build from a clone
+
+```sh
+git clone https://github.com/jphwwu/better-orchestrator.git
+cd better-orchestrator
 mkdir -p bin
 go build -o bin/better-orchestrator ./cmd/better-orchestrator
+BO_BIN="$PWD/bin/better-orchestrator"
 ```
 
-### Give each conversation its own workers
+### Register the MCP server
 
-Register the executable once as a local stdio MCP server with the single argument `mcp`. In Claude Code:
+Run the command for your coordinating agent in the shell where you set `BO_BIN`. These registrations use the shared service, so you can also inspect the same workers from the CLI.
 
 ```sh
-claude mcp add better-orchestrator -- "$PWD/bin/better-orchestrator" mcp
+# Claude Code
+claude mcp add --scope user better-orchestrator -- "$BO_BIN" mcp --shared
+
+# Codex
+codex mcp add better-orchestrator -- "$BO_BIN" mcp --shared
 ```
 
-Each private MCP process hosts one **session**. Use a separate process per conversation. Other sessions, the CLI, and the shared service cannot list, address, or cancel its workers. When the conversation closes its MCP connection, the session stops its workers and keeps its history under `~/.better-orchestrator/sessions/<session-id>/`. Start the MCP server with `--name LABEL` to choose its label in the TUI.
+For a private service per conversation, see the [private session setup](docs/reference.md#give-each-conversation-its-own-workers).
 
-When Claude Code launches the MCP process, Better Orchestrator hashes the supplied `CLAUDE_CODE_SESSION_ID`. After the previous process exits, `claude --resume <session-id>` reloads the same workers and history. An implicit resume with `--continue` or `--resume` without an ID can send the new startup ID instead. `/clear` keeps an existing MCP process bound to its launch ID. Start a new Claude Code process for a fresh session. [Claude Code environment variable reference](https://code.claude.com/docs/en/env-vars#variables)
+### Start the shared service
 
-When Codex supplies `CODEX_THREAD_ID` to the MCP process, reopening the same thread after the previous process exits restores its workers and history. Better Orchestrator hashes the thread ID separately from Claude session IDs. The default Codex label looks like **Codex · better-orchestrator · 145f7914**. The directory is for display, and the last eight characters come from the hash. Other sessions default to the directory name when available.
-
-To reuse a chosen ID, pass `--session ID` to the MCP command or set `BETTER_ORCHESTRATOR_SESSION`. The flag takes precedence over the environment setting, and either overrides automatic selection. With neither conversation ID, a private launch gets a random ID. If both IDs are present, it also gets a random ID because either could be inherited. When starting Codex from Claude, use `env -u CLAUDE_CODE_SESSION_ID codex`. When starting Claude from Codex, use `env -u CODEX_THREAD_ID claude`. This also avoids using a parent's ID if the child supplies none.
-
-A private session has one live MCP owner at a time. The MCP tool `session_info` returns the session ID, its source (`codex-thread`, `claude-session`, `explicit`, or `random`), and the command that opens the TUI on it.
-
-### Follow native Claude subagents
-
-For local Claude Desktop Code sessions, add these hooks to `~/.claude/settings.json` for all sessions or to the project's `.claude/settings.local.json` for one project. Merge the entries into any existing `hooks` settings and replace `/abs/bin/better-orchestrator` with the absolute path to your binary. [Desktop shared configuration](https://code.claude.com/docs/en/desktop#shared-configuration) · [Hook locations](https://code.claude.com/docs/en/hooks#hook-locations)
-
-```json
-{
-  "hooks": {
-    "SubagentStart": [
-      {"hooks": [{"type": "command", "command": "/abs/bin/better-orchestrator hook claude"}]}
-    ],
-    "SubagentStop": [
-      {"hooks": [{"type": "command", "command": "/abs/bin/better-orchestrator hook claude"}]}
-    ]
-  }
-}
-```
-
-Claude's subagents appear under **Claude subagents** in the matching session tab. When the session has no running Better Orchestrator service, it appears in a **Claude · conversation title** tab. The title is the one Claude Code keeps in the conversation's transcript; without one the tab shows the first words of the first prompt, then the project name. The **Close finished workers** wait in F9 prefs applies here too: a finished subagent leaves the list once it finished longer ago than the wait, and a tab leaves once its last event is older than the wait and no subagent is running. A subagent that is still running keeps its tab however long ago it started. With Off, every subagent stays listed, and a tab of its own leaves 24 hours after its last event unless a subagent is running. The logs stay on disk; the TUI parses a log again only when it changed. Select a subagent to see its status and details. Claude controls its execution. A subagent that has a stop event in the hook log but no start event is a helper the Claude app runs after each turn (summaries, titles) and is not listed.
-
-In a narrow window a Claude tab drops its `Claude · ` prefix for the mark `◇` and shortens the title, so that tabs of different conversations stay apart; its markers stay. The full name of the selected tab is always in the title of the worker pane, and in the title of the worker table on the Inbox, cut only by the width of the terminal.
-
-The hook writes local event logs under `~/.better-orchestrator/native/claude/`. If you override `BETTER_ORCHESTRATOR_STATE_DIR`, use the same value for the hook and the TUI.
-
-### Open the TUI
-
-Run the executable without a command. It is the only command you need to start yourself.
+Start the service before opening a fresh conversation in your MCP client.
 
 ```sh
-./bin/better-orchestrator
+"$BO_BIN" serve
 ```
 
-The TUI finds every running session and the shared service and shows one tab for each at the top. A tab counts the workers that need you (`◉`, a pending approval or worker question) and the workers that are working (`●`), plus unread failures (`✕`) and replies (`•`). Click a tab or press Tab and Shift+Tab to switch. `better-orchestrator tui --session ID` opens a session first.
+Keep that terminal open and run `better-orchestrator` in another terminal to open the TUI. If you built from a clone, use the absolute path to `bin/better-orchestrator`. The shared service also starts in the background on first use of a shared CLI command or MCP connection.
 
-To see only one repository's work, pass `--repo PATH` (or set `BETTER_ORCHESTRATOR_REPO`): `better-orchestrator tui --repo ~/code/my-app`. The TUI then lists only workers whose repository is that checkout or one of its Git worktrees, and drops tabs for sessions without such a worker, except the one named by `--session`. A worker that has been ready for more than 12 hours counts as left over from an earlier run and is hidden too; the header counts them. The header shows the scope (`my-app only`), and **F12** (or a click on it) switches to all repositories and back. The worker archive follows the scope. The MCP tool `session_info` and the CLI `start` result print the exact command (`tui_command`), already scoped to the repository, so a coordinating agent can hand it to the user.
+### Update
 
-Open the preferences with **F9** (or the entry in the key help) to choose Midnight, Ember, Forest, or Paper. Use ↑/↓ or click a theme to preview it, press Enter to save, or press Esc to return to the previous theme. **Auto** uses Catppuccin Mocha on dark terminals and Latte on light terminals. Set `BETTER_ORCHESTRATOR_BACKGROUND=terminal` to keep your terminal’s background. [Catppuccin palette](https://catppuccin.com/palette)
+Let active work finish and close the MCP clients. [Stop the shared service](#stop-the-shared-service), then repeat `go install` or run `git pull --ff-only` and rebuild in the clone. Start the new binary with `serve` and reopen your MCP client. If the binary moved, register its new path.
 
-The worker list is on the left and the selected worker’s conversation on the right, with a message input below it. Click a worker or use ↑/↓ to select it. The footer shows at most four keys that matter for the selected worker, plus `? all keys`; every other key still works and is listed in the key help. The footer shows keys in the notation of the operating system the TUI runs on, whatever shell started it. On a Mac, `⌃` is the Control key, so `⌃K` means hold Control and press K; on Linux the same shortcut reads `Ctrl+K`. The other Control shortcuts follow the same notation; this README writes them as `Ctrl+`, which reads `⌃` on a Mac. Scroll the conversation with Ctrl+U and Ctrl+D or the mouse wheel. Type a follow-up and press Enter to send it. Drafts stay with their worker as you switch. A finished request folds its tool groups into one summary line between the task and the reply, such as `▸ 9 steps · 52s · tests ✓`: the number of steps, how long the request ran, the result of its latest identifiable test run, and `N failed` or `N denied` when a step failed or an approval was denied. Press Ctrl+O or click the summary to expand or fold it; an expanded summary shows its tool groups as before. Use Ctrl+P and Ctrl+N to move between summaries and, inside an expanded one, between its tool groups. Press Ctrl+O or click a group to expand or collapse it. The request that is still running is never folded, and the archive view folds finished requests the same way. Every key in the footer is also a button. To cancel the selected worker’s current and queued requests, press Ctrl+K, including from the worktree diff, or click **cancel worker** in the footer. It stays there while the selected worker has work, also while you review an approval. At 50 to 64 columns the footer button is labeled **stop**, and it stays in the footer while you review an approval. The message input also reminds you of the key while the worker has work. The conversation stays available. Press Ctrl+C to close the UI while workers keep running. Mouse capture takes over text selection in most terminals. Hold Shift (Option in iTerm2) while dragging to select text.
+### Uninstall
 
-The footer of the main screen is short on purpose. It shows up to four keys that depend on the selected worker, most useful first, and `? all keys` at the right edge. A worker that needs approval shows **F4 review**, cancel, **F3 attention** and **F10 changes**. A working worker shows cancel, **F3 attention** and **F10 changes**. A failed request shows **Ctrl+R retry**, **F8 restart**, **F3 attention** and **F10 changes**. **F3 attention** appears only while something in any session needs you. A finished worker shows attention, changes, **Ctrl+E details** and **F7 rename**. Without a selected worker the footer offers attention and **F9 prefs**, and **F9 prefs!** moves up when the settings could not be read. Press `?` while the message input is empty, or click **? all keys**, to open the key help; a `?` typed into a message, a dialog or a paste stays text. The help lists every key the TUI accepts, grouped by task: workers, the conversation, sessions and the app, the approval review, the Inbox, worktree changes, and questions and dialogs. Keys read in the notation of the operating system (`⌃K` on a Mac, `Ctrl+K` elsewhere). Each entry that works on the main screen is also a button: a click closes the help and runs the key. Esc closes it; Ctrl+U and Ctrl+D, PgUp and PgDn, ↑/↓ and the mouse wheel scroll a long list.
-
-The conversation renders the Markdown that workers and coordinating agents write: paragraphs, headings, lists, quotes, tables, emphasis, inline code, links and fenced code blocks. Code sits on a darker background and keeps its line breaks and indentation. Prose wraps at word boundaries, and only a word longer than the line is broken. A line break in the text stays a line break. A link shows its text; a link to a file in the worker's worktree or repository shows the path relative to it. When a link's text reads like a web address, a host or a file path but leads somewhere else, such as another site or a file outside the worktree and the repository, the real target follows it in parentheses. Press Ctrl+T or click **raw** to show the selected worker's conversation exactly as written, with backticks and link targets, and press it again to return. The archive renders the same way and has the same key. Escape sequences, control characters, bidirectional controls, line and paragraph separators and zero-width characters in a reply are removed before it is shown, and a text above 1 MiB is shown as plain wrapped text.
-
-Press **F2** to cycle through **conversation**, **run**, **state** and **flat**. The TUI remembers the view. The [grouping guide](docs/worker-grouping.md) covers sorting, selection and keyboard controls. Conversation groups use the caller’s directory and a short thread hash for Codex. Workers without an owner appear under **No conversation**. Run groups use the [run label](docs/worker-runs.md) across conversations in the current tab. State groups separate **Needs you**, **Working** and **Ready, read**. Flat mode keeps the original order and cards.
-
-Every grouping view draws a worker the same way. A glyph in the state's theme color starts the card, and the state is also in words and in the glyph's shape: `◉` needs you (a pending approval or worker question), `●` working, `✕` failed, `◐` ready with an unread reply, `○` ready and read. A worker that needs you shows how long it has waited, a working worker how long its active request has run, such as `working · 0:41`. A writing worker adds a second row with its shortened branch and the files it changed: `⎇ worker_X3UH  +2 ~1` means two untracked files and one file that differs from the commit its worktree started from, and `clean` means neither. The branch name is cut from the front to at most 12 cells, such as `…43BX2KALHON` for a worker's own branch. Where the row also names the runtime, the model and the latest activity and is too short for all of it, the activity gives way first, then the branch name, then the model; the counts stay, as in `⎇ +0 ~15 · Codex · sol`. A part is cut short only where at least 8 cells are left for it, and left out otherwise. In the state view the conversation comes first in the row and stays longest. The counts come from Git in the worktree, run off the interface; they refresh when the worker's request ends and when you press **R** in F10. Below 65 columns the branch and the counts are left out, so the name and the state keep their room.
-
-#### The Inbox
-
-Press **Ctrl+L**, or click **inbox** in the header, to switch from the main screen to the Inbox, and again to return. The TUI remembers which of the two screens was open and starts on it next time; without a saved choice it starts on the main screen. Only your own switch changes the screen of a running TUI, not the choice another TUI saves. The Inbox shows the selected session within the current scope (F12), top to bottom:
-
-- **Needs you**: one card per pending approval and worker question, oldest first, shown only while there are any. With several cards the first one's title reads `1 of 3`, and the others read `2 of 3 · next` and show one line of what they want. An approval card shows the step exactly as the approval review does (worker, approval, operation, purpose, rights, command, directory, pattern, trusted commands), with control and bidirectional characters quoted; a step that does not fit shows its first lines and how many are missing. A question card shows the question. No card answers anything itself: **F4**, or a click on a card, opens the review or the question, whose keys decide as on the main screen.
-- **Workers**: one row per worker with its state glyph, name, state, time, branch, changes and model; from 120 columns also role, runtime and context usage, and below 65 columns only glyph, name, state and time. The table takes at most about a third of the height and scrolls with its selection. ↑/↓ or a click select a row. **Ctrl+F**, or a click on the table's title, switches between all workers (`WORKERS · all 21`) and only those that need reading (`WORKERS · needs reading 3`): a pending approval or question, a result nobody has read, or work under way. The selected worker stays in the table either way; when it needs nothing, the count leaves it out and the title adds `+ selected`. The TUI remembers the choice and starts with it next time.
-- **Conversation**: the selected worker's conversation at the full width, the same as on the main screen, with the message input below it. PgUp/PgDn or Ctrl+U/Ctrl+D and the mouse wheel over it scroll it, Ctrl+P, Ctrl+N and Ctrl+O move between and open tool groups, and **Ctrl+T** shows the text as written and back.
-
-Everything you type on the Inbox goes to the message input of the selected worker, and Enter sends it. No letter answers an approval there, whatever card is in sight; only the review and question dialogs decide, as on the main screen, and the footer holds no decision.
-
-To associate a known older worker with your current conversation, run `better-orchestrator claim WORKER_ID` in that chat. This shared-service command requires a recognized caller and an idle, unowned worker. It preserves pending replies, sends no prompt and never takes another conversation’s worker. Only claim workers you can identify. The service does not infer historical ownership from names or directories.
-
-Press **Ctrl+G** on a worker or a focused section header, or click a header, to fold or unfold that section. When the selected conversation or worktree view contains refuted findings, **Ctrl+G** folds or unfolds the findings. Click the section header to fold the worker list in that case. The counts and attention markers stay visible while the workers are folded. Use ↑/↓ to move between visible workers and folded headers. Folding lasts for the current TUI process. Claude subagents appear in their own section below the workers.
-
-Select a worker and press F7 (or pick Rename the worker in the key help) to edit its display name. Tab switches to the run label. Clear that field to remove the worker from its run. Press Enter or click Save to keep the change. An empty name restores the repository directory name.
-
-Press **F1** (or pick **Close the worker or section** in the key help). Confirm the selected worker with **Enter close worker**, or use **Esc back**. Confirming stops the worker, cancels its active and queued requests, and removes it from the worker list. Any assigned worktree stays on disk.
-
-On a selected header in the conversation, run or state view, **F1 close section** opens one confirmation for the workers in that section. A header is selected while its section is folded: press **Ctrl+G** on one of its workers, or click the header. It lists their states and warns about active or queued requests, pending approvals or questions, uncommitted files and unmerged commits. Use ↑/↓, PgUp and PgDn, or the mouse wheel to scroll, and **Enter close section** to close the listed workers once the worktree checks finish. Workers that join after the dialog opens stay in the list. Only the Enter key confirms; a click on the label does nothing, so a double click on **F1 close section** cannot close a section unread. **Esc**, a click on **Esc back** or a click outside dismisses the dialog. Worktrees stay on disk. If any close fails, the notice shows the failure count and the first error.
-
-Press **Ctrl+Y** (**F11** also works; on a Mac, `⌃Y`, because F11 shows the desktop) or click **archive** in the header to find closed workers, including from sessions that have ended. Choose a worker and press Enter to read its saved conversation. You can scroll and expand recorded tool calls just as in a live conversation. Press Esc to go back.
-
-The service automatically archives a **finished worker** after **24 hours** by default. A finished worker is ready, has no queued request, pending approval or worker question, and its latest request was not failed or interrupted. For a writing worker the checkout must be clean, including uncommitted and untracked files, or its assigned worktree directory must be gone. Ignored files such as build output do not count; they stay in the worktree. Any remaining worker branch must be merged into its recorded base. A squash merge qualifies when merging the worker branch into the base would leave the base tree unchanged. The writing worker's reply stays in the archive even if nobody read it. For a read-only worker the latest reply must have been delivered to the coordinating agent or read in the TUI.
-
-In **F9 prefs**, press Tab or click **Close finished workers** to cycle through Off, 1 hour, 24 hours and 7 days, then press Enter to save. The running service checks periodically, even with no TUI open. The wait begins when the service first verifies that the worker is finished. A new request starts a new wait. The service checks again before closing, keeps the worktree for F6 cleanup, and records the reason in the archive.
-
-When a worker asks a question or needs an approval, Better Orchestrator sends one notification that names the worker and its conversation or session. When the TUI runs in iTerm2, Ghostty, WezTerm or kitty, outside tmux and screen, it raises the notification through its terminal with one OSC 9 escape sequence, and the service stays silent; a click on it brings the terminal with the TUI to the front. The terminal itself needs permission to show notifications (macOS System Settings → Notifications; in iTerm2 also Settings → Profiles → Terminal → Notification Center alerts). Without it, the TUI still claims the event, no notification appears, and only the worker sound plays, if it is on. With several such TUIs open, the most recently started one shows it. In any other terminal, such as Terminal.app or the Claude desktop app, inside tmux or screen, or with the TUI closed, the service on macOS shows the notification itself; a click on it leads nowhere. The two never both show one event: before the TUI writes the notification, it claims the event from the service over its socket. The service grants one claim per event, and only within two seconds; without a granted claim by then, because the TUI exited or read the event late, the service shows the notification itself, and a later claim is refused, so the TUI writes nothing. Either way, an open TUI selects that worker unless its message input holds text. A focused TUI showing that worker's conversation suppresses the notification. A terminal without focus reporting counts the conversation as visible while it is displayed. In **F9 prefs**, press Ctrl+N or click **macOS notifications**, then press Enter to save; the setting covers the TUI's and the service's notifications. Notifications are on by default and changes take effect for the next new approval or question. Worker sounds are optional in F9. Attention and completion each have a separate two-second cooldown. Automatic reviewers and verifiers finish silently.
-
-For an archived worker with a retained worktree, **F6 cleanup** opens the same review and confirmation as for a live worker. You can review saved worktrees after their coordinating session has ended. A worktree in use by another worker stays protected.
-
-### Use the CLI and the shared service
-
-Agents with shell access can use the CLI. CLI commands use the shared service and start it in the background on first use. Its log is `~/.better-orchestrator/service.log`. Set `BETTER_ORCHESTRATOR_NO_AUTOSTART=1` to disable this, and run `./bin/better-orchestrator serve` to start the shared service in the foreground instead. `better-orchestrator sessions` lists running sessions as JSON.
-
-Press F3, or click **F3 attention** in the footer while something needs you, to cycle across session tabs. Pending approvals and worker questions (counted with ◉ in the session tabs) come first, followed by unread failures (✕) and replies (•), with the oldest first in each group. Open a result with F3 or click it in the conversation to mark it read. For a worker question, select an answer with the arrow keys or mouse and press Enter to send it to the waiting request. A question that allows several answers takes Space to select each option, and one that takes your own answer has a text row after its options. Press Enter on an empty text row, or on Skip, to leave an optional question unanswered; numbers and yes or no answers reach the worker in their own types. OpenCode structured questions can also be declined with ctrl+x, which tells the worker to continue without an answer. Esc closes the question and leaves it pending.
-
-When a writing worker requests approval, its status changes to awaiting approval and you can keep typing in the current conversation. A banner above the conversation names the pending approval. Click it or press F4 to open its review. Press F5 to open the oldest pending approval, switching to another session when the current one has none. The review shows the operation, purpose, and requested rights. Press `a` or click Allow once to allow one attempt, press `d` or click Deny to deny, or press Esc to return. Use Ctrl+D to page through the review. Allow becomes available after you reach its end. Pending approvals stay available when you reopen the UI. The decision and the operation’s eventual result appear in request status.
-
-Press **F10** (it is in the footer while the worker has a worktree) to review the selected writing worker's assigned worktree. The view shows its branch and original base commit, separate patches for committed, staged and unstaged changes, and a list of untracked files. Use Ctrl+U and Ctrl+D or the mouse wheel to scroll. Press Enter to jump from the latest identifiable test run to its tool group, which expands that request's summary if it was folded, or Esc to return to the same conversation and draft.
-
-In F10, press **R** to refresh the worker's GitHub pull request status or **P** to select a pull request. The coordinating agent can also inspect that status and send selected findings through the CLI or MCP. [GitHub pull request status](docs/github-pr-status.md)
-
-After reviewing a worker's changes, select the worker and press F6 to preview worktree cleanup. The preview shows the checkout path, branch, uncommitted changes (including untracked and ignored files), and commits absent from the branch the worktree started from. If that branch is unavailable, the preview compares against the original base commit. Use Ctrl+U and Ctrl+D to page through the preview. Press `r` when it offers removal, or Esc to return. Removal checks the checkout and worker usage again, removes the eligible Git worktree, and keeps its branch and conversation history. Checkouts managed outside Better Orchestrator and checkouts assigned to another worker are protected. If the checkout changes after a preview, open a fresh preview before trying again.
-
-Coordinating agents: follow the [coordinating agent guide](docs/coordinating-agent.md) for the CLI and MCP workflow.
+Close the MCP clients and [stop the shared service](#stop-the-shared-service). Remove the MCP registrations you added.
 
 ```sh
-./bin/better-orchestrator start --role read-only --repo /path/to/repo --task "Summarize the current branch." --model gpt-6.2-sol --effort medium --submission-id SUMMARY_ID
-./bin/better-orchestrator start --role writing --repo /path/to/repo --task "Implement the feature." --model gpt-6.2-astra --effort high
-./bin/better-orchestrator list
-./bin/better-orchestrator ps
-./bin/better-orchestrator submit --worker WORKER_ID --task "Which files should I review first?" --submission-id REVIEW_ORDER_ID
-./bin/better-orchestrator status REQUEST_ID
-./bin/better-orchestrator changes REQUEST_ID --patch
-./bin/better-orchestrator review REQUEST_ID --reviewer-runtime claude-code
-./bin/better-orchestrator wait REQUEST_ID
-./bin/better-orchestrator wait REQUEST_ID --reply
-./bin/better-orchestrator wait --any
-./bin/better-orchestrator cancel WORKER_ID
-./bin/better-orchestrator close WORKER_ID
+claude mcp remove --scope user better-orchestrator
+codex mcp remove better-orchestrator
 ```
 
-`ps` prints the workers for a shell, as a table: one line per worker of the shared service and of every running session, with the short worker ID, the name, the runtime and model, the repository, the state with its glyph, how long the active request has run, and what waits for you (approval, question, or both). The columns are aligned and fit 100 columns, and a name is cut before an ID is. `--repo PATH`, or `BETTER_ORCHESTRATOR_REPO`, limits it to the workers of one Git repository and its worktrees, as the TUI's scope does, and says how many idle workers of earlier runs it hides. The command reads only the sessions' TUI sockets: it starts no service, asks for nothing but the snapshot, and prints no conversation, owner, or session ID, so it gives a coordinating agent no access to another session's workers. It writes colors to a terminal only. With no service and no session running, `ps` prints one line saying so and exits successfully. `list` stays the JSON list for coordinating agents, with the full worker IDs.
+Remove the installed binary with `rm "$BO_BIN"` after setting `BO_BIN` to its absolute path as above. Save any worktrees, settings, and conversation history you want to keep. To delete the remaining local state, run `rm -r ~/.better-orchestrator`, or remove your custom state directory if you set `BETTER_ORCHESTRATOR_STATE_DIR`.
 
-`start` and `submit` return a JSON receipt with a `worker_id`, a distinct `request_id`, and the selected `runtime`. Use the request ID for `status` and `wait`. Each result includes the sender and the reply or failure. Invalid input is rejected directly: a missing task, repository, or role, an unsupported runtime, an invalid model or effort, a repository that is not a Git checkout, or a submission ID that identifies a different submission. Start records the request before returning the receipt and provisions the worker in the background. If the service cannot record the request, start returns an error. Use `cancel` with the worker ID to stop provisioning. If an OpenCode or Claude Code runtime fails to start, `status` and `wait` report the cause, the worker never appears in the list, and a retry with the same submission ID replays the original receipt. Codex opens its session with the first request instead: its worker is listed normally, and a start problem such as a missing binary fails that first request, with the cause in `status` and `wait`. Follow-ups to a busy worker appear as queued in its history and run in arrival order. Cancellation returns the affected request IDs. Use `wait` to confirm the active request stopped. Canceled requests stay in the conversation, and you can send a new follow-up to inspect partial changes. Canceling active Codex commands requires an App Server build with `thread/backgroundTerminals/clean` support.
+### Stop the shared service
 
-Use `close WORKER_ID` or MCP `close_worker` with `worker_id` when the calling conversation owns the worker and it is idle (`ready` with no queued request, pending approval, or pending worker question). A worker in an active correction loop counts as busy. Use `cancel` to stop busy work, then close. In the shared service the worker must belong to the calling conversation: a worker of another conversation or under **No conversation** is refused, and `claim` links an unowned idle worker first. A private session closes any idle worker of its own. A refusal names the reason and changes nothing. Closing moves the conversation to the archive and keeps its worktree and request history; `status` and `request_status` still return its requests. A closed worker takes no further request. The archive shows who closed the worker. Closing a second time does nothing. Only the user, in the TUI, closes a worker that is busy or belongs to another conversation.
+Press Ctrl+C in the terminal running `serve`. If it started in the background, read the PID from `~/.better-orchestrator/service.pid` (or from `service.pid` in your custom state directory). Use `ps -p PID -o command=` to confirm that the PID belongs to your Better Orchestrator service before running `kill PID`.
 
-Use `changes REQUEST_ID` or MCP `request_changes` with `request_id` to inspect a finished request without marking the reply delivered or read. The CLI and shared MCP use the shared service. Only the owning MCP connection can inspect a private session's requests. The result names the request and worker and shows the assigned worktree as it exists **when inspected**. It lists committed, staged and unstaged paths separately, plus untracked paths. Add `--patch` or MCP `"patch": true` for patches of the first three sets. Each patch has a 64 KiB limit and reports `truncated: true` when clipped.
+## First steps
 
-To review a writing request automatically, add `--reviewer-runtime claude-code` to `start` or `submit`. MCP `start_worker` and `submit_request` accept `"reviewer": {"runtime":"claude-code"}`. For Codex and OpenCode, use `--reviewer-model` and `--reviewer-effort`, or the reviewer's `model` and `effort` fields. Before accepting a request with explicit OpenCode reviewer settings, the service checks the selected model and its effort variants in the OpenCode catalog. An effort without a model uses the configured default model. The runtime confirms explicit settings when the reviewer opens. The option applies to one request.
+Follow the [getting-started guide](docs/getting-started.md) to start a worker, follow its progress, and read its result.
 
-For a review panel, repeat `--reviewer` on `start`, `submit` or `review`. For example, `review REQUEST_ID --reviewer codex,effort=high,focus=tests --reviewer claude-code,focus=correctness` starts two reviewers. Each argument takes a runtime and optional `model`, `effort` and `focus` settings. In MCP the equivalent options are `"reviewer":{"reviewers":[{"runtime":"codex","effort":"high","focus":"tests"},{"runtime":"claude-code","focus":"correctness"}]}`. Add `correction_rounds` inside the same object to enable corrections. Choose up to three reviewers. Use the panel form on its own, without the single-reviewer settings. Each focus (`general` by default, `correctness`, `tests` or `security`) guides where to look first. Every reviewer can report any actionable finding.
+## Guides and reference
 
-A successful implementation with changes starts the requested read-only reviewers in the same service. They run in parallel. Each receives the original task, the worktree comparison base, and its own directory containing the same three patches and untracked source text (up to 8 MiB total). A clipped patch, omitted binary or submodule content, unreadable file, or change during capture prevents a clean verdict. Each reviewer closes and its snapshot is removed when its request ends. Its findings stay in history for manual follow-up.
-
-Read the writer's `review` in `status`, `changes`, or the corresponding MCP result. It lists each reviewer under `review.reviewers`, with the shared HEAD and local changes hash on the review. The standalone command returns the first reviewer's receipt. Use the members' `request_id` values with `wait` or `wait_for_reply` to await every reviewer. The legacy `reviewer_request_id` still identifies the first reviewer. A startup failure, cancellation, per-reviewer 15-minute timeout, interruption, or malformed reply marks that reviewer incomplete with a reason. The panel stays pending until every reviewer finishes. Any findings verdict makes the panel verdict `findings`. A complete capture with only clean verdicts is `clean`. All other finished panels are `incomplete`. Findings retain their reviewer request IDs, including when two reviewers report the same issue.
-
-To review the latest worktree for an existing task, run `review REQUEST_ID --reviewer-runtime claude-code` or call MCP `review_request` with `{"request_id":"REQUEST_ID","reviewer":{"runtime":"claude-code"}}`. Use a finished writing request and wait for the writer to become idle. The command returns a new reviewer receipt, and earlier attempts on that writing request are available in `review_history`.
-
-#### Finding verification
-
-Add `--verify-findings` on `start`, `submit` or `review` to have one read-only verifier try to refute each finding against the same snapshot. The verifier uses the first reviewer's runtime by default. Choose its runtime, model and effort with `--verifier RUNTIME[,model=NAME][,effort=LEVEL]`, for example `--verify-findings --verifier codex,effort=high`. In MCP, set `"verify_findings":true` and optionally `"verifier":{"runtime":"codex","effort":"high"}` inside the same `reviewer` object that holds the single reviewer or panel settings.
-
-Verification works for manual follow-up and for bounded correction rounds. The verdict stays pending while the verifier works. Inspect `review.verification` for its status and request ID and `review.findings` for each finding's `verification` and `verification_reason`. Completed verification marks each finding `confirmed` or `refuted` and gives a reason. Only confirmed findings proceed to a correction. If every panel member completed its review and all findings are refuted, the verdict is `clean after verification` and a correction loop stops with `no confirmed findings`. If a reviewer was incomplete and every finding was refuted, the verdict stays `findings` and the loop stops with `incomplete review`. If verification is incomplete, the verdict stays `findings`, the verification records its reason, and a correction receives every finding. The verifier has its own 15-minute timeout.
-
-In the writer's conversation and **F10** worktree view, the review shows each reviewer's runtime, model, focus and status, along with the panel verdict and the reviewer and location for each finding. Verified findings carry a glyph and a status word. Press **Ctrl+G** to read the refuted findings and their reasons. Each correction round shows the review for its own revision. Editing the worktree can make the review and verification stale.
-
-#### Bounded correction rounds
-
-Follow-up is manual by default. To let the original writer address findings and get a fresh independent review, add `--correction-rounds 2` alongside `--reviewer` or `--reviewer-runtime` on `start`, `submit` or `review`. In MCP, use `"reviewer": {"runtime":"claude-code","correction_rounds":2}`. Supply a positive integer. The initial review is round zero, so a limit of two allows up to two writer follow-ups and two further reviews by the entire panel. Each correction waits for all reviewers and any enabled verification. Findings are forwarded in panel order. A writer profile still supplies its usual start settings. An explicit `review` can enable corrections for the owner's latest finished writing request if it has no correction loop already.
-
-Use `status` or the JSON result from `wait` on any linked request to read `correction.round`, `limit`, the writer and reviewer IDs in `rounds`, and the final `stop_reason`. Each correction asks the writer to rerun relevant tests. Its round shows the latest observed test separately from the writer's `test_report` of skipped or blocked tests. A clean code verdict can coexist with missing, blocked or failed tests. For live applicability, use `changes` on the round's writing request. The TUI shows the rounds, test reports and stop reason in the original writer's conversation and its F10 worktree view.
-
-Cancel the original writer with `cancel WORKER_ID`, MCP `cancel_worker` or the TUI's **Cancel worker**, even when it is idle waiting for its reviewer. This stops further rounds. An active reviewer finishes and records its findings. To stop a panel in progress, cancel each unfinished reviewer. A clean verdict, the round limit, unchanged code, stale or incomplete evidence, failure, cancellation, an intervening task or a change of owner ends the loop. A service restart stops an unfinished loop without replaying a fix. Findings and the worktree remain available. Worker permissions stay unchanged, and the coordinating agent retains control of pushes and merges.
-
-To run the offline regression with scripted writer and reviewer turns and a temporary Git repository, run `go test ./internal/core -run '^TestCorrectionLoopLocalEndToEnd$' -count=1`. On the host, `go test ./integration -run '^TestCLICorrectionRoundAndLaterEdit$' -count=1` exercises CLI submission, command execution in the worktree and MCP evidence inspection through the local scripted provider.
-
-The worktree includes the assigned branch, original base commit and current `revision` (HEAD and a hash of any uncommitted changes). `finish_match` compares that revision with the checkout recorded at the end of the request. The optional `test` names the most recent recognizable test command through that request, its source request, turn and tool item, its recorded time and its result. A standalone command with a recorded exit code can report `passed` or `failed`. Compound commands, background launches and missing exit codes have an unavailable result.
-
-The test's `match` and the independent review's `review_match` are calculated separately. A complete result is `verified` when the inspected checkout contains the same tracked and non-ignored untracked files as the checkout that was tested or reviewed. Staging or committing exactly those files keeps the match `verified`. A different content tree makes the result `stale`. The same rule applies to `finish_match`. Older records use HEAD and the uncommitted changes hash. A missing or incomplete result, an unsafe revision, or a revision that changed during capture or inspection gives `unverified`.
-
-Commands that explicitly reuse existing builds, such as `swift test --skip-build`, keep their observed result and report an `unverified` match when the build's revision is unknown. An applicable test can still report `failed`. Running a test again can make the new test result current while an earlier review stays stale. The original request `revision` describes its start.
-
-The comparison covers HEAD, staged and unstaged changes, and untracked files Git does not ignore. It cannot detect edits reverted between observations. Use `changes` or `request_changes` again before acting on a verdict. In F10, press **R** to refresh the worktree, evidence applicability and GitHub data. GitHub connectivity is independent of the local comparisons.
-
-Use `wait REQUEST_ID --reply` to print the reply text as received and exit successfully when the request completes with a reply. If no reply is available, the command prints the request status and available error on stderr and exits nonzero. `--reply` requires a request ID. Plain `wait REQUEST_ID` returns the result as JSON.
-
-In Claude Code, run `wait --any` as a background command. It waits for a worker owned by the current conversation to finish a request, then prints every undelivered result as one JSON object per line in the same format as `wait REQUEST_ID` and exits. Claude Code wakes the conversation when the command exits. Run it again to receive later results. Delivery includes requests sent from the TUI and survives a service restart. Reading a finished request with `wait REQUEST_ID` (with or without `--reply`) or `status REQUEST_ID` counts as delivery. TUI read state stays separate, and pending approvals and worker questions remain available for the user in the TUI.
-
-`wait --any` also works from Codex when its shell has `CODEX_THREAD_ID`. It returns results to the caller. Whether a background command wakes the conversation depends on the client. The wait covers the shared service used by the CLI and `mcp --shared` and requires a worker owned by that conversation. Send a request from another recognized Codex or Claude conversation to take over a worker and its undelivered results. A TUI request or a caller with neither or both IDs leaves the existing owner unchanged. Existing history is never reassigned based on the directory. Private MCP workers stay in their own session.
-
-The CLI reads the conversation ID on each invocation. MCP reads the server's environment once at launch. An MCP host may omit the ID or keep its process running across a thread switch or Claude's `/clear`. In that case the server keeps its original identity, including an unidentified launch. Use the CLI from the current conversation or restart MCP with that conversation's ID.
-
-Set `runtime: "opencode"` in MCP or `--runtime opencode` in the CLI to start an OpenCode worker. OpenCode workers require macOS with `sandbox-exec` and OpenCode 2.4.1 or a later 2.4 patch. Sign in through `opencode auth login` or configure your provider as usual. Use the configured default or pass `--model provider/model`, and pass `--effort` for models that offer reasoning variants; an unsupported model/effort pair is rejected before the first prompt. When OpenCode lives outside PATH, set `BETTER_ORCHESTRATOR_OPENCODE` in the MCP or shared service environment.
-
-Use `role: "writing"` or `--role writing` to assign OpenCode a dedicated Git worktree. The built-in edit tools can write there. A writing worker follows the worker charter: it reports back and leaves merging, pushing and cleanup to the coordinating agent, and its private agent configuration removes OpenCode's own worktree-removal tool. By default it asks for nothing: a shell command or web fetch that would need an approval is declined at once, and the model is told why. Started with `--ask-approvals`, it asks instead; review each such command or fetch with F4 or F5: the approval shows the command or URL and what one allowance covers, and allow or deny applies to exactly that attempt. Commands retain their worktree scope after approval. Shared Git metadata stays protected. The user or coordinating agent can commit from the retained worktree. A writing worker uses the requested model, OpenCode’s configured default, or the sole locally connected or configured provider. With no provider configured or connected, it uses OpenCode’s signed-out catalog. When several providers are available, pass `--model provider/model` or configure an OpenCode default. For providers with multiple saved accounts, choose the active account with `opencode auth switch`.
-
-A writing worker receives only the selected provider’s active saved account or its applicable environment credentials. Supported SDK inputs include Amazon Bedrock’s AWS credential chain, Google Vertex’s Application Default Credentials, and Azure’s CLI configuration. Its OpenCode profile is removed when the worker closes or its coordinating service exits. To refresh a saved login for future workers, sign in through your regular OpenCode installation.
-
-Set `runtime: "claude-code"` in MCP or `--runtime claude-code` in the CLI to start a read-only Claude Code worker. It requires macOS with `sandbox-exec` and Claude Code 2.1.332 or a later 2.1 patch. Sign in with `claude auth login` or use the credentials already configured for the CLI. The worker uses the configured model and supported provider environment variables from the Claude Code user settings. Its repository tools are Read, Glob, and Grep. Set `BETTER_ORCHESTRATOR_CLAUDE` in the MCP or shared service environment if Claude Code is outside PATH. Claude Code cannot renew an expired login inside the worker sandbox. When a request fails with API status 401, Better Orchestrator runs Claude Code once outside the sandbox with a fixed prompt and no tools, which renews the login, and runs the request again if it had not started any work. If that does not help, the error says so; run `claude auth login`.
-
-Use `role: "writing"` or `--role writing` to give Claude Code a dedicated Git worktree at the supplied checkout's committed HEAD. This role adds Edit, Write, and Bash and reads `AGENTS.md` from the base commit. Claude Code accepts ordinary edits in its worktree. By default a Bash command or protected edit that would need an approval is declined at once and the model is told why. Started with `--ask-approvals`, it asks instead; use F4 or F5 to allow that attempt once or deny it. The sandbox protects the source checkout, sibling worktrees, and shared Git metadata even after approval. Follow-ups use the same Claude Code conversation and worktree. Canceling stops the active request and keeps the worktree available for F10 diff review and F6 cleanup.
-
-Prefer one worker per model for ordinary use. At worker start, `--model` selects an exact Codex model and `--effort` sets its reasoning effort. Codex resolves omitted settings from its configuration and model defaults.
-
-When a task needs different settings, add `--model` or `--effort` to `submit`, or open the model picker with F8 in the TUI. Use Up and Down to select a model and Left and Right to choose one of its supported efforts. Press Enter to select the settings for the next turn. Explicit request settings take priority over a pending picker choice. Changing to a new model without an effort uses that model’s default. Verified settings remain active for later requests and after a service restart. The TUI shows the model and reasoning effort Codex reports. A value appears as `Voreinstellung` until Codex reports it.
-
-Choose a unique `--submission-id` for each new start or follow-up. If a receipt is lost, retry with the same ID and arguments through either interface to get the original receipt. Reusing an ID with different arguments, including model and effort, returns an error. You can omit this option when you do not need to recover a lost receipt.
-
-After a service restart, open the TUI or query the original receipt to inspect the saved conversation. Unfinished requests and running tool groups show `interrupted`. Their history includes the last saved output. Queued requests show that execution had not started. Pending approvals expire when their worker connection closes.
-
-On a poor connection each runtime retries its model provider on its own. Meanwhile the worker's activity reads `Reconnecting to the model provider (2/5)` in the TUI and in `list`. When the runtime gives up, the request fails and its error names the lost connection. When a runtime has sent nothing for 2 minutes with no command running, the activity reads `No answer from the model provider for 3 min`, and `status` reports it as `model_silence` with the seconds since the last event; `BETTER_ORCHESTRATOR_SILENCE_THRESHOLD` changes the 2 minutes. Better Orchestrator neither retries nor times out a request itself. When the TUI loses its session, it says so and recovers with the next successful refresh. [Behavior on a poor connection](docs/connection-loss.md)
-
-Inspect the worker's files before deciding whether to retry. Send a new follow-up with a fresh submission ID to request another attempt. For Codex, the first fresh request opens an ephemeral thread with excerpts from the last eight requests, including recorded replies and up to two tool groups per request. The complete recorded history remains available through the TUI and request status.
-
-A request that fails leaves its worker in the list as `ready`. The worker list and the top of its history show the first line of the error, `status` returns the full `error` and `can_retry` (true while the failed request is the worker's latest and the worker and its worktree still exist), and the footer offers the next steps, retry and restart. Press Ctrl+R or click retry to submit the same task again as a new request in the same worker and worktree. Press F8 (restart) to replace the model and rerun the task: Codex workers choose from the model picker, OpenCode workers type `provider/model`, and Claude Code workers have no model choice. Press F1 to close the worker instead. A restart keeps the worker, its worktree and its history.
-
-At start, set `--name` and `--kind` to distinguish workers on the same repository. The MCP fields are `name` and `kind`. List and status show the worker’s current name and kind. Use `rename --worker WORKER_ID --name NAME` or the `rename_worker` tool with `worker_id` and `name` to rename a worker. The name and kind survive a restart.
-
-Use `--run` at start to give related workers a shared run label. [Worker runs](docs/worker-runs.md)
-
-The default role is `read-only` and uses the supplied checkout. The `writing` role starts on a new branch at that checkout's committed HEAD. It creates a dedicated Git worktree under the orchestrator state directory, which must be outside the supplied checkout. Each worktree survives task completion. Use `list` or `list_workers` to find its path, branch, and base commit.
-
-All worker runtimes disable approvals by default. Workers report blocked steps in their replies. To enable Allow once, command grants, and trusted commands, start a writing worker with `--ask-approvals` in the CLI or `ask_approvals: true` in MCP. The choice applies to later requests and survives a service restart. `status` and `list` return it as `ask_approvals`, and each writing worker's TUI card shows **No approval** or **Ask first**. Read-only workers always run without approvals, and workers can still ask questions through the TUI.
-
-Every worker receives an English worker charter naming its role and repository. The final reply to each request goes back to the coordinating agent without the worker running a Better Orchestrator command. A writing worker's charter also names its worktree and branch and leaves merging, pushing, and cleanup to the coordinating agent and the user.
-
-When a request starts, Better Orchestrator records the checkout's HEAD and a SHA-256 hash of any staged and unstaged changes, including untracked files Git does not ignore. Read-only workers use the source checkout and writing workers use their assigned worktree. Each task starts with one revision line. The JSON from `status` and `wait` includes the recorded `revision` after service restarts. A task can still run before the first commit or when the revision is unavailable. An untracked nested repository in the checkout, or a directory with the bare layout of one (`HEAD`, `objects`, `refs`), makes the uncommitted changes unavailable, because Better Orchestrator does not run Git with a configuration the worker controls. Earlier request records may omit the field.
-
-The MCP tools include `session_info`, `start_worker`, `list_workers`, `submit_request`, `request_status`, `request_changes`, `review_request`, `wait_for_reply`, `rename_worker`, `cancel_worker`, and `close_worker`. A relative `repository` resolves against the MCP server’s working directory. Pass `repository` and `task` to `start_worker`, with optional `profile`, `runtime`, `role`, `name`, `kind`, `run_label`, `model`, `effort`, and `ask_approvals` fields matching the CLI options. The default runtime is Codex. Pass `worker_id` and `task` to `submit_request`, with optional `model` and `effort` for that turn and subsequent turns. Both tools take an optional `submission_id`. Use `request_id` for request status or wait and `worker_id` for cancellation and closing. A session’s MCP process calls its core directly. The CLI and `mcp --shared` use the shared service’s coordinator socket. Every service has its own TUI socket for user operations. The sockets and the recorded history are private to your OS account.
-
-The CLI and MCP list and status results include `runtime`, requested `model` and `effort`. For OpenCode and Claude Code, `provider` and `effective_model` show the values reported by the runtime when available. For Codex, an empty setting inherits Codex defaults.
-
-Save worker settings under a profile name and preview them before starting a worker. [Named worker profiles](docs/worker-profiles.md)
-
-For OpenCode, `billing_mode` reports `chatgpt_plan`, `api`, or `unknown`. The service checks the OpenAI connection in the worker's OpenCode profile. A single stored OpenAI connection, or an OpenAI API key environment connection on its own, can identify the billing mode. Multiple stored connections or custom OpenAI provider settings leave billing unknown.
-
-An optional trusted local reporter can publish account quota to `opencode-quota.json` in the state directory. Use a regular file owned by the service user with mode `0600`, and replace it atomically when refreshing data. The reporter must verify that each window applies to inference using the exact OpenCode connection whose opaque ID is returned by `opencode --standalone auth list --format json` in the worker's profile. Only matching provider, connection ID, and billing mode entries are used. Keep keys and tokens out of the file. This report shows one five-hour window.
-
-```json
-[
-  {
-    "provider": "openai",
-    "credential_id": "credential_example",
-    "billing_mode": "chatgpt_plan",
-    "reported_at": "2026-11-28T12:00:00Z",
-    "windows": [
-      {"duration_minutes": 300, "remaining_percent": 61, "resets_at": "2026-11-28T15:00:00Z"}
-    ]
-  }
-]
-```
-
-The TUI and CLI refresh OpenCode quota for the verified account even while the worker is idle. The last matching snapshot is marked stale when the report cannot be read, after 15 minutes, or when a window reaches its reset time. API keys supplied through the environment have no account ID in OpenCode's metadata, so their account quota shows as unavailable. Native Codex's plan display has its own data source.
-
-The default state directory is `~/.better-orchestrator`. Set `BETTER_ORCHESTRATOR_STATE_DIR` to use a different directory and give the same setting to the TUI, CLI, and MCP server. An existing directory must be owned by your account with mode `0700`. If Codex is outside your PATH, set `BETTER_ORCHESTRATOR_CODEX` to its absolute executable path in the MCP server’s environment and for the shared service.
-
-The conversation box has a one-line header in its top border: the worker's name and role, the effective model and reasoning effort, a context meter with its estimated percentage, and the elapsed time of the active request, such as `api · writing · sol medium · ▓▓▓░░░ 42% · 0:41`. A meter above the context warning threshold starts with `!` and uses the warning color. When the line does not fit, it drops parts in a fixed order: the elapsed time, the role, the reasoning effort and the model; the meter goes last, first as a percentage without its bar. Press **Ctrl+E** or click the header to replace the conversation with the details: model and reasoning as requested and as reported, billing and quota, the elapsed time, the context meter, and the token counts of the latest model request and over the worker's lifetime. Ctrl+E, Esc or another click on the header returns to the conversation; PgUp and PgDn scroll a long detail view. The CLI and MCP list and status results expose the reported model, reasoning effort, token counts, and estimated context share under `usage`. When Codex supplies plan limits, the TUI header shows the reported windows and when they reset.
-
-The Claude header line comes from `rate_limit_event` messages during Claude Code worker turns on a first-party claude.ai subscription. It shows the windows Claude reported, with their used share, time until reset, and any warning or rejection. The owner’s own Claude sessions are not counted by Better Orchestrator. The display refreshes only when a worker turn reports limits and marks a reading stale after its reset time or after three hours. After a service restart, the line returns when a worker reports limits again.
-
-Press F9 to configure the context warning threshold. The default is 80%, and 0 disables the warning. The TUI stores this preference in `settings.json` at the root of its state directory with permissions `0600`. The preference applies to every session under that state directory.
-
-**Approval trust boundary.** Use this prototype with programs you trust under your local login. MCP and the CLI can request elevated operations and report the outcome. Allow and Deny are TUI actions. A program running as you with access to the TUI socket can send the same decision. Session isolation keeps coordinating agents from addressing each other’s workers through the orchestrator. It is not a boundary against programs running under your login. The service verifies your OS account and does not require a separate identity check when you press Allow.
-
-**Commands that need no approval.** A writing worker reads inside its worktree and uses the sandboxed Git broker to stage and commit on its branch. Codex builds and tests in its own network-free sandbox. OpenCode and Claude Code use the network-free host sandbox for eligible foreground commands. Fallback to the runtime's sandbox after a host sandbox denial requires an approval or a grant, available to writing workers started with `--ask-approvals`. [Commands inside the worktree](docs/worktree-commands.md)
-
-**Allow for this worker.** For a build, test or project script the review also offers a pattern such as `swift test *`. Allowing it lets that worker run matching commands without asking until its request ends; it is never saved. A repository can list such patterns in `.better-orchestrator/trusted-commands`, which the user confirms once per repository and runtime. Neither covers a command that can leave the worktree, and neither adds rights; on OpenCode and Claude Code the granted code can still read your files and reach the network, as after Allow once. [Command grants](docs/worktree-commands.md#command-grants)
-
-Run the checks with `scripts/check.sh`: gofmt, go vet, then the tests, with `./integration` after the other packages. The integration tests take about five minutes, within Go's default timeout of ten. They use scripted model servers on loopback and temporary repositories. The OpenCode and Claude Code live-runtime tests use their installed CLIs on macOS. Set `BETTER_ORCHESTRATOR_TEST_CODEX` to select the Codex executable under test and `BETTER_ORCHESTRATOR_TEST_OPENCODE` for OpenCode.
-
-## Worker supervision
-
-The user opens a terminal in a desktop app and starts the TUI. The app’s agent acts as the **coordinating agent**. It starts workers and sends them requests. The worker list on the left shows their status. Selecting a worker opens its history on the right, with a message input below. Each tool call expands to show its output and result.
-
-The user and the coordinating agent share one conversation per worker. Messages are handled in arrival order. Canceling stops the selected worker’s current work and cancels its queued messages. Its conversation and file changes remain available for follow-up. Closing the TUI leaves workers running. When the user reopens it, they can see current progress and decide any pending approval requests.
-
-## Architecture and rollout
-
-- **Runtime.** A single Go program uses Bubble Tea for the terminal interface. The prototype’s interaction scenarios will become acceptance tests.
-- **Coordinating agent access.** An MCP server provides the primary interface. A CLI exposes the same operations through a shared core.
-- **Worker integration.** Codex uses App Server over stdio, OpenCode uses ACP over stdio, and Claude Code uses `claude --print` with streamed JSON. All three connections carry approval requests and decisions for writing workers. [Codex integration decision](docs/adr/0005-codex-app-server.md) · [OpenCode integration decision](docs/adr/0007-opencode-acp.md)
-- **Sessions.** Each coordinating agent conversation owns a session service hosted in its MCP process. One TUI supervises all running sessions. [Session decision](docs/adr/0006-session-owned-services.md)
-- **Isolation and permissions.** Workers that write files get their own Git worktrees by default. Reviews run read-only. The MCP server and sockets are local to the current user. Only the user can approve elevated permissions, one displayed step at a time.
-- **Rollout.** The current prototype includes Codex, OpenCode, Claude Code, MCP, the CLI, and the TUI. Copilot CLI workers are planned.
-
-See the [glossary](GLOSSARY.md), [decision log](docs/decisions.md), and [architecture decision records](docs/adr/).
-
-## Related projects
-
-The November 27, 2026 documentation review covered [agent-of-empires](https://github.com/agent-of-empires/agent-of-empires), [opentree](https://github.com/axelgar/opentree), and [agent-team](https://github.com/nekocode/agent-team). The review found no documented combination of MCP access for a coordinating agent, worker JSON stream processing, and collapsible tool calls. The opentree documentation is relevant to control sockets and approvals. The [decision log](docs/decisions.md) records the evidence and its limits.
+- [Cheat sheet](docs/cheat-sheet.md) for keys and common commands.
+- [How it works](docs/how-it-works.md) for workers, sessions, and local state.
+- [Coordinating agent guide](docs/coordinating-agent.md) for the CLI and MCP workflow.
+- [Full reference](docs/reference.md) for TUI controls, private sessions, reviews, and permissions.
+- [Screenshot regeneration](docs/screenshots.md) for contributors updating the TUI.
 
 ## License and security
 
-Better Orchestrator is licensed under the [Apache License 2.0](LICENSE). Report security problems privately as described in [SECURITY.md](SECURITY.md).
+Better Orchestrator is licensed under the [Apache License 2.0](LICENSE). Report security issues privately as described in the [security policy](SECURITY.md).
