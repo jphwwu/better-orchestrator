@@ -31,7 +31,7 @@ service when it is running. Use a session ID to open that session in the TUI.`,
 	},
 	"ps": {
 		summary: "Show workers across sessions as a table.",
-		usage:   []string{psUsage},
+		usage:   []string{"ps [--repo PATH]"},
 		description: `Show one row per worker from the shared service and running private sessions.
 The table includes each worker's state and what needs attention. This command
 reads the running sessions and can be used without starting the service.`,
@@ -174,7 +174,7 @@ delivery for its owning conversation.`,
 	},
 	"changes": {
 		summary: "Inspect worktree changes and evidence.",
-		usage:   []string{changesUsage},
+		usage:   []string{"changes REQUEST_ID [--patch]"},
 		description: `Inspect changes, test evidence, and reviews for a finished writing request.
 The JSON result identifies committed, staged, unstaged, and untracked paths
 and shows how evidence matches the current worktree.`,
@@ -186,7 +186,7 @@ and shows how evidence matches the current worktree.`,
 	},
 	"github-pr": {
 		summary: "Inspect a writing worker's pull request.",
-		usage:   []string{githubPRUsage},
+		usage:   []string{"github-pr WORKER_ID [--pr PR] [--refresh]"},
 		description: `Inspect GitHub pull request status for a writing worker, including available
 checks and review findings. The result also shows whether the local HEAD
 matches the observed pull request head.`,
@@ -236,7 +236,7 @@ before submitting a follow-up. This command only writes to the worker.`,
 	},
 	"rename": {
 		summary: "Change a worker's display name or run label.",
-		usage:   []string{renameUsage},
+		usage:   []string{"rename --worker WORKER_ID [--name NAME] [--run LABEL]"},
 		description: `Set the display name, run label, or both for a shared-service worker. Supply
 at least one label option. Omitted labels keep their current values.`,
 		options: `Worker labels
@@ -369,4 +369,6 @@ const correctionRoundsHelp = `Review and correction rounds
 
   To stop the loop, run better-orchestrator cancel WRITER_WORKER_ID. Cancel an
   active reviewer or verifier separately using its own worker ID. Use status
-  or changes with the writing request ID to inspect the recorded stop reason.`
+  or changes with the writing request ID to inspect the recorded stop reason.
+
+  Read more in ` + docsURL + "reference.md#bounded-correction-rounds"

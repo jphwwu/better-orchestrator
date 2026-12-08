@@ -53,7 +53,7 @@ func runHelp(out io.Writer, args []string) (bool, error) {
 	switch {
 	case command == "help" && !isHelpFlag(rest[0]):
 		if len(rest) != 1 {
-			return true, errors.New("usage: better-orchestrator help [COMMAND]")
+			return true, commandUsageError(command)
 		}
 
 		command = rest[0]
@@ -63,11 +63,19 @@ func runHelp(out io.Writer, args []string) (bool, error) {
 
 	page, ok := commandPages[command]
 	if !ok {
-		return true, fmt.Errorf("unknown command %q\n%s", command, helpOverview())
+		return true, unknownCommandError(command)
 	}
 
 	_, err := io.WriteString(out, page.render())
 	return true, err
+}
+
+func commandUsageError(command string) error {
+	return fmt.Errorf("usage: better-orchestrator %s", strings.Join(commandPages[command].usage, " | "))
+}
+
+func unknownCommandError(command string) error {
+	return fmt.Errorf("unknown command %q\n%s", command, helpOverview())
 }
 
 func isHelpFlag(arg string) bool {
@@ -128,8 +136,7 @@ func commandFlagSet(command string) *flag.FlagSet {
 	case "submit":
 		return submitFlags(new(core.SubmitInput))
 	case "wait":
-		flags, _, _ := waitFlags()
-		return flags
+		return waitFlags(new(waitOptions))
 	case "changes":
 		flags, _ := changesFlags()
 		return flags

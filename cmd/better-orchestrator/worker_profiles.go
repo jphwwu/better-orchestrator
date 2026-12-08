@@ -24,7 +24,7 @@ func runStart(ctx context.Context, client workerStarter, args []string) error {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: better-orchestrator " + startUsage)
+		return commandUsageError("start")
 	}
 	if *preview {
 		return printJSON(client.PreviewWorkerStart(ctx, input.Options()))
@@ -128,19 +128,19 @@ func runProfile(ctx context.Context, client *local.Client, args []string) error 
 		return printJSON(client.ListWorkerProfiles(ctx))
 	}
 	if len(args) < 2 {
-		return errors.New("usage: better-orchestrator profile list | show NAME | save NAME [settings] | edit NAME [settings] | remove NAME")
+		return commandUsageError("profile")
 	}
 
 	command, name := args[0], args[1]
 	switch command {
 	case "show":
 		if len(args) != 2 {
-			return errors.New("usage: better-orchestrator profile show NAME")
+			return commandUsageError("profile")
 		}
 		return printJSON(client.WorkerProfile(ctx, name))
 	case "remove":
 		if len(args) != 2 {
-			return errors.New("usage: better-orchestrator profile remove NAME")
+			return commandUsageError("profile")
 		}
 		return printJSON(client.RemoveWorkerProfile(ctx, name))
 	case "save", "edit":
@@ -150,7 +150,7 @@ func runProfile(ctx context.Context, client *local.Client, args []string) error 
 			return err
 		}
 		if flags.NArg() != 0 {
-			return errors.New("usage: better-orchestrator profile " + command + " NAME [--runtime RUNTIME] [--role ROLE] [--kind KIND] [--model MODEL] [--effort LEVEL]")
+			return commandUsageError("profile")
 		}
 		if command == "save" {
 			return printJSON(client.SaveWorkerProfile(ctx, input))
@@ -158,7 +158,7 @@ func runProfile(ctx context.Context, client *local.Client, args []string) error 
 
 		return printJSON(client.EditWorkerProfile(ctx, input))
 	default:
-		return errors.New("usage: better-orchestrator profile list | show NAME | save NAME [settings] | edit NAME [settings] | remove NAME")
+		return commandUsageError("profile")
 	}
 }
 

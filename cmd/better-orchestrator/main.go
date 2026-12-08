@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -19,20 +18,6 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/mcptools"
 	"github.com/jphwwu/better-orchestrator/internal/tui"
 )
-
-const reviewerUsage = " [--reviewer RUNTIME[,model=NAME][,effort=LEVEL][,focus=FOCUS]]... [--reviewer-runtime RUNTIME] [--reviewer-model NAME] [--reviewer-effort LEVEL] [--verify-findings [--verifier RUNTIME[,model=NAME][,effort=LEVEL]]] [--correction-rounds N]"
-
-const startUsage = "start --repo PATH --task TEXT [--profile NAME] [--name NAME] [--kind KIND] [--run LABEL] [--role read-only|writing] [--runtime codex|opencode|claude-code] [--model NAME] [--effort LEVEL] [--ask-approvals] [--submission-id ID]" + reviewerUsage
-
-const submitUsage = "submit --worker WORKER_ID --task TEXT [--model NAME] [--effort LEVEL] [--submission-id ID]" + reviewerUsage
-
-const renameUsage = "rename --worker WORKER_ID [--name NAME] [--run LABEL]"
-
-const reviewUsage = "review REQUEST_ID" + reviewerUsage
-
-const waitUsage = "wait REQUEST_ID [--reply] | wait --any"
-
-const changesUsage = "changes REQUEST_ID [--patch]"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -62,7 +47,7 @@ func run(ctx context.Context, args []string) error {
 	command, args := args[0], args[1:]
 	if command == "serve" {
 		if len(args) != 0 {
-			return errors.New("usage: better-orchestrator serve")
+			return commandUsageError(command)
 		}
 		return local.Serve(ctx, codexBinary())
 	}
@@ -74,12 +59,12 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		if flags.NArg() != 0 {
-			return errors.New("usage: better-orchestrator tui [--session ID] [--repo PATH]")
+			return commandUsageError(command)
 		}
 		return tui.Run(ctx, *session, *repository)
 	case "sessions":
 		if len(args) != 0 {
-			return errors.New("usage: better-orchestrator sessions")
+			return commandUsageError(command)
 		}
 		sessions, err := local.Sessions()
 		return printJSON(struct {
@@ -93,9 +78,11 @@ func run(ctx context.Context, args []string) error {
 		return runMCP(ctx, args)
 	case "wait":
 		return runWait(ctx, args)
+	case "changes":
+		return runChanges(ctx, args)
 	case "hook":
 		if len(args) != 1 || args[0] != "claude" {
-			return errors.New("usage: better-orchestrator hook claude")
+			return commandUsageError(command)
 		}
 
 		if err := local.RecordClaudeHook(os.Stdin); err != nil {
@@ -106,16 +93,14 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	if _, ok := commandPages[command]; !ok {
-		return fmt.Errorf("unknown command %q\n%s", command, helpOverview())
+		return unknownCommandError(command)
 	}
 
-	client, err := local.CoordinatorClient()
+	client, err := sharedClient(ctx)
 	if err != nil {
 		return err
 	}
-	if err := client.EnsureSharedService(ctx); err != nil {
-		return err
-	}
+
 	switch command {
 	case "start":
 		return runStart(ctx, client, args)
@@ -128,13 +113,13 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		if flags.NArg() != 0 || input.WorkerID == "" || input.Task == "" {
-			return errors.New("usage: better-orchestrator " + submitUsage)
+			return commandUsageError(command)
 		}
 
 		return printJSON(client.Submit(ctx, input))
 	case "list":
 		if len(args) != 0 {
-			return errors.New("usage: better-orchestrator list")
+			return commandUsageError(command)
 		}
 		return printJSON(client.List(ctx))
 	case "rename":
@@ -144,52 +129,38 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		if flags.NArg() != 0 || input.WorkerID == "" || (input.Name == nil && input.RunLabel == nil) {
-			return errors.New("usage: better-orchestrator " + renameUsage)
+			return commandUsageError(command)
 		}
 
 		return printJSON(client.RenameWorker(ctx, input))
 	case "claim":
 		if len(args) != 1 || args[0] == "" {
-			return errors.New("usage: better-orchestrator claim WORKER_ID")
+			return commandUsageError(command)
 		}
 		return printJSON(client.ClaimWorker(ctx, args[0]))
 	case "close":
 		if len(args) != 1 || args[0] == "" {
-			return errors.New("usage: better-orchestrator close WORKER_ID")
+			return commandUsageError(command)
 		}
 		return printJSON(struct{}{}, client.CloseWorker(ctx, args[0]))
 	case "cancel":
 		if len(args) != 1 {
-			return errors.New("usage: better-orchestrator cancel WORKER_ID")
+			return commandUsageError(command)
 		}
 
 		return printJSON(client.Cancel(ctx, args[0]))
-	case "changes":
-		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-			return errors.New("usage: better-orchestrator " + changesUsage)
-		}
-
-		flags, patch := changesFlags()
-		if err := flags.Parse(args[1:]); err != nil {
-			return err
-		}
-		if flags.NArg() != 0 {
-			return errors.New("usage: better-orchestrator " + changesUsage)
-		}
-
-		return printJSON(client.InspectRequestChanges(ctx, args[0], *patch))
 	case "review":
 		var input core.ReviewRequestInput
 		flags := reviewFlags(&input.Reviewer)
 		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-			return errors.New("usage: better-orchestrator " + reviewUsage)
+			return commandUsageError(command)
 		}
 		input.RequestID = args[0]
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 || (input.Reviewer.Runtime == "" && len(input.Reviewer.Reviewers) == 0) {
-			return errors.New("usage: better-orchestrator " + reviewUsage)
+			return commandUsageError(command)
 		}
 
 		return printJSON(client.StartIndependentReview(ctx, input))
@@ -199,23 +170,30 @@ func run(ctx context.Context, args []string) error {
 		return runGitHubFeedback(ctx, client, args)
 	case "status":
 		if len(args) != 1 {
-			return errors.New("usage: better-orchestrator status REQUEST_ID")
+			return commandUsageError(command)
 		}
 		return printJSON(client.Status(ctx, args[0]))
-	default:
-		return fmt.Errorf("unknown command %q", command)
 	}
+
+	return fmt.Errorf("missing handler for documented command %q", command)
+}
+
+func sharedClient(ctx context.Context) (*local.Client, error) {
+	client, err := local.CoordinatorClient()
+	if err != nil {
+		return nil, err
+	}
+	if err := client.EnsureSharedService(ctx); err != nil {
+		return nil, err
+	}
+
+	return client, nil
 }
 
 func runWait(ctx context.Context, args []string) error {
-	requestID, flagArgs := splitWaitRequest(args)
-	flags, waitAny, replyOnly := waitFlags()
-	if err := flags.Parse(flagArgs); err != nil {
+	requestID, options, err := parseWaitArgs(args)
+	if err != nil {
 		return err
-	}
-
-	if flags.NArg() != 0 || (*waitAny && (requestID != "" || *replyOnly)) || (!*waitAny && requestID == "") {
-		return errors.New("usage: better-orchestrator " + waitUsage)
 	}
 
 	client, err := local.CoordinatorClient()
@@ -223,7 +201,7 @@ func runWait(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if *waitAny {
+	if options.anyResult {
 		results, err := client.WaitAny(ctx)
 		if err != nil {
 			return err
@@ -244,7 +222,7 @@ func runWait(ctx context.Context, args []string) error {
 	}
 
 	result, err := client.Wait(ctx, requestID)
-	if !*replyOnly {
+	if !options.replyOnly {
 		return printJSON(result, err)
 	}
 	if err != nil {
@@ -263,6 +241,26 @@ func runWait(ctx context.Context, args []string) error {
 	return err
 }
 
+type waitOptions struct {
+	anyResult bool
+	replyOnly bool
+}
+
+func parseWaitArgs(args []string) (string, waitOptions, error) {
+	requestID, flagArgs := splitWaitRequest(args)
+	var options waitOptions
+	flags := waitFlags(&options)
+	if err := flags.Parse(flagArgs); err != nil || flags.NArg() != 0 {
+		return "", waitOptions{}, commandUsageError("wait")
+	}
+
+	if options.anyResult && (requestID != "" || options.replyOnly) || !options.anyResult && requestID == "" {
+		return "", waitOptions{}, commandUsageError("wait")
+	}
+
+	return requestID, options, nil
+}
+
 func splitWaitRequest(args []string) (string, []string) {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return "", args
@@ -271,15 +269,44 @@ func splitWaitRequest(args []string) (string, []string) {
 	return args[0], args[1:]
 }
 
-func waitFlags() (*flag.FlagSet, *bool, *bool) {
+func waitFlags(options *waitOptions) *flag.FlagSet {
 	flags := flag.NewFlagSet("wait", flag.ContinueOnError)
-	anyResult := flags.Bool("any", false, "wait for any undelivered results")
-	replyOnly := flags.Bool("reply", false, "print only the reply for one request")
-	return flags, anyResult, replyOnly
+	flags.SetOutput(io.Discard)
+	flags.BoolVar(&options.anyResult, "any", false, "wait for any undelivered results")
+	flags.BoolVar(&options.replyOnly, "reply", false, "print only the reply for one request")
+	return flags
+}
+
+func runChanges(ctx context.Context, args []string) error {
+	requestID, patch, err := parseChangesArgs(args)
+	if err != nil {
+		return err
+	}
+
+	client, err := sharedClient(ctx)
+	if err != nil {
+		return err
+	}
+
+	return printJSON(client.InspectRequestChanges(ctx, requestID, patch))
+}
+
+func parseChangesArgs(args []string) (string, bool, error) {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return "", false, commandUsageError("changes")
+	}
+
+	flags, patch := changesFlags()
+	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
+		return "", false, commandUsageError("changes")
+	}
+
+	return args[0], *patch, nil
 }
 
 func changesFlags() (*flag.FlagSet, *bool) {
 	flags := flag.NewFlagSet("changes", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
 	patch := flags.Bool("patch", false, "include bounded patches")
 	return flags, patch
 }
@@ -290,15 +317,12 @@ func runMCP(ctx context.Context, args []string) error {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: better-orchestrator mcp [--shared | --session ID] [--name LABEL]")
+		return commandUsageError("mcp")
 	}
 
 	if *shared {
-		client, err := local.CoordinatorClient()
+		client, err := sharedClient(ctx)
 		if err != nil {
-			return err
-		}
-		if err := client.EnsureSharedService(ctx); err != nil {
 			return err
 		}
 		info := local.SessionInfo{ID: local.SharedSessionID, Label: "shared", Shared: true}

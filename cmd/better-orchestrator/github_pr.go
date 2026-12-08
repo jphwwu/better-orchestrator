@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"strings"
 
@@ -10,12 +9,9 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
-const githubPRUsage = "github-pr WORKER_ID [--pr PR] [--refresh]"
-const githubFeedbackUsage = "github-feedback WORKER_ID --pr OWNER/REPO#NUMBER --head SHA --finding ID [--finding ID ...]"
-
 func runGitHubPR(ctx context.Context, client *local.Client, args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return errors.New("usage: better-orchestrator " + githubPRUsage)
+		return commandUsageError("github-pr")
 	}
 
 	input := core.GitHubPRInput{WorkerID: args[0]}
@@ -24,7 +20,7 @@ func runGitHubPR(ctx context.Context, client *local.Client, args []string) error
 		return err
 	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: better-orchestrator " + githubPRUsage)
+		return commandUsageError("github-pr")
 	}
 
 	return printJSON(client.InspectGitHubPR(ctx, input))
@@ -32,7 +28,7 @@ func runGitHubPR(ctx context.Context, client *local.Client, args []string) error
 
 func runGitHubFeedback(ctx context.Context, client *local.Client, args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return errors.New("usage: better-orchestrator " + githubFeedbackUsage)
+		return commandUsageError("github-feedback")
 	}
 
 	input := core.GitHubFeedbackInput{WorkerID: args[0]}
@@ -41,7 +37,7 @@ func runGitHubFeedback(ctx context.Context, client *local.Client, args []string)
 		return err
 	}
 	if flags.NArg() != 0 || input.PR == "" || input.Head == "" || len(input.FindingIDs) == 0 {
-		return errors.New("usage: better-orchestrator " + githubFeedbackUsage)
+		return commandUsageError("github-feedback")
 	}
 
 	return printJSON(client.SubmitGitHubFeedback(ctx, input))
