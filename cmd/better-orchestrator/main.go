@@ -79,6 +79,9 @@ func run(ctx context.Context, args []string) error {
 		// ps reads the sessions' TUI sockets only, so it must not reach the
 		// coordinator client below, which starts the shared service.
 		return runPS(ctx, args, os.Stdout, time.Now)
+	case "models":
+		// models talks to OpenCode itself, so like ps it starts no service.
+		return runModels(ctx, args, os.Stdout, openCodeCatalog{})
 	case "mcp":
 		return runMCP(ctx, args)
 	case "wait":

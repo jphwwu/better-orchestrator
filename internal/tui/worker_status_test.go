@@ -124,6 +124,34 @@ func exampleWorkerUsage() *core.WorkerUsage {
 	}
 }
 
+func TestOpenCodeWorkerShowsTheReasoningEffortOpenCodeConfirmed(t *testing.T) {
+	m := testModel(100, 24)
+	worker := &m.data.Workers[0]
+	worker.Runtime, worker.Provider, worker.EffectiveModel = core.RuntimeOpenCode, "github-copilot", "gpt-5.6-luna"
+	worker.Model, worker.Effort = "github-copilot/gpt-5.6-luna", "high"
+	worker.Usage = &core.WorkerUsage{
+		RequestedModel: "github-copilot/gpt-5.6-luna", EffectiveModel: "github-copilot/gpt-5.6-luna",
+		VerifiedModel: "github-copilot/gpt-5.6-luna", EffectiveEffort: "medium",
+	}
+
+	text := strings.Join(screen(shortcut(m, tea.KeyCtrlE)), "\n")
+	for _, want := range []string{"OpenCode · github-copilot · gpt-5.6-luna", "Reasoning medium"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("worker status lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "→") {
+		t.Errorf("a confirmed model shows as a reroute:\n%s", text)
+	}
+
+	// Without a confirmed effort the requested one is not shown as applied.
+	worker.Usage = nil
+	text = strings.Join(screen(shortcut(m, tea.KeyCtrlE)), "\n")
+	if strings.Contains(text, "Reasoning") {
+		t.Errorf("an unconfirmed effort is shown as applied:\n%s", text)
+	}
+}
+
 func TestOpenCodeAccountQuotaFollowsWorkerSelectionOnNarrowTerminals(t *testing.T) {
 	now := time.Now()
 	reset := now.Add(2 * time.Hour)

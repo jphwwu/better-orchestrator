@@ -132,6 +132,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	}
 	err = errors.Join(err, s.quarantineNestedRepositories(run, request))
 	err = s.discardRejectedModelChange(run, change.pending, err)
+	session, err = s.endRejectedStart(run, request, session, err)
 
 	s.expireApprovals(request)
 	if errors.Is(err, worker.ErrInterrupted) {

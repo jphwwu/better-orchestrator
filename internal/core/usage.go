@@ -34,6 +34,10 @@ func (s *Service) recordWorkerUsage(run *workerRun, update codex.UsageUpdate) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.recordWorkerUsageLocked(run, update)
+}
+
+func (s *Service) recordWorkerUsageLocked(run *workerRun, update codex.UsageUpdate) {
 	var usage WorkerUsage
 	current := run.worker.Usage
 	if current != nil {
