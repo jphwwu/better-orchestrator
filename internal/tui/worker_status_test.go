@@ -201,3 +201,16 @@ func TestOpenCodeAccountQuotaFollowsWorkerSelectionOnNarrowTerminals(t *testing.
 		t.Fatalf("missing data was not disclosed:\n%s", text)
 	}
 }
+
+func TestWorkerStatusShowsCopilotBillingPath(t *testing.T) {
+	m := testModel(36, 24)
+	copilot := &m.data.Workers[0]
+	copilot.Runtime, copilot.Provider, copilot.EffectiveModel = core.RuntimeOpenCode, "github-copilot", "gpt-5"
+	copilot.BillingMode = "copilot_ai_credits"
+
+	m = shortcut(m, tea.KeyCtrlE)
+	text := strings.Join(screen(m), "\n")
+	if !strings.Contains(text, "Copilot AI credits") || strings.Contains(text, "% left") {
+		t.Fatalf("copilot billing path missing or quota invented:\n%s", text)
+	}
+}

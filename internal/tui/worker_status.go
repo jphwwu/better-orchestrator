@@ -79,6 +79,8 @@ func (m model) workerDetailLines(width int) []string {
 			billing = "Billing ChatGPT plan"
 		case opencode.BillingAPI:
 			billing = "Billing API"
+		case opencode.BillingCopilot:
+			billing = "Billing Copilot AI credits"
 		}
 
 		lines = append(lines, statusLines(billing, width, s.muted)...)

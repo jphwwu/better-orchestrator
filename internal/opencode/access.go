@@ -18,6 +18,7 @@ const (
 	BillingUnknown = worker.BillingUnknown
 	BillingChatGPT = worker.BillingChatGPT
 	BillingAPI     = worker.BillingAPI
+	BillingCopilot = worker.BillingCopilot
 )
 
 // Access describes the verified provider account a session uses.
@@ -42,8 +43,8 @@ func (s *Session) AccessForPrompt(ctx context.Context) Access {
 
 func providerAccess(ctx context.Context, process *exec.Cmd, provider string) Access {
 	const lookupTimeout = 2 * time.Second
-	unknown := Access{BillingMode: BillingUnknown}
-	if provider != "openai" {
+	unknown := unknownAccess()
+	if _, known := accessResolvers[provider]; !known {
 		return unknown
 	}
 
@@ -65,7 +66,7 @@ func providerAccess(ctx context.Context, process *exec.Cmd, provider string) Acc
 		}
 	}
 
-	access := openAIAccess(connections)
+	access := connectionAccess(provider, connections)
 	if access == unknown || hasProviderOverride(ctx, process, provider) {
 		return unknown
 	}
@@ -77,15 +78,59 @@ type authConnection struct {
 	Type, Method, Name, ID string
 }
 
+const (
+	providerOpenAI  = "openai"
+	providerCopilot = "github-copilot"
+
+	connectionCredential = "credential"
+	connectionEnv        = "env"
+	methodOAuth          = "oauth"
+	methodKey            = "key"
+)
+
+// accessResolvers lists the providers whose billing path is known and how to
+// read it from their auth entries. Every other provider is unknown.
+var accessResolvers = map[string]func([]authConnection) Access{
+	providerOpenAI:  openAIAccess,
+	providerCopilot: copilotAccess,
+}
+
+func unknownAccess() Access {
+	return Access{BillingMode: BillingUnknown}
+}
+
+func connectionAccess(provider string, connections []authConnection) Access {
+	if resolve, known := accessResolvers[provider]; known {
+		return resolve(connections)
+	}
+
+	return unknownAccess()
+}
+
+// copilotAccess reports Copilot AI credits for exactly one stored OAuth
+// sign-in. Several accounts, a key or environment variables leave the billing
+// path unknown. It sets no CredentialID, so no quota report is looked up:
+// GitHub documents no source for the remaining AI credits.
+func copilotAccess(connections []authConnection) Access {
+	if len(connections) == 1 {
+		connection := connections[0]
+		if connection.Type == connectionCredential && connection.Method == methodOAuth && connection.ID != "" {
+			return Access{BillingMode: BillingCopilot}
+		}
+	}
+
+	return unknownAccess()
+}
+
 func openAIAccess(connections []authConnection) Access {
-	unknown := Access{BillingMode: BillingUnknown}
+	unknown := unknownAccess()
 	var stored []authConnection
 	var environment []authConnection
 	for _, connection := range connections {
 		switch connection.Type {
-		case "credential":
+		case connectionCredential:
 			stored = append(stored, connection)
-		case "env":
+		case connectionEnv:
 			environment = append(environment, connection)
 		default:
 			return unknown
@@ -98,9 +143,9 @@ func openAIAccess(connections []authConnection) Access {
 		return unknown
 	case len(stored) == 1 && stored[0].ID != "":
 		switch stored[0].Method {
-		case "oauth":
+		case methodOAuth:
 			return Access{BillingMode: BillingChatGPT, CredentialID: stored[0].ID}
-		case "key":
+		case methodKey:
 			return Access{BillingMode: BillingAPI, CredentialID: stored[0].ID}
 		}
 	case len(stored) == 0 && len(environment) == 1 && environment[0].Name == "OPENAI_API_KEY":
