@@ -105,10 +105,7 @@ func (s *Service) readPathRules(repository string) (readPathRules, error) {
 	}
 
 	rules := readPathRules{home: home}
-	for _, dir := range []string{s.stateDir, s.workerProfilesDirectory} {
-		if dir == "" {
-			continue
-		}
+	for _, dir := range s.stateDirectories() {
 		rules.state = append(rules.state, resolvedIfPossible(dir))
 	}
 	for _, dir := range []string{os.TempDir(), "/tmp"} {
@@ -122,6 +119,23 @@ func (s *Service) readPathRules(repository string) (readPathRules, error) {
 		}
 	}
 	return rules, nil
+}
+
+// stateDirectories are the service's state directories as absolute paths:
+// the session's, with the writing workers' worktrees, and the user state
+// root, which holds every session's. Read paths must stay clear of them,
+// and the worker profiles deny reading them (sandbox.SecretStores).
+func (s *Service) stateDirectories() []string {
+	var directories []string
+	for _, dir := range []string{s.stateDir, s.workerProfilesDirectory} {
+		if dir == "" {
+			continue
+		}
+		if absolute, err := filepath.Abs(dir); err == nil && !slices.Contains(directories, absolute) {
+			directories = append(directories, absolute)
+		}
+	}
+	return directories
 }
 
 func resolvedIfPossible(path string) string {

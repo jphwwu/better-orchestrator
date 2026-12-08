@@ -64,7 +64,11 @@ A named set of user-local defaults for starting a **Worker**, covering the runti
 
 **Read path**
 
-A directory outside the worker's repository that the worker may read but never write, named at start (`--read-path`, MCP read_paths) or by its profile. The service resolves it to an absolute directory without links and refuses the home directory and its parents, dot directories under home, `~/Library/Keychains`, its own state and runtime directories, directories that contain the repository, and directories with a link leading out of them. Codex workers read every file anyway, so read paths add nothing for them. [Let a worker read outside its repository](docs/coordinating-agent.md#let-a-worker-read-outside-its-repository)
+A directory outside the worker's repository that the worker may read but never write, named at start (`--read-path`, MCP read_paths) or by its profile. The service resolves it to an absolute directory without links and refuses the home directory and its parents, dot directories under home, `~/Library/Keychains`, its own state and runtime directories, directories that contain the repository, and directories with a link leading out of them. For OpenCode and Claude Code workers the operating system also denies reads in the **secret stores**, also through a link in a read path. Codex workers read every file anyway, so read paths add nothing for them. [Let a worker read outside its repository](docs/coordinating-agent.md#let-a-worker-read-outside-its-repository)
+
+**Secret store**
+
+A file or directory whose contents no OpenCode or Claude Code worker may read, denied by the operating system sandbox: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.docker`, `~/.kube`, `~/.netrc`, `~/.git-credentials`, `~/Library/Keychains` (readable for Claude Code, which signs in through it), whatever a link inside one of them leads to, and the service's state directories, apart from the worker's own worktree, Git directories and diff snapshot. Codex workers are not limited. [Secret stores stay unreadable](docs/coordinating-agent.md#secret-stores-stay-unreadable)
 
 **Worker agent**
 

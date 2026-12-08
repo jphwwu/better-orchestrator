@@ -28,8 +28,8 @@ type ModelInfo struct {
 // a worker's are checked at start: it opens an ACP session in the read-only
 // sandbox and selects them over ACP. It sends no prompt, deletes the session
 // and removes the runtime directory before it returns.
-func (Backend) ValidateModel(ctx context.Context, repository string, settings worker.ModelSettings) error {
-	_, err := inspectModel(ctx, repository, settings)
+func (Backend) ValidateModel(ctx context.Context, repository string, stateDirectories []string, settings worker.ModelSettings) error {
+	_, err := inspectModel(ctx, repository, stateDirectories, settings)
 	return err
 }
 
@@ -38,7 +38,7 @@ func (Backend) ValidateModel(ctx context.Context, repository string, settings wo
 // repository: the session opens in an empty scratch folder, which is also
 // what a reviewer's check uses, because OpenCode's project configuration is
 // off for workers anyway. It sends no prompt and leaves no session behind.
-func CheckModel(ctx context.Context, model string) (ModelInfo, error) {
+func CheckModel(ctx context.Context, model string, stateDirectories []string) (ModelInfo, error) {
 	if err := ValidateModelName(model); err != nil {
 		return ModelInfo{}, err
 	}
@@ -52,7 +52,7 @@ func CheckModel(ctx context.Context, model string) (ModelInfo, error) {
 	}
 	defer cleanup()
 
-	return inspectModel(ctx, scratch, worker.ModelSettings{Model: model})
+	return inspectModel(ctx, scratch, stateDirectories, worker.ModelSettings{Model: model})
 }
 
 // ValidateModelName checks that model has the provider/model shape OpenCode
@@ -66,8 +66,8 @@ func ValidateModelName(model string) error {
 	return nil
 }
 
-func inspectModel(ctx context.Context, repository string, settings worker.ModelSettings) (ModelInfo, error) {
-	policy := WorkerPolicy{Checkout: repository}
+func inspectModel(ctx context.Context, repository string, stateDirectories []string, settings worker.ModelSettings) (ModelInfo, error) {
+	policy := WorkerPolicy{Checkout: repository, StateDirectories: stateDirectories}
 	session, launch, err := launchSandboxed(ctx, ctx, policy, settings.Model, settings.Effort)
 	if err != nil {
 		return ModelInfo{}, err
@@ -118,7 +118,7 @@ func describeSettings(settings worker.ModelSettings) string {
 // in OpenCode's order. It runs `opencode models` in the read-only worker
 // sandbox with the credentials a worker would use, so the list is what a
 // worker can pick from. With a provider it keeps only that provider's models.
-func ListModels(ctx context.Context, provider string) ([]string, error) {
+func ListModels(ctx context.Context, provider string, stateDirectories []string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
 	defer cancel()
 
@@ -128,7 +128,7 @@ func ListModels(ctx context.Context, provider string) ([]string, error) {
 	}
 	defer cleanup()
 
-	launch, err := sandboxedCommand(ctx, ctx, WorkerPolicy{Checkout: scratch}, "", "")
+	launch, err := sandboxedCommand(ctx, ctx, WorkerPolicy{Checkout: scratch, StateDirectories: stateDirectories}, "", "")
 	if err != nil {
 		return nil, err
 	}

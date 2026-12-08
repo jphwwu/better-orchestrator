@@ -1,7 +1,9 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,69 +21,163 @@ var homeSecretStores = []string{
 
 const keychainsStore = "Library/Keychains"
 
+// maxSecretStoreEntries bounds the entries SecretStores looks at in one
+// store for links that lead out of it. A test lowers it.
+var maxSecretStoreEntries = 100_000
+
 // SecretStore is a file or directory whose contents no OpenCode or Claude
 // Code worker may read.
 type SecretStore struct {
 	// Path is the store as Seatbelt matches it (canonicalPath).
 	Path string
-	// Keychains marks ~/Library/Keychains. Claude Code signs in through the
-	// Keychain, so its profile leaves this store readable.
-	Keychains bool
+	// File marks a store that is a single file, which a literal rule
+	// matches; a directory store is matched with everything below it.
+	File bool
+	// State marks one of the service's state directories, the only kind of
+	// store a worker's own directories may lie in (SecretStoreRules).
+	State bool
 }
+
+// Keychains says whether SecretStores lists ~/Library/Keychains.
+type Keychains bool
+
+const (
+	// DenyKeychains lists the Keychains, for OpenCode.
+	DenyKeychains Keychains = true
+	// ReadKeychains leaves them out for Claude Code, which signs in through
+	// the Keychain.
+	ReadKeychains Keychains = false
+)
 
 // SecretStores returns the stores no OpenCode or Claude Code worker may
 // read: the user's secret stores in the home directory and Better
 // Orchestrator's state directories, which hold every worker's state and the
-// writing workers' worktrees. A worker's own worktree and diff snapshot lie
-// in a state directory; SecretStoreRules opens them again.
+// writing workers' worktrees.
 //
 // Each path is canonical, because Seatbelt checks the path a file is opened
 // by after resolving links, firmlinks and case. A link to a store, in the
-// worker's checkout or in a read path, is therefore denied as well.
-func SecretStores(stateDirectories []string) ([]SecretStore, error) {
+// worker's checkout or in a read path, is therefore denied as well. The
+// reverse needs the targets: a link inside a store, such as
+// ~/.ssh/id_ed25519 that a dotfile manager points at ~/dotfiles/ssh, opens
+// a file outside it. SecretStores walks each home store without following
+// links and lists the target of every link it finds, and the directories it
+// leads to are walked in turn. The state directories are not walked: links
+// in a worktree are the worker's own business.
+func SecretStores(stateDirectories []string, keychains Keychains) ([]SecretStore, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("find the home directory for the secret stores: %w", err)
 	}
 
-	var stores []SecretStore
-	add := func(path string, keychains bool) error {
-		canonical, err := canonicalPath(path)
-		if err != nil {
-			return fmt.Errorf("resolve the secret store %s: %w", path, err)
-		}
-		if !ExpressiblePath(canonical) {
-			return fmt.Errorf("the secret store %s contains characters the sandbox rules cannot express", canonical)
-		}
-		stores = append(stores, SecretStore{Path: canonical, Keychains: keychains})
-		return nil
-	}
+	list := &storeList{seen: map[string]bool{}}
+	var directories []string
 	for _, name := range homeSecretStores {
-		if err := add(filepath.Join(home, name), name == keychainsStore); err != nil {
+		if name == keychainsStore && keychains == ReadKeychains {
+			continue
+		}
+		store, err := list.add(filepath.Join(home, name), false)
+		if err != nil {
 			return nil, err
 		}
+		if store != nil && !store.File {
+			directories = append(directories, store.Path)
+		}
 	}
+	for len(directories) != 0 {
+		linked, err := list.linkTargets(directories[0])
+		if err != nil {
+			return nil, err
+		}
+		directories = append(directories[1:], linked...)
+	}
+
 	for _, state := range stateDirectories {
 		if state == "" {
 			continue
 		}
-		if err := add(state, false); err != nil {
+		if _, err := list.add(state, true); err != nil {
 			return nil, err
 		}
 	}
-	return stores, nil
+	return list.stores, nil
 }
 
-// SecretStoreRules returns SBPL rules that deny reading the stores, and then
-// allow reading each readable directory that lies in one: a worker's own
-// worktree, its diff snapshot or its Git directories in a state directory.
+type storeList struct {
+	stores []SecretStore
+	seen   map[string]bool
+}
+
+// add lists path in its canonical form, unless it is listed already, and
+// returns the new store or nil.
+func (l *storeList) add(path string, state bool) (*SecretStore, error) {
+	canonical, err := canonicalPath(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve the secret store %s: %w", path, err)
+	}
+	if !ExpressiblePath(canonical) {
+		return nil, fmt.Errorf("the secret store %s contains characters the sandbox rules cannot express", canonical)
+	}
+	if l.seen[canonical] {
+		return nil, nil
+	}
+	l.seen[canonical] = true
+
+	info, err := os.Stat(canonical)
+	l.stores = append(l.stores, SecretStore{Path: canonical, File: err == nil && !info.IsDir(), State: state})
+	return &l.stores[len(l.stores)-1], nil
+}
+
+// linkTargets lists the target of every link in directory that leads out
+// of it and returns the targets that are directories.
+func (l *storeList) linkTargets(directory string) ([]string, error) {
+	var linked []string
+	entries := 0
+	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			// An unreadable entry cannot be followed by a worker either.
+			return nil
+		}
+		if entries++; entries > maxSecretStoreEntries {
+			return fmt.Errorf("the secret store %s has more than %d entries to check for links that lead out of it", directory, maxSecretStoreEntries)
+		}
+		if entry.Type()&fs.ModeSymlink == 0 {
+			return nil
+		}
+		target, err := canonicalPath(path)
+		if err != nil || target == directory || strings.HasPrefix(target, directory+"/") {
+			return nil
+		}
+		store, err := l.add(target, false)
+		if err != nil {
+			return err
+		}
+		if store != nil && !store.File {
+			linked = append(linked, store.Path)
+		}
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return linked, nil
+	}
+	return linked, err
+}
+
+// SecretStoreRules returns SBPL rules that deny reading the stores.
+//
+// A worker's own directories lie in a state directory: its worktree, a
+// reviewer's checkout, its diff snapshot. Each readable directory in a state
+// store is allowed again after the state denials. The denials of the other
+// stores, home stores and link targets alike, come last and win over every
+// readable directory, so a worktree or read path that a link in ~/.ssh
+// points into stays unreadable where the link leads; the store wins.
 // Seatbelt applies the last matching rule, so the rules belong after every
-// rule that allows reading and before the denials that must win over the
-// readable directories.
+// rule that allows reading.
 func SecretStoreRules(stores []SecretStore, readable []string) (string, error) {
 	var rules strings.Builder
 	for _, store := range stores {
-		rules.WriteString("(deny file-read-data (subpath " + strconv.Quote(store.Path) + "))\n")
+		if store.State {
+			rules.WriteString(denyRead(store))
+		}
 	}
 
 	for _, directory := range readable {
@@ -96,13 +192,48 @@ func SecretStoreRules(stores []SecretStore, readable []string) (string, error) {
 			return "", fmt.Errorf("the readable directory %s contains characters the sandbox rules cannot express", canonical)
 		}
 		for _, store := range stores {
-			if canonical != store.Path && strings.HasPrefix(canonical, store.Path+"/") {
+			if store.State && strings.HasPrefix(canonical, store.Path+"/") {
 				rules.WriteString("(allow file-read-data (subpath " + strconv.Quote(canonical) + "))\n")
 				break
 			}
 		}
 	}
+
+	for _, store := range stores {
+		if !store.State {
+			rules.WriteString(denyRead(store))
+		}
+	}
 	return rules.String(), nil
+}
+
+func denyRead(store SecretStore) string {
+	filter := "subpath"
+	if store.File {
+		filter = "literal"
+	}
+	return "(deny file-read-data (" + filter + " " + strconv.Quote(store.Path) + "))\n"
+}
+
+// WorkerReads describes what an OpenCode or Claude Code worker reads, for
+// WorkerSecretRules.
+type WorkerReads struct {
+	// StateDirectories are the service's state directories.
+	StateDirectories []string
+	// Readable are the worker's own directories: its checkout, runtime
+	// directory, Git directories and read directories.
+	Readable []string
+	// Keychains is DenyKeychains or ReadKeychains.
+	Keychains Keychains
+}
+
+// WorkerSecretRules returns the secret store rules of a worker's profile.
+func WorkerSecretRules(reads WorkerReads) (string, error) {
+	stores, err := SecretStores(reads.StateDirectories, reads.Keychains)
+	if err != nil {
+		return "", err
+	}
+	return SecretStoreRules(stores, reads.Readable)
 }
 
 // canonicalPath returns the absolute path as Seatbelt matches it: links and
@@ -115,7 +246,7 @@ func canonicalPath(path string) (string, error) {
 	}
 	var missing []string
 	for current := filepath.Clean(path); ; current = filepath.Dir(current) {
-		if resolved, err := filesystemPath(current); err == nil {
+		if resolved, err := kernelPath(current); err == nil {
 			return filepath.Join(append([]string{resolved}, missing...)...), nil
 		} else if current == "/" {
 			return "", err

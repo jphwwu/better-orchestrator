@@ -4,6 +4,8 @@ package claudecode
 
 import (
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/sandbox/sandboxtest"
@@ -36,5 +38,23 @@ func TestProfilesDenyEverySecretStoreButTheKeychains(t *testing.T) {
 
 			fixture.AssertSecretStoresDenied(t, profile+secrets, true)
 		})
+	}
+}
+
+// Neither the service's environment nor the env block of the user's
+// settings brings the SSH agent into a Claude Code worker.
+func TestWorkerEnvironmentLeavesOutTheSSHAgent(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "/private/tmp/agent.sock")
+	t.Setenv("SSH_AGENT_PID", "123")
+	l := launcher{binary: "/usr/bin/true", directory: t.TempDir(), env: []string{"SSH_AUTH_SOCK=/private/tmp/settings.sock", "KEPT=1"}}
+
+	cmd := l.process(t.Context(), "/usr/bin/true")
+	for _, entry := range cmd.Env {
+		if strings.HasPrefix(entry, "SSH_AUTH_SOCK=") || strings.HasPrefix(entry, "SSH_AGENT_PID=") {
+			t.Errorf("the worker's environment has %s", entry)
+		}
+	}
+	if !slices.Contains(cmd.Env, "KEPT=1") {
+		t.Error("the settings' other variables are gone")
 	}
 }

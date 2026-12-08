@@ -257,7 +257,7 @@ func commandInSandbox(ctx context.Context, binary, directory string, policy Work
 
 	process := exec.CommandContext(ctx, sandboxExecutable, "-p", profile, binary, "acp")
 	process.Dir = base
-	process.Env = append(os.Environ(),
+	process.Env = append(sandbox.WithoutSSHAgent(os.Environ()),
 		"TMPDIR="+base,
 		"XDG_DATA_HOME="+filepath.Join(base, "data"),
 		"XDG_STATE_HOME="+filepath.Join(base, "state"),
@@ -283,14 +283,16 @@ func commandInSandbox(ctx context.Context, binary, directory string, policy Work
 }
 
 // secretStoreRules deny reading every secret store (sandbox.SecretStores)
-// and open the worker's own directories in them again.
+// and open the worker's own directories in them again. The worktree's own
+// Git directory normally lies in the shared one; it is named too, as for
+// Claude Code, in case it does not.
 func secretStoreRules(policy WorkerPolicy, runtimeDirectory string) (string, error) {
-	stores, err := sandbox.SecretStores(policy.StateDirectories)
-	if err != nil {
-		return "", err
-	}
-	readable := append([]string{policy.Checkout, runtimeDirectory, policy.CommonGitDir}, policy.ReadDirectories...)
-	return sandbox.SecretStoreRules(stores, readable)
+	return sandbox.WorkerSecretRules(sandbox.WorkerReads{
+		StateDirectories: policy.StateDirectories,
+		Readable: append([]string{policy.Checkout, runtimeDirectory, policy.CommonGitDir, policy.Git.GitDir},
+			policy.ReadDirectories...),
+		Keychains: sandbox.DenyKeychains,
+	})
 }
 
 func isWithin(directory, path string) bool {

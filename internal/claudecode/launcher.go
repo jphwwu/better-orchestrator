@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -188,13 +187,11 @@ func newHostDirectories(parent string) (sandbox.HostDirs, string, error) {
 // worker's own directories in them again. Claude Code resolves links itself
 // before it reads; the rules also cover the commands it runs.
 func secretStoreRules(checkout, directory string, descriptor worker.Descriptor) (string, error) {
-	stores, err := sandbox.SecretStores(descriptor.StateDirectories)
-	if err != nil {
-		return "", err
-	}
-	stores = slices.DeleteFunc(stores, func(store sandbox.SecretStore) bool { return store.Keychains })
-	readable := append([]string{checkout, directory, descriptor.CommonGitDir, descriptor.GitDir}, descriptor.ReadDirectories...)
-	return sandbox.SecretStoreRules(stores, readable)
+	return sandbox.WorkerSecretRules(sandbox.WorkerReads{
+		StateDirectories: descriptor.StateDirectories,
+		Readable:         append([]string{checkout, directory, descriptor.CommonGitDir, descriptor.GitDir}, descriptor.ReadDirectories...),
+		Keychains:        sandbox.ReadKeychains,
+	})
 }
 
 func readOnlySandbox(checkout, directory, config, projects string) string {
@@ -360,7 +357,8 @@ func (l launcher) process(ctx context.Context, path string, arguments ...string)
 	}
 
 	env := sandbox.RuntimeEnvironment("CLAUDE_CONFIG_DIR")
-	env = append(env, l.env...)
+	// The env block of the user's settings could name the SSH agent too.
+	env = append(env, sandbox.WithoutSSHAgent(l.env)...)
 	// Claude Code keeps its own temporary files under CLAUDE_CODE_TMPDIR, by
 	// default /tmp/claude-<uid>, which the sandbox does not allow.
 	cmd.Env = append(env, "TMPDIR="+l.directory, "CLAUDE_CODE_TMPDIR="+l.directory, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",

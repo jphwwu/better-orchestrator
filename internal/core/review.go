@@ -210,7 +210,7 @@ func (s *Service) validateReviewerModel(ctx context.Context, options ReviewerSpe
 
 	ctx, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
 	defer cancel()
-	if err := validator.ValidateModel(ctx, checkout, worker.ModelSettings{Model: options.Model, Effort: options.Effort}); err != nil {
+	if err := validator.ValidateModel(ctx, checkout, s.stateDirectories(), worker.ModelSettings{Model: options.Model, Effort: options.Effort}); err != nil {
 		return fmt.Errorf("reviewer model settings: %w", err)
 	}
 

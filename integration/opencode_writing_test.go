@@ -641,7 +641,7 @@ func TestOpenCodeReviewerModelCheckMatchesConfiguredVariants(t *testing.T) {
 	backend := opencode.Backend{}
 	for _, model := range []string{"fixture/reviewer", ""} {
 		for _, effort := range []string{"high", "unsupported"} {
-			err := backend.ValidateModel(t.Context(), repository, worker.ModelSettings{Model: model, Effort: effort})
+			err := backend.ValidateModel(t.Context(), repository, nil, worker.ModelSettings{Model: model, Effort: effort})
 			if effort == "high" && err != nil {
 				t.Fatalf("model %q rejected configured variant: %v", model, err)
 			}

@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -45,6 +46,22 @@ func ToolchainVariable(name string) bool {
 		return true
 	}
 	return false
+}
+
+// sshAgentVariables reach the user's SSH agent. A worker with a shell could
+// authenticate as the user through the agent without reading a key, and no
+// worker needs it: Git runs through the broker in the service, and writers
+// have no network. The service keeps them in its own environment.
+var sshAgentVariables = []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID"}
+
+// WithoutSSHAgent returns env without the SSH agent variables. Use it on a
+// worker environment that starts from the service's own; RuntimeEnvironment
+// and the host sandbox select variables and never pass them.
+func WithoutSSHAgent(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(sshAgentVariables, name)
+	})
 }
 
 // RuntimeEnvironment selects the base and toolchain variables plus the

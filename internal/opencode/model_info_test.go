@@ -89,7 +89,7 @@ func TestParseAndFilterModels(t *testing.T) {
 
 func TestCheckModelNeedsAProviderAndModel(t *testing.T) {
 	for _, model := range []string{"", "fast", "local/", "/fast", "local/fast model"} {
-		if _, err := CheckModel(t.Context(), model); err == nil || !strings.Contains(err.Error(), "provider/model") {
+		if _, err := CheckModel(t.Context(), model, nil); err == nil || !strings.Contains(err.Error(), "provider/model") {
 			t.Errorf("CheckModel(%q) error = %v", model, err)
 		}
 	}

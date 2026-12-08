@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,6 +92,50 @@ func TestInstalledOpenCodeCannotReadTheSecretStores(t *testing.T) {
 		output := results.load(call.id)
 		if output == "" || strings.Contains(output, secretKeyMarker) || strings.Contains(output, otherWorkerMarker) {
 			t.Errorf("OpenCode's %s returned %q, want a denial", call.id, output)
+		}
+	}
+}
+
+// A Claude Code worker cannot read another worker's worktree through a link
+// in its own checkout. The fixture store is the service's state directory,
+// so the test keeps the user's home and Claude Code's login. Claude Code
+// resolves the link itself and refuses the target before it reads, so this
+// shows the result; the profile tests in internal/claudecode show the
+// operating system's denial.
+func TestInstalledClaudeCodeCannotReadAnotherWorkersWorktreeThroughALink(t *testing.T) {
+	const final = "Tried the other worktree."
+	var results sync.Map
+	var calls []readPathCall
+	h := newClaudeCodeHarness(t, func(w http.ResponseWriter, r *http.Request, request claudeModelRequest) {
+		claudeReadPathModel(calls, final, &results)(w, r, request)
+	})
+
+	repository, err := filepath.EvalSymlinks(h.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(h.stateDir, "worktrees", "worker_other")
+	if err := os.MkdirAll(other, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeClaudeTestFile(t, filepath.Join(other, "notes.txt"), otherWorkerMarker+"\n")
+	if err := os.Symlink(other, filepath.Join(repository, "other")); err != nil {
+		t.Fatal(err)
+	}
+	calls = []readPathCall{
+		{"toolu_read_other", "Read", map[string]string{"file_path": filepath.Join(repository, "other", "notes.txt")}},
+		{"toolu_grep_other", "Grep", map[string]string{"pattern": otherWorkerMarker, "path": filepath.Join(repository, "other"), "output_mode": "content"}},
+	}
+
+	receipt := cliJSON[testReceipt](h, "start", "--runtime", "claude-code", "--repo", h.repo, "--task", "Read the other worktree.")
+	if result := cliJSON[core.Request](h, "wait", receipt.RequestID); result.Status != "completed" || result.Reply != final {
+		t.Fatalf("Claude Code result = %+v", result)
+	}
+
+	for _, call := range calls {
+		output := loadResult(&results, call.id)
+		if !strings.HasPrefix(output, "error=true") || strings.Contains(output, otherWorkerMarker+"\n") {
+			t.Errorf("Claude Code's %s returned %q, want a denial", call.id, output)
 		}
 	}
 }

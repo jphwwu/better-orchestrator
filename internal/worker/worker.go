@@ -276,8 +276,10 @@ type Backend interface {
 }
 
 // ModelValidator checks explicit settings against the runtime catalog without sending a prompt.
+// stateDirectories are the service's (Descriptor.StateDirectories); the
+// check runs in the worker sandbox, which denies reading them.
 type ModelValidator interface {
-	ValidateModel(context.Context, string, ModelSettings) error
+	ValidateModel(ctx context.Context, checkout string, stateDirectories []string, settings ModelSettings) error
 }
 
 // Registry maps runtimes to their backends. Register every backend before

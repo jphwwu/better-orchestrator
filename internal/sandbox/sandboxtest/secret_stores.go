@@ -36,6 +36,14 @@ type SecretStoreFixture struct {
 	// Links holds a directory outside every store with a link to each
 	// secret, named after the store with "/" replaced by "-".
 	Links string
+	// Dotfiles is outside every store, as a dotfile manager's checkout is:
+	// ~/.git-credentials is a link to a file in it, ~/.ssh/id_linked a link
+	// to another, and ~/.aws/profiles a link to its directory aws, which
+	// holds a link to a file in Deeper.
+	Dotfiles, Deeper string
+	// LinkedSecrets are the files the links in the stores lead to, by the
+	// link's name and by their own.
+	LinkedSecrets []string
 }
 
 // NewSecretStoreFixture creates the fixture and sets HOME to it.
@@ -56,14 +64,23 @@ func NewSecretStoreFixture(t *testing.T) SecretStoreFixture {
 	for _, store := range []string{".netrc", ".git-credentials"} {
 		fixture.Secrets[store] = filepath.Join(fixture.Home, store)
 	}
+	fixture.Dotfiles, fixture.Deeper = filepath.Join(root, "dotfiles"), filepath.Join(root, "deeper")
 	files := map[string]string{
-		filepath.Join(fixture.Own, "own.txt"):              readableMarker,
-		filepath.Join(fixture.Snapshot, "changes.json"):    readableMarker,
-		filepath.Join(fixture.Other, "other.txt"):          SecretStoreMarker,
-		filepath.Join(fixture.Home, ".m2", "settings.xml"): readableMarker,
+		filepath.Join(fixture.Own, "own.txt"):                     readableMarker,
+		filepath.Join(fixture.Snapshot, "changes.json"):           readableMarker,
+		filepath.Join(fixture.Other, "other.txt"):                 SecretStoreMarker,
+		filepath.Join(fixture.Home, ".m2", "settings.xml"):        readableMarker,
+		filepath.Join(fixture.Dotfiles, "git-credentials"):        SecretStoreMarker,
+		filepath.Join(fixture.Dotfiles, "id_linked"):              SecretStoreMarker,
+		filepath.Join(fixture.Dotfiles, "aws", "credentials"):     SecretStoreMarker,
+		filepath.Join(fixture.Deeper, "secret"):                   SecretStoreMarker,
+		filepath.Join(fixture.Dotfiles, "readme.md"):              readableMarker,
+		filepath.Join(fixture.Deeper, "beside-the-linked-secret"): readableMarker,
 	}
-	for _, secret := range fixture.Secrets {
-		files[secret] = SecretStoreMarker
+	for store, secret := range fixture.Secrets {
+		if store != ".git-credentials" {
+			files[secret] = SecretStoreMarker
+		}
 	}
 	for path, contents := range files {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -72,6 +89,25 @@ func NewSecretStoreFixture(t *testing.T) SecretStoreFixture {
 		if err := os.WriteFile(path, []byte(contents+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	links := map[string]string{
+		filepath.Join(fixture.Home, ".git-credentials"):        filepath.Join(fixture.Dotfiles, "git-credentials"),
+		filepath.Join(fixture.Home, ".ssh", "id_linked"):       filepath.Join(fixture.Dotfiles, "id_linked"),
+		filepath.Join(fixture.Home, ".aws", "profiles"):        filepath.Join(fixture.Dotfiles, "aws"),
+		filepath.Join(fixture.Dotfiles, "aws", "deeper"):       filepath.Join(fixture.Deeper, "secret"),
+		filepath.Join(fixture.Home, ".m2", "linked-elsewhere"): filepath.Join(fixture.Dotfiles, "readme.md"),
+	}
+	for link, target := range links {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixture.LinkedSecrets = []string{
+		filepath.Join(fixture.Home, ".ssh", "id_linked"), filepath.Join(fixture.Dotfiles, "id_linked"),
+		filepath.Join(fixture.Dotfiles, "git-credentials"),
+		filepath.Join(fixture.Home, ".aws", "profiles", "credentials"), filepath.Join(fixture.Dotfiles, "aws", "credentials"),
+		filepath.Join(fixture.Home, ".aws", "profiles", "deeper"), filepath.Join(fixture.Deeper, "secret"),
 	}
 
 	if err := os.Mkdir(fixture.Links, 0700); err != nil {
@@ -93,8 +129,10 @@ func NewSecretStoreFixture(t *testing.T) SecretStoreFixture {
 // AssertSecretStoresDenied runs /bin/cat under profile and checks that every
 // secret is unreadable directly, through a link outside the stores, in
 // another case and through a link in the worker's own worktree, apart from
-// the Keychains when keychainsReadable is set. The worker's own worktree,
-// its diff snapshot and a dot directory that is no store stay readable.
+// the Keychains when keychainsReadable is set, and that the files links in
+// the stores lead to are unreadable. The worker's own worktree, its diff
+// snapshot, a dot directory that is no store and the files next to a link
+// target stay readable.
 func (f SecretStoreFixture) AssertSecretStoresDenied(t *testing.T, profile string, keychainsReadable bool) {
 	t.Helper()
 	read := func(path string) (string, bool) {
@@ -117,6 +155,11 @@ func (f SecretStoreFixture) AssertSecretStoresDenied(t *testing.T, profile strin
 		}
 	}
 
+	for _, path := range f.LinkedSecrets {
+		if output, ok := read(path); ok || strings.Contains(output, SecretStoreMarker) {
+			t.Errorf("a file a link in a store leads to is readable as %s: %s", path, output)
+		}
+	}
 	for _, path := range []string{filepath.Join(f.Other, "other.txt"), filepath.Join(f.Own, "other", "other.txt")} {
 		if output, ok := read(path); ok || strings.Contains(output, SecretStoreMarker) {
 			t.Errorf("another worker's worktree is readable as %s: %s", path, output)
@@ -124,6 +167,8 @@ func (f SecretStoreFixture) AssertSecretStoresDenied(t *testing.T, profile strin
 	}
 	for _, path := range []string{
 		filepath.Join(f.Own, "own.txt"), filepath.Join(f.Snapshot, "changes.json"), filepath.Join(f.Home, ".m2", "settings.xml"),
+		filepath.Join(f.Home, ".m2", "linked-elsewhere"), filepath.Join(f.Dotfiles, "readme.md"),
+		filepath.Join(f.Deeper, "beside-the-linked-secret"),
 	} {
 		if output, ok := read(path); !ok || !strings.Contains(output, readableMarker) {
 			t.Errorf("%s is not readable: %s", path, output)
