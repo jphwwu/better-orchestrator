@@ -18,6 +18,7 @@ const (
 	BillingUnknown = worker.BillingUnknown
 	BillingChatGPT = worker.BillingChatGPT
 	BillingAPI     = worker.BillingAPI
+	BillingCopilot = worker.BillingCopilot
 )
 
 // Access describes the verified provider account a session uses.
@@ -43,7 +44,7 @@ func (s *Session) AccessForPrompt(ctx context.Context) Access {
 func providerAccess(ctx context.Context, process *exec.Cmd, provider string) Access {
 	const lookupTimeout = 2 * time.Second
 	unknown := Access{BillingMode: BillingUnknown}
-	if provider != "openai" {
+	if provider != "openai" && provider != "github-copilot" {
 		return unknown
 	}
 
@@ -65,7 +66,7 @@ func providerAccess(ctx context.Context, process *exec.Cmd, provider string) Acc
 		}
 	}
 
-	access := openAIAccess(connections)
+	access := connectionAccess(provider, connections)
 	if access == unknown || hasProviderOverride(ctx, process, provider) {
 		return unknown
 	}
@@ -75,6 +76,31 @@ func providerAccess(ctx context.Context, process *exec.Cmd, provider string) Acc
 
 type authConnection struct {
 	Type, Method, Name, ID string
+}
+
+func connectionAccess(provider string, connections []authConnection) Access {
+	switch provider {
+	case "openai":
+		return openAIAccess(connections)
+	case "github-copilot":
+		return copilotAccess(connections)
+	}
+
+	return Access{BillingMode: BillingUnknown}
+}
+
+// copilotAccess reports Copilot premium requests for exactly one stored OAuth
+// sign-in. Several accounts, a key or environment variables leave the billing
+// path unknown.
+func copilotAccess(connections []authConnection) Access {
+	if len(connections) == 1 {
+		connection := connections[0]
+		if connection.Type == "credential" && connection.Method == "oauth" && connection.ID != "" {
+			return Access{BillingMode: BillingCopilot, CredentialID: connection.ID}
+		}
+	}
+
+	return Access{BillingMode: BillingUnknown}
 }
 
 func openAIAccess(connections []authConnection) Access {
