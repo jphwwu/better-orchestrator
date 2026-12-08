@@ -26,9 +26,13 @@ type WorkerPolicy struct {
 	// read but not write: its read paths and, for a read-only worker started
 	// with diff_base, the diff snapshot.
 	ReadDirectories []string
-	SourceCheckout  string
-	CommonGitDir    string
-	AskApprovals    bool
+	// StateDirectories are the service's state directories, which the
+	// profile denies reading apart from the checkout and ReadDirectories
+	// (sandbox.SecretStores).
+	StateDirectories []string
+	SourceCheckout   string
+	CommonGitDir     string
+	AskApprovals     bool
 	// Commit is the writer's commit option (worker.CommitAuto or
 	// worker.CommitNever) and CommitConvention the profile's convention for a
 	// writer that commits; both reach the charter.
@@ -203,6 +207,14 @@ func commandInSandbox(ctx context.Context, binary, directory string, policy Work
 	// Other writing workers have private profiles under the same temporary root.
 	profile += `(deny file-read-data (regex #"^/private/tmp/better-orchestrator-opencode-"))` + "\n"
 	profile += "(allow file-read-data (subpath " + strconv.Quote(base) + "))\n"
+	// OpenCode reads through links wherever they lead, so only the
+	// operating system keeps it out of the secret stores, also through a
+	// link in the checkout or a read path.
+	secrets, err := secretStoreRules(policy, base)
+	if err != nil {
+		return nil, err
+	}
+	profile += secrets
 	if policy.writing() {
 		// The runtime directory identifies the worker's processes
 		// (sandbox.ProcessMarker), so the worker must not move it away.
@@ -268,6 +280,17 @@ func commandInSandbox(ctx context.Context, binary, directory string, policy Work
 	}
 
 	return process, nil
+}
+
+// secretStoreRules deny reading every secret store (sandbox.SecretStores)
+// and open the worker's own directories in them again.
+func secretStoreRules(policy WorkerPolicy, runtimeDirectory string) (string, error) {
+	stores, err := sandbox.SecretStores(policy.StateDirectories)
+	if err != nil {
+		return "", err
+	}
+	readable := append([]string{policy.Checkout, runtimeDirectory, policy.CommonGitDir}, policy.ReadDirectories...)
+	return sandbox.SecretStoreRules(stores, readable)
 }
 
 func isWithin(directory, path string) bool {
@@ -444,8 +467,9 @@ func verifyVersion(ctx context.Context, process *exec.Cmd) error {
 
 // newSessionParams are the ACP parameters that open or resume a session on the
 // worker's checkout. The additional directories are the only places outside
-// the checkout OpenCode's tools may read. The operating system profile already
-// lets the process read; what blocks the tools is OpenCode's own
+// the checkout OpenCode's tools may read. The operating system profile lets
+// the process read everything but the secret stores (sandbox.SecretStores);
+// what blocks the tools elsewhere is OpenCode's own
 // external_directory check, which needs both this grant and the policy change
 // in applyWorkerConfig.
 func (p WorkerPolicy) newSessionParams() object {

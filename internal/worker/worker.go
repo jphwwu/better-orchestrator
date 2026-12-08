@@ -176,6 +176,12 @@ type Descriptor struct {
 	// paths and nothing more.
 	ReadDirectories []string
 
+	// StateDirectories are the service's state directories, which hold
+	// every worker's state and the writing workers' worktrees. The OpenCode
+	// and Claude Code profiles deny reading them (sandbox.SecretStores),
+	// apart from the worker's own checkout and read directories.
+	StateDirectories []string
+
 	// ResumeSessionID is the stored session the worker owned before a
 	// service restart, set only for the first open after the restart. A
 	// backend that can continue it does so, and otherwise opens a fresh

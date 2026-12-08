@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -94,12 +95,18 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 		return launcher{}, fmt.Errorf("create Claude Code runtime directory: %w", err)
 	}
 
+	secrets, err := secretStoreRules(checkout, directory, descriptor)
+	if err != nil {
+		_ = os.RemoveAll(directory)
+		return launcher{}, err
+	}
+
 	launch := launcher{
-		binary: binary, checkout: checkout, directory: directory, profile: readOnlySandbox(checkout, directory, config, projects),
+		binary: binary, checkout: checkout, directory: directory, profile: readOnlySandbox(checkout, directory, config, projects) + secrets,
 		settings: settings, env: env, role: descriptor.Role,
 	}
 	if descriptor.Role == worker.Writing {
-		if err := launch.prepareWriting(config, projects, descriptor); err != nil {
+		if err := launch.prepareWriting(config, projects, descriptor, secrets); err != nil {
 			launch.close()
 			return launcher{}, err
 		}
@@ -108,8 +115,9 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 }
 
 // prepareWriting gives a writing worker its process marker, host sandbox
-// directories, Git metadata, writing profile and command scope.
-func (l *launcher) prepareWriting(config, projects string, descriptor worker.Descriptor) error {
+// directories, Git metadata, writing profile and command scope. secrets are
+// the profile's secret store rules (secretStoreRules).
+func (l *launcher) prepareWriting(config, projects string, descriptor worker.Descriptor, secrets string) error {
 	// The runtime directory identifies the worker's processes; the shared
 	// probe directory next to it is outside every worker's sandbox
 	// (sandbox.ProcessMarker).
@@ -136,6 +144,7 @@ func (l *launcher) prepareWriting(config, projects string, descriptor worker.Des
 	if l.profile, err = writingSandbox(l.checkout, l.directory, config, projects, descriptor); err != nil {
 		return err
 	}
+	l.profile += secrets
 	// Commands in the host sandbox write its private directories, so a
 	// program found there could have been planted.
 	writable := []string{l.directory, projects, config, l.hostDirs.Temp.Path(), l.hostDirs.Cache.Path()}
@@ -172,6 +181,20 @@ func newHostDirectories(parent string) (sandbox.HostDirs, string, error) {
 		return sandbox.HostDirs{}, "", fmt.Errorf("create the host sandbox directories: %w", err)
 	}
 	return dirs, reports, nil
+}
+
+// secretStoreRules deny reading every secret store (sandbox.SecretStores)
+// but the Keychains, through which Claude Code signs in, and open the
+// worker's own directories in them again. Claude Code resolves links itself
+// before it reads; the rules also cover the commands it runs.
+func secretStoreRules(checkout, directory string, descriptor worker.Descriptor) (string, error) {
+	stores, err := sandbox.SecretStores(descriptor.StateDirectories)
+	if err != nil {
+		return "", err
+	}
+	stores = slices.DeleteFunc(stores, func(store sandbox.SecretStore) bool { return store.Keychains })
+	readable := append([]string{checkout, directory, descriptor.CommonGitDir, descriptor.GitDir}, descriptor.ReadDirectories...)
+	return sandbox.SecretStoreRules(stores, readable)
 }
 
 func readOnlySandbox(checkout, directory, config, projects string) string {

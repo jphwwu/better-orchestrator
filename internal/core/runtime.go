@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -97,8 +98,25 @@ func (s *Service) workerDescriptor(w Worker) worker.Descriptor {
 		descriptor.Branch = w.Worktree.Branch
 	}
 	descriptor.ReadDirectories = s.readDirectories(w)
+	descriptor.StateDirectories = s.stateDirectories()
 
 	return descriptor
+}
+
+// stateDirectories are the service's state directories: the session's, with
+// the writing workers' worktrees, and the user state root, which holds every
+// session's.
+func (s *Service) stateDirectories() []string {
+	var directories []string
+	for _, dir := range []string{s.stateDir, s.workerProfilesDirectory} {
+		if dir == "" {
+			continue
+		}
+		if absolute, err := filepath.Abs(dir); err == nil && !slices.Contains(directories, absolute) {
+			directories = append(directories, absolute)
+		}
+	}
+	return directories
 }
 
 func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected Runtime, session worker.Session, checkout string) worker.Session {
