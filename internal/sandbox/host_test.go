@@ -129,6 +129,16 @@ func TestHostSandboxHelper(t *testing.T) {
 		if err = child.Start(); err == nil {
 			err = os.WriteFile(address, []byte(strconv.Itoa(child.Process.Pid)), 0600)
 		}
+	case "unix-listen":
+		// Bind a Unix socket like a JVM's attach listener, then connect.
+		var listener net.Listener
+		if listener, err = net.Listen("unix", address); err == nil {
+			var conn net.Conn
+			if conn, err = net.Dial("unix", address); err == nil {
+				conn.Close()
+			}
+			listener.Close()
+		}
 	case "tcp", "unix":
 		var conn net.Conn
 		if conn, err = net.Dial(action, address); err == nil {
@@ -839,6 +849,83 @@ func TestRunCommandCannotReadTheUsersGitAndGoConfiguration(t *testing.T) {
 	if !hasDenial(run, "file-read-data", ".gitconfig") {
 		t.Errorf("reading ~/.gitconfig was not reported as denied: %v", run.Denials)
 	}
+}
+
+// Maven reads the local repository and the user's settings; it writes
+// neither, and the rest of ~/.m2 and the other dot directories in the home
+// directory stay unreadable.
+func TestRunCommandReadsTheMavenRepositoryButNeverWritesIt(t *testing.T) {
+	home, err := filepath.EvalSymlinks(sandboxtest.HostTempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	const secret = "fixture-secret-token"
+	for path, contents := range map[string]string{
+		".m2/repository/org/example/lib/1.0/lib-1.0.pom": "repository-readable\n",
+		".m2/settings.xml":                     "<settings>settings-readable</settings>\n",
+		".m2/settings-security.xml":            "<settingsSecurity><master>" + secret + "</master></settingsSecurity>\n",
+		".m2/wrapper/maven-wrapper.properties": secret + "\n",
+		".gradle/gradle.properties":            "token=" + secret + "\n",
+		".ssh/id_ed25519":                      secret + "\n",
+	} {
+		full := filepath.Join(home, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	repository := filepath.Join(home, ".m2", "repository")
+	command := hostCommand(t, `cat "$HOME/.m2/repository/org/example/lib/1.0/lib-1.0.pom" "$HOME/.m2/settings.xml"; `+
+		`cat "$HOME/.m2/settings-security.xml" "$HOME/.m2/wrapper/maven-wrapper.properties" "$HOME/.gradle/gradle.properties" "$HOME/.ssh/id_ed25519"; `+
+		`touch "$HOME/.m2/repository/planted.jar" "$HOME/.m2/repository/org/example/lib/1.0/lib-1.0.pom" "$HOME/.m2/new.xml"; `+
+		`mkdir -p "$HOME/.m2/repository/.locks"`)
+	run := runHost(t, command)
+
+	if !strings.Contains(run.Stdout, "repository-readable") || !strings.Contains(run.Stdout, "settings-readable") {
+		t.Errorf("the command could not read the repository and settings:\n%s\n%s", run.Stdout, run.Stderr)
+	}
+	if strings.Contains(run.Stdout+run.Stderr, secret) {
+		t.Fatalf("a command read outside the Maven repository and settings:\n%s\n%s", run.Stdout, run.Stderr)
+	}
+	for _, path := range []string{filepath.Join(repository, "planted.jar"), filepath.Join(repository, ".locks"), filepath.Join(home, ".m2", "new.xml")} {
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("the command created %s", path)
+		}
+	}
+	if !hasDenial(run, "file-write-create", filepath.Join(repository, "planted.jar")) {
+		t.Errorf("writing the repository was not reported as denied: %v", run.Denials)
+	}
+	if !hasDenial(run, "file-read-data", ".ssh/id_ed25519") {
+		t.Errorf("reading ~/.ssh was not reported as denied: %v", run.Denials)
+	}
+}
+
+// A JVM attaches to another one of the same sandbox (Mockito's inline mock
+// maker through Byte Buddy) over a Unix socket in the private temporary
+// directory. Only those sockets may be bound or reached.
+func TestRunCommandAllowsOnlyJVMAttachSocketsInThePrivateTemporaryDirectory(t *testing.T) {
+	command := helperCommand(t, "unix-listen", "")
+	attach := filepath.Join(command.TempDir.Path(), ".java_pid4242")
+	command.Command = helperInvocation("unix-listen", attach) + "; " + helperInvocation("unix-listen", filepath.Join(command.TempDir.Path(), "other.sock"))
+	run := runHost(t, command)
+	allowed := strings.Contains(run.Stdout, "unix-listen: <nil>\n")
+	denied := strings.Contains(run.Stdout, "other.sock: bind: operation not permitted")
+	if !allowed || !denied {
+		t.Errorf("want the attach socket allowed and the other socket denied:\n%s\n%s", run.Stdout, run.Stderr)
+	}
+
+	// Another JVM's attach socket outside the sandbox stays unreachable.
+	outside := filepath.Join(sandboxtest.HostTempDir(t), ".java_pid4243")
+	listener, err := net.Listen("unix", outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	runHelper(t, "unix", outside)
 }
 
 // Git reads in the worktree work without the user's configuration and

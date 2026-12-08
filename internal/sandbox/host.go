@@ -79,9 +79,10 @@ type CommandRun struct {
 }
 
 // RunCommand runs command in the host sandbox: without network, Unix
-// sockets included; reading only the worktree, the private directories,
-// the shared Git directory, system and toolchain resources and the Go and
-// SwiftPM caches (which can hold private modules); writing only
+// sockets included except a JVM's attach socket in the private temporary
+// directory (jvmAttachRules); reading only the worktree, the private
+// directories, the shared Git directory, system and toolchain resources and
+// the Go, SwiftPM and Maven caches (which can hold private modules); writing only
 // the worktree and the private directories; without the iOS Simulator,
 // LaunchServices, Apple Events or launchd jobs; and under the worker Git
 // rules (WorkerGitRules). It runs in its own session and process group.
