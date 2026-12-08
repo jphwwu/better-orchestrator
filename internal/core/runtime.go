@@ -121,8 +121,10 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	}
 	// A process the worker left running could change the worktree
 	// after the last check, so it ends first.
+	processesEnded := true
 	if ender, ok := session.(worker.ProcessEnder); ok && session != nil {
 		if endErr := ender.EndWorkerProcesses(); endErr != nil {
+			processesEnded = false
 			err = errors.Join(err, endErr)
 			log.Printf("end the processes of worker %s: %v", run.worker.ID, endErr)
 			s.approvalObserver(run, request).Denied("", runtime.Operation{
@@ -135,7 +137,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	}
 	err = errors.Join(err, s.quarantineNestedRepositories(run, request))
 	err = s.discardRejectedModelChange(run, change.pending, err)
-	session, err = s.endRejectedStart(run, request, session, err)
+	session, err = s.endRejectedStart(run, request, session, err, processesEnded)
 
 	s.expireApprovals(request)
 	if errors.Is(err, worker.ErrInterrupted) {

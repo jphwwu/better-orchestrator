@@ -25,12 +25,14 @@ type rejectingBackend struct {
 	// reported itself on entered.
 	hold    chan struct{}
 	entered chan struct{}
+	// endErr, when set, is what the session's EndWorkerProcesses returns.
+	endErr error
 }
 
 func (*rejectingBackend) PreparesAtStart() bool { return true }
 
-func (*rejectingBackend) Open(service, _ context.Context, _ worker.Descriptor, _, _ string) (worker.Session, worker.OpenInfo, error) {
-	return &rejectingSession{service: service}, worker.OpenInfo{
+func (b *rejectingBackend) Open(service, _ context.Context, _ worker.Descriptor, _, _ string) (worker.Session, worker.OpenInfo, error) {
+	return &rejectingSession{service: service, endErr: b.endErr}, worker.OpenInfo{
 		Provider: "github-copilot", Model: "gpt-5.6-luna",
 		VerifiedModel: "github-copilot/gpt-5.6-luna", EffectiveEffort: "medium",
 	}, nil
@@ -61,7 +63,12 @@ func (b *rejectingBackend) Run(session worker.Session, req worker.Request) (work
 	}
 }
 
-type rejectingSession struct{ service context.Context }
+type rejectingSession struct {
+	service context.Context
+	endErr  error
+}
+
+func (s *rejectingSession) EndWorkerProcesses() error { return s.endErr }
 
 func (*rejectingSession) Close()                         {}
 func (*rejectingSession) Reusable() bool                 { return true }
@@ -218,6 +225,56 @@ func TestRejectedModelAfterEarlierWorkKeepsTheWorktree(t *testing.T) {
 	}
 	if kept := onlyWorker(t, service); kept.WorktreeRemoved {
 		t.Fatalf("worker = %+v, want its worktree kept after earlier work", kept)
+	}
+}
+
+func TestRejectedModelKeepsTheWorktreeWhenTheWorkersProcessesDidNotEnd(t *testing.T) {
+	service := newRejectingService(t, &rejectingBackend{rejectFrom: 1, endErr: errors.New("a worker process survived")})
+	_, outcome := startRejectedWriter(t, service)
+
+	for _, want := range []string{
+		"the provider rejected model github-copilot/gpt-5.6-luna", "a worker process survived",
+		"The worktree was kept: a process of the worker may still be running",
+	} {
+		if outcome.Status != failed || !strings.Contains(outcome.Error, want) {
+			t.Fatalf("outcome = %+v, want a failure that says %q", outcome, want)
+		}
+	}
+	if strings.Contains(outcome.Error, "was removed") {
+		t.Fatalf("outcome = %+v, want the worktree kept", outcome)
+	}
+
+	kept := onlyWorker(t, service)
+	if kept.WorktreeRemoved {
+		t.Fatalf("worker = %+v, want its worktree kept", kept)
+	}
+	if _, err := os.Stat(kept.Worktree.Path); err != nil {
+		t.Fatalf("the worktree is gone: %v", err)
+	}
+}
+
+func TestRejectedModelRemovesARestoredWorktreeButKeepsItsBranch(t *testing.T) {
+	var service *Service
+	service = newRejectingService(t, &rejectingBackend{rejectFrom: 1, dirty: func(string) {
+		service.mu.Lock()
+		defer service.mu.Unlock()
+
+		for _, run := range service.workers {
+			run.worker.Worktree.Restored = true
+		}
+	}})
+	_, outcome := startRejectedWriter(t, service)
+
+	if outcome.Status != failed || !strings.Contains(outcome.Error, "The worktree had no changes and was removed.") {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+
+	removed := onlyWorker(t, service)
+	if !removed.WorktreeRemoved {
+		t.Fatalf("worker = %+v, want its worktree removed", removed)
+	}
+	if branches, err := gitOutput(t.Context(), removed.Repository, "branch", "--list", removed.Worktree.Branch); err != nil || branches == "" {
+		t.Fatalf("the branch of a restored worktree was deleted: %q, %v", branches, err)
 	}
 }
 

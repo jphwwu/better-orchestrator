@@ -14,7 +14,9 @@ import (
 // failed because the provider rejected the model, and discards the worktree
 // it leaves unused. Every other outcome passes through unchanged. The worker
 // stays in the list with its failed request, whatever happens to the worktree.
-func (s *Service) endRejectedStart(run *workerRun, request *requestRun, session worker.Session, err error) (worker.Session, error) {
+// processesEnded is false when the worker's processes could not be ended: one
+// may still write to the worktree, so it is kept and the session stays open.
+func (s *Service) endRejectedStart(run *workerRun, request *requestRun, session worker.Session, err error, processesEnded bool) (worker.Session, error) {
 	var rejected *worker.ModelRejectedError
 	if request.request.Sequence != 1 || request.isCanceled() || !errors.As(err, &rejected) {
 		return session, err
@@ -25,6 +27,10 @@ func (s *Service) endRejectedStart(run *workerRun, request *requestRun, session 
 	s.mu.Unlock()
 	if !writes {
 		return session, err
+	}
+
+	if !processesEnded {
+		return session, fmt.Errorf("%w\nThe worktree was kept: a process of the worker may still be running and could change it.", err)
 	}
 
 	if session != nil {
@@ -79,8 +85,13 @@ func (s *Service) removeUnchangedWorktree(ctx context.Context, run *workerRun, r
 		return strings.TrimPrefix(err.Error(), "worktree is no longer eligible: ")
 	}
 
-	// The branch goes only while it still points at its base commit.
+	// The branch goes only while it still points at its base commit, and never
+	// for a restored worktree: its base commit is the tip at restore time, and
+	// the branch may carry commits from before the crash.
 	tree := review.worker.Worktree
+	if tree.Restored {
+		return ""
+	}
 	if err := deleteStartBranch(ctx, review.worker.Repository, tree); err != nil {
 		log.Printf("worker %s: removed the worktree of a rejected model but kept its branch %s: %v", review.worker.ID, tree.Branch, err)
 	}
