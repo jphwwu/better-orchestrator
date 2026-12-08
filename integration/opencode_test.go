@@ -1122,7 +1122,7 @@ func serveOpenCodeFixture(option string) error {
 					return update(packet{"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": "read", "status": "completed"})
 				}
 				chunk := func(kind, text string) error {
-					return update(packet{"sessionUpdate": kind, "content": packet{"type": "text", "text": text}})
+					return update(packet{"sessionUpdate": kind, "messageId": kind, "content": packet{"type": "text", "text": text}})
 				}
 				for _, step := range []func() error{
 					func() error { return tool("first", "before-check") },

@@ -85,7 +85,7 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 
 	switch update.Type {
 	case "agent_thought_chunk":
-		turn.observeThought(update.Content)
+		turn.observeThought(update.MessageID, update.Content)
 	case "agent_message_chunk":
 		var block contentBlock
 		if err := json.Unmarshal(update.Content, &block); err == nil && block.Type == "text" {
@@ -135,9 +135,9 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 	}
 }
 
-// ACP does not identify individual thought chunks. Adjacent chunks in the
-// model stream belong to the same block until it emits a reply or tool event.
-func (turn *turnUpdates) observeThought(content json.RawMessage) {
+// Older OpenCode versions omit the message ID. Group their adjacent thought
+// chunks until the model starts a reply or a tool call.
+func (turn *turnUpdates) observeThought(messageID string, content json.RawMessage) {
 	if turn.thinking == nil {
 		return
 	}
@@ -148,6 +148,11 @@ func (turn *turnUpdates) observeThought(content json.RawMessage) {
 	}
 	if block.Type != "text" {
 		block.Text = ""
+	}
+
+	if messageID != "" && turn.thoughtID != "message:"+messageID {
+		turn.finishThought()
+		turn.thoughtID = "message:" + messageID
 	}
 	if turn.thoughtID == "" {
 		turn.thoughtCount++
@@ -199,6 +204,7 @@ func (turn *turnUpdates) observeRetry(meta json.RawMessage) {
 
 type toolCall struct {
 	Type      string          `json:"sessionUpdate"`
+	MessageID string          `json:"messageId"`
 	Meta      json.RawMessage `json:"_meta"`
 	ID        string          `json:"toolCallId"`
 	Title     string          `json:"title"`

@@ -95,6 +95,27 @@ func TestOpenCodeGroupsThinkingChunksAroundToolCalls(t *testing.T) {
 	}
 }
 
+func TestOpenCodeGroupsThinkingChunksWithTheSameMessageID(t *testing.T) {
+	chunk := func(item, text string) string {
+		return `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":` +
+			`{"sessionUpdate":"agent_thought_chunk","messageId":"` + item + `","content":{"type":"text","text":"` + text + `"}}}}`
+	}
+	var updates []runtime.ThinkingUpdate
+	_, _, err := runScriptedPrompt(t, func(s *Session) {
+		s.ObserveThinking = func(update runtime.ThinkingUpdate) { updates = append(updates, update) }
+	}, chunk("a", "One"), chunk("a", "Two"), chunk("b", "Three"), endTurn)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(updates) != 5 || updates[0].ItemID != updates[1].ItemID ||
+		updates[2].ItemID != updates[0].ItemID || !updates[2].Done ||
+		updates[3].ItemID == updates[0].ItemID || updates[3].Delta != "Three" ||
+		updates[4].ItemID != updates[3].ItemID || !updates[4].Done {
+		t.Fatalf("thinking updates = %+v", updates)
+	}
+}
+
 func TestOpenCodeWorkerReturnsToWorkingWhenTheProviderAnswersAgain(t *testing.T) {
 	reply, activities, err := runScriptedPrompt(t, nil, retryNotice, retryCleared, replyChunk, endTurn)
 
