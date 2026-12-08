@@ -2,22 +2,38 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"maps"
+	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
+const cliTestProcess = "BETTER_ORCHESTRATOR_CLI_TEST_PROCESS"
+
+func TestHelpCLIProcess(t *testing.T) {
+	if os.Getenv(cliTestProcess) != "1" {
+		return
+	}
+
+	os.Args = append(os.Args[:1], os.Args[3:]...)
+	main()
+	os.Exit(0)
+}
+
 func TestCommandHelpRoutesPrintTheSamePage(t *testing.T) {
 	for _, command := range slices.Sorted(maps.Keys(commandPages)) {
 		t.Run(command, func(t *testing.T) {
-			page := callHelp(t, "help", command)
-			for _, option := range []string{"--help", "-h"} {
-				if got := callHelp(t, command, option); got != page {
-					t.Errorf("%s %s and help %s returned different pages", command, option, command)
-				}
+			page := callCLIHelp(t, "help", command)
+			if got := callCLIHelp(t, command, "--help"); got != page {
+				t.Errorf("%s --help and help %s returned different pages", command, command)
+			}
+			if got := callHelp(t, command, "-h"); got != page {
+				t.Errorf("%s -h and help %s returned different pages", command, command)
 			}
 			if !strings.HasPrefix(page, "Usage: better-orchestrator "+command) {
 				t.Error("page lacks command usage")
@@ -33,6 +49,13 @@ func TestCommandHelpRoutesPrintTheSamePage(t *testing.T) {
 				t.Error("page lacks a guide link")
 			}
 		})
+	}
+}
+
+func TestHelpUnknownCommandExitsWithAnError(t *testing.T) {
+	stdout, stderr, status := runTestCLI(t, "help", "nonsense")
+	if status == 0 || stdout != "" || !strings.HasPrefix(stderr, "unknown command \"nonsense\"\n") {
+		t.Errorf("help nonsense exited %d, stdout = %q, stderr = %q", status, stdout, stderr)
 	}
 }
 
@@ -91,13 +114,18 @@ func TestCommandHelpDescribesExactlyTheCommandFlags(t *testing.T) {
 }
 
 func TestWritingCommandHelpExplainsCorrectionRounds(t *testing.T) {
+	const reference = "https://github.com/jphwwu/better-orchestrator/blob/main/docs/reference.md#bounded-correction-rounds"
 	for _, command := range []string{"start", "submit", "review"} {
 		t.Run(command, func(t *testing.T) {
 			page := callHelp(t, "help", command)
-			if !strings.Contains(page, "\nReview and correction rounds\n") {
+			_, rounds, found := strings.Cut(page, "\nReview and correction rounds\n")
+			if !found {
 				t.Error("page lacks a correction-rounds section")
 			}
-			_, examples, _ := strings.Cut(page, "\nExamples\n")
+			section, examples, _ := strings.Cut(rounds, "\nExamples\n")
+			if !strings.HasSuffix(strings.TrimSpace(section), reference) {
+				t.Error("correction-rounds section does not end with the reference link")
+			}
 			for _, example := range []string{"--reviewer-runtime codex --correction-rounds 3", "--correction-rounds 100"} {
 				if !strings.Contains(examples, example) {
 					t.Errorf("page lacks a correction example with %q", example)
@@ -105,6 +133,39 @@ func TestWritingCommandHelpExplainsCorrectionRounds(t *testing.T) {
 			}
 		})
 	}
+}
+
+func callCLIHelp(t *testing.T, args ...string) string {
+	t.Helper()
+	stdout, stderr, status := runTestCLI(t, args...)
+	if status != 0 || stderr != "" || strings.Contains(stdout, "flag: help requested") {
+		t.Fatalf("%v exited %d, stdout = %q, stderr = %q", args, status, stdout, stderr)
+	}
+	return stdout
+}
+
+func runTestCLI(t *testing.T, args ...string) (stdout string, stderr string, status int) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	command := exec.CommandContext(t.Context(), executable, append([]string{"-test.run=^TestHelpCLIProcess$", "--"}, args...)...)
+	command.Env = append(os.Environ(), cliTestProcess+"=1",
+		"BETTER_ORCHESTRATOR_NO_AUTOSTART=1", "BETTER_ORCHESTRATOR_STATE_DIR="+t.TempDir())
+	var output, diagnostic bytes.Buffer
+	command.Stdout, command.Stderr = &output, &diagnostic
+	err = command.Run()
+	if err != nil {
+		var exitError *exec.ExitError
+		if !errors.As(err, &exitError) {
+			t.Fatal(err)
+		}
+		status = exitError.ExitCode()
+	}
+
+	return output.String(), diagnostic.String(), status
 }
 
 func TestHelpCanFollowOptionsAndPositionalArguments(t *testing.T) {

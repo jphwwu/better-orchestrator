@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,8 +17,6 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/tui"
 )
-
-const psUsage = "ps [--repo PATH]"
 
 const (
 	// psWidth is the width the worker table fits.
@@ -49,7 +46,7 @@ func runPS(ctx context.Context, args []string, out io.Writer, now func() time.Ti
 		return err
 	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: better-orchestrator " + psUsage)
+		return commandUsageError("ps")
 	}
 
 	var scope *local.RepositoryScope
