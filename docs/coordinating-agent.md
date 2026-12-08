@@ -15,6 +15,7 @@ Each row names a CLI command and its MCP equivalent, if available. The command i
 | `sessions` | List running sessions. |
 | `serve` | Run the shared service in the foreground. |
 | `hook` | Record native Claude subagent events. |
+| `doctor` | Check the setup (binary, service, MCP registrations, runtimes) and name the fix; changes nothing. |
 | `start` | `start_worker` starts; `preview_worker_start` resolves settings without starting. |
 | `profile` | `list_worker_profiles`, `inspect_worker_profile`, `save_worker_profile`, `edit_worker_profile`, `remove_worker_profile` manage profiles. |
 | `submit` | `submit_request` sends a follow-up. |

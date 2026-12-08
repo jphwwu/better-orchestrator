@@ -35,6 +35,10 @@ type providerConnections struct {
 	Connections []authConnection
 }
 
+// InMemoryDatabaseEnv is the environment entry that gives an OpenCode probe an
+// empty in-memory database, so it never writes OpenCode's own.
+const InMemoryDatabaseEnv = "OPENCODE_DB=:memory:"
+
 func restrictWritingCredentials(
 	ctx context.Context, process *exec.Cmd, policy WorkerPolicy, model, effort string, login loginFiles,
 ) (string, string, error) {
@@ -42,7 +46,7 @@ func restrictWritingCredentials(
 	// original environment, using an empty database and no project plugins.
 	probe := &exec.Cmd{
 		Path: process.Path, Args: process.Args, Dir: process.Dir,
-		Env: append(slices.Clone(process.Env), "OPENCODE_DB=:memory:"),
+		Env: append(slices.Clone(process.Env), InMemoryDatabaseEnv),
 	}
 	var sources []openCodeConfigSource
 	if !readMetadata(ctx, probe, &sources, "debug", "config") {

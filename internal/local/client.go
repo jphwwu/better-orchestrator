@@ -44,7 +44,7 @@ func UserClient() (*Client, error) {
 var errUnreachable = errors.New("could not reach the orchestrator socket")
 
 func newClient(actor role) (*Client, error) {
-	dir, err := stateDirectory()
+	dir, err := StateDirectory()
 	if err != nil {
 		return nil, err
 	}

@@ -110,7 +110,7 @@ func (c *archiveCleanupClient) RemoveWorktree(ctx context.Context, workerID, tok
 }
 
 func archiveSessionDirectory(session SessionInfo) (string, error) {
-	root, err := stateDirectory()
+	root, err := StateDirectory()
 	if err != nil {
 		return "", err
 	}
