@@ -348,6 +348,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	if err := s.restoreWorktreeRemovals(); err != nil {
 		return nil, fmt.Errorf("restore worktree removals: %w", err)
 	}
+	s.removeStaleDiffSnapshots()
 	s.retryLeftoverCleanup()
 
 	return s, nil
@@ -404,8 +405,15 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 
 	if input.Profile != "" {
 		launch, err = s.PreviewWorkerStart(input.Options())
-	} else if input.Base != "" {
-		err = resolvePreviewBase(&launch, input.Options())
+	} else {
+		// The refs resolve only now: a retried submission replayed above
+		// without depending on refs that may be gone.
+		if input.Base != "" {
+			err = resolvePreviewBase(&launch, input.Options())
+		}
+		if err == nil && input.DiffBase != "" {
+			err = resolvePreviewDiffBase(&launch, input.Options())
+		}
 	}
 	if err != nil {
 		return Receipt{}, err

@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -208,5 +209,40 @@ func (s *Service) removeDiffSnapshot(w Worker) {
 	}
 	if err := os.RemoveAll(path); err != nil {
 		log.Printf("remove diff snapshot for %s: %v", w.ID, err)
+	}
+}
+
+// removeStaleDiffSnapshots removes the snapshot directories of diff_base
+// workers that no longer need them: the worker is closed or unknown, as after
+// a crash between closing a worker and removing its directory. It runs once at
+// startup, before any worker runs. A directory counts only with the marker of
+// its own worker and the commits file that only a diff_base snapshot has, so
+// the snapshots of the built-in review and unrelated entries stay.
+func (s *Service) removeStaleDiffSnapshots() {
+	entries, err := os.ReadDir(s.stateDir)
+	if err != nil {
+		return
+	}
+
+	for _, entry := range entries {
+		id, found := strings.CutPrefix(entry.Name(), ".review-")
+		if !found || !entry.IsDir() {
+			continue
+		}
+
+		path := filepath.Join(s.stateDir, entry.Name())
+		if marker, err := os.Lstat(filepath.Join(path, ".owned-by-"+id)); err != nil || !marker.Mode().IsRegular() {
+			continue
+		}
+		if commits, err := os.Lstat(filepath.Join(path, "commits.txt")); err != nil || !commits.Mode().IsRegular() {
+			continue
+		}
+		if slices.ContainsFunc(s.workers, func(run *workerRun) bool { return run.worker.ID == id && !run.worker.Closed }) {
+			continue
+		}
+
+		if err := os.RemoveAll(path); err != nil {
+			log.Printf("remove stale diff snapshot %s: %v", path, err)
+		}
 	}
 }
