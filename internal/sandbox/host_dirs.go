@@ -21,9 +21,33 @@ type HostDirs struct {
 	CommonGitDir string
 }
 
+// unixSocketPathSize is the size of sun_path in macOS's sockaddr_un, the
+// terminating NUL included. A Unix socket's path must be shorter.
+const unixSocketPathSize = 104
+
+// longestAttachSocket is the longest name a JVM binds in its temporary
+// directory for the attach API (jvmAttachRules): ".java_pid<pid>.tmp" with a
+// five-digit pid, the most macOS hands out.
+const longestAttachSocket = "/.java_pid99999.tmp"
+
+// MaxHostTempPath is the longest private temporary directory a JVM in the
+// host sandbox can bind its attach socket in. With a longer one, HotSpot
+// skips the socket without a message, and the attaching process, such as
+// the one Mockito's inline mock maker starts through Byte Buddy, waits until
+// it times out.
+const MaxHostTempPath = unixSocketPathSize - 1 - len(longestAttachSocket)
+
 // NewHostDirs creates Root with a random name starting with prefix in
-// parent, and Temp and Cache below it.
+// parent, and Temp and Cache below it. It refuses a parent and prefix that
+// could make Temp longer than MaxHostTempPath.
 func NewHostDirs(parent, prefix string) (HostDirs, error) {
+	if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+		parent = resolved
+	}
+	// os.MkdirTemp appends a random uint32, at most ten digits.
+	if longest := len(filepath.Join(parent, prefix+"4294967295", "tmp")); longest > MaxHostTempPath {
+		return HostDirs{}, fmt.Errorf("create the host sandbox directories: a private temporary directory in %s could have %d bytes, more than the %d that leave room for a JVM's attach socket", parent, longest, MaxHostTempPath)
+	}
 	root, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
 		return HostDirs{}, fmt.Errorf("create the host sandbox directories: %w", err)
