@@ -26,6 +26,9 @@ func (m model) reviewPanelLines(review *core.Review) []string {
 	if review.CaptureError != "" {
 		lines = append(lines, review.CaptureError)
 	}
+	for _, file := range review.BinaryFilesNotRead {
+		lines = append(lines, file.Report())
+	}
 
 	for index, reviewer := range review.Reviewers {
 		lines = append(lines, fmt.Sprintf("Reviewer %d · %s · %s · %s · %s", index+1,

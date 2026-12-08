@@ -88,6 +88,10 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 		return Receipt{}, err
 	}
 
+	if len(reviewers) == 0 {
+		return parent.request.Receipt, nil
+	}
+
 	return reviewers[0].active.request.Receipt, nil
 }
 

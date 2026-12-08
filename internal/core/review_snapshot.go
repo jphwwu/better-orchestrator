@@ -1,13 +1,14 @@
 package core
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -15,10 +16,12 @@ import (
 // A review uses the same three comparisons as request_changes. Capture the
 // untracked source bytes before the writer starts another request.
 type reviewSnapshot struct {
-	codeDigest string
-	Changes    WorktreeChanges `json:"changes"`
-	Untracked  []reviewFile    `json:"untracked_files,omitempty"`
-	Incomplete string          `json:"incomplete,omitempty"`
+	codeDigest  string
+	tooLarge    bool
+	Changes     WorktreeChanges    `json:"changes"`
+	Untracked   []reviewFile       `json:"untracked_files,omitempty"`
+	BinaryFiles []ReviewBinaryFile `json:"binary_files,omitempty"`
+	Incomplete  string             `json:"incomplete,omitempty"`
 }
 
 type reviewFile struct {
@@ -78,7 +81,8 @@ func (s *Service) reviewCheckout(reviewer *requestRun) RequestRevision {
 }
 
 func captureReviewSnapshot(ctx context.Context, w Worker, revision RequestRevision, options ReviewerOptions) *reviewSnapshot {
-	changes := inspectWorktree(ctx, w, inspectionOptions{patch: true})
+	capture := &reviewCapture{binaries: make(map[string]ReviewBinaryFile)}
+	changes := inspectWorktree(ctx, w, inspectionOptions{review: capture})
 	// The snapshot has no live checkout paths or Git registrations.
 	changes.Path = ""
 	changes.Revision = revision
@@ -90,10 +94,24 @@ func captureReviewSnapshot(ctx context.Context, w Worker, revision RequestRevisi
 	case !revision.canMatch():
 		snapshot.Incomplete = "Cannot match the captured changes to a recorded checkout revision."
 	default:
-		if err := snapshot.captureFiles(ctx, w, options); err != nil {
+		if err := snapshot.captureFiles(ctx, capture, w, options); err != nil {
 			snapshot.Incomplete = err.Error()
 		}
 	}
+
+	for _, binary := range capture.binaries {
+		snapshot.BinaryFiles = append(snapshot.BinaryFiles, binary)
+	}
+	slices.SortFunc(snapshot.BinaryFiles, func(a, b ReviewBinaryFile) int {
+		return strings.Compare(a.Path, b.Path)
+	})
+
+	if capture.bytes > reviewBudgetBytes {
+		snapshot.tooLarge = true
+		snapshot.Incomplete = fmt.Sprintf("change too large to review: %.1f MiB of %d MiB (%d bytes)",
+			float64(capture.bytes)/(1<<20), reviewBudgetBytes>>20, capture.bytes)
+	}
+
 	return snapshot
 }
 
@@ -102,16 +120,9 @@ func (s *reviewSnapshot) hasChanges() bool {
 	return len(c.Committed.Files)+len(c.Staged.Files)+len(c.Unstaged.Files)+len(c.Untracked) != 0
 }
 
-func (s *reviewSnapshot) captureFiles(ctx context.Context, w Worker, options ReviewerOptions) error {
-	// Binary and submodule summaries omit contents, and the preview limits
-	// each patch. A reviewer can report observations but cannot clear them.
-	var partial error
-	for _, diff := range []ChangeSet{s.Changes.Committed, s.Changes.Staged, s.Changes.Unstaged} {
-		if diff.Truncated || !utf8.ValidString(diff.Patch) || strings.Contains(diff.Patch, "\nBinary files ") ||
-			strings.Contains(diff.Patch, "\n+Subproject commit ") || strings.Contains(diff.Patch, "\n-Subproject commit ") ||
-			strings.HasPrefix(diff.Patch, "Submodule ") || strings.Contains(diff.Patch, "\nSubmodule ") {
-			partial = errors.New("The captured patch is truncated or omits binary or submodule content.")
-		}
+func (s *reviewSnapshot) captureFiles(ctx context.Context, capture *reviewCapture, w Worker, options ReviewerOptions) error {
+	if capture.submodules {
+		capture.incomplete(errors.New("The captured patch omits submodule content."))
 	}
 
 	root, err := os.OpenRoot(w.Worktree.Path)
@@ -120,83 +131,87 @@ func (s *reviewSnapshot) captureFiles(ctx context.Context, w Worker, options Rev
 	}
 	defer root.Close()
 
-	const maxUntrackedBytes = 8 << 20
-	remaining := int64(maxUntrackedBytes)
 	for _, name := range s.Changes.Untracked {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 
-		file, err := captureReviewFile(ctx, root, name, remaining)
+		file, err := capture.untrackedFile(ctx, root, name)
 		if err != nil {
-			if partial == nil {
-				partial = fmt.Errorf("incomplete capture of %q: %w", name, err)
-			}
-			continue
+			capture.incomplete(fmt.Errorf("incomplete capture of %q: %w", name, err))
+		} else if file != nil {
+			s.Untracked = append(s.Untracked, *file)
 		}
-
-		s.Untracked = append(s.Untracked, file)
-		remaining -= int64(len(file.Content))
 	}
 
-	if partial == nil && options.CorrectionRounds > 0 {
-		s.codeDigest, partial = correctionCodeDigest(ctx, root, w, s.Changes.Untracked)
+	if capture.partial == nil && capture.bytes <= reviewBudgetBytes && options.CorrectionRounds > 0 {
+		s.codeDigest, capture.partial = correctionCodeDigest(ctx, root, w, s.Changes.Untracked)
 	}
 
 	if !worktreeRevision(ctx, w.Worktree, w.ID).sameCapture(s.Changes.Revision) {
 		s.Changes.Revision.Unavailable = true
 		return errors.New("The writer's checkout changed during snapshot capture.")
 	}
-	return partial
+
+	return capture.partial
 }
 
-func captureReviewFile(ctx context.Context, root *os.Root, name string, remaining int64) (reviewFile, error) {
+func (capture *reviewCapture) untrackedFile(ctx context.Context, root *os.Root, name string) (*reviewFile, error) {
 	file := reviewFile{Path: name}
 	if !utf8.ValidString(name) {
-		return file, errors.New("file name cannot be represented in the review")
+		return nil, errors.New("file name cannot be represented in the review")
 	}
 
 	info, err := root.Lstat(name)
 	if err != nil {
-		return file, err
+		return nil, err
 	}
+
+	content := capture.patch()
 	if info.Mode()&os.ModeSymlink != 0 {
 		file.Symlink = true
-		file.Content, err = root.Readlink(name)
+		target, err := root.Readlink(name)
 		if err != nil {
-			return file, err
+			return nil, err
 		}
+
+		content.Write([]byte(target))
 	} else {
 		if !info.Mode().IsRegular() {
-			return file, errors.New("not a regular source file")
-		}
-		file.Executable = info.Mode()&0111 != 0
-		if info.Size() > remaining {
-			return file, errors.New("untracked content exceeds the snapshot size limit")
+			return nil, errors.New("not a regular source file")
 		}
 
-		src, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		file.Executable = info.Mode()&0111 != 0
+		src, err := openRevisionFile(root, name, info)
 		if err != nil {
-			return file, err
+			return nil, err
 		}
 		defer src.Close()
-		opened, err := src.Stat()
-		if err != nil || !os.SameFile(info, opened) {
-			return file, errors.New("file changed while opening it")
-		}
 
-		data, err := io.ReadAll(io.LimitReader(revisionReader{ctx, src}, remaining+1))
+		reader := bufio.NewReaderSize(revisionReader{ctx, src}, binaryProbeBytes)
+		prefix, err := reader.Peek(int(min(info.Size(), binaryProbeBytes)))
 		if err != nil {
-			return file, err
+			return nil, err
 		}
-		file.Content = string(data)
+		if kind := reviewBinaryType(name, prefix); kind != "" {
+			capture.binaries[name] = ReviewBinaryFile{Path: name, SizeBytes: info.Size(), Type: kind}
+			return nil, nil
+		}
+
+		if _, err := io.Copy(content, reader); err != nil {
+			return nil, err
+		}
 	}
 
-	if int64(len(file.Content)) > remaining {
-		return file, errors.New("untracked content exceeds the snapshot size limit")
+	capture.bytes += content.size
+	if content.truncated() {
+		return nil, nil
 	}
+
+	file.Content = content.text.String()
 	if !utf8.ValidString(file.Content) || strings.ContainsRune(file.Content, 0) {
-		return file, errors.New("binary content cannot be represented as source text")
+		return nil, errors.New("file cannot be represented as source text")
 	}
-	return file, nil
+
+	return &file, nil
 }

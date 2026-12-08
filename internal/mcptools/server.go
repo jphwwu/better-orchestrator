@@ -87,7 +87,7 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 			result, err := coordinator.InspectRequestChanges(ctx, input.RequestID, input.Patch)
 			return nil, result, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "review_request", Description: "Start a new independent read-only review of the writing worker’s current worktree for an existing task."},
+	mcp.AddTool(server, &mcp.Tool{Name: "review_request", Description: "Start an independent read-only review of the writing worker’s current worktree. If the snapshot exceeds 8 MiB, record an incomplete review and return the writer’s receipt."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input core.ReviewRequestInput) (*mcp.CallToolResult, core.Receipt, error) {
 			receipt, err := coordinator.StartIndependentReview(ctx, input)
 			return nil, receipt, err

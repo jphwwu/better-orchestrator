@@ -187,17 +187,18 @@ type ReviewerResult struct {
 // Review identifies the captured revision after the snapshot directories are gone.
 // The singular links retain the first reviewer for existing clients.
 type Review struct {
-	Verification      *FindingVerification `json:"verification,omitempty"`
-	Reviewers         []ReviewerResult     `json:"reviewers,omitempty"`
-	WriterRequestID   string               `json:"writer_request_id"`
-	ReviewerRequestID string               `json:"reviewer_request_id"`
-	ReviewerWorkerID  string               `json:"reviewer_worker_id"`
-	BaseCommit        string               `json:"base_commit,omitempty"`
-	Revision          RequestRevision      `json:"revision"`
-	Status            string               `json:"status"`
-	CaptureError      string               `json:"capture_error,omitempty"`
-	Reason            string               `json:"reason,omitempty"`
-	Findings          []ReviewFinding      `json:"findings,omitempty"`
+	Verification       *FindingVerification `json:"verification,omitempty"`
+	Reviewers          []ReviewerResult     `json:"reviewers,omitempty"`
+	WriterRequestID    string               `json:"writer_request_id"`
+	ReviewerRequestID  string               `json:"reviewer_request_id"`
+	ReviewerWorkerID   string               `json:"reviewer_worker_id"`
+	BaseCommit         string               `json:"base_commit,omitempty"`
+	Revision           RequestRevision      `json:"revision"`
+	Status             string               `json:"status"`
+	CaptureError       string               `json:"capture_error,omitempty"`
+	Reason             string               `json:"reason,omitempty"`
+	BinaryFilesNotRead []ReviewBinaryFile   `json:"binary_files_not_read,omitempty"`
+	Findings           []ReviewFinding      `json:"findings,omitempty"`
 }
 
 type ReviewFinding struct {
@@ -220,6 +221,7 @@ func (r *Review) snapshot() *Review {
 		review.Verification = &v
 	}
 	review.Findings = slices.Clone(r.Findings)
+	review.BinaryFilesNotRead = slices.Clone(r.BinaryFilesNotRead)
 	review.Reviewers = slices.Clone(r.Reviewers)
 	for i := range review.Reviewers {
 		review.Reviewers[i].Findings = slices.Clone(review.Reviewers[i].Findings)
@@ -271,6 +273,10 @@ func (r Review) Report() string {
 	if r.CaptureError != "" {
 		lines = append(lines, r.CaptureError)
 	}
+	for _, file := range r.BinaryFilesNotRead {
+		lines = append(lines, file.Report())
+	}
+
 	for _, member := range r.Reviewers {
 		lines = append(lines, fmt.Sprintf("Reviewer %s · %s · model %s · focus %s · %s", member.RequestID, member.Runtime, cmp.Or(member.Model, "default"), member.Focus, member.Status))
 		if member.Reason != "" && member.Reason != r.CaptureError {
@@ -464,6 +470,7 @@ func (r *Review) verificationTask(originalTask string) (string, error) {
 		return "", err
 	}
 	return "Try to refute each finding against the reviewed snapshot. Read changes.json, its patches and snapshot files. " +
+		"The manifest lists changed binary files by path, size and type. Their contents are unavailable. " +
 		"Confirm a finding only if the problem is real and applies to this code. Reply with exactly one JSON object. " +
 		"Its findings array must contain one entry per supplied id, with status (confirmed or refuted) and a one-line reason.\n\nOriginal task:\n" +
 		originalTask + "\n\nFindings:\n" + string(findings), nil
@@ -586,7 +593,7 @@ func (s *Service) restoreReview(writer Worker, parent *Request, review *Review) 
 }
 
 func (s *Service) restoreLegacyReviewer(r *Review, options ReviewerOptions, workers map[string]*workerRun) {
-	if r == nil || len(r.Reviewers) != 0 {
+	if r == nil || len(r.Reviewers) != 0 || r.ReviewerRequestID == "" {
 		return
 	}
 	w := s.failedStarts[r.ReviewerWorkerID]

@@ -14,6 +14,13 @@ import (
 
 func (s *Service) preparePanelLocked(writer Worker, parent *requestRun, options ReviewerOptions, snapshot *reviewSnapshot) []*workerRun {
 	panel := &Review{WriterRequestID: parent.request.RequestID, BaseCommit: snapshot.Changes.BaseCommit, Revision: snapshot.Changes.Revision, Status: reviewPending, CaptureError: snapshot.Incomplete}
+	parent.request.Review = panel
+	if snapshot.tooLarge {
+		panel.Status = reviewIncomplete
+		return nil
+	}
+
+	panel.BinaryFilesNotRead = snapshot.BinaryFiles
 	root := s.activeCorrectionLocked(parent.request)
 	var runs []*workerRun
 	for _, spec := range options.panel() {
@@ -32,7 +39,6 @@ func (s *Service) preparePanelLocked(writer Worker, parent *requestRun, options 
 		panel.Verification = &FindingVerification{VerifierSpec: spec, Status: "waiting for panel"}
 	}
 	panel.ReviewerRequestID, panel.ReviewerWorkerID = first.RequestID, first.WorkerID
-	parent.request.Review = panel
 	if root != nil {
 		root.reviewedCode = snapshot.codeDigest
 		root.request.Correction.current().ReviewerRequestID = first.RequestID
@@ -63,6 +69,7 @@ func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, optio
 	run := s.newReviewWorker(writer, parent.request.RequestID, options, "reviewer", "Review of ")
 	task := fmt.Sprintf("Independently review the implementation of the task below. Read changes.json in this directory. "+
 		"It lists the changes from comparison base %s. Read committed.patch, staged.patch and unstaged.patch, and the snapshot_file for each untracked file. "+
+		"Changed binary files are listed by path, size and type. Their contents are unavailable. You may report findings about their use. "+
 		"Review only this snapshot. Reply with only the JSON object, without Markdown or any other text. "+
 		"The object has verdict (clean, findings, or incomplete) and findings "+
 		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason.\n\nReviewer focus: %s. %s You may report any actionable finding.\n\nOriginal task:\n%s",
@@ -97,11 +104,15 @@ func (s *Service) reviewDirectory(workerID string) string {
 }
 
 func (s *Service) launchPanelLocked(writer Worker, parent *requestRun, runs []*workerRun, snapshot *reviewSnapshot) error {
+	root := s.activeCorrectionLocked(parent.request)
+	if len(runs) == 0 {
+		return s.stopCorrectionLocked(root, "incomplete review")
+	}
+
 	if parent.request.Review.Verification != nil {
 		parent.verificationSnapshot = snapshot
 	}
 	var rootError, launchError error
-	root := s.activeCorrectionLocked(parent.request)
 	if root != nil && root != parent {
 		rootError = s.persistCorrectionLocked(root)
 	}

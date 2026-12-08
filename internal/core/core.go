@@ -1011,7 +1011,8 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 	}
 	var reviewers []*workerRun
 	root := s.activeCorrectionLocked(request.request)
-	if request.request.Status == completed && shouldReviewChanges(request.request.Reviewer, root, evidence.snapshot) {
+	reviewing := request.request.Status == completed && shouldReviewChanges(request.request.Reviewer, root, evidence.snapshot)
+	if reviewing {
 		reviewers = s.preparePanelLocked(run.worker, request, request.request.Reviewer, evidence.snapshot)
 	}
 	if err := s.persist(run.worker, request.request); err != nil {
@@ -1039,14 +1040,14 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 		}
 	}
 
-	if root != nil && reviewers == nil && run.worker.ReviewOf == "" {
+	if root != nil && !reviewing && run.worker.ReviewOf == "" {
 		reason := request.request.Status
 		if reason == completed {
 			reason = "unchanged code"
 		}
 		s.stopCorrectionLocked(root, reason)
 	}
-	if reviewers != nil {
+	if reviewing {
 		if request.request.Status == completed {
 			_ = s.launchPanelLocked(run.worker, request, reviewers, evidence.snapshot)
 		} else {
