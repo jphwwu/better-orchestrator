@@ -61,6 +61,7 @@ func (s *Service) inspectWorkerWorktree(ctx context.Context, workerID string, op
 type inspectionOptions struct {
 	patch    bool
 	revision bool
+	review   *reviewCapture
 }
 
 func inspectWorktree(ctx context.Context, worker Worker, options inspectionOptions) WorktreeChanges {
@@ -88,7 +89,7 @@ func inspectWorktree(ctx context.Context, worker Worker, options inspectionOptio
 		before = checkoutRevision(ctx, tree.Path)
 	}
 
-	if err := changes.inspect(ctx, tree, options.patch); err != nil {
+	if err := changes.inspect(ctx, tree, options); err != nil {
 		changes.Unavailable = fmt.Sprintf("Worktree changes unavailable: %s", err)
 		return changes
 	}
@@ -103,7 +104,7 @@ func inspectWorktree(ctx context.Context, worker Worker, options inspectionOptio
 	return changes
 }
 
-func (changes *WorktreeChanges) inspect(ctx context.Context, tree *Worktree, patch bool) error {
+func (changes *WorktreeChanges) inspect(ctx context.Context, tree *Worktree, options inspectionOptions) error {
 	ref, err := symbolicHead(ctx, tree.Path)
 	if err != nil {
 		return err
@@ -126,7 +127,13 @@ func (changes *WorktreeChanges) inspect(ctx context.Context, tree *Worktree, pat
 		{&changes.Staged, []string{"--cached", "HEAD"}},
 		{&changes.Unstaged, nil},
 	} {
-		if err := comparison.target.inspect(ctx, tree.Path, env, comparison.args, patch); err != nil {
+		var err error
+		if options.review != nil {
+			err = options.review.inspectDiff(ctx, tree.Path, env, comparison.args, comparison.target)
+		} else {
+			err = comparison.target.inspect(ctx, tree.Path, env, comparison.args, options.patch)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -135,18 +142,32 @@ func (changes *WorktreeChanges) inspect(ctx context.Context, tree *Worktree, pat
 	if err != nil {
 		return err
 	}
-	changes.Unstaged.addDirtySubmodules(dirtySubmodules, patch)
+	if options.review != nil {
+		patch := options.review.patch()
+		changes.Unstaged.addDirtySubmodules(dirtySubmodules, patch)
+		options.review.bytes += patch.size
+		options.review.submodules = options.review.submodules || len(dirtySubmodules) > 0
+	} else {
+		patch := &limitedPatch{limit: int64(maxPatchBytes - len(changes.Unstaged.Patch))}
+		if !options.patch {
+			patch = nil
+		}
+		changes.Unstaged.addDirtySubmodules(dirtySubmodules, patch)
+	}
 
 	untracked, err := reviewGit(ctx, tree.Path, env, "ls-files", "--others", "--exclude-standard", "-z")
 	changes.Untracked = splitGitRecords(untracked, "\x00")
 	return err
 }
 
+func changeDiffArgs(comparison []string, format ...string) []string {
+	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=dirty", "--submodule=short"}
+	args = append(args, format...)
+	return append(append(args, comparison...), "--")
+}
+
 func (changes *ChangeSet) inspect(ctx context.Context, path string, env, comparison []string, includePatch bool) error {
-	display := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=dirty", "--submodule=short"}
-	fileArgs := append(display, "--name-only", "-z")
-	fileArgs = append(fileArgs, comparison...)
-	files, err := reviewGit(ctx, path, env, append(fileArgs, "--")...)
+	files, err := reviewGit(ctx, path, env, changeDiffArgs(comparison, "--name-only", "-z")...)
 	if err != nil {
 		return err
 	}
@@ -155,41 +176,49 @@ func (changes *ChangeSet) inspect(ctx context.Context, path string, env, compari
 		return nil
 	}
 
-	args := append(display, "--patch")
-	args = append(args, comparison...)
-	args = append(args, "--")
-	command := reviewGitCommand(ctx, path, env, args...)
+	return changes.readPatch(ctx, path, env, comparison, &limitedPatch{limit: maxPatchBytes})
+}
 
-	patch := &limitedPatch{}
+func (changes *ChangeSet) readPatch(ctx context.Context, path string, env, comparison []string, patch *limitedPatch) error {
+	if err := writeGitPatch(ctx, path, env, comparison, patch); err != nil {
+		return err
+	}
+
+	changes.Patch = patch.text.String()
+	changes.Truncated = patch.truncated()
+	return nil
+}
+
+func writeGitPatch(ctx context.Context, path string, env, comparison []string, patch *limitedPatch, pathspecs ...string) error {
+	args := append(changeDiffArgs(comparison, "--patch"), pathspecs...)
+	command := reviewGitCommand(ctx, path, env, args...)
 	var stderr strings.Builder
 	command.Stdout, command.Stderr = patch, &stderr
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("read Git patch: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 
-	changes.Patch = patch.text.String()
-	changes.Truncated = patch.truncated
 	return nil
 }
 
-func (changes *ChangeSet) addDirtySubmodules(paths []string, includePatch bool) {
+func (changes *ChangeSet) addDirtySubmodules(paths []string, patch *limitedPatch) {
 	if len(paths) == 0 {
 		return
 	}
 
-	patch := &limitedPatch{}
-	patch.Write([]byte(changes.Patch))
 	for _, path := range paths {
 		if !slices.Contains(changes.Files, path) {
 			changes.Files = append(changes.Files, path)
 		}
-		if includePatch {
+		if patch != nil {
 			fmt.Fprintf(patch, "Submodule %s has local changes\n", strconv.Quote(path))
 		}
 	}
 
-	changes.Patch = patch.text.String()
-	changes.Truncated = changes.Truncated || patch.truncated
+	if patch != nil {
+		changes.Patch += patch.text.String()
+		changes.Truncated = changes.Truncated || patch.truncated()
+	}
 }
 
 func reviewGit(ctx context.Context, path string, env []string, args ...string) (string, error) {
@@ -319,15 +348,21 @@ func reviewSubmoduleDirty(ctx context.Context, path string) (bool, error) {
 	return len(nested) > 0, err
 }
 
+const maxPatchBytes = 64 * 1024
+
 type limitedPatch struct {
-	text      strings.Builder
-	truncated bool
+	text  strings.Builder
+	limit int64
+	size  int64
 }
 
 func (patch *limitedPatch) Write(data []byte) (int, error) {
-	const maxPatchBytes = 64 * 1024
-	length := min(len(data), maxPatchBytes-patch.text.Len())
-	patch.truncated = patch.truncated || length < len(data)
+	length := min(int64(len(data)), patch.limit-int64(patch.text.Len()))
+	patch.size += int64(len(data))
 	patch.text.Write(data[:length])
 	return len(data), nil
+}
+
+func (patch *limitedPatch) truncated() bool {
+	return patch.size > patch.limit
 }

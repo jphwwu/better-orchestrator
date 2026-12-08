@@ -187,6 +187,36 @@ func TestFoldKeyIgnoresReviewTextThatLooksLikeARefutedFinding(t *testing.T) {
 	}
 }
 
+func TestReviewShowsUnreadBinaryFilesAndOversizedCapture(t *testing.T) {
+	m := testModel(120, 45)
+	request := m.data.Requests["r2"]
+	request.Review = &core.Review{
+		WriterRequestID: "r2",
+		Status:          "clean",
+		BinaryFilesNotRead: []core.ReviewBinaryFile{
+			{Path: "docs/images/watch.png", SizeBytes: 240_000, Type: "image/png"},
+		},
+	}
+	m.data.Requests["r2"] = request
+
+	for _, pane := range []model{m, shortcut(m, tea.KeyF10)} {
+		find(t, pane, "Independent review · clean")
+		find(t, pane, `Binary file not read · "docs/images/watch.png"`)
+	}
+
+	request.Review = &core.Review{
+		WriterRequestID: "r2",
+		Status:          "incomplete",
+		CaptureError:    "change too large to review: 11.2 MiB of 8 MiB",
+	}
+	m.data.Requests["r2"] = request
+
+	for _, pane := range []model{m, shortcut(m, tea.KeyF10)} {
+		find(t, pane, "Independent review · incomplete")
+		find(t, pane, request.Review.CaptureError)
+	}
+}
+
 func TestKeyHelpCanFoldRefutedFindings(t *testing.T) {
 	m := testModel(120, 80)
 	request := m.data.Requests["r2"]

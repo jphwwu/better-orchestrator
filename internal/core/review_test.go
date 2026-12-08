@@ -415,15 +415,15 @@ func TestIndependentReviewSkipsUnchangedFailedAndCanceledWrites(t *testing.T) {
 		}
 	}
 
-	receipt, err = s.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Add files", Reviewer: options}, Coordinator)
+	receipt, err = s.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Add a file with an unsupported encoding", Reviewer: options}, Coordinator)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req := <-writer.started
-	if err := os.WriteFile(filepath.Join(req.Checkout, "binary"), []byte{0}, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(req.Checkout, "source.txt"), []byte("caf\xe9"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	writer.reply <- "added binary"
+	writer.reply <- "added source"
 	result, err := s.Wait(t.Context(), receipt.RequestID)
 	if err != nil || result.Review == nil {
 		t.Fatalf("changed follow-up = %+v, %v", result, err)
@@ -431,7 +431,7 @@ func TestIndependentReviewSkipsUnchangedFailedAndCanceledWrites(t *testing.T) {
 	<-reviewer.started
 	reviewer.reply <- actionableVerdict
 	child, err := s.Wait(t.Context(), result.Review.ReviewerRequestID)
-	if err != nil || child.Review.Status != "incomplete" || !strings.Contains(child.Review.CaptureError, "binary") ||
+	if err != nil || child.Review.Status != "incomplete" || !strings.Contains(child.Review.CaptureError, "file cannot be represented as source text") ||
 		!strings.Contains(child.Reply, "Independent review · incomplete") || !strings.Contains(child.Reply, "Return 42.") {
 		t.Fatalf("findings on a partial snapshot: %+v, %v", child, err)
 	}
