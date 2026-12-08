@@ -22,9 +22,10 @@ type ToolGroup struct {
 	// user. Request.snapshot turns it into OutcomeReason.
 	Refusal string `json:"refusal,omitempty"`
 	// Outcome and OutcomeReason say what became of an exec step (see
-	// resolveOutcome). They are set on the snapshots of a request, never stored.
-	Outcome       string `json:"outcome,omitempty"`
-	OutcomeReason string `json:"outcome_reason,omitempty"`
+	// resolveOutcome). Request.snapshot sets them, so they are never stored;
+	// the tags are for the API that serves the snapshot.
+	Outcome       Outcome `json:"outcome,omitempty"`
+	OutcomeReason string  `json:"outcome_reason,omitempty"`
 
 	Background     bool            `json:"background,omitempty"`
 	TestedRevision RequestRevision `json:"tested_revision,omitzero"`

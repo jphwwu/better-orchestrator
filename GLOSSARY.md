@@ -148,7 +148,11 @@ A request that ended with an error after its worker had started, for example bec
 
 **Group**
 
-An expandable section of a worker’s history containing one tool call, its output, and its result. The TUI calls a group a step where it counts them.
+An expandable section of a worker’s history containing one tool call, its output, and its result. The TUI calls a group a step where it counts them. A group of a shell command (an exec step) also has a **step outcome**.
+
+**Step outcome**
+
+What became of an exec step, in the request history and the TUI: `ran`, `refused_by_policy` (policy refused the command without asking the user; the outcome reason says why), `denied_by_user` (the user denied its **approval**) or `failed` (it ran and failed, including a sandbox denial while it ran). A step that is still running or was canceled has none. The compact step summary counts `failed_steps` (outcome `failed`) and `denied` (commands that did not run, refused or denied, and denied approvals that belong to no exec step).
 
 **Thinking block**
 
@@ -156,7 +160,7 @@ An expandable section of a worker's TUI history containing reasoning or a summar
 
 **Request summary line**
 
-The line that stands for a finished request's **groups** in the conversation, between its task and its reply, for example `▸ 9 steps · 52s · tests ✓`: the number of groups (one step is one group), how long the request ran, the result of its latest recognized test run, and how many steps failed or approvals were denied. Expanding it shows the groups; the active request is never folded.
+The line that stands for a finished request's **groups** in the conversation, between its task and its reply, for example `▸ 9 steps · 52s · tests ✓`: the number of groups (one step is one group), how long the request ran, the result of its latest recognized test run, and `N failed` (exec steps that ran and failed) and `N denied` (commands refused by policy or denied by the user, and other denied approvals). Expanding it shows the groups; the active request is never folded.
 
 **Approval**
 

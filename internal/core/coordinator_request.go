@@ -125,7 +125,8 @@ func (r *Review) withoutReviewerFindings() *Review {
 }
 
 func (r Request) stepSummary() StepSummary {
-	summary := StepSummary{Steps: len(r.ToolGroups), Failed: r.FailedSteps(), Denied: r.DeniedSteps()}
+	summary := StepSummary{Steps: len(r.ToolGroups)}
+	summary.Failed, summary.Denied = r.StepCounts()
 
 	if !r.StartedAt.IsZero() && !r.FinishedAt.IsZero() && !r.FinishedAt.Before(r.StartedAt) {
 		duration := r.FinishedAt.Sub(r.StartedAt).Milliseconds()

@@ -230,17 +230,22 @@ func (s *controlStream) requestPermission(id string, request controlRequest, lau
 	case sandbox.Read:
 		return s.send(approvalResponse(id, controlDecision{Behavior: "allow", UpdatedInput: request.Input}))
 	case sandbox.DenyCommit:
-		s.refuse(operation.ItemID, "The Git broker declined this Git write.")
+		s.refuse(operation.ItemID, sandbox.GitWriteDeclinedReason)
 		return s.send(approvalResponse(id, controlDecision{Behavior: "deny", Message: sandbox.DeclinedGit(operation.Command)}))
 	case sandbox.RefuseCommit:
-		s.refuse(operation.ItemID, "The Git broker refused git commit: this worker runs with commit: never.")
+		s.refuse(operation.ItemID, sandbox.CommitRefusedReason)
 		return s.send(approvalResponse(id, controlDecision{Behavior: "deny", Message: sandbox.CommitRefusal()}))
 	case sandbox.Commit:
 		result, err := sandbox.RunGit(s.context, operation.Command, checkout, launch.git)
 		report, code := sandbox.GitBrokerReport(operation.Command, result, err)
 		decision, displayErr := s.display(launch, report, code)
 		if displayErr != nil {
+			// The broker ran; the history shows its exit code, not the
+			// denial that carries the report.
 			decision = controlDecision{Behavior: "deny", Message: report}
+			s.mu.Lock()
+			s.hostResults[id] = hostToolResult{itemID: operation.ItemID, exitCode: code}
+			s.mu.Unlock()
 		}
 		return s.send(approvalResponse(id, decision))
 	case sandbox.HostSandbox:

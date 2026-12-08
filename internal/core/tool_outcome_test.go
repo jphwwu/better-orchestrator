@@ -54,14 +54,14 @@ func TestRequestHistoryShowsWhatBecameOfEachExecStep(t *testing.T) {
 			}
 
 			want := map[string][2]string{
-				"ran":    {OutcomeRan, ""},
-				"policy": {OutcomeRefusedByPolicy, policy},
-				"user":   {OutcomeDeniedByUser, ""},
-				"failed": {OutcomeFailed, ""},
+				"ran":    {string(OutcomeRan), ""},
+				"policy": {string(OutcomeRefusedByPolicy), policy},
+				"user":   {string(OutcomeDeniedByUser), ""},
+				"failed": {string(OutcomeFailed), ""},
 			}
 			denied := 2
 			if test.refusalByRuntime {
-				want["no approval"] = [2]string{OutcomeRefusedByPolicy, runtime.ApprovalsDisabled}
+				want["no approval"] = [2]string{string(OutcomeRefusedByPolicy), runtime.ApprovalsDisabled}
 				denied++
 			}
 
@@ -74,7 +74,7 @@ func TestRequestHistoryShowsWhatBecameOfEachExecStep(t *testing.T) {
 				t.Fatalf("tool groups: %+v", result.ToolGroups)
 			}
 			for _, group := range result.ToolGroups {
-				if got := [2]string{group.Outcome, group.OutcomeReason}; got != want[group.ItemID] {
+				if got := [2]string{string(group.Outcome), group.OutcomeReason}; got != want[group.ItemID] {
 					t.Errorf("%s: outcome %q, want %q", group.ItemID, got, want[group.ItemID])
 				}
 				if group.Refusal != "" {
@@ -99,7 +99,7 @@ func TestOutcomeOfStepsWithoutApprovals(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		group ToolGroup
-		want  string
+		want  Outcome
 	}{
 		{"running", ToolGroup{Kind: "exec", Status: "running"}, ""},
 		{"canceled", ToolGroup{Kind: "exec", Status: "canceled"}, ""},

@@ -168,11 +168,12 @@ func (m model) summaryLine(key toolGroupKey, request core.Request, focused bool,
 		}
 	}
 
-	if failed := request.FailedSteps(); failed > 0 {
+	failed, denied := request.StepCounts()
+	if failed > 0 {
 		line += separator + s.failure.Render(fmt.Sprintf("%d failed", failed))
 	}
 
-	if denied := request.DeniedSteps(); denied > 0 {
+	if denied > 0 {
 		line += separator + s.failure.Render(fmt.Sprintf("%d denied", denied))
 	}
 
@@ -216,36 +217,6 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 		}
 
 		view.add(target, m.groupLines(worker.ID, group, width)...)
-	}
-}
-
-// outcomeLabel is what a step shows as its state: the outcome of an exec
-// step, or the runtime's status for every other step.
-func outcomeLabel(group core.ToolGroup) string {
-	switch group.Outcome {
-	case core.OutcomeRan:
-		return "ran"
-	case core.OutcomeRefusedByPolicy:
-		return "refused by policy"
-	case core.OutcomeDeniedByUser:
-		return "denied by user"
-	case core.OutcomeFailed:
-		return "failed"
-	default:
-		return group.Status
-	}
-}
-
-// outcomeStatus is the status whose color and glyph a step shows: the one of
-// its outcome, or of its own status for a step without an outcome.
-func outcomeStatus(group core.ToolGroup) string {
-	switch group.Outcome {
-	case "":
-		return group.Status
-	case core.OutcomeRan:
-		return "completed"
-	default:
-		return "failed"
 	}
 }
 
@@ -339,4 +310,26 @@ func (m model) groupLines(workerID string, group core.ToolGroup, width int) []st
 
 func appendWrapped(lines []string, text string, width int) []string {
 	return append(lines, strings.Split(ansi.Hardwrap(text, width, true), "\n")...)
+}
+
+// outcomeLabel is what a step shows as its state: the outcome of an exec
+// step, or the runtime's status for every other step.
+func outcomeLabel(group core.ToolGroup) string {
+	if group.Outcome == "" {
+		return group.Status
+	}
+
+	return group.Outcome.Label()
+}
+
+// outcomeStatus is the status whose color and glyph a step shows.
+func outcomeStatus(group core.ToolGroup) string {
+	switch group.Outcome {
+	case "":
+		return group.Status
+	case core.OutcomeRan:
+		return "completed"
+	default:
+		return "failed"
+	}
 }
