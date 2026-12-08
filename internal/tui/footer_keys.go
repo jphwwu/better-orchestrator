@@ -77,6 +77,10 @@ func (m model) footerCandidates() []button {
 		buttons = append(buttons, button{key: "F10", label: "changes", action: "changes", compact: m.isNarrow()})
 	}
 
+	if _, ok := m.lastReply(worker); ok {
+		buttons = append(buttons, button{key: m.keys.ctrl("W"), label: "copy reply", action: "copy-reply", compact: m.isNarrow()})
+	}
+
 	return append(buttons,
 		button{key: m.keys.ctrl("E"), label: "details", action: "details", compact: m.isNarrow()},
 		button{key: "F7", label: "rename", action: "rename", compact: m.isNarrow()},

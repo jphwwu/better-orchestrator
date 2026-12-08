@@ -150,12 +150,16 @@ type model struct {
 	tabSelections  map[string]sessionSelection
 	selectedNative string
 
-	question          *questionReview
-	focusedResult     string
-	readResults       map[string]bool
-	readingResults    map[string]bool
-	attentionVisited  map[string]bool
-	attentionNotice   string
+	question         *questionReview
+	focusedResult    string
+	readResults      map[string]bool
+	readingResults   map[string]bool
+	attentionVisited map[string]bool
+	attentionNotice  string
+	// mouseFree is true while mouse capture is off, so that the terminal's own
+	// text selection works. clipboard receives the text of "copy reply".
+	mouseFree         bool
+	clipboard         func(text string) error
 	announcedClosures map[string]bool
 	closureNotices    []string
 	nextClosureNotice time.Time
@@ -213,6 +217,7 @@ func startModel(ctx context.Context, sessionID string, scope *local.RepositorySc
 	initial.requested, initial.scope = sessionID, scope
 	initial.conversation = &conversationWatch{}
 	initial.attention, initial.terminal = newAttentionWatches(terminalShowsNotifications(os.Getenv)), os.Stdout
+	initial.clipboard = systemClipboard(os.Stdout)
 	initial.loadSettings()
 	initial.inboxOpen = initial.settings != nil && initial.settings.Screen == local.ScreenInbox
 	initial.inboxNeedsReading = initial.settings != nil && initial.settings.InboxFilter == local.InboxNeedsReading
@@ -659,12 +664,16 @@ var mainKeyActions = map[string]string{
 	"f12": "scope", "f4": "review", "ctrl+r": "retry", "f5": "oldest", "f6": "cleanup", "f7": "rename", "f8": "model-picker", "f9": "settings", "f10": "changes", "ctrl+c": "quit",
 	"up": "up", "down": "down", "pgup": "pgup", "pgdown": "pgdown",
 	"ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group", "ctrl+g": "fold", "ctrl+t": "toggle-raw",
-	"ctrl+e": "details", "ctrl+l": "inbox",
+	"ctrl+e": "details", "ctrl+l": "inbox", "ctrl+q": "mouse", "ctrl+w": "copy-reply",
 	"alt+up": "group-prev", "alt+down": "group-next", "alt+enter": "toggle-group",
 	"tab": "next-session", "shift+tab": "previous-session",
 }
 
 func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "ctrl+q" && !msg.Paste {
+		return m.toggleMouse()
+	}
+
 	if m.help != nil {
 		return m.helpKey(msg)
 	}
@@ -767,6 +776,10 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // trigger runs an action from the keyboard or a mouse click.
 func (m model) trigger(action string) (tea.Model, tea.Cmd) {
+	if action == "mouse" {
+		return m.toggleMouse()
+	}
+
 	if m.help != nil {
 		return m.helpAction(action)
 	}
@@ -835,7 +848,7 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 	if !m.hasSelectedWorker() {
 		switch action {
 		case "cancel", "review", "model-picker", "changes", "test-source",
-			"cleanup", "rename", "send", "group-prev", "group-next", "toggle-group", "toggle-raw", "details":
+			"cleanup", "rename", "send", "group-prev", "group-next", "toggle-group", "toggle-raw", "details", "copy-reply":
 			return m, nil
 		case "oldest":
 			if _, ok := m.selectedClaudeSubagent(); ok {
@@ -926,6 +939,8 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		m.toggleGroup()
 	case "toggle-raw":
 		m.toggleRaw(m.data.Workers[m.selected].ID)
+	case "copy-reply":
+		m.copyLastReply()
 	case "fold":
 		if m.toggleRefutedFindings() {
 			return m, nil

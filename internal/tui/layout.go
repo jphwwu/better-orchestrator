@@ -274,6 +274,15 @@ func (m model) header() string {
 }
 
 func (m model) footerButtons() []button {
+	buttons := m.screenFooterButtons()
+	if !m.mouseFree {
+		return buttons
+	}
+
+	return append([]button{m.mouseFreeButton()}, buttons...)
+}
+
+func (m model) screenFooterButtons() []button {
 	s := m.theme()
 
 	quit := button{key: m.keys.ctrl("C"), label: "quit", action: "quit"}
