@@ -1,6 +1,8 @@
 package core
 
 import (
+	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -38,8 +40,10 @@ func (s *Service) recordThinking(run *workerRun, request *requestRun, update run
 
 	now := time.Now().UTC()
 	if index == len(r.thinking) {
-		r.thinking = append(r.thinking, ThinkingBlock{
-			TurnID: update.TurnID, ItemID: update.ItemID, AfterToolGroups: len(r.ToolGroups), StartedAt: now,
+		var afterTools int
+		index, afterTools = r.thinkingPosition(update.Before)
+		r.thinking = slices.Insert(r.thinking, index, ThinkingBlock{
+			TurnID: update.TurnID, ItemID: update.ItemID, AfterToolGroups: afterTools, StartedAt: now,
 		})
 	}
 
@@ -54,6 +58,31 @@ func (s *Service) recordThinking(run *workerRun, request *requestRun, update run
 		block.FinishedAt = now
 	}
 	s.scheduleProgressSave(run, request)
+}
+
+func (r Request) thinkingPosition(before *runtime.ThinkingAnchor) (index, afterTools int) {
+	if before == nil {
+		return len(r.thinking), len(r.ToolGroups)
+	}
+
+	if before.Tool {
+		for i, tool := range r.ToolGroups {
+			if tool.TurnID == before.TurnID && tool.ItemID == before.ItemID {
+				index := sort.Search(len(r.thinking), func(index int) bool {
+					return r.thinking[index].AfterToolGroups > i
+				})
+				return index, i
+			}
+		}
+	} else {
+		for i, block := range r.thinking {
+			if block.TurnID == before.TurnID && block.ItemID == before.ItemID {
+				return i, block.AfterToolGroups
+			}
+		}
+	}
+
+	return len(r.thinking), len(r.ToolGroups)
 }
 
 func (b *ThinkingBlock) appendText(delta string) {

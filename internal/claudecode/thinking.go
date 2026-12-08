@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -81,37 +82,37 @@ func (s *thinkingStream) finishBlock(index int) {
 	}
 }
 
-func (s *thinkingStream) completeBlock(messageID string, block contentBlock) {
-	if s.observe == nil {
-		return
-	}
-
+func (s *thinkingStream) completeBlock(messageID string, block contentBlock, contentIndex int) (runtime.ThinkingUpdate, bool) {
 	// With partial messages enabled, Claude may also emit an assistant
-	// message containing the thinking blocks that already streamed. Match
-	// each block by type because an assistant message can also carry a
-	// redacted block that was absent from the partial stream.
+	// message containing the thinking blocks that already streamed. Full
+	// content lists carry block positions. Single-block replays match in
+	// stream order within the same message and block type.
 	replay := thinkingReplay{messageID, block.Type}
 	text := block.thinkingText()
 	pending := s.streamed[replay]
-	if len(pending) == 0 {
-		s.observe(runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: s.nextItemID(), Delta: text, Done: true})
-		return
+	match := 0
+	if contentIndex >= 0 {
+		match = slices.IndexFunc(pending, func(block streamedThinkingBlock) bool { return block.index == contentIndex })
+	}
+	if match < 0 || len(pending) == 0 {
+		return runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: s.nextItemID(), Delta: text, Done: true}, false
 	}
 
-	streamed := pending[0]
+	streamed := pending[match]
 	if len(pending) == 1 {
 		delete(s.streamed, replay)
 	} else {
-		s.streamed[replay] = pending[1:]
+		s.streamed[replay] = slices.Delete(pending, match, match+1)
 	}
-	if text == "" {
-		return
+	update := runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: streamed.itemID, Done: true}
+	if text != "" {
+		update.Text = &text
+		if s.active[streamed.index] == streamed.itemID {
+			delete(s.active, streamed.index)
+		}
 	}
 
-	if s.active[streamed.index] == streamed.itemID {
-		delete(s.active, streamed.index)
-	}
-	s.observe(runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: streamed.itemID, Text: &text, Done: true})
+	return update, true
 }
 
 func (s *thinkingStream) nextItemID() string {

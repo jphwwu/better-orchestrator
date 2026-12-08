@@ -53,8 +53,6 @@ func (m model) thinkingLines(key toolGroupKey, block core.ThinkingBlock, request
 	label := toggle + " Thinking"
 	labelWidth := max(1, width-2)
 	switch {
-	case strings.TrimSpace(block.Text) == "" && block.CutBytes == 0:
-		label += " (hidden by the provider)"
 	case requestActive && block.FinishedAt.IsZero():
 		preview := strings.TrimRightFunc(block.Text, unicode.IsSpace)
 		lastLine := oneLine(preview[strings.LastIndexByte(preview, '\n')+1:])
@@ -65,6 +63,8 @@ func (m model) thinkingLines(key toolGroupKey, block core.ThinkingBlock, request
 			}
 			label += lastLine
 		}
+	case strings.TrimSpace(block.Text) == "" && block.CutBytes == 0:
+		label += " (hidden by the provider)"
 	case !block.FinishedAt.IsZero():
 		if duration := historyDuration(block.StartedAt, block.FinishedAt); duration != "" {
 			label += " · " + duration

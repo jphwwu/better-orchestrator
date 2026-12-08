@@ -86,3 +86,63 @@ func TestClaudeCodeFillsEmptyStreamedThinkingFromCompletedAssistantBlocks(t *tes
 		t.Fatalf("thinking updates = %+v, want completed text in the original item IDs", updates)
 	}
 }
+
+func TestClaudeCodePlacesCompletedThinkingBeforeAnAlreadyStreamedTool(t *testing.T) {
+	var updates []runtime.ThinkingUpdate
+	var tools []runtime.ToolUpdate
+	turn := turnUpdates{id: "tool-turn", tool: func(update runtime.ToolUpdate) { tools = append(tools, update) }, thinking: thinkingStream{
+		turnID: "thinking-turn", observe: func(update runtime.ThinkingUpdate) { updates = append(updates, update) },
+	}}
+	for _, line := range []string{
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"read","name":"Read"}}}`,
+		`{"type":"assistant","message":{"id":"msg","content":[{"type":"thinking","thinking":"Read the source first."},{"type":"tool_use","id":"read","name":"Read"}]}}`,
+	} {
+		var event streamEvent
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		turn.observe(event)
+	}
+
+	want := []runtime.ThinkingUpdate{{
+		TurnID: "thinking-turn", ItemID: "1", Delta: "Read the source first.", Done: true,
+		Before: &runtime.ThinkingAnchor{TurnID: "tool-turn", ItemID: "read", Tool: true},
+	}}
+	if len(tools) == 0 || tools[0].ItemID != "read" || !reflect.DeepEqual(updates, want) {
+		t.Fatalf("thinking updates = %+v, tools = %+v", updates, tools)
+	}
+}
+
+func TestClaudeCodePlacesCompletedThinkingBeforeLaterThinkingOfTheSameType(t *testing.T) {
+	var updates []runtime.ThinkingUpdate
+	turn := turnUpdates{thinking: thinkingStream{
+		turnID: "turn", observe: func(update runtime.ThinkingUpdate) { updates = append(updates, update) },
+	}}
+	for _, line := range []string{
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"Streamed second thought"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_stop","index":1}}`,
+		`{"type":"assistant","message":{"id":"msg","content":[{"type":"thinking","thinking":"Completed first thought"},{"type":"thinking","thinking":"Completed second thought"}]}}`,
+	} {
+		var event streamEvent
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		turn.observe(event)
+	}
+
+	second := "Completed second thought"
+	want := []runtime.ThinkingUpdate{
+		{TurnID: "turn", ItemID: "1", Delta: "Streamed second thought"},
+		{TurnID: "turn", ItemID: "1", Done: true},
+		{
+			TurnID: "turn", ItemID: "2", Delta: "Completed first thought", Done: true,
+			Before: &runtime.ThinkingAnchor{TurnID: "turn", ItemID: "1"},
+		},
+		{TurnID: "turn", ItemID: "1", Text: &second, Done: true},
+	}
+	if !reflect.DeepEqual(updates, want) {
+		t.Fatalf("thinking updates = %+v, want the first thought anchored before the streamed second thought", updates)
+	}
+}

@@ -8,4 +8,13 @@ type ThinkingUpdate struct {
 	Text   *string
 	Delta  string
 	Done   bool
+
+	// Before places a new block that arrived after a later history item.
+	Before *ThinkingAnchor
+}
+
+type ThinkingAnchor struct {
+	TurnID string
+	ItemID string
+	Tool   bool
 }

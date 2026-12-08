@@ -195,16 +195,46 @@ func (t *turnUpdates) observeMessage(data json.RawMessage) {
 		return
 	}
 
-	for _, block := range message.Content {
+	// A completed message can reveal a thinking block whose later blocks
+	// already streamed. Place it before the next recorded item in the message.
+	var pending []runtime.ThinkingUpdate
+	emitThinking := func(before *runtime.ThinkingAnchor) {
+		for _, update := range pending {
+			update.Before = before
+			t.thinking.observe(update)
+		}
+		pending = nil
+	}
+
+	for index, block := range message.Content {
 		switch block.Type {
 		case "thinking", "redacted_thinking":
-			t.thinking.completeBlock(message.ID, block)
+			if t.thinking.observe == nil {
+				continue
+			}
+
+			contentIndex := index
+			if len(message.Content) == 1 {
+				contentIndex = -1
+			}
+			update, streamed := t.thinking.completeBlock(message.ID, block, contentIndex)
+			if !streamed {
+				pending = append(pending, update)
+				continue
+			}
+
+			emitThinking(&runtime.ThinkingAnchor{TurnID: update.TurnID, ItemID: update.ItemID})
+			if update.Text != nil {
+				t.thinking.observe(update)
+			}
 		case "tool_use":
+			emitThinking(&runtime.ThinkingAnchor{TurnID: t.id, ItemID: block.ID, Tool: true})
 			t.startTool(block)
 		case "tool_result":
 			t.finishTool(block)
 		}
 	}
+	emitThinking(nil)
 }
 
 func (t *turnUpdates) startTool(block contentBlock) {

@@ -70,3 +70,20 @@ func TestLiveThinkingShowsTheLatestLineUntilTheBlockFinishes(t *testing.T) {
 	block.FinishedAt = block.StartedAt.Add(time.Second)
 	find(t, m, "▸ Thinking · 1s")
 }
+
+func TestEmptyThinkingIsHiddenOnlyAfterTheBlockFinishes(t *testing.T) {
+	m := testModel(120, 35)
+	request := m.data.Requests["r1"]
+	request.Status = "working"
+	m.data.Requests["r1"] = request
+	m.data.Thinking = map[string][]core.ThinkingBlock{"r1": {{ItemID: "thought", StartedAt: time.Now()}}}
+
+	_, row := find(t, m, "▸ Thinking")
+	if line := screen(m)[row]; strings.Contains(line, "hidden by the provider") {
+		t.Fatalf("empty live thinking line = %q", line)
+	}
+
+	block := &m.data.Thinking["r1"][0]
+	block.FinishedAt = block.StartedAt.Add(time.Second)
+	find(t, m, "▸ Thinking (hidden by the provider)")
+}

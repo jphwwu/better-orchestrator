@@ -24,6 +24,40 @@ func TestThinkingKeepsItsUTF8TailAndCountsCutBytes(t *testing.T) {
 	}
 }
 
+func TestThinkingThatArrivesLateUsesItsOriginalPositionInHistory(t *testing.T) {
+	f := startSilenceFixture(t, RuntimeClaudeCode)
+	defer close(f.script)
+
+	f.do(func(req worker.Request) {
+		req.ObserveTool(runtime.ToolUpdate{TurnID: "tools", ItemID: "first", Kind: "read"})
+		req.ObserveThinking(runtime.ThinkingUpdate{TurnID: "thinking", ItemID: "streamed", Delta: "Streamed thought"})
+		req.ObserveTool(runtime.ToolUpdate{TurnID: "tools", ItemID: "second", Kind: "read"})
+		req.ObserveThinking(runtime.ThinkingUpdate{TurnID: "thinking", ItemID: "later", Delta: "After the second tool"})
+		req.ObserveThinking(runtime.ThinkingUpdate{
+			TurnID: "thinking", ItemID: "before-streamed", Delta: "Before the streamed thought", Done: true,
+			Before: &runtime.ThinkingAnchor{TurnID: "thinking", ItemID: "streamed"},
+		})
+		req.ObserveThinking(runtime.ThinkingUpdate{
+			TurnID: "thinking", ItemID: "before-tool", Delta: "Before the second tool", Done: true,
+			Before: &runtime.ThinkingAnchor{TurnID: "tools", ItemID: "second", Tool: true},
+		})
+	})
+
+	blocks := f.service.Snapshot().Thinking[f.receipt.RequestID]
+	want := []struct {
+		id         string
+		afterTools int
+	}{{"before-streamed", 1}, {"streamed", 1}, {"before-tool", 1}, {"later", 2}}
+	if len(blocks) != len(want) {
+		t.Fatalf("thinking blocks = %+v, want %d", blocks, len(want))
+	}
+	for i, expected := range want {
+		if block := blocks[i]; block.ItemID != expected.id || block.AfterToolGroups != expected.afterTools {
+			t.Fatalf("thinking blocks = %+v, want %+v", blocks, want)
+		}
+	}
+}
+
 func TestThinkingPersistsInTheTUISnapshotAcrossServiceRestart(t *testing.T) {
 	const privateText = "Reasoning shown only in the terminal"
 
