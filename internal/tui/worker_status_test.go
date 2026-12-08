@@ -67,7 +67,7 @@ func TestWorkerContextWarningFollowsSettingsWithoutColor(t *testing.T) {
 	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	next, _ = next.Update(tea.KeyMsg{Type: tea.KeyCtrlE})
 	text := strings.Join(screen(next.(model)), "\n")
-	if !strings.Contains(text, "Model and reasoning · Voreinstellung") || strings.Contains(text, "Lifetime ") {
+	if !strings.Contains(text, "Model and reasoning · default") || strings.Contains(text, "Lifetime ") {
 		t.Fatalf("worker without usage shows the wrong detail view:\n%s", text)
 	}
 }

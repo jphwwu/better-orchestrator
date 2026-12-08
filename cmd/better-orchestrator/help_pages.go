@@ -27,8 +27,9 @@ better-orchestrator without arguments opens the same terminal.`,
 		description: `Open the supervision terminal with invented workers, repositories and
 replies, so you can try the keys without an agent, a runtime or the shared
 service. The demo reads and writes no state. Actions that would need the
-service, such as sending a message or approving a request, only show a note.`,
-		examples: []string{"demo"},
+service, such as sending a message or approving a request, only show a note.
+When you are done, run tui to supervise your own workers.`,
+		examples: []string{"demo", "tui"},
 		guide:    gettingStarted,
 	},
 	"sessions": {

@@ -1375,7 +1375,7 @@ func wrapStyled(text string, width int, style lipgloss.Style) []string {
 	return lines
 }
 
-const defaultModelSetting = "Voreinstellung"
+const defaultModelSetting = "default"
 
 func modelSettingLabel(value string) string {
 	if value == "" {
