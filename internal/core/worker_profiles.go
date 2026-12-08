@@ -39,7 +39,7 @@ type WorkerProfileInput struct {
 	Model   *string  `json:"model,omitempty" jsonschema:"Exact model name where supported"`
 	Effort  *string  `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
 	// ReadPaths replaces the saved list when set; an empty list clears it.
-	ReadPaths *[]string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; replaces the saved list, an empty list clears it. Checked when a worker starts"`
+	ReadPaths *[]string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; replaces the saved list, an empty list clears it. Checked when a worker starts. Codex workers gain nothing: their sandbox already reads every file"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Review defaults for a writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Remove the saved review block (edit only)"`

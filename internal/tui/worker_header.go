@@ -29,8 +29,8 @@ const (
 
 // conversationHeader is the one line in the top border of the conversation:
 // name, role, model, reasoning effort, the count of the read paths, the
-// context meter and, while a request runs, its elapsed time. The result is at most room cells wide, and room
-// includes the space on both sides.
+// context meter and, while a request runs, its elapsed time. The result is
+// at most room cells wide, and room includes the space on both sides.
 func (m model) conversationHeader(worker core.Worker, room int) string {
 	s := m.theme()
 	if room < 3 {

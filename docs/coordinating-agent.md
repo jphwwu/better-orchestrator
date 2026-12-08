@@ -65,23 +65,25 @@ diff_base on a writing worker is an error that names `base`, the option for wher
 
 ## Let a worker read outside its repository
 
-A worker of any role and runtime can read directories outside its repository, such as tickets or specs in another checkout, with `--read-path DIR` (repeatable; MCP `start_worker` and `preview_worker_start` take read_paths). Profiles may carry them; an explicit list replaces the profile's. The paths stay read-only for every role: a writer's write scope stays its worktree.
+A worker of any role and runtime can read directories outside its repository, such as tickets or specs in another checkout, with `--read-path DIR` (repeatable; MCP `start_worker` and `preview_worker_start` take read_paths). Profiles may carry them; an explicit list replaces the profile's, and `--read-path ""` (MCP an empty list) starts without them. The paths stay read-only for every role: a writer's write scope stays its worktree.
 
 At start, and in the preview, the service resolves each path to an absolute directory without symbolic links and refuses it, before any worker exists, with an error that names the path and the rule, if it:
 
 - is not absolute, does not exist or is not a directory;
 - is the home directory, a parent of it, or `/`;
-- is a dot directory directly under the home directory (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config` and so on) or anything inside one, or is in `~/Library/Keychains`;
-- overlaps the service's state directory or contains the temporary directory or a worker's runtime directory;
-- contains a symbolic link that leads out of it or does not resolve. OpenCode checks paths by name and reads through links, so a link inside a read path would open whatever it points to.
+- is a dot directory directly under the home directory (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config` and so on) or anything inside one, or is in or contains `~/Library/Keychains`;
+- is under `/System/Volumes`, where firmlinks give directories such as `/Users` a second name;
+- overlaps the service's state directory, which also holds the writing workers' worktrees, or contains the temporary directory or a worker's runtime directory;
+- contains the worker's repository;
+- contains a symbolic link that leads out of it or does not resolve, or cannot be checked for links because a directory in it is unreadable or it has more than 100,000 entries; the error then asks for a subdirectory. OpenCode checks paths by name and reads through links, so a link inside a read path would open whatever it points to.
 
-The comparisons ignore case. Preview, `status`, `list`, MCP `request_status` and the TUI header and worker details show the resolved paths. When a worker opens again, a read path that no longer resolves to itself or that a rule now refuses is left out and logged.
+The comparisons ignore case and also compare file identities, so a second name of a refused directory is refused too. Preview, `status`, `list`, MCP `request_status` and the TUI header and worker details show the resolved paths. Each time the worker's runtime opens, the service checks the paths again and leaves out, with a log line, a path that no longer resolves to itself, that a rule now refuses or that gained a link leading out of it, for example through a `git pull`.
 
 Each runtime grants them its own way:
 
 - **Claude Code** adds them to `permissions.additionalDirectories` and denies `Edit`, `Write` and `NotebookEdit` there. A writer's shell commands in the host sandbox can read them too. Reads next to a path, `..` traversal and links out of it stay denied.
-- **OpenCode** passes them as additional directories of the session, which allows external_directory for them, and drops its blanket denial of outside directories. The OS sandbox keeps a writer from writing there. `read`, `grep` and `glob` outside them stay rejected. Known limit: OpenCode follows a link inside the checkout by its name, so a link in the repository can still open a file outside it; this is unchanged by read paths.
-- **Codex**' read-only sandbox already reads the whole disk, so read paths add nothing for Codex; the refusals still apply at start, but they do not limit what a Codex worker can read.
+- **OpenCode** passes them as additional directories of the session, which allows external_directory for them, and drops its blanket denial of outside directories. The OS sandbox keeps a writer from writing there. `read`, `grep` and `glob` outside them stay rejected. Known limit: OpenCode follows links by name, and nothing at the OS level stops its reads. A link a user adds to a read path while the worker runs, or a link inside the repository, is followed to wherever it leads. OS-level read denials for OpenCode are a separate ticket.
+- **Codex** reads every file: its sandbox already reads the whole disk, so read paths add nothing for Codex, and the refusal list does not limit what a Codex worker can read.
 
 ## Review and corrections
 

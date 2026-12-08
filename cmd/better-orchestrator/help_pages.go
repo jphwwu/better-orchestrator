@@ -102,10 +102,16 @@ request IDs for follow-ups and results.`,
                      is not a directory, the home directory, its parents and
                      /, the dot directories directly under the home directory
                      (~/.ssh, ~/.aws, ~/.config, ...) and everything in them,
-                     ~/Library/Keychains, the service's state directory, and
-                     the temporary directories with the workers' runtime
-                     directories. Defaults to the profile's read paths.
-                     Codex reads every file its sandbox allows anyway.
+                     ~/Library/Keychains and directories that contain it,
+                     /System/Volumes, the service's state directory, the
+                     temporary directories with the workers' runtime
+                     directories, directories that contain the repository,
+                     and directories with a link that leads out of them.
+                     Defaults to the profile's read paths; --read-path ""
+                     starts without them. OpenCode follows links by name: a
+                     link added to a read path after start, or one inside
+                     the repository, is followed. Codex reads every file,
+                     so the refusals do not limit Codex.
   --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
                      runtime or codex.
   --model NAME       Exact model name. Use provider/model for OpenCode.

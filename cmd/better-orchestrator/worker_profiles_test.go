@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -25,6 +27,23 @@ func TestCLIReadPathOptionRepeatsAndBecomesAbsolute(t *testing.T) {
 	}
 	if err := runStart(t.Context(), starter, append(args, "--preview")); err != nil || !reflect.DeepEqual(starter.preview.ReadPaths, want) {
 		t.Fatalf("preview read paths = %q, %v; want %q", starter.preview.ReadPaths, err, want)
+	}
+}
+
+func TestCLIEmptyReadPathStartsWithoutTheProfilesReadPaths(t *testing.T) {
+	starter := &profileTestStarter{}
+	args := []string{"--profile", "spec-reader", "--repo", t.TempDir(), "--task", "Read", "--read-path", ""}
+
+	if err := runStart(t.Context(), starter, args); err != nil || starter.start.ReadPaths == nil || len(starter.start.ReadPaths) != 0 {
+		t.Fatalf("start read paths = %#v, %v; want an explicit empty list", starter.start.ReadPaths, err)
+	}
+	encoded, err := json.Marshal(starter.start)
+	if err != nil || !strings.Contains(string(encoded), `"read_paths":[]`) {
+		t.Fatalf("encoded start = %s, %v; want the empty list kept for the service", encoded, err)
+	}
+	var plain core.StartInput
+	if encoded, _ := json.Marshal(plain); strings.Contains(string(encoded), "read_paths") {
+		t.Fatalf("encoded start without --read-path = %s, want no read_paths", encoded)
 	}
 }
 

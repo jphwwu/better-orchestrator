@@ -23,7 +23,7 @@ type WorkerStartOptions struct {
 	Repository   string   `json:"repository,omitempty" jsonschema:"Git repository to resolve base against; required with base"`
 	Base         string   `json:"base,omitempty" jsonschema:"Git ref a writing worker's worktree starts from; the preview shows its commit"`
 	DiffBase     string   `json:"diff_base,omitempty" jsonschema:"Git ref a read-only worker reviews the checkout against; needs repository, and the preview shows the commits it resolves to"`
-	ReadPaths    []string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; the preview shows them resolved, or names the path and the rule that refuses it"`
+	ReadPaths    []string `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write; overrides a profile's read paths, an empty list starts without them. The preview shows them resolved, or names the path and the rule that refuses it. Codex workers gain nothing: their sandbox already reads every file"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Start without the profile's review"`
@@ -119,7 +119,7 @@ func (s *Service) previewWorkerStart(options WorkerStartOptions, resolveBase boo
 		err = resolvePreviewDiffBase(&preview, options)
 	}
 	if err == nil && resolveBase {
-		preview.ReadPaths, err = s.resolveReadPaths(options.ReadPaths)
+		preview.ReadPaths, err = s.resolveReadPaths(options.ReadPaths, options.Repository)
 	}
 	if err != nil && options.Profile != "" {
 		return WorkerStartPreview{}, fmt.Errorf("start with worker profile %q: %w; adjust the start options or edit the profile", options.Profile, err)

@@ -252,9 +252,8 @@ const developerToolsCache = `^/private/var/folders/[^/]+/[^/]+/C/com[.]apple[.]D
 
 // hostReadAllowlist returns the SBPL filters of what a command may read:
 // the worktree and the private directories, the shared Git directory, the
-// worker's read paths,
-// system and toolchain resources, JDKs, and the Go, SwiftPM and Maven
-// caches, which can hold private modules (javaReadPaths).
+// worker's read paths, system and toolchain resources, JDKs, and the Go,
+// SwiftPM and Maven caches, which can hold private modules (javaReadPaths).
 func hostReadAllowlist(paths hostPaths) []string {
 	home := func(path string) string { return filepath.Join(paths.home, path) }
 

@@ -25,6 +25,13 @@ type HostDirs struct {
 	ReadPaths []string
 }
 
+// RuntimeDirectoryPrefix starts the name of every directory the runtimes
+// create for their workers in a temporary directory: runtime, renewal and
+// host sandbox directories (better-orchestrator-claude-…,
+// better-orchestrator-opencode-host-…, better-orchestrator-codex-…). The
+// service refuses read paths inside them.
+const RuntimeDirectoryPrefix = "better-orchestrator-"
+
 // NewHostDirs creates Root with a random name starting with prefix in
 // parent, and Temp and Cache below it.
 func NewHostDirs(parent, prefix string) (HostDirs, error) {

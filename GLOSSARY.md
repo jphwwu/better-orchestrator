@@ -60,7 +60,11 @@ The label the coordinating agent can give a worker at start to describe its work
 
 **Worker profile**
 
-A named set of user-local defaults for starting a **Worker**, covering the runtime, role, kind, model, reasoning effort and **independent review** settings. Explicit options take precedence. A coordinating agent can also select a profile when sending a follow-up or requesting an independent review. [Named worker profiles](docs/worker-profiles.md)
+A named set of user-local defaults for starting a **Worker**, covering the runtime, role, kind, model, reasoning effort, **read paths** and **independent review** settings. Explicit options take precedence. A coordinating agent can also select a profile when sending a follow-up or requesting an independent review. [Named worker profiles](docs/worker-profiles.md)
+
+**Read path**
+
+A directory outside the worker's repository that the worker may read but never write, named at start (`--read-path`, MCP read_paths) or by its profile. The service resolves it to an absolute directory without links and refuses the home directory and its parents, dot directories under home, `~/Library/Keychains`, its own state and runtime directories, directories that contain the repository, and directories with a link leading out of them. Codex workers read every file anyway, so read paths add nothing for them. [Let a worker read outside its repository](docs/coordinating-agent.md#let-a-worker-read-outside-its-repository)
 
 **Worker agent**
 

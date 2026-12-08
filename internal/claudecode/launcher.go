@@ -89,7 +89,7 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 		return launcher{}, err
 	}
 
-	directory, err := os.MkdirTemp(temporaryRoot, "better-orchestrator-claude-")
+	directory, err := os.MkdirTemp(temporaryRoot, sandbox.RuntimeDirectoryPrefix+"claude-")
 	if err != nil {
 		return launcher{}, fmt.Errorf("create Claude Code runtime directory: %w", err)
 	}
@@ -156,7 +156,7 @@ const hostDirectoriesParent = "/private/tmp"
 // path goes into the display command in single quotes, so it must not
 // contain one; the report files' own names are random digits.
 func newHostDirectories(parent string) (sandbox.HostDirs, string, error) {
-	dirs, err := sandbox.NewHostDirs(parent, "better-orchestrator-claude-host-")
+	dirs, err := sandbox.NewHostDirs(parent, sandbox.RuntimeDirectoryPrefix+"claude-host-")
 	if err != nil {
 		return sandbox.HostDirs{}, "", err
 	}
@@ -294,7 +294,7 @@ func (l launcher) renewLogin(ctx context.Context) error {
 		return ctx.Err()
 	}
 
-	directory, err := os.MkdirTemp(filepath.Dir(l.directory), "better-orchestrator-claude-renewal-")
+	directory, err := os.MkdirTemp(filepath.Dir(l.directory), sandbox.RuntimeDirectoryPrefix+"claude-renewal-")
 	if err != nil {
 		return fmt.Errorf("create the directory for the Claude Code login renewal: %w", err)
 	}
@@ -487,6 +487,8 @@ func readSettings(config, role string, checkouts, readDirectories []string) (str
 		}
 		settings.Permissions["additionalDirectories"] = readDirectories
 		for _, directory := range readDirectories {
+			// Claude Code's permission rules write an absolute path with a
+			// leading "//"; "/path" would be relative to the settings file.
 			settings.Permissions["deny"] = append(settings.Permissions["deny"], "Edit(/"+directory+"/**)")
 		}
 	}

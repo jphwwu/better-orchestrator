@@ -45,7 +45,7 @@ func TestReadPathsResolveToAbsoluteSymlinkFreeDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resolved, err := service.resolveReadPaths([]string{link, spec, spec + "/"})
+	resolved, err := service.resolveReadPaths([]string{link, spec, spec + "/"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,13 +95,14 @@ func TestReadPathsRefuseEachProtectedClassNamingTheRule(t *testing.T) {
 		"link into dot":          {escape, "dot directory ~/.ssh"},
 		"keychains":              {filepath.Join(home, "Library", "Keychains"), "~/Library/Keychains"},
 		"keychains in case":      {filepath.Join(home, "library", "KEYCHAINS"), "~/Library/Keychains"},
+		"contains keychains":     {filepath.Join(home, "Library"), "~/Library/Keychains"},
 		"state directory":        {stateDir, "service's state directory"},
-		"inside state":           {filepath.Join(stateDir, "worktrees"), "service's state directory"},
+		"worktrees":              {filepath.Join(stateDir, "worktrees"), "writing workers' worktrees"},
 		"contains state":         {filepath.Dir(stateDir), "service's state directory"},
 		"worker runtime":         {runtimeDir, "runtime directory"},
 		"contains temporary dir": {filepath.Dir(temporary), "temporary directory"},
 	} {
-		_, err := service.resolveReadPaths([]string{tc.path})
+		_, err := service.resolveReadPaths([]string{tc.path}, "")
 		if err == nil || !strings.Contains(err.Error(), tc.rule) {
 			t.Errorf("%s: error = %v, want the rule %q", name, err, tc.rule)
 			continue
@@ -125,7 +126,7 @@ func TestReadPathsRefuseALinkThatLeadsOutOfThem(t *testing.T) {
 	if err := os.Symlink("../..", filepath.Join(spec, "notes", "deep", "up")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.resolveReadPaths([]string{spec}); err != nil {
+	if _, err := service.resolveReadPaths([]string{spec}, ""); err != nil {
 		t.Fatalf("a link inside the read path was refused: %v", err)
 	}
 
@@ -137,7 +138,7 @@ func TestReadPathsRefuseALinkThatLeadsOutOfThem(t *testing.T) {
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
-		_, err := service.resolveReadPaths([]string{spec})
+		_, err := service.resolveReadPaths([]string{spec}, "")
 		if err == nil || !strings.Contains(err.Error(), link) || !strings.Contains(err.Error(), "link") {
 			t.Errorf("%s: error = %v, want the link named", name, err)
 		}
@@ -213,6 +214,109 @@ func TestRetriedStartReplaysWithTheSameReadPaths(t *testing.T) {
 	}
 }
 
+// firmlinkSpelling is path by its second name on the data volume, which
+// filepath.EvalSymlinks keeps. The test skips where it does not exist.
+func firmlinkSpelling(t *testing.T, path string) string {
+	t.Helper()
+	spelled := filepath.Join(firmlinkVolumes, "Data", path)
+	if _, err := os.Stat(spelled); err != nil {
+		t.Skipf("no firmlink spelling of %s: %v", path, err)
+	}
+	if resolved, err := filepath.EvalSymlinks(spelled); err != nil || resolved != spelled {
+		t.Skipf("%s resolves to %s, %v", spelled, resolved, err)
+	}
+	return spelled
+}
+
+func TestReadPathsRefuseTheFirmlinkSpellingsOfProtectedDirectories(t *testing.T) {
+	home := readPathsHome(t)
+	stateDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := newStartupTestService(t, stateDir, startupTestBackend{})
+	rules, err := service.readPathRules("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tc := range map[string]struct{ path, rule string }{
+		"dot directory":  {filepath.Join(home, ".ssh"), "dot directory ~/.ssh"},
+		"keychains":      {filepath.Join(home, "Library", "Keychains"), "~/Library/Keychains"},
+		"home":           {home, "home directory, a parent of it"},
+		"state":          {stateDir, "service's state directory"},
+		"contains state": {filepath.Dir(stateDir), "service's state directory"},
+	} {
+		spelled := firmlinkSpelling(t, tc.path)
+
+		// The volume rule refuses the second name outright.
+		_, err := service.resolveReadPaths([]string{spelled}, "")
+		if err == nil || !strings.Contains(err.Error(), firmlinkVolumes) {
+			t.Errorf("%s: error = %v, want the %s rule", name, err, firmlinkVolumes)
+		}
+		// Without it, the file identities still name the protected directory.
+		if rule := rules.protectedOverlap(spelled); !strings.Contains(rule, tc.rule) {
+			t.Errorf("%s: identity rule for %s = %q, want %q", name, spelled, rule, tc.rule)
+		}
+	}
+	if rule := rules.protectedOverlap(firmlinkSpelling(t, filepath.Join(home, "projects", "spec"))); rule != "" {
+		t.Errorf("the second name of an allowed directory is refused by %q", rule)
+	}
+}
+
+func TestReadPathsRefuseADirectoryThatContainsTheRepository(t *testing.T) {
+	home := readPathsHome(t)
+	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
+	projects := filepath.Join(home, "projects")
+	repository := filepath.Join(projects, "repo")
+	if err := os.Mkdir(repository, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{projects, repository} {
+		_, err := service.resolveReadPaths([]string{path}, repository)
+		if err == nil || !strings.Contains(err.Error(), "contains the worker's repository") {
+			t.Errorf("read path %s: error = %v, want the repository rule", path, err)
+		}
+	}
+	if _, err := service.resolveReadPaths([]string{filepath.Join(projects, "spec")}, repository); err != nil {
+		t.Errorf("a directory beside the repository was refused: %v", err)
+	}
+}
+
+func TestReadPathsNameASubdirectoryWhenTheLinkCheckCannotFinish(t *testing.T) {
+	home := readPathsHome(t)
+	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
+	spec := filepath.Join(home, "projects", "spec")
+	locked := filepath.Join(spec, "locked")
+	if err := os.Mkdir(locked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0700) })
+
+	_, err := service.resolveReadPaths([]string{spec}, "")
+	if err == nil || !strings.Contains(err.Error(), locked) || !strings.Contains(err.Error(), "name a subdirectory") {
+		t.Fatalf("error = %v, want the unreadable directory and the workaround", err)
+	}
+}
+
+func TestOpeningAWorkerDropsAReadPathThatGainedALinkOutOfIt(t *testing.T) {
+	home := readPathsHome(t)
+	spec := filepath.Join(home, "projects", "spec")
+	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
+
+	// A git pull in the read path brought in a committed link.
+	if err := os.Symlink(filepath.Join(home, ".ssh"), filepath.Join(spec, "keys")); err != nil {
+		t.Fatal(err)
+	}
+	if got := service.readDirectories(Worker{ReadPaths: []string{spec}}); len(got) != 0 {
+		t.Fatalf("read directories = %q, want the read path left out", got)
+	}
+}
+
 func TestOpeningAWorkerDropsAReadPathThatNoLongerResolvesToItself(t *testing.T) {
 	home := readPathsHome(t)
 	spec := filepath.Join(home, "projects", "spec")
@@ -257,6 +361,10 @@ func TestProfilesCarryReadPaths(t *testing.T) {
 	preview, err = service.PreviewWorkerStart(WorkerStartOptions{Profile: "spec-reader", ReadPaths: []string{other}})
 	if err != nil || !slices.Equal(preview.ReadPaths, []string{other}) {
 		t.Fatalf("explicit read paths did not replace the profile's: %+v, %v", preview, err)
+	}
+	preview, err = service.PreviewWorkerStart(WorkerStartOptions{Profile: "spec-reader", ReadPaths: []string{}})
+	if err != nil || len(preview.ReadPaths) != 0 {
+		t.Fatalf("an explicit empty list kept the profile's read paths: %+v, %v", preview, err)
 	}
 
 	edited, err := service.EditWorkerProfile(WorkerProfileInput{Name: "spec-reader", ReadPaths: &[]string{}})

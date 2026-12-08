@@ -91,7 +91,7 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 		parent = "/private/tmp"
 	}
 
-	directory, err := os.MkdirTemp(parent, "better-orchestrator-opencode-")
+	directory, err := os.MkdirTemp(parent, sandbox.RuntimeDirectoryPrefix+"opencode-")
 	if err != nil {
 		return workerLaunch{}, fmt.Errorf("create OpenCode runtime directory: %w", err)
 	}
@@ -102,7 +102,7 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 		// The name starts like a runtime directory's, so no OpenCode
 		// profile can read the host directories, and lies outside every
 		// one, so none can write them.
-		hostDirs, err = sandbox.NewHostDirs(parent, "better-orchestrator-opencode-host-")
+		hostDirs, err = sandbox.NewHostDirs(parent, sandbox.RuntimeDirectoryPrefix+"opencode-host-")
 		if err != nil {
 			_ = os.RemoveAll(directory)
 			return workerLaunch{}, err

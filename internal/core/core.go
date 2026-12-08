@@ -49,7 +49,7 @@ type StartInput struct {
 	AskApprovals bool     `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals (default: false)"`
 	Base         string   `json:"base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a writing worker's worktree starts from instead of the checkout's HEAD; fetch first, the service does not"`
 	DiffBase     string   `json:"diff_base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a read-only worker reviews the checkout against: the service captures the diff to the checkout's HEAD, the uncommitted changes and the commit log as files the worker can read. Not for writing workers, which use base"`
-	ReadPaths    []string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write, for example specs and tickets in another repository. Each must exist and resolves without symbolic links at start. Refused: the home directory and its parents, dot directories directly under the home directory and everything in them, ~/Library/Keychains, the service's state directory and the workers' runtime directories"`
+	ReadPaths    []string `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write, for example specs and tickets in another repository. Each must exist and resolves to a directory without symbolic links at start. Refused: the home directory, its parents and /, dot directories directly under the home directory and everything in them, ~/Library/Keychains, the service state, the workers' runtime directories, directories that contain the repository and directories with a symbolic link leading out of them. Overrides a profile's read paths; an empty list starts without them. Codex workers gain nothing: their sandbox already reads every file"`
 	SubmissionID string   `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 
 	WorkerOwner WorkerOwner `json:"-"`
@@ -421,7 +421,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 			err = resolvePreviewDiffBase(&launch, input.Options())
 		}
 		if err == nil {
-			launch.ReadPaths, err = s.resolveReadPaths(input.ReadPaths)
+			launch.ReadPaths, err = s.resolveReadPaths(input.ReadPaths, input.Repository)
 		}
 	}
 	if err != nil {
