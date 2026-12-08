@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ type correctionFixture struct {
 	writer, reviewer scriptedReviewRuntime
 	input            StartInput
 	original         Request
+	receipt          Receipt
 	review           worker.Request
 	checkout         string
 }
@@ -53,6 +55,7 @@ func startCorrectionWithOptions(t *testing.T, options ReviewerOptions) *correcti
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.receipt = receipt
 	f.checkout = f.turn(f.writer).Checkout
 	f.edit("41")
 	f.writer.reply <- "Initial implementation"
@@ -133,7 +136,7 @@ func TestCorrectionLoopLocalEndToEnd(t *testing.T) {
 	first := f.requests[f.original.Review.ReviewerRequestID].request
 	f.advanceCorrectionLocked(first, first.Review.Revision)
 	f.mu.Unlock()
-	if replay, err := f.Start(f.input); err != nil || replay != f.original.Receipt {
+	if replay, err := f.Start(f.input); err != nil || !reflect.DeepEqual(replay, f.receipt) {
 		t.Fatalf("submission replay = %+v, %v", replay, err)
 	}
 
@@ -482,7 +485,7 @@ func TestCorrectionLoopRecoveryStopsInFlightFix(t *testing.T) {
 		t.Fatalf("recovered fix = %+v, %v", fix, err)
 	}
 	replay, err := restored.Start(f.input)
-	if err != nil || replay != f.original.Receipt || len(restored.requests) != 3 {
+	if err != nil || !reflect.DeepEqual(replay, f.receipt) || len(restored.requests) != 3 {
 		t.Fatalf("restart replay = %+v with %d requests, %v", replay, len(restored.requests), err)
 	}
 }

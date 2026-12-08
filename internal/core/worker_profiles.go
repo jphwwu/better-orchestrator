@@ -25,6 +25,8 @@ type WorkerProfile struct {
 	Kind    string  `json:"kind,omitempty"`
 	Model   string  `json:"model,omitempty"`
 	Effort  string  `json:"effort,omitempty"`
+
+	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
 }
 
 type WorkerProfileInput struct {
@@ -34,6 +36,9 @@ type WorkerProfileInput struct {
 	Kind    *string  `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
 	Model   *string  `json:"model,omitempty" jsonschema:"Exact model name where supported"`
 	Effort  *string  `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
+
+	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Review defaults for a writing request"`
+	NoReview bool            `json:"no_review,omitempty" jsonschema:"Remove the saved review block (edit only)"`
 }
 
 type WorkerProfileName struct {
@@ -42,6 +47,29 @@ type WorkerProfileName struct {
 
 type WorkerProfileList struct {
 	Profiles []WorkerProfile `json:"profiles"`
+}
+
+func (profile WorkerProfile) ignoredFollowUpFields(worker Worker) []string {
+	var ignored []string
+	if profile.Runtime != "" && profile.Runtime != worker.Runtime.orDefault() {
+		ignored = append(ignored, "runtime")
+	}
+	if profile.Role != "" && profile.Role != worker.Role {
+		ignored = append(ignored, "role")
+	}
+	if profile.Kind != "" && profile.Kind != worker.Kind {
+		ignored = append(ignored, "kind")
+	}
+	if worker.Runtime.orDefault() != RuntimeCodex {
+		if profile.Model != "" {
+			ignored = append(ignored, "model")
+		}
+		if profile.Effort != "" {
+			ignored = append(ignored, "effort")
+		}
+	}
+
+	return ignored
 }
 
 // SetWorkerProfilesDirectory selects the user state root before the service
@@ -72,13 +100,17 @@ func (s *Service) WorkerProfile(name string) (WorkerProfile, error) {
 }
 
 func (s *Service) SaveWorkerProfile(input WorkerProfileInput) (WorkerProfile, error) {
+	if input.NoReview {
+		return WorkerProfile{}, errors.New("no_review can only be used when editing a worker profile")
+	}
+
 	return s.changeWorkerProfiles(input.Name, func(profiles []WorkerProfile, index int) ([]WorkerProfile, WorkerProfile, error) {
 		if index >= 0 {
 			return nil, WorkerProfile{}, fmt.Errorf("worker profile %q already exists; use profile edit or edit_worker_profile", input.Name)
 		}
 
-		profile := input.apply(WorkerProfile{Name: input.Name})
-		return append(profiles, profile), profile, profile.validate()
+		profile, err := input.apply(WorkerProfile{Name: input.Name})
+		return append(profiles, profile), profile, err
 	})
 }
 
@@ -88,9 +120,9 @@ func (s *Service) EditWorkerProfile(input WorkerProfileInput) (WorkerProfile, er
 			return nil, WorkerProfile{}, unknownWorkerProfile(input.Name)
 		}
 
-		profile := input.apply(profiles[index])
+		profile, err := input.apply(profiles[index])
 		profiles[index] = profile
-		return profiles, profile, profile.validate()
+		return profiles, profile, err
 	})
 }
 
@@ -229,7 +261,7 @@ func unknownWorkerProfile(name string) error {
 	return fmt.Errorf("unknown worker profile %q; use profile list or list_worker_profiles", name)
 }
 
-func (input WorkerProfileInput) apply(profile WorkerProfile) WorkerProfile {
+func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, error) {
 	if input.Runtime != nil {
 		profile.Runtime = *input.Runtime
 	}
@@ -246,7 +278,22 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) WorkerProfile {
 		profile.Effort = *input.Effort
 	}
 
-	return profile
+	profile.Reviewer = input.Reviewer.withDefaults(profile.Reviewer)
+	if input.NoReview {
+		if input.Reviewer.requested() || input.Reviewer.VerifyFindings != nil {
+			return WorkerProfile{}, errors.New("cannot combine no_review with reviewer options")
+		}
+		profile.Reviewer = ReviewerOptions{}
+	}
+	if err := profile.validate(); err != nil {
+		return WorkerProfile{}, err
+	}
+	if profile.Reviewer.requested() {
+		profile.Reviewer.Reviewers = profile.Reviewer.panel()
+		profile.Reviewer.Runtime, profile.Reviewer.Model, profile.Reviewer.Effort = "", "", ""
+	}
+
+	return profile, nil
 }
 
 func (profile WorkerProfile) validate() error {
@@ -262,6 +309,9 @@ func (profile WorkerProfile) validate() error {
 		options.Effort = &profile.Effort
 	}
 	if _, err := resolveWorkerStart(options); err != nil {
+		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
+	}
+	if err := profile.Reviewer.validate(writing); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
 	}
 

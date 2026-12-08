@@ -32,7 +32,7 @@ type ReviewerSpec struct {
 }
 
 type ReviewerOptions struct {
-	VerifyFindings   bool           `json:"verify_findings,omitempty" jsonschema:"Optionally ask a separate verifier to try to refute findings against the same snapshot. Completed verification makes only confirmed findings eligible for correction, while incomplete verification keeps all findings eligible."`
+	VerifyFindings   *bool          `json:"verify_findings,omitempty" jsonschema:"Ask a separate verifier to try to refute findings against the same snapshot. Set false to disable a profile's verification. Completed verification makes only confirmed findings eligible for correction, while incomplete verification keeps all findings eligible."`
 	Verifier         *VerifierSpec  `json:"verifier,omitempty" jsonschema:"Optional verifier settings. Defaults to the first reviewer's runtime."`
 	Reviewers        []ReviewerSpec `json:"reviewers,omitempty" jsonschema:"Supply one to three independent reviewers in panel order to review the same snapshot in parallel, with optional model, effort and focus per reviewer. Use this list or the single-reviewer runtime, model and effort fields."`
 	CorrectionRounds RoundLimit     `json:"correction_rounds,omitempty" jsonschema:"After the initial review (round zero), each correction round spends tokens on a writer follow-up and a fresh review. Omit for manual follow-up or set a positive maximum with no application cap (100 allows up to 100 corrections), which can end early on a clean review, no confirmed findings, cancellation, stale or incomplete evidence, unchanged code, failure, writer unavailability, ownership change, an intervening request or a restart."`
@@ -48,6 +48,9 @@ func (options ReviewerOptions) validate(role string) error {
 	if options.CorrectionRounds < 0 {
 		return errors.New("correction rounds must be positive")
 	}
+	if options.CorrectionRounds > 0 && options.Reviewers == nil && options.Runtime == "" {
+		return errors.New("correction rounds require at least one reviewer")
+	}
 	if options.Reviewers != nil {
 		if len(options.Reviewers) < 1 || len(options.Reviewers) > 3 {
 			return errors.New("a review panel requires one to three reviewers")
@@ -62,7 +65,7 @@ func (options ReviewerOptions) validate(role string) error {
 		}
 	}
 	if options.Verifier != nil {
-		if !options.VerifyFindings {
+		if !options.verifiesFindings() {
 			return errors.New("verifier settings require finding verification")
 		}
 		if err := options.Verifier.reviewerSpec().validate(role); err != nil {
@@ -73,11 +76,44 @@ func (options ReviewerOptions) validate(role string) error {
 }
 
 func (options ReviewerOptions) requested() bool {
-	return options.VerifyFindings || options.Verifier != nil || options.Reviewers != nil || options.Runtime != "" || options.Model != "" || options.Effort != "" || options.CorrectionRounds != 0
+	return options.verifiesFindings() || options.Verifier != nil || options.hasReviewerSettings() || options.CorrectionRounds != 0
+}
+
+func (options ReviewerOptions) verifiesFindings() bool {
+	return options.VerifyFindings != nil && *options.VerifyFindings
+}
+
+func (options ReviewerOptions) hasReviewerSettings() bool {
+	return options.Reviewers != nil || options.Runtime != "" || options.Model != "" || options.Effort != ""
+}
+
+func (options ReviewerOptions) withDefaults(defaults ReviewerOptions) ReviewerOptions {
+	if !options.hasReviewerSettings() {
+		options.Reviewers = defaults.Reviewers
+		options.Runtime, options.Model, options.Effort = defaults.Runtime, defaults.Model, defaults.Effort
+	}
+	if options.CorrectionRounds == 0 {
+		options.CorrectionRounds = defaults.CorrectionRounds
+	}
+	if options.VerifyFindings == nil {
+		options.VerifyFindings = defaults.VerifyFindings
+	}
+	if options.Verifier == nil && options.verifiesFindings() {
+		options.Verifier = defaults.Verifier
+	}
+	if options.VerifyFindings != nil && !*options.VerifyFindings {
+		options.VerifyFindings = nil
+	}
+
+	return options
 }
 
 func (options ReviewerOptions) snapshot() ReviewerOptions {
 	options.Reviewers = slices.Clone(options.Reviewers)
+	if options.VerifyFindings != nil {
+		verify := *options.VerifyFindings
+		options.VerifyFindings = &verify
+	}
 	if options.Verifier != nil {
 		verifier := *options.Verifier
 		options.Verifier = &verifier

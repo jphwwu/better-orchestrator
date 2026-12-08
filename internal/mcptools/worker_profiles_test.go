@@ -34,17 +34,21 @@ func TestMCPWorkerProfileTools(t *testing.T) {
 
 	profile := callProfileTool[core.WorkerProfile](t, session, "save_worker_profile", map[string]any{
 		"name": "implementer", "role": "writing", "kind": "implementer", "model": "gpt-6.2-sol", "effort": "high",
+		"reviewer": map[string]any{"runtime": "codex", "effort": "high", "correction_rounds": 100},
 	})
+	if profile.Reviewer.CorrectionRounds != 100 || !reflect.DeepEqual(profile.Reviewer.Reviewers, []core.ReviewerSpec{{Runtime: core.RuntimeCodex, Effort: "high"}}) {
+		t.Fatalf("saved review = %+v", profile.Reviewer)
+	}
 	list := callProfileTool[core.WorkerProfileList](t, session, "list_worker_profiles", struct{}{})
-	if len(list.Profiles) != 1 || list.Profiles[0] != profile {
+	if len(list.Profiles) != 1 || !reflect.DeepEqual(list.Profiles[0], profile) {
 		t.Fatalf("profile list = %+v, want %+v", list, profile)
 	}
 	inspect := callProfileTool[core.WorkerProfile](t, session, "inspect_worker_profile", core.WorkerProfileName{Name: profile.Name})
-	if inspect != profile {
+	if !reflect.DeepEqual(inspect, profile) {
 		t.Fatalf("inspected profile = %+v, want %+v", inspect, profile)
 	}
 
-	options := map[string]any{"profile": profile.Name, "role": "read-only", "effort": "medium", "ask_approvals": true}
+	options := map[string]any{"profile": profile.Name, "role": "read-only", "effort": "medium", "ask_approvals": true, "no_review": true}
 	preview := callProfileTool[core.WorkerStartPreview](t, session, "preview_worker_start", options)
 	if preview.Profile != profile.Name || preview.Role != "read-only" || preview.Runtime != core.RuntimeCodex ||
 		preview.Model != profile.Model || preview.Effort != "medium" || preview.Kind != profile.Kind || preview.AskApprovals {
@@ -59,6 +63,12 @@ func TestMCPWorkerProfileTools(t *testing.T) {
 	resolved, err := service.PreviewWorkerStart(coordinator.started.Options())
 	if err != nil || !reflect.DeepEqual(resolved, preview) {
 		t.Fatalf("resolved start = %+v, %v, want %+v", resolved, err, preview)
+	}
+	savedPreview := callProfileTool[core.WorkerStartPreview](t, session, "preview_worker_start", map[string]any{
+		"profile": profile.Name, "reviewer": map[string]any{"correction_rounds": 3},
+	})
+	if savedPreview.Reviewer.CorrectionRounds != 3 || !reflect.DeepEqual(savedPreview.Reviewer.Reviewers, profile.Reviewer.Reviewers) {
+		t.Fatalf("resolved saved review = %+v", savedPreview.Reviewer)
 	}
 
 	reviewOptions := map[string]any{"profile": profile.Name, "reviewer": map[string]any{"runtime": "opencode", "model": "local/test", "effort": "high", "correction_rounds": 2}}
@@ -82,19 +92,28 @@ func TestMCPWorkerProfileTools(t *testing.T) {
 	_ = callProfileTool[core.Receipt](t, session, "submit_request", map[string]any{"worker_id": "writer", "task": "Implement.", "reviewer": panel["reviewer"]})
 	_ = callProfileTool[core.Receipt](t, session, "review_request", map[string]any{"request_id": "writer-request", "reviewer": panel["reviewer"]})
 	for _, options := range []core.ReviewerOptions{coordinator.started.Reviewer, coordinator.submitted.Reviewer, coordinator.review.Reviewer} {
-		if !options.VerifyFindings || options.Verifier == nil || *options.Verifier != (core.VerifierSpec{Runtime: core.RuntimeCodex, Model: "judge", Effort: "high"}) {
+		if options.VerifyFindings == nil || !*options.VerifyFindings || options.Verifier == nil || *options.Verifier != (core.VerifierSpec{Runtime: core.RuntimeCodex, Model: "judge", Effort: "high"}) {
 			t.Fatalf("missing MCP verification settings: %+v", options)
 		}
+	}
+	_ = callProfileTool[core.Receipt](t, session, "submit_request", map[string]any{"worker_id": "writer", "task": "Implement.", "profile": profile.Name})
+	_ = callProfileTool[core.Receipt](t, session, "review_request", map[string]any{"request_id": "writer-request", "profile": profile.Name})
+	if coordinator.submitted.Profile != profile.Name || coordinator.review.Profile != profile.Name {
+		t.Fatalf("profile arguments = %q for submit, %q for review", coordinator.submitted.Profile, coordinator.review.Profile)
 	}
 
 	edited := callProfileTool[core.WorkerProfile](t, session, "edit_worker_profile", map[string]any{
 		"name": profile.Name, "effort": "",
 	})
-	if edited.Effort != "" || edited.Model != profile.Model || edited.Role != profile.Role {
+	if edited.Effort != "" || edited.Model != profile.Model || edited.Role != profile.Role || !reflect.DeepEqual(edited.Reviewer, profile.Reviewer) {
 		t.Fatalf("edited profile = %+v", edited)
 	}
+	edited = callProfileTool[core.WorkerProfile](t, session, "edit_worker_profile", map[string]any{"name": profile.Name, "no_review": true})
+	if !reflect.DeepEqual(edited.Reviewer, core.ReviewerOptions{}) {
+		t.Fatalf("removed review = %+v", edited.Reviewer)
+	}
 	removed := callProfileTool[core.WorkerProfile](t, session, "remove_worker_profile", core.WorkerProfileName{Name: profile.Name})
-	if removed != edited {
+	if !reflect.DeepEqual(removed, edited) {
 		t.Fatalf("removed profile = %+v, want %+v", removed, edited)
 	}
 

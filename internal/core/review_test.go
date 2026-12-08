@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +67,7 @@ func TestOpenCodeReviewerSettingsCheckedBeforeAdmission(t *testing.T) {
 
 	// Replaying an accepted submission does not need today's catalog.
 	s.backends.Register(worker.OpenCode, startupTestBackend{})
-	if replay, err := s.Start(input); err != nil || replay != receipt {
+	if replay, err := s.Start(input); err != nil || !reflect.DeepEqual(replay, receipt) {
 		t.Fatalf("replayed start = %+v, %v", replay, err)
 	}
 }
@@ -238,7 +239,7 @@ func TestIndependentReviewUsesStableSnapshotAndRetainsWriterOwnership(t *testing
 	if count != 2 {
 		t.Fatalf("completion started %d workers", count)
 	}
-	if replay, err := s.Start(input); err != nil || replay != receipt {
+	if replay, err := s.Start(input); err != nil || !reflect.DeepEqual(replay, receipt) {
 		t.Fatalf("replayed start = %+v, %v", replay, err)
 	}
 	conflict := input

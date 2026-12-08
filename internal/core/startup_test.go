@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -95,7 +96,7 @@ func TestStartReturnsDurableReceiptBeforeBackendAndCanBeCanceled(t *testing.T) {
 	if status, err := restarted.Status(receipt.RequestID); err != nil || status.Status != interrupted {
 		t.Fatalf("interrupted startup status = %+v, %v", status, err)
 	}
-	if replay, err := restarted.Start(input); err != nil || replay != receipt {
+	if replay, err := restarted.Start(input); err != nil || !reflect.DeepEqual(replay, receipt) {
 		t.Fatalf("startup replay = %+v, %v, want %+v", replay, err, receipt)
 	}
 
@@ -120,7 +121,7 @@ func TestStartRejectsAnUnrecordableReceipt(t *testing.T) {
 	}
 
 	input := StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Task: "Test admission"}
-	if receipt, err := service.Start(input); err == nil || receipt != (Receipt{}) {
+	if receipt, err := service.Start(input); err == nil || !reflect.DeepEqual(receipt, Receipt{}) {
 		t.Fatalf("unrecordable start accepted: %+v, %v", receipt, err)
 	}
 	select {
@@ -184,13 +185,13 @@ func TestStartReplaysAfterCheckoutMovesAndAcceptsHistoricalSymlinkReceipts(t *te
 	writeArchiveFixture(t, recordPath, record)
 
 	restarted := newStartupTestService(t, stateDir, backend)
-	if replay, err := restarted.Start(input); err != nil || replay != receipt {
+	if replay, err := restarted.Start(input); err != nil || !reflect.DeepEqual(replay, receipt) {
 		t.Fatalf("historical symlink replay = %+v, %v, want %+v", replay, err, receipt)
 	}
 	if err := os.Rename(repo, filepath.Join(t.TempDir(), "moved")); err != nil {
 		t.Fatal(err)
 	}
-	if replay, err := restarted.Start(input); err != nil || replay != receipt {
+	if replay, err := restarted.Start(input); err != nil || !reflect.DeepEqual(replay, receipt) {
 		t.Fatalf("replay after checkout moved = %+v, %v, want %+v", replay, err, receipt)
 	}
 }

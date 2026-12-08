@@ -24,7 +24,7 @@ func (s *Service) preparePanelLocked(writer Worker, parent *requestRun, options 
 		runs = append(runs, run)
 	}
 	first := panel.Reviewers[0]
-	if options.VerifyFindings {
+	if options.verifiesFindings() {
 		spec := VerifierSpec{Runtime: first.Runtime}
 		if options.Verifier != nil {
 			spec = *options.Verifier
@@ -67,7 +67,7 @@ func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, optio
 		"The object has verdict (clean, findings, or incomplete) and findings "+
 		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason.\n\nReviewer focus: %s. %s You may report any actionable finding.\n\nOriginal task:\n%s",
 		panel.BaseCommit, options.Focus, reviewerFocusPrompt(options.Focus), originalReviewTask(parent.request, root))
-	r := s.newRequest(run.worker, task, Coordinator, submission{})
+	r := s.newRequest(run.worker, task, Coordinator, submission{}, ReviewerOptions{})
 	member := ReviewerResult{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort, Focus: options.Focus, RequestID: r.request.RequestID, WorkerID: run.worker.ID, Status: reviewPending}
 	review := *panel
 	review.ReviewerRequestID, review.ReviewerWorkerID, review.Reviewers = member.RequestID, member.WorkerID, []ReviewerResult{member}

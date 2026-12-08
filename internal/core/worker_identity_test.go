@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -57,7 +58,7 @@ func TestWorkerRunLabelSurvivesTransferAndRecovery(t *testing.T) {
 	if updated, err := service.RenameWorker(RenameInput{WorkerID: start.WorkerID, RunLabel: &label}); err != nil || updated.Name != name || updated.RunLabel != "Release follow-up" {
 		t.Fatalf("run-only update = %+v, %v", updated, err)
 	}
-	if replay, err := service.Start(input); err != nil || replay != start {
+	if replay, err := service.Start(input); err != nil || !reflect.DeepEqual(replay, start) {
 		t.Fatalf("retry after relabeling = %+v, %v, want %+v", replay, err, start)
 	}
 
@@ -67,7 +68,7 @@ func TestWorkerRunLabelSurvivesTransferAndRecovery(t *testing.T) {
 	restored.backends.Register(worker.OpenCode, reopeningBackend{})
 	assertRunLabel(t, restored, start, "Release follow-up")
 	requireSnapshotOwner(t, restored, start.WorkerID, "new-owner", "Next project")
-	if replay, err := restored.Start(input); err != nil || replay != start {
+	if replay, err := restored.Start(input); err != nil || !reflect.DeepEqual(replay, start) {
 		t.Fatalf("retry after recovery = %+v, %v, want %+v", replay, err, start)
 	}
 

@@ -110,7 +110,7 @@ func (b *finishedTestBackend) Run(_ worker.Session, request worker.Request) (wor
 func TestReviewersAndVerifierFinishSilently(t *testing.T) {
 	f := startCorrectionWithOptions(t, ReviewerOptions{
 		Reviewers:      []ReviewerSpec{{Runtime: RuntimeOpenCode}, {Runtime: RuntimeCodex}},
-		VerifyFindings: true,
+		VerifyFindings: profilePointer(true),
 	})
 	announced := make(chan WorkerFinished, 3)
 	f.Service.SetWorkerFinishedNotifier(func(event WorkerFinished) { announced <- event })

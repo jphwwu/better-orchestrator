@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -32,7 +33,7 @@ func TestWorkerApprovalChoiceSurvivesServiceRestart(t *testing.T) {
 	stop()
 	restarted, _ := approvalModeTestService(t, stateDir, RuntimeCodex, true)
 	replay, err := restarted.Start(input)
-	if err != nil || replay != first {
+	if err != nil || !reflect.DeepEqual(replay, first) {
 		t.Fatalf("replayed start = %+v, %v, want %+v", replay, err, first)
 	}
 	followUp, err := restarted.Submit(SubmitInput{WorkerID: first.WorkerID, Task: "Follow-up task."}, Coordinator)

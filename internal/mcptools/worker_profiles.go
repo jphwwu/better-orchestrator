@@ -17,16 +17,16 @@ type workerProfiles interface {
 }
 
 func addWorkerProfileTools(server *mcp.Server, profiles workerProfiles) {
-	addProfileTool(server, "preview_worker_start", "Resolve launch settings and permissions without starting a worker.", profiles.PreviewWorkerStart)
-	addProfileTool(server, "save_worker_profile", "Save a new user-local worker profile. Use edit_worker_profile for an existing profile.", profiles.SaveWorkerProfile)
-	addProfileTool(server, "edit_worker_profile", "Change supplied settings in a profile. An empty value removes that setting.", profiles.EditWorkerProfile)
+	addProfileTool(server, "preview_worker_start", "Resolve launch settings, permissions and independent review without starting a worker.", profiles.PreviewWorkerStart)
+	addProfileTool(server, "save_worker_profile", "Save a new user-local worker profile with optional independent review settings. Use edit_worker_profile for an existing profile.", profiles.SaveWorkerProfile)
+	addProfileTool(server, "edit_worker_profile", "Change supplied profile settings. An empty string clears a saved worker setting. Set no_review to remove the review block.", profiles.EditWorkerProfile)
 	addProfileTool(server, "list_worker_profiles", "List user-local worker profiles.", func(ctx context.Context, _ struct{}) (core.WorkerProfileList, error) {
 		return profiles.ListWorkerProfiles(ctx)
 	})
 	addProfileTool(server, "inspect_worker_profile", "Inspect the saved settings of a user-local worker profile.", func(ctx context.Context, input core.WorkerProfileName) (core.WorkerProfile, error) {
 		return profiles.WorkerProfile(ctx, input.Name)
 	})
-	addProfileTool(server, "remove_worker_profile", "Remove a worker profile from future starts.", func(ctx context.Context, input core.WorkerProfileName) (core.WorkerProfile, error) {
+	addProfileTool(server, "remove_worker_profile", "Remove a locally saved worker profile.", func(ctx context.Context, input core.WorkerProfileName) (core.WorkerProfile, error) {
 		return profiles.RemoveWorkerProfile(ctx, input.Name)
 	})
 }

@@ -229,7 +229,7 @@ func (s *Service) startCorrectionLocked(root *requestRun, writer *workerRun, rev
 	}
 	task := "Correct the following independent review findings for the original task. Rerun relevant tests. " +
 		"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\nOriginal task:\n" + root.request.Task + "\n\nFindings:\n" + string(findings)
-	request := s.newRequest(writer.worker, task, Coordinator, submission{})
+	request := s.newRequest(writer.worker, task, Coordinator, submission{}, ReviewerOptions{})
 	request.request.CorrectionRootID = root.request.RequestID
 	request.request.Reviewer = root.request.Reviewer
 

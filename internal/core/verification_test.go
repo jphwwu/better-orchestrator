@@ -16,7 +16,7 @@ import (
 const mixedFindings = `{"verdict":"findings","findings":[{"message":"Return 42.","file":"answer","line":1},{"message":"Remove the trailing newline.","file":"answer","line":1}]}`
 
 func TestVerificationSendsOnlyConfirmedFindingsToWriter(t *testing.T) {
-	options := ReviewerOptions{Reviewers: []ReviewerSpec{{Runtime: RuntimeOpenCode, Model: "test/reviewer"}, {Runtime: RuntimeCodex}}, VerifyFindings: true, CorrectionRounds: 1}
+	options := ReviewerOptions{Reviewers: []ReviewerSpec{{Runtime: RuntimeOpenCode, Model: "test/reviewer"}, {Runtime: RuntimeCodex}}, VerifyFindings: profilePointer(true), CorrectionRounds: 1}
 	f := startCorrectionWithOptions(t, options)
 	f.turn(f.writer)
 	f.reviewer.reply <- actionableVerdict
@@ -95,13 +95,13 @@ func TestInvalidVerifierSettingsRejectAdmission(t *testing.T) {
 	s.backends.Register(worker.OpenCode, reviewRuntime())
 	repository := initStartupTestRepository(t)
 	for _, options := range []ReviewerOptions{
-		{VerifyFindings: true},
+		{VerifyFindings: profilePointer(true)},
 		{Runtime: RuntimeCodex, Verifier: &VerifierSpec{Runtime: RuntimeCodex}},
-		{Runtime: RuntimeCodex, VerifyFindings: true, Verifier: &VerifierSpec{}},
-		{Runtime: RuntimeCodex, VerifyFindings: true, Verifier: &VerifierSpec{Runtime: "none"}},
-		{Runtime: RuntimeCodex, VerifyFindings: true, Verifier: &VerifierSpec{Runtime: RuntimeClaudeCode, Model: "custom"}},
-		{Runtime: RuntimeCodex, VerifyFindings: true, Verifier: &VerifierSpec{Runtime: RuntimeCodex, Effort: "unknown"}},
-		{Runtime: RuntimeCodex, VerifyFindings: true, Verifier: &VerifierSpec{Runtime: RuntimeOpenCode, Model: "local/unknown"}},
+		{Runtime: RuntimeCodex, VerifyFindings: profilePointer(true), Verifier: &VerifierSpec{}},
+		{Runtime: RuntimeCodex, VerifyFindings: profilePointer(true), Verifier: &VerifierSpec{Runtime: "none"}},
+		{Runtime: RuntimeCodex, VerifyFindings: profilePointer(true), Verifier: &VerifierSpec{Runtime: RuntimeClaudeCode, Model: "custom"}},
+		{Runtime: RuntimeCodex, VerifyFindings: profilePointer(true), Verifier: &VerifierSpec{Runtime: RuntimeCodex, Effort: "unknown"}},
+		{Runtime: RuntimeCodex, VerifyFindings: profilePointer(true), Verifier: &VerifierSpec{Runtime: RuntimeOpenCode, Model: "local/unknown"}},
 	} {
 		if _, err := s.Start(StartInput{Repository: repository, Role: writing, Task: "Write", Reviewer: options}); err == nil || len(s.List().Workers) != 0 {
 			t.Fatalf("scheduled invalid verifier: %+v, %v", options, err)
@@ -110,7 +110,7 @@ func TestInvalidVerifierSettingsRejectAdmission(t *testing.T) {
 }
 
 func TestWriterEditDuringVerificationMakesVerdictStale(t *testing.T) {
-	f := startCorrectionWithOptions(t, ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: true, CorrectionRounds: 1})
+	f := startCorrectionWithOptions(t, ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: profilePointer(true), CorrectionRounds: 1})
 	f.edit("42")
 	f.reviewer.reply <- actionableVerdict
 	panel := f.wait(f.original.Review.ReviewerRequestID)
@@ -131,7 +131,7 @@ func TestManualReviewVerifiesFindingsAndKeepsThemInHistory(t *testing.T) {
 	f := startCorrectionFixture(t, 0)
 	f.reviewer.reply <- `{"verdict":"clean"}`
 	f.wait(f.original.Review.ReviewerRequestID)
-	options := ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: true, Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "judge", Effort: "high"}}
+	options := ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: profilePointer(true), Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "judge", Effort: "high"}}
 	input := ReviewRequestInput{RequestID: f.original.RequestID, Reviewer: options, WorkerOwner: WorkerOwner{OwnerID: "different-owner"}}
 	first, err := f.StartIndependentReview(t.Context(), input)
 	if err != nil {
@@ -169,7 +169,7 @@ func TestIncompleteVerificationFallsBackToAllFindings(t *testing.T) {
 			if failure == "startup" {
 				spec.Runtime = RuntimeClaudeCode
 			}
-			f := startCorrectionWithOptions(t, ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: true, Verifier: spec, CorrectionRounds: 1})
+			f := startCorrectionWithOptions(t, ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: profilePointer(true), Verifier: spec, CorrectionRounds: 1})
 			if failure == "timeout" {
 				f.mu.Lock()
 				f.reviewTimeout = time.Second
@@ -217,7 +217,7 @@ func TestIncompleteVerificationFallsBackToAllFindings(t *testing.T) {
 }
 
 func TestCancelingVerifierSendsAllFindingsToWriter(t *testing.T) {
-	f := startCorrectionWithOptions(t, ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: true, CorrectionRounds: 1})
+	f := startCorrectionWithOptions(t, ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: profilePointer(true), CorrectionRounds: 1})
 	f.reviewer.reply <- mixedFindings
 	v := f.wait(f.original.Review.ReviewerRequestID).Review.Verification
 	f.turn(f.reviewer)
@@ -235,7 +235,7 @@ func TestCancelingVerifierSendsAllFindingsToWriter(t *testing.T) {
 }
 
 func TestRestartDuringVerificationKeepsFindingsAndStopsCorrection(t *testing.T) {
-	f := startCorrectionWithOptions(t, ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: true, CorrectionRounds: 1})
+	f := startCorrectionWithOptions(t, ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: profilePointer(true), CorrectionRounds: 1})
 	f.reviewer.reply <- actionableVerdict
 	v := f.wait(f.original.Review.ReviewerRequestID).Review.Verification
 	f.turn(f.reviewer)
@@ -262,7 +262,7 @@ func TestRestartDuringVerificationKeepsFindingsAndStopsCorrection(t *testing.T) 
 func TestRefutingAllFindingsCannotClearAnIncompletePanel(t *testing.T) {
 	f := startCorrectionWithOptions(t, ReviewerOptions{
 		Reviewers:      []ReviewerSpec{{Runtime: RuntimeOpenCode}, {Runtime: RuntimeCodex}},
-		VerifyFindings: true, CorrectionRounds: 1,
+		VerifyFindings: profilePointer(true), CorrectionRounds: 1,
 	})
 	f.turn(f.writer)
 	f.reviewer.reply <- actionableVerdict

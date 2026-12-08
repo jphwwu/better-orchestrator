@@ -3,6 +3,7 @@ package local
 import (
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -20,23 +21,28 @@ func TestSharedWorkerProfileClient(t *testing.T) {
 	runtime, role, effort := core.RuntimeCodex, "writing", "high"
 	profile, err := client.SaveWorkerProfile(t.Context(), core.WorkerProfileInput{
 		Name: "implementer", Runtime: &runtime, Role: &role, Effort: &effort,
+		Reviewer: core.ReviewerOptions{Runtime: core.RuntimeCodex, Effort: "high", CorrectionRounds: 100},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	got, err := client.WorkerProfile(t.Context(), profile.Name)
-	if err != nil || got != profile {
+	if err != nil || !reflect.DeepEqual(got, profile) {
 		t.Fatalf("inspect = %+v, %v, want %+v", got, err, profile)
 	}
-	options := core.WorkerStartOptions{Profile: profile.Name, Role: "read-only", AskApprovals: true}
+	options := core.WorkerStartOptions{Profile: profile.Name, Role: "read-only", AskApprovals: true, NoReview: true}
 	preview, err := client.PreviewWorkerStart(t.Context(), options)
 	if err != nil || preview.Profile != profile.Name || preview.Role != "read-only" || preview.Runtime != runtime ||
-		preview.Effort != effort || preview.AskApprovals {
+		preview.Effort != effort || preview.AskApprovals || !reflect.DeepEqual(preview.Reviewer, core.ReviewerOptions{}) {
 		t.Fatalf("preview = %+v, %v", preview, err)
 	}
 	if len(service.List().Workers) != 0 {
 		t.Fatal("preview created a worker")
+	}
+	preview, err = client.PreviewWorkerStart(t.Context(), core.WorkerStartOptions{Profile: profile.Name})
+	if err != nil || len(preview.Reviewer.Reviewers) != 1 || preview.Reviewer.Reviewers[0].Effort != "high" || preview.Reviewer.CorrectionRounds != 100 {
+		t.Fatalf("preview with profile review = %+v, %v", preview, err)
 	}
 
 	bad := httptest.NewRequest(http.MethodPost, "/worker-profiles", strings.NewReader(`{"name":"bad","approval_grants":[]}`))

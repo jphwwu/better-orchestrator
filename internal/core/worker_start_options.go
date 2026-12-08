@@ -18,6 +18,7 @@ type WorkerStartOptions struct {
 	AskApprovals bool    `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
+	NoReview bool            `json:"no_review,omitempty" jsonschema:"Start without the profile's review"`
 }
 
 type WorkerStartPreview struct {
@@ -33,7 +34,7 @@ type WorkerStartPreview struct {
 
 func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
-		Reviewer: input.Reviewer, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
+		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
 		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals,
 	}
 }
@@ -72,11 +73,18 @@ func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStart
 	if options.Effort == nil && profile.Effort != "" {
 		options.Effort = &profile.Effort
 	}
+	if !options.NoReview {
+		options.Reviewer = options.Reviewer.withDefaults(profile.Reviewer)
+	}
 
 	return options
 }
 
 func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) {
+	if options.NoReview && (options.Reviewer.requested() || options.Reviewer.VerifyFindings != nil) {
+		return WorkerStartPreview{}, fmt.Errorf("cannot combine no_review with reviewer options")
+	}
+
 	role := options.Role
 	if role == "" {
 		role = readOnly

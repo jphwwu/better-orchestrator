@@ -64,7 +64,7 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 			receipt, err := coordinator.Start(ctx, input)
 			return nil, receipt, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "submit_request", Description: "Submit a task or follow-up to an existing worker. When a task needs a different model or reasoning effort, attach those settings to the request."},
+	mcp.AddTool(server, &mcp.Tool{Name: "submit_request", Description: "Submit a task or follow-up to an existing worker. Apply a profile's independent review and Codex model defaults by naming it on this request."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input core.SubmitInput) (*mcp.CallToolResult, core.Receipt, error) {
 			receipt, err := coordinator.Submit(ctx, input)
 			return nil, receipt, err
@@ -87,7 +87,7 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 			result, err := coordinator.InspectRequestChanges(ctx, input.RequestID, input.Patch)
 			return nil, result, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "review_request", Description: "Start a new independent read-only review of the writing worker’s current worktree for an existing task."},
+	mcp.AddTool(server, &mcp.Tool{Name: "review_request", Description: "Start a new independent read-only review of an idle writer's current worktree for a finished request. Supply review settings or a profile with saved review settings."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input core.ReviewRequestInput) (*mcp.CallToolResult, core.Receipt, error) {
 			receipt, err := coordinator.StartIndependentReview(ctx, input)
 			return nil, receipt, err

@@ -10,12 +10,20 @@ import (
 type ReviewRequestInput struct {
 	WorkerOwner WorkerOwner     `json:"-"`
 	RequestID   string          `json:"request_id" jsonschema:"ID of the finished writing request whose task to review"`
-	Reviewer    ReviewerOptions `json:"reviewer" jsonschema:"Independent review panel or single reviewer settings"`
+	Profile     string          `json:"profile,omitempty" jsonschema:"Use a user-local worker profile's review defaults"`
+	Reviewer    ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Independent review panel or single reviewer settings"`
 }
 
 // StartIndependentReview captures the current checkout for an existing task
 // without sending another request to the writer or taking over its worker.
 func (s *Service) StartIndependentReview(ctx context.Context, input ReviewRequestInput) (Receipt, error) {
+	if input.Profile != "" {
+		profile, err := s.WorkerProfile(input.Profile)
+		if err != nil {
+			return Receipt{}, err
+		}
+		input.Reviewer = input.Reviewer.withDefaults(profile.Reviewer)
+	}
 	if !input.Reviewer.requested() {
 		return Receipt{}, errors.New("reviewer runtime is required")
 	}
@@ -88,7 +96,7 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 		return Receipt{}, err
 	}
 
-	return reviewers[0].active.request.Receipt, nil
+	return reviewers[0].active.request.Receipt.withReview(input.Reviewer), nil
 }
 
 func (s *Service) reviewTargetLocked(requestID string) (*requestRun, *workerRun, error) {

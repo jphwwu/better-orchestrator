@@ -37,6 +37,7 @@ func runStart(ctx context.Context, client workerStarter, args []string) error {
 func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	flags := flag.NewFlagSet("start", flag.ContinueOnError)
 	reviewerFlags(flags, &input.Reviewer)
+	flags.BoolVar(&input.NoReview, "no-review", false, "start without the profile's review")
 	preview := flags.Bool("preview", false, "resolve worker settings without starting")
 	flags.StringVar(&input.Profile, "profile", "", "user-local worker profile name")
 	flags.StringVar(&input.Repository, "repo", "", "Git repository")
@@ -68,7 +69,14 @@ func reviewerFlags(flags *flag.FlagSet, reviewer *core.ReviewerOptions) {
 		reviewer.Reviewers = append(reviewer.Reviewers, member)
 		return nil
 	})
-	flags.BoolVar(&reviewer.VerifyFindings, "verify-findings", false, "verify each finding against the reviewed snapshot")
+	flags.BoolFunc("verify-findings", "verify each finding against the reviewed snapshot", func(value string) error {
+		verify, err := strconv.ParseBool(value)
+		if err != nil {
+			return err
+		}
+		reviewer.VerifyFindings = &verify
+		return nil
+	})
 	flags.Func("verifier", "verifier settings: RUNTIME[,model=NAME][,effort=LEVEL]", func(value string) error {
 		if reviewer.Verifier != nil {
 			return errors.New("specify only one verifier")
@@ -164,6 +172,10 @@ func runProfile(ctx context.Context, client *local.Client, args []string) error 
 
 func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet {
 	flags := flag.NewFlagSet("profile "+command, flag.ContinueOnError)
+	reviewerFlags(flags, &input.Reviewer)
+	if command == "edit" {
+		flags.BoolVar(&input.NoReview, "no-review", false, "remove the saved review block")
+	}
 	flags.Func("runtime", "worker runtime: codex, opencode or claude-code", func(value string) error {
 		runtime := core.Runtime(value)
 		input.Runtime = &runtime

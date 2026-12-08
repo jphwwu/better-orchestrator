@@ -101,12 +101,42 @@ func TestCLIVerifierOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := starter.start.Reviewer
-	if !options.VerifyFindings || options.Verifier == nil || *options.Verifier != (core.VerifierSpec{Runtime: core.RuntimeCodex, Model: "judge", Effort: "high"}) {
+	if options.VerifyFindings == nil || !*options.VerifyFindings || options.Verifier == nil || *options.Verifier != (core.VerifierSpec{Runtime: core.RuntimeCodex, Model: "judge", Effort: "high"}) {
 		t.Fatalf("unexpected verifier settings: %+v", options)
 	}
 	for _, invalid := range [][]string{{"--verifier", ""}, {"--verifier", "codex,focus=tests"}, {"--verifier", "codex", "--verifier", "codex"}} {
 		if err := runStart(t.Context(), starter, invalid); err == nil {
 			t.Errorf("accepted %v", invalid)
 		}
+	}
+}
+
+func TestCLIParsesSavedReviewOptions(t *testing.T) {
+	const profile = "implementer-reviewed"
+	var save core.WorkerProfileInput
+	err := profileFlags("save", &save).Parse([]string{"--runtime", "codex", "--role", "writing",
+		"--reviewer-runtime", "codex", "--reviewer-effort", "high", "--correction-rounds", "100"})
+	if err != nil || save.Reviewer.Runtime != core.RuntimeCodex || save.Reviewer.Effort != "high" || save.Reviewer.CorrectionRounds != 100 {
+		t.Fatalf("profile save options = %+v, %v", save, err)
+	}
+
+	var edit core.WorkerProfileInput
+	if err := profileFlags("edit", &edit).Parse([]string{"--no-review"}); err != nil || !edit.NoReview {
+		t.Fatalf("profile edit options = %+v, %v", edit, err)
+	}
+	starter := &profileTestStarter{}
+	if err := runStart(t.Context(), starter, []string{"--preview", "--profile", profile, "--no-review"}); err != nil ||
+		starter.preview.Profile != profile || !starter.preview.NoReview {
+		t.Fatalf("start preview options = %+v, %v", starter.preview, err)
+	}
+
+	var submit core.SubmitInput
+	if err := submitFlags(&submit).Parse([]string{"--profile", profile, "--verify-findings=false"}); err != nil ||
+		submit.Profile != profile || submit.Reviewer.VerifyFindings == nil || *submit.Reviewer.VerifyFindings {
+		t.Fatalf("submit options = %+v, %v", submit, err)
+	}
+	var review core.ReviewRequestInput
+	if err := reviewFlags(&review).Parse([]string{"--profile", profile}); err != nil || review.Profile != profile {
+		t.Fatalf("review options = %+v, %v", review, err)
 	}
 }

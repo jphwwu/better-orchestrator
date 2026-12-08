@@ -62,8 +62,9 @@ HEAD. Use the receipt's worker and request IDs for follow-ups and results.`,
 		options: `Task and worker
   --repo PATH        Git checkout. Required for a start.
   --task TEXT        Nonblank task. Required for a start.
-  --profile NAME     Use a saved profile for omitted worker settings.
-                     By default, use the built-in settings.
+  --profile NAME     Use a saved profile for omitted worker and review settings.
+                     Explicit reviewer options replace the saved panel. Other
+                     review options override the corresponding saved fields.
   --name NAME        Display name. Defaults to the checkout directory name.
   --kind KIND        Descriptive label. Defaults to the profile's kind
                      or no label.
@@ -82,6 +83,7 @@ HEAD. Use the receipt's worker and request IDs for follow-ups and results.`,
                      use the profile or runtime default.
 
 Launch
+  --no-review        Skip the profile's review and correction rounds for this start.
   --ask-approvals    Allow a writing worker to ask the user for approvals.
                      Approvals are disabled by default.
   --preview          Print resolved settings without starting a worker. Repo
@@ -90,7 +92,7 @@ Launch
                      Optional unique ID. Retry the same submission with this
                      ID to get the original receipt.`,
 		examples: []string{
-			"start --preview --profile implementer",
+			"start --preview --profile implementer-reviewed",
 			`start --repo . --role writing --task "Fix the parser" --reviewer-runtime codex --correction-rounds 3`,
 			`start --repo . --role writing --task "Implement the feature" --reviewer-runtime codex --correction-rounds 100`,
 		},
@@ -104,7 +106,8 @@ Launch
 have 1 to 64 ASCII letters, digits, hyphens, or underscores and start with
 a letter or digit. On save, omitted settings use the built-in defaults when
 you start a worker. On edit, omitted settings keep their saved values. Pass
-an empty value to clear a setting.`,
+an empty string to clear a worker setting. Review settings apply to writing
+requests. Use show or start --preview to see the review block.`,
 		options: `Settings for save and edit
   --runtime RUNTIME  codex, opencode, or claude-code. The start default is codex.
   --role ROLE        read-only or writing. The start default is read-only.
@@ -114,13 +117,15 @@ an empty value to clear a setting.`,
   --effort LEVEL     Codex accepts low, medium, high, xhigh, max, or ultra,
                      subject to model support. OpenCode uses model-supported
                      levels. Omit to use the runtime's configured effort.
-                     Claude Code uses its own model and effort settings.`,
+                     Claude Code uses its own model and effort settings.
+  --no-review        Edit only. Remove the entire saved review block.`,
 		examples: []string{
-			"profile list",
-			"profile save implementer --role writing --runtime codex",
-			"profile edit implementer --effort high",
+			"profile save implementer-reviewed --role writing --runtime codex --reviewer-runtime codex --reviewer-effort high --correction-rounds 100",
+			"profile edit implementer-reviewed --correction-rounds 3",
+			"profile edit implementer-reviewed --no-review",
 		},
-		guide: coordinatingHelp,
+		guide:  coordinatingHelp,
+		review: true,
 	},
 	"submit": {
 		summary: "Send a follow-up to a worker.",
@@ -132,6 +137,10 @@ wait for the reply.`,
   --worker WORKER_ID
                      Required. Use the full worker ID from a receipt or list.
   --task TEXT        Required nonblank task or follow-up.
+  --profile NAME     Apply saved review settings to this request and use
+                     saved model and effort as Codex defaults. The receipt
+                     lists any mismatched runtime, role, or kind as ignored.
+                     Each follow-up selects its own review settings.
   --submission-id ID
                      Optional unique ID. Retry the same submission with this
                      ID to get the original receipt.
@@ -145,7 +154,7 @@ Model settings
                      without this option uses the new model's default effort.
   OpenCode and Claude Code accept only the worker's existing model and effort.`,
 		examples: []string{
-			`submit --worker WORKER_ID --task "Rerun the affected tests"`,
+			`submit --worker WORKER_ID --task "Fix the edge case" --profile implementer-reviewed`,
 			`submit --worker WORKER_ID --task "Fix the edge case" --reviewer-runtime codex --correction-rounds 3`,
 			`submit --worker WORKER_ID --task "Finish the migration" --reviewer-runtime codex --correction-rounds 100`,
 		},
@@ -216,11 +225,15 @@ matches the observed pull request head.`,
 writing request. The writer must be idle and the worktree must have changes.
 The receipt identifies the first reviewer. Inspect the writer request for
 the whole panel and correction progress.`,
-		options: `Correction eligibility
+		options: `Profile
+  --profile NAME     Use saved review settings. Explicit review flags override
+                     the corresponding saved settings.
+
+Correction eligibility
   Only the current owner can authorize corrections on the latest request of
   an open writer. Use a new writing request if it already belongs to a loop.`,
 		examples: []string{
-			"review REQUEST_ID --reviewer codex,focus=tests --reviewer claude-code,focus=correctness --verify-findings",
+			"review REQUEST_ID --profile implementer-reviewed",
 			"review REQUEST_ID --reviewer-runtime codex --correction-rounds 3",
 			"review REQUEST_ID --reviewer-runtime codex --correction-rounds 100",
 		},
@@ -333,8 +346,7 @@ const reviewOptions = `Independent review options
                      Add one of up to three independent reviewers. Each sees
                      the same snapshot in parallel. Focus is general (default),
                      correctness, tests, or security. Use either this option
-                     or the single-reviewer options below. start and submit
-                     default to no review. review requires a reviewer.
+                     or the single-reviewer options below.
   --reviewer-runtime RUNTIME
                      Choose one read-only reviewer. The runtime must be codex,
                      opencode, or claude-code for either reviewer form.
@@ -348,7 +360,8 @@ const reviewOptions = `Independent review options
                      the runtime's setting. Claude Code uses its configured
                      model and effort.
   --verify-findings  Ask a separate verifier to try to refute each finding
-                     against the same snapshot. Off by default. Only confirmed
+                     against the same snapshot. Use --verify-findings=false
+                     to disable saved verification. Only confirmed
                      findings are eligible for correction after completed
                      verification. Incomplete verification keeps all findings
                      eligible.
@@ -375,8 +388,9 @@ const correctionRoundsHelp = `Review and correction rounds
   a failure, an unavailable writer, a change of ownership, an intervening
   request, cancellation, or a service interruption or restart.
 
-  Set the limit on the request itself, including when starting with a saved
-  worker profile. In MCP, set reviewer.correction_rounds.
+  Save a limit with the reviewer settings in a worker profile or set it on
+  the request. An explicit limit overrides the profile's limit. In MCP, set
+  reviewer.correction_rounds.
 
   To stop the loop, run better-orchestrator cancel WRITER_WORKER_ID. Cancel an
   active reviewer or verifier separately using its own worker ID. Use status

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -51,10 +52,12 @@ type StartInput struct {
 	WorkerOwner WorkerOwner `json:"-"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Independent read-only review and optional correction rounds for this writing request"`
+	NoReview bool            `json:"no_review,omitempty" jsonschema:"Start without the profile's review"`
 }
 
 type SubmitInput struct {
 	WorkerID     string  `json:"worker_id" jsonschema:"ID of the worker receiving the request"`
+	Profile      string  `json:"profile,omitempty" jsonschema:"Apply a user-local profile's review and Codex model defaults to this request"`
 	Task         string  `json:"task" jsonschema:"Task or follow-up for the worker"`
 	Model        *string `json:"model,omitempty" jsonschema:"Codex model to apply when this request starts; other runtimes accept only the worker's own model"`
 	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort supported by the selected model; other runtimes accept only the worker's own effort"`
@@ -77,6 +80,15 @@ type Receipt struct {
 	WorkerID  string  `json:"worker_id"`
 	RequestID string  `json:"request_id"`
 	Runtime   Runtime `json:"runtime"`
+
+	IgnoredProfileFields []string `json:"ignored_profile_fields,omitempty"`
+	// Request exposes its recorded reviewer settings and live correction loop.
+	Reviewer   *ReviewerOptions   `json:"reviewer,omitempty"`
+	Correction *ReceiptCorrection `json:"correction,omitempty"`
+}
+
+type ReceiptCorrection struct {
+	Limit RoundLimit `json:"limit"`
 }
 
 type Request struct {
@@ -346,7 +358,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	}
 
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
-		AskApprovals: input.AskApprovals, Reviewer: input.Reviewer,
+		AskApprovals: input.AskApprovals, Reviewer: input.Reviewer, NoReview: input.NoReview,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
 	submission.Model = input.Model
 	if input.Effort != nil {
@@ -389,7 +401,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		return Receipt{}, fmt.Errorf("%s is not a Git checkout: %w", repository, err)
 	}
 
-	if err := s.validateReviewModel(s.context, input.Reviewer); err != nil {
+	if err := s.validateReviewModel(s.context, launch.Reviewer); err != nil {
 		return Receipt{}, err
 	}
 
@@ -430,14 +442,14 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		sourceUse.Close()
 		return Receipt{}, errors.New("source checkout is being removed")
 	}
-	request := s.newRequest(run.worker, input.Task, Coordinator, submission)
+	request := s.newRequest(run.worker, input.Task, Coordinator, submission, launch.Reviewer)
 	if err := s.recordStartLocked(run, request); err != nil {
 		s.mu.Unlock()
 		sourceUse.Close()
 		return Receipt{}, err
 	}
 
-	receipt = request.request.Receipt
+	receipt = request.request.Receipt.withReview(launch.Reviewer)
 	go s.startWorker(run, run.worker, request, sourceUse, nil)
 	s.mu.Unlock()
 	return receipt, nil
@@ -482,6 +494,9 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	if input.SubmissionID != "" && sender != Coordinator {
 		return Receipt{}, errors.New("only the coordinating agent can supply a submission ID")
 	}
+	if input.Profile != "" && sender != Coordinator {
+		return Receipt{}, errors.New("only the coordinating agent can apply a worker profile to a request")
+	}
 
 	change, err := requestModelChange(input, sender)
 	if err != nil {
@@ -491,8 +506,10 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	submission := submission{ID: input.SubmissionID, Target: input.WorkerID, ModelSettings: change, Reviewer: input.Reviewer}
+	submission := submission{ID: input.SubmissionID, Target: input.WorkerID, Profile: input.Profile, ModelSettings: change, Reviewer: input.Reviewer}
+	var profile WorkerProfile
 	var run *workerRun
+	reviewer := input.Reviewer
 	modelChecked := false
 	for {
 		if err := s.context.Err(); err != nil {
@@ -500,6 +517,16 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 		}
 		if receipt, found, err := s.replayLocked(submission, input.Task, sender); found {
 			return receipt, err
+		}
+		if input.Profile != "" && profile.Name == "" {
+			s.mu.Unlock()
+			profile, err = s.WorkerProfile(input.Profile)
+			s.mu.Lock()
+			if err != nil {
+				return Receipt{}, err
+			}
+			reviewer = reviewer.withDefaults(profile.Reviewer)
+			continue
 		}
 
 		run, err = s.workerLocked(input.WorkerID)
@@ -519,18 +546,18 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 		if run.worker.ReviewOf != "" {
 			return Receipt{}, errors.New("an independent reviewer accepts only its assigned review")
 		}
-		if err := input.Reviewer.validate(run.worker.Role); err != nil {
+		if err := reviewer.validate(run.worker.Role); err != nil {
 			return Receipt{}, err
 		}
-		if sender != Coordinator && input.Reviewer.requested() {
+		if sender != Coordinator && reviewer.requested() {
 			return Receipt{}, errors.New("only the coordinating agent can request an independent review")
 		}
-		if modelChecked || !input.Reviewer.needsModelLookup() {
+		if modelChecked || !reviewer.needsModelLookup() {
 			break
 		}
 
 		s.mu.Unlock()
-		err = s.validateReviewModel(s.context, input.Reviewer)
+		err = s.validateReviewModel(s.context, reviewer)
 		s.mu.Lock()
 		if err != nil {
 			return Receipt{}, err
@@ -543,13 +570,14 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	}
 	// Only Codex applies new model settings to a worker. The other runtimes
 	// accept the worker's own values, which change nothing.
-	applied := change
-	if run.worker.Runtime.orDefault() != RuntimeCodex {
+	applied := codex.ModelSettings{}
+	if run.worker.Runtime.orDefault() == RuntimeCodex {
+		applied.Model = cmp.Or(change.Model, profile.Model)
+		applied.Effort = cmp.Or(change.Effort, profile.Effort)
+	} else {
 		if !sameModelSettings(change, run.worker.ModelSettings) {
 			return Receipt{}, fmt.Errorf("model changes on follow-up requests are unavailable for %s", run.worker.Runtime.Label())
 		}
-
-		applied = codex.ModelSettings{}
 	}
 	if run.worker.WorktreeRemoved {
 		return Receipt{}, errors.New("worker worktree was removed")
@@ -570,8 +598,9 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	if sender == Coordinator && input.WorkerOwner.OwnerID != "" {
 		worker.WorkerOwner = input.WorkerOwner.normalized()
 	}
-	request := s.newRequest(worker, input.Task, sender, submission)
+	request := s.newRequest(worker, input.Task, sender, submission, reviewer)
 	request.modelChange = applied
+	request.request.IgnoredProfileFields = profile.ignoredFollowUpFields(worker)
 	receipt, err := s.acceptLocked(run, worker, request)
 	if err != nil && undo != nil {
 		undo()
@@ -592,7 +621,7 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 		}
 	}
 
-	receipt := request.request.Receipt
+	receipt := request.request.Receipt.withReview(request.request.Reviewer)
 	isIdle := run.active == nil && len(run.queue) == 0
 	if isIdle {
 		worker.Status = working
@@ -723,6 +752,7 @@ func (w Worker) snapshot() Worker {
 
 func (r Request) snapshot() Request {
 	r.Reviewer = r.Reviewer.snapshot()
+	r.IgnoredProfileFields = slices.Clone(r.IgnoredProfileFields)
 	r.ToolGroups = slices.Clone(r.ToolGroups)
 	r.Review = r.Review.snapshot()
 	r.ReviewHistory = snapshotReviews(r.ReviewHistory)

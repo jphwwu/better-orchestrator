@@ -132,7 +132,7 @@ func commandFlagSet(command string) *flag.FlagSet {
 		flags, _ := startFlags(new(core.StartInput))
 		return flags
 	case "profile":
-		return profileFlags("save", new(core.WorkerProfileInput))
+		return profileFlags("edit", new(core.WorkerProfileInput))
 	case "submit":
 		return submitFlags(new(core.SubmitInput))
 	case "wait":
@@ -141,7 +141,7 @@ func commandFlagSet(command string) *flag.FlagSet {
 		flags, _ := changesFlags()
 		return flags
 	case "review":
-		return reviewFlags(new(core.ReviewerOptions))
+		return reviewFlags(new(core.ReviewRequestInput))
 	case "github-pr":
 		return githubPRFlags(new(core.GitHubPRInput))
 	case "github-feedback":

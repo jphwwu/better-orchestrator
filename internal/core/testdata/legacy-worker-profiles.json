@@ -1,0 +1,10 @@
+[
+  {
+    "name": "legacy-writer",
+    "runtime": "codex",
+    "role": "writing",
+    "kind": "implementer",
+    "model": "gpt-6.2-sol",
+    "effort": "high"
+  }
+]

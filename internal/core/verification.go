@@ -37,7 +37,7 @@ func (s *Service) startVerificationLocked(writer Worker, parent *requestRun, roo
 	}
 	run := s.newReviewWorker(writer, parent.request.RequestID, v.reviewerSpec(), "verifier", "Verification of ")
 	run.worker.LatestActivity = "Starting finding verification"
-	request := s.newRequest(run.worker, task, Coordinator, submission{})
+	request := s.newRequest(run.worker, task, Coordinator, submission{}, ReviewerOptions{})
 	v.WorkerID, v.RequestID, v.Status = run.worker.ID, request.request.RequestID, reviewPending
 	panel.Status = reviewPending
 	request.request.Review = panel.snapshot()

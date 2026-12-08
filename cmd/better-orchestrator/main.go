@@ -156,7 +156,7 @@ func run(ctx context.Context, args []string) error {
 		return printJSON(client.Cancel(ctx, args[0]))
 	case "review":
 		var input core.ReviewRequestInput
-		flags := reviewFlags(&input.Reviewer)
+		flags := reviewFlags(&input)
 		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 			return commandUsageError(command)
 		}
@@ -164,7 +164,7 @@ func run(ctx context.Context, args []string) error {
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		if flags.NArg() != 0 || (input.Reviewer.Runtime == "" && len(input.Reviewer.Reviewers) == 0) {
+		if flags.NArg() != 0 || (input.Profile == "" && input.Reviewer.Runtime == "" && len(input.Reviewer.Reviewers) == 0) {
 			return commandUsageError(command)
 		}
 
@@ -370,6 +370,7 @@ func mcpFlags() (*flag.FlagSet, *bool, *string, *string) {
 func submitFlags(input *core.SubmitInput) *flag.FlagSet {
 	flags := flag.NewFlagSet("submit", flag.ContinueOnError)
 	reviewerFlags(flags, &input.Reviewer)
+	flags.StringVar(&input.Profile, "profile", "", "user-local worker profile for this request")
 	flags.StringVar(&input.WorkerID, "worker", "", "worker ID")
 	flags.StringVar(&input.Task, "task", "", "task or follow-up for the worker")
 	flags.Func("model", "Codex model to apply when this request starts; other runtimes accept only the worker's own model", func(value string) error {
@@ -398,9 +399,10 @@ func renameFlags(input *core.RenameInput) *flag.FlagSet {
 	return flags
 }
 
-func reviewFlags(input *core.ReviewerOptions) *flag.FlagSet {
+func reviewFlags(input *core.ReviewRequestInput) *flag.FlagSet {
 	flags := flag.NewFlagSet("review", flag.ContinueOnError)
-	reviewerFlags(flags, input)
+	reviewerFlags(flags, &input.Reviewer)
+	flags.StringVar(&input.Profile, "profile", "", "user-local worker profile for this review")
 	return flags
 }
 

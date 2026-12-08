@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
@@ -14,7 +15,7 @@ import (
 type submission struct {
 	ID     string `json:"id"`
 	Target string `json:"target"`
-	// A worker start has a role or profile. A follow-up targets a worker ID.
+	// A worker start targets an absolute checkout path. A follow-up targets a worker ID.
 	Role         string  `json:"role,omitempty"`
 	Profile      string  `json:"profile,omitempty"`
 	Runtime      Runtime `json:"runtime,omitempty"`
@@ -22,7 +23,9 @@ type submission struct {
 	WorkerIdentity
 	codex.ModelSettings
 
-	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
+	Reviewer         ReviewerOptions  `json:"reviewer,omitzero"`
+	NoReview         bool             `json:"no_review,omitempty"`
+	ResolvedReviewer *ReviewerOptions `json:"resolved_reviewer,omitempty"`
 }
 
 type historyRecord struct {
@@ -53,7 +56,11 @@ func (s *Service) replayLocked(input submission, task string, sender Sender) (Re
 		return Receipt{}, true, errors.New("submission ID is already associated with a different submission")
 	}
 
-	receipt := original.Receipt
+	reviewer := original.submission.Reviewer
+	if original.submission.ResolvedReviewer != nil {
+		reviewer = *original.submission.ResolvedReviewer
+	}
+	receipt := original.Receipt.withReview(reviewer)
 	if receipt.Runtime == "" {
 		// Receipts recorded before the runtime field carry it after a replay.
 		receipt.Runtime = s.receiptRuntimeLocked(receipt.WorkerID)
@@ -64,10 +71,11 @@ func (s *Service) replayLocked(input submission, task string, sender Sender) (Re
 
 // Match the submitted path first so a retry works even after the checkout moves.
 func (original submission) matches(input submission) bool {
+	original.ResolvedReviewer = nil
 	if reflect.DeepEqual(original, input) {
 		return true
 	}
-	if (original.Role == "" && original.Profile == "") || (input.Role == "" && input.Profile == "") {
+	if !filepath.IsAbs(original.Target) || !filepath.IsAbs(input.Target) {
 		return false
 	}
 
@@ -89,8 +97,8 @@ func (original submission) matches(input submission) bool {
 	return err == nil && resolved == previous
 }
 
-func (s *Service) newRequest(worker Worker, task string, sender Sender, submission submission) *requestRun {
-	submission.Reviewer = submission.Reviewer.snapshot()
+func (s *Service) newRequest(worker Worker, task string, sender Sender, submission submission, reviewer ReviewerOptions) *requestRun {
+	reviewer = reviewer.snapshot()
 	receipt := Receipt{WorkerID: worker.ID, RequestID: "request_" + rand.Text(), Runtime: worker.Runtime.orDefault()}
 	var cancelContext context.Context
 	var cancel context.CancelFunc
@@ -100,17 +108,34 @@ func (s *Service) newRequest(worker Worker, task string, sender Sender, submissi
 		cancelContext, cancel = context.WithCancel(context.Background())
 	}
 	request := &requestRun{
-		request: Request{Receipt: receipt, Reviewer: submission.Reviewer, Task: task, Sender: sender, Sequence: len(worker.RequestIDs) + 1, Status: queued},
+		request: Request{Receipt: receipt, Reviewer: reviewer, Task: task, Sender: sender, Sequence: len(worker.RequestIDs) + 1, Status: queued},
 		done:    make(chan struct{}), cancelContext: cancelContext, cancel: cancel,
 	}
-	if submission.Reviewer.CorrectionRounds > 0 {
-		request.enableCorrection(worker, submission.Reviewer)
+	if reviewer.CorrectionRounds > 0 {
+		request.enableCorrection(worker, reviewer)
 	}
 	if submission.ID != "" {
+		submission.Reviewer = submission.Reviewer.snapshot()
+		if submission.Profile != "" {
+			submission.ResolvedReviewer = &reviewer
+		}
 		request.request.submission = &submission
 	}
 
 	return request
+}
+
+func (receipt Receipt) withReview(reviewer ReviewerOptions) Receipt {
+	receipt.IgnoredProfileFields = slices.Clone(receipt.IgnoredProfileFields)
+	if reviewer.requested() {
+		reviewer = reviewer.snapshot()
+		receipt.Reviewer = &reviewer
+	}
+	if reviewer.CorrectionRounds > 0 {
+		receipt.Correction = &ReceiptCorrection{Limit: reviewer.CorrectionRounds}
+	}
+
+	return receipt
 }
 
 // receiptRuntimeLocked reports the runtime a worker runs on, defaulting to

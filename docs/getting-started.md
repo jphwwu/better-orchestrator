@@ -66,7 +66,7 @@ Add `--verify-findings` to let a separate read-only verifier try to refute each 
 
 ### Correction rounds
 
-The first review is round zero. In each correction round, the original writer addresses findings from the previous review, then a fresh review checks the updated changes. Use `--correction-rounds N` on `start`, `submit`, or `review`, or set `reviewer.correction_rounds` in MCP. With a saved [worker profile](worker-profiles.md#cli), use `start --profile implementer` for the writer settings and pass the review flags and limit on the same command.
+The first review is round zero. In each correction round, the original writer addresses findings from the previous review, then a fresh review checks the updated changes. Use `--correction-rounds N` on `start`, `submit`, or `review`, or set `reviewer.correction_rounds` in MCP. Save the reviewer and limit in a worker profile to reuse them with `start --profile implementer-reviewed`. For later requests, choose the profile again with `submit --profile` or `review --profile`. [Worker profile examples](worker-profiles.md#cli)
 
 ```sh
 "$BO_BIN" start --runtime codex --role writing --repo "$HOME/src/acme-api" \
