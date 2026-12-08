@@ -6,6 +6,8 @@ import (
 	"html"
 	"image/color"
 	"strings"
+	"testing"
+	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -127,11 +129,42 @@ func (s svgStyle) draw(svg *bytes.Buffer, text string, x, y, width int, defaults
 		fmt.Fprintf(svg, "<rect x=\"%d\" y=\"%d\" width=\"%d\" height=\"%d\" fill=\"%s\"/>\n", x, y, width, svgCellHeight, s.paper)
 	}
 
-	if strings.TrimSpace(text) == "" && !s.underlined && !s.struck {
+	for {
+		symbolAt := strings.IndexFunc(text, svgStandaloneSymbol)
+		if symbolAt == -1 {
+			s.drawText(svg, text, x, y, "spacing", defaults)
+			return
+		}
+
+		prefix := text[:symbolAt]
+		s.drawText(svg, prefix, x, y, "spacing", defaults)
+		x += ansi.StringWidth(prefix) * svgCellWidth
+
+		// A fallback glyph can be wider than its terminal cell. Fit it
+		// independently so it cannot change the spacing of adjacent words.
+		symbol, cells, size, _ := ansi.DecodeSequence(text[symbolAt:], ansi.NormalState, nil)
+		s.drawText(svg, symbol, x, y, "spacingAndGlyphs", defaults)
+		x += cells * svgCellWidth
+		text = text[symbolAt+size:]
+	}
+}
+
+func svgStandaloneSymbol(r rune) bool {
+	// Keep continuous runs of box-drawing and block characters together.
+	return r > unicode.MaxASCII && (r < '\u2500' || r > '\u259f') &&
+		(unicode.IsSymbol(r) || unicode.IsPunct(r))
+}
+
+func (s svgStyle) drawText(svg *bytes.Buffer, text string, x, y int, lengthAdjust string, defaults svgStyle) {
+	leftTrimmed := strings.TrimLeft(text, " ")
+	x += (len(text) - len(leftTrimmed)) * svgCellWidth
+	text = strings.TrimRight(leftTrimmed, " ")
+	if text == "" {
 		return
 	}
 
-	fmt.Fprintf(svg, "<text x=\"%d\" y=\"%d\" textLength=\"%d\" lengthAdjust=\"spacingAndGlyphs\"", x, y+svgBaseline, width)
+	width := ansi.StringWidth(text) * svgCellWidth
+	fmt.Fprintf(svg, "<text x=\"%d\" y=\"%d\" textLength=\"%d\" lengthAdjust=\"%s\"", x, y+svgBaseline, width, lengthAdjust)
 	if s.ink != defaults.ink {
 		fmt.Fprintf(svg, " fill=\"%s\"", s.ink)
 	}
@@ -159,4 +192,35 @@ func (s svgStyle) draw(svg *bytes.Buffer, text string, x, y, width int, defaults
 func svgColor(c color.Color) string {
 	r, g, b, _ := c.RGBA()
 	return fmt.Sprintf("#%02x%02x%02x", r>>8, g>>8, b>>8)
+}
+
+func TestSVGTrimsTextWithoutShrinkingBackground(t *testing.T) {
+	var svg bytes.Buffer
+	style := svgStyle{paper: "#123456"}
+	text := "  go test   "
+
+	style.draw(&svg, text, 12, 12, ansi.StringWidth(text)*svgCellWidth, svgStyle{})
+
+	want := `<rect x="12" y="12" width="96" height="17" fill="#123456"/>
+<text x="28" y="25" textLength="56" lengthAdjust="spacing">go test</text>
+`
+	if got := svg.String(); got != want {
+		t.Errorf("rendered run:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestSVGPositionsSymbolsSeparatelyFromText(t *testing.T) {
+	var svg bytes.Buffer
+	style := svgStyle{}
+	text := "api● 2 working"
+
+	style.draw(&svg, text, 12, 12, ansi.StringWidth(text)*svgCellWidth, style)
+
+	want := `<text x="12" y="25" textLength="24" lengthAdjust="spacing">api</text>
+<text x="36" y="25" textLength="8" lengthAdjust="spacingAndGlyphs">●</text>
+<text x="52" y="25" textLength="72" lengthAdjust="spacing">2 working</text>
+`
+	if got := svg.String(); got != want {
+		t.Errorf("rendered run:\n%s\nwant:\n%s", got, want)
+	}
 }
