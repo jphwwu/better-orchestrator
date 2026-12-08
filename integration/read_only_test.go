@@ -88,7 +88,7 @@ func TestInstalledCodexReadOnlyWorkerRunsGitWithoutCacheWarnings(t *testing.T) {
 			ExitCode             *int `json:"exit_code"`
 		} `json:"tool_groups"`
 	}
-	status := cliJSON[requestStatus](h, "status", receipt.RequestID)
+	status := cliJSON[requestStatus](h, "status", receipt.RequestID, "--tool-groups")
 	if len(status.ToolGroups) == 0 {
 		t.Fatalf("want the git command result, got %+v", status)
 	}

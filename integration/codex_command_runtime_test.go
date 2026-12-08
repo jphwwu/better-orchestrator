@@ -63,7 +63,7 @@ echo "$child" > background.pid && kill -0 "$child" && echo first'`
 
 	check := func(receipt testReceipt, output string) {
 		t.Helper()
-		result := cliJSON[core.RequestStatus](h, "wait", receipt.RequestID)
+		result := cliJSON[core.RequestStatus](h, "wait", receipt.RequestID, "--tool-groups")
 		if result.Status != "completed" || strings.Contains(strings.ToLower(result.Reply), "exec runtime was replaced") {
 			t.Fatalf("request = %s (%s), reply = %q", result.Status, result.Error, result.Reply)
 		}

@@ -129,15 +129,38 @@ func (c *Client) Snapshot(ctx context.Context) (core.Snapshot, error) {
 	return call[core.Snapshot](ctx, c, http.MethodGet, "/snapshot", nil)
 }
 
-func (c *Client) Status(ctx context.Context, requestID string) (core.RequestStatus, error) {
-	return call[core.RequestStatus](ctx, c, http.MethodGet, "/status/"+url.PathEscape(requestID), nil)
+func (c *Client) Status(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
+	path := "/status/" + url.PathEscape(requestID) + requestDetailsQuery(includeToolGroups)
+	return c.requestResult(ctx, path, includeToolGroups)
 }
 
-func (c *Client) Wait(ctx context.Context, requestID string) (core.Request, error) {
-	return call[core.Request](ctx, c, http.MethodGet, "/wait/"+url.PathEscape(requestID), nil)
+func (c *Client) Wait(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
+	path := "/wait/" + url.PathEscape(requestID) + requestDetailsQuery(includeToolGroups)
+	return c.requestResult(ctx, path, includeToolGroups)
 }
 
-func (c *Client) WaitAny(ctx context.Context) ([]core.Request, error) {
+func (c *Client) requestResult(ctx context.Context, path string, includeToolGroups bool) (core.CoordinatorRequest, error) {
+	raw, err := call[json.RawMessage](ctx, c, http.MethodGet, path, nil)
+	if err != nil {
+		return core.CoordinatorRequest{}, err
+	}
+
+	return decodeRequestResult(raw, includeToolGroups)
+}
+
+type WaitReplyResult struct {
+	Status string `json:"status"`
+	Reply  string `json:"reply,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+func (c *Client) WaitReply(ctx context.Context, requestID string) (WaitReplyResult, error) {
+	// Older daemons ignore reply_only. Request their original diagnostic as well.
+	path := "/wait/" + url.PathEscape(requestID) + "?reply_only=true&include_tool_groups=true"
+	return call[WaitReplyResult](ctx, c, http.MethodGet, path, nil)
+}
+
+func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool) ([]core.CoordinatorRequest, error) {
 	if c.workerOwner.OwnerID == "" {
 		return nil, core.ErrNoConversation
 	}
@@ -145,7 +168,52 @@ func (c *Client) WaitAny(ctx context.Context) ([]core.Request, error) {
 		return nil, err
 	}
 
-	return call[[]core.Request](ctx, c, http.MethodPost, "/deliveries/wait", nil)
+	raw, err := call[[]json.RawMessage](ctx, c, http.MethodPost, "/deliveries/wait"+requestDetailsQuery(includeToolGroups), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	results := make([]core.CoordinatorRequest, 0, len(raw))
+	for _, response := range raw {
+		result, err := decodeRequestResult(response, includeToolGroups)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, result)
+	}
+
+	return results, nil
+}
+
+func decodeRequestResult(raw json.RawMessage, includeToolGroups bool) (core.CoordinatorRequest, error) {
+	var shape struct {
+		StepSummary *json.RawMessage `json:"step_summary"`
+	}
+	if err := json.Unmarshal(raw, &shape); err != nil {
+		return core.CoordinatorRequest{}, err
+	}
+	if shape.StepSummary != nil {
+		var result core.CoordinatorRequest
+		err := json.Unmarshal(raw, &result)
+		return result, err
+	}
+
+	// A daemon that is still running the previous binary returns a full request.
+	// Project that response locally since the original call may have delivered it.
+	var legacy core.RequestStatus
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return core.CoordinatorRequest{}, err
+	}
+
+	return legacy.CoordinatorResult(includeToolGroups), nil
+}
+
+func requestDetailsQuery(includeToolGroups bool) string {
+	if includeToolGroups {
+		return "?include_tool_groups=true"
+	}
+
+	return ""
 }
 
 func call[Response any](ctx context.Context, c *Client, method, path string, body io.Reader) (Response, error) {

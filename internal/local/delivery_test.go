@@ -116,7 +116,7 @@ func TestCoordinatorClientSendsOnlyTheCallingConversationOwner(t *testing.T) {
 				return response.Result(), nil
 			})
 
-			if _, err := client.Status(t.Context(), "request"); err != nil {
+			if _, err := client.Status(t.Context(), "request", false); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -159,7 +159,7 @@ func TestWaitAnyDeliversRecoveredCodexRequestOnlyToItsThread(t *testing.T) {
 	defer cancel()
 	t.Setenv(stateDirectoryEnv, state)
 	t.Setenv(autostartEnv, "1")
-	wait := func(claude, codex string) ([]core.Request, error) {
+	wait := func(claude, codex string) ([]core.CoordinatorRequest, error) {
 		t.Helper()
 		t.Setenv("CLAUDE_CODE_SESSION_ID", claude)
 		t.Setenv("CODEX_THREAD_ID", codex)
@@ -173,7 +173,7 @@ func TestWaitAnyDeliversRecoveredCodexRequestOnlyToItsThread(t *testing.T) {
 			handler.ServeHTTP(response, request)
 			return response.Result(), nil
 		})
-		return client.WaitAny(ctx)
+		return client.WaitAny(ctx, false)
 	}
 
 	if _, err := wait(rawID, ""); err == nil || !strings.Contains(err.Error(), "owns no workers") {
@@ -212,5 +212,42 @@ func TestDeliveryWaitReturnsCallerErrors(t *testing.T) {
 				t.Fatalf("wait response = HTTP %d, want %d: %s", response.Code, test.status, response.Body)
 			}
 		})
+	}
+}
+
+func TestWaitAnyReturnsStoredRoleAndApprovalSettingsForFailedStarts(t *testing.T) {
+	t.Setenv(autostartEnv, "1")
+	state := t.TempDir()
+	record := `{"worker":{"id":"worker_failed","role":"writing","ask_approvals":true,"runtime":"opencode",
+		"profile":"writer","model":"provider/model","effort":"high","startup_failed":true,"worktree_removed":true},
+		"request":{"worker_id":"worker_failed","request_id":"request_failed","status":"failed","error":"Runtime failed to start."},
+		"worker_owner":"conversation","delivered":false}`
+	if err := os.WriteFile(filepath.Join(state, "request_failed.json"), []byte(record), 0600); err != nil {
+		t.Fatal(err)
+	}
+	service, err := core.NewService(t.Context(), state, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := serverFor(service, coordinator).Handler
+	client := clientForDirectory(state, coordinator)
+	client.workerOwner.OwnerID = "conversation"
+	client.http.Transport = autostartProbe(func(request *http.Request) (*http.Response, error) {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response.Result(), nil
+	})
+
+	results, err := client.WaitAny(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].RequestID != "request_failed" {
+		t.Fatalf("delivery = %+v", results)
+	}
+	got := results[0]
+	if got.Role != "writing" || !got.AskApprovals || got.Runtime != core.RuntimeOpenCode ||
+		got.Profile != "writer" || got.Model != "provider/model" || got.Effort != "high" || !got.WorktreeRemoved {
+		t.Fatalf("failed-start worker settings = %+v", got.RequestWorkerStatus)
 	}
 }

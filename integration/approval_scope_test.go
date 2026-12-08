@@ -339,7 +339,7 @@ func testCallbackOutcomes(t *testing.T, mode string) {
 		terminal.typeKeys(t, operation.key)
 	}
 
-	finished := cliJSON[result](h, "wait", receipt.RequestID)
+	finished := cliJSON[result](h, "wait", receipt.RequestID, "--tool-groups")
 	if finished.Reply != "Scope verified" || len(finished.Approvals) != len(operations) {
 		t.Fatalf("recorded callback decisions = %+v", finished)
 	}

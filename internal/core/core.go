@@ -122,6 +122,10 @@ type Request struct {
 
 type RequestStatus struct {
 	Request
+	RequestWorkerStatus
+}
+
+type RequestWorkerStatus struct {
 	Profile        string             `json:"profile,omitempty"`
 	Role           string             `json:"role"`
 	AskApprovals   bool               `json:"ask_approvals"`
@@ -792,20 +796,9 @@ func (s *Service) status(requestID string, deliver bool) (RequestStatus, error) 
 			}
 		}
 
-		dropped.Runtime = dropped.Runtime.orDefault()
-		if dropped.WorktreeRemoved {
-			dropped.Worktree = nil
-		}
 		return RequestStatus{
-			Request:         s.resultLocked(run.request),
-			WorkerIdentity:  dropped.displayIdentity(),
-			Profile:         dropped.Profile,
-			Role:            dropped.Role,
-			Runtime:         dropped.Runtime,
-			AskApprovals:    dropped.AskApprovals,
-			ModelSettings:   dropped.ModelSettings,
-			Worktree:        dropped.Worktree,
-			WorktreeRemoved: dropped.WorktreeRemoved,
+			Request:             s.resultLocked(run.request),
+			RequestWorkerStatus: dropped.failedStartStatus(),
 		}, nil
 	}
 
@@ -817,27 +810,49 @@ func (s *Service) status(requestID string, deliver bool) (RequestStatus, error) 
 	if worker.openCodeAccess.CredentialID != "" {
 		worker.refreshAccountQuota(readQuotaReport(s.providerQuotaPath))
 	}
-	workerSnapshot := worker.worker.snapshot()
-
 	return RequestStatus{
-		Request:         s.resultLocked(run.request),
-		WorkerIdentity:  worker.worker.displayIdentity(),
-		Profile:         workerSnapshot.Profile,
-		Role:            workerSnapshot.Role,
-		Runtime:         worker.worker.Runtime.orDefault(),
-		AskApprovals:    workerSnapshot.AskApprovals,
-		Provider:        worker.worker.Provider,
-		EffectiveModel:  worker.worker.EffectiveModel,
-		BillingMode:     workerSnapshot.BillingMode,
-		AccountQuota:    workerSnapshot.AccountQuota,
-		ModelSettings:   worker.worker.ModelSettings,
-		Worktree:        workerSnapshot.Worktree,
-		WorktreeRemoved: workerSnapshot.WorktreeRemoved,
-		WorkerClosed:    workerSnapshot.Closed,
-		Usage:           workerSnapshot.Usage,
+		Request:             s.resultLocked(run.request),
+		RequestWorkerStatus: s.requestWorkerStatusLocked(worker, run),
+	}, nil
+}
+
+func (w Worker) failedStartStatus() RequestWorkerStatus {
+	if w.WorktreeRemoved {
+		w.Worktree = nil
+	}
+
+	return RequestWorkerStatus{
+		WorkerIdentity:  w.displayIdentity(),
+		Profile:         w.Profile,
+		Role:            w.Role,
+		Runtime:         w.Runtime.orDefault(),
+		AskApprovals:    w.AskApprovals,
+		ModelSettings:   w.ModelSettings,
+		Worktree:        w.Worktree,
+		WorktreeRemoved: w.WorktreeRemoved,
+	}
+}
+
+func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) RequestWorkerStatus {
+	status := worker.worker.snapshot()
+	return RequestWorkerStatus{
+		WorkerIdentity:  status.WorkerIdentity,
+		Profile:         status.Profile,
+		Role:            status.Role,
+		Runtime:         status.Runtime,
+		AskApprovals:    status.AskApprovals,
+		Provider:        status.Provider,
+		EffectiveModel:  status.EffectiveModel,
+		BillingMode:     status.BillingMode,
+		AccountQuota:    status.AccountQuota,
+		ModelSettings:   status.ModelSettings,
+		Worktree:        status.Worktree,
+		WorktreeRemoved: status.WorktreeRemoved,
+		WorkerClosed:    status.Closed,
+		Usage:           status.Usage,
 		CanRetry:        worker.retryable(run.request),
 		ModelSilence:    s.modelSilenceLocked(worker, run),
-	}, nil
+	}
 }
 
 func (s *Service) Wait(ctx context.Context, requestID string) (Request, error) {
@@ -848,32 +863,50 @@ func (s *Service) WaitForDelivery(ctx context.Context, requestID string) (Reques
 	return s.wait(ctx, requestID, true)
 }
 
+func (s *Service) WaitStatus(ctx context.Context, requestID string, deliver bool) (RequestStatus, error) {
+	if _, err := s.awaitRequest(ctx, requestID); err != nil {
+		return RequestStatus{}, err
+	}
+
+	return s.status(requestID, deliver)
+}
+
 func (s *Service) wait(ctx context.Context, requestID string, deliver bool) (Request, error) {
+	run, err := s.awaitRequest(ctx, requestID)
+	if err != nil {
+		return Request{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if deliver && !run.request.delivered {
+		worker := s.failedStarts[run.request.WorkerID]
+		if active, err := s.workerLocked(run.request.WorkerID); err == nil {
+			worker = active.worker
+		}
+		if err := s.recordDeliveryLocked(worker, &run.request); err != nil {
+			return Request{}, err
+		}
+	}
+
+	return s.resultLocked(run.request), nil
+}
+
+func (s *Service) awaitRequest(ctx context.Context, requestID string) (*requestRun, error) {
 	s.mu.Lock()
 	run, exists := s.requests[requestID]
 	s.mu.Unlock()
 	if !exists {
-		return Request{}, ErrRequestNotFound
+		return nil, ErrRequestNotFound
 	}
 
 	select {
 	case <-run.done:
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if deliver && !run.request.delivered {
-			worker := s.failedStarts[run.request.WorkerID]
-			if active, err := s.workerLocked(run.request.WorkerID); err == nil {
-				worker = active.worker
-			}
-			if err := s.recordDeliveryLocked(worker, &run.request); err != nil {
-				return Request{}, err
-			}
-		}
-		return s.resultLocked(run.request), nil
+		return run, nil
 	case <-ctx.Done():
-		return Request{}, ctx.Err()
+		return nil, ctx.Err()
 	case <-s.context.Done():
-		return Request{}, s.context.Err()
+		return nil, s.context.Err()
 	}
 }
 

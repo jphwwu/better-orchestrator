@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -325,26 +326,40 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			writeJSON(w, http.StatusOK, service.Snapshot())
 		})
 	}
-	status, wait := service.Status, service.Wait
+	status := service.Status
 	if actor == coordinator {
-		status, wait = service.DeliveryStatus, service.WaitForDelivery
+		status = service.DeliveryStatus
 	}
 	mux.HandleFunc("GET /status/{requestID}", func(w http.ResponseWriter, r *http.Request) {
 		result, err := status(r.PathValue("requestID"))
-		writeRequest(w, result, err)
+		writeRequest(w, result.CoordinatorResult(includeToolGroups(r)), err)
 	})
 	mux.HandleFunc("GET /wait/{requestID}", func(w http.ResponseWriter, r *http.Request) {
-		result, err := wait(r.Context(), r.PathValue("requestID"))
-		writeRequest(w, result, err)
+		result, err := service.WaitStatus(r.Context(), r.PathValue("requestID"), actor == coordinator)
+		if r.URL.Query().Get("reply_only") == "true" {
+			diagnostic, _, _ := strings.Cut(result.Error, "\n")
+			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply, Error: diagnostic}, err)
+			return
+		}
+
+		writeRequest(w, result.CoordinatorResult(includeToolGroups(r)), err)
 	})
 	if actor == coordinator {
 		mux.HandleFunc("POST /deliveries/wait", func(w http.ResponseWriter, r *http.Request) {
-			results, err := service.WaitAny(r.Context(), r.Header.Get(workerOwnerHeader))
+			statuses, err := service.WaitAnyStatus(r.Context(), r.Header.Get(workerOwnerHeader))
+			results := make([]core.CoordinatorRequest, 0, len(statuses))
+			for _, status := range statuses {
+				results = append(results, status.CoordinatorResult(includeToolGroups(r)))
+			}
 			writeRequest(w, results, err)
 		})
 	}
 
 	return &http.Server{Handler: mux, ReadTimeout: 5 * time.Second}
+}
+
+func includeToolGroups(r *http.Request) bool {
+	return r.URL.Query().Get("include_tool_groups") == "true"
 }
 
 func writeRequest(w http.ResponseWriter, request any, err error) {

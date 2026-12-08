@@ -83,6 +83,8 @@ func run(ctx context.Context, args []string) error {
 		return runMCP(ctx, args)
 	case "wait":
 		return runWait(ctx, args)
+	case "status":
+		return runStatus(ctx, args)
 	case "changes":
 		return runChanges(ctx, args)
 	case "hook":
@@ -173,11 +175,6 @@ func run(ctx context.Context, args []string) error {
 		return runGitHubPR(ctx, client, args)
 	case "github-feedback":
 		return runGitHubFeedback(ctx, client, args)
-	case "status":
-		if len(args) != 1 {
-			return commandUsageError(command)
-		}
-		return printJSON(client.Status(ctx, args[0]))
 	}
 
 	return fmt.Errorf("missing handler for documented command %q", command)
@@ -195,6 +192,28 @@ func sharedClient(ctx context.Context) (*local.Client, error) {
 	return client, nil
 }
 
+func runStatus(ctx context.Context, args []string) error {
+	requestID, flagArgs := splitRequestArgs(args)
+	flags, includeToolGroups := statusFlags()
+	if err := flags.Parse(flagArgs); err != nil || flags.NArg() != 0 || requestID == "" {
+		return commandUsageError("status")
+	}
+
+	client, err := sharedClient(ctx)
+	if err != nil {
+		return err
+	}
+
+	return printJSON(client.Status(ctx, requestID, *includeToolGroups))
+}
+
+func statusFlags() (*flag.FlagSet, *bool) {
+	flags := flag.NewFlagSet("status", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	includeToolGroups := flags.Bool("tool-groups", false, "include full tool groups and review history")
+	return flags, includeToolGroups
+}
+
 func runWait(ctx context.Context, args []string) error {
 	requestID, options, err := parseWaitArgs(args)
 	if err != nil {
@@ -207,7 +226,7 @@ func runWait(ctx context.Context, args []string) error {
 	}
 
 	if options.anyResult {
-		results, err := client.WaitAny(ctx)
+		results, err := client.WaitAny(ctx, options.includeToolGroups)
 		if err != nil {
 			return err
 		}
@@ -226,10 +245,11 @@ func runWait(ctx context.Context, args []string) error {
 		return err
 	}
 
-	result, err := client.Wait(ctx, requestID)
 	if !options.replyOnly {
-		return printJSON(result, err)
+		return printJSON(client.Wait(ctx, requestID, options.includeToolGroups))
 	}
+
+	result, err := client.WaitReply(ctx, requestID)
 	if err != nil {
 		return err
 	}
@@ -247,26 +267,28 @@ func runWait(ctx context.Context, args []string) error {
 }
 
 type waitOptions struct {
-	anyResult bool
-	replyOnly bool
+	anyResult         bool
+	replyOnly         bool
+	includeToolGroups bool
 }
 
 func parseWaitArgs(args []string) (string, waitOptions, error) {
-	requestID, flagArgs := splitWaitRequest(args)
+	requestID, flagArgs := splitRequestArgs(args)
 	var options waitOptions
 	flags := waitFlags(&options)
 	if err := flags.Parse(flagArgs); err != nil || flags.NArg() != 0 {
 		return "", waitOptions{}, commandUsageError("wait")
 	}
 
-	if options.anyResult && (requestID != "" || options.replyOnly) || !options.anyResult && requestID == "" {
+	if options.anyResult && (requestID != "" || options.replyOnly) || !options.anyResult && requestID == "" ||
+		options.replyOnly && options.includeToolGroups {
 		return "", waitOptions{}, commandUsageError("wait")
 	}
 
 	return requestID, options, nil
 }
 
-func splitWaitRequest(args []string) (string, []string) {
+func splitRequestArgs(args []string) (string, []string) {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return "", args
 	}
@@ -279,6 +301,7 @@ func waitFlags(options *waitOptions) *flag.FlagSet {
 	flags.SetOutput(io.Discard)
 	flags.BoolVar(&options.anyResult, "any", false, "wait for any undelivered results")
 	flags.BoolVar(&options.replyOnly, "reply", false, "print only the reply for one request")
+	flags.BoolVar(&options.includeToolGroups, "tool-groups", false, "include full tool groups and review history")
 	return flags
 }
 

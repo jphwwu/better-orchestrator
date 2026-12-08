@@ -118,7 +118,7 @@ func TestCrashRestoresHistoryAndReceiptsWithoutReplayingWork(t *testing.T) {
 
 	h.startService()
 	session := connectMCP(h)
-	status := mcpJSON[recoveredRequest](h, session, "wait_for_reply", map[string]any{"request_id": active.RequestID})
+	status := mcpJSON[recoveredRequest](h, session, "wait_for_reply", map[string]any{"request_id": active.RequestID, "include_tool_groups": true})
 	if status.testReceipt != active || status.Status != "interrupted" || status.Sequence != 2 || len(status.ToolGroups) != 1 {
 		t.Fatalf("recovered request = %+v", status)
 	}
