@@ -1,0 +1,358 @@
+package tui
+
+import (
+	"cmp"
+	"slices"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/local"
+)
+
+type workerSectionKey struct {
+	sessionID string
+	mode      local.WorkerGrouping
+	value     string
+}
+
+type workerSection struct {
+	key     workerSectionKey
+	label   string
+	workers []sectionWorker
+	start   time.Time
+	working int
+	waiting int
+	ready   int
+	markers attentionCounts
+}
+
+type sectionWorker struct {
+	index int
+	start time.Time
+	state workerListState
+}
+
+type workerListState int
+
+const (
+	needsYou workerListState = iota
+	working
+	readyRead
+)
+
+var stateLabels = [...]string{"Needs you", "Working", "Ready, read"}
+
+// listState is the section of the worker list's state view, derived from the
+// worker's state: anything the user has not seen yet, a reply or a failure
+// included, needs them even while the worker works on, and a failure they
+// have read is ready.
+func listState(state workerState, counts attentionCounts) workerListState {
+	switch {
+	case state == stateNeedsYou, counts != (attentionCounts{}):
+		return needsYou
+	case state == stateWorking:
+		return working
+	default:
+		return readyRead
+	}
+}
+
+// listStateOf is the worker's section in the state view and its attention,
+// counted once.
+func (m model) listStateOf(worker core.Worker) (workerListState, attentionCounts) {
+	counts := countAttention(m.workerAttention(m.current, m.data, worker))
+	return listState(classify(m.data, worker, counts), counts), counts
+}
+
+func workingStatus(status string) bool {
+	switch status {
+	case "working", "queued", "canceling", "closing":
+		return true
+	default:
+		return false
+	}
+}
+
+func (m model) workerGrouping() local.WorkerGrouping {
+	if m.settings == nil || m.settings.WorkerGrouping == "" {
+		return local.GroupByConversation
+	}
+
+	return m.settings.WorkerGrouping
+}
+
+func (m model) flatWorkerList() bool {
+	return m.workerGrouping() == local.GroupFlat
+}
+
+// boxTitleRoom is the room for a title in the top border of a box of the given
+// width: box leaves four cells for the corners and the padding, and puts a
+// space on each side of the title.
+func boxTitleRoom(width int) int { return width - 6 }
+
+// workersTitle is the title of the worker pane within room cells.
+func (m model) workersTitle(room int) string {
+	title := "Workers"
+	if !m.flatWorkerList() {
+		title += " · by " + string(m.workerGrouping())
+	}
+
+	name := m.currentTabLabel("", "")
+	if name == "" {
+		return title
+	}
+
+	// A name that the header cuts anyway takes the title when it does not fit
+	// beside the grouping; a short one follows the grouping and is cut by the
+	// width.
+	if lipgloss.Width(title+" · "+name) > room && lipgloss.Width(name) > maxTabLabel {
+		return name
+	}
+
+	return title + " · " + name
+}
+
+// currentTabLabel is the full name of the selected tab between before and
+// after, or nothing without a tab. The title of the worker pane carries it, so
+// that the name shows whatever the header cuts.
+func (m model) currentTabLabel(before, after string) string {
+	tab, ok := m.currentTab()
+	if !ok || oneLine(tab.info.Label) == "" {
+		return ""
+	}
+
+	return before + oneLine(tab.info.Label) + after
+}
+
+func (m model) showsSectionHeaders() bool {
+	return !m.flatWorkerList() && len(m.data.Workers) > 0
+}
+
+func (m model) workerSections() []workerSection {
+	if !m.showsSectionHeaders() {
+		return nil
+	}
+
+	mode := m.workerGrouping()
+	var sections []workerSection
+	positions := make(map[string]int)
+	addSection := func(value string) int {
+		position := len(sections)
+		positions[value] = position
+		key := workerSectionKey{sessionID: m.current, mode: mode, value: value}
+		sections = append(sections, workerSection{key: key, label: value})
+		return position
+	}
+
+	if mode == local.GroupByState {
+		for _, label := range stateLabels {
+			addSection(label)
+		}
+	}
+
+	for index, worker := range m.data.Workers {
+		state, counts := m.listStateOf(worker)
+		value := sectionValue(mode, worker, state)
+		position, exists := positions[value]
+		if !exists {
+			position = addSection(value)
+		}
+
+		entry := sectionWorker{index: index, state: state}
+		if len(worker.RequestIDs) > 0 {
+			entry.start = m.data.Requests[worker.RequestIDs[0]].StartedAt
+		}
+
+		sections[position].addWorker(worker, entry, counts)
+	}
+
+	for i := range sections {
+		section := &sections[i]
+		switch mode {
+		case local.GroupByConversation:
+			section.label = m.conversationLabel(*section)
+		case local.GroupByRun:
+			if section.key.value == "" {
+				section.label = "No run label"
+			}
+		}
+
+		slices.SortStableFunc(section.workers, func(a, b sectionWorker) int {
+			if order := cmp.Compare(a.state, b.state); order != 0 {
+				return order
+			}
+
+			return a.start.Compare(b.start)
+		})
+	}
+
+	if mode != local.GroupByState {
+		slices.SortStableFunc(sections, func(a, b workerSection) int {
+			if (a.key.value == "") != (b.key.value == "") {
+				if a.key.value == "" {
+					return 1
+				}
+				return -1
+			}
+
+			if order := a.start.Compare(b.start); order != 0 {
+				return order
+			}
+
+			return cmp.Compare(a.key.value, b.key.value)
+		})
+	}
+
+	return sections
+}
+
+func (section *workerSection) addWorker(worker core.Worker, entry sectionWorker, counts attentionCounts) {
+	if len(section.workers) == 0 || entry.start.Before(section.start) {
+		section.start = entry.start
+	}
+
+	section.workers = append(section.workers, entry)
+	if workingStatus(worker.Status) {
+		section.working++
+	}
+
+	switch entry.state {
+	case readyRead:
+		section.ready++
+	case needsYou:
+		section.waiting++
+		for kind, count := range counts {
+			section.markers[kind] += count
+		}
+	}
+}
+
+func sectionValue(mode local.WorkerGrouping, worker core.Worker, state workerListState) string {
+	switch mode {
+	case local.GroupByRun:
+		return worker.RunLabel
+	case local.GroupByState:
+		return stateLabels[state]
+	default:
+		return worker.OwnerID
+	}
+}
+
+func (m model) conversationLabel(section workerSection) string {
+	owner := section.key.value
+	if owner == "" {
+		return "No conversation"
+	}
+
+	fallback := core.NormalizeOwnerLabel(owner, "")
+	label := fallback
+	var sourceID string
+	var sourceStart time.Time
+	for _, entry := range section.workers {
+		worker := m.data.Workers[entry.index]
+		candidate := core.NormalizeOwnerLabel(owner, worker.OwnerLabel)
+		if candidate == fallback {
+			continue
+		}
+
+		if sourceID == "" || entry.start.Before(sourceStart) ||
+			(entry.start.Equal(sourceStart) && worker.ID < sourceID) {
+			label, sourceID, sourceStart = candidate, worker.ID, entry.start
+		}
+	}
+
+	return label
+}
+
+func (m model) selectedSection() (workerSectionKey, bool) {
+	if m.focusedSection != nil {
+		return *m.focusedSection, true
+	}
+	if !m.hasSelectedWorker() || !m.showsSectionHeaders() {
+		return workerSectionKey{}, false
+	}
+
+	return m.sectionKey(m.selected), true
+}
+
+func (m model) sectionKey(index int) workerSectionKey {
+	mode := m.workerGrouping()
+	worker := m.data.Workers[index]
+	var state workerListState
+	if mode == local.GroupByState {
+		state, _ = m.listStateOf(worker)
+	}
+
+	return workerSectionKey{sessionID: m.current, mode: mode, value: sectionValue(mode, worker, state)}
+}
+
+func (m *model) focusSection(key workerSectionKey) {
+	m.focusedSection = &key
+	m.selectedNative = ""
+	m.focusedResult, m.offset = "", 0
+	m.changes, m.detail = nil, nil
+}
+
+func (m *model) toggleSelectedSection() {
+	if key, ok := m.selectedSection(); ok {
+		m.toggleWorkerSection(key)
+	}
+}
+
+func (m *model) toggleWorkerSection(key workerSectionKey) {
+	for _, section := range m.workerSections() {
+		if section.key != key {
+			continue
+		}
+
+		if m.foldedSections[key] {
+			delete(m.foldedSections, key)
+			if m.focusedSection != nil && *m.focusedSection == key {
+				if len(section.workers) == 0 {
+					m.focusedSection = nil
+					m.reconcileWorkerSections()
+					return
+				}
+
+				index := section.workers[0].index
+				if m.selected < len(m.data.Workers) && m.sectionKey(m.selected) == key {
+					index = m.selected
+				}
+				m.selectWorker(index)
+			}
+		} else {
+			if m.foldedSections == nil {
+				m.foldedSections = make(map[workerSectionKey]bool)
+			}
+			m.foldedSections[key] = true
+			if m.hasSelectedWorker() && m.sectionKey(m.selected) == key {
+				m.focusSection(key)
+			}
+		}
+		return
+	}
+}
+
+func (m *model) reconcileWorkerSections() {
+	if !m.showsSectionHeaders() {
+		m.focusedSection = nil
+		return
+	}
+
+	if m.focusedSection != nil {
+		for _, section := range m.workerSections() {
+			if section.key == *m.focusedSection && m.foldedSections[section.key] {
+				return
+			}
+		}
+
+		m.focusedSection = nil
+	}
+	if m.hasSelectedWorker() {
+		key := m.sectionKey(m.selected)
+		if m.foldedSections[key] {
+			m.focusSection(key)
+		}
+	}
+}

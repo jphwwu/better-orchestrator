@@ -1,0 +1,295 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+type Runtime string
+
+const (
+	RuntimeCodex      Runtime = "codex"
+	RuntimeOpenCode   Runtime = "opencode"
+	RuntimeClaudeCode Runtime = "claude-code"
+)
+
+func (r Runtime) orDefault() Runtime {
+	if r == "" {
+		return RuntimeCodex
+	}
+
+	return r
+}
+
+func (r Runtime) Label() string {
+	switch r.orDefault() {
+	case RuntimeCodex:
+		return "Codex"
+	case RuntimeOpenCode:
+		return "OpenCode"
+	case RuntimeClaudeCode:
+		return "Claude Code"
+	default:
+		return string(r)
+	}
+}
+
+func (r Runtime) validateStart(input StartInput) error {
+	switch r {
+	case RuntimeCodex:
+		return nil
+	case RuntimeClaudeCode:
+		if input.Model != "" || input.Effort != nil {
+			return errors.New("Claude Code uses its configured model and reasoning settings")
+		}
+
+		return nil
+	case RuntimeOpenCode:
+		if input.Effort != nil && strings.TrimSpace(*input.Effort) == "" {
+			return errors.New("reasoning effort must not be empty")
+		}
+		if input.Model != "" {
+			provider, model, found := strings.Cut(input.Model, "/")
+			if !found || provider == "" || model == "" || strings.ContainsAny(input.Model, " \r\n\t") {
+				return errors.New("specify an OpenCode model as provider/model")
+			}
+		}
+
+		return nil
+	default:
+		return fmt.Errorf("unsupported worker runtime %q", r)
+	}
+}
+
+// backendFor resolves the backend for a runtime, treating an omitted value
+// as Codex like the rest of the service.
+func (s *Service) backendFor(runtime Runtime) (worker.Backend, error) {
+	return s.backends.Lookup(worker.Runtime(runtime.orDefault()))
+}
+
+// workerDescriptor describes a worker to its backend.
+func workerDescriptor(w Worker) worker.Descriptor {
+	descriptor := worker.Descriptor{
+		Runtime:      worker.Runtime(w.Runtime.orDefault()),
+		Role:         worker.Role(w.Role),
+		AskApprovals: w.AskApprovals,
+		Repository:   w.Repository,
+		Model:        w.ModelSettings.Model,
+		Effort:       w.ModelSettings.Effort,
+	}
+	if w.Worktree != nil {
+		descriptor.BaseCommit = w.Worktree.BaseCommit
+		descriptor.CommonGitDir = w.Worktree.CommonDir
+		descriptor.GitDir = w.Worktree.GitDir
+		descriptor.Branch = w.Worktree.Branch
+	}
+
+	return descriptor
+}
+
+func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected Runtime, session worker.Session, checkout string) worker.Session {
+	backend, err := s.backendFor(selected)
+	if err != nil {
+		// Admission validation rejects unknown runtimes before execution.
+		s.complete(run, request, "", err)
+		return nil
+	}
+
+	if err := s.recordRequestRevision(run, request, checkout); err != nil {
+		s.complete(run, request, "", fmt.Errorf("record request revision: %w", err))
+		return session
+	}
+
+	req, change := s.backendRequest(run, request, checkout)
+	session, reply, err := backend.Run(session, req)
+	if session != nil {
+		// Only the first session after a restart resumes the stored one.
+		s.mu.Lock()
+		run.resumeStoredSession = false
+		s.mu.Unlock()
+	}
+	// A process the worker left running could change the worktree
+	// after the last check, so it ends first.
+	if ender, ok := session.(worker.ProcessEnder); ok && session != nil {
+		if endErr := ender.EndWorkerProcesses(); endErr != nil {
+			err = errors.Join(err, endErr)
+			log.Printf("end the processes of worker %s: %v", run.worker.ID, endErr)
+			s.approvalObserver(run, request).Denied("", runtime.Operation{
+				ItemID: "worker-processes", Kind: "worker processes", Command: endErr.Error(),
+				Purpose: "End every process the worker started", Rights: "None",
+			}, "Better Orchestrator could not confirm that every process of the worker ended. A process left running "+
+				"can still change the worktree; check it before you merge, "+
+				"and close the worker.")
+		}
+	}
+	err = errors.Join(err, s.quarantineNestedRepositories(run, request))
+	err = s.discardRejectedModelChange(run, change.pending, err)
+
+	s.expireApprovals(request)
+	if errors.Is(err, worker.ErrInterrupted) {
+		if request.isCanceled() {
+			// The sender's cancellation wins over the shutdown.
+			err = nil
+		} else {
+			// Keep the request in progress. Recovery marks it interrupted
+			// after the restart, and the saved reply and excerpts continue it.
+			s.mu.Lock()
+			if request.progressTimer != nil {
+				request.progressTimer.Stop()
+			}
+			stopSilenceWatchLocked(run, request)
+			s.persistProgress(run, request)
+			s.mu.Unlock()
+			return session
+		}
+	}
+	if session == nil {
+		if request.isCanceled() {
+			err = nil
+		}
+		s.complete(run, request, reply, err)
+		return nil
+	}
+	if s.finishTurn(run, request, session, reply, err) {
+		return session
+	}
+
+	return nil
+}
+
+// backendRequest assembles one turn's execution inputs for a backend. The
+// closures keep the backend away from orchestrator state.
+// committedTrustedCommands reads a writing worker's list of trusted commands
+// from the commit its worktree was created from. A worktree rebuilt after a
+// crash has no recorded base commit: its base is the branch tip, which the
+// worker can have written, so it gets no list.
+func committedTrustedCommands(ctx context.Context, w Worker, checkout string) (worker.TrustedCommands, error) {
+	if w.Role != writing || w.Worktree == nil || w.Worktree.Restored || w.Worktree.BaseCommit == "" {
+		return worker.TrustedCommands{}, nil
+	}
+	return worker.CommittedTrustedCommands(ctx, checkout, w.Worktree.BaseCommit)
+}
+
+// trustedCommandsTimeout bounds reading a repository's trusted commands.
+const trustedCommandsTimeout = 10 * time.Second
+
+func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout string) (worker.Request, workerModelChange) {
+	current, change := s.workerModelChange(run, request)
+	s.mu.Lock()
+	descriptor := workerDescriptor(run.worker)
+	retire := run.worker.ownedSessions()
+	if run.resumeStoredSession {
+		descriptor.ResumeSessionID = run.worker.NativeSessionID
+		descriptor.ResumeMissesRequests = len(run.worker.AbandonedSessionIDs) != 0
+	}
+	s.mu.Unlock()
+
+	// The list is read before the request's worker processes start.
+	s.mu.Lock()
+	snapshot := run.worker
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(s.context, trustedCommandsTimeout)
+	trusted, err := committedTrustedCommands(ctx, snapshot, checkout)
+	cancel()
+	if err != nil {
+		log.Printf("read the trusted commands of worker %s: %v", snapshot.ID, err)
+	}
+	s.mu.Lock()
+	request.trusted = trusted
+	s.mu.Unlock()
+
+	recordSession := func(opened string, abandoned []string) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		updated := run.worker
+		updated.NativeSessionID = opened
+		updated.AbandonedSessionIDs = slices.Clone(abandoned)
+		updated.NativeSessionRevision++
+		if err := s.persist(updated, request.request); err != nil {
+			return fmt.Errorf("record OpenCode session ownership: %w", err)
+		}
+
+		run.worker = updated
+		return nil
+	}
+	// A session reopened during the request is recorded as soon as the
+	// backend creates it, with every session owned so far kept for removal,
+	// so a shutdown before the superseded sessions are retired leaks none.
+	// While a resume is pending, the session to resume stays the worker's
+	// and a fresh one is only owned: the backend decides after the open
+	// whether the old session is gone (RecordSession on the request).
+	resume := descriptor.ResumeSessionID
+	descriptor.RecordSession = func(id string) error {
+		if resume != "" && id != resume {
+			owned := slices.DeleteFunc(slices.Clone(retire), func(owned string) bool { return owned == resume })
+			if id != "" {
+				owned = append(owned, id)
+			}
+			return recordSession(resume, owned)
+		}
+		return recordSession(id, slices.DeleteFunc(slices.Clone(retire), func(owned string) bool { return owned == id }))
+	}
+
+	tests := testObservations{}
+	return worker.Request{
+		Task:          request.request.Revision.task(request.request.Task),
+		Service:       s.context,
+		Cancel:        request.cancelContext,
+		Descriptor:    descriptor,
+		Checkout:      checkout,
+		History:       s.conversationBefore(run, request.request.Sequence),
+		Current:       current,
+		Requested:     change.settings,
+		Verify:        change.verify,
+		Approvals:     s.approvalObserver(run, request),
+		Questions:     s.questionObserver(run, request),
+		ObservePrompt: func() { s.watchModelSilence(run, request) },
+		ObserveEvent:  func() { s.noteModelEvent(run, request) },
+		ObserveTool: func(update runtime.ToolUpdate) {
+			var tested RequestRevision
+			if snapshot.Worktree != nil {
+				tested = tests.observe(request.cancelContext, snapshot, update)
+			}
+			s.recordToolUpdate(run, request, update, tested)
+			s.checkNestedRepositoriesAfter(run, request, update)
+		},
+		ObserveReply: func(text string) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			request.request.Reply = text
+			s.scheduleProgressSave(run, request)
+		},
+		ObserveModel: func(model string) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			run.worker.EffectiveModel = model
+			s.scheduleProgressSave(run, request)
+		},
+		ObserveProvider: func(provider, model string) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			run.worker.Provider = provider
+			if model != "" {
+				run.worker.EffectiveModel = model
+			}
+			s.scheduleProgressSave(run, request)
+		},
+		ObserveAccess: func(provider, model string, access worker.Access) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			run.setOpenCodeAccess(provider, model, access, s.providerQuotaPath)
+		},
+		ObserveUsage:   func(update worker.UsageUpdate) { s.recordWorkerUsage(run, update) },
+		RetireSessions: retire,
+		RecordSession:  recordSession,
+	}, change
+}

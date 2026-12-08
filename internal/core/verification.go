@@ -1,0 +1,113 @@
+package core
+
+import "fmt"
+
+const cleanAfterVerification = "clean after verification"
+
+type VerifierSpec struct {
+	Runtime Runtime `json:"runtime"`
+	Model   string  `json:"model,omitempty"`
+	Effort  string  `json:"effort,omitempty"`
+}
+
+func (v VerifierSpec) reviewerSpec() ReviewerSpec {
+	return ReviewerSpec{Runtime: v.Runtime, Model: v.Model, Effort: v.Effort}
+}
+
+type FindingVerification struct {
+	VerifierSpec
+	RequestID string `json:"request_id,omitempty"`
+	WorkerID  string `json:"worker_id,omitempty"`
+	Status    string `json:"status"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+func (r *Review) verifies(requestID string) bool {
+	return r != nil && r.Verification != nil && requestID != "" && r.Verification.RequestID == requestID
+}
+
+func (s *Service) startVerificationLocked(writer Worker, parent *requestRun, root *requestRun) error {
+	panel := parent.request.Review
+	snapshot := parent.verificationSnapshot
+	parent.verificationSnapshot = nil
+	v := panel.Verification
+	task, err := panel.verificationTask(originalReviewTask(parent.request, root))
+	if err != nil {
+		return err
+	}
+	run := s.newReviewWorker(writer, parent.request.RequestID, v.reviewerSpec(), "verifier", "Verification of ")
+	run.worker.LatestActivity = "Starting finding verification"
+	request := s.newRequest(run.worker, task, Coordinator, submission{})
+	v.WorkerID, v.RequestID, v.Status = run.worker.ID, request.request.RequestID, reviewPending
+	panel.Status = reviewPending
+	request.request.Review = panel.snapshot()
+	if root != nil {
+		request.request.CorrectionRootID = root.request.RequestID
+	}
+
+	// Record the link first so recovery never schedules a second verifier.
+	if err := s.persist(writer, parent.request); err != nil {
+		request.cancel()
+		panel.verificationIncomplete(err.Error())
+		return err
+	}
+	if err := s.recordStartLocked(run, request); err != nil {
+		v.WorkerID, v.RequestID = "", ""
+		panel.verificationIncomplete(err.Error())
+		return s.persist(writer, parent.request)
+	}
+	go s.startWorker(run, run.worker, request, nil, snapshot)
+	return nil
+}
+
+func (r *Review) verificationIncomplete(reason string) {
+	r.Status = reviewFindings
+	r.Verification.Status, r.Verification.Reason = reviewIncomplete, reason
+}
+
+// Reviewer records retain their original findings. The verifier's record
+// carries the annotated panel, including if the writer update was interrupted.
+func (s *Service) restoreVerification(panel *Review) error {
+	v := panel.Verification
+	if v == nil {
+		return nil
+	}
+	if panel.Status != reviewFindings {
+		panel.Verification = nil
+		return nil
+	}
+	child := s.requests[v.RequestID]
+	if child == nil {
+		if v.Status != reviewIncomplete {
+			panel.verificationIncomplete("Finding verification was interrupted before startup.")
+		}
+		return nil
+	}
+
+	r := &child.request
+	if !r.Review.verifies(r.RequestID) || r.Review.WriterRequestID != panel.WriterRequestID || r.WorkerID != v.WorkerID ||
+		r.Review.Verification.WorkerID != r.WorkerID || r.Review.ReviewerRequestID != panel.ReviewerRequestID || r.Review.Revision != panel.Revision {
+		return fmt.Errorf("invalid verifier link for %s", panel.WriterRequestID)
+	}
+	w := s.failedStarts[v.WorkerID]
+	run, err := s.workerLocked(v.WorkerID)
+	if err == nil {
+		w = run.worker
+	}
+	if w.ReviewOf != panel.WriterRequestID || w.Role != readOnly {
+		return fmt.Errorf("invalid verifier for %s", panel.WriterRequestID)
+	}
+	s.removeReviewSnapshot(w)
+	if r.Review.Verification.Status == reviewPending {
+		r.Review.verificationIncomplete("Finding verification was interrupted.")
+		w.Closed = true
+		if run != nil {
+			run.worker.Closed = true
+		}
+		if err := s.persist(w, *r); err != nil {
+			return err
+		}
+	}
+	*panel = *r.Review.snapshot()
+	return nil
+}

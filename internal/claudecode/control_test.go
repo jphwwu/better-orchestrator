@@ -1,0 +1,186 @@
+package claudecode
+
+import (
+	"encoding/json"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+)
+
+func TestClaudeCodeAnswersPermissionsWithoutAskingByDefault(t *testing.T) {
+	checkout, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	launch := launcher{checkout: checkout, scope: &sandbox.Scope{Checkout: checkout, LookPath: exec.LookPath}}
+	for _, sample := range []struct {
+		name, tool, input, behavior string
+	}{
+		{"read", "Bash", `{"command":"pwd"}`, "allow"},
+		{"network", "Bash", `{"command":"curl https://example.com"}`, "deny"},
+		{"simulator", "Bash", `{"command":"xcrun simctl list"}`, "deny"},
+		{"background", "Bash", `{"command":"sleep 1","run_in_background":true}`, "deny"},
+		{"protected edit", "Write", `{"file_path":".claude/settings.json","content":"{}"}`, "deny"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			stream, reply, err := newControlStream(t.Context(), &exec.Cmd{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.close()
+			defer reply.Close()
+
+			request := controlRequest{ToolName: sample.tool, ToolUseID: "toolu_1", Input: json.RawMessage(sample.input)}
+			if err := stream.requestPermission("1", request, launch, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			var response struct {
+				Response struct{ Response controlDecision }
+			}
+			if err := json.NewDecoder(reply).Decode(&response); err != nil {
+				t.Fatal(err)
+			}
+			decision := response.Response.Response
+			if decision.Behavior != sample.behavior {
+				t.Fatalf("decision = %+v, want %s", decision, sample.behavior)
+			}
+			if sample.behavior == "deny" && !strings.Contains(decision.Message, "approvals are disabled") {
+				t.Errorf("denial did not explain why approvals are unavailable: %q", decision.Message)
+			}
+		})
+	}
+}
+
+func TestClaudeCodeDeniesUnsupportedGitWritesWithoutApproval(t *testing.T) {
+	checkout, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := launcher{checkout: checkout, scope: &sandbox.Scope{Checkout: checkout, Commits: true, LookPath: exec.LookPath}}
+
+	for _, test := range []struct {
+		command    string
+		background bool
+	}{
+		{"git commit -m change -- file", false},
+		{"git commit -C HEAD", false},
+		{"git commit --reuse-message=HEAD", false},
+		{"git add file && go test ./...", false},
+		{"git switch other && git commit -m change", false},
+		{"git -C ../other add file", false},
+		{"git add file", true},
+	} {
+		t.Run(test.command, func(t *testing.T) {
+			observer := &runtime.ApprovalObserver{Pending: func(_ string, op runtime.Operation, _ func(runtime.Decision) error) {
+				t.Fatalf("unsupported Git write was offered for approval: %+v", op)
+			}}
+
+			stream, reply, err := newControlStream(t.Context(), &exec.Cmd{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.close()
+			defer reply.Close()
+
+			input, err := json.Marshal(map[string]any{"command": test.command, "run_in_background": test.background})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := controlRequest{ToolName: "Bash", ToolUseID: "toolu_git", Input: input}
+			if err := stream.requestPermission("1", request, launch, observer); err != nil {
+				t.Fatal(err)
+			}
+
+			var response struct {
+				Response struct{ Response controlDecision }
+			}
+			if err := json.NewDecoder(reply).Decode(&response); err != nil {
+				t.Fatal(err)
+			}
+			decision := response.Response.Response
+			if decision.Behavior != "deny" || decision.Message != sandbox.CommitGuidance || decision.UpdatedInput != nil {
+				t.Errorf("expected a runtime denial and Git guidance, got %+v", decision)
+			}
+		})
+	}
+}
+
+func TestClaudeCodeRecordsOnlyTheFinalHostResultOnTheMatchingTool(t *testing.T) {
+	success, failure := 0, 3
+	deny, allow := runtime.Deny, runtime.AllowOnce
+	for _, sample := range []struct {
+		name       string
+		exitCode   int
+		fallback   bool
+		decision   *runtime.Decision
+		withdrawn  bool
+		wantExit   *int
+		wantStatus string
+	}{
+		{name: "host success", wantExit: &success, wantStatus: "completed"},
+		{name: "host failure", exitCode: 3, wantExit: &failure, wantStatus: "failed"},
+		{name: "fallback disabled", exitCode: 3, fallback: true, wantExit: &failure, wantStatus: "failed"},
+		{name: "fallback denied", exitCode: 3, fallback: true, decision: &deny, wantExit: &failure, wantStatus: "failed"},
+		{name: "fallback allowed", exitCode: 3, fallback: true, decision: &allow, wantStatus: "completed"},
+		{name: "withdrawn", exitCode: 3, withdrawn: true, wantStatus: "completed"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			stream, reply, err := newControlStream(t.Context(), &exec.Cmd{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.close()
+			defer reply.Close()
+
+			const callbackID, toolID = "permission_1", "toolu_go_test"
+			result := &hostToolResult{itemID: toolID, exitCode: sample.exitCode}
+			hostAnswer := controlDecision{Behavior: "allow", UpdatedInput: json.RawMessage(`{"command":"show host report"}`)}
+			if sample.fallback {
+				var observer *runtime.ApprovalObserver
+				if sample.decision != nil {
+					observer = &runtime.ApprovalObserver{Pending: func(_ string, _ runtime.Operation, answer func(runtime.Decision) error) {
+						if err := answer(*sample.decision); err != nil {
+							t.Fatal(err)
+						}
+					}}
+				}
+				pending := pendingAnswer{allowed: controlDecision{Behavior: "allow"}, denied: hostAnswer, hostResult: result}
+				if err := stream.ask(callbackID, runtime.Operation{ItemID: toolID}, pending, observer); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := stream.sendHostAnswer(callbackID, hostAnswer, result); err != nil {
+				t.Fatal(err)
+			}
+			if sample.withdrawn {
+				stream.withdraw(callbackID, nil)
+			}
+
+			var updates []runtime.ToolUpdate
+			turn := turnUpdates{id: "session", hostExit: stream.takeHostExit, tool: func(update runtime.ToolUpdate) {
+				updates = append(updates, update)
+			}}
+			turn.observeMessage(json.RawMessage(`{"content":[
+				{"type":"tool_use","id":"toolu_go_test","name":"Bash","input":{"command":"go test ./..."}},
+				{"type":"tool_result","tool_use_id":"toolu_other","content":"unrelated"},
+				{"type":"tool_result","tool_use_id":"toolu_go_test","content":"test output"}
+			]}`))
+
+			if len(updates) != 3 || updates[1].ExitCode != nil {
+				t.Fatalf("host result was applied to an unrelated tool: %+v", updates)
+			}
+			got := updates[2]
+			if got.ItemID != toolID || got.Status != sample.wantStatus || (got.ExitCode == nil) != (sample.wantExit == nil) {
+				t.Fatalf("test tool result = %+v, want status %q and exit code %v", got, sample.wantStatus, sample.wantExit)
+			}
+			if got.ExitCode != nil && *got.ExitCode != *sample.wantExit {
+				t.Errorf("test exit code = %d, want %d", *got.ExitCode, *sample.wantExit)
+			}
+		})
+	}
+}

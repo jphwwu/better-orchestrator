@@ -1,0 +1,644 @@
+package tui
+
+import (
+	"strconv"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/jphwwu/better-orchestrator/internal/core"
+)
+
+type rect struct{ x, y, w, h int }
+
+func (r rect) contains(x, y int) bool {
+	return x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h
+}
+
+// geometry is the screen layout shared by rendering and mouse handling.
+type geometry struct {
+	narrow  bool
+	body    rect
+	workers rect
+	history rect
+}
+
+func (m model) isNarrow() bool {
+	return m.width < 65
+}
+
+func (m model) geometry() geometry {
+	width := max(1, m.width)
+	headerHeight := 1 + len(m.headerStatusLines())
+	body := rect{x: 0, y: headerHeight, w: width, h: max(3, m.height-headerHeight-m.footerHeight())}
+	g := geometry{narrow: m.isNarrow(), body: body}
+	if m.inboxShown() {
+		// The Inbox stacks the cards and the table above the conversation,
+		// which takes the full width.
+		top := min(m.inboxTopRows(width, body.h), max(0, body.h-3))
+		g.workers = rect{x: 0, y: body.y, w: width, h: top}
+		g.history = rect{x: 0, y: body.y + top, w: width, h: body.h - top}
+		return g
+	}
+	if g.narrow {
+		contentRows := m.compactWorkerRows()
+		limit := max(4, body.h/3)
+		if m.showsSectionHeaders() {
+			limit = max(limit, min(2+1+workerEntryRows, body.h-3))
+		}
+
+		if agents := len(m.claudeSubagents()); agents > 0 {
+			contentRows += 1 + agents*nativeEntryRows
+			limit = max(limit, min(2+1+nativeEntryRows, body.h-3))
+		}
+
+		rows := min(max(workerEntryRows, contentRows)+2, limit)
+		g.workers = rect{x: 0, y: body.y, w: width, h: rows}
+		g.history = rect{x: 0, y: body.y + rows, w: width, h: max(3, body.h-rows)}
+		return g
+	}
+	side := min(38, max(minWorkerSidebarWidth, width/3))
+	if m.showsSectionHeaders() {
+		side = min(72, max(32, width/3))
+	}
+
+	g.workers = rect{x: 0, y: body.y, w: side, h: body.h}
+	g.history = rect{x: side, y: body.y, w: width - side, h: body.h}
+	return g
+}
+
+func (m model) headerStatusLines() []string {
+	s := m.theme()
+	width := max(1, m.width)
+
+	var notices []string
+	if m.approvalError != "" {
+		notice := s.bar.Inherit(s.failure).Render(" " + ansi.Truncate(m.approvalError, max(1, width-2), "…"))
+		notices = append(notices, s.renderBar(nil, width, notice))
+	}
+
+	if m.attentionNotice != "" {
+		notice := s.bar.Inherit(s.muted).Render(" " + ansi.Truncate(m.attentionNotice, max(1, width-2), "…"))
+		notices = append(notices, s.renderBar(nil, width, notice))
+	}
+
+	if m.modelNotice != "" {
+		notice := s.bar.Inherit(s.success).Render(" " + m.modelNotice)
+		notices = append(notices, s.renderBar(nil, width, notice))
+	}
+
+	available := max(0, m.height-m.footerHeight()-4)
+	notices = notices[:min(len(notices), available)]
+	limits := m.planLimitLines()
+	return append(limits[:min(len(limits), available-len(notices))], notices...)
+}
+
+const (
+	minWorkerSidebarWidth = 27
+	workerCardRows        = 6
+	workerEntryRows       = 2
+	nativeEntryRows       = 2
+)
+
+func (g geometry) workerRows() int {
+	if g.narrow || g.workers.h-2 < workerCardRows {
+		return workerEntryRows
+	}
+
+	return workerCardRows
+}
+
+func (m model) composerRows() int {
+	if !m.hasSelectedWorker() {
+		return 0
+	}
+	if m.drafts[m.data.Workers[m.selected].ID].err != nil {
+		return 2
+	}
+	return 1
+}
+
+// historyArea is the part of the history box that shows conversation lines.
+func (m model) historyArea() rect {
+	area, _ := m.historyLayout()
+	return area
+}
+
+func (m model) historyLayout() (rect, []string) {
+	h := m.geometry().history
+	rows := h.h - 2
+	if composer := m.composerRows(); composer > 0 {
+		rows -= composer + 1
+	}
+
+	width := max(1, h.w-4)
+	// The cause of a failed request stays pinned above the scrolling history.
+	var failure []string
+	if worker, _, failed := m.selectedFailedWorker(); failed {
+		failure = m.failureLines(worker, width)
+		failure = failure[:min(len(failure), max(0, rows-3))]
+	}
+	return rect{x: h.x + 2, y: h.y + 1 + len(failure), w: width, h: max(1, rows-len(failure))}, failure
+}
+
+func (m model) historyHeight() int {
+	return m.historyArea().h
+}
+
+// button is a clickable shortcut in the footer or the header.
+type button struct {
+	compact bool
+	key     string
+	label   string
+	action  string
+	style   lipgloss.Style
+}
+
+type placed struct {
+	button
+	x, w int
+}
+
+func (s *theme) renderButton(b button) string {
+	if b.key == "" {
+		return b.style.Render(" " + b.label + " ")
+	}
+	key := s.key
+	if b.style.GetBackground() != (lipgloss.NoColor{}) {
+		key = b.style
+	}
+	if b.compact {
+		return key.Render(b.key) + s.keyLabel.Render(" "+b.label)
+	}
+	return key.Render(" "+b.key) + s.keyLabel.Render(" "+b.label+" ")
+}
+
+// place lays out buttons left to right with one space between them. The last
+// button is kept at the right edge when there is room for it.
+func (s *theme) place(buttons []button, width int, pinLast bool) []placed {
+	var result []placed
+	reserved := 0
+	if pinLast && len(buttons) > 0 {
+		reserved = lipgloss.Width(s.renderButton(buttons[len(buttons)-1])) + 1
+	}
+	x := 0
+	for index, b := range buttons {
+		w := lipgloss.Width(s.renderButton(b))
+		if pinLast && index == len(buttons)-1 {
+			if width-w >= x {
+				result = append(result, placed{button: b, x: width - w, w: w})
+			}
+			break
+		}
+		if x+w > width-reserved {
+			continue
+		}
+		result = append(result, placed{button: b, x: x, w: w})
+		x += w + 1
+	}
+	return result
+}
+
+func (s *theme) renderBar(buttons []placed, width int, prefix string) string {
+	var line strings.Builder
+	line.WriteString(prefix)
+	x := lipgloss.Width(prefix)
+	for _, b := range buttons {
+		if b.x > x {
+			line.WriteString(s.bar.Render(strings.Repeat(" ", b.x-x)))
+		}
+		line.WriteString(s.renderButton(b.button))
+		x = b.x + b.w
+	}
+	if x < width {
+		line.WriteString(s.bar.Render(strings.Repeat(" ", width-x)))
+	}
+	return ansi.Truncate(line.String(), width, "")
+}
+
+func hit(buttons []placed, x int) string {
+	for _, b := range buttons {
+		if x >= b.x && x < b.x+b.w {
+			return b.action
+		}
+	}
+	return ""
+}
+
+// archiveButton opens the archive. In a narrow terminal it is its name alone,
+// like the Inbox button, so the session tabs keep their room; the key help and
+// the empty list name the key.
+func (m model) archiveButton() button {
+	if m.isNarrow() {
+		return button{label: "archive", action: "archive", style: m.theme().tab}
+	}
+
+	return button{key: m.keys.ctrl("Y"), label: "archive", action: "archive", compact: m.width < 100}
+}
+
+// The header shows the brand and one tab per running session.
+const brand = " ◆ Better Orchestrator "
+
+// sessionWorkerCounts counts the session's workers that need the user and
+// the ones that are working. A session whose workers are not loaded yet falls
+// back on the counts of the discovery.
+func (m model) sessionWorkerCounts(tab sessionTab) (needs, busy int) {
+	data := tab.data
+	if tab.info.ID == m.current {
+		data = m.data
+	}
+	if data.Requests == nil && tab.info.ID != m.current {
+		return tab.approvals, tab.working
+	}
+
+	counts := m.stateCounts(tab.info.ID, data)
+	return counts[stateNeedsYou], counts[stateWorking]
+}
+
+// workerCountMarker is " ◉2": the state's glyph and the number of workers.
+func workerCountMarker(state workerState, workers int) string {
+	if workers == 0 {
+		return ""
+	}
+
+	return " " + state.glyph() + strconv.Itoa(workers)
+}
+
+func (m model) header() string {
+	s := m.theme()
+
+	layout := m.headerLayout()
+	prefix := s.brand.Render(layout.brand) + s.bar.Render(" ")
+	return s.renderBar(layout.tabs, m.width, prefix)
+}
+
+func (m model) footerButtons() []button {
+	s := m.theme()
+
+	quit := button{key: m.keys.ctrl("C"), label: "quit", action: "quit"}
+	if m.closeConfirmation != nil {
+		confirm := button{key: "Enter", label: "close worker", action: "confirm-close", style: s.deny}
+		if section := m.sectionClose(); section != nil {
+			// Only the Enter key closes a section. The label has no action, so
+			// that a second click on the spot of "F1 close section", which
+			// opened the dialog, does not confirm it unread.
+			confirm = button{key: "Enter", label: "close section", style: s.deny}
+			if section.pending() {
+				confirm = button{label: "Checking worktrees…", style: s.muted}
+			}
+		}
+
+		return []button{
+			confirm,
+			{key: "Esc", label: "back", action: "esc"},
+			quit,
+		}
+	}
+	if m.archive != nil && m.cleanup == nil {
+		buttons := []button{{key: "Esc", label: "back", action: "esc"}}
+		if !m.archive.reading && len(m.archive.workers) > 0 {
+			buttons = append(buttons, button{key: "Enter", label: "open", action: "archive-open"})
+		}
+		if m.canCleanArchivedWorktree() {
+			buttons = append(buttons, m.cleanupButton())
+		}
+		if m.archive.reading {
+			buttons = append(buttons, button{key: m.keys.ctrlPair("U", "D"), label: "scroll", action: "pgdown"}, m.rawButton(m.archive.workers[m.archive.selected].Worker.ID))
+		}
+		return append(buttons, quit)
+	}
+	if m.help != nil {
+		return []button{
+			{key: "Esc", label: "back", action: "esc"},
+			{key: m.keys.ctrlPair("U", "D"), label: "scroll", action: "pgdown", compact: m.isNarrow()},
+			quit,
+		}
+	}
+	attention := m.attentionButton()
+	cancel := m.cancelButton()
+	if m.settingsDialog != nil {
+		if m.settingsDialog.pending {
+			return []button{{label: "Saving settings…", style: s.muted}, quit}
+		}
+
+		return []button{
+			{key: "Enter", label: "save", action: "save-settings"},
+			{key: "Esc", label: "back", action: "esc"},
+			quit,
+		}
+	}
+	if m.modelPicker != nil {
+		buttons := []button{{key: "Esc", label: "back", action: "esc"}}
+		if !m.modelPicker.loading && !m.modelPicker.saving && len(m.modelPicker.options) > 0 {
+			label := "apply"
+			if m.modelPicker.restart {
+				label = "restart"
+			}
+			buttons = append([]button{{key: "Enter", label: label, action: "apply-model", style: s.allow}}, buttons...)
+		}
+		return append(buttons, quit)
+	}
+	if m.restart != nil {
+		if m.restart.pending {
+			return []button{{label: "Restarting request…", style: s.muted}, quit}
+		}
+
+		return []button{
+			{key: "Enter", label: "restart", action: "restart-worker", style: s.allow},
+			{key: "Esc", label: "back", action: "esc"},
+			quit,
+		}
+	}
+	if m.rename != nil {
+		if m.rename.pending {
+			return []button{{label: "Saving name…", style: s.muted}, quit}
+		}
+
+		return []button{
+			{key: "Enter", label: "save", action: "save-name"},
+			{key: "Tab", label: "field", action: "rename-field"},
+			{key: "Esc", label: "back", action: "esc"},
+			quit,
+		}
+	}
+	if m.cleanup != nil {
+		buttons := []button{}
+		if m.canRemove(len(m.cleanupLines())) {
+			buttons = append(buttons, button{key: "r", label: "Remove worktree", action: "remove", style: s.deny, compact: m.isNarrow()})
+		}
+		if m.cleanup.pending && m.cleanup.preview.Token != "" {
+			buttons = append(buttons, button{label: "Removing worktree…", style: s.keyLabel})
+		}
+		return append(buttons,
+			button{key: m.keys.ctrlPair("U", "D"), label: "scroll", action: "pgdown", compact: m.isNarrow()},
+			button{key: "Esc", label: "back", action: "esc", compact: m.isNarrow()}, quit)
+	}
+	if m.question != nil {
+		if m.question.submitting {
+			return []button{{label: "Sending answer…", style: s.muted}, quit}
+		}
+		label := "send answer"
+		if m.question.prompt+1 < len(m.question.question.Prompts) {
+			label = "next question"
+		}
+		buttons := []button{{key: "Enter", label: label, action: "answer-question", compact: m.isNarrow()}}
+		if m.question.question.Declinable {
+			buttons = append(buttons, button{key: m.keys.ctrl("X"), label: "decline", action: "decline-question", compact: m.isNarrow()})
+		}
+		return append(buttons, button{key: "Esc", label: "back", action: "esc"}, cancel, attention, quit)
+	}
+	if m.review != nil {
+		if m.review.submitting {
+			return []button{{label: "Submitting decision…", style: s.keyLabel}, quit}
+		}
+		var buttons []button
+		if m.canAllow(len(m.reviewLines())) {
+			buttons = append(buttons, button{key: "a", label: "Allow once", action: "allow", style: s.allow})
+			if m.review.approval.Grant != "" {
+				buttons = append(buttons, button{key: "w", label: "Allow for this worker", action: core.DecisionAllowForWorker, style: s.allow})
+			}
+			if m.review.approval.TrustedCommands != nil {
+				buttons = append(buttons, button{key: "r", label: "Trust repository commands", action: core.DecisionTrustRepository, style: s.allow})
+			}
+		} else {
+			buttons = append(buttons, button{key: m.keys.ctrl("D"), label: "for remaining details", action: "pgdown"})
+		}
+		// Cancel comes before attention and scroll, so a narrow footer that
+		// drops buttons from the end keeps it while the approval is reviewed.
+		return append(buttons,
+			button{key: "d", label: "Deny", action: "deny", style: s.deny},
+			cancel,
+			attention,
+			button{key: m.keys.ctrlPair("U", "D"), label: "scroll", action: "pgdown"},
+			button{key: "Esc", label: "back", action: "esc"}, quit)
+	}
+
+	if m.changes != nil {
+		return m.worktreeChangesButtons(quit)
+	}
+	if m.inboxShown() {
+		return m.inboxFooterButtons()
+	}
+
+	return m.mainFooterButtons()
+}
+
+// rawButton switches the conversation between rendered Markdown and raw text.
+func (m model) rawButton(workerID string) button {
+	label := "raw"
+	if m.rawConversations[workerID] {
+		label = "rendered"
+	}
+
+	return button{key: m.keys.ctrl("T"), label: label, action: "toggle-raw", compact: m.isNarrow()}
+}
+
+// Keep list controls on the worker pane so they stay visible alongside the
+// worker actions even when the terminal is only 50 columns wide.
+func (m model) workerListControls(width int) []placed {
+	var buttons []button
+	if section, ok := m.selectedSection(); ok {
+		label := "fold"
+		if m.foldedSections[section] {
+			label = "unfold"
+		}
+
+		buttons = append(buttons, button{key: m.keys.ctrl("G"), label: label, action: "fold-section", compact: true})
+	}
+
+	buttons = append(buttons, button{key: "F2", label: "group", action: "worker-layout", compact: true})
+	return m.theme().place(buttons, width, false)
+}
+
+func (m model) cleanupButton() button {
+	return button{key: "F6", label: "cleanup", action: "cleanup", compact: m.isNarrow()}
+}
+
+func (m model) cancelButton() button {
+	label := "cancel worker"
+	if m.isNarrow() {
+		label = "stop"
+	}
+
+	return button{key: m.keys.ctrl("K"), label: label, action: "cancel", compact: m.isNarrow()}
+}
+
+// The footer is one row. The main screen keeps it short; every other key is
+// in the key help.
+func (m model) footerHeight() int { return 1 }
+
+func (m model) footerRows() [][]placed {
+	return [][]placed{m.footerPlaced()}
+}
+
+func (m model) footerPlaced() []placed {
+	return m.theme().place(m.footerButtons(), m.width, true)
+}
+
+func (m model) footer() []string {
+	s := m.theme()
+	var lines []string
+	for _, row := range m.footerRows() {
+		lines = append(lines, s.renderBar(row, m.width, ""))
+	}
+
+	return lines
+}
+
+// mouse handles clicks and the scroll wheel.
+func (m model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	wheel := 0
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		wheel = -1
+	case tea.MouseButtonWheelDown:
+		wheel = 1
+	case tea.MouseButtonLeft:
+		if msg.Action != tea.MouseActionPress {
+			return m, nil
+		}
+	default:
+		return m, nil
+	}
+
+	if wheel != 0 {
+		switch {
+		case m.help != nil:
+			m.scrollHelp(wheel * 3)
+		case m.closeConfirmation != nil:
+			m.scrollSectionClose(wheel * 3)
+		case m.archive != nil && m.cleanup == nil:
+			m.scrollArchive(wheel)
+		case m.modelPicker != nil:
+			if wheel < 0 {
+				return m.modelPickerAction("up")
+			}
+			return m.modelPickerAction("down")
+		case m.rename != nil || m.restart != nil || m.settingsDialog != nil:
+			return m, nil
+		case m.cleanup != nil:
+			m.cleanup.offset = min(max(0, len(m.cleanupLines())-m.reviewHeight()), max(0, m.cleanup.offset+wheel*3))
+		case m.question != nil:
+			m.scrollQuestion(wheel * 3)
+		case m.review != nil:
+			m.review.offset = min(max(0, len(m.reviewLines())-m.reviewHeight()), max(0, m.review.offset+wheel*3))
+		case m.inboxShown() && !m.geometry().history.contains(msg.X, msg.Y):
+			m.moveInboxSelection(wheel)
+		case m.geometry().workers.contains(msg.X, msg.Y):
+			m.moveListSelection(wheel)
+		case m.changes != nil:
+			m.scrollWorktreeChanges(wheel * 3)
+		case m.detailOpen():
+			m.scrollDetail(wheel * 3)
+		default:
+			m.scrollLines(wheel * 3)
+		}
+		return m, nil
+	}
+
+	footerHeight := m.footerHeight()
+	footerRow := msg.Y - (max(1, m.height) - footerHeight)
+	if footerRow >= 0 && footerRow < footerHeight {
+		if action := hit(m.footerRows()[footerRow], msg.X); action != "" {
+			return m.trigger(action)
+		}
+		return m, nil
+	}
+	if m.sectionClose() != nil {
+		if !m.geometry().body.contains(msg.X, msg.Y) {
+			return m.closeConfirmationAction("esc")
+		}
+		return m, nil
+	}
+	if msg.Y == 0 {
+		if action := hit(m.headerTabs(), msg.X); action != "" {
+			return m.trigger(action)
+		}
+		return m, nil
+	}
+	if m.help != nil {
+		return m.clickHelp(msg.Y)
+	}
+	if m.closeConfirmation != nil {
+		return m, nil
+	}
+	if m.archive != nil && m.cleanup == nil {
+		return m.clickArchive(msg.Y)
+	}
+	if m.modelPicker != nil {
+		return m.clickModelPicker(msg.X, msg.Y)
+	}
+	if m.settingsDialog != nil {
+		return m.clickSettings(msg.X, msg.Y)
+	}
+
+	if m.question != nil {
+		return m.clickQuestion(msg.Y)
+	}
+
+	if m.cleanup != nil || m.review != nil || m.rename != nil || m.restart != nil {
+		return m, nil
+	}
+	g := m.geometry()
+	if m.inboxShown() && !g.history.contains(msg.X, msg.Y) {
+		return m.clickInbox(msg.Y)
+	}
+	if !m.inboxShown() && g.workers.contains(msg.X, msg.Y) {
+		row := msg.Y - g.workers.y - 1
+		column := msg.X - g.workers.x
+		if row == g.workers.h-2 && len(m.data.Workers) > 0 {
+			if action := hit(m.workerListControls(g.workers.w-4), column-2); action != "" {
+				return m.trigger(action)
+			}
+		}
+
+		if column >= 2 && column < g.workers.w-2 && row >= 0 && row < g.workers.h-2 {
+			for _, entry := range m.workerListEntries(g) {
+				if row >= entry.row && row < entry.row+entry.rows {
+					m.selectListItem(entry.workerListItem)
+					break
+				}
+			}
+		}
+		return m, nil
+	}
+
+	if m.changes != nil {
+		return m, nil
+	}
+
+	// A click on the header opens the detail view behind it, and closes it.
+	if msg.Y == g.history.y && g.history.contains(msg.X, msg.Y) && m.hasSelectedWorker() && !m.inboxShown() {
+		m.toggleDetail()
+		return m, nil
+	}
+
+	area := m.historyArea()
+	if area.contains(msg.X, msg.Y) && m.hasSelectedWorker() && !m.detailOpen() {
+		lines := m.historyLines(area.w)
+		start := m.historyStart(lines)
+		index := start + msg.Y - area.y
+		if index < len(lines.targets) {
+			target := lines.targets[index]
+			switch {
+			case target.approval:
+				return m.trigger("review")
+			case target.pendingQuestion != "":
+				m.openQuestion(target.requestID, target.pendingQuestion)
+			case target.resultID != "":
+				cmd := m.openResult(target.resultID)
+				return m, cmd
+			case target.group != (toolGroupKey{}):
+				m.focusedGroups[target.group.workerID] = target.group
+				m.toggleGroup()
+				// Keep the clicked group on the same screen row.
+				after := m.historyLines(area.w)
+				maxStart := max(0, len(after.text)-area.h)
+				m.offset = maxStart - min(max(after.focused-(msg.Y-area.y), 0), maxStart)
+				m.followGroup = false
+			}
+		}
+	}
+	return m, nil
+}

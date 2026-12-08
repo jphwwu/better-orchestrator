@@ -1,0 +1,196 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+type startupTestBackend struct {
+	entered chan struct{}
+	err     error
+}
+
+func (startupTestBackend) PreparesAtStart() bool { return true }
+
+func (b startupTestBackend) Open(_ context.Context, startup context.Context, _ worker.Descriptor, _, _ string) (worker.Session, worker.OpenInfo, error) {
+	if b.entered != nil {
+		close(b.entered)
+		<-startup.Done()
+		return nil, worker.OpenInfo{}, startup.Err()
+	}
+
+	return nil, worker.OpenInfo{}, b.err
+}
+
+func (startupTestBackend) Run(worker.Session, worker.Request) (worker.Session, string, error) {
+	return nil, "", errors.New("the startup fixture must not run a request")
+}
+
+func newStartupTestService(t *testing.T, stateDir string, backend startupTestBackend) *Service {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	service, err := NewService(ctx, stateDir, "", "")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	service.backends.Register(worker.OpenCode, backend)
+	t.Cleanup(func() {
+		cancel()
+		service.WaitForShutdown()
+	})
+
+	return service
+}
+
+func initStartupTestRepository(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+			"commit", "-qm", "Initial checkout", "--allow-empty"},
+	} {
+		if _, err := gitOutput(t.Context(), repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return repo
+}
+
+func TestStartReturnsDurableReceiptBeforeBackendAndCanBeCanceled(t *testing.T) {
+	stateDir := t.TempDir()
+	backend := startupTestBackend{entered: make(chan struct{})}
+	service := newStartupTestService(t, stateDir, backend)
+	input := StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, SubmissionID: "startup", Task: "Test startup"}
+
+	receipt, err := service.Start(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-backend.entered
+
+	path := filepath.Join(stateDir, receipt.RequestID+".json")
+	record, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if archive, err := ReadArchive(stateDir); err != nil || len(archive) != 0 {
+		t.Fatalf("archive showed a pending start: %+v, %v", archive, err)
+	}
+
+	restartedDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(restartedDir, filepath.Base(path)), record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newStartupTestService(t, restartedDir, startupTestBackend{})
+	if status, err := restarted.Status(receipt.RequestID); err != nil || status.Status != interrupted {
+		t.Fatalf("interrupted startup status = %+v, %v", status, err)
+	}
+	if replay, err := restarted.Start(input); err != nil || replay != receipt {
+		t.Fatalf("startup replay = %+v, %v, want %+v", replay, err, receipt)
+	}
+
+	canceledStart, err := service.Cancel(receipt.WorkerID)
+	if err != nil || !slices.Equal(canceledStart.RequestIDs, []string{receipt.RequestID}) {
+		t.Fatalf("cancel returned %+v, %v", canceledStart, err)
+	}
+	if outcome, err := service.Wait(t.Context(), receipt.RequestID); err != nil || outcome.Status != canceled {
+		t.Fatalf("canceled startup outcome = %+v, %v", outcome, err)
+	}
+}
+
+func TestStartRejectsAnUnrecordableReceipt(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	backend := startupTestBackend{entered: make(chan struct{})}
+	service := newStartupTestService(t, stateDir, backend)
+	if err := os.Rename(stateDir, stateDir+"-offline"); err != nil {
+		t.Fatal(err)
+	}
+
+	input := StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Task: "Test admission"}
+	if receipt, err := service.Start(input); err == nil || receipt != (Receipt{}) {
+		t.Fatalf("unrecordable start accepted: %+v, %v", receipt, err)
+	}
+	select {
+	case <-backend.entered:
+		t.Fatal("an unrecordable start ran the backend")
+	default:
+	}
+}
+
+func TestFailedStartReleasesItsSourceWorktree(t *testing.T) {
+	service := newStartupTestService(t, t.TempDir(), startupTestBackend{err: errors.New("startup fixture rejected the model")})
+	tree, err := service.createWorktree(t.Context(), initStartupTestRepository(t), "source-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	receipt, err := service.Start(StartInput{Repository: tree.Path, Runtime: RuntimeOpenCode, Task: "Review the linked worktree"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := service.Wait(t.Context(), receipt.RequestID); err != nil || outcome.Status != failed {
+		t.Fatalf("startup outcome = %+v, %v", outcome, err)
+	}
+
+	lock, err := lockWorktreeForCleanup(tree, 0)
+	if err != nil {
+		t.Fatalf("failed startup kept the source locked: %v", err)
+	}
+	lock.Close()
+}
+
+func TestStartReplaysAfterCheckoutMovesAndAcceptsHistoricalSymlinkReceipts(t *testing.T) {
+	stateDir := t.TempDir()
+	backend := startupTestBackend{err: errors.New("startup fixture rejected the model")}
+	service := newStartupTestService(t, stateDir, backend)
+	repo := initStartupTestRepository(t)
+	link := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+
+	input := StartInput{Repository: link, Runtime: RuntimeOpenCode, Task: "Review via symlink", SubmissionID: "linked"}
+	receipt, err := service.Start(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Wait(t.Context(), receipt.RequestID); err != nil {
+		t.Fatal(err)
+	}
+
+	recordPath := filepath.Join(stateDir, receipt.RequestID+".json")
+	data, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record historyRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	record.Request.Runtime = ""
+	writeArchiveFixture(t, recordPath, record)
+
+	restarted := newStartupTestService(t, stateDir, backend)
+	if replay, err := restarted.Start(input); err != nil || replay != receipt {
+		t.Fatalf("historical symlink replay = %+v, %v, want %+v", replay, err, receipt)
+	}
+	if err := os.Rename(repo, filepath.Join(t.TempDir(), "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := restarted.Start(input); err != nil || replay != receipt {
+		t.Fatalf("replay after checkout moved = %+v, %v, want %+v", replay, err, receipt)
+	}
+}

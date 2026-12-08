@@ -1,0 +1,435 @@
+package opencode
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+)
+
+type permissionOption struct {
+	Kind string `json:"kind"`
+	ID   string `json:"optionId"`
+}
+
+type approvalCall[Input comparable] struct {
+	input      Input
+	callbackID string
+	closed     bool
+	// automatic marks a call answered without asking the user; it has no
+	// approval to resolve.
+	automatic bool
+	// held marks a call whose command runs in the host sandbox while
+	// OpenCode waits for the permission answer. A changed input closes it
+	// as changed, so no approval opens under the command that ran.
+	held, changed bool
+}
+
+// shellInput is the input of an OpenCode 2.4.1 shell tool call. Its schema
+// is {command, workdir, timeout, background, description}; the ACP adapter
+// adds cwd when the model names no directory, and the tool itself runs in
+// workdir when both are present.
+type shellInput struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
+	Cwd         string `json:"cwd"`
+	Workdir     string `json:"workdir"`
+	Timeout     int    `json:"timeout"`
+	Background  bool   `json:"background"`
+}
+
+// directory is the directory OpenCode runs the command in.
+func (input shellInput) directory() string {
+	if input.Workdir != "" {
+		return input.Workdir
+	}
+
+	return input.Cwd
+}
+
+// fetchInput is the target of a web fetch tool call. OpenCode 2.4.1's webfetch
+// schema is {url, format, timeout}; format defaults to markdown.
+type fetchInput struct {
+	URL    string `json:"url"`
+	Format string `json:"format"`
+}
+
+func (s *Session) requestPermission(ctx context.Context, event message, turn *turnUpdates) error {
+	var request struct {
+		SessionID string             `json:"sessionId"`
+		ToolCall  toolCall           `json:"toolCall"`
+		Options   []permissionOption `json:"options"`
+	}
+	decodeErr := json.Unmarshal(event.Params, &request)
+	allow, deny := onceOptions(request.Options)
+	answer := func(option string) error {
+		outcome := object{"outcome": "cancelled"}
+		if option != "" {
+			outcome = object{"outcome": "selected", "optionId": option}
+		}
+		return s.send(ctx, message{ID: event.ID, Result: marshal(object{"outcome": outcome})})
+	}
+	if decodeErr != nil || turn == nil || request.SessionID != s.sessionID {
+		return answer(deny)
+	}
+
+	callbackID := string(event.ID)
+	if turn.callbackIDs[callbackID] {
+		s.retired.Store(true)
+		return errors.New("OpenCode repeated an ACP permission callback ID")
+	}
+	turn.callbackIDs[callbackID] = true
+
+	tool := request.ToolCall
+	// decline answers a step that only an approval could have allowed and
+	// tells the model why; protocol anomalies are denied without a report.
+	decline := func() error {
+		if turn.approvals == nil {
+			target := tool.Title
+			if tool.Name == "webfetch" {
+				if input, ok := tool.fetchOperation(); ok {
+					target = input.URL
+				}
+			}
+			turn.addToolReport(fmt.Sprintf("%s\nTool: %q\nOperation: %q", runtime.ApprovalsDisabled, tool.Name, target))
+		}
+		return answer(deny)
+	}
+	if !s.private {
+		return answer(deny)
+	}
+	if tool.Name == "webfetch" {
+		if turn.approvals == nil {
+			return decline()
+		}
+		return requestFetchPermission(turn, tool, callbackID, allow, deny, answer)
+	}
+
+	if tool.Name != "shell" {
+		// Edits outside what OpenCode allows itself would need an approval.
+		return decline()
+	}
+	call, found := turn.shellCalls[tool.ID]
+	input, valid := tool.shellOperation()
+	if !valid || tool.Status != "pending" ||
+		!found || call.closed || call.callbackID != "" || call.automatic || call.input != input ||
+		allow == "" || deny == "" {
+		return answer(deny)
+	}
+
+	validDirectory := s.validShellDirectory(input.directory())
+	foreground := validDirectory && !input.Background && input.Timeout == 0
+	verdict := sandbox.RouteRuntimeShell(input.Command, input.directory(), s.shellScope, foreground)
+	if verdict == sandbox.HostSandbox && s.hostDirs.Root == "" {
+		verdict = sandbox.Ask
+	}
+	operation := shellOperation(tool.ID, input)
+	if verdict != sandbox.Ask {
+		call.automatic, call.held = true, verdict == sandbox.HostSandbox
+		turn.shellCalls[tool.ID] = call
+		switch verdict {
+		case sandbox.Read:
+			return answer(allow)
+		case sandbox.HostSandbox:
+			s.runInHostSandbox(ctx, turn, hostRequest{
+				toolID: tool.ID, callbackID: callbackID, input: input, operation: operation,
+				answer: answer, allow: allow, deny: deny,
+			})
+			return nil
+		case sandbox.Commit:
+			report := sandbox.RunGitReport(ctx, input.Command, s.shellScope.Checkout, s.git)
+			turn.addToolReport(report)
+		case sandbox.DenyCommit:
+			turn.addToolReport(sandbox.CommitGuidance)
+		}
+		return answer(deny)
+	}
+
+	if !validDirectory {
+		return answer(deny)
+	}
+	if turn.approvals == nil {
+		return decline()
+	}
+
+	call.callbackID = callbackID
+	turn.shellCalls[tool.ID] = call
+	operation.OfferHostSandboxGrant(s.grantable(input))
+
+	turn.approvals.Pending(callbackID, operation, func(decision runtime.Decision) error {
+		if decision == runtime.AllowOnce || decision == runtime.AllowGranted {
+			return answer(allow)
+		}
+
+		return answer(deny)
+	})
+	return nil
+}
+
+// openCodeSandbox describes OpenCode's own sandbox, in which a command the
+// user allows runs.
+const openCodeSandbox = "OpenCode's own sandbox: with the network, the iOS Simulator and read access to your files; " +
+	"writes scoped to the assigned worktree and private runtime state"
+
+// shellOperation is the review of a shell command that runs in OpenCode's
+// own sandbox once the user allows it.
+func shellOperation(id string, input shellInput) runtime.Operation {
+	purpose := input.Description
+	if purpose == "" {
+		purpose = "No reason supplied by OpenCode"
+	}
+	operation := runtime.Operation{
+		ItemID: id, Kind: "command", Command: input.Command, Cwd: input.directory(), Purpose: purpose,
+		Rights: "Run once in " + openCodeSandbox,
+	}
+	switch {
+	case input.Background:
+		operation.Rights += "; the command runs in the background and the worker continues without waiting for it"
+		if input.Timeout != 0 {
+			operation.Rights += fmt.Sprintf(" until it is stopped after %d ms", input.Timeout)
+		}
+	case input.Timeout != 0:
+		operation.Rights += fmt.Sprintf("; after %d ms OpenCode moves the command to the background, where it keeps running", input.Timeout)
+	}
+	return operation
+}
+
+// grantable parses a shell command a grant could cover. Background commands
+// and commands OpenCode may move to the background cannot use a grant.
+func (s *Session) grantable(input shellInput) (sandbox.Invocation, bool) {
+	if s.shellScope == nil || input.Background || input.Timeout != 0 {
+		return sandbox.Invocation{}, false
+	}
+	invocation, err := sandbox.Grantable(input.Command, input.directory(), *s.shellScope)
+	return invocation, err == nil
+}
+
+// webFetchRights states what allowing one web fetch covers. OpenCode follows
+// redirects without asking again; the worker configuration blocks only hops
+// to localhost and literal non-public addresses (nonPublicWebFetchDenials).
+const webFetchRights = "Fetch this URL once and return its contents to the conversation. " +
+	"OpenCode follows up to 10 redirects, also to other hosts, without asking again. " +
+	"Redirects to localhost and to literal loopback, private, link-local or reserved IP addresses are blocked; " +
+	"host names are not resolved, so a name that points to a private address is not blocked"
+
+// requestFetchPermission offers a one-time decision for a web fetch, matched
+// against the operation the session displayed for this tool call.
+func requestFetchPermission(
+	turn *turnUpdates, tool toolCall, callbackID, allow, deny string, answer func(string) error,
+) error {
+	call, found := turn.fetchCalls[tool.ID]
+	input, valid := tool.fetchOperation()
+	if !valid || tool.Status != "pending" || !found || call.closed || call.callbackID != "" || call.input != input ||
+		allow == "" || deny == "" {
+		return answer(deny)
+	}
+
+	call.callbackID = callbackID
+	turn.fetchCalls[tool.ID] = call
+	format := input.Format
+	if format == "" {
+		format = "markdown"
+	}
+	operation := runtime.Operation{
+		ItemID: tool.ID, Kind: "web fetch", Command: input.URL, Purpose: "Return the page as " + format,
+		Rights: webFetchRights,
+	}
+
+	turn.approvals.Pending(callbackID, operation, func(decision runtime.Decision) error {
+		// A web fetch offers no grant; only a one-time allow fetches.
+		if decision == runtime.AllowOnce {
+			return answer(allow)
+		}
+
+		return answer(deny)
+	})
+	return nil
+}
+
+func onceOptions(options []permissionOption) (allow, deny string) {
+	ids := make(map[string]bool, len(options))
+	for _, option := range options {
+		if option.ID == "" || ids[option.ID] {
+			return "", ""
+		}
+		ids[option.ID] = true
+
+		switch option.Kind {
+		case "allow_once":
+			if allow != "" {
+				return "", ""
+			}
+			allow = option.ID
+		case "reject_once":
+			if deny != "" {
+				return "", ""
+			}
+			deny = option.ID
+		}
+	}
+
+	return allow, deny
+}
+
+func (s *Session) validShellDirectory(cwd string) bool {
+	resolved, err := filepath.EvalSymlinks(cwd)
+	return err == nil && isWithin(s.checkout, resolved)
+}
+
+func (tool toolCall) shellOperation() (shellInput, bool) {
+	var input shellInput
+	if tool.Kind != "execute" || json.Unmarshal(tool.RawInput, &input) != nil ||
+		strings.TrimSpace(input.Command) == "" || input.Command != tool.Title || !filepath.IsAbs(input.directory()) {
+		return shellInput{}, false
+	}
+
+	return input, true
+}
+
+// fetchOperation validates a web fetch target as an absolute http(s) URL.
+func (tool toolCall) fetchOperation() (fetchInput, bool) {
+	var input fetchInput
+	if json.Unmarshal(tool.RawInput, &input) != nil {
+		return fetchInput{}, false
+	}
+
+	parsed, err := url.Parse(input.URL)
+	if err != nil || !parsed.IsAbs() || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return fetchInput{}, false
+	}
+
+	return input, true
+}
+
+func (turn *turnUpdates) observeFetch(tool toolCall) {
+	input, valid := tool.fetchOperation()
+	observeApproval(turn.approvals, turn.fetchCalls, tool, input, valid, nil)
+}
+
+func (turn *turnUpdates) observeShell(tool toolCall) *int {
+	var output struct {
+		Metadata struct {
+			Exit *int `json:"exit"`
+		} `json:"metadata"`
+	}
+	if tool.Status == "completed" || tool.Status == "failed" {
+		_ = json.Unmarshal(tool.RawOutput, &output)
+	}
+
+	input, valid := tool.shellOperation()
+	observeApproval(turn.approvals, turn.shellCalls, tool, input, valid, output.Metadata.Exit)
+	return output.Metadata.Exit
+}
+
+func observeApproval[Input comparable](
+	observer *runtime.ApprovalObserver, calls map[string]approvalCall[Input], tool toolCall, input Input, valid bool, exit *int,
+) {
+	call := calls[tool.ID]
+	switch tool.Status {
+	case "in_progress":
+		if (call.callbackID != "" || call.held) && !call.closed && (!valid || input != call.input) {
+			if call.callbackID != "" && observer != nil {
+				observer.Changed(tool.ID)
+			}
+			call.closed, call.changed = true, true
+		}
+		if !call.closed && valid {
+			call.input = input
+		}
+	case "completed", "failed":
+		if call.callbackID != "" && !call.closed && observer != nil {
+			var output struct {
+				Error string `json:"error"`
+			}
+			_ = json.Unmarshal(tool.RawOutput, &output)
+			result := tool.Status
+			if output.Error == "The user declined this tool call" {
+				result = "declined"
+			}
+
+			observer.Resolved(call.callbackID)
+			observer.Completed(tool.ID, result, exit)
+		}
+		call.closed = true
+	default:
+		return
+	}
+
+	calls[tool.ID] = call
+}
+
+// shellScope describes what a writing worker's sandbox confines. writable
+// are the directories the worker's commands can write besides the
+// checkout: the runtime directory and the host sandbox's private
+// directories, where a program could have been planted. A scope that
+// cannot be resolved disables automatic execution.
+func shellScope(policy WorkerPolicy, environment []string, writable ...string) *sandbox.Scope {
+	checkout, err := filepath.EvalSymlinks(policy.Checkout)
+	if err != nil {
+		return nil
+	}
+	var private []string
+	for _, directory := range writable {
+		if directory == "" {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(directory)
+		if err != nil {
+			return nil
+		}
+		private = append(private, resolved)
+	}
+
+	var entries []string
+	for _, entry := range environment {
+		if path, ok := strings.CutPrefix(entry, "PATH="); ok {
+			entries = filepath.SplitList(path)
+		}
+	}
+	lookup := func(name string) (string, error) {
+		for _, dir := range entries {
+			if executable, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+				return executable, nil
+			}
+		}
+		return "", exec.ErrNotFound
+	}
+
+	return &sandbox.Scope{
+		GitEnv: environment, Checkout: checkout, Writable: private, Commits: policy.commits(),
+		LookPath: lookup, PathEntries: entries,
+	}
+}
+
+// recordOwnProcesses notes the processes of the worker's sandbox that run
+// before a request starts: OpenCode itself and its helpers. The worker's
+// commands start later.
+func (s *Session) recordOwnProcesses() {
+	if s.processes == nil || s.ownProcesses != nil {
+		return
+	}
+	own, err := s.processes.Processes()
+	if err != nil {
+		own = make(map[int]bool)
+	}
+	own[s.process.Process.Pid] = true
+	s.ownProcesses = own
+}
+
+// EndWorkerProcesses ends every process of a writing worker's sandbox that
+// started during the request, also one that left OpenCode's process tree.
+// OpenCode runs inside the same sandbox, so its own processes are kept.
+func (s *Session) EndWorkerProcesses() error {
+	if s.processes == nil || s.ownProcesses == nil {
+		return nil
+	}
+	_, err := s.processes.EndProcesses(s.ownProcesses)
+	return err
+}

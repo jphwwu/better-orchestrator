@@ -1,0 +1,348 @@
+package claudecode
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+const (
+	loginRemedy = "run claude auth login"
+	loginError  = "Claude Code authentication failed; " + loginRemedy + " or check the credentials for your configured provider"
+)
+
+var readOnlyTools = []string{"Glob", "Grep", "Read"}
+var writingTools = []string{"Bash", "Edit", "Glob", "Grep", "Read", "Write"}
+
+const writingPermissionMode = "acceptEdits"
+
+type Session struct {
+	ObserveModel      func(string)
+	observePlanLimits func(PlanLimits)
+
+	context          context.Context
+	launch           launcher
+	id               string
+	history          string
+	instructions     string
+	instructionsNote string
+	role             worker.Role
+	charter          string
+
+	provider     string
+	subscription bool
+	resume       bool
+	retired      bool
+}
+
+func Open(ctx, startup context.Context, descriptor worker.Descriptor, checkout, history string) (*Session, error) {
+	binary := os.Getenv("BETTER_ORCHESTRATOR_CLAUDE")
+	if binary == "" {
+		binary = "claude"
+	}
+
+	binary, err := exec.LookPath(binary)
+	if err != nil {
+		return nil, errors.New("Install Claude Code or set BETTER_ORCHESTRATOR_CLAUDE to its executable")
+	}
+
+	launch, err := newLauncher(binary, checkout, descriptor)
+	if err != nil {
+		return nil, err
+	}
+
+	auth, err := launch.verify(startup, descriptor.Role)
+	if err != nil {
+		launch.close()
+		return nil, err
+	}
+
+	session := &Session{
+		context: ctx, launch: launch, id: newSessionID(),
+		history: history, provider: auth.provider(), subscription: auth.subscription(launch.env),
+		role: descriptor.Role, charter: descriptor.Charter(checkout),
+	}
+	if session.role == worker.Writing {
+		session.instructions, err = worker.CommittedInstructions(startup, checkout, descriptor.BaseCommit)
+		if err != nil {
+			session.instructionsNote = "Skipped the repository's AGENTS.md: " + err.Error()
+			log.Printf("Claude Code worker in %s: %s", checkout, session.instructionsNote)
+		}
+	}
+
+	return session, nil
+}
+
+func (s *Session) Close() {
+	s.launch.close()
+	s.retired = true
+}
+
+func (s *Session) Reusable() bool {
+	return !s.retired && s.context.Err() == nil
+}
+
+func (s *Session) WaitForWork(work <-chan struct{}) bool {
+	select {
+	case <-work:
+		return s.Reusable()
+	case <-s.context.Done():
+		return false
+	}
+}
+
+// EndWorkerProcesses ends every process of a writing worker's sandbox,
+// also one that left Claude Code's process tree. Claude Code itself runs
+// once per request and has exited by now.
+func (s *Session) EndWorkerProcesses() error {
+	if s.launch.processes == nil {
+		return nil
+	}
+	_, err := s.launch.processes.EndProcesses(nil)
+	return err
+}
+
+func (s *Session) StopBackgroundTerminals() error {
+	// Run waits for the CLI, and cancellation terminates the entire process group.
+	return nil
+}
+
+func (s *Session) Provider() string {
+	return s.provider
+}
+
+// Run executes one turn. A canceled request returns its partial text and no
+// error. A turn that a service shutdown cut short returns its partial text and
+// worker.ErrInterrupted; a turn whose result arrived completed.
+func (s *Session) Run(req worker.Request) (string, error) {
+	ctx, cancel := context.WithCancel(req.Cancel)
+	defer cancel()
+	stop := context.AfterFunc(s.context, cancel)
+	defer stop()
+
+	task := req.Task
+	if s.instructionsNote != "" && req.ObserveTool != nil {
+		req.ObserveTool(runtime.ToolUpdate{Activity: s.instructionsNote})
+	}
+	if s.history != "" {
+		task = s.history + "\nNew request:\n" + task
+	}
+
+	// The instructions come first so that only the task follows a
+	// "New request:" marker.
+	if s.instructions != "" {
+		separator := "\n\nNew request:\n"
+		if s.history != "" {
+			separator = "\n\n"
+		}
+		task = "The repository's AGENTS.md instructions follow; honor them for this request.\n\n" +
+			s.instructions + separator + task
+	}
+
+	reply, turn, err := s.runTurn(ctx, req, task)
+	if err == nil || turn == nil || !turn.loginRejected() || s.provider != "anthropic" || ctx.Err() != nil {
+		return reply, err
+	}
+
+	// Claude Code cannot save a renewed login inside the worker sandbox
+	// (ticket 17 of the OpenCode integration), so it is renewed outside.
+	if req.ObserveTool != nil {
+		req.ObserveTool(runtime.ToolUpdate{Activity: "Renewing the Claude Code login outside the worker sandbox"})
+	}
+	if err := s.launch.renewLogin(ctx); err != nil {
+		if ctx.Err() != nil {
+			if req.Cancel.Err() != nil {
+				return reply, nil
+			}
+			return reply, worker.MarkInterruptedBy(s.context, req.Cancel, ctx.Err())
+		}
+		log.Printf("Claude Code worker in %s: %v", s.launch.checkout, err)
+		return reply, errLoginNotRenewed
+	}
+	if !turn.retrySafe() {
+		return reply, errors.New("Claude Code authentication failed during the request (API status 401); Better " +
+			"Orchestrator renewed the login outside the worker sandbox, so send the request again")
+	}
+
+	// The failed turn may have stored its session; a first request starts
+	// a new one instead of reusing the ID.
+	if !s.resume {
+		s.id = newSessionID()
+	}
+	reply, turn, err = s.runTurn(ctx, req, task)
+	if err != nil && turn != nil && turn.loginRejected() {
+		return reply, errLoginNotRenewed
+	}
+	return reply, err
+}
+
+// runTurn runs Claude Code once for task. It returns the turn's updates
+// whenever Claude Code ran, so that the caller can tell why it failed.
+func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) (string, *turnUpdates, error) {
+	cmd := s.command(ctx)
+	var input *controlStream
+	var childInput *os.File
+	if s.role == worker.Writing {
+		stream, stdin, err := newControlStream(ctx, cmd)
+		if err != nil {
+			return "", nil, err
+		}
+		defer stream.close()
+		defer stdin.Close()
+		input, childInput = stream, stdin
+	} else {
+		cmd.Stdin = strings.NewReader(task)
+	}
+
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		s.retired = true
+		return "", nil, fmt.Errorf("open Claude Code worker stream: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		_ = output.Close()
+		s.retired = true
+		return "", nil, fmt.Errorf("could not start Claude Code in the %s sandbox; check the installation and sandbox support", s.role)
+	}
+
+	turn := turnUpdates{
+		id: s.id, tool: req.ObserveTool, reply: req.ObserveReply, observeEvent: req.ObserveEvent,
+		observePlanLimits: s.observePlanLimits,
+	}
+	scanner := bufio.NewScanner(output)
+	var readError error
+	if input != nil {
+		_ = childInput.Close()
+		if req.Descriptor.AskApprovals {
+			turn.approvals = req.Approvals
+		}
+		readError = s.readWritingTurn(scanner, &turn, input, task, cmd.Cancel)
+	} else {
+		readError = s.readTurn(scanner, &turn)
+	}
+	if readError != nil {
+		_ = cmd.Cancel()
+	}
+
+	processError := cmd.Wait()
+	s.retired = readError != nil || processError != nil || ctx.Err() != nil
+
+	// The cancellation kills the process, so only a result that arrived before
+	// shows that the turn completed.
+	finished := readError == nil && turn.result.Seen && !turn.result.Failed
+	if ctx.Err() != nil && !finished {
+		if req.Cancel.Err() != nil {
+			// The sender canceled the request.
+			if s.role == worker.Writing && (s.resume || turn.startedModel) {
+				s.markPrompted()
+				s.retired = false
+			}
+			return turn.text.String(), nil, nil
+		}
+
+		return turn.text.String(), nil, worker.MarkInterruptedBy(s.context, req.Cancel, ctx.Err())
+	}
+	if finished && ctx.Err() != nil {
+		processError = nil
+	}
+
+	if readError != nil {
+		return turn.text.String(), nil, readError
+	}
+
+	if err := turn.outcome(processError); err != nil {
+		s.retired = true
+		return turn.text.String(), &turn, err
+	}
+
+	s.markPrompted()
+	return turn.result.Text, &turn, nil
+}
+
+var errLoginNotRenewed = errors.New("Claude Code authentication failed (API status 401), and renewing the login " +
+	"outside the worker sandbox did not help; " + loginRemedy + " or check the configured credentials")
+
+func newSessionID() string {
+	var id [16]byte
+	rand.Read(id[:])
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+}
+
+func (s *Session) markPrompted() {
+	s.history = ""
+	s.instructions = ""
+	s.instructionsNote = ""
+	s.resume = true
+}
+
+func (s *Session) command(ctx context.Context) *exec.Cmd {
+	flag := "--session-id"
+	if s.resume {
+		flag = "--resume"
+	}
+
+	arguments := []string{"--print", "--restricted", "--safe-mode", "--strict-mcp-config", "--disallowedTools", "mcp__*"}
+	if s.role == worker.Writing {
+		arguments = append(arguments, "--tools", strings.Join(writingTools, ","),
+			"--permission-mode", writingPermissionMode, "--permission-prompt-tool", "stdio",
+			"--input-format", "stream-json", "--disable-slash-commands")
+	} else {
+		arguments = append(arguments, "--tools", strings.Join(readOnlyTools, ","),
+			"--permission-mode", "plan", "--permission-prompts", "none")
+	}
+
+	arguments = append(arguments, "--no-chrome", "--output-format", "stream-json", "--verbose",
+		"--include-partial-messages", "--append-system-prompt", s.charter, "--settings", s.launch.settings, flag, s.id)
+	return s.launch.command(ctx, arguments...)
+}
+
+const streamRecordLimit = 16 << 20
+
+func (s *Session) readTurn(scanner *bufio.Scanner, turn *turnUpdates) error {
+	scanner.Buffer(make([]byte, 64<<10), streamRecordLimit)
+
+	initialized := false
+	for scanner.Scan() {
+		var event streamEvent
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			return errors.New("Claude Code returned an invalid stream event")
+		}
+
+		if event.Type == "system" && event.Subtype == "init" {
+			tools := slices.Clone(event.Tools)
+			slices.Sort(tools)
+			if event.SessionID != s.id || event.PermissionMode != "plan" || !slices.Equal(tools, readOnlyTools) || len(event.MCPServers) != 0 {
+				return errors.New("Claude Code did not confirm the read-only tool restrictions")
+			}
+
+			initialized = true
+			if s.ObserveModel != nil && event.Model != "" {
+				s.ObserveModel(event.Model)
+			}
+		}
+
+		if initialized && event.SessionID == s.id {
+			turn.observe(event)
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read Claude Code stream: %w", err)
+	}
+
+	return nil
+}

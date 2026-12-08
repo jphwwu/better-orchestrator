@@ -1,0 +1,90 @@
+package opencode
+
+import (
+	"context"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+)
+
+// The retry notices and the final error below are the messages OpenCode
+// 2.4.1 sent when a scripted provider reset every connection.
+const (
+	retryNotice      = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"session_info_update","_meta":{"opencode/retry":{"attempt":2,"nextRetryAt":"2026-11-30T17:37:53.354Z","error":{"type":"provider.transport","message":"ECONNRESET: The socket connection was closed unexpectedly. For more information, pass ` + "`verbose: true`" + ` in the second argument to fetch()"}}}}}}`
+	retryCleared     = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"session_info_update","_meta":{"opencode/retry":null}}}}`
+	transportFailure = `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Internal error: ECONNRESET: The socket connection was closed unexpectedly.","data":{"service":"session","errorName":"provider.transport"}}}`
+	replyChunk       = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Back online."}}}}`
+	endTurn          = `{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}`
+)
+
+// runScriptedPrompt answers the session's prompt with the given ACP lines and
+// returns the reply, the error and every activity the worker showed.
+func runScriptedPrompt(t *testing.T, configure func(*Session), lines ...string) (reply string, activities []string, err error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+
+	script := "IFS= read -r prompt\n"
+	for _, line := range lines {
+		script += "printf '%s\\n' '" + strings.ReplaceAll(line, "'", `'\''`) + "'\n"
+	}
+	script += "IFS= read -r rest\n"
+	session, startErr := startProcess(ctx, exec.CommandContext(ctx, "/bin/sh", "-c", script), t.TempDir())
+	if startErr != nil {
+		t.Fatal(startErr)
+	}
+	t.Cleanup(session.Close)
+	session.sessionID = "session-1"
+	if configure != nil {
+		configure(session)
+	}
+
+	observeTool := func(update runtime.ToolUpdate) {
+		if update.Activity != "" {
+			activities = append(activities, update.Activity)
+		}
+	}
+	reply, err = session.Run(ctx, "Review the README.", observeTool, func(string) {})
+	return reply, activities, err
+}
+
+func TestOpenCodeShowsItsReconnectAttemptsAndNamesTheLostConnection(t *testing.T) {
+	_, activities, err := runScriptedPrompt(t, nil, retryNotice, retryCleared, transportFailure)
+
+	if len(activities) != 1 || activities[0] != "Reconnecting to the model provider (attempt 2)" {
+		t.Fatalf("activities = %q", activities)
+	}
+	if err == nil || !strings.Contains(err.Error(), "OpenCode lost the connection to the model provider after its retries") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// thoughtChunk is a model event that changes nothing the worker shows: OpenCode
+// streams the model's reasoning as agent_thought_chunk.
+const thoughtChunk = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Thinking about the README."}}}}`
+
+func TestOpenCodeReportsEveryMessageAsARuntimeEvent(t *testing.T) {
+	var events int
+	runScriptedPrompt(t, func(s *Session) { s.ObserveEvent = func() { events++ } },
+		thoughtChunk, replyChunk, endTurn)
+
+	// The reasoning chunk, the reply chunk and the prompt's answer.
+	if events != 3 {
+		t.Fatalf("runtime events = %d, want 3", events)
+	}
+}
+
+func TestOpenCodeWorkerReturnsToWorkingWhenTheProviderAnswersAgain(t *testing.T) {
+	reply, activities, err := runScriptedPrompt(t, nil, retryNotice, retryCleared, replyChunk, endTurn)
+
+	if err != nil || reply != "Back online." {
+		t.Fatalf("reply = %q, err = %v", reply, err)
+	}
+	want := []string{"Reconnecting to the model provider (attempt 2)", "working"}
+	if strings.Join(activities, "|") != strings.Join(want, "|") {
+		t.Fatalf("activities = %q, want %q", activities, want)
+	}
+}

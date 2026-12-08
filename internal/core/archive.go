@@ -1,0 +1,60 @@
+package core
+
+import (
+	"errors"
+	"fmt"
+)
+
+type ArchivedConversation struct {
+	Worker   Worker
+	Requests map[string]Request
+}
+
+// ReadArchive reads closed conversations without starting a session or writing its history.
+// Unreadable records are reported alongside the conversations that could be loaded.
+func ReadArchive(stateDir string) ([]ArchivedConversation, error) {
+	history := Service{stateDir: stateDir, requests: make(map[string]*requestRun), submissions: make(map[string]*requestRun)}
+	historyErrors := []error{history.readHistory()}
+
+	var conversations []ArchivedConversation
+	for _, run := range history.workers {
+		if !run.worker.Closed {
+			continue
+		}
+
+		conversation, err := history.archiveConversation(run)
+		if err != nil {
+			historyErrors = append(historyErrors, fmt.Errorf("worker %s: %w", run.worker.ID, err))
+		}
+		if conversation.Worker.ID != "" {
+			conversations = append(conversations, conversation)
+		}
+	}
+
+	return conversations, errors.Join(historyErrors...)
+}
+
+func (s *Service) archiveConversation(run *workerRun) (ArchivedConversation, error) {
+	worker := run.worker.snapshot()
+	if err := s.validateWorkerHistory(&worker); err != nil {
+		return ArchivedConversation{}, err
+	}
+
+	requests := make(map[string]Request, len(worker.RequestIDs))
+	for _, id := range worker.RequestIDs {
+		request := &s.requests[id].request
+		if _, err := recoverOutcome(request); err != nil {
+			return ArchivedConversation{}, err
+		}
+		requests[id] = s.resultLocked(*request)
+	}
+
+	removed, err := s.readWorktreeRemoval(worker)
+	worker.WorktreeRemoved = worker.WorktreeRemoved || removed
+	worker.Status, worker.LatestActivity = "closed", ""
+	if worker.WorktreeRemoved {
+		worker.LatestActivity = "Worktree removed"
+	}
+
+	return ArchivedConversation{Worker: worker, Requests: requests}, err
+}

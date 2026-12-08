@@ -1,0 +1,112 @@
+package main
+
+import (
+	"context"
+	"reflect"
+	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+)
+
+func TestCLIWorkerProfileStartAndPreview(t *testing.T) {
+	starter := &profileTestStarter{}
+	args := []string{"--profile", "implementer", "--model", "gpt-6.2-sol", "--effort", "medium", "--ask-approvals"}
+	if err := runStart(t.Context(), starter, append([]string{"--preview"}, args...)); err != nil {
+		t.Fatal(err)
+	}
+	preview := starter.preview
+	if preview.Profile != "implementer" || preview.Role != "" || preview.Runtime != "" ||
+		preview.Model != "gpt-6.2-sol" || preview.Effort == nil || *preview.Effort != "medium" || !preview.AskApprovals {
+		t.Fatalf("preview options = %+v", preview)
+	}
+	if starter.start.Profile != "" {
+		t.Fatal("preview called start")
+	}
+
+	args = append(args, "--repo", t.TempDir(), "--task", "Review the change.", "--role", "read-only")
+	if err := runStart(t.Context(), starter, args); err != nil {
+		t.Fatal(err)
+	}
+	start := starter.start
+	if start.Profile != preview.Profile || start.Model != preview.Model || start.Effort == nil ||
+		*start.Effort != *preview.Effort || start.Role != "read-only" || !start.AskApprovals {
+		t.Fatalf("start options = %+v", start)
+	}
+}
+
+func TestCLIStartParsesRunLabel(t *testing.T) {
+	starter := &profileTestStarter{}
+	args := []string{"--repo", t.TempDir(), "--task", "Review the checkout.", "--run", "Release audit"}
+	if err := runStart(t.Context(), starter, args); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := starter.start.RunLabel; got != "Release audit" {
+		t.Fatalf("start run label = %q, want Release audit", got)
+	}
+}
+
+type profileTestStarter struct {
+	start   core.StartInput
+	preview core.WorkerStartOptions
+}
+
+func TestCLIReviewerStartOptions(t *testing.T) {
+	starter := &profileTestStarter{}
+	args := []string{"--repo", t.TempDir(), "--task", "Implement", "--role", "writing",
+		"--reviewer-runtime", "opencode", "--reviewer-model", "local/test", "--reviewer-effort", "high", "--correction-rounds", "2"}
+	want := core.ReviewerOptions{CorrectionRounds: 2, Runtime: core.RuntimeOpenCode, Model: "local/test", Effort: "high"}
+	if err := runStart(t.Context(), starter, args); err != nil || !reflect.DeepEqual(starter.start.Reviewer, want) {
+		t.Fatalf("reviewer options = %+v, %v", starter.start.Reviewer, err)
+	}
+	if err := runStart(t.Context(), starter, append(args, "--preview")); err != nil || !reflect.DeepEqual(starter.preview.Reviewer, want) {
+		t.Fatalf("reviewer preview = %+v, %v", starter.preview.Reviewer, err)
+	}
+}
+
+func TestCLICorrectionRoundsRequirePositiveInteger(t *testing.T) {
+	for _, limit := range []string{"0", "-1", "1.5", "unlimited"} {
+		if err := runStart(t.Context(), &profileTestStarter{}, []string{"--correction-rounds", limit}); err == nil {
+			t.Errorf("accepted limit %s", limit)
+		}
+	}
+}
+
+func (s *profileTestStarter) Start(_ context.Context, input core.StartInput) (core.Receipt, error) {
+	s.start = input
+	return core.Receipt{}, nil
+}
+
+func (s *profileTestStarter) PreviewWorkerStart(_ context.Context, input core.WorkerStartOptions) (core.WorkerStartPreview, error) {
+	s.preview = input
+	return core.WorkerStartPreview{}, nil
+}
+
+func TestCLIStartAcceptsReviewPanel(t *testing.T) {
+	starter := &profileTestStarter{}
+	if err := runStart(t.Context(), starter, []string{"--role", "writing", "--reviewer", "codex,model=first,effort=high,focus=tests", "--reviewer", "claude-code", "--correction-rounds", "2"}); err != nil {
+		t.Fatal(err)
+	}
+	want := core.ReviewerOptions{CorrectionRounds: 2, Reviewers: []core.ReviewerSpec{
+		{Runtime: core.RuntimeCodex, Model: "first", Effort: "high", Focus: "tests"}, {Runtime: core.RuntimeClaudeCode},
+	}}
+	if !reflect.DeepEqual(starter.start.Reviewer, want) {
+		t.Fatalf("panel options = %+v, want %+v", starter.start.Reviewer, want)
+	}
+}
+
+func TestCLIVerifierOptions(t *testing.T) {
+	starter := &profileTestStarter{}
+	if err := runStart(t.Context(), starter, []string{"--role", "writing", "--reviewer", "claude-code", "--verify-findings", "--verifier", "codex,model=judge,effort=high"}); err != nil {
+		t.Fatal(err)
+	}
+	options := starter.start.Reviewer
+	if !options.VerifyFindings || options.Verifier == nil || *options.Verifier != (core.VerifierSpec{Runtime: core.RuntimeCodex, Model: "judge", Effort: "high"}) {
+		t.Fatalf("unexpected verifier settings: %+v", options)
+	}
+	for _, invalid := range [][]string{{"--verifier", ""}, {"--verifier", "codex,focus=tests"}, {"--verifier", "codex", "--verifier", "codex"}} {
+		if err := runStart(t.Context(), starter, invalid); err == nil {
+			t.Errorf("accepted %v", invalid)
+		}
+	}
+}

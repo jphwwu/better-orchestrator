@@ -1,0 +1,313 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/jphwwu/better-orchestrator/internal/tui"
+)
+
+const psUsage = "ps [--repo PATH]"
+
+const (
+	// psWidth is the width the worker table fits.
+	psWidth = 100
+	// psGap is the space between two columns.
+	psGap = 2
+	// shortIDCells is the length of the short worker ID.
+	shortIDCells = 8
+	// snapshotTimeout bounds reading one session's snapshot.
+	snapshotTimeout = 2 * time.Second
+)
+
+// workerRow is one worker's cells in the worker table.
+type workerRow struct {
+	id, name, runtime, model, repository, state, elapsed, needs string
+	color                                                       lipgloss.TerminalColor
+}
+
+// runPS prints one line per worker of the shared service and of every running
+// session. It reads the sessions' TUI sockets and nothing else: it starts no
+// service, sends no request but the snapshot, and prints no conversation, owner
+// or session ID, so it gives a coordinating agent no way to address another
+// session's workers.
+func runPS(ctx context.Context, args []string, out io.Writer, now func() time.Time) error {
+	flags := flag.NewFlagSet("ps", flag.ContinueOnError)
+	repository := flags.String("repo", os.Getenv("BETTER_ORCHESTRATOR_REPO"), "show only the workers of this Git repository")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("usage: better-orchestrator " + psUsage)
+	}
+
+	var scope *local.RepositoryScope
+	if *repository != "" {
+		resolved, err := local.ResolveRepositoryScope(*repository)
+		if err != nil {
+			return fmt.Errorf("--repo %s: not a Git repository: %w", *repository, err)
+		}
+		scope = &resolved
+	}
+
+	rows, running, hidden, err := workerRows(ctx, scope, now())
+	if err != nil {
+		return err
+	}
+	switch {
+	case !running:
+		fmt.Fprintln(out, "No Better Orchestrator service is running.")
+		return nil
+	case len(rows) == 0 && scope != nil:
+		fmt.Fprintln(out, "No workers in this repository.")
+	case len(rows) == 0:
+		fmt.Fprintln(out, "No workers are running.")
+	default:
+		renderWorkerTable(out, rows, isTerminal(out))
+	}
+	if hidden > 0 {
+		noun := "workers"
+		if hidden == 1 {
+			noun = "worker"
+		}
+		fmt.Fprintf(out, "%d idle %s of earlier runs hidden; ps without --repo lists them\n", hidden, noun)
+	}
+
+	return nil
+}
+
+// workerRows reads every running session's snapshot and returns one row per
+// worker the view shows, whether a service answered at all, and how many idle
+// workers of earlier runs the scope left out.
+func workerRows(ctx context.Context, scope *local.RepositoryScope, now time.Time) ([]workerRow, bool, int, error) {
+	sessions, err := local.Sessions()
+	if err != nil {
+		return nil, false, 0, err
+	}
+
+	var rows []workerRow
+	running, hidden := false, 0
+	for _, session := range sessions {
+		snapshot, err := sessionSnapshot(ctx, session)
+		if err != nil {
+			// A listed service may have stopped without removing its socket.
+			continue
+		}
+		running = true
+
+		workers, leftOut := tui.ScopedWorkers(snapshot, scope, now)
+		hidden += leftOut
+		for _, worker := range workers {
+			rows = append(rows, workerRowFor(snapshot, worker, now))
+		}
+	}
+
+	return rows, running, hidden, nil
+}
+
+// sessionSnapshot reads one session's snapshot through its TUI socket.
+func sessionSnapshot(ctx context.Context, session local.SessionInfo) (core.Snapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, snapshotTimeout)
+	defer cancel()
+
+	return local.UserClientFor(session).Snapshot(ctx)
+}
+
+// workerRowFor is the row of one worker of a session's snapshot.
+func workerRowFor(data core.Snapshot, worker core.Worker, now time.Time) workerRow {
+	summary := tui.SummarizeWorker(data, worker, now)
+	repository := ""
+	if worker.Repository != "" {
+		repository = tui.OneLine(filepath.Base(worker.Repository))
+	}
+
+	return workerRow{
+		id:         orDash(shortWorkerID(worker.ID)),
+		name:       tui.OneLine(worker.DisplayName()),
+		runtime:    summary.Runtime,
+		model:      modelCell(summary.Model),
+		repository: orDash(repository),
+		state:      summary.Glyph + " " + summary.Word,
+		elapsed:    orDash(summary.Elapsed),
+		needs:      orDash(summary.Needs),
+		color:      summary.Color,
+	}
+}
+
+// shortWorkerID is the worker ID without its "worker_" prefix, cut to its
+// first shortIDCells characters. The table never cuts it further; `list`
+// prints the whole ID.
+func shortWorkerID(id string) string {
+	runes := []rune(strings.TrimPrefix(id, "worker_"))
+	return string(runes[:min(len(runes), shortIDCells)])
+}
+
+// modelCell is the worker's model, or the word for the runtime's default.
+func modelCell(model string) string {
+	if model = tui.OneLine(model); model == "" {
+		return "default"
+	}
+
+	return model
+}
+
+// orDash is the text of a cell that has nothing to show.
+func orDash(text string) string {
+	if text == "" {
+		return "—"
+	}
+
+	return text
+}
+
+// isTerminal reports whether out is a terminal, the only case that gets colors.
+func isTerminal(out io.Writer) bool {
+	file, ok := out.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := file.Stat()
+
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// psColumn is one column of the worker table. Its cells are plain text that
+// the column cuts to its width.
+type psColumn struct {
+	title string
+	// least is the narrowest the column gets before it stops giving room.
+	least int
+	// yields orders the columns that give up room when the table is too wide,
+	// lowest first; zero never shrinks.
+	yields int
+	// colored marks the columns that take the color of the worker's state.
+	colored bool
+	cells   []string
+	width   int
+}
+
+func (c psColumn) natural() int {
+	width := lipgloss.Width(c.title)
+	for _, cell := range c.cells {
+		width = max(width, lipgloss.Width(cell))
+	}
+
+	return width
+}
+
+// psColumns are the columns of the table, in the order they show: the short
+// worker ID, the name, the runtime and the model, the repository, the state
+// with its glyph, how long the active request has run, and what waits for the
+// user.
+func psColumns(rows []workerRow) []psColumn {
+	column := func(title string, least, yields int, colored bool, cell func(workerRow) string) psColumn {
+		c := psColumn{title: title, least: least, yields: yields, colored: colored}
+		for _, row := range rows {
+			c.cells = append(c.cells, cell(row))
+		}
+
+		return c
+	}
+
+	return []psColumn{
+		column("ID", shortIDCells, 0, false, func(row workerRow) string { return row.id }),
+		column("NAME", 8, 1, false, func(row workerRow) string { return row.name }),
+		column("RUNTIME", 4, 4, false, func(row workerRow) string { return row.runtime }),
+		column("MODEL", 10, 3, false, func(row workerRow) string { return row.model }),
+		column("REPOSITORY", 10, 2, false, func(row workerRow) string { return row.repository }),
+		column("STATE", 7, 5, true, func(row workerRow) string { return row.state }),
+		column("TIME", 7, 0, false, func(row workerRow) string { return row.elapsed }),
+		column("NEEDS", 4, 6, true, func(row workerRow) string { return row.needs }),
+	}
+}
+
+// fitPSColumns sizes the columns to their content within psWidth. The columns
+// that yield give up room in order, down to their least width: the name first,
+// then the repository, the model, the runtime, the state and the marker. The
+// ID and the time never shrink, and the least widths leave room to spare, so a
+// name is always cut before an ID is and the table always fits.
+func fitPSColumns(columns []psColumn) []psColumn {
+	columns = slices.Clone(columns)
+	for index := range columns {
+		columns[index].width = columns[index].natural()
+	}
+
+	total := func() int {
+		sum := 0
+		for index, c := range columns {
+			if index > 0 {
+				sum += psGap
+			}
+			sum += c.width
+		}
+
+		return sum
+	}
+
+	order := make([]int, 0, len(columns))
+	for index, c := range columns {
+		if c.yields > 0 {
+			order = append(order, index)
+		}
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return columns[a].yields - columns[b].yields })
+
+	for _, index := range order {
+		if excess := total() - psWidth; excess > 0 {
+			columns[index].width = max(columns[index].least, columns[index].width-excess)
+		}
+	}
+
+	return columns
+}
+
+// renderWorkerTable writes the workers as a table of aligned columns that fit
+// psWidth: the headings and one line per worker. Only a colored table styles
+// the state and the marker, in the color of the worker's state.
+func renderWorkerTable(out io.Writer, rows []workerRow, colored bool) {
+	columns := fitPSColumns(psColumns(rows))
+	gap := strings.Repeat(" ", psGap)
+	last := len(columns) - 1
+
+	headings := make([]string, len(columns))
+	for index, c := range columns {
+		headings[index] = fitCell(c.title, c.width, index != last)
+	}
+	fmt.Fprintln(out, strings.Join(headings, gap))
+
+	for rowIndex, row := range rows {
+		style := lipgloss.NewStyle().Foreground(row.color)
+		cells := make([]string, len(columns))
+		for index, c := range columns {
+			cell := fitCell(c.cells[rowIndex], c.width, index != last)
+			if colored && c.colored {
+				cell = style.Render(cell)
+			}
+			cells[index] = cell
+		}
+		fmt.Fprintln(out, strings.Join(cells, gap))
+	}
+}
+
+// fitCell cuts text to width cells. Only a cell with a neighbor behind it is
+// padded to the full width, so a line ends with its last cell.
+func fitCell(text string, width int, pad bool) string {
+	text = ansi.Truncate(text, width, "…")
+	if gap := width - lipgloss.Width(text); pad && gap > 0 {
+		text += strings.Repeat(" ", gap)
+	}
+
+	return text
+}

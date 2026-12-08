@@ -1,0 +1,250 @@
+package tui
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/jphwwu/better-orchestrator/internal/core"
+)
+
+type worktreeReview struct {
+	workerID string
+	data     core.WorktreeChanges
+	err      error
+	offset   int
+	load     *worktreeChangesLoad
+	github   githubPRReview
+}
+
+type worktreeChangesLoad struct {
+	workerID string
+}
+
+type worktreeChangesMessage struct {
+	load *worktreeChangesLoad
+	data core.WorktreeChanges
+	err  error
+}
+
+func (m *model) openWorktreeChanges() tea.Cmd {
+	if len(m.data.Workers) == 0 {
+		return nil
+	}
+
+	worker := m.data.Workers[m.selected]
+	m.detail = nil
+	m.changes = &worktreeReview{workerID: worker.ID,
+		github: githubPRReview{selection: m.githubPRSelections[worker.ID]}}
+	return tea.Batch(m.loadWorktreeChanges(), m.loadGitHubPR(false))
+}
+
+func (m *model) loadWorktreeChanges() tea.Cmd {
+	if m.client == nil {
+		return nil
+	}
+
+	load := &worktreeChangesLoad{workerID: m.changes.workerID}
+	m.changes.load, m.changes.err = load, nil
+	client, parent := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+		defer cancel()
+
+		data, err := client.WorktreeChanges(ctx, load.workerID)
+		return worktreeChangesMessage{load: load, data: data, err: err}
+	}
+}
+
+func (m model) worktreeChangesKey(key string, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.changes.github.input != nil {
+		return m.githubPRKey(msg)
+	}
+
+	switch key {
+	case "r", "R":
+		m.changes.offset = 0
+		return m, tea.Batch(m.loadWorktreeChanges(), m.loadGitHubPR(true))
+	case "p", "P":
+		m.editGitHubPRSelection()
+		return m, nil
+	}
+
+	actions := map[string]string{
+		"ctrl+c": "quit", "esc": "close-changes", "f10": "close-changes",
+		"pgup": "pgup", "pgdown": "pgdown", "up": "up", "down": "down",
+		"tab": "next-session", "shift+tab": "previous-session", "enter": "test-source", "ctrl+g": "fold",
+	}
+	return m.trigger(actions[key])
+}
+
+func (m model) worktreeChangesButtons(quit button) []button {
+	buttons := []button{
+		{key: "Esc", label: "back", action: "close-changes", compact: m.isNarrow()},
+		m.closeWorkerButton(),
+		m.cancelButton(),
+	}
+	if m.latestTestRun() != nil {
+		buttons = append(buttons, button{key: "Enter", label: "test source", action: "test-source", compact: m.isNarrow()})
+	}
+
+	return append(buttons, button{key: m.keys.ctrlPair("U", "D"), label: "scroll", action: "pgdown", compact: m.isNarrow()}, quit)
+}
+
+func (m *model) scrollPane(direction int) {
+	if m.changes == nil && m.detailOpen() {
+		m.scrollDetail(direction * m.historyHeight())
+		return
+	}
+	if m.changes == nil {
+		m.scrollHistory(direction)
+		return
+	}
+
+	m.scrollWorktreeChanges(direction * m.worktreeChangesHeight())
+}
+
+func (m *model) scrollWorktreeChanges(delta int) {
+	area := m.geometry().history
+	lines := m.worktreeChangesLines(max(1, area.w-4))
+	maxStart := max(0, len(lines)-m.worktreeChangesHeight())
+	m.changes.offset = min(maxStart, max(0, m.changes.offset+delta))
+}
+
+func (m model) worktreeChangesHeight() int {
+	return max(1, m.geometry().history.h-2)
+}
+
+func (m model) visibleWorktreeChanges(area rect) []string {
+	s := m.theme()
+	width := max(1, area.w-4)
+	lines := m.worktreeChangesLines(width)
+	height := m.worktreeChangesHeight()
+	start := min(m.changes.offset, max(0, len(lines)-height))
+	end := min(len(lines), start+height)
+	visible := lines[start:end]
+
+	if start > 0 {
+		visible[0] = fit(visible[0], max(0, width-2)) + s.muted.Render(" ↑")
+	}
+	if end < len(lines) {
+		visible[len(visible)-1] = fit(visible[len(visible)-1], max(0, width-2)) + s.muted.Render(" ↓")
+	}
+	return visible
+}
+
+func (m model) worktreeChangesLines(width int) []string {
+	pane, s := m.changes, m.theme()
+	data := pane.data
+	lines := []string{"R refresh changes, evidence and GitHub"}
+
+	if data.Path != "" {
+		lines = append(lines, "Worktree "+strconv.QuoteToGraphic(data.Path), "Branch "+clean(data.Branch), "Base commit "+clean(data.BaseCommit))
+		if data.CurrentBranch != "" && data.CurrentBranch != data.Branch {
+			lines = append(lines, "Current branch "+clean(data.CurrentBranch))
+		}
+	}
+
+	revision := data.Revision
+	if pane.load != nil || pane.err != nil || data.Unavailable != "" {
+		revision = core.RequestRevision{Unavailable: true}
+	}
+	test := m.latestTestRun()
+	if test != nil {
+		test.Match = test.MatchRevision(revision)
+	}
+	lines = append(lines, testRunLines(test)...)
+	lines = append(lines, "")
+	worker := m.data.Workers[m.selected]
+	for _, line := range m.worktreeReviewLines(worker, revision) {
+		lines = append(lines, clean(line))
+	}
+	lines = append(lines, m.githubPRLines(width)...)
+
+	switch {
+	case pane.load != nil:
+		lines = append(lines, "Inspecting worktree…")
+	case pane.err != nil:
+		lines = append(lines, clean(pane.err.Error()))
+	case data.Unavailable != "":
+		lines = append(lines, clean(data.Unavailable))
+	default:
+		lines = append(lines, "")
+		for _, section := range worktreeChangeSections(data) {
+			label := section.label
+			switch {
+			case len(section.changes.Files) == 0:
+				lines = append(lines, label+" · none")
+			default:
+				lines = append(lines, label)
+				for _, file := range section.changes.Files {
+					lines = append(lines, "  "+strconv.QuoteToGraphic(file))
+				}
+			}
+		}
+	}
+
+	wrapped := strings.Split(ansi.Hardwrap(strings.Join(lines, "\n"), width, true), "\n")
+	if pane.load == nil && pane.err == nil && data.Unavailable == "" {
+		for _, section := range worktreeChangeSections(data) {
+			if section.changes.Patch == "" {
+				continue
+			}
+
+			wrapped = append(wrapped, "", s.bold.Render(section.label+" diff"))
+			wrapped = append(wrapped, wrapStyled(clean(strings.TrimSuffix(section.changes.Patch, "\n")), width, s.code)...)
+			if section.changes.Truncated {
+				wrapped = append(wrapped, wrapStyled("Diff exceeds the preview limit", width, s.muted)...)
+			}
+		}
+	}
+
+	return wrapped
+}
+
+func (m model) worktreeReviewLines(worker core.Worker, revision core.RequestRevision) []string {
+	if len(worker.RequestIDs) == 0 {
+		return nil
+	}
+
+	latest := m.data.Requests[worker.RequestIDs[len(worker.RequestIDs)-1]]
+	reviewed := core.LatestReviewedRequest(worker.RequestIDs, func(id string) core.Request { return m.data.Requests[id] })
+	latestReviewShown := false
+	var lines []string
+	if loop := m.correctionLoopFor(latest); loop != nil {
+		lines = correctionLines(loop, func(round core.CorrectionRound) []string {
+			review := correctionRoundPanel(m.data.Requests[round.WriterRequestID], round)
+			if review == nil {
+				return nil
+			}
+
+			latestReviewShown = latestReviewShown || review == reviewed.Review
+			return append(m.reviewPanelLines(review), evidenceMatchLine(review.MatchRevision(revision), "Review"), "")
+		})
+		lines = append(lines, "")
+	}
+
+	if reviewed.Review != nil && !latestReviewShown {
+		lines = append(lines, m.reviewPanelLines(reviewed.Review)...)
+		lines = append(lines, evidenceMatchLine(reviewed.Review.MatchRevision(revision), "Review"), "")
+	}
+
+	return lines
+}
+
+type worktreeChangeSection struct {
+	label   string
+	changes core.ChangeSet
+}
+
+func worktreeChangeSections(data core.WorktreeChanges) []worktreeChangeSection {
+	return []worktreeChangeSection{
+		{"Committed", data.Committed},
+		{"Staged", data.Staged},
+		{"Unstaged", data.Unstaged},
+		{"Untracked", core.ChangeSet{Files: data.Untracked}},
+	}
+}

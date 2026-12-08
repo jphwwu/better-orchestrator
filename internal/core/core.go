@@ -1,0 +1,1125 @@
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/claudecode"
+	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/githubpr"
+	"github.com/jphwwu/better-orchestrator/internal/opencode"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// newBackends builds a service's backends before it restores its history.
+// Tests replace it to keep restore-time work away from installed runtimes.
+var newBackends = defaultBackends
+
+func defaultBackends(s *Service) *worker.Registry {
+	backends := worker.NewRegistry()
+	backends.Register(worker.Codex, &codex.Backend{Binary: s.binary, ObservePlanLimits: s.recordPlanLimits})
+	backends.Register(worker.OpenCode, opencode.Backend{})
+	backends.Register(worker.ClaudeCode, claudecode.Backend{ObservePlanLimits: s.recordClaudePlanLimits})
+	return backends
+}
+
+type StartInput struct {
+	Profile      string  `json:"profile,omitempty" jsonschema:"User-local worker profile name to supply defaults"`
+	Name         string  `json:"name,omitempty" jsonschema:"Display name for the worker (default: repository directory name)"`
+	Kind         string  `json:"kind,omitempty" jsonschema:"Descriptive worker kind such as implementer, researcher, or reviewer"`
+	RunLabel     string  `json:"run_label,omitempty" jsonschema:"Optional label shared by workers on the same run"`
+	Repository   string  `json:"repository" jsonschema:"Path to the Git repository"`
+	Task         string  `json:"task" jsonschema:"Task for the worker"`
+	Runtime      Runtime `json:"runtime,omitempty" jsonschema:"Worker runtime: codex (default), opencode or claude-code"`
+	Model        string  `json:"model,omitempty" jsonschema:"Exact Codex model name or OpenCode provider/model (defaults to the selected runtime configuration)"`
+	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort: low, medium, high, xhigh, max, or ultra (defaults to the Codex configuration)"`
+	Role         string  `json:"role,omitempty" jsonschema:"Worker role: read-only (default) or writing (dedicated Git worktree)"`
+	AskApprovals bool    `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals (default: false)"`
+	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
+
+	WorkerOwner WorkerOwner `json:"-"`
+
+	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Independent read-only review and optional correction rounds for this writing request"`
+}
+
+type SubmitInput struct {
+	WorkerID     string  `json:"worker_id" jsonschema:"ID of the worker receiving the request"`
+	Task         string  `json:"task" jsonschema:"Task or follow-up for the worker"`
+	Model        *string `json:"model,omitempty" jsonschema:"Codex model to apply when this request starts; other runtimes accept only the worker's own model"`
+	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort supported by the selected model; other runtimes accept only the worker's own effort"`
+	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
+
+	WorkerOwner WorkerOwner `json:"-"`
+
+	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Independent read-only review and optional correction rounds for this writing request"`
+}
+
+type Sender string
+
+const (
+	Coordinator  Sender = "coordinating agent"
+	User         Sender = "user"
+	ServiceActor Sender = "service"
+)
+
+type Receipt struct {
+	WorkerID  string  `json:"worker_id"`
+	RequestID string  `json:"request_id"`
+	Runtime   Runtime `json:"runtime"`
+}
+
+type Request struct {
+	Approvals []Approval `json:"approvals,omitempty"`
+	Questions []Question `json:"questions,omitempty"`
+	Receipt
+	Task       string          `json:"task"`
+	Sender     Sender          `json:"sender"`
+	Sequence   int             `json:"sequence"`
+	Status     string          `json:"status"`
+	Revision   RequestRevision `json:"revision,omitzero"`
+	StartedAt  time.Time       `json:"started_at,omitzero"`
+	FinishedAt time.Time       `json:"finished_at,omitzero"`
+	ResultRead bool            `json:"result_read,omitempty"`
+	Reply      string          `json:"reply,omitempty"`
+	Error      string          `json:"error,omitempty"`
+	ToolGroups []ToolGroup     `json:"tool_groups,omitempty"`
+
+	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
+	Reviewer         ReviewerOptions `json:"reviewer,omitzero"`
+	Review           *Review         `json:"review,omitempty"`
+	ReviewHistory    []Review        `json:"review_history,omitempty"`
+	Correction       *CorrectionLoop `json:"correction,omitempty"`
+	CorrectionRootID string          `json:"correction_root_id,omitempty"`
+
+	submission *submission
+	delivered  bool
+	// The first time the service verified this request and its worker were finished.
+	finishedSince time.Time
+}
+
+type RequestStatus struct {
+	Request
+	Profile        string             `json:"profile,omitempty"`
+	Role           string             `json:"role"`
+	AskApprovals   bool               `json:"ask_approvals"`
+	Runtime        Runtime            `json:"runtime"`
+	Provider       string             `json:"provider,omitempty"`
+	EffectiveModel string             `json:"effective_model,omitempty"`
+	BillingMode    worker.BillingMode `json:"billing_mode,omitempty"`
+	AccountQuota   *AccountQuota      `json:"account_quota,omitempty"`
+	// ModelSilence is set while the runtime has sent nothing for longer than
+	// the silence threshold, with no command running (docs/connection-loss.md).
+	ModelSilence *ModelSilence `json:"model_silence,omitempty"`
+	WorkerIdentity
+	codex.ModelSettings
+	Worktree        *Worktree    `json:"worktree,omitempty"`
+	WorktreeRemoved bool         `json:"worktree_removed,omitempty"`
+	WorkerClosed    bool         `json:"worker_closed,omitempty"`
+	Usage           *WorkerUsage `json:"usage,omitempty"`
+	// CanRetry reports that the request failed and can run again: the worker
+	// accepts a follow-up with the same task, in its worktree.
+	CanRetry bool `json:"can_retry,omitempty"`
+}
+
+type Worker struct {
+	WorkerIdentity
+	Profile        string             `json:"profile,omitempty"`
+	Runtime        Runtime            `json:"runtime"`
+	Provider       string             `json:"provider,omitempty"`
+	EffectiveModel string             `json:"effective_model,omitempty"`
+	BillingMode    worker.BillingMode `json:"billing_mode,omitempty"`
+	AccountQuota   *AccountQuota      `json:"account_quota,omitempty"`
+	codex.ModelSettings
+	ID              string    `json:"id"`
+	Repository      string    `json:"repository"`
+	Role            string    `json:"role"`
+	AskApprovals    bool      `json:"ask_approvals"`
+	Status          string    `json:"status"`
+	LatestActivity  string    `json:"latest_activity"`
+	LatestRequestID string    `json:"latest_request_id"`
+	RequestIDs      []string  `json:"request_ids,omitempty"`
+	Worktree        *Worktree `json:"worktree,omitempty"`
+	WorktreeRemoved bool      `json:"worktree_removed,omitempty"`
+	Closed          bool      `json:"closed,omitempty"`
+	ClosedBy        Sender    `json:"closed_by,omitempty"`
+	CloseReason     string    `json:"close_reason,omitempty"`
+	ReviewOf        string    `json:"review_of,omitempty"`
+	// StartupFailed marks a worker whose runtime never started. Recovery keeps
+	// its single failed request queryable without resurrecting the worker.
+	StartupFailed  bool `json:"startup_failed,omitempty"`
+	StartupPending bool `json:"startup_pending,omitempty"`
+	// NativeSessionID is the backend-stored session the worker runs on.
+	// Recovery retires the abandoned one when a replacement opens.
+	NativeSessionID       string   `json:"native_session_id,omitempty"`
+	AbandonedSessionIDs   []string `json:"abandoned_session_ids,omitempty"`
+	NativeSessionRevision uint64   `json:"native_session_revision,omitempty"`
+
+	PendingModelSettings *codex.ModelSettings `json:"pending_model_settings,omitempty"`
+	Usage                *WorkerUsage         `json:"usage,omitempty"`
+
+	WorkerOwner
+}
+
+type WorkerList struct {
+	Workers []Worker `json:"workers"`
+}
+
+type Snapshot struct {
+	AutoClosed       []string           `json:"auto_closed,omitempty"`
+	Workers          []Worker           `json:"workers"`
+	Requests         map[string]Request `json:"requests"`
+	PlanLimits       *PlanLimits        `json:"plan_limits,omitempty"`
+	ClaudePlanLimits *ClaudePlanLimits  `json:"claude_plan_limits,omitempty"`
+}
+
+const (
+	readOnly  = "read-only"
+	writing   = "writing"
+	working   = "working"
+	ready     = "ready"
+	queued    = "queued"
+	completed = "completed"
+	failed    = "failed"
+
+	// toolRunning is the status of a tool group whose call has not finished.
+	toolRunning = "running"
+)
+
+var (
+	ErrRequestNotFound = errors.New("request not found")
+	ErrWorkerNotFound  = errors.New("worker not found")
+)
+
+type workerRun struct {
+	worker         Worker
+	active         *requestRun
+	queue          []*requestRun
+	wake           chan struct{}
+	stopped        chan struct{}
+	openCodeAccess worker.Access
+	startupDone    chan struct{}
+	// reopenSession makes the next request open a fresh backend session, so a
+	// changed model takes effect; it also drops a pending resume.
+	reopenSession bool
+	// resumeStoredSession makes the first session a recovered worker opens
+	// after a service restart resume the stored session it owns. Every other
+	// reopen (a cancel, a lost session, a model change) starts fresh.
+	resumeStoredSession bool
+	// missingSince is when the finished-worker monitor first found the
+	// worker's checkout missing in a row of checks; zero while it is present.
+	missingSince time.Time
+}
+
+type requestRun struct {
+	request       Request
+	modelChange   codex.ModelSettings
+	done          chan struct{}
+	cancelContext context.Context
+	cancel        context.CancelFunc
+	progressTimer *time.Timer
+	// grants are the command classes the user allowed for this worker during
+	// this request (Allow for this worker); they end with the request.
+	grants []sandbox.Pattern
+	// trusted is the repository's list of trusted commands from the
+	// worktree's base commit, read when the request started.
+	trusted worker.TrustedCommands
+
+	// Only the original request uses these during a live correction loop.
+	// Recovery keeps its durable links and stops the loop.
+	correctionOwner string
+	reviewedCode    string
+
+	// Retain the original capture until the panel can hand it to its verifier.
+	verificationSnapshot *reviewSnapshot
+
+	// lastEvent is when the runtime last sent anything for this request.
+	// silent is set while the worker shows that the model provider stays
+	// silent; silenceActivity is the text it shows (model_silence.go).
+	lastEvent       time.Time
+	silenceTimer    *time.Timer
+	silent          bool
+	silenceActivity string
+}
+
+type Service struct {
+	context          context.Context
+	binary           string
+	stateDir         string
+	backends         *worker.Registry
+	mu               sync.Mutex
+	workers          []*workerRun
+	failedStarts     map[string]Worker
+	requests         map[string]*requestRun
+	submissions      map[string]*requestRun
+	startingFrom     map[string]int
+	removing         map[string]bool
+	active           sync.WaitGroup
+	pendingApprovals map[string]pendingApproval
+	pendingQuestions map[string]pendingQuestion
+	approvalSequence uint64
+	deliveryChanged  chan struct{}
+	planLimits       *PlanLimits
+	claudePlanLimits *ClaudePlanLimits
+	readPlanLimits   sync.Once
+	cleanupKey       string
+	autoClosed       []string
+
+	notifyAttention   func(WorkerAttention)
+	notifyFinished    func(WorkerFinished)
+	conversationViews map[string]int
+	// attentionWatches are the connected TUIs, oldest first.
+	attentionWatches []*attentionWatch
+	// unclaimedAttention holds, by ID, the events a TUI was asked to notify
+	// while their claim window is open.
+	unclaimedAttention map[string]unclaimedAttention
+
+	providerQuotaPath string
+	// silenceThreshold is how long a runtime can stay quiet before its worker
+	// shows the silence; zero turns that off.
+	silenceThreshold time.Duration
+	reviewTimeout    time.Duration
+	// trustedCommandsFile records the repository lists the user confirmed.
+	trustedCommandsFile string
+
+	workerProfilesDirectory string
+
+	githubClient       githubpr.Client
+	githubObservations map[string]cachedGitHubPR
+}
+
+func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string) (*Service, error) {
+	s := &Service{
+		context: ctx, stateDir: stateDir, binary: codexBinary, providerQuotaPath: providerQuotaPath, cleanupKey: rand.Text(),
+		failedStarts:     make(map[string]Worker),
+		requests:         make(map[string]*requestRun),
+		submissions:      make(map[string]*requestRun),
+		startingFrom:     make(map[string]int),
+		removing:         make(map[string]bool),
+		pendingApprovals: make(map[string]pendingApproval),
+		pendingQuestions: make(map[string]pendingQuestion),
+		silenceThreshold: DefaultSilenceThreshold,
+		reviewTimeout:    15 * time.Minute,
+
+		workerProfilesDirectory: stateDir,
+	}
+	s.backends = newBackends(s)
+	if err := s.restoreHistory(); err != nil {
+		return nil, fmt.Errorf("restore history: %w", err)
+	}
+	if err := s.restoreWorktreeRemovals(); err != nil {
+		return nil, fmt.Errorf("restore worktree removals: %w", err)
+	}
+	s.retryLeftoverCleanup()
+
+	return s, nil
+}
+
+// Start admits a worker request before provisioning its backend so a runtime
+// startup failure stays queryable by request ID and replayable through the
+// submission ID. Pre-admission validation errors return directly: a missing
+// task or repository, invalid launch settings, a repository that is not a
+// Git checkout, or a submission ID that identifies a different submission.
+// Everything after admission — worktree
+// creation and external runtime startup — completes the recorded request
+// with the failure instead.
+func (s *Service) Start(input StartInput) (Receipt, error) {
+	if strings.TrimSpace(input.Task) == "" {
+		return Receipt{}, errors.New("task is required")
+	}
+	if strings.TrimSpace(input.Repository) == "" {
+		return Receipt{}, errors.New("repository is required")
+	}
+	repositoryPath, err := filepath.Abs(input.Repository)
+	if err != nil {
+		return Receipt{}, err
+	}
+
+	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
+		AskApprovals: input.AskApprovals, Reviewer: input.Reviewer,
+		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
+	submission.Model = input.Model
+	if input.Effort != nil {
+		submission.Effort = *input.Effort
+	}
+
+	// Starts without a profile keep the canonical defaults used in old
+	// receipts. Profile starts replay the original arguments even if the
+	// saved profile has since been edited or removed.
+	var launch WorkerStartPreview
+	if input.Profile == "" {
+		launch, err = s.PreviewWorkerStart(input.Options())
+		if err != nil {
+			return Receipt{}, err
+		}
+
+		submission.Role = launch.Role
+		submission.Runtime = launch.Runtime
+	}
+
+	s.mu.Lock()
+	receipt, found, err := s.replayLocked(submission, input.Task, Coordinator)
+	s.mu.Unlock()
+	if found {
+		return receipt, err
+	}
+
+	if input.Profile != "" {
+		launch, err = s.PreviewWorkerStart(input.Options())
+		if err != nil {
+			return Receipt{}, err
+		}
+	}
+
+	repository, err := filepath.EvalSymlinks(repositoryPath)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("resolve repository: %w", err)
+	}
+	if _, err := os.Stat(filepath.Join(repository, ".git")); err != nil {
+		return Receipt{}, fmt.Errorf("%s is not a Git checkout: %w", repository, err)
+	}
+
+	if err := s.validateReviewModel(s.context, input.Reviewer); err != nil {
+		return Receipt{}, err
+	}
+
+	inspectionContext, cancel := context.WithTimeout(s.context, cleanupTimeout)
+	sourceUse, err := lockSourceCheckout(inspectionContext, repository)
+	cancel()
+	if err != nil {
+		return Receipt{}, err
+	}
+
+	run := &workerRun{
+		worker: Worker{
+			ID: "worker_" + rand.Text(), Repository: repository, Role: launch.Role, Profile: launch.Profile,
+			LatestActivity: "Starting " + launch.Runtime.Label(), ModelSettings: launch.ModelSettings, Runtime: launch.Runtime,
+			Status: queued, StartupPending: true,
+			AskApprovals:   launch.AskApprovals,
+			WorkerIdentity: WorkerIdentity{Name: workerName(input.Name), Kind: launch.Kind, RunLabel: workerLabel(input.RunLabel)},
+		},
+		wake:        make(chan struct{}, 1),
+		startupDone: make(chan struct{}),
+	}
+
+	run.worker.WorkerOwner = input.WorkerOwner.normalized()
+
+	s.mu.Lock()
+	if err := s.context.Err(); err != nil {
+		s.mu.Unlock()
+		sourceUse.Close()
+		return Receipt{}, err
+	}
+	if receipt, found, err := s.replayLocked(submission, input.Task, Coordinator); found {
+		s.mu.Unlock()
+		sourceUse.Close()
+		return receipt, err
+	}
+	if s.removing[repository] {
+		s.mu.Unlock()
+		sourceUse.Close()
+		return Receipt{}, errors.New("source checkout is being removed")
+	}
+	request := s.newRequest(run.worker, input.Task, Coordinator, submission)
+	if err := s.recordStartLocked(run, request); err != nil {
+		s.mu.Unlock()
+		sourceUse.Close()
+		return Receipt{}, err
+	}
+
+	receipt = request.request.Receipt
+	go s.startWorker(run, run.worker, request, sourceUse, nil)
+	s.mu.Unlock()
+	return receipt, nil
+}
+
+func (s *Service) recordStartLocked(run *workerRun, request *requestRun) error {
+	run.worker.LatestRequestID = request.request.RequestID
+	run.worker.RequestIDs = []string{request.request.RequestID}
+	if err := s.persist(run.worker, request.request); err != nil {
+		request.cancel()
+		return fmt.Errorf("record accepted start: %w", err)
+	}
+
+	run.active = request
+	run.stopped = make(chan struct{})
+	s.startingFrom[run.worker.Repository]++
+	s.workers = append(s.workers, run)
+	s.indexRequestLocked(request)
+	s.active.Add(1)
+	return nil
+}
+
+// removeWorkerLocked takes a worker out of the addressable worker list.
+func (s *Service) removeWorkerLocked(run *workerRun) {
+	if index := slices.Index(s.workers, run); index >= 0 {
+		s.workers = slices.Delete(s.workers, index, index+1)
+	}
+}
+
+func (s *Service) Submit(input SubmitInput, sender Sender) (Receipt, error) {
+	return s.submit(input, sender, nil)
+}
+
+// submit accepts a request. A non-nil prepare runs under the service lock once
+// the worker accepts requests, so a check or change it makes and the queued
+// request form one step. Its returned undo runs under the lock when the
+// request is then refused.
+func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerRun) (undo func(), err error)) (Receipt, error) {
+	if strings.TrimSpace(input.Task) == "" {
+		return Receipt{}, errors.New("task is required")
+	}
+	if input.SubmissionID != "" && sender != Coordinator {
+		return Receipt{}, errors.New("only the coordinating agent can supply a submission ID")
+	}
+
+	change, err := requestModelChange(input, sender)
+	if err != nil {
+		return Receipt{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	submission := submission{ID: input.SubmissionID, Target: input.WorkerID, ModelSettings: change, Reviewer: input.Reviewer}
+	var run *workerRun
+	modelChecked := false
+	for {
+		if err := s.context.Err(); err != nil {
+			return Receipt{}, err
+		}
+		if receipt, found, err := s.replayLocked(submission, input.Task, sender); found {
+			return receipt, err
+		}
+
+		run, err = s.workerLocked(input.WorkerID)
+		if err != nil {
+			return Receipt{}, err
+		}
+		if run.worker.StartupPending {
+			s.mu.Unlock()
+			select {
+			case <-run.startupDone:
+			case <-s.context.Done():
+			}
+			s.mu.Lock()
+			continue
+		}
+
+		if run.worker.ReviewOf != "" {
+			return Receipt{}, errors.New("an independent reviewer accepts only its assigned review")
+		}
+		if err := input.Reviewer.validate(run.worker.Role); err != nil {
+			return Receipt{}, err
+		}
+		if sender != Coordinator && input.Reviewer.requested() {
+			return Receipt{}, errors.New("only the coordinating agent can request an independent review")
+		}
+		if modelChecked || !input.Reviewer.needsModelLookup() {
+			break
+		}
+
+		s.mu.Unlock()
+		err = s.validateReviewModel(s.context, input.Reviewer)
+		s.mu.Lock()
+		if err != nil {
+			return Receipt{}, err
+		}
+		modelChecked = true
+	}
+
+	if run.worker.Closed {
+		return Receipt{}, errors.New("worker was closed")
+	}
+	// Only Codex applies new model settings to a worker. The other runtimes
+	// accept the worker's own values, which change nothing.
+	applied := change
+	if run.worker.Runtime.orDefault() != RuntimeCodex {
+		if !sameModelSettings(change, run.worker.ModelSettings) {
+			return Receipt{}, fmt.Errorf("model changes on follow-up requests are unavailable for %s", run.worker.Runtime.Label())
+		}
+
+		applied = codex.ModelSettings{}
+	}
+	if run.worker.WorktreeRemoved {
+		return Receipt{}, errors.New("worker worktree was removed")
+	}
+	if tree := run.worker.Worktree; tree != nil && s.removing[tree.Path] {
+		return Receipt{}, errors.New("worker worktree is being removed")
+	}
+
+	var undo func()
+	if prepare != nil {
+		var err error
+		if undo, err = prepare(run); err != nil {
+			return Receipt{}, err
+		}
+	}
+
+	worker := run.worker
+	if sender == Coordinator && input.WorkerOwner.OwnerID != "" {
+		worker.WorkerOwner = input.WorkerOwner.normalized()
+	}
+	request := s.newRequest(worker, input.Task, sender, submission)
+	request.modelChange = applied
+	receipt, err := s.acceptLocked(run, worker, request)
+	if err != nil && undo != nil {
+		undo()
+	}
+	return receipt, err
+}
+
+func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRun) (Receipt, error) {
+	var sourceUse *os.File
+	if run.stopped == nil {
+		ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
+		var err error
+		sourceUse, err = lockSourceCheckout(ctx, worker.Repository)
+		cancel()
+		if err != nil && !(worker.Worktree != nil && errors.Is(err, os.ErrNotExist)) {
+			request.cancel()
+			return Receipt{}, err
+		}
+	}
+
+	receipt := request.request.Receipt
+	isIdle := run.active == nil && len(run.queue) == 0
+	if isIdle {
+		worker.Status = working
+		if worker.LatestRequestID != "" {
+			worker.LatestActivity = "Starting request"
+		}
+		request.request.Status = working
+		request.request.StartedAt = time.Now()
+	}
+	worker.LatestRequestID = receipt.RequestID
+	worker.RequestIDs = append(worker.RequestIDs, receipt.RequestID)
+	if err := s.persist(worker, request.request); err != nil {
+		request.cancel()
+		if sourceUse != nil {
+			sourceUse.Close()
+		}
+		return Receipt{}, fmt.Errorf("record accepted request: %w", err)
+	}
+
+	ownerChanged := run.worker.OwnerID != worker.OwnerID
+	previous := s.requests[run.worker.LatestRequestID]
+	run.worker = worker
+	s.indexRequestLocked(request)
+	if request.request.CorrectionRootID == "" && previous != nil {
+		if root := s.activeCorrectionLocked(previous.request); root != nil {
+			reason := "intervening request"
+			if ownerChanged {
+				reason = "ownership changed"
+			}
+			s.stopCorrectionLocked(root, reason)
+			if previous == run.active && previous.request.CorrectionRootID != "" {
+				s.cancelActiveLocked(run)
+			}
+		}
+	}
+	if ownerChanged {
+		s.notifyDeliveryLocked()
+	}
+	if isIdle {
+		run.active = request
+		select {
+		case run.wake <- struct{}{}:
+		default:
+		}
+	} else {
+		run.queue = append(run.queue, request)
+	}
+
+	if run.stopped == nil {
+		run.stopped = make(chan struct{})
+		s.active.Add(1)
+		go func() {
+			defer s.active.Done()
+			defer close(run.stopped)
+			s.run(run, worker, sourceUse, nil)
+		}()
+	}
+
+	return receipt, nil
+}
+
+func (s *Service) List() WorkerList {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	workers := s.workerSnapshotsLocked()
+	for i := range workers {
+		workers[i].WorkerOwner = WorkerOwner{}
+	}
+
+	return WorkerList{Workers: workers}
+}
+
+func (s *Service) Snapshot() Snapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	data := Snapshot{
+		AutoClosed: slices.Clone(s.autoClosed),
+		Workers:    s.workerSnapshotsLocked(), Requests: make(map[string]Request),
+		PlanLimits: s.planLimits, ClaudePlanLimits: s.claudePlanLimits,
+	}
+	for _, worker := range data.Workers {
+		for _, id := range worker.RequestIDs {
+			r := s.requests[id].request.snapshot()
+			if r.Correction != nil {
+				r.Correction = s.correctionResultLocked(r)
+			}
+			data.Requests[id] = r
+		}
+	}
+	return data
+}
+
+func (s *Service) workerSnapshotsLocked() []Worker {
+	readReport := sync.OnceValue(func() quotaReport { return readQuotaReport(s.providerQuotaPath) })
+	workers := make([]Worker, 0, len(s.workers))
+	for _, run := range s.workers {
+		if run.worker.StartupPending || (run.worker.Closed && run.hasStopped()) {
+			continue
+		}
+
+		if run.openCodeAccess.CredentialID != "" {
+			run.refreshAccountQuota(readReport())
+		}
+		worker := run.worker.snapshot()
+		if worker.Closed {
+			worker.Status = "closing"
+			worker.LatestActivity = "Closing worker"
+		}
+		workers = append(workers, worker)
+	}
+
+	return workers
+}
+
+func (w Worker) snapshot() Worker {
+	w.WorkerIdentity = w.displayIdentity()
+	w.Runtime = w.Runtime.orDefault()
+	w.RequestIDs = slices.Clone(w.RequestIDs)
+	w.Usage = w.Usage.snapshot()
+	w.AccountQuota = w.accountQuotaSnapshot(time.Now())
+	if w.Runtime == RuntimeOpenCode && w.BillingMode == "" {
+		w.BillingMode = worker.BillingUnknown
+	}
+	return w
+}
+
+func (r Request) snapshot() Request {
+	r.Reviewer = r.Reviewer.snapshot()
+	r.ToolGroups = slices.Clone(r.ToolGroups)
+	r.Review = r.Review.snapshot()
+	r.ReviewHistory = snapshotReviews(r.ReviewHistory)
+	return r
+}
+
+func (s *Service) Status(requestID string) (RequestStatus, error) {
+	return s.status(requestID, false)
+}
+
+func (s *Service) DeliveryStatus(requestID string) (RequestStatus, error) {
+	return s.status(requestID, true)
+}
+
+func (s *Service) status(requestID string, deliver bool) (RequestStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run, exists := s.requests[requestID]
+	if !exists {
+		return RequestStatus{}, ErrRequestNotFound
+	}
+
+	worker, err := s.workerLocked(run.request.WorkerID)
+	if err != nil {
+		// A start whose backend failed keeps its request queryable even
+		// though its worker never became addressable.
+		dropped, found := s.failedStarts[run.request.WorkerID]
+		if !found {
+			return RequestStatus{}, err
+		}
+		if deliver {
+			if err := s.recordDeliveryLocked(dropped, &run.request); err != nil {
+				return RequestStatus{}, err
+			}
+		}
+
+		dropped.Runtime = dropped.Runtime.orDefault()
+		if dropped.WorktreeRemoved {
+			dropped.Worktree = nil
+		}
+		return RequestStatus{
+			Request:         s.resultLocked(run.request),
+			WorkerIdentity:  dropped.displayIdentity(),
+			Profile:         dropped.Profile,
+			Role:            dropped.Role,
+			Runtime:         dropped.Runtime,
+			AskApprovals:    dropped.AskApprovals,
+			ModelSettings:   dropped.ModelSettings,
+			Worktree:        dropped.Worktree,
+			WorktreeRemoved: dropped.WorktreeRemoved,
+		}, nil
+	}
+
+	if deliver {
+		if err := s.recordDeliveryLocked(worker.worker, &run.request); err != nil {
+			return RequestStatus{}, err
+		}
+	}
+	if worker.openCodeAccess.CredentialID != "" {
+		worker.refreshAccountQuota(readQuotaReport(s.providerQuotaPath))
+	}
+	workerSnapshot := worker.worker.snapshot()
+
+	return RequestStatus{
+		Request:         s.resultLocked(run.request),
+		WorkerIdentity:  worker.worker.displayIdentity(),
+		Profile:         workerSnapshot.Profile,
+		Role:            workerSnapshot.Role,
+		Runtime:         worker.worker.Runtime.orDefault(),
+		AskApprovals:    workerSnapshot.AskApprovals,
+		Provider:        worker.worker.Provider,
+		EffectiveModel:  worker.worker.EffectiveModel,
+		BillingMode:     workerSnapshot.BillingMode,
+		AccountQuota:    workerSnapshot.AccountQuota,
+		ModelSettings:   worker.worker.ModelSettings,
+		Worktree:        workerSnapshot.Worktree,
+		WorktreeRemoved: workerSnapshot.WorktreeRemoved,
+		WorkerClosed:    workerSnapshot.Closed,
+		Usage:           workerSnapshot.Usage,
+		CanRetry:        worker.retryable(run.request),
+		ModelSilence:    s.modelSilenceLocked(worker, run),
+	}, nil
+}
+
+func (s *Service) Wait(ctx context.Context, requestID string) (Request, error) {
+	return s.wait(ctx, requestID, false)
+}
+
+func (s *Service) WaitForDelivery(ctx context.Context, requestID string) (Request, error) {
+	return s.wait(ctx, requestID, true)
+}
+
+func (s *Service) wait(ctx context.Context, requestID string, deliver bool) (Request, error) {
+	s.mu.Lock()
+	run, exists := s.requests[requestID]
+	s.mu.Unlock()
+	if !exists {
+		return Request{}, ErrRequestNotFound
+	}
+
+	select {
+	case <-run.done:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if deliver && !run.request.delivered {
+			worker := s.failedStarts[run.request.WorkerID]
+			if active, err := s.workerLocked(run.request.WorkerID); err == nil {
+				worker = active.worker
+			}
+			if err := s.recordDeliveryLocked(worker, &run.request); err != nil {
+				return Request{}, err
+			}
+		}
+		return s.resultLocked(run.request), nil
+	case <-ctx.Done():
+		return Request{}, ctx.Err()
+	case <-s.context.Done():
+		return Request{}, s.context.Err()
+	}
+}
+
+func (s *Service) WaitForShutdown() {
+	// The service context is canceled. No new operations can register after this lock barrier.
+	s.mu.Lock()
+	s.mu.Unlock()
+	s.active.Wait()
+}
+
+func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session worker.Session) {
+	if sourceUse != nil {
+		defer sourceUse.Close()
+	}
+
+	checkout := worker.Repository
+	if worker.Worktree != nil {
+		checkout = worker.Worktree.Path
+	}
+
+	defer func() {
+		s.mu.Lock()
+		closed := run.worker.Closed
+		s.mu.Unlock()
+
+		if closed {
+			// A closed worker never resumes, so its stored sessions go now.
+			s.deleteClosedWorkerSessions(run, session)
+		}
+		if session != nil {
+			if closed {
+				if err := session.StopBackgroundTerminals(); err != nil {
+					log.Printf("stop background terminals for worker %s: %v", worker.ID, err)
+				}
+			}
+			session.Close()
+		}
+	}()
+
+	for s.context.Err() == nil {
+		request, retired := s.nextRequest(run)
+		if retired {
+			return
+		}
+
+		if request == nil {
+			if session != nil {
+				if !session.WaitForWork(run.wake) {
+					session.Close()
+					session = nil
+				}
+				continue
+			}
+			select {
+			case <-run.wake:
+				continue
+			case <-s.context.Done():
+				return
+			}
+		}
+
+		if request.isCanceled() {
+			s.complete(run, request, "", nil)
+			continue
+		}
+
+		if worker.Worktree != nil {
+			ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
+			stop := context.AfterFunc(request.cancelContext, cancel)
+			err := verifyWorktree(ctx, worker.Worktree, worker.ID)
+			stop()
+			cancel()
+
+			if err != nil {
+				if request.isCanceled() {
+					err = nil
+				} else {
+					err = fmt.Errorf("verify worker checkout: %w", err)
+					if session != nil {
+						session.Close()
+						session = nil
+					}
+				}
+
+				s.complete(run, request, "", err)
+				continue
+			}
+		}
+
+		reopen := s.takeSessionReopen(run)
+		if session != nil && (reopen || !session.Reusable()) {
+			session.Close()
+			session = nil
+		}
+
+		session = s.runWorkerRequest(run, request, worker.Runtime, session, checkout)
+	}
+}
+
+func (s *Service) nextRequest(run *workerRun) (*requestRun, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for run.active == nil && len(run.queue) != 0 && s.context.Err() == nil {
+		request := run.queue[0]
+		run.queue[0] = nil
+		run.queue = run.queue[1:]
+		run.active = request
+		run.worker.Status = working
+		run.worker.LatestActivity = "Starting request"
+		request.request.Status = working
+		request.request.StartedAt = time.Now()
+		if err := s.persist(run.worker, request.request); err != nil {
+			s.completeLocked(run, request, "", fmt.Errorf("record request start: %w", err), finishEvidence{})
+		}
+	}
+
+	return run.active, (run.worker.WorktreeRemoved || run.worker.Closed) && run.active == nil
+}
+
+func (s *Service) complete(run *workerRun, request *requestRun, reply string, runError error) {
+	revision := s.captureFinish(run, request, runError)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.completeLocked(run, request, reply, runError, revision)
+}
+
+func (s *Service) completeLocked(run *workerRun, request *requestRun, reply string, runError error, evidence finishEvidence) {
+	if request.request.finished() {
+		return
+	}
+	if request.progressTimer != nil {
+		request.progressTimer.Stop()
+	}
+	stopSilenceWatchLocked(run, request)
+
+	s.expireQuestionsLocked(request)
+	run.active = nil
+	run.worker.Status = ready
+	request.request.FinishedRevision = evidence.revision
+	request.request.FinishedAt = time.Now()
+	request.request.Reply = reply
+	switch {
+	case runError != nil:
+		request.request.Status = failed
+		request.request.Error = runError.Error()
+	case request.isCanceled():
+		request.request.Status = canceled
+		for i := range request.request.ToolGroups {
+			group := &request.request.ToolGroups[i]
+			if group.Status == toolRunning {
+				group.Status = canceled
+			}
+		}
+	default:
+		request.request.Status = completed
+	}
+
+	run.worker.LatestActivity = finishedRequestActivity(request.request.Status)
+	if len(run.queue) != 0 && s.context.Err() == nil {
+		run.worker.Status = working
+		run.worker.LatestActivity = "Starting next request"
+	}
+	if run.worker.ReviewOf != "" {
+		run.worker.Closed = true
+		request.recordReviewerOutcome(run.worker)
+		request.request.Reply = s.reviewReplyLocked(request.request)
+	}
+	var reviewers []*workerRun
+	root := s.activeCorrectionLocked(request.request)
+	if request.request.Status == completed && shouldReviewChanges(request.request.Reviewer, root, evidence.snapshot) {
+		reviewers = s.preparePanelLocked(run.worker, request, request.request.Reviewer, evidence.snapshot)
+	}
+	if err := s.persist(run.worker, request.request); err != nil {
+		log.Printf("record request %s: %v", request.request.RequestID, err)
+		run.worker.LatestActivity = "Could not record result"
+		request.request.Status = failed
+		// Keep an earlier outcome, such as a cleanup warning, next to the persistence failure.
+		recordError := fmt.Sprintf("record result: %v", err)
+		if request.request.Error != "" {
+			recordError = request.request.Error + "\n" + recordError
+		}
+		request.request.Error = recordError
+		if request.request.Review != nil {
+			review := request.request.Review
+			if review.verifies(request.request.RequestID) {
+				review = s.reviewPanelLocked(request.request).snapshot()
+				review.verificationIncomplete(recordError)
+				request.request.Review = review
+			} else {
+				review.fail(recordError)
+			}
+			if run.worker.ReviewOf != "" {
+				request.request.Reply = review.Report()
+			}
+		}
+	}
+
+	if root != nil && reviewers == nil && run.worker.ReviewOf == "" {
+		reason := request.request.Status
+		if reason == completed {
+			reason = "unchanged code"
+		}
+		s.stopCorrectionLocked(root, reason)
+	}
+	if reviewers != nil {
+		if request.request.Status == completed {
+			_ = s.launchPanelLocked(run.worker, request, reviewers, evidence.snapshot)
+		} else {
+			for _, reviewer := range reviewers {
+				reviewer.active.cancel()
+			}
+			s.stopCorrectionLocked(root, failed)
+		}
+	}
+	if run.worker.ReviewOf != "" {
+		s.finishReviewLocked(request, evidence.reviewCheckout)
+	}
+	s.finishRequestLocked(request)
+	s.announceFinishedLocked(run.worker, request.request)
+}
+
+func shouldReviewChanges(options ReviewerOptions, root *requestRun, snapshot *reviewSnapshot) bool {
+	if snapshot == nil {
+		return false
+	}
+	if options.CorrectionRounds == 0 {
+		return true
+	}
+	if root == nil {
+		return false
+	}
+	return snapshot.Incomplete != "" || snapshot.codeDigest != root.reviewedCode
+}
+
+func finishedRequestActivity(status string) string {
+	switch status {
+	case completed:
+		return "Reply received"
+	case failed:
+		return "Request failed"
+	case canceled:
+		return "Request canceled"
+	case interrupted:
+		return "Request interrupted"
+	default:
+		return ""
+	}
+}
+
+func (s *Service) persist(worker Worker, request Request) error {
+	// The sequence identifies the conversation order without duplicating its ID list across records.
+	worker.RequestIDs = nil
+	worker.Usage = nil
+
+	// Keep ownership in the history record's existing fields.
+	owner := worker.WorkerOwner
+	worker.WorkerOwner = WorkerOwner{}
+	record := historyRecord{Worker: worker, Request: request, Submission: request.submission, Delivered: &request.delivered, FinishedSince: request.finishedSince,
+		recordedWorkerOwner: recordedWorkerOwner(owner)}
+	return s.writeState(request.RequestID+".json", record)
+}
+
+func (s *Service) writeState(filename string, record any) error {
+	file, err := os.CreateTemp(s.stateDir, ".state-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+
+	if err := json.NewEncoder(file).Encode(record); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), filepath.Join(s.stateDir, filename))
+}

@@ -1,0 +1,6 @@
+.DS_Store
+/bin/
+*.test
+# Local agent state and private specs; the maintainer's tickets live in a private repository.
+/.scratch/
+/.claude/

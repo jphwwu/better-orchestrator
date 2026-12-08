@@ -1,0 +1,138 @@
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"path/filepath"
+	"reflect"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/codex"
+)
+
+type submission struct {
+	ID     string `json:"id"`
+	Target string `json:"target"`
+	// A worker start has a role or profile. A follow-up targets a worker ID.
+	Role         string  `json:"role,omitempty"`
+	Profile      string  `json:"profile,omitempty"`
+	Runtime      Runtime `json:"runtime,omitempty"`
+	AskApprovals bool    `json:"ask_approvals,omitempty"`
+	WorkerIdentity
+	codex.ModelSettings
+
+	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
+}
+
+type historyRecord struct {
+	FinishedSince time.Time   `json:"finished_since,omitzero"`
+	Worker        Worker      `json:"worker"`
+	Request       Request     `json:"request"`
+	Submission    *submission `json:"submission,omitempty"`
+	Delivered     *bool       `json:"delivered,omitempty"`
+
+	recordedWorkerOwner
+}
+
+// Keep the top-level field names used in request history.
+type recordedWorkerOwner struct {
+	OwnerID    string `json:"worker_owner,omitempty"`
+	OwnerLabel string `json:"worker_owner_label,omitempty"`
+}
+
+// replayLocked and acceptance share the same critical section.
+func (s *Service) replayLocked(input submission, task string, sender Sender) (Receipt, bool, error) {
+	run := s.submissions[input.ID]
+	if run == nil {
+		return Receipt{}, false, nil
+	}
+
+	original := run.request
+	if original.Task != task || original.Sender != sender || !original.submission.matches(input) {
+		return Receipt{}, true, errors.New("submission ID is already associated with a different submission")
+	}
+
+	receipt := original.Receipt
+	if receipt.Runtime == "" {
+		// Receipts recorded before the runtime field carry it after a replay.
+		receipt.Runtime = s.receiptRuntimeLocked(receipt.WorkerID)
+	}
+
+	return receipt, true, nil
+}
+
+// Match the submitted path first so a retry works even after the checkout moves.
+func (original submission) matches(input submission) bool {
+	if reflect.DeepEqual(original, input) {
+		return true
+	}
+	if (original.Role == "" && original.Profile == "") || (input.Role == "" && input.Profile == "") {
+		return false
+	}
+
+	target := input.Target
+	input.Target = original.Target
+	if !reflect.DeepEqual(original, input) {
+		return false
+	}
+
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return false
+	}
+	if resolved == original.Target {
+		return true
+	}
+
+	previous, err := filepath.EvalSymlinks(original.Target)
+	return err == nil && resolved == previous
+}
+
+func (s *Service) newRequest(worker Worker, task string, sender Sender, submission submission) *requestRun {
+	submission.Reviewer = submission.Reviewer.snapshot()
+	receipt := Receipt{WorkerID: worker.ID, RequestID: "request_" + rand.Text(), Runtime: worker.Runtime.orDefault()}
+	var cancelContext context.Context
+	var cancel context.CancelFunc
+	if worker.ReviewOf != "" {
+		cancelContext, cancel = context.WithTimeout(context.Background(), s.reviewTimeout)
+	} else {
+		cancelContext, cancel = context.WithCancel(context.Background())
+	}
+	request := &requestRun{
+		request: Request{Receipt: receipt, Reviewer: submission.Reviewer, Task: task, Sender: sender, Sequence: len(worker.RequestIDs) + 1, Status: queued},
+		done:    make(chan struct{}), cancelContext: cancelContext, cancel: cancel,
+	}
+	if submission.Reviewer.CorrectionRounds > 0 {
+		request.enableCorrection(worker, submission.Reviewer)
+	}
+	if submission.ID != "" {
+		request.request.submission = &submission
+	}
+
+	return request
+}
+
+// receiptRuntimeLocked reports the runtime a worker runs on, defaulting to
+// Codex for records that predate runtime selection.
+func (s *Service) receiptRuntimeLocked(workerID string) Runtime {
+	for _, run := range s.workers {
+		if run.worker.ID == workerID {
+			return run.worker.Runtime.orDefault()
+		}
+	}
+
+	if dropped, ok := s.failedStarts[workerID]; ok {
+		return dropped.Runtime.orDefault()
+	}
+
+	return RuntimeCodex
+}
+
+func (s *Service) indexRequestLocked(run *requestRun) {
+	request := run.request
+	s.requests[request.RequestID] = run
+	if request.submission != nil {
+		s.submissions[request.submission.ID] = run
+	}
+}

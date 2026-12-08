@@ -1,0 +1,218 @@
+package codex
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+)
+
+func configureReadOnlyShell(config map[string]any) {
+	inheritedPath := os.Getenv("PATH")
+	path := sandbox.PathWithDeveloperTools(inheritedPath)
+	if path == inheritedPath {
+		return
+	}
+
+	// macOS login shells run path_helper, which moves the xcrun shims
+	// back in front of the developer tools.
+	config["allow_login_shell"] = false
+	config["shell_environment_policy"] = map[string]any{"set": map[string]string{"PATH": path}}
+}
+
+// workerEnvironment holds a Codex writing worker's temporary files and Go
+// build cache.
+//
+// Codex sets the same environment for every command, also for one the user
+// allows to run outside the sandbox. Inside the sandbox the worker can write
+// these directories, and Go trusts its build cache, so a command running
+// outside must not use them. The variables therefore name a symbolic link,
+// current, that Better Orchestrator points at sandbox normally and at
+// escalated while an allowed command runs outside the sandbox. Only sandbox
+// is a writable root; the link and escalated are out of the worker's reach,
+// and a sandboxed write through the link fails while it points at escalated.
+type workerEnvironment struct {
+	base, sandbox, escalated string
+
+	mu      sync.Mutex
+	outside map[string]bool // command items running outside the sandbox
+}
+
+func newWorkerEnvironment(checkout string) (*workerEnvironment, error) {
+	created, err := os.MkdirTemp("", "better-orchestrator-codex-")
+	if err != nil {
+		return nil, fmt.Errorf("create the Codex worker's temporary directory: %w", err)
+	}
+	base, err := filepath.EvalSymlinks(created)
+	if err == nil && (within(checkout, base) || within(base, checkout)) {
+		err = errors.New("set TMPDIR outside the checkout to run a Codex writing worker")
+	}
+
+	e := &workerEnvironment{
+		base: base, sandbox: filepath.Join(base, "sandbox"), escalated: filepath.Join(base, "escalated"),
+		outside: make(map[string]bool),
+	}
+	for _, dir := range []string{e.sandbox, e.escalated} {
+		if err == nil {
+			err = os.Mkdir(dir, 0700)
+		}
+	}
+	if err == nil {
+		err = e.point(e.sandbox)
+	}
+	if err != nil {
+		_ = os.RemoveAll(created)
+		return nil, err
+	}
+	return e, nil
+}
+
+// current is the path the command environment names.
+func (e *workerEnvironment) current() string {
+	return filepath.Join(e.base, "current")
+}
+
+// point replaces the link atomically.
+func (e *workerEnvironment) point(target string) error {
+	next := e.current() + ".next"
+	_ = os.Remove(next)
+	if err := os.Symlink(target, next); err != nil {
+		return err
+	}
+	return os.Rename(next, e.current())
+}
+
+// escalate points the environment at escalated before the command item runs
+// outside the sandbox.
+func (e *workerEnvironment) escalate(itemID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if len(e.outside) == 0 {
+		if err := e.point(e.escalated); err != nil {
+			return err
+		}
+	}
+	e.outside[itemID] = true
+	return nil
+}
+
+// finish points the environment back at sandbox once no allowed command
+// runs outside it anymore.
+func (e *workerEnvironment) finish(itemID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if !e.outside[itemID] {
+		return
+	}
+	delete(e.outside, itemID)
+	if len(e.outside) == 0 {
+		// A failed switch leaves escalated current: sandboxed writes fail, which is safe.
+		_ = e.point(e.sandbox)
+	}
+}
+
+// finishAll ends every escalation, at the end of a turn.
+func (e *workerEnvironment) finishAll() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if len(e.outside) != 0 {
+		clear(e.outside)
+		// A failed switch leaves escalated current: sandboxed writes fail, which is safe.
+		_ = e.point(e.sandbox)
+	}
+}
+
+// environmentPath is the path the command environment names, or "" for a
+// read-only worker.
+func (s *Session) environmentPath() string {
+	if s.environment == nil {
+		return ""
+	}
+	return s.environment.current()
+}
+
+// outsideSandbox turns the user's decision into the answer to a command
+// escalation. Before an allowed command starts outside the sandbox, the
+// environment leads away from the worker's directories, and back once the
+// command item ends. A granted command never runs outside the sandbox: the
+// escalation is declined and the worker is told to run it inside.
+func (s *Session) outsideSandbox(a *ApprovalObserver, op Operation, answer func(bool) error, turnID string) func(runtime.Decision) error {
+	environment := s.environment
+	if environment != nil && op.Kind == "command" {
+		a.finished = environment.finish
+	}
+	return func(decision runtime.Decision) error {
+		switch decision {
+		case runtime.AllowOnce:
+			if environment != nil && op.Kind == "command" {
+				if err := environment.escalate(op.ItemID); err != nil {
+					_ = answer(false)
+					return fmt.Errorf("prepare the environment outside the sandbox: %w", err)
+				}
+			}
+			return answer(true)
+		case runtime.AllowGranted:
+			if op.Invocation == nil {
+				return answer(false)
+			}
+			if err := answer(false); err != nil {
+				return err
+			}
+			s.steer(turnID, grantedSteer(op.Command))
+			return nil
+		default:
+			return answer(false)
+		}
+	}
+}
+
+// EndWorkerProcesses ends every process a writing worker left running: the
+// processes of its sandbox, found by the sandbox itself even when they left
+// the process tree, and the processes below the App Server, which include
+// commands the user allowed outside the sandbox and their children. A child
+// of such a command that left the process tree has no sandbox to find it
+// by and keeps running.
+func (s *Session) EndWorkerProcesses() error {
+	if s.environment == nil {
+		return nil
+	}
+	_, sandboxed := s.processes.EndProcesses(nil)
+	root := s.process.Process.Pid
+	_, outside := sandbox.EndDescendants(root, s.keepAppServerProcesses(root))
+	return errors.Join(sandboxed, outside)
+}
+
+func (s *Session) keepAppServerProcesses(root int) func(pid, parent int) bool {
+	host := installedCommandHost(sandbox.ProcessExecutable(root))
+	if !sandbox.OutsideWritableRoots(host, s.checkout, s.environment.sandbox) {
+		host = ""
+	}
+
+	return func(pid, parent int) bool {
+		return s.ownProcesses[pid] || (parent == root && host != "" && sandbox.ProcessExecutable(pid) == host)
+	}
+}
+
+// installedCommandHost locates the packaged helper from the running App
+// Server, after any launcher has exec'd Codex. Never search the worker's PATH.
+func installedCommandHost(server string) string {
+	if !filepath.IsAbs(server) || filepath.Base(server) != "codex" {
+		return ""
+	}
+	if root, bundled := strings.CutSuffix(server, "/CodexCLI.app/Contents/MacOS/codex"); bundled {
+		return filepath.Join(root, "bin", "codex-code-mode-host")
+	}
+	return filepath.Join(filepath.Dir(server), "codex-code-mode-host")
+}
+
+func (e *workerEnvironment) close() {
+	_ = os.RemoveAll(e.base)
+}

@@ -1,0 +1,169 @@
+#!/bin/bash
+# Rebuild bin/better-orchestrator from this checkout and restart the shared
+# service on the new build, but only while no worker is busy.
+#
+# Usage: scripts/update-service.sh [--wait]
+#   --wait  poll every 30 seconds until no worker is busy (at most 2 hours)
+#           instead of stopping with exit code 2.
+#
+# Exit codes: 0 the service runs the current build (or none runs; the next
+# command starts it), 1 an error (including a service that runs another
+# executable than this checkout's bin/better-orchestrator, which is never
+# stopped), 2 workers are busy and nothing was restarted.
+#
+# A worker can still start between the last check and the restart; the
+# restart then interrupts it like any other service restart.
+set -euo pipefail
+
+readonly wait_poll_seconds=30
+readonly wait_limit_seconds=7200
+readonly stop_attempts=60 # at 0.5 seconds each
+
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+bin="$root/bin/better-orchestrator"
+new_bin="$root/bin/.bo-new"
+# The same state directory the CLI uses, so the script checks and restarts the
+# service the CLI talks to.
+state="${BETTER_ORCHESTRATOR_STATE_DIR:-$HOME/.better-orchestrator}"
+pid_file="$state/service.pid"
+
+wait_for_idle=false
+case "${1:-}" in
+"") ;;
+--wait) wait_for_idle=true ;;
+*)
+	echo "usage: $0 [--wait]" >&2
+	exit 1
+	;;
+esac
+if [ $# -gt 1 ]; then
+	echo "usage: $0 [--wait]" >&2
+	exit 1
+fi
+
+command -v jq >/dev/null || {
+	echo "jq is required to read the worker list." >&2
+	exit 1
+}
+
+# The shared service runs the main checkout's binary, so only that checkout,
+# on main, may rebuild it. A worktree would build a binary nobody runs.
+main_checkout=$(git -C "$root" worktree list --porcelain | sed -n '1s/^worktree //p')
+main_checkout=$(cd "$main_checkout" && pwd -P)
+if [ "$root" != "$main_checkout" ] || [ "$(git -C "$root" branch --show-current)" != main ]; then
+	echo "Run this from the main checkout on main: $main_checkout/scripts/update-service.sh" >&2
+	exit 1
+fi
+
+echo "== Build $(git -C "$root" log --oneline -1)"
+trap 'rm -f "$new_bin"' EXIT
+(cd "$root" && go build -o "$new_bin" ./cmd/better-orchestrator)
+# An unchanged build keeps the old file and its time, so a service started
+# after it counts as current. The rename leaves a replaced file to the
+# processes that still run it.
+if ! cmp -s "$new_bin" "$bin"; then
+	mv -f "$new_bin" "$bin"
+fi
+
+# Prints the absolute real path of a file, resolving symlinks in its directory
+# and in the file itself.
+real_path() {
+	local path=$1 dir
+	while [ -L "$path" ]; do
+		dir=$(cd "$(dirname "$path")" && pwd -P)
+		path=$(readlink "$path")
+		case "$path" in
+		/*) ;;
+		*) path="$dir/$path" ;;
+		esac
+	done
+	dir=$(cd "$(dirname "$path")" 2>/dev/null && pwd -P) || return 1
+	echo "$dir/$(basename "$path")"
+}
+
+# Prints the absolute path of the executable a process runs. ps shows the path
+# as it was typed (./bin/better-orchestrator), so ask the kernel instead:
+# /proc on Linux, lsof on macOS. The first text-segment entry of lsof is the
+# main executable; it keeps its path when the file was replaced by a rebuild.
+process_executable() {
+	local pid=$1 exe
+	if [ -e "/proc/$pid/exe" ]; then
+		exe=$(readlink "/proc/$pid/exe") || return 1
+	else
+		exe=$(lsof -a -p "$pid" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
+	fi
+	[ -n "$exe" ] || return 1
+	real_path "$exe"
+}
+
+running_pid() {
+	local pid
+	pid=$(cat "$pid_file" 2>/dev/null) || return 1
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -o command= -p "$pid" | grep -q 'better-orchestrator serve' || return 1
+	echo "$pid"
+}
+
+if ! pid=$(running_pid); then
+	echo "No shared service runs. The next command starts it on the new build."
+	exit 0
+fi
+
+# Never stop a process that is not this checkout's service: the pid file may be
+# stale, or another checkout's service may use the same state directory.
+want_exe=$(real_path "$bin")
+if ! have_exe=$(process_executable "$pid"); then
+	echo "Not restarted; could not tell which executable pid $pid runs (expected $want_exe)." >&2
+	exit 1
+fi
+if [ "$have_exe" != "$want_exe" ]; then
+	echo "Not restarted; pid $pid runs $have_exe, not this checkout's $want_exe." >&2
+	exit 1
+fi
+
+# The service writes its pid file when it starts.
+if [ "$pid_file" -nt "$bin" ]; then
+	echo "The service (pid $pid) already runs the current build."
+	exit 0
+fi
+
+# Idle means every worker is ready, failed or closed. Any other status,
+# including one this script does not know, counts as busy, and so does a
+# worker list that cannot be read.
+busy_workers() {
+	local list
+	list=$("$bin" list) || return 1
+	jq -r '.workers[] | select(.status != "ready" and .status != "failed" and .status != "closed") | "  \(.name // .id): \(.status)"' <<<"$list"
+}
+
+deadline=$((SECONDS + wait_limit_seconds))
+while true; do
+	busy=$(busy_workers) || {
+		echo "Not restarted; the worker list could not be read." >&2
+		exit 1
+	}
+	[ -z "$busy" ] && break
+	if ! $wait_for_idle || [ "$SECONDS" -ge "$deadline" ]; then
+		echo "Not restarted; these workers are busy:"
+		echo "$busy"
+		exit 2
+	fi
+	sleep "$wait_poll_seconds"
+done
+
+echo "== Restart the shared service (pid $pid)"
+kill "$pid"
+for _ in $(seq 1 "$stop_attempts"); do
+	kill -0 "$pid" 2>/dev/null || break
+	sleep 0.5
+done
+if kill -0 "$pid" 2>/dev/null; then
+	echo "The old service (pid $pid) did not stop within 30 seconds." >&2
+	exit 1
+fi
+
+"$bin" list >/dev/null || true
+new_pid=$(running_pid) || {
+	echo "The new service did not start; see $state/service.log." >&2
+	exit 1
+}
+echo "The service runs the new build (pid $new_pid). Reopen open TUIs if they do not reconnect."

@@ -1,0 +1,517 @@
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const cleanupTimeout = 10 * time.Second
+
+type CleanupPreview struct {
+	Path     string   `json:"path"`
+	Branch   string   `json:"branch"`
+	Head     string   `json:"head,omitempty"`
+	Base     string   `json:"base,omitempty"`
+	Changes  []string `json:"changes"`
+	Unmerged []string `json:"unmerged"`
+	Blocked  string   `json:"blocked,omitempty"`
+	Token    string   `json:"token,omitempty"`
+}
+
+type CleanupResult struct {
+	Path    string `json:"path"`
+	Branch  string `json:"branch"`
+	Warning string `json:"warning,omitempty"`
+}
+
+type cleanupReview struct {
+	run     *workerRun
+	worker  Worker
+	blocked string
+}
+
+// ArchivedCleanup uses a fresh review key and reloads history under the caller's
+// exclusive session lock on each operation. It does not recover a running service.
+type ArchivedCleanup struct {
+	stateDir string
+	workerID string
+	key      string
+}
+
+func NewArchivedCleanup(stateDir, workerID string) *ArchivedCleanup {
+	return &ArchivedCleanup{stateDir: stateDir, workerID: workerID, key: rand.Text()}
+}
+
+func (c *ArchivedCleanup) Preview(ctx context.Context) (CleanupPreview, error) {
+	history, err := c.load(ctx)
+	if err != nil {
+		return CleanupPreview{}, err
+	}
+
+	return history.PreviewCleanup(c.workerID)
+}
+
+func (c *ArchivedCleanup) Remove(ctx context.Context, token string) (CleanupResult, error) {
+	history, err := c.load(ctx)
+	if err != nil {
+		return CleanupResult{}, err
+	}
+
+	return history.RemoveWorktree(c.workerID, token)
+}
+
+func (c *ArchivedCleanup) load(ctx context.Context) (*Service, error) {
+	history := &Service{
+		context: ctx, stateDir: c.stateDir, cleanupKey: c.key,
+		requests: make(map[string]*requestRun), submissions: make(map[string]*requestRun),
+		removing: make(map[string]bool),
+	}
+	if err := history.readHistory(); err != nil {
+		return nil, fmt.Errorf("read archive history: %w", err)
+	}
+
+	run, err := history.workerLocked(c.workerID)
+	if err != nil {
+		return nil, err
+	}
+	worker := run.worker
+	if !worker.Closed || worker.Role != writing || worker.Worktree == nil {
+		return nil, errors.New("archive cleanup requires a closed worker with an assigned worktree")
+	}
+
+	stateDir, err := filepath.EvalSymlinks(c.stateDir)
+	if err != nil {
+		return nil, err
+	}
+	if filepath.Base(worker.ID) != worker.ID || worker.Worktree.Path != filepath.Join(stateDir, "worktrees", worker.ID) {
+		return nil, errors.New("archived worktree is outside its recorded session")
+	}
+	if err := history.restoreWorktreeRemovals(); err != nil {
+		return nil, err
+	}
+
+	return history, nil
+}
+
+func (s *Service) PreviewCleanup(workerID string) (CleanupPreview, error) {
+	ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
+	defer cancel()
+
+	review, err := s.cleanupCandidate(workerID)
+	if err != nil {
+		return CleanupPreview{}, err
+	}
+
+	preview, err := s.inspectCleanup(ctx, review.worker)
+	if err != nil {
+		return CleanupPreview{}, err
+	}
+	preview.block(review.blocked)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	preview.block(s.recheckCleanupLocked(review))
+	if preview.Token != "" {
+		lock, err := lockWorktreeForCleanup(review.worker.Worktree, 0)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			preview.block(err.Error())
+		}
+		if lock != nil {
+			lock.Close()
+		}
+	}
+
+	return preview, nil
+}
+
+func (p *CleanupPreview) block(reason string) {
+	if reason == "" || slices.Contains(strings.Split(p.Blocked, "\n"), reason) {
+		return
+	}
+	if p.Blocked == "" {
+		p.Blocked = reason
+	} else {
+		p.Blocked += "\n" + reason
+	}
+	p.Token = ""
+}
+
+func (s *Service) RemoveWorktree(workerID, token string) (CleanupResult, error) {
+	if token == "" {
+		return CleanupResult{}, errors.New("review cleanup before removing a worktree")
+	}
+
+	ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
+	defer cancel()
+	review, err := s.cleanupCandidate(workerID)
+	if err != nil {
+		return CleanupResult{}, err
+	}
+
+	if review.blocked != "" {
+		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %s", review.blocked)
+	}
+
+	tree, err := s.reserveRemoval(ctx, review)
+	if err != nil {
+		return CleanupResult{}, err
+	}
+	defer s.releaseRemoval(tree.Path)
+
+	if err := verifyWorktree(ctx, tree, workerID); err != nil {
+		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %w", err)
+	}
+	lock, err := lockWorktreeForCleanup(tree, unix.O_CREAT)
+	if err != nil {
+		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %w", err)
+	}
+	defer lock.Close()
+
+	rechecked, err := s.inspectCleanup(ctx, review.worker)
+	if err != nil {
+		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %w", err)
+	}
+	if rechecked.Blocked != "" {
+		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %s", rechecked.Blocked)
+	}
+	if rechecked.Token != token {
+		return CleanupResult{}, errors.New("worktree changed since preview; review cleanup again")
+	}
+
+	record := worktreeRemoval{Worktree: *tree}
+	if err := s.writeState(worktreeRemovalFilename(workerID), record); err != nil {
+		return CleanupResult{}, fmt.Errorf("record worktree removal: %w", err)
+	}
+
+	if _, err := gitOutput(ctx, tree.CommonDir, "--git-dir=.", "worktree", "remove", "--", tree.Path); err != nil && !worktreeWasRemoved(tree) {
+		return CleanupResult{}, err
+	}
+
+	s.mu.Lock()
+	review.run.markWorktreeRemoved()
+	s.mu.Unlock()
+
+	result := CleanupResult{Path: tree.Path, Branch: tree.Branch}
+	record.Removed = true
+	if err := s.writeState(worktreeRemovalFilename(workerID), record); err != nil {
+		result.Warning = fmt.Sprintf("Could not record completed removal: %v", err)
+	}
+
+	return result, nil
+}
+
+func (s *Service) reserveRemoval(ctx context.Context, review cleanupReview) (*Worktree, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if blocker := s.recheckCleanupLocked(review); blocker != "" {
+		return nil, fmt.Errorf("worktree is no longer eligible: %s", blocker)
+	}
+
+	tree := review.run.worker.Worktree
+	if tree == nil {
+		return nil, errors.New("worktree is no longer eligible: Checkout is managed outside Better Orchestrator")
+	}
+	s.removing[tree.Path] = true
+	s.active.Add(1)
+	return tree, nil
+}
+
+func (s *Service) releaseRemoval(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.removing, path)
+	s.active.Done()
+}
+
+func (s *Service) workerLocked(workerID string) (*workerRun, error) {
+	for _, run := range s.workers {
+		if run.worker.ID == workerID {
+			return run, nil
+		}
+	}
+
+	return nil, ErrWorkerNotFound
+}
+
+func (s *Service) cleanupBlockerLocked(run *workerRun) string {
+	tree := run.worker.Worktree
+	switch {
+	case run.worker.WorktreeRemoved:
+		return "Worktree already removed"
+	case tree == nil:
+		return ""
+	case s.removing[tree.Path]:
+		return "Worktree is being removed"
+	case run.worker.Closed && !run.hasStopped():
+		return "The worker is closing"
+	case run.active != nil || len(run.queue) > 0:
+		return "The worker has active or queued work"
+	case s.startingFrom[tree.Path] > 0:
+		return "Checkout is being used to start a worker"
+	}
+
+	for _, other := range s.workers {
+		closed := other.worker.Closed && other.hasStopped()
+		if other != run && !closed && !other.worker.WorktreeRemoved && other.worker.Repository == tree.Path {
+			return "Checkout is used by worker " + other.worker.ID
+		}
+	}
+
+	return ""
+}
+
+func (s *Service) recheckCleanupLocked(review cleanupReview) string {
+	if blocker := s.cleanupBlockerLocked(review.run); blocker != "" {
+		return blocker
+	}
+	if review.run.worker.LatestRequestID != review.worker.LatestRequestID {
+		return "Worker accepted a request during inspection"
+	}
+
+	return ""
+}
+
+func (s *Service) cleanupCandidate(workerID string) (cleanupReview, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	run, err := s.workerLocked(workerID)
+	if err != nil {
+		return cleanupReview{}, err
+	}
+
+	return cleanupReview{run: run, worker: run.worker, blocked: s.cleanupBlockerLocked(run)}, nil
+}
+
+func (s *Service) inspectCleanup(ctx context.Context, worker Worker) (CleanupPreview, error) {
+	tree := worker.Worktree
+	preview := CleanupPreview{Path: worker.Repository}
+	if tree != nil {
+		preview.Path, preview.Branch = tree.Path, tree.Branch
+	}
+
+	if worker.WorktreeRemoved {
+		preview.Blocked = "Worktree already removed"
+		return preview, nil
+	}
+
+	if tree != nil {
+		if err := verifyWorktree(ctx, tree, worker.ID); err != nil {
+			preview.Blocked = err.Error()
+			return preview, nil
+		}
+	}
+
+	ref, err := symbolicHead(ctx, preview.Path)
+	if err != nil {
+		return preview, err
+	}
+
+	preview.Branch = strings.TrimPrefix(ref, "refs/heads/")
+	if preview.Branch == "" {
+		preview.Branch = "(detached HEAD)"
+	}
+
+	preview.Head, err = gitOutput(ctx, preview.Path, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return preview, err
+	}
+
+	preview.Changes, err = cleanupChanges(ctx, preview.Path)
+	if err != nil {
+		return preview, err
+	}
+
+	if tree == nil {
+		preview.Blocked = "Checkout is managed outside Better Orchestrator"
+		return preview, nil
+	}
+
+	preview.Base, err = cleanupBase(ctx, tree, tree.Path)
+	if err != nil {
+		return preview, err
+	}
+
+	commits, err := gitOutput(ctx, preview.Path, "--no-replace-objects", "log", "--format=%H %s", preview.Base+".."+preview.Head, "--")
+	if err != nil {
+		return preview, err
+	}
+	preview.Unmerged = splitGitRecords(commits, "\n")
+
+	var reasons []string
+	if ref != "refs/heads/"+tree.Branch {
+		reasons = append(reasons, "The worker branch has changed")
+	}
+
+	if _, lockErr := os.Lstat(filepath.Join(tree.GitDir, "locked")); !errors.Is(lockErr, os.ErrNotExist) {
+		reasons = append(reasons, "The Git worktree is locked or its lock could not be checked")
+	}
+
+	if len(preview.Changes) != 0 {
+		reasons = append(reasons, "Checkout has uncommitted files")
+	}
+
+	if len(preview.Unmerged) != 0 {
+		reasons = append(reasons, "Checkout has unmerged commits")
+	}
+
+	preview.Blocked = strings.Join(reasons, "\n")
+	if preview.Blocked == "" {
+		state, err := json.Marshal(preview)
+		if err != nil {
+			return preview, err
+		}
+
+		fingerprint := sha256.Sum256(append([]byte(s.cleanupKey+":"+worker.LatestRequestID), state...))
+		preview.Token = hex.EncodeToString(fingerprint[:])
+	}
+
+	return preview, nil
+}
+
+func cleanupChanges(ctx context.Context, path string) ([]string, error) {
+	// A worker can write a nested repository's configuration, so git status
+	// must not descend into one on its own (--ignore-submodules=none would
+	// run its filters). Changed submodule commits still show; uncommitted
+	// changes inside submodules are found with their filters disabled, as
+	// the worktree review does.
+	env, err := reviewGitEnvironment(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := reviewGit(ctx, path, env, "status",
+		"--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=dirty")
+	if err != nil {
+		return nil, err
+	}
+	files := splitGitRecords(changes, "\x00")
+	dirty, err := reviewDirtySubmodules(ctx, path, env)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range dirty {
+		files = append(files, " M "+name)
+	}
+	index, err := gitOutput(ctx, path, "ls-files", "-v", "-z")
+	if err != nil {
+		return nil, err
+	}
+
+	for _, entry := range splitGitRecords(index, "\x00") {
+		if entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z' {
+			files = append(files, "Unchecked "+entry[2:])
+		}
+	}
+
+	return files, nil
+}
+
+func verifyWorktree(ctx context.Context, tree *Worktree, workerID string) error {
+	path, err := filepath.EvalSymlinks(tree.Path)
+	if err != nil {
+		return err
+	}
+
+	registration, err := os.Lstat(filepath.Join(path, ".git"))
+	if err != nil {
+		return err
+	}
+
+	if path != tree.Path || !registration.Mode().IsRegular() {
+		return errors.New("checkout no longer matches the recorded linked worktree")
+	}
+
+	gitDir, err := gitOutput(ctx, path, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+
+	commonDir, err := gitOutput(ctx, path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+
+	commonDir, err = filepath.EvalSymlinks(commonDir)
+	if err != nil {
+		return err
+	}
+
+	if gitDir != tree.GitDir || commonDir != tree.CommonDir ||
+		filepath.Dir(gitDir) != filepath.Join(commonDir, "worktrees") {
+		return errors.New("checkout no longer matches the recorded Git registration")
+	}
+
+	backlink, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+	if err != nil {
+		return fmt.Errorf("read Git worktree registration path: %w", err)
+	}
+	registeredPath := strings.TrimSuffix(string(backlink), "\n")
+	if !filepath.IsAbs(registeredPath) {
+		registeredPath = filepath.Join(gitDir, registeredPath)
+	}
+	registeredPath, err = filepath.EvalSymlinks(registeredPath)
+	if err != nil || registeredPath != filepath.Join(path, ".git") {
+		return errors.New("checkout no longer matches the Git worktree registration path")
+	}
+
+	owner, err := os.ReadFile(filepath.Join(gitDir, worktreeOwnerFile))
+	if err != nil || string(owner) != workerID {
+		return errors.New("Checkout no longer has its orchestrator ownership record")
+	}
+
+	worktreePath, err := gitOutput(ctx, path, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+
+	if worktreePath != tree.Path {
+		return errors.New("checkout no longer matches the recorded Git worktree root")
+	}
+
+	return nil
+}
+
+func cleanupBase(ctx context.Context, tree *Worktree, path string) (string, error) {
+	if tree.BaseRef == "" {
+		return tree.BaseCommit, nil
+	}
+
+	_, err := gitOutput(ctx, path, "show-ref", "--verify", "--quiet", "--", tree.BaseRef)
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return tree.BaseCommit, nil
+		}
+		return "", err
+	}
+
+	// Match the full ref so a ref ending in the same name cannot replace the original base.
+	return gitOutput(ctx, path, "rev-parse", "--verify", tree.BaseRef+"^{commit}")
+}
+
+func splitGitRecords(output, separator string) []string {
+	if output == "" {
+		return nil
+	}
+
+	return strings.Split(strings.TrimSuffix(output, separator), separator)
+}

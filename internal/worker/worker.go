@@ -1,0 +1,264 @@
+// Package worker defines the boundary between the orchestrator core and the
+// runtimes it supervises. A backend registers itself for one Runtime and
+// implements opening sessions and running requests. The core dispatches
+// through the Registry without importing backend types into its request
+// execution; runtime-specific features such as model catalogs, plan limits and
+// account quota remain keyed on the Runtime value instead.
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+)
+
+// Runtime identifies one worker backend.
+type Runtime string
+
+const (
+	Codex      Runtime = "codex"
+	OpenCode   Runtime = "opencode"
+	ClaudeCode Runtime = "claude-code"
+)
+
+// Role selects the filesystem permissions of a worker.
+type Role string
+
+const (
+	ReadOnly Role = "read-only"
+	Writing  Role = "writing"
+)
+
+// ModelSettings select a model and a reasoning effort level.
+type ModelSettings struct {
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
+}
+
+// ErrModelChangeRejected reports a backend's refusal of requested model
+// settings.
+var ErrModelChangeRejected = errors.New("model change rejected")
+
+// ErrInterrupted reports that a service shutdown cut a request short before
+// its turn completed. A backend returns it, wrapped around the underlying
+// cause, from Run; the core then keeps the request in progress so that
+// recovery marks it interrupted instead of recording a failure. A turn that
+// completed is never reported this way, even when the service stopped
+// meanwhile, and neither is a request its own sender canceled.
+var ErrInterrupted = errors.New("request interrupted by service shutdown")
+
+// PromptSent reports, when anyone observes it, that the session is open and
+// the request's prompt goes to the runtime now.
+func (r Request) PromptSent() {
+	if r.ObservePrompt != nil {
+		r.ObservePrompt()
+	}
+}
+
+// MarkInterrupted wraps err in ErrInterrupted when it ended a request because
+// the service stopped. It leaves nil errors, canceled requests, and rejected
+// model changes alone.
+func MarkInterrupted(req Request, err error) error {
+	return MarkInterruptedBy(req.Service, req.Cancel, err)
+}
+
+// MarkInterruptedBy is MarkInterrupted for a backend that holds the service
+// and request contexts instead of a Request.
+func MarkInterruptedBy(service, cancel context.Context, err error) error {
+	if err == nil || errors.Is(err, ErrModelChangeRejected) {
+		return err
+	}
+	if service.Err() == nil || cancel.Err() != nil {
+		return err
+	}
+
+	return fmt.Errorf("%w: %w", ErrInterrupted, err)
+}
+
+// StartupTimeout bounds session creation for one request.
+const StartupTimeout = 30 * time.Second
+
+// StoredSessionDeletionTimeout bounds deleting a worker's stored sessions as
+// a whole, including starting the runtime only to reach its storage.
+const StoredSessionDeletionTimeout = StartupTimeout + 10*time.Second
+
+// OpenDuringRequest opens a session for a request whose previous session is
+// spent, binding the startup timeout to the request's cancellation.
+func OpenDuringRequest(backend Backend, req Request) (Session, OpenInfo, error) {
+	ctx, cancel := context.WithTimeout(req.Service, StartupTimeout)
+	stop := context.AfterFunc(req.Cancel, cancel)
+	defer stop()
+
+	opened, info, err := backend.Open(req.Service, ctx, req.Descriptor, req.Checkout, req.History)
+	cancel()
+	return opened, info, MarkInterrupted(req, err)
+}
+
+// ForeignSessionError reports a session a backend cannot drive.
+func ForeignSessionError(runtime string) error {
+	return fmt.Errorf("the %s backend received a foreign session", runtime)
+}
+
+// Session is a live backend conversation. Backend.Run executes requests on it.
+type Session interface {
+	Close()
+	Reusable() bool
+	WaitForWork(wake <-chan struct{}) bool
+	StopBackgroundTerminals() error
+}
+
+// ProcessEnder is a session that can end every process its worker started,
+// including ones that left the runtime's process tree. The service calls it
+// when a request ends, before its last checks of the worktree.
+type ProcessEnder interface {
+	EndWorkerProcesses() error
+}
+
+// SessionDeleter is a live session whose backend keeps sessions in
+// persistent storage. DeleteStoredSessions deletes the given owned sessions
+// from that storage and returns the IDs it could not remove.
+type SessionDeleter interface {
+	DeleteStoredSessions(ctx context.Context, ids []string) []string
+}
+
+// SessionStore is a backend that keeps sessions in persistent storage.
+// DeleteStoredSessions deletes the given owned sessions of the described
+// worker without a live session and returns the IDs it could not remove.
+type SessionStore interface {
+	DeleteStoredSessions(ctx context.Context, d Descriptor, checkout string, ids []string) []string
+}
+
+// AccessSession is a session that reports its provider access metadata.
+type AccessSession interface {
+	Access() Access
+	AccessForPrompt(context.Context) Access
+}
+
+// Descriptor describes the admitted worker a backend opens a session for.
+type Descriptor struct {
+	Runtime      Runtime
+	Role         Role
+	AskApprovals bool
+	Repository   string // the source checkout the worker was started from
+	Model        string // requested model: a backend-native name or provider/model
+	Effort       string // requested reasoning effort variant, when the backend offers one
+	BaseCommit   string // the commit a writing worker's checkout was created from
+	Branch       string // the branch the orchestrator created for a writing worker
+	CommonGitDir string // the shared Git directory of an assigned worktree
+	GitDir       string // the assigned worktree's own Git directory, CommonGitDir/worktrees/<name>
+
+	// ResumeSessionID is the stored session the worker owned before a
+	// service restart, set only for the first open after the restart. A
+	// backend that can continue it does so, and otherwise opens a fresh
+	// session that carries the history excerpts. ResumeMissesRequests
+	// reports that the worker also owns later sessions, which may have run
+	// requests the resumed session never saw, so it still needs the excerpts.
+	ResumeSessionID      string
+	ResumeMissesRequests bool
+
+	// RecordSession, when set, persists ownership of the stored session Open
+	// creates before anything else can fail. An empty ID reports that Open
+	// removed that session again.
+	RecordSession func(id string) error
+}
+
+// OpenInfo reports the effective provider and model of an opened session.
+type OpenInfo struct {
+	Provider string
+	Model    string
+	// SessionID identifies the opened session in the backend's persistent
+	// storage, when it keeps one.
+	SessionID string
+}
+
+// Request carries one turn's execution inputs.
+type Request struct {
+	Task string
+	// Service bounds the session lifetime; Cancel ends with this request.
+	Service context.Context
+	Cancel  context.Context
+
+	Descriptor Descriptor
+	Checkout   string
+	History    string
+
+	// Current are the worker's persisted settings and Requested are the
+	// settings for this request. Verify persists settings the backend
+	// confirmed against its runtime.
+	Current   ModelSettings
+	Requested ModelSettings
+	Verify    func(ModelSettings) error
+
+	Approvals *runtime.ApprovalObserver
+	Questions *QuestionObserver
+
+	// RetireSessions contains owned sessions superseded by a replacement.
+	// RecordSession persists the new session and any outstanding removals.
+	RetireSessions []string
+	RecordSession  func(opened string, abandoned []string) error
+
+	// ObservePrompt reports that the session is open and the backend now
+	// hands the request's prompt to the runtime; backends call it through
+	// PromptSent. ObserveEvent reports that the runtime sent anything at all
+	// for this request, including events that change nothing the other
+	// observers show. The core uses both to tell a silent model provider
+	// from a busy one: the silence clock starts at the prompt, so a slow
+	// open never counts as silence.
+	ObservePrompt func()
+	ObserveEvent  func()
+	ObserveTool   func(runtime.ToolUpdate)
+	ObserveReply  func(string)
+	ObserveModel  func(string)
+	// ObserveProvider reports the provider and model of a session the backend
+	// reopened during the request, so status keeps what the new session verified.
+	ObserveProvider func(provider, model string)
+	ObserveAccess   func(provider, model string, access Access)
+	ObserveUsage    func(UsageUpdate)
+}
+
+// Backend implements one runtime behind the worker boundary.
+type Backend interface {
+	// PreparesAtStart reports whether Service.Start opens the session before
+	// the request loop runs. Backends that resolve per-request model settings
+	// at session creation open with the first request instead.
+	PreparesAtStart() bool
+	// Open starts a new session for the described worker at checkout.
+	Open(ctx, startup context.Context, d Descriptor, checkout, history string) (Session, OpenInfo, error)
+	// Run executes one request. A nil session makes the backend open one for
+	// this request. It returns the session to keep for later requests, or nil
+	// when the session is spent. An error wrapping ErrInterrupted reports that
+	// a service shutdown cut the request short; a nil error means the turn
+	// completed.
+	Run(session Session, req Request) (Session, string, error)
+}
+
+// ModelValidator checks explicit settings against the runtime catalog without sending a prompt.
+type ModelValidator interface {
+	ValidateModel(context.Context, string, ModelSettings) error
+}
+
+// Registry maps runtimes to their backends. Register every backend before
+// the first Lookup.
+type Registry struct {
+	backends map[Runtime]Backend
+}
+
+func NewRegistry() *Registry {
+	return &Registry{backends: make(map[Runtime]Backend)}
+}
+
+func (r *Registry) Register(runtime Runtime, backend Backend) {
+	r.backends[runtime] = backend
+}
+
+func (r *Registry) Lookup(runtime Runtime) (Backend, error) {
+	backend, ok := r.backends[runtime]
+	if !ok {
+		return nil, fmt.Errorf("unsupported worker runtime %q", string(runtime))
+	}
+
+	return backend, nil
+}

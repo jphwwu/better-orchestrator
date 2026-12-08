@@ -1,0 +1,338 @@
+package local
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+)
+
+// SharedSessionID identifies the service started with `serve`. It lives
+// directly in the state directory and accepts every coordinating agent.
+const SharedSessionID = "shared"
+
+const (
+	sessionsDirectory = "sessions"
+	sessionFile       = "session.json"
+	autostartEnv      = "BETTER_ORCHESTRATOR_NO_AUTOSTART"
+	sessionHashBytes  = 11
+)
+
+var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// SessionInfo describes one orchestrator service. A coordinating session owns
+// its service: only its MCP process can start and address workers there, and
+// the user supervises them through the TUI.
+type SessionInfo struct {
+	ID        string `json:"session_id"`
+	IDSource  string `json:"session_id_source,omitempty"`
+	Label     string `json:"label"`
+	Client    string `json:"client,omitempty"`
+	Directory string `json:"working_directory,omitempty"`
+	// Repository is the Git checkout containing Directory. The TUI command
+	// scopes the view to it.
+	Repository string    `json:"repository,omitempty"`
+	StateDir   string    `json:"state_directory"`
+	PID        int       `json:"pid,omitempty"`
+	StartedAt  time.Time `json:"started_at,omitzero"`
+	Shared     bool      `json:"shared,omitempty"`
+}
+
+// TUICommand is the command that opens the TUI on this session, scoped to the
+// session's repository when it has one.
+func (s SessionInfo) TUICommand() string {
+	if s.Shared {
+		return TUICommand("", s.Repository)
+	}
+	return TUICommand(s.ID, s.Repository)
+}
+
+// TUICommand builds the command that opens the TUI on a session first (empty
+// for the shared service) and shows only the workers of repository (empty for
+// all repositories).
+func TUICommand(sessionID, repository string) string {
+	executable, err := os.Executable()
+	if err != nil {
+		executable = "better-orchestrator"
+	}
+	command := shellQuote(executable) + " tui"
+	if sessionID != "" {
+		command += " --session " + shellQuote(sessionID)
+	}
+	if repository != "" {
+		command += " --repo " + shellQuote(repository)
+	}
+	return command
+}
+
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9._/:@%+=,-]+$`)
+
+// shellQuote quotes a word for a POSIX shell only when it needs it.
+func shellQuote(word string) string {
+	if shellSafe.MatchString(word) {
+		return word
+	}
+	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
+}
+
+// SessionOptions selects the coordinating session an MCP process owns.
+type SessionOptions struct {
+	ID        string
+	Label     string
+	Directory string
+}
+
+// ValidateSessionID reports whether id can name a session directory.
+func ValidateSessionID(id string) error {
+	if id == SharedSessionID || !sessionIDPattern.MatchString(id) {
+		return fmt.Errorf("invalid session ID %q: use up to 64 letters, digits, dots, hyphens, or underscores", id)
+	}
+	return nil
+}
+
+// Session is a coordinating session hosted by the current process.
+type Session struct {
+	mu   sync.Mutex
+	info SessionInfo
+}
+
+// Info returns the session's description.
+func (s *Session) Info() SessionInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.info
+}
+
+// SetClient records the name of the coordinating agent's app.
+func (s *Session) SetClient(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if name == "" || name == s.info.Client {
+		return
+	}
+	s.info.Client = name
+	if err := writeSessionInfo(s.info); err != nil {
+		fmt.Fprintln(os.Stderr, "record session client:", err)
+	}
+}
+
+// ServeSession hosts a private service for one coordinating session. The
+// service has no coordinator socket: run is its only coordinating agent. The
+// TUI reaches it through the session's user socket. The service and its
+// workers stop when run returns.
+func ServeSession(ctx context.Context, codexBinary string, options SessionOptions, run func(context.Context, *core.Service, *Session) error) error {
+	root, err := stateDirectory()
+	if err != nil {
+		return err
+	}
+	if err := ensurePrivateDirectory(root); err != nil {
+		return err
+	}
+	parent := filepath.Join(root, sessionsDirectory)
+	if err := ensurePrivateDirectory(parent); err != nil {
+		return err
+	}
+
+	caller := currentConversation()
+	id, source := options.ID, "explicit"
+	switch {
+	case id != "":
+		if err := ValidateSessionID(id); err != nil {
+			return err
+		}
+	case caller.id != "":
+		id, source = caller.id, caller.source
+	default:
+		id = time.Now().Format("20060102-150405") + "-" + strings.ToLower(rand.Text()[:6])
+		source = "random"
+	}
+
+	dir := filepath.Join(parent, id)
+	if err := ensurePrivateDirectory(dir); err != nil {
+		return err
+	}
+
+	label := strings.TrimSpace(options.Label)
+	if label == "" && source == codexThreadSource {
+		label = caller.owner(options.Directory).OwnerLabel
+	}
+
+	if label == "" && options.Directory != "" {
+		label = filepath.Base(options.Directory)
+	}
+	if label == "" {
+		label = id
+	}
+	session := &Session{info: SessionInfo{
+		ID: id, IDSource: source, Label: label, Directory: options.Directory, StateDir: dir,
+		PID: os.Getpid(), StartedAt: time.Now().UTC(), Repository: RepositoryRoot(options.Directory),
+	}}
+
+	return host(ctx, dir, root, codexBinary, label, false, func(ctx context.Context, service *core.Service) error {
+		// Record the session only after the lock is held so a resumed session
+		// cannot overwrite the description of a running one.
+		if err := writeSessionInfo(session.Info()); err != nil {
+			return err
+		}
+		return run(ctx, service, session)
+	})
+}
+
+func writeSessionInfo(info SessionInfo) error {
+	data, err := json.MarshalIndent(info, "", "  ")
+	if err != nil {
+		return err
+	}
+	temporary := filepath.Join(info.StateDir, sessionFile+".tmp")
+	if err := os.WriteFile(temporary, data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(temporary, filepath.Join(info.StateDir, sessionFile))
+}
+
+// Sessions lists services whose TUI socket exists, the shared service first
+// and then coordinating sessions from newest to oldest. A listed service may
+// have stopped without removing its socket; the TUI shows it once it answers.
+func Sessions() ([]SessionInfo, error) {
+	root, err := stateDirectory()
+	if err != nil {
+		return nil, err
+	}
+	var sessions []SessionInfo
+	if checkPrivate(root, os.ModeDir, 0700) != nil {
+		return nil, nil
+	}
+	if checkPrivate(socketPath(root, user), os.ModeSocket, 0600) == nil {
+		sessions = append(sessions, SessionInfo{ID: SharedSessionID, Label: "shared", StateDir: root, Shared: true})
+	}
+
+	parent := filepath.Join(root, sessionsDirectory)
+	if checkPrivate(parent, os.ModeDir, 0700) != nil {
+		return sessions, nil
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return sessions, err
+	}
+	var owned []SessionInfo
+	for _, entry := range entries {
+		dir := filepath.Join(parent, entry.Name())
+		if ValidateSessionID(entry.Name()) != nil || checkPrivate(dir, os.ModeDir, 0700) != nil {
+			continue
+		}
+		if checkPrivate(socketPath(dir, user), os.ModeSocket, 0600) != nil {
+			continue
+		}
+		info := SessionInfo{ID: entry.Name(), Label: entry.Name(), StateDir: dir}
+		if data, err := os.ReadFile(filepath.Join(dir, sessionFile)); err == nil {
+			_ = json.Unmarshal(data, &info)
+			info.ID, info.StateDir, info.Shared = entry.Name(), dir, false
+		}
+		if info.PID > 0 && errors.Is(syscall.Kill(info.PID, 0), syscall.ESRCH) {
+			continue
+		}
+		owned = append(owned, info)
+	}
+	slices.SortFunc(owned, func(a, b SessionInfo) int {
+		if c := b.StartedAt.Compare(a.StartedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return append(sessions, owned...), nil
+}
+
+// UserClientFor connects to the TUI socket of a listed session.
+func UserClientFor(session SessionInfo) *Client {
+	return clientForDirectory(session.StateDir, user)
+}
+
+func writeServicePID(dir string) error {
+	return os.WriteFile(filepath.Join(dir, "service.pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0600)
+}
+
+// EnsureSharedService starts the shared service in the background when the
+// coordinator socket is missing or stale.
+func (c *Client) EnsureSharedService(ctx context.Context) error {
+	return c.ensureSharedService(ctx, os.Stderr, (*exec.Cmd).Start)
+}
+
+func (c *Client) ensureSharedService(ctx context.Context, stderr io.Writer, start func(*exec.Cmd) error) error {
+	if os.Getenv(autostartEnv) != "" {
+		return nil
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	_, err := call[core.WorkerList](probe, c, "GET", "/workers", nil)
+	cancel()
+	if !errors.Is(err, errUnreachable) {
+		return nil
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return err
+	}
+
+	dir, err := stateDirectory()
+	if err != nil {
+		return err
+	}
+	if err := ensurePrivateDirectory(dir); err != nil {
+		return err
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	logPath := filepath.Join(dir, "service.log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		fmt.Fprintln(stderr, "Warning: starting Better Orchestrator without a service log:", err)
+	} else {
+		defer logFile.Close()
+	}
+
+	command := exec.Command(executable, "serve")
+	if logFile != nil {
+		command.Stdout, command.Stderr = logFile, logFile
+	}
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := start(command); err != nil {
+		return fmt.Errorf("start orchestrator service: %w", err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- command.Wait() }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-exited:
+			if logFile == nil {
+				return fmt.Errorf("orchestrator service exited: %v", err)
+			}
+			return fmt.Errorf("orchestrator service exited (see %s): %v", logPath, err)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+		probe, cancel := context.WithTimeout(ctx, time.Second)
+		_, err := call[core.WorkerList](probe, c, "GET", "/workers", nil)
+		cancel()
+		if err == nil {
+			return nil
+		}
+	}
+	return errors.New("orchestrator service did not start within 10 seconds")
+}

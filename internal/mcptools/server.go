@@ -1,0 +1,171 @@
+package mcptools
+
+import (
+	"context"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type requestInput struct {
+	RequestID string `json:"request_id" jsonschema:"ID of the request returned by the submission"`
+}
+
+// Coordinator is the coordinating agent's access to a service: the shared
+// service's socket or a session service hosted by this process.
+type Coordinator interface {
+	workerProfiles
+	githubPROperations
+	Start(context.Context, core.StartInput) (core.Receipt, error)
+	Submit(context.Context, core.SubmitInput) (core.Receipt, error)
+	List(context.Context) (core.WorkerList, error)
+	Status(context.Context, string) (core.RequestStatus, error)
+	InspectRequestChanges(context.Context, string, bool) (core.RequestChanges, error)
+	StartIndependentReview(context.Context, core.ReviewRequestInput) (core.Receipt, error)
+	Wait(context.Context, string) (core.Request, error)
+	CloseWorker(context.Context, string) error
+	Cancel(context.Context, string) (core.CancelResult, error)
+	RenameWorker(context.Context, core.RenameInput) (core.WorkerIdentity, error)
+}
+
+// SessionInfo is the result of the session_info tool.
+type SessionInfo struct {
+	local.SessionInfo
+	TUICommand string `json:"tui_command"`
+	Isolation  string `json:"isolation"`
+}
+
+// Serve runs the MCP server over stdio. info describes the service the tools
+// address and may be called repeatedly. onClient receives the name of the
+// connecting app.
+func Serve(ctx context.Context, coordinator Coordinator, info func() SessionInfo, onClient func(string)) error {
+	return newServer(coordinator, info, onClient).Run(ctx, &mcp.StdioTransport{})
+}
+
+func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(string)) *mcp.Server {
+	options := &mcp.ServerOptions{}
+	if onClient != nil {
+		options.InitializedHandler = func(_ context.Context, request *mcp.InitializedRequest) {
+			if params := request.Session.InitializeParams(); params != nil && params.ClientInfo != nil {
+				onClient(params.ClientInfo.Name)
+			}
+		}
+	}
+	server := mcp.NewServer(&mcp.Implementation{Name: "better-orchestrator", Version: "0.2.0"}, options)
+	addWorkerProfileTools(server, coordinator)
+	addGitHubPRTools(server, coordinator)
+	mcp.AddTool(server, &mcp.Tool{Name: "session_info", Description: "Describe this orchestrator session and the command that opens its supervision terminal for the user."},
+		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, SessionInfo, error) {
+			return nil, info(), nil
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "start_worker", Description: "Start a worker in a Git checkout. Prefer one worker per model for ordinary use. Use a named profile for defaults and preview_worker_start to inspect the resolved settings."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input core.StartInput) (*mcp.CallToolResult, core.Receipt, error) {
+			receipt, err := coordinator.Start(ctx, input)
+			return nil, receipt, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "submit_request", Description: "Submit a task or follow-up to an existing worker. When a task needs a different model or reasoning effort, attach those settings to the request."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input core.SubmitInput) (*mcp.CallToolResult, core.Receipt, error) {
+			receipt, err := coordinator.Submit(ctx, input)
+			return nil, receipt, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "list_workers", Description: "List orchestrator workers, their model settings, and their current activity."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, core.WorkerList, error) {
+			workers, err := coordinator.List(ctx)
+			return nil, workers, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "request_status", Description: "Check a request's state, its worker's model settings, and any available reply."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input requestInput) (*mcp.CallToolResult, core.RequestStatus, error) {
+			request, err := coordinator.Status(ctx, input.RequestID)
+			return nil, request, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "request_changes", Description: "Inspect current worktree changes and the applicability of the latest recorded test and independent review through a finished request. Does not read or deliver its reply."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
+			RequestID string `json:"request_id" jsonschema:"ID of the finished request"`
+			Patch     bool   `json:"patch,omitempty" jsonschema:"Include bounded patches for committed, staged and unstaged changes"`
+		}) (*mcp.CallToolResult, core.RequestChanges, error) {
+			result, err := coordinator.InspectRequestChanges(ctx, input.RequestID, input.Patch)
+			return nil, result, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "review_request", Description: "Start a new independent read-only review of the writing worker’s current worktree for an existing task."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input core.ReviewRequestInput) (*mcp.CallToolResult, core.Receipt, error) {
+			receipt, err := coordinator.StartIndependentReview(ctx, input)
+			return nil, receipt, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request to finish and return its result."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input requestInput) (*mcp.CallToolResult, core.Request, error) {
+			request, err := coordinator.Wait(ctx, input.RequestID)
+			return nil, request, err
+		})
+
+	mcp.AddTool(server, &mcp.Tool{Name: "close_worker", Description: "Close an idle worker of this conversation once its work is done. The worker must be ready with no queued request, pending approval, or pending question; use cancel_worker first to stop work. The conversation moves to the archive, its requests stay readable, and its worktree stays on disk. A closed worker takes no further request."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
+			WorkerID string `json:"worker_id" jsonschema:"ID of the worker to close"`
+		}) (*mcp.CallToolResult, struct{}, error) {
+			return nil, struct{}{}, coordinator.CloseWorker(ctx, input.WorkerID)
+		})
+
+	mcp.AddTool(server, &mcp.Tool{Name: "cancel_worker", Description: "Cancel a worker's current and queued requests and stop its active correction loop. Its conversation and partial changes remain available for follow-up."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
+			WorkerID string `json:"worker_id" jsonschema:"ID of the worker whose work should stop"`
+		}) (*mcp.CallToolResult, core.CancelResult, error) {
+			result, err := coordinator.Cancel(ctx, input.WorkerID)
+			return nil, result, err
+		})
+
+	mcp.AddTool(server, &mcp.Tool{Name: "rename_worker", Description: "Set an existing worker’s display name, run label, or both. An empty name restores the repository directory name. An empty run label clears it."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input core.RenameInput) (*mcp.CallToolResult, core.WorkerIdentity, error) {
+			result, err := coordinator.RenameWorker(ctx, input)
+			return nil, result, err
+		})
+
+	return server
+}
+
+// InProcess addresses a service hosted by this process as its only
+// coordinating agent.
+type InProcess struct {
+	Service *core.Service
+}
+
+func (p InProcess) Start(_ context.Context, input core.StartInput) (core.Receipt, error) {
+	return p.Service.Start(input)
+}
+
+func (p InProcess) Submit(_ context.Context, input core.SubmitInput) (core.Receipt, error) {
+	return p.Service.Submit(input, core.Coordinator)
+}
+
+func (p InProcess) RenameWorker(_ context.Context, input core.RenameInput) (core.WorkerIdentity, error) {
+	return p.Service.RenameWorker(input)
+}
+
+func (p InProcess) List(context.Context) (core.WorkerList, error) {
+	return p.Service.List(), nil
+}
+
+func (p InProcess) Status(_ context.Context, requestID string) (core.RequestStatus, error) {
+	return p.Service.Status(requestID)
+}
+
+func (p InProcess) Wait(ctx context.Context, requestID string) (core.Request, error) {
+	return p.Service.Wait(ctx, requestID)
+}
+
+// CloseWorker needs no owner: a private session's service holds only the
+// workers of this coordinating agent.
+func (p InProcess) CloseWorker(ctx context.Context, workerID string) error {
+	return p.Service.CloseSessionWorker(ctx, workerID)
+}
+
+func (p InProcess) Cancel(_ context.Context, workerID string) (core.CancelResult, error) {
+	return p.Service.Cancel(workerID)
+}
+
+func (p InProcess) InspectRequestChanges(ctx context.Context, requestID string, patch bool) (core.RequestChanges, error) {
+	return p.Service.InspectRequestChanges(ctx, requestID, patch)
+}
+
+func (p InProcess) StartIndependentReview(ctx context.Context, input core.ReviewRequestInput) (core.Receipt, error) {
+	return p.Service.StartIndependentReview(ctx, input)
+}

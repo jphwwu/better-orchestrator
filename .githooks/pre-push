@@ -1,0 +1,46 @@
+#!/bin/bash
+# Run scripts/check.sh before a push that changes Go code, go.mod, go.sum or
+# test data. Pushes of tickets and docs only go through at once.
+#
+# The check runs on the working tree, so the pushed commit must be HEAD and the
+# tree must hold no other changes to Go code.
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+zero=0000000000000000000000000000000000000000
+code='(\.go$|^go\.(mod|sum)$|(^|/)testdata/)'
+needs_check=false
+
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+	if [ "$local_sha" = "$zero" ]; then
+		continue # deleting a remote branch
+	fi
+	if [ "$remote_sha" = "$zero" ] || ! git cat-file -e "$remote_sha" 2>/dev/null; then
+		base=$(git merge-base "$local_sha" origin/main 2>/dev/null || true)
+	else
+		base=$remote_sha
+	fi
+	if [ -z "$base" ]; then
+		changed=$(git ls-tree -r --name-only "$local_sha")
+	else
+		changed=$(git diff --name-only "$base" "$local_sha")
+	fi
+	if grep -Eq "$code" <<<"$changed"; then
+		needs_check=true
+		if [ "$(git rev-parse "$local_sha^{commit}")" != "$(git rev-parse HEAD)" ]; then
+			echo "pre-push: the pushed commit ${local_sha:0:7} is not HEAD; check it out and push again, so scripts/check.sh tests what is pushed" >&2
+			exit 1
+		fi
+	fi
+done
+
+if ! $needs_check; then
+	exit 0
+fi
+
+if git status --porcelain -uall | cut -c4- | grep -Eq "$code"; then
+	echo "pre-push: uncommitted changes to Go code; commit or remove them, so scripts/check.sh tests what is pushed" >&2
+	exit 1
+fi
+
+exec "$root/scripts/check.sh"

@@ -1,0 +1,235 @@
+package local
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+func registerAttention(mux *http.ServeMux, service *core.Service, actor role) {
+	if actor == user {
+		mux.HandleFunc("POST /workers/{workerID}/conversation-view", func(w http.ResponseWriter, r *http.Request) {
+			release, err := service.WatchWorkerConversation(r.PathValue("workerID"))
+			if err != nil {
+				writeError(w, http.StatusNotFound, err)
+				return
+			}
+			defer release()
+
+			// A live connection represents a visible conversation. Closing it
+			// releases the view even when the TUI exits without a final message.
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				return
+			}
+			<-r.Context().Done()
+		})
+
+		// A TUI holds this connection while it runs. When its terminal shows
+		// notifications it claims them, and the service leaves the
+		// notification to the terminal, where a click leads back.
+		mux.HandleFunc("GET /attention", func(w http.ResponseWriter, r *http.Request) {
+			events, stop := service.WatchAttention(claimsAttentionNotifications(r))
+			defer stop()
+			streamAttention(w, r, events)
+		})
+
+		// The TUI asked to notify claims an event here before it writes the
+		// notification to its terminal, and writes it only when granted.
+		mux.HandleFunc("POST /attention/{id}/claim", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, attentionClaim{Granted: service.ClaimAttention(r.PathValue("id"))})
+		})
+	}
+
+	mux.HandleFunc("POST /questions/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
+		if actor != user {
+			writeError(w, http.StatusForbidden, errors.New("only the TUI can answer worker questions"))
+			return
+		}
+
+		var answers worker.QuestionAnswers
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err := decoder.Decode(&answers); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+
+		if err := service.AnswerQuestion(r.PathValue("id"), answers); err != nil {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
+
+		writeJSON(w, http.StatusOK, struct{}{})
+	})
+
+	mux.HandleFunc("POST /questions/{id}/decline", func(w http.ResponseWriter, r *http.Request) {
+		if actor != user {
+			writeError(w, http.StatusForbidden, errors.New("only the TUI can decline worker questions"))
+			return
+		}
+
+		if err := service.DeclineQuestion(r.PathValue("id")); err != nil {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
+
+		writeJSON(w, http.StatusOK, struct{}{})
+	})
+
+	mux.HandleFunc("POST /requests/{id}/read", func(w http.ResponseWriter, r *http.Request) {
+		if actor != user {
+			writeError(w, http.StatusForbidden, errors.New("only the TUI can mark results as read"))
+			return
+		}
+
+		if err := service.MarkResultRead(r.PathValue("id")); err != nil {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
+
+		writeJSON(w, http.StatusOK, struct{}{})
+	})
+}
+
+// attentionClaimParameter marks a watch whose TUI shows notifications.
+const attentionClaimParameter = "notify"
+
+// claimsAttentionNotifications reports whether the watching TUI raises
+// notifications through its terminal.
+func claimsAttentionNotifications(r *http.Request) bool {
+	return r.URL.Query().Get(attentionClaimParameter) == "1"
+}
+
+// attentionClaim answers a TUI's claim of an attention event.
+type attentionClaim struct {
+	Granted bool `json:"granted"`
+}
+
+// streamAttention writes each event as one JSON line until the TUI
+// disconnects. An event the TUI never claims, because the connection ended or
+// the TUI read it too late, gets the service's own notification. The
+// notification preference is read for every event, so "notifications off"
+// silences the TUI as well as the desktop.
+func streamAttention(w http.ResponseWriter, r *http.Request, events <-chan core.WorkerAttention) {
+	controller := http.NewResponseController(w)
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.WriteHeader(http.StatusOK)
+	if err := controller.Flush(); err != nil {
+		return
+	}
+
+	encoder := json.NewEncoder(w)
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case event := <-events:
+			settings, err := ReadTUISettings()
+			if err != nil || settings.DesktopNotificationsDisabled {
+				continue
+			}
+			if err := encoder.Encode(event); err != nil {
+				return
+			}
+			if err := controller.Flush(); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// ClaimAttention asks the service to leave the notification for an event to
+// this TUI. Only a granted claim lets the TUI show it; otherwise the service
+// shows or showed its own.
+func (c *Client) ClaimAttention(ctx context.Context, id string) (bool, error) {
+	claim, err := call[attentionClaim](ctx, c, http.MethodPost, "/attention/"+url.PathEscape(id)+"/claim", nil)
+	return claim.Granted, err
+}
+
+// WatchAttention tells the service that a TUI is open and hands notice every
+// worker that starts waiting for the user, until ctx ends or the connection
+// closes. With claim set the TUI may raise the notifications itself: the
+// events it should show arrive with Notify set, and it shows one only after
+// ClaimAttention granted it.
+func (c *Client) WatchAttention(ctx context.Context, claim bool, notice func(core.WorkerAttention)) error {
+	address := "http://orchestrator/attention"
+	if claim {
+		address += "?" + attentionClaimParameter + "=1"
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return err
+	}
+
+	response, err := c.http.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("watch attention: HTTP %d", response.StatusCode)
+	}
+
+	decoder := json.NewDecoder(response.Body)
+	for {
+		var event core.WorkerAttention
+		if err := decoder.Decode(&event); err != nil {
+			if errors.Is(err, io.EOF) || ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		notice(event)
+	}
+}
+
+func (c *Client) AnswerQuestion(ctx context.Context, id string, answers worker.QuestionAnswers) error {
+	body, err := json.Marshal(answers)
+	if err != nil {
+		return err
+	}
+
+	_, err = call[struct{}](ctx, c, http.MethodPost, "/questions/"+url.PathEscape(id)+"/answer", bytes.NewReader(body))
+	return err
+}
+
+func (c *Client) DeclineQuestion(ctx context.Context, id string) error {
+	_, err := call[struct{}](ctx, c, http.MethodPost, "/questions/"+url.PathEscape(id)+"/decline", nil)
+	return err
+}
+
+func (c *Client) MarkResultRead(ctx context.Context, id string) error {
+	_, err := call[struct{}](ctx, c, http.MethodPost, "/requests/"+url.PathEscape(id)+"/read", nil)
+	return err
+}
+
+// WatchWorkerConversation tells the service what the TUI shows until ctx ends
+// or the connection closes.
+func (c *Client) WatchWorkerConversation(ctx context.Context, workerID string) error {
+	path := "/workers/" + url.PathEscape(workerID) + "/conversation-view"
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://orchestrator"+path, nil)
+	if err != nil {
+		return err
+	}
+
+	response, err := c.http.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("watch worker conversation: HTTP %d", response.StatusCode)
+	}
+
+	_, err = io.Copy(io.Discard, response.Body)
+	return err
+}

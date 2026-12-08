@@ -1,0 +1,307 @@
+package core
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"slices"
+	"strings"
+)
+
+// Zero is the Go default for manual follow-up. At the input boundary a
+// supplied round limit must be a positive integer.
+type RoundLimit int
+
+func (limit *RoundLimit) UnmarshalJSON(data []byte) error {
+	var value int
+	if err := json.Unmarshal(data, &value); err != nil || value < 1 {
+		return errors.New("correction rounds must be a positive integer")
+	}
+	*limit = RoundLimit(value)
+	return nil
+}
+
+// The original writing request owns the durable record. Round zero is its
+// initial review. Later requests carry only its ID on disk.
+type CorrectionLoop struct {
+	Round      int               `json:"round"`
+	Limit      RoundLimit        `json:"limit"`
+	Rounds     []CorrectionRound `json:"rounds"`
+	StopReason string            `json:"stop_reason,omitempty"`
+}
+
+type CorrectionRound struct {
+	WriterRequestID   string `json:"writer_request_id"`
+	ReviewerRequestID string `json:"reviewer_request_id,omitempty"`
+	// Evidence and the writer's account of skipped tests are filled on read.
+	Test       *TestEvidence `json:"test,omitempty"`
+	TestReport string        `json:"test_report,omitempty"`
+}
+
+func (loop *CorrectionLoop) current() *CorrectionRound { return &loop.Rounds[loop.Round] }
+
+func (loop *CorrectionLoop) snapshot() *CorrectionLoop {
+	if loop == nil {
+		return nil
+	}
+	copy := *loop
+	copy.Rounds = slices.Clone(loop.Rounds)
+	return &copy
+}
+
+func (r *requestRun) enableCorrection(w Worker, options ReviewerOptions) {
+	r.correctionOwner = w.OwnerID
+	r.request.Correction = &CorrectionLoop{Limit: options.CorrectionRounds, Rounds: []CorrectionRound{{WriterRequestID: r.request.RequestID}}}
+	r.request.Reviewer = options.snapshot()
+}
+
+func (s *Service) correctionRootLocked(r Request) *requestRun {
+	if r.Correction != nil {
+		return s.requests[r.RequestID]
+	}
+	return s.requests[r.CorrectionRootID]
+}
+
+func (s *Service) activeCorrectionLocked(r Request) *requestRun {
+	root := s.correctionRootLocked(r)
+	if root == nil || root.request.Correction == nil || root.request.Correction.StopReason != "" {
+		return nil
+	}
+	step := root.request.Correction.current()
+	if step.WriterRequestID == r.RequestID || step.ReviewerRequestID == r.RequestID {
+		return root
+	}
+	if r.Review != nil && r.Review.WriterRequestID == step.WriterRequestID {
+		return root
+	}
+	return nil
+}
+
+// Results on every linked receipt include the current loop, even if a writer
+// reply was already delivered before its independent review finished.
+func (s *Service) resultLocked(r Request) Request {
+	result := r.snapshot()
+	if r.Review != nil && r.RequestID != r.Review.WriterRequestID {
+		result.Review = s.reviewPanelLocked(r).snapshot()
+		if r.finished() {
+			result.Reply = s.reviewReplyLocked(result)
+		}
+	}
+	result.Correction = s.correctionResultLocked(r)
+	return result
+}
+
+func (s *Service) correctionResultLocked(r Request) *CorrectionLoop {
+	root := s.correctionRootLocked(r)
+	if root == nil || root.request.Correction == nil {
+		return nil
+	}
+	loop := root.request.Correction.snapshot()
+	for i := 1; i < len(loop.Rounds); i++ {
+		step := &loop.Rounds[i]
+		writer := s.requests[step.WriterRequestID]
+		if writer == nil || !writer.request.finished() {
+			continue
+		}
+		step.Test = writer.request.LatestTest()
+		step.TestReport = correctionTestReport(writer.request)
+	}
+	return loop
+}
+
+// Keep test limitations visible even in CLI wait --reply, which strips all
+// structured fields and prints just the independent reviewer's reply.
+func (s *Service) reviewReplyLocked(child Request) string {
+	report := child.Review.Report()
+	if child.CorrectionRootID == "" || child.CorrectionRootID == child.Review.WriterRequestID {
+		return report
+	}
+	writer := s.requests[child.Review.WriterRequestID]
+	if writer == nil {
+		return report
+	}
+
+	evidence := "No observed test in this correction."
+	if test := writer.request.LatestTest(); test != nil {
+		evidence = fmt.Sprintf("%s · %s (%s at writer finish)", test.Command, test.Result, test.MatchRevision(writer.request.FinishedRevision))
+	}
+	return report + "\n\nCorrection test evidence · " + evidence + "\nWriter test report · " + correctionTestReport(writer.request)
+}
+
+func correctionTestReport(r Request) string {
+	// Keep an unstructured reply visible if the writer didn't use the requested
+	// format. Its account is separate from tests actually observed by the service.
+	if _, limitations, found := strings.Cut(r.Reply, "Test limitations:"); found {
+		return "Test limitations:" + limitations
+	}
+	if r.Reply != "" {
+		return r.Reply
+	}
+	return "No test report from the writer."
+}
+
+func (s *Service) persistCorrectionLocked(root *requestRun) error {
+	writer, err := s.workerLocked(root.request.WorkerID)
+	if err == nil {
+		return s.persist(writer.worker, root.request)
+	}
+	if dropped, ok := s.failedStarts[root.request.WorkerID]; ok {
+		return s.persist(dropped, root.request)
+	}
+	return err
+}
+
+func (s *Service) stopCorrectionLocked(root *requestRun, reason string) error {
+	if root == nil || root.request.Correction.StopReason != "" {
+		return nil
+	}
+	root.request.Correction.StopReason = reason
+	if err := s.persistCorrectionLocked(root); err != nil {
+		log.Printf("record stopped correction loop: %v", err)
+		return err
+	}
+	return nil
+}
+
+// Called with the reviewer's persisted outcome and a live revision captured
+// outside the service mutex. Recheck at dispatch before the writer sees it.
+func (s *Service) advanceCorrectionLocked(child Request, current RequestRevision) {
+	root := s.activeCorrectionLocked(child)
+	if root == nil {
+		return
+	}
+	writer, err := s.workerLocked(root.request.WorkerID)
+	if err != nil {
+		s.stopCorrectionLocked(root, err.Error())
+		return
+	}
+
+	review := s.reviewPanelLocked(child)
+	loop := root.request.Correction
+	var reason string
+	switch {
+	case s.context.Err() != nil:
+		reason = interrupted
+	case len(review.Reviewers) == 1 && !review.verifies(child.RequestID) && child.Status != completed:
+		reason = child.Status
+	case writer.worker.Closed || writer.worker.WorktreeRemoved || writer.worker.Worktree == nil || s.removing[writer.worker.Worktree.Path]:
+		reason = "writer unavailable"
+	case writer.worker.OwnerID != root.correctionOwner:
+		reason = "ownership changed"
+	case writer.worker.LatestRequestID != review.WriterRequestID || writer.active != nil || len(writer.queue) > 0:
+		reason = "intervening request"
+	case !review.hasVerdict():
+		reason = "incomplete review"
+	case review.MatchRevision(current) != "verified":
+		reason = "stale or unverified review"
+	case review.Status == reviewClean:
+		reason = reviewClean
+	case review.Status == cleanAfterVerification:
+		reason = "no confirmed findings"
+	case review.allFindingsRefuted():
+		reason = "incomplete review"
+	case loop.Round >= int(loop.Limit):
+		reason = "round limit reached"
+	}
+	if reason != "" {
+		s.stopCorrectionLocked(root, reason)
+		return
+	}
+
+	if err := s.startCorrectionLocked(root, writer, review); err != nil {
+		s.stopCorrectionLocked(root, "correction failed: "+err.Error())
+	}
+}
+
+func (s *Service) startCorrectionLocked(root *requestRun, writer *workerRun, review *Review) error {
+	confirmed := review.Findings
+	if review.Verification != nil && review.Verification.Status == completed {
+		confirmed = slices.DeleteFunc(slices.Clone(confirmed), func(f ReviewFinding) bool { return f.Verification != "confirmed" })
+	}
+	findings, err := json.Marshal(confirmed)
+	if err != nil {
+		return err
+	}
+	task := "Correct the following independent review findings for the original task. Rerun relevant tests. " +
+		"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\nOriginal task:\n" + root.request.Task + "\n\nFindings:\n" + string(findings)
+	request := s.newRequest(writer.worker, task, Coordinator, submission{})
+	request.request.CorrectionRootID = root.request.RequestID
+	request.request.Reviewer = root.request.Reviewer
+
+	// Reserve this round before the writer can receive it. Recovery stops all
+	// unfinished loops and never replays an uncertain admission.
+	loop := root.request.Correction
+	loop.Rounds = append(loop.Rounds, CorrectionRound{WriterRequestID: request.request.RequestID})
+	loop.Round++
+	err = s.persistCorrectionLocked(root)
+	if err == nil {
+		_, err = s.acceptLocked(writer, writer.worker, request)
+	}
+	if err != nil {
+		request.cancel()
+		loop.Rounds = loop.Rounds[:loop.Round]
+		loop.Round--
+	}
+	return err
+}
+
+// Compare the source visible to the writer independently of how changes are
+// divided between HEAD, the index and untracked files. A commit or git add
+// of the already reviewed contents cannot earn another correction round.
+func correctionCodeDigest(ctx context.Context, root *os.Root, w Worker, untracked []string) (string, error) {
+	env, err := reviewGitEnvironment(ctx, w.Worktree.Path)
+	if err != nil {
+		return "", err
+	}
+	var tracked ChangeSet
+	if err := tracked.inspect(ctx, w.Worktree.Path, env, []string{w.Worktree.BaseCommit}, false); err != nil {
+		return "", err
+	}
+	paths := append(tracked.Files, untracked...)
+	slices.Sort(paths)
+	digest := sha256.New()
+	for _, path := range slices.Compact(paths) {
+		writeRevisionField(digest, path)
+		if err := hashRevisionFile(ctx, root, digest, path); errors.Is(err, os.ErrNotExist) {
+			writeRevisionField(digest, "deleted")
+		} else if err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func (s *Service) interruptCorrectionLoops() error {
+	for _, root := range s.requests {
+		loop := root.request.Correction
+		if loop == nil {
+			continue
+		}
+		if loop.Round < 0 || loop.Round != len(loop.Rounds)-1 || loop.Round > int(loop.Limit) || loop.Limit <= 0 {
+			return fmt.Errorf("invalid correction rounds on %s", root.request.RequestID)
+		}
+		if loop.StopReason != "" {
+			continue
+		}
+		if loop.Round > 0 && s.requests[loop.current().WriterRequestID] == nil {
+			loop.Rounds = loop.Rounds[:loop.Round]
+			loop.Round--
+		}
+		// The writer's finished record can reach disk before its new
+		// review link reaches the root record. Keep the link for inspection.
+		step := loop.current()
+		if writer := s.requests[step.WriterRequestID]; step.ReviewerRequestID == "" && writer != nil && writer.request.Review != nil {
+			step.ReviewerRequestID = writer.request.Review.ReviewerRequestID
+		}
+		loop.StopReason = interrupted
+		if err := s.persistCorrectionLocked(root); err != nil {
+			return err
+		}
+	}
+	return nil
+}

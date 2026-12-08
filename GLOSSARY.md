@@ -1,0 +1,199 @@
+# Better Orchestrator glossary
+
+## Roles
+
+**Coordinating agent**
+
+The agent that starts workers on the user’s behalf and sends them tasks and follow-up questions.
+
+**Worker**
+
+An agent started by the coordinating agent. The user and the coordinating agent can both follow its work and address it directly.
+
+**Native subagent**
+
+A subagent Claude starts on its own. Better Orchestrator observes its lifecycle through Claude Code hooks, and Claude retains control of its execution.
+
+A native subagent is `running` from its start, `finished` after its stop, and `unknown` when it has sent no event for two hours without stopping, for example because its Claude session ended without a stop event.
+
+**Worker runtime (runtime)**
+
+The local coding agent that executes a worker’s requests, selected at start. Supported runtimes are `codex`, `opencode` and `claude-code`. The model and worker kind are separate choices.
+
+**Model provider (provider)**
+
+The service that hosts the model a runtime uses, such as OpenAI or GitHub Copilot. A runtime can use several providers, and a provider is not a runtime: a worker that uses a GitHub Copilot model through OpenCode runs on the `opencode` runtime, not on the Copilot agent.
+
+**Worker owner**
+
+In the shared service, the conversation that receives the worker's finished requests. Better Orchestrator recognizes a Codex thread or a Claude Code session by its hashed ID. The recognized conversation that started the worker or last sent it a request owns it. Sending a request from another recognized conversation transfers the worker and its undelivered results. Requests from the TUI or an unidentified caller preserve the current owner. An idle worker without an owner can be explicitly linked to the calling conversation with `claim` without starting a request.
+
+Only the TUI sees owner IDs, through its snapshot. The coordinator socket serves no snapshot, and its worker list omits the owner, so a coordinating agent never learns another conversation's ID.
+
+**Worker state**
+
+What a worker is doing from the user's point of view, one of five, each with its own glyph so the states stay apart without color: `◉` needs you (a pending **approval** or **worker question**), `●` working (a request queued or active, or the worker canceling or closing), `✕` failed (its latest request failed), `◐` ready, unread (a reply the user has not read), `○` ready, read. When several apply, the first in this list wins: a working worker with an unread reply is working. Cards, the **Inbox** table, the session tabs' counts and the worker sections all take a worker's state from one classifier (`stateOf` in `internal/tui/worker_state.go`).
+
+**Finished worker**
+
+A ready worker with no active or queued request, pending approval or worker question, whose latest request was not failed or interrupted. A writing worker has no uncommitted files in its assigned worktree (ignored files do not count), or the directory is gone. Any remaining worker branch must have no commits beyond its base, or a simulated merge into the base must leave its files unchanged, as after a squash merge. A read-only worker's latest reply must have been delivered to its coordinating agent or read by the user. A finished worker is automatically archived after the configured wait (24 hours by default). Its worktree stays available for reviewed cleanup. [Worker archive and preferences](README.md)
+
+**Worker section**
+
+A collapsible part of the TUI worker list grouped by **Worker owner**, **Run label** or current state. Conversation and run sections show workers needing attention first. The state view has three sections derived from the **worker state**: Needs you holds `◉` workers and every worker with a reply or failure the user has not read, also while it works on; Working holds the other `●` workers; Ready, read holds the rest (`○`, and `✕` once the failure is read). A section header counts its working workers with `●` and its ready ones with `○`, the glyphs of their cards. Folds are separate for each tab and view. A folded section keeps its counts and attention markers.
+
+**Worker name**
+
+The label used to identify a worker on a repository. The user or the coordinating agent can rename a worker. A worker without a custom name uses its repository’s directory name.
+
+**Run label**
+
+An optional label workers can share when they contribute to the same run. Each worker stores its own label independently of its name and owner. [Worker runs](docs/worker-runs.md)
+
+**Worker charter**
+
+The standing instructions every worker receives from its runtime. The charter names the worker's role and repository and explains that its final reply to each request goes back to the coordinating agent without a Better Orchestrator command. A writing worker's charter also names its assigned worktree and branch and gives the rules for working there.
+
+**Worker kind**
+
+The label the coordinating agent can give a worker at start to describe its work, such as implementer, researcher, or reviewer. The worker role determines permissions.
+
+**Worker profile**
+
+A named set of user-local defaults for starting a **Worker**, covering the runtime, role, kind, model and reasoning effort. Explicit start options take precedence. [Named worker profiles](docs/worker-profiles.md)
+
+**Worker agent**
+
+The OpenCode agent selected for a worker. Better Orchestrator configures a dedicated agent for each role and supplies the worker charter as its system text.
+
+**User**
+
+The person who interacts with the coordinating agent and its workers, grants approvals, and can cancel work.
+
+**Session**
+
+The service that one coordinating agent conversation owns. Only that conversation can start and address the session’s workers. The user supervises every running session in the TUI. The **shared service** started with `serve` is not owned by a single conversation and accepts any coordinating agent under the user’s account.
+
+**Scope**
+
+The Git repository the TUI is limited to with `tui --repo PATH`. It matches a worker whose repository is that checkout or one of its worktrees. A scoped view also hides workers that have been ready for more than 12 hours, as leftovers of an earlier run, and counts them in the header. F12 shows all repositories.
+
+**Inbox**
+
+The TUI's second screen next to the main screen, opened and left with Ctrl+L or a click on **inbox** in the header. Top to bottom it shows the **needs-you cards** of the selected session and scope, one table row per worker, and the selected worker's conversation at full width with the message input below it. Ctrl+F switches the table between all workers and those that need reading (a pending approval or question, an unread result, or work under way). The TUI remembers which screen was open and the table's filter.
+
+**Needs-you card**
+
+A card on the **Inbox** for one pending **approval** or **worker question**, oldest first. A card answers nothing itself, since typed text on the Inbox goes to the message input: **F4** opens the first card, and a click opens any card, in the review or the question dialog, whose keys decide.
+
+## Integrations
+
+**ACP**
+
+Agent Client Protocol: the stdio JSON-RPC protocol through which the orchestrator runs an agent as a child process, streams its updates, and answers its permission requests.
+
+## Conversations and history
+
+**Conversation**
+
+The exchange that the user and the coordinating agent share with one worker. Each question identifies its sender and the reply that belongs to it.
+
+**Request**
+
+A task or question addressed to a worker. When the coordinating agent submits one, it receives a request ID it can use to check progress or wait for the reply.
+
+**Delivery**
+
+The handover of a finished request — completed, failed, a startup failure, canceled, or interrupted by a service restart — to the coordinating agent that owns its worker. Each finished request is delivered once: the next wait for any reply returns every request still undelivered, and a request the coordinating agent has already read through `wait` or `status` counts as delivered. A request that finishes while no one waits stays undelivered until the next wait, also across a service restart, and a request that finishes while its worker has no owner goes to the conversation that takes the worker over. Requests that finished before delivery existed count as delivered. Delivery is separate from the user's read state in the TUI. Pending approvals and worker questions are not delivered; the user handles them in the TUI.
+
+**Request revision**
+
+The state of the checkout a request starts from. The worker sees the commit at HEAD and, when the checkout has uncommitted changes, a hash of those changes. The request also records a tree ID for the checkout's content so a test or review can still match after the worker commits the same files.
+
+**Independent review**
+
+A review that the coordinating agent requests for a writing **request**. A **review panel** of separate read-only workers in the same service reviews a snapshot of the implementation against its comparison base, and the result records the revision, findings and verdict.
+
+**Review panel**
+
+One to three reviewers that review the same snapshot of one writing **request** in parallel, each with its own runtime, model and **reviewer focus**. The verdict is `findings` if any reviewer reports findings, `clean` if the capture is complete and every reviewer returns clean, or `incomplete` otherwise. **Finding verification** can yield `clean after verification`.
+
+**Reviewer focus**
+
+The first area a **review panel** member is asked to examine. The choices are `general` (the default), `correctness`, `tests` and `security`, and every reviewer can report any actionable finding.
+
+**Finding verification**
+
+An optional step after an **independent review** with findings in which one read-only verifier tries to refute each finding against the reviewed snapshot. Completed verification records `confirmed` or `refuted` with a reason for each finding and forwards only confirmed findings to a **correction round**. When the capture and all reviewers are complete and every finding is refuted, the verdict is `clean after verification`. Incomplete verification retains the `findings` verdict and all findings remain eligible for correction.
+
+**Correction round**
+
+One follow-up **request** to the original writing **worker** to address actionable findings, followed by a fresh **independent review** of its changes. The **coordinating agent** can authorize a finite number of rounds for a writing request.
+
+**Submission ID**
+
+A unique ID the coordinating agent can supply when starting a worker or sending a follow-up. Resubmitting the same request with this ID returns its original receipt.
+
+**Startup failure**
+
+A request whose OpenCode or Claude Code runtime could not start — a missing CLI, an incompatible version, or an unavailable model. These runtimes are prepared at start. The request is still accepted and recorded: its receipt returns immediately, and `status` and `wait` report the cause. The worker itself never appears in the list, and a retry with the same submission ID replays the original receipt. Codex is not prepared at start: it opens its session with the first request, so the worker is listed normally, and a missing binary or a rejected model fails that first request, with the cause in `status` and `wait`.
+
+**Failed request**
+
+A request that ended with an error after its worker had started, for example because the model provider rejected the first prompt. The worker stays listed as `ready` and shows the first line of the error. The user can retry the request, restart it with another model, or close the worker; `status` reports the error and `can_retry`. A retry or restart submits the same task as a new request in the same worker and worktree. This differs from a **startup failure**, where the worker never appears.
+
+**Group**
+
+An expandable section of a worker’s history containing one tool call, its output, and its result. The TUI calls a group a step where it counts them.
+
+**Request summary line**
+
+The line that stands for a finished request's **groups** in the conversation, between its task and its reply, for example `▸ 9 steps · 52s · tests ✓`: the number of groups (one step is one group), how long the request ran, the result of its latest recognized test run, and how many steps failed or approvals were denied. Expanding it shows the groups; the active request is never folded.
+
+**Approval**
+
+The user’s permission for a specific worker to perform the displayed step once with the requested elevated rights. A **worktree command** needs none, and a command a **command grant** covers is allowed without asking. Approvals are disabled by default for all runtimes. A writing worker can opt in with CLI `--ask-approvals` or MCP `ask_approvals: true`. A worker with approvals disabled receives an immediate denial for a step that requires permission and reports it in its reply.
+
+**Command grant**
+
+The user's permission for one writing worker with approvals enabled to run a class of shell commands without asking, given with **Allow for this worker** in the approval review. The class is a pattern of literal command words, optionally followed by `*` for any further arguments (`swift test *`), matched against the parsed words of a single command in the same directory, never against a string prefix. It ends with the request it was given in, also on cancel and close, and is never saved. A command that can leave the worktree (shell operators, redirections, network clients, git, launchers, paths outside the worktree) cannot be granted. A grant adds no rights: OpenCode and Claude Code run a covered command in the same sandbox as Allow once, and Codex declines its escalation and runs it inside the Codex sandbox. [Command grants](docs/worktree-commands.md#command-grants)
+
+**Trusted commands**
+
+A repository's list of command grant patterns in `.better-orchestrator/trusted-commands`, read from the commit a writing worker's worktree was created from, so a worker's edits never count. The patterns apply to writing workers with approvals enabled. The user confirms the list once per repository and runtime when the review of a command it covers shows it; the confirmation names the list's SHA-256, so a changed list asks again.
+
+**Worktree command**
+
+A writing worker's command that can proceed without an approval. Recognized reads run inside the worker's sandbox. The **Git broker** handles supported staging and commits on the worker's own branch. Builds and tests also run without an approval in the Codex sandbox, which blocks the network, and for OpenCode and Claude Code in the **Host sandbox**. [Commands inside the worktree](docs/worktree-commands.md)
+
+**Git broker**
+
+The part of Better Orchestrator that validates a worker's `git add` and `git commit` commands, runs Git in a separate sandbox, and returns Git's result to the worker. It verifies the assigned branch and limits Git writes to the metadata needed to stage and commit there. [Git metadata of the own branch](docs/worktree-commands.md#git-metadata-of-the-own-branch)
+
+**Nested repository**
+
+A repository below a writing worker's worktree root that Git would discover: an entry named `.git` in any letter case, other than the worktree's own, or a directory with the bare layout of a repository (a valid `HEAD` next to `objects`, `refs` or `commondir`). The latter alone is an embedded repository, in code `sandbox.EmbeddedRepository`. Its configuration was written by the worker, so Git commands that meet it would run worker code outside every sandbox. Better Orchestrator moves it out of Git's sight after each tool call and at the end of a request (the quarantine, `sandbox.QuarantineNestedRepositories`), and the Git broker and the request revision refuse while one exists. The quarantine also replaces a symbolic link that leads out of the worktree to a repository or to a place where workers can write; such links do not make the broker or the revision refuse. [Nested repositories](docs/worktree-commands.md#nested-repositories)
+
+**Host sandbox**
+
+The separate sandbox in which Better Orchestrator runs a writing OpenCode or Claude Code worker's shell command itself, instead of the runtime. It has no network, reads only the worktree, the worker's private temporary and cache directories, the repository's shared Git directory, system and toolchain resources and the Go and SwiftPM caches (not the user's Git or Go configuration), writes only the worktree and those private directories, does not see the user's temporary directory, and cannot reach the iOS Simulator. A command runs there without an approval. If the run fails and Seatbelt reported a denial (or the denial log stayed incomplete, or the runner failed), a worker with approvals enabled can ask to run it again in the runtime's own profile through a **Host sandbox denial**. With approvals disabled, the original result reaches the model immediately. A successful run always keeps its result. Decided on December 2, 2026. OpenCode and Claude Code writing workers route their foreground commands through it (`sandbox.RouteRuntimeShell`); commands that visibly need the network or a simulator, and background commands require permission. Claude Code receives the result as the command's own tool result, OpenCode as quoted tool output in a follow-up prompt. [ADR 0009](docs/adr/0009-network-boundary-for-worker-commands.md), [Host sandbox](docs/worktree-commands.md#host-sandbox)
+
+**Host sandbox denial**
+
+An approval a writing worker with approvals enabled can open after a failed run in the **Host sandbox**. It applies when Seatbelt reported a denial, could not confirm that it reported every denial, or the runner failed. It shows the command, the denied hosts, paths or services and the exit code, and asks whether the runtime may run the command once more in its own sandbox, with the network (Allow once, or Allow for this worker where the command is grantable). Deny gives the worker the first run's result. In code `runtime.HostSandboxDenialKind`, built by `runtime.HostSandboxDenial`. [Routing and results for Claude Code](docs/worktree-commands.md#routing-and-results-for-claude-code)
+
+**Worker question**
+
+A structured input request from a worker during an active request. The user can answer in the TUI while the question is pending. The response belongs to the waiting request. Runtimes that support it, such as OpenCode ACP forms, can also be declined, which tells the worker to continue without an answer. A form the TUI cannot present, such as one with a nested object, is declined automatically and appears in the request as a declined question.
+
+**Native session**
+
+The session a runtime stores persistively under its own identity, such as an OpenCode ACP session. A worker records its current session as soon as the runtime creates it, together with any superseded sessions whose deletion is still pending. Recovery retries those deletions when a replacement opens. A failed start and a closed worker delete every session they own, and a restart retries the deletions that failed. The orchestrator never deletes a session it has not recorded.
+
+**Session resume**
+
+Continuing a worker's recorded native session after a service restart, so the model keeps its full context and the first request carries no excerpts. Only the first session a recovered OpenCode read-only worker opens resumes; any other reopen starts a fresh session with excerpts. A session the runtime reports as not found is deleted afterwards; after any other failed resume it stays recorded, so a later restart can resume it.
+
+**Model silence**
+
+The state of an active request whose runtime has sent no event for the silence threshold (2 minutes by default) since its prompt went out, while no command runs and nothing waits for the user. The worker's latest activity and `status` show it; Better Orchestrator never fails a request for it. Any event from the runtime ends it.

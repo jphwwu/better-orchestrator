@@ -1,0 +1,124 @@
+package opencode
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// sessionDeleteCallTimeout bounds the session/delete calls over a running
+// OpenCode connection, unlike worker.StoredSessionDeletionTimeout, which also
+// covers starting OpenCode.
+const sessionDeleteCallTimeout = 10 * time.Second
+
+// Backend implements the OpenCode runtime behind the worker boundary.
+type Backend struct{}
+
+// PreparesAtStart reports that OpenCode opens its sandboxed session when the
+// worker starts, before the request loop runs.
+func (b Backend) PreparesAtStart() bool { return true }
+
+func (b Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
+	policy := WorkerPolicy{Checkout: checkout}
+	if d.Role == worker.Writing {
+		policy.SourceCheckout, policy.InstructionsCommit, policy.Branch = d.Repository, d.BaseCommit, d.Branch
+		policy.CommonGitDir = d.CommonGitDir
+		policy.AskApprovals = d.AskApprovals
+		// The Git broker requires verified worktree metadata.
+		if git, err := sandbox.WorktreeMetadata(checkout, d.CommonGitDir, d.GitDir, d.Branch); err == nil {
+			policy.Git = git
+		}
+	}
+
+	session, err := Open(ctx, startup, policy, d.Model, d.Effort, OpenOptions{
+		History: history, Resume: d.ResumeSessionID, ResumeMissesRequests: d.ResumeMissesRequests, Record: d.RecordSession,
+	})
+	if err != nil {
+		return nil, worker.OpenInfo{}, err
+	}
+
+	provider, model := session.Model()
+	return session, worker.OpenInfo{Provider: provider, Model: model, SessionID: session.ID()}, nil
+}
+
+// Run executes one OpenCode request over ACP. It reports the session's
+// provider access before the prompt, retires the superseded stored session,
+// and routes one-time approvals for writing workers.
+func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
+	reopened := session == nil
+	if reopened {
+		opened, _, err := worker.OpenDuringRequest(b, req)
+		if err != nil {
+			return nil, "", err
+		}
+		session = opened
+	}
+
+	source, ok := session.(*Session)
+	if !ok {
+		return nil, "", worker.ForeignSessionError("OpenCode")
+	}
+	if reopened {
+		if err := retireSessions(req, source); err != nil {
+			source.Close()
+			return nil, "", worker.MarkInterrupted(req, err)
+		}
+	}
+
+	if req.ObserveAccess != nil {
+		access := source.AccessForPrompt(req.Cancel)
+		provider, model := source.Model()
+		req.ObserveAccess(provider, model, access)
+	}
+	source.Approvals = nil
+	if req.Descriptor.Role == worker.Writing && req.Descriptor.AskApprovals {
+		source.Approvals = req.Approvals
+	}
+	source.Questions = req.Questions
+	source.ObserveEvent = req.ObserveEvent
+
+	req.PromptSent()
+	reply, err := source.Run(req.Cancel, req.Task, req.ObserveTool, req.ObserveReply)
+	// A service shutdown interrupts the request instead of failing it.
+	// Recovery continues it from the saved reply and excerpts.
+	return source, reply, worker.MarkInterrupted(req, err)
+}
+
+// Persist ownership before deleting any superseded session or starting a prompt.
+func retireSessions(req worker.Request, opened *Session) error {
+	if req.RecordSession == nil {
+		return nil
+	}
+
+	// A session a failed resume left in place stays the worker's, so a later
+	// restart can resume it. The fresh session is then owned only for a later
+	// removal, since this request runs on it.
+	openedID := opened.ID()
+	current, later := openedID, []string(nil)
+	if kept := opened.keptSessionID; kept != "" && kept != openedID {
+		current, later = kept, []string{openedID}
+	}
+	abandoned := slices.DeleteFunc(slices.Clone(req.RetireSessions), func(id string) bool {
+		return id == openedID || id == current
+	})
+	if err := req.RecordSession(current, append(slices.Clone(abandoned), later...)); err != nil {
+		// Nothing records the replacement as owned, so it must not outlive
+		// this failure.
+		opened.deleteOwnSession(nil)
+		return err
+	}
+	if len(abandoned) == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(req.Service, sessionDeleteCallTimeout)
+	defer cancel()
+
+	stop := context.AfterFunc(req.Cancel, cancel)
+	defer stop()
+
+	return req.RecordSession(current, append(opened.deleteSessions(ctx, abandoned), later...))
+}

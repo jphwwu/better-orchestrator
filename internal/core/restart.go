@@ -1,0 +1,173 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/codex"
+)
+
+var errNoFailedRequest = errors.New("the worker's latest request did not fail")
+
+// retryable reports whether the worker can run the failed request again: the
+// request failed, is still the worker's latest, and the worker and its
+// checkout are still there.
+func (run *workerRun) retryable(request Request) bool {
+	worker := run.worker
+	return request.Status == failed && request.RequestID == worker.LatestRequestID &&
+		!worker.Closed && !worker.WorktreeRemoved && !worker.StartupFailed
+}
+
+// failedTaskLocked returns the task of the worker's latest request when that
+// request failed.
+func (s *Service) failedTaskLocked(run *workerRun) (string, error) {
+	latest, found := s.requests[run.worker.LatestRequestID]
+	if !found || !run.retryable(latest.request) {
+		return "", errNoFailedRequest
+	}
+
+	return latest.request.Task, nil
+}
+
+// RetryFailedRequest submits the task of the worker's failed latest request
+// again, as a new request in the same worker and worktree.
+func (s *Service) RetryFailedRequest(workerID string) (Receipt, error) {
+	return s.retry(workerID, nil)
+}
+
+// retry resubmits the failed latest request. The check that it is still the
+// latest failure, and the optional change, happen in the same step that
+// queues the new request, so concurrent callers cannot queue it twice.
+func (s *Service) retry(workerID string, change func(*workerRun) (undo func(), err error)) (Receipt, error) {
+	s.mu.Lock()
+	run, err := s.workerLocked(workerID)
+	if err != nil {
+		s.mu.Unlock()
+		return Receipt{}, err
+	}
+
+	task, err := s.failedTaskLocked(run)
+	failedID := run.worker.LatestRequestID
+	s.mu.Unlock()
+	if err != nil {
+		return Receipt{}, err
+	}
+
+	return s.submit(SubmitInput{WorkerID: workerID, Task: task}, User, func(run *workerRun) (func(), error) {
+		if run.worker.LatestRequestID != failedID {
+			return nil, errNoFailedRequest
+		}
+		if change == nil {
+			return nil, nil
+		}
+
+		return change(run)
+	})
+}
+
+// RestartWithModel replaces the worker's model and runs the failed latest
+// request again in the same worker and worktree. Codex workers take the choice
+// through the model picker's pending settings; OpenCode workers reopen their
+// session on the new provider/model. Claude Code workers have no model choice.
+func (s *Service) RestartWithModel(ctx context.Context, workerID string, settings codex.ModelSettings) (Receipt, error) {
+	s.mu.Lock()
+	run, err := s.workerLocked(workerID)
+	if err != nil {
+		s.mu.Unlock()
+		return Receipt{}, err
+	}
+
+	if _, err := s.failedTaskLocked(run); err != nil {
+		s.mu.Unlock()
+		return Receipt{}, err
+	}
+
+	runtime := run.worker.Runtime.orDefault()
+	s.mu.Unlock()
+
+	switch runtime {
+	case RuntimeCodex:
+		return s.restartCodexWithModel(ctx, workerID, settings)
+	case RuntimeOpenCode:
+		return s.restartOpenCodeWithModel(workerID, settings)
+	default:
+		return Receipt{}, fmt.Errorf("the model cannot be changed for %s", runtime.Label())
+	}
+}
+
+func (s *Service) restartCodexWithModel(ctx context.Context, workerID string, settings codex.ModelSettings) (Receipt, error) {
+	if err := s.QueueWorkerModel(ctx, workerID, settings); err != nil {
+		return Receipt{}, err
+	}
+
+	receipt, err := s.RetryFailedRequest(workerID)
+	if err != nil {
+		// A refused restart leaves no queued model choice behind.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if run, found := s.workerLocked(workerID); found == nil && run.worker.PendingModelSettings != nil &&
+			*run.worker.PendingModelSettings == settings {
+			cleared := run.worker
+			cleared.PendingModelSettings = nil
+			err = errors.Join(err, s.saveWorkerModelLocked(run, cleared))
+		}
+	}
+
+	return receipt, err
+}
+
+func (s *Service) restartOpenCodeWithModel(workerID string, settings codex.ModelSettings) (Receipt, error) {
+	if strings.TrimSpace(settings.Model) == "" {
+		return Receipt{}, errors.New("specify an OpenCode model as provider/model")
+	}
+
+	input := StartInput{Model: settings.Model}
+	if settings.Effort != "" {
+		input.Effort = &settings.Effort
+	}
+	if err := RuntimeOpenCode.validateStart(input); err != nil {
+		return Receipt{}, err
+	}
+
+	return s.retry(workerID, func(run *workerRun) (func(), error) {
+		if run.active != nil || len(run.queue) != 0 {
+			return nil, errors.New("the worker is busy")
+		}
+
+		// The effort variants belong to a model, so the new choice replaces both.
+		previous := run.worker.ModelSettings
+		changed := run.worker
+		changed.ModelSettings = settings
+		if err := s.saveWorkerModelLocked(run, changed); err != nil {
+			return nil, err
+		}
+
+		run.reopenSession = true
+		return func() {
+			// Keep the earlier choice when the new request was not accepted.
+			restored := run.worker
+			restored.ModelSettings = previous
+			run.reopenSession = false
+			if err := s.saveWorkerModelLocked(run, restored); err != nil {
+				log.Printf("restore model settings of worker %s: %v", run.worker.ID, err)
+			}
+		}, nil
+	})
+}
+
+// takeSessionReopen reports whether a model change asks the worker to open its
+// session again before the next request, and clears the flag.
+func (s *Service) takeSessionReopen(run *workerRun) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	reopen := run.reopenSession
+	run.reopenSession = false
+	if reopen {
+		run.resumeStoredSession = false
+	}
+	return reopen
+}

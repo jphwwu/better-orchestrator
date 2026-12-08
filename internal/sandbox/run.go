@@ -1,0 +1,482 @@
+package sandbox
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const sandboxExecutable = "/usr/bin/sandbox-exec"
+
+// RunTimeout bounds RunGit.
+const RunTimeout = time.Minute
+
+// outputLimit caps the output RunGit returns.
+const outputLimit = 8 << 10
+
+// afterNestedCheck lets a test act between RunGit's nested repository check
+// and its git commands, as a concurrent process of the worker could.
+var afterNestedCheck = func() {}
+
+// GitRun is the outcome of RunGit.
+type GitRun struct {
+	Output   string
+	ExitCode int
+}
+
+// CommitGuidance tells a runtime worker how to submit a supported Git write.
+const CommitGuidance = "The Git broker requires foreground commands at the worktree root on your assigned branch. " +
+	"Run git add <paths> and then git commit -m 'message' as separate commands."
+
+// RunGitReport supplies the model with the outcome when the adapter
+// declines the runtime's original shell operation.
+func RunGitReport(ctx context.Context, command, checkout string, metadata GitMetadata) string {
+	result, err := RunGit(ctx, command, checkout, metadata)
+	return gitRunReport(command, result, err)
+}
+
+func gitRunReport(command string, result GitRun, err error) string {
+	const runtimeStatus = "The runtime's declined/error status only means the runtime did not run the command itself."
+	if err != nil {
+		return fmt.Sprintf("Better Orchestrator stopped without a final Git exit code. %s\nCommand: %q\n%v\n%s",
+			runtimeStatus, command, err, CommitGuidance)
+	}
+
+	outcome := "success"
+	if result.ExitCode != 0 {
+		outcome = "failure"
+	}
+	return fmt.Sprintf("Better Orchestrator ran the Git command. Git exit code %d (%s). %s\nCommand: %q. Do not repeat it.\nOutput:\n%s",
+		result.ExitCode, outcome, runtimeStatus, command, result.Output)
+}
+
+// GitBrokerReport is the broker's result for a runtime that shows it as the
+// command's own tool result (Claude Code's display command, ADR 0009): the
+// report and the exit status to give it, Git's own or 1 if the broker
+// stopped before Git finished.
+func GitBrokerReport(command string, result GitRun, err error) (string, int) {
+	if err != nil {
+		return fmt.Sprintf("Better Orchestrator's Git broker stopped without a final Git exit code.\nCommand: %q\n%v\n%s\n",
+			command, err, CommitGuidance), 1
+	}
+	output := result.Output
+	if output != "" && !strings.HasSuffix(output, "\n") {
+		output += "\n"
+	}
+	return fmt.Sprintf("%s[Better Orchestrator ran %q through its Git broker on your branch: Git exit code %d.]\n",
+		output, command, result.ExitCode), ExitStatus(result.ExitCode)
+}
+
+// RunGit validates the complete argv sequence before running any step. Only
+// Git executes, without network access, with writes limited to the assigned
+// branch metadata. The runtime cannot supply an executable or environment.
+func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata) (GitRun, error) {
+	if runtime.GOOS != "darwin" {
+		return GitRun{}, errors.New("own-branch commits outside the worker sandbox require macOS")
+	}
+
+	steps, err := validatedBrokerSteps(command, checkout)
+	if err != nil {
+		return GitRun{}, err
+	}
+
+	metadata, err := WorktreeMetadata(checkout, recorded.CommonDir, recorded.GitDir, recorded.Branch)
+	if err != nil {
+		return GitRun{}, err
+	}
+
+	if nested := NestedRepository(checkout); nested != "" {
+		return GitRun{}, fmt.Errorf("the worktree contains the nested repository %s", nested)
+	}
+	afterNestedCheck()
+
+	ctx, cancel := context.WithTimeout(ctx, RunTimeout)
+	defer cancel()
+	git, profile, err := gitProfile(ctx, checkout, metadata)
+	if err != nil {
+		return GitRun{}, err
+	}
+
+	var output bytes.Buffer
+	broker := gitBroker{
+		ctx: ctx, checkout: checkout, metadata: metadata, git: git, profile: profile,
+		env:    append(gitRunEnvironment(), "GIT_DIR="+metadata.GitDir, "GIT_COMMON_DIR="+metadata.CommonDir, "GIT_WORK_TREE="+checkout),
+		output: &limitedWriter{&output},
+	}
+	if err := checkDriverConfig(broker.query); err != nil {
+		return GitRun{}, err
+	}
+
+	if err := broker.allowConfiguredInputReads(); err != nil {
+		return GitRun{}, err
+	}
+
+	index := filepath.Join(metadata.GitDir, "index")
+	lockPath := index + ".lock"
+	broker.env = append(broker.env, "GIT_INDEX_FILE="+lockPath)
+	result := GitRun{}
+	for i, step := range steps {
+		if i > 0 && steps[i-1].next == "&&" && result.ExitCode != 0 {
+			continue
+		}
+
+		result.ExitCode, err = broker.runStep(step, index, lockPath)
+		if err != nil {
+			return GitRun{}, err
+		}
+	}
+
+	result.Output = output.String()
+	return result, nil
+}
+
+func validatedBrokerSteps(command, checkout string) ([]brokerStep, error) {
+	segments, ok := parseShell(unwrapShell(command))
+	if !ok {
+		return nil, errors.New("the command cannot be run without a shell")
+	}
+
+	steps, ok := brokerSteps(segments, checkout)
+	if !ok {
+		return nil, errors.New("only own-branch git add and git commit can run through the broker")
+	}
+	return steps, nil
+}
+
+type gitBroker struct {
+	ctx      context.Context
+	checkout string
+	metadata GitMetadata
+	git      string
+	profile  string
+	env      []string
+	output   io.Writer
+}
+
+// Only paths returned by Git with includes disabled may extend the profile.
+func (b *gitBroker) allowConfiguredInputReads() error {
+	config, err := b.query([]string{"config", "--no-includes", "--type=path", "--null", "--get-regexp", `^core\.(excludesfile|attributesfile)$`}, 0, 1)
+	if err != nil {
+		return err
+	}
+
+	for _, entry := range strings.Split(config, "\x00") {
+		_, path, ok := strings.Cut(entry, "\n")
+		if !ok {
+			continue
+		}
+
+		if filepath.IsAbs(path) {
+			b.profile += "(allow file-read-data (literal " + strconv.Quote(filepath.Clean(path)) + "))\n"
+		} else if !filepath.IsLocal(path) {
+			return errors.New("a configured Git input leaves the worktree")
+		}
+	}
+
+	return nil
+}
+
+// Use Git's index.lock as the broker's private index. Ordinary Git writers
+// respect that lock, so discarding an invalid stage preserves concurrent work.
+func (b *gitBroker) runStep(step brokerStep, index, lockPath string) (int, error) {
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return 0, fmt.Errorf("lock the worktree index: %w", err)
+	}
+
+	published := false
+	defer func() {
+		if !published {
+			os.Remove(lockPath)
+		}
+	}()
+
+	if code, err := b.copyIndex(index, lock); err != nil || code != 0 {
+		return code, err
+	}
+
+	head, err := b.query([]string{"symbolic-ref", "HEAD"}, 0)
+	if err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(head) != "refs/heads/"+b.metadata.Branch {
+		return 0, errors.New("the worktree is no longer on the assigned branch")
+	}
+
+	if code, err := b.execute(step); err != nil || code != 0 {
+		return code, err
+	}
+
+	if err := os.Rename(lockPath, index); err != nil {
+		return 0, fmt.Errorf("publish the worktree index: %w", err)
+	}
+	published = true
+	return 0, nil
+}
+
+func (b *gitBroker) copyIndex(index string, lock *os.File) (int, error) {
+	current, err := os.Open(index)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		if err := lock.Close(); err != nil {
+			return 0, err
+		}
+		return b.run([]string{"read-tree", "--empty"}, nil, io.Discard, b.output)
+	case err != nil:
+		lock.Close()
+		return 0, fmt.Errorf("open the worktree index: %w", err)
+	default:
+		_, err = io.Copy(lock, current)
+		current.Close()
+		if err = errors.Join(err, lock.Close()); err != nil {
+			return 0, err
+		}
+	}
+	return 0, nil
+}
+
+func (b *gitBroker) execute(step brokerStep) (int, error) {
+	switch step.kind {
+	case stagePaths:
+		return b.stage(step.args)
+	case stageTrackedAndCommit:
+		if code, err := b.stage([]string{"add", "--update"}); err != nil || code != 0 {
+			return code, err
+		}
+		return b.commit(step)
+	case commitIndex:
+		return b.commit(step)
+	default:
+		return 0, errors.New("unknown Git broker step")
+	}
+}
+
+func (b *gitBroker) stage(args []string) (int, error) {
+	before, err := b.gitlinks()
+	if err != nil {
+		return 0, err
+	}
+
+	code, err := b.run(args, nil, b.output, b.output)
+	if err != nil || code != 0 {
+		return code, err
+	}
+
+	after, err := b.gitlinks()
+	if err != nil {
+		return 0, err
+	}
+	if after != before {
+		return 0, errors.New("the staged gitlinks could not be verified; the worktree index was preserved")
+	}
+	return 0, nil
+}
+
+func (b *gitBroker) gitlinks() (string, error) {
+	listing, err := b.query([]string{"ls-files", "--stage", "-z"}, 0)
+	if err != nil {
+		return "", err
+	}
+
+	var links []string
+	for _, entry := range strings.Split(listing, "\x00") {
+		if strings.HasPrefix(entry, "160000 ") {
+			links = append(links, entry)
+		}
+	}
+	return strings.Join(links, "\n"), nil
+}
+
+func (b *gitBroker) commit(step brokerStep) (int, error) {
+	var message *os.File
+	if step.messageFile != "" {
+		var err error
+		message, err = openCommitMessage(b.checkout, step.messageFile)
+		if err != nil {
+			return 0, err
+		}
+		defer message.Close()
+	}
+
+	var stderr bytes.Buffer
+	code, err := b.run(step.args, message, b.output, &limitedWriter{&stderr})
+	if err != nil || code != 0 {
+		b.output.Write(stderr.Bytes())
+		return code, err
+	}
+
+	b.writeCommitNotices(stderr.String())
+	return 0, nil
+}
+
+func (b *gitBroker) writeCommitNotices(stderr string) {
+	// Git can try to lock packed-refs to clean up AUTO_MERGE after
+	// committing. Drop only that exact diagnostic on success.
+	notice := "error: Unable to create '" + filepath.Join(b.metadata.CommonDir, "packed-refs.lock") + "': Operation not permitted\n"
+	for line := range strings.SplitAfterSeq(stderr, "\n") {
+		if line != notice {
+			io.WriteString(b.output, line)
+		}
+	}
+}
+
+func (b *gitBroker) query(args []string, allowedCodes ...int) (string, error) {
+	var stdout, stderr bytes.Buffer
+	code, err := b.run(args, nil, &stdout, &limitedWriter{&stderr})
+	if err != nil {
+		return "", err
+	}
+	if !slices.Contains(allowedCodes, code) {
+		detail := strings.TrimSpace(stderr.String())
+		if detail != "" {
+			detail = ": " + detail
+		}
+		return "", fmt.Errorf("git %s failed with exit code %d%s", args[0], code, detail)
+	}
+	return stdout.String(), nil
+}
+
+func (b *gitBroker) run(args []string, stdin *os.File, stdout, stderr io.Writer) (int, error) {
+	process := exec.CommandContext(b.ctx, sandboxExecutable, append([]string{"-p", b.profile, b.git}, args...)...)
+	// Give Git time to release the locks it owns on cancellation.
+	process.Cancel = func() error { return process.Process.Signal(syscall.SIGTERM) }
+	process.WaitDelay = 2 * time.Second
+	process.Dir = b.checkout
+	process.Env = b.env
+	if stdin != nil {
+		process.Stdin = stdin
+	}
+	process.Stdout, process.Stderr = stdout, stderr
+	err := process.Run()
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit):
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return 128 + int(status.Signal()), nil
+		}
+		return exit.ExitCode(), nil
+	case err != nil:
+		return 0, fmt.Errorf("run git in the worker sandbox: %w", err)
+	}
+	return 0, nil
+}
+
+// Pin the input below the checkout even if the worker swaps a symlink
+// between classification and execution. A FIFO must not stall the service.
+func openCommitMessage(checkout, path string) (*os.File, error) {
+	if filepath.IsAbs(path) {
+		relative, err := filepath.Rel(checkout, path)
+		if err != nil {
+			return nil, err
+		}
+		path = relative
+	}
+
+	root, err := os.OpenRoot(checkout)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	file, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		file.Close()
+		return nil, errors.New("the commit message must be a regular file in the worktree")
+	}
+	return file, nil
+}
+
+func gitRunEnvironment() []string {
+	env := []string{"PATH=/usr/bin:/bin", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=false"}
+	for _, name := range []string{
+		"HOME", "XDG_CONFIG_HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ",
+		"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
+		"GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE",
+	} {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
+		}
+	}
+	return append(env, ScopedGitEnvironment()...)
+}
+
+// gitProfile resolves the Git executable and builds the initial Git broker
+// profile. allowConfiguredInputReads adds literal ignore and attribute files.
+func gitProfile(ctx context.Context, checkout string, metadata GitMetadata) (string, string, error) {
+	rules, err := metadata.Rules()
+	if err != nil {
+		return "", "", err
+	}
+	// /usr/bin/git is a launcher on macOS. Resolve the developer tool
+	// outside the worker's environment; only that executable may run.
+	locate := exec.CommandContext(ctx, "/usr/bin/xcrun", "--find", "git")
+	locate.Dir = "/"
+	locate.Env = []string{"PATH=/usr/bin:/bin", "xcrun_nocache=1"}
+	path, err := locate.Output()
+	if err != nil {
+		return "", "", fmt.Errorf("locate the developer tools' git: %w", err)
+	}
+	git, err := filepath.EvalSymlinks(strings.TrimSpace(string(path)))
+	if err != nil {
+		return "", "", err
+	}
+
+	// The runtime can change a worktree path after classification. Keep Git
+	// from following it into another worker's state or unrelated user files.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", "", err
+	}
+	config := os.Getenv("XDG_CONFIG_HOME")
+	if config == "" {
+		config = filepath.Join(home, ".config")
+	}
+	var reads []string
+	for _, dir := range []string{checkout, metadata.CommonDir, filepath.Dir(filepath.Dir(git)), "/System/Library", "/usr/lib", "/usr/share"} {
+		reads = append(reads, "(subpath "+strconv.Quote(dir)+")")
+	}
+	// Apple Git reads the root directory during startup. A literal grants
+	// access to that directory alone.
+	for _, path := range []string{"/", "/dev/null", "/dev/urandom", "/dev/random", "/private/etc/gitconfig",
+		filepath.Join(home, ".gitconfig"), filepath.Join(config, "git", "config"),
+		filepath.Join(config, "git", "ignore"), filepath.Join(config, "git", "attributes")} {
+		reads = append(reads, "(literal "+strconv.Quote(path)+")")
+	}
+
+	profile := `(version 1)
+(allow default)
+(deny network*)
+(deny process-fork)
+(deny process-exec*)
+(allow process-exec* (literal ` + strconv.Quote(git) + `))
+(deny file-read-data)
+(allow file-read-data ` + strings.Join(reads, " ") + `)
+(deny file-write*)
+(allow file-write* (literal "/dev/null"))
+` + ProcessRules() + rules
+	return git, profile, nil
+}
+
+type limitedWriter struct{ buffer *bytes.Buffer }
+
+func (w *limitedWriter) Write(data []byte) (int, error) {
+	if room := outputLimit - w.buffer.Len(); room > 0 {
+		w.buffer.Write(data[:min(room, len(data))])
+	}
+	return len(data), nil
+}

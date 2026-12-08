@@ -1,0 +1,643 @@
+package core
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+const (
+	reviewPending    = "pending"
+	reviewFindings   = "findings"
+	reviewClean      = "clean"
+	reviewIncomplete = "incomplete"
+)
+
+type ReviewerSpec struct {
+	Runtime Runtime `json:"runtime" jsonschema:"Review runtime"`
+	Model   string  `json:"model,omitempty"`
+	Effort  string  `json:"effort,omitempty"`
+	Focus   string  `json:"focus,omitempty" jsonschema:"general (default), correctness, tests or security"`
+}
+
+type ReviewerOptions struct {
+	VerifyFindings   bool           `json:"verify_findings,omitempty" jsonschema:"Verify each finding against the same snapshot before correction"`
+	Verifier         *VerifierSpec  `json:"verifier,omitempty" jsonschema:"Optional verifier settings. Defaults to the first reviewer's runtime."`
+	Reviewers        []ReviewerSpec `json:"reviewers,omitempty" jsonschema:"One to three independent reviewers in panel order"`
+	CorrectionRounds RoundLimit     `json:"correction_rounds,omitempty" jsonschema:"Maximum correction rounds. Omit for manual follow-up. If supplied must be positive."`
+	Runtime          Runtime        `json:"runtime,omitempty" jsonschema:"Review runtime: codex, opencode or claude-code"`
+	Model            string         `json:"model,omitempty" jsonschema:"Exact reviewer model where supported"`
+	Effort           string         `json:"effort,omitempty" jsonschema:"Reviewer reasoning effort where supported"`
+}
+
+func (options ReviewerOptions) validate(role string) error {
+	if !options.requested() {
+		return nil
+	}
+	if options.CorrectionRounds < 0 {
+		return errors.New("correction rounds must be positive")
+	}
+	if options.Reviewers != nil {
+		if len(options.Reviewers) < 1 || len(options.Reviewers) > 3 {
+			return errors.New("a review panel requires one to three reviewers")
+		}
+		if options.Runtime != "" || options.Model != "" || options.Effort != "" {
+			return errors.New("cannot combine reviewers with single-reviewer settings")
+		}
+	}
+	for _, reviewer := range options.panel() {
+		if err := reviewer.validate(role); err != nil {
+			return err
+		}
+	}
+	if options.Verifier != nil {
+		if !options.VerifyFindings {
+			return errors.New("verifier settings require finding verification")
+		}
+		if err := options.Verifier.reviewerSpec().validate(role); err != nil {
+			return fmt.Errorf("verifier settings: %w", err)
+		}
+	}
+	return nil
+}
+
+func (options ReviewerOptions) requested() bool {
+	return options.VerifyFindings || options.Verifier != nil || options.Reviewers != nil || options.Runtime != "" || options.Model != "" || options.Effort != "" || options.CorrectionRounds != 0
+}
+
+func (options ReviewerOptions) snapshot() ReviewerOptions {
+	options.Reviewers = slices.Clone(options.Reviewers)
+	if options.Verifier != nil {
+		verifier := *options.Verifier
+		options.Verifier = &verifier
+	}
+	return options
+}
+
+func (options ReviewerOptions) panel() []ReviewerSpec {
+	if options.Reviewers != nil {
+		return options.Reviewers
+	}
+	return []ReviewerSpec{{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort}}
+}
+
+func (options ReviewerSpec) validate(role string) error {
+	if role != writing || options.Runtime == "" {
+		return errors.New("an independent review requires a writing request and a reviewer runtime")
+	}
+
+	switch options.Focus {
+	case "", "general", "correctness", "tests", "security":
+	default:
+		return fmt.Errorf("unknown reviewer focus %q", options.Focus)
+	}
+	if options.Model != "" && strings.TrimSpace(options.Model) == "" {
+		return errors.New("reviewer model must not be blank")
+	}
+	var effort *string
+	if options.Effort != "" {
+		effort = &options.Effort
+	}
+	_, err := startModelSettings(options.Runtime, options.Model, effort)
+	return err
+}
+
+func (options ReviewerOptions) needsModelLookup() bool {
+	return slices.ContainsFunc(options.panel(), ReviewerSpec.needsModelLookup) || options.Verifier != nil && options.Verifier.reviewerSpec().needsModelLookup()
+}
+
+func (options ReviewerSpec) needsModelLookup() bool {
+	return options.Runtime == RuntimeOpenCode && (options.Model != "" || options.Effort != "")
+}
+
+func (s *Service) validateReviewModel(ctx context.Context, options ReviewerOptions) error {
+	for _, reviewer := range options.panel() {
+		if err := s.validateReviewerModel(ctx, reviewer); err != nil {
+			return err
+		}
+	}
+	if options.Verifier != nil {
+		return s.validateReviewerModel(ctx, options.Verifier.reviewerSpec())
+	}
+	return nil
+}
+
+func (s *Service) validateReviewerModel(ctx context.Context, options ReviewerSpec) error {
+	if !options.needsModelLookup() {
+		return nil
+	}
+
+	backend, err := s.backendFor(options.Runtime)
+	if err != nil {
+		return err
+	}
+	validator, ok := backend.(worker.ModelValidator)
+	if !ok {
+		return errors.New("reviewer runtime cannot validate its model settings")
+	}
+
+	// The reviewer runs in a fresh folder next to the other review
+	// directories, not in the writer's repository, so it never sees the
+	// repository's own OpenCode configuration. Validating in such a folder
+	// accepts exactly the models the reviewer can start with, and needs no
+	// change to how the reviewer is launched.
+	dir, err := os.MkdirTemp(s.stateDir, ".review-model-")
+	if err != nil {
+		return fmt.Errorf("create the reviewer model check directory: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	checkout, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("resolve the reviewer model check directory: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
+	defer cancel()
+	if err := validator.ValidateModel(ctx, checkout, worker.ModelSettings{Model: options.Model, Effort: options.Effort}); err != nil {
+		return fmt.Errorf("reviewer model settings: %w", err)
+	}
+
+	return nil
+}
+
+type ReviewerResult struct {
+	Runtime Runtime `json:"runtime"`
+	// Empty until the runtime reports its configured default model.
+	Model     string          `json:"model"`
+	Effort    string          `json:"effort,omitempty"`
+	Focus     string          `json:"focus"`
+	RequestID string          `json:"request_id"`
+	WorkerID  string          `json:"worker_id"`
+	Status    string          `json:"status"`
+	Reason    string          `json:"reason,omitempty"`
+	Findings  []ReviewFinding `json:"findings,omitempty"`
+}
+
+// Review identifies the captured revision after the snapshot directories are gone.
+// The singular links retain the first reviewer for existing clients.
+type Review struct {
+	Verification      *FindingVerification `json:"verification,omitempty"`
+	Reviewers         []ReviewerResult     `json:"reviewers,omitempty"`
+	WriterRequestID   string               `json:"writer_request_id"`
+	ReviewerRequestID string               `json:"reviewer_request_id"`
+	ReviewerWorkerID  string               `json:"reviewer_worker_id"`
+	BaseCommit        string               `json:"base_commit,omitempty"`
+	Revision          RequestRevision      `json:"revision"`
+	Status            string               `json:"status"`
+	CaptureError      string               `json:"capture_error,omitempty"`
+	Reason            string               `json:"reason,omitempty"`
+	Findings          []ReviewFinding      `json:"findings,omitempty"`
+}
+
+type ReviewFinding struct {
+	ID                 string `json:"id,omitempty"`
+	Verification       string `json:"verification,omitempty"`
+	VerificationReason string `json:"verification_reason,omitempty"`
+	ReviewerRequestID  string `json:"reviewer_request_id,omitempty"`
+	File               string `json:"file,omitempty"`
+	Line               int    `json:"line,omitempty"`
+	Message            string `json:"message"`
+}
+
+func (r *Review) snapshot() *Review {
+	if r == nil {
+		return nil
+	}
+	review := *r
+	if r.Verification != nil {
+		v := *r.Verification
+		review.Verification = &v
+	}
+	review.Findings = slices.Clone(r.Findings)
+	review.Reviewers = slices.Clone(r.Reviewers)
+	for i := range review.Reviewers {
+		review.Reviewers[i].Findings = slices.Clone(review.Reviewers[i].Findings)
+	}
+	return &review
+}
+
+func snapshotReviews(history []Review) []Review {
+	reviews := slices.Clone(history)
+	for i := range reviews {
+		reviews[i] = *reviews[i].snapshot()
+	}
+	return reviews
+}
+
+// MatchRevision compares a usable verdict against a newly inspected checkout.
+// Callers acting on a verdict must recheck the checkout at the point of use.
+func (r *Review) MatchRevision(current RequestRevision) string {
+	if !r.hasVerdict() || r.CaptureError != "" {
+		return "unverified"
+	}
+
+	return current.match(r.Revision)
+}
+
+func (r *Review) hasVerdict() bool {
+	return r != nil && (r.Status == reviewClean || r.Status == reviewFindings || r.Status == cleanAfterVerification)
+}
+
+// Report labels even the plain-text reply with the exact revision and links.
+func (r Review) Report() string {
+	revision := r.Revision.Head
+	if revision == "" || r.Revision.Unavailable {
+		revision = "unavailable"
+	} else if r.Revision.Changes != "" {
+		revision += " + changes " + r.Revision.Changes
+	}
+	links := "Writer " + r.WriterRequestID
+	if len(r.Reviewers) == 0 && r.ReviewerRequestID != "" {
+		links += " · Reviewer " + r.ReviewerRequestID + " · focus general"
+	}
+	lines := []string{"Independent review · " + r.Status, "Reviewed revision " + revision, links}
+	if v := r.Verification; v != nil {
+		lines = append(lines, strings.TrimSpace("Finding verification · "+v.Status+" "+v.RequestID))
+		if v.Reason != "" {
+			lines = append(lines, v.Reason)
+		}
+	}
+	if r.CaptureError != "" {
+		lines = append(lines, r.CaptureError)
+	}
+	for _, member := range r.Reviewers {
+		lines = append(lines, fmt.Sprintf("Reviewer %s · %s · model %s · focus %s · %s", member.RequestID, member.Runtime, cmp.Or(member.Model, "default"), member.Focus, member.Status))
+		if member.Reason != "" && member.Reason != r.CaptureError {
+			lines = append(lines, member.Reason)
+		}
+		lines = appendFindings(lines, member.Findings)
+	}
+	if len(r.Reviewers) == 0 {
+		if reason := r.Reason; reason != "" {
+			lines = append(lines, reason)
+		}
+		lines = appendFindings(lines, r.Findings)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func appendFindings(lines []string, findings []ReviewFinding) []string {
+	for _, finding := range findings {
+		location := finding.File
+		if finding.Line > 0 {
+			location += fmt.Sprintf(":%d", finding.Line)
+		}
+		lines = append(lines, strings.TrimSpace(location+" "+finding.Message))
+		if finding.Verification != "" {
+			lines = append(lines, finding.Verification+" · "+finding.VerificationReason)
+		}
+	}
+	return lines
+}
+
+func (s *Service) writeReviewSnapshot(ctx context.Context, w Worker, snapshot *reviewSnapshot) error {
+	manifest := *snapshot
+	manifest.Untracked = slices.Clone(snapshot.Untracked)
+	path := s.reviewDirectory(w.ID)
+	if err := os.Mkdir(path, 0700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(path, ".owned-by-"+w.ID), nil, 0600); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+
+	if _, err := gitOutput(ctx, path, "init", "--quiet", "--template="); err != nil {
+		return err
+	}
+
+	// Use generated names so a writer-controlled file can never become a
+	// Git config, runtime instruction, symlink or executable in the snapshot.
+	for name, changes := range map[string]*ChangeSet{
+		"committed.patch": &manifest.Changes.Committed, "staged.patch": &manifest.Changes.Staged, "unstaged.patch": &manifest.Changes.Unstaged,
+	} {
+		if err := os.WriteFile(filepath.Join(path, name), []byte(changes.Patch), 0600); err != nil {
+			return err
+		}
+		changes.Patch = ""
+	}
+	for i := range manifest.Untracked {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		file := &manifest.Untracked[i]
+		file.SnapshotFile = fmt.Sprintf("untracked-%d", i+1)
+		if err := os.WriteFile(filepath.Join(path, file.SnapshotFile), []byte(file.Content), 0600); err != nil {
+			return err
+		}
+		file.Content = ""
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(path, "changes.json"), data, 0600)
+}
+
+func (s *Service) removeReviewSnapshot(w Worker) {
+	if w.ReviewOf == "" {
+		return
+	}
+	// A failed Mkdir can mean an unrelated directory already existed.
+	// Never remove a path taken from the writer or a repository record.
+	path := s.reviewDirectory(w.ID)
+	marker, err := os.Lstat(filepath.Join(path, ".owned-by-"+w.ID))
+	if err != nil || !marker.Mode().IsRegular() {
+		return
+	}
+	if err := os.RemoveAll(path); err != nil {
+		log.Printf("remove snapshot for %s: %v", w.ID, err)
+	}
+}
+
+// stripVerdictFence removes one surrounding Markdown code fence, with or
+// without a json tag, and the whitespace around it. Anything else, including
+// text before or after the fence, is left for the strict decoder to reject.
+func stripVerdictFence(reply string) string {
+	text := strings.TrimSpace(reply)
+	if !strings.HasPrefix(text, "```") || !strings.HasSuffix(text, "```") || len(text) < 6 {
+		return reply
+	}
+	inner := strings.TrimSuffix(strings.TrimPrefix(text, "```"), "```")
+	if strings.Contains(inner, "```") {
+		return reply
+	}
+	tag, body, found := strings.Cut(inner, "\n")
+	if !found || (strings.TrimSpace(tag) != "" && !strings.EqualFold(strings.TrimSpace(tag), "json")) {
+		return reply
+	}
+	return body
+}
+
+func (r *requestRun) recordReviewerOutcome(w Worker) {
+	if r.request.Review.verifies(r.request.RequestID) {
+		r.request.Review.readVerification(r.request, r.cancelContext)
+		v := r.request.Review.Verification
+		v.Model = cmp.Or(w.EffectiveModel, v.Model)
+		return
+	}
+	review := reviewOutcome(r.request, r.cancelContext)
+	member := &review.Reviewers[0]
+	member.Model = cmp.Or(w.EffectiveModel, member.Model)
+	r.request.Review = review
+}
+
+func reviewOutcome(request Request, ctx context.Context) *Review {
+	review := request.Review.snapshot()
+	review.readVerdict(request, ctx)
+	if len(review.Reviewers) == 1 {
+		member := &review.Reviewers[0]
+		member.Status, member.Findings = review.Status, review.Findings
+		member.Reason = review.Reason
+		if review.Status == reviewIncomplete {
+			member.Reason = cmp.Or(review.Reason, review.CaptureError)
+		}
+	}
+	return review
+}
+
+func (review *Review) readVerdict(request Request, ctx context.Context) {
+	review.Status = reviewIncomplete
+	switch {
+	case ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		review.Reason = "The independent review timed out."
+	case request.Status != completed || request.Error != "":
+		review.Reason = strings.TrimSpace(request.Status + " " + request.Error)
+	default:
+		var result struct {
+			Verdict  string `json:"verdict"`
+			Reason   string `json:"reason"`
+			Findings []struct {
+				File    string `json:"file"`
+				Line    int    `json:"line"`
+				Message string `json:"message"`
+			} `json:"findings"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(stripVerdictFence(request.Reply)))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&result); err != nil || decoder.Decode(new(any)) != io.EOF {
+			review.Reason = "Malformed reviewer verdict: expected one JSON object."
+			break
+		}
+
+		var findings []ReviewFinding
+		for _, finding := range result.Findings {
+			if strings.TrimSpace(finding.Message) == "" || finding.Line < 0 || (finding.Line > 0 && strings.TrimSpace(finding.File) == "") {
+				review.Reason = "Malformed reviewer verdict: invalid finding."
+				return
+			}
+			id := fmt.Sprintf("%s-%d", request.RequestID, len(findings)+1)
+			findings = append(findings, ReviewFinding{ID: id, ReviewerRequestID: request.RequestID, File: finding.File, Line: finding.Line, Message: finding.Message})
+		}
+		switch {
+		case result.Verdict == reviewClean && len(result.Findings) == 0 && result.Reason == "":
+			if review.CaptureError == "" {
+				review.Status = reviewClean
+			}
+		case result.Verdict == reviewFindings && len(result.Findings) > 0:
+			review.Findings = findings
+			if review.CaptureError == "" {
+				review.Status = reviewFindings
+			}
+		case result.Verdict == reviewIncomplete && strings.TrimSpace(result.Reason) != "":
+			review.Reason = result.Reason
+			review.Findings = findings
+		default:
+			review.Reason = "Malformed reviewer verdict: expected clean, findings, or incomplete with a reason."
+		}
+	}
+}
+
+func (r *Review) verificationTask(originalTask string) (string, error) {
+	findings, err := json.Marshal(r.Findings)
+	if err != nil {
+		return "", err
+	}
+	return "Try to refute each finding against the reviewed snapshot. Read changes.json, its patches and snapshot files. " +
+		"Confirm a finding only if the problem is real and applies to this code. Reply with exactly one JSON object. " +
+		"Its findings array must contain one entry per supplied id, with status (confirmed or refuted) and a one-line reason.\n\nOriginal task:\n" +
+		originalTask + "\n\nFindings:\n" + string(findings), nil
+}
+
+type findingDecision struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
+func verificationDecisions(reply string, findings []ReviewFinding) (map[string]findingDecision, error) {
+	var result struct {
+		Findings []findingDecision `json:"findings"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(reply))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&result); err != nil || decoder.Decode(new(any)) != io.EOF {
+		return nil, errors.New("malformed verifier reply: expected one JSON object")
+	}
+	decisions := make(map[string]findingDecision, len(result.Findings))
+	for _, entry := range result.Findings {
+		entry.Reason = strings.TrimSpace(entry.Reason)
+		if entry.Status != "confirmed" && entry.Status != "refuted" || entry.Reason == "" || strings.ContainsAny(entry.Reason, "\r\n") {
+			return nil, fmt.Errorf("invalid verification status or reason for %q", entry.ID)
+		}
+		if _, exists := decisions[entry.ID]; exists {
+			return nil, fmt.Errorf("duplicate finding ID %q", entry.ID)
+		}
+		decisions[entry.ID] = entry
+	}
+	for _, finding := range findings {
+		if _, ok := decisions[finding.ID]; !ok {
+			return nil, fmt.Errorf("missing finding ID %q", finding.ID)
+		}
+	}
+	if len(decisions) != len(findings) {
+		return nil, errors.New("unknown finding ID in verifier reply")
+	}
+	return decisions, nil
+}
+
+func (r *Review) readVerification(request Request, ctx context.Context) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		r.verificationIncomplete("The verifier timed out.")
+		return
+	}
+	if request.Status != completed || request.Error != "" {
+		r.verificationIncomplete(strings.TrimSpace(request.Status + " " + request.Error))
+		return
+	}
+	decisions, err := verificationDecisions(stripVerdictFence(request.Reply), r.Findings)
+	if err != nil {
+		r.verificationIncomplete(err.Error())
+		return
+	}
+
+	completePanel := r.CaptureError == ""
+	for i := range r.Reviewers {
+		member := &r.Reviewers[i]
+		if member.Status != reviewFindings && member.Status != reviewClean {
+			completePanel = false
+		}
+		for i := range member.Findings {
+			finding := &member.Findings[i]
+			entry := decisions[finding.ID]
+			finding.Verification, finding.VerificationReason = entry.Status, entry.Reason
+		}
+	}
+	r.summarize()
+	r.Verification.Status = completed
+	if completePanel && r.allFindingsRefuted() {
+		r.Status = cleanAfterVerification
+	}
+}
+
+func (r *Review) allFindingsRefuted() bool {
+	return len(r.Findings) > 0 && !slices.ContainsFunc(r.Findings, func(f ReviewFinding) bool {
+		return f.Verification != "refuted"
+	})
+}
+
+func (s *Service) restoreReviews() error {
+	for _, writer := range s.workers {
+		for _, id := range writer.worker.RequestIDs {
+			parent := &s.requests[id].request
+			for i := range parent.ReviewHistory {
+				if err := s.restoreReview(writer.worker, parent, &parent.ReviewHistory[i]); err != nil {
+					return err
+				}
+			}
+			if err := s.restoreReview(writer.worker, parent, parent.Review); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) restoreReview(writer Worker, parent *Request, review *Review) error {
+	id := parent.RequestID
+	if review == nil || review.WriterRequestID != id {
+		return nil
+	}
+
+	before := review.snapshot()
+	for i := range review.Reviewers {
+		if err := s.restoreReviewer(id, &review.Reviewers[i]); err != nil {
+			return err
+		}
+	}
+	review.summarize()
+	if err := s.restoreVerification(review); err != nil {
+		return err
+	}
+	if reflect.DeepEqual(before, review) {
+		return nil
+	}
+	return s.persist(writer, *parent)
+}
+
+func (s *Service) restoreLegacyReviewer(r *Review, options ReviewerOptions, workers map[string]*workerRun) {
+	if r == nil || len(r.Reviewers) != 0 {
+		return
+	}
+	w := s.failedStarts[r.ReviewerWorkerID]
+	if run := workers[r.ReviewerWorkerID]; run != nil {
+		w = run.worker
+	}
+	spec := ReviewerSpec{Runtime: options.Runtime.orDefault(), Model: options.Model, Effort: options.Effort}
+	if w.ID != "" {
+		spec = ReviewerSpec{Runtime: w.Runtime.orDefault(), Model: cmp.Or(w.EffectiveModel, w.Model), Effort: w.Effort}
+	}
+	for i := range r.Findings {
+		r.Findings[i].ReviewerRequestID = r.ReviewerRequestID
+	}
+	r.Reviewers = []ReviewerResult{{Runtime: spec.Runtime, Model: spec.Model, Effort: spec.Effort, Focus: "general", RequestID: r.ReviewerRequestID, WorkerID: r.ReviewerWorkerID,
+		Status: r.Status, Reason: cmp.Or(r.Reason, r.CaptureError), Findings: r.Findings}}
+}
+
+func (s *Service) restoreReviewer(writerID string, member *ReviewerResult) error {
+	child := s.requests[member.RequestID]
+	if child == nil {
+		if member.Status == reviewPending {
+			member.Status, member.Reason = reviewIncomplete, "Review startup was interrupted."
+		}
+		return nil
+	}
+
+	r := &child.request
+	if r.Review == nil || r.Review.WriterRequestID != writerID || r.Review.ReviewerRequestID != r.RequestID ||
+		r.Review.ReviewerWorkerID != r.WorkerID || member.WorkerID != r.WorkerID {
+		return fmt.Errorf("invalid independent review link for %s", writerID)
+	}
+	w := s.failedStarts[r.WorkerID]
+	if run, err := s.workerLocked(r.WorkerID); err == nil {
+		run.worker.Closed = true
+		w = run.worker
+	}
+	if w.ReviewOf != writerID || w.Role != readOnly {
+		return fmt.Errorf("invalid reviewer for %s", writerID)
+	}
+	s.removeReviewSnapshot(w)
+
+	before := r.Review.snapshot()
+	if len(r.Review.Reviewers) != 1 || r.Review.Reviewers[0].RequestID != r.RequestID || r.Review.Reviewers[0].WorkerID != r.WorkerID {
+		return fmt.Errorf("invalid reviewer entry for %s", r.RequestID)
+	}
+	if r.Review.Status == reviewPending {
+		r.Review = reviewOutcome(*r, nil)
+	}
+	*member = r.Review.Reviewers[0]
+	if reflect.DeepEqual(before, r.Review) {
+		return nil
+	}
+	return s.persist(w, *r)
+}

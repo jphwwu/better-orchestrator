@@ -1,0 +1,330 @@
+package sandbox
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// HostTimeout bounds a command in the host sandbox unless the caller sets
+// its own limit. Builds and tests take longer than Git (RunTimeout).
+const HostTimeout = 30 * time.Minute
+
+// HostOutputLimit caps the output a command in the host sandbox returns
+// unless the caller sets its own limit.
+const HostOutputLimit = 1 << 20
+
+// HostCommand is a worker's shell command that Better Orchestrator runs
+// itself in the host sandbox, instead of the runtime (ADR 0009).
+type HostCommand struct {
+	// Command is the shell command line; zsh runs it without startup files.
+	Command string
+	// Worktree is the worker's worktree, the working directory unless Dir
+	// names one inside it.
+	Worktree string
+	// Dir, if set, is the working directory; it must resolve inside the
+	// worktree.
+	Dir string
+	// TempDir is the worker's private temporary directory (TMPDIR).
+	TempDir PrivateDir
+	// CacheDir is the worker's private cache directory (the Go build cache
+	// and the Clang module cache live below it).
+	CacheDir PrivateDir
+	// CommonGitDir is the repository's shared Git directory, readable but
+	// not writable. It may be empty.
+	CommonGitDir string
+
+	// Timeout and OutputLimit replace HostTimeout and HostOutputLimit if
+	// they are positive. The limit counts stdout and stderr together.
+	Timeout     time.Duration
+	OutputLimit int
+
+	// Stdout and Stderr, if set, receive the output as it arrives, within
+	// the output limit. They are called from other goroutines.
+	Stdout, Stderr io.Writer
+}
+
+// CommandRun is the outcome of RunCommand.
+type CommandRun struct {
+	Stdout, Stderr string
+	// ExitCode is the shell's exit status, 128 plus the signal number if a
+	// signal ended it.
+	ExitCode int
+	// Truncated says that the output reached the limit; the stream that
+	// reached it ends with a notice.
+	Truncated bool
+	// TimedOut and Canceled say why Better Orchestrator ended the command.
+	TimedOut, Canceled bool
+
+	// Denials are the operations Seatbelt denied the command and reported,
+	// at most maxDenials of them; DenialsOmitted counts the rest. Seatbelt
+	// does not report every denial, so an empty list does not prove that
+	// nothing was denied (docs/worktree-commands.md, Host sandbox).
+	Denials        []Denial
+	DenialsOmitted int
+	// DenialsIncomplete says that the system log did not confirm that it
+	// delivered every report in time.
+	DenialsIncomplete bool
+}
+
+// RunCommand runs command in the host sandbox: without network, Unix
+// sockets included; reading only the worktree, the private directories,
+// the shared Git directory, system and toolchain resources and the Go and
+// SwiftPM caches (which can hold private modules); writing only
+// the worktree and the private directories; without the iOS Simulator,
+// LaunchServices, Apple Events or launchd jobs; and under the worker Git
+// rules (WorkerGitRules). It runs in its own session and process group.
+// Cancellation and the timeout kill the group, and so does the command's
+// end, together with every process that left the group but kept the
+// sandbox. A denial does not stop the command; its exit status and output
+// are reported with the denials.
+//
+// SwiftPM sandboxes its manifests and plugins itself, which macOS does not
+// allow inside a sandbox: swift build and swift test need
+// --disable-sandbox here, and HostReport tells the model so. The runtime's
+// own sandbox cannot nest one either, so the failure is no reason to ask.
+func RunCommand(ctx context.Context, command HostCommand) (CommandRun, error) {
+	if runtime.GOOS != "darwin" {
+		return CommandRun{}, errors.New("the host sandbox requires macOS")
+	}
+	if strings.TrimSpace(command.Command) == "" {
+		return CommandRun{}, errors.New("the command is empty")
+	}
+	paths, err := resolveHostPaths(command)
+	if err != nil {
+		return CommandRun{}, err
+	}
+
+	// Not in the user's temporary directory, which the profile hides.
+	marker, err := os.MkdirTemp("/private/tmp", "bo-host-sandbox-")
+	if err != nil {
+		return CommandRun{}, err
+	}
+	defer os.RemoveAll(marker)
+	if paths.marker, err = filepath.EvalSymlinks(marker); err != nil {
+		return CommandRun{}, err
+	}
+	probe := filepath.Join(paths.marker, "probe")
+	for _, dir := range []string{"run", "protected"} {
+		if err := os.Mkdir(filepath.Join(paths.marker, dir), 0700); err != nil {
+			return CommandRun{}, err
+		}
+	}
+	if err := os.WriteFile(probe, nil, 0600); err != nil {
+		return CommandRun{}, err
+	}
+
+	tag, err := denialTag()
+	if err != nil {
+		return CommandRun{}, err
+	}
+	profile, err := hostProfile(paths, tag)
+	if err != nil {
+		return CommandRun{}, err
+	}
+
+	log, err := startDenialLog(tag, probe)
+	if err != nil {
+		return CommandRun{}, err
+	}
+	if err := log.sync(10 * time.Second); err != nil {
+		log.stop()
+		return CommandRun{}, fmt.Errorf("observe Seatbelt denials: %w", err)
+	}
+
+	run, err := runSandboxed(ctx, command, paths, profile)
+	if log.sync(5*time.Second) != nil {
+		run.DenialsIncomplete = true
+	}
+	run.Denials, run.DenialsOmitted = log.stop()
+	return run, err
+}
+
+func denialTag() (string, error) {
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	return "better-orchestrator-host-sandbox-" + hex.EncodeToString(random), nil
+}
+
+// runSandboxed runs the command and ends every process it leaves.
+func runSandboxed(ctx context.Context, command HostCommand, paths hostPaths, profile string) (CommandRun, error) {
+	process := exec.Command(sandboxExecutable, "-p", profile, "/bin/zsh", "-f", "-c", command.Command)
+	process.Dir = paths.dir
+	process.Env = paths.env
+	// A new session also takes away the controlling terminal, the TUI's.
+	process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+
+	limit := command.OutputLimit
+	if limit <= 0 {
+		limit = HostOutputLimit
+	}
+	budget := &outputBudget{left: limit, limit: limit}
+	var stdout, stderr strings.Builder
+	outputs, err := attachOutput(process,
+		budget.writer(&stdout, command.Stdout), budget.writer(&stderr, command.Stderr))
+	if err != nil {
+		return CommandRun{}, err
+	}
+	if err := process.Start(); err != nil {
+		outputs.close()
+		return CommandRun{}, fmt.Errorf("start the host sandbox: %w", err)
+	}
+	outputs.started()
+
+	timeout := command.Timeout
+	if timeout <= 0 {
+		timeout = HostTimeout
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	exited := make(chan error, 1)
+	go func() { exited <- process.Wait() }()
+
+	run := CommandRun{}
+	group := process.Process.Pid
+	select {
+	case err = <-exited:
+	case <-ctx.Done():
+		run.Canceled = true
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		err = <-exited
+	case <-timer.C:
+		run.TimedOut = true
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		err = <-exited
+	}
+
+	// Nothing of the command outlives it: its group, and processes that
+	// left the group (setsid) but kept the sandbox.
+	_ = syscall.Kill(-group, syscall.SIGKILL)
+	var leftErr error
+	if processes, markerErr := NewProcessMarker(filepath.Join(paths.marker, "run"), filepath.Join(paths.marker, "protected")); markerErr != nil {
+		leftErr = markerErr
+	} else if _, endErr := processes.EndProcesses(nil); endErr != nil {
+		leftErr = fmt.Errorf("end the host sandbox's processes: %w", endErr)
+	}
+	outputs.wait(2 * time.Second)
+
+	run.Stdout, run.Stderr, run.Truncated = stdout.String(), stderr.String(), budget.truncated
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit):
+		run.ExitCode = exitCode(exit)
+	case err != nil:
+		return run, errors.Join(err, leftErr)
+	}
+	return run, leftErr
+}
+
+// outputBudget limits the output of both streams together.
+type outputBudget struct {
+	mu          sync.Mutex
+	left, limit int
+	truncated   bool
+}
+
+func (b *outputBudget) writer(kept *strings.Builder, live io.Writer) io.Writer {
+	return writerFunc(func(data []byte) (int, error) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+
+		part := data[:min(b.left, len(data))]
+		b.left -= len(part)
+		if len(part) < len(data) && !b.truncated {
+			b.truncated = true
+			part = append(part[:len(part):len(part)],
+				fmt.Sprintf("\n[Better Orchestrator truncated the output at %d bytes.]\n", b.limit)...)
+		}
+		if len(part) > 0 {
+			kept.Write(part)
+			if live != nil {
+				_, _ = live.Write(part)
+			}
+		}
+		return len(data), nil
+	})
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(data []byte) (int, error) { return f(data) }
+
+func exitCode(exit *exec.ExitError) int {
+	if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return 128 + int(status.Signal())
+	}
+	return exit.ExitCode()
+}
+
+// hostOutput copies the command's pipes. The command gets the write ends
+// directly, so its exit does not wait for descendants that keep them open.
+type hostOutput struct {
+	readers, writers []*os.File
+	done             sync.WaitGroup
+}
+
+func attachOutput(process *exec.Cmd, stdout, stderr io.Writer) (*hostOutput, error) {
+	output := &hostOutput{}
+	for _, sink := range []io.Writer{stdout, stderr} {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			output.close()
+			return nil, err
+		}
+		output.readers = append(output.readers, reader)
+		output.writers = append(output.writers, writer)
+
+		output.done.Add(1)
+		go func() {
+			defer output.done.Done()
+			_, _ = io.Copy(sink, reader)
+		}()
+	}
+	process.Stdout, process.Stderr = output.writers[0], output.writers[1]
+	return output, nil
+}
+
+// started closes the parent's write ends, so the readers end with the last
+// process that holds them.
+func (o *hostOutput) started() {
+	for _, writer := range o.writers {
+		writer.Close()
+	}
+}
+
+// wait waits for the readers, at most limit, and closes the read ends.
+func (o *hostOutput) wait(limit time.Duration) {
+	finished := make(chan struct{})
+	go func() {
+		o.done.Wait()
+		close(finished)
+	}()
+
+	select {
+	case <-finished:
+	case <-time.After(limit):
+	}
+	for _, reader := range o.readers {
+		reader.Close()
+	}
+	<-finished
+}
+
+func (o *hostOutput) close() {
+	for _, file := range append(o.readers, o.writers...) {
+		file.Close()
+	}
+}

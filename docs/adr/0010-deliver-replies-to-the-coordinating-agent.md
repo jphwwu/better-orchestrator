@@ -1,0 +1,38 @@
+# Deliver finished requests to the coordinating agent
+
+**Status: accepted on December 3, 2026.**
+
+A coordinating agent in a Claude conversation learns about a reply only when it asks for one request by its ID. A reply to a request the user sent from the TUI, or one that arrives while the agent waits for nothing, stays unread until the user prompts the agent. The project owner wants a worker's reply to wake the coordinating agent without any input.
+
+## Decision
+
+The project owner decided on December 3, 2026:
+
+1. **A blocking wait for any reply.** The CLI gets a wait for any reply. It returns once a finished request of the calling conversation's workers is undelivered, prints every such request in the format of `wait`, one per line, and exits. The coordinating agent runs it as a background command; Claude Code wakes the conversation when it exits, and the agent starts it again. A conversation without workers gets an error at once. Two waits of the same conversation may run; each request is still delivered once.
+2. **What is delivered.** Requests that finished — completed, failed, a startup failure, canceled, or interrupted by a service restart — whoever sent them, the coordinating agent or the user from the TUI. Pending approvals and worker questions are not delivered: the user decides them in the TUI.
+3. **Delivered once, persisted.** Each request records whether it was delivered. A wait, `wait REQUEST_ID` and `status` on a finished request set it. A request that finishes while no one waits stays undelivered, also across a service restart. Requests that finished before this decision count as delivered. The user's read state in the TUI stays separate.
+4. **Worker owner.** The CLI passes the Claude session it was called from. The conversation that started a worker or last sent it a request owns it; a request from another conversation takes the worker over, together with its undelivered requests. A worker no Claude conversation has addressed has no owner and nothing is delivered for it.
+5. **Shared service only.** Sessions started through MCP are not covered: the CLI cannot reach them (ADR 0006), and an MCP tool that waits blocks the conversation.
+6. **Channels are the target.** Once Claude Code accepts channel notifications from this server without a development flag and in the desktop app, the session's MCP process sends the same delivery as `notifications/claude/channel`. Ownership and delivery in the core stay unchanged; only the transport is added, and sessions are covered then.
+
+## Considered options
+
+- **Claude Code channels now.** The clean push path, but a research preview on December 3, 2026: only allowlisted plugins register, a custom server needs `--dangerously-load-development-channels` on every CLI start, and no switch was found for the desktop app.
+- **The desktop app's messaging socket.** Claude Code gives Bash `CLAUDE_CODE_MESSAGING_SOCKET` and a token, apparently for messages between conversations. Undocumented, so rejected.
+- **A sequence cursor per event.** Rejected for the persisted delivery flag: the agent remembers nothing, and nothing is lost across restarts.
+- **Waiting into a session through the CLI.** Rejected: it would weaken ADR 0006's rule that only the owning conversation addresses a session's workers.
+
+## Consequences
+
+- Ownership is a routing guarantee under one OS account, not a security boundary, as in ADR 0006: a process that reads another conversation's session ID can receive its deliveries.
+- Owner IDs reach only the TUI, through `/snapshot` on its socket. The coordinator socket serves no snapshot and its worker list omits owners, so a coordinating agent does not learn the IDs of other conversations. A process of the same OS account can still read them from the state directory.
+- Coordinating agents that use MCP sessions are not woken until channels are available.
+- `mcp --shared` reads the Claude session once, when its process starts. If the conversation gets a new session while the process keeps running, for example after `/clear`, requests through it still name the previous owner. The project owner accepted this documented limit on December 3, 2026: an MCP tool call does not carry the caller's session, the CLI reads it on every call, and channels will give MCP its own path.
+
+## Follow-up on December 6, 2026
+
+Codex threads can own workers on the same terms as Claude conversations. The CLI uses `CODEX_THREAD_ID` when supplied. SHA-256 with a Codex-specific prefix produces a short ID in the existing format. Claude hashes stay unchanged. Requests carry the derived ID and a display label. For Codex, the label includes the directory when available and eight characters of the hash to distinguish chats there. The working directory never determines ownership.
+
+Either runtime can be launched from the other and inherit its environment. With both IDs present there is no reliable way to identify the caller from those IDs. A shared client in this case behaves like any unidentified caller. Clear the parent's ID before launching the nested runtime. No history is reattributed during recovery. Follow-ups still transfer ownership and undelivered replies, independent reviewers inherit the writer's owner, and a transfer stops an active correction loop.
+
+Both MCP modes use the launch environment. A private MCP server with a recognized Codex thread resumes its locked session directory under the same rules as [ADR 0006](0006-session-owned-services.md). An explicit session still takes precedence, and an unidentified private launch gets its own random session. Private workers remain unreachable from the CLI, including through `wait --any`. A shared MCP process cannot follow a later thread switch. Codex wake-up behavior depends on its client.

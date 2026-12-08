@@ -1,0 +1,229 @@
+package opencode
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+type turnUpdates struct {
+	id    string
+	text  strings.Builder
+	tool  func(runtime.ToolUpdate)
+	reply func(string)
+
+	approvals   *runtime.ApprovalObserver
+	questions   *worker.QuestionObserver
+	shellCalls  map[string]approvalCall[shellInput]
+	fetchCalls  map[string]approvalCall[fetchInput]
+	callbackIDs map[string]bool
+
+	// hostRuns ends the turn's host sandbox runs in progress, by permission
+	// callback ID, and waits for them; hostDone delivers their outcomes to
+	// the event loop (host_commands.go).
+	hostRuns sandbox.HostRuns
+	hostDone chan hostOutcome
+	// reportMu guards toolReports and hostResults, which approval callbacks
+	// change from other goroutines. toolReports are the results of commands
+	// Better Orchestrator ran instead of OpenCode, for the follow-up prompt;
+	// hostResults are the host sandbox results shown for their tool calls.
+	reportMu    sync.Mutex
+	toolReports []string
+	hostResults map[string]hostResult
+
+	// retrying is set while OpenCode retries a failed model request.
+	retrying bool
+	// answered is set once OpenCode streams output of this prompt (model
+	// text, reasoning or a tool call), which shows that the prompt is part
+	// of the session even if the turn fails afterwards. Retry notices and
+	// session-wide updates do not count.
+	answered bool
+}
+
+type contentBlock struct {
+	Type    string        `json:"type"`
+	Text    string        `json:"text"`
+	Content *contentBlock `json:"content"`
+}
+
+func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
+	var event struct {
+		SessionID string `json:"sessionId"`
+		Update    toolCall
+	}
+	if err := json.Unmarshal(raw, &event); err != nil || event.SessionID != sessionID {
+		return
+	}
+
+	update := event.Update
+	switch update.Type {
+	case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update":
+		turn.answered = true
+	}
+	if update.Type == "session_info_update" {
+		turn.observeRetry(update.Meta)
+		return
+	}
+	if turn.retrying && (update.Type == "agent_message_chunk" || update.Type == "tool_call" || update.Type == "tool_call_update") {
+		// The provider answers again; later events set their own activity.
+		turn.retrying = false
+		turn.tool(runtime.ToolUpdate{TurnID: turn.id, Activity: "working"})
+	}
+
+	switch update.Type {
+	case "agent_message_chunk":
+		var block contentBlock
+		if err := json.Unmarshal(update.Content, &block); err == nil && block.Type == "text" {
+			turn.text.WriteString(block.Text)
+			turn.reply(turn.text.String())
+		}
+	case "tool_call", "tool_call_update":
+		if update.ID == "" {
+			return
+		}
+		// Updates carry the tool identity only on the initial call, so both
+		// observers run for every update and ignore untracked tools.
+		turn.observeFetch(update)
+		exitCode := turn.observeShell(update)
+		status, output := toolStatus(update.Status), toolContent(update.Content)
+		if result, ok := turn.hostResult(update.ID); ok && (update.Status == "completed" || update.Status == "failed") {
+			// OpenCode shows the call as declined; the command ran in the
+			// host sandbox, and this is its result.
+			status, output, exitCode = "completed", &result.output, &result.exit
+			if result.exit != 0 {
+				status = "failed"
+			}
+		}
+		activity := ""
+		if update.Title != "" {
+			activity = "Running " + update.Title
+		}
+		kind := update.Kind
+		call := update.Title
+		var shell shellInput
+		if kind == "execute" || kind == "" && turn.shellCalls[update.ID].input.Command != "" {
+			_, validShell := update.shellOperation()
+			if validShell || update.Name == "shell" || turn.shellCalls[update.ID].input.Command != "" {
+				kind = "exec"
+				_ = json.Unmarshal(update.RawInput, &shell)
+				call = shell.Command
+			}
+		}
+		if update.Type == "tool_call" && kind == "" {
+			kind = "tool"
+		}
+
+		turn.tool(runtime.ToolUpdate{
+			TurnID: turn.id, ItemID: update.ID, Kind: kind, Call: call, Directory: shell.directory(), Background: shell.Background, Activity: activity,
+			Status: status, Output: output, ExitCode: exitCode,
+		})
+	}
+}
+
+// transportError is the error type OpenCode reports for a model connection
+// that failed or dropped.
+const transportError = "provider.transport"
+
+// observeRetry shows OpenCode's retry of a failed model request as the
+// worker's activity. OpenCode announces each attempt in the opencode/retry
+// metadata of a session_info_update and clears it as the attempt starts, so
+// only an announced attempt changes the activity; the next model output
+// returns the worker to working.
+func (turn *turnUpdates) observeRetry(meta json.RawMessage) {
+	var info struct {
+		Retry *struct {
+			Attempt int `json:"attempt"`
+			Error   struct {
+				Type string `json:"type"`
+			} `json:"error"`
+		} `json:"opencode/retry"`
+	}
+	if json.Unmarshal(meta, &info) != nil || info.Retry == nil {
+		return
+	}
+
+	activity := "Retrying the model provider"
+	if info.Retry.Error.Type == transportError {
+		activity = "Reconnecting to the model provider"
+	}
+	if info.Retry.Attempt > 0 {
+		activity += fmt.Sprintf(" (attempt %d)", info.Retry.Attempt)
+	}
+	turn.retrying = true
+	turn.tool(runtime.ToolUpdate{TurnID: turn.id, Activity: activity})
+}
+
+type toolCall struct {
+	Type      string          `json:"sessionUpdate"`
+	Meta      json.RawMessage `json:"_meta"`
+	ID        string          `json:"toolCallId"`
+	Title     string          `json:"title"`
+	Name      string          `json:"name"`
+	Kind      string          `json:"kind"`
+	Status    string          `json:"status"`
+	Content   json.RawMessage `json:"content"`
+	RawInput  json.RawMessage `json:"rawInput"`
+	RawOutput json.RawMessage `json:"rawOutput"`
+}
+
+func toolStatus(status string) string {
+	switch status {
+	case "pending", "in_progress":
+		return "running"
+	case "completed", "failed":
+		return status
+	default:
+		return ""
+	}
+}
+
+func toolContent(content json.RawMessage) *string {
+	var blocks []contentBlock
+	if err := json.Unmarshal(content, &blocks); err != nil {
+		return nil
+	}
+
+	var text []string
+	for _, block := range blocks {
+		if block.Type == "content" && block.Content != nil && block.Content.Type == "text" {
+			text = append(text, block.Content.Text)
+		}
+	}
+	if len(text) == 0 {
+		return nil
+	}
+
+	output := strings.Join(text, "\n")
+	return &output
+}
+
+// abandon handles OpenCode's $/cancel_request for a request it sent us, such
+// as an elicitation or a permission callback it gave up on mid-turn. The
+// pending question or approval stops being pending; a later answer would
+// reach a request OpenCode no longer waits for.
+func (turn *turnUpdates) abandon(raw json.RawMessage) {
+	var params struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	if turn == nil || json.Unmarshal(raw, &params) != nil || len(params.RequestID) == 0 {
+		return
+	}
+
+	callbackID := string(params.RequestID)
+	if !turn.callbackIDs[callbackID] {
+		return
+	}
+	// A run's outcome is dropped, so no approval opens for it.
+	turn.hostRuns.Cancel(callbackID)
+	if turn.questions != nil && turn.questions.Resolved != nil {
+		turn.questions.Resolved(callbackID)
+	}
+	if turn.approvals != nil && turn.approvals.Resolved != nil {
+		turn.approvals.Resolved(callbackID)
+	}
+}

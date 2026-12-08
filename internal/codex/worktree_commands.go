@@ -1,0 +1,158 @@
+package codex
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+)
+
+const worktreeGitToolName = "worktree_git"
+
+func worktreeGitTool() map[string]any {
+	return map[string]any{
+		"type": "function", "name": worktreeGitToolName,
+		"description": "Stage files or commit on your assigned branch using Better Orchestrator's sandboxed Git broker.",
+		"inputSchema": map[string]any{
+			"type": "object", "required": []string{"command"}, "additionalProperties": false,
+			"properties": map[string]any{"command": map[string]string{
+				"type": "string", "description": "A git add or git commit command at the worktree root.",
+			}},
+		},
+	}
+}
+
+func (s *Session) handleWorktreeGit(params json.RawMessage, respond func(any) error) error {
+	reply := func(output string, success bool) error {
+		return respond(map[string]any{
+			"contentItems": []map[string]string{{"type": "inputText", "text": output}},
+			"success":      success,
+		})
+	}
+
+	var call struct {
+		ThreadID, TurnID, CallID, Namespace, Tool string
+		Arguments                                 struct{ Command string }
+	}
+	err := json.Unmarshal(params, &call)
+	turn := s.turn
+	scope, scoped := s.commandScope()
+	if err != nil || !scoped || !scope.Commits || s.askApprovals || turn == nil || !turn.started ||
+		call.ThreadID != turn.threadID || call.TurnID != turn.turnID || call.CallID == "" ||
+		call.Namespace != "" || call.Tool != worktreeGitToolName {
+		return reply("The worktree Git tool is unavailable for this call.", false)
+	}
+	if strings.TrimSpace(call.Arguments.Command) == "" || len(call.Arguments.Command) > 4096 {
+		return reply(sandbox.CommitGuidance, false)
+	}
+
+	// The turn's context ends the Git run when the request is canceled.
+	result, err := sandbox.RunGit(turn.context, call.Arguments.Command, scope.Checkout, s.git)
+	report, exitCode := sandbox.GitBrokerReport(call.Arguments.Command, result, err)
+	return reply(report, exitCode == 0)
+}
+
+// noEscalationNeeded answers an escalation request for a command that the
+// Codex sandbox runs as it is.
+const noEscalationNeeded = "Your last escalation request was declined without asking the user because the command needs no escalation: " +
+	"it only reads inside your worktree, which your sandbox allows. Run it again without requesting escalated permissions."
+
+// answerInsideWorktree handles an escalation request of a writing worker for
+// a command that stays inside its worktree, without asking the user. An
+// accepted escalation would run the command outside the Codex sandbox, so it
+// never accepts one:
+//
+//   - a read the sandbox already allows is declined with the hint to run it
+//     without escalation;
+//   - git add and git commit on the worker's branch, which the Codex sandbox
+//     cannot allow because its writable roots are whole directories, run in
+//     Better Orchestrator's own sandbox (sandbox.RunGit), which confines
+//     Git writes to the assigned branch metadata, denies the
+//     network and starts no program but git. The escalation is declined and
+//     the result follows as a steering message.
+//
+// It returns the steering text and whether it handled the request; every
+// other command keeps asking.
+func (s *Session) answerInsideWorktree(a *ApprovalObserver, op runtime.Operation) (string, bool) {
+	if !a.Writable || op.Kind != "command" || len(op.Command) > 4096 {
+		return "", false
+	}
+	scope, ok := s.commandScope()
+	if !ok {
+		return "", false
+	}
+	checkout := scope.Checkout
+
+	switch sandbox.Classify(op.Command, op.Cwd, scope) {
+	case sandbox.Read:
+		return noEscalationNeeded, true
+	case sandbox.Commit:
+		result, err := sandbox.RunGit(s.context, op.Command, checkout, s.git)
+		if err != nil {
+			return "", false
+		}
+		return commitReport(op.Command, result), true
+	default:
+		return "", false
+	}
+}
+
+// commandScope describes what a writing worker's Codex sandbox confines.
+func (s *Session) commandScope() (sandbox.Scope, bool) {
+	if s.private == "" {
+		return sandbox.Scope{}, false
+	}
+	checkout, err := filepath.EvalSymlinks(s.checkout)
+	if err != nil {
+		return sandbox.Scope{}, false
+	}
+	return sandbox.Scope{
+		Checkout: checkout, Writable: []string{s.private}, Commits: s.git.Validate() == nil,
+		LookPath: exec.LookPath, PathEntries: filepath.SplitList(os.Getenv("PATH")),
+	}, true
+}
+
+// grantRights states what allowing a command class means for a Codex
+// worker. An accepted escalation would run the command outside the Codex
+// sandbox, so a grant never accepts one.
+const grantRights = "Nothing runs outside the Codex sandbox. This and later escalation requests of this worker for matching " +
+	"commands in this directory are declined without asking until its request ends, and the worker runs them in its sandbox: " +
+	"no network, writes only in its worktree and temporary folder, and it cannot reach the iOS Simulator, so simulator tests fail there. " +
+	"The commands still run code this worker wrote."
+
+// grantedSteer tells the worker how a grant answered its escalation.
+func grantedSteer(command string) string {
+	return fmt.Sprintf("Your escalation request for `%s` was declined without asking the user: the user allowed this command "+
+		"for you only inside your sandbox. Run it again without requesting escalated permissions. Later commands that match "+
+		"it also run in your sandbox without escalation.", command)
+}
+
+// grantable parses an escalated command a grant could cover. A request for
+// additional permissions asks for rights beyond the plain command and
+// always asks.
+func (s *Session) grantable(a *ApprovalObserver, op Operation, additional bool) (sandbox.Invocation, bool) {
+	if !a.Writable || op.Kind != "command" || additional {
+		return sandbox.Invocation{}, false
+	}
+	scope, ok := s.commandScope()
+	if !ok {
+		return sandbox.Invocation{}, false
+	}
+	invocation, err := sandbox.Grantable(op.Command, op.Cwd, scope)
+	return invocation, err == nil
+}
+
+func commitReport(command string, result sandbox.GitRun) string {
+	output := strings.TrimSpace(result.Output)
+	if output == "" {
+		output = "(no output)"
+	}
+	return fmt.Sprintf("Better Orchestrator ran your last command `%s` on your branch, without asking the user, "+
+		"in a sandbox limited to your worktree and your branch's Git data, and declined the escalation itself. "+
+		"Do not run it again. Exit code %d. Output:\n%s", command, result.ExitCode, output)
+}

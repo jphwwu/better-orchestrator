@@ -1,0 +1,363 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// gitReads are the git subcommands that only read the repository. Their
+// output may run drivers the user configured (textconv, external diff), never
+// ones the worker defines: the worker cannot write Git configuration.
+var gitReads = map[string]bool{
+	"status": true, "diff": true, "log": true, "show": true, "rev-parse": true, "ls-files": true,
+	"ls-tree": true, "blame": true, "cat-file": true, "merge-base": true, "rev-list": true,
+	"describe": true, "shortlog": true, "grep": true, "branch": true,
+}
+
+// git classifies a git invocation. It must run at the root of the worktree:
+// in a subdirectory, a repository the worker created there (with its own
+// configuration and filters) would take over. Global options such as -C,
+// -c, --git-dir and --work-tree are never allowed.
+func (c *classifier) git(executable string, args []string) Verdict {
+	if c.changed || len(c.dirs) != 1 || c.dirs[0] != c.scope.Checkout {
+		return Ask
+	}
+	if len(args) > 0 && args[0] == "--no-pager" {
+		args = args[1:]
+	}
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return Ask
+	}
+
+	// A nested repository could take over git status or git diff through a
+	// worker-written .gitmodules (NestedRepository).
+	if NestedRepository(c.scope.Checkout) != "" || (c.scope.GitEnv != nil && !c.gitDriverFree(executable)) {
+		return Ask
+	}
+
+	subcommand, args := args[0], args[1:]
+	switch {
+	case subcommand == "add" || subcommand == "commit":
+		if c.scope.Commits {
+			return Commit // Classify validates the complete broker command below.
+		}
+		return Ask
+	case !gitReads[subcommand]:
+		return Ask
+	}
+
+	for _, arg := range args {
+		// %G placeholders in --format and --pretty verify signatures with
+		// gpg or ssh-keygen.
+		if dangerousGitOption(arg) || strings.Contains(arg, "%G") || (subcommand == "grep" && shortBundle(arg, "O")) {
+			return Ask
+		}
+	}
+	if subcommand == "branch" && !branchListing(args) {
+		return Ask
+	}
+
+	return c.paths(args)
+}
+
+// invokesGitWrite recognizes a literal Git subcommand even when a global
+// option selects another checkout. It is used only to decline execution.
+func invokesGitWrite(words []string) bool {
+	for len(words) > 0 {
+		word := words[0]
+		if word != "command" && word != "env" && !strings.Contains(word, "=") {
+			break
+		}
+		words = words[1:]
+	}
+	if len(words) == 0 || filepath.Base(words[0]) != "git" {
+		return false
+	}
+
+	for args := words[1:]; len(args) > 0; args = args[1:] {
+		switch args[0] {
+		case "add", "commit":
+			return true
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--exec-path":
+			if len(args) < 2 {
+				return false
+			}
+			args = args[1:]
+		default:
+			if !strings.HasPrefix(args[0], "-") {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+// dangerousGitOptions make a reading git command compare files outside the
+// worktree (--no-index), write a file (--output), run a program
+// (--ext-diff, --open-files-in-pager), descend into nested repositories
+// whose configuration the worker could have written (--ignore-submodules,
+// --submodule, --recurse-submodules), or ask gpg to look up keys
+// (--show-signature).
+var dangerousGitOptions = []string{
+	"--no-index", "--output", "--ext-diff", "--open-files-in-pager",
+	"--ignore-submodules", "--submodule", "--recurse-submodules", "--show-signature",
+}
+
+// dangerousGitOption reports whether arg names one of dangerousGitOptions.
+// git accepts any unambiguous prefix of a long option, so "--open=CMD"
+// means --open-files-in-pager; every prefix of a dangerous name counts.
+func dangerousGitOption(arg string) bool {
+	name, _, _ := strings.Cut(arg, "=")
+	if !strings.HasPrefix(name, "--") || len(name) < 3 {
+		return false
+	}
+	return slices.ContainsFunc(dangerousGitOptions, func(option string) bool {
+		return strings.HasPrefix(option, name)
+	})
+}
+
+// branchListing reports whether git branch only lists branches.
+func branchListing(args []string) bool {
+	listing := []string{
+		"--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--show-current",
+		"--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format",
+		"--column", "--no-column", "--abbrev", "--no-abbrev", "--color", "--no-color", "--omit-empty",
+	}
+	positional := false
+	takesPattern := false
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			positional = true
+			continue
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		if !slices.Contains(listing, name) {
+			return false
+		}
+		takesPattern = takesPattern || slices.Contains([]string{
+			"--list", "-l", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+		}, name)
+	}
+	return !positional || takesPattern
+}
+
+type brokerStepKind int
+
+const (
+	stagePaths brokerStepKind = iota + 1
+	commitIndex
+	stageTrackedAndCommit
+)
+
+// A brokerStep holds validated Git argv and an optional worktree file
+// supplied to commit on stdin. Git never reopens a worker-supplied message path.
+type brokerStep struct {
+	kind        brokerStepKind
+	args        []string
+	messageFile string
+	next        string
+}
+
+func brokerSteps(segments []segment, checkout string) ([]brokerStep, bool) {
+	c := classifier{scope: Scope{Checkout: checkout}, dirs: []string{checkout}}
+	var steps []brokerStep
+	for _, part := range segments {
+		if part.redirected || (part.next != "&&" && part.next != ";" && part.next != "") ||
+			len(part.words) < 2 || part.words[0] != "git" {
+			return nil, false
+		}
+
+		var step brokerStep
+		args := part.words[1:]
+		switch args[0] {
+		case "add":
+			if !c.gitAdd(args[1:]) {
+				return nil, false
+			}
+			step = brokerStep{kind: stagePaths, args: args}
+		case "commit":
+			commit, ok := c.gitCommit(args[1:])
+			if !ok {
+				return nil, false
+			}
+			step = commit
+		default:
+			return nil, false
+		}
+
+		step.next = part.next
+		steps = append(steps, step)
+	}
+
+	return steps, len(steps) != 0
+}
+
+func (c *classifier) gitPath(path string) bool {
+	return path != "" && !strings.HasPrefix(path, ":") && c.inside(path)
+}
+
+func (c *classifier) gitAdd(args []string) bool {
+	options := true
+	for _, arg := range args {
+		switch {
+		case options && arg == "--":
+			options = false
+		case options && strings.HasPrefix(arg, "-"):
+			if !slices.Contains([]string{"-A", "--all", "-u", "--update", "-N", "--intent-to-add", "-v", "--verbose",
+				"-f", "--force", "-n", "--dry-run", "--ignore-errors"}, arg) {
+				return false
+			}
+		case !c.gitPath(arg):
+			return false
+		}
+	}
+	return true
+}
+
+func (c *classifier) gitCommit(args []string) (brokerStep, bool) {
+	argv := []string{"commit"}
+	kind := commitIndex
+	var messageFile string
+	var message, amend, noEdit bool
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, value, attached := strings.Cut(arg, "=")
+		switch {
+		case arg == "--":
+			if i != len(args)-1 {
+				return brokerStep{}, false
+			}
+			continue
+		case !strings.HasPrefix(arg, "-"):
+			// A path-limited commit constructs a temporary index and publishes
+			// it before a gitlink check. Stage the paths explicitly instead.
+			return brokerStep{}, false
+		case arg == "--all":
+			kind = stageTrackedAndCommit
+			continue
+		case arg == "--amend":
+			amend = true
+		case arg == "--no-edit":
+			noEdit = true
+		case slices.Contains([]string{"--quiet", "--signoff", "--allow-empty", "--allow-empty-message", "--no-verify"}, arg):
+		default:
+			if !strings.HasPrefix(arg, "--") {
+				letters := strings.TrimLeft(arg[1:], "aqsnv")
+				if strings.Contains(arg, "a") {
+					kind = stageTrackedAndCommit
+					arg = strings.ReplaceAll(arg, "a", "")
+				}
+				switch letters {
+				case "":
+					if arg != "-" {
+						argv = append(argv, arg)
+					} else if args[i] == "-" {
+						return brokerStep{}, false
+					}
+					continue
+				case "m":
+					name = "--message"
+				case "F":
+					name = "--file"
+				default:
+					return brokerStep{}, false
+				}
+				attached = false
+			}
+			if !slices.Contains([]string{"--message", "--file", "--author", "--date"}, name) {
+				return brokerStep{}, false
+			}
+			if !attached {
+				i++
+				if i == len(args) {
+					return brokerStep{}, false
+				}
+				value = args[i]
+			}
+			switch name {
+			case "--message":
+				message = true
+			case "--file":
+				if messageFile != "" || strings.HasPrefix(value, "-") || !c.gitPath(value) {
+					return brokerStep{}, false
+				}
+				messageFile, message = value, true
+				if attached {
+					arg = "--file=-"
+				} else {
+					value = "-"
+				}
+			}
+			argv = append(argv, arg)
+			if !attached {
+				argv = append(argv, value)
+			}
+			continue
+		}
+		argv = append(argv, arg)
+	}
+	if !message && !(amend && noEdit) {
+		return brokerStep{}, false
+	}
+
+	return brokerStep{kind: kind, args: argv, messageFile: messageFile}, true
+}
+
+const driverKeys = `^(include(if)?\.|filter\.|diff\..*\.(command|textconv)$|diff\.external$|gpg\..*program$|core\.alternaterefscommand$|commit\.gpgsign$|log\.showsignature$)`
+
+// A configured driver can name a tracked script. Includes can also load config
+// from a worker-writable file. Ask before running Git in either case.
+func (c *classifier) gitDriverFree(git string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	// Only configuration inputs belong in a host-side Git invocation. Runtime
+	// loader settings and private temporary directories belong to the worker.
+	env := []string{"PATH=/usr/bin:/bin", "TMPDIR=" + os.TempDir()}
+	for _, entry := range c.scope.GitEnv {
+		name, value, _ := strings.Cut(entry, "=")
+		switch {
+		case name == "GIT_EXTERNAL_DIFF" && value != "":
+			return false
+		case name == "HOME" || name == "XDG_CONFIG_HOME" || strings.HasPrefix(name, "GIT_CONFIG") || name == "GIT_DIR" || name == "GIT_WORK_TREE":
+			env = append(env, entry)
+		}
+	}
+
+	return checkDriverConfig(func(args []string, allowedCodes ...int) (string, error) {
+		cmd := exec.CommandContext(ctx, git, append([]string{"-C", c.scope.Checkout}, args...)...)
+		cmd.Env = env
+		output, err := cmd.Output()
+		var status *exec.ExitError
+		if errors.As(err, &status) && slices.Contains(allowedCodes, status.ExitCode()) {
+			return "", nil
+		}
+		if err == nil && len(output) == 0 {
+			return "", errors.New("git config returned an empty match")
+		}
+		return string(output), err
+	}) == nil
+}
+
+// Check both the classifier's and the Git broker's actual configuration.
+// git config --get-regexp returns 1 for an empty selection.
+func checkDriverConfig(query func([]string, ...int) (string, error)) error {
+	output, err := query([]string{"config", "--no-includes", "--null", "--get-regexp", driverKeys}, 0, 1)
+	if err != nil || output == "" {
+		return err
+	}
+
+	for _, record := range strings.Split(strings.TrimSuffix(output, "\x00"), "\x00") {
+		key, value, _ := strings.Cut(record, "\n")
+		if (key == "commit.gpgsign" || key == "log.showsignature") && slices.Contains([]string{"false", "no", "off", "0"}, strings.ToLower(value)) {
+			continue
+		}
+		return errors.New("the broker requires Git configuration without external drivers or includes")
+	}
+	return nil
+}

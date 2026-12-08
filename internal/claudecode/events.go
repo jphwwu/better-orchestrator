@@ -1,0 +1,308 @@
+package claudecode
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+)
+
+type streamEvent struct {
+	Type           string
+	Subtype        string
+	SessionID      string `json:"session_id"`
+	ParentToolID   string `json:"parent_tool_use_id"`
+	Model          string
+	PermissionMode string
+	Tools          []string
+	MCPServers     []json.RawMessage `json:"mcp_servers"`
+
+	Message       json.RawMessage
+	Event         json.RawMessage
+	RateLimitInfo json.RawMessage `json:"rate_limit_info"`
+
+	ResultText     string `json:"result"`
+	IsError        bool   `json:"is_error"`
+	APIErrorStatus int    `json:"api_error_status"`
+
+	// api_retry events announce Claude Code's own retry of a model request.
+	Attempt     int  `json:"attempt"`
+	MaxRetries  int  `json:"max_retries"`
+	ErrorStatus *int `json:"error_status"`
+}
+
+type contentBlock struct {
+	Type  string
+	ID    string
+	Name  string
+	Input struct {
+		Path       string
+		FilePath   string `json:"file_path"`
+		Pattern    string
+		Command    string
+		Background bool `json:"run_in_background"`
+	}
+	ToolUseID string `json:"tool_use_id"`
+	IsError   bool   `json:"is_error"`
+	Content   json.RawMessage
+}
+
+type turnUpdates struct {
+	id    string
+	tool  func(runtime.ToolUpdate)
+	reply func(string)
+	// observeEvent is worker.Request.ObserveEvent, called for every stream event.
+	observeEvent      func()
+	observePlanLimits func(PlanLimits)
+	text              strings.Builder
+	approvals         *runtime.ApprovalObserver
+	hostExit          func(itemID string) *int
+	startedModel      bool
+	// startedTool is set once the model called a tool in this turn.
+	startedTool bool
+	result      struct {
+		Text                 string
+		Seen                 bool
+		Failed               bool
+		AuthenticationFailed bool
+		// LoginExpired is set when the provider's text says the login expired.
+		LoginExpired bool
+		// MaxTurns is set when Claude Code stopped at its turn limit.
+		MaxTurns  bool
+		APIStatus int
+	}
+
+	// retrying is set while Claude Code retries a failed model request;
+	// connectionRetried records that its latest retry followed a lost model
+	// connection rather than a provider error with an HTTP status. The
+	// stream resuming clears it, so it only describes a retry that never
+	// recovered.
+	retrying          bool
+	connectionRetried bool
+}
+
+func (t *turnUpdates) observe(event streamEvent) {
+	if t.observeEvent != nil {
+		t.observeEvent()
+	}
+	if event.ParentToolID != "" {
+		return
+	}
+	if event.Type == "system" && event.Subtype == "api_retry" {
+		t.observeRetry(event)
+		return
+	}
+	if t.retrying && event.Type == "stream_event" {
+		// The provider streams again; later events set their own activity.
+		// A failed request ends with a synthetic assistant message, not a stream.
+		t.retrying = false
+		t.connectionRetried = false
+		t.tool(runtime.ToolUpdate{TurnID: t.id, Activity: "working"})
+	}
+
+	switch event.Type {
+	case "rate_limit_event":
+		if t.observePlanLimits != nil {
+			if limits := readPlanLimits(event.RateLimitInfo); len(limits) > 0 {
+				t.observePlanLimits(limits)
+			}
+		}
+	case "stream_event":
+		t.observePartial(event.Event)
+	case "assistant":
+		t.startedModel = true
+		t.observeMessage(event.Message)
+	case "user":
+		t.observeMessage(event.Message)
+	case "result":
+		t.result.Seen = true
+		t.result.Text = event.ResultText
+		t.result.Failed = event.IsError || event.Subtype != "success"
+		t.result.APIStatus = event.APIErrorStatus
+		t.result.MaxTurns = event.Subtype == "error_max_turns"
+		text := strings.ToLower(event.ResultText)
+		t.result.AuthenticationFailed = event.APIErrorStatus == http.StatusUnauthorized ||
+			event.APIErrorStatus == http.StatusForbidden ||
+			strings.Contains(text, "not logged in") || strings.Contains(text, "/login")
+		t.result.LoginExpired = strings.Contains(text, "expired")
+	}
+}
+
+// observeRetry shows Claude Code's retry of a failed model request as the
+// worker's activity. A retry without an HTTP status follows a lost
+// connection; one with a status follows a provider error such as a rate limit.
+func (t *turnUpdates) observeRetry(event streamEvent) {
+	t.connectionRetried = event.ErrorStatus == nil
+	activity := "Retrying the model provider"
+	if t.connectionRetried {
+		activity = "Reconnecting to the model provider"
+	}
+	if event.Attempt > 0 && event.MaxRetries > 0 {
+		activity += fmt.Sprintf(" (%d/%d)", event.Attempt, event.MaxRetries)
+	}
+
+	t.retrying = true
+	t.tool(runtime.ToolUpdate{TurnID: t.id, Activity: activity})
+}
+
+func (t *turnUpdates) observePartial(data json.RawMessage) {
+	var event struct {
+		Type  string
+		Block contentBlock `json:"content_block"`
+		Delta struct {
+			Type string
+			Text string
+		}
+	}
+	if err := json.Unmarshal(data, &event); err != nil {
+		return
+	}
+
+	switch {
+	case event.Type == "content_block_delta" && event.Delta.Type == "text_delta":
+		t.text.WriteString(event.Delta.Text)
+		t.reply(t.text.String())
+	case event.Type == "content_block_start" && event.Block.Type == "tool_use":
+		t.startTool(event.Block)
+	}
+}
+
+func (t *turnUpdates) observeMessage(data json.RawMessage) {
+	var message struct{ Content []contentBlock }
+	if err := json.Unmarshal(data, &message); err != nil {
+		return
+	}
+
+	for _, block := range message.Content {
+		switch block.Type {
+		case "tool_use":
+			t.startTool(block)
+		case "tool_result":
+			t.finishTool(block)
+		}
+	}
+}
+
+func (t *turnUpdates) startTool(block contentBlock) {
+	t.startedTool = true
+	details := []string{block.Name}
+	for _, part := range []string{block.Input.FilePath, block.Input.Pattern, block.Input.Path, block.Input.Command} {
+		if part != "" {
+			details = append(details, part)
+		}
+	}
+
+	call := strings.Join(details, " ")
+	t.tool(runtime.ToolUpdate{
+		TurnID: t.id, ItemID: block.ID, Kind: strings.ToLower(block.Name), Call: call, Background: block.Input.Background,
+		Activity: "Running " + call, Status: "running",
+	})
+}
+
+func (t *turnUpdates) finishTool(block contentBlock) {
+	var exitCode *int
+	if t.hostExit != nil {
+		exitCode = t.hostExit(block.ToolUseID)
+	}
+
+	failed := block.IsError
+	if exitCode != nil {
+		failed = *exitCode != 0
+	}
+
+	status := "completed"
+	if failed {
+		status = "failed"
+	}
+
+	output := toolContent(block.Content)
+	t.tool(runtime.ToolUpdate{
+		TurnID: t.id, ItemID: block.ToolUseID, Status: status, ExitCode: exitCode, Output: &output,
+	})
+	if t.approvals != nil && t.approvals.Completed != nil {
+		t.approvals.Completed(block.ToolUseID, status, exitCode)
+	}
+}
+
+func (t *turnUpdates) outcome(processError error) error {
+	switch {
+	case t.result.Failed && t.result.AuthenticationFailed:
+		return t.authenticationError()
+	case !t.result.Seen:
+		return errors.New("Claude Code exited without a request result; check the installation and configured access with claude auth status")
+	case t.result.Failed && t.result.MaxTurns:
+		// The result names the cause; an earlier retry does not change it.
+		return errors.New("Claude Code stopped at its maximum number of turns; check max turns in the Claude Code settings or split the task")
+	case t.result.Failed && t.connectionRetried && t.result.APIStatus == 0:
+		// A failure with an HTTP status has a provider cause, not a lost connection.
+		return errors.New("Claude Code lost the connection to the model provider after its retries; check the network and retry the request")
+	case t.result.Failed || processError != nil:
+		return errors.New("Claude Code could not complete the request; check the configured provider and try again")
+	default:
+		return nil
+	}
+}
+
+// loginRejected reports that the turn failed because the provider answered
+// with API status 401, as it does for an expired login.
+func (t *turnUpdates) loginRejected() bool {
+	return t.result.Failed && t.result.APIStatus == http.StatusUnauthorized
+}
+
+// retrySafe reports that the turn neither called a tool nor streamed text,
+// so running its task again repeats no work.
+func (t *turnUpdates) retrySafe() bool {
+	return !t.startedTool && t.text.Len() == 0
+}
+
+// authenticationError names the provider's answer, so that an expired login
+// can be told apart from a missing one or a wrong key. Claude Code refreshes
+// an expired access token by saving a new one, which the worker sandbox does
+// not allow (ticket 17 of the OpenCode integration); Session.Run renews the
+// login outside the sandbox for the first-party provider. Provider
+// texts can echo credentials, so only the status and whether the text says
+// the login expired are passed on.
+func (t *turnUpdates) authenticationError() error {
+	switch {
+	case t.result.APIStatus == http.StatusUnauthorized && t.result.LoginExpired:
+		return errors.New("Claude Code authentication failed (API status 401, login expired); Claude Code may not be " +
+			"able to save a refreshed login in the worker sandbox, so run it once outside the sandbox, for example " +
+			"claude -p hi, and retry the request, or " + loginRemedy)
+	case t.result.APIStatus == http.StatusUnauthorized:
+		return errors.New("Claude Code authentication failed (API status 401); if the login expired, run Claude Code " +
+			"once outside the worker sandbox, for example claude -p hi, and retry the request; otherwise check the " +
+			"configured credentials or " + loginRemedy)
+	case t.result.APIStatus == http.StatusForbidden:
+		return errors.New("Claude Code authentication failed (API status 403): the provider refused access; " +
+			"check the account's access to the configured provider or " + loginRemedy)
+	default:
+		return errors.New(loginError)
+	}
+}
+
+func toolContent(content json.RawMessage) string {
+	var text string
+	if json.Unmarshal(content, &text) == nil {
+		return text
+	}
+
+	var blocks []struct {
+		Type string
+		Text string
+	}
+	if json.Unmarshal(content, &blocks) != nil {
+		return ""
+	}
+
+	var lines []string
+	for _, block := range blocks {
+		if block.Type == "text" {
+			lines = append(lines, block.Text)
+		}
+	}
+
+	return strings.Join(lines, "\n")
+}

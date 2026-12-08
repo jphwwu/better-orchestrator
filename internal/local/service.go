@@ -1,0 +1,456 @@
+package local
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"syscall"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+	"golang.org/x/sys/unix"
+)
+
+const stateDirectoryEnv = "BETTER_ORCHESTRATOR_STATE_DIR"
+
+// alertsOffEnv, set to any value, keeps a service from showing macOS
+// notifications and playing worker sounds. Test suites set it, because every
+// service they start reads its own preferences and would reach the desktop.
+const alertsOffEnv = "BETTER_ORCHESTRATOR_NO_ALERTS"
+
+// workerAlerts returns the functions that tell the user about a worker that
+// needs them or finished: a macOS notification and, with the preference on, a
+// short sound. Both are nil when alertsOffEnv is set.
+func workerAlerts(ctx context.Context, label string) (func(core.WorkerAttention), func(core.WorkerFinished)) {
+	if os.Getenv(alertsOffEnv) != "" {
+		return nil, nil
+	}
+
+	sounds := newWorkerSounds(ctx, playWorkerSound)
+	attention := sounds.attention
+	if goruntime.GOOS == "darwin" {
+		attention = sounds.withDesktopNotification(workerAttentionNotifier(ctx, label, displayMacNotification))
+	}
+	return attention, sounds.finished
+}
+
+// silenceThresholdEnv sets how long a worker's runtime can send nothing before
+// the worker shows that the model provider stays silent, as a duration such
+// as 90s. Zero turns the display off.
+const silenceThresholdEnv = "BETTER_ORCHESTRATOR_SILENCE_THRESHOLD"
+
+func silenceThreshold() time.Duration {
+	value := os.Getenv(silenceThresholdEnv)
+	if value == "" {
+		return core.DefaultSilenceThreshold
+	}
+
+	threshold, err := time.ParseDuration(value)
+	if err != nil || threshold < 0 {
+		log.Printf("Ignoring %s=%q: use a duration such as 90s, or 0 to turn the display off", silenceThresholdEnv, value)
+		return core.DefaultSilenceThreshold
+	}
+
+	return threshold
+}
+
+type role string
+
+const (
+	coordinator role = "coordinator"
+	user        role = "tui"
+)
+
+const workerOwnerHeader = "X-Better-Orchestrator-Worker-Owner"
+const workerOwnerLabelHeader = "X-Better-Orchestrator-Worker-Owner-Label"
+
+func requestWorkerOwner(r *http.Request) core.WorkerOwner {
+	return core.WorkerOwner{
+		OwnerID: r.Header.Get(workerOwnerHeader), OwnerLabel: r.Header.Get(workerOwnerLabelHeader),
+	}
+}
+
+func stateDirectory() (string, error) {
+	if dir := os.Getenv(stateDirectoryEnv); dir != "" {
+		return filepath.Abs(dir)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".better-orchestrator"), nil
+}
+
+// Serve runs the shared service in the state directory. Both the coordinating
+// agent's CLI and MCP clients and the TUI connect to it.
+func Serve(ctx context.Context, codexBinary string) error {
+	dir, err := stateDirectory()
+	if err != nil {
+		return err
+	}
+	if err := ensurePrivateDirectory(dir); err != nil {
+		return err
+	}
+	if err := writeServicePID(dir); err != nil {
+		return err
+	}
+	return host(ctx, dir, dir, codexBinary, "shared", true, nil)
+}
+
+func ensurePrivateDirectory(dir string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	return checkPrivate(dir, os.ModeDir, 0700)
+}
+
+// host runs a service in dir. With coordinatorSocket, the coordinating agent
+// reaches it through coordinator.sock. Otherwise run receives the service and
+// is the only coordinating agent; the service stops when run returns.
+func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string, coordinatorSocket bool, run func(context.Context, *core.Service) error) error {
+	lock, err := acquireServiceLock(dir, unix.O_CREAT)
+	if err != nil {
+		if !coordinatorSocket && errors.Is(err, unix.EWOULDBLOCK) {
+			return fmt.Errorf("lock orchestrator service: session %q already has a running owner: %w", filepath.Base(dir), err)
+		}
+
+		return fmt.Errorf("lock orchestrator service in %s: %w", dir, err)
+	}
+	defer lock.Close()
+
+	listeners := map[role]*net.UnixListener{}
+	actors := []role{user}
+	if coordinatorSocket {
+		actors = append([]role{coordinator}, actors...)
+	}
+	for _, actor := range actors {
+		listener, err := listen(dir, actor)
+		if err != nil {
+			for _, open := range listeners {
+				open.Close()
+			}
+			return err
+		}
+		listeners[actor] = listener
+	}
+	defer func() {
+		for actor, listener := range listeners {
+			listener.Close()
+			_ = os.Remove(socketPath(dir, actor))
+		}
+	}()
+
+	serviceContext, cancel := context.WithCancel(ctx)
+	defer cancel()
+	service, err := core.NewService(serviceContext, dir, codexBinary, filepath.Join(stateRoot, "opencode-quota.json"))
+	if err != nil {
+		return err
+	}
+	// A repository's trusted commands are confirmed once for every session.
+	service.SetTrustedCommandsFile(filepath.Join(stateRoot, "trusted-commands.json"))
+	service.SetWorkerProfilesDirectory(stateRoot)
+	service.SetSilenceThreshold(silenceThreshold())
+	service.StartFinishedWorkerMonitor(finishedWorkerDelay)
+	label := sanitizeLabel(sessionLabel)
+	if label == "" {
+		label = filepath.Base(dir)
+	}
+	attention, finished := workerAlerts(serviceContext, label)
+	service.SetWorkerAttentionNotifier(attention)
+	service.SetWorkerFinishedNotifier(finished)
+	servers := make([]*http.Server, 0, len(actors))
+	stopped := make(chan error, len(actors)+1)
+	for _, actor := range actors {
+		server := serverFor(service, actor)
+		servers = append(servers, server)
+		go func(listener *net.UnixListener) { stopped <- server.Serve(ownerListener{listener}) }(listeners[actor])
+	}
+	if run != nil {
+		go func() {
+			err := run(serviceContext, service)
+			if err == nil {
+				err = http.ErrServerClosed
+			}
+			stopped <- err
+		}()
+	}
+
+	select {
+	case <-ctx.Done():
+	case err = <-stopped:
+	}
+	cancel()
+	for _, server := range servers {
+		_ = server.Close()
+	}
+	service.WaitForShutdown()
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func acquireServiceLock(dir string, create int) (*os.File, error) {
+	path := filepath.Join(dir, "service.lock")
+	fd, err := unix.Open(path, create|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+
+	lock := os.NewFile(uintptr(fd), path)
+	if err := checkPrivate(path, 0, 0600); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		lock.Close()
+		return nil, err
+	}
+
+	return lock, nil
+}
+
+func serverFor(service *core.Service, actor role) *http.Server {
+	mux := http.NewServeMux()
+	if actor == coordinator {
+		mux.HandleFunc("POST /workers/{workerID}/claim", func(w http.ResponseWriter, r *http.Request) {
+			result, err := service.ClaimWorker(r.PathValue("workerID"), requestWorkerOwner(r))
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
+		})
+		registerWorkerProfiles(mux, service)
+	}
+	registerApprovals(mux, service, actor)
+	registerWorkerClose(mux, service, actor)
+	registerAttention(mux, service, actor)
+	registerCleanup(mux, service, actor)
+	registerWorktreeChanges(mux, service, actor)
+	registerGitHubPR(mux, service, actor)
+	registerModelSettings(mux, service, actor)
+	registerRestart(mux, service, actor)
+	mux.HandleFunc("POST /workers", func(w http.ResponseWriter, r *http.Request) {
+		if actor != coordinator {
+			writeError(w, http.StatusForbidden, errors.New("only the coordinating agent can start workers"))
+			return
+		}
+
+		var input core.StartInput
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		input.WorkerOwner = requestWorkerOwner(r)
+		receipt, err := service.Start(input)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, receipt)
+	})
+	mux.HandleFunc("POST /requests", func(w http.ResponseWriter, r *http.Request) {
+		var input core.SubmitInput
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+
+		sender := core.Coordinator
+		if actor == user {
+			sender = core.User
+		} else {
+			input.WorkerOwner = requestWorkerOwner(r)
+		}
+
+		receipt, err := service.Submit(input, sender)
+		switch {
+		case errors.Is(err, core.ErrWorkerNotFound):
+			writeError(w, http.StatusNotFound, err)
+		case err != nil:
+			writeError(w, http.StatusBadRequest, err)
+		default:
+			writeJSON(w, http.StatusAccepted, receipt)
+		}
+	})
+	mux.HandleFunc("POST /workers/{workerID}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		result, err := service.Cancel(r.PathValue("workerID"))
+		switch {
+		case errors.Is(err, core.ErrWorkerNotFound):
+			writeError(w, http.StatusNotFound, err)
+		case err != nil:
+			writeError(w, http.StatusInternalServerError, err)
+		default:
+			writeJSON(w, http.StatusOK, result)
+		}
+	})
+	mux.HandleFunc("POST /workers/rename", func(w http.ResponseWriter, r *http.Request) {
+		var input core.RenameInput
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+
+		result, err := service.RenameWorker(input)
+		switch {
+		case errors.Is(err, core.ErrWorkerNotFound):
+			writeError(w, http.StatusNotFound, err)
+		case err != nil:
+			writeError(w, http.StatusBadRequest, err)
+		default:
+			writeJSON(w, http.StatusOK, result)
+		}
+	})
+	mux.HandleFunc("GET /workers", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, service.List())
+	})
+	// The snapshot carries worker owner IDs for the TUI's grouping. A coordinating
+	// agent that read them could receive another conversation's deliveries.
+	if actor == user {
+		mux.HandleFunc("GET /snapshot", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, service.Snapshot())
+		})
+	}
+	status, wait := service.Status, service.Wait
+	if actor == coordinator {
+		status, wait = service.DeliveryStatus, service.WaitForDelivery
+	}
+	mux.HandleFunc("GET /status/{requestID}", func(w http.ResponseWriter, r *http.Request) {
+		result, err := status(r.PathValue("requestID"))
+		writeRequest(w, result, err)
+	})
+	mux.HandleFunc("GET /wait/{requestID}", func(w http.ResponseWriter, r *http.Request) {
+		result, err := wait(r.Context(), r.PathValue("requestID"))
+		writeRequest(w, result, err)
+	})
+	if actor == coordinator {
+		mux.HandleFunc("POST /deliveries/wait", func(w http.ResponseWriter, r *http.Request) {
+			results, err := service.WaitAny(r.Context(), r.Header.Get(workerOwnerHeader))
+			writeRequest(w, results, err)
+		})
+	}
+
+	return &http.Server{Handler: mux, ReadTimeout: 5 * time.Second}
+}
+
+func writeRequest(w http.ResponseWriter, request any, err error) {
+	switch {
+	case errors.Is(err, core.ErrRequestNotFound):
+		writeError(w, http.StatusNotFound, err)
+	case errors.Is(err, core.ErrNoConversation):
+		writeError(w, http.StatusBadRequest, err)
+	case errors.Is(err, core.ErrNoOwnedWorkers):
+		writeError(w, http.StatusConflict, err)
+	case err != nil:
+		writeError(w, http.StatusServiceUnavailable, err)
+	default:
+		writeJSON(w, http.StatusOK, request)
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func socketPath(dir string, actor role) string {
+	return filepath.Join(dir, string(actor)+".sock")
+}
+
+// maxSocketPath is the longest Unix socket path the platform accepts:
+// sockaddr_un.sun_path holds 104 bytes on macOS and 108 on Linux, including
+// the terminating NUL.
+var maxSocketPath = map[string]int{"darwin": 103, "linux": 107}
+
+func listen(dir string, actor role) (*net.UnixListener, error) {
+	path := socketPath(dir, actor)
+	if limit, known := maxSocketPath[goruntime.GOOS]; known && len(path) > limit {
+		return nil, fmt.Errorf("socket path %s is %d bytes, longer than the %d bytes this system allows; set %s to a shorter directory",
+			path, len(path), limit, stateDirectoryEnv)
+	}
+
+	if err := checkPrivate(path, os.ModeSocket, 0600); err == nil {
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		listener.Close()
+		return nil, err
+	}
+	return listener, nil
+}
+
+func checkPrivate(path string, fileType os.FileMode, permissions os.FileMode) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+
+	return checkPrivateInfo(path, info, fileType, permissions)
+}
+
+func checkPrivateInfo(path string, info os.FileInfo, fileType os.FileMode, permissions os.FileMode) error {
+	owner := int(info.Sys().(*syscall.Stat_t).Uid)
+	if owner != os.Geteuid() || info.Mode().Type() != fileType || info.Mode().Perm() != permissions {
+		return fmt.Errorf("%s must be owned by the current account with permissions %04o", path, permissions)
+	}
+	return nil
+}
+
+type ownerListener struct {
+	*net.UnixListener
+}
+
+func (l ownerListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.AcceptUnix()
+		if err != nil {
+			return nil, err
+		}
+		if isOwner(conn) {
+			return conn, nil
+		}
+		conn.Close()
+	}
+}
+
+func isOwner(conn *net.UnixConn) bool {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return false
+	}
+
+	var owner bool
+	err = raw.Control(func(fd uintptr) {
+		uid, err := peerUID(int(fd))
+		owner = err == nil && uid == uint32(os.Geteuid())
+	})
+	return err == nil && owner
+}

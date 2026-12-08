@@ -1,0 +1,404 @@
+package integration
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	disconnectTask           = "Disconnect App Server during this task."
+	missingAckTask           = "Withhold the turn/start acknowledgement."
+	partialReply             = "Partial output before interruption."
+	contextTask              = "Describe the prior request."
+	independent              = "Keep this session available."
+	pendingQuestionTask      = "Ask the user for an output format."
+	disconnectedQuestionTask = "Ask for output format before disconnecting."
+)
+
+func TestFollowUpAfterAppServerDisconnect(t *testing.T) {
+	h := newSessionFixture(t)
+	initial := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", disconnectTask, "--submission-id", "disconnect")
+	result := cliJSON[testRequest](h, "wait", initial.RequestID)
+	if result.Status != "failed" || result.Reply != partialReply || !strings.Contains(result.Error, "disconnected") {
+		t.Fatalf("disconnected request = %+v", result)
+	}
+
+	retry := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", disconnectTask, "--submission-id", "disconnect")
+	if retry != initial {
+		t.Fatalf("replayed receipt = %+v, want %+v", retry, initial)
+	}
+
+	followUp := cliJSON[testReceipt](h, "submit", "--worker", initial.WorkerID, "--task", contextTask)
+	if result := cliJSON[testRequest](h, "wait", followUp.RequestID); result.Status != "completed" || result.Reply != "Prior failure and partial output recovered." {
+		t.Fatalf("follow-up after disconnect = %+v", result)
+	}
+}
+
+func TestCancelWhileAppServerWithholdsTurnStartAcknowledgement(t *testing.T) {
+	h := newSessionFixture(t)
+	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", missingAckTask)
+	second := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", independent)
+	if result := cliJSON[testRequest](h, "wait", second.RequestID); result.Status != "completed" || result.Reply != "Independent session ready." {
+		t.Fatalf("independent request = %+v", result)
+	}
+	pollUntil(t, func() bool {
+		return cliJSON[testRequest](h, "status", first.RequestID).Reply == partialReply
+	})
+
+	queued := cliJSON[testReceipt](h, "submit", "--worker", first.WorkerID, "--task", "Cancel this queued task.")
+	cancel := cliJSON[cancelReceipt](h, "cancel", first.WorkerID)
+	if len(cancel.Requests) != 2 || cancel.Requests[0] != first.RequestID || cancel.Requests[1] != queued.RequestID {
+		t.Fatalf("canceled requests = %+v", cancel)
+	}
+	next := cliJSON[testReceipt](h, "submit", "--worker", first.WorkerID, "--task", contextTask)
+	other := cliJSON[testReceipt](h, "submit", "--worker", second.WorkerID, "--task", independent)
+	if result := cliJSON[testRequest](h, "wait", other.RequestID); result.Status != "completed" || result.Reply != "Independent session still available." {
+		t.Fatalf("independent follow-up = %+v", result)
+	}
+
+	pollUntil(t, func() bool {
+		return cliJSON[testRequest](h, "status", first.RequestID).Status == "canceled"
+	})
+	if result := cliJSON[testRequest](h, "status", first.RequestID); !strings.Contains(result.Error, "unable to confirm termination") {
+		t.Fatalf("cancellation did not disclose that cleanup could not be confirmed: %+v", result)
+	}
+	if result := cliJSON[testRequest](h, "status", queued.RequestID); result.Status != "canceled" {
+		t.Fatalf("queued request = %+v", result)
+	}
+	if result := cliJSON[testRequest](h, "wait", next.RequestID); result.Status != "completed" || result.Reply != "Prior cancellation and partial output recovered." {
+		t.Fatalf("follow-up after cancellation = %+v", result)
+	}
+}
+
+func newSessionFixture(t *testing.T) *harness {
+	t.Helper()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("BETTER_ORCHESTRATOR_TEST_CODEX", binary)
+	t.Setenv("BETTER_ORCHESTRATOR_TEST_SESSION_FIXTURE", "1")
+
+	return newHarness(t, http.NotFoundHandler())
+}
+
+func serveSessionFixture() error {
+	type packet map[string]any
+	dec, enc := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	var history, previousTask, unconfirmedModelTurn string
+	settings := modelSettings{Model: "fixture-model", Effort: "low"}
+	inheritedModel := os.Getenv("BETTER_ORCHESTRATOR_TEST_INHERITED_MODEL") == "1"
+	if inheritedModel {
+		settings = modelSettings{Model: otherFixtureModel, Effort: "high"}
+	}
+	var totalUsage int64
+
+	for {
+		var request struct {
+			ID     json.RawMessage
+			Method string
+			Params struct {
+				Input         []struct{ Text string }
+				Model         string
+				Effort        string
+				IncludeHidden bool
+				Config        struct {
+					Effort string `json:"model_reasoning_effort"`
+				}
+				Items []struct{ Content []struct{ Text string } }
+			}
+		}
+		if err := dec.Decode(&request); err != nil {
+			return err
+		}
+
+		respond := func(result packet) error {
+			return enc.Encode(packet{"id": request.ID, "result": result})
+		}
+		switch request.Method {
+		case "initialize":
+			if err := respond(packet{}); err != nil {
+				return err
+			}
+		case "initialized":
+		case "config/read":
+			if err := respond(packet{"config": packet{}}); err != nil {
+				return err
+			}
+		case "model/list":
+			efforts := []packet{{"reasoningEffort": "low"}}
+			if inheritedModel {
+				efforts = append(efforts, packet{"reasoningEffort": "high"})
+			}
+
+			option := func(model string) packet {
+				return packet{"model": model, "defaultReasoningEffort": "low", "supportedReasoningEfforts": efforts}
+			}
+			var options []packet
+			if !fixtureModelObsolete() {
+				options = append(options, option("fixture-model"))
+			}
+			if !request.Params.IncludeHidden || os.Getenv("BETTER_ORCHESTRATOR_TEST_MISSING_MODEL") != "1" {
+				options = append(options, option(otherFixtureModel))
+			}
+			if err := respond(packet{"data": options}); err != nil {
+				return err
+			}
+		case "thread/start":
+			if os.Getenv("BETTER_ORCHESTRATOR_TEST_WITHHOLD_THREAD_START") == "1" {
+				continue
+			}
+			if request.Params.Model == "fixture-model" && fixtureModelObsolete() {
+				if err := enc.Encode(packet{"id": request.ID, "error": packet{
+					"code": -32602, "message": "The stored model is no longer available.",
+				}}); err != nil {
+					return err
+				}
+				continue
+			}
+			if request.Params.Model != "" {
+				settings.Model = request.Params.Model
+			}
+			if request.Params.Config.Effort != "" {
+				settings.Effort = request.Params.Config.Effort
+			}
+			cwd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			if err := respond(packet{
+				"thread": packet{"id": "thread"}, "cwd": cwd, "model": settings.Model, "reasoningEffort": settings.Effort,
+				"sandbox": packet{"type": "readOnly"}, "approvalPolicy": "never", "approvalsReviewer": "user",
+			}); err != nil {
+				return err
+			}
+		case "account/rateLimits/read":
+			if err := respondToPlanLimitRead(enc, request.ID); err != nil {
+				return err
+			}
+		case "thread/inject_items":
+			history = request.Params.Items[0].Content[0].Text
+			if err := respond(packet{}); err != nil {
+				return err
+			}
+		case "turn/interrupt":
+			if unconfirmedModelTurn == "" {
+				continue
+			}
+			if err := respond(packet{}); err != nil {
+				return err
+			}
+			if err := enc.Encode(packet{"method": "turn/completed", "params": packet{
+				"threadId": "thread", "turn": packet{"id": unconfirmedModelTurn, "status": "interrupted"},
+			}}); err != nil {
+				return err
+			}
+		case "thread/backgroundTerminals/clean":
+			if unconfirmedModelTurn != "" {
+				unconfirmedModelTurn = ""
+				if err := respond(packet{}); err != nil {
+					return err
+				}
+			}
+		case "turn/start":
+			task := taskWithoutRevision(request.Params.Input[0].Text)
+			if request.Params.Model != "" {
+				switch task {
+				case disconnectedModelTask:
+					return nil
+				case invalidModelParamsTask:
+					if err := enc.Encode(packet{"id": request.ID, "error": packet{
+						"code": -32602, "message": "The selected model is no longer available.",
+					}}); err != nil {
+						return err
+					}
+					continue
+				}
+			}
+
+			turnID := "turn-" + string(request.ID)
+			emit := func(method string, params packet) error {
+				params["threadId"], params["turnId"] = "thread", turnID
+				return enc.Encode(packet{"method": method, "params": params})
+			}
+			if task != missingAckTask {
+				if err := respond(packet{"turn": packet{"id": turnID}}); err != nil {
+					return err
+				}
+			}
+			if err := emit("turn/started", packet{"turn": packet{"id": turnID}}); err != nil {
+				return err
+			}
+
+			switch task {
+			case pendingQuestionTask, disconnectedQuestionTask:
+				if err := enc.Encode(packet{
+					"id": 911, "method": "item/tool/requestUserInput", "params": packet{
+						"threadId": "thread", "turnId": turnID, "itemId": "question", "isBlocking": true,
+						"questions": []packet{{"id": "format", "header": "Format", "question": "What output format?"}},
+					},
+				}); err != nil {
+					return err
+				}
+				if task == disconnectedQuestionTask {
+					ticker := time.NewTicker(10 * time.Millisecond)
+					defer ticker.Stop()
+					for range ticker.C {
+						if _, err := os.Stat("disconnect-question"); err == nil {
+							return nil
+						}
+					}
+				}
+
+				unconfirmedModelTurn = turnID
+				continue
+			case unconfirmedModelTask:
+				settings = modelSettings{Model: request.Params.Model, Effort: request.Params.Effort}
+				unconfirmedModelTurn = turnID
+				if err := emit("item/agentMessage/delta", packet{"itemId": "partial", "delta": partialReply}); err != nil {
+					return err
+				}
+				continue
+			case reportModelTask, mismatchedModelTask:
+				if request.Params.Model != "" {
+					model := request.Params.Model
+					if task == mismatchedModelTask {
+						model = "wrong-fixture-model"
+					}
+					settings = modelSettings{Model: model, Effort: request.Params.Effort}
+
+					if err := emit("thread/settings/updated", packet{"threadSettings": packet{
+						"model": settings.Model, "effort": settings.Effort,
+					}}); err != nil {
+						return err
+					}
+				}
+
+				reply := settings.Model + "/" + settings.Effort
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": reply}}); err != nil {
+					return err
+				}
+			case usageTask, failedUsageTask, canceledUsageTask, reroutedUsageTask, lateUsageTask:
+				tokenUsage := func(scale int64) packet {
+					counts := func(factor int64) packet {
+						return packet{
+							"totalTokens": 200 * factor, "inputTokens": 160 * factor, "cachedInputTokens": 70 * factor,
+							"cacheWriteInputTokens": 15 * factor, "outputTokens": 40 * factor, "reasoningOutputTokens": 12 * factor,
+						}
+					}
+					return packet{"last": counts(1), "total": counts(scale), "modelContextWindow": 1000}
+				}
+				totalUsage++
+				params := packet{"tokenUsage": tokenUsage(totalUsage)}
+				if task == lateUsageTask {
+					if err := emit("turn/completed", packet{"turn": packet{"id": turnID, "status": "completed"}}); err != nil {
+						return err
+					}
+					if err := emit("thread/tokenUsage/updated", params); err != nil {
+						return err
+					}
+					continue
+				}
+				if task == reroutedUsageTask {
+					if err := emit("model/rerouted", packet{"fromModel": "fixture-model", "toModel": "rerouted-model"}); err != nil {
+						return err
+					}
+				}
+				if err := emit("thread/tokenUsage/updated", params); err != nil {
+					return err
+				}
+				if task == failedUsageTask {
+					if err := emit("thread/tokenUsage/updated", params); err != nil {
+						return err
+					}
+					stale := packet{"tokenUsage": tokenUsage(totalUsage - 1)}
+					stale["tokenUsage"].(packet)["modelContextWindow"] = 900
+					if err := emit("thread/tokenUsage/updated", stale); err != nil {
+						return err
+					}
+					if err := enc.Encode(packet{"method": "thread/tokenUsage/updated", "params": packet{
+						"threadId": "other-thread", "turnId": turnID, "tokenUsage": tokenUsage(100),
+					}}); err != nil {
+						return err
+					}
+					if err := emit("turn/completed", packet{"turn": packet{
+						"id": turnID, "status": "failed", "error": packet{"message": "Intentional fixture failure."},
+					}}); err != nil {
+						return err
+					}
+					continue
+				}
+				if task == canceledUsageTask {
+					continue
+				}
+			case disconnectTask, missingAckTask:
+				if err := emit("item/agentMessage/delta", packet{"itemId": "partial", "delta": partialReply}); err != nil {
+					return err
+				}
+				if task == disconnectTask {
+					return nil
+				}
+				continue
+			case independent, planLimitUpdateTask, planLimitSingleWindowTask, planLimitClearTask:
+				reply := "Independent session ready."
+				if previousTask == independent {
+					reply = "Independent session still available."
+				}
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": reply}}); err != nil {
+					return err
+				}
+
+				if task == planLimitSingleWindowTask {
+					_ = publishSinglePlanLimitFixture(enc)
+				}
+				if task == planLimitClearTask {
+					if err := clearPlanLimitFixture(enc); err != nil {
+						return err
+					}
+				}
+			case contextTask:
+				reply := "Prior context missing."
+				if strings.Contains(history, "Worker reply: "+partialReply) {
+					switch {
+					case strings.Contains(history, "[failed] "+disconnectTask):
+						reply = "Prior failure and partial output recovered."
+					case strings.Contains(history, "[canceled] "+missingAckTask):
+						reply = "Prior cancellation and partial output recovered."
+					}
+				}
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": reply}}); err != nil {
+					return err
+				}
+			default:
+				return fmt.Errorf("unexpected task %q", task)
+			}
+			if err := emit("turn/completed", packet{"turn": packet{"id": turnID, "status": "completed"}}); err != nil {
+				return err
+			}
+			if task == planLimitUpdateTask {
+				if err := publishPlanLimitFixture(enc); err != nil {
+					return err
+				}
+			}
+
+			previousTask = task
+		default:
+			return fmt.Errorf("unexpected method %q", request.Method)
+		}
+	}
+}
+
+func fixtureModelObsolete() bool {
+	path := os.Getenv("BETTER_ORCHESTRATOR_TEST_OBSOLETE_MODEL")
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}

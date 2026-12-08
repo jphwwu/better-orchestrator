@@ -1,0 +1,133 @@
+package codex
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// resolveTimeout bounds a per-request model change resolution.
+const resolveTimeout = 10 * time.Second
+
+// Backend implements the Codex runtime behind the worker boundary.
+type Backend struct {
+	// Binary is the Codex CLI the backend launches.
+	Binary string
+	// ObservePlanLimits receives the account plan limits of opened sessions.
+	ObservePlanLimits func(PlanLimits, bool)
+
+	readPlanLimits sync.Once
+}
+
+// PreparesAtStart reports that Codex opens its session with the first
+// request, where per-request model changes can shape the thread.
+func (b *Backend) PreparesAtStart() bool { return false }
+
+// Open starts a session for the worker.Backend contract. The service never
+// calls it for Codex, because PreparesAtStart is false and Run opens the
+// session itself; it shares openSession with Run so both open sessions
+// identically.
+func (b *Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
+	req := worker.Request{Service: ctx, Cancel: startup, Descriptor: d, Checkout: checkout, History: history}
+	session, err := b.openSession(req, ModelSettings{Model: d.Model, Effort: d.Effort}, ModelSettings{})
+	if err != nil {
+		return nil, worker.OpenInfo{}, err
+	}
+
+	return session, worker.OpenInfo{}, nil
+}
+
+// Run executes one Codex request, resolving and verifying requested model
+// changes against the App Server before the prompt.
+func (b *Backend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
+	native, owns := session.(*Session)
+	if session != nil && !owns {
+		return nil, "", worker.ForeignSessionError("Codex")
+	}
+	settings := req.Requested
+	var replacement ModelSettings
+	if native == nil && settings.Model != "" && settings.Model != req.Current.Model {
+		replacement = settings
+	}
+
+	var err error
+	if native == nil {
+		native, err = b.openSession(req, req.Current, replacement)
+	}
+	if err == nil && req.Verify != nil {
+		if replacement.Model != "" {
+			settings = native.VerifiedModelSettings()
+		} else {
+			settings, err = b.resolveChange(req, native, settings)
+		}
+	}
+	if err != nil {
+		if req.Cancel.Err() != nil {
+			err = nil
+		}
+		err = worker.MarkInterrupted(req, err)
+		if native == nil {
+			return nil, "", err
+		}
+
+		return native, "", err
+	}
+
+	native.Approvals = &ApprovalObserver{ApprovalObserver: *req.Approvals, Writable: req.Descriptor.Role == worker.Writing}
+	native.Questions = req.Questions
+	native.ObserveEvent = req.ObserveEvent
+	req.PromptSent()
+	reply, err := native.Run(req.Cancel, req.Task, settings, req.Verify, req.ObserveTool, req.ObserveReply)
+	// A turn that completed stays completed even if the service stopped just after.
+	return native, reply, worker.MarkInterrupted(req, err)
+}
+
+func (b *Backend) resolveChange(req worker.Request, native *Session, settings ModelSettings) (ModelSettings, error) {
+	ctx, cancel := context.WithTimeout(req.Cancel, resolveTimeout)
+	defer cancel()
+
+	resolved, err := native.ResolveModelChange(ctx, settings)
+	if err != nil {
+		return settings, err
+	}
+
+	return resolved, nil
+}
+
+func (b *Backend) openSession(req worker.Request, settings, replacement ModelSettings) (*Session, error) {
+	ctx, cancel := context.WithTimeout(req.Service, worker.StartupTimeout)
+	defer cancel()
+	stop := context.AfterFunc(req.Cancel, cancel)
+	defer stop()
+
+	d := req.Descriptor
+	git := sandbox.GitMetadata{Branch: d.Branch}
+	if d.Role == worker.Writing {
+		// The Git broker requires verified metadata to stage or commit.
+		if verified, err := sandbox.WorktreeMetadata(req.Checkout, d.CommonGitDir, d.GitDir, d.Branch); err == nil {
+			git = verified
+		}
+	}
+
+	session, err := Open(req.Service, ctx, b.Binary, d, req.Checkout, git, settings, replacement, req.History, b.ObservePlanLimits)
+	if err != nil {
+		return nil, err
+	}
+
+	if req.ObserveUsage != nil {
+		session.SetUsageObserver(req.ObserveUsage)
+	}
+	b.readPlanLimits.Do(session.RequestPlanLimits)
+	return session, nil
+}
+
+func policyFor(role worker.Role) WorkerPolicy {
+	if role == worker.Writing {
+		return WorkspaceWrite
+	}
+
+	return ReadOnly
+}

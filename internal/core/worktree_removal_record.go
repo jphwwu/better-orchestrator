@@ -1,0 +1,80 @@
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+type worktreeRemoval struct {
+	Worktree Worktree `json:"worktree"`
+	Removed  bool     `json:"removed"`
+}
+
+func (s *Service) restoreWorktreeRemovals() error {
+	for _, run := range s.workers {
+		removed, err := s.readWorktreeRemoval(run.worker)
+		if err != nil {
+			return err
+		}
+
+		if removed {
+			run.markWorktreeRemoved()
+		}
+	}
+
+	return nil
+}
+
+func (s *Service) readWorktreeRemoval(worker Worker) (bool, error) {
+	tree := worker.Worktree
+	if tree == nil {
+		return false, nil
+	}
+
+	file := filepath.Join(s.stateDir, worktreeRemovalFilename(worker.ID))
+	if info, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	} else if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("worktree removal %s is not a regular state file", file)
+	}
+
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return false, err
+	}
+
+	var removal worktreeRemoval
+	if err := json.Unmarshal(data, &removal); err != nil {
+		return false, fmt.Errorf("read worktree removal %s: %w", file, err)
+	}
+	if removal.Worktree != *tree {
+		return false, fmt.Errorf("worktree removal %s does not match the recorded checkout", file)
+	}
+
+	// Git may have completed the removal before the service recorded the result.
+	return removal.Removed || worktreeWasRemoved(tree), nil
+}
+
+func worktreeRemovalFilename(workerID string) string {
+	return "worktree-removal-" + workerID + ".json"
+}
+
+func worktreeWasRemoved(tree *Worktree) bool {
+	_, pathErr := os.Lstat(tree.Path)
+	_, gitErr := os.Lstat(tree.GitDir)
+	return errors.Is(pathErr, os.ErrNotExist) && errors.Is(gitErr, os.ErrNotExist)
+}
+
+func (run *workerRun) markWorktreeRemoved() {
+	run.worker.WorktreeRemoved = true
+	run.worker.LatestActivity = "Worktree removed"
+	select {
+	case run.wake <- struct{}{}:
+	default:
+	}
+}

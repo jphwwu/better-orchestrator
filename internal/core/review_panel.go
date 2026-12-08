@@ -1,0 +1,243 @@
+package core
+
+import (
+	"cmp"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log"
+	"path/filepath"
+	"slices"
+
+	"github.com/jphwwu/better-orchestrator/internal/codex"
+)
+
+func (s *Service) preparePanelLocked(writer Worker, parent *requestRun, options ReviewerOptions, snapshot *reviewSnapshot) []*workerRun {
+	panel := &Review{WriterRequestID: parent.request.RequestID, BaseCommit: snapshot.Changes.BaseCommit, Revision: snapshot.Changes.Revision, Status: reviewPending, CaptureError: snapshot.Incomplete}
+	root := s.activeCorrectionLocked(parent.request)
+	var runs []*workerRun
+	for _, spec := range options.panel() {
+		spec.Focus = cmp.Or(spec.Focus, "general")
+		run := s.prepareReviewerLocked(writer, parent, spec, panel, root)
+		reviewer := run.active.request.Review
+		panel.Reviewers = append(panel.Reviewers, reviewer.Reviewers[0])
+		runs = append(runs, run)
+	}
+	first := panel.Reviewers[0]
+	if options.VerifyFindings {
+		spec := VerifierSpec{Runtime: first.Runtime}
+		if options.Verifier != nil {
+			spec = *options.Verifier
+		}
+		panel.Verification = &FindingVerification{VerifierSpec: spec, Status: "waiting for panel"}
+	}
+	panel.ReviewerRequestID, panel.ReviewerWorkerID = first.RequestID, first.WorkerID
+	parent.request.Review = panel
+	if root != nil {
+		root.reviewedCode = snapshot.codeDigest
+		root.request.Correction.current().ReviewerRequestID = first.RequestID
+	}
+	return runs
+}
+
+func (s *Service) newReviewWorker(writer Worker, writerRequestID string, options ReviewerSpec, kind, name string) *workerRun {
+	id := "worker_" + rand.Text()
+	return &workerRun{
+		worker: Worker{ID: id, Repository: s.reviewDirectory(id), ReviewOf: writerRequestID,
+			Runtime: options.Runtime, ModelSettings: codex.ModelSettings{Model: options.Model, Effort: options.Effort},
+			WorkerIdentity: WorkerIdentity{Name: workerName(name + writer.DisplayName()), Kind: kind, RunLabel: writer.RunLabel},
+			Role:           readOnly, Status: queued, StartupPending: true, LatestActivity: "Starting independent review",
+			WorkerOwner: writer.WorkerOwner},
+		wake: make(chan struct{}, 1), startupDone: make(chan struct{}),
+	}
+}
+
+func originalReviewTask(parent Request, root *requestRun) string {
+	if root != nil {
+		return root.request.Task
+	}
+	return parent.Task
+}
+
+func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, options ReviewerSpec, panel *Review, root *requestRun) *workerRun {
+	run := s.newReviewWorker(writer, parent.request.RequestID, options, "reviewer", "Review of ")
+	task := fmt.Sprintf("Independently review the implementation of the task below. Read changes.json in this directory. "+
+		"It lists the changes from comparison base %s. Read committed.patch, staged.patch and unstaged.patch, and the snapshot_file for each untracked file. "+
+		"Review only this snapshot. Reply with only the JSON object, without Markdown or any other text. "+
+		"The object has verdict (clean, findings, or incomplete) and findings "+
+		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason.\n\nReviewer focus: %s. %s You may report any actionable finding.\n\nOriginal task:\n%s",
+		panel.BaseCommit, options.Focus, reviewerFocusPrompt(options.Focus), originalReviewTask(parent.request, root))
+	r := s.newRequest(run.worker, task, Coordinator, submission{})
+	member := ReviewerResult{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort, Focus: options.Focus, RequestID: r.request.RequestID, WorkerID: run.worker.ID, Status: reviewPending}
+	review := *panel
+	review.ReviewerRequestID, review.ReviewerWorkerID, review.Reviewers = member.RequestID, member.WorkerID, []ReviewerResult{member}
+	r.request.Review = &review
+	if root != nil {
+		r.request.CorrectionRootID = root.request.RequestID
+	}
+	run.active = r
+	return run
+}
+
+func reviewerFocusPrompt(focus string) string {
+	switch focus {
+	case "tests":
+		return "Look first at test coverage and whether the tests exercise the requested behavior."
+	case "correctness":
+		return "Look first at behavior, edge cases and errors."
+	case "security":
+		return "Look first at trust boundaries, permissions and sensitive data."
+	default:
+		return "Look first at how the implementation meets the original task."
+	}
+}
+
+func (s *Service) reviewDirectory(workerID string) string {
+	return filepath.Join(s.stateDir, ".review-"+workerID)
+}
+
+func (s *Service) launchPanelLocked(writer Worker, parent *requestRun, runs []*workerRun, snapshot *reviewSnapshot) error {
+	if parent.request.Review.Verification != nil {
+		parent.verificationSnapshot = snapshot
+	}
+	var rootError, launchError error
+	root := s.activeCorrectionLocked(parent.request)
+	if root != nil && root != parent {
+		rootError = s.persistCorrectionLocked(root)
+	}
+	for i, run := range runs {
+		request := run.active
+		err := rootError
+		if err == nil {
+			err = s.recordStartLocked(run, request)
+		}
+		if err != nil {
+			request.cancel()
+			entry := &parent.request.Review.Reviewers[i]
+			entry.Status, entry.Reason = reviewIncomplete, err.Error()
+			launchError = errors.Join(launchError, err)
+			continue
+		}
+		go s.startWorker(run, run.worker, request, nil, snapshot)
+	}
+	if launchError != nil {
+		parent.request.Review.summarize()
+		if parent.request.Review.Status != reviewPending {
+			parent.verificationSnapshot = nil
+			parent.request.Review.Verification = nil
+		}
+		if err := s.persist(writer, parent.request); err != nil {
+			log.Printf("record incomplete review: %v", err)
+		}
+		s.stopCorrectionLocked(root, "review failed: "+launchError.Error())
+	}
+	return launchError
+}
+
+func (s *Service) finishReviewLocked(request *requestRun, checkout RequestRevision) {
+	child := request.request
+	parent := s.requests[child.Review.WriterRequestID]
+	if err := s.updateReviewedRequestLocked(parent, child); err != nil {
+		log.Printf("record independent review on writer: %v", err)
+		s.stopCorrectionLocked(s.activeCorrectionLocked(request.request), "could not record verdict: "+err.Error())
+	} else if parent.request.Review.Status != reviewPending {
+		s.advanceCorrectionLocked(child, checkout)
+	}
+	request.cancel()
+}
+
+// Save the outcome on the writer before releasing waiters for the reviewer.
+// A restart also reconciles the two records if interrupted between writes.
+func (s *Service) updateReviewedRequestLocked(parent *requestRun, child Request) error {
+	if parent == nil || parent.request.Review == nil {
+		return errors.New("independent review has no matching writer request")
+	}
+	writer, err := s.workerLocked(parent.request.WorkerID)
+	if err != nil {
+		return err
+	}
+
+	panel := parent.request.Review
+	if panel.verifies(child.RequestID) {
+		parent.request.Review = child.Review.snapshot()
+		return s.persist(writer.worker, parent.request)
+	}
+	index := panel.index(child.RequestID)
+	if index < 0 || len(child.Review.Reviewers) != 1 {
+		return errors.New("independent reviewer is missing from its panel")
+	}
+	if panel.Reviewers[index].Status != reviewPending {
+		return nil
+	}
+	panel.Reviewers[index] = child.Review.Reviewers[0]
+	panel.summarize()
+	if panel.Status != reviewPending && panel.Verification != nil {
+		if panel.Status == reviewFindings {
+			return s.startVerificationLocked(writer.worker, parent, s.correctionRootLocked(child))
+		}
+		parent.verificationSnapshot = nil
+		panel.Verification = nil
+	}
+	return s.persist(writer.worker, parent.request)
+}
+
+func (r *Review) index(requestID string) int {
+	return slices.IndexFunc(r.Reviewers, func(member ReviewerResult) bool { return member.RequestID == requestID })
+}
+
+func (r *Review) fail(reason string) {
+	r.Status, r.Reason = reviewIncomplete, reason
+	for i := range r.Reviewers {
+		member := &r.Reviewers[i]
+		member.Status, member.Reason = reviewIncomplete, reason
+	}
+}
+
+func (r *Review) summarize() {
+	r.Findings, r.Reason = nil, ""
+	pending, findings, incomplete := false, false, r.CaptureError != "" || len(r.Reviewers) == 0
+	for _, member := range r.Reviewers {
+		switch member.Status {
+		case reviewPending:
+			pending = true
+		case reviewFindings:
+			findings = true
+		case reviewClean:
+			// Only an explicit clean verdict can contribute to a clean panel.
+		default:
+			incomplete = true
+			r.Reason = cmp.Or(r.Reason, member.Reason)
+		}
+		r.Findings = append(r.Findings, member.Findings...)
+	}
+	switch {
+	case pending:
+		r.Status = reviewPending
+	case findings:
+		r.Status = reviewFindings
+	case incomplete:
+		r.Status = reviewIncomplete
+	default:
+		r.Status = reviewClean
+	}
+}
+
+// The writer owns the panel. Each child keeps only its own durable outcome.
+func (s *Service) reviewPanelLocked(request Request) *Review {
+	review := request.Review
+	if review == nil || review.WriterRequestID == request.RequestID {
+		return review
+	}
+	if parent := s.requests[review.WriterRequestID]; parent != nil {
+		if current := parent.request.Review; current != nil && (current.index(request.RequestID) >= 0 || current.verifies(request.RequestID)) {
+			return current
+		}
+		for i := range parent.request.ReviewHistory {
+			prior := &parent.request.ReviewHistory[i]
+			if prior.index(request.RequestID) >= 0 || prior.verifies(request.RequestID) {
+				return prior
+			}
+		}
+	}
+	return review
+}

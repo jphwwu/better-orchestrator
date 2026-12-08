@@ -1,0 +1,120 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+type ReviewRequestInput struct {
+	WorkerOwner WorkerOwner     `json:"-"`
+	RequestID   string          `json:"request_id" jsonschema:"ID of the finished writing request whose task to review"`
+	Reviewer    ReviewerOptions `json:"reviewer" jsonschema:"Independent review panel or single reviewer settings"`
+}
+
+// StartIndependentReview captures the current checkout for an existing task
+// without sending another request to the writer or taking over its worker.
+func (s *Service) StartIndependentReview(ctx context.Context, input ReviewRequestInput) (Receipt, error) {
+	if !input.Reviewer.requested() {
+		return Receipt{}, errors.New("reviewer runtime is required")
+	}
+	if err := input.Reviewer.validate(writing); err != nil {
+		return Receipt{}, err
+	}
+
+	s.mu.Lock()
+	parent, writer, err := s.reviewTargetLocked(input.RequestID)
+	if err != nil {
+		s.mu.Unlock()
+		return Receipt{}, err
+	}
+	checkout, latest := writer.worker, writer.worker.LatestRequestID
+	prior := parent.request.Review
+	s.mu.Unlock()
+
+	if err := s.validateReviewModel(ctx, input.Reviewer); err != nil {
+		return Receipt{}, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	revision := worktreeRevision(ctx, checkout.Worktree, checkout.ID)
+	snapshot := captureReviewSnapshot(ctx, checkout, revision, input.Reviewer)
+	if snapshot.Changes.Revision.match(revision) != "verified" {
+		return Receipt{}, fmt.Errorf("cannot capture current worktree: %s", snapshot.Incomplete)
+	}
+	if !snapshot.hasChanges() {
+		return Receipt{}, errors.New("worktree has no changes to review")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Receipt{}, err
+	}
+	if _, _, err := s.reviewTargetLocked(input.RequestID); err != nil {
+		return Receipt{}, err
+	}
+	if writer.worker.LatestRequestID != latest || parent.request.Review != prior {
+		return Receipt{}, errors.New("writer request or review changed during capture. Request a new review again")
+	}
+
+	original := parent.request
+	if input.Reviewer.CorrectionRounds > 0 {
+		if writer.worker.OwnerID != input.WorkerOwner.OwnerID {
+			return Receipt{}, errors.New("only the current writer owner can enable corrections")
+		}
+		if latest != input.RequestID || writer.worker.Closed {
+			return Receipt{}, errors.New("corrections require the latest request of an open writer")
+		}
+		if s.correctionRootLocked(original) != nil {
+			return Receipt{}, errors.New("this writing request already belongs to a correction loop; use a new writing request")
+		}
+		parent.enableCorrection(writer.worker, input.Reviewer)
+	}
+	if prior != nil {
+		parent.request.ReviewHistory = append(parent.request.ReviewHistory, *prior)
+	}
+	reviewers := s.preparePanelLocked(writer.worker, parent, input.Reviewer, snapshot)
+	if err := s.persist(writer.worker, parent.request); err != nil {
+		parent.request = original
+		for _, reviewer := range reviewers {
+			reviewer.active.cancel()
+		}
+		return Receipt{}, fmt.Errorf("record requested review: %w", err)
+	}
+	if err := s.launchPanelLocked(writer.worker, parent, reviewers, snapshot); err != nil {
+		return Receipt{}, err
+	}
+
+	return reviewers[0].active.request.Receipt, nil
+}
+
+func (s *Service) reviewTargetLocked(requestID string) (*requestRun, *workerRun, error) {
+	if err := s.context.Err(); err != nil {
+		return nil, nil, err
+	}
+	parent := s.requests[requestID]
+	if parent == nil {
+		return nil, nil, ErrRequestNotFound
+	}
+	writer, err := s.workerLocked(parent.request.WorkerID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	w := writer.worker
+	switch {
+	case w.Role != writing || w.Worktree == nil || w.WorktreeRemoved || s.removing[w.Worktree.Path]:
+		return nil, nil, errors.New("review requires an available writing worktree")
+	case !parent.request.finished():
+		return nil, nil, errors.New("review requires a finished writing request")
+	case writer.active != nil || len(writer.queue) > 0:
+		return nil, nil, errors.New("wait for the writer to finish before requesting a review")
+	case parent.request.Review != nil && parent.request.Review.Status == "pending":
+		return nil, nil, errors.New("an independent review is already pending for this request")
+	default:
+		return parent, writer, nil
+	}
+}

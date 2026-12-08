@@ -1,0 +1,1419 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/local"
+)
+
+const (
+	refreshInterval   = 150 * time.Millisecond
+	discoveryInterval = time.Second
+)
+
+// sessionTab shows a running orchestrator service, native subagents, or both.
+type sessionTab struct {
+	info       local.SessionInfo
+	client     *local.Client
+	workers    int
+	working    int
+	approvals  int
+	planLimits *core.PlanLimits
+	data       core.Snapshot
+	subagents  []local.ClaudeSubagent
+	// nativeDirectory is the working directory the Claude session reported.
+	nativeDirectory string
+	// raw is the unscoped snapshot when a repository scope narrowed data.
+	raw *core.Snapshot
+	// hidden counts the idle workers of earlier runs that the scope left out.
+	hidden int
+}
+
+// snapshot returns everything the session reported, before any scope.
+func (t sessionTab) snapshot() core.Snapshot {
+	if t.raw != nil {
+		return *t.raw
+	}
+	return t.data
+}
+
+type model struct {
+	// keys is the on-screen notation for Control shortcuts, chosen at startup.
+	keys keyNotation
+	// closedWorkers is how many closed workers the archive holds in the
+	// current scope, for the empty worker list.
+	closedWorkers int
+	// closedCount remembers when and for which live workers the archive was
+	// last counted.
+	closedCount     closedWorkerCount
+	settings        *local.TUISettings
+	settingsError   error
+	settingsDialog  *settingsDialog
+	pendingSettings []*settingsEdit
+
+	foldedSections map[workerSectionKey]bool
+	focusedSection *workerSectionKey
+
+	review        *approvalReview
+	cleanup       *cleanupReview
+	changes       *worktreeReview
+	rename        *renameDialog
+	restart       *restartDialog
+	retrying      map[string]bool
+	modelPicker   *modelPicker
+	modelNotice   string
+	approvalError string
+	ctx           context.Context
+	blurred       bool
+	conversation  *conversationWatch
+	// attention connects the TUI to every service so they leave worker
+	// notifications to it; terminal receives the notification sequences.
+	attention     *attentionWatches
+	terminal      io.Writer
+	client        *local.Client
+	data          core.Snapshot
+	err           error
+	selected      int
+	offset        int
+	width         int
+	height        int
+	drafts        map[string]draft
+	cancellations map[string]cancellation
+
+	githubPRSelections map[string]string
+
+	closingWorkers    map[string]bool
+	closeConfirmation *closeConfirmation
+	archive           *archiveView
+
+	focusedGroups   map[string]toolGroupKey
+	expandedGroups  map[toolGroupKey]bool
+	expandedRefuted map[string]bool
+	followGroup     bool
+
+	// clock replaces the system clock in tests.
+	clock func() time.Time
+
+	// claimAttention replaces the attention claim at the event's service in
+	// tests.
+	claimAttention func(ctx context.Context, tab sessionTab, id string) (bool, error)
+
+	// changeCounts holds the changed and untracked files per writing worker,
+	// counted off the update loop. countLoads marks the counts under way, and
+	// wasBusy remembers which workers had a request in progress, so the end of
+	// a request starts a new count.
+	changeCounts map[string]changeCount
+	countLoads   map[string]bool
+	wasBusy      map[string]bool
+
+	// detail is the open worker detail view, which replaces the conversation
+	// below the header.
+	detail *workerDetail
+
+	// help is the open key help, which replaces the main screen's body.
+	help *keyHelp
+
+	// inboxOpen shows the Inbox instead of the main screen.
+	// inboxNeedsReading limits its table to the workers that need reading.
+	inboxOpen         bool
+	inboxNeedsReading bool
+
+	// rawConversations holds the workers whose conversation shows the text as
+	// it was written instead of rendered Markdown.
+	rawConversations map[string]bool
+	markdown         *markdownCache
+
+	// scope limits the view to one repository until the user shows all of them.
+	scope   *local.RepositoryScope
+	showAll bool
+	hidden  int
+	// allTabs holds every discovered session before the scope is applied.
+	allTabs []sessionTab
+
+	sessions       []sessionTab
+	current        string
+	requested      string
+	discovered     bool
+	discoverErr    error
+	openOldest     bool
+	tabSelections  map[string]sessionSelection
+	selectedNative string
+
+	question          *questionReview
+	focusedResult     string
+	readResults       map[string]bool
+	readingResults    map[string]bool
+	attentionVisited  map[string]bool
+	attentionNotice   string
+	announcedClosures map[string]bool
+	closureNotices    []string
+	nextClosureNotice time.Time
+}
+
+type snapshotMessage struct {
+	sessionID string
+	client    *local.Client
+	data      core.Snapshot
+	err       error
+}
+
+type sessionSelection struct {
+	workerID string
+	focus    workerListSelection
+}
+
+type discoveryMessage struct {
+	sessions []sessionTab
+	err      error
+}
+
+type refreshMessage struct{}
+
+type discoverMessage struct{}
+
+// Run opens the TUI on running services and recent Claude sessions. It opens
+// sessionID first when that session is running. A non-empty repository limits
+// the view to the workers of that Git repository and its worktrees.
+func Run(ctx context.Context, sessionID, repository string) error {
+	var scope *local.RepositoryScope
+	if repository != "" {
+		resolved, err := local.ResolveRepositoryScope(repository)
+		if err != nil {
+			return fmt.Errorf("--repo %s: not a Git repository: %w", repository, err)
+		}
+		scope = &resolved
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	program := tea.NewProgram(startModel(ctx, sessionID, scope),
+		tea.WithContext(ctx), tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus(), tea.WithoutSignalHandler())
+	_, err := program.Run()
+	return err
+}
+
+// startModel is the TUI as it starts: with the saved settings, on the screen
+// that was open when the TUI last closed.
+func startModel(ctx context.Context, sessionID string, scope *local.RepositoryScope) model {
+	initial := model{
+		keys: currentNotation(),
+		ctx:  ctx, width: 80, height: 24, requested: sessionID, scope: scope,
+		drafts: make(map[string]draft), cancellations: make(map[string]cancellation),
+		focusedGroups: make(map[string]toolGroupKey), expandedGroups: make(map[toolGroupKey]bool),
+		markdown:     newMarkdownCache(),
+		conversation: &conversationWatch{},
+		attention:    newAttentionWatches(terminalShowsNotifications(os.Getenv)), terminal: os.Stdout,
+	}
+	initial.loadSettings()
+	initial.inboxOpen = initial.settings != nil && initial.settings.Screen == local.ScreenInbox
+	initial.inboxNeedsReading = initial.settings != nil && initial.settings.InboxFilter == local.InboxNeedsReading
+	return initial
+}
+
+func (m model) Init() tea.Cmd {
+	return tea.Batch(m.discover, m.refresh, m.attention.listen())
+}
+
+func (m model) discover() tea.Msg {
+	infos, err := local.Sessions()
+	if err != nil {
+		return discoveryMessage{err: err}
+	}
+	tabs := make([]sessionTab, len(infos))
+	alive := make([]bool, len(infos))
+	done := make(chan int, len(infos))
+	for index, info := range infos {
+		tabs[index] = sessionTab{info: info, client: local.UserClientFor(info)}
+		go func() {
+			defer func() { done <- index }()
+			ctx, cancel := context.WithTimeout(m.ctx, time.Second)
+			defer cancel()
+			snapshot, err := tabs[index].client.Snapshot(ctx)
+			if err != nil {
+				return
+			}
+			alive[index] = true
+			// Resolve repositories here so the update loop finds them cached.
+			if m.scopeActive() {
+				m.scopeSnapshot(snapshot)
+			}
+			tabs[index].data = snapshot
+			tabs[index].workers = len(snapshot.Workers)
+			tabs[index].planLimits = snapshot.PlanLimits
+			for _, worker := range snapshot.Workers {
+				switch worker.Status {
+				case "awaiting approval":
+					tabs[index].approvals++
+				case "working":
+					tabs[index].working++
+				}
+			}
+		}()
+	}
+	for range infos {
+		<-done
+	}
+	var live []sessionTab
+	for index, tab := range tabs {
+		if alive[index] {
+			live = append(live, tab)
+		}
+	}
+	now := time.Now()
+	native, lifetime := m.claudeSessions(now)
+	if m.scopeActive() {
+		// Resolve the sessions' directories here so the update loop finds them cached.
+		for _, session := range native {
+			m.scope.ContainsDirectory(session.Directory)
+		}
+	}
+	return discoveryMessage{sessions: withClaudeSubagents(live, native, now, lifetime)}
+}
+
+// claudeSessions reads the hook logs with the auto-close delay the TUI shows,
+// off while the TUI has no preferences. While auto-close is off, a Claude tab
+// still leaves a day after its last event, so the lifetime is returned for
+// withClaudeSubagents.
+func (m model) claudeSessions(now time.Time) ([]local.ClaudeSubagentSession, time.Duration) {
+	var delay time.Duration
+	if m.settings != nil {
+		delay = m.settings.AutoClose.Duration()
+	}
+
+	native, _ := local.ClaudeSubagentSessionsAt(now, delay)
+	if delay > 0 {
+		return native, 0
+	}
+	return native, nativeSessionLifetime
+}
+
+func (m model) refresh() tea.Msg {
+	if m.client == nil {
+		return snapshotMessage{}
+	}
+	const requestTimeout = 2 * time.Second
+	ctx, cancel := context.WithTimeout(m.ctx, requestTimeout)
+	defer cancel()
+	data, err := m.client.Snapshot(ctx)
+	return snapshotMessage{sessionID: m.current, client: m.client, data: data, err: err}
+}
+
+// Update handles a message, then follows the conversation the next frame
+// shows.
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	updated := next.(model)
+	updated.showNextClosureNotice()
+	watch := updated.updateConversationWatch()
+	return updated, tea.Batch(cmd, watch)
+}
+
+func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.FocusMsg:
+		m.blurred = false
+	case tea.BlurMsg:
+		m.blurred = true
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+	case discoveryMessage:
+		m.discovered = true
+		m.discoverErr = msg.err
+		if msg.err == nil {
+			for _, tab := range msg.sessions {
+				for _, old := range m.sessions {
+					if old.info.ID == tab.info.ID {
+						m.noticeClosedWorkers(old.data.Workers, tab.data)
+					}
+				}
+			}
+			m.allTabs = msg.sessions
+			m.updateSessions(m.scopeTabs(msg.sessions))
+			m.attention.update(m.ctx, msg.sessions)
+		}
+		next := tea.Tick(discoveryInterval, func(time.Time) tea.Msg { return discoverMessage{} })
+		// Recount before returning m: the recount records its time in m.
+		recount := m.recountClosedWorkers(msg.sessions, time.Now())
+		return m, tea.Batch(next, recount)
+	case discoverMessage:
+		m.loadSettings()
+		return m, m.discover
+	case snapshotMessage:
+		if msg.sessionID == m.current && msg.sessionID != "" && msg.client == m.client {
+			m.err = msg.err
+			if msg.err == nil {
+				m.noticeClosedWorkers(m.data.Workers, msg.data)
+				m.applySnapshot(msg.data)
+				counting := m.refreshChangeCounts()
+				return m, tea.Batch(counting, tea.Tick(refreshInterval, func(time.Time) tea.Msg { return refreshMessage{} }))
+			}
+		}
+		return m, tea.Tick(refreshInterval, func(time.Time) tea.Msg { return refreshMessage{} })
+	case changeCountMessage:
+		m.finishChangeCount(msg)
+	case refreshMessage:
+		return m, m.refresh
+	case attentionMessage:
+		claim := m.noticeWorkerAttention(msg)
+		return m, tea.Batch(claim, m.attention.listen())
+	case attentionClaimMessage:
+		m.showClaimedAttention(msg)
+		return m, nil
+	case approvalAnswer:
+		// A successful decision closes the review when the snapshot confirms it.
+		if msg.err != nil {
+			if m.review != nil && m.review.approval.ID == msg.approvalID {
+				m.review = nil
+			}
+			m.approvalError = clean(msg.err.Error())
+		}
+		return m, nil
+	case questionAnswered:
+		if m.question == msg.review && msg.err != nil {
+			m.question.submitting, m.question.err = false, msg.err
+		}
+	case questionDeclined:
+		if m.question == msg.review {
+			if msg.err != nil {
+				m.question.submitting, m.question.err = false, msg.err
+			} else {
+				m.question = nil
+			}
+		}
+	case resultReadMessage:
+		delete(m.readingResults, msg.requestID)
+		if msg.err == nil {
+			m.rememberReadResult(msg.requestID)
+		} else {
+			m.attentionNotice = clean(msg.err.Error())
+		}
+	case worktreeChangesMessage:
+		if m.changes != nil && m.changes.load == msg.load {
+			m.changes.data, m.changes.err, m.changes.load = msg.data, msg.err, nil
+			if msg.err == nil {
+				m.rememberChangeCount(m.changes.workerID, msg.data)
+			}
+		}
+	case githubPRMessage:
+		if m.changes != nil && m.changes.github.load == msg.load {
+			review := &m.changes.github
+			review.load, review.err = nil, msg.err
+			if msg.err == nil {
+				review.summary = msg.summary
+			}
+		}
+	case cleanupPreviewMessage:
+		if m.cleanup == msg.review {
+			m.cleanup.preview, m.cleanup.err, m.cleanup.pending = msg.preview, msg.err, false
+		}
+	case sectionClosePreviewMessage:
+		m.finishSectionClosePreview(msg)
+	case cleanupResultMessage:
+		refreshArchive := m.archive != nil && m.cleanup == msg.review && msg.err == nil
+		m.finishCleanup(msg)
+		if refreshArchive {
+			cmd := m.refreshArchive()
+			return m, cmd
+		}
+	case modelOptionsMessage:
+		if m.modelPicker == msg.picker {
+			m.modelPicker.load(msg.catalog, msg.err)
+		}
+	case retryMessage:
+		m.finishRetry(msg)
+	case restartResult:
+		if m.restart == msg.dialog {
+			if msg.err == nil {
+				m.restart, m.modelNotice = nil, restartNotice
+			} else {
+				m.restart.pending, m.restart.err = false, msg.err
+			}
+		}
+	case modelSavedMessage:
+		if m.modelPicker == msg.picker {
+			if msg.err == nil {
+				m.modelNotice = "Model change queued"
+				if m.modelPicker.restart {
+					m.modelNotice = restartNotice
+				}
+				m.modelPicker = nil
+			} else {
+				m.modelPicker.saving, m.modelPicker.err = false, msg.err
+			}
+		}
+	case canceledMessage:
+		cmd := m.finishCancellation(msg)
+		return m, cmd
+	case workerClosedMessage:
+		m.finishWorkerClose(msg)
+		if msg.err == nil && m.archive != nil {
+			cmd := m.refreshArchive()
+			return m, cmd
+		}
+	case archiveLoaded:
+		m.finishArchiveLoad(msg)
+	case closedWorkersCounted:
+		m.closedWorkers = msg.count
+	case settingsSaved:
+		cmd := m.finishSettingsSave(msg)
+		return m, cmd
+	case renameResult:
+		if m.rename == msg.dialog {
+			if msg.err == nil {
+				m.rename = nil
+			} else {
+				m.rename.pending, m.rename.err = false, msg.err
+			}
+		}
+	case submittedMessage:
+		if msg.err == nil {
+			delete(m.drafts, msg.workerID)
+		} else {
+			draft := m.drafts[msg.workerID]
+			draft.pending = false
+			draft.err = msg.err
+			m.drafts[msg.workerID] = draft
+		}
+
+		if _, pending := m.cancellations[msg.workerID]; pending {
+			return m, m.cancelWork(msg.workerID)
+		}
+	case tea.MouseMsg:
+		return m.mouse(msg)
+	case tea.KeyMsg:
+		return m.key(msg)
+	}
+
+	return m, nil
+}
+
+func (m *model) applySnapshot(data core.Snapshot) {
+	// Keep the selected worker when workers are added before it, and return
+	// to the worker that was selected when the user last left this session.
+	data, m.hidden = m.scopeSnapshot(data)
+	previous := m.tabSelections[m.current].workerID
+	hadSelection := m.hasSelectedWorker()
+	if m.selected < len(m.data.Workers) {
+		previous = m.data.Workers[m.selected].ID
+	}
+	m.data = data
+	m.clearUnavailableCloseConfirmation()
+	m.selected = min(m.selected, max(0, len(m.data.Workers)-1))
+	if index := slices.IndexFunc(m.data.Workers, func(w core.Worker) bool { return w.ID == previous }); previous != "" && index >= 0 {
+		m.selected = index
+		if hadSelection && m.showsSectionHeaders() {
+			delete(m.foldedSections, m.sectionKey(index))
+		}
+	} else if previous == "" && m.selectedNative == "" && m.focusedSection == nil {
+		for _, section := range m.workerSections() {
+			if len(section.workers) > 0 {
+				m.selected = section.workers[0].index
+				break
+			}
+		}
+	}
+	m.reconcileWorkerSections()
+	if m.changes != nil && (len(m.data.Workers) == 0 || m.data.Workers[m.selected].ID != m.changes.workerID) {
+		m.changes = nil
+	}
+	if m.review != nil && !m.approvalStillPending() {
+		m.review = nil
+	}
+	if m.question != nil {
+		if _, pending := m.pendingQuestion(m.question.requestID, m.question.question.ID); !pending {
+			m.question = nil
+		}
+	}
+	if m.openOldest {
+		m.openOldest = false
+		if index, approval := m.oldestPendingApproval(m.data.Workers); index >= 0 {
+			m.openApproval(index, approval)
+		}
+	}
+}
+
+func (m *model) updateSessions(tabs []sessionTab) {
+	m.sessions = tabs
+	if tab, ok := m.currentTab(); ok {
+		if (m.client == nil) != (tab.client == nil) {
+			m.client, m.err = tab.client, nil
+			m.modelPicker, m.rename = nil, nil
+			if m.archive == nil {
+				m.cleanup = nil
+			}
+
+			m.applySnapshot(tab.data)
+		}
+
+		if m.selectedNative != "" && !slices.ContainsFunc(tab.subagents, func(agent local.ClaudeSubagent) bool {
+			return agent.ID == m.selectedNative
+		}) {
+			m.selectedNative, m.offset = "", 0
+			m.reconcileWorkerSections()
+		}
+
+		return
+	}
+	if m.requested != "" && slices.ContainsFunc(tabs, func(tab sessionTab) bool { return tab.info.ID == m.requested }) {
+		m.switchSession(m.requested)
+		return
+	}
+	if len(tabs) == 0 {
+		m.switchSession("")
+		return
+	}
+	m.switchSession(tabs[0].info.ID)
+}
+
+func (m *model) switchSession(id string) {
+	if id == m.current {
+		return
+	}
+	if m.current != "" {
+		selection := sessionSelection{focus: m.currentListSelection()}
+		if m.selected < len(m.data.Workers) {
+			selection.workerID = m.data.Workers[m.selected].ID
+		}
+		if m.tabSelections == nil {
+			m.tabSelections = make(map[string]sessionSelection)
+		}
+		m.tabSelections[m.current] = selection
+	}
+	m.current, m.client, m.err = id, nil, nil
+	m.data, m.selected, m.offset, m.hidden = core.Snapshot{}, 0, 0, 0
+	m.selectedNative = ""
+	m.focusedSection = nil
+	m.review, m.rename, m.restart, m.approvalError = nil, nil, nil, ""
+	if m.archive == nil {
+		m.cleanup = nil
+	}
+	m.modelPicker, m.modelNotice = nil, ""
+	m.question, m.focusedResult = nil, ""
+	m.changes, m.detail = nil, nil
+	m.closeConfirmation = nil
+	m.openOldest = false
+	for _, tab := range m.sessions {
+		if tab.info.ID == id {
+			m.client = tab.client
+			focus := m.tabSelections[id].focus
+			switch focus.kind {
+			case sectionRow:
+				m.focusedSection = &focus.section
+			case subagentRow:
+				if slices.ContainsFunc(tab.subagents, func(agent local.ClaudeSubagent) bool { return agent.ID == focus.id }) {
+					m.selectedNative = focus.id
+				}
+			}
+			m.applySnapshot(tab.snapshot())
+			break
+		}
+	}
+}
+
+func (m model) currentTab() (sessionTab, bool) {
+	for _, tab := range m.sessions {
+		if tab.info.ID == m.current {
+			return tab, true
+		}
+	}
+	return sessionTab{}, false
+}
+
+func (m model) otherSessionApprovals() bool {
+	return slices.ContainsFunc(m.sessions, func(tab sessionTab) bool { return tab.info.ID != m.current && tab.approvals > 0 })
+}
+
+// earlyKeyActions are the keys that work in every view except the cleanup
+// review, where only attention and the archive stay reachable.
+var earlyKeyActions = map[tea.KeyType]string{
+	tea.KeyF1: "close-worker", tea.KeyF2: "worker-layout", tea.KeyF3: "attention",
+	tea.KeyF11: "archive", tea.KeyCtrlY: "archive", tea.KeyCtrlK: "cancel",
+}
+
+// mainKeyActions are the keys of the main screen. The key help lists every one
+// of them, and a test keeps both in step.
+var mainKeyActions = map[string]string{
+	"f12": "scope", "f4": "review", "ctrl+r": "retry", "f5": "oldest", "f6": "cleanup", "f7": "rename", "f8": "model-picker", "f9": "settings", "f10": "changes", "ctrl+c": "quit",
+	"up": "up", "down": "down", "pgup": "pgup", "pgdown": "pgdown",
+	"ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group", "ctrl+g": "fold", "ctrl+t": "toggle-raw",
+	"ctrl+e": "details", "ctrl+l": "inbox",
+	"alt+up": "group-prev", "alt+down": "group-next", "alt+enter": "toggle-group",
+	"tab": "next-session", "shift+tab": "previous-session",
+}
+
+func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.help != nil {
+		return m.helpKey(msg)
+	}
+
+	if m.closeConfirmation != nil {
+		return m.closeConfirmationKey(msg)
+	}
+	if m.archive != nil && m.cleanup != nil {
+		return m.cleanupKey(msg)
+	}
+	if m.archive != nil {
+		actions := map[string]string{
+			"f11": "archive", "ctrl+y": "archive", "esc": "esc", "ctrl+c": "quit", "enter": "archive-open",
+			"f6": "cleanup",
+			"up": "up", "down": "down", "pgup": "pgup", "pgdown": "pgdown",
+			"ctrl+u": "pgup", "ctrl+d": "pgdown",
+			"ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group", "ctrl+t": "toggle-raw",
+		}
+		return m.archiveAction(actions[msg.String()])
+	}
+	if m.settingsDialog != nil {
+		return m.settingsKey(msg)
+	}
+
+	if m.modelPicker != nil {
+		actions := map[string]string{"ctrl+c": "quit", "esc": "esc", "up": "up", "down": "down",
+			"left": "left", "right": "right", "enter": "apply-model"}
+		return m.modelPickerAction(actions[msg.String()])
+	}
+
+	m.modelNotice, m.attentionNotice = "", ""
+	if m.rename != nil {
+		return m.renameKey(msg)
+	}
+	if m.restart != nil {
+		return m.restartKey(msg)
+	}
+
+	key := msg.String()
+	switch key {
+	case "ctrl+u":
+		key = "pgup"
+	case "ctrl+d":
+		key = "pgdown"
+	}
+
+	if action, ok := earlyKeyActions[msg.Type]; ok && (m.cleanup == nil || action == "attention" || action == "archive") {
+		return m.trigger(action)
+	}
+	if m.changes != nil {
+		return m.worktreeChangesKey(key, msg)
+	}
+	if m.cleanup != nil {
+		return m.cleanupKey(msg)
+	}
+	if m.question != nil {
+		return m.questionKey(msg)
+	}
+	if m.review != nil {
+		switch key {
+		case "ctrl+c":
+			return m.trigger("quit")
+		case "esc":
+			return m.trigger("esc")
+		case "pgup", "up":
+			return m.trigger("pgup")
+		case "pgdown", "down":
+			return m.trigger("pgdown")
+		case "a", "d", "w", "r":
+			if msg.Paste {
+				return m, nil
+			}
+			return m.trigger(map[string]string{"a": core.DecisionAllow, "d": core.DecisionDeny, "w": core.DecisionAllowForWorker, "r": core.DecisionTrustRepository}[key])
+		}
+		return m, nil
+	}
+
+	if m.inboxShown() {
+		return m.inboxKey(key, msg)
+	}
+
+	if key == "esc" && m.detail != nil {
+		m.detail = nil
+		return m, nil
+	}
+
+	if key == "?" && m.helpMayOpen(msg) {
+		return m.trigger("help")
+	}
+	if action, ok := mainKeyActions[key]; ok {
+		return m.trigger(action)
+	}
+	if !m.hasSelectedWorker() {
+		return m, nil
+	}
+
+	cmd := m.editDraft(msg)
+	return m, cmd
+}
+
+// trigger runs an action from the keyboard or a mouse click.
+func (m model) trigger(action string) (tea.Model, tea.Cmd) {
+	if m.help != nil {
+		return m.helpAction(action)
+	}
+	if m.closeConfirmation != nil {
+		return m.closeConfirmationAction(action)
+	}
+	if m.archive != nil && m.cleanup != nil {
+		return m.updateCleanup(action)
+	}
+	if m.archive != nil {
+		return m.archiveAction(action)
+	}
+	if m.settingsDialog != nil {
+		return m.updateSettings(action)
+	}
+
+	if m.rename != nil {
+		return m.updateRename(action)
+	}
+	if m.restart != nil {
+		return m.updateRestart(action)
+	}
+
+	m.attentionNotice = ""
+	if id, ok := strings.CutPrefix(action, "session:"); ok {
+		// A decision or removal in flight keeps its dialog open.
+		if (m.review == nil || !m.review.submitting) && (m.cleanup == nil || !m.cleanup.pending) &&
+			(m.modelPicker == nil || !m.modelPicker.saving) && (m.question == nil || !m.question.submitting) {
+			m.switchSession(id)
+		}
+		return m, nil
+	}
+
+	if m.modelPicker != nil {
+		return m.modelPickerAction(action)
+	}
+
+	if action == "archive" {
+		cmd := m.openArchive()
+		return m, cmd
+	}
+	if m.cleanup != nil {
+		return m.updateCleanup(action)
+	}
+	if action == "worker-layout" {
+		cmd := m.toggleWorkerLayout()
+		return m, cmd
+	}
+
+	if action == "attention" {
+		cmd := m.jumpToAttention()
+		return m, cmd
+	}
+	if action == "inbox" || strings.HasPrefix(action, "inbox-") {
+		// A decision in flight keeps the screen it was given on.
+		if m.review != nil && m.review.submitting {
+			return m, nil
+		}
+		return m.inboxAction(action)
+	}
+	if !m.hasSelectedWorker() {
+		switch action {
+		case "cancel", "review", "model-picker", "changes", "test-source",
+			"cleanup", "rename", "send", "group-prev", "group-next", "toggle-group", "toggle-raw", "details":
+			return m, nil
+		case "oldest":
+			if _, ok := m.selectedClaudeSubagent(); ok {
+				return m, nil
+			}
+		}
+	}
+
+	if action == "close-worker" {
+		cmd := m.confirmClose(m.client)
+		return m, cmd
+	}
+	if m.question != nil && action != "cancel" && action != "quit" {
+		return m.questionAction(action)
+	}
+	if m.review != nil && action != "cancel" && action != "quit" {
+		return m.updateReview(action)
+	}
+
+	switch action {
+	case "quit":
+		return m, tea.Quit
+	case "cancel":
+		cmd := m.cancelSelected()
+		return m, cmd
+	case "review":
+		if a, ok := m.selectedApproval(); ok {
+			m.openApproval(m.selected, a)
+		}
+	case "oldest":
+		if index, approval := m.oldestPendingApproval(m.data.Workers); index >= 0 {
+			m.openApproval(index, approval)
+		} else {
+			for _, tab := range m.sessions {
+				if tab.info.ID != m.current && tab.approvals > 0 {
+					m.switchSession(tab.info.ID)
+					m.openOldest = true
+					break
+				}
+			}
+		}
+	case "scope":
+		m.toggleScope()
+	case "settings":
+		m.openSettings()
+	case "help":
+		m.openHelp()
+	case "model-picker":
+		cmd := m.openModelPicker()
+		return m, cmd
+	case "changes":
+		cmd := m.openWorktreeChanges()
+		return m, cmd
+	case "details":
+		m.toggleDetail()
+	case "close-changes":
+		m.changes = nil
+	case "test-source":
+		m.jumpToTestSource()
+	case "cleanup":
+		cmd := m.openCleanup()
+		return m, cmd
+	case "rename":
+		m.openRename()
+	case "retry":
+		cmd := m.retrySelected()
+		return m, cmd
+	case "send":
+		if len(m.data.Workers) > 0 {
+			cmd := m.editDraft(tea.KeyMsg{Type: tea.KeyEnter})
+			return m, cmd
+		}
+	case "up":
+		m.moveListSelection(-1)
+	case "down":
+		m.moveListSelection(1)
+	case "pgup":
+		m.scrollPane(-1)
+	case "pgdown":
+		m.scrollPane(1)
+	case "group-prev":
+		m.focusGroup(-1)
+	case "group-next":
+		m.focusGroup(1)
+	case "toggle-group":
+		m.toggleGroup()
+	case "toggle-raw":
+		m.toggleRaw(m.data.Workers[m.selected].ID)
+	case "fold":
+		if m.toggleRefutedFindings() {
+			return m, nil
+		}
+		fallthrough
+	case "fold-section":
+		m.toggleSelectedSection()
+	case "next-session", "previous-session":
+		if len(m.sessions) > 1 && (m.review == nil || !m.review.submitting) {
+			index := slices.IndexFunc(m.sessions, func(tab sessionTab) bool { return tab.info.ID == m.current })
+			step := 1
+			if action == "previous-session" {
+				step = len(m.sessions) - 1
+			}
+			m.switchSession(m.sessions[(index+step)%len(m.sessions)].info.ID)
+		}
+	}
+	return m, nil
+}
+
+func (m *model) selectWorker(index int) {
+	if len(m.data.Workers) == 0 {
+		return
+	}
+
+	selected := min(max(index, 0), len(m.data.Workers)-1)
+	if m.showsSectionHeaders() {
+		delete(m.foldedSections, m.sectionKey(selected))
+	}
+	if selected != m.selected || m.selectedNative != "" || m.focusedSection != nil {
+		m.detail = nil
+		m.selected = selected
+		m.selectedNative = ""
+		m.focusedSection = nil
+		m.focusedResult = ""
+		m.changes = nil
+		m.offset = 0
+		m.followGroup = true
+	}
+}
+
+func (m model) View() string {
+	s := m.theme()
+
+	width, height := max(1, m.width), max(1, m.height)
+	var body []string
+	g := m.geometry()
+	switch {
+	case m.help != nil:
+		body = s.box("All keys", m.helpBody(), g.body.w, g.body.h, true)
+	case m.closeConfirmation != nil:
+		body = s.box("Confirm close", m.closeConfirmationLines(max(1, g.body.w-4)), g.body.w, g.body.h, true)
+	case m.archive != nil && m.cleanup == nil:
+		body = s.box(m.archiveTitle(), m.archiveBody(), g.body.w, g.body.h, true)
+	case m.settingsDialog != nil:
+		body = s.box("Settings", m.settingsLines(g.body.w-4, g.body.h-2), g.body.w, g.body.h, true)
+	case m.modelPicker != nil:
+		title := "Worker model"
+		if m.modelPicker.restart {
+			title = "Restart failed request"
+		}
+		body = s.box(title, m.modelPickerLines(), g.body.w, g.body.h, true)
+	case m.rename != nil:
+		body = s.box("Rename worker", m.rename.lines(s, g.body.w-4, g.body.h-2, m.keys), g.body.w, g.body.h, true)
+	case m.restart != nil:
+		body = s.box("Restart failed request", m.restart.lines(s, g.body.w-4), g.body.w, g.body.h, true)
+	case m.cleanup != nil:
+		body = s.box("Review worktree cleanup", m.visible(m.cleanupLines(), m.cleanup.offset), g.body.w, g.body.h, true)
+	case m.question != nil:
+		body = s.box("Worker question · "+m.data.Workers[m.selected].DisplayName(), m.questionBody(), g.body.w, g.body.h, true)
+	case m.review != nil:
+		body = s.box("Review approval", m.visible(m.reviewLines(), m.review.offset), g.body.w, g.body.h, true)
+	case m.discoverErr != nil:
+		body = s.box("Better Orchestrator", wrapStyled(clean(m.discoverErr.Error()), g.body.w-4, s.failure), g.body.w, g.body.h, true)
+	case !m.discovered:
+		body = s.box("Better Orchestrator", []string{s.muted.Render(spinner() + " Looking for sessions…")}, g.body.w, g.body.h, true)
+	case m.current == "":
+		body = s.box("Better Orchestrator", m.emptyState(g.body.w-4), g.body.w, g.body.h, true)
+	case m.err != nil:
+		// The TUI polls the session again on its own; workers keep running meanwhile.
+		notice := "Lost the connection to this session; retrying. Workers keep running."
+		lines := append(wrapStyled(notice, g.body.w-4, s.muted), wrapStyled(clean(m.err.Error()), g.body.w-4, s.failure)...)
+		body = s.box("Better Orchestrator", lines, g.body.w, g.body.h, true)
+	case m.inboxShown():
+		body = append(m.inboxTop(g.body.w, g.body.h).lines, m.historyFrame(g.history)...)
+	default:
+		workers := s.box(m.workersTitle(boxTitleRoom(g.workers.w)), m.workerList(g.workers.w-4, g), g.workers.w, g.workers.h, false)
+		if len(m.data.Workers) > 0 && len(workers) > 0 {
+			width := g.workers.w - 4
+			controls := s.renderBar(m.workerListControls(width), width, "")
+			workers[len(workers)-1] = s.border.Render("╰─") + controls + s.border.Render("─╯")
+		}
+
+		var history []string
+		if m.changes != nil {
+			history = s.box("Worktree changes · "+m.data.Workers[m.selected].DisplayName(), m.visibleWorktreeChanges(g.history), g.history.w, g.history.h, true)
+		} else {
+			history = m.historyFrame(g.history)
+		}
+		if g.narrow {
+			body = append(workers, history...)
+		} else {
+			body = joinColumns(workers, history)
+		}
+	}
+
+	lines := append([]string{m.header()}, m.headerStatusLines()...)
+	lines = append(lines, body...)
+	footer := m.footer()
+	footerStart := height - len(footer)
+	for len(lines) < footerStart {
+		lines = append(lines, "")
+	}
+	lines = append(lines[:footerStart], footer...)
+	for index, line := range lines {
+		lines[index] = s.paintBase(ansi.Truncate(line, width, ""), width)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func executable() string {
+	path, err := os.Executable()
+	if err != nil {
+		return "better-orchestrator"
+	}
+	return path
+}
+
+func (m model) emptyState(width int) []string {
+	s := m.theme()
+
+	lines := []string{
+		"",
+		s.accent.Render("No running sessions yet"),
+		"",
+		s.text.Render("Each coordinating agent session gets its own private service."),
+		s.text.Render("Register the MCP server once, for example in Claude Code:"),
+		"",
+		s.bold.Render("  claude mcp add better-orchestrator -- " + executable() + " mcp"),
+		"",
+		s.muted.Render("Workers that the session starts appear here automatically."),
+		s.muted.Render("Agents using the CLI start the shared service on first use."),
+	}
+	if m.scopeActive() {
+		lines = append([]string{"", s.accent.Render("Showing " + m.scope.Name + " only"), s.muted.Render("No session has a worker of this repository. Press F12 to show all repositories.")}, lines...)
+	}
+	var wrapped []string
+	for _, line := range lines {
+		wrapped = append(wrapped, strings.Split(ansi.Hardwrap(line, max(1, width), true), "\n")...)
+	}
+	return wrapped
+}
+
+func (m model) visible(lines []string, offset int) []string {
+	start := min(offset, max(0, len(lines)-m.reviewHeight()))
+	end := min(len(lines), start+m.reviewHeight())
+	return lines[start:end]
+}
+
+// historyFrame is the conversation box. Above a selected worker's conversation
+// the title is the one-line header.
+func (m model) historyFrame(area rect) []string {
+	s := m.theme()
+
+	if m.hasSelectedWorker() {
+		header := m.conversationHeader(m.data.Workers[m.selected], area.w-4)
+		return s.framed(header, m.historyBody(), area.w, area.h, true)
+	}
+
+	return s.box(m.historyTitle(), m.historyBody(), area.w, area.h, true)
+}
+
+func (m model) historyTitle() string {
+	if _, ok := m.selectedClaudeSubagent(); ok {
+		return "Claude subagent"
+	}
+
+	if !m.hasSelectedWorker() {
+		return "Conversation"
+	}
+	worker := m.data.Workers[m.selected]
+	return worker.DisplayName() + " · " + worker.Role
+}
+
+func (m model) historyBody() []string {
+	s := m.theme()
+
+	area, status := m.historyLayout()
+	if m.detailOpen() {
+		body := m.detailBody(area.w, area.h)
+		for len(body) < area.h {
+			body = append(body, "")
+		}
+
+		body = append(body, separator)
+		body = append(body, strings.Split(m.composer(area.w), "\n")...)
+		return append(status, body...)
+	}
+
+	lines := m.historyLines(area.w)
+	start := m.historyStart(lines)
+	end := min(len(lines.text), start+area.h)
+	body := slices.Clone(lines.text[start:end])
+	if len(body) == 0 && !m.hasSelectedWorker() {
+		return body
+	}
+	for len(body) < area.h {
+		body = append(body, "")
+	}
+	if start > 0 {
+		body[0] = fit(body[0], max(0, area.w-2)) + s.muted.Render(" ↑")
+	}
+	if end < len(lines.text) {
+		body[len(body)-1] = fit(body[len(body)-1], max(0, area.w-2)) + s.muted.Render(" ↓")
+	}
+	if !m.hasSelectedWorker() {
+		return body
+	}
+
+	body = append(body, separator)
+	body = append(body, strings.Split(m.composer(area.w), "\n")...)
+	return append(status, body...)
+}
+
+// lineTarget is what a click on a history line acts on.
+type lineTarget struct {
+	group           toolGroupKey
+	approval        bool
+	pendingQuestion string
+	requestID       string
+	resultID        string
+}
+
+type historyView struct {
+	text    []string
+	targets []lineTarget
+	focused int
+}
+
+func (h *historyView) add(target lineTarget, lines ...string) {
+	h.text = append(h.text, lines...)
+	for range lines {
+		h.targets = append(h.targets, target)
+	}
+}
+
+// A grant never lets Codex run a command outside its sandbox: Better
+// Orchestrator declines the escalation and the worker runs the command again
+// inside the sandbox. The conversation says so instead of "declined".
+const (
+	codexSandboxRerun     = "rerun in Codex sandbox"
+	codexSandboxRerunNote = "Not run outside the sandbox. The worker runs it again inside the Codex sandbox, " +
+		"where it can still fail without network, sockets or paths outside the worktree."
+)
+
+func isGrantedCodexEscalation(runtime core.Runtime, approval core.Approval) bool {
+	return (runtime == core.RuntimeCodex || runtime == "") &&
+		approval.Kind == "command" && approval.State == "allowed" && approval.Reason != ""
+}
+
+func (m model) historyLines(width int) historyView {
+	s := m.theme()
+
+	view := historyView{focused: -1}
+	if agent, ok := m.selectedClaudeSubagent(); ok {
+		view.add(lineTarget{}, m.claudeSubagentDetails(agent, width)...)
+		return view
+	}
+
+	if !m.hasSelectedWorker() {
+		view.add(lineTarget{}, s.muted.Render("Select a worker to see its conversation."))
+		return view
+	}
+
+	worker := m.data.Workers[m.selected]
+	roots, raw := workerMarkdownRoots(worker), m.rawConversations[worker.ID]
+	focus, _ := m.focusedKey(worker)
+	status := m.conversationStatus(worker)
+	if activity := oneLine(worker.LatestActivity); activity != "" && activity != worker.Status {
+		status += s.muted.Render(" · " + activity)
+	}
+	if raw {
+		status += s.muted.Render(" · raw text · " + m.keys.ctrl("T") + " renders")
+	}
+	view.add(lineTarget{}, fit(status, width))
+	if m.archive != nil && worker.ClosedBy != "" {
+		view.add(lineTarget{}, wrapStyled("Closed by the "+string(worker.ClosedBy), width, s.muted)...)
+		if worker.CloseReason != "" {
+			view.add(lineTarget{}, wrapStyled(oneLine(worker.CloseReason), width, s.muted)...)
+		}
+	}
+	if worker.Worktree != nil && !worker.WorktreeRemoved {
+		view.add(lineTarget{}, wrapPath("Worktree "+clean(worker.Worktree.Path), width, s.muted)...)
+	}
+	if approval, ok := m.selectedApproval(); ok && m.archive == nil {
+		view.add(lineTarget{}, "")
+		view.add(lineTarget{approval: true}, wrapStyled("◆ Approval needed · F4 review "+approval.ID+" · "+approval.Kind, width, s.warning)...)
+	}
+
+	for _, requestID := range worker.RequestIDs {
+		request := m.data.Requests[requestID]
+		view.add(lineTarget{}, "")
+		senderStyle := lipgloss.NewStyle().Foreground(s.palette.coordinator).Bold(true)
+		if request.Sender == core.User {
+			senderStyle = lipgloss.NewStyle().Foreground(s.palette.user).Bold(true)
+		}
+		statusStyle := lipgloss.NewStyle().Foreground(s.statusColor(request.Status))
+		headerTarget := lineTarget{}
+		if request.HasResult() && request.Reply == "" && request.Error == "" {
+			headerTarget.resultID = requestID
+		}
+		view.add(headerTarget, fit(senderStyle.Render(senderLabel(request.Sender))+statusStyle.Render(" · "+request.Status), width))
+		view.add(lineTarget{}, m.messageLines(request.Task, width, senderStyle, roots, raw)...)
+		m.addToolGroups(&view, worker, requestID, request, focus, width)
+
+		for _, approval := range request.Approvals {
+			summary := "◆ Approval " + approval.State + " · " + approval.Kind
+			switch {
+			case approval.Reason != "" && approval.State == "denied":
+				summary = "◆ Denied automatically · " + approval.Kind + " · " + clean(approval.Command) + " · " + approval.Reason
+			case approval.Reason != "":
+				// A grant or the repository's trusted commands allowed it.
+				summary = "◆ Approval " + approval.State + " · " + approval.Kind + " · " + clean(approval.Command) + " · " + approval.Reason
+			}
+			if isGrantedCodexEscalation(worker.Runtime, approval) && (approval.Result == "" || approval.Result == "declined") {
+				summary = ansi.Wrap(summary+"\n"+codexSandboxRerunNote, width, "")
+			} else if approval.Result != "" {
+				summary += " · Result " + approval.Result
+			}
+			view.add(lineTarget{}, wrapStyled(summary, width, lipgloss.NewStyle().Foreground(s.statusColor(approval.State)))...)
+		}
+
+		for _, question := range request.Questions {
+			summary := "? Worker question · " + question.State
+			target := lineTarget{}
+			if m.archive == nil && question.State == "pending" && len(question.Prompts) != 0 {
+				target = lineTarget{requestID: requestID, pendingQuestion: question.ID}
+				summary += " · " + oneLine(question.Prompts[0].Question)
+			}
+			view.add(target, wrapStyled(summary, width, lipgloss.NewStyle().Foreground(s.statusColor(question.State)))...)
+		}
+
+		unread := m.archive == nil && !request.ResultRead && !m.readResults[requestID]
+		if request.Reply != "" {
+			replyStyle := lipgloss.NewStyle().Foreground(s.palette.success).Bold(true)
+			label, target := "Worker reply", lineTarget{}
+			if request.HasResult() && request.Error == "" {
+				target.resultID = requestID
+				if unread {
+					label += " · unread"
+				}
+			}
+			view.add(target, fit(replyStyle.Render(label), width))
+			view.add(target, m.messageLines(request.Reply, width, replyStyle, roots, raw)...)
+		}
+
+		for _, review := range m.conversationReviewPanels(request) {
+			for _, line := range m.reviewPanelLines(review) {
+				view.add(lineTarget{}, wrapStyled(clean(line), width, s.text)...)
+			}
+		}
+
+		if request.Correction != nil {
+			for _, line := range correctionLines(request.Correction, nil) {
+				view.add(lineTarget{}, wrapStyled(clean(line), width, s.text)...)
+			}
+		}
+
+		if request.Error != "" {
+			label, target := "✕ ", lineTarget{}
+			if request.HasResult() {
+				target.resultID = requestID
+				if unread {
+					label += "Unread failure · "
+				}
+			}
+
+			view.add(target, wrapStyled(label+clean(request.Error), width, s.failure)...)
+		}
+	}
+
+	return view
+}
+
+// messageLines shows a task or a reply below a colored bar: rendered as
+// Markdown, or as the text was written when raw is set.
+func (m model) messageLines(text string, width int, bar lipgloss.Style, roots markdownRoots, raw bool) []string {
+	if raw {
+		return quoted(clean(text), width, bar, m.theme().text)
+	}
+
+	prefix := bar.Render("│") + " "
+	var lines []string
+	for _, line := range m.markdownLines(text, max(1, width-2), roots) {
+		lines = append(lines, prefix+line)
+	}
+
+	return lines
+}
+
+// toggleRaw switches one worker's conversation between rendered Markdown and
+// the raw text.
+func (m *model) toggleRaw(workerID string) {
+	if m.rawConversations == nil {
+		m.rawConversations = make(map[string]bool)
+	}
+
+	if m.rawConversations[workerID] {
+		delete(m.rawConversations, workerID)
+	} else {
+		m.rawConversations[workerID] = true
+	}
+}
+
+// quoted wraps text below a colored bar.
+func quoted(text string, width int, bar, style lipgloss.Style) []string {
+	var lines []string
+	for _, line := range strings.Split(ansi.Hardwrap(text, max(1, width-2), true), "\n") {
+		lines = append(lines, bar.Render("│")+" "+style.Render(line))
+	}
+	return lines
+}
+
+// wrapPath wraps a line that holds a path after the path's slashes, so that a
+// name which fits a line is not broken in two. A name longer than the width
+// still wraps inside.
+func wrapPath(text string, width int, style lipgloss.Style) []string {
+	var lines []string
+	line := ""
+	for _, piece := range strings.SplitAfter(text, "/") {
+		if line != "" && lipgloss.Width(line+piece) > width {
+			lines = append(lines, wrapStyled(line, width, style)...)
+			line = ""
+		}
+
+		line += piece
+	}
+
+	return append(lines, wrapStyled(line, width, style)...)
+}
+
+func wrapStyled(text string, width int, style lipgloss.Style) []string {
+	var lines []string
+	for _, line := range strings.Split(ansi.Hardwrap(text, max(1, width), true), "\n") {
+		lines = append(lines, style.Render(line))
+	}
+	return lines
+}
+
+const defaultModelSetting = "Voreinstellung"
+
+func modelSettingLabel(value string) string {
+	if value == "" {
+		return defaultModelSetting
+	}
+
+	return oneLine(value)
+}
+
+func senderLabel(sender core.Sender) string {
+	if sender == core.User {
+		return "User"
+	}
+	return "Coordinating agent"
+}
+
+func (m model) historyStart(lines historyView) int {
+	maxStart := max(0, len(lines.text)-m.historyHeight())
+	if _, ok := m.selectedClaudeSubagent(); ok {
+		return min(maxStart, m.offset)
+	}
+
+	if m.focusedResult != "" {
+		index := slices.IndexFunc(lines.targets, func(target lineTarget) bool { return target.resultID == m.focusedResult })
+		if index >= 0 {
+			return min(maxStart, index)
+		}
+	}
+	if m.followGroup && lines.focused >= 0 {
+		return min(maxStart, lines.focused)
+	}
+
+	return max(0, maxStart-m.offset)
+}
+
+func (m *model) scrollHistory(direction int) {
+	m.scrollLines(direction * m.historyHeight())
+}
+
+func (m *model) scrollLines(delta int) {
+	lines := m.historyLines(m.historyArea().w)
+	start := m.historyStart(lines)
+	m.focusedResult = ""
+	maxStart := max(0, len(lines.text)-m.historyHeight())
+	next := min(max(start+delta, 0), maxStart)
+	if _, ok := m.selectedClaudeSubagent(); ok {
+		m.offset = next
+	} else {
+		m.offset = maxStart - next
+	}
+
+	m.followGroup = false
+}
+
+func oneLine(text string) string {
+	return strings.Join(strings.Fields(clean(text)), " ")
+}
+
+// clean is untrusted text cleaned for the terminal, with tabs as spaces.
+func clean(text string) string {
+	return cleanUntrusted(text, false)
+}

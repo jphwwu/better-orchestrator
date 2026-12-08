@@ -1,0 +1,155 @@
+package mcptools
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestMCPWorkerProfileTools(t *testing.T) {
+	service, err := core.NewService(t.Context(), t.TempDir(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	coordinator := &profileTestCoordinator{InProcess: InProcess{Service: service}}
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	server := newServer(coordinator, func() SessionInfo { return SessionInfo{} }, nil)
+	serverSession, err := server.Connect(t.Context(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serverSession.Close() })
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "profile-test", Version: "1"}, nil)
+	session, err := client.Connect(t.Context(), clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	profile := callProfileTool[core.WorkerProfile](t, session, "save_worker_profile", map[string]any{
+		"name": "implementer", "role": "writing", "kind": "implementer", "model": "gpt-6.2-sol", "effort": "high",
+	})
+	list := callProfileTool[core.WorkerProfileList](t, session, "list_worker_profiles", struct{}{})
+	if len(list.Profiles) != 1 || list.Profiles[0] != profile {
+		t.Fatalf("profile list = %+v, want %+v", list, profile)
+	}
+	inspect := callProfileTool[core.WorkerProfile](t, session, "inspect_worker_profile", core.WorkerProfileName{Name: profile.Name})
+	if inspect != profile {
+		t.Fatalf("inspected profile = %+v, want %+v", inspect, profile)
+	}
+
+	options := map[string]any{"profile": profile.Name, "role": "read-only", "effort": "medium", "ask_approvals": true}
+	preview := callProfileTool[core.WorkerStartPreview](t, session, "preview_worker_start", options)
+	if preview.Profile != profile.Name || preview.Role != "read-only" || preview.Runtime != core.RuntimeCodex ||
+		preview.Model != profile.Model || preview.Effort != "medium" || preview.Kind != profile.Kind || preview.AskApprovals {
+		t.Fatalf("launch preview = %+v", preview)
+	}
+	if coordinator.started.Task != "" {
+		t.Fatal("preview called start")
+	}
+
+	options["repository"], options["task"] = "/fixture", "Review the changes."
+	_ = callProfileTool[core.Receipt](t, session, "start_worker", options)
+	resolved, err := service.PreviewWorkerStart(coordinator.started.Options())
+	if err != nil || !reflect.DeepEqual(resolved, preview) {
+		t.Fatalf("resolved start = %+v, %v, want %+v", resolved, err, preview)
+	}
+
+	reviewOptions := map[string]any{"profile": profile.Name, "reviewer": map[string]any{"runtime": "opencode", "model": "local/test", "effort": "high", "correction_rounds": 2}}
+	reviewPreview := callProfileTool[core.WorkerStartPreview](t, session, "preview_worker_start", reviewOptions)
+	reviewOptions["repository"], reviewOptions["task"] = "/fixture", "Implement."
+	_ = callProfileTool[core.Receipt](t, session, "start_worker", reviewOptions)
+	if want := (core.ReviewerOptions{CorrectionRounds: 2, Runtime: core.RuntimeOpenCode, Model: "local/test", Effort: "high"}); !reflect.DeepEqual(coordinator.started.Reviewer, want) || !reflect.DeepEqual(reviewPreview.Reviewer, want) {
+		t.Fatalf("review start = %+v, preview = %+v", coordinator.started.Reviewer, reviewPreview.Reviewer)
+	}
+
+	panel := map[string]any{"profile": profile.Name, "reviewer": map[string]any{"correction_rounds": 2, "verify_findings": true,
+		"verifier": map[string]string{"runtime": "codex", "model": "judge", "effort": "high"}, "reviewers": []map[string]string{
+			{"runtime": "opencode", "model": "local/test", "focus": "tests"}, {"runtime": "claude-code", "focus": "security"},
+		}}}
+	panelPreview := callProfileTool[core.WorkerStartPreview](t, session, "preview_worker_start", panel)
+	panel["repository"], panel["task"] = "/fixture", "Implement."
+	_ = callProfileTool[core.Receipt](t, session, "start_worker", panel)
+	if members := coordinator.started.Reviewer.Reviewers; len(members) != 2 || members[0].Model != "local/test" || members[1].Focus != "security" || !reflect.DeepEqual(panelPreview.Reviewer, coordinator.started.Reviewer) {
+		t.Fatalf("panel start = %+v, preview = %+v", members, panelPreview.Reviewer)
+	}
+	_ = callProfileTool[core.Receipt](t, session, "submit_request", map[string]any{"worker_id": "writer", "task": "Implement.", "reviewer": panel["reviewer"]})
+	_ = callProfileTool[core.Receipt](t, session, "review_request", map[string]any{"request_id": "writer-request", "reviewer": panel["reviewer"]})
+	for _, options := range []core.ReviewerOptions{coordinator.started.Reviewer, coordinator.submitted.Reviewer, coordinator.review.Reviewer} {
+		if !options.VerifyFindings || options.Verifier == nil || *options.Verifier != (core.VerifierSpec{Runtime: core.RuntimeCodex, Model: "judge", Effort: "high"}) {
+			t.Fatalf("missing MCP verification settings: %+v", options)
+		}
+	}
+
+	edited := callProfileTool[core.WorkerProfile](t, session, "edit_worker_profile", map[string]any{
+		"name": profile.Name, "effort": "",
+	})
+	if edited.Effort != "" || edited.Model != profile.Model || edited.Role != profile.Role {
+		t.Fatalf("edited profile = %+v", edited)
+	}
+	removed := callProfileTool[core.WorkerProfile](t, session, "remove_worker_profile", core.WorkerProfileName{Name: profile.Name})
+	if removed != edited {
+		t.Fatalf("removed profile = %+v, want %+v", removed, edited)
+	}
+
+	invalid, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "save_worker_profile", Arguments: map[string]any{"name": "invalid", "ask_approvals": true},
+	})
+	if err == nil && !invalid.IsError {
+		t.Fatalf("profile accepted unsupported approval field: %+v", invalid)
+	}
+
+	response, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "preview_worker_start", Arguments: core.WorkerStartOptions{Profile: profile.Name},
+	})
+	if err != nil || !response.IsError {
+		t.Fatalf("preview with removed profile = %+v, %v", response, err)
+	}
+}
+
+type profileTestCoordinator struct {
+	InProcess
+	started   core.StartInput
+	submitted core.SubmitInput
+	review    core.ReviewRequestInput
+}
+
+func (c *profileTestCoordinator) Submit(_ context.Context, input core.SubmitInput) (core.Receipt, error) {
+	c.submitted = input
+	return core.Receipt{WorkerID: input.WorkerID, RequestID: "follow-up"}, nil
+}
+
+func (c *profileTestCoordinator) StartIndependentReview(_ context.Context, input core.ReviewRequestInput) (core.Receipt, error) {
+	c.review = input
+	return core.Receipt{WorkerID: "reviewer", RequestID: "review"}, nil
+}
+
+func (c *profileTestCoordinator) Start(_ context.Context, input core.StartInput) (core.Receipt, error) {
+	c.started = input
+	return core.Receipt{WorkerID: "fixture-worker", RequestID: "fixture-request", Runtime: core.RuntimeCodex}, nil
+}
+
+func callProfileTool[Result any](t *testing.T, session *mcp.ClientSession, name string, args any) Result {
+	t.Helper()
+	response, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil || response.IsError {
+		t.Fatalf("%s = %+v, %v", name, response, err)
+	}
+
+	data, err := json.Marshal(response.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result Result
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatalf("decode %s: %v", name, err)
+	}
+
+	return result
+}

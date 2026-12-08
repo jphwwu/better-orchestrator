@@ -1,0 +1,179 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/local"
+)
+
+type workerStarter interface {
+	Start(context.Context, core.StartInput) (core.Receipt, error)
+	PreviewWorkerStart(context.Context, core.WorkerStartOptions) (core.WorkerStartPreview, error)
+}
+
+func runStart(ctx context.Context, client workerStarter, args []string) error {
+	flags := flag.NewFlagSet("start", flag.ContinueOnError)
+	var input core.StartInput
+	reviewerFlags(flags, &input.Reviewer)
+	preview := flags.Bool("preview", false, "resolve worker settings without starting")
+	flags.StringVar(&input.Profile, "profile", "", "user-local worker profile name")
+	flags.StringVar(&input.Repository, "repo", "", "Git repository")
+	flags.StringVar(&input.Task, "task", "", "task for the worker")
+	flags.StringVar(&input.Name, "name", "", "display name for the worker (defaults to the repository directory name)")
+	flags.StringVar(&input.Kind, "kind", "", "descriptive worker kind")
+	flags.StringVar(&input.RunLabel, "run", "", "optional label shared by workers on the same run")
+	flags.StringVar(&input.Role, "role", "", "worker role: read-only (default) or writing")
+	flags.BoolVar(&input.AskApprovals, "ask-approvals", false, "let a writing worker ask for approvals")
+	flags.Func("runtime", "worker runtime: codex (default), opencode or claude-code", func(value string) error {
+		input.Runtime = core.Runtime(value)
+		return nil
+	})
+	flags.StringVar(&input.Model, "model", "", "exact model name where supported")
+	flags.Func("effort", "reasoning effort where supported", func(value string) error {
+		input.Effort = &value
+		return nil
+	})
+	flags.StringVar(&input.SubmissionID, "submission-id", "", "reuse this unique ID to recover the receipt when retrying")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("usage: better-orchestrator " + startUsage)
+	}
+	if *preview {
+		return printJSON(client.PreviewWorkerStart(ctx, input.Options()))
+	}
+
+	receipt, err := client.Start(ctx, input)
+	return printJSON(startResult{Receipt: receipt, TUICommand: local.TUICommand("", repositoryRoot(input.Repository))}, err)
+}
+
+func reviewerFlags(flags *flag.FlagSet, reviewer *core.ReviewerOptions) {
+	flags.Func("reviewer", "panel member: RUNTIME[,model=NAME][,effort=LEVEL][,focus=FOCUS] (repeat up to three times)", func(value string) error {
+		member, err := parseReviewWorker(value, "reviewer")
+		if err != nil {
+			return err
+		}
+		reviewer.Reviewers = append(reviewer.Reviewers, member)
+		return nil
+	})
+	flags.BoolVar(&reviewer.VerifyFindings, "verify-findings", false, "verify each finding against the reviewed snapshot")
+	flags.Func("verifier", "verifier settings: RUNTIME[,model=NAME][,effort=LEVEL]", func(value string) error {
+		if reviewer.Verifier != nil {
+			return errors.New("specify only one verifier")
+		}
+		spec, err := parseReviewWorker(value, "verifier")
+		if err != nil {
+			return err
+		}
+		reviewer.Verifier = &core.VerifierSpec{Runtime: spec.Runtime, Model: spec.Model, Effort: spec.Effort}
+		return nil
+	})
+	flags.Func("reviewer-runtime", "start an independent read-only review with this runtime", func(value string) error {
+		if value == "" {
+			return errors.New("reviewer runtime is required")
+		}
+		reviewer.Runtime = core.Runtime(value)
+		return nil
+	})
+	flags.Func("correction-rounds", "maximum number of automatic corrections after independent review (positive integer)", func(value string) error {
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit <= 0 {
+			return errors.New("correction rounds must be a positive integer")
+		}
+		reviewer.CorrectionRounds = core.RoundLimit(limit)
+		return nil
+	})
+	flags.StringVar(&reviewer.Model, "reviewer-model", "", "model for the independent reviewer")
+	flags.StringVar(&reviewer.Effort, "reviewer-effort", "", "reasoning effort for the independent reviewer")
+}
+
+func parseReviewWorker(value, kind string) (core.ReviewerSpec, error) {
+	parts := strings.Split(value, ",")
+	spec := core.ReviewerSpec{Runtime: core.Runtime(parts[0])}
+	if spec.Runtime == "" {
+		return spec, fmt.Errorf("%s runtime is required", kind)
+	}
+	fields := map[string]*string{"model": &spec.Model, "effort": &spec.Effort}
+	if kind == "reviewer" {
+		fields["focus"] = &spec.Focus
+	}
+	for _, field := range parts[1:] {
+		key, value, ok := strings.Cut(field, "=")
+		target := fields[key]
+		if !ok || value == "" || target == nil {
+			return spec, fmt.Errorf("invalid %s setting %q", kind, field)
+		}
+		if *target != "" {
+			return spec, fmt.Errorf("duplicate %s setting %q", kind, key)
+		}
+		*target = value
+	}
+	return spec, nil
+}
+
+func runProfile(ctx context.Context, client *local.Client, args []string) error {
+	if len(args) == 1 && args[0] == "list" {
+		return printJSON(client.ListWorkerProfiles(ctx))
+	}
+	if len(args) < 2 {
+		return errors.New("usage: better-orchestrator profile list | show NAME | save NAME [settings] | edit NAME [settings] | remove NAME")
+	}
+
+	command, name := args[0], args[1]
+	switch command {
+	case "show":
+		if len(args) != 2 {
+			return errors.New("usage: better-orchestrator profile show NAME")
+		}
+		return printJSON(client.WorkerProfile(ctx, name))
+	case "remove":
+		if len(args) != 2 {
+			return errors.New("usage: better-orchestrator profile remove NAME")
+		}
+		return printJSON(client.RemoveWorkerProfile(ctx, name))
+	case "save", "edit":
+		input := core.WorkerProfileInput{Name: name}
+		flags := flag.NewFlagSet("profile "+command, flag.ContinueOnError)
+		flags.Func("runtime", "worker runtime: codex, opencode or claude-code", func(value string) error {
+			runtime := core.Runtime(value)
+			input.Runtime = &runtime
+			return nil
+		})
+		flags.Func("role", "worker role: read-only or writing", func(value string) error {
+			input.Role = &value
+			return nil
+		})
+		flags.Func("kind", "descriptive worker kind", func(value string) error {
+			input.Kind = &value
+			return nil
+		})
+		flags.Func("model", "exact model name where supported", func(value string) error {
+			input.Model = &value
+			return nil
+		})
+		flags.Func("effort", "reasoning effort where supported", func(value string) error {
+			input.Effort = &value
+			return nil
+		})
+		if err := flags.Parse(args[2:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("usage: better-orchestrator profile " + command + " NAME [--runtime RUNTIME] [--role ROLE] [--kind KIND] [--model MODEL] [--effort LEVEL]")
+		}
+		if command == "save" {
+			return printJSON(client.SaveWorkerProfile(ctx, input))
+		}
+
+		return printJSON(client.EditWorkerProfile(ctx, input))
+	default:
+		return errors.New("usage: better-orchestrator profile list | show NAME | save NAME [settings] | edit NAME [settings] | remove NAME")
+	}
+}

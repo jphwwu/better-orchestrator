@@ -1,0 +1,86 @@
+package local
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+)
+
+func registerWorktreeChanges(mux *http.ServeMux, service *core.Service, actor role) {
+	if actor == coordinator {
+		mux.HandleFunc("POST /requests/review", func(w http.ResponseWriter, r *http.Request) {
+			var input core.ReviewRequestInput
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&input); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+
+			input.WorkerOwner = requestWorkerOwner(r)
+			receipt, err := service.StartIndependentReview(r.Context(), input)
+			switch {
+			case errors.Is(err, core.ErrRequestNotFound), errors.Is(err, core.ErrWorkerNotFound):
+				writeError(w, http.StatusNotFound, err)
+			case err != nil:
+				writeError(w, http.StatusBadRequest, err)
+			default:
+				writeJSON(w, http.StatusAccepted, receipt)
+			}
+		})
+		mux.HandleFunc("GET /requests/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
+			result, err := service.InspectRequestChanges(r.Context(), r.PathValue("id"), r.URL.Query().Get("patch") == "true")
+			switch {
+			case errors.Is(err, core.ErrRequestNotFound), errors.Is(err, core.ErrWorkerNotFound):
+				writeError(w, http.StatusNotFound, err)
+			case err != nil:
+				writeError(w, http.StatusBadRequest, err)
+			default:
+				writeJSON(w, http.StatusOK, result)
+			}
+		})
+	}
+	mux.HandleFunc("GET /workers/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
+		if actor != user {
+			writeError(w, http.StatusForbidden, errors.New("only the TUI can review worktree changes"))
+			return
+		}
+
+		inspect := service.ReviewWorktreeChanges
+		if r.URL.Query().Get("summary") == "true" {
+			inspect = service.SummarizeWorktreeChanges
+		}
+
+		review, err := inspect(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, review)
+	})
+}
+
+func (c *Client) WorktreeChanges(ctx context.Context, workerID string) (core.WorktreeChanges, error) {
+	return call[core.WorktreeChanges](ctx, c, http.MethodGet, "/workers/"+url.PathEscape(workerID)+"/changes", nil)
+}
+
+// WorktreeChangeSummary is WorktreeChanges without patches or revisions.
+func (c *Client) WorktreeChangeSummary(ctx context.Context, workerID string) (core.WorktreeChanges, error) {
+	return call[core.WorktreeChanges](ctx, c, http.MethodGet, "/workers/"+url.PathEscape(workerID)+"/changes?summary=true", nil)
+}
+
+func (c *Client) InspectRequestChanges(ctx context.Context, requestID string, patch bool) (core.RequestChanges, error) {
+	path := "/requests/" + url.PathEscape(requestID) + "/changes"
+	if patch {
+		path += "?patch=true"
+	}
+	return call[core.RequestChanges](ctx, c, http.MethodGet, path, nil)
+}
+
+func (c *Client) StartIndependentReview(ctx context.Context, input core.ReviewRequestInput) (core.Receipt, error) {
+	return c.submit(ctx, "/requests/review", input)
+}

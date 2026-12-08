@@ -1,0 +1,3 @@
+#!/bin/bash
+# gofmt and go vet before every commit. The full tests run before a push.
+exec "$(git rev-parse --show-toplevel)/scripts/check.sh" --fast

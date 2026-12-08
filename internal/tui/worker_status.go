@@ -1,0 +1,196 @@
+package tui
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/opencode"
+)
+
+// workerDetailLines are the numbers behind the conversation header, and the
+// details the header leaves out: model and reasoning, billing and quota, the
+// elapsed time, the context meter and the token counts.
+func (m model) workerDetailLines(width int) []string {
+	s := m.theme()
+
+	if !m.hasSelectedWorker() {
+		return nil
+	}
+
+	worker := m.data.Workers[m.selected]
+	modelName := effectiveWorkerModel(worker)
+	modelLabel := modelSettingLabel(modelName)
+	if usage := worker.Usage; usage != nil && usage.EffectiveModel != "" {
+		requested := usage.RequestedModel
+		if requested == "" {
+			requested = worker.Model
+		}
+
+		if requested != "" && requested != usage.EffectiveModel {
+			modelLabel = oneLine(requested) + " → " + modelLabel
+		}
+	}
+
+	settings := "Model " + modelLabel
+	effort := effectiveWorkerEffort(worker)
+	reasoning := "Reasoning " + modelSettingLabel(effort)
+	switch {
+	case modelName == "" && effort == "":
+		settings = "Model and reasoning · " + defaultModelSetting
+	case lipgloss.Width(settings+" · "+reasoning) <= width:
+		settings += " · " + reasoning
+	default:
+		settings += "\n" + reasoning
+	}
+
+	if worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode {
+		settings = worker.Runtime.Label()
+		if worker.Provider != "" {
+			settings += " · " + oneLine(worker.Provider)
+		}
+		settings += " · " + modelLabel
+		if worker.Profile != "" && effort != "" {
+			settings += " · " + reasoning
+		}
+	}
+
+	lines := statusLines(settings, width, s.muted)
+	if worker.Profile != "" {
+		profile := "Profile " + oneLine(worker.Profile) + " · " + oneLine(worker.Role)
+		if worker.Kind != "" {
+			profile += " · " + oneLine(worker.Kind)
+		}
+
+		lines = append(statusLines(profile, width, s.muted), lines...)
+	}
+	if worker.Runtime == core.RuntimeOpenCode {
+		billing := "Billing unknown"
+		switch worker.BillingMode {
+		case opencode.BillingChatGPT:
+			billing = "Billing ChatGPT plan"
+		case opencode.BillingAPI:
+			billing = "Billing API"
+		}
+
+		lines = append(lines, statusLines(billing, width, s.muted)...)
+		for _, line := range accountQuotaLines(worker.AccountQuota, time.Now()) {
+			lines = append(lines, statusLines(line, width, s.muted)...)
+		}
+	}
+
+	if elapsed, running := m.requestElapsed(worker); running {
+		lines = append(lines, statusLines("Elapsed "+formatElapsed(elapsed), width, s.muted)...)
+	}
+
+	if usage := worker.Usage; usage != nil {
+		if usage.ContextPercent != nil {
+			percent := *usage.ContextPercent
+			context := "Context " + contextPercentLabel(percent)
+			style := s.muted
+			if threshold := m.contextWarningThreshold(); threshold > 0 && percent >= float64(threshold) {
+				context = "! " + context
+				style = s.warning
+			}
+
+			context += contextBar(percent, width-lipgloss.Width(context))
+			lines = append(lines, statusLines(context, width, style)...)
+		}
+
+		if usage.Latest != nil {
+			totals := fmt.Sprintf("Latest %d tokens · Lifetime %d tokens", usage.Latest.TotalTokens, usage.Total.TotalTokens)
+			lines = append(lines, statusLines(totals, width, s.muted)...)
+			lines = append(lines, statusLines(tokenDetail("Latest", *usage.Latest), width, s.muted)...)
+			lines = append(lines, statusLines(tokenDetail("Lifetime", usage.Total), width, s.muted)...)
+		}
+	}
+
+	return lines
+}
+
+func accountQuotaLines(quota *core.AccountQuota, now time.Time) []string {
+	if quota == nil || len(quota.Windows) == 0 {
+		return []string{"Quota unavailable"}
+	}
+
+	var lines []string
+	if quota.Status == "stale" {
+		age := max(0, int64(now.Sub(quota.ReportedAt)/time.Minute))
+		lines = append(lines, "Quota stale · "+minutesLabel(age)+" old")
+	}
+
+	for _, window := range quota.Windows {
+		reset := window.ResetsAt.In(now.Location())
+		resetLabel := reset.Format("15:04")
+		if reset.Year() != now.Year() || reset.YearDay() != now.YearDay() {
+			resetLabel = reset.Format("Jan 2 15:04")
+		}
+
+		remaining := strconv.FormatFloat(window.Remaining, 'f', -1, 64)
+		lines = append(lines, "Quota "+minutesLabel(window.DurationMinutes)+" "+remaining+"% left · reset "+resetLabel)
+	}
+
+	return lines
+}
+
+func statusLines(text string, width int, style lipgloss.Style) []string {
+	lines := strings.Split(ansi.Wrap(text, width, ""), "\n")
+	for index, line := range lines {
+		lines[index] = style.Render(line)
+	}
+
+	return lines
+}
+
+func tokenDetail(label string, counts core.TokenCounts) string {
+	detail := fmt.Sprintf("%s · %d in · %d cached · %d out · %d reasoning",
+		label, counts.InputTokens, counts.CachedInputTokens, counts.OutputTokens, counts.ReasoningOutputTokens)
+	if counts.CacheWriteInputTokens > 0 {
+		detail += fmt.Sprintf(" · %d cache write", counts.CacheWriteInputTokens)
+	}
+
+	return detail
+}
+
+// contextPercentLabel is the one way the TUI writes context usage: whole
+// percent, rounded half away from zero, so a worker reads the same on every
+// screen.
+func contextPercentLabel(percent float64) string {
+	return strconv.FormatFloat(math.Round(percent), 'f', 0, 64) + "%"
+}
+
+func contextBar(percent float64, width int) string {
+	const barCells = 10
+	const decorationCells = len(" []")
+	cells := min(barCells, width-decorationCells)
+	if cells <= 0 {
+		return ""
+	}
+
+	filled := int(math.Round(float64(cells) * min(max(percent, 0), 100) / 100))
+	return " [" + strings.Repeat("█", filled) + strings.Repeat("░", cells-filled) + "]"
+}
+
+func effectiveWorkerModel(worker core.Worker) string {
+	if worker.EffectiveModel != "" {
+		return worker.EffectiveModel
+	}
+	if usage := worker.Usage; usage != nil && usage.EffectiveModel != "" {
+		return usage.EffectiveModel
+	}
+
+	return worker.Model
+}
+
+func effectiveWorkerEffort(worker core.Worker) string {
+	if usage := worker.Usage; usage != nil && usage.EffectiveEffort != "" {
+		return usage.EffectiveEffort
+	}
+
+	return worker.Effort
+}

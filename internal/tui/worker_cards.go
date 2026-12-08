@@ -1,0 +1,283 @@
+package tui
+
+import (
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/jphwwu/better-orchestrator/internal/core"
+)
+
+func (m model) workerList(width int, g geometry) []string {
+	s := m.theme()
+	agents := m.claudeSubagents()
+
+	if len(m.data.Workers) == 0 && len(agents) == 0 {
+		tab, _ := m.currentTab()
+		lines := m.emptyListLines(width)
+		if !tab.info.Shared && m.closedWorkers == 0 {
+			lines = append(lines, "", s.muted.Render("Workers that this"), s.muted.Render("session starts appear"), s.muted.Render("here."))
+		}
+		return lines
+	}
+
+	var lines []string
+	for _, entry := range m.workerListEntries(g) {
+		switch entry.selection.kind {
+		case sectionRow:
+			lines = append(lines, m.sectionHeading(*entry.section, width))
+			continue
+		case subagentRow:
+			if entry.nativeHeader {
+				lines = append(lines, s.bold.Render("Claude subagents"))
+			}
+
+			lines = append(lines, s.claudeSubagentEntry(agents[entry.index], width, entry.rows, entry.selected)...)
+			continue
+		}
+
+		worker := m.data.Workers[entry.index]
+		if cause := m.failureCause(worker); cause != "" {
+			worker.LatestActivity = "✕ " + cause
+		}
+		counts := countAttention(m.workerAttention(m.current, m.data, worker))
+		marker := ""
+		if counts[replyAttention] > 0 {
+			marker += "•"
+		}
+		if counts[failureAttention] > 0 {
+			marker += "✕"
+		}
+		if counts[questionAttention] > 0 && worker.Status != "awaiting answer" {
+			marker += "?"
+		}
+		if m.showsSectionHeaders() && counts[approvalAttention] > 0 && worker.Status != "awaiting approval" {
+			marker += "◆"
+		}
+
+		if marker != "" {
+			marker = " " + marker
+		}
+		info := m.cardInfo(worker)
+		switch {
+		case m.showsSectionHeaders():
+			lines = append(lines, m.groupedWorkerEntry(worker, info, width, entry.selected, marker)...)
+		case entry.rows == workerCardRows:
+			lines = append(lines, s.workerCard(worker, info, width, entry.selected, marker)...)
+		default:
+			lines = append(lines, s.workerEntry(worker, info, width, entry.selected, marker, m.isNarrow())...)
+		}
+	}
+
+	return lines
+}
+
+// workerCard is the bordered card of the flat list: the glyph and name in the
+// border, then four rows: the state with its time, the branch with its changes
+// (a reviewer has its kind there), the kind with the latest activity, and the
+// runtime with the model.
+func (s *theme) workerCard(worker core.Worker, info cardInfo, width int, selected bool, marker string) []string {
+	name := oneLine(worker.DisplayName())
+	prefix := ""
+	if selected {
+		prefix = "▌ "
+	}
+
+	titleStyle := s.muted.Bold(true)
+	if selected {
+		titleStyle = s.accent
+	}
+
+	nameWidth := max(1, width-6-lipgloss.Width(prefix)-2-lipgloss.Width(marker))
+	title := " " + titleStyle.Render(prefix) + info.state.styled(s) + titleStyle.Render(" "+ansi.Truncate(name, nameWidth, "…")+marker) + " "
+
+	kind := ""
+	if text := oneLine(worker.Kind); text != "" {
+		kind = s.code.Render("[" + ansi.Truncate(text, width-6, "…") + "]")
+	}
+	activity := workerActivity(worker)
+	bodyWidth := width - 4
+
+	body := []string{info.styledText(s, lipgloss.NewStyle())}
+	switch branch := s.branchRow(info, bodyWidth, lipgloss.NewStyle()); {
+	case branch != "":
+		body = append(body, branch)
+		if kind != "" && activity != "" {
+			activity = kind + " " + s.text.Render(activity)
+		} else if kind != "" {
+			activity = kind
+		} else if activity != "" {
+			activity = s.text.Render(activity)
+		}
+		if activity != "" {
+			body = append(body, activity)
+		}
+	default:
+		if kind != "" {
+			body = append(body, kind)
+		}
+		if activity != "" {
+			body = append(body, s.text.Render(activity))
+		}
+	}
+
+	runtime := worker.Runtime.Label()
+	model := workerModelSummary(worker, bodyWidth-lipgloss.Width(runtime)-3)
+	body = append(body, s.muted.Render(runtime+" · "+model))
+	body = body[:min(len(body), workerCardRows-2)]
+
+	card := s.framed(title, body, width, workerCardRows, selected)
+	if approval := workerApprovalSummary(worker); approval != "" {
+		border := s.border
+		if selected {
+			border = s.active
+		}
+
+		// The corners and the closing dash take three columns. Without room
+		// for a readable label, the plain bottom border stays.
+		room := width - 3
+		if room >= 4 {
+			label := ansi.Truncate(" "+approval+" ", room, "…")
+			line := strings.Repeat("─", room-lipgloss.Width(label))
+			card[len(card)-1] = border.Render("╰"+line) + s.muted.Render(label) + border.Render("─╯")
+		}
+	}
+
+	return card
+}
+
+// workerEntry is the two-row entry of a short or narrow list. The first row
+// has the glyph, the name, the state and its time; the name keeps its room
+// longest, so the time goes first. The second row of a writing worker is
+// branchThen: the branch with its changes, the runtime, the kind, the model and
+// the latest activity. Below 65 columns, and for a worker without a branch, it
+// is the runtime, the kind with the activity, and the model.
+func (s *theme) workerEntry(worker core.Worker, info cardInfo, width int, selected bool, attentionMarker string, narrow bool) []string {
+	marker := "  "
+	nameStyle := s.text
+	if selected {
+		marker = s.active.Render("▌") + " "
+		nameStyle = s.bold
+	}
+
+	name := oneLine(worker.DisplayName())
+	glyph := info.state.styled(s) + " "
+	status := s.entryState(info, width-lipgloss.Width(marker+glyph)-lipgloss.Width(name)-2-lipgloss.Width(attentionMarker)) + attentionMarker
+	nameWidth := max(1, width-lipgloss.Width(marker+glyph)-2-lipgloss.Width(status))
+	title := marker + glyph + nameStyle.Render(ansi.Truncate(name, nameWidth, "…")) + "  " + status
+
+	activity := workerActivity(worker)
+	runtime := worker.Runtime.Label()
+	if !narrow && info.branch != "" {
+		// Next to a branch the row is short, so the model comes before the
+		// activity, and the approval mode is left to the card.
+		parts := append([]string{runtime, oneLine(worker.Kind)}, strings.Split(workerModelSummary(worker, width/2), partSeparator)...)
+		second := marker + s.branchThen(info, width-lipgloss.Width(marker), parts, activity, lipgloss.NewStyle(), s.muted)
+		return []string{fit(title, width), fit(second, width)}
+	}
+
+	if approval := workerApprovalSummary(worker); approval != "" {
+		if lipgloss.Width(marker+runtime+" · "+approval) > width {
+			runtime = approval + " · " + runtime
+		} else {
+			runtime += " · " + approval
+		}
+	}
+	summary := workerModelSummary(worker, width/2)
+	detailWidth := max(0, width-lipgloss.Width(marker+runtime)-3)
+	reserveSummary := effectiveWorkerModel(worker) != "" || (worker.Usage != nil && worker.Usage.ContextPercent != nil)
+	if reserveSummary {
+		detailWidth = max(0, detailWidth-lipgloss.Width(summary)-3)
+	}
+
+	var details []string
+	if kind := oneLine(worker.Kind); kind != "" {
+		kindWidth := detailWidth
+		if activity != "" {
+			kindWidth /= 2
+		}
+		details = append(details, ansi.Truncate(kind, max(1, kindWidth), "…"))
+	}
+	if activity != "" {
+		details = append(details, activity)
+	}
+	detail := ansi.Truncate(strings.Join(details, " · "), detailWidth, "…")
+	if detail != "" {
+		summary = detail + " · " + summary
+	}
+	summary = runtime + " · " + summary
+
+	second := marker + s.muted.Render(summary)
+
+	return []string{fit(title, width), fit(second, width)}
+}
+
+// entryState is the state text of a compact entry within room cells: with its
+// time when there is room, else the word, else cut short.
+func (s *theme) entryState(info cardInfo, room int) string {
+	text := info.text()
+	if lipgloss.Width(text) > room {
+		text = info.word
+	}
+
+	return lipgloss.NewStyle().Foreground(info.state.color(s)).Render(text)
+}
+
+func workerApprovalSummary(worker core.Worker) string {
+	if worker.Role != writingRole {
+		return ""
+	}
+	if worker.AskApprovals {
+		return "Ask first"
+	}
+
+	return "No approval"
+}
+
+func workerModelSummary(worker core.Worker, width int) string {
+	if worker.Usage == nil || worker.Usage.ContextPercent == nil {
+		return ansi.Truncate(shortModelSettings(worker), width, "…")
+	}
+
+	percent := contextPercentLabel(*worker.Usage.ContextPercent)
+	model := ansi.Truncate(shortModelName(effectiveWorkerModel(worker)), width-lipgloss.Width(percent)-3, "…")
+	if model == "" {
+		return percent
+	}
+
+	return model + " · " + percent
+}
+
+func shortModelSettings(worker core.Worker) string {
+	model := effectiveWorkerModel(worker)
+	if worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode {
+		return modelSettingLabel(model)
+	}
+	effort := effectiveWorkerEffort(worker)
+	if model == "" && effort == "" {
+		return defaultModelSetting
+	}
+
+	return shortModelName(model) + " · " + modelSettingLabel(effort)
+}
+
+func shortModelName(model string) string {
+	name := modelSettingLabel(model)
+	if model, found := strings.CutPrefix(name, "gpt-"); found {
+		name = model
+		if _, variant, found := strings.Cut(model, "-"); found {
+			name = variant
+		}
+	}
+
+	return name
+}
+
+func workerActivity(worker core.Worker) string {
+	activity := oneLine(worker.LatestActivity)
+	if activity == worker.Status {
+		return ""
+	}
+
+	return activity
+}
