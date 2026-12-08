@@ -221,6 +221,9 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 		id: s.id, tool: req.ObserveTool, reply: req.ObserveReply, observeEvent: req.ObserveEvent,
 		observePlanLimits: s.observePlanLimits,
 	}
+	if req.ObserveThinking != nil {
+		turn.thinking = thinkingStream{turnID: newSessionID(), observe: req.ObserveThinking}
+	}
 	scanner := bufio.NewScanner(output)
 	var readError error
 	if input != nil {
@@ -232,6 +235,7 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 	} else {
 		readError = s.readTurn(scanner, &turn)
 	}
+	turn.thinking.finishMessage()
 	if readError != nil {
 		_ = cmd.Cancel()
 	}

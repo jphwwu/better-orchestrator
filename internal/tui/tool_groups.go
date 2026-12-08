@@ -11,13 +11,13 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
-// toolGroupKey names one tool group, or the summary line of a request when
-// summary holds the request's ID. Both can be focused and expanded.
+// toolGroupKey names an expandable tool group, thinking block or request summary.
 type toolGroupKey struct {
 	workerID string
 	turnID   string
 	itemID   string
 	summary  string
+	thinking string // request ID for a thinking block
 }
 
 func groupKey(workerID string, group core.ToolGroup) toolGroupKey {
@@ -28,11 +28,9 @@ func summaryKey(workerID, requestID string) toolGroupKey {
 	return toolGroupKey{workerID: workerID, summary: requestID}
 }
 
-// hasSummary reports whether a request's tool groups fold into a summary line.
-// A request that is still queued or running keeps its groups open, so the user
-// follows what the worker does.
-func hasSummary(request core.Request) bool {
-	if len(request.ToolGroups) == 0 {
+// A queued or running request keeps its history visible.
+func (m model) hasSummary(requestID string, request core.Request) bool {
+	if len(request.ToolGroups) == 0 && len(m.data.Thinking[requestID]) == 0 {
 		return false
 	}
 
@@ -45,12 +43,12 @@ func hasSummary(request core.Request) bool {
 }
 
 // focusOrder lists what Ctrl+P and Ctrl+N visit: the summary of every finished
-// request, and the groups of the requests that are open.
+// request, and the groups and thinking blocks of the requests that are open.
 func (m model) focusOrder(worker core.Worker) []toolGroupKey {
 	var keys []toolGroupKey
 	for _, requestID := range worker.RequestIDs {
 		request := m.data.Requests[requestID]
-		if hasSummary(request) {
+		if m.hasSummary(requestID, request) {
 			key := summaryKey(worker.ID, requestID)
 			keys = append(keys, key)
 			if !m.expandedGroups[key] {
@@ -58,8 +56,8 @@ func (m model) focusOrder(worker core.Worker) []toolGroupKey {
 			}
 		}
 
-		for _, group := range request.ToolGroups {
-			keys = append(keys, groupKey(worker.ID, group))
+		for _, entry := range m.historyEntries(worker.ID, requestID, request) {
+			keys = append(keys, entry.key)
 		}
 	}
 
@@ -77,8 +75,8 @@ func (m model) focusedKey(worker core.Worker) (toolGroupKey, bool) {
 	for _, requestID := range worker.RequestIDs {
 		request := m.data.Requests[requestID]
 		summary := summaryKey(worker.ID, requestID)
-		if hasSummary(request) && !m.expandedGroups[summary] && slices.ContainsFunc(request.ToolGroups, func(group core.ToolGroup) bool {
-			return groupKey(worker.ID, group) == key
+		if m.hasSummary(requestID, request) && !m.expandedGroups[summary] && slices.ContainsFunc(m.historyEntries(worker.ID, requestID, request), func(entry historyEntry) bool {
+			return entry.key == key
 		}) {
 			return summary, true
 		}
@@ -191,7 +189,8 @@ func (m model) summaryLine(key toolGroupKey, request core.Request, focused bool,
 // summary line of a finished request, and its tool groups unless the summary
 // is folded. A request that is still open shows its groups only.
 func (m model) addToolGroups(view *historyView, worker core.Worker, requestID string, request core.Request, focus toolGroupKey, width int) {
-	if hasSummary(request) {
+	finished := m.hasSummary(requestID, request)
+	if finished {
 		key := summaryKey(worker.ID, requestID)
 		if focus == key {
 			view.focused = len(view.text)
@@ -203,19 +202,25 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 		}
 	}
 
-	for _, group := range request.ToolGroups {
-		key := groupKey(worker.ID, group)
-		if focus == key {
+	for _, entry := range m.historyEntries(worker.ID, requestID, request) {
+		if focus == entry.key {
 			view.focused = len(view.text)
 		}
 
+		target := lineTarget{group: entry.key}
+		if entry.thinking != nil {
+			view.add(target, m.thinkingLines(entry.key, *entry.thinking, !finished, width)...)
+			continue
+		}
+
+		group := *entry.tool
 		if group.Status == "declined" && group.ItemID != "" && slices.ContainsFunc(request.Approvals, func(approval core.Approval) bool {
 			return approval.ItemID == group.ItemID && isGrantedCodexEscalation(worker.Runtime, approval)
 		}) {
 			group.Status = codexSandboxRerun
 		}
 
-		view.add(lineTarget{group: key}, m.groupLines(worker.ID, group, width)...)
+		view.add(target, m.groupLines(worker.ID, group, width)...)
 	}
 }
 
@@ -233,11 +238,15 @@ func countGroups(groups []core.ToolGroup, status string) int {
 // requestDuration is how long a request ran, such as "52s" or "2m 10s". It is
 // empty when the request has no start or finish time.
 func requestDuration(request core.Request) string {
-	if request.StartedAt.IsZero() || request.FinishedAt.IsZero() || request.FinishedAt.Before(request.StartedAt) {
+	return historyDuration(request.StartedAt, request.FinishedAt)
+}
+
+func historyDuration(started, finished time.Time) string {
+	if started.IsZero() || finished.IsZero() || finished.Before(started) {
 		return ""
 	}
 
-	seconds := int(request.FinishedAt.Sub(request.StartedAt).Round(time.Second) / time.Second)
+	seconds := int(finished.Sub(started).Round(time.Second) / time.Second)
 	switch {
 	case seconds < 60:
 		return fmt.Sprintf("%ds", seconds)

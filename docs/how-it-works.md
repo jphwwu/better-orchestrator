@@ -31,6 +31,8 @@ OpenCode uses [Agent Client Protocol (ACP)](../GLOSSARY.md#integrations) over st
 
 The service reads structured event streams instead of terminal screens so it can present common expandable steps without interpreting screen contents or sending keystrokes. [ADR 0003](adr/0003-worker-event-streams.md)
 
+The TUI shows provider-supplied thinking between tool steps, collapsed by default. This can be a summary or a block the provider has hidden. Each block keeps up to 64 KiB of text. Longer blocks keep their end and report how many bytes were cut. Thinking survives service restarts and counts as model activity. The TUI alone displays this history.
+
 A writing worker receives a [worktree](../GLOSSARY.md#roles), a separate checkout on its own branch, so concurrent changes stay apart. The [Git broker](../GLOSSARY.md#conversations-and-history) validates and runs its staging and commits. The [host sandbox](../GLOSSARY.md#conversations-and-history) runs eligible OpenCode and Claude Code commands without network and with restricted file access; Codex uses its own sandbox. [Worktree commands](worktree-commands.md), [ADR 0009](adr/0009-network-boundary-for-worker-commands.md)
 
 An [approval](../GLOSSARY.md#conversations-and-history) is the user's permission for one elevated step. Workers do not ask for approvals by default: blocked steps are declined and reported, so work does not wait unnoticed; writing workers can opt in. [ADR 0011](adr/0011-workers-do-not-ask-by-default.md)

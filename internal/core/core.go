@@ -116,6 +116,7 @@ type Request struct {
 
 	submission *submission
 	delivered  bool
+	thinking   []ThinkingBlock // persisted separately and exposed in the TUI snapshot
 	// The first time the service verified this request and its worker were finished.
 	finishedSince time.Time
 }
@@ -193,6 +194,8 @@ type Snapshot struct {
 	Requests         map[string]Request `json:"requests"`
 	PlanLimits       *PlanLimits        `json:"plan_limits,omitempty"`
 	ClaudePlanLimits *ClaudePlanLimits  `json:"claude_plan_limits,omitempty"`
+
+	Thinking map[string][]ThinkingBlock `json:"thinking,omitempty"`
 }
 
 const (
@@ -710,6 +713,13 @@ func (s *Service) Snapshot() Snapshot {
 	for _, worker := range data.Workers {
 		for _, id := range worker.RequestIDs {
 			r := s.requests[id].request.snapshot()
+			if len(r.thinking) != 0 {
+				if data.Thinking == nil {
+					data.Thinking = make(map[string][]ThinkingBlock)
+				}
+				data.Thinking[id] = slices.Clone(r.thinking)
+				r.thinking = nil
+			}
 			if r.Correction != nil {
 				r.Correction = s.correctionResultLocked(r)
 			}
@@ -1015,6 +1025,7 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 	run.worker.Status = ready
 	request.request.FinishedRevision = evidence.revision
 	request.request.FinishedAt = time.Now()
+	request.request.finishThinking(request.request.FinishedAt)
 	request.request.Reply = reply
 	switch {
 	case runError != nil:
@@ -1133,8 +1144,10 @@ func (s *Service) persist(worker Worker, request Request) error {
 	// Keep ownership in the history record's existing fields.
 	owner := worker.WorkerOwner
 	worker.WorkerOwner = WorkerOwner{}
-	record := historyRecord{Worker: worker, Request: request, Submission: request.submission, Delivered: &request.delivered, FinishedSince: request.finishedSince,
-		recordedWorkerOwner: recordedWorkerOwner(owner)}
+	record := historyRecord{
+		Worker: worker, Request: request, Submission: request.submission, Delivered: &request.delivered,
+		FinishedSince: request.finishedSince, Thinking: request.thinking, recordedWorkerOwner: recordedWorkerOwner(owner),
+	}
 	return s.writeState(request.RequestID+".json", record)
 }
 

@@ -3,6 +3,7 @@ package opencode
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -16,6 +17,10 @@ type turnUpdates struct {
 	text  strings.Builder
 	tool  func(runtime.ToolUpdate)
 	reply func(string)
+
+	thinking     func(runtime.ThinkingUpdate)
+	thoughtID    string
+	thoughtCount int
 
 	approvals   *runtime.ApprovalObserver
 	questions   *worker.QuestionObserver
@@ -65,17 +70,22 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 	case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update":
 		turn.answered = true
 	}
+	if update.Type == "agent_message_chunk" || update.Type == "tool_call" {
+		turn.finishThought()
+	}
 	if update.Type == "session_info_update" {
 		turn.observeRetry(update.Meta)
 		return
 	}
-	if turn.retrying && (update.Type == "agent_message_chunk" || update.Type == "tool_call" || update.Type == "tool_call_update") {
+	if turn.retrying && (update.Type == "agent_message_chunk" || update.Type == "agent_thought_chunk" || update.Type == "tool_call" || update.Type == "tool_call_update") {
 		// The provider answers again; later events set their own activity.
 		turn.retrying = false
 		turn.tool(runtime.ToolUpdate{TurnID: turn.id, Activity: "working"})
 	}
 
 	switch update.Type {
+	case "agent_thought_chunk":
+		turn.observeThought(update.Content)
 	case "agent_message_chunk":
 		var block contentBlock
 		if err := json.Unmarshal(update.Content, &block); err == nil && block.Type == "text" {
@@ -125,6 +135,34 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 	}
 }
 
+// ACP does not identify individual thought chunks. Adjacent chunks in the
+// model stream belong to the same block until it emits a reply or tool event.
+func (turn *turnUpdates) observeThought(content json.RawMessage) {
+	if turn.thinking == nil {
+		return
+	}
+
+	var block contentBlock
+	if json.Unmarshal(content, &block) != nil {
+		return
+	}
+	if block.Type != "text" {
+		block.Text = ""
+	}
+	if turn.thoughtID == "" {
+		turn.thoughtCount++
+		turn.thoughtID = strconv.Itoa(turn.thoughtCount)
+	}
+	turn.thinking(runtime.ThinkingUpdate{TurnID: turn.id, ItemID: turn.thoughtID, Delta: block.Text})
+}
+
+func (turn *turnUpdates) finishThought() {
+	if turn.thoughtID != "" {
+		turn.thinking(runtime.ThinkingUpdate{TurnID: turn.id, ItemID: turn.thoughtID, Done: true})
+		turn.thoughtID = ""
+	}
+}
+
 // transportError is the error type OpenCode reports for a model connection
 // that failed or dropped.
 const transportError = "provider.transport"
@@ -147,6 +185,7 @@ func (turn *turnUpdates) observeRetry(meta json.RawMessage) {
 		return
 	}
 
+	turn.finishThought()
 	activity := "Retrying the model provider"
 	if info.Retry.Error.Type == transportError {
 		activity = "Reconnecting to the model provider"

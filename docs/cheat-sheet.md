@@ -27,9 +27,9 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `Ctrl+F` | In the Inbox, list all workers or only those that need reading. |
 | `Ctrl+U` | Scroll up. |
 | `Ctrl+D` | Scroll down. |
-| `Ctrl+O` | Expand or fold a step. |
-| `Ctrl+P` | Previous step (tool group). |
-| `Ctrl+N` | Next step (tool group). |
+| `Ctrl+O` | Expand or fold a step, thinking block, or request summary. |
+| `Ctrl+P` | Previous step, thinking block, or request summary. |
+| `Ctrl+N` | Next step, thinking block, or request summary. |
 | `Ctrl+G` | Fold a section or its worker’s refuted findings. |
 | `Ctrl+T` | Toggle raw text. |
 | `Ctrl+C` | Quit the TUI; workers continue. |

@@ -1,0 +1,53 @@
+package claudecode
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+)
+
+func TestClaudeCodeStreamsThinkingAndKeepsRedactedBlocksEmpty(t *testing.T) {
+	var updates []runtime.ThinkingUpdate
+	var events int
+	turn := turnUpdates{observeEvent: func() { events++ }, thinking: thinkingStream{
+		turnID: "turn", observe: func(update runtime.ThinkingUpdate) { updates = append(updates, update) },
+	}}
+	lines := []string{
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"First line"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"\nSecond line"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"opaque signature"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_stop","index":0}}`,
+		`{"type":"assistant","message":{"id":"msg","content":[{"type":"thinking","thinking":"First line\nSecond line","signature":"opaque signature"}]}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque stream data"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_stop","index":1}}`,
+		`{"type":"assistant","message":{"id":"msg","content":[{"type":"redacted_thinking","data":"opaque stream data"}]}}`,
+		`{"type":"assistant","message":{"id":"msg","content":[{"type":"redacted_thinking","data":"opaque unstreamed block"}]}}`,
+		`{"type":"stream_event","event":{"type":"message_stop"}}`,
+		`{"type":"assistant","message":{"id":"fallback","content":[{"type":"thinking","thinking":"Complete summary"},{"type":"redacted_thinking","data":"opaque fallback data"}]}}`,
+	}
+	for _, line := range lines {
+		var event streamEvent
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		turn.observe(event)
+	}
+
+	want := []runtime.ThinkingUpdate{
+		{TurnID: "turn", ItemID: "1"},
+		{TurnID: "turn", ItemID: "1", Delta: "First line"},
+		{TurnID: "turn", ItemID: "1", Delta: "\nSecond line"},
+		{TurnID: "turn", ItemID: "1", Done: true},
+		{TurnID: "turn", ItemID: "2", Done: true},
+		{TurnID: "turn", ItemID: "3", Done: true},
+		{TurnID: "turn", ItemID: "4", Delta: "Complete summary", Done: true},
+		{TurnID: "turn", ItemID: "5", Done: true},
+	}
+	if !reflect.DeepEqual(updates, want) || events != len(lines) {
+		t.Fatalf("thinking updates = %+v, runtime events = %d", updates, events)
+	}
+}

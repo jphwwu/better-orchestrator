@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -48,15 +49,17 @@ type Session struct {
 	Questions *QuestionObserver
 	// ObserveEvent is worker.Request.ObserveEvent, called for every message
 	// the App Server sends.
-	ObserveEvent func()
-	context      context.Context
-	writeMu      sync.Mutex
-	process      *exec.Cmd
-	input        *os.File
-	incoming     chan incomingMessage
-	closing      chan struct{}
-	readDone     chan struct{}
-	nextID       int
+	ObserveEvent    func()
+	ObserveThinking func(runtime.ThinkingUpdate)
+
+	context  context.Context
+	writeMu  sync.Mutex
+	process  *exec.Cmd
+	input    *os.File
+	incoming chan incomingMessage
+	closing  chan struct{}
+	readDone chan struct{}
+	nextID   int
 	// steerID numbers steering messages, which decisions from the TUI
 	// can send outside the reading goroutine.
 	steerID atomic.Int64
@@ -300,7 +303,10 @@ func (s *Session) Run(ctx context.Context, task string, settings ModelSettings, 
 		return "", nil
 	}
 
-	result := turnResult{context: ctx, threadID: s.thread, approvals: s.Approvals, questions: s.Questions}
+	result := turnResult{
+		context: ctx, threadID: s.thread, approvals: s.Approvals, questions: s.Questions,
+		thinking: s.ObserveThinking,
+	}
 	s.turn = &result
 	if s.environment != nil {
 		s.ownProcesses, _ = sandbox.Descendants(s.process.Process.Pid)
@@ -438,6 +444,9 @@ type turnResult struct {
 	replyItemID  string
 	partialReply strings.Builder
 
+	thinking  func(runtime.ThinkingUpdate)
+	reasoning map[string]reasoningStream
+
 	// reconnecting is set while Codex retries a lost model connection.
 	reconnecting   bool
 	connectionLost bool
@@ -461,11 +470,15 @@ type turnNotification struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	} `json:"turn"`
+
+	SummaryIndex int `json:"summaryIndex"`
+	ContentIndex int `json:"contentIndex"`
 }
 
 func (t *turnResult) observe(event message, observeTool func(ToolUpdate), observeReply func(string)) error {
 	switch event.Method {
 	case "turn/started", "item/started", "item/completed", "turn/completed",
+		"item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded", "item/reasoning/textDelta",
 		"item/commandExecution/outputDelta", "item/fileChange/outputDelta",
 		"item/fileChange/patchUpdated", "item/mcpToolCall/progress", "item/agentMessage/delta", "serverRequest/resolved", "error":
 	default:
@@ -527,6 +540,10 @@ func (t *turnResult) observe(event message, observeTool func(ToolUpdate), observ
 		observeTool(ToolUpdate{TurnID: turnID, Activity: "working"})
 	case "item/started", "item/completed":
 		completed := event.Method == "item/completed"
+		if params.Item.Type == "reasoning" {
+			t.observeReasoningItem(params.Item, completed)
+			break
+		}
 		if completed && params.Item.Type == "agentMessage" {
 			t.reply = params.Item.Text
 			observeReply(t.reply)
@@ -534,6 +551,12 @@ func (t *turnResult) observe(event message, observeTool func(ToolUpdate), observ
 
 		if update, ok := params.Item.update(turnID, completed); ok {
 			observeTool(update)
+		}
+	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+		t.observeReasoningDelta(event.Method, params)
+	case "item/reasoning/summaryPartAdded":
+		if t.thinking != nil {
+			t.thinking(runtime.ThinkingUpdate{TurnID: turnID, ItemID: params.ItemID})
 		}
 	case "item/agentMessage/delta":
 		if t.replyItemID != params.ItemID {

@@ -91,7 +91,7 @@ func TestCancelButtonStaysVisibleAndAlignedDuringApprovalReview(t *testing.T) {
 func TestOtherControlShortcutsFollowThePlatform(t *testing.T) {
 	// The key help lists them, each next to what it does; a tall terminal
 	// shows the whole list.
-	labels := []string{"Quit, workers keep running", "Scroll", "Previous or next tool group", "Expand or collapse the tool group",
+	labels := []string{"Quit, workers keep running", "Scroll", "Previous or next history entry", "Expand or collapse the selected history entry",
 		"Fold or unfold a section", "Details of the worker", "Rendered or raw text", "Retry a failed request",
 		"Cancel the worker's work", "Decline a question"}
 

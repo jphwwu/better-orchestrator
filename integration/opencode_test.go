@@ -1117,6 +1117,29 @@ func serveOpenCodeFixture(option string) error {
 				return encoder.Encode(packet{"jsonrpc": "2.0", "method": "session/update", "params": packet{"sessionId": session, "update": update}})
 			}
 			text := taskWithoutRevision(request.Params.Prompt[0].Text)
+			if text == thinkingTask {
+				tool := func(id, title string) error {
+					return update(packet{"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": "read", "status": "completed"})
+				}
+				chunk := func(kind, text string) error {
+					return update(packet{"sessionUpdate": kind, "content": packet{"type": "text", "text": text}})
+				}
+				for _, step := range []func() error{
+					func() error { return tool("first", "before-check") },
+					func() error { return chunk("agent_thought_chunk", thinkingFirstLine) },
+					func() error { return waitForThinkingFixture(nextThinkingChunk) },
+					func() error { return chunk("agent_thought_chunk", "\n"+thinkingLatestLine) },
+					func() error { return waitForThinkingFixture(finishThinkingTurn) },
+					func() error { return tool("second", "after-check") },
+					func() error { return chunk("agent_message_chunk", thinkingReply) },
+				} {
+					if err := step(); err != nil {
+						return err
+					}
+				}
+				response["result"] = packet{"stopReason": "end_turn"}
+				break
+			}
 			if text == "Permission probe." {
 				if err := verifyFixturePermissionDenial(decoder, encoder, session); err != nil {
 					return err

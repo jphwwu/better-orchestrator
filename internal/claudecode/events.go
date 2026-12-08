@@ -35,10 +35,11 @@ type streamEvent struct {
 }
 
 type contentBlock struct {
-	Type  string
-	ID    string
-	Name  string
-	Input struct {
+	Type     string
+	ID       string
+	Name     string
+	Thinking string
+	Input    struct {
 		Path       string
 		FilePath   string `json:"file_path"`
 		Pattern    string
@@ -54,6 +55,8 @@ type turnUpdates struct {
 	id    string
 	tool  func(runtime.ToolUpdate)
 	reply func(string)
+
+	thinking thinkingStream
 	// observeEvent is worker.Request.ObserveEvent, called for every stream event.
 	observeEvent      func()
 	observePlanLimits func(PlanLimits)
@@ -150,11 +153,14 @@ func (t *turnUpdates) observeRetry(event streamEvent) {
 
 func (t *turnUpdates) observePartial(data json.RawMessage) {
 	var event struct {
-		Type  string
-		Block contentBlock `json:"content_block"`
-		Delta struct {
-			Type string
-			Text string
+		Type    string
+		Index   int
+		Message struct{ ID string }
+		Block   contentBlock `json:"content_block"`
+		Delta   struct {
+			Type     string
+			Text     string
+			Thinking string
 		}
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
@@ -162,22 +168,37 @@ func (t *turnUpdates) observePartial(data json.RawMessage) {
 	}
 
 	switch {
+	case event.Type == "message_start":
+		t.thinking.startMessage(event.Message.ID)
+	case event.Type == "message_stop":
+		t.thinking.finishMessage()
 	case event.Type == "content_block_delta" && event.Delta.Type == "text_delta":
 		t.text.WriteString(event.Delta.Text)
 		t.reply(t.text.String())
 	case event.Type == "content_block_start" && event.Block.Type == "tool_use":
 		t.startTool(event.Block)
+	case event.Type == "content_block_start" && event.Block.isThinking():
+		t.thinking.startBlock(event.Index, event.Block)
+	case event.Type == "content_block_delta" && event.Delta.Type == "thinking_delta":
+		t.thinking.appendBlock(event.Index, event.Delta.Thinking)
+	case event.Type == "content_block_stop":
+		t.thinking.finishBlock(event.Index)
 	}
 }
 
 func (t *turnUpdates) observeMessage(data json.RawMessage) {
-	var message struct{ Content []contentBlock }
+	var message struct {
+		ID      string
+		Content []contentBlock
+	}
 	if err := json.Unmarshal(data, &message); err != nil {
 		return
 	}
 
 	for _, block := range message.Content {
 		switch block.Type {
+		case "thinking", "redacted_thinking":
+			t.thinking.completeBlock(message.ID, block)
 		case "tool_use":
 			t.startTool(block)
 		case "tool_result":

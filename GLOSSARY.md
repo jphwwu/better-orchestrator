@@ -146,6 +146,10 @@ A request that ended with an error after its worker had started, for example bec
 
 An expandable section of a worker’s history containing one tool call, its output, and its result. The TUI calls a group a step where it counts them.
 
+**Thinking block**
+
+An expandable section of a worker's TUI history containing reasoning or a summary supplied by the provider. The request summary counts tool steps only.
+
 **Request summary line**
 
 The line that stands for a finished request's **groups** in the conversation, between its task and its reply, for example `▸ 9 steps · 52s · tests ✓`: the number of groups (one step is one group), how long the request ran, the result of its latest recognized test run, and how many steps failed or approvals were denied. Expanding it shows the groups; the active request is never folded.

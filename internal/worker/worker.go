@@ -207,11 +207,12 @@ type Request struct {
 	// observers show. The core uses both to tell a silent model provider
 	// from a busy one: the silence clock starts at the prompt, so a slow
 	// open never counts as silence.
-	ObservePrompt func()
-	ObserveEvent  func()
-	ObserveTool   func(runtime.ToolUpdate)
-	ObserveReply  func(string)
-	ObserveModel  func(string)
+	ObservePrompt   func()
+	ObserveEvent    func()
+	ObserveTool     func(runtime.ToolUpdate)
+	ObserveThinking func(runtime.ThinkingUpdate)
+	ObserveReply    func(string)
+	ObserveModel    func(string)
 	// ObserveProvider reports the provider and model of a session the backend
 	// reopened during the request, so status keeps what the new session verified.
 	ObserveProvider func(provider, model string)

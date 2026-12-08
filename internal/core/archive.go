@@ -8,6 +8,7 @@ import (
 type ArchivedConversation struct {
 	Worker   Worker
 	Requests map[string]Request
+	Thinking map[string][]ThinkingBlock
 }
 
 // ReadArchive reads closed conversations without starting a session or writing its history.
@@ -41,12 +42,19 @@ func (s *Service) archiveConversation(run *workerRun) (ArchivedConversation, err
 	}
 
 	requests := make(map[string]Request, len(worker.RequestIDs))
+	var thinking map[string][]ThinkingBlock
 	for _, id := range worker.RequestIDs {
 		request := &s.requests[id].request
 		if _, err := recoverOutcome(request); err != nil {
 			return ArchivedConversation{}, err
 		}
 		requests[id] = s.resultLocked(*request)
+		if len(request.thinking) != 0 {
+			if thinking == nil {
+				thinking = make(map[string][]ThinkingBlock)
+			}
+			thinking[id] = request.thinking
+		}
 	}
 
 	removed, err := s.readWorktreeRemoval(worker)
@@ -56,5 +64,5 @@ func (s *Service) archiveConversation(run *workerRun) (ArchivedConversation, err
 		worker.LatestActivity = "Worktree removed"
 	}
 
-	return ArchivedConversation{Worker: worker, Requests: requests}, err
+	return ArchivedConversation{Worker: worker, Requests: requests, Thinking: thinking}, err
 }

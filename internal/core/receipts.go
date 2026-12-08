@@ -35,6 +35,8 @@ type historyRecord struct {
 	Submission    *submission `json:"submission,omitempty"`
 	Delivered     *bool       `json:"delivered,omitempty"`
 
+	Thinking []ThinkingBlock `json:"thinking,omitempty"`
+
 	recordedWorkerOwner
 }
 

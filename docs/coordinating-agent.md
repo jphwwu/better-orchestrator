@@ -45,6 +45,8 @@ Use `status REQUEST_ID` or `wait REQUEST_ID`; `wait REQUEST_ID --reply` prints o
 
 Inspect a finished writing request with `changes REQUEST_ID --patch` or MCP request_id and patch. It reports committed, staged, unstaged and untracked paths, bounded patches, and test and review evidence without delivering the reply. Refresh before acting: verified evidence matches the current content tree even if identical files were subsequently committed; stale means the tree differs, and unverified means applicability cannot be established. A verified test may still have failed; inspect its result and any skipped or blocked tests separately. See [evidence details](reference.md#use-the-cli-and-the-shared-service).
 
+Provider-supplied thinking appears as collapsible blocks in the user's TUI history. CLI `status` and `wait` and MCP `request_status` and `wait_for_reply` omit these blocks.
+
 ## Review and corrections
 
 Request an independent read-only review on start, submit or an idle finished writing request using `--reviewer-runtime` or `--reviewer` (MCP reviewer). A panel accepts up to three `--reviewer` entries with runtime and optional model, effort and focus; MCP uses reviewer.reviewers. Focus may be general, correctness, tests or security. Each reviewer sees the same captured changes. Incomplete capture or reviewer failure prevents a clean verdict; inspect reviewer request IDs and wait for each. With a complete capture, findings from any reviewer produce a findings verdict. An incomplete capture preserves the reported findings for inspection.
