@@ -21,7 +21,7 @@ type scriptedReviewRuntime struct {
 	failure chan error
 }
 
-func (scriptedReviewRuntime) ValidateModel(_ context.Context, _ string, settings worker.ModelSettings) error {
+func (scriptedReviewRuntime) ValidateModel(_ context.Context, _ string, _ []string, settings worker.ModelSettings) error {
 	if settings.Model != "local/test" && settings.Model != "test/reviewer" {
 		return errors.New("unknown fixture model")
 	}
@@ -146,11 +146,11 @@ type modelCheckoutRecorder struct {
 	existed  bool
 }
 
-func (r *modelCheckoutRecorder) ValidateModel(ctx context.Context, checkout string, settings worker.ModelSettings) error {
+func (r *modelCheckoutRecorder) ValidateModel(ctx context.Context, checkout string, stateDirectories []string, settings worker.ModelSettings) error {
 	r.checkout = checkout
 	_, err := os.Stat(checkout)
 	r.existed = err == nil
-	return r.scriptedReviewRuntime.ValidateModel(ctx, checkout, settings)
+	return r.scriptedReviewRuntime.ValidateModel(ctx, checkout, stateDirectories, settings)
 }
 
 func TestReviewerModelIsValidatedOutsideTheWritersRepository(t *testing.T) {

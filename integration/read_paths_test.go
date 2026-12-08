@@ -236,8 +236,9 @@ func TestInstalledOpenCodeReadsAReadPathAndNothingBesideIt(t *testing.T) {
 		// Not cleaned: the path starts inside the read path and leaves it.
 		{"read-traversal", "read", map[string]string{"path": fixture.spec + "/../beside/secret.txt"}},
 		// Not here: a link inside the read path, which the start refuses, and a
-		// link inside the repository, which OpenCode follows by name (a known
-		// limit, docs/coordinating-agent.md).
+		// link inside the repository, which OpenCode follows by name; the
+		// operating system denies such links only into the secret stores
+		// (TestInstalledOpenCodeCannotReadTheSecretStores).
 		{"grep-beside", "grep", map[string]string{"pattern": besideMarker, "path": fixture.beside}},
 		{"glob-beside", "glob", map[string]string{"pattern": "*.txt", "path": fixture.beside}},
 	}

@@ -94,8 +94,16 @@ The comparisons ignore case and also compare file identities, so a second name o
 Each runtime grants them its own way:
 
 - **Claude Code** adds them to `permissions.additionalDirectories` and denies `Edit`, `Write` and `NotebookEdit` there. A writer's shell commands in the host sandbox can read them too. Reads next to a path, `..` traversal and links out of it stay denied.
-- **OpenCode** passes them as additional directories of the session, which allows external_directory for them, and drops its blanket denial of outside directories. The OS sandbox keeps a writer from writing there. `read`, `grep` and `glob` outside them stay rejected. Known limit: OpenCode follows links by name, and nothing at the OS level stops its reads. A link a user adds to a read path while the worker runs, or a link inside the repository, is followed to wherever it leads. OS-level read denials for OpenCode are a separate ticket.
+- **OpenCode** passes them as additional directories of the session, which allows external_directory for them, and drops its blanket denial of outside directories. The OS sandbox keeps a writer from writing there. `read`, `grep` and `glob` outside them stay rejected. OpenCode follows links by name, so a link a user adds to a read path while the worker runs, or a link inside the repository, opens its target, unless the target is in a [secret store](#secret-stores-stay-unreadable).
 - **Codex** reads every file: its sandbox already reads the whole disk, so read paths add nothing for Codex, and the refusal list does not limit what a Codex worker can read.
+
+### Secret stores stay unreadable
+
+The OS sandbox of every OpenCode and Claude Code worker denies reading a fixed list of secret stores: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.docker`, `~/.kube`, `~/.netrc`, `~/.git-credentials`, `~/Library/Keychains`, and the service's state directories, which hold the other workers' worktrees and state. Claude Code keeps `~/Library/Keychains` readable, because it signs in through the Keychain. A worker still reads its own worktree, its diff snapshot and its read paths. The OS checks the path a file is opened by after resolving links, firmlinks and case, so a link to a store is denied too: one inside the repository, one in a read path, also one added after the start. A link inside a store that leads out of it, as dotfile managers set up (`~/.ssh/id_ed25519` pointing into `~/dotfiles`), is followed when the worker starts: the file or directory it leads to is denied as well, and wins over the worker's own worktree and read paths. A store with more than 100,000 entries to check fails the start with an error that names it. Other dot directories stay readable (`~/.m2`, `~/.gradle`, `~/.npm`, `~/.sdkman`), and the list is not configurable. Codex reads the whole disk and is not limited by the list.
+
+No worker process gets `SSH_AUTH_SOCK` or `SSH_AGENT_PID`: OpenCode, Claude Code, Codex and the host sandbox commands start without them, so a worker cannot sign in as the user through the SSH agent either. The service keeps them for itself.
+
+Known limits: the list is resolved when the worker's runtime starts. A store that is created later as a link to somewhere else, or whose missing parent directory is created later as a link, is not covered, and neither is a link a user adds to a store while the worker runs. Only reading contents is denied: `stat` still shows whether a file in a store exists and how large it is.
 
 ## Review and corrections
 

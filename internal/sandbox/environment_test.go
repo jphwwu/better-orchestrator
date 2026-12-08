@@ -1,0 +1,36 @@
+package sandbox
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+// assertNoSSHAgent fails if env reaches the user's SSH agent.
+func assertNoSSHAgent(t *testing.T, name string, env []string) {
+	t.Helper()
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "SSH_AUTH_SOCK=") || strings.HasPrefix(entry, "SSH_AGENT_PID=") {
+			t.Errorf("%s passes %s", name, entry)
+		}
+	}
+}
+
+// Codex and Claude Code start from RuntimeEnvironment, host sandbox
+// commands from hostEnvironment; neither passes the service's SSH agent.
+func TestWorkerEnvironmentsLeaveOutTheSSHAgent(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "/private/tmp/agent.sock")
+	t.Setenv("SSH_AGENT_PID", "123")
+
+	assertNoSSHAgent(t, "RuntimeEnvironment", RuntimeEnvironment("CODEX_HOME"))
+	assertNoSSHAgent(t, "hostEnvironment", hostEnvironment(hostPaths{home: "/h", temp: "/t", cache: "/c"}))
+	assertNoSSHAgent(t, "WithoutSSHAgent", WithoutSSHAgent(os.Environ()))
+
+	kept := WithoutSSHAgent([]string{"PATH=/bin", "SSH_AUTH_SOCK=/x", "SSH_AUTH_SOCKET_NOTE=kept"})
+	if len(kept) != 2 || kept[0] != "PATH=/bin" || kept[1] != "SSH_AUTH_SOCKET_NOTE=kept" {
+		t.Errorf("WithoutSSHAgent = %q", kept)
+	}
+	if os.Getenv("SSH_AUTH_SOCK") == "" {
+		t.Error("WithoutSSHAgent changed the service's own environment")
+	}
+}

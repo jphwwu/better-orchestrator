@@ -57,7 +57,7 @@ func (b Backend) DeleteStoredSessions(ctx context.Context, d worker.Descriptor, 
 	startup, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
 	defer cancel()
 
-	session, _, err := launchSandboxed(ctx, startup, WorkerPolicy{Checkout: checkout}, "", "")
+	session, _, err := launchSandboxed(ctx, startup, WorkerPolicy{Checkout: checkout, StateDirectories: d.StateDirectories}, "", "")
 	if err != nil {
 		return ids
 	}

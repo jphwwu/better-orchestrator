@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
 )
 
@@ -20,12 +21,22 @@ type modelCatalog interface {
 
 type openCodeCatalog struct{}
 
+// The checks run in the worker sandbox, which denies reading the shared
+// service's state directory like every worker's.
 func (openCodeCatalog) List(ctx context.Context, provider string) ([]string, error) {
-	return opencode.ListModels(ctx, provider)
+	state, err := local.StateDirectory()
+	if err != nil {
+		return nil, err
+	}
+	return opencode.ListModels(ctx, provider, []string{state})
 }
 
 func (openCodeCatalog) Check(ctx context.Context, model string) (opencode.ModelInfo, error) {
-	return opencode.CheckModel(ctx, model)
+	state, err := local.StateDirectory()
+	if err != nil {
+		return opencode.ModelInfo{}, err
+	}
+	return opencode.CheckModel(ctx, model, []string{state})
 }
 
 type modelsOptions struct {

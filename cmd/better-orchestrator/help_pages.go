@@ -120,8 +120,14 @@ request IDs for follow-ups and results.`,
                      Defaults to the profile's read paths; --read-path ""
                      starts without them. OpenCode follows links by name: a
                      link added to a read path after start, or one inside
-                     the repository, is followed. Codex reads every file,
-                     so the refusals do not limit Codex.
+                     the repository, opens its target, except in the secret
+                     stores. OpenCode and Claude Code never read ~/.ssh,
+                     ~/.aws, ~/.gnupg, ~/.config/gh, ~/.docker, ~/.kube,
+                     ~/.netrc, ~/.git-credentials, ~/Library/Keychains
+                     (Claude Code signs in through it) or the other
+                     workers' worktrees and state, also through a link.
+                     Codex reads every file, so the refusals do not limit
+                     Codex.
   --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
                      runtime or codex.
   --model NAME       Exact model name. Use provider/model for OpenCode.

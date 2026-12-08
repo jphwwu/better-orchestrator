@@ -97,6 +97,7 @@ func (s *Service) workerDescriptor(w Worker) worker.Descriptor {
 		descriptor.Branch = w.Worktree.Branch
 	}
 	descriptor.ReadDirectories = s.readDirectories(w)
+	descriptor.StateDirectories = s.stateDirectories()
 
 	return descriptor
 }
