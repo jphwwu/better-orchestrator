@@ -18,7 +18,7 @@ Each row names a CLI command and its MCP equivalent, if available. The command i
 | `start` | `start_worker` starts; `preview_worker_start` resolves settings without starting. |
 | `profile` | `list_worker_profiles`, `inspect_worker_profile`, `save_worker_profile`, `edit_worker_profile`, `remove_worker_profile` manage profiles. |
 | `submit` | `submit_request` sends a follow-up. |
-| `list` | `list_workers` lists workers in the service. |
+| `list` | `list_workers` lists the calling conversation's own workers by default, each with its owner label. `list --all` and the `all` option list every conversation's workers of the shared service. |
 | `ps` | Show shared and private session workers as a table. |
 | `rename` | `rename_worker` changes a name or run label. |
 | `claim` | Link an idle unowned shared-service worker to this conversation. |

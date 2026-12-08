@@ -284,6 +284,9 @@ func (m model) footerButtons() []button {
 			// that a second click on the spot of "F1 close section", which
 			// opened the dialog, does not confirm it unread.
 			confirm = button{key: "Enter", label: "close section", style: s.deny}
+			if section.selection != closeAllWorkers {
+				confirm.label = "close " + strings.TrimSpace(section.selection.adjective())
+			}
 			if section.pending() {
 				confirm = button{label: "Checking worktrees…", style: s.muted}
 			}

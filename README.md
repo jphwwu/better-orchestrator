@@ -113,6 +113,20 @@ Remove the installed binary with `rm "$BO_BIN"` after setting `BO_BIN` to its ab
 
 Press Ctrl+C in the terminal running `serve`. If it started in the background, read the PID from `~/.better-orchestrator/service.pid` (or from `service.pid` in your custom state directory). Use `ps -p PID -o command=` to confirm that the PID belongs to your Better Orchestrator service before running `kill PID`.
 
+## Workers, conversations and the archive
+
+**Shared or private.** The registrations above end in `mcp --shared`, so every conversation that uses them talks to one shared service. Each worker remembers the conversation that started it. In the shared service, `list_workers` and `better-orchestrator list` show only your conversation's workers; pass `all: true` or `list --all` to see everyone's. For a private session, register the executable with `mcp` alone, for example `claude mcp add better-orchestrator -- "$BO_BIN" mcp`. Its process hosts its own workers, and no other conversation or the CLI can reach them. `session_info` tells which one a conversation has.
+
+**Grouping.** The TUI shows the workers of all conversations. Press **F2** to group them by conversation, run or state, or to show a flat list.
+
+**Closing.** **F1** closes the selected worker, including a failed one. **Ctrl+X** closes all failed workers and **Alt+X** all finished workers of the selected section, or of the whole tab when the list is flat, after a confirmation that names the count.
+
+**Archive.** A closed worker leaves the list but keeps its conversation. Press **Ctrl+Y** (or **F11**) to read it.
+
+**Automatic clean-up.** In **F9** prefs, *Close finished workers* archives finished workers after a delay. Closing never removes a worktree. Press **F6** on a worker, live or archived, to review and remove its worktree.
+
+The [full reference](docs/reference.md) has the details.
+
 ## First steps
 
 Follow the [getting-started guide](docs/getting-started.md) to start a worker, follow its progress, and read its result.

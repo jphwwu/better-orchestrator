@@ -20,7 +20,7 @@ type Coordinator interface {
 	githubPROperations
 	Start(context.Context, core.StartInput) (core.Receipt, error)
 	Submit(context.Context, core.SubmitInput) (core.Receipt, error)
-	List(context.Context) (core.WorkerList, error)
+	List(ctx context.Context, all bool) (core.WorkerList, error)
 	Status(context.Context, string, bool) (core.CoordinatorRequest, error)
 	InspectRequestChanges(context.Context, string, bool) (core.RequestChanges, error)
 	StartIndependentReview(context.Context, core.ReviewRequestInput) (core.Receipt, error)
@@ -70,9 +70,11 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 			receipt, err := coordinator.Submit(ctx, input)
 			return nil, receipt, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "list_workers", Description: "List orchestrator workers, their model settings, and their current activity."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, core.WorkerList, error) {
-			workers, err := coordinator.List(ctx)
+	mcp.AddTool(server, &mcp.Tool{Name: "list_workers", Description: "List orchestrator workers, their model settings, their current activity and the label of the conversation that owns each. In the shared service the list holds only this conversation's workers; set all to list every worker of the service."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
+			All bool `json:"all,omitempty" jsonschema:"List the workers of every conversation of the shared service. By default, list only this conversation's workers."`
+		}) (*mcp.CallToolResult, core.WorkerList, error) {
+			workers, err := coordinator.List(ctx, input.All)
 			return nil, workers, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "request_status", Description: "Check a request's state, model settings, and available reply. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history."},
@@ -141,7 +143,7 @@ func (p InProcess) RenameWorker(_ context.Context, input core.RenameInput) (core
 	return p.Service.RenameWorker(input)
 }
 
-func (p InProcess) List(context.Context) (core.WorkerList, error) {
+func (p InProcess) List(context.Context, bool) (core.WorkerList, error) {
 	return p.Service.List(), nil
 }
 

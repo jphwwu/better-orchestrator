@@ -693,13 +693,31 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 	return receipt, nil
 }
 
+// List lists every worker of the service for a coordinating agent.
 func (s *Service) List() WorkerList {
+	return s.ListWorkers("", true)
+}
+
+// ListWorkers lists the workers for a coordinating agent. Without all, it
+// lists those of the conversation ownerID; a caller without a conversation
+// identity cannot be told apart and gets every worker. Each worker shows its
+// owner's label. Its ID stays back, because the TUI snapshot is the only
+// place that hands out owner IDs: a coordinating agent holding another
+// conversation's ID could take its deliveries.
+func (s *Service) ListWorkers(ownerID string, all bool) WorkerList {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	workers := s.workerSnapshotsLocked()
+	if !all && ownerID != "" {
+		workers = slices.DeleteFunc(workers, func(worker Worker) bool { return worker.OwnerID != ownerID })
+	}
 	for i := range workers {
+		owner := workers[i].WorkerOwner
 		workers[i].WorkerOwner = WorkerOwner{}
+		if owner.OwnerID != "" {
+			workers[i].OwnerLabel = NormalizeOwnerLabel(owner.OwnerID, owner.OwnerLabel)
+		}
 	}
 
 	return WorkerList{Workers: workers}

@@ -180,11 +180,16 @@ Reading a finished result counts as delivery for its owning conversation.`,
 		guide:    coordinatingHelp,
 	},
 	"list": {
-		summary: "List workers in the shared service.",
-		usage:   []string{"list"},
-		description: `List shared-service workers as JSON with their full worker IDs, states, and
-settings. Use these IDs for commands that address a worker.`,
-		examples: []string{"list", "list | jq '.workers[].id'"},
+		summary: "List this conversation's workers in the shared service.",
+		usage:   []string{"list [--all]"},
+		description: `List shared-service workers as JSON with their full worker IDs, states,
+settings and the label of the conversation that owns each. Use these IDs for
+commands that address a worker.
+
+  --all          List the workers of every conversation. By default, list
+                 only those of the current recognized conversation. Without
+                 a recognized conversation, list every worker.`,
+		examples: []string{"list", "list --all", "list | jq '.workers[].id'"},
 		guide:    coordinatingHelp,
 	},
 	"status": {

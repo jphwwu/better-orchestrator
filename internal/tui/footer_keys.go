@@ -62,7 +62,8 @@ func (m model) footerCandidates() []button {
 	if _, _, failed := m.selectedFailedWorker(); failed {
 		buttons = append(buttons,
 			button{key: m.keys.ctrl("R"), label: "retry", action: "retry", compact: m.isNarrow()},
-			button{key: "F8", label: "restart", action: "model-picker", compact: m.isNarrow()})
+			button{key: "F8", label: "restart", action: "model-picker", compact: m.isNarrow()},
+			m.closeWorkerButton())
 	}
 	if m.busyWorker(worker) {
 		buttons = append(buttons, m.cancelButton())

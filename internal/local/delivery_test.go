@@ -15,7 +15,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
-func TestWorkerOwnerMetadataIsVisibleInTUISnapshotButOmittedFromList(t *testing.T) {
+func TestWorkerOwnerMetadataIsVisibleInTUISnapshotButListShowsOnlyTheLabel(t *testing.T) {
 	state := t.TempDir()
 	record := `{"worker":{"id":"worker_old","role":"read-only","repository":` +
 		strconv.Quote(t.TempDir()) + `},"request":{"worker_id":"worker_old","request_id":"request_old",
@@ -45,8 +45,8 @@ func TestWorkerOwnerMetadataIsVisibleInTUISnapshotButOmittedFromList(t *testing.
 	}
 
 	listed := fetch(coordinator, "/workers")
-	if listed["owner_id"] != nil || listed["owner_label"] != nil {
-		t.Fatalf("coordinator list exposed owner metadata: %+v", listed)
+	if listed["owner_id"] != nil || string(listed["owner_label"]) != `"Owner directory"` {
+		t.Fatalf("coordinator list must show the owner label and withhold the owner ID: %+v", listed)
 	}
 	snapshot := fetch(user, "/snapshot")
 	if string(snapshot["owner_id"]) != `"abcdefgh1234"` || string(snapshot["owner_label"]) != `"Owner directory"` {

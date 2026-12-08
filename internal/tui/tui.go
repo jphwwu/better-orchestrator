@@ -659,7 +659,7 @@ var mainKeyActions = map[string]string{
 	"f12": "scope", "f4": "review", "ctrl+r": "retry", "f5": "oldest", "f6": "cleanup", "f7": "rename", "f8": "model-picker", "f9": "settings", "f10": "changes", "ctrl+c": "quit",
 	"up": "up", "down": "down", "pgup": "pgup", "pgdown": "pgdown",
 	"ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group", "ctrl+g": "fold", "ctrl+t": "toggle-raw",
-	"ctrl+e": "details", "ctrl+l": "inbox",
+	"ctrl+e": "details", "ctrl+l": "inbox", "ctrl+x": "close-failed", "alt+x": "close-finished",
 	"alt+up": "group-prev", "alt+down": "group-next", "alt+enter": "toggle-group",
 	"tab": "next-session", "shift+tab": "previous-session",
 }
@@ -846,6 +846,14 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 
 	if action == "close-worker" {
 		cmd := m.confirmClose(m.client)
+		return m, cmd
+	}
+	if action == "close-failed" || action == "close-finished" {
+		selection := closeFailedWorkers
+		if action == "close-finished" {
+			selection = closeFinishedWorkers
+		}
+		cmd := m.confirmBulkClose(m.client, selection)
 		return m, cmd
 	}
 	if m.question != nil && action != "cancel" && action != "quit" {

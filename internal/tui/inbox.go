@@ -29,7 +29,7 @@ var inboxKeyActions = map[string]string{
 	"pgup": "pgup", "pgdown": "pgdown", "ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group",
 	"alt+up": "group-prev", "alt+down": "group-next", "alt+enter": "toggle-group",
 	"ctrl+t": "toggle-raw", "f5": "oldest", "f7": "rename", "f8": "model-picker", "f9": "settings", "f12": "scope",
-	"ctrl+r": "retry", "ctrl+c": "quit", "tab": "next-session", "shift+tab": "previous-session",
+	"ctrl+r": "retry", "ctrl+x": "close-failed", "alt+x": "close-finished", "ctrl+c": "quit", "tab": "next-session", "shift+tab": "previous-session",
 }
 
 // needsYouCard is a pending approval or worker question of the current
@@ -517,6 +517,10 @@ func (m model) inboxFooterButtons() []button {
 		b := m.cardButton(cards[0])
 		b.action = "inbox-review"
 		buttons = append(buttons, b)
+	}
+
+	if _, _, failed := m.selectedFailedWorker(); failed {
+		buttons = append(buttons, m.closeWorkerButton())
 	}
 
 	buttons = append(buttons, m.attentionIfNeeded()...)

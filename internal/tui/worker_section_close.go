@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -11,8 +12,44 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
+// closeSelection says which workers of a scope a close takes: all of them (F1
+// on a section), the failed ones or the finished ones.
+type closeSelection int
+
+const (
+	closeAllWorkers closeSelection = iota
+	closeFailedWorkers
+	closeFinishedWorkers
+)
+
+func (selection closeSelection) matches(state workerState) bool {
+	switch selection {
+	case closeFailedWorkers:
+		return state == stateFailed
+	case closeFinishedWorkers:
+		return state == stateReady || state == stateReplyUnread
+	default:
+		return true
+	}
+}
+
+// adjective names the selection in the confirmation: "Close 2 failed workers".
+func (selection closeSelection) adjective() string {
+	switch selection {
+	case closeFailedWorkers:
+		return "failed "
+	case closeFinishedWorkers:
+		return "finished "
+	default:
+		return ""
+	}
+}
+
 type sectionCloseConfirmation struct {
-	key     workerSectionKey
+	key       workerSectionKey
+	selection closeSelection
+	// whole says that the scope is every worker of the tab, not the section of key.
+	whole   bool
 	workers []sectionCloseWorker
 	offset  int
 }
@@ -68,6 +105,47 @@ func (m model) focusedSectionForClose() (workerSection, bool) {
 	return workerSection{}, false
 }
 
+// confirmBulkClose asks to close the failed or the finished workers of the
+// selected section, or of the whole tab when the list has no sections.
+func (m *model) confirmBulkClose(client workerCloseClient, selection closeSelection) tea.Cmd {
+	key, grouped := m.selectedSection()
+	name := m.currentTabLabel("", "")
+	if name == "" {
+		name = "this tab"
+	}
+	if grouped {
+		for _, section := range m.workerSections() {
+			if section.key == key {
+				name = section.label
+			}
+		}
+	}
+
+	dialog := &sectionCloseConfirmation{key: key, selection: selection, whole: !grouped}
+	var commands []tea.Cmd
+	for index, worker := range m.data.Workers {
+		if worker.Closed || m.closingWorkers[worker.ID] || !selection.matches(m.workerState(worker)) {
+			continue
+		}
+		if grouped && m.sectionKey(index) != key {
+			continue
+		}
+
+		inspect := hasCountableWorktree(worker)
+		dialog.workers = append(dialog.workers, sectionCloseWorker{worker: worker, inspected: inspect, pending: inspect})
+		if inspect {
+			commands = append(commands, loadSectionClosePreview(m.ctx, client, dialog, worker.ID))
+		}
+	}
+	if len(dialog.workers) == 0 {
+		m.attentionNotice = "No " + strings.TrimSpace(selection.adjective()) + " workers to close in " + oneLine(name)
+		return nil
+	}
+
+	m.closeConfirmation = &closeConfirmation{name: name, client: client, section: dialog}
+	return tea.Batch(commands...)
+}
+
 func (m *model) confirmSectionClose(client workerCloseClient) tea.Cmd {
 	section, ok := m.focusedSectionForClose()
 	if !ok {
@@ -121,14 +199,17 @@ func (m *model) finishSectionClosePreview(msg sectionClosePreviewMessage) {
 // reconcileSectionClose refreshes the listed workers without adding new ones.
 func (m *model) reconcileSectionClose() {
 	dialog := m.closeConfirmation.section
-	if dialog.key.mode != m.workerGrouping() {
+	if !dialog.whole && dialog.key.mode != m.workerGrouping() {
 		m.closeConfirmation = nil
 		return
 	}
 
 	members := make(map[string]core.Worker, len(dialog.workers))
 	for index, worker := range m.data.Workers {
-		if !worker.Closed && !m.closingWorkers[worker.ID] && m.sectionKey(index) == dialog.key {
+		if worker.Closed || m.closingWorkers[worker.ID] || !dialog.selection.matches(m.workerState(worker)) {
+			continue
+		}
+		if dialog.whole || m.sectionKey(index) == dialog.key {
 			members[worker.ID] = worker
 		}
 	}
@@ -188,7 +269,7 @@ func (m model) sectionCloseLines(width int) []string {
 	dialog := m.closeConfirmation.section
 	s := m.theme()
 	count := len(dialog.workers)
-	heading := fmt.Sprintf("Close %d %s in %s?", count, plural(count, "worker"), oneLine(m.closeConfirmation.name))
+	heading := fmt.Sprintf("Close %d %s%s in %s?", count, dialog.selection.adjective(), plural(count, "worker"), oneLine(m.closeConfirmation.name))
 	lines := []string{s.bold.Render(ansi.Truncate(heading, width, "…"))}
 
 	rows := m.sectionCloseRows(width)
@@ -241,6 +322,9 @@ func (m model) sectionCloseWarnings(entry sectionCloseWorker) []string {
 	}
 	if counts[questionAttention] > 0 || worker.Status == "awaiting answer" {
 		warnings = append(warnings, "Pending question")
+	}
+	if m.workerState(worker) == stateReplyUnread {
+		warnings = append(warnings, "Unread reply")
 	}
 	if !entry.inspected {
 		return warnings
