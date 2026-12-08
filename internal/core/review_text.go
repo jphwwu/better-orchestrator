@@ -8,6 +8,7 @@ import (
 	"io"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 func looksLikeBOMlessUnicode(prefix []byte) bool {
@@ -21,43 +22,41 @@ func looksLikeBOMlessUnicode(prefix []byte) bool {
 }
 
 func looksLikeUTF32(prefix []byte, order binary.ByteOrder) bool {
-	if len(prefix)%4 != 0 {
-		return false
-	}
-
-	units := len(prefix) / 4
+	units := make([]rune, len(prefix)/4)
 	for i := range units {
-		if !readableReviewRune(rune(order.Uint32(prefix[i*4:]))) {
-			return false
-		}
+		units[i] = rune(order.Uint32(prefix[i*4:]))
 	}
 
-	return units > 0
+	return looksLikeText(units)
 }
 
 func looksLikeUTF16(prefix []byte, order binary.ByteOrder) bool {
-	if len(prefix)%2 != 0 {
-		return false
-	}
-
 	units := make([]uint16, len(prefix)/2)
 	for i := range units {
 		units[i] = order.Uint16(prefix[i*2:])
 	}
 
-	// A NUL-containing sample can be ambiguous. A readable decoding makes
-	// the capture incomplete, including for text with no ASCII characters.
-	for _, r := range utf16.Decode(units) {
-		if !readableReviewRune(r) {
-			return false
+	return looksLikeText(utf16.Decode(units))
+}
+
+// A NUL-containing sample can be ambiguous. Text that decodes as readable
+// characters, or mostly as ASCII, makes the capture incomplete: a stray
+// character such as a zero-width space must not turn UTF-16 into a binary
+// file. A trailing partial unit is ignored.
+func looksLikeText(decoded []rune) bool {
+	ascii, readable := 0, true
+	for _, r := range decoded {
+		if r < utf8.RuneSelf && readableReviewRune(r) {
+			ascii++
 		}
+		readable = readable && readableReviewRune(r)
 	}
 
-	return len(units) > 0
+	return len(decoded) > 0 && (readable || ascii*2 > len(decoded))
 }
 
 func readableReviewRune(r rune) bool {
-	return unicode.IsPrint(r) || unicode.IsSpace(r)
+	return unicode.IsPrint(r) || unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
 }
 
 type reviewTextSide struct {
