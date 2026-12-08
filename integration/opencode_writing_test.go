@@ -404,7 +404,7 @@ export const probe = async () => ({});
 
 	result := cliJSON[core.RequestStatus](h, "status", open.RequestID)
 	pollUntil(t, func() bool {
-		result = cliJSON[core.RequestStatus](h, "status", open.RequestID)
+		result = cliJSON[core.RequestStatus](h, "status", open.RequestID, "--tool-groups")
 		return result.Status == "completed"
 	})
 	if result.Reply != finish || len(result.Approvals) != 1 || result.Approvals[0].State != "allowed" ||

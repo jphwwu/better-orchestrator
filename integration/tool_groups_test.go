@@ -152,7 +152,7 @@ func TestInspectToolGroupsWhileSwitchingWorkers(t *testing.T) {
 			ExitCode             int `json:"exit_code"`
 		} `json:"tool_groups"`
 	}
-	status := cliJSON[groupsStatus](h, "status", first.RequestID)
+	status := cliJSON[groupsStatus](h, "status", first.RequestID, "--tool-groups")
 	if len(status.ToolGroups) != 2 {
 		t.Fatalf("want two distinct tool groups, got %+v", status)
 	}

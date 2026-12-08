@@ -15,6 +15,20 @@ var (
 
 // WaitAny claims the finished, undelivered requests of the worker owner.
 func (s *Service) WaitAny(ctx context.Context, owner string) ([]Request, error) {
+	statuses, err := s.WaitAnyStatus(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+
+	results := make([]Request, 0, len(statuses))
+	for _, status := range statuses {
+		results = append(results, status.Request)
+	}
+
+	return results, nil
+}
+
+func (s *Service) WaitAnyStatus(ctx context.Context, owner string) ([]RequestStatus, error) {
 	if owner == "" {
 		return nil, ErrNoConversation
 	}
@@ -86,7 +100,7 @@ func (s *Service) pendingDeliveriesLocked(owner string) ([]pendingDelivery, bool
 	return pending, ownsWorker
 }
 
-func (s *Service) deliverLocked(pending []pendingDelivery) ([]Request, error) {
+func (s *Service) deliverLocked(pending []pendingDelivery) ([]RequestStatus, error) {
 	slices.SortFunc(pending, func(a, b pendingDelivery) int {
 		if workers := cmp.Compare(a.worker.ID, b.worker.ID); workers != 0 {
 			return workers
@@ -94,7 +108,7 @@ func (s *Service) deliverLocked(pending []pendingDelivery) ([]Request, error) {
 		return cmp.Compare(a.request.Sequence, b.request.Sequence)
 	})
 
-	results := make([]Request, 0, len(pending))
+	results := make([]RequestStatus, 0, len(pending))
 	for _, delivery := range pending {
 		if err := s.recordDeliveryLocked(*delivery.worker, delivery.request); err != nil {
 			// Return results already committed. A later wait can retry the rest.
@@ -104,7 +118,18 @@ func (s *Service) deliverLocked(pending []pendingDelivery) ([]Request, error) {
 			return nil, err
 		}
 
-		results = append(results, s.resultLocked(*delivery.request))
+		status := RequestStatus{
+			Request: s.resultLocked(*delivery.request),
+			RequestWorkerStatus: RequestWorkerStatus{
+				Runtime:       delivery.worker.Runtime.orDefault(),
+				ModelSettings: delivery.worker.ModelSettings,
+			},
+		}
+		if worker, err := s.workerLocked(delivery.worker.ID); err == nil {
+			status.RequestWorkerStatus = s.requestWorkerStatusLocked(worker, s.requests[delivery.request.RequestID])
+		}
+
+		results = append(results, status)
 	}
 	return results, nil
 }

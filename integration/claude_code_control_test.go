@@ -64,7 +64,7 @@ func TestClaudeCodeWritingControlProtocol(t *testing.T) {
 				}
 			}
 
-			finished := cliJSON[core.Request](h, "wait", receipt.RequestID)
+			finished := cliJSON[core.Request](h, "wait", receipt.RequestID, "--tool-groups")
 			if test.decisions[0] == "cancel" {
 				if finished.Status != "canceled" || len(finished.Approvals) != 1 || finished.Approvals[0].State != "canceled" {
 					t.Fatalf("canceled request = %+v", finished)

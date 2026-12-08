@@ -104,9 +104,9 @@ func commandHelpRequested(command string, args []string) bool {
 		args = args[2:]
 	case "changes", "review", "github-pr", "github-feedback":
 		args = args[1:]
-	case "wait":
-		_, args = splitWaitRequest(args)
-	case "status", "claim", "close", "cancel", "hook":
+	case "wait", "status":
+		_, args = splitRequestArgs(args)
+	case "claim", "close", "cancel", "hook":
 		return len(args) == 2 && isHelpFlag(args[1])
 	}
 
@@ -137,6 +137,9 @@ func commandFlagSet(command string) *flag.FlagSet {
 		return submitFlags(new(core.SubmitInput))
 	case "wait":
 		return waitFlags(new(waitOptions))
+	case "status":
+		flags, _ := statusFlags()
+		return flags
 	case "changes":
 		flags, _ := changesFlags()
 		return flags

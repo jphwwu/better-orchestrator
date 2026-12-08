@@ -129,15 +129,17 @@ func (c *Client) Snapshot(ctx context.Context) (core.Snapshot, error) {
 	return call[core.Snapshot](ctx, c, http.MethodGet, "/snapshot", nil)
 }
 
-func (c *Client) Status(ctx context.Context, requestID string) (core.RequestStatus, error) {
-	return call[core.RequestStatus](ctx, c, http.MethodGet, "/status/"+url.PathEscape(requestID), nil)
+func (c *Client) Status(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
+	path := "/status/" + url.PathEscape(requestID) + requestDetailsQuery(includeToolGroups)
+	return call[core.CoordinatorRequest](ctx, c, http.MethodGet, path, nil)
 }
 
-func (c *Client) Wait(ctx context.Context, requestID string) (core.Request, error) {
-	return call[core.Request](ctx, c, http.MethodGet, "/wait/"+url.PathEscape(requestID), nil)
+func (c *Client) Wait(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
+	path := "/wait/" + url.PathEscape(requestID) + requestDetailsQuery(includeToolGroups)
+	return call[core.CoordinatorRequest](ctx, c, http.MethodGet, path, nil)
 }
 
-func (c *Client) WaitAny(ctx context.Context) ([]core.Request, error) {
+func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool) ([]core.CoordinatorRequest, error) {
 	if c.workerOwner.OwnerID == "" {
 		return nil, core.ErrNoConversation
 	}
@@ -145,7 +147,15 @@ func (c *Client) WaitAny(ctx context.Context) ([]core.Request, error) {
 		return nil, err
 	}
 
-	return call[[]core.Request](ctx, c, http.MethodPost, "/deliveries/wait", nil)
+	return call[[]core.CoordinatorRequest](ctx, c, http.MethodPost, "/deliveries/wait"+requestDetailsQuery(includeToolGroups), nil)
+}
+
+func requestDetailsQuery(includeToolGroups bool) string {
+	if includeToolGroups {
+		return "?include_tool_groups=true"
+	}
+
+	return ""
 }
 
 func call[Response any](ctx context.Context, c *Client, method, path string, body io.Reader) (Response, error) {

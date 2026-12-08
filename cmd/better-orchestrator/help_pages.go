@@ -164,16 +164,19 @@ Model settings
 	},
 	"wait": {
 		summary: "Wait for a request or any undelivered results.",
-		usage:   []string{"wait REQUEST_ID [--reply]", "wait --any"},
+		usage:   []string{"wait REQUEST_ID [--reply | --tool-groups]", "wait --any [--tool-groups]"},
 		description: `Wait for a shared-service request to finish and print its result as JSON.
+The default JSON includes summaries of steps and prior review rounds.
 Reading a finished result counts as delivery for its owning conversation.`,
 		options: `Result
   --reply        Print the reply alone for one request. Fails if the request
                  did not complete successfully with a reply. Off by default.
+  --tool-groups  Include full tool groups with output and complete review
+                 history in the JSON result.
   --any          Wait for any undelivered results owned by the current
                  recognized conversation. Print all available results as
                  one JSON object per line. By default, wait for a single ID.`,
-		examples: []string{"wait REQUEST_ID", "wait REQUEST_ID --reply", "wait --any"},
+		examples: []string{"wait REQUEST_ID --reply", "wait REQUEST_ID --tool-groups", "wait --any"},
 		guide:    coordinatingHelp,
 	},
 	"list": {
@@ -186,11 +189,15 @@ settings. Use these IDs for commands that address a worker.`,
 	},
 	"status": {
 		summary: "Check a request without waiting.",
-		usage:   []string{"status REQUEST_ID"},
+		usage:   []string{"status REQUEST_ID [--tool-groups]"},
 		description: `Read a shared-service request's current state and available results as JSON.
+The default JSON includes summaries of steps and prior review rounds.
 Use the request ID from its receipt. Reading a finished result counts as
 delivery for its owning conversation.`,
-		examples: []string{"status REQUEST_ID", "status REVIEWER_REQUEST_ID"},
+		options: `Output
+  --tool-groups  Include full tool groups with output and complete review
+                 history in the JSON result.`,
+		examples: []string{"status REQUEST_ID", "status REQUEST_ID --tool-groups"},
 		guide:    coordinatingHelp,
 	},
 	"changes": {

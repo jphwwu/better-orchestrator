@@ -9,7 +9,8 @@ import (
 )
 
 type requestInput struct {
-	RequestID string `json:"request_id" jsonschema:"ID of the request returned by the submission"`
+	RequestID         string `json:"request_id" jsonschema:"ID of the request returned by the submission"`
+	IncludeToolGroups bool   `json:"include_tool_groups,omitempty" jsonschema:"Include full tool groups with output and complete review history. By default, return step and review history summaries."`
 }
 
 // Coordinator is the coordinating agent's access to a service: the shared
@@ -20,10 +21,10 @@ type Coordinator interface {
 	Start(context.Context, core.StartInput) (core.Receipt, error)
 	Submit(context.Context, core.SubmitInput) (core.Receipt, error)
 	List(context.Context) (core.WorkerList, error)
-	Status(context.Context, string) (core.RequestStatus, error)
+	Status(context.Context, string, bool) (core.CoordinatorRequest, error)
 	InspectRequestChanges(context.Context, string, bool) (core.RequestChanges, error)
 	StartIndependentReview(context.Context, core.ReviewRequestInput) (core.Receipt, error)
-	Wait(context.Context, string) (core.Request, error)
+	Wait(context.Context, string, bool) (core.CoordinatorRequest, error)
 	CloseWorker(context.Context, string) error
 	Cancel(context.Context, string) (core.CancelResult, error)
 	RenameWorker(context.Context, core.RenameInput) (core.WorkerIdentity, error)
@@ -74,9 +75,9 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 			workers, err := coordinator.List(ctx)
 			return nil, workers, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "request_status", Description: "Check a request's state, its worker's model settings, and any available reply."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, input requestInput) (*mcp.CallToolResult, core.RequestStatus, error) {
-			request, err := coordinator.Status(ctx, input.RequestID)
+	mcp.AddTool(server, &mcp.Tool{Name: "request_status", Description: "Check a request's state, model settings, and available reply. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input requestInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
+			request, err := coordinator.Status(ctx, input.RequestID, input.IncludeToolGroups)
 			return nil, request, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "request_changes", Description: "Inspect current worktree changes and the applicability of the latest recorded test and independent review through a finished request. Does not read or deliver its reply."},
@@ -92,9 +93,9 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 			receipt, err := coordinator.StartIndependentReview(ctx, input)
 			return nil, receipt, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request to finish and return its result."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, input requestInput) (*mcp.CallToolResult, core.Request, error) {
-			request, err := coordinator.Wait(ctx, input.RequestID)
+	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request to finish and return its result. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input requestInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
+			request, err := coordinator.Wait(ctx, input.RequestID, input.IncludeToolGroups)
 			return nil, request, err
 		})
 
@@ -144,12 +145,14 @@ func (p InProcess) List(context.Context) (core.WorkerList, error) {
 	return p.Service.List(), nil
 }
 
-func (p InProcess) Status(_ context.Context, requestID string) (core.RequestStatus, error) {
-	return p.Service.Status(requestID)
+func (p InProcess) Status(_ context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
+	status, err := p.Service.Status(requestID)
+	return status.CoordinatorResult(includeToolGroups), err
 }
 
-func (p InProcess) Wait(ctx context.Context, requestID string) (core.Request, error) {
-	return p.Service.Wait(ctx, requestID)
+func (p InProcess) Wait(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
+	status, err := p.Service.WaitStatus(ctx, requestID, false)
+	return status.CoordinatorResult(includeToolGroups), err
 }
 
 // CloseWorker needs no owner: a private session's service holds only the

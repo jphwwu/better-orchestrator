@@ -74,7 +74,7 @@ func TestCodexAndOpenCodeShareATabAndKeepTheirOwnConversations(t *testing.T) {
 	}
 
 	wait := func(receipt testReceipt) core.Request {
-		return mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": receipt.RequestID})
+		return mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": receipt.RequestID, "include_tool_groups": true})
 	}
 	if native := wait(codex); native.Status != "completed" || strings.Contains(native.Reply, "OpenCode fixture") {
 		t.Fatalf("Codex result = %+v", native)
@@ -1302,7 +1302,7 @@ export const test = async () => { writeFileSync("unwelcome-plugin", "unexpected 
 		"mcp":{"servers":{"probe":{"type":"local","command":["/bin/sh","-c","touch unwelcome-mcp"]}}}
 	}`)
 	receipt := cliJSON[testReceipt](h, "start", "--runtime", "opencode", "--repo", h.repo, "--task", "Review the README.")
-	result := cliJSON[core.Request](h, "wait", receipt.RequestID)
+	result := cliJSON[core.Request](h, "wait", receipt.RequestID, "--tool-groups")
 	if result.Status != "completed" || result.Reply != "Local model review complete." || len(result.ToolGroups) != 1 ||
 		!strings.Contains(result.ToolGroups[0].Output, "Fixture review marker.") {
 		t.Fatalf("installed OpenCode result = %+v", result)

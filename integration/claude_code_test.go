@@ -169,7 +169,7 @@ func TestInstalledClaudeCodeReviewsWithAReadOnlyToolSurface(t *testing.T) {
 	writeClaudeTestFile(t, filepath.Join(h.repo, ".mcp.json"), `{"mcpServers":{"fixture":{"command":"/usr/bin/touch","args":["mcp-marker"]}}}`)
 
 	receipt := cliJSON[testReceipt](h, "start", "--runtime", "claude-code", "--repo", h.repo, "--task", "Read example.txt.")
-	result := cliJSON[core.Request](h, "wait", receipt.RequestID)
+	result := cliJSON[core.Request](h, "wait", receipt.RequestID, "--tool-groups")
 
 	if result.Status != "completed" || result.Reply != "Inspected example.txt." {
 		t.Fatalf("Claude Code result = %+v", result)

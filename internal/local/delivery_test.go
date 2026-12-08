@@ -116,7 +116,7 @@ func TestCoordinatorClientSendsOnlyTheCallingConversationOwner(t *testing.T) {
 				return response.Result(), nil
 			})
 
-			if _, err := client.Status(t.Context(), "request"); err != nil {
+			if _, err := client.Status(t.Context(), "request", false); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -159,7 +159,7 @@ func TestWaitAnyDeliversRecoveredCodexRequestOnlyToItsThread(t *testing.T) {
 	defer cancel()
 	t.Setenv(stateDirectoryEnv, state)
 	t.Setenv(autostartEnv, "1")
-	wait := func(claude, codex string) ([]core.Request, error) {
+	wait := func(claude, codex string) ([]core.CoordinatorRequest, error) {
 		t.Helper()
 		t.Setenv("CLAUDE_CODE_SESSION_ID", claude)
 		t.Setenv("CODEX_THREAD_ID", codex)
@@ -173,7 +173,7 @@ func TestWaitAnyDeliversRecoveredCodexRequestOnlyToItsThread(t *testing.T) {
 			handler.ServeHTTP(response, request)
 			return response.Result(), nil
 		})
-		return client.WaitAny(ctx)
+		return client.WaitAny(ctx, false)
 	}
 
 	if _, err := wait(rawID, ""); err == nil || !strings.Contains(err.Error(), "owns no workers") {
