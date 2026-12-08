@@ -1,5 +1,7 @@
 package tui
 
+import "slices"
+
 // footerKeyLimit is how many keys the main screen's footer shows next to "?".
 const footerKeyLimit = 4
 
@@ -30,8 +32,19 @@ func (m model) prefsButton() button {
 // at the right edge. Every other key still works; the key help lists them.
 func (m model) mainFooterButtons() []button {
 	candidates := m.footerCandidates()
-	if len(candidates) > footerKeyLimit {
-		candidates = candidates[:footerKeyLimit]
+	limit := footerKeyLimit
+	if m.mouseFree {
+		// The reminder takes the place of the least useful key.
+		limit--
+	}
+	if len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	if m.mouseFree {
+		// Behind the first two keys (review or retry, cancel), ahead of the
+		// rest, so that a narrow footer drops the less useful keys first.
+		at := min(2, len(candidates))
+		candidates = slices.Insert(candidates, at, m.mouseFreeButton())
 	}
 
 	return append(candidates, m.helpButton())
@@ -81,6 +94,10 @@ func (m model) footerCandidates() []button {
 	// F1 stays in the key help.
 	if _, _, failed := m.selectedFailedWorker(); failed {
 		buttons = append(buttons, m.closeWorkerButton())
+	}
+
+	if m.hasReply(worker) {
+		buttons = append(buttons, button{key: m.keys.ctrl("W"), label: "copy reply", action: "copy-reply", compact: m.isNarrow()})
 	}
 
 	return append(buttons,
