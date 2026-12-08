@@ -315,6 +315,9 @@ func TestStartResolvesWorkerProfileReview(t *testing.T) {
 		{name: "disabled", noReview: true},
 		{name: "panel and verification", override: ReviewerOptions{Reviewers: []ReviewerSpec{{Runtime: RuntimeClaudeCode, Focus: "tests"}}, VerifyFindings: profilePointer(false)},
 			want: ReviewerOptions{Reviewers: []ReviewerSpec{{Runtime: RuntimeClaudeCode, Focus: "tests"}}, CorrectionRounds: 100}},
+		{name: "reviewer effort", override: ReviewerOptions{Effort: "low"},
+			want: ReviewerOptions{Reviewers: []ReviewerSpec{{Runtime: RuntimeCodex, Effort: "low"}}, CorrectionRounds: 100,
+				VerifyFindings: profile.Reviewer.VerifyFindings, Verifier: profile.Reviewer.Verifier}},
 		{name: "verifier", override: ReviewerOptions{Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "other"}},
 			want: ReviewerOptions{Reviewers: profile.Reviewer.Reviewers, CorrectionRounds: 100, VerifyFindings: profile.Reviewer.VerifyFindings,
 				Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "other"}}},
@@ -401,11 +404,12 @@ func TestWorkerProfileReviewsApplyToOneFollowUpOrStandaloneReview(t *testing.T) 
 	followUp, err := service.Submit(input, Coordinator)
 	if err != nil || followUp.Reviewer == nil || !reflect.DeepEqual(*followUp.Reviewer, profile.Reviewer) ||
 		followUp.Correction == nil || followUp.Correction.Limit != 100 ||
-		!slices.Equal(followUp.IgnoredProfileFields, []string{"runtime", "role", "kind"}) {
+		!slices.Equal(followUp.IgnoredProfileFields, []string{"runtime", "role", "kind", "effort"}) {
 		t.Fatalf("profile follow-up = %+v, %v", followUp, err)
 	}
 	turn := fixture.turn(fixture.writer)
-	if turn.Requested.Model != *input.Model || turn.Requested.Effort != profile.Effort {
+	// The OpenCode profile's effort does not reach a Codex worker.
+	if turn.Requested.Model != *input.Model || turn.Requested.Effort != "" {
 		t.Fatalf("follow-up model settings = %+v", turn.Requested)
 	}
 	fixture.edit("43")
@@ -427,6 +431,47 @@ func TestWorkerProfileReviewsApplyToOneFollowUpOrStandaloneReview(t *testing.T) 
 	restored := newProfileTestService(t, t.Context(), dir)
 	if replay, err := restored.Submit(input, Coordinator); err != nil || !reflect.DeepEqual(replay, followUp) {
 		t.Fatalf("replayed follow-up = %+v, %v, want %+v", replay, err, followUp)
+	}
+}
+
+func TestProfileModelSettingsApplyOnlyToTheirRuntime(t *testing.T) {
+	codexWorker := Worker{Runtime: RuntimeCodex, Role: writing}
+	for _, tt := range []struct {
+		name    string
+		profile WorkerProfile
+		worker  Worker
+		apply   bool
+		ignored []string
+	}{
+		{name: "codex profile", profile: WorkerProfile{Runtime: RuntimeCodex, Model: "gpt", Effort: "high"}, worker: codexWorker, apply: true},
+		{name: "default runtime", profile: WorkerProfile{Model: "gpt"}, worker: codexWorker, apply: true},
+		{name: "other runtime", profile: WorkerProfile{Runtime: RuntimeOpenCode, Model: "local/test", Effort: "high"}, worker: codexWorker,
+			ignored: []string{"runtime", "model", "effort"}},
+		{name: "worker without model changes", profile: WorkerProfile{Runtime: RuntimeClaudeCode, Effort: "high"},
+			worker: Worker{Runtime: RuntimeClaudeCode, Role: writing}, ignored: []string{"effort"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.profile.modelSettingsApplyTo(tt.worker); got != tt.apply {
+				t.Fatalf("modelSettingsApplyTo = %v, want %v", got, tt.apply)
+			}
+			if got := tt.profile.ignoredFollowUpFields(tt.worker); !slices.Equal(got, tt.ignored) {
+				t.Fatalf("ignored = %v, want %v", got, tt.ignored)
+			}
+		})
+	}
+}
+
+func TestStandaloneReviewNamesAProfileWithoutReview(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	service := newProfileTestService(t, ctx, t.TempDir())
+	t.Cleanup(func() { stop(); service.WaitForShutdown() })
+
+	if _, err := service.SaveWorkerProfile(WorkerProfileInput{Name: "plain", Role: profilePointer(writing)}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := service.StartIndependentReview(t.Context(), ReviewRequestInput{Profile: "plain", RequestID: "request_missing"})
+	if err == nil || !strings.Contains(err.Error(), `worker profile "plain" has no review settings`) {
+		t.Fatalf("error = %v", err)
 	}
 }
 

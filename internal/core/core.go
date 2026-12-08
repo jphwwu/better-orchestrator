@@ -572,8 +572,11 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	// accept the worker's own values, which change nothing.
 	applied := codex.ModelSettings{}
 	if run.worker.Runtime.orDefault() == RuntimeCodex {
-		applied.Model = cmp.Or(change.Model, profile.Model)
-		applied.Effort = cmp.Or(change.Effort, profile.Effort)
+		applied = change
+		if profile.modelSettingsApplyTo(run.worker) {
+			applied.Model = cmp.Or(change.Model, profile.Model)
+			applied.Effort = cmp.Or(change.Effort, profile.Effort)
+		}
 	} else {
 		if !sameModelSettings(change, run.worker.ModelSettings) {
 			return Receipt{}, fmt.Errorf("model changes on follow-up requests are unavailable for %s", run.worker.Runtime.Label())

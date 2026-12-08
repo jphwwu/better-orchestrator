@@ -22,6 +22,9 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 		if err != nil {
 			return Receipt{}, err
 		}
+		if !input.Reviewer.hasReviewerSettings() && !profile.Reviewer.hasReviewerSettings() {
+			return Receipt{}, fmt.Errorf("worker profile %q has no review settings: save a reviewer in it or pass reviewer options", input.Profile)
+		}
 		input.Reviewer = input.Reviewer.withDefaults(profile.Reviewer)
 	}
 	if !input.Reviewer.requested() {

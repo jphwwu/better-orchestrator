@@ -137,9 +137,10 @@ wait for the reply.`,
   --worker WORKER_ID
                      Required. Use the full worker ID from a receipt or list.
   --task TEXT        Required nonblank task or follow-up.
-  --profile NAME     Apply saved review settings to this request and use
-                     saved model and effort as Codex defaults. The receipt
-                     lists any mismatched runtime, role, or kind as ignored.
+  --profile NAME     Apply saved review settings to this request. A Codex
+                     profile also supplies model and effort defaults to a
+                     Codex worker. The receipt lists mismatched runtime,
+                     role, kind and unused model settings as ignored.
                      Each follow-up selects its own review settings.
   --submission-id ID
                      Optional unique ID. Retry the same submission with this
@@ -358,7 +359,9 @@ const reviewOptions = `Independent review options
                      medium, high, xhigh, max, or ultra when the model supports
                      it. OpenCode uses model-supported levels. Defaults to
                      the runtime's setting. Claude Code uses its configured
-                     model and effort.
+                     model and effort. Without --reviewer-runtime, model and
+                     effort change only that field of a profile's single
+                     reviewer.
   --verify-findings  Ask a separate verifier to try to refute each finding
                      against the same snapshot. Use --verify-findings=false
                      to disable saved verification. Only confirmed

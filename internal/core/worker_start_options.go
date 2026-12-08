@@ -82,7 +82,7 @@ func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStart
 
 func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) {
 	if options.NoReview && (options.Reviewer.requested() || options.Reviewer.VerifyFindings != nil) {
-		return WorkerStartPreview{}, fmt.Errorf("cannot combine no_review with reviewer options")
+		return WorkerStartPreview{}, errNoReviewWithReviewer
 	}
 
 	role := options.Role

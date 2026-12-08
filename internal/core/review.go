@@ -87,10 +87,20 @@ func (options ReviewerOptions) hasReviewerSettings() bool {
 	return options.Reviewers != nil || options.Runtime != "" || options.Model != "" || options.Effort != ""
 }
 
+var errNoReviewWithReviewer = errors.New("cannot combine no_review with reviewer options")
+
 func (options ReviewerOptions) withDefaults(defaults ReviewerOptions) ReviewerOptions {
-	if !options.hasReviewerSettings() {
+	switch panel := defaults.panel(); {
+	case !options.hasReviewerSettings():
 		options.Reviewers = defaults.Reviewers
 		options.Runtime, options.Model, options.Effort = defaults.Runtime, defaults.Model, defaults.Effort
+	case options.Reviewers == nil && options.Runtime == "" && defaults.hasReviewerSettings() && len(panel) == 1:
+		// A model or effort alone overrides that field of the one saved reviewer.
+		member := panel[0]
+		member.Model = cmp.Or(options.Model, member.Model)
+		member.Effort = cmp.Or(options.Effort, member.Effort)
+		options.Reviewers = []ReviewerSpec{member}
+		options.Model, options.Effort = "", ""
 	}
 	if options.CorrectionRounds == 0 {
 		options.CorrectionRounds = defaults.CorrectionRounds

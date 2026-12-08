@@ -49,6 +49,14 @@ type WorkerProfileList struct {
 	Profiles []WorkerProfile `json:"profiles"`
 }
 
+// modelSettingsApplyTo reports whether a follow-up takes the profile's model
+// and effort: only Codex changes them, and only a profile for the worker's
+// runtime names a model that runtime knows.
+func (profile WorkerProfile) modelSettingsApplyTo(worker Worker) bool {
+	runtime := worker.Runtime.orDefault()
+	return runtime == RuntimeCodex && profile.Runtime.orDefault() == runtime
+}
+
 func (profile WorkerProfile) ignoredFollowUpFields(worker Worker) []string {
 	var ignored []string
 	if profile.Runtime != "" && profile.Runtime != worker.Runtime.orDefault() {
@@ -60,7 +68,7 @@ func (profile WorkerProfile) ignoredFollowUpFields(worker Worker) []string {
 	if profile.Kind != "" && profile.Kind != worker.Kind {
 		ignored = append(ignored, "kind")
 	}
-	if worker.Runtime.orDefault() != RuntimeCodex {
+	if !profile.modelSettingsApplyTo(worker) {
 		if profile.Model != "" {
 			ignored = append(ignored, "model")
 		}
@@ -281,7 +289,7 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 	profile.Reviewer = input.Reviewer.withDefaults(profile.Reviewer)
 	if input.NoReview {
 		if input.Reviewer.requested() || input.Reviewer.VerifyFindings != nil {
-			return WorkerProfile{}, errors.New("cannot combine no_review with reviewer options")
+			return WorkerProfile{}, errNoReviewWithReviewer
 		}
 		profile.Reviewer = ReviewerOptions{}
 	}
