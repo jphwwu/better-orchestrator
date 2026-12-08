@@ -84,8 +84,12 @@ func (m model) workerDetailLines(width int) []string {
 		}
 
 		lines = append(lines, statusLines(billing, width, s.muted)...)
-		for _, line := range accountQuotaLines(worker.AccountQuota, time.Now()) {
-			lines = append(lines, statusLines(line, width, s.muted)...)
+		// A Copilot worker without a quota shows nothing: the query failed or
+		// the plan reports no credits.
+		if worker.AccountQuota != nil || worker.BillingMode != opencode.BillingCopilot {
+			for _, line := range accountQuotaLines(worker.AccountQuota, time.Now()) {
+				lines = append(lines, statusLines(line, width, s.muted)...)
+			}
 		}
 	}
 
@@ -123,7 +127,7 @@ func (m model) workerDetailLines(width int) []string {
 }
 
 func accountQuotaLines(quota *core.AccountQuota, now time.Time) []string {
-	if quota == nil || len(quota.Windows) == 0 {
+	if quota == nil || len(quota.Windows) == 0 && !quota.Unlimited {
 		return []string{"Quota unavailable"}
 	}
 
@@ -132,16 +136,29 @@ func accountQuotaLines(quota *core.AccountQuota, now time.Time) []string {
 		age := max(0, int64(now.Sub(quota.ReportedAt)/time.Minute))
 		lines = append(lines, "Quota stale · "+minutesLabel(age)+" old")
 	}
+	if quota.Unlimited {
+		lines = append(lines, "Quota unlimited")
+	}
 
 	for _, window := range quota.Windows {
-		reset := window.ResetsAt.In(now.Location())
-		resetLabel := reset.Format("15:04")
-		if reset.Year() != now.Year() || reset.YearDay() != now.YearDay() {
-			resetLabel = reset.Format("Jan 2 15:04")
+		// A Copilot allowance has no duration: it renews on a date.
+		label := "Quota "
+		if window.DurationMinutes > 0 {
+			label += minutesLabel(window.DurationMinutes) + " "
 		}
 
-		remaining := strconv.FormatFloat(window.Remaining, 'f', -1, 64)
-		lines = append(lines, "Quota "+minutesLabel(window.DurationMinutes)+" "+remaining+"% left · reset "+resetLabel)
+		label += strconv.FormatFloat(window.Remaining, 'f', -1, 64) + "% left"
+		if !window.ResetsAt.IsZero() {
+			reset := window.ResetsAt.In(now.Location())
+			resetLabel := reset.Format("15:04")
+			if reset.Year() != now.Year() || reset.YearDay() != now.YearDay() {
+				resetLabel = reset.Format("Jan 2 15:04")
+			}
+
+			label += " · reset " + resetLabel
+		}
+
+		lines = append(lines, label)
 	}
 
 	return lines

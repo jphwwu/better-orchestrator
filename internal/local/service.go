@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"golang.org/x/sys/unix"
 )
@@ -161,6 +162,9 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 	service.SetTrustedCommandsFile(filepath.Join(stateRoot, "trusted-commands.json"))
 	service.SetWorkerProfilesDirectory(stateRoot)
 	service.SetSilenceThreshold(silenceThreshold())
+	service.SetCopilotQuotaSource(func(ctx context.Context) (copilotquota.Quota, error) {
+		return copilotquota.Fetch(ctx, copilotquota.Binary())
+	})
 	service.StartFinishedWorkerMonitor(finishedWorkerDelay)
 	label := sanitizeLabel(sessionLabel)
 	if label == "" {

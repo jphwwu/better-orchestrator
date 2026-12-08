@@ -214,3 +214,37 @@ func TestWorkerStatusShowsCopilotBillingPath(t *testing.T) {
 		t.Fatalf("copilot billing path missing or quota invented:\n%s", text)
 	}
 }
+
+func TestWorkerStatusShowsCopilotCreditsQuota(t *testing.T) {
+	reset := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, test := range map[string]struct {
+		quota *core.AccountQuota
+		want  string
+	}{
+		"remaining": {&core.AccountQuota{Status: "available", ReportedAt: time.Now(),
+			Windows: []core.QuotaWindow{{Remaining: 62, ResetsAt: reset}}}, "Quota 62% left · reset " + reset.In(time.Local).Format("Jan 2 15:04")},
+		"unlimited": {&core.AccountQuota{Status: "available", ReportedAt: time.Now(), Unlimited: true}, "Quota unlimited"},
+	} {
+		m := testModel(60, 24)
+		copilot := &m.data.Workers[0]
+		copilot.Runtime, copilot.Provider, copilot.EffectiveModel = core.RuntimeOpenCode, "github-copilot", "gpt-5"
+		copilot.BillingMode, copilot.AccountQuota = "copilot_ai_credits", test.quota
+
+		text := strings.Join(screen(shortcut(m, tea.KeyCtrlE)), "\n")
+		if !strings.Contains(text, "Billing Copilot AI credits") || !strings.Contains(text, test.want) {
+			t.Errorf("%s: worker details lack %q:\n%s", name, test.want, text)
+		}
+	}
+}
+
+func TestWorkerStatusShowsNoQuotaLineForACopilotWorkerWithoutOne(t *testing.T) {
+	m := testModel(60, 24)
+	copilot := &m.data.Workers[0]
+	copilot.Runtime, copilot.Provider, copilot.EffectiveModel = core.RuntimeOpenCode, "github-copilot", "gpt-5"
+	copilot.BillingMode, copilot.AccountQuota = "copilot_ai_credits", nil
+
+	text := strings.Join(screen(shortcut(m, tea.KeyCtrlE)), "\n")
+	if !strings.Contains(text, "Billing Copilot AI credits") || strings.Contains(text, "Quota") {
+		t.Fatalf("a Copilot worker without a quota shows a quota line:\n%s", text)
+	}
+}
