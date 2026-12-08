@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,7 +91,7 @@ func longStatusRequest() core.Request {
 			Reviewers: []core.ReviewerResult{{Runtime: core.RuntimeCodex, Status: "findings", Findings: findings}},
 		}
 	}
-	current := review("Preserve the complete current finding.")
+	current := review(strings.Repeat("x", 11_000))
 	request.Review = &current
 	for range 10 {
 		request.ReviewHistory = append(request.ReviewHistory, review(strings.Repeat("Archived finding. ", 1_000)))
@@ -133,7 +134,11 @@ func assertStatusFields(t *testing.T, request core.Request, compact, full map[st
 	assertStatusField(t, compact["effort"], "high")
 	assertStatusField(t, compact["revision"], request.Revision)
 	assertStatusField(t, compact["finished_revision"], request.FinishedRevision)
-	assertStatusField(t, compact["review"], request.Review)
+	compactReview := *request.Review
+	compactReview.Reviewers = slices.Clone(request.Review.Reviewers)
+	compactReview.Reviewers[0].Findings = nil
+	assertStatusField(t, compact["review"], compactReview)
+	assertStatusField(t, full["review"], request.Review)
 	assertStatusField(t, compact["correction"], request.Correction)
 	assertStatusField(t, compact["step_summary"], map[string]any{
 		"steps": 2, "duration_ms": 3_000, "failed_steps": 1,

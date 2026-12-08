@@ -1,10 +1,47 @@
 package core
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
+
+func TestCoordinatorResultSerializesCurrentFindingsOnceByDefault(t *testing.T) {
+	findings := []ReviewFinding{{
+		ID: "finding-1", ReviewerRequestID: "reviewer-request", File: "main.go", Line: 5,
+		Message: strings.Repeat("x", 11_000), Verification: "confirmed",
+	}}
+	status := RequestStatus{Request: Request{
+		Review: &Review{
+			Status: "findings", Findings: findings,
+			Reviewers: []ReviewerResult{{RequestID: "reviewer-request", Status: "findings", Findings: findings}},
+		},
+		ReviewHistory: []Review{{Status: "clean"}},
+	}}
+
+	compact := status.CoordinatorResult(false)
+	data, err := json.Marshal(compact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) >= 20_000 || compact.DetailsOmitted || len(compact.ReviewHistory) != 1 {
+		t.Fatalf("compact metadata is %d bytes, details_omitted = %t, %d prior reviews", len(data), compact.DetailsOmitted, len(compact.ReviewHistory))
+	}
+	if !slices.Equal(compact.Review.Findings, findings) {
+		t.Fatal("compact result changed the current review findings")
+	}
+	reviewer := compact.Review.Reviewers[0]
+	if reviewer.RequestID != "reviewer-request" || reviewer.Status != "findings" || len(reviewer.Findings) != 0 {
+		t.Fatal("compact result lost reviewer metadata or repeated the findings")
+	}
+
+	full := status.CoordinatorResult(true)
+	if !slices.Equal(full.Review.Reviewers[0].Findings, findings) {
+		t.Fatal("detailed result lost the per-reviewer findings")
+	}
+}
 
 func TestCoordinatorResultShortensOversizedErrorBeforeDroppingReviewHistory(t *testing.T) {
 	message := "Worker startup failed.\n" + strings.Repeat("<&\x00é😀", 5_000)

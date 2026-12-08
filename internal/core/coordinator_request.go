@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"time"
 )
@@ -95,10 +96,25 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 	if includeToolGroups {
 		result.ToolGroups = r.ToolGroups
 	} else {
+		result.Review = r.Review.withoutReviewerFindings()
 		result.limitDetails()
 	}
 
 	return result
+}
+
+func (r *Review) withoutReviewerFindings() *Review {
+	if r == nil || len(r.Reviewers) == 0 {
+		return r
+	}
+
+	review := *r
+	review.Reviewers = slices.Clone(r.Reviewers)
+	for i := range review.Reviewers {
+		review.Reviewers[i].Findings = nil
+	}
+
+	return &review
 }
 
 func (r Request) stepSummary() StepSummary {
