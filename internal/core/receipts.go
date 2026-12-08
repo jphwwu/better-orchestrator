@@ -20,6 +20,7 @@ type submission struct {
 	Profile      string  `json:"profile,omitempty"`
 	Runtime      Runtime `json:"runtime,omitempty"`
 	AskApprovals bool    `json:"ask_approvals,omitempty"`
+	Base         string  `json:"base,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 

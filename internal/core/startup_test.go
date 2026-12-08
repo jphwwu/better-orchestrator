@@ -133,7 +133,7 @@ func TestStartRejectsAnUnrecordableReceipt(t *testing.T) {
 
 func TestFailedStartReleasesItsSourceWorktree(t *testing.T) {
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{err: errors.New("startup fixture rejected the model")})
-	tree, err := service.createWorktree(t.Context(), initStartupTestRepository(t), "source-worker")
+	tree, err := service.createWorktree(t.Context(), initStartupTestRepository(t), "source-worker", worktreeBase{})
 	if err != nil {
 		t.Fatal(err)
 	}
