@@ -1,0 +1,357 @@
+package doctor
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+type fixture struct {
+	t    *testing.T
+	home string
+	env  Environment
+	// binaries maps a program name to its path; a missing name is not installed.
+	binaries map[string]string
+	process  *Process
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(home, "bin", "better-orchestrator")
+	writeFile(t, bin, "build-a", 0o755)
+
+	f := &fixture{t: t, home: home, binaries: map[string]string{}}
+	f.env = Environment{
+		Executable: bin, Version: "test", Home: home, StateDir: filepath.Join(home, "state"), WorkDir: filepath.Join(home, "project"),
+		Getenv: func(string) string { return "" },
+		LookPath: func(name string) (string, error) {
+			if path, ok := f.binaries[name]; ok {
+				return path, nil
+			}
+			return "", errors.New("not found")
+		},
+		Run: func(_ context.Context, _ []string, name string, args ...string) (string, error) {
+			switch strings.Join(args, " ") {
+			case "--version":
+				return "1.2.3\n", nil
+			case "auth status --json":
+				return `{"loggedIn": true}`, nil
+			}
+			return "", nil
+		},
+		Process: func(int) (Process, error) {
+			if f.process == nil {
+				return Process{}, errors.New("no such process")
+			}
+			return *f.process, nil
+		},
+	}
+	if err := os.MkdirAll(f.env.WorkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	return f
+}
+
+func writeFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) claudeConfig(command string, args ...string) {
+	f.t.Helper()
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = strconv.Quote(arg)
+	}
+	writeFile(f.t, filepath.Join(f.home, ".claude.json"), `{"mcpServers":{"better-orchestrator":{"type":"stdio","command":`+
+		strconv.Quote(command)+`,"args":[`+strings.Join(quoted, ",")+`]}}}`, 0o600)
+}
+
+func (f *fixture) check(report Report, id string) Check {
+	f.t.Helper()
+	for _, check := range report.Checks {
+		if check.ID == id {
+			return check
+		}
+	}
+	f.t.Fatalf("no check %q in %+v", id, report.Checks)
+
+	return Check{}
+}
+
+func TestRegistrationPointingToAMissingPathFailsWithTheFix(t *testing.T) {
+	f := newFixture(t)
+	missing := filepath.Join(f.home, "go", "bin", "bin", "better-orchestrator")
+	f.claudeConfig(missing, "mcp", "--shared")
+
+	report := Run(context.Background(), f.env)
+	check := f.check(report, "claude-code-mcp")
+
+	if report.OK || check.Status != Fail {
+		t.Fatalf("report.OK = %v, check = %+v, want a failure", report.OK, check)
+	}
+	if !strings.Contains(check.Summary, "does not exist") || !strings.Contains(check.Summary, missing) {
+		t.Errorf("summary = %q, want the missing path named", check.Summary)
+	}
+	want := "claude mcp remove --scope user better-orchestrator && claude mcp add --scope user better-orchestrator -- " +
+		f.env.Executable + " mcp --shared"
+	if check.Fix != want {
+		t.Errorf("fix = %q, want %q", check.Fix, want)
+	}
+}
+
+func TestRegistrationOfThisBinaryPasses(t *testing.T) {
+	f := newFixture(t)
+	f.binaries["codex"] = "/usr/bin/codex"
+	f.claudeConfig(f.env.Executable, "mcp", "--shared")
+
+	report := Run(context.Background(), f.env)
+
+	if check := f.check(report, "claude-code-mcp"); check.Status != OK {
+		t.Errorf("claude registration = %+v, want ok", check)
+	}
+	if check := f.check(report, "codex-mcp"); check.Status != Note {
+		t.Errorf("unregistered codex = %+v, want a note while Claude Code is registered", check)
+	}
+	if !report.OK {
+		t.Errorf("report = %+v, want ok", report)
+	}
+}
+
+func TestRegistrationWithoutSharedOrOfAnotherBinaryFails(t *testing.T) {
+	f := newFixture(t)
+	other := filepath.Join(f.home, "other", "better-orchestrator")
+	writeFile(t, other, "build-b", 0o755)
+
+	f.claudeConfig(f.env.Executable, "mcp")
+	if check := f.check(Run(context.Background(), f.env), "claude-code-mcp"); check.Status != Fail || !strings.Contains(check.Summary, "--shared") {
+		t.Errorf("registration without --shared = %+v", check)
+	}
+
+	f.claudeConfig(other, "mcp", "--shared")
+	if check := f.check(Run(context.Background(), f.env), "claude-code-mcp"); check.Status != Fail || !strings.Contains(check.Summary, "not this binary") {
+		t.Errorf("registration of another binary = %+v", check)
+	}
+}
+
+func TestNoRegistrationAnywhereFailsAndNamesTheAddCommands(t *testing.T) {
+	f := newFixture(t)
+
+	report := Run(context.Background(), f.env)
+
+	for id, prefix := range map[string]string{"claude-code-mcp": "claude mcp add --scope user", "codex-mcp": "codex mcp add"} {
+		check := f.check(report, id)
+		if check.Status != Fail || !strings.HasPrefix(check.Fix, prefix) {
+			t.Errorf("%s = %+v, want a failure with %q", id, check, prefix)
+		}
+	}
+}
+
+func TestCodexAndProjectRegistrationsAreRead(t *testing.T) {
+	f := newFixture(t)
+	missing := filepath.Join(f.home, "gone")
+	writeFile(t, filepath.Join(f.home, ".codex", "config.toml"), `model = "x"
+
+[mcp_servers.better-orchestrator]
+command = "`+f.env.Executable+`"
+args = [
+  "mcp",
+  "--shared",
+]
+
+[mcp_servers.other]
+command = "other"
+`, 0o600)
+	writeFile(t, filepath.Join(f.env.WorkDir, ".mcp.json"),
+		`{"mcpServers":{"better-orchestrator":{"command":"`+missing+`","args":["mcp","--shared"]}}}`, 0o600)
+
+	report := Run(context.Background(), f.env)
+
+	var codex, project *Check
+	for i, check := range report.Checks {
+		switch {
+		case check.ID == "codex-mcp":
+			codex = &report.Checks[i]
+		case strings.Contains(check.Summary, ".mcp.json"):
+			project = &report.Checks[i]
+		}
+	}
+	if codex == nil || codex.Status != OK {
+		t.Errorf("codex = %+v, want ok", codex)
+	}
+	if project == nil || project.Status != Fail || !strings.Contains(project.Fix, "--scope project") {
+		t.Errorf("project registration = %+v, want a failure with a project-scope fix", project)
+	}
+}
+
+func TestServiceOnAnotherBuildFailsWithTheUpdateCommand(t *testing.T) {
+	f := newFixture(t)
+	other := filepath.Join(f.home, "old", "better-orchestrator")
+	writeFile(t, other, "build-old", 0o755)
+	writeFile(t, filepath.Join(f.env.StateDir, "service.pid"), "4242\n", 0o600)
+	f.process = &Process{Executable: other, Args: other + " serve", Started: time.Now()}
+
+	check := f.check(Run(context.Background(), f.env), "service")
+
+	if check.Status != Fail || !strings.Contains(check.Summary, "another build") {
+		t.Fatalf("service = %+v, want another build", check)
+	}
+	if !strings.Contains(check.Fix, "kill 4242") || !strings.Contains(check.Fix, "scripts/update-service.sh") {
+		t.Errorf("fix = %q, want the restart and update commands", check.Fix)
+	}
+}
+
+func TestServiceStartedBeforeTheBinaryChangedRunsAnOlderBuild(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.env.StateDir, "service.pid"), "4242\n", 0o600)
+	f.process = &Process{Executable: f.env.Executable, Args: f.env.Executable + " serve", Started: time.Now().Add(-time.Hour)}
+	if err := os.Chtimes(f.env.Executable, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	if check := f.check(Run(context.Background(), f.env), "service"); check.Status != Fail || !strings.Contains(check.Summary, "older build") {
+		t.Errorf("service = %+v, want an older build", check)
+	}
+
+	f.process.Started = time.Now().Add(time.Hour)
+	if check := f.check(Run(context.Background(), f.env), "service"); check.Status != OK || !strings.Contains(check.Summary, "this build") {
+		t.Errorf("service = %+v, want this build", check)
+	}
+}
+
+func TestServiceNotRunningIsFine(t *testing.T) {
+	f := newFixture(t)
+
+	if check := f.check(Run(context.Background(), f.env), "service"); check.Status != OK || !strings.Contains(check.Summary, "not running") {
+		t.Errorf("no pid file = %+v", check)
+	}
+
+	writeFile(t, filepath.Join(f.env.StateDir, "service.pid"), "4242\n", 0o600)
+	if check := f.check(Run(context.Background(), f.env), "service"); check.Status != OK || !strings.Contains(check.Summary, "stale") {
+		t.Errorf("dead pid = %+v", check)
+	}
+}
+
+func TestMissingOptionalRuntimeIsANoteNotAFailure(t *testing.T) {
+	f := newFixture(t)
+	f.binaries["claude"] = "/usr/bin/claude"
+	f.claudeConfig(f.env.Executable, "mcp", "--shared")
+
+	report := Run(context.Background(), f.env)
+
+	if !report.OK {
+		t.Errorf("report = %+v, want ok with Codex and OpenCode missing", report)
+	}
+	if check := f.check(report, "claude-code"); check.Status != OK || !strings.Contains(check.Summary, "1.2.3") {
+		t.Errorf("claude = %+v", check)
+	}
+	for _, id := range []string{"codex", "opencode"} {
+		if check := f.check(report, id); check.Status != Note || !strings.Contains(check.Summary, "not found") {
+			t.Errorf("%s = %+v, want a note", id, check)
+		}
+	}
+}
+
+func TestNoInstalledRuntimeAndASignedOutRuntimeFail(t *testing.T) {
+	f := newFixture(t)
+	f.claudeConfig(f.env.Executable, "mcp", "--shared")
+
+	report := Run(context.Background(), f.env)
+	if report.OK || f.check(report, "runtimes").Status != Fail {
+		t.Errorf("report = %+v, want a failure without any runtime", report)
+	}
+
+	f.binaries["claude"] = "/usr/bin/claude"
+	f.env.Run = func(context.Context, []string, string, ...string) (string, error) {
+		return `{"loggedIn": false}`, errors.New("exit 1")
+	}
+	check := f.check(Run(context.Background(), f.env), "claude-code")
+	if check.Status != Fail || check.Fix != "claude auth login" {
+		t.Errorf("signed-out claude = %+v", check)
+	}
+}
+
+func TestDoctorWritesNothing(t *testing.T) {
+	f := newFixture(t)
+	f.binaries["claude"] = "/usr/bin/claude"
+	f.claudeConfig(filepath.Join(f.home, "gone"), "mcp", "--shared")
+	writeFile(t, filepath.Join(f.home, ".codex", "config.toml"), "[mcp_servers.better-orchestrator]\ncommand = \"nope\"\n", 0o600)
+	writeFile(t, filepath.Join(f.env.StateDir, "service.pid"), "4242\n", 0o600)
+	f.process = &Process{Executable: f.env.Executable, Args: "x serve", Started: time.Now().Add(-time.Hour)}
+
+	before := snapshot(t, f.home)
+	Run(context.Background(), f.env)
+	after := snapshot(t, f.home)
+
+	if len(before) != len(after) {
+		t.Fatalf("files before %d, after %d", len(before), len(after))
+	}
+	for path, content := range before {
+		if after[path] != content {
+			t.Errorf("%s changed", path)
+		}
+	}
+}
+
+func snapshot(t *testing.T, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		content := ""
+		if entry.Type().IsRegular() {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			content = string(data)
+		}
+		files[path] = content + "|" + info.ModTime().String() + "|" + info.Mode().String()
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return files
+}
+
+func TestReportWriteMarksEveryStatus(t *testing.T) {
+	report := Report{Checks: []Check{
+		{Status: OK, Summary: "good"},
+		{Status: Fail, Summary: "bad", Fix: "do it"},
+		{Status: Note, Summary: "meh"},
+	}}
+	var out strings.Builder
+
+	report.Write(&out)
+
+	for _, want := range []string{"✓ good\n", "✗ bad\n    fix: do it\n", "· meh\n", "restart the client"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+}

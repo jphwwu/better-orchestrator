@@ -56,6 +56,7 @@ The [command-line interface (CLI)](../GLOSSARY.md#roles) uses the shared service
 | `cancel` | Cancel a worker's work. |
 | `close` | Archive an idle worker. |
 | `serve` | Run the shared service in the foreground. |
+| `doctor` | Check the setup and name the fix for each problem; changes nothing. |
 | `help` | Show usage. |
 
 ## Worker states

@@ -108,6 +108,17 @@ When a worker asks a question or needs an approval, Better Orchestrator sends on
 
 For an archived worker with a retained worktree, **F6 cleanup** opens the same review and confirmation as for a live worker. You can review saved worktrees after their coordinating session has ended. A worktree in use by another worker stays protected.
 
+### Check the setup with `doctor`
+
+`better-orchestrator doctor` checks the setup and names the fix for every problem. It never changes anything: it registers nothing, restarts nothing, starts no service and writes no file. Each line starts with ✓ (passes), ✗ (something needed is wrong, followed by `fix:` and the command that repairs it) or · (a note, such as an optional runtime that is not installed).
+
+- **Binary:** its own absolute path and build version.
+- **Shared service:** whether it runs, read from `service.pid` in the state directory and the process list, and whether it runs this build. A service that runs another binary, or that started before this binary changed on disk, is ✗; the fix is to stop it (`kill PID`, once `better-orchestrator ps` shows no busy worker) so the next command starts it on this build. A service that is not running is ✓: it starts on first use.
+- **MCP registrations:** Claude Code (user and local scope in `~/.claude.json`, or in `$CLAUDE_CONFIG_DIR/.claude.json`, and a `.mcp.json` in the current directory) and Codex (`[mcp_servers.better-orchestrator]` in `~/.codex/config.toml`, or in `$CODEX_HOME/config.toml`). The files are read; `claude mcp get` is not run. A registration is ✓ when its command exists, is this binary, and is called with `mcp --shared`. A command that does not exist, another binary, or a missing `--shared` is ✗ with the `remove` and `add` commands. A client without a registration is a note as long as the other has one; with none at all, both are ✗.
+- **Runtimes:** Codex (`BETTER_ORCHESTRATOR_CODEX` or `codex`), Claude Code (`BETTER_ORCHESTRATOR_CLAUDE` or `claude`) and OpenCode (`BETTER_ORCHESTRATOR_OPENCODE` or `opencode`): the path, the version and whether you are signed in, read with the runtime's own status command, which never prompts. A missing runtime is a note. An installed runtime that is not signed in is ✗ with its login command. If none is installed, that is ✗.
+
+The exit code is 0 when every needed check passes and 1 otherwise. `--json` prints `{"ok": …, "checks": [{"id", "status", "summary", "fix"}]}` with `status` one of `ok`, `fail` and `note`. A running client session does not pick up new MCP tools: restart the client after you change a registration.
+
 ### Use the CLI and the shared service
 
 Agents with shell access can use the CLI. CLI commands use the shared service and start it in the background on first use. Its log is `~/.better-orchestrator/service.log`. Set `BETTER_ORCHESTRATOR_NO_AUTOSTART=1` to disable this, and run `./bin/better-orchestrator serve` to start the shared service in the foreground instead. `better-orchestrator sessions` lists running sessions as JSON.

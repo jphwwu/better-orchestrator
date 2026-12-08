@@ -78,6 +78,9 @@ func requestWorkerOwner(r *http.Request) core.WorkerOwner {
 	}
 }
 
+// StateDirectory returns the shared service's state directory.
+func StateDirectory() (string, error) { return stateDirectory() }
+
 func stateDirectory() (string, error) {
 	if dir := os.Getenv(stateDirectoryEnv); dir != "" {
 		return filepath.Abs(dir)

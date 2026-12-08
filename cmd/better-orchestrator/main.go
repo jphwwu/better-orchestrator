@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,7 +25,9 @@ func main() {
 	defer stop()
 
 	if err := run(ctx, os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		if !errors.Is(err, errReported) {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(1)
 	}
 }
@@ -79,6 +82,10 @@ func run(ctx context.Context, args []string) error {
 		// ps reads the sessions' TUI sockets only, so it must not reach the
 		// coordinator client below, which starts the shared service.
 		return runPS(ctx, args, os.Stdout, time.Now)
+	case "doctor":
+		// doctor only reads, so it must not reach the coordinator client below,
+		// which starts the shared service.
+		return runDoctor(ctx, args, os.Stdout)
 	case "mcp":
 		return runMCP(ctx, args)
 	case "wait":
