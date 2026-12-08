@@ -168,16 +168,11 @@ func (m model) summaryLine(key toolGroupKey, request core.Request, focused bool,
 		}
 	}
 
-	if failed := countGroups(request.ToolGroups, "failed"); failed > 0 {
+	failed, denied := request.StepCounts()
+	if failed > 0 {
 		line += separator + s.failure.Render(fmt.Sprintf("%d failed", failed))
 	}
 
-	denied := 0
-	for _, approval := range request.Approvals {
-		if approval.State == "denied" {
-			denied++
-		}
-	}
 	if denied > 0 {
 		line += separator + s.failure.Render(fmt.Sprintf("%d denied", denied))
 	}
@@ -218,21 +213,11 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 			return approval.ItemID == group.ItemID && isGrantedCodexEscalation(worker.Runtime, approval)
 		}) {
 			group.Status = codexSandboxRerun
+			group.Outcome, group.OutcomeReason = "", ""
 		}
 
 		view.add(target, m.groupLines(worker.ID, group, width)...)
 	}
-}
-
-func countGroups(groups []core.ToolGroup, status string) int {
-	count := 0
-	for _, group := range groups {
-		if group.Status == status {
-			count++
-		}
-	}
-
-	return count
 }
 
 // requestDuration is how long a request ran, such as "52s" or "2m 10s". It is
@@ -284,7 +269,8 @@ func (m model) groupLines(workerID string, group core.ToolGroup, width int) []st
 	if group.Call != "" {
 		label += " " + oneLine(group.Call)
 	}
-	status := lipgloss.NewStyle().Foreground(s.statusColor(group.Status)).Render(statusGlyph(group.Status) + " " + clean(group.Status))
+	statusName := outcomeStatus(group)
+	status := lipgloss.NewStyle().Foreground(s.statusColor(statusName)).Render(statusGlyph(statusName) + " " + clean(outcomeLabel(group)))
 	labelWidth := max(1, width-2-lipgloss.Width(status)-1)
 	line := marker + s.text.Render(fit(ansi.Truncate(label, labelWidth, "…"), labelWidth)) + " " + status
 
@@ -311,14 +297,39 @@ func (m model) groupLines(workerID string, group core.ToolGroup, width int) []st
 		add(strings.TrimSuffix(clean(group.Output), "\n"), s.code)
 	}
 
-	result := "Result " + clean(group.Status)
+	result := "Result " + clean(outcomeLabel(group))
 	if group.ExitCode != nil {
 		result += fmt.Sprintf(" (exit %d)", *group.ExitCode)
 	}
-	add(result, lipgloss.NewStyle().Foreground(s.statusColor(group.Status)))
+	if group.OutcomeReason != "" {
+		result += ": " + clean(group.OutcomeReason)
+	}
+	add(result, lipgloss.NewStyle().Foreground(s.statusColor(statusName)))
 	return lines
 }
 
 func appendWrapped(lines []string, text string, width int) []string {
 	return append(lines, strings.Split(ansi.Hardwrap(text, width, true), "\n")...)
+}
+
+// outcomeLabel is what a step shows as its state: the outcome of an exec
+// step, or the runtime's status for every other step.
+func outcomeLabel(group core.ToolGroup) string {
+	if group.Outcome == "" {
+		return group.Status
+	}
+
+	return group.Outcome.Label()
+}
+
+// outcomeStatus is the status whose color and glyph a step shows.
+func outcomeStatus(group core.ToolGroup) string {
+	switch group.Outcome {
+	case "":
+		return group.Status
+	case core.OutcomeRan:
+		return "completed"
+	default:
+		return "failed"
+	}
 }

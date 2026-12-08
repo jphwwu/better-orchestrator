@@ -72,6 +72,11 @@ func (item toolItem) update(turnID string, completed bool) (ToolUpdate, bool) {
 		update.Kind, detail = "tool", strings.Trim(strings.Join([]string{item.Namespace, item.Tool}, "/"), "/")
 		update.Call = joinCall(detail, string(item.Arguments))
 		update.Output = rawOutput(item.ContentItems)
+		var arguments struct{ Command string }
+		if item.Namespace == "" && item.Tool == worktreeGitToolName && json.Unmarshal(item.Arguments, &arguments) == nil {
+			// The broker runs a command for the worker; the history shows it as one.
+			update.Kind, detail, update.Call = "exec", arguments.Command, arguments.Command
+		}
 	case "collabAgentToolCall":
 		update.Kind, detail = "agent tool", item.Tool
 		update.Call = joinCall(detail, item.Prompt)
@@ -138,4 +143,47 @@ func sameInvocation(command, action string) bool {
 		return !strings.Contains(action, "'") && (args == "-c '"+action+"'" || args == "-lc '"+action+"'")
 	}
 	return false
+}
+
+// brokerRun is the result of a command Better Orchestrator ran itself.
+type brokerRun struct {
+	output   string
+	exitCode int
+}
+
+func (t *turnResult) recordBrokered(itemID, output string, exitCode int) {
+	if t == nil || itemID == "" {
+		return
+	}
+	if t.brokered == nil {
+		t.brokered = make(map[string]brokerRun)
+	}
+	t.brokered[itemID] = brokerRun{output: output, exitCode: exitCode}
+}
+
+func (t *turnResult) recordRefusal(itemID, reason string) {
+	if t == nil || itemID == "" {
+		return
+	}
+	if t.refused == nil {
+		t.refused = make(map[string]string)
+	}
+	t.refused[itemID] = reason
+}
+
+// applyOwnAnswer adds what Better Orchestrator did instead of Codex to the
+// update of an item: the reason for a command it refused, and the result of
+// a command it ran itself, which Codex reports as declined.
+func (t *turnResult) applyOwnAnswer(update *ToolUpdate) {
+	update.Refusal = t.refused[update.ItemID]
+	run, ok := t.brokered[update.ItemID]
+	if !ok || update.Status == "running" {
+		return
+	}
+
+	exitCode, output := run.exitCode, run.output
+	update.Status, update.ExitCode, update.Output = "completed", &exitCode, &output
+	if exitCode != 0 {
+		update.Status = "failed"
+	}
 }

@@ -136,6 +136,12 @@ func TestOpenCodeReportsPermissionsDeclinedWithoutAsking(t *testing.T) {
 		t.Run(sample.name, func(t *testing.T) {
 			f := newACPFixture(t)
 			f.turn.approvals = nil
+			var refusals []runtime.ToolUpdate
+			f.turn.tool = func(update runtime.ToolUpdate) {
+				if update.Refusal != "" {
+					refusals = append(refusals, update)
+				}
+			}
 			f.session.shellScope = shellScope(WorkerPolicy{Checkout: f.checkout}, os.Environ())
 			input := map[string]any{"command": sample.title, "workdir": f.checkout}
 			for key, value := range sample.input {
@@ -143,6 +149,9 @@ func TestOpenCodeReportsPermissionsDeclinedWithoutAsking(t *testing.T) {
 			}
 
 			f.ask(t, 1, sample.kind, sample.tool, sample.title, input)
+			if len(refusals) != 1 || refusals[0].ItemID != "call-1" || refusals[0].Refusal != runtime.ApprovalsDisabled {
+				t.Errorf("the request history is not told why the step was refused: %+v", refusals)
+			}
 
 			if decision := f.reply(t); !strings.Contains(decision, `"optionId":"reject"`) || len(f.operations) != 0 {
 				t.Fatalf("permission decision = %s, approvals = %+v", decision, f.operations)

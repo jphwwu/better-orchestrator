@@ -432,12 +432,17 @@ func (s *Session) StopBackgroundTerminals() error {
 }
 
 type turnResult struct {
-	context      context.Context
-	threadID     string
-	turnID       string
-	started      bool
-	approvals    *ApprovalObserver
-	questions    *QuestionObserver
+	context   context.Context
+	threadID  string
+	turnID    string
+	started   bool
+	approvals *ApprovalObserver
+	questions *QuestionObserver
+	// brokered are the results of commands Better Orchestrator ran in its
+	// broker, and refused the reasons it refused commands, by item ID. Codex
+	// shows both as declined escalations.
+	brokered     map[string]brokerRun
+	refused      map[string]string
 	status       string
 	reply        string
 	errorMessage string
@@ -550,6 +555,7 @@ func (t *turnResult) observe(event message, observeTool func(ToolUpdate), observ
 		}
 
 		if update, ok := params.Item.update(turnID, completed); ok {
+			t.applyOwnAnswer(&update)
 			observeTool(update)
 		}
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":

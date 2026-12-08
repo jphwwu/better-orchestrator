@@ -99,6 +99,7 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 				}
 			}
 			turn.addToolReport(fmt.Sprintf("%s\nTool: %q\nOperation: %q", runtime.ApprovalsDisabled, tool.Name, target))
+			turn.refuse(tool.ID, runtime.ApprovalsDisabled)
 		}
 		return answer(deny)
 	}
@@ -142,12 +143,14 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 			})
 			return nil
 		case sandbox.Commit:
-			report := sandbox.RunGitReport(ctx, input.Command, s.shellScope.Checkout, s.git)
-			turn.addToolReport(report)
+			report, result := sandbox.RunGitWithResult(ctx, input.Command, s.shellScope.Checkout, s.git)
+			turn.addHostResult(tool.ID, report, hostResult{output: result.Output, exit: result.ExitCode})
 		case sandbox.DenyCommit:
 			turn.addToolReport(sandbox.DeclinedGit(input.Command))
+			turn.refuse(tool.ID, sandbox.GitWriteDeclinedReason)
 		case sandbox.RefuseCommit:
 			turn.addToolReport(sandbox.CommitRefusal())
+			turn.refuse(tool.ID, sandbox.CommitRefusedReason)
 		}
 		return answer(deny)
 	}

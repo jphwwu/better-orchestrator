@@ -84,6 +84,13 @@ func TestClaudeCodeAnswersPermissionsWithoutAskingByDefault(t *testing.T) {
 			if sample.behavior == "deny" && !strings.Contains(decision.Message, "approvals are disabled") {
 				t.Errorf("denial did not explain why approvals are unavailable: %q", decision.Message)
 			}
+			wantRefusal := ""
+			if sample.behavior == "deny" {
+				wantRefusal = runtime.ApprovalsDisabled
+			}
+			if got := stream.takeRefusal("toolu_1"); got != wantRefusal {
+				t.Errorf("refusal for the request history = %q, want %q", got, wantRefusal)
+			}
 		})
 	}
 }

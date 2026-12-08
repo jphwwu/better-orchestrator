@@ -55,6 +55,7 @@ func (s *Session) handleWorktreeGit(params json.RawMessage, respond func(any) er
 	// The turn's context ends the Git run when the request is canceled.
 	result, err := sandbox.RunGit(turn.context, call.Arguments.Command, scope.Checkout, s.git)
 	report, exitCode := sandbox.GitBrokerReport(call.Arguments.Command, result, err)
+	turn.recordBrokered(call.CallID, report, exitCode)
 	return reply(report, exitCode == 0)
 }
 
@@ -91,16 +92,19 @@ func (s *Session) answerInsideWorktree(a *ApprovalObserver, op runtime.Operation
 
 	switch sandbox.Classify(op.Command, op.Cwd, scope) {
 	case sandbox.Read:
+		s.turn.recordRefusal(op.ItemID, noEscalationNeeded)
 		return noEscalationNeeded, true
 	case sandbox.RefuseCommit:
 		// Also with approvals enabled: the user chose commit: never for this
 		// worker, so no escalation may run git commit outside the sandbox.
+		s.turn.recordRefusal(op.ItemID, sandbox.CommitRefusal())
 		return sandbox.CommitRefusal(), true
 	case sandbox.Commit:
 		result, err := sandbox.RunGit(s.context, op.Command, checkout, s.git)
 		if err != nil {
 			return "", false
 		}
+		s.turn.recordBrokered(op.ItemID, result.Output, result.ExitCode)
 		return commitReport(op.Command, result), true
 	default:
 		// Git commits through aliases, plumbing and nested shells look like
@@ -108,6 +112,7 @@ func (s *Session) answerInsideWorktree(a *ApprovalObserver, op runtime.Operation
 		// directory is writable. Under commit: never, no escalation that
 		// names git runs, and the user is not asked.
 		if scope.NoCommit && sandbox.MentionsGit(op.Command) {
+			s.turn.recordRefusal(op.ItemID, commitRefusedEscalation)
 			return commitRefusedEscalation, true
 		}
 		return "", false

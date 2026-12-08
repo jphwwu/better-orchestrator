@@ -63,6 +63,7 @@ type turnUpdates struct {
 	text              strings.Builder
 	approvals         *runtime.ApprovalObserver
 	hostExit          func(itemID string) *int
+	refusal           func(itemID string) string
 	startedModel      bool
 	// startedTool is set once the model called a tool in this turn.
 	startedTool bool
@@ -279,9 +280,14 @@ func (t *turnUpdates) finishTool(block contentBlock) {
 		status = "failed"
 	}
 
+	refusal := ""
+	if t.refusal != nil {
+		refusal = t.refusal(block.ToolUseID)
+	}
+
 	output := toolContent(block.Content)
 	t.tool(runtime.ToolUpdate{
-		TurnID: t.id, ItemID: block.ToolUseID, Status: status, ExitCode: exitCode, Output: &output,
+		TurnID: t.id, ItemID: block.ToolUseID, Status: status, ExitCode: exitCode, Output: &output, Refusal: refusal,
 	})
 	if t.approvals != nil && t.approvals.Completed != nil {
 		t.approvals.Completed(block.ToolUseID, status, exitCode)

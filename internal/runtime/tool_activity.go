@@ -11,6 +11,9 @@ type ToolUpdate struct {
 	ExitCode    *int
 	Output      *string
 	Delta       string
+	// Refusal is why the runtime refused the step without asking the user,
+	// when it did. It is empty for a step the runtime did not refuse.
+	Refusal string
 
 	Directory  string
 	Background bool

@@ -76,8 +76,8 @@ func longStatusRequest() core.Request {
 		Task: strings.Repeat("Task text. ", 3_000), Reply: strings.Repeat("Reply text. ", 3_000),
 		Revision: head, FinishedRevision: finished, StartedAt: now, FinishedAt: now.Add(3 * time.Second),
 		ToolGroups: []core.ToolGroup{
-			{Kind: "exec", Call: "make lint", Status: "failed", Output: strings.Repeat("log line.\n", 50_000)},
-			{Kind: "exec", Call: "go test ./...", Status: "completed", ExitCode: &success, TestedRevision: finished},
+			{Kind: "exec", Call: "make lint", Status: "failed", Outcome: core.OutcomeFailed, Output: strings.Repeat("log line.\n", 50_000)},
+			{Kind: "exec", Call: "go test ./...", Status: "completed", Outcome: core.OutcomeRan, ExitCode: &success, TestedRevision: finished},
 		},
 		Correction: &core.CorrectionLoop{
 			Limit: 10, StopReason: "round limit reached",
@@ -141,7 +141,7 @@ func assertStatusFields(t *testing.T, request core.Request, compact, full map[st
 	assertStatusField(t, full["review"], request.Review)
 	assertStatusField(t, compact["correction"], request.Correction)
 	assertStatusField(t, compact["step_summary"], map[string]any{
-		"steps": 2, "duration_ms": 3_000, "failed_steps": 1,
+		"steps": 2, "duration_ms": 3_000, "failed_steps": 1, "denied": 0,
 		"latest_test": core.TestResult{Result: "passed", Revision: request.FinishedRevision},
 	})
 	if _, ok := compact["tool_groups"]; ok {

@@ -45,9 +45,12 @@ type CoordinatorRequest struct {
 }
 
 type StepSummary struct {
-	Steps      int         `json:"steps"`
-	DurationMS *int64      `json:"duration_ms,omitempty"`
-	Failed     int         `json:"failed_steps"`
+	Steps      int    `json:"steps"`
+	DurationMS *int64 `json:"duration_ms,omitempty"`
+	Failed     int    `json:"failed_steps"`
+	// Denied counts the steps that did not run because policy refused them
+	// or the user denied them.
+	Denied     int         `json:"denied"`
 	LatestTest *TestResult `json:"latest_test,omitempty"`
 }
 
@@ -123,11 +126,7 @@ func (r *Review) withoutReviewerFindings() *Review {
 
 func (r Request) stepSummary() StepSummary {
 	summary := StepSummary{Steps: len(r.ToolGroups)}
-	for _, group := range r.ToolGroups {
-		if group.Status == failed {
-			summary.Failed++
-		}
-	}
+	summary.Failed, summary.Denied = r.StepCounts()
 
 	if !r.StartedAt.IsZero() && !r.FinishedAt.IsZero() && !r.FinishedAt.Before(r.StartedAt) {
 		duration := r.FinishedAt.Sub(r.StartedAt).Milliseconds()

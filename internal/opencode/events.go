@@ -136,6 +136,14 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 	}
 }
 
+// refuse records on the request history why a tool call was refused without
+// asking the user.
+func (turn *turnUpdates) refuse(toolID, reason string) {
+	if turn.tool != nil {
+		turn.tool(runtime.ToolUpdate{TurnID: turn.id, ItemID: toolID, Refusal: reason})
+	}
+}
+
 // The message ID distinguishes adjacent chunks, but OpenCode can reuse it
 // after a tool call. Give each block its own ID for the request history.
 func (turn *turnUpdates) observeThought(messageID string, content json.RawMessage) {

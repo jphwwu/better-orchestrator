@@ -39,6 +39,12 @@ type GitRun struct {
 const CommitGuidance = "The Git broker requires foreground commands at the worktree root on your assigned branch. " +
 	"Run git add <paths> and then git commit -m 'message' as separate commands."
 
+// The reasons the request history gives for a Git write the broker did not run.
+const (
+	GitWriteDeclinedReason = "The Git broker declined this Git write."
+	CommitRefusedReason    = "The Git broker refused git commit: this worker runs with commit: never."
+)
+
 // CommitRefusal tells a worker started with commit: never that the broker
 // refused a command that commits. It names the subcommand and the option.
 func CommitRefusal() string {
@@ -69,8 +75,21 @@ func DeclinedGit(command string) string {
 // RunGitReport supplies the model with the outcome when the adapter
 // declines the runtime's original shell operation.
 func RunGitReport(ctx context.Context, command, checkout string, metadata GitMetadata) string {
+	report, _ := RunGitWithResult(ctx, command, checkout, metadata)
+	return report
+}
+
+// RunGitWithResult runs the Git command once and returns the report for the
+// model and the result for the request history. A run that stopped without a
+// Git exit code has the report as its output and exit code 1.
+func RunGitWithResult(ctx context.Context, command, checkout string, metadata GitMetadata) (string, GitRun) {
 	result, err := RunGit(ctx, command, checkout, metadata)
-	return gitRunReport(command, result, err)
+	report := gitRunReport(command, result, err)
+	if err != nil {
+		result = GitRun{Output: report, ExitCode: 1}
+	}
+
+	return report, result
 }
 
 func gitRunReport(command string, result GitRun, err error) string {
