@@ -632,7 +632,7 @@ func TestOpenCodeWritingWorkerReceivesTheWorkerCharter(t *testing.T) {
 	}
 }
 
-func TestOpenCodeReviewerCatalogMatchesConfiguredVariants(t *testing.T) {
+func TestOpenCodeReviewerModelCheckMatchesConfiguredVariants(t *testing.T) {
 	configureWritingOpenCode(t, func(openCodeModelRequest) map[string]any {
 		t.Error("reviewer admission sent a prompt")
 		return map[string]any{"content": "unexpected"}

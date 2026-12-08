@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -341,6 +342,13 @@ func (s *Session) initialize(ctx context.Context, policy WorkerPolicy, model, ef
 		options = selected
 	}
 
+	return s.selectSettings(ctx, options, model, effort)
+}
+
+// selectSettings applies the model and effort a request asked for to a
+// session that came up on OpenCode's defaults. A worker's start and the
+// reviewer model check share it, so both accept the same settings.
+func (s *Session) selectSettings(ctx context.Context, options sessionConfig, model, effort string) error {
 	if model != "" && model != s.modelID {
 		selected, err := s.selectModel(ctx, model)
 		if err != nil {
@@ -1009,4 +1017,14 @@ func (s *Session) send(ctx context.Context, event message) error {
 func marshal(value object) json.RawMessage {
 	data, _ := json.Marshal(value)
 	return data
+}
+
+func validateEffort(model, effort string, offered []string) error {
+	if len(offered) == 0 {
+		return fmt.Errorf("OpenCode model %s does not offer reasoning effort variants; drop --effort to use its configured default", model)
+	}
+	if !slices.Contains(offered, effort) {
+		return fmt.Errorf("unsupported reasoning effort %q for model %s; choose one of: %s", effort, model, strings.Join(offered, ", "))
+	}
+	return nil
 }
