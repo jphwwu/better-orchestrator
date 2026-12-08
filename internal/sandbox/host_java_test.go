@@ -8,6 +8,35 @@ import (
 	"testing"
 )
 
+// A JVM binds its attach socket in the private temporary directory, and
+// HotSpot skips a socket path that does not fit sun_path without a message;
+// Mockito's self-attach then times out. The directories of the workers'
+// prefixes leave room for it, and a parent that would not is refused.
+func TestNewHostDirsLeavesRoomForTheJVMAttachSocket(t *testing.T) {
+	for _, prefix := range []string{"better-orchestrator-opencode-host-", "better-orchestrator-claude-host-"} {
+		dirs, err := NewHostDirs("/private/tmp", prefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dirs.Remove()
+		if socket := dirs.Temp.Path() + longestAttachSocket; len(socket) >= unixSocketPathSize {
+			t.Errorf("%s has %d bytes, too many for sun_path", socket, len(socket))
+		}
+	}
+
+	parent := filepath.Join(t.TempDir(), strings.Repeat("d", 60))
+	if err := os.Mkdir(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := NewHostDirs(parent, "better-orchestrator-opencode-host-")
+	if err == nil || !strings.Contains(err.Error(), "attach socket") {
+		t.Fatalf("NewHostDirs in a long parent returned %v, want a refusal", err)
+	}
+	if entries, _ := os.ReadDir(parent); len(entries) != 0 {
+		t.Errorf("the refusal left %d entries in the parent", len(entries))
+	}
+}
+
 // JAVA_HOME becomes readable only if it is a JDK, so a JAVA_HOME naming the
 // home directory or another dot directory opens nothing.
 func TestJavaReadPathsTakeJavaHomeOnlyIfItIsAJDK(t *testing.T) {

@@ -10,10 +10,12 @@ import (
 // HostTempDir returns a new directory for the test, with symbolic links
 // resolved, outside the user's temporary directory: the host sandbox hides
 // that directory, and t.TempDir lies in it. The directory is removed when
-// the test ends, also if a command left read-only directories in it.
+// the test ends, also if a command left read-only directories in it. The
+// name is short, so host sandbox directories with a worker's prefix still
+// fit in it (sandbox.MaxHostTempPath).
 func HostTempDir(t testing.TB) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/private/tmp", "bo-host-test-")
+	dir, err := os.MkdirTemp("/private/tmp", "bo-test-")
 	if err != nil {
 		t.Fatal(err)
 	}
