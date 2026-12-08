@@ -5,6 +5,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -30,8 +31,11 @@ type attentionWatches struct {
 	watches map[serviceIdentity]attentionWatch
 	// claim is set when the terminal shows notifications.
 	claim bool
+	// hostApp names the app that hosts this TUI, by bundle ID, once it is
+	// known; empty for an unknown host.
+	hostApp func() string
 	// connect holds one connection to a service until it ends.
-	connect func(ctx context.Context, tab sessionTab, claim bool, notice func(core.WorkerAttention)) error
+	connect func(ctx context.Context, tab sessionTab, claim bool, hostApp string, notice func(core.WorkerAttention)) error
 }
 
 // serviceIdentity names a service across discovery ticks, which build a new
@@ -48,8 +52,9 @@ type attentionWatch struct {
 func newAttentionWatches(claim bool) *attentionWatches {
 	return &attentionWatches{
 		events: make(chan attentionMessage, 16), watches: make(map[serviceIdentity]attentionWatch), claim: claim,
-		connect: func(ctx context.Context, tab sessionTab, claim bool, notice func(core.WorkerAttention)) error {
-			return tab.client.WatchAttention(ctx, claim, notice)
+		hostApp: sync.OnceValue(func() string { return detectHostApp(systemHostAppSources()) }),
+		connect: func(ctx context.Context, tab sessionTab, claim bool, hostApp string, notice func(core.WorkerAttention)) error {
+			return tab.client.WatchAttentionFrom(ctx, claim, hostApp, notice)
 		},
 	}
 }
@@ -96,7 +101,7 @@ func (w *attentionWatches) update(ctx context.Context, tabs []sessionTab) {
 
 func (w *attentionWatches) watch(ctx context.Context, tab sessionTab) {
 	for ctx.Err() == nil {
-		_ = w.connect(ctx, tab, w.claim, func(event core.WorkerAttention) {
+		_ = w.connect(ctx, tab, w.claim, w.hostApp(), func(event core.WorkerAttention) {
 			select {
 			case w.events <- attentionMessage{sessionID: tab.info.ID, event: event}:
 			case <-ctx.Done():

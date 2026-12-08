@@ -30,6 +30,12 @@ type WorkerAttention struct {
 	// ShownByTUI is set when a TUI claimed the event, so the service must not
 	// show a second notification.
 	ShownByTUI bool `json:"-"`
+	// TUIOpen is set when a TUI was connected as the event arrived, and
+	// HostApp is the bundle ID of the app that hosts the newest one, empty
+	// when it is unknown. The service's own notification brings that app
+	// forward on a click.
+	TUIOpen bool   `json:"-"`
+	HostApp string `json:"-"`
 }
 
 // attentionWatchBuffer holds the events a slow TUI has not read yet; further
@@ -44,6 +50,8 @@ type attentionWatch struct {
 	events chan WorkerAttention
 	// claims is set for a TUI whose terminal shows notifications.
 	claims bool
+	// hostApp is the bundle ID of the app that hosts the TUI, or empty.
+	hostApp string
 }
 
 // unclaimedAttention is an event a TUI was asked to notify, until the TUI
@@ -58,10 +66,17 @@ type unclaimedAttention struct {
 // through its terminal: for each event the newest claiming TUI gets it with
 // Notify set, and shows it only after ClaimAttention granted it.
 func (s *Service) WatchAttention(claimNotifications bool) (<-chan WorkerAttention, func()) {
+	return s.WatchAttentionFrom(claimNotifications, "")
+}
+
+// WatchAttentionFrom is WatchAttention for a TUI that records the app which
+// hosts it, by bundle ID. A notification the service shows itself brings that
+// app to the front on a click.
+func (s *Service) WatchAttentionFrom(claimNotifications bool, hostApp string) (<-chan WorkerAttention, func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	watch := &attentionWatch{events: make(chan WorkerAttention, attentionWatchBuffer), claims: claimNotifications}
+	watch := &attentionWatch{events: make(chan WorkerAttention, attentionWatchBuffer), claims: claimNotifications, hostApp: hostApp}
 	s.attentionWatches = append(s.attentionWatches, watch)
 
 	return watch.events, sync.OnceFunc(func() {
@@ -149,6 +164,11 @@ func (s *Service) announceAttentionLocked(worker Worker, kind AttentionKind) {
 			asked = asked || notice.Notify
 		default:
 		}
+	}
+
+	// Only the service's own notification needs to know where a click leads.
+	if len(s.attentionWatches) > 0 {
+		event.TUIOpen, event.HostApp = true, s.attentionWatches[len(s.attentionWatches)-1].hostApp
 	}
 
 	if asked {

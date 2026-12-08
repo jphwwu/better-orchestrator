@@ -37,7 +37,7 @@ func workerAlerts(ctx context.Context, label string) (func(core.WorkerAttention)
 	sounds := newWorkerSounds(ctx, playWorkerSound)
 	attention := sounds.attention
 	if goruntime.GOOS == "darwin" {
-		attention = sounds.withDesktopNotification(workerAttentionNotifier(ctx, label, displayMacNotification))
+		attention = sounds.withDesktopNotification(workerAttentionNotifier(ctx, label, newMacNotifier().display))
 	}
 	return attention, sounds.finished
 }

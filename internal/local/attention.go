@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -36,7 +37,7 @@ func registerAttention(mux *http.ServeMux, service *core.Service, actor role) {
 		// notifications it claims them, and the service leaves the
 		// notification to the terminal, where a click leads back.
 		mux.HandleFunc("GET /attention", func(w http.ResponseWriter, r *http.Request) {
-			events, stop := service.WatchAttention(claimsAttentionNotifications(r))
+			events, stop := service.WatchAttentionFrom(claimsAttentionNotifications(r), requestHostApp(r))
 			defer stop()
 			streamAttention(w, r, events)
 		})
@@ -101,6 +102,22 @@ func registerAttention(mux *http.ServeMux, service *core.Service, actor role) {
 // attentionClaimParameter marks a watch whose TUI shows notifications.
 const attentionClaimParameter = "notify"
 
+// attentionHostParameter carries the bundle ID of the app that hosts the TUI.
+const attentionHostParameter = "host"
+
+var bundleIdentifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$`)
+
+// requestHostApp is the bundle ID a TUI recorded for its host app, empty when
+// it sent none or something that is no bundle ID. The ID later reaches a
+// helper's command line, so only the characters of a bundle ID pass.
+func requestHostApp(r *http.Request) string {
+	host := r.URL.Query().Get(attentionHostParameter)
+	if !bundleIdentifierPattern.MatchString(host) {
+		return ""
+	}
+	return host
+}
+
 // claimsAttentionNotifications reports whether the watching TUI raises
 // notifications through its terminal.
 func claimsAttentionNotifications(r *http.Request) bool {
@@ -159,9 +176,23 @@ func (c *Client) ClaimAttention(ctx context.Context, id string) (bool, error) {
 // events it should show arrive with Notify set, and it shows one only after
 // ClaimAttention granted it.
 func (c *Client) WatchAttention(ctx context.Context, claim bool, notice func(core.WorkerAttention)) error {
-	address := "http://orchestrator/attention"
+	return c.WatchAttentionFrom(ctx, claim, "", notice)
+}
+
+// WatchAttentionFrom is WatchAttention for a TUI that also tells the service
+// the bundle ID of the app that hosts it, so a notification the service shows
+// itself brings that app to the front on a click.
+func (c *Client) WatchAttentionFrom(ctx context.Context, claim bool, hostApp string, notice func(core.WorkerAttention)) error {
+	query := url.Values{}
 	if claim {
-		address += "?" + attentionClaimParameter + "=1"
+		query.Set(attentionClaimParameter, "1")
+	}
+	if hostApp != "" {
+		query.Set(attentionHostParameter, hostApp)
+	}
+	address := "http://orchestrator/attention"
+	if len(query) > 0 {
+		address += "?" + query.Encode()
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
