@@ -179,8 +179,9 @@ func (changes *ChangeSet) inspect(ctx context.Context, path string, env, compari
 	return changes.readPatch(ctx, path, env, comparison, &limitedPatch{limit: maxPatchBytes})
 }
 
-func (changes *ChangeSet) readPatch(ctx context.Context, path string, env, comparison []string, patch *limitedPatch) error {
-	command := reviewGitCommand(ctx, path, env, changeDiffArgs(comparison, "--patch")...)
+func (changes *ChangeSet) readPatch(ctx context.Context, path string, env, comparison []string, patch *limitedPatch, pathspecs ...string) error {
+	args := append(changeDiffArgs(comparison, "--patch"), pathspecs...)
+	command := reviewGitCommand(ctx, path, env, args...)
 	var stderr strings.Builder
 	command.Stdout, command.Stderr = patch, &stderr
 	if err := command.Run(); err != nil {

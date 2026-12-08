@@ -193,8 +193,12 @@ func (capture *reviewCapture) untrackedFile(ctx context.Context, root *os.Root, 
 		if err != nil {
 			return nil, err
 		}
-		if kind := reviewBinaryType(name, prefix); kind != "" {
-			capture.binaries[name] = ReviewBinaryFile{Path: name, SizeBytes: info.Size(), Type: kind}
+		kind, err := reviewBinaryType(prefix)
+		if err != nil {
+			return nil, err
+		}
+		if kind != "" {
+			capture.binaries[name] = binaryFileMetadata(name, kind, info.Size())
 			return nil, nil
 		}
 
