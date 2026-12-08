@@ -50,7 +50,7 @@ func TestRejectedEffortSelectionNamesTheOptionAndCarriesOpenCodesMessage(t *test
 		t.Fatal(err)
 	}
 
-	err := session.selectEffort(context.Background(), "high", offered)
+	_, err := session.selectEffort(context.Background(), "high", offered)
 
 	if err == nil {
 		t.Fatal("expected the rejection to fail the selection")

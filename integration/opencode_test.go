@@ -1152,6 +1152,10 @@ func serveOpenCodeFixture(option string) error {
 				response["error"] = packet{"code": -32603, "message": "Insufficient balance. Requests are billed to OpenCode Models credits; OpenCode Go covers only requests to the OpenCode Go provider.\nAuthorization: Bearer fixture-bearer-secret\nrequest failed for sk-fixtureAPIkey1234567890"}
 				break
 			}
+			if model == unsupportedFixtureModel {
+				response["error"] = packet{"code": -32603, "message": "The requested model is not supported"}
+				break
+			}
 			if model == "openai/broken-model" {
 				response["error"] = packet{"code": -32603, "message": "Insufficient balance for this provider"}
 				break

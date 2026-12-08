@@ -79,6 +79,10 @@ type Session struct {
 	history          string
 	nextID           int
 	retired          atomic.Bool
+
+	// effort is the reasoning effort OpenCode confirmed over ACP when the
+	// session opened; empty when the model offers no effort variants.
+	effort string
 }
 
 // OpenOptions are the inputs of one open beyond the worker policy and the
@@ -343,29 +347,39 @@ func (s *Session) initialize(ctx context.Context, policy WorkerPolicy, model, ef
 		options = selected
 	}
 
-	return s.selectSettings(ctx, options, model, effort)
+	confirmed, err := s.selectSettings(ctx, options, model, effort)
+	if err != nil {
+		return err
+	}
+
+	s.effort = confirmed.current("effort")
+	return nil
 }
 
 // selectSettings applies the model and effort a request asked for to a
-// session that came up on OpenCode's defaults. A worker's start and the
-// reviewer model check share it, so both accept the same settings.
-func (s *Session) selectSettings(ctx context.Context, options sessionConfig, model, effort string) error {
+// session that came up on OpenCode's defaults and returns the configuration
+// OpenCode confirmed afterwards. A worker's start, the reviewer model check
+// and `models --check` share it, so all accept the same settings.
+func (s *Session) selectSettings(ctx context.Context, options sessionConfig, model, effort string) (sessionConfig, error) {
 	if model != "" && model != s.modelID {
 		selected, err := s.selectModel(ctx, model)
 		if err != nil {
-			return err
+			return sessionConfig{}, err
 		}
 
 		options = selected
 	}
 
 	if effort != "" {
-		if err := s.selectEffort(ctx, effort, options); err != nil {
-			return err
+		selected, err := s.selectEffort(ctx, effort, options)
+		if err != nil {
+			return sessionConfig{}, err
 		}
+
+		options = selected
 	}
 
-	return nil
+	return options, nil
 }
 
 // handshake negotiates ACP version 1 with the OpenCode process.
@@ -414,24 +428,24 @@ func (s *Session) selectModel(ctx context.Context, model string) (sessionConfig,
 
 // selectEffort applies an explicitly requested reasoning effort, validated
 // against the variants the selected model offers over ACP.
-func (s *Session) selectEffort(ctx context.Context, effort string, options sessionConfig) error {
+func (s *Session) selectEffort(ctx context.Context, effort string, options sessionConfig) (sessionConfig, error) {
 	if err := validateEffort(s.modelID, effort, options.values("effort")); err != nil {
-		return err
+		return sessionConfig{}, err
 	}
 	if options.current("effort") == effort {
-		return nil
+		return options, nil
 	}
 
 	var selected sessionConfig
 	params := object{"sessionId": s.sessionID, "configId": "effort", "value": effort}
 	if err := s.call(ctx, "session/set_config_option", params, &selected, nil); err != nil {
-		return err
+		return sessionConfig{}, err
 	}
 	if selected.current("effort") != effort {
-		return fmt.Errorf("OpenCode did not apply the requested reasoning effort; choose a variant of model %s", s.modelID)
+		return sessionConfig{}, fmt.Errorf("OpenCode did not apply the requested reasoning effort; choose a variant of model %s", s.modelID)
 	}
 
-	return nil
+	return selected, nil
 }
 
 type sessionConfig struct {
@@ -556,6 +570,10 @@ func (s *Session) Run(
 		s.promptAccepted()
 	}
 	if err != nil {
+		var rejected modelRejection
+		if errors.As(err, &rejected) {
+			return reply, &worker.ModelRejectedError{Model: s.modelID, Err: rejected.error}
+		}
 		return reply, withProviderHint(err, s.modelID)
 	}
 
@@ -950,11 +968,44 @@ func decodeResult(method, option string, event message, result any) error {
 			generic = fmt.Errorf("OpenCode could not set the %s option (ACP code %d); %s", option, event.Error.Code, configOptionAdvice(option))
 		}
 		if cause := providerMessage(event.Error.Message); cause != "" {
-			return fmt.Errorf("%w. Provider message: %s", generic, cause)
+			generic = fmt.Errorf("%w. Provider message: %s", generic, cause)
+		}
+		if method == "session/prompt" && modelNotSupported(event.Error) {
+			return modelRejection{generic}
 		}
 
 		return generic
 	}
+}
+
+// modelRejection is a prompt the model provider refused because it does not
+// support the session's model. Session.Run turns it into a
+// worker.ModelRejectedError that names the model.
+type modelRejection struct{ error }
+
+func (r modelRejection) Unwrap() error { return r.error }
+
+// modelNotSupportedMessages are the whole messages with which providers refuse
+// the model itself, such as GitHub Copilot's "The requested model is not
+// supported", in lower case without a final period.
+var modelNotSupportedMessages = []string{
+	"the requested model is not supported", "model is not supported", "model not supported",
+	"unsupported model", "model_not_supported",
+}
+
+// modelNotSupported recognizes a provider's refusal of the model itself: the
+// error code model_not_supported, or an error message that is one of the
+// known refusals as a whole. A phrase inside a longer text does not count
+// ("image input is not supported by this model", an outage that mentions the
+// model), and neither do other provider failures such as balance or rate
+// limits: they say nothing about the model.
+func modelNotSupported(failure *rpcError) bool {
+	if failure.Data != nil && strings.EqualFold(failure.Data.ErrorName, "model_not_supported") {
+		return true
+	}
+
+	text := strings.ToLower(strings.TrimRight(strings.TrimSpace(failure.Message), ". "))
+	return slices.Contains(modelNotSupportedMessages, text)
 }
 
 // configOptionAdvice says what to check when OpenCode refuses a config option.

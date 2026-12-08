@@ -2,8 +2,10 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -11,8 +13,44 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
+// closeSelection says which workers of a scope a close takes: all of them (F1
+// on a section), the failed ones or the finished ones.
+type closeSelection int
+
+const (
+	closeAllWorkers closeSelection = iota
+	closeFailedWorkers
+	closeFinishedWorkers
+)
+
+func (selection closeSelection) matches(state workerState) bool {
+	switch selection {
+	case closeFailedWorkers:
+		return state == stateFailed
+	case closeFinishedWorkers:
+		return state == stateReady || state == stateReplyUnread
+	default:
+		return true
+	}
+}
+
+// adjective names the selection in the confirmation: "Close 2 failed workers".
+func (selection closeSelection) adjective() string {
+	switch selection {
+	case closeFailedWorkers:
+		return "failed"
+	case closeFinishedWorkers:
+		return "finished"
+	default:
+		return ""
+	}
+}
+
 type sectionCloseConfirmation struct {
-	key     workerSectionKey
+	key       workerSectionKey
+	selection closeSelection
+	// whole says that the scope is every worker of the tab, not the section of key.
+	whole   bool
 	workers []sectionCloseWorker
 	offset  int
 }
@@ -37,7 +75,11 @@ type sectionClosePreviewMessage struct {
 
 type sectionCloseResult struct {
 	total, remaining, failed int
-	firstError               error
+	// skipped counts the workers that a close for idle workers left open
+	// because they had work again.
+	skipped    int
+	idleOnly   bool
+	firstError error
 }
 
 // sectionClose is the open confirmation for a section, or nil.
@@ -68,6 +110,45 @@ func (m model) focusedSectionForClose() (workerSection, bool) {
 	return workerSection{}, false
 }
 
+// confirmBulkClose asks to close the failed or the finished workers of the
+// selected section, or of the whole tab when the list has no sections or the
+// Inbox is shown: the Inbox is a flat table, and the selection of the main
+// list behind it is stale.
+func (m *model) confirmBulkClose(client workerCloseClient, selection closeSelection) tea.Cmd {
+	tab, _ := m.currentTab()
+	name := oneLine(tab.info.Label)
+	if name == "" {
+		name = "this tab"
+	}
+
+	dialog := &sectionCloseConfirmation{selection: selection, whole: true}
+	indices := make([]int, len(m.data.Workers))
+	for index := range indices {
+		indices[index] = index
+	}
+	if key, grouped := m.selectedSection(); grouped && !m.inboxShown() {
+		for _, section := range m.workerSections() {
+			if section.key == key {
+				dialog.key, dialog.whole, name = key, false, section.label
+				indices = indices[:0]
+				for _, entry := range section.workers {
+					indices = append(indices, entry.index)
+				}
+				break
+			}
+		}
+	}
+
+	commands := m.fillCloseDialog(client, dialog, indices)
+	if len(dialog.workers) == 0 {
+		m.attentionNotice = "No " + selection.adjective() + " workers to close in " + oneLine(name)
+		return nil
+	}
+
+	m.closeConfirmation = &closeConfirmation{name: name, client: client, section: dialog}
+	return tea.Batch(commands...)
+}
+
 func (m *model) confirmSectionClose(client workerCloseClient) tea.Cmd {
 	section, ok := m.focusedSectionForClose()
 	if !ok {
@@ -75,10 +156,23 @@ func (m *model) confirmSectionClose(client workerCloseClient) tea.Cmd {
 	}
 
 	dialog := &sectionCloseConfirmation{key: section.key}
-	var commands []tea.Cmd
+	indices := make([]int, 0, len(section.workers))
 	for _, entry := range section.workers {
-		worker := m.data.Workers[entry.index]
-		if worker.Closed || m.closingWorkers[worker.ID] {
+		indices = append(indices, entry.index)
+	}
+
+	commands := m.fillCloseDialog(client, dialog, indices)
+	m.closeConfirmation = &closeConfirmation{name: section.label, client: client, section: dialog}
+	return tea.Batch(commands...)
+}
+
+// fillCloseDialog lists the open workers at indices that the dialog's
+// selection takes, and returns the commands that inspect their worktrees.
+func (m model) fillCloseDialog(client workerCloseClient, dialog *sectionCloseConfirmation, indices []int) []tea.Cmd {
+	var commands []tea.Cmd
+	for _, index := range indices {
+		worker := m.data.Workers[index]
+		if worker.Closed || m.closingWorkers[worker.ID] || !dialog.selection.matches(m.workerState(worker)) {
 			continue
 		}
 
@@ -89,8 +183,7 @@ func (m *model) confirmSectionClose(client workerCloseClient) tea.Cmd {
 		}
 	}
 
-	m.closeConfirmation = &closeConfirmation{name: section.label, client: client, section: dialog}
-	return tea.Batch(commands...)
+	return commands
 }
 
 // loadSectionClosePreview reuses the F6 inspection without removing anything.
@@ -121,14 +214,17 @@ func (m *model) finishSectionClosePreview(msg sectionClosePreviewMessage) {
 // reconcileSectionClose refreshes the listed workers without adding new ones.
 func (m *model) reconcileSectionClose() {
 	dialog := m.closeConfirmation.section
-	if dialog.key.mode != m.workerGrouping() {
+	if !dialog.whole && dialog.key.mode != m.workerGrouping() {
 		m.closeConfirmation = nil
 		return
 	}
 
 	members := make(map[string]core.Worker, len(dialog.workers))
 	for index, worker := range m.data.Workers {
-		if !worker.Closed && !m.closingWorkers[worker.ID] && m.sectionKey(index) == dialog.key {
+		if worker.Closed || m.closingWorkers[worker.ID] || !dialog.selection.matches(m.workerState(worker)) {
+			continue
+		}
+		if dialog.whole || m.sectionKey(index) == dialog.key {
 			members[worker.ID] = worker
 		}
 	}
@@ -153,7 +249,7 @@ func (dialog *sectionCloseConfirmation) pending() bool {
 
 func (m *model) closeSection(dialog *closeConfirmation) tea.Cmd {
 	workers := dialog.section.workers
-	result := &sectionCloseResult{total: len(workers), remaining: len(workers)}
+	result := &sectionCloseResult{total: len(workers), remaining: len(workers), idleOnly: dialog.section.selection != closeAllWorkers}
 	commands := make([]tea.Cmd, 0, len(workers))
 	for _, entry := range workers {
 		commands = append(commands, m.closeWorker(dialog.client, entry.worker.ID, result))
@@ -166,7 +262,9 @@ func (m *model) closeSection(dialog *closeConfirmation) tea.Cmd {
 func (m *model) finishSectionClose(msg workerClosedMessage) {
 	result := msg.section
 	result.remaining--
-	if msg.err != nil {
+	if result.idleOnly && errors.Is(msg.err, core.ErrWorkerCloseRefused) {
+		result.skipped++
+	} else if msg.err != nil {
 		result.failed++
 		if result.firstError == nil {
 			result.firstError = msg.err
@@ -176,19 +274,23 @@ func (m *model) finishSectionClose(msg workerClosedMessage) {
 	if result.remaining != 0 || msg.sessionID != m.current {
 		return
 	}
+	skipped := ""
+	if result.skipped > 0 {
+		skipped = fmt.Sprintf(" · %d skipped, no longer idle", result.skipped)
+	}
 	if result.failed > 0 {
-		m.attentionNotice = fmt.Sprintf("Close section: %d of %d failed · %s", result.failed, result.total, oneLine(result.firstError.Error()))
+		m.attentionNotice = fmt.Sprintf("Close section: %d of %d failed · %s", result.failed, result.total, oneLine(result.firstError.Error())) + skipped
 		return
 	}
 
-	m.attentionNotice = fmt.Sprintf("Workers closed: %d · History saved", result.total)
+	m.attentionNotice = fmt.Sprintf("Workers closed: %d · History saved", result.total-result.skipped) + skipped
 }
 
 func (m model) sectionCloseLines(width int) []string {
 	dialog := m.closeConfirmation.section
 	s := m.theme()
 	count := len(dialog.workers)
-	heading := fmt.Sprintf("Close %d %s in %s?", count, plural(count, "worker"), oneLine(m.closeConfirmation.name))
+	heading := fmt.Sprintf("Close %d %s in %s?", count, strings.TrimSpace(dialog.selection.adjective()+" "+plural(count, "worker")), oneLine(m.closeConfirmation.name))
 	lines := []string{s.bold.Render(ansi.Truncate(heading, width, "…"))}
 
 	rows := m.sectionCloseRows(width)
@@ -241,6 +343,9 @@ func (m model) sectionCloseWarnings(entry sectionCloseWorker) []string {
 	}
 	if counts[questionAttention] > 0 || worker.Status == "awaiting answer" {
 		warnings = append(warnings, "Pending question")
+	}
+	if m.workerState(worker) == stateReplyUnread {
+		warnings = append(warnings, "Unread reply")
 	}
 	if !entry.inspected {
 		return warnings

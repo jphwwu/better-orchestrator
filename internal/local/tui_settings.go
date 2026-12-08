@@ -120,6 +120,11 @@ type TUISettings struct {
 	WorkerGrouping          WorkerGrouping `json:"worker_grouping"`
 	Screen                  TUIScreen      `json:"screen,omitempty"`
 	InboxFilter             InboxFilter    `json:"inbox_filter,omitempty"`
+	// HiddenWorkerColumns lists the optional columns of the worker table the
+	// user turned off in F9, as ids separated by commas ("branch,context").
+	// Every column shows by default, so a settings file from an older version
+	// keeps the full table. Ids the TUI does not know are kept and ignored.
+	HiddenWorkerColumns WorkerColumns `json:"hidden_worker_columns,omitempty"`
 }
 
 func (settings TUISettings) validThreshold() bool {
@@ -186,6 +191,8 @@ func readTUISettings(path string) (TUISettings, error) {
 	if !settings.Theme.valid() {
 		settings.Theme = ThemeAuto
 	}
+
+	settings.HiddenWorkerColumns = ParseWorkerColumns(settings.HiddenWorkerColumns.String())
 
 	if settings.WorkerGrouping == "" && settings.FlatWorkerList {
 		settings.WorkerGrouping = GroupFlat
@@ -284,6 +291,12 @@ func UpdateTUISettings(original, revised TUISettings) (TUISettings, error) {
 		}
 
 		settings.InboxFilter = revised.InboxFilter
+	}
+
+	if revised.HiddenWorkerColumns != original.HiddenWorkerColumns {
+		// Another TUI may have hidden other columns since this one read the
+		// file; only the ids this edit changed are applied.
+		settings.HiddenWorkerColumns = settings.HiddenWorkerColumns.Merge(original.HiddenWorkerColumns, revised.HiddenWorkerColumns)
 	}
 
 	return settings, writeTUISettings(path, settings)

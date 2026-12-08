@@ -24,6 +24,9 @@ type hostPaths struct {
 	marker string
 	home   string
 	env    []string
+	// mavenSettings is the run's sanitized copy of the user's Maven
+	// settings in marker, or empty (writeMavenSettings).
+	mavenSettings string
 }
 
 // resolveHostPaths checks that the caller's directories exist, that the
@@ -235,8 +238,8 @@ const developerToolsCache = `^/private/var/folders/[^/]+/[^/]+/C/com[.]apple[.]D
 
 // hostReadAllowlist returns the SBPL filters of what a command may read:
 // the worktree and the private directories, the shared Git directory,
-// system and toolchain resources, and the Go and SwiftPM caches, which can
-// hold private modules.
+// system and toolchain resources, JDKs, and the Go, SwiftPM and Maven
+// caches, which can hold private modules (javaReadPaths).
 func hostReadAllowlist(paths hostPaths) []string {
 	home := func(path string) string { return filepath.Join(paths.home, path) }
 
@@ -256,6 +259,8 @@ func hostReadAllowlist(paths hostPaths) []string {
 		subpaths = append(subpaths, paths.common)
 	}
 	subpaths = append(subpaths, goDirectories(paths)...)
+	javaSubpaths, javaLiterals := javaReadPaths(paths)
+	subpaths = append(subpaths, javaSubpaths...)
 
 	literals := []string{
 		"/", "/opt", "/opt/homebrew", "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/dtracehelper", "/dev/autofs_nowait",
@@ -266,6 +271,7 @@ func hostReadAllowlist(paths hostPaths) []string {
 		home("Library/Preferences/.GlobalPreferences.plist"), home("Library/Preferences/.GlobalPreferences_m.plist"),
 		home("Library/Developer/Xcode/XcodeToMetalToolchainIndexMapping.plist"),
 	}
+	literals = append(literals, javaLiterals...)
 
 	var filters []string
 	for _, path := range subpaths {
@@ -403,7 +409,7 @@ func hostProfile(paths hostPaths, tag string) (string, error) {
 (allow signal (target same-sandbox))
 (deny file-test-existence (regex #"` + usersTemporaryDirectory + `/"))
 ` + git + `(deny file-write* (regex #"^` + regexPath(paths.worktree) + `/[.][gG][iI][tT](/|$)"))
-` + EscapeRules()
+` + EscapeRules() + jvmAttachRules(paths.temp)
 
 	// The quiet rules come last, so they decide. xcrun falls back to
 	// /private/tmp for its lookup cache, which the user's own tools may read;

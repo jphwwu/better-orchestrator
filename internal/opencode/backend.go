@@ -46,7 +46,10 @@ func (b Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkou
 	}
 
 	provider, model := session.Model()
-	return session, worker.OpenInfo{Provider: provider, Model: model, SessionID: session.ID()}, nil
+	return session, worker.OpenInfo{
+		Provider: provider, Model: model, SessionID: session.ID(),
+		VerifiedModel: session.modelID, EffectiveEffort: session.effort,
+	}, nil
 }
 
 // Run executes one OpenCode request over ACP. It reports the session's
@@ -73,6 +76,15 @@ func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session
 		}
 	}
 
+	// Report the settings the session holds on every Run, so status shows what
+	// the session that serves this request confirmed, also after a restart or
+	// a resumed session that Open did not report.
+	if req.ObserveUsage != nil && source.modelID != "" {
+		req.ObserveUsage(worker.UsageUpdate{
+			RequestedModel: req.Descriptor.Model, EffectiveModel: source.modelID,
+			EffectiveEffort: source.effort, VerifiedModel: source.modelID,
+		})
+	}
 	if req.ObserveAccess != nil {
 		access := source.AccessForPrompt(req.Cancel)
 		provider, model := source.Model()

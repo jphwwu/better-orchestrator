@@ -15,7 +15,7 @@ import (
 // NotificationTitle is the title of every notification about a worker.
 const NotificationTitle = "Better Orchestrator"
 
-func workerAttentionNotifier(ctx context.Context, sessionLabel string, display func(context.Context, string, string) error) func(core.WorkerAttention) {
+func workerAttentionNotifier(ctx context.Context, sessionLabel string, display func(context.Context, Notification) error) func(core.WorkerAttention) {
 	var reportFailure sync.Once
 	return func(event core.WorkerAttention) {
 		// A connected TUI raises the notification through its terminal.
@@ -32,10 +32,8 @@ func workerAttentionNotifier(ctx context.Context, sessionLabel string, display f
 			return
 		}
 
-		const notificationTimeout = 5 * time.Second
-		notificationContext, cancel := context.WithTimeout(ctx, notificationTimeout)
-		defer cancel()
-		if err := display(notificationContext, NotificationTitle, text); err != nil && ctx.Err() == nil {
+		notification := Notification{Title: NotificationTitle, Body: text, Created: time.Now(), HostApp: event.HostApp, TUIOpen: event.TUIOpen}
+		if err := display(ctx, notification); err != nil && ctx.Err() == nil {
 			reportFailure.Do(func() { log.Printf("Show macOS worker notification: %v", err) })
 		}
 	}
@@ -81,7 +79,7 @@ func sanitizeLabel(label string) string {
 	}, label))
 }
 
-func displayMacNotification(ctx context.Context, title, body string) error {
+func displayOsascriptNotification(ctx context.Context, title, body string) error {
 	return macNotificationCommand(ctx, title, body).Run()
 }
 

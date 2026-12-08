@@ -42,6 +42,20 @@ type ModelSettings struct {
 // settings.
 var ErrModelChangeRejected = errors.New("model change rejected")
 
+// ModelRejectedError reports that the model provider refused a worker's
+// model at a prompt, as opposed to a failure of the runtime or the network.
+// Err keeps the provider's own message.
+type ModelRejectedError struct {
+	Model string
+	Err   error
+}
+
+func (e *ModelRejectedError) Error() string {
+	return "the provider rejected model " + e.Model + ": " + e.Err.Error()
+}
+
+func (e *ModelRejectedError) Unwrap() error { return e.Err }
+
 // ErrInterrupted reports that a service shutdown cut a request short before
 // its turn completed. A backend returns it, wrapped around the underlying
 // cause, from Run; the core then keeps the request in progress so that
@@ -180,6 +194,13 @@ type Descriptor struct {
 type OpenInfo struct {
 	Provider string
 	Model    string
+	// VerifiedModel and EffectiveEffort are the model and reasoning effort
+	// the runtime confirmed for the session, when it confirms them at open.
+	// VerifiedModel is the full name the worker was asked for, such as
+	// provider/model; EffectiveEffort is empty when the model offers no
+	// effort variants.
+	VerifiedModel   string
+	EffectiveEffort string
 	// SessionID identifies the opened session in the backend's persistent
 	// storage, when it keeps one.
 	SessionID string

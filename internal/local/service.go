@@ -28,8 +28,10 @@ const alertsOffEnv = "BETTER_ORCHESTRATOR_NO_ALERTS"
 
 // workerAlerts returns the functions that tell the user about a worker that
 // needs them or finished: a macOS notification and, with the preference on, a
-// short sound. Both are nil when alertsOffEnv is set.
-func workerAlerts(ctx context.Context, label string) (func(core.WorkerAttention), func(core.WorkerFinished)) {
+// short sound. Both are nil when alertsOffEnv is set. shared is set for the
+// shared service, the only one that writes the launcher script of the
+// notification app.
+func workerAlerts(ctx context.Context, label string, shared bool) (func(core.WorkerAttention), func(core.WorkerFinished)) {
 	if os.Getenv(alertsOffEnv) != "" {
 		return nil, nil
 	}
@@ -37,7 +39,7 @@ func workerAlerts(ctx context.Context, label string) (func(core.WorkerAttention)
 	sounds := newWorkerSounds(ctx, playWorkerSound)
 	attention := sounds.attention
 	if goruntime.GOOS == "darwin" {
-		attention = sounds.withDesktopNotification(workerAttentionNotifier(ctx, label, displayMacNotification))
+		attention = sounds.withDesktopNotification(workerAttentionNotifier(ctx, label, newMacNotifier(shared).display))
 	}
 	return attention, sounds.finished
 }
@@ -164,7 +166,7 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 	if label == "" {
 		label = filepath.Base(dir)
 	}
-	attention, finished := workerAlerts(serviceContext, label)
+	attention, finished := workerAlerts(serviceContext, label, coordinatorSocket)
 	service.SetWorkerAttentionNotifier(attention)
 	service.SetWorkerFinishedNotifier(finished)
 	servers := make([]*http.Server, 0, len(actors))
@@ -317,8 +319,9 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			writeJSON(w, http.StatusOK, result)
 		}
 	})
-	mux.HandleFunc("GET /workers", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, service.List())
+	mux.HandleFunc("GET /workers", func(w http.ResponseWriter, r *http.Request) {
+		all := r.URL.Query().Get("all") == "true"
+		writeJSON(w, http.StatusOK, service.ListWorkers(requestWorkerOwner(r).OwnerID, all))
 	})
 	// The TUI snapshot carries provider thinking and worker owner IDs.
 	// A coordinator with another conversation's owner ID could receive its deliveries.

@@ -154,6 +154,7 @@ func TestTerminalsThatShowClickableNotifications(t *testing.T) {
 type recordedConnection struct {
 	stateDir string
 	claim    bool
+	hostApp  string
 }
 
 type connectionRecorder struct {
@@ -161,9 +162,9 @@ type connectionRecorder struct {
 	connections []recordedConnection
 }
 
-func (r *connectionRecorder) connect(ctx context.Context, tab sessionTab, claim bool, _ func(core.WorkerAttention)) error {
+func (r *connectionRecorder) connect(ctx context.Context, tab sessionTab, claim bool, hostApp string, _ func(core.WorkerAttention)) error {
 	r.mu.Lock()
-	r.connections = append(r.connections, recordedConnection{stateDir: tab.info.StateDir, claim: claim})
+	r.connections = append(r.connections, recordedConnection{stateDir: tab.info.StateDir, claim: claim, hostApp: hostApp})
 	r.mu.Unlock()
 	<-ctx.Done()
 	return ctx.Err()
@@ -209,5 +210,21 @@ func TestAttentionWatchSurvivesNewClientsForTheSameService(t *testing.T) {
 	watches.update(ctx, []sessionTab{{info: moved, client: local.UserClientFor(moved)}})
 	if connections := recorder.waitFor(t, 2); connections[1].stateDir != "/state/two" {
 		t.Fatalf("a service in another state directory kept the old stream: %+v", connections)
+	}
+}
+
+func TestAttentionWatchHandsTheHostAppToTheService(t *testing.T) {
+	recorder := &connectionRecorder{}
+	watches := newAttentionWatches(false)
+	watches.connect = recorder.connect
+	watches.hostApp = func() string { return "com.anthropic.claudefordesktop" }
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	info := local.SessionInfo{ID: "shared", StateDir: "/state/one"}
+	watches.update(ctx, []sessionTab{{info: info, client: local.UserClientFor(info)}})
+
+	if connections := recorder.waitFor(t, 1); connections[0].hostApp != "com.anthropic.claudefordesktop" {
+		t.Fatalf("connection = %+v, want the Claude desktop app as host", connections[0])
 	}
 }
