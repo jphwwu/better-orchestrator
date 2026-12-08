@@ -72,6 +72,14 @@ const settingsWithServers = `<?xml version="1.0" encoding="UTF-8"?>
       <password>fixture-secret-token</password>
     </server>
   </servers>
+  <proxies>
+    <proxy>
+      <id>office</id>
+      <host>proxy.example.invalid</host>
+      <username>me</username>
+      <password>fixture-proxy-token</password>
+    </proxy>
+  </proxies>
   <mirrors>
     <mirror>
       <id>company</id>
@@ -91,15 +99,17 @@ const settingsWithServers = `<?xml version="1.0" encoding="UTF-8"?>
 </settings>
 `
 
-func TestWithoutMavenServersRemovesOnlyTheServers(t *testing.T) {
-	sanitized, err := withoutMavenServers([]byte(settingsWithServers))
+func TestWithoutMavenCredentialsRemovesOnlyServersAndProxies(t *testing.T) {
+	sanitized, err := withoutMavenCredentials([]byte(settingsWithServers))
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(sanitized)
 
-	if strings.Contains(text, "fixture-secret-token") || strings.Contains(text, "<server>") || strings.Contains(text, "<servers/>") {
-		t.Errorf("the copy keeps servers:\n%s", text)
+	for _, removed := range []string{"fixture-secret-token", "<server>", "<servers/>", "fixture-proxy-token", "<proxies>", "<proxy>"} {
+		if strings.Contains(text, removed) {
+			t.Errorf("the copy keeps %q:\n%s", removed, text)
+		}
 	}
 	for _, kept := range []string{
 		"<!-- <servers> in a comment stays -->", `xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"`,
@@ -110,12 +120,12 @@ func TestWithoutMavenServersRemovesOnlyTheServers(t *testing.T) {
 			t.Errorf("the copy lacks %q:\n%s", kept, text)
 		}
 	}
-	if _, err := withoutMavenServers(sanitized); err != nil {
+	if _, err := withoutMavenCredentials(sanitized); err != nil {
 		t.Errorf("the copy does not parse: %v", err)
 	}
 }
 
-func TestWithoutMavenServersRejectsWhatItCannotParse(t *testing.T) {
+func TestWithoutMavenCredentialsRejectsWhatItCannotParse(t *testing.T) {
 	for _, document := range []string{
 		"",
 		"<settings><servers><password>x</password></settings>",
@@ -124,7 +134,7 @@ func TestWithoutMavenServersRejectsWhatItCannotParse(t *testing.T) {
 		"<settings/><settings/>",
 		"<settings><servers>",
 	} {
-		if _, err := withoutMavenServers([]byte(document)); err == nil {
+		if _, err := withoutMavenCredentials([]byte(document)); err == nil {
 			t.Errorf("%q parsed", document)
 		}
 	}

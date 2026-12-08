@@ -51,7 +51,7 @@ func javaReadPaths(paths hostPaths) (subpaths, literals []string) {
 const maxMavenSettingsSize = 1 << 20
 
 // writeMavenSettings writes a copy of the user's ~/.m2/settings.xml without
-// its servers element into dir, mode 0600, and returns the copy's path. dir
+// its servers and proxies into dir, mode 0600, and returns the copy's path. dir
 // must be a directory the sandbox can neither write nor replace (the run's
 // marker directory), so a command cannot swap the copy for a link. Mirrors,
 // profiles and repository IDs stay, so offline resolution still matches the
@@ -75,7 +75,7 @@ func writeMavenSettings(home, dir string) string {
 }
 
 // readMavenSettings reads the settings file, following a link (dotfiles
-// setups link it), and returns it without servers.
+// setups link it), and returns it without servers and proxies.
 func readMavenSettings(path string) ([]byte, error) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -94,18 +94,23 @@ func readMavenSettings(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	sanitized, err := withoutMavenServers(data)
+	sanitized, err := withoutMavenCredentials(data)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", resolved, err)
 	}
 	return sanitized, nil
 }
 
-// withoutMavenServers returns the settings document without the servers
-// elements of its settings root, which hold credentials. It parses the whole
-// document and cuts the servers elements out by their byte offsets, so
-// everything else stays as written, namespaces and comments included.
-func withoutMavenServers(data []byte) ([]byte, error) {
+// credentialElements are the children of the settings root that hold
+// passwords: server credentials and proxy logins. Maven runs offline in the
+// sandbox, so it needs neither.
+var credentialElements = map[string]bool{"servers": true, "proxies": true}
+
+// withoutMavenCredentials returns the settings document without the servers
+// and proxies elements of its settings root. It parses the whole document and
+// cuts those elements out by their byte offsets, so everything else stays as
+// written, namespaces and comments included.
+func withoutMavenCredentials(data []byte) ([]byte, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	decoder.Strict = true
 	var cuts [][2]int64
@@ -132,14 +137,14 @@ func withoutMavenServers(data []byte) ([]byte, error) {
 				if element.Name.Local != "settings" || roots > 1 {
 					return nil, errors.New("the document is not a Maven settings element")
 				}
-			case len(open) == 2 && element.Name.Local == "servers":
+			case len(open) == 2 && credentialElements[element.Name.Local]:
 				start = offset
 			}
 		case xml.EndElement:
 			if len(open) == 0 || open[len(open)-1] != element.Name {
 				return nil, fmt.Errorf("unexpected end element %s", element.Name.Local)
 			}
-			if len(open) == 2 && element.Name.Local == "servers" {
+			if len(open) == 2 && credentialElements[element.Name.Local] {
 				cuts = append(cuts, [2]int64{start, decoder.InputOffset()})
 			}
 			open = open[:len(open)-1]
