@@ -4,7 +4,7 @@ Use MCP for a private session or the CLI for the shared service. A private MCP s
 
 ## Interfaces
 
-Each row names a CLI command and its MCP equivalent, if available. The command inventory also includes service and UI entry points so changes to either interface are visible in the documentation tests. Run `better-orchestrator --help` for current CLI arguments and consult MCP tool schemas for fields.
+Each row names a CLI command and its MCP equivalent, if available. The command inventory also includes service and UI entry points so changes to either interface are visible in the documentation tests. Run `better-orchestrator --help` for the CLI overview or `better-orchestrator help COMMAND` for a command's options and examples. Consult MCP tool schemas for fields.
 
 | CLI | MCP and purpose |
 | --- | --- |

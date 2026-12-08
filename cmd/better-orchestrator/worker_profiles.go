@@ -18,8 +18,24 @@ type workerStarter interface {
 }
 
 func runStart(ctx context.Context, client workerStarter, args []string) error {
-	flags := flag.NewFlagSet("start", flag.ContinueOnError)
 	var input core.StartInput
+	flags, preview := startFlags(&input)
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("usage: better-orchestrator " + startUsage)
+	}
+	if *preview {
+		return printJSON(client.PreviewWorkerStart(ctx, input.Options()))
+	}
+
+	receipt, err := client.Start(ctx, input)
+	return printJSON(startResult{Receipt: receipt, TUICommand: local.TUICommand("", repositoryRoot(input.Repository))}, err)
+}
+
+func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
+	flags := flag.NewFlagSet("start", flag.ContinueOnError)
 	reviewerFlags(flags, &input.Reviewer)
 	preview := flags.Bool("preview", false, "resolve worker settings without starting")
 	flags.StringVar(&input.Profile, "profile", "", "user-local worker profile name")
@@ -40,18 +56,7 @@ func runStart(ctx context.Context, client workerStarter, args []string) error {
 		return nil
 	})
 	flags.StringVar(&input.SubmissionID, "submission-id", "", "reuse this unique ID to recover the receipt when retrying")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	if flags.NArg() != 0 {
-		return errors.New("usage: better-orchestrator " + startUsage)
-	}
-	if *preview {
-		return printJSON(client.PreviewWorkerStart(ctx, input.Options()))
-	}
-
-	receipt, err := client.Start(ctx, input)
-	return printJSON(startResult{Receipt: receipt, TUICommand: local.TUICommand("", repositoryRoot(input.Repository))}, err)
+	return flags, preview
 }
 
 func reviewerFlags(flags *flag.FlagSet, reviewer *core.ReviewerOptions) {
@@ -140,28 +145,7 @@ func runProfile(ctx context.Context, client *local.Client, args []string) error 
 		return printJSON(client.RemoveWorkerProfile(ctx, name))
 	case "save", "edit":
 		input := core.WorkerProfileInput{Name: name}
-		flags := flag.NewFlagSet("profile "+command, flag.ContinueOnError)
-		flags.Func("runtime", "worker runtime: codex, opencode or claude-code", func(value string) error {
-			runtime := core.Runtime(value)
-			input.Runtime = &runtime
-			return nil
-		})
-		flags.Func("role", "worker role: read-only or writing", func(value string) error {
-			input.Role = &value
-			return nil
-		})
-		flags.Func("kind", "descriptive worker kind", func(value string) error {
-			input.Kind = &value
-			return nil
-		})
-		flags.Func("model", "exact model name where supported", func(value string) error {
-			input.Model = &value
-			return nil
-		})
-		flags.Func("effort", "reasoning effort where supported", func(value string) error {
-			input.Effort = &value
-			return nil
-		})
+		flags := profileFlags(command, &input)
 		if err := flags.Parse(args[2:]); err != nil {
 			return err
 		}
@@ -176,4 +160,30 @@ func runProfile(ctx context.Context, client *local.Client, args []string) error 
 	default:
 		return errors.New("usage: better-orchestrator profile list | show NAME | save NAME [settings] | edit NAME [settings] | remove NAME")
 	}
+}
+
+func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet {
+	flags := flag.NewFlagSet("profile "+command, flag.ContinueOnError)
+	flags.Func("runtime", "worker runtime: codex, opencode or claude-code", func(value string) error {
+		runtime := core.Runtime(value)
+		input.Runtime = &runtime
+		return nil
+	})
+	flags.Func("role", "worker role: read-only or writing", func(value string) error {
+		input.Role = &value
+		return nil
+	})
+	flags.Func("kind", "descriptive worker kind", func(value string) error {
+		input.Kind = &value
+		return nil
+	})
+	flags.Func("model", "exact model name where supported", func(value string) error {
+		input.Model = &value
+		return nil
+	})
+	flags.Func("effort", "reasoning effort where supported", func(value string) error {
+		input.Effort = &value
+		return nil
+	})
+	return flags
 }

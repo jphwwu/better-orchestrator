@@ -1,0 +1,371 @@
+package main
+
+var commandPages = map[string]commandHelp{
+	"help": {
+		usage:       []string{"help [COMMAND]"},
+		description: "Print the command overview or the options and examples for a named command.",
+		examples:    []string{"help", "help start"},
+		guide:       gettingStarted,
+	},
+	"tui": {
+		summary: "Open the supervision terminal.",
+		usage:   []string{"tui [--session ID] [--repo PATH]"},
+		description: `Open the interactive supervision terminal, where you can read worker
+conversations, answer questions, and decide approvals. Running
+better-orchestrator without arguments opens the same terminal.`,
+		options: `View
+  --session ID   Select a running session first. Defaults to the first
+                 available session, with the shared service listed first.
+  --repo PATH    Limit the view to a Git checkout and its worktrees. Defaults
+                 to BETTER_ORCHESTRATOR_REPO when set, or all repositories.`,
+		examples: []string{"tui", "tui --session demo --repo ."},
+		guide:    gettingStarted,
+	},
+	"sessions": {
+		summary: "List running sessions.",
+		usage:   []string{"sessions"},
+		description: `List sessions with local supervision sockets as JSON, including the shared
+service when it is running. Use a session ID to open that session in the TUI.`,
+		examples: []string{"sessions", "sessions && better-orchestrator tui --session demo"},
+		guide:    gettingStarted,
+	},
+	"ps": {
+		summary: "Show workers across sessions as a table.",
+		usage:   []string{psUsage},
+		description: `Show one row per worker from the shared service and running private sessions.
+The table includes each worker's state and what needs attention. This command
+reads the running sessions and can be used without starting the service.`,
+		options: `View
+  --repo PATH    Show workers for a Git checkout and its worktrees. A scoped
+                 view hides idle workers from earlier runs. Defaults to
+                 BETTER_ORCHESTRATOR_REPO when set, or all repositories.`,
+		examples: []string{"ps", "ps --repo ."},
+		guide:    gettingStarted,
+	},
+	"start": {
+		summary: "Start a worker or preview its settings.",
+		usage:   []string{"start --repo PATH --task TEXT [options]", "start --preview [options]"},
+		description: `Start a worker for a task in a Git checkout and print its receipt as JSON.
+A writing worker gets a dedicated worktree based on the checkout's committed
+HEAD. Use the receipt's worker and request IDs for follow-ups and results.`,
+		options: `Task and worker
+  --repo PATH        Git checkout. Required for a start.
+  --task TEXT        Nonblank task. Required for a start.
+  --profile NAME     Use a saved profile for omitted worker settings.
+                     By default, use the built-in settings.
+  --name NAME        Display name. Defaults to the checkout directory name.
+  --kind KIND        Descriptive label. Defaults to the profile's kind
+                     or no label.
+  --run LABEL        Optional label shared by workers on the same run.
+                     By default, the run label is empty.
+  --role ROLE        read-only or writing. Defaults to the profile's role
+                     or read-only.
+  --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
+                     runtime or codex.
+  --model NAME       Exact model name. Use provider/model for OpenCode.
+                     Claude Code uses its configured model. Omit to use the
+                     profile or runtime default.
+  --effort LEVEL     Codex accepts low, medium, high, xhigh, max, or ultra,
+                     subject to model support. OpenCode uses model-supported
+                     levels. Claude Code uses its configured effort. Omit to
+                     use the profile or runtime default.
+
+Launch
+  --ask-approvals    Allow a writing worker to ask the user for approvals.
+                     Approvals are disabled by default.
+  --preview          Print resolved settings without starting a worker. Repo
+                     and task are optional in preview mode. Off by default.
+  --submission-id ID
+                     Optional unique ID. Retry the same submission with this
+                     ID to get the original receipt.`,
+		examples: []string{
+			"start --preview --profile implementer",
+			`start --repo . --role writing --task "Fix the parser" --reviewer-runtime codex --correction-rounds 3`,
+			`start --repo . --role writing --task "Implement the feature" --reviewer-runtime codex --correction-rounds 100`,
+		},
+		guide:  coordinatingHelp,
+		review: true,
+	},
+	"profile": {
+		summary: "Manage saved worker settings.",
+		usage:   []string{"profile list | show NAME | remove NAME", "profile save NAME [options]", "profile edit NAME [options]"},
+		description: `List, inspect, create, update, or remove user-local worker profiles. Names
+have 1 to 64 ASCII letters, digits, hyphens, or underscores and start with
+a letter or digit. On save, omitted settings use the built-in defaults when
+you start a worker. On edit, omitted settings keep their saved values. Pass
+an empty value to clear a setting.`,
+		options: `Settings for save and edit
+  --runtime RUNTIME  codex, opencode, or claude-code. The start default is codex.
+  --role ROLE        read-only or writing. The start default is read-only.
+  --kind KIND        Descriptive label. Defaults to no label.
+  --model NAME       Exact model name without whitespace. OpenCode requires
+                     provider/model. Omit to use the runtime's configured model.
+  --effort LEVEL     Codex accepts low, medium, high, xhigh, max, or ultra,
+                     subject to model support. OpenCode uses model-supported
+                     levels. Omit to use the runtime's configured effort.
+                     Claude Code uses its own model and effort settings.`,
+		examples: []string{
+			"profile list",
+			"profile save implementer --role writing --runtime codex",
+			"profile edit implementer --effort high",
+		},
+		guide: coordinatingHelp,
+	},
+	"submit": {
+		summary: "Send a follow-up to a worker.",
+		usage:   []string{"submit --worker WORKER_ID --task TEXT [options]"},
+		description: `Send a task to an existing worker and print its receipt as JSON. If the
+worker is busy, the request queues. Use the request ID to check progress or
+wait for the reply.`,
+		options: `Request
+  --worker WORKER_ID
+                     Required. Use the full worker ID from a receipt or list.
+  --task TEXT        Required nonblank task or follow-up.
+  --submission-id ID
+                     Optional unique ID. Retry the same submission with this
+                     ID to get the original receipt.
+
+Model settings
+  --model NAME       Optional exact Codex model to apply when this request
+                     starts. By default, keep the worker's model.
+  --effort LEVEL     Optional reasoning effort supported by the selected Codex
+                     model. Keep the current effort when supported, otherwise
+                     use the new model's default.
+  OpenCode and Claude Code accept only the worker's existing model and effort.`,
+		examples: []string{
+			`submit --worker WORKER_ID --task "Rerun the affected tests"`,
+			`submit --worker WORKER_ID --task "Fix the edge case" --reviewer-runtime codex --correction-rounds 3`,
+			`submit --worker WORKER_ID --task "Finish the migration" --reviewer-runtime codex --correction-rounds 100`,
+		},
+		guide:  coordinatingHelp,
+		review: true,
+	},
+	"wait": {
+		summary: "Wait for a request or any undelivered results.",
+		usage:   []string{"wait REQUEST_ID [--reply]", "wait --any"},
+		description: `Wait for a shared-service request to finish and print its result as JSON.
+Reading a finished result counts as delivery for its owning conversation.`,
+		options: `Result
+  --reply        Print the reply alone for one request. Fails if the request
+                 did not complete successfully with a reply. Off by default.
+  --any          Wait for any undelivered results owned by the current
+                 recognized conversation. Print all available results as
+                 one JSON object per line. By default, wait for a single ID.`,
+		examples: []string{"wait REQUEST_ID", "wait REQUEST_ID --reply", "wait --any"},
+		guide:    coordinatingHelp,
+	},
+	"list": {
+		summary: "List workers in the shared service.",
+		usage:   []string{"list"},
+		description: `List shared-service workers as JSON with their full worker IDs, states, and
+settings. Use these IDs for commands that address a worker.`,
+		examples: []string{"list", "list | jq '.workers[].id'"},
+		guide:    coordinatingHelp,
+	},
+	"status": {
+		summary: "Check a request without waiting.",
+		usage:   []string{"status REQUEST_ID"},
+		description: `Read a shared-service request's current state and available results as JSON.
+Use the request ID from its receipt. Reading a finished result counts as
+delivery for its owning conversation.`,
+		examples: []string{"status REQUEST_ID", "status REVIEWER_REQUEST_ID"},
+		guide:    coordinatingHelp,
+	},
+	"changes": {
+		summary: "Inspect worktree changes and evidence.",
+		usage:   []string{"changes REQUEST_ID [--patch]"},
+		description: `Inspect changes, test evidence, and reviews for a finished writing request.
+The JSON result identifies committed, staged, unstaged, and untracked paths
+and shows how evidence matches the current worktree.`,
+		options: `Output
+  --patch        Include bounded patches for committed, staged, and unstaged
+                 changes. By default, omit patch text.`,
+		examples: []string{"changes REQUEST_ID", "changes REQUEST_ID --patch"},
+		guide:    coordinatingHelp,
+	},
+	"github-pr": {
+		summary: "Inspect a writing worker's pull request.",
+		usage:   []string{githubPRUsage},
+		description: `Inspect GitHub pull request status for a writing worker, including available
+checks and review findings. The result also shows whether the local HEAD
+matches the observed pull request head.`,
+		options: `Pull request
+  --pr PR        Select a positive pull request number, OWNER/REPO#NUMBER, or
+                 GitHub pull request URL. Omit for unique automatic matching.
+  --refresh      Query GitHub now. By default, read the service's last
+                 observation if available.`,
+		examples: []string{"github-pr WORKER_ID", "github-pr WORKER_ID --pr 42 --refresh"},
+		guide:    coordinatingHelp,
+	},
+	"review": {
+		summary: "Review the current changes for a finished writing request.",
+		usage:   []string{"review REQUEST_ID [options]"},
+		description: `Run an independent read-only review of the current worktree for a finished
+writing request. The writer must be idle and the worktree must have changes.
+The receipt identifies the first reviewer. Inspect the writer request for
+the whole panel and correction progress.`,
+		options: `Correction eligibility
+  Only the current owner can authorize corrections on the latest request of
+  an open writer. Use a new writing request if it already belongs to a loop.`,
+		examples: []string{
+			"review REQUEST_ID --reviewer codex,focus=tests --reviewer claude-code,focus=correctness --verify-findings",
+			"review REQUEST_ID --reviewer-runtime codex --correction-rounds 3",
+			"review REQUEST_ID --reviewer-runtime codex --correction-rounds 100",
+		},
+		guide:  coordinatingHelp,
+		review: true,
+	},
+	"github-feedback": {
+		summary: "Send selected GitHub findings to the linked writer.",
+		usage:   []string{"github-feedback WORKER_ID --pr PR --head SHA --finding ID [--finding ID ...]"},
+		description: `Send selected failing checks or unresolved review threads to the linked
+writer. The service rechecks the pull request head and the selected findings
+before submitting a follow-up. This command only writes to the worker.`,
+		options: `Observed findings
+  --pr PR        Required. Use OWNER/REPO#NUMBER or a GitHub pull request URL.
+  --head SHA     Required. Use the exact pull request head from inspection,
+                 a 40- or 64-character lowercase hexadecimal SHA.
+  --finding ID   Required. Repeat to select up to 20 finding IDs from
+                 inspection.`,
+		examples: []string{
+			`github-feedback WORKER_ID --pr "owner/repo#42" --head HEAD_SHA --finding FINDING_ID`,
+			`github-feedback WORKER_ID --pr https://github.com/owner/repo/pull/42 --head HEAD_SHA --finding FIRST_ID --finding SECOND_ID`,
+		},
+		guide: coordinatingHelp,
+	},
+	"rename": {
+		summary: "Change a worker's display name or run label.",
+		usage:   []string{renameUsage},
+		description: `Set the display name, run label, or both for a shared-service worker. Supply
+at least one label option. Omitted labels keep their current values.`,
+		options: `Worker labels
+  --worker WORKER_ID
+                 Required. Use the full worker ID.
+  --name NAME    New display name, shortened to 40 characters. Pass an empty
+                 string to use the checkout directory name.
+  --run LABEL    New run label. Pass an empty string to clear it.`,
+		examples: []string{`rename --worker WORKER_ID --name "Parser fixes"`, `rename --worker WORKER_ID --run ""`},
+		guide:    coordinatingHelp,
+	},
+	"claim": {
+		summary: "Link an idle, unowned worker to this conversation.",
+		usage:   []string{"claim WORKER_ID"},
+		description: `Link an idle, unowned shared-service worker to the current recognized
+conversation without sending a task. Undelivered results from that worker can
+then be picked up with wait --any.`,
+		examples: []string{"claim WORKER_ID", "claim WORKER_ID && better-orchestrator wait --any"},
+		guide:    coordinatingHelp,
+	},
+	"close": {
+		summary: "Archive an idle worker owned by this conversation.",
+		usage:   []string{"close WORKER_ID"},
+		description: `Archive an idle shared-service worker you own. Its history and worktree
+remain available for inspection and cleanup.`,
+		examples: []string{"close WORKER_ID", "wait REQUEST_ID && better-orchestrator close WORKER_ID"},
+		guide:    coordinatingHelp,
+	},
+	"cancel": {
+		summary: "Cancel active and queued requests for a worker.",
+		usage:   []string{"cancel WORKER_ID"},
+		description: `Cancel the active request and any queued requests for the specified
+shared-service worker. To stop automatic corrections, cancel the writer.
+Use the review or verification worker's own ID to stop its active request.`,
+		examples: []string{"cancel WRITER_WORKER_ID", "cancel REVIEWER_WORKER_ID"},
+		guide:    coordinatingHelp,
+	},
+	"serve": {
+		summary: "Run the shared service in the foreground.",
+		usage:   []string{"serve"},
+		description: `Run the shared service for CLI and shared MCP clients until it is stopped.
+The CLI starts the service automatically for commands that need it.`,
+		examples: []string{"serve", "serve > service.log"},
+		guide:    coordinatingHelp,
+	},
+	"mcp": {
+		summary: "Run an MCP server over standard input and output.",
+		usage:   []string{"mcp [--session ID] [--name LABEL]", "mcp --shared"},
+		description: `Run an MCP server over stdio. By default it hosts a private session whose
+workers are reachable by this MCP connection and visible in the TUI.
+Use shared mode for MCP clients that should address the same workers as the CLI.`,
+		options: `Service
+  --shared       Use the shared service and ignore the private session options.
+                 Off by default.
+
+Private session
+  --session ID   Resume a session. Use up to 64 letters, digits, dots, hyphens,
+                 or underscores, starting with a letter or digit. The name
+                 "shared" is reserved. The default comes from
+                 BETTER_ORCHESTRATOR_SESSION, then the recognized conversation,
+                 or a generated ID.
+  --name LABEL   Display label. Defaults to BETTER_ORCHESTRATOR_SESSION_NAME,
+                 then a label from the conversation or current directory,
+                 or the session ID.`,
+		examples: []string{"mcp", `mcp --session demo --name "Demo session"`, "mcp --shared"},
+		guide:    coordinatingHelp,
+	},
+	"hook": {
+		summary: "Record a Claude Code subagent event.",
+		usage:   []string{"hook claude"},
+		description: `Read a Claude Code SubagentStart or SubagentStop event as JSON from standard
+input and record it locally for the TUI. Claude Code normally calls this
+command as a configured hook.`,
+		examples: []string{"hook claude < subagent-start.json", "hook claude < subagent-stop.json"},
+		guide:    coordinatingHelp,
+	},
+}
+
+const reviewOptions = `Independent review options
+  Review requires a writing request and at least one reviewer runtime.
+
+  --reviewer RUNTIME[,model=NAME][,effort=LEVEL][,focus=FOCUS]
+                     Add one of up to three independent reviewers. Each sees
+                     the same snapshot in parallel. Focus is general (default),
+                     correctness, tests, or security. Use either this option
+                     or the single-reviewer options below. start and submit
+                     default to no review. review requires a reviewer.
+  --reviewer-runtime RUNTIME
+                     Choose one read-only reviewer. The runtime must be codex,
+                     opencode, or claude-code for either reviewer form.
+  --reviewer-model NAME
+                     Exact model for a single reviewer. Use provider/model
+                     for OpenCode. Defaults to the reviewer's configured model.
+  --reviewer-effort LEVEL
+                     Reasoning effort for a single reviewer. Codex accepts low,
+                     medium, high, xhigh, max, or ultra when the model supports
+                     it. OpenCode uses model-supported levels. Defaults to
+                     the runtime's setting. Claude Code uses its configured
+                     model and effort.
+  --verify-findings  Ask a separate verifier to try to refute each finding
+                     against the same snapshot. Off by default. Only confirmed
+                     findings are eligible for correction after completed
+                     verification. Incomplete verification keeps all findings
+                     eligible.
+  --verifier RUNTIME[,model=NAME][,effort=LEVEL]
+                     Override verifier settings when verification is enabled.
+                     By default, use the first reviewer's runtime with its
+                     default model and effort. Use the same runtime and model
+                     formats as for a reviewer.
+  --correction-rounds N
+                     Allow up to N automatic correction rounds on a writing
+                     request with a reviewer. N must be a positive integer.
+                     Omit for manual follow-up.`
+
+const correctionRoundsHelp = `Review and correction rounds
+  The first independent review is round zero. A correction round sends the
+  findings to the original writer, asks it to fix them and rerun relevant
+  tests, then reviews the resulting changes again. Each round uses model
+  tokens for both writing and review, plus verification when enabled.
+
+  The limit is a maximum. There is no separate application cap. A limit of
+  100 permits up to 100 corrections and stops sooner when the review is clean,
+  verification leaves no confirmed findings, or another stop reason applies.
+  The loop can stop on unchanged code, incomplete or stale review evidence,
+  a failure, an unavailable writer, a change of ownership, an intervening
+  request, cancellation, or a service interruption or restart.
+
+  Set the limit on the request itself, including when starting with a saved
+  worker profile. In MCP, set reviewer.correction_rounds.
+
+  To stop the loop, run better-orchestrator cancel WRITER_WORKER_ID. Cancel an
+  active reviewer or verifier separately using its own worker ID. Use status
+  or changes with the writing request ID to inspect the recorded stop reason.`

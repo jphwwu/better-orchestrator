@@ -32,10 +32,10 @@ type ReviewerSpec struct {
 }
 
 type ReviewerOptions struct {
-	VerifyFindings   bool           `json:"verify_findings,omitempty" jsonschema:"Verify each finding against the same snapshot before correction"`
+	VerifyFindings   bool           `json:"verify_findings,omitempty" jsonschema:"Optionally ask a separate verifier to try to refute findings against the same snapshot. Completed verification makes only confirmed findings eligible for correction, while incomplete verification keeps all findings eligible."`
 	Verifier         *VerifierSpec  `json:"verifier,omitempty" jsonschema:"Optional verifier settings. Defaults to the first reviewer's runtime."`
-	Reviewers        []ReviewerSpec `json:"reviewers,omitempty" jsonschema:"One to three independent reviewers in panel order"`
-	CorrectionRounds RoundLimit     `json:"correction_rounds,omitempty" jsonschema:"Maximum correction rounds. Omit for manual follow-up. If supplied must be positive."`
+	Reviewers        []ReviewerSpec `json:"reviewers,omitempty" jsonschema:"Supply one to three independent reviewers in panel order to review the same snapshot in parallel, with optional model, effort and focus per reviewer. Use this list or the single-reviewer runtime, model and effort fields."`
+	CorrectionRounds RoundLimit     `json:"correction_rounds,omitempty" jsonschema:"After the initial review (round zero), each correction round spends tokens on a writer follow-up and a fresh review. Omit for manual follow-up or set a positive maximum with no application cap (100 allows up to 100 corrections), which can end early on a clean review, no confirmed findings, cancellation, stale or incomplete evidence, unchanged code, failure, writer unavailability, ownership change, an intervening request or a restart."`
 	Runtime          Runtime        `json:"runtime,omitempty" jsonschema:"Review runtime: codex, opencode or claude-code"`
 	Model            string         `json:"model,omitempty" jsonschema:"Exact reviewer model where supported"`
 	Effort           string         `json:"effort,omitempty" jsonschema:"Reviewer reasoning effort where supported"`
