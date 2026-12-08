@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -57,9 +58,8 @@ func (r Runtime) validateStart(input StartInput) error {
 			return errors.New("reasoning effort must not be empty")
 		}
 		if input.Model != "" {
-			provider, model, found := strings.Cut(input.Model, "/")
-			if !found || provider == "" || model == "" || strings.ContainsAny(input.Model, " \r\n\t") {
-				return errors.New("specify an OpenCode model as provider/model")
+			if err := opencode.ValidateModelName(input.Model); err != nil {
+				return err
 			}
 		}
 

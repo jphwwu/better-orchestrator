@@ -125,15 +125,33 @@ func TestOnlyAProviderRefusalOfTheModelIsAModelRejection(t *testing.T) {
 	failure := func(text string) message { return message{Error: &rpcError{Code: -32603, Message: text}} }
 	for text, want := range map[string]bool{
 		"The requested model is not supported":   true,
+		"The requested model is not supported.":  true,
 		"model_not_supported":                    true,
 		"Insufficient balance for this provider": false,
 		"Rate limit exceeded for model gpt-5.6":  false,
 		"Internal error: storage is busy":        false,
+		// Near misses: the phrase is part of a longer text, or the failure
+		// is about something else than the model.
+		"Image input is not supported by this model":                       false,
+		"Tool use is not supported; the model is not supported on batches": false,
+		"Service unavailable: the model backend is down, try again":        false,
+		"Upstream error: unsupported model parameter temperature":          false,
+		"Request failed (model_not_supported_region is not an error code)": false,
 	} {
 		var rejected modelRejection
 		if got := errors.As(decodeResult("session/prompt", "", failure(text), nil), &rejected); got != want {
 			t.Errorf("prompt error %q: rejection = %v, want %v", text, got, want)
 		}
+	}
+
+	// The provider's error code counts whatever the message says.
+	coded := failure("Request failed")
+	coded.Error.Data = &struct {
+		ErrorName string `json:"errorName"`
+	}{ErrorName: "model_not_supported"}
+	var coding modelRejection
+	if !errors.As(decodeResult("session/prompt", "", coded, nil), &coding) {
+		t.Error("the model_not_supported error code was not reported as a rejection")
 	}
 
 	// A refused model option fails a start; it is not a prompt rejection.

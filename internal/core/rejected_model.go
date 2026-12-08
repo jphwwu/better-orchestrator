@@ -7,8 +7,6 @@ import (
 	"log"
 	"strings"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -33,39 +31,23 @@ func (s *Service) endRejectedStart(run *workerRun, request *requestRun, session 
 		session.Close()
 	}
 
-	return nil, s.discardRejectedStart(run, err)
+	return nil, s.discardRejectedStart(run, request, err)
 }
 
-// discardRejectedStart handles a writing worker whose first request failed
-// because the model provider rejected the model. No follow-up can work in the
-// worktree, so it is removed like the checkout of a failed start, but only
-// while it holds nothing of the worker's: no changed, untracked or ignored
-// file and no commit of its own. The same checks as an archive cleanup decide
-// that. It returns cause with a line that says whether the worktree is gone
-// and, when it is kept, why. The request's session has ended before this runs.
-func (s *Service) discardRejectedStart(run *workerRun, cause error) error {
-	s.mu.Lock()
-	w := run.worker
-	tree := w.Worktree
-	if w.Role != writing || tree == nil || w.WorktreeRemoved || s.removing[tree.Path] {
-		s.mu.Unlock()
-		return cause
-	}
-
-	s.removing[tree.Path] = true
-	s.active.Add(1)
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.removing, tree.Path)
-		s.mu.Unlock()
-		s.active.Done()
-	}()
-
+// discardRejectedStart removes the worktree of a writing worker whose first
+// request failed because the model provider rejected the model, like the
+// checkout of a failed start. It goes through the same removal as an archive
+// cleanup, so it removes the worktree only while it holds nothing of the
+// worker's (no changed, untracked or ignored file and no commit of its own),
+// no queued request or other worker uses it, and no request but the rejected
+// one is active. It returns cause with a line that says whether the worktree
+// is gone and, when it is kept, why. The request's session has ended before
+// this runs.
+func (s *Service) discardRejectedStart(run *workerRun, request *requestRun, cause error) error {
 	ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
 	defer cancel()
 
-	if kept := s.removeUnchangedWorktree(ctx, run, w); kept != "" {
+	if kept := s.removeUnchangedWorktree(ctx, run, request); kept != "" {
 		return fmt.Errorf("%w\nThe worktree was kept: %s", cause, kept)
 	}
 
@@ -73,11 +55,19 @@ func (s *Service) discardRejectedStart(run *workerRun, cause error) error {
 }
 
 // removeUnchangedWorktree removes the worker's worktree and start branch when
-// the worktree holds nothing of the worker's. It returns why it kept the
-// worktree, or an empty string once it is gone.
-func (s *Service) removeUnchangedWorktree(ctx context.Context, run *workerRun, w Worker) string {
-	tree := w.Worktree
-	preview, err := s.inspectCleanup(ctx, w)
+// nothing else uses the worktree and it holds nothing of the worker's. It
+// returns why it kept the worktree, or an empty string once it is gone.
+func (s *Service) removeUnchangedWorktree(ctx context.Context, run *workerRun, request *requestRun) string {
+	s.mu.Lock()
+	review := cleanupReview{run: run, worker: run.worker, running: request}
+	review.blocked = s.cleanupBlockerLocked(run, request)
+	s.mu.Unlock()
+
+	if review.blocked != "" {
+		return review.blocked
+	}
+
+	preview, err := s.inspectCleanup(ctx, review.worker)
 	if err != nil {
 		return "could not check it for changes: " + err.Error()
 	}
@@ -85,34 +75,14 @@ func (s *Service) removeUnchangedWorktree(ctx context.Context, run *workerRun, w
 		return strings.ReplaceAll(preview.Blocked, "\n", "; ")
 	}
 
-	lock, err := lockWorktreeForCleanup(tree, unix.O_CREAT)
-	if err != nil {
-		return err.Error()
-	}
-	defer lock.Close()
-
-	record := worktreeRemoval{Worktree: *tree}
-	if err := s.writeState(worktreeRemovalFilename(w.ID), record); err != nil {
-		return "could not record its removal: " + err.Error()
+	if _, err := s.removeInspectedWorktree(ctx, review, preview.Token); err != nil {
+		return strings.TrimPrefix(err.Error(), "worktree is no longer eligible: ")
 	}
 
-	// Git refuses a worktree with changes, which backs up the inspection
-	// above; the branch goes only while it still points at its base commit.
-	if err := rollbackNewWorktree(w.Repository, tree); err != nil {
-		if !worktreeWasRemoved(tree) {
-			return err.Error()
-		}
-
-		log.Printf("worker %s: removed the worktree of a rejected model but kept its branch: %v", w.ID, err)
-	}
-
-	s.mu.Lock()
-	run.markWorktreeRemoved()
-	s.mu.Unlock()
-
-	record.Removed = true
-	if err := s.writeState(worktreeRemovalFilename(w.ID), record); err != nil {
-		log.Printf("worker %s: record the removed worktree of a rejected model: %v", w.ID, err)
+	// The branch goes only while it still points at its base commit.
+	tree := review.worker.Worktree
+	if err := deleteStartBranch(ctx, review.worker.Repository, tree); err != nil {
+		log.Printf("worker %s: removed the worktree of a rejected model but kept its branch %s: %v", review.worker.ID, tree.Branch, err)
 	}
 
 	return ""

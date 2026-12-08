@@ -74,8 +74,9 @@ func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session
 		}
 	}
 
-	// A session opened for this request confirmed its settings just now, so
-	// status shows them even when the worker's first session is long gone.
+	// Report the settings the session holds on every Run, so status shows what
+	// the session that serves this request confirmed, also after a restart or
+	// a resumed session that Open did not report.
 	if req.ObserveUsage != nil && source.modelID != "" {
 		req.ObserveUsage(worker.UsageUpdate{
 			RequestedModel: req.Descriptor.Model, EffectiveModel: source.modelID,

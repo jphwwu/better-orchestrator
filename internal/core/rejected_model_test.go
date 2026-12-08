@@ -21,6 +21,10 @@ type rejectingBackend struct {
 	prompts    int
 	rejectFrom int
 	dirty      func(checkout string)
+	// hold, when set, makes the first prompt wait for it to be closed after it
+	// reported itself on entered.
+	hold    chan struct{}
+	entered chan struct{}
 }
 
 func (*rejectingBackend) PreparesAtStart() bool { return true }
@@ -35,8 +39,14 @@ func (*rejectingBackend) Open(service, _ context.Context, _ worker.Descriptor, _
 func (b *rejectingBackend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
 	b.mu.Lock()
 	b.prompts++
+	first := b.prompts == 1
 	rejected := b.prompts >= b.rejectFrom
 	b.mu.Unlock()
+
+	if first && b.hold != nil {
+		close(b.entered)
+		<-b.hold
+	}
 
 	if !rejected {
 		return session, "done", nil
@@ -208,5 +218,52 @@ func TestRejectedModelAfterEarlierWorkKeepsTheWorktree(t *testing.T) {
 	}
 	if kept := onlyWorker(t, service); kept.WorktreeRemoved {
 		t.Fatalf("worker = %+v, want its worktree kept after earlier work", kept)
+	}
+}
+
+func TestRejectedModelKeepsTheWorktreeWhileAnotherRequestIsQueued(t *testing.T) {
+	backend := &rejectingBackend{rejectFrom: 1, hold: make(chan struct{}), entered: make(chan struct{})}
+	service := newRejectingService(t, backend)
+	receipt, err := service.Start(StartInput{
+		Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Role: writing,
+		Model: "github-copilot/gpt-5.6-luna", Task: "Implement the change",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The second request is queued while the first one is still running.
+	<-backend.entered
+	queued, err := service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Continue"}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(backend.hold)
+
+	first, err := service.Wait(t.Context(), receipt.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Status != failed || !strings.Contains(first.Error, "the provider rejected model") ||
+		!strings.Contains(first.Error, "The worktree was kept: The worker has active or queued work") ||
+		strings.Contains(first.Error, "was removed") {
+		t.Fatalf("first request = %+v, want the rejection and why the worktree stays", first)
+	}
+
+	second, err := service.Wait(t.Context(), queued.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Status != failed || !strings.Contains(second.Error, "the provider rejected model") ||
+		strings.Contains(second.Error, "verify") {
+		t.Fatalf("queued request = %+v, want the provider's rejection", second)
+	}
+
+	kept := onlyWorker(t, service)
+	if kept.WorktreeRemoved {
+		t.Fatalf("worker = %+v, want its worktree kept", kept)
+	}
+	if _, err := os.Stat(kept.Worktree.Path); err != nil {
+		t.Fatalf("the worktree is gone: %v", err)
 	}
 }

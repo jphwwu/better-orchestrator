@@ -970,7 +970,7 @@ func decodeResult(method, option string, event message, result any) error {
 		if cause := providerMessage(event.Error.Message); cause != "" {
 			generic = fmt.Errorf("%w. Provider message: %s", generic, cause)
 		}
-		if method == "session/prompt" && modelNotSupported(message) {
+		if method == "session/prompt" && modelNotSupported(event.Error) {
 			return modelRejection{generic}
 		}
 
@@ -985,18 +985,27 @@ type modelRejection struct{ error }
 
 func (r modelRejection) Unwrap() error { return r.error }
 
-// modelNotSupported recognizes a provider's refusal of the model itself, such
-// as GitHub Copilot's "The requested model is not supported". Other provider
-// failures (balance, rate limits, outages) say nothing about the model, so
-// they are not rejections. message is lower case.
-func modelNotSupported(message string) bool {
-	for _, phrase := range []string{"model is not supported", "model not supported", "model_not_supported", "unsupported model"} {
-		if strings.Contains(message, phrase) {
-			return true
-		}
+// modelNotSupportedMessages are the whole messages with which providers refuse
+// the model itself, such as GitHub Copilot's "The requested model is not
+// supported", in lower case without a final period.
+var modelNotSupportedMessages = []string{
+	"the requested model is not supported", "model is not supported", "model not supported",
+	"unsupported model", "model_not_supported",
+}
+
+// modelNotSupported recognizes a provider's refusal of the model itself: the
+// error code model_not_supported, or an error message that is one of the
+// known refusals as a whole. A phrase inside a longer text does not count
+// ("image input is not supported by this model", an outage that mentions the
+// model), and neither do other provider failures such as balance or rate
+// limits: they say nothing about the model.
+func modelNotSupported(failure *rpcError) bool {
+	if failure.Data != nil && strings.EqualFold(failure.Data.ErrorName, "model_not_supported") {
+		return true
 	}
 
-	return false
+	text := strings.ToLower(strings.TrimRight(strings.TrimSpace(failure.Message), ". "))
+	return slices.Contains(modelNotSupportedMessages, text)
 }
 
 // configOptionAdvice says what to check when OpenCode refuses a config option.

@@ -39,7 +39,7 @@ func (Backend) ValidateModel(ctx context.Context, repository string, settings wo
 // what a reviewer's check uses, because OpenCode's project configuration is
 // off for workers anyway. It sends no prompt and leaves no session behind.
 func CheckModel(ctx context.Context, model string) (ModelInfo, error) {
-	if err := validModelName(model); err != nil {
+	if err := ValidateModelName(model); err != nil {
 		return ModelInfo{}, err
 	}
 
@@ -55,7 +55,9 @@ func CheckModel(ctx context.Context, model string) (ModelInfo, error) {
 	return inspectModel(ctx, scratch, worker.ModelSettings{Model: model})
 }
 
-func validModelName(model string) error {
+// ValidateModelName checks that model has the provider/model shape OpenCode
+// expects, without asking OpenCode.
+func ValidateModelName(model string) error {
 	provider, name, found := strings.Cut(model, "/")
 	if !found || provider == "" || name == "" || strings.ContainsAny(model, " \r\n\t") {
 		return errors.New("specify an OpenCode model as provider/model")
