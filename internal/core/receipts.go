@@ -22,6 +22,7 @@ type submission struct {
 	AskApprovals bool    `json:"ask_approvals,omitempty"`
 	Base         string  `json:"base,omitempty"`
 	DiffBase     string  `json:"diff_base,omitempty"`
+	Commit       string  `json:"commit,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 

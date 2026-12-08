@@ -231,6 +231,48 @@ func TestCodexWriterUsesTheGitBrokerWithoutOptingInToApprovals(t *testing.T) {
 	}
 }
 
+// A Codex writer started with --commit never stages through the Git broker
+// but cannot commit: the broker refuses git commit, even chained to a staging
+// step, with a message that names the subcommand and the option. The branch
+// stays at its base and the changes wait staged in the worktree.
+func TestCodexWriterWithCommitNeverStagesButCannotCommit(t *testing.T) {
+	model := &commandModel{outputs: map[int]string{}, commands: []scriptedCommand{
+		{command: "printf worker > shared.txt"},
+		{command: "git add shared.txt", brokered: true},
+		{command: "git commit -m 'Worker change'", brokered: true},
+		{command: "git add shared.txt && git commit -m 'Worker change'", brokered: true},
+	}}
+	setWorkerIdentity(t)
+	h := newHarness(t, model)
+	commitInitialFile(h)
+	base := gitInCheckout(h, h.repo, "rev-parse", "HEAD")
+
+	receipt := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--role", "writing", "--commit", "never", "--task", "Prepare a change.")
+	tree := waitForWritingCheckout(h, receipt.WorkerID)
+	result := cliJSON[core.RequestStatus](h, "wait", receipt.RequestID)
+	if result.Status != "completed" || result.Commit != "never" {
+		t.Fatalf("want a completed request with commit never, got %s, commit %q (%s)", result.Status, result.Commit, result.Error)
+	}
+
+	if output := model.output(1); !strings.Contains(output, "Git exit code 0") {
+		t.Errorf("staging did not run through the broker: %s", output)
+	}
+	for _, index := range []int{2, 3} {
+		if output := model.output(index); !strings.Contains(output, "`git commit`") || !strings.Contains(output, "commit: never") {
+			t.Errorf("step %d: the refusal does not name the subcommand and the option: %s", index, output)
+		}
+	}
+	if !model.received("Do not commit: this worker runs with commit: never") {
+		t.Error("the charter did not tell the worker that it does not commit")
+	}
+	if head := gitInCheckout(h, h.repo, "rev-parse", tree.Branch); head != base {
+		t.Errorf("the worker's branch moved from %s to %s", base, head)
+	}
+	if staged := gitInCheckout(h, tree.Path, "diff", "--cached", "--name-only"); staged != "shared.txt" {
+		t.Errorf("staged files = %q, want shared.txt", staged)
+	}
+}
+
 // Steps that leave the worktree, need the network, or that the classifier
 // cannot read still ask, one approval per command.
 func TestCodexWriterCanOptInToApprovalsForStepsLeavingTheWorktree(t *testing.T) {

@@ -142,13 +142,19 @@ type Descriptor struct {
 	Runtime      Runtime
 	Role         Role
 	AskApprovals bool
-	Repository   string // the source checkout the worker was started from
-	Model        string // requested model: a backend-native name or provider/model
-	Effort       string // requested reasoning effort variant, when the backend offers one
-	BaseCommit   string // the commit a writing worker's checkout was created from
-	Branch       string // the branch the orchestrator created for a writing worker
-	CommonGitDir string // the shared Git directory of an assigned worktree
-	GitDir       string // the assigned worktree's own Git directory, CommonGitDir/worktrees/<name>
+	// Commit is the writer's commit option: CommitAuto (or empty) or
+	// CommitNever.
+	Commit string
+	// CommitConvention is the profile's free-text commit message convention,
+	// for a writer that commits.
+	CommitConvention string
+	Repository       string // the source checkout the worker was started from
+	Model            string // requested model: a backend-native name or provider/model
+	Effort           string // requested reasoning effort variant, when the backend offers one
+	BaseCommit       string // the commit a writing worker's checkout was created from
+	Branch           string // the branch the orchestrator created for a writing worker
+	CommonGitDir     string // the shared Git directory of an assigned worktree
+	GitDir           string // the assigned worktree's own Git directory, CommonGitDir/worktrees/<name>
 
 	// ReadDirectories are directories outside the checkout that a read-only
 	// worker may read: the diff snapshot of a worker started with diff_base.

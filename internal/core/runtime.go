@@ -85,6 +85,9 @@ func workerDescriptor(w Worker) worker.Descriptor {
 		Model:        w.ModelSettings.Model,
 		Effort:       w.ModelSettings.Effort,
 	}
+	if w.Role == writing {
+		descriptor.Commit, descriptor.CommitConvention = w.Commit, w.CommitConvention
+	}
 	if w.DiffBase != nil && w.DiffBase.Snapshot != "" {
 		descriptor.ReadDirectories = []string{w.DiffBase.Snapshot}
 	}

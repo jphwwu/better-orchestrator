@@ -69,6 +69,14 @@ func (c *classifier) git(executable string, args []string) Verdict {
 // invokesGitWrite recognizes a literal Git subcommand even when a global
 // option selects another checkout. It is used only to decline execution.
 func invokesGitWrite(words []string) bool {
+	subcommand := gitSubcommand(words)
+	return subcommand == "add" || subcommand == "commit"
+}
+
+// gitSubcommand returns the subcommand of a literal git invocation, or "" when
+// words is no git invocation or names none. It skips env wrappers and global
+// options with their values.
+func gitSubcommand(words []string) string {
 	for len(words) > 0 {
 		word := words[0]
 		if word != "command" && word != "env" && !strings.Contains(word, "=") {
@@ -77,25 +85,30 @@ func invokesGitWrite(words []string) bool {
 		words = words[1:]
 	}
 	if len(words) == 0 || filepath.Base(words[0]) != "git" {
-		return false
+		return ""
 	}
 
 	for args := words[1:]; len(args) > 0; args = args[1:] {
 		switch args[0] {
-		case "add", "commit":
-			return true
 		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--exec-path":
 			if len(args) < 2 {
-				return false
+				return ""
 			}
 			args = args[1:]
 		default:
 			if !strings.HasPrefix(args[0], "-") {
-				return false
+				return args[0]
 			}
 		}
 	}
-	return false
+	return ""
+}
+
+// refusesCommit reports whether any command of the line runs git commit,
+// also behind syntax that parseShell does not accept.
+func refusesCommit(command string) bool {
+	segments, _ := scanShell(unwrapShell(command))
+	return slices.ContainsFunc(segments, func(part segment) bool { return gitSubcommand(part.words) == "commit" })
 }
 
 // dangerousGitOptions make a reading git command compare files outside the
@@ -196,6 +209,33 @@ func brokerSteps(segments []segment, checkout string) ([]brokerStep, bool) {
 	}
 
 	return steps, len(steps) != 0
+}
+
+// refusedStep names the first command of a line that keeps the broker from
+// running it, such as "`git commit`" or "`touch`". The broker validates the
+// whole line before it runs any step, so a refused line stages nothing.
+func refusedStep(segments []segment, checkout string) string {
+	for _, part := range segments {
+		single := []segment{{words: part.words, redirected: part.redirected}}
+		_, supported := brokerSteps(single, checkout)
+		if supported && (part.next == "&&" || part.next == ";" || part.next == "") {
+			continue
+		}
+		return stepName(part.words)
+	}
+	return ""
+}
+
+// stepName names a command for a message: "`git commit`" for a git
+// invocation, the program otherwise.
+func stepName(words []string) string {
+	if subcommand := gitSubcommand(words); subcommand != "" {
+		return "`git " + subcommand + "`"
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	return "`" + words[0] + "`"
 }
 
 func (c *classifier) gitPath(path string) bool {

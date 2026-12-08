@@ -92,6 +92,16 @@ request IDs for follow-ups and results.`,
                      incomplete. The directory is removed when the worker
                      closes. Not allowed for writing workers, which use
                      --base. Not saved in profiles.
+  --commit MODE      auto or never. Writing workers only; defaults to the
+                     profile's commit or auto. auto: the worker commits its
+                     work on its branch, unless the task tells it not to.
+                     never: the Git broker refuses git commit with a message
+                     naming this option, the worker leaves its changes in the
+                     worktree (staging still works) and you commit them from
+                     the worktree. A commit message convention comes from the
+                     profile's commit_convention; a ticket key goes into the
+                     task. Not allowed for read-only workers. The preview
+                     shows the resolved value.
   --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
                      runtime or codex.
   --model NAME       Exact model name. Use provider/model for OpenCode.
@@ -114,8 +124,7 @@ Launch
 		examples: []string{
 			`start --repo . --role writing --task "Fix the parser" --reviewer-runtime codex --correction-rounds 3`,
 			`start --repo . --role writing --task "Implement the feature" --reviewer-runtime codex --correction-rounds 100`,
-			`start --repo . --runtime opencode --diff-base origin/main --task "Review what changed since origin/main"`,
-		},
+			`start --repo . --runtime opencode --diff-base origin/main --task "Review what changed since origin/main"`},
 		guide:  coordinatingHelp,
 		review: true,
 	},
@@ -138,12 +147,21 @@ requests. Use show or start --preview to see the review block.`,
                      subject to model support. OpenCode uses model-supported
                      levels. Omit to use the runtime's configured effort.
                      Claude Code uses its own model and effort settings.
+  --commit MODE      auto or never: the default commit option of a writing
+                     worker started with this profile. Empty clears it. An
+                     explicit start --commit wins. A start that makes the
+                     worker read-only ignores it.
+  --commit-convention TEXT
+                     Free text, for example "Conventional Commits, ticket key
+                     in the footer". Better Orchestrator adds it to the charter
+                     of a writer that commits (commit auto), not under never.
+                     The ticket key changes per task: put it into the task.
+                     Empty clears it. Shown by profile show.
   --no-review        Edit only. Remove the entire saved review block.`,
 		examples: []string{
 			"profile save implementer-reviewed --role writing --runtime codex --reviewer-runtime codex --reviewer-effort high --correction-rounds 100",
 			"profile edit implementer-reviewed --correction-rounds 3",
-			"profile edit implementer-reviewed --no-review",
-		},
+			"profile edit implementer-reviewed --no-review"},
 		guide:  coordinatingHelp,
 		review: true,
 	},

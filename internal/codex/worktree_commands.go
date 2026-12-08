@@ -91,6 +91,10 @@ func (s *Session) answerInsideWorktree(a *ApprovalObserver, op runtime.Operation
 	switch sandbox.Classify(op.Command, op.Cwd, scope) {
 	case sandbox.Read:
 		return noEscalationNeeded, true
+	case sandbox.RefuseCommit:
+		// Also with approvals enabled: the user chose commit: never for this
+		// worker, so no escalation may run git commit outside the sandbox.
+		return sandbox.CommitRefusal("commit"), true
 	case sandbox.Commit:
 		result, err := sandbox.RunGit(s.context, op.Command, checkout, s.git)
 		if err != nil {
@@ -112,7 +116,7 @@ func (s *Session) commandScope() (sandbox.Scope, bool) {
 		return sandbox.Scope{}, false
 	}
 	return sandbox.Scope{
-		Checkout: checkout, Writable: []string{s.private}, Commits: s.git.Validate() == nil,
+		Checkout: checkout, Writable: []string{s.private}, Commits: s.git.Validate() == nil, NoCommit: s.git.NoCommit,
 		LookPath: exec.LookPath, PathEntries: filepath.SplitList(os.Getenv("PATH")),
 	}, true
 }

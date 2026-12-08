@@ -30,8 +30,10 @@ func (b Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkou
 		policy.SourceCheckout, policy.InstructionsCommit, policy.Branch = d.Repository, d.BaseCommit, d.Branch
 		policy.CommonGitDir = d.CommonGitDir
 		policy.AskApprovals = d.AskApprovals
+		policy.Commit, policy.CommitConvention = d.Commit, d.CommitConvention
 		// The Git broker requires verified worktree metadata.
 		if git, err := sandbox.WorktreeMetadata(checkout, d.CommonGitDir, d.GitDir, d.Branch); err == nil {
+			git.NoCommit = d.Commit == worker.CommitNever
 			policy.Git = git
 		}
 	}

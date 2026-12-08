@@ -49,6 +49,7 @@ type StartInput struct {
 	AskApprovals bool    `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals (default: false)"`
 	Base         string  `json:"base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a writing worker's worktree starts from instead of the checkout's HEAD; fetch first, the service does not"`
 	DiffBase     string  `json:"diff_base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a read-only worker reviews the checkout against: the service captures the diff to the checkout's HEAD, the uncommitted changes and the commit log as files the worker can read. Not for writing workers, which use base"`
+	Commit       string  `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) lets the worker commit its work on its branch; never makes the Git broker refuse git commit, the worker leaves its changes in the worktree and you commit them. Put a ticket key a commit message needs into the task"`
 	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 
 	WorkerOwner WorkerOwner `json:"-"`
@@ -132,6 +133,7 @@ type RequestWorkerStatus struct {
 	Profile        string             `json:"profile,omitempty"`
 	Role           string             `json:"role"`
 	AskApprovals   bool               `json:"ask_approvals"`
+	Commit         string             `json:"commit,omitempty"`
 	Runtime        Runtime            `json:"runtime"`
 	Provider       string             `json:"provider,omitempty"`
 	EffectiveModel string             `json:"effective_model,omitempty"`
@@ -161,16 +163,22 @@ type Worker struct {
 	BillingMode    worker.BillingMode `json:"billing_mode,omitempty"`
 	AccountQuota   *AccountQuota      `json:"account_quota,omitempty"`
 	codex.ModelSettings
-	ID              string    `json:"id"`
-	Repository      string    `json:"repository"`
-	Role            string    `json:"role"`
-	AskApprovals    bool      `json:"ask_approvals"`
-	Status          string    `json:"status"`
-	LatestActivity  string    `json:"latest_activity"`
-	LatestRequestID string    `json:"latest_request_id"`
-	RequestIDs      []string  `json:"request_ids,omitempty"`
-	Worktree        *Worktree `json:"worktree,omitempty"`
-	WorktreeRemoved bool      `json:"worktree_removed,omitempty"`
+	ID           string `json:"id"`
+	Repository   string `json:"repository"`
+	Role         string `json:"role"`
+	AskApprovals bool   `json:"ask_approvals"`
+	// Commit is a writing worker's commit option, auto or never; a worker
+	// recorded before the option existed has none and commits as auto.
+	Commit string `json:"commit,omitempty"`
+	// CommitConvention is the profile's commit message convention the worker
+	// started with; only a worker that commits carries it.
+	CommitConvention string    `json:"commit_convention,omitempty"`
+	Status           string    `json:"status"`
+	LatestActivity   string    `json:"latest_activity"`
+	LatestRequestID  string    `json:"latest_request_id"`
+	RequestIDs       []string  `json:"request_ids,omitempty"`
+	Worktree         *Worktree `json:"worktree,omitempty"`
+	WorktreeRemoved  bool      `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
 	DiffBase    *DiffBase `json:"diff_base,omitempty"`
@@ -375,7 +383,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	}
 
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
-		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Reviewer: input.Reviewer, NoReview: input.NoReview,
+		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Reviewer: input.Reviewer, NoReview: input.NoReview,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
 	submission.Model = input.Model
 	if input.Effort != nil {
@@ -443,7 +451,8 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 			ID: "worker_" + rand.Text(), Repository: repository, Role: launch.Role, Profile: launch.Profile,
 			LatestActivity: "Starting " + launch.Runtime.Label(), ModelSettings: launch.ModelSettings, Runtime: launch.Runtime,
 			Status: queued, StartupPending: true,
-			AskApprovals:   launch.AskApprovals,
+			AskApprovals: launch.AskApprovals,
+			Commit:       launch.Commit, CommitConvention: launch.CommitConvention,
 			WorkerIdentity: WorkerIdentity{Name: workerName(input.Name), Kind: launch.Kind, RunLabel: workerLabel(input.RunLabel)},
 			DiffBase:       launch.DiffBase,
 		},
@@ -892,6 +901,7 @@ func (w Worker) failedStartStatus() RequestWorkerStatus {
 		Role:            w.Role,
 		Runtime:         w.Runtime.orDefault(),
 		AskApprovals:    w.AskApprovals,
+		Commit:          w.Commit,
 		ModelSettings:   w.ModelSettings,
 		Worktree:        w.Worktree,
 		WorktreeRemoved: w.WorktreeRemoved,
@@ -906,6 +916,7 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 		Role:            status.Role,
 		Runtime:         status.Runtime,
 		AskApprovals:    status.AskApprovals,
+		Commit:          status.Commit,
 		Provider:        status.Provider,
 		EffectiveModel:  status.EffectiveModel,
 		BillingMode:     status.BillingMode,

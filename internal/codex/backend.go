@@ -111,6 +111,7 @@ func (b *Backend) openSession(req worker.Request, settings, replacement ModelSet
 		if verified, err := sandbox.WorktreeMetadata(req.Checkout, d.CommonGitDir, d.GitDir, d.Branch); err == nil {
 			git = verified
 		}
+		git.NoCommit = d.Commit == worker.CommitNever
 	}
 
 	session, err := Open(req.Service, ctx, b.Binary, d, req.Checkout, git, settings, replacement, req.History, b.ObservePlanLimits)

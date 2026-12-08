@@ -25,6 +25,11 @@ type WorkerProfile struct {
 	Kind    string  `json:"kind,omitempty"`
 	Model   string  `json:"model,omitempty"`
 	Effort  string  `json:"effort,omitempty"`
+	// Commit is the default commit option of a writing worker: auto or never.
+	Commit string `json:"commit,omitempty"`
+	// CommitConvention is free text for a writer that commits (commit: auto);
+	// it goes into the writer's charter.
+	CommitConvention string `json:"commit_convention,omitempty"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
 }
@@ -36,6 +41,9 @@ type WorkerProfileInput struct {
 	Kind    *string  `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
 	Model   *string  `json:"model,omitempty" jsonschema:"Exact model name where supported"`
 	Effort  *string  `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
+	Commit  *string  `json:"commit,omitempty" jsonschema:"Default commit option of a writing worker: auto or never"`
+
+	CommitConvention *string `json:"commit_convention,omitempty" jsonschema:"Free-text commit message convention given to a writing worker that commits, for example Conventional Commits; the ticket key belongs in the task"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Review defaults for a writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Remove the saved review block (edit only)"`
@@ -285,6 +293,12 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 	if input.Effort != nil {
 		profile.Effort = *input.Effort
 	}
+	if input.Commit != nil {
+		profile.Commit = *input.Commit
+	}
+	if input.CommitConvention != nil {
+		profile.CommitConvention = strings.TrimSpace(*input.CommitConvention)
+	}
 
 	profile.Reviewer = input.Reviewer.withDefaults(profile.Reviewer)
 	if input.NoReview {
@@ -318,6 +332,17 @@ func (profile WorkerProfile) validate() error {
 	}
 	if _, err := resolveWorkerStart(options); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
+	}
+	if err := validateCommit(profile.Commit); err != nil {
+		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
+	}
+	// A profile without a role serves any start; its commit settings apply
+	// when the start is a writer. An explicit read-only role cannot use them.
+	if profile.Role == readOnly && profile.Commit != "" {
+		return fmt.Errorf("worker profile %q: commit applies only to writing workers; remove it or set the role to writing", profile.Name)
+	}
+	if profile.Role == readOnly && profile.CommitConvention != "" {
+		return fmt.Errorf("worker profile %q: commit_convention applies only to writing workers; remove it or set the role to writing", profile.Name)
 	}
 	if err := profile.Reviewer.validate(writing); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)

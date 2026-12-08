@@ -1,6 +1,6 @@
 # Named worker profiles
 
-Save settings you use regularly under a profile name. Profiles store runtime, role, kind, model, and reasoning effort. They can also store one to three independent reviewers for a writing request, finding verification, an optional verifier, and a correction limit. The shared service and private MCP sessions read `worker-profiles.json` from the same private state directory, normally `~/.better-orchestrator`. Existing profiles load as before. Older services reject files with the new review block and leave the file intact.
+Save settings you use regularly under a profile name. Profiles store runtime, role, kind, model, and reasoning effort. For writing workers they can also store `commit` (`auto` or `never`) and `commit_convention` (see [Commit settings](#commit-settings)). They can also store one to three independent reviewers for a writing request, finding verification, an optional verifier, and a correction limit. The shared service and private MCP sessions read `worker-profiles.json` from the same private state directory, normally `~/.better-orchestrator`. Existing profiles load as before. Older services reject files with the new review block and leave the file intact.
 
 ## CLI
 
@@ -27,11 +27,28 @@ A start applies its profile's review to the first request. Use `submit --worker 
 
 Use `review REQUEST_ID --profile NAME` to apply the profile's review to an idle writer's finished request. To enable corrections this way, the caller must own the open writer and target its latest request, which must be outside an existing correction loop.
 
+## Commit settings
+
+Two profile fields tell a writing worker how to handle commits. Both are for writers; a read-only profile (`role` read-only) cannot set them, and a profile without a role applies them when the start is a writer.
+
+- `commit` is `auto` or `never` (CLI `--commit`, MCP `commit`). `auto` is the default: the writer commits its work on its branch unless the task tells it not to. With `never`, the Git broker refuses `git commit` with a message naming the option, staging still works, and you commit from the worker's worktree. An explicit `commit` on the start wins over the profile's. A start that makes the worker read-only ignores the profile's `commit`; an explicit `commit` on a read-only start is an error.
+- `commit_convention` is free text, for example `Conventional Commits, ticket key in the footer` (CLI `--commit-convention`, MCP `commit_convention`). Better Orchestrator adds it to the charter of a writer that commits (`commit: auto`), not under `never`. It is a profile field only, not a start option. The ticket key changes per task, so put it into the task; the convention says where it goes.
+
+```sh
+better-orchestrator profile save implementer --role writing \
+  --commit-convention "Conventional Commits, ticket key in the footer"
+better-orchestrator profile save preparer --role writing --commit never
+better-orchestrator start --preview --profile implementer
+better-orchestrator start --profile implementer --repo /path/to/repo --task "Ticket SAL-12: fix the parser."
+```
+
+Pass an empty value (`--commit ""`, `--commit-convention ""`) to `profile edit` to clear a field. `profile show`, `inspect_worker_profile` and the preview show both. See [who commits](coordinating-agent.md#start-and-follow-up).
+
 ## MCP
 
 | Tool | Arguments |
 |---|---|
-| `save_worker_profile` | `name` and any of `runtime`, `role`, `kind`, `model`, `effort`, `reviewer` |
+| `save_worker_profile` | `name` and any of `runtime`, `role`, `kind`, `model`, `effort`, `commit`, `commit_convention`, `reviewer` |
 | `list_worker_profiles` | None |
 | `inspect_worker_profile` | `name` |
 | `edit_worker_profile` | `name` and the settings to change. An empty string clears a worker setting, and `no_review: true` clears the review block. |

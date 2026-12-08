@@ -23,7 +23,40 @@ You are working in the dedicated Git worktree %q.
 
 Merging, pushing, and cleanup decisions belong to the coordinating agent and the user: never merge or rebase branches, never push to a remote, never remove the worktree or runtime files, and never rewrite Git history. Shared Git metadata outside your worktree stays untouched.
 
-You are on the Git branch %q. Commit your work there. Never create, rename or switch to another branch (no git switch, git checkout -b, or git branch <name>), even when your task or the repository's AGENTS.md asks for a differently named branch: the coordinating agent handles branches.
+You are on the Git branch %q. %s Never create, rename or switch to another branch (no git switch, git checkout -b, or git branch <name>), even when your task or the repository's AGENTS.md asks for a differently named branch: the coordinating agent handles branches.%s
 
-Finish each reply with a short summary of the changes you made and what remains open.`, checkout, d.Branch)
+Finish each reply with a short summary of the changes you made and what remains open.`, checkout, d.Branch, d.commitRule(), d.commitConventionRule())
+}
+
+// Values of Descriptor.Commit. An empty value means CommitAuto.
+const (
+	// CommitAuto lets the writer commit its work on its branch.
+	CommitAuto = "auto"
+	// CommitNever keeps the writer from committing: the Git broker refuses
+	// git commit and the coordinating agent commits from the worktree.
+	CommitNever = "never"
+)
+
+// commitRule says who commits. Under auto the task decides: a task that tells
+// the writer not to commit wins over the standing instruction to commit.
+func (d Descriptor) commitRule() string {
+	if d.Commit == CommitNever {
+		return "Do not commit: this worker runs with commit: never, and Better Orchestrator's Git broker refuses git commit. " +
+			"Leave your changes in the worktree, staged or not; the coordinating agent commits them from the worktree. " +
+			"This holds even if your task or the repository's AGENTS.md asks you to commit."
+	}
+
+	return "Commit your work there, unless your task tells you not to commit: the task decides. " +
+		"When it does, leave your changes in the worktree, staged or not, and the coordinating agent commits them."
+}
+
+// commitConventionRule passes the profile's commit message convention to a
+// writer that commits. The ticket key changes per task, so it is not part of
+// the convention: the task carries it.
+func (d Descriptor) commitConventionRule() string {
+	if d.Commit == CommitNever || d.CommitConvention == "" {
+		return ""
+	}
+
+	return fmt.Sprintf("\n\nCommit message convention: %s\nA ticket key that the convention asks for is in your task.", d.CommitConvention)
 }

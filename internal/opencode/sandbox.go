@@ -28,6 +28,10 @@ type WorkerPolicy struct {
 	SourceCheckout  string
 	CommonGitDir    string
 	AskApprovals    bool
+	// Commit is the writer's commit option (worker.CommitAuto or
+	// worker.CommitNever) and CommitConvention the profile's convention for a
+	// writer that commits; both reach the charter.
+	Commit, CommitConvention string
 	// InstructionsCommit is the commit a writing worker's checkout was
 	// created from. Its AGENTS.md is the repository's, unlike the file in
 	// the checkout, which the worker itself may have edited.
@@ -315,6 +319,7 @@ func applyWorkerConfig(policy WorkerPolicy, config map[string]json.RawMessage) m
 		agent = writingAgent
 		descriptor = worker.Descriptor{
 			Role: worker.Writing, Repository: policy.SourceCheckout, Branch: policy.Branch, AskApprovals: policy.AskApprovals,
+			Commit: policy.Commit, CommitConvention: policy.CommitConvention,
 		}
 		permissions = append(permissions, restriction{"edit", "*", "allow"}, restriction{"shell", "*", "ask"}, restriction{"webfetch", "*", "ask"})
 		// OpenCode applies the last matching rule, so these denials win over

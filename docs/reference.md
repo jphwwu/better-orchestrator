@@ -137,12 +137,15 @@ Coordinating agents: follow the [coordinating agent guide](coordinating-agent.md
 
 A writing worker starts from the checkout's HEAD unless `--base REF` (MCP `base`) names another ref: a branch, tag or SHA, resolved once at start to a commit that is recorded as the worktree's `base_commit`. The service does not fetch; fetch first. `base` on a read-only worker, or a ref that does not resolve, fails before anything is created.
 
+A writing worker commits its work on its branch unless the task says otherwise (`commit: auto`, the default). `--commit never` (MCP `commit`, also a profile field) makes the Git broker refuse `git commit`: the refusal names the subcommand and the option, `git add` and editing still work, and the coordinating agent commits from the worktree. `commit` on a read-only worker is an error, and the preview shows the resolved value. A profile can also carry `commit_convention`, free text that goes into the charter of a writer that commits; the ticket key belongs in the task. [Who commits](coordinating-agent.md#start-and-follow-up), [profiles](worker-profiles.md#commit-settings)
+
 A read-only worker can review what changed against any ref with `--diff-base REF` (MCP `diff_base`), without a writer. At start the service resolves REF and the checkout's HEAD to commits, captures the diff from their merge base to HEAD, the staged and unstaged changes, the untracked source files, the changed binary files (listed by path, size and type) and the log of `REF..HEAD`, and writes them as `committed.patch`, `staged.patch`, `unstaged.patch`, `commits.txt` and `changes.json` into a directory the worker can read. It uses the capture and the 8 MiB budget of the built-in review; a change over the budget starts the worker with a note that the diff is incomplete. Request results record both commits and the directory under `diff_base`. The directory goes away when the worker closes. `diff_base` on a writing worker, or a ref that does not resolve, fails before any worker exists. [When to use it](coordinating-agent.md#review-a-change-without-a-writer)
 
 ```sh
 ./bin/better-orchestrator start --role read-only --repo /path/to/repo --task "Summarize the current branch." --model gpt-6.2-sol --effort medium --submission-id SUMMARY_ID
 ./bin/better-orchestrator start --role writing --repo /path/to/repo --task "Implement the feature." --model gpt-6.2-astra --effort high
 git -C /path/to/repo fetch origin && ./bin/better-orchestrator start --role writing --repo /path/to/repo --base origin/main --task "Implement the feature."
+./bin/better-orchestrator start --role writing --repo /path/to/repo --commit never --task "Prepare the change; I commit it."
 ./bin/better-orchestrator start --role read-only --runtime opencode --repo /path/to/repo --diff-base origin/main --task "Review what changed since origin/main."
 ./bin/better-orchestrator list
 ./bin/better-orchestrator ps
