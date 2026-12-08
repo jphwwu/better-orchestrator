@@ -18,6 +18,8 @@ type closeConfirmation struct {
 
 type workerCloseClient interface {
 	CloseWorker(context.Context, string) error
+	// CloseIdleWorker refuses with core.ErrWorkerCloseRefused a worker that has work.
+	CloseIdleWorker(context.Context, string) error
 	PreviewCleanup(context.Context, string) (core.CleanupPreview, error)
 }
 
@@ -127,7 +129,11 @@ func (m *model) closeWorker(client workerCloseClient, workerID string, section *
 		ctx, cancel := context.WithTimeout(parent, closeTimeout)
 		defer cancel()
 
-		err := client.CloseWorker(ctx, workerID)
+		closeWorker := client.CloseWorker
+		if section != nil && section.idleOnly {
+			closeWorker = client.CloseIdleWorker
+		}
+		err := closeWorker(ctx, workerID)
 		return workerClosedMessage{sessionID: sessionID, workerID: workerID, err: err, section: section}
 	}
 }

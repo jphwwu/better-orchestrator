@@ -21,6 +21,7 @@ type sectionCloseService struct {
 	inspected     []string
 	closeErrors   map[string]error
 	closed        []string
+	busy          map[string]bool
 }
 
 func (s *sectionCloseService) PreviewCleanup(_ context.Context, workerID string) (core.CleanupPreview, error) {
@@ -31,6 +32,15 @@ func (s *sectionCloseService) PreviewCleanup(_ context.Context, workerID string)
 func (s *sectionCloseService) CloseWorker(_ context.Context, workerID string) error {
 	s.closed = append(s.closed, workerID)
 	return s.closeErrors[workerID]
+}
+
+// CloseIdleWorker refuses a worker listed in busy, as the service does for one
+// that got work after the snapshot.
+func (s *sectionCloseService) CloseIdleWorker(ctx context.Context, workerID string) error {
+	if s.busy[workerID] {
+		return fmt.Errorf("%w: worker has a queued request", core.ErrWorkerCloseRefused)
+	}
+	return s.CloseWorker(ctx, workerID)
 }
 
 func (s *sectionCloseService) snapshot(data core.Snapshot) snapshotMessage {

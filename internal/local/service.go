@@ -317,8 +317,9 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			writeJSON(w, http.StatusOK, result)
 		}
 	})
-	mux.HandleFunc("GET /workers", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, service.List())
+	mux.HandleFunc("GET /workers", func(w http.ResponseWriter, r *http.Request) {
+		all := r.URL.Query().Get("all") == "true"
+		writeJSON(w, http.StatusOK, service.ListWorkers(requestWorkerOwner(r).OwnerID, all))
 	})
 	// The TUI snapshot carries provider thinking and worker owner IDs.
 	// A coordinator with another conversation's owner ID could receive its deliveries.

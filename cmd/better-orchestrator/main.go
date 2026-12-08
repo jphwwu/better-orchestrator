@@ -132,10 +132,15 @@ func run(ctx context.Context, args []string) error {
 
 		return printJSON(client.Submit(ctx, input))
 	case "list":
-		if len(args) != 0 {
+		var all bool
+		flags := listFlags(&all)
+		if err := flags.Parse(args); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
 			return commandUsageError(command)
 		}
-		return printJSON(client.List(ctx))
+		return printJSON(client.List(ctx, all))
 	case "rename":
 		var input core.RenameInput
 		flags := renameFlags(&input)
@@ -380,7 +385,7 @@ func runMCP(ctx context.Context, args []string) error {
 		info := local.SessionInfo{ID: local.SharedSessionID, Label: "shared", Shared: true}
 		describe := func() mcptools.SessionInfo {
 			return mcptools.SessionInfo{SessionInfo: info, TUICommand: info.TUICommand(),
-				Isolation: "Shared service: every coordinating agent under this account can address its workers."}
+				Isolation: "Shared service: every coordinating agent under this account can address its workers. list_workers shows only this conversation's workers by default; all lists every conversation's."}
 		}
 		return mcptools.Serve(ctx, client, describe, nil)
 	}
@@ -429,6 +434,13 @@ func submitFlags(input *core.SubmitInput) *flag.FlagSet {
 		return nil
 	})
 	flags.StringVar(&input.SubmissionID, "submission-id", "", "reuse this unique ID to recover the receipt when retrying")
+	return flags
+}
+
+func listFlags(all *bool) *flag.FlagSet {
+	flags := flag.NewFlagSet("list", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.BoolVar(all, "all", false, "list the workers of every conversation")
 	return flags
 }
 

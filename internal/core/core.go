@@ -714,13 +714,32 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 	return receipt, nil
 }
 
+// List lists every worker of the service for a coordinating agent.
 func (s *Service) List() WorkerList {
+	return s.ListWorkers("", true)
+}
+
+// ListWorkers lists the workers for a coordinating agent. Without all, it
+// lists those of the conversation ownerID; a caller without a conversation
+// identity cannot be told apart and gets every worker. Each worker shows its
+// owner's label. The filter is a visibility default that keeps conversations
+// from mistaking each other's workers for their own, not isolation: all
+// returns everything, and any local process can reach the coordinator socket.
+// The owner ID stays out of the list only because the list has no use for it.
+func (s *Service) ListWorkers(ownerID string, all bool) WorkerList {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	workers := s.workerSnapshotsLocked()
+	if !all && ownerID != "" {
+		workers = slices.DeleteFunc(workers, func(worker Worker) bool { return worker.OwnerID != ownerID })
+	}
 	for i := range workers {
+		owner := workers[i].WorkerOwner
 		workers[i].WorkerOwner = WorkerOwner{}
+		if owner.OwnerID != "" {
+			workers[i].OwnerLabel = owner.normalized().OwnerLabel
+		}
 	}
 
 	return CompactWorkerList(WorkerList{Workers: workers})

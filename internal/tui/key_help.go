@@ -70,6 +70,8 @@ func helpGroups() []helpGroup {
 			bound("Change the model, or restart a failed request", "f8"),
 			bound("Rename the worker", "f7"),
 			bound("Close the worker or section", "f1"),
+			bound("Close all failed workers of the section or tab", "ctrl+x"),
+			bound("Close all finished workers of the section or tab", "alt+x"),
 			bound("Clean up the worktree", "f6"),
 			bound("Changes in the worktree", "f10"),
 			bound("Change how workers are grouped", "f2"),

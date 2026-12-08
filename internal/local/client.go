@@ -121,8 +121,15 @@ func (c *Client) RenameWorker(ctx context.Context, input core.RenameInput) (core
 	return call[core.WorkerIdentity](ctx, c, http.MethodPost, "/workers/rename", bytes.NewReader(body))
 }
 
-func (c *Client) List(ctx context.Context) (core.WorkerList, error) {
-	list, err := call[core.WorkerList](ctx, c, http.MethodGet, "/workers", nil)
+// List lists the workers of the calling conversation, or of every
+// conversation with all. A caller without a conversation sees every worker.
+func (c *Client) List(ctx context.Context, all bool) (core.WorkerList, error) {
+	path := "/workers"
+	if all {
+		path += "?all=true"
+	}
+
+	list, err := call[core.WorkerList](ctx, c, http.MethodGet, path, nil)
 	// A service that is still running an older build returns long activities.
 	return core.CompactWorkerList(list), err
 }

@@ -151,6 +151,8 @@ func commandFlagSet(command string) *flag.FlagSet {
 		return githubFeedbackFlags(new(core.GitHubFeedbackInput))
 	case "rename":
 		return renameFlags(new(core.RenameInput))
+	case "list":
+		return listFlags(new(bool))
 	case "mcp":
 		flags, _, _, _ := mcpFlags()
 		return flags

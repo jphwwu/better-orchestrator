@@ -86,7 +86,7 @@ func TestCloseRefusesForeignAndUnownedWorkersOfTheSharedService(t *testing.T) {
 	for index, owner := range []*harness{inClaudeConversation(h, deliveryOtherSession), inClaudeConversation(h, "")} {
 		receipt := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", independent)
 		cliJSON[core.Request](owner, "wait", receipt.RequestID)
-		before := cliJSON[core.WorkerList](caller, "list")
+		before := cliJSON[core.WorkerList](caller, "list", "--all")
 
 		output, err := caller.command("close", receipt.WorkerID).CombinedOutput()
 		if err == nil || !strings.Contains(string(output), reasons[index]) {
@@ -94,7 +94,7 @@ func TestCloseRefusesForeignAndUnownedWorkersOfTheSharedService(t *testing.T) {
 		}
 		expectMCPRequestError(h, session, "close_worker", map[string]string{"worker_id": receipt.WorkerID}, reasons[index])
 
-		if after := cliJSON[core.WorkerList](caller, "list"); len(after.Workers) != index+1 || !reflect.DeepEqual(before, after) {
+		if after := cliJSON[core.WorkerList](caller, "list", "--all"); len(after.Workers) != index+1 || !reflect.DeepEqual(before, after) {
 			t.Fatalf("refused closes changed workers: before %+v, after %+v", before, after)
 		}
 	}
