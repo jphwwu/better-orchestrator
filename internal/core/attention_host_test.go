@@ -4,9 +4,9 @@ import "testing"
 
 func TestDesktopNoticeNamesTheHostAppOfTheNewestTUI(t *testing.T) {
 	service, ask, notified := startAskingWorker(t)
-	older, stopOlder := service.WatchAttentionFrom(false, "com.apple.Terminal")
+	older, stopOlder := service.WatchAttention(AttentionWatchOptions{HostApp: "com.apple.Terminal"})
 	defer stopOlder()
-	newer, stopNewer := service.WatchAttentionFrom(false, "com.anthropic.claudefordesktop")
+	newer, stopNewer := service.WatchAttention(AttentionWatchOptions{HostApp: "com.anthropic.claudefordesktop"})
 	defer stopNewer()
 
 	close(ask)
@@ -17,9 +17,24 @@ func TestDesktopNoticeNamesTheHostAppOfTheNewestTUI(t *testing.T) {
 	}
 }
 
+func TestDesktopNoticeSkipsNewerTUIsWithoutAHostApp(t *testing.T) {
+	service, ask, notified := startAskingWorker(t)
+	older, stopOlder := service.WatchAttention(AttentionWatchOptions{HostApp: "com.apple.Terminal"})
+	defer stopOlder()
+	newer, stopNewer := service.WatchAttention(AttentionWatchOptions{})
+	defer stopNewer()
+
+	close(ask)
+	receiveNotice(t, "older", older)
+	receiveNotice(t, "newer", newer)
+	if event := receiveDesktopEvent(t, notified); !event.TUIOpen || event.HostApp != "com.apple.Terminal" {
+		t.Fatalf("desktop notice = %+v, want the newest known host app", event)
+	}
+}
+
 func TestDesktopNoticeOfATUIWithAnUnknownHostHasNoHostApp(t *testing.T) {
 	service, ask, notified := startAskingWorker(t)
-	events, stopWatching := service.WatchAttention(false)
+	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: false})
 	defer stopWatching()
 
 	close(ask)
@@ -40,7 +55,7 @@ func TestDesktopNoticeKnowsWhenNoTUIIsOpen(t *testing.T) {
 
 func TestTUIsNeverHearTheHostApp(t *testing.T) {
 	service, ask, _ := startAskingWorker(t)
-	events, stopWatching := service.WatchAttentionFrom(false, "com.apple.Terminal")
+	events, stopWatching := service.WatchAttention(AttentionWatchOptions{HostApp: "com.apple.Terminal"})
 	defer stopWatching()
 
 	close(ask)

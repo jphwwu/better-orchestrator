@@ -23,8 +23,8 @@ func TestTUIRecordsItsHostAppWithTheAttentionWatch(t *testing.T) {
 	}}
 	client := &Client{actor: user, http: &http.Client{Transport: transport}}
 
-	_ = client.WatchAttentionFrom(t.Context(), true, "com.anthropic.claudefordesktop", func(core.WorkerAttention) {})
-	_ = client.WatchAttention(t.Context(), true, func(core.WorkerAttention) {})
+	_ = client.WatchAttention(t.Context(), core.AttentionWatchOptions{ClaimNotifications: true, HostApp: "com.anthropic.claudefordesktop"}, func(core.WorkerAttention) {})
+	_ = client.WatchAttention(t.Context(), core.AttentionWatchOptions{ClaimNotifications: true}, func(core.WorkerAttention) {})
 
 	if host := <-hosts; host != "com.anthropic.claudefordesktop" {
 		t.Fatalf("service heard host %q, want the Claude desktop app", host)

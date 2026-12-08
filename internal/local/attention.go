@@ -37,7 +37,7 @@ func registerAttention(mux *http.ServeMux, service *core.Service, actor role) {
 		// notifications it claims them, and the service leaves the
 		// notification to the terminal, where a click leads back.
 		mux.HandleFunc("GET /attention", func(w http.ResponseWriter, r *http.Request) {
-			events, stop := service.WatchAttentionFrom(claimsAttentionNotifications(r), requestHostApp(r))
+			events, stop := service.WatchAttention(core.AttentionWatchOptions{ClaimNotifications: claimsAttentionNotifications(r), HostApp: requestHostApp(r)})
 			defer stop()
 			streamAttention(w, r, events)
 		})
@@ -172,23 +172,18 @@ func (c *Client) ClaimAttention(ctx context.Context, id string) (bool, error) {
 
 // WatchAttention tells the service that a TUI is open and hands notice every
 // worker that starts waiting for the user, until ctx ends or the connection
-// closes. With claim set the TUI may raise the notifications itself: the
-// events it should show arrive with Notify set, and it shows one only after
-// ClaimAttention granted it.
-func (c *Client) WatchAttention(ctx context.Context, claim bool, notice func(core.WorkerAttention)) error {
-	return c.WatchAttentionFrom(ctx, claim, "", notice)
-}
-
-// WatchAttentionFrom is WatchAttention for a TUI that also tells the service
-// the bundle ID of the app that hosts it, so a notification the service shows
-// itself brings that app to the front on a click.
-func (c *Client) WatchAttentionFrom(ctx context.Context, claim bool, hostApp string, notice func(core.WorkerAttention)) error {
+// closes. With ClaimNotifications set the TUI may raise the notifications
+// itself: the events it should show arrive with Notify set, and it shows one
+// only after ClaimAttention granted it. HostApp names the app that hosts the
+// TUI, so a notification the service shows itself brings that app to the
+// front on a click.
+func (c *Client) WatchAttention(ctx context.Context, options core.AttentionWatchOptions, notice func(core.WorkerAttention)) error {
 	query := url.Values{}
-	if claim {
+	if options.ClaimNotifications {
 		query.Set(attentionClaimParameter, "1")
 	}
-	if hostApp != "" {
-		query.Set(attentionHostParameter, hostApp)
+	if options.HostApp != "" {
+		query.Set(attentionHostParameter, options.HostApp)
 	}
 	address := "http://orchestrator/attention"
 	if len(query) > 0 {

@@ -82,6 +82,13 @@ func TestWorkerAttentionNotificationCarriesTitleTextAndClickTarget(t *testing.T)
 		{Title: "Better Orchestrator", Body: "Rock in shared needs approval.", HostApp: "com.anthropic.claudefordesktop", TUIOpen: true},
 		{Title: "Better Orchestrator", Body: "Publisher in shared has a question."},
 	}
+	// The age of an event decides whether a late fallback is dropped.
+	for i := range shown {
+		if time.Since(shown[i].Created) > time.Minute || shown[i].Created.IsZero() {
+			t.Fatalf("notification %d was created at %v, want just now", i, shown[i].Created)
+		}
+		shown[i].Created = time.Time{}
+	}
 	if !slices.Equal(shown, want) {
 		t.Fatalf("notifications = %+v, want %+v", shown, want)
 	}
@@ -191,7 +198,7 @@ func TestTUIHearsAttentionWhileItsNotificationsAreOn(t *testing.T) {
 	heard := make(chan core.WorkerAttention, 3)
 	watching := make(chan error, 1)
 	go func() {
-		watching <- client.WatchAttention(ctx, true, func(event core.WorkerAttention) { heard <- event })
+		watching <- client.WatchAttention(ctx, core.AttentionWatchOptions{ClaimNotifications: true}, func(event core.WorkerAttention) { heard <- event })
 	}()
 	if claimed := <-claims; !claimed {
 		t.Fatal("a TUI that shows notifications did not claim them")
@@ -290,7 +297,7 @@ func TestTUIInAnUnsupportedTerminalDoesNotClaimNotifications(t *testing.T) {
 	}}
 	client := &Client{actor: user, http: &http.Client{Transport: transport}}
 
-	_ = client.WatchAttention(t.Context(), false, func(core.WorkerAttention) {})
+	_ = client.WatchAttention(t.Context(), core.AttentionWatchOptions{ClaimNotifications: false}, func(core.WorkerAttention) {})
 	if <-claims {
 		t.Fatal("a TUI whose terminal shows no notifications claimed them")
 	}

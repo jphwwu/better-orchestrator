@@ -220,7 +220,7 @@ func TestConnectedTUIReceivesAttentionInsteadOfTheDesktop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events, stopWatching := service.WatchAttention(true)
+	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})
 	defer stopWatching()
 
 	close(backend.ask)
@@ -250,7 +250,7 @@ func TestConnectedTUIReceivesAttentionInsteadOfTheDesktop(t *testing.T) {
 func TestTUIGetsAttentionWhenTheServiceHasNoDesktopAlerts(t *testing.T) {
 	backend := &attentionTestBackend{asked: make(chan struct{}), answered: make(chan struct{}, 2)}
 	service := newAttentionTestService(t, backend)
-	events, stopWatching := service.WatchAttention(true)
+	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})
 	defer stopWatching()
 
 	if _, err := service.Start(StartInput{Repository: initStartupTestRepository(t), Task: "Publish the changes."}); err != nil {

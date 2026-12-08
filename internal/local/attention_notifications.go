@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -31,7 +32,7 @@ func workerAttentionNotifier(ctx context.Context, sessionLabel string, display f
 			return
 		}
 
-		notification := Notification{Title: NotificationTitle, Body: text, HostApp: event.HostApp, TUIOpen: event.TUIOpen}
+		notification := Notification{Title: NotificationTitle, Body: text, Created: time.Now(), HostApp: event.HostApp, TUIOpen: event.TUIOpen}
 		if err := display(ctx, notification); err != nil && ctx.Err() == nil {
 			reportFailure.Do(func() { log.Printf("Show macOS worker notification: %v", err) })
 		}

@@ -54,7 +54,7 @@ func newAttentionWatches(claim bool) *attentionWatches {
 		events: make(chan attentionMessage, 16), watches: make(map[serviceIdentity]attentionWatch), claim: claim,
 		hostApp: sync.OnceValue(func() string { return detectHostApp(systemHostAppSources()) }),
 		connect: func(ctx context.Context, tab sessionTab, claim bool, hostApp string, notice func(core.WorkerAttention)) error {
-			return tab.client.WatchAttentionFrom(ctx, claim, hostApp, notice)
+			return tab.client.WatchAttention(ctx, core.AttentionWatchOptions{ClaimNotifications: claim, HostApp: hostApp}, notice)
 		},
 	}
 }

@@ -3,7 +3,6 @@ package tui
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"os"
 	"os/exec"
 	goruntime "runtime"
@@ -146,22 +145,47 @@ func processAncestors() []string {
 }
 
 // readAppBundle reads an app's bundle ID and whether it has windows from its
-// Info.plist, with plutil, which ships with macOS.
+// Info.plist, with plutil, which ships with macOS. It extracts the three keys
+// one by one, so other entries (dates, data) cannot make it skip the app.
 func readAppBundle(appPath string) (appBundle, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	output, err := exec.CommandContext(ctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", "--", appPath+"/Contents/Info.plist").Output()
-	if err != nil {
+	plist := appPath + "/Contents/Info.plist"
+	return bundleFromPlist(func(key string) (string, bool) { return extractPlistValue(plist, key) })
+}
+
+// bundleFromPlist builds an appBundle from the values of an Info.plist.
+func bundleFromPlist(value func(key string) (string, bool)) (appBundle, bool) {
+	id, ok := value("CFBundleIdentifier")
+	if !ok || id == "" {
 		return appBundle{}, false
 	}
 
-	var info struct {
-		ID             string `json:"CFBundleIdentifier"`
-		BackgroundOnly bool   `json:"LSBackgroundOnly"`
-		UIElement      bool   `json:"LSUIElement"`
+	background := false
+	for _, key := range []string{"LSBackgroundOnly", "LSUIElement"} {
+		if text, ok := value(key); ok && plistTrue(text) {
+			background = true
+		}
 	}
-	if err := json.Unmarshal(output, &info); err != nil {
-		return appBundle{}, false
+	return appBundle{ID: id, Background: background}, true
+}
+
+// plistTrue reads a boolean that an Info.plist wrote as a boolean, a number or
+// a string.
+func plistTrue(text string) bool {
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "true", "yes", "1":
+		return true
 	}
-	return appBundle{ID: info.ID, Background: info.BackgroundOnly || info.UIElement}, true
+	return false
+}
+
+// extractPlistValue prints one key of a plist as plain text; ok is false when
+// the key is missing or the file is unreadable.
+func extractPlistValue(plist, key string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "/usr/bin/plutil", "-extract", key, "raw", "-o", "-", "--", plist).Output()
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(output)), true
 }
