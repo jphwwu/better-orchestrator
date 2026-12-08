@@ -1,5 +1,7 @@
 # Your first worker
 
+Try the TUI without any agent: `better-orchestrator demo`.
+
 ## 1. Install and start the service
 
 [Install Better Orchestrator](../README.md#install), register the MCP server with Claude Code or Codex, and start the shared service. This tour uses the shared service so your agent and the CLI can see the same worker.
@@ -23,15 +25,15 @@ The receipt includes a `worker_id` for the worker and a `request_id` for this ta
 
 ## 3. Watch
 
-Run the `tui_command` from the receipt in another terminal. Select the worker with ↑/↓ on the left to follow its conversation on the right. Press Ctrl+U or Ctrl+D to scroll and Ctrl+O to expand a step. Press `?` in an empty input for all keys. Ctrl+C closes the TUI while work continues. [Cheat sheet](cheat-sheet.md)
+Run the `tui_command` from the receipt in another terminal. Select the worker with ↑/↓ on the left to follow its conversation on the right. Press Ctrl+U or Ctrl+D to scroll and Ctrl+O to expand a step. Press `?` in an empty input for [all keys](images/keys.png). Ctrl+C closes the TUI while work continues. [Cheat sheet](cheat-sheet.md)
 
-![Working Quick start worker selected on the left with its task and expanded command output on the right](images/watch.svg)
+![Working Quick start worker selected on the left with its task and expanded command output on the right](images/watch.png)
 
 ## 4. Answer when needed
 
 A [worker question](../GLOSSARY.md#conversations-and-history) asks you for input. The worker shows `◉` and the session tab counts it. Press F3 to jump to the next item that needs you or F4 to open the selected worker's question. Use ↑/↓ to pick an answer, then press Enter. Esc leaves the question pending. You can configure notifications and sound in F9.
 
-![Worker question asking which command the Quick Start should show, with two options and an Enter to send hint](images/answer.svg)
+![Worker question asking which command the Quick Start should show, with two options and an Enter to send hint](images/answer.png)
 
 A writing worker started with `--ask-approvals` can also request permission for a blocked operation. Press F4 to read the command, purpose, and requested rights. Scroll to the end of a long review with Ctrl+D. Press `a` to allow once, `d` to deny, or Esc to decide later. [Approvals in the reference](reference.md#use-the-cli-and-the-shared-service)
 
@@ -39,7 +41,7 @@ A writing worker started with `--ask-approvals` can also request permission for 
 
 `◐ ready, unread` signals a reply. Select the worker to see it and click the reply or press F3 to mark it read. The heading and the step summary show how the request finished.
 
-![Completed Quick start worker with an unread reply about the README change and commit](images/result.svg)
+![Completed Docs update worker with an unread reply about the README change and commit](images/result.png)
 
 Press F10 to see the branch, file changes, and recorded tests and review evidence. Press R to refresh and Esc to go back. If the view says `Latest test · unavailable`, check the change yourself. A coordinating agent can inspect the same evidence with `request_changes` or `better-orchestrator changes REQUEST_ID --patch` on the shared service.
 

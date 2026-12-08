@@ -9,6 +9,7 @@ Each row names a CLI command and its MCP equivalent, if available. The command i
 | CLI | MCP and purpose |
 | --- | --- |
 | `tui` | Open supervision; `session_info` provides the session command. |
+| `demo` | Open the offline TUI with fictional workers, questions, and replies. |
 | `help` | Print CLI usage. |
 | `mcp` | Serve MCP over stdio, privately by default or shared with `--shared`. |
 | `sessions` | List running sessions. |

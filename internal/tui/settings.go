@@ -116,6 +116,14 @@ func (m *model) toggleWorkerLayout() tea.Cmd {
 }
 
 func (m *model) queueSettingsEdit(edit *settingsEdit) tea.Cmd {
+	if m.demo != nil {
+		m.applySettings(edit.revised, nil)
+		if edit.dialog != nil {
+			m.settingsDialog = nil
+		}
+		return nil
+	}
+
 	m.pendingSettings = append(m.pendingSettings, edit)
 	if len(m.pendingSettings) == 1 {
 		return edit.save

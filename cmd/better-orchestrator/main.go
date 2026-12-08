@@ -40,6 +40,7 @@ const usage = `Usage: better-orchestrator [command]
                                Open the supervision terminal, optionally on one session
                                and limited to the workers of one Git repository
                                (BETTER_ORCHESTRATOR_REPO sets the default)
+  demo                         Explore the supervision terminal with sample workers
   mcp [--session ID] [--name LABEL]
                                Run an MCP server over stdio that owns a private session
   mcp --shared                 Run an MCP server over stdio for the shared service
@@ -119,6 +120,11 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("usage: better-orchestrator tui [--session ID] [--repo PATH]")
 		}
 		return tui.Run(ctx, *session, *repository)
+	case "demo":
+		if len(args) != 0 {
+			return errors.New("usage: better-orchestrator demo")
+		}
+		return tui.RunDemo(ctx)
 	case "sessions":
 		if len(args) != 0 {
 			return errors.New("usage: better-orchestrator sessions")

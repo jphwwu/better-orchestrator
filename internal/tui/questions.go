@@ -37,6 +37,18 @@ type questionDeclined struct {
 	err    error
 }
 
+func (m model) selectedQuestion() (attentionItem, bool) {
+	if m.hasSelectedWorker() {
+		for _, item := range m.workerAttention(m.current, m.data, m.data.Workers[m.selected]) {
+			if item.kind == questionAttention {
+				return item, true
+			}
+		}
+	}
+
+	return attentionItem{}, false
+}
+
 func (m *model) openQuestion(requestID, questionID string) {
 	question, pending := m.pendingQuestion(requestID, questionID)
 	if pending && len(question.Prompts) != 0 {

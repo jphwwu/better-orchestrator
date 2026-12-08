@@ -2,7 +2,7 @@
 
 For the first tour see [getting started](getting-started.md). A [worker](../GLOSSARY.md#roles) is a local coding agent; the terminal user interface (TUI) is the screen where you supervise it. Keys apply on the main screen unless a dialog is open. On macOS `Ctrl` is shown as `⌃`.
 
-![The TUI's All keys screen, opened with the question mark key](images/keys.svg)
+![The TUI's All keys screen, opened with the question mark key](images/keys.png)
 
 ## Keys
 

@@ -63,7 +63,7 @@ func helpGroups() []helpGroup {
 		{"Workers", []helpEntry{
 			bound("Select a worker", "up", "down"),
 			bound("Next item that needs you", "f3"),
-			bound("Review the pending approval", "f4"),
+			bound("Review the pending approval or question", "f4"),
 			bound("Oldest pending approval, in any session", "f5"),
 			bound("Cancel the worker's work", "ctrl+k"),
 			bound("Retry a failed request", "ctrl+r"),

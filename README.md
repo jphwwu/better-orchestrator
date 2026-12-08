@@ -2,7 +2,7 @@
 
 Your chat agent hands coding tasks to Codex, Claude Code, and OpenCode workers while you watch them work, answer questions, and review approvals in one terminal UI.
 
-![Better Orchestrator showing workers on the left and a running task with command output on the right](docs/images/watch.svg)
+![Better Orchestrator showing workers on the left and a running task with command output on the right](docs/images/watch.png)
 
 ## Why Better Orchestrator
 
@@ -98,7 +98,7 @@ Follow the [getting-started guide](docs/getting-started.md) to start a worker, f
 - [How it works](docs/how-it-works.md) for workers, sessions, and local state.
 - [Coordinating agent guide](docs/coordinating-agent.md) for the CLI and MCP workflow.
 - [Full reference](docs/reference.md) for TUI controls, private sessions, reviews, and permissions.
-- [Screenshot regeneration](docs/screenshots.md) for contributors updating the TUI.
+- [Documentation screenshots](docs/screenshots.md) for contributors updating the TUI.
 
 ## License and security
 

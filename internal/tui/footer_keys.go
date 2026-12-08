@@ -54,7 +54,9 @@ func (m model) footerCandidates() []button {
 	worker := m.data.Workers[m.selected]
 	var buttons []button
 
-	if _, waiting := m.selectedApproval(); waiting {
+	_, approvalWaiting := m.selectedApproval()
+	_, questionWaiting := m.selectedQuestion()
+	if approvalWaiting || questionWaiting {
 		buttons = append(buttons, button{key: "F4", label: "review", action: "review", compact: m.isNarrow()})
 	}
 	if _, _, failed := m.selectedFailedWorker(); failed {

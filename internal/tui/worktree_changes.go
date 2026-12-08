@@ -43,6 +43,14 @@ func (m *model) openWorktreeChanges() tea.Cmd {
 }
 
 func (m *model) loadWorktreeChanges() tea.Cmd {
+	if m.demo != nil {
+		m.changes.data = m.demo.worktrees[m.changes.workerID]
+		if m.changes.data.Path == "" {
+			m.changes.data.Unavailable = "No assigned worktree"
+		}
+		return nil
+	}
+
 	if m.client == nil {
 		return nil
 	}
@@ -60,6 +68,11 @@ func (m *model) loadWorktreeChanges() tea.Cmd {
 }
 
 func (m model) worktreeChangesKey(key string, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.demo != nil && (strings.EqualFold(key, "r") || strings.EqualFold(key, "p")) {
+		m.attentionNotice = demoActionNotice
+		return m, nil
+	}
+
 	if m.changes.github.input != nil {
 		return m.githubPRKey(msg)
 	}
