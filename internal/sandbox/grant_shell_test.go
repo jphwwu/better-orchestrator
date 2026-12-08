@@ -1,10 +1,39 @@
 package sandbox
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// A cd the shell may skip must not move the directory the granted part's
+// paths are checked in: "../../x" checked against a/b stays in the
+// worktree, but runs from the root, two levels above it.
+func TestGrantableRuntimeShellIgnoresNoCdThatMayBeSkipped(t *testing.T) {
+	scope, checkout := grantScope(t)
+	deep := filepath.Join(checkout, "a", "b")
+	if err := os.MkdirAll(deep, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, probe := range []struct{ command, cwd string }{
+		{"true || cd a/b && go test ../../x", checkout},
+		{"true || cd .. && go test ./a/b", deep},
+		{"false && cd a/b || go test ../../x", checkout},
+		{"true || cd a/b && ls && go test ../../x", checkout},
+		{"ls ; true || cd a/b && go test ../../x", checkout},
+		{"true || cd a && cd b && go test ../../x", checkout},
+	} {
+		invocation, err := GrantableRuntimeShell(probe.command, probe.cwd, scope)
+		if err == nil {
+			t.Errorf("GrantableRuntimeShell(%q) in %s granted %q in %s", probe.command, probe.cwd, invocation.Pattern(), invocation.cwd)
+			continue
+		}
+		if !strings.Contains(err.Error(), "directory it runs in is open") && !strings.Contains(err.Error(), "changes the directory") {
+			t.Errorf("GrantableRuntimeShell(%q) = %q, want the open directory as the reason", probe.command, err)
+		}
+	}
+}
 
 func TestGrantableRuntimeShellCoversTheOnePartBesidesReads(t *testing.T) {
 	scope, checkout := grantScope(t)
@@ -26,6 +55,8 @@ func TestGrantableRuntimeShellCoversTheOnePartBesidesReads(t *testing.T) {
 		"go test ./... ; cd sub && ls":           {"go test *", checkout},
 		"bash -lc 'cd sub && go test -v ./...'":  {"go test *", sub},
 		"scripts/test.sh -v 2>&1 | grep -n FAIL": {"scripts/test.sh *", checkout},
+		"ls && cd sub && go test ./...":          {"go test *", sub},
+		"true || ls && cd sub && go test ./...":  {"go test *", sub},
 	} {
 		invocation, err := GrantableRuntimeShell(command, checkout, scope)
 		if err != nil {
@@ -132,6 +163,12 @@ func TestGrantableRuntimeShellRefusesCompoundTricksWithAReason(t *testing.T) {
 		"cd sub; go test ./...":               "directory it runs in is open",
 		"cd sub || go test ./...":             "directory it runs in is open",
 		"cd sub && ls; go test ./...":         "directory it runs in is open",
+		"true || cd sub && go test ./...":     "directory it runs in is open",
+		"false && cd sub || go test ./...":    "directory it runs in is open",
+		"ls || cd sub && go test ./...":       "directory it runs in is open",
+		"cd sub || true && go test ./...":     "directory it runs in is open",
+		"ls; cd sub && go test ./...":         "directory it runs in is open",
+		"cd sub && true || go test ./...":     "directory it runs in is open",
 		"ls && ../checkout/scripts/test.sh":   "with .. cannot be allowed",
 		"ls && /usr/bin/make check":           "absolute path",
 		"ls && go test ../outside":            "outside the worktree",

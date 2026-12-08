@@ -41,6 +41,12 @@ type Pattern struct {
 	cwd string
 }
 
+// Reasons a command cannot be granted that the runtimes share.
+const (
+	ReasonUnknownSandbox = "the worker's sandbox is unknown"
+	ReasonBackground     = "the command runs in the background"
+)
+
 // maxGrantableCommand bounds the commands Grantable parses.
 const maxGrantableCommand = 4096
 
@@ -223,7 +229,7 @@ func Grantable(command, cwd string, scope Scope) (Invocation, error) {
 // resolved, if it lies inside the worktree.
 func grantDirectory(cwd string, scope Scope) (string, error) {
 	if scope.Checkout == "" || scope.LookPath == nil {
-		return "", errors.New("the worker's sandbox is unknown")
+		return "", errors.New(ReasonUnknownSandbox)
 	}
 	for _, entry := range scope.PathEntries {
 		if !filepath.IsAbs(entry) {
@@ -287,46 +293,91 @@ func GrantableRuntimeShell(command, cwd string, scope Scope) (Invocation, error)
 	if err != nil {
 		return Invocation{}, err
 	}
+	part, err := grantedPart(segments, start, scope)
+	if err != nil {
+		return Invocation{}, err
+	}
+	dir, err := partDirectory(segments, part, start, scope)
+	if err != nil {
+		return Invocation{}, err
+	}
+	return grantableWords(segments[part].words, dir, scope)
+}
 
+// grantedPart returns the index of the one part of segments that is not a
+// read inside the worktree when run from start.
+func grantedPart(segments []segment, start string, scope Scope) (int, error) {
 	c := classifier{scope: scope, dirs: []string{start}}
-	// dir is where the next part runs. A cd sets it only while every
-	// operator after the cd is &&; after a failed cd, ";" and "||" run the
-	// next part in the previous directory.
-	dir, changed, definite := start, false, true
-	part, partDir := -1, ""
+	var parts []int
 	for index, segment := range segments {
 		piped := segment.next == "|" || (index > 0 && segments[index-1].next == "|")
-		target, resolved := "", false
-		if segment.words[0] == "cd" && len(segment.words) == 2 {
-			target, resolved = c.resolve(dir, segment.words[1])
-		}
 		if c.segment(segment.words, piped) == Read {
-			if segment.words[0] == "cd" {
-				dir, changed, definite = target, true, definite && resolved
-			}
-		} else {
-			if directoryBuiltins[segment.words[0]] {
-				return Invocation{}, fmt.Errorf("%q changes the directory; only a cd into a directory of the worktree "+
-					"can come before a granted command", strings.Join(segment.words, " "))
-			}
-			if part >= 0 {
-				return Invocation{}, fmt.Errorf("more than one part of the command needs approval (%q and %q); "+
-					"a grant covers one command joined only with reads in the worktree",
-					strings.Join(segments[part].words, " "), strings.Join(segment.words, " "))
-			}
-			if changed && !definite {
-				return Invocation{}, errors.New("a cd before the command is not joined to it with &&, so the directory it runs in is open")
-			}
-			part, partDir = index, dir
+			continue
 		}
-		if changed && segment.next != "&&" {
-			definite = false
+		if directoryBuiltins[segment.words[0]] {
+			return 0, changesDirectory(segment.words)
+		}
+		parts = append(parts, index)
+	}
+	switch len(parts) {
+	case 0:
+		return 0, errors.New("every part of the command only reads in the worktree; there is nothing to grant")
+	case 1:
+		return parts[0], nil
+	}
+	return 0, fmt.Errorf("more than one part of the command needs approval (%q and %q); "+
+		"a grant covers one command joined only with reads in the worktree",
+		strings.Join(segments[parts[0]].words, " "), strings.Join(segments[parts[1]].words, " "))
+}
+
+func changesDirectory(words []string) error {
+	return fmt.Errorf("%q changes the directory; only a cd into a directory of the worktree "+
+		"can come before a granted command", strings.Join(words, " "))
+}
+
+// partDirectory returns the directory segments[part] runs in. Every cd
+// before it must have run, and succeeded, whenever the part runs: it is the
+// first part or follows &&, and only && joins it to the part. Otherwise a
+// skipped or failed cd ("true || cd a && ...", "cd a; ...") would leave the
+// part in another directory than the one its paths were checked against.
+func partDirectory(segments []segment, part int, start string, scope Scope) (string, error) {
+	resolver := classifier{scope: scope}
+	dir := start
+	for index := range part {
+		words := segments[index].words
+		if words[0] != "cd" {
+			continue
+		}
+		if !alwaysRunsBefore(segments, index, part) {
+			return "", errors.New("a cd before the command does not always run before it (only a cd that comes first " +
+				"or after &&, joined to the command with &&, counts), so the directory it runs in is open")
+		}
+		if len(words) != 2 {
+			return "", changesDirectory(words)
+		}
+		target, inside := resolver.resolve(dir, words[1])
+		if !inside {
+			return "", changesDirectory(words)
+		}
+		dir, resolver.changed = target, true
+	}
+	return dir, nil
+}
+
+// alwaysRunsBefore reports whether segments[first] has run and succeeded
+// whenever segments[last] runs. The shell's && and || bind equally from
+// the left, so this holds when first starts the line or follows && and
+// every operator from first to last is &&.
+func alwaysRunsBefore(segments []segment, first, last int) bool {
+	if first > 0 && segments[first-1].next != "&&" {
+		return false
+	}
+	for index := first; index < last; index++ {
+		if segments[index].next != "&&" {
+			return false
 		}
 	}
-	if part < 0 {
-		return Invocation{}, errors.New("every part of the command only reads in the worktree; there is nothing to grant")
-	}
-	return grantableWords(segments[part].words, partDir, scope)
+	return true
 }
 
 // checkWords refuses programs and steps a grant can never cover.

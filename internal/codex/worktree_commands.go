@@ -147,7 +147,7 @@ func (s *Session) grantable(a *ApprovalObserver, op Operation, additional bool) 
 	}
 	scope, ok := s.commandScope()
 	if !ok {
-		return sandbox.Invocation{}, errors.New("the worker's sandbox is unknown")
+		return sandbox.Invocation{}, errors.New(sandbox.ReasonUnknownSandbox)
 	}
 	return sandbox.Grantable(op.Command, op.Cwd, scope)
 }

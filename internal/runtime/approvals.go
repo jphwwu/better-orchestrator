@@ -52,7 +52,7 @@ func HostSandboxDenial(operation Operation, runtimeSandbox string, run sandbox.C
 	operation.Rights = "Run it once more in " + runtimeSandbox + ". " +
 		"It runs in the worktree as the first run left it: whatever the first run changed, scripts and tests included, " +
 		"runs now with the network under the same command. Deny gives the worker the first run's result."
-	operation.Grant, operation.GrantRights, operation.Invocation, operation.NoGrant = "", "", nil, ""
+	operation.clearGrant()
 	operation.Denials = append(operation.Denials, run.DenialLines()...)
 	if run.DenialsIncomplete {
 		operation.Denials = append(operation.Denials, "Seatbelt did not confirm that it reported every denial in time")
@@ -89,15 +89,20 @@ const HostSandboxGrantRights = "Matching commands of this worker in this directo
 // (HostSandboxGrantRights). If err says why the command is not grantable,
 // the review of a shell command shows that reason instead.
 func (o *Operation) OfferHostSandboxGrant(invocation sandbox.Invocation, err error) {
+	o.clearGrant()
 	if err != nil {
-		o.Invocation, o.Grant, o.GrantRights, o.NoGrant = nil, "", "", ""
 		if o.Kind == "command" || o.Kind == HostSandboxDenialKind {
 			o.NoGrant = err.Error()
 		}
 		return
 	}
 	o.Invocation, o.Grant = &invocation, invocation.Pattern().String()
-	o.GrantRights, o.NoGrant = HostSandboxGrantRights, ""
+	o.GrantRights = HostSandboxGrantRights
+}
+
+// clearGrant removes the grant offer and the reason for its absence.
+func (o *Operation) clearGrant() {
+	o.Invocation, o.Grant, o.GrantRights, o.NoGrant = nil, "", "", ""
 }
 
 // Decision answers one permission callback.

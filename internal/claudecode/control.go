@@ -433,7 +433,7 @@ func (r controlRequest) grantable(checkout string, scope *sandbox.Scope) (sandbo
 		return sandbox.Invocation{}, errors.New("only shell commands can be allowed for the worker")
 	}
 	if scope == nil {
-		return sandbox.Invocation{}, errors.New("the worker's sandbox is unknown")
+		return sandbox.Invocation{}, errors.New(sandbox.ReasonUnknownSandbox)
 	}
 	var input struct {
 		Command    string
@@ -443,7 +443,7 @@ func (r controlRequest) grantable(checkout string, scope *sandbox.Scope) (sandbo
 		return sandbox.Invocation{}, errors.New("the command could not be read")
 	}
 	if input.Background {
-		return sandbox.Invocation{}, errors.New("the command runs in the background")
+		return sandbox.Invocation{}, errors.New(sandbox.ReasonBackground)
 	}
 	return sandbox.GrantableRuntimeShell(input.Command, checkout, *scope)
 }

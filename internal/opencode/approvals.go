@@ -124,7 +124,7 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 		return answer(deny)
 	}
 
-	verdict, validDirectory := s.route(input)
+	verdict, validDirectory := s.shellVerdict(input)
 	if verdict == sandbox.HostSandbox && s.hostDirs.Root == "" {
 		verdict = sandbox.Ask
 	}
@@ -171,7 +171,7 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 	return nil
 }
 
-// route decides where a shell command runs (sandbox.RouteRuntimeShell) and
+// shellVerdict decides where a shell command runs (sandbox.RouteRuntimeShell) and
 // reports whether its directory lies in the worktree. OpenCode would move a
 // foreground command with a timeout to the background once the timeout
 // expires, so such a command never runs in OpenCode without asking. If it
@@ -180,13 +180,12 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 // the host sandbox's own limit. That is what happens to a command without a
 // timeout too, which OpenCode would move to the background after its
 // default timeout.
-func (s *Session) route(input shellInput) (sandbox.Verdict, bool) {
+func (s *Session) shellVerdict(input shellInput) (sandbox.Verdict, bool) {
 	validDirectory := s.validShellDirectory(input.directory())
 	foreground := validDirectory && !input.Background
 	verdict := sandbox.RouteRuntimeShell(input.Command, input.directory(), s.shellScope, foreground && input.Timeout == 0)
 	if verdict == sandbox.Ask && foreground && input.Timeout != 0 {
-		switch sandbox.RouteRuntimeShell(input.Command, input.directory(), s.shellScope, true) {
-		case sandbox.Read, sandbox.HostSandbox:
+		if untimed := sandbox.RouteRuntimeShell(input.Command, input.directory(), s.shellScope, true); untimed == sandbox.Read || untimed == sandbox.HostSandbox {
 			verdict = sandbox.HostSandbox
 		}
 	}
@@ -227,9 +226,9 @@ func shellOperation(id string, input shellInput) runtime.Operation {
 func (s *Session) grantable(input shellInput) (sandbox.Invocation, error) {
 	switch {
 	case s.shellScope == nil:
-		return sandbox.Invocation{}, errors.New("the worker's sandbox is unknown")
+		return sandbox.Invocation{}, errors.New(sandbox.ReasonUnknownSandbox)
 	case input.Background:
-		return sandbox.Invocation{}, errors.New("the command runs in the background")
+		return sandbox.Invocation{}, errors.New(sandbox.ReasonBackground)
 	case input.Timeout != 0:
 		return sandbox.Invocation{}, fmt.Errorf("OpenCode moves the command to the background after its timeout of %d ms", input.Timeout)
 	}
