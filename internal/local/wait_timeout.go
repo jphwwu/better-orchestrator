@@ -14,6 +14,9 @@ type RequestWaiter interface {
 	Status(context.Context, string, bool) (core.CoordinatorRequest, error)
 }
 
+// MaxWaitTimeoutSeconds is the longest wait timeout accepted: one day.
+const MaxWaitTimeoutSeconds = 24 * 60 * 60
+
 // ErrWaitTimeout reports that a wait that prints only a reply ended before the
 // request did.
 var ErrWaitTimeout = errors.New("wait timed out")
@@ -40,16 +43,7 @@ func WaitWithTimeout(ctx context.Context, waiter RequestWaiter, requestID string
 	if err != nil {
 		return result, err
 	}
-	result.WaitTimedOut = !requestFinished(result.Status)
+	result.WaitTimedOut = !core.RequestFinished(result.Status)
 
 	return result, nil
-}
-
-func requestFinished(status string) bool {
-	switch status {
-	case "completed", "failed", "canceled", "interrupted":
-		return true
-	}
-
-	return false
 }

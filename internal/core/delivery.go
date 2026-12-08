@@ -148,7 +148,12 @@ func (s *Service) recordDeliveryLocked(worker Worker, request *Request) error {
 }
 
 func (r Request) finished() bool {
-	switch r.Status {
+	return RequestFinished(r.Status)
+}
+
+// RequestFinished reports whether a request status is terminal.
+func RequestFinished(status string) bool {
+	switch status {
 	case completed, failed, canceled, interrupted:
 		return true
 	default:

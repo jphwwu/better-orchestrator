@@ -56,4 +56,9 @@ func TestWaitForReplyTimeoutReturnsTheStatusOfTheRunningRequest(t *testing.T) {
 	if !strings.Contains(string(data), `"wait_timed_out":true`) || !strings.Contains(string(data), `"status":"working"`) {
 		t.Fatalf("result = %s", data)
 	}
+
+	result, err = client.CallTool(t.Context(), &mcp.CallToolParams{Name: "wait_for_reply", Arguments: map[string]any{"request_id": "request_1", "timeout_seconds": 9223372036}})
+	if err == nil && !result.IsError {
+		t.Fatalf("a timeout above one day was accepted: %+v", result)
+	}
 }

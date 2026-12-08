@@ -102,8 +102,8 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request to finish and return its result. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history. Set timeout_seconds to stop waiting early: the call then returns the request's compact status with wait_timed_out true, not an error, while the worker keeps running; wait again later for the reply."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input waitInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
-			if input.TimeoutSeconds < 0 {
-				return nil, core.CoordinatorRequest{}, errors.New("timeout_seconds must not be negative")
+			if input.TimeoutSeconds < 0 || input.TimeoutSeconds > local.MaxWaitTimeoutSeconds {
+				return nil, core.CoordinatorRequest{}, errors.New("timeout_seconds must be between 0 and 86400")
 			}
 			request, err := local.WaitWithTimeout(ctx, coordinator, input.RequestID, input.IncludeToolGroups, time.Duration(input.TimeoutSeconds)*time.Second)
 			return nil, request, err

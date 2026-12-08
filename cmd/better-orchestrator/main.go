@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -251,19 +250,22 @@ func runWait(ctx context.Context, args []string) error {
 		return printJSON(local.WaitWithTimeout(ctx, client, requestID, options.includeToolGroups, timeout))
 	}
 
-	waitCtx := ctx
+	var result local.WaitReplyResult
 	if timeout > 0 {
-		var cancel context.CancelFunc
-		waitCtx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-	result, err := client.WaitReply(waitCtx, requestID)
-	if err != nil {
-		if timeout > 0 && ctx.Err() == nil && errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+		// Re-reads the status on the deadline, so a reply that arrived meanwhile is printed.
+		request, err := local.WaitWithTimeout(ctx, client, requestID, false, timeout)
+		if err != nil {
+			return err
+		}
+		if request.WaitTimedOut {
 			return fmt.Errorf("%w after %d seconds: request %s is still running; wait again later", local.ErrWaitTimeout, options.timeoutSeconds, requestID)
 		}
-
-		return err
+		result = local.WaitReplyResult{Status: request.Status, Reply: request.Reply, Error: request.Error}
+	} else {
+		var err error
+		if result, err = client.WaitReply(ctx, requestID); err != nil {
+			return err
+		}
 	}
 
 	if result.Status != "completed" || result.Reply == "" {
@@ -294,7 +296,7 @@ func parseWaitArgs(args []string) (string, waitOptions, error) {
 	}
 
 	if options.anyResult && (requestID != "" || options.replyOnly) || !options.anyResult && requestID == "" ||
-		options.replyOnly && options.includeToolGroups || options.timeoutSeconds < 0 ||
+		options.replyOnly && options.includeToolGroups || options.timeoutSeconds < 0 || options.timeoutSeconds > local.MaxWaitTimeoutSeconds ||
 		options.anyResult && options.timeoutSeconds != 0 {
 		return "", waitOptions{}, commandUsageError("wait")
 	}
