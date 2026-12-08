@@ -47,6 +47,8 @@ type StartInput struct {
 	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort: low, medium, high, xhigh, max, or ultra (defaults to the Codex configuration)"`
 	Role         string  `json:"role,omitempty" jsonschema:"Worker role: read-only (default) or writing (dedicated Git worktree)"`
 	AskApprovals bool    `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals (default: false)"`
+	Base         string  `json:"base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a writing worker's worktree starts from instead of the checkout's HEAD; fetch first, the service does not"`
+	DiffBase     string  `json:"diff_base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a read-only worker reviews the checkout against: the service captures the diff to the checkout's HEAD, the uncommitted changes and the commit log as files the worker can read. Not for writing workers, which use base"`
 	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 
 	WorkerOwner WorkerOwner `json:"-"`
@@ -142,6 +144,7 @@ type RequestWorkerStatus struct {
 	codex.ModelSettings
 	Worktree        *Worktree    `json:"worktree,omitempty"`
 	WorktreeRemoved bool         `json:"worktree_removed,omitempty"`
+	DiffBase        *DiffBase    `json:"diff_base,omitempty"`
 	WorkerClosed    bool         `json:"worker_closed,omitempty"`
 	Usage           *WorkerUsage `json:"usage,omitempty"`
 	// CanRetry reports that the request failed and can run again: the worker
@@ -168,10 +171,13 @@ type Worker struct {
 	RequestIDs      []string  `json:"request_ids,omitempty"`
 	Worktree        *Worktree `json:"worktree,omitempty"`
 	WorktreeRemoved bool      `json:"worktree_removed,omitempty"`
-	Closed          bool      `json:"closed,omitempty"`
-	ClosedBy        Sender    `json:"closed_by,omitempty"`
-	CloseReason     string    `json:"close_reason,omitempty"`
-	ReviewOf        string    `json:"review_of,omitempty"`
+	// DiffBase records the commits and snapshot directory of a read-only
+	// worker started with diff_base.
+	DiffBase    *DiffBase `json:"diff_base,omitempty"`
+	Closed      bool      `json:"closed,omitempty"`
+	ClosedBy    Sender    `json:"closed_by,omitempty"`
+	CloseReason string    `json:"close_reason,omitempty"`
+	ReviewOf    string    `json:"review_of,omitempty"`
 	// StartupFailed marks a worker whose runtime never started. Recovery keeps
 	// its single failed request queryable without resurrecting the worker.
 	StartupFailed  bool `json:"startup_failed,omitempty"`
@@ -238,6 +244,9 @@ type workerRun struct {
 	// missingSince is when the finished-worker monitor first found the
 	// worker's checkout missing in a row of checks; zero while it is present.
 	missingSince time.Time
+	// base is the resolved start point of a writing worker's worktree; the
+	// zero value means the checkout's HEAD.
+	base worktreeBase
 }
 
 type requestRun struct {
@@ -339,6 +348,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	if err := s.restoreWorktreeRemovals(); err != nil {
 		return nil, fmt.Errorf("restore worktree removals: %w", err)
 	}
+	s.removeStaleDiffSnapshots()
 	s.retryLeftoverCleanup()
 
 	return s, nil
@@ -365,7 +375,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	}
 
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
-		AskApprovals: input.AskApprovals, Reviewer: input.Reviewer, NoReview: input.NoReview,
+		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Reviewer: input.Reviewer, NoReview: input.NoReview,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
 	submission.Model = input.Model
 	if input.Effort != nil {
@@ -377,7 +387,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	// saved profile has since been edited or removed.
 	var launch WorkerStartPreview
 	if input.Profile == "" {
-		launch, err = s.PreviewWorkerStart(input.Options())
+		launch, err = s.previewWorkerStart(input.Options(), false)
 		if err != nil {
 			return Receipt{}, err
 		}
@@ -395,9 +405,18 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 
 	if input.Profile != "" {
 		launch, err = s.PreviewWorkerStart(input.Options())
-		if err != nil {
-			return Receipt{}, err
+	} else {
+		// The refs resolve only now: a retried submission replayed above
+		// without depending on refs that may be gone.
+		if input.Base != "" {
+			err = resolvePreviewBase(&launch, input.Options())
 		}
+		if err == nil && input.DiffBase != "" {
+			err = resolvePreviewDiffBase(&launch, input.Options())
+		}
+	}
+	if err != nil {
+		return Receipt{}, err
 	}
 
 	repository, err := filepath.EvalSymlinks(repositoryPath)
@@ -426,9 +445,11 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 			Status: queued, StartupPending: true,
 			AskApprovals:   launch.AskApprovals,
 			WorkerIdentity: WorkerIdentity{Name: workerName(input.Name), Kind: launch.Kind, RunLabel: workerLabel(input.RunLabel)},
+			DiffBase:       launch.DiffBase,
 		},
 		wake:        make(chan struct{}, 1),
 		startupDone: make(chan struct{}),
+		base:        launch.base,
 	}
 
 	run.worker.WorkerOwner = input.WorkerOwner.normalized()
@@ -702,7 +723,40 @@ func (s *Service) List() WorkerList {
 		workers[i].WorkerOwner = WorkerOwner{}
 	}
 
-	return WorkerList{Workers: workers}
+	return CompactWorkerList(WorkerList{Workers: workers})
+}
+
+// MaxListedActivity is the longest latest_activity a worker list returns.
+const MaxListedActivity = 120
+
+// CompactWorkerList shortens what a coordinator reads in a worker list:
+// latest_activity becomes one line of at most MaxListedActivity characters,
+// and an unknown billing mode is left out. The full command stays in the
+// request's steps. It is idempotent, so a client can apply it to the answer of
+// an older service.
+func CompactWorkerList(list WorkerList) WorkerList {
+	workers := slices.Clone(list.Workers)
+	for i := range workers {
+		workers[i].LatestActivity = OneLineActivity(workers[i].LatestActivity, MaxListedActivity)
+		if workers[i].BillingMode == worker.BillingUnknown {
+			workers[i].BillingMode = ""
+		}
+	}
+	list.Workers = workers
+
+	return list
+}
+
+// OneLineActivity joins the lines of text and cuts it to at most limit
+// characters, ending in an ellipsis when it was cut.
+func OneLineActivity(text string, limit int) string {
+	line := strings.Join(strings.Fields(text), " ")
+	runes := []rune(line)
+	if len(runes) <= limit {
+		return line
+	}
+
+	return string(runes[:limit-1]) + "…"
 }
 
 func (s *Service) Snapshot() Snapshot {
@@ -760,6 +814,7 @@ func (w Worker) snapshot() Worker {
 	w.Runtime = w.Runtime.orDefault()
 	w.RequestIDs = slices.Clone(w.RequestIDs)
 	w.Usage = w.Usage.snapshot()
+	w.DiffBase = w.DiffBase.clone()
 	w.AccountQuota = w.accountQuotaSnapshot(time.Now())
 	if w.Runtime == RuntimeOpenCode && w.BillingMode == "" {
 		w.BillingMode = worker.BillingUnknown
@@ -858,6 +913,7 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 		ModelSettings:   status.ModelSettings,
 		Worktree:        status.Worktree,
 		WorktreeRemoved: status.WorktreeRemoved,
+		DiffBase:        status.DiffBase,
 		WorkerClosed:    status.Closed,
 		Usage:           status.Usage,
 		CanRetry:        worker.retryable(run.request),
@@ -945,6 +1001,7 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 		if closed {
 			// A closed worker never resumes, so its stored sessions go now.
 			s.deleteClosedWorkerSessions(run, session)
+			s.removeDiffSnapshot(worker)
 		}
 		if session != nil {
 			if closed {

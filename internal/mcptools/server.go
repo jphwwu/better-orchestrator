@@ -2,6 +2,8 @@ package mcptools
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
@@ -11,6 +13,11 @@ import (
 type requestInput struct {
 	RequestID         string `json:"request_id" jsonschema:"ID of the request returned by the submission"`
 	IncludeToolGroups bool   `json:"include_tool_groups,omitempty" jsonschema:"Include full tool groups with output and complete review history. By default, return step and review history summaries."`
+}
+
+type waitInput struct {
+	requestInput
+	TimeoutSeconds int `json:"timeout_seconds,omitempty" jsonschema:"Stop waiting after this many seconds and return the compact status of the still running request with wait_timed_out true. The worker keeps running and a later wait returns its reply. Without it the wait lasts until the request finishes."`
 }
 
 // Coordinator is the coordinating agent's access to a service: the shared
@@ -93,9 +100,12 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 			receipt, err := coordinator.StartIndependentReview(ctx, input)
 			return nil, receipt, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request to finish and return its result. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, input requestInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
-			request, err := coordinator.Wait(ctx, input.RequestID, input.IncludeToolGroups)
+	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request to finish and return its result. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history. Set timeout_seconds to stop waiting early: the call then returns the request's compact status with wait_timed_out true, not an error, while the worker keeps running; wait again later for the reply."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input waitInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
+			if input.TimeoutSeconds < 0 || input.TimeoutSeconds > local.MaxWaitTimeoutSeconds {
+				return nil, core.CoordinatorRequest{}, errors.New("timeout_seconds must be between 0 and 86400")
+			}
+			request, err := local.WaitWithTimeout(ctx, coordinator, input.RequestID, input.IncludeToolGroups, time.Duration(input.TimeoutSeconds)*time.Second)
 			return nil, request, err
 		})
 

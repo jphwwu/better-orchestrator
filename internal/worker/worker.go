@@ -164,6 +164,11 @@ type Descriptor struct {
 	CommonGitDir string // the shared Git directory of an assigned worktree
 	GitDir       string // the assigned worktree's own Git directory, CommonGitDir/worktrees/<name>
 
+	// ReadDirectories are directories outside the checkout that a read-only
+	// worker may read: the diff snapshot of a worker started with diff_base.
+	// A backend grants read access to these paths and nothing more.
+	ReadDirectories []string
+
 	// ResumeSessionID is the stored session the worker owned before a
 	// service restart, set only for the first open after the restart. A
 	// backend that can continue it does so, and otherwise opens a fresh

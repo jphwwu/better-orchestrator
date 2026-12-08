@@ -44,7 +44,7 @@ func UserClient() (*Client, error) {
 var errUnreachable = errors.New("could not reach the orchestrator socket")
 
 func newClient(actor role) (*Client, error) {
-	dir, err := stateDirectory()
+	dir, err := StateDirectory()
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +122,9 @@ func (c *Client) RenameWorker(ctx context.Context, input core.RenameInput) (core
 }
 
 func (c *Client) List(ctx context.Context) (core.WorkerList, error) {
-	return call[core.WorkerList](ctx, c, http.MethodGet, "/workers", nil)
+	list, err := call[core.WorkerList](ctx, c, http.MethodGet, "/workers", nil)
+	// A service that is still running an older build returns long activities.
+	return core.CompactWorkerList(list), err
 }
 
 func (c *Client) Snapshot(ctx context.Context) (core.Snapshot, error) {

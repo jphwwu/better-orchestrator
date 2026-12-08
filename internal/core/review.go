@@ -389,6 +389,11 @@ func (s *Service) writeReviewSnapshot(ctx context.Context, w Worker, snapshot *r
 		}
 		file.Content = ""
 	}
+	if snapshot.Diff != nil {
+		if err := os.WriteFile(filepath.Join(path, "commits.txt"), []byte(snapshot.CommitLog), 0600); err != nil {
+			return err
+		}
+	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err

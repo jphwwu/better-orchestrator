@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,7 +25,9 @@ func main() {
 	defer stop()
 
 	if err := run(ctx, os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		if !errors.Is(err, errReported) {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(1)
 	}
 }
@@ -82,6 +85,10 @@ func run(ctx context.Context, args []string) error {
 	case "models":
 		// models talks to OpenCode itself, so like ps it starts no service.
 		return runModels(ctx, args, os.Stdout, openCodeCatalog{})
+	case "doctor":
+		// doctor only reads, so it must not reach the coordinator client below,
+		// which starts the shared service.
+		return runDoctor(ctx, args, os.Stdout)
 	case "mcp":
 		return runMCP(ctx, args)
 	case "wait":
@@ -248,13 +255,27 @@ func runWait(ctx context.Context, args []string) error {
 		return err
 	}
 
+	timeout := time.Duration(options.timeoutSeconds) * time.Second
 	if !options.replyOnly {
-		return printJSON(client.Wait(ctx, requestID, options.includeToolGroups))
+		return printJSON(local.WaitWithTimeout(ctx, client, requestID, options.includeToolGroups, timeout))
 	}
 
-	result, err := client.WaitReply(ctx, requestID)
-	if err != nil {
-		return err
+	var result local.WaitReplyResult
+	if timeout > 0 {
+		// Re-reads the status on the deadline, so a reply that arrived meanwhile is printed.
+		request, err := local.WaitWithTimeout(ctx, client, requestID, false, timeout)
+		if err != nil {
+			return err
+		}
+		if request.WaitTimedOut {
+			return fmt.Errorf("%w after %d seconds: request %s is still running; wait again later", local.ErrWaitTimeout, options.timeoutSeconds, requestID)
+		}
+		result = local.WaitReplyResult{Status: request.Status, Reply: request.Reply, Error: request.Error}
+	} else {
+		var err error
+		if result, err = client.WaitReply(ctx, requestID); err != nil {
+			return err
+		}
 	}
 
 	if result.Status != "completed" || result.Reply == "" {
@@ -273,6 +294,7 @@ type waitOptions struct {
 	anyResult         bool
 	replyOnly         bool
 	includeToolGroups bool
+	timeoutSeconds    int
 }
 
 func parseWaitArgs(args []string) (string, waitOptions, error) {
@@ -284,7 +306,8 @@ func parseWaitArgs(args []string) (string, waitOptions, error) {
 	}
 
 	if options.anyResult && (requestID != "" || options.replyOnly) || !options.anyResult && requestID == "" ||
-		options.replyOnly && options.includeToolGroups {
+		options.replyOnly && options.includeToolGroups || options.timeoutSeconds < 0 || options.timeoutSeconds > local.MaxWaitTimeoutSeconds ||
+		options.anyResult && options.timeoutSeconds != 0 {
 		return "", waitOptions{}, commandUsageError("wait")
 	}
 
@@ -305,6 +328,7 @@ func waitFlags(options *waitOptions) *flag.FlagSet {
 	flags.BoolVar(&options.anyResult, "any", false, "wait for any undelivered results")
 	flags.BoolVar(&options.replyOnly, "reply", false, "print only the reply for one request")
 	flags.BoolVar(&options.includeToolGroups, "tool-groups", false, "include full tool groups and review history")
+	flags.IntVar(&options.timeoutSeconds, "timeout", 0, "stop waiting after this many seconds")
 	return flags
 }
 

@@ -108,6 +108,17 @@ When a worker asks a question or needs an approval, Better Orchestrator sends on
 
 For an archived worker with a retained worktree, **F6 cleanup** opens the same review and confirmation as for a live worker. You can review saved worktrees after their coordinating session has ended. A worktree in use by another worker stays protected.
 
+### Check the setup with `doctor`
+
+`better-orchestrator doctor` checks the setup and names the fix for every problem. It never changes anything: it registers nothing, restarts nothing, starts no service and writes no file of its own. The only exception is outside its control: the sign-in probes run the runtimes' own status commands, which may touch those runtimes' caches. Each line starts with ✓ (passes), ✗ (something needed is wrong, followed by `fix:` and the command that repairs it) or · (a note, such as an optional runtime that is not installed).
+
+- **Binary:** its own absolute path and build version.
+- **Shared service:** whether it runs, read from `service.pid` in the state directory and the process list, and whether it runs this build. A service that runs another binary, or that started before this binary changed on disk, is ✗; the fix is `kill PID`, which the message says to run only once `better-orchestrator ps` shows no busy worker, so that the next command starts it on this build. If the service's executable or build cannot be read or compared, that is a note. A service that is not running is ✓: it starts on first use.
+- **MCP registrations:** Claude Code (user and local scope in `~/.claude.json`, or in `$CLAUDE_CONFIG_DIR/.claude.json`, and a `.mcp.json` in the current directory) and Codex (`[mcp_servers.better-orchestrator]` in `~/.codex/config.toml`, or in `$CODEX_HOME/config.toml`). The files are read; `claude mcp get` is not run. A registration is ✓ when its command exists, is this binary (or a copy with the same content), and is called with `mcp --shared`. A command that does not exist, another build, or a missing `--shared` is ✗ with the `remove` and `add` commands. A Codex server with `enabled = false` is a note. Each registration has its own check, with the scope in its `id` (`claude-code-mcp-user`, `claude-code-mcp-project`, `codex-mcp-user`). A client without a registration is a note as long as the other has one; with none at all, both are ✗.
+- **Runtimes:** Codex (`BETTER_ORCHESTRATOR_CODEX` or `codex`), Claude Code (`BETTER_ORCHESTRATOR_CLAUDE` or `claude`) and OpenCode (`BETTER_ORCHESTRATOR_OPENCODE` or `opencode`): the path, the version and whether you are signed in, read with the runtime's own status command, which never prompts. A missing runtime is a note, and so is an installed runtime that is not signed in (the note carries its login command). One signed-in runtime is enough: it is ✗ only if no runtime is installed, or none of the installed ones is signed in.
+
+The exit code is 0 when every needed check passes and 1 otherwise. `--json` prints `{"ok": …, "checks": [{"id", "status", "summary", "fix"}]}` with `status` one of `ok`, `fail` and `note`. A running client session does not pick up new MCP tools: restart the client after you change a registration.
+
 ### Use the CLI and the shared service
 
 Agents with shell access can use the CLI. CLI commands use the shared service and start it in the background on first use. Its log is `~/.better-orchestrator/service.log`. Set `BETTER_ORCHESTRATOR_NO_AUTOSTART=1` to disable this, and run `./bin/better-orchestrator serve` to start the shared service in the foreground instead. `better-orchestrator sessions` lists running sessions as JSON.
@@ -124,9 +135,15 @@ After reviewing a worker's changes, select the worker and press F6 to preview wo
 
 Coordinating agents: follow the [coordinating agent guide](coordinating-agent.md) for the CLI and MCP workflow.
 
+A writing worker starts from the checkout's HEAD unless `--base REF` (MCP `base`) names another ref: a branch, tag or SHA, resolved once at start to a commit that is recorded as the worktree's `base_commit`. The service does not fetch; fetch first. `base` on a read-only worker, or a ref that does not resolve, fails before anything is created.
+
+A read-only worker can review what changed against any ref with `--diff-base REF` (MCP `diff_base`), without a writer. At start the service resolves REF and the checkout's HEAD to commits, captures the diff from their merge base to HEAD, the staged and unstaged changes, the untracked source files, the changed binary files (listed by path, size and type) and the log of `REF..HEAD`, and writes them as `committed.patch`, `staged.patch`, `unstaged.patch`, `commits.txt` and `changes.json` into a directory the worker can read. It uses the capture and the 8 MiB budget of the built-in review; a change over the budget starts the worker with a note that the diff is incomplete. Request results record both commits and the directory under `diff_base`. The directory goes away when the worker closes. `diff_base` on a writing worker, or a ref that does not resolve, fails before any worker exists. [When to use it](coordinating-agent.md#review-a-change-without-a-writer)
+
 ```sh
 ./bin/better-orchestrator start --role read-only --repo /path/to/repo --task "Summarize the current branch." --model gpt-6.2-sol --effort medium --submission-id SUMMARY_ID
 ./bin/better-orchestrator start --role writing --repo /path/to/repo --task "Implement the feature." --model gpt-6.2-astra --effort high
+git -C /path/to/repo fetch origin && ./bin/better-orchestrator start --role writing --repo /path/to/repo --base origin/main --task "Implement the feature."
+./bin/better-orchestrator start --role read-only --runtime opencode --repo /path/to/repo --diff-base origin/main --task "Review what changed since origin/main."
 ./bin/better-orchestrator list
 ./bin/better-orchestrator ps
 ./bin/better-orchestrator models --runtime opencode --provider github-copilot
@@ -137,6 +154,7 @@ Coordinating agents: follow the [coordinating agent guide](coordinating-agent.md
 ./bin/better-orchestrator review REQUEST_ID --reviewer-runtime claude-code
 ./bin/better-orchestrator wait REQUEST_ID
 ./bin/better-orchestrator wait REQUEST_ID --reply
+./bin/better-orchestrator wait REQUEST_ID --timeout 60
 ./bin/better-orchestrator wait --any
 ./bin/better-orchestrator cancel WORKER_ID
 ./bin/better-orchestrator close WORKER_ID
@@ -194,7 +212,7 @@ Commands that explicitly reuse existing builds, such as `swift test --skip-build
 
 The comparison covers HEAD, staged and unstaged changes, and untracked files Git does not ignore. It cannot detect edits reverted between observations. Use `changes` or `request_changes` again before acting on a verdict. In F10, press **R** to refresh the worktree, evidence applicability and GitHub data. GitHub connectivity is independent of the local comparisons.
 
-Use `wait REQUEST_ID --reply` to print the reply text as received and exit successfully when the request completes with a reply. If no reply is available, the command prints the request status and available error on stderr and exits nonzero. `--reply` requires a request ID. Plain `wait REQUEST_ID` returns the result as JSON.
+Use `wait REQUEST_ID --reply` to print the reply text as received and exit successfully when the request completes with a reply. If no reply is available, the command prints the request status and available error on stderr and exits nonzero. `--reply` requires a request ID. Plain `wait REQUEST_ID` returns the result as JSON. Add `--timeout SECONDS` (single request only) to stop waiting early: a request still running then returns its current status as JSON with `"wait_timed_out": true` and exit status 0, the worker keeps running, and a later `wait` returns the reply; with `--reply` the command fails instead. MCP `wait_for_reply` takes `timeout_seconds` the same way. `list` shortens `latest_activity` to one line of at most 120 characters and omits an unknown `billing_mode`.
 
 In Claude Code, run `wait --any` as a background command. It waits for a worker owned by the current conversation to finish a request, then prints every undelivered result as one JSON object per line in the same format as `wait REQUEST_ID` and exits. Claude Code wakes the conversation when the command exits. Run it again to receive later results. Delivery includes requests sent from the TUI and survives a service restart. Reading a finished request with `wait REQUEST_ID` (with or without `--reply`) or `status REQUEST_ID` counts as delivery. TUI read state stays separate, and pending approvals and worker questions remain available for the user in the TUI.
 
@@ -214,7 +232,7 @@ A writing worker receives only the selected provider’s active saved account or
 
 Set `runtime: "claude-code"` in MCP or `--runtime claude-code` in the CLI to start a read-only Claude Code worker. It requires macOS with `sandbox-exec` and Claude Code 2.1.332 or a later 2.1 patch. Sign in with `claude auth login` or use the credentials already configured for the CLI. The worker uses the configured model and supported provider environment variables from the Claude Code user settings. Its repository tools are Read, Glob, and Grep. Set `BETTER_ORCHESTRATOR_CLAUDE` in the MCP or shared service environment if Claude Code is outside PATH. Claude Code cannot renew an expired login inside the worker sandbox. When a request fails with API status 401, Better Orchestrator runs Claude Code once outside the sandbox with a fixed prompt and no tools, which renews the login, and runs the request again if it had not started any work. If that does not help, the error says so; run `claude auth login`.
 
-Use `role: "writing"` or `--role writing` to give Claude Code a dedicated Git worktree at the supplied checkout's committed HEAD. This role adds Edit, Write, and Bash and reads `AGENTS.md` from the base commit. Claude Code accepts ordinary edits in its worktree. By default a Bash command or protected edit that would need an approval is declined at once and the model is told why. Started with `--ask-approvals`, it asks instead; use F4 or F5 to allow that attempt once or deny it. The sandbox protects the source checkout, sibling worktrees, and shared Git metadata even after approval. Follow-ups use the same Claude Code conversation and worktree. Canceling stops the active request and keeps the worktree available for F10 diff review and F6 cleanup.
+Use `role: "writing"` or `--role writing` to give Claude Code a dedicated Git worktree at the supplied checkout's committed HEAD (or at `--base REF`, see below). This role adds Edit, Write, and Bash and reads `AGENTS.md` from the base commit. Claude Code accepts ordinary edits in its worktree. By default a Bash command or protected edit that would need an approval is declined at once and the model is told why. Started with `--ask-approvals`, it asks instead; use F4 or F5 to allow that attempt once or deny it. The sandbox protects the source checkout, sibling worktrees, and shared Git metadata even after approval. Follow-ups use the same Claude Code conversation and worktree. Canceling stops the active request and keeps the worktree available for F10 diff review and F6 cleanup.
 
 Prefer one worker per model for ordinary use. At worker start, `--model` selects an exact Codex model and `--effort` sets its reasoning effort. Codex resolves omitted settings from its configuration and model defaults.
 

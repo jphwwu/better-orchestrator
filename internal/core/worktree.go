@@ -39,21 +39,61 @@ func (s *Service) releaseSourceCheckout(path string) {
 	s.startingFrom[path]--
 }
 
-func (s *Service) createWorktree(ctx context.Context, repository, workerID string) (*Worktree, error) {
+// worktreeBase is the start point the caller chose with the base option. The
+// zero value starts the worktree from the checkout's HEAD.
+type worktreeBase struct {
+	Ref    string
+	Commit string
+}
+
+// resolveWorktreeBase resolves a caller-chosen ref to a commit. It does not
+// fetch, so a remote-tracking ref is as current as the last fetch.
+func resolveWorktreeBase(ctx context.Context, repository, ref string) (worktreeBase, error) {
+	if strings.HasPrefix(ref, "-") {
+		return worktreeBase{}, fmt.Errorf("base %q is not a Git ref", ref)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	baseRef, err := symbolicHead(ctx, repository)
+	commit, err := gitOutput(ctx, repository, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	if err != nil {
-		return nil, err
+		return worktreeBase{}, fmt.Errorf("base %q does not resolve to a commit in %s; fetch first if it is a remote ref", ref, repository)
 	}
-	baseRevision := "HEAD"
-	if baseRef != "" {
-		baseRevision = baseRef
-	}
-	base, err := gitOutput(ctx, repository, "rev-parse", "--verify", baseRevision+"^{commit}")
+
+	// A bare ref such as HEAD or origin/main would later resolve in whatever
+	// checkout cleanup runs in. Record the full ref name; a SHA or HEAD~1 has
+	// none, so the recorded commit stands.
+	full, err := gitOutput(ctx, repository, "rev-parse", "--symbolic-full-name", ref)
 	if err != nil {
-		return nil, fmt.Errorf("writing workers need a committed repository HEAD: %w", err)
+		full = ""
+	}
+	full, _, _ = strings.Cut(full, "\n")
+	if !strings.HasPrefix(full, "refs/") {
+		full = ""
+	}
+
+	return worktreeBase{Ref: full, Commit: commit}, nil
+}
+
+func (s *Service) createWorktree(ctx context.Context, repository, workerID string, chosen worktreeBase) (*Worktree, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	baseRef, base := chosen.Ref, chosen.Commit
+	if base == "" {
+		var err error
+		baseRef, err = symbolicHead(ctx, repository)
+		if err != nil {
+			return nil, err
+		}
+		baseRevision := "HEAD"
+		if baseRef != "" {
+			baseRevision = baseRef
+		}
+		base, err = gitOutput(ctx, repository, "rev-parse", "--verify", baseRevision+"^{commit}")
+		if err != nil {
+			return nil, fmt.Errorf("writing workers need a committed repository HEAD: %w", err)
+		}
 	}
 	commonDir, err := gitOutput(ctx, repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {

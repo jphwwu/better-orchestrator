@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -62,6 +63,8 @@ type inspectionOptions struct {
 	patch    bool
 	revision bool
 	review   *reviewCapture
+	// head is the commit the committed comparison ends at; empty means HEAD.
+	head string
 }
 
 func inspectWorktree(ctx context.Context, worker Worker, options inspectionOptions) WorktreeChanges {
@@ -123,7 +126,7 @@ func (changes *WorktreeChanges) inspect(ctx context.Context, tree *Worktree, opt
 		target *ChangeSet
 		args   []string
 	}{
-		{&changes.Committed, []string{tree.BaseCommit, "HEAD"}},
+		{&changes.Committed, []string{tree.BaseCommit, cmp.Or(options.head, "HEAD")}},
 		{&changes.Staged, []string{"--cached", "HEAD"}},
 		{&changes.Unstaged, nil},
 	} {

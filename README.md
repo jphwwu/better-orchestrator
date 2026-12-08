@@ -57,6 +57,8 @@ claude mcp add --scope user better-orchestrator -- "$BO_BIN" mcp --shared
 codex mcp add better-orchestrator -- "$BO_BIN" mcp --shared
 ```
 
+Then check the setup with `better-orchestrator doctor`, and restart the client: a running session does not pick up new MCP tools. `doctor` prints one line per check (the binary, the shared service, the MCP registrations of Claude Code and Codex, the installed runtimes) and, for a problem, the command that fixes it. It only reads; it changes nothing. See the [reference](docs/reference.md#check-the-setup-with-doctor).
+
 For a private service per conversation, see the [private session setup](docs/reference.md#give-each-conversation-its-own-workers).
 
 ### Open the TUI
@@ -112,6 +114,34 @@ Remove the installed binary with `rm "$BO_BIN"` after setting `BO_BIN` to its ab
 ### Stop the shared service
 
 Press Ctrl+C in the terminal running `serve`. If it started in the background, read the PID from `~/.better-orchestrator/service.pid` (or from `service.pid` in your custom state directory). Use `ps -p PID -o command=` to confirm that the PID belongs to your Better Orchestrator service before running `kill PID`.
+
+### Save a review profile
+
+A profile saves the settings you repeat. This one starts a writing Codex worker and reviews each request with a panel of two OpenCode models. Replace the model names with ones your OpenCode configuration offers:
+
+```sh
+better-orchestrator profile save panel-review --runtime codex --role writing \
+  --reviewer opencode,model=PROVIDER/MODEL_A,focus=correctness \
+  --reviewer opencode,model=PROVIDER/MODEL_B,focus=tests
+```
+
+A coordinating agent saves the same profile with `save_worker_profile`:
+
+```json
+{
+  "name": "panel-review",
+  "runtime": "codex",
+  "role": "writing",
+  "reviewer": {
+    "reviewers": [
+      {"runtime": "opencode", "model": "PROVIDER/MODEL_A", "focus": "correctness"},
+      {"runtime": "opencode", "model": "PROVIDER/MODEL_B", "focus": "tests"}
+    ]
+  }
+}
+```
+
+Use it with `start --profile panel-review`, and preview it with `start --preview --profile panel-review`. See [worker profiles](docs/worker-profiles.md).
 
 ## First steps
 
