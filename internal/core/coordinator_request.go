@@ -136,6 +136,10 @@ func (r *CoordinatorRequest) limitDetails() {
 		}
 	}
 
+	if r.Error != "" && r.metadataSize() >= metadataBudget {
+		r.shortenError(metadataBudget)
+	}
+
 	if r.metadataSize() >= metadataBudget {
 		history := r.ReviewHistory
 		first := sort.Search(len(history), func(i int) bool {
@@ -144,6 +148,22 @@ func (r *CoordinatorRequest) limitDetails() {
 		})
 		r.ReviewHistory = history[first:]
 	}
+}
+
+func (r *CoordinatorRequest) shortenError(budget int) {
+	message := r.Error
+	r.Error = ""
+	available := budget - 1 - r.metadataSize() - len(`,"error":`)
+	if available <= len(`""`) {
+		return
+	}
+
+	characters := []rune(message)
+	firstTooLong := sort.Search(len(characters)+1, func(length int) bool {
+		encoded, _ := json.Marshal(string(characters[:length]))
+		return len(encoded) > available
+	})
+	r.Error = string(characters[:firstTooLong-1])
 }
 
 func (r CoordinatorRequest) metadataSize() int {

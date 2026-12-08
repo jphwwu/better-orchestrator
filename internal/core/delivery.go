@@ -120,13 +120,11 @@ func (s *Service) deliverLocked(pending []pendingDelivery) ([]RequestStatus, err
 
 		status := RequestStatus{
 			Request: s.resultLocked(*delivery.request),
-			RequestWorkerStatus: RequestWorkerStatus{
-				Runtime:       delivery.worker.Runtime.orDefault(),
-				ModelSettings: delivery.worker.ModelSettings,
-			},
 		}
 		if worker, err := s.workerLocked(delivery.worker.ID); err == nil {
 			status.RequestWorkerStatus = s.requestWorkerStatusLocked(worker, s.requests[delivery.request.RequestID])
+		} else {
+			status.RequestWorkerStatus = delivery.worker.failedStartStatus()
 		}
 
 		results = append(results, status)

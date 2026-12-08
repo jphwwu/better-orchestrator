@@ -796,21 +796,9 @@ func (s *Service) status(requestID string, deliver bool) (RequestStatus, error) 
 			}
 		}
 
-		if dropped.WorktreeRemoved {
-			dropped.Worktree = nil
-		}
 		return RequestStatus{
-			Request: s.resultLocked(run.request),
-			RequestWorkerStatus: RequestWorkerStatus{
-				WorkerIdentity:  dropped.displayIdentity(),
-				Profile:         dropped.Profile,
-				Role:            dropped.Role,
-				Runtime:         dropped.Runtime.orDefault(),
-				AskApprovals:    dropped.AskApprovals,
-				ModelSettings:   dropped.ModelSettings,
-				Worktree:        dropped.Worktree,
-				WorktreeRemoved: dropped.WorktreeRemoved,
-			},
+			Request:             s.resultLocked(run.request),
+			RequestWorkerStatus: dropped.failedStartStatus(),
 		}, nil
 	}
 
@@ -826,6 +814,23 @@ func (s *Service) status(requestID string, deliver bool) (RequestStatus, error) 
 		Request:             s.resultLocked(run.request),
 		RequestWorkerStatus: s.requestWorkerStatusLocked(worker, run),
 	}, nil
+}
+
+func (w Worker) failedStartStatus() RequestWorkerStatus {
+	if w.WorktreeRemoved {
+		w.Worktree = nil
+	}
+
+	return RequestWorkerStatus{
+		WorkerIdentity:  w.displayIdentity(),
+		Profile:         w.Profile,
+		Role:            w.Role,
+		Runtime:         w.Runtime.orDefault(),
+		AskApprovals:    w.AskApprovals,
+		ModelSettings:   w.ModelSettings,
+		Worktree:        w.Worktree,
+		WorktreeRemoved: w.WorktreeRemoved,
+	}
 }
 
 func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) RequestWorkerStatus {
