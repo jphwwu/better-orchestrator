@@ -15,12 +15,12 @@ func TestCopilotBillingReachesWorkerSnapshotAndRequestStatus(t *testing.T) {
 
 	snapshots := service.workerSnapshotsLocked()
 	if len(snapshots) != 1 || snapshots[0].BillingMode != worker.BillingCopilot || !quotaUnavailable(snapshots[0].AccountQuota) {
-		t.Fatalf("worker snapshot = %+v, want billing copilot_premium_requests and unavailable quota", snapshots)
+		t.Fatalf("worker snapshot = %+v, want billing copilot_ai_credits and unavailable quota", snapshots)
 	}
 
 	status := service.requestWorkerStatusLocked(run, &requestRun{})
 	if status.BillingMode != worker.BillingCopilot || !quotaUnavailable(status.AccountQuota) {
-		t.Fatalf("request worker status = billing %q quota %+v, want copilot_premium_requests and unavailable quota", status.BillingMode, status.AccountQuota)
+		t.Fatalf("request worker status = billing %q quota %+v, want copilot_ai_credits and unavailable quota", status.BillingMode, status.AccountQuota)
 	}
 }
 

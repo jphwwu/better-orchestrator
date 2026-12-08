@@ -107,10 +107,10 @@ func connectionAccess(provider string, connections []authConnection) Access {
 	return unknownAccess()
 }
 
-// copilotAccess reports Copilot premium requests for exactly one stored OAuth
+// copilotAccess reports Copilot AI credits for exactly one stored OAuth
 // sign-in. Several accounts, a key or environment variables leave the billing
 // path unknown. It sets no CredentialID, so no quota report is looked up:
-// GitHub documents no source for the remaining premium requests.
+// GitHub documents no source for the remaining AI credits.
 func copilotAccess(connections []authConnection) Access {
 	if len(connections) == 1 {
 		connection := connections[0]
