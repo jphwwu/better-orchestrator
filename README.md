@@ -59,15 +59,15 @@ codex mcp add better-orchestrator -- "$BO_BIN" mcp --shared
 
 For a private service per conversation, see the [private session setup](docs/reference.md#give-each-conversation-its-own-workers).
 
-### Start the shared service
+### Open the TUI
 
-Start the service before opening a fresh conversation in your MCP client.
+There is nothing to start by hand. The shared service starts in the background the first time your agent uses Better Orchestrator through the MCP registration, and so does any CLI command that needs it. To watch your workers, run this in any terminal:
 
 ```sh
-"$BO_BIN" serve
+better-orchestrator
 ```
 
-Keep that terminal open and run `better-orchestrator` in another terminal to open the TUI. If you built from a clone, use the absolute path to `bin/better-orchestrator`. The shared service also starts in the background on first use of a shared CLI command or MCP connection.
+If you built from a clone, use the absolute path to `bin/better-orchestrator`. To run the service in the foreground and see its log, use `"$BO_BIN" serve` instead.
 
 ### Update
 
@@ -94,11 +94,7 @@ Let active work finish and close the MCP clients. Then stop the shared service, 
    go build -o bin/better-orchestrator ./cmd/better-orchestrator
    ```
 
-3. Start the service again and reopen your MCP client.
-
-   ```sh
-   "$BO_BIN" serve
-   ```
+3. Reopen your MCP client. The new service starts on its first use.
 
 The MCP registrations stay valid as long as the binary keeps its path. If it moved, remove the registration and add it again with the new path.
 

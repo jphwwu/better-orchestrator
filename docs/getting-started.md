@@ -4,7 +4,7 @@ Try the TUI without any agent: `better-orchestrator demo`.
 
 ## 1. Install and start the service
 
-[Install Better Orchestrator](../README.md#install), register the MCP server with Claude Code or Codex, and start the shared service. This tour uses the shared service so your agent and the CLI can see the same worker.
+[Install Better Orchestrator](../README.md#install), and register the MCP server with Claude Code or Codex. The shared service starts by itself on first use. This tour uses it so your agent and the CLI can see the same worker.
 
 ## 2. Start a worker
 
