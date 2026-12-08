@@ -381,7 +381,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	// saved profile has since been edited or removed.
 	var launch WorkerStartPreview
 	if input.Profile == "" {
-		launch, err = s.PreviewWorkerStart(input.Options())
+		launch, err = s.previewWorkerStart(input.Options(), false)
 		if err != nil {
 			return Receipt{}, err
 		}
@@ -399,9 +399,11 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 
 	if input.Profile != "" {
 		launch, err = s.PreviewWorkerStart(input.Options())
-		if err != nil {
-			return Receipt{}, err
-		}
+	} else if input.Base != "" {
+		err = resolvePreviewBase(&launch, input.Options())
+	}
+	if err != nil {
+		return Receipt{}, err
 	}
 
 	repository, err := filepath.EvalSymlinks(repositoryPath)
@@ -433,7 +435,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		},
 		wake:        make(chan struct{}, 1),
 		startupDone: make(chan struct{}),
-		base:        worktreeBase{Ref: launch.BaseRef, Commit: launch.BaseCommit},
+		base:        launch.base,
 	}
 
 	run.worker.WorkerOwner = input.WorkerOwner.normalized()
