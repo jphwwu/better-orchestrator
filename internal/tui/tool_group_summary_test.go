@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
 )
 
 // nineSteps is a finished request like the one in the spec's mock-up: nine
@@ -99,7 +100,7 @@ func TestSummaryNamesFailedStepsAndDeniedApprovals(t *testing.T) {
 		{ItemID: "d", Kind: "exec", Call: "ls", Status: "completed"},
 	}
 	request.Approvals = []core.Approval{
-		{ID: "approval_1", State: "denied", Reason: "network access is not allowed"},
+		{ID: "approval_1", Operation: runtime.Operation{ItemID: "c"}, State: "denied", Reason: "network access is not allowed"},
 		{ID: "approval_2", State: "allowed"},
 	}
 	m.data.Requests["r1"] = request

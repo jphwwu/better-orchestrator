@@ -99,6 +99,7 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 				}
 			}
 			turn.addToolReport(fmt.Sprintf("%s\nTool: %q\nOperation: %q", runtime.ApprovalsDisabled, tool.Name, target))
+			turn.refuse(tool.ID, runtime.ApprovalsDisabled)
 		}
 		return answer(deny)
 	}
@@ -146,8 +147,10 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 			turn.addToolReport(report)
 		case sandbox.DenyCommit:
 			turn.addToolReport(sandbox.DeclinedGit(input.Command))
+			turn.refuse(tool.ID, "The Git broker declined this Git write.")
 		case sandbox.RefuseCommit:
 			turn.addToolReport(sandbox.CommitRefusal())
+			turn.refuse(tool.ID, "The Git broker refused git commit: this worker runs with commit: never.")
 		}
 		return answer(deny)
 	}

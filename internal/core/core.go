@@ -869,7 +869,7 @@ func (w Worker) snapshot() Worker {
 func (r Request) snapshot() Request {
 	r.Reviewer = r.Reviewer.snapshot()
 	r.IgnoredProfileFields = slices.Clone(r.IgnoredProfileFields)
-	r.ToolGroups = slices.Clone(r.ToolGroups)
+	r.ToolGroups = r.toolGroupsWithOutcomes()
 	r.Review = r.Review.snapshot()
 	r.ReviewHistory = snapshotReviews(r.ReviewHistory)
 	return r

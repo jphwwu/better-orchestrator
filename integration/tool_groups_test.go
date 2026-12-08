@@ -136,7 +136,7 @@ func TestInspectToolGroupsWhileSwitchingWorkers(t *testing.T) {
 
 	// The finished first request is folded now; its focus falls back to the summary.
 	press("\x1b[A", "› ▸ 2 steps")
-	press(toggle, firstEnd, "Result completed (exit 0)")
+	press(toggle, firstEnd, "Result ran (exit 0)")
 	terminal.expect(h.context, t, "  ▸ exec printf '%s-%s\\n' beta")
 	press(nextGroup, "› ▾ exec while")
 	press(nextGroup, "› ▸ exec printf")

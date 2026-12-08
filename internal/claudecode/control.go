@@ -47,6 +47,9 @@ type controlStream struct {
 	// hostResults holds the host results sent to Claude, by request ID,
 	// until the matching tool completes or Claude withdraws the request.
 	hostResults map[string]hostToolResult
+	// refusals holds why a command was refused without asking the user, by
+	// tool use ID, until its tool result arrives.
+	refusals map[string]string
 	// withdrawn are the requests Claude Code withdrew; a host run that
 	// ends after the withdrawal must not ask the user about them.
 	withdrawn map[string]bool
@@ -79,7 +82,7 @@ func newControlStream(ctx context.Context, cmd *exec.Cmd) (*controlStream, *os.F
 	stream := &controlStream{
 		context: ctx, input: input, encoder: encoder,
 		pending: make(map[string]pendingAnswer), withdrawn: make(map[string]bool),
-		hostResults: make(map[string]hostToolResult),
+		hostResults: make(map[string]hostToolResult), refusals: make(map[string]string),
 	}
 	cmd.Stdin = childInput
 	kill := cmd.Cancel
@@ -93,6 +96,7 @@ func newControlStream(ctx context.Context, cmd *exec.Cmd) (*controlStream, *os.F
 
 func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, input *controlStream, task string, kill func() error) error {
 	turn.hostExit = input.takeHostExit
+	turn.refusal = input.takeRefusal
 	const initializeID = "initialize"
 	if err := input.send(map[string]any{
 		"type": "control_request", "request_id": initializeID,
@@ -226,8 +230,10 @@ func (s *controlStream) requestPermission(id string, request controlRequest, lau
 	case sandbox.Read:
 		return s.send(approvalResponse(id, controlDecision{Behavior: "allow", UpdatedInput: request.Input}))
 	case sandbox.DenyCommit:
+		s.refuse(operation.ItemID, "The Git broker declined this Git write.")
 		return s.send(approvalResponse(id, controlDecision{Behavior: "deny", Message: sandbox.DeclinedGit(operation.Command)}))
 	case sandbox.RefuseCommit:
+		s.refuse(operation.ItemID, "The Git broker refused git commit: this worker runs with commit: never.")
 		return s.send(approvalResponse(id, controlDecision{Behavior: "deny", Message: sandbox.CommitRefusal()}))
 	case sandbox.Commit:
 		result, err := sandbox.RunGit(s.context, operation.Command, checkout, launch.git)
@@ -245,6 +251,7 @@ func (s *controlStream) requestPermission(id string, request controlRequest, lau
 	message := "User denied"
 	if !approvalsEnabled(observer) {
 		message = runtime.ApprovalsDisabled
+		s.refuse(operation.ItemID, runtime.ApprovalsDisabled)
 	}
 	return s.ask(id, operation, pendingAnswer{
 		allowed: controlDecision{Behavior: "allow", UpdatedInput: request.Input},
@@ -354,6 +361,22 @@ func (s *controlStream) writeAnswer(id string, decision controlDecision, result 
 	}
 
 	return nil
+}
+
+// refuse remembers why a command was refused without asking the user, until
+// its tool result arrives.
+func (s *controlStream) refuse(itemID, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refusals[itemID] = reason
+}
+
+func (s *controlStream) takeRefusal(itemID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reason := s.refusals[itemID]
+	delete(s.refusals, itemID)
+	return reason
 }
 
 func (s *controlStream) takeHostExit(itemID string) *int {
@@ -610,6 +633,7 @@ func (s *controlStream) close() {
 	defer s.mu.Unlock()
 	clear(s.pending)
 	clear(s.hostResults)
+	clear(s.refusals)
 	_ = s.input.Close()
 	for _, report := range s.reports {
 		_ = os.Remove(report)

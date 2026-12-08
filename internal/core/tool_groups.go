@@ -18,6 +18,14 @@ type ToolGroup struct {
 	ExitCode    *int      `json:"exit_code,omitempty"`
 	StartedAt   time.Time `json:"started_at,omitzero"`
 
+	// Refusal is why the runtime refused an exec step without asking the
+	// user. Request.snapshot turns it into OutcomeReason.
+	Refusal string `json:"refusal,omitempty"`
+	// Outcome and OutcomeReason say what became of an exec step (see
+	// resolveOutcome). They are set on the snapshots of a request, never stored.
+	Outcome       string `json:"outcome,omitempty"`
+	OutcomeReason string `json:"outcome_reason,omitempty"`
+
 	Background     bool            `json:"background,omitempty"`
 	TestedRevision RequestRevision `json:"tested_revision,omitzero"`
 
@@ -64,6 +72,9 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 		group.Kind = update.Kind
 	}
 	group.Background = group.Background || update.Background
+	if update.Refusal != "" {
+		group.Refusal = update.Refusal
+	}
 
 	if update.Activity != "" {
 		group.activity = update.Activity

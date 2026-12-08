@@ -143,7 +143,7 @@ func TestReviewCleanAndUnavailableWorktreeWithRecordedTest(t *testing.T) {
 	}
 	terminal.typeKeys(t, "\r")
 	terminal.expect(ctx, t, "fixture test passed")
-	terminal.expect(ctx, t, "Result completed (exit 0)")
+	terminal.expect(ctx, t, "Result ran (exit 0)")
 
 	gitInCheckout(h, h.repo, "worktree", "move", tree.Path, tree.Path+"-moved")
 	terminal.typeKeys(t, "\x1b[21~")
