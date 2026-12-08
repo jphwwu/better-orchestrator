@@ -164,11 +164,18 @@ Model settings
 	},
 	"wait": {
 		summary: "Wait for a request or any undelivered results.",
-		usage:   []string{"wait REQUEST_ID [--reply | --tool-groups]", "wait --any [--tool-groups]"},
+		usage:   []string{"wait REQUEST_ID [--reply | --tool-groups] [--timeout SECONDS]", "wait --any [--tool-groups]"},
 		description: `Wait for a shared-service request to finish and print its result as JSON.
 The default JSON includes summaries of steps and prior review rounds.
-Reading a finished result counts as delivery for its owning conversation.`,
+Reading a finished result counts as delivery for its owning conversation.
+With --timeout, a request that is still running when the time is up is not an
+error: the JSON is its current status with "wait_timed_out": true, and the
+worker keeps running. Wait again later for the reply.`,
 		options: `Result
+  --timeout SECONDS
+                 Stop waiting after SECONDS (single request only). With --reply
+                 the command fails instead, saying the request is still
+                 running. Off by default: wait until the request finishes.
   --reply        Print the reply alone for one request. Fails if the request
                  did not complete successfully with a reply. Off by default.
   --tool-groups  Include full tool groups with output and complete review
@@ -176,7 +183,7 @@ Reading a finished result counts as delivery for its owning conversation.`,
   --any          Wait for any undelivered results owned by the current
                  recognized conversation. Print all available results as
                  one JSON object per line. By default, wait for a single ID.`,
-		examples: []string{"wait REQUEST_ID --reply", "wait REQUEST_ID --tool-groups", "wait --any"},
+		examples: []string{"wait REQUEST_ID --timeout 60", "wait REQUEST_ID --reply", "wait --any"},
 		guide:    coordinatingHelp,
 	},
 	"list": {
