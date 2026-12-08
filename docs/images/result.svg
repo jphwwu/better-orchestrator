@@ -3,250 +3,279 @@
 <rect width="840" height="415" rx="10" fill="#101828"/>
 <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#e4edfa" xml:space="preserve">
 <rect x="12" y="12" width="184" height="17" fill="#70dbf2"/>
-<text x="12" y="25" textLength="184" lengthAdjust="spacingAndGlyphs" fill="#0b1220" font-weight="bold"> ◆ Better Orchestrator </text>
+<text x="20" y="25" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#0b1220" font-weight="bold">◆</text>
+<text x="36" y="25" textLength="152" lengthAdjust="spacing" fill="#0b1220" font-weight="bold">Better Orchestrator</text>
 <rect x="196" y="12" width="8" height="17" fill="#0b1323"/>
 <rect x="204" y="12" width="112" height="17" fill="#9cb7ff"/>
-<text x="204" y="25" textLength="112" lengthAdjust="spacingAndGlyphs" fill="#0b1220" font-weight="bold"> shared ●1 •1 </text>
+<text x="212" y="25" textLength="48" lengthAdjust="spacing" fill="#0b1220" font-weight="bold">shared</text>
+<text x="268" y="25" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#0b1220" font-weight="bold">●</text>
+<text x="276" y="25" textLength="8" lengthAdjust="spacing" fill="#0b1220" font-weight="bold">1</text>
+<text x="292" y="25" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#0b1220" font-weight="bold">•</text>
+<text x="300" y="25" textLength="8" lengthAdjust="spacing" fill="#0b1220" font-weight="bold">1</text>
 <rect x="316" y="12" width="8" height="17" fill="#0b1323"/>
 <rect x="324" y="12" width="80" height="17" fill="#1c2b41"/>
-<text x="324" y="25" textLength="80" lengthAdjust="spacingAndGlyphs" fill="#9badca"> acme-web </text>
+<text x="332" y="25" textLength="64" lengthAdjust="spacing" fill="#9badca">acme-web</text>
 <rect x="404" y="12" width="8" height="17" fill="#0b1323"/>
 <rect x="412" y="12" width="24" height="17" fill="#1c2b41"/>
-<text x="412" y="25" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> ⌃L</text>
+<text x="420" y="25" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="428" y="25" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">L</text>
 <rect x="436" y="12" width="56" height="17" fill="#0b1323"/>
-<text x="436" y="25" textLength="56" lengthAdjust="spacingAndGlyphs" fill="#9badca"> inbox </text>
+<text x="444" y="25" textLength="40" lengthAdjust="spacing" fill="#9badca">inbox</text>
 <rect x="492" y="12" width="240" height="17" fill="#0b1323"/>
 <rect x="732" y="12" width="24" height="17" fill="#1c2b41"/>
-<text x="732" y="25" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> ⌃Y</text>
+<text x="740" y="25" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="748" y="25" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">Y</text>
 <rect x="756" y="12" width="72" height="17" fill="#0b1323"/>
-<text x="756" y="25" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#9badca"> archive </text>
-<text x="12" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">╭</text>
-<text x="20" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">─</text>
-<text x="28" y="42" textLength="240" lengthAdjust="spacingAndGlyphs" fill="#9badca" font-weight="bold"> Workers · by conversation · …</text>
-<text x="268" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">─</text>
-<text x="276" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">╮</text>
-<text x="284" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">╭</text>
-<text x="292" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">─</text>
-<text x="308" y="42" textLength="88" lengthAdjust="spacingAndGlyphs" fill="#e3edfa" font-weight="bold">Quick start</text>
-<text x="396" y="42" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#516983"> · </text>
-<text x="420" y="42" textLength="56" lengthAdjust="spacingAndGlyphs" fill="#9badca">writing</text>
-<text x="476" y="42" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#516983"> · </text>
-<text x="500" y="42" textLength="80" lengthAdjust="spacingAndGlyphs" fill="#9badca">sol medium</text>
-<text x="588" y="42" textLength="232" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">─────────────────────────────</text>
-<text x="820" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">╮</text>
-<text x="12" y="59" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
+<text x="764" y="25" textLength="56" lengthAdjust="spacing" fill="#9badca">archive</text>
+<text x="12" y="42" textLength="8" lengthAdjust="spacing" fill="#516983">╭</text>
+<text x="20" y="42" textLength="8" lengthAdjust="spacing" fill="#516983">─</text>
+<text x="36" y="42" textLength="56" lengthAdjust="spacing" fill="#9badca" font-weight="bold">Workers</text>
+<text x="100" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#9badca" font-weight="bold">·</text>
+<text x="116" y="42" textLength="120" lengthAdjust="spacing" fill="#9badca" font-weight="bold">by conversation</text>
+<text x="244" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#9badca" font-weight="bold">·</text>
+<text x="260" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#9badca" font-weight="bold">…</text>
+<text x="268" y="42" textLength="8" lengthAdjust="spacing" fill="#516983">─</text>
+<text x="276" y="42" textLength="8" lengthAdjust="spacing" fill="#516983">╮</text>
+<text x="284" y="42" textLength="8" lengthAdjust="spacing" fill="#70dbf2">╭</text>
+<text x="292" y="42" textLength="8" lengthAdjust="spacing" fill="#70dbf2">─</text>
+<text x="308" y="42" textLength="88" lengthAdjust="spacing" fill="#e3edfa" font-weight="bold">Quick start</text>
+<text x="404" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">·</text>
+<text x="420" y="42" textLength="56" lengthAdjust="spacing" fill="#9badca">writing</text>
+<text x="484" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">·</text>
+<text x="500" y="42" textLength="80" lengthAdjust="spacing" fill="#9badca">sol medium</text>
+<text x="588" y="42" textLength="232" lengthAdjust="spacing" fill="#70dbf2">─────────────────────────────</text>
+<text x="820" y="42" textLength="8" lengthAdjust="spacing" fill="#70dbf2">╮</text>
+<text x="12" y="59" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
 <rect x="28" y="46" width="16" height="17" fill="#1c2b41"/>
-<text x="28" y="59" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#78ddea" font-weight="bold">▾ </text>
+<text x="28" y="59" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#78ddea" font-weight="bold">▾</text>
 <rect x="44" y="46" width="184" height="17" fill="#1c2b41"/>
-<text x="44" y="59" textLength="184" lengthAdjust="spacingAndGlyphs" fill="#e3edfa" font-weight="bold">Codex · acme-api       </text>
+<text x="44" y="59" textLength="40" lengthAdjust="spacing" fill="#e3edfa" font-weight="bold">Codex</text>
+<text x="92" y="59" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#e3edfa" font-weight="bold">·</text>
+<text x="108" y="59" textLength="64" lengthAdjust="spacing" fill="#e3edfa" font-weight="bold">acme-api</text>
 <rect x="228" y="46" width="16" height="17" fill="#1c2b41"/>
-<text x="228" y="59" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#9cb7ff">●1</text>
+<text x="228" y="59" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#9cb7ff">●</text>
+<text x="236" y="59" textLength="8" lengthAdjust="spacing" fill="#9cb7ff">1</text>
 <rect x="244" y="46" width="8" height="17" fill="#1c2b41"/>
 <rect x="252" y="46" width="16" height="17" fill="#1c2b41"/>
-<text x="252" y="59" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#f9d183">•1</text>
-<text x="276" y="59" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="59" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
+<text x="252" y="59" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#f9d183">•</text>
+<text x="260" y="59" textLength="8" lengthAdjust="spacing" fill="#f9d183">1</text>
+<text x="276" y="59" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="59" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
 <text x="300" y="59" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">◐</text>
-<text x="316" y="59" textLength="104" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">ready, unread</text>
-<text x="820" y="59" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="76" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
+<text x="316" y="59" textLength="104" lengthAdjust="spacing" fill="#70dbf2">ready, unread</text>
+<text x="820" y="59" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="76" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
 <rect x="28" y="63" width="16" height="17" fill="#15283a"/>
-<text x="28" y="76" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#78ddea">▌ </text>
+<text x="28" y="76" textLength="8" lengthAdjust="spacing" fill="#78ddea">▌</text>
 <rect x="44" y="63" width="16" height="17" fill="#15283a"/>
-<text x="44" y="76" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">◐ </text>
+<text x="44" y="76" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">◐</text>
 <rect x="60" y="63" width="88" height="17" fill="#15283a"/>
-<text x="60" y="76" textLength="88" lengthAdjust="spacingAndGlyphs" fill="#78ddea" font-weight="bold">Quick start</text>
+<text x="60" y="76" textLength="88" lengthAdjust="spacing" fill="#78ddea" font-weight="bold">Quick start</text>
 <rect x="148" y="63" width="8" height="17" fill="#15283a"/>
 <rect x="156" y="63" width="40" height="17" fill="#15283a"/>
-<text x="156" y="76" textLength="40" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">ready</text>
+<text x="156" y="76" textLength="40" lengthAdjust="spacing" fill="#70dbf2">ready</text>
 <rect x="196" y="63" width="16" height="17" fill="#15283a"/>
-<text x="196" y="76" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#f9d183"> •</text>
+<text x="204" y="76" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#f9d183">•</text>
 <rect x="212" y="63" width="56" height="17" fill="#15283a"/>
-<text x="276" y="76" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="76" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="300" y="76" textLength="328" lengthAdjust="spacingAndGlyphs" fill="#9badca">Worktree ~/worktrees/acme-api-quick-start</text>
-<text x="820" y="76" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="93" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
+<text x="276" y="76" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="76" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="300" y="76" textLength="328" lengthAdjust="spacing" fill="#9badca">Worktree ~/worktrees/acme-api-quick-start</text>
+<text x="820" y="76" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="93" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
 <rect x="28" y="80" width="16" height="17" fill="#15283a"/>
-<text x="28" y="93" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#78ddea">▌ </text>
+<text x="28" y="93" textLength="8" lengthAdjust="spacing" fill="#78ddea">▌</text>
 <rect x="44" y="80" width="16" height="17" fill="#15283a"/>
-<text x="44" y="93" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#9badca">⎇ </text>
+<text x="44" y="93" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#9badca">⎇</text>
 <rect x="60" y="80" width="16" height="17" fill="#15283a"/>
-<text x="60" y="93" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#71e3b0">+0</text>
+<text x="60" y="93" textLength="16" lengthAdjust="spacing" fill="#71e3b0">+0</text>
 <rect x="76" y="80" width="8" height="17" fill="#15283a"/>
 <rect x="84" y="80" width="16" height="17" fill="#15283a"/>
-<text x="84" y="93" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">~1</text>
+<text x="84" y="93" textLength="16" lengthAdjust="spacing" fill="#70dbf2">~1</text>
 <rect x="100" y="80" width="112" height="17" fill="#15283a"/>
-<text x="100" y="93" textLength="112" lengthAdjust="spacingAndGlyphs" fill="#9badca"> · Codex · sol</text>
+<text x="108" y="93" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#9badca">·</text>
+<text x="124" y="93" textLength="40" lengthAdjust="spacing" fill="#9badca">Codex</text>
+<text x="172" y="93" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#9badca">·</text>
+<text x="188" y="93" textLength="24" lengthAdjust="spacing" fill="#9badca">sol</text>
 <rect x="212" y="80" width="56" height="17" fill="#15283a"/>
-<text x="276" y="93" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="93" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="820" y="93" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="110" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="44" y="110" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#9cb7ff">● </text>
-<text x="60" y="110" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#e3edfa" font-weight="bold">Test scan</text>
-<text x="140" y="110" textLength="56" lengthAdjust="spacingAndGlyphs" fill="#9cb7ff">working</text>
-<text x="276" y="110" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="110" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="300" y="110" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#78ddea" font-weight="bold">Coordinating agent</text>
-<text x="444" y="110" textLength="96" lengthAdjust="spacingAndGlyphs" fill="#71e3b0"> · completed</text>
-<text x="820" y="110" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="127" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="44" y="127" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#9badca">Claude C… · sonnet</text>
-<text x="276" y="127" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="127" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="300" y="127" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#78ddea" font-weight="bold">│</text>
-<text x="316" y="127" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">Add</text>
-<text x="348" y="127" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">a</text>
-<text x="364" y="127" textLength="40" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">Quick</text>
-<text x="412" y="127" textLength="40" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">Start</text>
-<text x="460" y="127" textLength="56" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">section</text>
-<text x="524" y="127" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">to</text>
-<text x="548" y="127" textLength="80" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">README.md.</text>
-<text x="636" y="127" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">Ask</text>
-<text x="668" y="127" textLength="40" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">which</text>
-<text x="716" y="127" textLength="56" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">example</text>
-<text x="820" y="127" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="144" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
+<text x="276" y="93" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="93" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="820" y="93" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="110" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="44" y="110" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#9cb7ff">●</text>
+<text x="60" y="110" textLength="72" lengthAdjust="spacing" fill="#e3edfa" font-weight="bold">Test scan</text>
+<text x="140" y="110" textLength="56" lengthAdjust="spacing" fill="#9cb7ff">working</text>
+<text x="276" y="110" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="110" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="300" y="110" textLength="144" lengthAdjust="spacing" fill="#78ddea" font-weight="bold">Coordinating agent</text>
+<text x="452" y="110" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#71e3b0">·</text>
+<text x="468" y="110" textLength="72" lengthAdjust="spacing" fill="#71e3b0">completed</text>
+<text x="820" y="110" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="127" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="44" y="127" textLength="64" lengthAdjust="spacing" fill="#9badca">Claude C</text>
+<text x="108" y="127" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#9badca">…</text>
+<text x="124" y="127" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#9badca">·</text>
+<text x="140" y="127" textLength="48" lengthAdjust="spacing" fill="#9badca">sonnet</text>
+<text x="276" y="127" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="127" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="300" y="127" textLength="8" lengthAdjust="spacing" fill="#78ddea" font-weight="bold">│</text>
+<text x="316" y="127" textLength="24" lengthAdjust="spacing" fill="#e3edfa">Add</text>
+<text x="348" y="127" textLength="8" lengthAdjust="spacing" fill="#e3edfa">a</text>
+<text x="364" y="127" textLength="40" lengthAdjust="spacing" fill="#e3edfa">Quick</text>
+<text x="412" y="127" textLength="40" lengthAdjust="spacing" fill="#e3edfa">Start</text>
+<text x="460" y="127" textLength="56" lengthAdjust="spacing" fill="#e3edfa">section</text>
+<text x="524" y="127" textLength="16" lengthAdjust="spacing" fill="#e3edfa">to</text>
+<text x="548" y="127" textLength="80" lengthAdjust="spacing" fill="#e3edfa">README.md.</text>
+<text x="636" y="127" textLength="24" lengthAdjust="spacing" fill="#e3edfa">Ask</text>
+<text x="668" y="127" textLength="40" lengthAdjust="spacing" fill="#e3edfa">which</text>
+<text x="716" y="127" textLength="56" lengthAdjust="spacing" fill="#e3edfa">example</text>
+<text x="820" y="127" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="144" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
 <rect x="28" y="131" width="16" height="17" fill="#1c2b41"/>
-<text x="28" y="144" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#78ddea" font-weight="bold">▾ </text>
+<text x="28" y="144" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#78ddea" font-weight="bold">▾</text>
 <rect x="44" y="131" width="152" height="17" fill="#1c2b41"/>
-<text x="44" y="144" textLength="152" lengthAdjust="spacingAndGlyphs" fill="#e3edfa" font-weight="bold">No conversation    </text>
+<text x="44" y="144" textLength="120" lengthAdjust="spacing" fill="#e3edfa" font-weight="bold">No conversation</text>
 <rect x="196" y="131" width="72" height="17" fill="#1c2b41"/>
-<text x="196" y="144" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#71e3b0">○ 1 ready</text>
-<text x="276" y="144" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="144" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="300" y="144" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#78ddea" font-weight="bold">│</text>
-<text x="316" y="144" textLength="56" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">command</text>
-<text x="380" y="144" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">to</text>
-<text x="404" y="144" textLength="40" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">show,</text>
-<text x="452" y="144" textLength="32" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">then</text>
-<text x="492" y="144" textLength="48" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">commit</text>
-<text x="548" y="144" textLength="32" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">your</text>
-<text x="588" y="144" textLength="64" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">changes.</text>
-<text x="820" y="144" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="161" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="44" y="161" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#71e3b0">○ </text>
-<text x="60" y="161" textLength="96" lengthAdjust="spacingAndGlyphs" fill="#e3edfa" font-weight="bold">Config audit</text>
-<text x="164" y="161" textLength="88" lengthAdjust="spacingAndGlyphs" fill="#71e3b0">ready, read</text>
-<text x="276" y="161" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="161" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
+<text x="196" y="144" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#71e3b0">○</text>
+<text x="212" y="144" textLength="56" lengthAdjust="spacing" fill="#71e3b0">1 ready</text>
+<text x="276" y="144" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="144" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="300" y="144" textLength="8" lengthAdjust="spacing" fill="#78ddea" font-weight="bold">│</text>
+<text x="316" y="144" textLength="56" lengthAdjust="spacing" fill="#e3edfa">command</text>
+<text x="380" y="144" textLength="16" lengthAdjust="spacing" fill="#e3edfa">to</text>
+<text x="404" y="144" textLength="40" lengthAdjust="spacing" fill="#e3edfa">show,</text>
+<text x="452" y="144" textLength="32" lengthAdjust="spacing" fill="#e3edfa">then</text>
+<text x="492" y="144" textLength="48" lengthAdjust="spacing" fill="#e3edfa">commit</text>
+<text x="548" y="144" textLength="32" lengthAdjust="spacing" fill="#e3edfa">your</text>
+<text x="588" y="144" textLength="64" lengthAdjust="spacing" fill="#e3edfa">changes.</text>
+<text x="820" y="144" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="161" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="44" y="161" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#71e3b0">○</text>
+<text x="60" y="161" textLength="96" lengthAdjust="spacing" fill="#e3edfa" font-weight="bold">Config audit</text>
+<text x="164" y="161" textLength="88" lengthAdjust="spacing" fill="#71e3b0">ready, read</text>
+<text x="276" y="161" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="161" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
 <text x="316" y="161" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#78ddea">▸</text>
-<text x="332" y="161" textLength="48" lengthAdjust="spacingAndGlyphs" fill="#9badca">1 step</text>
-<text x="380" y="161" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#9badca"> · </text>
-<text x="404" y="161" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#9badca">42s</text>
-<text x="820" y="161" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="178" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="44" y="178" textLength="64" lengthAdjust="spacingAndGlyphs" fill="#9badca">OpenCode</text>
-<text x="276" y="178" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="178" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="300" y="178" textLength="168" lengthAdjust="spacingAndGlyphs" fill="#71e3b0" font-weight="bold">Worker reply · unread</text>
-<text x="820" y="178" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="195" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="276" y="195" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="195" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="300" y="195" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#71e3b0" font-weight="bold">│</text>
-<text x="316" y="195" textLength="40" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">Added</text>
-<text x="364" y="195" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">a</text>
-<text x="380" y="195" textLength="40" lengthAdjust="spacingAndGlyphs" fill="#e3edfa" font-weight="bold">Quick</text>
-<text x="428" y="195" textLength="40" lengthAdjust="spacingAndGlyphs" fill="#e3edfa" font-weight="bold">Start</text>
-<text x="476" y="195" textLength="56" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">section</text>
-<text x="540" y="195" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">to</text>
-<text x="564" y="195" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">README.md</text>
-<text x="644" y="195" textLength="32" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">with</text>
-<text x="684" y="195" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">a</text>
-<text x="700" y="195" textLength="40" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">local</text>
-<text x="748" y="195" textLength="56" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">startup</text>
-<text x="820" y="195" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="212" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="276" y="212" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="212" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="300" y="212" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#71e3b0" font-weight="bold">│</text>
-<text x="316" y="212" textLength="64" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">command.</text>
-<text x="820" y="212" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="229" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="276" y="229" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="229" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="300" y="229" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#71e3b0" font-weight="bold">│</text>
-<text x="820" y="229" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="246" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="276" y="246" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="246" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="300" y="246" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#71e3b0" font-weight="bold">│</text>
-<text x="316" y="246" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">Committed</text>
-<text x="396" y="246" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">the</text>
-<text x="428" y="246" textLength="48" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">change</text>
-<text x="484" y="246" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">on</text>
-<text x="508" y="246" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">the</text>
-<text x="540" y="246" textLength="48" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">worker</text>
-<text x="596" y="246" textLength="56" lengthAdjust="spacingAndGlyphs" fill="#e3edfa">branch.</text>
-<text x="820" y="246" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="263" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="276" y="263" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="263" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="820" y="263" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="280" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="276" y="280" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="280" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="820" y="280" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="297" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="276" y="297" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="297" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="820" y="297" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="314" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="276" y="314" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="314" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="820" y="314" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="331" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="276" y="331" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="331" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="820" y="331" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="348" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="276" y="348" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="348" textLength="544" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">├──────────────────────────────────────────────────────────────────┤</text>
-<text x="12" y="365" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="276" y="365" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#516983">│</text>
-<text x="284" y="365" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="300" y="365" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">› </text>
+<text x="332" y="161" textLength="48" lengthAdjust="spacing" fill="#9badca">1 step</text>
+<text x="388" y="161" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#9badca">·</text>
+<text x="404" y="161" textLength="24" lengthAdjust="spacing" fill="#9badca">42s</text>
+<text x="820" y="161" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="178" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="44" y="178" textLength="64" lengthAdjust="spacing" fill="#9badca">OpenCode</text>
+<text x="276" y="178" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="178" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="300" y="178" textLength="96" lengthAdjust="spacing" fill="#71e3b0" font-weight="bold">Worker reply</text>
+<text x="404" y="178" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#71e3b0" font-weight="bold">·</text>
+<text x="420" y="178" textLength="48" lengthAdjust="spacing" fill="#71e3b0" font-weight="bold">unread</text>
+<text x="820" y="178" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="195" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="276" y="195" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="195" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="300" y="195" textLength="8" lengthAdjust="spacing" fill="#71e3b0" font-weight="bold">│</text>
+<text x="316" y="195" textLength="40" lengthAdjust="spacing" fill="#e3edfa">Added</text>
+<text x="364" y="195" textLength="8" lengthAdjust="spacing" fill="#e3edfa">a</text>
+<text x="380" y="195" textLength="40" lengthAdjust="spacing" fill="#e3edfa" font-weight="bold">Quick</text>
+<text x="428" y="195" textLength="40" lengthAdjust="spacing" fill="#e3edfa" font-weight="bold">Start</text>
+<text x="476" y="195" textLength="56" lengthAdjust="spacing" fill="#e3edfa">section</text>
+<text x="540" y="195" textLength="16" lengthAdjust="spacing" fill="#e3edfa">to</text>
+<text x="564" y="195" textLength="72" lengthAdjust="spacing" fill="#e3edfa">README.md</text>
+<text x="644" y="195" textLength="32" lengthAdjust="spacing" fill="#e3edfa">with</text>
+<text x="684" y="195" textLength="8" lengthAdjust="spacing" fill="#e3edfa">a</text>
+<text x="700" y="195" textLength="40" lengthAdjust="spacing" fill="#e3edfa">local</text>
+<text x="748" y="195" textLength="56" lengthAdjust="spacing" fill="#e3edfa">startup</text>
+<text x="820" y="195" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="212" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="276" y="212" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="212" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="300" y="212" textLength="8" lengthAdjust="spacing" fill="#71e3b0" font-weight="bold">│</text>
+<text x="316" y="212" textLength="64" lengthAdjust="spacing" fill="#e3edfa">command.</text>
+<text x="820" y="212" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="229" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="276" y="229" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="229" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="300" y="229" textLength="8" lengthAdjust="spacing" fill="#71e3b0" font-weight="bold">│</text>
+<text x="820" y="229" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="246" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="276" y="246" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="246" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="300" y="246" textLength="8" lengthAdjust="spacing" fill="#71e3b0" font-weight="bold">│</text>
+<text x="316" y="246" textLength="72" lengthAdjust="spacing" fill="#e3edfa">Committed</text>
+<text x="396" y="246" textLength="24" lengthAdjust="spacing" fill="#e3edfa">the</text>
+<text x="428" y="246" textLength="48" lengthAdjust="spacing" fill="#e3edfa">change</text>
+<text x="484" y="246" textLength="16" lengthAdjust="spacing" fill="#e3edfa">on</text>
+<text x="508" y="246" textLength="24" lengthAdjust="spacing" fill="#e3edfa">the</text>
+<text x="540" y="246" textLength="48" lengthAdjust="spacing" fill="#e3edfa">worker</text>
+<text x="596" y="246" textLength="56" lengthAdjust="spacing" fill="#e3edfa">branch.</text>
+<text x="820" y="246" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="263" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="276" y="263" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="263" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="820" y="263" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="280" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="276" y="280" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="280" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="820" y="280" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="297" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="276" y="297" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="297" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="820" y="297" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="314" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="276" y="314" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="314" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="820" y="314" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="331" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="276" y="331" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="331" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="820" y="331" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="348" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="276" y="348" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="348" textLength="544" lengthAdjust="spacing" fill="#70dbf2">├──────────────────────────────────────────────────────────────────┤</text>
+<text x="12" y="365" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="276" y="365" textLength="8" lengthAdjust="spacing" fill="#516983">│</text>
+<text x="284" y="365" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="300" y="365" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">›</text>
 <rect x="316" y="352" width="8" height="17" fill="#d9e8ff"/>
-<text x="324" y="365" textLength="280" lengthAdjust="spacingAndGlyphs" fill="#9badca">Message this worker · Enter to send</text>
-<text x="820" y="365" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="382" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#516983">╰─</text>
+<text x="324" y="365" textLength="152" lengthAdjust="spacing" fill="#9badca">Message this worker</text>
+<text x="484" y="365" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#9badca">·</text>
+<text x="500" y="365" textLength="104" lengthAdjust="spacing" fill="#9badca">Enter to send</text>
+<text x="820" y="365" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="382" textLength="16" lengthAdjust="spacing" fill="#516983">╰─</text>
 <rect x="28" y="369" width="16" height="17" fill="#1c2b41"/>
-<text x="28" y="382" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃G</text>
+<text x="28" y="382" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="36" y="382" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">G</text>
 <rect x="44" y="369" width="40" height="17" fill="#0b1323"/>
-<text x="44" y="382" textLength="40" lengthAdjust="spacingAndGlyphs" fill="#9badca"> fold</text>
+<text x="52" y="382" textLength="32" lengthAdjust="spacing" fill="#9badca">fold</text>
 <rect x="84" y="369" width="8" height="17" fill="#0b1323"/>
 <rect x="92" y="369" width="16" height="17" fill="#1c2b41"/>
-<text x="92" y="382" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">F2</text>
+<text x="92" y="382" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F2</text>
 <rect x="108" y="369" width="48" height="17" fill="#0b1323"/>
-<text x="108" y="382" textLength="48" lengthAdjust="spacingAndGlyphs" fill="#9badca"> group</text>
+<text x="116" y="382" textLength="40" lengthAdjust="spacing" fill="#9badca">group</text>
 <rect x="156" y="369" width="112" height="17" fill="#0b1323"/>
-<text x="268" y="382" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#516983">─╯</text>
-<text x="284" y="382" textLength="544" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">╰──────────────────────────────────────────────────────────────────╯</text>
+<text x="268" y="382" textLength="16" lengthAdjust="spacing" fill="#516983">─╯</text>
+<text x="284" y="382" textLength="544" lengthAdjust="spacing" fill="#70dbf2">╰──────────────────────────────────────────────────────────────────╯</text>
 <rect x="12" y="386" width="24" height="17" fill="#1c2b41"/>
-<text x="12" y="399" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> F3</text>
+<text x="20" y="399" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F3</text>
 <rect x="36" y="386" width="88" height="17" fill="#0b1323"/>
-<text x="36" y="399" textLength="88" lengthAdjust="spacingAndGlyphs" fill="#9badca"> attention </text>
+<text x="44" y="399" textLength="72" lengthAdjust="spacing" fill="#9badca">attention</text>
 <rect x="124" y="386" width="8" height="17" fill="#0b1323"/>
 <rect x="132" y="386" width="32" height="17" fill="#1c2b41"/>
-<text x="132" y="399" textLength="32" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> F10</text>
+<text x="140" y="399" textLength="24" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F10</text>
 <rect x="164" y="386" width="72" height="17" fill="#0b1323"/>
-<text x="164" y="399" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#9badca"> changes </text>
+<text x="172" y="399" textLength="56" lengthAdjust="spacing" fill="#9badca">changes</text>
 <rect x="236" y="386" width="8" height="17" fill="#0b1323"/>
 <rect x="244" y="386" width="24" height="17" fill="#1c2b41"/>
-<text x="244" y="399" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> ⌃E</text>
+<text x="252" y="399" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="260" y="399" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">E</text>
 <rect x="268" y="386" width="72" height="17" fill="#0b1323"/>
-<text x="268" y="399" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#9badca"> details </text>
+<text x="276" y="399" textLength="56" lengthAdjust="spacing" fill="#9badca">details</text>
 <rect x="340" y="386" width="8" height="17" fill="#0b1323"/>
 <rect x="348" y="386" width="24" height="17" fill="#1c2b41"/>
-<text x="348" y="399" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> F7</text>
+<text x="356" y="399" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F7</text>
 <rect x="372" y="386" width="64" height="17" fill="#0b1323"/>
-<text x="372" y="399" textLength="64" lengthAdjust="spacingAndGlyphs" fill="#9badca"> rename </text>
+<text x="380" y="399" textLength="48" lengthAdjust="spacing" fill="#9badca">rename</text>
 <rect x="436" y="386" width="296" height="17" fill="#0b1323"/>
 <rect x="732" y="386" width="16" height="17" fill="#1c2b41"/>
-<text x="732" y="399" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> ?</text>
+<text x="740" y="399" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">?</text>
 <rect x="748" y="386" width="80" height="17" fill="#0b1323"/>
-<text x="748" y="399" textLength="80" lengthAdjust="spacingAndGlyphs" fill="#9badca"> all keys </text>
+<text x="756" y="399" textLength="64" lengthAdjust="spacing" fill="#9badca">all keys</text>
 </g>
 </svg>

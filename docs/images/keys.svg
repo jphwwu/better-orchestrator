@@ -3,114 +3,131 @@
 <rect width="840" height="415" rx="10" fill="#101828"/>
 <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#e4edfa" xml:space="preserve">
 <rect x="12" y="12" width="184" height="17" fill="#70dbf2"/>
-<text x="12" y="25" textLength="184" lengthAdjust="spacingAndGlyphs" fill="#0b1220" font-weight="bold"> ◆ Better Orchestrator </text>
+<text x="20" y="25" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#0b1220" font-weight="bold">◆</text>
+<text x="36" y="25" textLength="152" lengthAdjust="spacing" fill="#0b1220" font-weight="bold">Better Orchestrator</text>
 <rect x="196" y="12" width="8" height="17" fill="#0b1323"/>
 <rect x="204" y="12" width="88" height="17" fill="#9cb7ff"/>
-<text x="204" y="25" textLength="88" lengthAdjust="spacingAndGlyphs" fill="#0b1220" font-weight="bold"> shared ●2 </text>
+<text x="212" y="25" textLength="48" lengthAdjust="spacing" fill="#0b1220" font-weight="bold">shared</text>
+<text x="268" y="25" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#0b1220" font-weight="bold">●</text>
+<text x="276" y="25" textLength="8" lengthAdjust="spacing" fill="#0b1220" font-weight="bold">2</text>
 <rect x="292" y="12" width="8" height="17" fill="#0b1323"/>
 <rect x="300" y="12" width="80" height="17" fill="#1c2b41"/>
-<text x="300" y="25" textLength="80" lengthAdjust="spacingAndGlyphs" fill="#9badca"> acme-web </text>
+<text x="308" y="25" textLength="64" lengthAdjust="spacing" fill="#9badca">acme-web</text>
 <rect x="380" y="12" width="8" height="17" fill="#0b1323"/>
 <rect x="388" y="12" width="24" height="17" fill="#1c2b41"/>
-<text x="388" y="25" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> ⌃L</text>
+<text x="396" y="25" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="404" y="25" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">L</text>
 <rect x="412" y="12" width="56" height="17" fill="#0b1323"/>
-<text x="412" y="25" textLength="56" lengthAdjust="spacingAndGlyphs" fill="#9badca"> inbox </text>
+<text x="420" y="25" textLength="40" lengthAdjust="spacing" fill="#9badca">inbox</text>
 <rect x="468" y="12" width="264" height="17" fill="#0b1323"/>
 <rect x="732" y="12" width="24" height="17" fill="#1c2b41"/>
-<text x="732" y="25" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> ⌃Y</text>
+<text x="740" y="25" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="748" y="25" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">Y</text>
 <rect x="756" y="12" width="72" height="17" fill="#0b1323"/>
-<text x="756" y="25" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#9badca"> archive </text>
-<text x="12" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">╭</text>
-<text x="20" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">─</text>
-<text x="28" y="42" textLength="80" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> All keys </text>
-<text x="108" y="42" textLength="712" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">─────────────────────────────────────────────────────────────────────────────────────────</text>
-<text x="820" y="42" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">╮</text>
-<text x="12" y="59" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="28" y="59" textLength="56" lengthAdjust="spacingAndGlyphs" fill="#e3edfa" font-weight="bold">Workers</text>
-<text x="820" y="59" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="76" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="76" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">↑/↓</text>
-<text x="164" y="76" textLength="120" lengthAdjust="spacingAndGlyphs" fill="#9badca">Select a worker</text>
-<text x="820" y="76" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="93" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="93" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">F3</text>
-<text x="164" y="93" textLength="192" lengthAdjust="spacingAndGlyphs" fill="#9badca">Next item that needs you</text>
-<text x="820" y="93" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="110" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="110" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">F4</text>
-<text x="164" y="110" textLength="216" lengthAdjust="spacingAndGlyphs" fill="#9badca">Review the pending approval</text>
-<text x="820" y="110" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="127" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="127" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">F5</text>
-<text x="164" y="127" textLength="312" lengthAdjust="spacingAndGlyphs" fill="#9badca">Oldest pending approval, in any session</text>
-<text x="820" y="127" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="144" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="144" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃K</text>
-<text x="164" y="144" textLength="192" lengthAdjust="spacingAndGlyphs" fill="#9badca">Cancel the worker&#39;s work</text>
-<text x="820" y="144" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="161" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="161" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃R</text>
-<text x="164" y="161" textLength="176" lengthAdjust="spacingAndGlyphs" fill="#9badca">Retry a failed request</text>
-<text x="820" y="161" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="178" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="178" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">F8</text>
-<text x="164" y="178" textLength="360" lengthAdjust="spacingAndGlyphs" fill="#9badca">Change the model, or restart a failed request</text>
-<text x="820" y="178" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="195" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="195" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">F7</text>
-<text x="164" y="195" textLength="136" lengthAdjust="spacingAndGlyphs" fill="#9badca">Rename the worker</text>
-<text x="820" y="195" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="212" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="212" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">F1</text>
-<text x="164" y="212" textLength="216" lengthAdjust="spacingAndGlyphs" fill="#9badca">Close the worker or section</text>
-<text x="820" y="212" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="229" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="229" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">F6</text>
-<text x="164" y="229" textLength="168" lengthAdjust="spacingAndGlyphs" fill="#9badca">Clean up the worktree</text>
-<text x="820" y="229" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="246" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="246" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">F10</text>
-<text x="164" y="246" textLength="184" lengthAdjust="spacingAndGlyphs" fill="#9badca">Changes in the worktree</text>
-<text x="820" y="246" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="263" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="263" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">F2</text>
-<text x="164" y="263" textLength="240" lengthAdjust="spacingAndGlyphs" fill="#9badca">Change how workers are grouped</text>
-<text x="820" y="263" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="280" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="280" textLength="16" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃G</text>
-<text x="164" y="280" textLength="352" lengthAdjust="spacingAndGlyphs" fill="#9badca">Fold or unfold a section or refuted findings</text>
-<text x="820" y="280" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="297" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="820" y="297" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="314" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="28" y="314" textLength="96" lengthAdjust="spacingAndGlyphs" fill="#e3edfa" font-weight="bold">Conversation</text>
-<text x="820" y="314" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="331" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="331" textLength="40" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">Enter</text>
-<text x="164" y="331" textLength="128" lengthAdjust="spacingAndGlyphs" fill="#9badca">Send the message</text>
-<text x="820" y="331" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="348" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="348" textLength="40" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃U/⌃D</text>
-<text x="164" y="348" textLength="48" lengthAdjust="spacingAndGlyphs" fill="#9badca">Scroll</text>
-<text x="820" y="348" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="365" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="44" y="365" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">PgUp/PgDn</text>
-<text x="164" y="365" textLength="104" lengthAdjust="spacingAndGlyphs" fill="#9badca">Scroll a page</text>
-<text x="820" y="365" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">│</text>
-<text x="12" y="382" textLength="816" lengthAdjust="spacingAndGlyphs" fill="#70dbf2">╰────────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+<text x="764" y="25" textLength="56" lengthAdjust="spacing" fill="#9badca">archive</text>
+<text x="12" y="42" textLength="8" lengthAdjust="spacing" fill="#70dbf2">╭</text>
+<text x="20" y="42" textLength="8" lengthAdjust="spacing" fill="#70dbf2">─</text>
+<text x="36" y="42" textLength="64" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">All keys</text>
+<text x="108" y="42" textLength="712" lengthAdjust="spacing" fill="#70dbf2">─────────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="820" y="42" textLength="8" lengthAdjust="spacing" fill="#70dbf2">╮</text>
+<text x="12" y="59" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="28" y="59" textLength="56" lengthAdjust="spacing" fill="#e3edfa" font-weight="bold">Workers</text>
+<text x="820" y="59" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="76" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="76" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">↑</text>
+<text x="52" y="76" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">/</text>
+<text x="60" y="76" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">↓</text>
+<text x="164" y="76" textLength="120" lengthAdjust="spacing" fill="#9badca">Select a worker</text>
+<text x="820" y="76" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="93" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="93" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F3</text>
+<text x="164" y="93" textLength="192" lengthAdjust="spacing" fill="#9badca">Next item that needs you</text>
+<text x="820" y="93" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="110" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="110" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F4</text>
+<text x="164" y="110" textLength="216" lengthAdjust="spacing" fill="#9badca">Review the pending approval</text>
+<text x="820" y="110" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="127" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="127" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F5</text>
+<text x="164" y="127" textLength="312" lengthAdjust="spacing" fill="#9badca">Oldest pending approval, in any session</text>
+<text x="820" y="127" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="144" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="144" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="52" y="144" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">K</text>
+<text x="164" y="144" textLength="192" lengthAdjust="spacing" fill="#9badca">Cancel the worker&#39;s work</text>
+<text x="820" y="144" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="161" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="161" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="52" y="161" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">R</text>
+<text x="164" y="161" textLength="176" lengthAdjust="spacing" fill="#9badca">Retry a failed request</text>
+<text x="820" y="161" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="178" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="178" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F8</text>
+<text x="164" y="178" textLength="360" lengthAdjust="spacing" fill="#9badca">Change the model, or restart a failed request</text>
+<text x="820" y="178" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="195" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="195" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F7</text>
+<text x="164" y="195" textLength="136" lengthAdjust="spacing" fill="#9badca">Rename the worker</text>
+<text x="820" y="195" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="212" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="212" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F1</text>
+<text x="164" y="212" textLength="216" lengthAdjust="spacing" fill="#9badca">Close the worker or section</text>
+<text x="820" y="212" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="229" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="229" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F6</text>
+<text x="164" y="229" textLength="168" lengthAdjust="spacing" fill="#9badca">Clean up the worktree</text>
+<text x="820" y="229" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="246" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="246" textLength="24" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F10</text>
+<text x="164" y="246" textLength="184" lengthAdjust="spacing" fill="#9badca">Changes in the worktree</text>
+<text x="820" y="246" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="263" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="263" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">F2</text>
+<text x="164" y="263" textLength="240" lengthAdjust="spacing" fill="#9badca">Change how workers are grouped</text>
+<text x="820" y="263" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="280" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="280" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="52" y="280" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">G</text>
+<text x="164" y="280" textLength="352" lengthAdjust="spacing" fill="#9badca">Fold or unfold a section or refuted findings</text>
+<text x="820" y="280" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="297" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="820" y="297" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="314" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="28" y="314" textLength="96" lengthAdjust="spacing" fill="#e3edfa" font-weight="bold">Conversation</text>
+<text x="820" y="314" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="331" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="331" textLength="40" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">Enter</text>
+<text x="164" y="331" textLength="128" lengthAdjust="spacing" fill="#9badca">Send the message</text>
+<text x="820" y="331" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="348" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="348" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="52" y="348" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">U/</text>
+<text x="68" y="348" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="76" y="348" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">D</text>
+<text x="164" y="348" textLength="48" lengthAdjust="spacing" fill="#9badca">Scroll</text>
+<text x="820" y="348" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="365" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="44" y="365" textLength="72" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">PgUp/PgDn</text>
+<text x="164" y="365" textLength="104" lengthAdjust="spacing" fill="#9badca">Scroll a page</text>
+<text x="820" y="365" textLength="8" lengthAdjust="spacing" fill="#70dbf2">│</text>
+<text x="12" y="382" textLength="816" lengthAdjust="spacing" fill="#70dbf2">╰────────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
 <rect x="12" y="386" width="32" height="17" fill="#1c2b41"/>
-<text x="12" y="399" textLength="32" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> Esc</text>
+<text x="20" y="399" textLength="24" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">Esc</text>
 <rect x="44" y="386" width="48" height="17" fill="#0b1323"/>
-<text x="44" y="399" textLength="48" lengthAdjust="spacingAndGlyphs" fill="#9badca"> back </text>
+<text x="52" y="399" textLength="32" lengthAdjust="spacing" fill="#9badca">back</text>
 <rect x="92" y="386" width="8" height="17" fill="#0b1323"/>
 <rect x="100" y="386" width="48" height="17" fill="#1c2b41"/>
-<text x="100" y="399" textLength="48" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> ⌃U/⌃D</text>
+<text x="108" y="399" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="116" y="399" textLength="16" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">U/</text>
+<text x="132" y="399" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="140" y="399" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">D</text>
 <rect x="148" y="386" width="64" height="17" fill="#0b1323"/>
-<text x="148" y="399" textLength="64" lengthAdjust="spacingAndGlyphs" fill="#9badca"> scroll </text>
+<text x="156" y="399" textLength="48" lengthAdjust="spacing" fill="#9badca">scroll</text>
 <rect x="212" y="386" width="544" height="17" fill="#0b1323"/>
 <rect x="756" y="386" width="24" height="17" fill="#1c2b41"/>
-<text x="756" y="399" textLength="24" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold"> ⌃C</text>
+<text x="764" y="399" textLength="8" lengthAdjust="spacingAndGlyphs" fill="#70dbf2" font-weight="bold">⌃</text>
+<text x="772" y="399" textLength="8" lengthAdjust="spacing" fill="#70dbf2" font-weight="bold">C</text>
 <rect x="780" y="386" width="48" height="17" fill="#0b1323"/>
-<text x="780" y="399" textLength="48" lengthAdjust="spacingAndGlyphs" fill="#9badca"> quit </text>
+<text x="788" y="399" textLength="32" lengthAdjust="spacing" fill="#9badca">quit</text>
 </g>
 </svg>
