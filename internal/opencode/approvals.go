@@ -124,9 +124,7 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 		return answer(deny)
 	}
 
-	validDirectory := s.validShellDirectory(input.directory())
-	foreground := validDirectory && !input.Background && input.Timeout == 0
-	verdict := sandbox.RouteRuntimeShell(input.Command, input.directory(), s.shellScope, foreground)
+	verdict, validDirectory := s.route(input)
 	if verdict == sandbox.HostSandbox && s.hostDirs.Root == "" {
 		verdict = sandbox.Ask
 	}
@@ -173,6 +171,28 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 	return nil
 }
 
+// route decides where a shell command runs (sandbox.RouteRuntimeShell) and
+// reports whether its directory lies in the worktree. OpenCode would move a
+// foreground command with a timeout to the background once the timeout
+// expires, so such a command never runs in OpenCode without asking. If it
+// would otherwise be a read or run in the host sandbox, Better Orchestrator
+// runs it in the host sandbox in the foreground until it ends, bounded by
+// the host sandbox's own limit. That is what happens to a command without a
+// timeout too, which OpenCode would move to the background after its
+// default timeout.
+func (s *Session) route(input shellInput) (sandbox.Verdict, bool) {
+	validDirectory := s.validShellDirectory(input.directory())
+	foreground := validDirectory && !input.Background
+	verdict := sandbox.RouteRuntimeShell(input.Command, input.directory(), s.shellScope, foreground && input.Timeout == 0)
+	if verdict == sandbox.Ask && foreground && input.Timeout != 0 {
+		switch sandbox.RouteRuntimeShell(input.Command, input.directory(), s.shellScope, true) {
+		case sandbox.Read, sandbox.HostSandbox:
+			verdict = sandbox.HostSandbox
+		}
+	}
+	return verdict, validDirectory
+}
+
 // openCodeSandbox describes OpenCode's own sandbox, in which a command the
 // user allows runs.
 const openCodeSandbox = "OpenCode's own sandbox: with the network, the iOS Simulator and read access to your files; " +
@@ -201,14 +221,19 @@ func shellOperation(id string, input shellInput) runtime.Operation {
 	return operation
 }
 
-// grantable parses a shell command a grant could cover. Background commands
-// and commands OpenCode may move to the background cannot use a grant.
-func (s *Session) grantable(input shellInput) (sandbox.Invocation, bool) {
-	if s.shellScope == nil || input.Background || input.Timeout != 0 {
-		return sandbox.Invocation{}, false
+// grantable parses a shell command a grant could cover, or says why none
+// can. Background commands and commands OpenCode may move to the background
+// cannot use a grant: OpenCode would run them past the user's look.
+func (s *Session) grantable(input shellInput) (sandbox.Invocation, error) {
+	switch {
+	case s.shellScope == nil:
+		return sandbox.Invocation{}, errors.New("the worker's sandbox is unknown")
+	case input.Background:
+		return sandbox.Invocation{}, errors.New("the command runs in the background")
+	case input.Timeout != 0:
+		return sandbox.Invocation{}, fmt.Errorf("OpenCode moves the command to the background after its timeout of %d ms", input.Timeout)
 	}
-	invocation, err := sandbox.Grantable(input.Command, input.directory(), *s.shellScope)
-	return invocation, err == nil
+	return sandbox.GrantableRuntimeShell(input.Command, input.directory(), *s.shellScope)
 }
 
 // webFetchRights states what allowing one web fetch covers. OpenCode follows

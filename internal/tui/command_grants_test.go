@@ -50,6 +50,25 @@ func TestReviewShowsThePatternAndOffersAllowForThisWorker(t *testing.T) {
 	}
 }
 
+func TestReviewSaysWhyACommandHasNoPattern(t *testing.T) {
+	m := reviewOf(t, core.Approval{ID: "approval_1", State: "pending", Sequence: 1,
+		Operation: codex.Operation{Kind: "command", Command: "sh -c 'go test ./...'", Cwd: "/r", Purpose: "Run the tests",
+			Rights: "Run once", NoGrant: "sh can reach the network, other folders or other programs and is never allowed for a worker"}})
+
+	text := strings.Join(screen(m), "\n")
+	for _, want := range []string{"No pattern", "only allow once", "sh can reach the network", "Allow once", "Deny"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("review is missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Allow for this worker") {
+		t.Fatalf("review offers a grant without a pattern:\n%s", text)
+	}
+	if review := press(m, "w").review; review.submitting {
+		t.Fatalf("w submitted %+v without a pattern", review)
+	}
+}
+
 func TestReviewOffersTheRepositoryListItCovers(t *testing.T) {
 	m := reviewOf(t, core.Approval{ID: "approval_1", State: "pending", Sequence: 1,
 		Operation: codex.Operation{Kind: "command", Command: "make check", Cwd: "/r", Purpose: "Check", Rights: "Run once",

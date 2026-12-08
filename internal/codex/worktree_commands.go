@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -132,19 +133,23 @@ func grantedSteer(command string) string {
 		"it also run in your sandbox without escalation.", command)
 }
 
-// grantable parses an escalated command a grant could cover. A request for
-// additional permissions asks for rights beyond the plain command and
-// always asks.
-func (s *Session) grantable(a *ApprovalObserver, op Operation, additional bool) (sandbox.Invocation, bool) {
-	if !a.Writable || op.Kind != "command" || additional {
-		return sandbox.Invocation{}, false
+// grantable parses an escalated command a grant could cover, or says why
+// none can. A request for additional permissions asks for rights beyond the
+// plain command and always asks.
+func (s *Session) grantable(a *ApprovalObserver, op Operation, additional bool) (sandbox.Invocation, error) {
+	switch {
+	case !a.Writable:
+		return sandbox.Invocation{}, errors.New("only a writing worker's commands can be allowed for the worker")
+	case op.Kind != "command":
+		return sandbox.Invocation{}, errors.New("only commands can be allowed for the worker")
+	case additional:
+		return sandbox.Invocation{}, errors.New("the request asks for additional permissions beyond running the command")
 	}
 	scope, ok := s.commandScope()
 	if !ok {
-		return sandbox.Invocation{}, false
+		return sandbox.Invocation{}, errors.New("the worker's sandbox is unknown")
 	}
-	invocation, err := sandbox.Grantable(op.Command, op.Cwd, scope)
-	return invocation, err == nil
+	return sandbox.Grantable(op.Command, op.Cwd, scope)
 }
 
 func commitReport(command string, result sandbox.GitRun) string {

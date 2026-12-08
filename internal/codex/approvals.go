@@ -169,8 +169,10 @@ func (s *Session) handleRequest(event message) error {
 			return s.declineAndSteer(steer, answer)
 		}
 
-		if grant, ok := s.grantable(a, op, additional); ok {
+		if grant, err := s.grantable(a, op, additional); err == nil {
 			op.Invocation, op.Grant, op.GrantRights = &grant, grant.Pattern().String(), grantRights
+		} else if op.Kind == "command" {
+			op.NoGrant = err.Error()
 		}
 
 		a.Pending(string(event.ID), op, s.outsideSandbox(a, op, answer, turn.turnID))

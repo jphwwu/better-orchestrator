@@ -28,6 +28,9 @@ type Operation struct {
 	// Invocation is the parsed command a grant can cover; set together with
 	// Grant.
 	Invocation *sandbox.Invocation `json:"-"`
+	// NoGrant says why a command can only be allowed once: why no grant
+	// for the worker can cover it.
+	NoGrant string `json:"no_grant,omitempty"`
 	// Denials are what Seatbelt denied the command in the host sandbox,
 	// for an operation of kind HostSandboxDenialKind.
 	Denials []string `json:"denials,omitempty"`
@@ -49,7 +52,7 @@ func HostSandboxDenial(operation Operation, runtimeSandbox string, run sandbox.C
 	operation.Rights = "Run it once more in " + runtimeSandbox + ". " +
 		"It runs in the worktree as the first run left it: whatever the first run changed, scripts and tests included, " +
 		"runs now with the network under the same command. Deny gives the worker the first run's result."
-	operation.Grant, operation.GrantRights, operation.Invocation = "", "", nil
+	operation.Grant, operation.GrantRights, operation.Invocation, operation.NoGrant = "", "", nil, ""
 	operation.Denials = append(operation.Denials, run.DenialLines()...)
 	if run.DenialsIncomplete {
 		operation.Denials = append(operation.Denials, "Seatbelt did not confirm that it reported every denial in time")
@@ -76,19 +79,25 @@ type FileChange struct {
 const HostSandboxGrantRights = "Matching commands of this worker in this directory run without asking until its request ends. " +
 	"Commands that visibly need the network or the iOS Simulator run directly in the runtime's own sandbox; the others first run " +
 	"in Better Orchestrator's host sandbox, without network, and run again in the runtime's sandbox, without asking, " +
-	"only if Seatbelt denied them something there. In the runtime's sandbox they run code this worker wrote (tests, build scripts). " +
+	"only if Seatbelt denied them something there. A matching command may come joined with commands that only read in the worktree " +
+	"(cd into the worktree, ls, cat, grep, tail and the like); those run with it. In the runtime's sandbox they run code this worker wrote (tests, build scripts). " +
 	"That code can read your files, use the network and, through the iOS Simulator, run outside the sandbox and write anywhere. " +
 	"Only allow this if you trust this worker's code like your own."
 
 // OfferHostSandboxGrant lets the user allow the command class of
 // invocation for an OpenCode or Claude Code writing worker
-// (HostSandboxGrantRights), if the command is grantable.
-func (o *Operation) OfferHostSandboxGrant(invocation sandbox.Invocation, grantable bool) {
-	if !grantable {
+// (HostSandboxGrantRights). If err says why the command is not grantable,
+// the review of a shell command shows that reason instead.
+func (o *Operation) OfferHostSandboxGrant(invocation sandbox.Invocation, err error) {
+	if err != nil {
+		o.Invocation, o.Grant, o.GrantRights, o.NoGrant = nil, "", "", ""
+		if o.Kind == "command" || o.Kind == HostSandboxDenialKind {
+			o.NoGrant = err.Error()
+		}
 		return
 	}
 	o.Invocation, o.Grant = &invocation, invocation.Pattern().String()
-	o.GrantRights = HostSandboxGrantRights
+	o.GrantRights, o.NoGrant = HostSandboxGrantRights, ""
 }
 
 // Decision answers one permission callback.

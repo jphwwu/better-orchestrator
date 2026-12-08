@@ -149,3 +149,116 @@ func TestChangedInputDuringAHostRunOpensNoApproval(t *testing.T) {
 		t.Fatal("the changed call was not declined")
 	}
 }
+
+// probeScript writes a script of the worktree that reads a file outside
+// it, which the host sandbox denies.
+func probeScript(t *testing.T, f *acpFixture) {
+	t.Helper()
+	outside := filepath.Join(sandboxtest.HostTempDir(t), "outside.txt")
+	if err := os.WriteFile(outside, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.checkout, "probe.sh"), []byte("#!/bin/sh\n/bin/cat "+outside+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A test run joined with reads that fails for a denial offers the grant of
+// the test run, the one part that is not a read.
+func TestHostSandboxDenialOfACompoundCommandOffersTheGrantOfItsOnePart(t *testing.T) {
+	f := newACPFixture(t)
+	f.withHostSandbox(t)
+	probeScript(t, f)
+	command := "cd " + f.checkout + " && ls && ./probe.sh 2>&1"
+	f.ask(t, 4, "execute", "shell", command, shellInputFor(f, command))
+	f.finishHostRuns(t)
+
+	if len(f.operations) != 1 {
+		t.Fatalf("operations = %+v", f.operations)
+	}
+	operation := f.operations[0]
+	if operation.Grant != "./probe.sh *" || operation.Invocation == nil || operation.NoGrant != "" ||
+		!strings.Contains(operation.GrantRights, "joined with commands that only read") {
+		t.Fatalf("fallback approval = %+v, want the grant ./probe.sh *", operation)
+	}
+}
+
+func TestHostSandboxDenialSaysWhyItOffersNoGrant(t *testing.T) {
+	for command, reason := range map[string]string{
+		"sh -c 'sh -c ./probe.sh'":            "never allowed",
+		"ls && bash -c ./probe.sh":            "never allowed",
+		"./probe.sh && ./probe.sh":            "more than one part",
+		"ls | xargs ./probe.sh":               "never allowed",
+		"FOO=1 ./probe.sh":                    "variable assignment",
+		"./probe.sh $HOME":                    "expansions",
+		"python3 -c 'import os' ; ./probe.sh": "more than one part",
+	} {
+		t.Run(command, func(t *testing.T) {
+			f := newACPFixture(t)
+			f.withHostSandbox(t)
+			probeScript(t, f)
+			f.ask(t, 4, "execute", "shell", command, shellInputFor(f, command))
+			f.finishHostRuns(t)
+
+			if len(f.operations) != 1 {
+				t.Fatalf("operations = %+v", f.operations)
+			}
+			operation := f.operations[0]
+			if operation.Grant != "" || operation.Invocation != nil || !strings.Contains(operation.NoGrant, reason) {
+				t.Fatalf("fallback approval = %+v, want no grant and a reason with %q", operation, reason)
+			}
+		})
+	}
+}
+
+// OpenCode would move a command with a timeout to the background, so it
+// never runs there without asking; Better Orchestrator runs it in the host
+// sandbox in the foreground instead.
+func TestCommandWithATimeoutRunsInTheHostSandbox(t *testing.T) {
+	for _, command := range []string{"echo ran", "cat probe.sh", "ls && echo ran | tail -n 1"} {
+		t.Run(command, func(t *testing.T) {
+			f := newACPFixture(t)
+			f.withHostSandbox(t)
+			probeScript(t, f)
+			input := shellInputFor(f, command)
+			input["timeout"] = 300000
+			f.ask(t, 4, "execute", "shell", command, input)
+			f.finishHostRuns(t)
+
+			if len(f.operations) != 0 || !strings.Contains(f.reply(t), `"optionId":"reject"`) {
+				t.Fatalf("want the runtime's call declined without an approval, got operations %+v", f.operations)
+			}
+			if reports := f.turn.takeToolReports(); len(reports) != 1 || !strings.Contains(reports[0], "exit code 0 (success)") {
+				t.Fatalf("reports = %q", reports)
+			}
+		})
+	}
+}
+
+// A command with a timeout that asks offers no grant: OpenCode would move
+// it to the background after the timeout, past the user's look.
+func TestCommandWithATimeoutThatAsksSaysWhyItHasNoGrant(t *testing.T) {
+	f := newACPFixture(t)
+	f.withHostSandbox(t)
+	input := shellInputFor(f, "go mod download")
+	input["timeout"] = 120000
+	f.ask(t, 4, "execute", "shell", "go mod download", input)
+
+	if len(f.operations) != 1 || f.operations[0].Grant != "" ||
+		!strings.Contains(f.operations[0].NoGrant, "background after its timeout of 120000 ms") {
+		t.Fatalf("operations = %+v", f.operations)
+	}
+}
+
+// A background command asks; it never runs in the host sandbox.
+func TestBackgroundCommandAsksWithItsReason(t *testing.T) {
+	f := newACPFixture(t)
+	f.withHostSandbox(t)
+	input := shellInputFor(f, "echo ran")
+	input["background"] = true
+	f.ask(t, 4, "execute", "shell", "echo ran", input)
+
+	if len(f.operations) != 1 || f.operations[0].Grant != "" || !strings.Contains(f.operations[0].NoGrant, "runs in the background") {
+		t.Fatalf("operations = %+v", f.operations)
+	}
+}
