@@ -24,6 +24,7 @@ type submission struct {
 	Base         string            `json:"base,omitempty"`
 	DiffBase     string            `json:"diff_base,omitempty"`
 	Commit       worker.CommitMode `json:"commit,omitempty"`
+	ReadPaths    []string          `json:"read_paths,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 

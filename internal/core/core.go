@@ -50,6 +50,7 @@ type StartInput struct {
 	Base         string            `json:"base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a writing worker's worktree starts from instead of the checkout's HEAD; fetch first, the service does not"`
 	DiffBase     string            `json:"diff_base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a read-only worker reviews the checkout against: the service captures the diff to the checkout's HEAD, the uncommitted changes and the commit log as files the worker can read. Not for writing workers, which use base"`
 	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) lets the worker commit its work on its branch; never makes the Git broker refuse git commit, the worker leaves its changes in the worktree and you commit them. Put a ticket key a commit message needs into the task"`
+	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write, for example specs and tickets in another repository. Each must exist and resolves to a directory without symbolic links at start. Refused: the home directory, its parents and /, dot directories directly under the home directory and everything in them, ~/Library/Keychains, the service state, the workers' runtime directories, directories that contain the repository and directories with a symbolic link leading out of them. Overrides a profile's read paths; an empty list starts without them. Codex workers gain nothing: their sandbox already reads every file"`
 	SubmissionID string            `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 
 	WorkerOwner WorkerOwner `json:"-"`
@@ -147,6 +148,7 @@ type RequestWorkerStatus struct {
 	Worktree        *Worktree    `json:"worktree,omitempty"`
 	WorktreeRemoved bool         `json:"worktree_removed,omitempty"`
 	DiffBase        *DiffBase    `json:"diff_base,omitempty"`
+	ReadPaths       []string     `json:"read_paths,omitempty"`
 	WorkerClosed    bool         `json:"worker_closed,omitempty"`
 	Usage           *WorkerUsage `json:"usage,omitempty"`
 	// CanRetry reports that the request failed and can run again: the worker
@@ -181,11 +183,14 @@ type Worker struct {
 	WorktreeRemoved  bool      `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
-	DiffBase    *DiffBase `json:"diff_base,omitempty"`
-	Closed      bool      `json:"closed,omitempty"`
-	ClosedBy    Sender    `json:"closed_by,omitempty"`
-	CloseReason string    `json:"close_reason,omitempty"`
-	ReviewOf    string    `json:"review_of,omitempty"`
+	DiffBase *DiffBase `json:"diff_base,omitempty"`
+	// ReadPaths are the resolved directories outside the repository the
+	// worker may read (read_paths).
+	ReadPaths   []string `json:"read_paths,omitempty"`
+	Closed      bool     `json:"closed,omitempty"`
+	ClosedBy    Sender   `json:"closed_by,omitempty"`
+	CloseReason string   `json:"close_reason,omitempty"`
+	ReviewOf    string   `json:"review_of,omitempty"`
 	// StartupFailed marks a worker whose runtime never started. Recovery keeps
 	// its single failed request queryable without resurrecting the worker.
 	StartupFailed  bool `json:"startup_failed,omitempty"`
@@ -383,7 +388,8 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	}
 
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
-		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Reviewer: input.Reviewer, NoReview: input.NoReview,
+		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, ReadPaths: input.ReadPaths,
+		Reviewer: input.Reviewer, NoReview: input.NoReview,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
 	// An empty commit option and auto are the same start, so a retry that
 	// only differs there replays instead of being rejected.
@@ -427,6 +433,9 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		if err == nil && input.DiffBase != "" {
 			err = resolvePreviewDiffBase(&launch, input.Options())
 		}
+		if err == nil {
+			launch.ReadPaths, err = s.resolveReadPaths(input.ReadPaths, input.Repository)
+		}
 	}
 	if err != nil {
 		return Receipt{}, err
@@ -460,6 +469,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 			Commit:       launch.Commit, CommitConvention: launch.CommitConvention,
 			WorkerIdentity: WorkerIdentity{Name: workerName(input.Name), Kind: launch.Kind, RunLabel: workerLabel(input.RunLabel)},
 			DiffBase:       launch.DiffBase,
+			ReadPaths:      launch.ReadPaths,
 		},
 		wake:        make(chan struct{}, 1),
 		startupDone: make(chan struct{}),
@@ -848,6 +858,7 @@ func (w Worker) snapshot() Worker {
 	w.RequestIDs = slices.Clone(w.RequestIDs)
 	w.Usage = w.Usage.snapshot()
 	w.DiffBase = w.DiffBase.clone()
+	w.ReadPaths = slices.Clone(w.ReadPaths)
 	w.AccountQuota = w.accountQuotaSnapshot(time.Now())
 	if w.Runtime == RuntimeOpenCode && w.BillingMode == "" {
 		w.BillingMode = worker.BillingUnknown
@@ -949,6 +960,7 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 		Worktree:        status.Worktree,
 		WorktreeRemoved: status.WorktreeRemoved,
 		DiffBase:        status.DiffBase,
+		ReadPaths:       status.ReadPaths,
 		WorkerClosed:    status.Closed,
 		Usage:           status.Usage,
 		CanRetry:        worker.retryable(run.request),

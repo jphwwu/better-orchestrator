@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -16,6 +17,32 @@ import (
 type workerStarter interface {
 	Start(context.Context, core.StartInput) (core.Receipt, error)
 	PreviewWorkerStart(context.Context, core.WorkerStartOptions) (core.WorkerStartPreview, error)
+}
+
+const readPathUsage = "directory outside the repository the worker may read but never write (repeatable); " +
+	"refused: the home directory and its parents, ~/.* directories, ~/Library/Keychains, the service's state " +
+	"and directories that contain the repository"
+
+// readPathFlag adds the repeatable --read-path option. Each value becomes
+// absolute against the command's working directory, which the service does
+// not share. An empty value adds nothing but makes the list explicit, so an
+// empty list overrides or clears a profile's read paths.
+func readPathFlag(flags *flag.FlagSet, usage string, list func() *[]string) {
+	flags.Func("read-path", readPathUsage+usage, func(value string) error {
+		paths := list()
+		if *paths == nil {
+			*paths = []string{}
+		}
+		if value == "" {
+			return nil
+		}
+		path, err := filepath.Abs(value)
+		if err != nil {
+			return err
+		}
+		*paths = append(*paths, path)
+		return nil
+	})
 }
 
 func runStart(ctx context.Context, client workerStarter, args []string) error {
@@ -52,6 +79,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 		input.Commit = worker.CommitMode(value)
 		return nil
 	})
+	readPathFlag(flags, "; an empty string starts without the profile's read paths", func() *[]string { return &input.ReadPaths })
 	flags.StringVar(&input.Role, "role", "", "worker role: read-only (default) or writing")
 	flags.BoolVar(&input.AskApprovals, "ask-approvals", false, "let a writing worker ask for approvals")
 	flags.Func("runtime", "worker runtime: codex (default), opencode or claude-code", func(value string) error {
@@ -212,6 +240,12 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 	flags.Func("commit-convention", "free-text commit message convention for a writing worker that commits", func(value string) error {
 		input.CommitConvention = &value
 		return nil
+	})
+	readPathFlag(flags, "; replaces the saved list, an empty string clears it", func() *[]string {
+		if input.ReadPaths == nil {
+			input.ReadPaths = &[]string{}
+		}
+		return input.ReadPaths
 	})
 	return flags
 }

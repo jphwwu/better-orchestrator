@@ -44,6 +44,9 @@ type HostCommand struct {
 	// CommonGitDir is the repository's shared Git directory, readable but
 	// not writable. It may be empty.
 	CommonGitDir string
+	// ReadPaths are the worker's read paths, directories outside the
+	// worktree that are readable but not writable.
+	ReadPaths []string
 
 	// Timeout and OutputLimit replace HostTimeout and HostOutputLimit if
 	// they are positive. The limit counts stdout and stderr together.

@@ -22,8 +22,9 @@ const readOnlyAgent = "better-orchestrator-read-only"
 
 type WorkerPolicy struct {
 	Checkout string
-	// ReadDirectories are directories outside the checkout a read-only worker
-	// may read, such as the diff snapshot of a worker started with diff_base.
+	// ReadDirectories are directories outside the checkout the worker may
+	// read but not write: its read paths and, for a read-only worker started
+	// with diff_base, the diff snapshot.
 	ReadDirectories []string
 	SourceCheckout  string
 	CommonGitDir    string
@@ -95,7 +96,7 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 		parent = "/private/tmp"
 	}
 
-	directory, err := os.MkdirTemp(parent, "better-orchestrator-opencode-")
+	directory, err := os.MkdirTemp(parent, sandbox.RuntimeDirectoryPrefix+"opencode-")
 	if err != nil {
 		return workerLaunch{}, fmt.Errorf("create OpenCode runtime directory: %w", err)
 	}
@@ -106,12 +107,13 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 		// The name starts like a runtime directory's, so no OpenCode
 		// profile can read the host directories, and lies outside every
 		// one, so none can write them.
-		hostDirs, err = sandbox.NewHostDirs(parent, "better-orchestrator-opencode-host-")
+		hostDirs, err = sandbox.NewHostDirs(parent, sandbox.RuntimeDirectoryPrefix+"opencode-host-")
 		if err != nil {
 			_ = os.RemoveAll(directory)
 			return workerLaunch{}, err
 		}
 		hostDirs.CommonGitDir = policy.CommonGitDir
+		hostDirs.ReadPaths = policy.ReadDirectories
 		cleanup, err = guardRuntimeDirectory(directory, hostDirs.Root)
 		if err != nil {
 			_ = os.RemoveAll(directory)
@@ -308,9 +310,9 @@ func applyWorkerConfig(policy WorkerPolicy, config map[string]json.RawMessage) m
 	// A policy denial cannot be overridden by a grant, so a worker that may
 	// read an additional directory drops the blanket denial. The permission
 	// rules above still deny external_directory for every directory that is
-	// not the checkout or an additional directory. A writing worker never
-	// loses it, even if read directories reached its policy by mistake.
-	if len(policy.ReadDirectories) == 0 || policy.writing() {
+	// not the checkout or an additional directory, and the operating system
+	// profile keeps a writer from writing an additional directory.
+	if len(policy.ReadDirectories) == 0 {
 		policies = append(policies, restriction{"tool.use", "external_directory:*", "deny"})
 	}
 

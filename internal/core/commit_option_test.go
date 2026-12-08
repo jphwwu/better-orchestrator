@@ -76,8 +76,8 @@ func TestStartRecordsTheCommitOptionForTheWorkersDescriptor(t *testing.T) {
 		<-entered
 
 		record := readWorkerRecord(t, stateDir, receipt.RequestID)
-		if record.Commit != test.want || workerDescriptor(record).Commit != test.want {
-			t.Errorf("commit %q: worker records %q and describes %q, want %q", test.commit, record.Commit, workerDescriptor(record).Commit, test.want)
+		if record.Commit != test.want || service.workerDescriptor(record).Commit != test.want {
+			t.Errorf("commit %q: worker records %q and describes %q, want %q", test.commit, record.Commit, service.workerDescriptor(record).Commit, test.want)
 		}
 		status, err := service.Status(receipt.RequestID)
 		if err != nil || status.Commit != test.want {
@@ -327,7 +327,7 @@ func TestProfileCommitSettingsReachTheWorkersDescriptor(t *testing.T) {
 	<-entered
 
 	record := readWorkerRecord(t, stateDir, receipt.RequestID)
-	descriptor := workerDescriptor(record)
+	descriptor := service.workerDescriptor(record)
 	if descriptor.Commit != worker.CommitAuto || descriptor.CommitConvention != convention {
 		t.Errorf("descriptor commit = %q, convention = %q", descriptor.Commit, descriptor.CommitConvention)
 	}

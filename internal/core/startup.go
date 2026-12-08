@@ -116,7 +116,7 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 	startup, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
 	defer cancel()
 
-	descriptor := workerDescriptor(provisioned)
+	descriptor := s.workerDescriptor(provisioned)
 	descriptor.RecordSession = func(id string) error { return s.recordStartSession(run, request, id) }
 	session, info, err := backend.Open(s.context, startup, descriptor, checkout, "")
 	return provisioned, session, info, err

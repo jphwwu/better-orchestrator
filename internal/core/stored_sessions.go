@@ -78,7 +78,7 @@ func (s *Service) deleteOwnedSessions(w Worker, session worker.Session) sessionD
 					return removal
 				}
 			}
-			removal.remaining = store.DeleteStoredSessions(ctx, workerDescriptor(w), checkout, removal.attempted)
+			removal.remaining = store.DeleteStoredSessions(ctx, s.workerDescriptor(w), checkout, removal.attempted)
 		}
 	}
 

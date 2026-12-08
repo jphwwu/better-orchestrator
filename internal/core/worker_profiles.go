@@ -41,6 +41,8 @@ type WorkerProfile struct {
 	// CommitConvention is free text for a writer that commits (commit: auto);
 	// it goes into the writer's charter.
 	CommitConvention string `json:"commit_convention,omitempty"`
+	// ReadPaths are checked when a worker starts with the profile.
+	ReadPaths []string `json:"read_paths,omitempty"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
 }
@@ -55,6 +57,8 @@ type WorkerProfileInput struct {
 	Commit  *worker.CommitMode `json:"commit,omitempty" jsonschema:"Default commit option of a writing worker: auto or never"`
 
 	CommitConvention *string `json:"commit_convention,omitempty" jsonschema:"Free-text commit message convention given to a writing worker that commits, for example Conventional Commits; the ticket key belongs in the task"`
+	// ReadPaths replaces the saved list when set; an empty list clears it.
+	ReadPaths *[]string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; replaces the saved list, an empty list clears it. Checked when a worker starts. Codex workers gain nothing: their sandbox already reads every file"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Review defaults for a writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Remove the saved review block (edit only)"`
@@ -310,6 +314,12 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 	if input.CommitConvention != nil {
 		profile.CommitConvention = collapseWhitespace(*input.CommitConvention)
 	}
+	if input.ReadPaths != nil {
+		profile.ReadPaths = slices.Clone(*input.ReadPaths)
+		if len(profile.ReadPaths) == 0 {
+			profile.ReadPaths = nil
+		}
+	}
 
 	profile.Reviewer = input.Reviewer.withDefaults(profile.Reviewer)
 	if input.NoReview {
@@ -335,6 +345,12 @@ func (profile WorkerProfile) validate() error {
 	}
 	if profile.Model != strings.TrimSpace(profile.Model) || strings.ContainsAny(profile.Model, " \r\n\t") {
 		return fmt.Errorf("worker profile %q: enter an exact model name without whitespace", profile.Name)
+	}
+
+	for _, path := range profile.ReadPaths {
+		if !filepath.IsAbs(path) {
+			return fmt.Errorf("worker profile %q: read path %q must be an absolute path", profile.Name, path)
+		}
 	}
 
 	options := WorkerStartOptions{Runtime: profile.Runtime, Role: profile.Role, Model: profile.Model}

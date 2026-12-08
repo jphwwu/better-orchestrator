@@ -25,6 +25,7 @@ type WorkerStartOptions struct {
 	Base         string            `json:"base,omitempty" jsonschema:"Git ref a writing worker's worktree starts from; the preview shows its commit"`
 	DiffBase     string            `json:"diff_base,omitempty" jsonschema:"Git ref a read-only worker reviews the checkout against; needs repository, and the preview shows the commits it resolves to"`
 	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) or never; the preview shows the resolved value"`
+	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write; overrides a profile's read paths, an empty list starts without them. The preview shows them resolved, or names the path and the rule that refuses it. Codex workers gain nothing: their sandbox already reads every file"`
 
 	// commitConvention is the profile's, resolved by withProfile; it is not a
 	// start option.
@@ -52,6 +53,9 @@ type WorkerStartPreview struct {
 	base worktreeBase
 	// DiffBase shows the commits a read-only worker's diff snapshot compares.
 	DiffBase *DiffBase `json:"diff_base,omitempty"`
+	// ReadPaths are the resolved directories outside the repository the
+	// worker may read.
+	ReadPaths []string `json:"read_paths,omitempty"`
 	codex.ModelSettings
 	// ModelCheck is "at start" for an OpenCode worker with a model or effort:
 	// the preview opens no runtime, so OpenCode checks them when the worker
@@ -97,6 +101,7 @@ func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
 		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
+		ReadPaths: input.ReadPaths,
 	}
 }
 
@@ -123,6 +128,9 @@ func (s *Service) previewWorkerStart(options WorkerStartOptions, resolveBase boo
 	}
 	if err == nil && resolveBase && options.DiffBase != "" {
 		err = resolvePreviewDiffBase(&preview, options)
+	}
+	if err == nil && resolveBase {
+		preview.ReadPaths, err = s.resolveReadPaths(options.ReadPaths, options.Repository)
 	}
 	if err != nil && options.Profile != "" {
 		return WorkerStartPreview{}, fmt.Errorf("start with worker profile %q: %w; adjust the start options or edit the profile", options.Profile, err)
@@ -154,6 +162,9 @@ func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStart
 			options.Commit = profile.Commit
 		}
 		options.commitConvention = collapseWhitespace(profile.CommitConvention)
+	}
+	if options.ReadPaths == nil {
+		options.ReadPaths = profile.ReadPaths
 	}
 	if !options.NoReview {
 		options.Reviewer = options.Reviewer.withDefaults(profile.Reviewer)

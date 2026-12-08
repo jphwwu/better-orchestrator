@@ -44,7 +44,7 @@ type workerEnvironment struct {
 }
 
 func newWorkerEnvironment(checkout string) (*workerEnvironment, error) {
-	created, err := os.MkdirTemp("", "better-orchestrator-codex-")
+	created, err := os.MkdirTemp("", sandbox.RuntimeDirectoryPrefix+"codex-")
 	if err != nil {
 		return nil, fmt.Errorf("create the Codex worker's temporary directory: %w", err)
 	}

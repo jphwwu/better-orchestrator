@@ -75,8 +75,10 @@ func (s *Service) backendFor(runtime Runtime) (worker.Backend, error) {
 	return s.backends.Lookup(worker.Runtime(runtime.orDefault()))
 }
 
-// workerDescriptor describes a worker to its backend.
-func workerDescriptor(w Worker) worker.Descriptor {
+// workerDescriptor describes a worker to its backend, with the directories
+// outside its checkout it may read. It checks the read paths on disk, so
+// call it without holding s.mu.
+func (s *Service) workerDescriptor(w Worker) worker.Descriptor {
 	descriptor := worker.Descriptor{
 		Runtime:      worker.Runtime(w.Runtime.orDefault()),
 		Role:         worker.Role(w.Role),
@@ -88,15 +90,13 @@ func workerDescriptor(w Worker) worker.Descriptor {
 	if w.Role == writing {
 		descriptor.Commit, descriptor.CommitConvention = w.Commit, w.CommitConvention
 	}
-	if w.DiffBase != nil && w.DiffBase.Snapshot != "" {
-		descriptor.ReadDirectories = []string{w.DiffBase.Snapshot}
-	}
 	if w.Worktree != nil {
 		descriptor.BaseCommit = w.Worktree.BaseCommit
 		descriptor.CommonGitDir = w.Worktree.CommonDir
 		descriptor.GitDir = w.Worktree.GitDir
 		descriptor.Branch = w.Worktree.Branch
 	}
+	descriptor.ReadDirectories = s.readDirectories(w)
 
 	return descriptor
 }
@@ -193,18 +193,17 @@ const trustedCommandsTimeout = 10 * time.Second
 func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout string) (worker.Request, workerModelChange) {
 	current, change := s.workerModelChange(run, request)
 	s.mu.Lock()
-	descriptor := workerDescriptor(run.worker)
+	snapshot := run.worker
 	retire := run.worker.ownedSessions()
-	if run.resumeStoredSession {
-		descriptor.ResumeSessionID = run.worker.NativeSessionID
-		descriptor.ResumeMissesRequests = len(run.worker.AbandonedSessionIDs) != 0
-	}
+	resumeStored := run.resumeStoredSession
 	s.mu.Unlock()
 
-	// The list is read before the request's worker processes start.
-	s.mu.Lock()
-	snapshot := run.worker
-	s.mu.Unlock()
+	// The read directories are checked before the request's worker processes start.
+	descriptor := s.workerDescriptor(snapshot)
+	if resumeStored {
+		descriptor.ResumeSessionID = snapshot.NativeSessionID
+		descriptor.ResumeMissesRequests = len(snapshot.AbandonedSessionIDs) != 0
+	}
 	ctx, cancel := context.WithTimeout(s.context, trustedCommandsTimeout)
 	trusted, err := committedTrustedCommands(ctx, snapshot, checkout)
 	cancel()

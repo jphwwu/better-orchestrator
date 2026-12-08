@@ -2,11 +2,65 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
+
+func TestCLIReadPathOptionRepeatsAndBecomesAbsolute(t *testing.T) {
+	starter := &profileTestStarter{}
+	working, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tickets := t.TempDir()
+	args := []string{"--repo", t.TempDir(), "--task", "Read", "--read-path", tickets, "--read-path", "specs"}
+	want := []string{tickets, filepath.Join(working, "specs")}
+
+	if err := runStart(t.Context(), starter, args); err != nil || !reflect.DeepEqual(starter.start.ReadPaths, want) {
+		t.Fatalf("start read paths = %q, %v; want %q", starter.start.ReadPaths, err, want)
+	}
+	if err := runStart(t.Context(), starter, append(args, "--preview")); err != nil || !reflect.DeepEqual(starter.preview.ReadPaths, want) {
+		t.Fatalf("preview read paths = %q, %v; want %q", starter.preview.ReadPaths, err, want)
+	}
+}
+
+func TestCLIEmptyReadPathStartsWithoutTheProfilesReadPaths(t *testing.T) {
+	starter := &profileTestStarter{}
+	args := []string{"--profile", "spec-reader", "--repo", t.TempDir(), "--task", "Read", "--read-path", ""}
+
+	if err := runStart(t.Context(), starter, args); err != nil || starter.start.ReadPaths == nil || len(starter.start.ReadPaths) != 0 {
+		t.Fatalf("start read paths = %#v, %v; want an explicit empty list", starter.start.ReadPaths, err)
+	}
+	encoded, err := json.Marshal(starter.start)
+	if err != nil || !strings.Contains(string(encoded), `"read_paths":[]`) {
+		t.Fatalf("encoded start = %s, %v; want the empty list kept for the service", encoded, err)
+	}
+	var plain core.StartInput
+	if encoded, _ := json.Marshal(plain); strings.Contains(string(encoded), "read_paths") {
+		t.Fatalf("encoded start without --read-path = %s, want no read_paths", encoded)
+	}
+}
+
+func TestCLIProfileReadPaths(t *testing.T) {
+	var input core.WorkerProfileInput
+	flags := profileFlags("save", &input)
+	if err := flags.Parse([]string{"--read-path", "/tickets", "--read-path", "specs"}); err != nil {
+		t.Fatal(err)
+	}
+	working, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"/tickets", filepath.Join(working, "specs")}; input.ReadPaths == nil || !reflect.DeepEqual(*input.ReadPaths, want) {
+		t.Fatalf("profile read paths = %v, want %q", input.ReadPaths, want)
+	}
+}
 
 func TestCLIWorkerProfileStartAndPreview(t *testing.T) {
 	starter := &profileTestStarter{}
