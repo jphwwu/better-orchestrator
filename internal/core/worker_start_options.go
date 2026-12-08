@@ -94,7 +94,7 @@ func (s *Service) PreviewWorkerStart(options WorkerStartOptions) (WorkerStartPre
 }
 
 // previewWorkerStart resolves the start settings. resolveBase false skips the
-// Git lookup of the base ref, so Start can replay a retried submission before
+// Git lookup of the base and diff_base refs, so Start can replay a retried submission before
 // it depends on a ref that may be gone.
 func (s *Service) previewWorkerStart(options WorkerStartOptions, resolveBase bool) (WorkerStartPreview, error) {
 	if options.Profile != "" {
@@ -110,7 +110,7 @@ func (s *Service) previewWorkerStart(options WorkerStartOptions, resolveBase boo
 	if err == nil && resolveBase && options.Base != "" {
 		err = resolvePreviewBase(&preview, options)
 	}
-	if err == nil && options.DiffBase != "" {
+	if err == nil && resolveBase && options.DiffBase != "" {
 		err = resolvePreviewDiffBase(&preview, options)
 	}
 	if err != nil && options.Profile != "" {

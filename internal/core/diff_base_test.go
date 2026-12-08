@@ -226,3 +226,104 @@ func TestDiffBasePreambleNamesTheDirectoryAndBothCommits(t *testing.T) {
 		t.Errorf("preamble lacks the incomplete note:\n%s", text)
 	}
 }
+
+func TestRetriedDiffBaseStartReplaysEvenAfterItsRefIsGone(t *testing.T) {
+	repo := initStartupTestRepository(t)
+	commitTestFile(t, repo, "a.txt", "one\n", "First")
+	gitFixture(t, repo, "tag", "review-base")
+	commitTestFile(t, repo, "a.txt", "one\ntwo\n", "Second")
+	stateDir, entered := t.TempDir(), make(chan struct{})
+	service := newStartupTestService(t, stateDir, startupTestBackend{entered: entered})
+	input := StartInput{Repository: repo, Runtime: RuntimeOpenCode, DiffBase: "review-base", SubmissionID: "retry", Task: "Review"}
+
+	first, err := service.Start(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	gitFixture(t, repo, "tag", "-d", "review-base")
+	commitTestFile(t, repo, "a.txt", "one\ntwo\nthree\n", "Third")
+
+	again, err := service.Start(input)
+	if err != nil || again.RequestID != first.RequestID || again.WorkerID != first.WorkerID {
+		t.Fatalf("retry = %+v, %v; want receipt %+v", again, err, first)
+	}
+
+	// A new submission with the missing ref still fails before any worker exists.
+	input.SubmissionID = "other"
+	if _, err := service.Start(input); err == nil || !strings.Contains(err.Error(), `"review-base"`) {
+		t.Fatalf("new submission error = %v, want it to name the ref", err)
+	}
+	if snapshots, _ := filepath.Glob(filepath.Join(stateDir, ".review-*")); len(snapshots) != 1 {
+		t.Fatalf("snapshots = %v, want only the first worker's", snapshots)
+	}
+}
+
+func TestStartupRemovesOnlyStaleDiffSnapshots(t *testing.T) {
+	stateDir := t.TempDir()
+	repo := initStartupTestRepository(t)
+	commitTestFile(t, repo, "a.txt", "one\n", "First")
+	entered := make(chan struct{})
+	service := newStartupTestService(t, stateDir, startupTestBackend{entered: entered})
+	live, err := service.Start(StartInput{Repository: repo, Runtime: RuntimeOpenCode, DiffBase: "HEAD~1", Task: "Review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+
+	snapshot := func(id string, marker, commits bool) string {
+		t.Helper()
+		path := filepath.Join(stateDir, ".review-"+id)
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, create := range map[string]bool{".owned-by-" + id: marker, "commits.txt": commits} {
+			if create {
+				if err := os.WriteFile(filepath.Join(path, name), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return path
+	}
+	unknown := snapshot("worker_unknown", true, true)
+	noCommits := snapshot("worker_review", true, false)
+	noMarker := snapshot("worker_unowned", false, true)
+	wrongMarker := snapshot("worker_wrong", true, true)
+	if err := os.Rename(filepath.Join(wrongMarker, ".owned-by-worker_wrong"), filepath.Join(wrongMarker, ".owned-by-worker_other")); err != nil {
+		t.Fatal(err)
+	}
+
+	sweep := func() {
+		service.mu.Lock()
+		defer service.mu.Unlock()
+		service.removeStaleDiffSnapshots()
+	}
+	sweep()
+
+	if _, err := os.Stat(unknown); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the snapshot of an unknown worker stayed: %v", err)
+	}
+	liveSnapshot := filepath.Join(stateDir, ".review-"+live.WorkerID)
+	for name, path := range map[string]string{
+		"the live worker's snapshot": liveSnapshot, "a review snapshot": noCommits,
+		"a directory without a marker": noMarker, "a directory with another worker's marker": wrongMarker,
+	} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s was removed: %v", name, err)
+		}
+	}
+
+	// A worker that closed without removing its directory, as after a crash.
+	service.mu.Lock()
+	for _, run := range service.workers {
+		if run.worker.ID == live.WorkerID {
+			run.worker.Closed = true
+		}
+	}
+	service.mu.Unlock()
+	sweep()
+	if _, err := os.Stat(liveSnapshot); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the snapshot of a closed worker stayed: %v", err)
+	}
+}

@@ -58,6 +58,18 @@ func TestReadDirectoriesLiftOnlyTheBlanketDenialAndStayReadOnly(t *testing.T) {
 	}
 }
 
+func TestWritingWorkerNeverLosesTheExternalDirectoryDenial(t *testing.T) {
+	policy := WorkerPolicy{Checkout: "/worktree", SourceCheckout: "/repo", Branch: "feature", ReadDirectories: []string{"/state/.review-worker_1"}}
+	if !policy.writing() {
+		t.Fatal("the fixture policy is not a writing policy")
+	}
+
+	denied, _ := externalDirectoryDenied(t, policy)
+	if !denied {
+		t.Fatal("a writing worker lost the policy denial for directories outside its checkout")
+	}
+}
+
 func TestSessionParametersGrantTheReadDirectories(t *testing.T) {
 	plain := WorkerPolicy{Checkout: "/repo"}.newSessionParams()
 	if _, found := plain["additionalDirectories"]; found || plain["cwd"] != "/repo" {

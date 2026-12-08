@@ -9,11 +9,34 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
+
+type scriptedToolCall struct {
+	id, tool  string
+	arguments map[string]string
+}
+
+// scriptedReads is what the fixture provider asks OpenCode to do: read the
+// snapshot, then three ways to reach the file outside it.
+func scriptedReads(snapshot, outside string) []scriptedToolCall {
+	relative, err := filepath.Rel(snapshot, outside)
+	if err != nil {
+		panic(err)
+	}
+
+	return []scriptedToolCall{
+		{"read-snapshot", "read", map[string]string{"path": filepath.Join(snapshot, "committed.patch")}},
+		{"read-outside", "read", map[string]string{"path": outside}},
+		// Not cleaned: the path starts inside the snapshot and leaves it.
+		{"read-traversal", "read", map[string]string{"path": snapshot + "/" + relative}},
+		{"grep-outside", "grep", map[string]string{"pattern": "outside-the-snapshot", "path": filepath.Dir(outside)}},
+	}
+}
 
 func TestInstalledOpenCodeReadsTheDiffSnapshot(t *testing.T) {
 	if runtime.GOOS != "darwin" {
@@ -22,7 +45,7 @@ func TestInstalledOpenCodeReadsTheDiffSnapshot(t *testing.T) {
 	binary := testOpenCodeBinary(t)
 
 	var sequence atomic.Int32
-	var readOutput, outsideOutput atomic.Value
+	var outputs sync.Map
 	outside := filepath.Join(t.TempDir(), "outside.txt")
 	writeOpenCodeFixtureFile(t, outside, "outside-the-snapshot\n")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -47,11 +70,8 @@ func TestInstalledOpenCodeReadsTheDiffSnapshot(t *testing.T) {
 			if message.Role == "user" && path == "" {
 				path = snapshotPath(string(message.Content))
 			}
-			if message.Role == "tool" && message.ToolCallID == "read-snapshot" {
-				readOutput.Store(string(message.Content))
-			}
-			if message.Role == "tool" && message.ToolCallID == "read-outside" {
-				outsideOutput.Store(string(message.Content))
+			if message.Role == "tool" {
+				outputs.Store(message.ToolCallID, string(message.Content))
 			}
 		}
 
@@ -60,17 +80,22 @@ func TestInstalledOpenCodeReadsTheDiffSnapshot(t *testing.T) {
 		case path == "":
 			// OpenCode's title request carries no task.
 			role["content"] = "Title"
-		case readOutput.Load() == nil || outsideOutput.Load() == nil:
-			id, target := "read-snapshot", filepath.Join(path, "committed.patch")
-			if readOutput.Load() != nil {
-				id, target = "read-outside", outside
-			}
-			arguments, _ := json.Marshal(map[string]string{"path": target})
-			role["tool_calls"] = []any{map[string]any{"index": 0, "id": id, "type": "function",
-				"function": map[string]string{"name": "read", "arguments": string(arguments)}}}
-			finish = "tool_calls"
 		default:
-			role["content"] = "Read the snapshot."
+			// The reads are scripted one after the other.
+			pending := false
+			for _, next := range scriptedReads(path, outside) {
+				if _, answered := outputs.Load(next.id); answered {
+					continue
+				}
+				arguments, _ := json.Marshal(next.arguments)
+				role["tool_calls"] = []any{map[string]any{"index": 0, "id": next.id, "type": "function",
+					"function": map[string]string{"name": next.tool, "arguments": string(arguments)}}}
+				finish, pending = "tool_calls", true
+				break
+			}
+			if !pending {
+				role["content"] = "Read the snapshot."
+			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		writeOpenCodeChunk(w, int(sequence.Add(1)), role, nil)
@@ -104,13 +129,19 @@ func TestInstalledOpenCodeReadsTheDiffSnapshot(t *testing.T) {
 	if result.Status != "completed" || result.Reply != "Read the snapshot." {
 		t.Fatalf("OpenCode result = %+v", result)
 	}
-	output, _ := readOutput.Load().(string)
-	if !strings.Contains(output, diffBaseMarker) {
+	output, _ := outputs.Load("read-snapshot")
+	if text, _ := output.(string); !strings.Contains(text, diffBaseMarker) {
 		t.Fatalf("OpenCode's read of the snapshot returned %q, want the patch", output)
 	}
-	// The grant covers the snapshot and nothing else outside the checkout.
-	if blocked, _ := outsideOutput.Load().(string); strings.Contains(blocked, "outside-the-snapshot") || !strings.Contains(blocked, "rejected") {
-		t.Fatalf("OpenCode's read outside the checkout and the snapshot returned %q, want a rejection", blocked)
+	// The grant covers the snapshot and nothing else outside the checkout:
+	// not a file beside it, not a path that leaves it through "..", and not a
+	// search of another directory.
+	for _, id := range []string{"read-outside", "read-traversal", "grep-outside"} {
+		output, _ := outputs.Load(id)
+		blocked, _ := output.(string)
+		if blocked == "" || strings.Contains(blocked, "outside-the-snapshot") || !strings.Contains(blocked, "rejected") {
+			t.Errorf("OpenCode's %s returned %q, want a rejection", id, blocked)
+		}
 	}
 	if status := cliJSON[core.RequestStatus](h, "status", receipt.RequestID); status.DiffBase == nil || status.DiffBase.BaseCommit != first {
 		t.Fatalf("status diff_base = %+v", status.DiffBase)

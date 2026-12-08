@@ -303,8 +303,9 @@ func applyWorkerConfig(policy WorkerPolicy, config map[string]json.RawMessage) m
 	// A policy denial cannot be overridden by a grant, so a worker that may
 	// read an additional directory drops the blanket denial. The permission
 	// rules above still deny external_directory for every directory that is
-	// not the checkout or an additional directory.
-	if len(policy.ReadDirectories) == 0 {
+	// not the checkout or an additional directory. A writing worker never
+	// loses it, even if read directories reached its policy by mistake.
+	if len(policy.ReadDirectories) == 0 || policy.writing() {
 		policies = append(policies, restriction{"tool.use", "external_directory:*", "deny"})
 	}
 
