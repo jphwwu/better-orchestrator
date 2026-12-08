@@ -21,6 +21,16 @@ better-orchestrator without arguments opens the same terminal.`,
 		examples: []string{"tui", "tui --session demo --repo ."},
 		guide:    gettingStarted,
 	},
+	"demo": {
+		summary: "Try the supervision terminal with sample workers.",
+		usage:   []string{"demo"},
+		description: `Open the supervision terminal with invented workers, repositories and
+replies, so you can try the keys without an agent, a runtime or the shared
+service. The demo reads and writes no state. Actions that would need the
+service, such as sending a message or approving a request, only show a note.`,
+		examples: []string{"demo"},
+		guide:    gettingStarted,
+	},
 	"sessions": {
 		summary: "List running sessions.",
 		usage:   []string{"sessions"},

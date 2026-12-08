@@ -104,6 +104,11 @@ func (m *model) sendDraft(workerID string) tea.Cmd {
 		return nil
 	}
 
+	if m.demo != nil {
+		m.attentionNotice = demoActionNotice
+		return nil
+	}
+
 	draft.pending = true
 	draft.err = nil
 	m.drafts[workerID] = draft

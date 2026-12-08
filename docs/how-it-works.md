@@ -2,7 +2,7 @@
 
 A [worker](../GLOSSARY.md#roles) is a local coding agent given a task by a [coordinating agent](../GLOSSARY.md#roles), the agent you talk to. Better Orchestrator connects them and lets you supervise their conversation.
 
-![The TUI groups local workers by conversation and shows the selected worker's task and output](images/watch.svg)
+![The TUI groups local workers by conversation and shows the selected worker's task and output](images/watch.png)
 
 ```text
 Coordinating agent -- MCP over stdio --> private session service

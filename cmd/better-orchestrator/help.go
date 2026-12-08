@@ -31,7 +31,7 @@ var helpGroups = []struct {
 	title    string
 	commands []string
 }{
-	{"Supervise", []string{"tui", "sessions", "ps"}},
+	{"Supervise", []string{"tui", "demo", "sessions", "ps"}},
 	{"Start and follow up", []string{"start", "profile", "submit", "wait"}},
 	{"Inspect", []string{"list", "status", "changes", "github-pr"}},
 	{"Review and corrections", []string{"review", "github-feedback"}},

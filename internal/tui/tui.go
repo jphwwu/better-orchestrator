@@ -50,6 +50,7 @@ func (t sessionTab) snapshot() core.Snapshot {
 type model struct {
 	// keys is the on-screen notation for Control shortcuts, chosen at startup.
 	keys keyNotation
+	demo *demoSession
 	// closedWorkers is how many closed workers the archive holds in the
 	// current scope, for the empty worker list.
 	closedWorkers int
@@ -101,7 +102,7 @@ type model struct {
 	expandedRefuted map[string]bool
 	followGroup     bool
 
-	// clock replaces the system clock in tests.
+	// clock fixes the time shown in the demo and in tests.
 	clock func() time.Time
 
 	// claimAttention replaces the attention claim at the event's service in
@@ -195,8 +196,12 @@ func Run(ctx context.Context, sessionID, repository string) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	program := tea.NewProgram(startModel(ctx, sessionID, scope),
-		tea.WithContext(ctx), tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus(), tea.WithoutSignalHandler())
+	return runTerminal(startModel(ctx, sessionID, scope))
+}
+
+func runTerminal(initial model) error {
+	program := tea.NewProgram(initial,
+		tea.WithContext(initial.ctx), tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus(), tea.WithoutSignalHandler())
 	_, err := program.Run()
 	return err
 }
@@ -204,22 +209,31 @@ func Run(ctx context.Context, sessionID, repository string) error {
 // startModel is the TUI as it starts: with the saved settings, on the screen
 // that was open when the TUI last closed.
 func startModel(ctx context.Context, sessionID string, scope *local.RepositoryScope) model {
-	initial := model{
-		keys: currentNotation(),
-		ctx:  ctx, width: 80, height: 24, requested: sessionID, scope: scope,
-		drafts: make(map[string]draft), cancellations: make(map[string]cancellation),
-		focusedGroups: make(map[string]toolGroupKey), expandedGroups: make(map[toolGroupKey]bool),
-		markdown:     newMarkdownCache(),
-		conversation: &conversationWatch{},
-		attention:    newAttentionWatches(terminalShowsNotifications(os.Getenv)), terminal: os.Stdout,
-	}
+	initial := newTerminalModel(ctx)
+	initial.requested, initial.scope = sessionID, scope
+	initial.conversation = &conversationWatch{}
+	initial.attention, initial.terminal = newAttentionWatches(terminalShowsNotifications(os.Getenv)), os.Stdout
 	initial.loadSettings()
 	initial.inboxOpen = initial.settings != nil && initial.settings.Screen == local.ScreenInbox
 	initial.inboxNeedsReading = initial.settings != nil && initial.settings.InboxFilter == local.InboxNeedsReading
 	return initial
 }
 
+func newTerminalModel(ctx context.Context) model {
+	return model{
+		keys: currentNotation(),
+		ctx:  ctx, width: 80, height: 24,
+		drafts: make(map[string]draft), cancellations: make(map[string]cancellation),
+		focusedGroups: make(map[string]toolGroupKey), expandedGroups: make(map[toolGroupKey]bool),
+		markdown: newMarkdownCache(),
+	}
+}
+
 func (m model) Init() tea.Cmd {
+	if m.demo != nil {
+		return nil
+	}
+
 	return tea.Batch(m.discover, m.refresh, m.attention.listen())
 }
 
@@ -777,6 +791,11 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 	}
 
 	m.attentionNotice = ""
+	if m.demo != nil && demoNeedsService(action) {
+		m.attentionNotice = demoActionNotice
+		return m, nil
+	}
+
 	if id, ok := strings.CutPrefix(action, "session:"); ok {
 		// A decision or removal in flight keeps its dialog open.
 		if (m.review == nil || !m.review.submitting) && (m.cleanup == nil || !m.cleanup.pending) &&
@@ -845,6 +864,8 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 	case "review":
 		if a, ok := m.selectedApproval(); ok {
 			m.openApproval(m.selected, a)
+		} else if question, ok := m.selectedQuestion(); ok {
+			m.openQuestion(question.requestID, question.id)
 		}
 	case "oldest":
 		if index, approval := m.oldestPendingApproval(m.data.Workers); index >= 0 {

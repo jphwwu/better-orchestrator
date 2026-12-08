@@ -62,6 +62,11 @@ func run(ctx context.Context, args []string) error {
 			return commandUsageError(command)
 		}
 		return tui.Run(ctx, *session, *repository)
+	case "demo":
+		if len(args) != 0 {
+			return commandUsageError(command)
+		}
+		return tui.RunDemo(ctx)
 	case "sessions":
 		if len(args) != 0 {
 			return commandUsageError(command)
