@@ -88,7 +88,7 @@ func TestModelCheckSelectsSettingsLikeAWorkerStart(t *testing.T) {
 			session, directory := checkedSession(t, ctx, script)
 			settings := worker.ModelSettings{Model: tt.model, Effort: tt.effort}
 
-			err := session.checkSettings(ctx, WorkerPolicy{Checkout: t.TempDir()}, tt.model, settings)
+			_, err := session.checkSettings(ctx, WorkerPolicy{Checkout: t.TempDir()}, tt.model, settings)
 			session.Close()
 
 			if (err == nil) != (tt.want == "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
@@ -128,7 +128,7 @@ func TestModelCheckEndsWhenOpenCodeExitsOrStaysSilent(t *testing.T) {
 			defer cancel()
 			session, directory := checkedSession(t, ctx, script)
 
-			err := session.checkSettings(ctx, WorkerPolicy{Checkout: t.TempDir()}, "local/fast", worker.ModelSettings{Model: "local/fast"})
+			_, err := session.checkSettings(ctx, WorkerPolicy{Checkout: t.TempDir()}, "local/fast", worker.ModelSettings{Model: "local/fast"})
 			session.Close()
 
 			if err == nil {
@@ -162,7 +162,8 @@ func TestWorkerStartAndModelCheckAgreeOnEverySetting(t *testing.T) {
 					return s.initialize(ctx, policy, model, effort, "", nil)
 				})
 				checked := run(func(s *Session, ctx context.Context) error {
-					return s.checkSettings(ctx, policy, model, worker.ModelSettings{Model: model, Effort: effort})
+					_, err := s.checkSettings(ctx, policy, model, worker.ModelSettings{Model: model, Effort: effort})
+					return err
 				})
 
 				if (started == nil) != (checked == nil) {

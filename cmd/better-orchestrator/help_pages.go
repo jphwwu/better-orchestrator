@@ -119,6 +119,45 @@ Launch
 		guide:  coordinatingHelp,
 		review: true,
 	},
+	"models": {
+		summary: "List OpenCode models or check one over ACP.",
+		usage:   []string{"models --runtime opencode [--provider NAME] [--json]", "models --runtime opencode --check PROVIDER/MODEL [--json]"},
+		description: `List the models OpenCode offers, one provider/model name per line, or check
+one model the way an OpenCode worker's start does. The list comes from
+opencode models, run in the read-only worker sandbox with the credentials a
+worker would use, so it shows what a worker can choose. Names are enough to
+start a worker with --model; the list shows no effort variants or context
+sizes. The check opens an ACP session in an empty folder, selects the model,
+prints the effort variants OpenCode offers for it and the one it starts on,
+and deletes the session. It sends no prompt, so it costs no provider request.
+A model OpenCode rejects is an error with exit status 1 that carries
+OpenCode's message. A model that passes can still be refused by its provider
+at the first prompt; the worker then fails with "the provider rejected model".
+The command talks to OpenCode directly and starts no service. Only the
+opencode runtime has a list here; Codex models are in the TUI model picker.`,
+		options: `Runtime
+  --runtime RUNTIME  Required. Only opencode is supported.
+
+List
+  --provider NAME    Keep only the models of this provider, such as
+                     github-copilot. An unknown provider is an error that
+                     names the providers OpenCode lists. Off by default.
+
+Check
+  --check MODEL      Check this provider/model over ACP and print its effort
+                     variants. Cannot be combined with --provider.
+
+Output
+  --json             Print one JSON object: models for a list, or model,
+                     efforts and default_effort for a check. By default,
+                     print plain text.`,
+		examples: []string{
+			"models --runtime opencode --provider github-copilot",
+			"models --runtime opencode --check github-copilot/gpt-5.6-luna",
+			"models --runtime opencode --json | jq -r '.models[]'",
+		},
+		guide: coordinatingHelp,
+	},
 	"profile": {
 		summary: "Manage saved worker settings.",
 		usage:   []string{"profile list | show NAME | remove NAME", "profile save NAME [options]", "profile edit NAME [options]"},
@@ -207,11 +246,16 @@ worker keeps running. Wait again later for the reply.`,
 		guide:    coordinatingHelp,
 	},
 	"list": {
-		summary: "List workers in the shared service.",
-		usage:   []string{"list"},
-		description: `List shared-service workers as JSON with their full worker IDs, states, and
-settings. Use these IDs for commands that address a worker.`,
-		examples: []string{"list", "list | jq '.workers[].id'"},
+		summary: "List this conversation's workers in the shared service.",
+		usage:   []string{"list [--all]"},
+		description: `List shared-service workers as JSON with their full worker IDs, states,
+settings and the label of the conversation that owns each. Use these IDs for
+commands that address a worker.
+
+  --all          List the workers of every conversation. By default, list
+                 only those of the current recognized conversation. Without
+                 a recognized conversation, list every worker.`,
+		examples: []string{"list", "list --all", "list | jq '.workers[].id'"},
 		guide:    coordinatingHelp,
 	},
 	"status": {

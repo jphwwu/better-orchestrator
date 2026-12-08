@@ -29,6 +29,27 @@ func (n keyNotation) ctrl(letter string) string {
 	return "Ctrl+" + letter
 }
 
+// alt writes Alt plus a key: "⌥1" on macOS, "Alt+1" elsewhere. Many terminals
+// type a character for Option unless they send it as Meta, so a key that
+// needs it always has a click as well.
+func (n keyNotation) alt(key string) string {
+	if n.mac {
+		return "⌥" + key
+	}
+
+	return "Alt+" + key
+}
+
+// altRange writes two Alt shortcuts that belong together: "⌥1–⌥7" on macOS
+// with the reminder that Option has to be Meta, "Alt+1 to Alt+7" elsewhere.
+func (n keyNotation) altRange(first, last string) string {
+	if n.mac {
+		return "⌥" + first + "–⌥" + last + " (Option as Meta)"
+	}
+
+	return "Alt+" + first + " to Alt+" + last
+}
+
 // ctrlPair writes two Control shortcuts that belong together, such as the
 // scroll keys: "⌃U/⌃D" on macOS, "Ctrl+U/D" elsewhere.
 func (n keyNotation) ctrlPair(first, second string) string {

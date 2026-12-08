@@ -240,20 +240,21 @@ func workerModelSummary(worker core.Worker, width int) string {
 	}
 
 	percent := contextPercentLabel(*worker.Usage.ContextPercent)
-	model := ansi.Truncate(shortModelName(effectiveWorkerModel(worker)), width-lipgloss.Width(percent)-3, "…")
+	// The same model and effort as the table's MODEL column, then the context.
+	model := ansi.Truncate(shortModelSettings(worker), width-lipgloss.Width(percent)-3, "…")
 	if model == "" {
 		return percent
 	}
 
-	return model + " · " + percent
+	return model + partSeparator + percent
 }
 
 func shortModelSettings(worker core.Worker) string {
 	model := effectiveWorkerModel(worker)
-	if worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode {
+	effort := effectiveWorkerEffort(worker)
+	if (worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode) && effort == "" {
 		return modelSettingLabel(model)
 	}
-	effort := effectiveWorkerEffort(worker)
 	if model == "" && effort == "" {
 		return defaultModelSetting
 	}

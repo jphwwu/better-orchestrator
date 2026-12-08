@@ -148,6 +148,12 @@ func (s *Service) activateStart(ctx context.Context, run *workerRun, provisioned
 	}
 
 	run.worker, request.request = started, outcome
+	if info.VerifiedModel != "" {
+		s.recordWorkerUsageLocked(run, worker.UsageUpdate{
+			RequestedModel: started.ModelSettings.Model, EffectiveModel: info.VerifiedModel,
+			EffectiveEffort: info.EffectiveEffort, VerifiedModel: info.VerifiedModel,
+		})
+	}
 	if access, ok := session.(worker.AccessSession); ok {
 		run.setOpenCodeAccess(info.Provider, info.Model, access.Access(), s.providerQuotaPath)
 	}

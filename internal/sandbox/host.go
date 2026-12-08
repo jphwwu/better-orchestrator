@@ -79,9 +79,10 @@ type CommandRun struct {
 }
 
 // RunCommand runs command in the host sandbox: without network, Unix
-// sockets included; reading only the worktree, the private directories,
-// the shared Git directory, system and toolchain resources and the Go and
-// SwiftPM caches (which can hold private modules); writing only
+// sockets included except a JVM's attach socket in the private temporary
+// directory (jvmAttachRules); reading only the worktree, the private
+// directories, the shared Git directory, system and toolchain resources and
+// the Go, SwiftPM and Maven caches (which can hold private modules); writing only
 // the worktree and the private directories; without the iOS Simulator,
 // LaunchServices, Apple Events or launchd jobs; and under the worker Git
 // rules (WorkerGitRules). It runs in its own session and process group.
@@ -124,6 +125,10 @@ func RunCommand(ctx context.Context, command HostCommand) (CommandRun, error) {
 	if err := os.WriteFile(probe, nil, 0600); err != nil {
 		return CommandRun{}, err
 	}
+	// The marker directory is readable only where the profile names it and
+	// writable only in run, so the settings copy cannot be replaced.
+	paths.mavenSettings = writeMavenSettings(paths.home, paths.marker)
+	paths.env = append(paths.env, mavenEnvironment(paths.mavenSettings)...)
 
 	tag, err := denialTag()
 	if err != nil {

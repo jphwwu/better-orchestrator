@@ -296,7 +296,7 @@ func TestInboxTableShowsTheColumnsOfTheWidth(t *testing.T) {
 		missing []string
 	}{
 		{50, []string{"NAME", "STATE", "TIME"}, []string{"BRANCH", "MODEL"}},
-		{80, []string{"NAME", "STATE", "TIME", "BRANCH", "CHANGES", "MODEL"}, []string{"ROLE", "RUNTIME"}},
+		{80, []string{"NAME", "STATE", "TIME", "CHANGES", "MODEL", "ROLE"}, []string{"BRANCH", "CONTEXT"}},
 		{150, []string{"NAME", "STATE", "TIME", "BRANCH", "CHANGES", "MODEL", "ROLE", "RUNTIME", "CONTEXT"}, nil},
 	} {
 		t.Run(strconv.Itoa(tc.width), func(t *testing.T) {
@@ -323,8 +323,10 @@ func TestInboxTableShowsTheColumnsOfTheWidth(t *testing.T) {
 
 			find(t, m, "Documentation reviewer")
 			if tc.width >= 80 {
-				find(t, m, "worker_X3UH")
 				find(t, m, "+2 ~1")
+			}
+			if tc.width >= 150 {
+				find(t, m, "worker_X3UH")
 			}
 			if tc.width >= 150 {
 				find(t, m, "42%")
@@ -360,7 +362,7 @@ func TestInboxTableCutsANameOnlyWhenNoOtherColumnHasRoom(t *testing.T) {
 	find(t, m, "…")
 	fitsTheTerminal(t, m)
 
-	columns := fitColumns(m.workerColumns(50), 30)
+	columns := fitColumns(m.workerColumns(), 30)
 	for _, c := range columns[2:] {
 		if c.yields > 0 && c.width > c.least {
 			t.Errorf("%s keeps %d cells while the name is cut", c.title, c.width)

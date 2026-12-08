@@ -41,6 +41,10 @@ type cleanupReview struct {
 	run     *workerRun
 	worker  Worker
 	blocked string
+	// running is the one request that may still be active while the worktree
+	// is removed: the request that is itself ending the worker's worktree.
+	// Archive cleanup leaves it nil, so any active request blocks.
+	running *requestRun
 }
 
 // ArchivedCleanup uses a fresh review key and reloads history under the caller's
@@ -166,6 +170,16 @@ func (s *Service) RemoveWorktree(workerID, token string) (CleanupResult, error) 
 		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %s", review.blocked)
 	}
 
+	return s.removeInspectedWorktree(ctx, review, token)
+}
+
+// removeInspectedWorktree removes the worktree of review once nothing else
+// uses it: it reserves the removal, takes the exclusive lock, inspects the
+// worktree again, compares that inspection with token, the one the caller
+// reviewed, and only then removes it. Its refusals begin with "worktree is no
+// longer eligible". The caller keeps or deletes the start branch.
+func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupReview, token string) (CleanupResult, error) {
+	workerID := review.worker.ID
 	tree, err := s.reserveRemoval(ctx, review)
 	if err != nil {
 		return CleanupResult{}, err
@@ -252,7 +266,9 @@ func (s *Service) workerLocked(workerID string) (*workerRun, error) {
 	return nil, ErrWorkerNotFound
 }
 
-func (s *Service) cleanupBlockerLocked(run *workerRun) string {
+// cleanupBlockerLocked says why the worktree of run cannot be removed now, or
+// returns "". The running request, if given, does not count as active work.
+func (s *Service) cleanupBlockerLocked(run *workerRun, running *requestRun) string {
 	tree := run.worker.Worktree
 	switch {
 	case run.worker.WorktreeRemoved:
@@ -263,7 +279,7 @@ func (s *Service) cleanupBlockerLocked(run *workerRun) string {
 		return "Worktree is being removed"
 	case run.worker.Closed && !run.hasStopped():
 		return "The worker is closing"
-	case run.active != nil || len(run.queue) > 0:
+	case (run.active != nil && run.active != running) || len(run.queue) > 0:
 		return "The worker has active or queued work"
 	case s.startingFrom[tree.Path] > 0:
 		return "Checkout is being used to start a worker"
@@ -280,7 +296,7 @@ func (s *Service) cleanupBlockerLocked(run *workerRun) string {
 }
 
 func (s *Service) recheckCleanupLocked(review cleanupReview) string {
-	if blocker := s.cleanupBlockerLocked(review.run); blocker != "" {
+	if blocker := s.cleanupBlockerLocked(review.run, review.running); blocker != "" {
 		return blocker
 	}
 	if review.run.worker.LatestRequestID != review.worker.LatestRequestID {
@@ -299,7 +315,7 @@ func (s *Service) cleanupCandidate(workerID string) (cleanupReview, error) {
 		return cleanupReview{}, err
 	}
 
-	return cleanupReview{run: run, worker: run.worker, blocked: s.cleanupBlockerLocked(run)}, nil
+	return cleanupReview{run: run, worker: run.worker, blocked: s.cleanupBlockerLocked(run, nil)}, nil
 }
 
 func (s *Service) inspectCleanup(ctx context.Context, worker Worker) (CleanupPreview, error) {
