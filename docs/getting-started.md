@@ -45,7 +45,42 @@ Press F10 to see the branch, file changes, and recorded tests and review evidenc
 
 ## 6. Review and merge
 
-Ask the coordinator to request an [independent review](../GLOSSARY.md#conversations-and-history), or run `better-orchestrator review REQUEST_ID --reviewer-runtime codex` on the shared service. The receipt gives you the reviewer's request ID. When it finishes, look for its verdict and findings in the conversation or F10.
+### Independent review
+
+Separate read-only workers review a snapshot of the writer's changes against the original task. Ask the coordinator to request a review, or choose one of these shared-service commands and substitute the finished writer request ID.
+
+```sh
+"$BO_BIN" review REQUEST_ID --reviewer-runtime codex
+"$BO_BIN" review REQUEST_ID --reviewer codex,effort=high,focus=tests --reviewer claude-code,focus=correctness
+```
+
+For a panel, repeat `--reviewer RUNTIME[,model=NAME][,effort=LEVEL][,focus=FOCUS]` for up to three reviewers. A focus tells a reviewer where to look first. Choose `general` (the default), `correctness`, `tests`, or `security`.
+
+Find the verdict and findings in the writer's TUI conversation, in F10, or under `review` in `status REQUEST_ID`. A clean verdict requires a complete capture and a clean result from every reviewer. Check the test results separately, even when the review is clean.
+
+### Finding verification
+
+Add `--verify-findings` to let a separate read-only verifier try to refute each finding against the same snapshot before corrections. Optionally select its runtime and effort with a flag such as `--verifier codex,effort=high`. Successful verification forwards only confirmed findings for correction.
+
+### Correction rounds
+
+The first review is round zero. In each correction round, the original writer addresses findings from the previous review, then a fresh review checks the updated changes. Use `--correction-rounds N` on `start`, `submit`, or `review`, or set `reviewer.correction_rounds` in MCP. With a saved [worker profile](worker-profiles.md#cli), use `start --profile implementer` for the writer settings and pass the review flags and limit on the same command.
+
+```sh
+"$BO_BIN" start --runtime codex --role writing --repo "$HOME/src/acme-api" \
+  --task "Add a Quick Start section to README.md and commit your changes." \
+  --reviewer-runtime codex --reviewer-effort high --correction-rounds 3
+```
+
+The positive integer sets a maximum. The service has no fixed upper cap, so `--correction-rounds 100` allows up to 100 rounds and stops sooner when a review is clean or another stop reason applies. Every round costs tokens.
+
+Follow `correction.rounds` and `correction.stop_reason` in `status REQUEST_ID`, or use the writer's TUI conversation and F10. The loop can stop for any of these reasons.
+
+- `clean`, `no confirmed findings`, `round limit reached`, or `unchanged code`.
+- `incomplete review`, `stale or unverified review`, `intervening request`, `ownership changed`, `writer unavailable`, or `worker not found`.
+- `failed`, `canceled`, `interrupted` (including a service restart), or an error starting with `review failed:`, `correction failed:`, or `could not record verdict:`.
+
+To stop future rounds, select and cancel the original writer in the TUI or run `"$BO_BIN" cancel WRITER_WORKER_ID`. Cancel each active reviewer separately to stop its current review. [Review and correction details](reference.md#bounded-correction-rounds)
 
 After checking the changes, tests, and review, ask the coordinator to merge. To merge by hand, run `git merge WORKER_BRANCH` in your target checkout using the branch name shown in F10.
 
