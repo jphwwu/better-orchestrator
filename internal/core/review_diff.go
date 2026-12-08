@@ -354,8 +354,12 @@ func reviewBinaryType(prefix []byte) (string, error) {
 		return "", errors.New("UTF-32 text cannot be represented in the review")
 	case bytes.HasPrefix(prefix, []byte("\xff\xfe")), bytes.HasPrefix(prefix, []byte("\xfe\xff")):
 		return "", errors.New("UTF-16 text cannot be represented in the review")
-	case !bytes.ContainsRune(prefix, 0), bytes.HasPrefix(prefix, []byte("\xef\xbb\xbf")):
+	case bytes.HasPrefix(prefix, []byte("\xef\xbb\xbf")):
 		return "", nil
+	case !bytes.ContainsRune(prefix, 0):
+		// Git treats a NUL-free prefix as text, so the patch carries the file. A
+		// signature that no text file has takes it out of the patch and lists it.
+		return unambiguousBinaryType(prefix), nil
 	}
 	if looksLikeBOMlessUnicode(prefix) {
 		return "", errors.New("possible UTF-16 or UTF-32 text cannot be represented in the review")
@@ -368,6 +372,100 @@ func reviewBinaryType(prefix []byte) (string, error) {
 	}
 
 	return kind, nil
+}
+
+var unambiguousSignatures = []struct{ prefix, kind string }{
+	{"\x89PNG\r\n\x1a\n", "image/png"},
+	{"\xff\xd8\xff", "image/jpeg"},
+	{"\x1f\x8b\x08", "application/x-gzip"},
+	{"PK\x03\x04", "application/zip"},
+	{"PK\x05\x06", "application/zip"},
+}
+
+// unambiguousBinaryType names a NUL-free prefix that starts with a signature
+// text does not have: control or invalid UTF-8 bytes in the signature itself,
+// or a header that also carries binary data. A signature made of printable
+// characters alone, such as "%PDF-" or "GIF89a", does not qualify.
+func unambiguousBinaryType(prefix []byte) string {
+	for _, signature := range unambiguousSignatures {
+		if bytes.HasPrefix(prefix, []byte(signature.prefix)) {
+			return signature.kind
+		}
+	}
+	if hasPDFBinaryComment(prefix) {
+		return "application/pdf"
+	}
+	if hasBinaryGIFHeader(prefix) {
+		return "image/gif"
+	}
+
+	return ""
+}
+
+// hasPDFBinaryComment matches "%PDF-1.x", then the comment line of at least
+// four bytes above 0x7f that the PDF specification recommends for binary files.
+func hasPDFBinaryComment(prefix []byte) bool {
+	rest, ok := bytes.CutPrefix(prefix, []byte("%PDF-"))
+	if !ok || len(rest) < 3 || !isDigit(rest[0]) || rest[1] != '.' || !isDigit(rest[2]) {
+		return false
+	}
+
+	end := bytes.IndexAny(rest, "\r\n")
+	if end < 0 {
+		return false
+	}
+	rest, ok = bytes.CutPrefix(bytes.TrimLeft(rest[end:], "\r\n"), []byte("%"))
+	if !ok {
+		return false
+	}
+
+	high := 0
+	for high < len(rest) && rest[high] >= 0x80 {
+		high++
+	}
+
+	// Valid UTF-8 such as "%äöüß" is text. The convention is raw high bytes.
+	return high >= 4 && !validUTF8Prefix(rest[:high])
+}
+
+// hasBinaryGIFHeader matches "GIF87a" or "GIF89a" followed by width and height
+// bytes that cannot be text.
+func hasBinaryGIFHeader(prefix []byte) bool {
+	rest, ok := bytes.CutPrefix(prefix, []byte("GIF8"))
+	if !ok || len(rest) < 6 || (rest[0] != '7' && rest[0] != '9') || rest[1] != 'a' {
+		return false
+	}
+
+	// Tab, line feed and carriage return occur in text; other control bytes and
+	// bytes that are not UTF-8 do not.
+	dimensions := rest[2:6]
+	for _, b := range dimensions {
+		if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f {
+			return true
+		}
+	}
+
+	return !validUTF8Prefix(dimensions)
+}
+
+// validUTF8Prefix reports whether data is UTF-8 that may end inside a character,
+// as when a probe cuts the file.
+func validUTF8Prefix(data []byte) bool {
+	for cut := 0; cut < utf8.UTFMax && cut < len(data); cut++ {
+		tail := data[len(data)-cut:]
+		if cut > 0 && (utf8.FullRune(tail) || !utf8.RuneStart(tail[0])) {
+			continue
+		}
+		if utf8.Valid(data[:len(data)-cut]) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isDigit(b byte) bool {
+	return b >= '0' && b <= '9'
 }
 
 func binaryFileMetadata(name, kind string, size int64) ReviewBinaryFile {

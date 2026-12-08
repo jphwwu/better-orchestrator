@@ -21,11 +21,21 @@ type closer struct {
 	// ownsService is set in a private session: its service holds no worker of
 	// another conversation, and its workers carry no owner to compare.
 	ownsService bool
+	// idleOnly makes the user's close refuse a worker that has work, as a
+	// coordinating agent's does. A bulk close sets it, so a worker that got a
+	// request after the user chose it is skipped instead of cancelled.
+	idleOnly bool
 }
 
 // CloseWorker closes a worker at the user's request, including any unfinished work.
 func (s *Service) CloseWorker(ctx context.Context, workerID string) error {
 	return s.closeWorker(ctx, workerID, closer{actor: User})
+}
+
+// CloseIdleWorker closes a worker at the user's request only while it has no
+// active or queued work, no pending approval and no pending question.
+func (s *Service) CloseIdleWorker(ctx context.Context, workerID string) error {
+	return s.closeWorker(ctx, workerID, closer{actor: User, idleOnly: true})
 }
 
 // CloseOwnedWorker archives an idle worker for the conversation that owns it.
@@ -91,6 +101,14 @@ func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{},
 	}
 	s.notifyDeliveryLocked()
 	_, err := s.cancelLocked(run)
+	if run.hasStopped() && worker.DiffBase != nil {
+		// No request loop runs for this worker to remove its diff snapshot.
+		s.active.Add(1)
+		go func() {
+			defer s.active.Done()
+			s.removeDiffSnapshot(worker)
+		}()
+	}
 	if run.hasStopped() && len(worker.ownedSessions()) != 0 {
 		// No request loop runs for this worker to retire its stored sessions.
 		// The removal may have to launch the runtime, so it continues in the
@@ -114,10 +132,10 @@ func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{},
 // closeRefusalLocked returns why by may not close the worker, or "". A worker
 // that is already closed is refused only to a conversation that does not own it.
 func (s *Service) closeRefusalLocked(run *workerRun, by closer) string {
-	if by.actor == User {
+	if by.actor == User && !by.idleOnly {
 		return ""
 	}
-	if !by.ownsService {
+	if !by.ownsService && by.actor != User {
 		switch {
 		case run.worker.OwnerID == "":
 			return "worker has no owning conversation"

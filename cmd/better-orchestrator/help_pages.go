@@ -58,7 +58,9 @@ reads the running sessions and can be used without starting the service.`,
 		usage:   []string{"start --repo PATH --task TEXT [options]", "start --preview [options]"},
 		description: `Start a worker for a task in a Git checkout and print its receipt as JSON.
 A writing worker gets a dedicated worktree based on the checkout's committed
-HEAD. Use the receipt's worker and request IDs for follow-ups and results.`,
+HEAD, or on the commit --base REF names. A read-only worker can review what
+changed against any ref with --diff-base REF. Use the receipt's worker and
+request IDs for follow-ups and results.`,
 		options: `Task and worker
   --repo PATH        Git checkout. Required for a start.
   --task TEXT        Nonblank task. Required for a start.
@@ -72,6 +74,24 @@ HEAD. Use the receipt's worker and request IDs for follow-ups and results.`,
                      By default, the run label is empty.
   --role ROLE        read-only or writing. Defaults to the profile's role
                      or read-only.
+  --base REF         Git ref (branch, tag or SHA) a writing worker's worktree
+                     starts from, resolved once at start. Defaults to the
+                     checkout's HEAD. Fetch first: the service does not.
+                     Not allowed for read-only workers. Not saved in profiles.
+  --diff-base REF    Git ref (branch, tag or SHA) a read-only worker reviews the
+                     checkout against. At start the service resolves REF and
+                     the checkout's HEAD to commits and captures the diff from
+                     their merge base to HEAD, the staged, unstaged and
+                     untracked changes, the changed binary files and the log
+                     of REF..HEAD as files in a directory the worker can read
+                     (committed.patch, staged.patch, unstaged.patch,
+                     commits.txt, changes.json). The task names the directory
+                     and both commits, and status shows them under
+                     diff_base. Same 8 MiB budget as the built-in review: past
+                     it the worker starts with a note that the diff is
+                     incomplete. The directory is removed when the worker
+                     closes. Not allowed for writing workers, which use
+                     --base. Not saved in profiles.
   --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
                      runtime or codex.
   --model NAME       Exact model name. Use provider/model for OpenCode.
@@ -92,9 +112,9 @@ Launch
                      Optional unique ID. Retry the same submission with this
                      ID to get the original receipt.`,
 		examples: []string{
-			"start --preview --profile implementer-reviewed",
 			`start --repo . --role writing --task "Fix the parser" --reviewer-runtime codex --correction-rounds 3`,
 			`start --repo . --role writing --task "Implement the feature" --reviewer-runtime codex --correction-rounds 100`,
+			`start --repo . --runtime opencode --diff-base origin/main --task "Review what changed since origin/main"`,
 		},
 		guide:  coordinatingHelp,
 		review: true,
@@ -164,11 +184,18 @@ Model settings
 	},
 	"wait": {
 		summary: "Wait for a request or any undelivered results.",
-		usage:   []string{"wait REQUEST_ID [--reply | --tool-groups]", "wait --any [--tool-groups]"},
+		usage:   []string{"wait REQUEST_ID [--reply | --tool-groups] [--timeout SECONDS]", "wait --any [--tool-groups]"},
 		description: `Wait for a shared-service request to finish and print its result as JSON.
 The default JSON includes summaries of steps and prior review rounds.
-Reading a finished result counts as delivery for its owning conversation.`,
+Reading a finished result counts as delivery for its owning conversation.
+With --timeout, a request that is still running when the time is up is not an
+error: the JSON is its current status with "wait_timed_out": true, and the
+worker keeps running. Wait again later for the reply.`,
 		options: `Result
+  --timeout SECONDS
+                 Stop waiting after SECONDS (single request only). With --reply
+                 the command fails instead, saying the request is still
+                 running. Off by default: wait until the request finishes.
   --reply        Print the reply alone for one request. Fails if the request
                  did not complete successfully with a reply. Off by default.
   --tool-groups  Include full tool groups with output and complete review
@@ -176,7 +203,7 @@ Reading a finished result counts as delivery for its owning conversation.`,
   --any          Wait for any undelivered results owned by the current
                  recognized conversation. Print all available results as
                  one JSON object per line. By default, wait for a single ID.`,
-		examples: []string{"wait REQUEST_ID --reply", "wait REQUEST_ID --tool-groups", "wait --any"},
+		examples: []string{"wait REQUEST_ID --timeout 60", "wait REQUEST_ID --reply", "wait --any"},
 		guide:    coordinatingHelp,
 	},
 	"list": {
@@ -340,6 +367,24 @@ Private session
                  or the session ID.`,
 		examples: []string{"mcp", `mcp --session demo --name "Demo session"`, "mcp --shared"},
 		guide:    coordinatingHelp,
+	},
+	"doctor": {
+		summary: "Check the setup and name the fix for every problem.",
+		usage:   []string{"doctor [--json]"},
+		description: `Check the binary, the shared service, the MCP registrations of Claude Code and
+Codex, and the installed runtimes. Each check prints one line, with ✓ when it
+passes, ✗ when something needed is wrong and · for a note, such as a runtime
+that is not installed. A ✗ line is followed by the command that fixes it.
+doctor only reads: it registers nothing, restarts nothing, writes no file and
+starts no service. Its sign-in probes run the runtimes' own status commands,
+which may touch those runtimes' caches. The exit code is 0 when every needed check
+passes and 1 otherwise. A running client session does not pick up new MCP
+tools, so restart the client after a fix.`,
+		options: `Output
+  --json         Print the report as JSON: ok, and the checks with id, status
+                 (ok, fail or note), summary and fix. Off by default.`,
+		examples: []string{"doctor", "doctor --json"},
+		guide:    gettingStarted,
 	},
 	"hook": {
 		summary: "Record a Claude Code subagent event.",

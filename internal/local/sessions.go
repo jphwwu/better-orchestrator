@@ -135,7 +135,7 @@ func (s *Session) SetClient(name string) {
 // TUI reaches it through the session's user socket. The service and its
 // workers stop when run returns.
 func ServeSession(ctx context.Context, codexBinary string, options SessionOptions, run func(context.Context, *core.Service, *Session) error) error {
-	root, err := stateDirectory()
+	root, err := StateDirectory()
 	if err != nil {
 		return err
 	}
@@ -208,7 +208,7 @@ func writeSessionInfo(info SessionInfo) error {
 // and then coordinating sessions from newest to oldest. A listed service may
 // have stopped without removing its socket; the TUI shows it once it answers.
 func Sessions() ([]SessionInfo, error) {
-	root, err := stateDirectory()
+	root, err := StateDirectory()
 	if err != nil {
 		return nil, err
 	}
@@ -261,8 +261,12 @@ func UserClientFor(session SessionInfo) *Client {
 	return clientForDirectory(session.StateDir, user)
 }
 
+// ServicePIDPath is the file in the state directory dir that holds the shared
+// service's process ID.
+func ServicePIDPath(dir string) string { return filepath.Join(dir, "service.pid") }
+
 func writeServicePID(dir string) error {
-	return os.WriteFile(filepath.Join(dir, "service.pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0600)
+	return os.WriteFile(ServicePIDPath(dir), []byte(strconv.Itoa(os.Getpid())+"\n"), 0600)
 }
 
 // EnsureSharedService starts the shared service in the background when the
@@ -285,7 +289,7 @@ func (c *Client) ensureSharedService(ctx context.Context, stderr io.Writer, star
 		return err
 	}
 
-	dir, err := stateDirectory()
+	dir, err := StateDirectory()
 	if err != nil {
 		return err
 	}

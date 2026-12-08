@@ -87,7 +87,7 @@ func recordClaudeHook(input io.Reader, limit int64) error {
 		}
 	}
 
-	root, err := stateDirectory()
+	root, err := StateDirectory()
 	if err != nil {
 		return err
 	}
@@ -231,7 +231,7 @@ type ClaudeSubagentSession struct {
 // time changed, so an old log costs a stat per poll while a running subagent
 // in it still keeps its session.
 func ClaudeSubagentSessionsAt(now time.Time, delay time.Duration) ([]ClaudeSubagentSession, error) {
-	root, err := stateDirectory()
+	root, err := StateDirectory()
 	if err != nil {
 		return nil, err
 	}

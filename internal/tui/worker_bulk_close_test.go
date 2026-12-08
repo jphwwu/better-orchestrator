@@ -2,6 +2,7 @@ package tui
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -9,8 +10,8 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
-// bulkCloseModel lists two failed, one finished, one working and one
-// unread-reply worker of one conversation, and one failed worker of another.
+// bulkCloseModel lists two failed, one finished, one unread-reply and one
+// working worker of one conversation, and one failed worker of another.
 func bulkCloseModel(mode local.WorkerGrouping) model {
 	m := testModel(120, 30)
 	m.settings = &local.TUISettings{WorkerGrouping: mode}
@@ -20,20 +21,19 @@ func bulkCloseModel(mode local.WorkerGrouping) model {
 		worker.LatestRequestID = "request-" + id
 		return worker
 	}
+	unread := closeTestWorker("unread", "Unread", "ready")
+	unread.RequestIDs = []string{"request-unread"}
 	m.data = core.Snapshot{
 		Workers: []core.Worker{
-			failedWorker("failed-a", "mine"), failedWorker("failed-b", "mine"), failedWorker("failed-other", "other"),
-			closeTestWorker("finished", "Finished", "ready"), closeTestWorker("busy", "Busy", "working"),
+			failedWorker("failed-a", "release"), failedWorker("failed-b", "release"), failedWorker("failed-other", "other"),
+			closeTestWorker("finished", "Finished", "ready"), unread, closeTestWorker("busy", "Busy", "working"),
 		},
-		Requests: map[string]core.Request{},
+		Requests: map[string]core.Request{
+			"request-unread": {Status: "completed", Reply: "Done"},
+		},
 	}
 	for _, id := range []string{"failed-a", "failed-b", "failed-other"} {
 		m.data.Requests["request-"+id] = core.Request{Status: "failed", Error: "model rejected"}
-	}
-	for index := range m.data.Workers {
-		if m.data.Workers[index].OwnerID == "release" {
-			m.data.Workers[index].OwnerID, m.data.Workers[index].OwnerLabel = "mine", "mine"
-		}
 	}
 
 	return m
@@ -71,7 +71,7 @@ func TestCloseAllFailedClosesExactlyTheFailedWorkersOfTheSection(t *testing.T) {
 
 	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
 	m = next.(model)
-	find(t, m, "Close 2 failed workers in mine?")
+	find(t, m, "Close 2 failed workers in Release conversation?")
 
 	service := &sectionCloseService{}
 	m = confirmWithService(t, m, service)
@@ -85,15 +85,18 @@ func TestCloseAllFailedClosesExactlyTheFailedWorkersOfTheSection(t *testing.T) {
 func TestCloseAllFinishedClosesTheFinishedWorkersOfTheTab(t *testing.T) {
 	m := bulkCloseModel(local.GroupFlat)
 	m.selected = 3
+	m.height = 40
 
 	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}, Alt: true})
 	m = next.(model)
-	find(t, m, "Close 1 finished worker in better-orchestrator?")
+	find(t, m, "Close 2 finished workers in better-orchestrator?")
+	find(t, m, "! Unread reply")
 
 	service := &sectionCloseService{}
 	confirmWithService(t, m, service)
-	if !slices.Equal(service.closed, []string{"finished"}) {
-		t.Fatalf("close requests = %v, want [finished]", service.closed)
+	slices.Sort(service.closed)
+	if !slices.Equal(service.closed, []string{"finished", "unread"}) {
+		t.Fatalf("close requests = %v, want [finished unread]", service.closed)
 	}
 }
 
@@ -108,4 +111,67 @@ func TestCloseAllFailedWithoutFailedWorkersOpensNoDialog(t *testing.T) {
 		t.Fatal("a dialog opened without a failed worker")
 	}
 	find(t, m, "No failed workers to close")
+}
+
+func TestBulkCloseSkipsAWorkerThatGotWorkAfterTheSnapshot(t *testing.T) {
+	m := bulkCloseModel(local.GroupByConversation)
+	m.selected = 0
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
+	m = next.(model)
+	find(t, m, "Close 2 failed workers")
+
+	// The dialog has not seen the new request yet: the service refuses.
+	service := &sectionCloseService{busy: map[string]bool{"failed-b": true}}
+	m = confirmWithService(t, m, service)
+	if !slices.Equal(service.closed, []string{"failed-a"}) {
+		t.Fatalf("close requests = %v, want only the idle worker", service.closed)
+	}
+	find(t, m, "Workers closed: 1")
+	find(t, m, "1 skipped, no longer idle")
+}
+
+func TestBulkCloseInTheInboxIgnoresTheSelectionOfTheHiddenList(t *testing.T) {
+	m := bulkCloseModel(local.GroupByConversation)
+	m.selected = 0
+	m = shortcut(m, tea.KeyCtrlG)
+	if m.focusedSection == nil {
+		t.Fatal("the section header is not selected")
+	}
+	m.inboxOpen = true
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
+	m = next.(model)
+	find(t, m, "Close 3 failed workers in better-orchestrator?")
+}
+
+func TestFooterKeepsChangesAndMainWhenCloseIsOffered(t *testing.T) {
+	m := bulkCloseModel(local.GroupFlat)
+	m.data.Workers[0].Worktree = &core.Worktree{Path: "/tmp/tree", Branch: "worker/a"}
+	m.selected = 0
+	if keys := footerKeys(m); keys > footerKeyLimit {
+		t.Fatalf("footer shows %d keys", keys)
+	}
+	for _, want := range []string{"F10 changes", "retry"} {
+		if !strings.Contains(footerText(m), want) {
+			t.Errorf("main footer lacks %q: %s", want, footerText(m))
+		}
+	}
+
+	// Without attention anywhere, close takes the free slot after changes.
+	m.sessions = m.sessions[:1]
+	for id, request := range m.data.Requests {
+		request.ResultRead = true
+		m.data.Requests[id] = request
+	}
+	if !strings.Contains(footerText(m), "F1 close") || !strings.Contains(footerText(m), "F10 changes") {
+		t.Errorf("main footer lacks close or changes: %s", footerText(m))
+	}
+
+	m.inboxOpen = true
+	for _, want := range []string{"Ctrl+L main", "Ctrl+F"} {
+		if !strings.Contains(footerText(m), want) {
+			t.Errorf("Inbox footer lacks %q: %s", want, footerText(m))
+		}
+	}
 }

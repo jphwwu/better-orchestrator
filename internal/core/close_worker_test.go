@@ -168,3 +168,25 @@ func TestCloseSessionWorkerNeedsNoOwnerButAnIdleWorker(t *testing.T) {
 		t.Fatalf("archive names %q as the closer", archive.Worker.ClosedBy)
 	}
 }
+
+func TestCloseIdleWorkerSkipsABusyWorkerThatTheUserMayStillClose(t *testing.T) {
+	dir := t.TempDir()
+	request := Request{Receipt: Receipt{WorkerID: "worker", RequestID: "request_saved"}, Status: completed, Reply: "Saved reply"}
+	writeArchiveFixture(t, filepath.Join(dir, "request_saved.json"), historyRecord{Worker: Worker{ID: "worker", Role: readOnly}, Request: request})
+	service := restartService(t, dir)
+	run := service.workers[0]
+
+	run.queue = []*requestRun{{}}
+	err := service.CloseIdleWorker(t.Context(), "worker")
+	if !errors.Is(err, ErrWorkerCloseRefused) || !strings.Contains(err.Error(), "queued request") || run.worker.Closed {
+		t.Fatalf("idle close of a busy worker returned %v, closed %t", err, run.worker.Closed)
+	}
+
+	run.queue = nil
+	if err := service.CloseIdleWorker(t.Context(), "worker"); err != nil {
+		t.Fatal(err)
+	}
+	if archive := onlyArchivedConversation(t, dir); archive.Worker.ClosedBy != User {
+		t.Fatalf("archive names %q as the closer", archive.Worker.ClosedBy)
+	}
+}

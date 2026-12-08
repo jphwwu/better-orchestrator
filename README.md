@@ -57,6 +57,8 @@ claude mcp add --scope user better-orchestrator -- "$BO_BIN" mcp --shared
 codex mcp add better-orchestrator -- "$BO_BIN" mcp --shared
 ```
 
+Then check the setup with `better-orchestrator doctor`, and restart the client: a running session does not pick up new MCP tools. `doctor` prints one line per check (the binary, the shared service, the MCP registrations of Claude Code and Codex, the installed runtimes) and, for a problem, the command that fixes it. It only reads; it changes nothing. See the [reference](docs/reference.md#check-the-setup-with-doctor).
+
 For a private service per conversation, see the [private session setup](docs/reference.md#give-each-conversation-its-own-workers).
 
 ### Open the TUI
@@ -113,13 +115,41 @@ Remove the installed binary with `rm "$BO_BIN"` after setting `BO_BIN` to its ab
 
 Press Ctrl+C in the terminal running `serve`. If it started in the background, read the PID from `~/.better-orchestrator/service.pid` (or from `service.pid` in your custom state directory). Use `ps -p PID -o command=` to confirm that the PID belongs to your Better Orchestrator service before running `kill PID`.
 
+### Save a review profile
+
+A profile saves the settings you repeat. This one starts a writing Codex worker and reviews each request with a panel of two OpenCode models. Replace the model names with ones your OpenCode configuration offers:
+
+```sh
+better-orchestrator profile save panel-review --runtime codex --role writing \
+  --reviewer opencode,model=PROVIDER/MODEL_A,focus=correctness \
+  --reviewer opencode,model=PROVIDER/MODEL_B,focus=tests
+```
+
+A coordinating agent saves the same profile with `save_worker_profile`:
+
+```json
+{
+  "name": "panel-review",
+  "runtime": "codex",
+  "role": "writing",
+  "reviewer": {
+    "reviewers": [
+      {"runtime": "opencode", "model": "PROVIDER/MODEL_A", "focus": "correctness"},
+      {"runtime": "opencode", "model": "PROVIDER/MODEL_B", "focus": "tests"}
+    ]
+  }
+}
+```
+
+Use it with `start --profile panel-review`, and preview it with `start --preview --profile panel-review`. See [worker profiles](docs/worker-profiles.md).
+
 ## Workers, conversations and the archive
 
 **Shared or private.** The registrations above end in `mcp --shared`, so every conversation that uses them talks to one shared service. Each worker remembers the conversation that started it. In the shared service, `list_workers` and `better-orchestrator list` show only your conversation's workers; pass `all: true` or `list --all` to see everyone's. For a private session, register the executable with `mcp` alone, for example `claude mcp add better-orchestrator -- "$BO_BIN" mcp`. Its process hosts its own workers, and no other conversation or the CLI can reach them. `session_info` tells which one a conversation has.
 
 **Grouping.** The TUI shows the workers of all conversations. Press **F2** to group them by conversation, run or state, or to show a flat list.
 
-**Closing.** **F1** closes the selected worker, including a failed one. **Ctrl+X** closes all failed workers and **Alt+X** all finished workers of the selected section, or of the whole tab when the list is flat, after a confirmation that names the count.
+**Closing.** **F1** closes the selected worker, including a failed one. **Ctrl+X** (`⌃X` on a Mac) closes all failed workers and **Alt+X** (`⌥X`; the terminal must send Option as Meta) all finished workers of the selected section, or of the whole tab when the list is flat, after a confirmation that names the count. A worker that got new work after you opened the confirmation stays open.
 
 **Archive.** A closed worker leaves the list but keeps its conversation. Press **Ctrl+Y** (or **F11**) to read it.
 

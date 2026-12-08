@@ -3,7 +3,9 @@ package mcptools
 import (
 	"context"
 	"encoding/json"
+	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -95,6 +97,32 @@ func TestMCPWorkerProfileTools(t *testing.T) {
 		if options.VerifyFindings == nil || !*options.VerifyFindings || options.Verifier == nil || *options.Verifier != (core.VerifierSpec{Runtime: core.RuntimeCodex, Model: "judge", Effort: "high"}) {
 			t.Fatalf("missing MCP verification settings: %+v", options)
 		}
+	}
+	repo := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Initial", "--allow-empty"}} {
+		if output, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	head, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	basePreview := callProfileTool[core.WorkerStartPreview](t, session, "preview_worker_start", map[string]any{"role": "writing", "repository": repo, "base": "HEAD"})
+	if basePreview.BaseRef != "HEAD" || basePreview.BaseCommit != strings.TrimSpace(string(head)) {
+		t.Fatalf("base preview = %+v, want commit %s", basePreview, head)
+	}
+	_ = callProfileTool[core.Receipt](t, session, "start_worker", map[string]any{"repository": repo, "task": "Implement.", "role": "writing", "base": "origin/main"})
+	if coordinator.started.Base != "origin/main" {
+		t.Fatalf("start_worker base = %q", coordinator.started.Base)
+	}
+	diffPreview := callProfileTool[core.WorkerStartPreview](t, session, "preview_worker_start", map[string]any{"repository": repo, "diff_base": "HEAD"})
+	if diff := diffPreview.DiffBase; diff == nil || diff.Ref != "HEAD" || diff.BaseCommit != strings.TrimSpace(string(head)) || diff.HeadCommit != diff.BaseCommit {
+		t.Fatalf("diff_base preview = %+v, want commit %s", diffPreview.DiffBase, head)
+	}
+	_ = callProfileTool[core.Receipt](t, session, "start_worker", map[string]any{"repository": repo, "task": "Review.", "diff_base": "origin/main"})
+	if coordinator.started.DiffBase != "origin/main" || coordinator.started.Base != "" {
+		t.Fatalf("start_worker diff_base = %q, base = %q", coordinator.started.DiffBase, coordinator.started.Base)
 	}
 	_ = callProfileTool[core.Receipt](t, session, "submit_request", map[string]any{"worker_id": "writer", "task": "Implement.", "profile": profile.Name})
 	_ = callProfileTool[core.Receipt](t, session, "review_request", map[string]any{"request_id": "writer-request", "profile": profile.Name})
