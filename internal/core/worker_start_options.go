@@ -28,8 +28,44 @@ type WorkerStartPreview struct {
 	Kind         string  `json:"kind,omitempty"`
 	AskApprovals bool    `json:"ask_approvals"`
 	codex.ModelSettings
+	// ModelCheck is "at start" for an OpenCode worker with a model or effort:
+	// the preview opens no runtime, so OpenCode checks them when the worker
+	// starts. Settings the preview checked carry no such note.
+	ModelCheck string `json:"model_check,omitempty"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
+	// ReviewerModelChecks lists the OpenCode reviewers and the verifier with a
+	// model or effort whose settings OpenCode checks only at start.
+	ReviewerModelChecks []ReviewerModelCheck `json:"reviewer_model_checks,omitempty"`
+}
+
+// ModelCheckAtStart is the note of a setting the preview could not check.
+const ModelCheckAtStart = "at start"
+
+// ReviewerModelCheck names a reviewer or verifier setting that is checked at
+// start: "reviewer" for the single reviewer, "reviewers[i]" for a panel member
+// and "verifier".
+type ReviewerModelCheck struct {
+	Setting    string `json:"setting"`
+	ModelCheck string `json:"model_check"`
+}
+
+func (options ReviewerOptions) modelChecksAtStart() []ReviewerModelCheck {
+	var checks []ReviewerModelCheck
+	for i, reviewer := range options.panel() {
+		if !reviewer.needsModelLookup() {
+			continue
+		}
+		setting := "reviewer"
+		if options.Reviewers != nil {
+			setting = fmt.Sprintf("reviewers[%d]", i)
+		}
+		checks = append(checks, ReviewerModelCheck{Setting: setting, ModelCheck: ModelCheckAtStart})
+	}
+	if options.Verifier != nil && options.Verifier.reviewerSpec().needsModelLookup() {
+		checks = append(checks, ReviewerModelCheck{Setting: "verifier", ModelCheck: ModelCheckAtStart})
+	}
+	return checks
 }
 
 func (input StartInput) Options() WorkerStartOptions {
@@ -102,10 +138,17 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 		return WorkerStartPreview{}, err
 	}
 
-	return WorkerStartPreview{
+	preview := WorkerStartPreview{
 		Reviewer: options.Reviewer, Profile: options.Profile, Runtime: runtime, Role: role, Kind: workerLabel(options.Kind), ModelSettings: settings,
 		AskApprovals: role == writing && options.AskApprovals,
-	}, nil
+	}
+	if (ReviewerSpec{Runtime: runtime, Model: settings.Model, Effort: settings.Effort}).needsModelLookup() {
+		preview.ModelCheck = ModelCheckAtStart
+	}
+	if options.Reviewer.requested() {
+		preview.ReviewerModelChecks = options.Reviewer.modelChecksAtStart()
+	}
+	return preview, nil
 }
 
 func startModelSettings(runtime Runtime, model string, effort *string) (codex.ModelSettings, error) {
