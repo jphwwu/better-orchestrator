@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -43,8 +44,8 @@ func TestCoordinatorResultSerializesCurrentFindingsOnceByDefault(t *testing.T) {
 	}
 }
 
-func TestCoordinatorResultShortensOversizedErrorBeforeDroppingReviewHistory(t *testing.T) {
-	message := "Worker startup failed.\n" + strings.Repeat("<&\x00é😀", 5_000)
+func TestCoordinatorResultKeepsBothEndsOfAnOversizedErrorAndPreservesReviewHistory(t *testing.T) {
+	message := "Worker startup failed.\n" + strings.Repeat("<&\x00é😀", 5_000) + "\nExit code 1."
 	status := RequestStatus{Request: Request{
 		Status:        failed,
 		Error:         message,
@@ -55,9 +56,15 @@ func TestCoordinatorResultShortensOversizedErrorBeforeDroppingReviewHistory(t *t
 	if !compact.DetailsOmitted || compact.metadataSize() >= 20_000 {
 		t.Fatalf("compact metadata is %d bytes, details_omitted = %t", compact.metadataSize(), compact.DetailsOmitted)
 	}
-	if !strings.HasPrefix(compact.Error, "Worker startup failed.") ||
-		!strings.HasPrefix(message, compact.Error) || !utf8.ValidString(compact.Error) {
-		t.Fatal("compact error lost the beginning of the original diagnostic")
+	start, rest, marked := strings.Cut(compact.Error, "\n[... ")
+	count, end, closed := strings.Cut(rest, " characters omitted ...]\n")
+	if !marked || !closed || !strings.HasPrefix(start, "Worker startup failed.") || !strings.HasPrefix(message, start) ||
+		!strings.HasSuffix(end, "Exit code 1.") || !strings.HasSuffix(message, end) || !utf8.ValidString(compact.Error) {
+		t.Fatal("compact error lost an end of the original diagnostic or its omission marker")
+	}
+	omitted := utf8.RuneCountInString(message) - utf8.RuneCountInString(start) - utf8.RuneCountInString(end)
+	if want := fmt.Sprint(omitted); count != want {
+		t.Fatalf("omission marker reports %q characters, want %s", count, want)
 	}
 	if len(compact.ReviewHistory) != 1 || compact.ReviewHistory[0] != (reviewRoundSummary{0, "findings", 1}) {
 		t.Fatalf("compact review history = %+v", compact.ReviewHistory)

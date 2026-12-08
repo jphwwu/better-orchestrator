@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sort"
 	"time"
@@ -171,7 +172,7 @@ func (r *CoordinatorRequest) shortenDiagnostics(budget int) {
 		name  string
 		value *string
 	}
-	fields := []diagnostic{{"error", &r.Error}}
+	var fields []diagnostic
 	if r.Review != nil {
 		r.Review = r.Review.snapshot()
 		fields = append(fields, diagnostic{"capture_error", &r.Review.CaptureError}, diagnostic{"reason", &r.Review.Reason})
@@ -189,7 +190,16 @@ func (r *CoordinatorRequest) shortenDiagnostics(budget int) {
 		*field.value = ""
 	}
 
+	requestError := r.Error
+	r.Error = ""
 	remaining := budget - 1 - r.metadataSize()
+	const errorOverhead = len(`,"error":`)
+	errorText, size := diagnosticExcerpt(requestError, remaining-errorOverhead)
+	if errorText != "" {
+		r.Error = errorText
+		remaining -= size + errorOverhead
+	}
+
 	for i, field := range fields {
 		overhead := len(field.name) + len(`,"":`)
 		message, size := diagnosticPrefix(messages[i], remaining-overhead)
@@ -198,6 +208,36 @@ func (r *CoordinatorRequest) shortenDiagnostics(budget int) {
 			remaining -= size + overhead
 		}
 	}
+}
+
+func diagnosticExcerpt(message string, available int) (string, int) {
+	if message == "" || available <= len(`""`) {
+		return "", 0
+	}
+
+	encoded, _ := json.Marshal(message)
+	if len(encoded) <= available {
+		return message, len(encoded)
+	}
+
+	characters := []rune(message)
+	excerpt := func(kept int) string {
+		start := (kept + 1) / 2
+		end := len(characters) - kept/2
+		marker := fmt.Sprintf("\n[... %d characters omitted ...]\n", len(characters)-kept)
+		return string(characters[:start]) + marker + string(characters[end:])
+	}
+	firstTooLong := sort.Search(len(characters), func(kept int) bool {
+		encoded, _ := json.Marshal(excerpt(kept))
+		return len(encoded) > available
+	})
+	if firstTooLong <= 2 {
+		return "", 0
+	}
+
+	result := excerpt(firstTooLong - 1)
+	encoded, _ = json.Marshal(result)
+	return result, len(encoded)
 }
 
 func diagnosticPrefix(message string, available int) (string, int) {

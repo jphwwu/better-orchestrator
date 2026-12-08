@@ -214,3 +214,40 @@ func TestDeliveryWaitReturnsCallerErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitAnyReturnsStoredRoleAndApprovalSettingsForFailedStarts(t *testing.T) {
+	t.Setenv(autostartEnv, "1")
+	state := t.TempDir()
+	record := `{"worker":{"id":"worker_failed","role":"writing","ask_approvals":true,"runtime":"opencode",
+		"profile":"writer","model":"provider/model","effort":"high","startup_failed":true,"worktree_removed":true},
+		"request":{"worker_id":"worker_failed","request_id":"request_failed","status":"failed","error":"Runtime failed to start."},
+		"worker_owner":"conversation","delivered":false}`
+	if err := os.WriteFile(filepath.Join(state, "request_failed.json"), []byte(record), 0600); err != nil {
+		t.Fatal(err)
+	}
+	service, err := core.NewService(t.Context(), state, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := serverFor(service, coordinator).Handler
+	client := clientForDirectory(state, coordinator)
+	client.workerOwner.OwnerID = "conversation"
+	client.http.Transport = autostartProbe(func(request *http.Request) (*http.Response, error) {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response.Result(), nil
+	})
+
+	results, err := client.WaitAny(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].RequestID != "request_failed" {
+		t.Fatalf("delivery = %+v", results)
+	}
+	got := results[0]
+	if got.Role != "writing" || !got.AskApprovals || got.Runtime != core.RuntimeOpenCode ||
+		got.Profile != "writer" || got.Model != "provider/model" || got.Effort != "high" || !got.WorktreeRemoved {
+		t.Fatalf("failed-start worker settings = %+v", got.RequestWorkerStatus)
+	}
+}
