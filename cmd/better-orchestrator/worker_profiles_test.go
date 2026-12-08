@@ -75,6 +75,17 @@ func TestCLIBaseOption(t *testing.T) {
 	}
 }
 
+func TestCLIDiffBaseOption(t *testing.T) {
+	starter := &profileTestStarter{}
+	args := []string{"--repo", t.TempDir(), "--task", "Review", "--diff-base", "origin/main"}
+	if err := runStart(t.Context(), starter, args); err != nil || starter.start.DiffBase != "origin/main" || starter.start.Base != "" {
+		t.Fatalf("start diff base = %q, base = %q, %v", starter.start.DiffBase, starter.start.Base, err)
+	}
+	if err := runStart(t.Context(), starter, append(args, "--preview")); err != nil || starter.preview.DiffBase != "origin/main" || starter.preview.Repository != args[1] {
+		t.Fatalf("preview options = %+v, %v", starter.preview, err)
+	}
+}
+
 func TestCLICorrectionRoundsRequirePositiveInteger(t *testing.T) {
 	for _, limit := range []string{"0", "-1", "1.5", "unlimited"} {
 		if err := runStart(t.Context(), &profileTestStarter{}, []string{"--correction-rounds", limit}); err == nil {

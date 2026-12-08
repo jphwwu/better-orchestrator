@@ -190,7 +190,7 @@ func (s *Session) createSession(ctx context.Context, policy WorkerPolicy, record
 		SessionID string `json:"sessionId"`
 		sessionConfig
 	}
-	if err := s.call(create, "session/new", object{"cwd": policy.Checkout, "mcpServers": []any{}}, &created, nil); err != nil {
+	if err := s.call(create, "session/new", policy.newSessionParams(), &created, nil); err != nil {
 		return sessionConfig{}, err
 	}
 	if created.SessionID == "" {
@@ -242,7 +242,8 @@ func (s *Session) resumeSession(ctx context.Context, policy WorkerPolicy, id str
 	}
 
 	var resumed sessionConfig
-	params := object{"sessionId": id, "cwd": policy.Checkout, "mcpServers": []any{}}
+	params := policy.newSessionParams()
+	params["sessionId"] = id
 	if err := s.call(ctx, "session/resume", params, &resumed, nil); err != nil {
 		if ctx.Err() != nil {
 			return sessionConfig{}, false, fmt.Errorf("start OpenCode ACP: %w", ctx.Err())

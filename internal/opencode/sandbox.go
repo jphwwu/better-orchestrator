@@ -21,10 +21,13 @@ const writingAgent = "better-orchestrator-writing"
 const readOnlyAgent = "better-orchestrator-read-only"
 
 type WorkerPolicy struct {
-	Checkout       string
-	SourceCheckout string
-	CommonGitDir   string
-	AskApprovals   bool
+	Checkout string
+	// ReadDirectories are directories outside the checkout a read-only worker
+	// may read, such as the diff snapshot of a worker started with diff_base.
+	ReadDirectories []string
+	SourceCheckout  string
+	CommonGitDir    string
+	AskApprovals    bool
 	// InstructionsCommit is the commit a writing worker's checkout was
 	// created from. Its AGENTS.md is the repository's, unlike the file in
 	// the checkout, which the worker itself may have edited.
@@ -296,7 +299,13 @@ func applyWorkerConfig(policy WorkerPolicy, config map[string]json.RawMessage) m
 		{"mcp.use", "*", "deny"},
 		{"skill.use", "*", "deny"},
 		{"websearch.use", "*", "deny"},
-		{"tool.use", "external_directory:*", "deny"},
+	}
+	// A policy denial cannot be overridden by a grant, so a worker that may
+	// read an additional directory drops the blanket denial. The permission
+	// rules above still deny external_directory for every directory that is
+	// not the checkout or an additional directory.
+	if len(policy.ReadDirectories) == 0 {
+		policies = append(policies, restriction{"tool.use", "external_directory:*", "deny"})
 	}
 
 	agent := readOnlyAgent
@@ -422,4 +431,18 @@ func verifyVersion(ctx context.Context, process *exec.Cmd) error {
 	}
 
 	return nil
+}
+
+// newSessionParams are the ACP parameters that open or resume a session on the
+// worker's checkout. The additional directories are the only places outside
+// the checkout OpenCode's tools may read. The operating system profile already
+// lets the process read; what blocks the tools is OpenCode's own
+// external_directory check, which needs both this grant and the policy change
+// in applyWorkerConfig.
+func (p WorkerPolicy) newSessionParams() object {
+	params := object{"cwd": p.Checkout, "mcpServers": []any{}}
+	if len(p.ReadDirectories) != 0 {
+		params["additionalDirectories"] = p.ReadDirectories
+	}
+	return params
 }

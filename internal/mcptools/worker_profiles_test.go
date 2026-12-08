@@ -116,6 +116,14 @@ func TestMCPWorkerProfileTools(t *testing.T) {
 	if coordinator.started.Base != "origin/main" {
 		t.Fatalf("start_worker base = %q", coordinator.started.Base)
 	}
+	diffPreview := callProfileTool[core.WorkerStartPreview](t, session, "preview_worker_start", map[string]any{"repository": repo, "diff_base": "HEAD"})
+	if diff := diffPreview.DiffBase; diff == nil || diff.Ref != "HEAD" || diff.BaseCommit != strings.TrimSpace(string(head)) || diff.HeadCommit != diff.BaseCommit {
+		t.Fatalf("diff_base preview = %+v, want commit %s", diffPreview.DiffBase, head)
+	}
+	_ = callProfileTool[core.Receipt](t, session, "start_worker", map[string]any{"repository": repo, "task": "Review.", "diff_base": "origin/main"})
+	if coordinator.started.DiffBase != "origin/main" || coordinator.started.Base != "" {
+		t.Fatalf("start_worker diff_base = %q, base = %q", coordinator.started.DiffBase, coordinator.started.Base)
+	}
 	_ = callProfileTool[core.Receipt](t, session, "submit_request", map[string]any{"worker_id": "writer", "task": "Implement.", "profile": profile.Name})
 	_ = callProfileTool[core.Receipt](t, session, "review_request", map[string]any{"request_id": "writer-request", "profile": profile.Name})
 	if coordinator.submitted.Profile != profile.Name || coordinator.review.Profile != profile.Name {

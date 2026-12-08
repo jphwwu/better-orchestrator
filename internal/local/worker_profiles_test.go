@@ -1,6 +1,7 @@
 package local
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -59,6 +60,53 @@ func TestSharedWorkerProfileClient(t *testing.T) {
 	if err != nil || len(profiles.Profiles) != 0 {
 		t.Fatalf("list after removal = %+v, %v", profiles, err)
 	}
+}
+
+// A service build that does not know a start option must reject it. The
+// handlers decode with DisallowUnknownFields, so an older service answers
+// diff_base with an unknown field error instead of starting a worker without
+// its snapshot; the client sends the option under that name.
+func TestServiceRejectsStartFieldsItDoesNotKnow(t *testing.T) {
+	service, err := core.NewService(t.Context(), t.TempDir(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := serverFor(service, coordinator).Handler
+
+	for _, path := range []string{"/workers", "/worker-start-preview"} {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"repository":"/repo","task":"Review","a_future_option":"x"}`))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "unknown field") {
+			t.Errorf("POST %s with an unknown field = %d, %s", path, response.Code, response.Body)
+		}
+	}
+}
+
+func TestClientSendsDiffBaseUnderItsOwnName(t *testing.T) {
+	var bodies []string
+	client := &Client{actor: coordinator, http: &http.Client{Transport: recordingTransport(func(request *http.Request) {
+		body, _ := io.ReadAll(request.Body)
+		bodies = append(bodies, string(body))
+	})}}
+
+	_, _ = client.Start(t.Context(), core.StartInput{Repository: "/repo", Task: "Review", DiffBase: "origin/main"})
+	_, _ = client.PreviewWorkerStart(t.Context(), core.WorkerStartOptions{Repository: "/repo", DiffBase: "origin/main"})
+	if len(bodies) != 2 {
+		t.Fatalf("requests = %d, want 2", len(bodies))
+	}
+	for _, body := range bodies {
+		if !strings.Contains(body, `"diff_base":"origin/main"`) || strings.Contains(body, `"base":`) {
+			t.Errorf("request body = %s, want diff_base and no base", body)
+		}
+	}
+}
+
+type recordingTransport func(*http.Request)
+
+func (record recordingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	record(request)
+	return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader(`{"error":"recorded"}`)), Header: http.Header{}, Request: request}, nil
 }
 
 type profileTestTransport struct{ http.Handler }

@@ -21,6 +21,7 @@ type submission struct {
 	Runtime      Runtime `json:"runtime,omitempty"`
 	AskApprovals bool    `json:"ask_approvals,omitempty"`
 	Base         string  `json:"base,omitempty"`
+	DiffBase     string  `json:"diff_base,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 

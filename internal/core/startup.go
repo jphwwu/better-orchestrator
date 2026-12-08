@@ -51,6 +51,7 @@ func (s *Service) startWorker(run *workerRun, admitted Worker, request *requestR
 		provisioned.Worktree, provisioned.WorktreeRemoved = leftover.Worktree, leftover.WorktreeRemoved
 	}
 
+	s.removeDiffSnapshot(admitted)
 	sourceUse.Close()
 	s.releaseSourceCheckout(admitted.Repository)
 
@@ -74,6 +75,13 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 			return provisioned, nil, worker.OpenInfo{}, fmt.Errorf("resolve review snapshot: %w", err)
 		}
 		checkout, provisioned.Repository = resolved, resolved
+	}
+	if provisioned.DiffBase != nil && snapshot == nil {
+		diff, err := s.writeDiffSnapshot(ctx, provisioned, checkout)
+		if err != nil {
+			return provisioned, nil, worker.OpenInfo{}, fmt.Errorf("prepare diff snapshot: %w", err)
+		}
+		provisioned.DiffBase = diff
 	}
 	if provisioned.Role == writing {
 		tree, err := s.createWorktree(context.WithoutCancel(ctx), checkout, provisioned.ID, run.base)
@@ -127,6 +135,7 @@ func (s *Service) activateStart(ctx context.Context, run *workerRun, provisioned
 
 	started := run.worker
 	started.Worktree = provisioned.Worktree
+	started.DiffBase = provisioned.DiffBase
 	started.Provider, started.EffectiveModel = info.Provider, info.Model
 	started.NativeSessionID = info.SessionID
 	started.StartupPending = false

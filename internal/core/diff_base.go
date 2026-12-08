@@ -1,0 +1,212 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// DiffBase records what a read-only worker started with diff_base reviews:
+// the checkout's changes since BaseCommit. Ref is the caller's spelling of the
+// base. MergeBase is the common ancestor of BaseCommit and HeadCommit, the
+// point the committed patch starts from, like a pull request's diff. Snapshot
+// is the directory holding the patches, the commit log and the manifest, and
+// Incomplete says why the capture does not show the whole change.
+type DiffBase struct {
+	Ref        string `json:"ref"`
+	BaseCommit string `json:"base_commit"`
+	MergeBase  string `json:"merge_base"`
+	HeadCommit string `json:"head_commit"`
+	Snapshot   string `json:"snapshot,omitempty"`
+	Incomplete string `json:"incomplete,omitempty"`
+}
+
+func (d *DiffBase) clone() *DiffBase {
+	if d == nil {
+		return nil
+	}
+	clone := *d
+	return &clone
+}
+
+// resolveDiffBase resolves the ref and the checkout's HEAD to commits once, so
+// the snapshot, the task and the recorded result name the same two. It does
+// not fetch, so a remote-tracking ref is as current as the last fetch.
+func resolveDiffBase(ctx context.Context, repository, ref string) (*DiffBase, error) {
+	if strings.HasPrefix(ref, "-") {
+		return nil, fmt.Errorf("diff_base %q is not a Git ref", ref)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	commit, err := gitOutput(ctx, repository, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	if err != nil {
+		return nil, fmt.Errorf("diff_base %q does not resolve to a commit in %s; fetch first if it is a remote ref", ref, repository)
+	}
+	head, err := gitOutput(ctx, repository, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		return nil, fmt.Errorf("diff_base needs a committed HEAD in %s", repository)
+	}
+	mergeBase, err := gitOutput(ctx, repository, "merge-base", commit, head)
+	if err != nil {
+		return nil, fmt.Errorf("diff_base %q and HEAD of %s have no common ancestor", ref, repository)
+	}
+
+	return &DiffBase{Ref: ref, BaseCommit: commit, MergeBase: mergeBase, HeadCommit: head}, nil
+}
+
+func resolvePreviewDiffBase(preview *WorkerStartPreview, options WorkerStartOptions) error {
+	if strings.TrimSpace(options.Repository) == "" {
+		return errors.New("repository is required to resolve diff_base")
+	}
+	repository, err := filepath.Abs(options.Repository)
+	if err != nil {
+		return err
+	}
+
+	diff, err := resolveDiffBase(context.Background(), repository, options.DiffBase)
+	if err != nil {
+		return err
+	}
+	preview.DiffBase = diff
+
+	return nil
+}
+
+// captureDiffSnapshot captures the same snapshot as a built-in review of the
+// checkout, against the merge base: committed, staged and unstaged patches,
+// untracked source files and the changed binary files listed by path, size and
+// type, within the review's size budget. It adds the log of the commits from
+// the base to HEAD. A capture that cannot show the whole change says so in
+// Incomplete.
+func captureDiffSnapshot(ctx context.Context, checkout string, diff DiffBase) *reviewSnapshot {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	capture := newReviewCapture()
+	revision := checkoutRevision(ctx, checkout)
+	changes := WorktreeChanges{BaseCommit: diff.MergeBase}
+	var commitLog string
+	switch {
+	case revision.Head != "" && revision.Head != diff.HeadCommit:
+		changes.Unavailable = "HEAD of the checkout moved from " + diff.HeadCommit + " to " + revision.Head + " after the start resolved it."
+	default:
+		tree := &Worktree{Path: checkout, BaseCommit: diff.MergeBase}
+		// The log comes first so that a change over the budget still has it.
+		var err error
+		commitLog, err = capture.commitLog(ctx, checkout, diff)
+		if err == nil {
+			err = changes.inspect(ctx, tree, inspectionOptions{review: capture, head: diff.HeadCommit})
+		}
+		if err != nil {
+			changes.Unavailable = fmt.Sprintf("Worktree changes unavailable: %s", err)
+		}
+	}
+	// The snapshot has no live checkout paths.
+	changes.Path = ""
+	changes.Revision = revision
+
+	source := snapshotSource{checkout: checkout, current: func() RequestRevision { return checkoutRevision(ctx, checkout) }}
+	snapshot := finishSnapshot(ctx, capture, changes, revision, source, ReviewerOptions{})
+	snapshot.Diff, snapshot.CommitLog = diff.clone(), commitLog
+
+	return snapshot
+}
+
+// commitLogBudgetBytes is the most of the review budget the commit log takes,
+// so a long history leaves room for the patches.
+const commitLogBudgetBytes = 1 << 20
+
+// commitLog reads the log of the commits after the base up to HEAD into the
+// review budget. A log the budget cuts short leaves the capture incomplete.
+func (capture *reviewCapture) commitLog(ctx context.Context, checkout string, diff DiffBase) (string, error) {
+	env, err := reviewGitEnvironment(ctx, checkout)
+	if err != nil {
+		return "", err
+	}
+
+	out := capture.patch()
+	out.limit = min(out.limit, commitLogBudgetBytes)
+	command := reviewGitCommand(ctx, checkout, env, "log", "--no-color", "--no-decorate", "--no-show-signature",
+		"--format=medium", diff.BaseCommit+".."+diff.HeadCommit, "--")
+	var stderr strings.Builder
+	command.Stdout, command.Stderr = out, &stderr
+	if err := command.Run(); err != nil {
+		return "", fmt.Errorf("read Git log: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+
+	capture.bytes += out.size
+	if out.truncated() {
+		capture.incomplete(fmt.Errorf("The commit log is truncated at %d bytes.", out.limit))
+	}
+
+	return out.text.String(), nil
+}
+
+// diffPreamble tells a worker where its snapshot is and what it compares. The
+// task follows it.
+func (d *DiffBase) preamble() string {
+	if d == nil || d.Snapshot == "" {
+		return ""
+	}
+
+	var text strings.Builder
+	fmt.Fprintf(&text, "This checkout is read-only and you cannot run Git. Better Orchestrator captured what changed in it as files in %s. "+
+		"They compare %s (%s) with HEAD (%s) of the checkout, from their merge base %s:\n",
+		d.Snapshot, d.Ref, d.BaseCommit, d.HeadCommit, d.MergeBase)
+	text.WriteString("- committed.patch: the commits since the merge base.\n")
+	text.WriteString("- staged.patch and unstaged.patch: the checkout's uncommitted changes.\n")
+	text.WriteString("- commits.txt: the log of the commits after " + d.BaseCommit + " up to HEAD.\n")
+	text.WriteString("- changes.json: the changed files and the copies of untracked files (snapshot_file). " +
+		"Changed binary files appear there by path, size and type; their contents are unavailable.\n")
+	if d.Incomplete != "" {
+		text.WriteString("The capture is incomplete: " + d.Incomplete + " Say so wherever it limits your answer.\n")
+	}
+
+	return text.String() + "\n"
+}
+
+// writeDiffSnapshot captures the diff of a read-only worker's checkout and
+// writes it into the worker's snapshot directory. It returns the worker's
+// DiffBase with the directory, resolved as the runtimes see it, and what the
+// capture left incomplete.
+func (s *Service) writeDiffSnapshot(ctx context.Context, w Worker, checkout string) (*DiffBase, error) {
+	snapshot := captureDiffSnapshot(ctx, checkout, *w.DiffBase)
+	if err := s.writeReviewSnapshot(ctx, w, snapshot); err != nil {
+		return nil, err
+	}
+	// State paths may use a symlink such as /tmp on macOS. Runtimes check the
+	// directories they may read against the canonical path.
+	resolved, err := filepath.EvalSymlinks(s.reviewDirectory(w.ID))
+	if err != nil {
+		return nil, fmt.Errorf("resolve diff snapshot: %w", err)
+	}
+
+	diff := w.DiffBase.clone()
+	diff.Snapshot, diff.Incomplete = resolved, snapshot.Incomplete
+	return diff, nil
+}
+
+// removeDiffSnapshot removes the snapshot directory of a worker started with
+// diff_base, once the worker is closed or its start failed. A service restart
+// keeps it: the restored worker still reads it.
+func (s *Service) removeDiffSnapshot(w Worker) {
+	if w.DiffBase == nil {
+		return
+	}
+	// A failed Mkdir can mean an unrelated directory already existed.
+	// Never remove a path taken from a record without its marker.
+	path := s.reviewDirectory(w.ID)
+	marker, err := os.Lstat(filepath.Join(path, ".owned-by-"+w.ID))
+	if err != nil || !marker.Mode().IsRegular() {
+		return
+	}
+	if err := os.RemoveAll(path); err != nil {
+		log.Printf("remove diff snapshot for %s: %v", w.ID, err)
+	}
+}

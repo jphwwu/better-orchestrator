@@ -22,6 +22,7 @@ type WorkerStartOptions struct {
 	AskApprovals bool    `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals"`
 	Repository   string  `json:"repository,omitempty" jsonschema:"Git repository to resolve base against; required with base"`
 	Base         string  `json:"base,omitempty" jsonschema:"Git ref a writing worker's worktree starts from; the preview shows its commit"`
+	DiffBase     string  `json:"diff_base,omitempty" jsonschema:"Git ref a read-only worker reviews the checkout against; needs repository, and the preview shows the commits it resolves to"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Start without the profile's review"`
@@ -35,6 +36,8 @@ type WorkerStartPreview struct {
 	AskApprovals bool    `json:"ask_approvals"`
 	BaseRef      string  `json:"base_ref,omitempty"`
 	BaseCommit   string  `json:"base_commit,omitempty"`
+	// DiffBase shows the commits a read-only worker's diff snapshot compares.
+	DiffBase *DiffBase `json:"diff_base,omitempty"`
 	codex.ModelSettings
 	// ModelCheck is "at start" for an OpenCode worker with a model or effort:
 	// the preview opens no runtime, so OpenCode checks them when the worker
@@ -79,7 +82,7 @@ func (options ReviewerOptions) modelChecksAtStart() []ReviewerModelCheck {
 func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
-		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, Base: input.Base, Repository: input.Repository,
+		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Repository: input.Repository,
 	}
 }
 
@@ -96,6 +99,9 @@ func (s *Service) PreviewWorkerStart(options WorkerStartOptions) (WorkerStartPre
 	preview, err := resolveWorkerStart(options)
 	if err == nil && options.Base != "" {
 		err = resolvePreviewBase(&preview, options)
+	}
+	if err == nil && options.DiffBase != "" {
+		err = resolvePreviewDiffBase(&preview, options)
 	}
 	if err != nil && options.Profile != "" {
 		return WorkerStartPreview{}, fmt.Errorf("start with worker profile %q: %w; adjust the start options or edit the profile", options.Profile, err)
@@ -158,7 +164,10 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 		return WorkerStartPreview{}, fmt.Errorf("unsupported worker role %q: use read-only or writing", role)
 	}
 	if options.Base != "" && role != writing {
-		return WorkerStartPreview{}, errors.New("base applies only to writing workers")
+		return WorkerStartPreview{}, errors.New("base applies only to writing workers; a read-only worker reviews a change with diff_base")
+	}
+	if options.DiffBase != "" && role != readOnly {
+		return WorkerStartPreview{}, errors.New("diff_base applies only to read-only workers; base chooses where a writing worker's worktree starts")
 	}
 	if err := options.Reviewer.validate(role); err != nil {
 		return WorkerStartPreview{}, err

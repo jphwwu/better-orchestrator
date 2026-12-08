@@ -48,6 +48,7 @@ type StartInput struct {
 	Role         string  `json:"role,omitempty" jsonschema:"Worker role: read-only (default) or writing (dedicated Git worktree)"`
 	AskApprovals bool    `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals (default: false)"`
 	Base         string  `json:"base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a writing worker's worktree starts from instead of the checkout's HEAD; fetch first, the service does not"`
+	DiffBase     string  `json:"diff_base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a read-only worker reviews the checkout against: the service captures the diff to the checkout's HEAD, the uncommitted changes and the commit log as files the worker can read. Not for writing workers, which use base"`
 	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 
 	WorkerOwner WorkerOwner `json:"-"`
@@ -143,6 +144,7 @@ type RequestWorkerStatus struct {
 	codex.ModelSettings
 	Worktree        *Worktree    `json:"worktree,omitempty"`
 	WorktreeRemoved bool         `json:"worktree_removed,omitempty"`
+	DiffBase        *DiffBase    `json:"diff_base,omitempty"`
 	WorkerClosed    bool         `json:"worker_closed,omitempty"`
 	Usage           *WorkerUsage `json:"usage,omitempty"`
 	// CanRetry reports that the request failed and can run again: the worker
@@ -169,10 +171,13 @@ type Worker struct {
 	RequestIDs      []string  `json:"request_ids,omitempty"`
 	Worktree        *Worktree `json:"worktree,omitempty"`
 	WorktreeRemoved bool      `json:"worktree_removed,omitempty"`
-	Closed          bool      `json:"closed,omitempty"`
-	ClosedBy        Sender    `json:"closed_by,omitempty"`
-	CloseReason     string    `json:"close_reason,omitempty"`
-	ReviewOf        string    `json:"review_of,omitempty"`
+	// DiffBase records the commits and snapshot directory of a read-only
+	// worker started with diff_base.
+	DiffBase    *DiffBase `json:"diff_base,omitempty"`
+	Closed      bool      `json:"closed,omitempty"`
+	ClosedBy    Sender    `json:"closed_by,omitempty"`
+	CloseReason string    `json:"close_reason,omitempty"`
+	ReviewOf    string    `json:"review_of,omitempty"`
 	// StartupFailed marks a worker whose runtime never started. Recovery keeps
 	// its single failed request queryable without resurrecting the worker.
 	StartupFailed  bool `json:"startup_failed,omitempty"`
@@ -369,7 +374,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	}
 
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
-		AskApprovals: input.AskApprovals, Base: input.Base, Reviewer: input.Reviewer, NoReview: input.NoReview,
+		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Reviewer: input.Reviewer, NoReview: input.NoReview,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
 	submission.Model = input.Model
 	if input.Effort != nil {
@@ -430,6 +435,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 			Status: queued, StartupPending: true,
 			AskApprovals:   launch.AskApprovals,
 			WorkerIdentity: WorkerIdentity{Name: workerName(input.Name), Kind: launch.Kind, RunLabel: workerLabel(input.RunLabel)},
+			DiffBase:       launch.DiffBase,
 		},
 		wake:        make(chan struct{}, 1),
 		startupDone: make(chan struct{}),
@@ -765,6 +771,7 @@ func (w Worker) snapshot() Worker {
 	w.Runtime = w.Runtime.orDefault()
 	w.RequestIDs = slices.Clone(w.RequestIDs)
 	w.Usage = w.Usage.snapshot()
+	w.DiffBase = w.DiffBase.clone()
 	w.AccountQuota = w.accountQuotaSnapshot(time.Now())
 	if w.Runtime == RuntimeOpenCode && w.BillingMode == "" {
 		w.BillingMode = worker.BillingUnknown
@@ -863,6 +870,7 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 		ModelSettings:   status.ModelSettings,
 		Worktree:        status.Worktree,
 		WorktreeRemoved: status.WorktreeRemoved,
+		DiffBase:        status.DiffBase,
 		WorkerClosed:    status.Closed,
 		Usage:           status.Usage,
 		CanRetry:        worker.retryable(run.request),
@@ -950,6 +958,7 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 		if closed {
 			// A closed worker never resumes, so its stored sessions go now.
 			s.deleteClosedWorkerSessions(run, session)
+			s.removeDiffSnapshot(worker)
 		}
 		if session != nil {
 			if closed {

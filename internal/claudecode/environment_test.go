@@ -25,7 +25,7 @@ func TestLauncherUsesProviderVariablesOnlyFromUserSettings(t *testing.T) {
 	}
 
 	for _, role := range []worker.Role{worker.Writing, worker.ReadOnly} {
-		_, env, err := readSettings(config, string(role), nil)
+		_, env, err := readSettings(config, string(role), nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -71,7 +71,7 @@ func TestBaseOnAReadOnlyWorkerFails(t *testing.T) {
 
 	for _, role := range []string{"", readOnly} {
 		_, err := service.Start(StartInput{Repository: repo, Runtime: RuntimeOpenCode, Role: role, Base: "HEAD", Task: "Read"})
-		if err == nil || err.Error() != "base applies only to writing workers" {
+		if err == nil || !strings.HasPrefix(err.Error(), "base applies only to writing workers") {
 			t.Fatalf("role %q: error = %v", role, err)
 		}
 	}
