@@ -129,8 +129,9 @@ Model settings
   --model NAME       Optional exact Codex model to apply when this request
                      starts. By default, keep the worker's model.
   --effort LEVEL     Optional reasoning effort supported by the selected Codex
-                     model. Keep the current effort when supported, otherwise
-                     use the new model's default.
+                     model. If omitted, keep the current effort when the model
+                     stays the same and still supports it. Switching models
+                     without this option uses the new model's default effort.
   OpenCode and Claude Code accept only the worker's existing model and effort.`,
 		examples: []string{
 			`submit --worker WORKER_ID --task "Rerun the affected tests"`,
@@ -173,7 +174,7 @@ delivery for its owning conversation.`,
 	},
 	"changes": {
 		summary: "Inspect worktree changes and evidence.",
-		usage:   []string{"changes REQUEST_ID [--patch]"},
+		usage:   []string{changesUsage},
 		description: `Inspect changes, test evidence, and reviews for a finished writing request.
 The JSON result identifies committed, staged, unstaged, and untracked paths
 and shows how evidence matches the current worktree.`,

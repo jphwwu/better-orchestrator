@@ -32,11 +32,7 @@ const reviewUsage = "review REQUEST_ID" + reviewerUsage
 
 const waitUsage = "wait REQUEST_ID [--reply] | wait --any"
 
-const (
-	changesPatchFlag = "patch"
-	waitAnyFlag      = "any"
-	waitReplyFlag    = "reply"
-)
+const changesUsage = "changes REQUEST_ID [--patch]"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -169,11 +165,19 @@ func run(ctx context.Context, args []string) error {
 
 		return printJSON(client.Cancel(ctx, args[0]))
 	case "changes":
-		patch := len(args) == 2 && args[1] == "--"+changesPatchFlag
-		if len(args) == 0 || strings.HasPrefix(args[0], "-") || (len(args) != 1 && !patch) {
-			return errors.New("usage: better-orchestrator changes REQUEST_ID [--patch]")
+		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+			return errors.New("usage: better-orchestrator " + changesUsage)
 		}
-		return printJSON(client.InspectRequestChanges(ctx, args[0], patch))
+
+		flags, patch := changesFlags()
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("usage: better-orchestrator " + changesUsage)
+		}
+
+		return printJSON(client.InspectRequestChanges(ctx, args[0], *patch))
 	case "review":
 		var input core.ReviewRequestInput
 		flags := reviewFlags(&input.Reviewer)
@@ -204,9 +208,13 @@ func run(ctx context.Context, args []string) error {
 }
 
 func runWait(ctx context.Context, args []string) error {
-	waitAny := len(args) == 1 && args[0] == "--"+waitAnyFlag
-	replyOnly := len(args) == 2 && args[0] != "--"+waitAnyFlag && args[1] == "--"+waitReplyFlag
-	if len(args) == 0 || args[0] == "--"+waitReplyFlag || (len(args) != 1 && !replyOnly) {
+	requestID, flagArgs := splitWaitRequest(args)
+	flags, waitAny, replyOnly := waitFlags()
+	if err := flags.Parse(flagArgs); err != nil {
+		return err
+	}
+
+	if flags.NArg() != 0 || (*waitAny && (requestID != "" || *replyOnly)) || (!*waitAny && requestID == "") {
 		return errors.New("usage: better-orchestrator " + waitUsage)
 	}
 
@@ -215,7 +223,7 @@ func runWait(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if waitAny {
+	if *waitAny {
 		results, err := client.WaitAny(ctx)
 		if err != nil {
 			return err
@@ -235,8 +243,8 @@ func runWait(ctx context.Context, args []string) error {
 		return err
 	}
 
-	result, err := client.Wait(ctx, args[0])
-	if !replyOnly {
+	result, err := client.Wait(ctx, requestID)
+	if !*replyOnly {
 		return printJSON(result, err)
 	}
 	if err != nil {
@@ -253,6 +261,27 @@ func runWait(ctx context.Context, args []string) error {
 
 	_, err = io.WriteString(os.Stdout, result.Reply)
 	return err
+}
+
+func splitWaitRequest(args []string) (string, []string) {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return "", args
+	}
+
+	return args[0], args[1:]
+}
+
+func waitFlags() (*flag.FlagSet, *bool, *bool) {
+	flags := flag.NewFlagSet("wait", flag.ContinueOnError)
+	anyResult := flags.Bool("any", false, "wait for any undelivered results")
+	replyOnly := flags.Bool("reply", false, "print only the reply for one request")
+	return flags, anyResult, replyOnly
+}
+
+func changesFlags() (*flag.FlagSet, *bool) {
+	flags := flag.NewFlagSet("changes", flag.ContinueOnError)
+	patch := flags.Bool("patch", false, "include bounded patches")
+	return flags, patch
 }
 
 func runMCP(ctx context.Context, args []string) error {

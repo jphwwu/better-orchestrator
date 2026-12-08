@@ -66,10 +66,6 @@ func TestOverviewGroupsEveryCommand(t *testing.T) {
 
 func TestCommandHelpDescribesExactlyTheCommandFlags(t *testing.T) {
 	option := regexp.MustCompile(`(?m)^  --([a-z][a-z0-9-]*)(?: |$)`)
-	manualFlags := map[string][]string{
-		"changes": {changesPatchFlag},
-		"wait":    {waitAnyFlag, waitReplyFlag},
-	}
 	for _, command := range slices.Sorted(maps.Keys(commandPages)) {
 		t.Run(command, func(t *testing.T) {
 			page := callHelp(t, "help", command)
@@ -80,7 +76,7 @@ func TestCommandHelpDescribesExactlyTheCommandFlags(t *testing.T) {
 			}
 			slices.Sort(documented)
 
-			defined := manualFlags[command]
+			var defined []string
 			if flags := commandFlagSet(command); flags != nil {
 				flags.VisitAll(func(option *flag.Flag) {
 					defined = append(defined, option.Name)
@@ -117,6 +113,9 @@ func TestHelpCanFollowOptionsAndPositionalArguments(t *testing.T) {
 		{"review", "REQUEST_ID", "--reviewer-runtime", "codex", "--help"},
 		{"profile", "edit", "demo", "--effort", "high", "--help"},
 		{"changes", "REQUEST_ID", "--help"},
+		{"changes", "REQUEST_ID", "--patch", "--help"},
+		{"wait", "REQUEST_ID", "--reply", "--help"},
+		{"wait", "--any", "--help"},
 	} {
 		if got, want := callHelp(t, args...), callHelp(t, "help", args[0]); got != want {
 			t.Errorf("%v returned different output from help %s", args, args[0])

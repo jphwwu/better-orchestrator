@@ -94,9 +94,11 @@ func commandHelpRequested(command string, args []string) bool {
 			return len(args) == 3 && isHelpFlag(args[2])
 		}
 		args = args[2:]
-	case "review", "github-pr", "github-feedback":
+	case "changes", "review", "github-pr", "github-feedback":
 		args = args[1:]
-	case "status", "changes", "wait", "claim", "close", "cancel", "hook":
+	case "wait":
+		_, args = splitWaitRequest(args)
+	case "status", "claim", "close", "cancel", "hook":
 		return len(args) == 2 && isHelpFlag(args[1])
 	}
 
@@ -125,6 +127,12 @@ func commandFlagSet(command string) *flag.FlagSet {
 		return profileFlags("save", new(core.WorkerProfileInput))
 	case "submit":
 		return submitFlags(new(core.SubmitInput))
+	case "wait":
+		flags, _, _ := waitFlags()
+		return flags
+	case "changes":
+		flags, _ := changesFlags()
+		return flags
 	case "review":
 		return reviewFlags(new(core.ReviewerOptions))
 	case "github-pr":
