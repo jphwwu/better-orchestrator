@@ -24,6 +24,9 @@ type hostPaths struct {
 	marker string
 	home   string
 	env    []string
+	// mavenSettings is the run's sanitized copy of the user's Maven
+	// settings in marker, or empty (writeMavenSettings).
+	mavenSettings string
 }
 
 // resolveHostPaths checks that the caller's directories exist, that the
@@ -147,7 +150,6 @@ func hostEnvironment(paths hostPaths) []string {
 		"GIT_CONFIG_GLOBAL=/dev/null", "XDG_CONFIG_HOME="+filepath.Join(paths.temp, "config"), "GOENV=off",
 		"TMPPREFIX="+filepath.Join(paths.temp, "zsh"),
 	)
-	env = append(env, mavenEnvironment()...)
 	return append(env, ScopedGitEnvironment()...)
 }
 

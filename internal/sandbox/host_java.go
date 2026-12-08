@@ -1,6 +1,13 @@
 package sandbox
 
 import (
+	"bytes"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,10 +28,11 @@ func mavenRepository(home string) string {
 // javaReadPaths returns the subpaths and literals a Java or Maven build may
 // read besides the toolchain paths: the installed JDKs, the JDK JAVA_HOME
 // names (jenv and SDKMAN put links or JDKs below the home directory), the
-// local Maven repository and the user's Maven settings, which the owner
-// allowed (ticket 04 of the work day feedback of December 8, 2026). Nothing
-// else of ~/.m2 is readable: settings-security.xml holds the master password
-// that decrypts the passwords in settings.xml.
+// local Maven repository and the run's sanitized copy of the user's Maven
+// settings (ticket 04 of the work day feedback of December 8, 2026). Nothing
+// of ~/.m2 but the repository is readable: settings.xml can hold server
+// passwords in plain text, settings-security.xml the master password that
+// decrypts the others.
 func javaReadPaths(paths hostPaths) (subpaths, literals []string) {
 	subpaths = append(subpaths, javaVirtualMachines)
 	if home := javaHome(paths); home != "" {
@@ -33,8 +41,122 @@ func javaReadPaths(paths hostPaths) (subpaths, literals []string) {
 	if repository, err := filepath.EvalSymlinks(mavenRepository(paths.home)); err == nil && expressibleToolchainDir(repository, paths) {
 		subpaths = append(subpaths, repository)
 	}
-	literals = append(literals, filepath.Join(paths.home, ".m2", "settings.xml"))
+	if paths.mavenSettings != "" {
+		literals = append(literals, paths.mavenSettings)
+	}
 	return subpaths, literals
+}
+
+// maxMavenSettingsSize bounds the settings file Better Orchestrator reads.
+const maxMavenSettingsSize = 1 << 20
+
+// writeMavenSettings writes a copy of the user's ~/.m2/settings.xml without
+// its servers element into dir, mode 0600, and returns the copy's path. dir
+// must be a directory the sandbox can neither write nor replace (the run's
+// marker directory), so a command cannot swap the copy for a link. Mirrors,
+// profiles and repository IDs stay, so offline resolution still matches the
+// repository IDs recorded in _remote.repositories. It returns "" without a
+// settings file and, after logging why, when the file cannot be read or
+// parsed; Maven then runs with its defaults, unable to read the original.
+func writeMavenSettings(home, dir string) string {
+	settings := filepath.Join(home, ".m2", "settings.xml")
+	if _, err := os.Lstat(settings); errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	sanitized, err := readMavenSettings(settings)
+	if err == nil {
+		copied := filepath.Join(dir, "maven-settings.xml")
+		if err = os.WriteFile(copied, sanitized, 0600); err == nil {
+			return copied
+		}
+	}
+	log.Printf("host sandbox: Maven runs without the user's settings: %v", err)
+	return ""
+}
+
+// readMavenSettings reads the settings file, following a link (dotfiles
+// setups link it), and returns it without servers.
+func readMavenSettings(path string) ([]byte, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(resolved)
+	switch {
+	case err != nil:
+		return nil, err
+	case !info.Mode().IsRegular():
+		return nil, fmt.Errorf("%s is not a regular file", resolved)
+	case info.Size() > maxMavenSettingsSize:
+		return nil, fmt.Errorf("%s is larger than %d bytes", resolved, maxMavenSettingsSize)
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return nil, err
+	}
+	sanitized, err := withoutMavenServers(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", resolved, err)
+	}
+	return sanitized, nil
+}
+
+// withoutMavenServers returns the settings document without the servers
+// elements of its settings root, which hold credentials. It parses the whole
+// document and cuts the servers elements out by their byte offsets, so
+// everything else stays as written, namespaces and comments included.
+func withoutMavenServers(data []byte) ([]byte, error) {
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder.Strict = true
+	var cuts [][2]int64
+	// RawToken keeps the offsets exact but does not match end elements to
+	// start elements; open does.
+	var open []xml.Name
+	roots := 0
+	var start int64
+	for {
+		offset := decoder.InputOffset()
+		token, err := decoder.RawToken()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch element := token.(type) {
+		case xml.StartElement:
+			open = append(open, element.Name)
+			switch {
+			case len(open) == 1:
+				roots++
+				if element.Name.Local != "settings" || roots > 1 {
+					return nil, errors.New("the document is not a Maven settings element")
+				}
+			case len(open) == 2 && element.Name.Local == "servers":
+				start = offset
+			}
+		case xml.EndElement:
+			if len(open) == 0 || open[len(open)-1] != element.Name {
+				return nil, fmt.Errorf("unexpected end element %s", element.Name.Local)
+			}
+			if len(open) == 2 && element.Name.Local == "servers" {
+				cuts = append(cuts, [2]int64{start, decoder.InputOffset()})
+			}
+			open = open[:len(open)-1]
+		}
+	}
+	if roots != 1 || len(open) != 0 {
+		return nil, errors.New("the document is not a complete Maven settings element")
+	}
+
+	var sanitized bytes.Buffer
+	kept := int64(0)
+	for _, cut := range cuts {
+		sanitized.Write(data[kept:cut[0]])
+		kept = cut[1]
+	}
+	sanitized.Write(data[kept:])
+	return sanitized.Bytes(), nil
 }
 
 // javaHome returns the resolved JAVA_HOME of the command if it is a JDK the
@@ -67,13 +189,19 @@ func javaHome(paths hostPaths) string {
 //     rwlock-local locks within the JVM only, the default of Resolver 1;
 //     nothing writes the repository here, so there is nothing to coordinate
 //     with other processes.
+//   - --settings: the sanitized copy of the user's settings (writeMavenSettings),
+//     if there is one; the original is not readable.
 //   - MAVEN_SKIP_RC: mvn sources ~/.mavenrc and Homebrew's etc/mavenrc, which
 //     the sandbox does not let it read; /bin/sh would stop at the failed read.
-func mavenEnvironment() []string {
-	return []string{
-		"MAVEN_ARGS=--offline -Daether.syncContext.named.factory=rwlock-local",
-		"MAVEN_SKIP_RC=1",
+//
+// settings must not contain white space, which separates MAVEN_ARGS; the
+// marker directory's path has none.
+func mavenEnvironment(settings string) []string {
+	args := "MAVEN_ARGS=--offline -Daether.syncContext.named.factory=rwlock-local"
+	if settings != "" {
+		args += " --settings " + settings
 	}
+	return []string{args, "MAVEN_SKIP_RC=1"}
 }
 
 // jvmAttachRules let a JVM in the sandbox attach to another JVM of the same

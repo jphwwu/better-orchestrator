@@ -110,6 +110,29 @@ func TestMavenTestRunsInTheHostSandbox(t *testing.T) {
 		t.Skipf("the sample does not build offline outside the sandbox; prime the Maven repository first: %v\n%s", err, lastLines(string(output), 20))
 	}
 
+	// Better Orchestrator takes the settings from HOME; a test home links the
+	// real repository and holds settings with a mirror and a server password.
+	// Maven itself takes the repository from user.home, the real one, and the
+	// settings only from the sanitized copy; a copy it cannot parse fails the
+	// build.
+	testHome := sandboxtest.HostTempDir(t)
+	if err := os.Mkdir(filepath.Join(testHome, ".m2"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(repository, filepath.Join(testHome, ".m2", "repository")); err != nil {
+		t.Fatal(err)
+	}
+	const secret = "fixture-secret-token"
+	settings := `<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">
+  <servers><server><id>central</id><username>me</username><password>` + secret + `</password></server></servers>
+  <mirrors><mirror><id>central</id><mirrorOf>central</mirrorOf><url>https://repo.maven.apache.org/maven2</url></mirror></mirrors>
+</settings>
+`
+	if err := os.WriteFile(filepath.Join(testHome, ".m2", "settings.xml"), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", testHome)
+
 	before := directoryState(t, repository)
 	worktree := writeMavenSample(t)
 	dirs, err := sandbox.NewHostDirs(sandboxtest.HostTempDir(t), "host-")
@@ -127,8 +150,17 @@ func TestMavenTestRunsInTheHostSandbox(t *testing.T) {
 	if run.ExitCode != 0 || !strings.Contains(run.Stdout, "Tests run: 1, Failures: 0, Errors: 0") {
 		t.Fatalf("exit code %d\n%s\n%s", run.ExitCode, lastLines(run.Stdout, 60), run.Stderr)
 	}
-	if len(run.Denials) != 0 {
-		t.Errorf("mvn test hit denials: %v", run.Denials)
+	// The profile allows the global preferences in HOME, the test home, while
+	// the JVM looks for them in the real one.
+	for _, denial := range run.Denials {
+		preferences := strings.HasPrefix(denial.Target, filepath.Join(home, "Library", "Preferences")+"/") ||
+			denial.Target == filepath.Join(home, ".CFUserTextEncoding")
+		if !preferences {
+			t.Errorf("mvn test hit the denial %v", denial)
+		}
+	}
+	if strings.Contains(run.Stdout+run.Stderr, secret) {
+		t.Errorf("the server password reached the output")
 	}
 	after := directoryState(t, repository)
 	if !maps.Equal(before, after) {

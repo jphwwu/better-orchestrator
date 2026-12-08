@@ -125,6 +125,10 @@ func RunCommand(ctx context.Context, command HostCommand) (CommandRun, error) {
 	if err := os.WriteFile(probe, nil, 0600); err != nil {
 		return CommandRun{}, err
 	}
+	// The marker directory is readable only where the profile names it and
+	// writable only in run, so the settings copy cannot be replaced.
+	paths.mavenSettings = writeMavenSettings(paths.home, paths.marker)
+	paths.env = append(paths.env, mavenEnvironment(paths.mavenSettings)...)
 
 	tag, err := denialTag()
 	if err != nil {

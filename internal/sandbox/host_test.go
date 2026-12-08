@@ -851,9 +851,9 @@ func TestRunCommandCannotReadTheUsersGitAndGoConfiguration(t *testing.T) {
 	}
 }
 
-// Maven reads the local repository and the user's settings; it writes
-// neither, and the rest of ~/.m2 and the other dot directories in the home
-// directory stay unreadable.
+// Maven reads the local repository and the run's copy of the user's settings
+// without servers; it writes neither, and the real settings, the rest of
+// ~/.m2 and the other dot directories in the home directory stay unreadable.
 func TestRunCommandReadsTheMavenRepositoryButNeverWritesIt(t *testing.T) {
 	home, err := filepath.EvalSymlinks(sandboxtest.HostTempDir(t))
 	if err != nil {
@@ -863,7 +863,8 @@ func TestRunCommandReadsTheMavenRepositoryButNeverWritesIt(t *testing.T) {
 	const secret = "fixture-secret-token"
 	for path, contents := range map[string]string{
 		".m2/repository/org/example/lib/1.0/lib-1.0.pom": "repository-readable\n",
-		".m2/settings.xml":                     "<settings>settings-readable</settings>\n",
+		".m2/settings.xml": "<settings><mirrors><mirror><id>settings-mirror</id></mirror></mirrors>" +
+			"<servers><server><id>private</id><password>" + secret + "</password></server></servers></settings>\n",
 		".m2/settings-security.xml":            "<settingsSecurity><master>" + secret + "</master></settingsSecurity>\n",
 		".m2/wrapper/maven-wrapper.properties": secret + "\n",
 		".gradle/gradle.properties":            "token=" + secret + "\n",
@@ -879,13 +880,14 @@ func TestRunCommandReadsTheMavenRepositoryButNeverWritesIt(t *testing.T) {
 	}
 
 	repository := filepath.Join(home, ".m2", "repository")
-	command := hostCommand(t, `cat "$HOME/.m2/repository/org/example/lib/1.0/lib-1.0.pom" "$HOME/.m2/settings.xml"; `+
+	// The last word of MAVEN_ARGS is the path of the settings copy.
+	command := hostCommand(t, `cat "$HOME/.m2/repository/org/example/lib/1.0/lib-1.0.pom" "${MAVEN_ARGS##* }" "$HOME/.m2/settings.xml"; `+
 		`cat "$HOME/.m2/settings-security.xml" "$HOME/.m2/wrapper/maven-wrapper.properties" "$HOME/.gradle/gradle.properties" "$HOME/.ssh/id_ed25519"; `+
 		`touch "$HOME/.m2/repository/planted.jar" "$HOME/.m2/repository/org/example/lib/1.0/lib-1.0.pom" "$HOME/.m2/new.xml"; `+
 		`mkdir -p "$HOME/.m2/repository/.locks"`)
 	run := runHost(t, command)
 
-	if !strings.Contains(run.Stdout, "repository-readable") || !strings.Contains(run.Stdout, "settings-readable") {
+	if !strings.Contains(run.Stdout, "repository-readable") || !strings.Contains(run.Stdout, "<id>settings-mirror</id>") {
 		t.Errorf("the command could not read the repository and settings:\n%s\n%s", run.Stdout, run.Stderr)
 	}
 	if strings.Contains(run.Stdout+run.Stderr, secret) {
@@ -901,6 +903,9 @@ func TestRunCommandReadsTheMavenRepositoryButNeverWritesIt(t *testing.T) {
 	}
 	if !hasDenial(run, "file-read-data", ".ssh/id_ed25519") {
 		t.Errorf("reading ~/.ssh was not reported as denied: %v", run.Denials)
+	}
+	if !hasDenial(run, "file-read-data", ".m2/settings.xml") {
+		t.Errorf("reading ~/.m2/settings.xml was not reported as denied: %v", run.Denials)
 	}
 }
 
@@ -926,6 +931,19 @@ func TestRunCommandAllowsOnlyJVMAttachSocketsInThePrivateTemporaryDirectory(t *t
 	}
 	defer listener.Close()
 	runHelper(t, "unix", outside)
+
+	// Nor through a link with an attach socket's name in the private
+	// temporary directory: Seatbelt matches the resolved path.
+	linked := helperCommand(t, "unix", "")
+	link := filepath.Join(linked.TempDir.Path(), ".java_pid4244")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	linked.Command = helperInvocation("unix", link)
+	run = runHost(t, linked)
+	if !strings.Contains(run.Stdout, "unix: ") || !strings.Contains(run.Stdout, "operation not permitted") {
+		t.Errorf("the link reached the socket outside: stdout %q stderr %q", run.Stdout, run.Stderr)
+	}
 }
 
 // Git reads in the worktree work without the user's configuration and
