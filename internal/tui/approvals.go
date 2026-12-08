@@ -157,6 +157,9 @@ func (m model) approvalLines(a core.Approval, workerID string, width int) []stri
 		lines = append(lines, "")
 		field("Pattern", quote(a.Grant), s.bold)
 		field("For this worker", quote(a.GrantRights), s.warning)
+	} else if a.NoGrant != "" {
+		lines = append(lines, "")
+		field("No pattern", "only allow once: "+quote(a.NoGrant), s.muted)
 	}
 	if list := a.TrustedCommands; list != nil {
 		lines = append(lines, "")

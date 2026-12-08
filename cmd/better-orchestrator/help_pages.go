@@ -105,7 +105,14 @@ request IDs for follow-ups and results.`,
 Launch
   --no-review        Skip the profile's review and correction rounds for this start.
   --ask-approvals    Allow a writing worker to ask the user for approvals.
-                     Approvals are disabled by default.
+                     Approvals are disabled by default. OpenCode and Claude
+                     Code writers run reads and other foreground commands,
+                     also joined with && ; || | (OpenCode also with a
+                     timeout), in the host sandbox without asking; they ask
+                     for network, simulator, background commands and
+                     sandbox denials. Allow for this worker covers one
+                     command joined only with reads; otherwise the review
+                     says why not.
   --preview          Print resolved settings without starting a worker. Repo
                      and task are optional in preview mode. Off by default.
   --submission-id ID

@@ -11,6 +11,37 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
+func TestClaudeCodeGrantCoversTheOnePartBesidesReadsOrSaysWhyNot(t *testing.T) {
+	checkout, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := &sandbox.Scope{Checkout: checkout, LookPath: exec.LookPath}
+	for input, want := range map[string]string{
+		`{"command":"ls && go test ./... 2>&1 | tail -n 5"}`:    "go test *",
+		`{"command":"go test ./...","run_in_background":true}`:  "no grant: the command runs in the background",
+		`{"command":"ls && sh -c 'go test ./...'"}`:             "no grant: sh can reach",
+		`{"command":"go vet ./... && go test ./..."}`:           "no grant: more than one part",
+		`{"command":"ls && FOO=1 go test ./..."}`:               "no grant: a variable assignment",
+		`{"command":"cd .. && go test ./..."}`:                  `no grant: "cd .." changes the directory`,
+		`{"command":"find . -name x -exec go test ';' && ls"}`:  "no grant: find can reach",
+		`{"command":"go test ./... | xargs echo"}`:              "no grant: more than one part",
+		`{"command":"ls && python3 -c 'print(1)'"}`:             "no grant: python3 runs code given on the command line",
+		`{"command":"ls && bash -c 'go test ./...' | head -1"}`: "no grant: bash can reach",
+	} {
+		invocation, err := controlRequest{ToolName: "Bash", Input: json.RawMessage(input)}.grantable(checkout, scope)
+		got := ""
+		if err != nil {
+			got = "no grant: " + err.Error()
+		} else {
+			got = invocation.Pattern().String()
+		}
+		if !strings.HasPrefix(got, want) {
+			t.Errorf("grantable(%s) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestClaudeCodeAnswersPermissionsWithoutAskingByDefault(t *testing.T) {
 	checkout, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

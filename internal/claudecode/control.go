@@ -425,21 +425,27 @@ func (r controlRequest) route(checkout string, scope *sandbox.Scope) sandbox.Ver
 	return sandbox.RouteRuntimeShell(input.Command, checkout, scope, !input.Background)
 }
 
-// grantable parses a Bash command a grant could cover. Each Bash command
-// starts in the worktree. Background commands cannot use a grant.
-func (r controlRequest) grantable(checkout string, scope *sandbox.Scope) (sandbox.Invocation, bool) {
-	if scope == nil || r.ToolName != "Bash" {
-		return sandbox.Invocation{}, false
+// grantable parses a Bash command a grant could cover, or says why none
+// can. Each Bash command starts in the worktree. Background commands cannot
+// use a grant.
+func (r controlRequest) grantable(checkout string, scope *sandbox.Scope) (sandbox.Invocation, error) {
+	if r.ToolName != "Bash" {
+		return sandbox.Invocation{}, errors.New("only shell commands can be allowed for the worker")
+	}
+	if scope == nil {
+		return sandbox.Invocation{}, errors.New(sandbox.ReasonUnknownSandbox)
 	}
 	var input struct {
 		Command    string
 		Background bool `json:"run_in_background"`
 	}
-	if json.Unmarshal(r.Input, &input) != nil || input.Background {
-		return sandbox.Invocation{}, false
+	if json.Unmarshal(r.Input, &input) != nil {
+		return sandbox.Invocation{}, errors.New("the command could not be read")
 	}
-	invocation, err := sandbox.Grantable(input.Command, checkout, *scope)
-	return invocation, err == nil
+	if input.Background {
+		return sandbox.Invocation{}, errors.New(sandbox.ReasonBackground)
+	}
+	return sandbox.GrantableRuntimeShell(input.Command, checkout, *scope)
 }
 
 func (r controlRequest) operation(checkout string) (runtime.Operation, bool) {

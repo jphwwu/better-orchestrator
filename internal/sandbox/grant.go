@@ -41,6 +41,12 @@ type Pattern struct {
 	cwd string
 }
 
+// Reasons a command cannot be granted that the runtimes share.
+const (
+	ReasonUnknownSandbox = "the worker's sandbox is unknown"
+	ReasonBackground     = "the command runs in the background"
+)
+
 // maxGrantableCommand bounds the commands Grantable parses.
 const maxGrantableCommand = 4096
 
@@ -77,6 +83,9 @@ var deniedPrograms = map[string]bool{
 	// simctl spawn runs any program in a simulator, like sh -c.
 	"simctl": true,
 }
+
+// directoryBuiltins change the directory of the commands after them.
+var directoryBuiltins = map[string]bool{"cd": true, "pushd": true, "popd": true}
 
 // programName normalizes a program word for the lists above: its base
 // name in lower case without a trailing version ("perl5.34" is "perl").
@@ -209,27 +218,41 @@ func Grantable(command, cwd string, scope Scope) (Invocation, error) {
 	if !ok || len(segments) != 1 || segments[0].next != "" || segments[0].redirected {
 		return Invocation{}, errors.New("only a single command without shell operators, redirections or expansions can be allowed")
 	}
+	start, err := grantDirectory(cwd, scope)
+	if err != nil {
+		return Invocation{}, err
+	}
+	return grantableWords(segments[0].words, start, scope)
+}
+
+// grantDirectory checks the scope and returns cwd with symbolic links
+// resolved, if it lies inside the worktree.
+func grantDirectory(cwd string, scope Scope) (string, error) {
 	if scope.Checkout == "" || scope.LookPath == nil {
-		return Invocation{}, errors.New("the worker's sandbox is unknown")
+		return "", errors.New(ReasonUnknownSandbox)
 	}
 	for _, entry := range scope.PathEntries {
 		if !filepath.IsAbs(entry) {
-			return Invocation{}, errors.New("the worker's PATH has a relative entry")
+			return "", errors.New("the worker's PATH has a relative entry")
 		}
 	}
 	start, err := filepath.EvalSymlinks(cwd)
 	if err != nil || !within(scope.Checkout, start) {
-		return Invocation{}, errors.New("the command runs outside the worktree")
+		return "", errors.New("the command runs outside the worktree")
 	}
+	return start, nil
+}
 
-	words := segments[0].words
+// grantableWords checks one simple command run in dir, a resolved
+// directory inside the worktree.
+func grantableWords(words []string, dir string, scope Scope) (Invocation, error) {
 	if err := checkWords(words); err != nil {
 		return Invocation{}, err
 	}
-	c := classifier{scope: scope, dirs: []string{start}}
+	c := classifier{scope: scope, dirs: []string{dir}}
 	program := words[0]
 	if strings.Contains(program, "/") {
-		if _, inside := c.resolve(start, program); !inside {
+		if _, inside := c.resolve(dir, program); !inside {
 			return Invocation{}, errors.New("the program is outside the worktree")
 		}
 	} else if _, trusted := c.trustedProgram(program); !trusted || builtins[program] {
@@ -239,17 +262,130 @@ func Grantable(command, cwd string, scope Scope) (Invocation, error) {
 		return Invocation{}, errors.New("an argument names a path outside the worktree")
 	}
 
-	invocation := Invocation{words: words, cwd: start, root: start == scope.Checkout}
+	invocation := Invocation{words: words, cwd: dir, root: dir == scope.Checkout}
 	if err := invocation.Pattern().check(); err != nil {
 		return Invocation{}, err
 	}
 	return invocation, nil
 }
 
+// GrantableRuntimeShell is Grantable for the shell commands of OpenCode and
+// Claude Code writing workers, which often join a test run with reads
+// ("cd module && mvn test 2>&1 | tail -40"). Every part but one must be a
+// read inside the worktree that runs without asking anyway (Classify); the
+// remaining part must pass Grantable on its own, in the directory a cd
+// before it sets. The returned invocation is that part, so a grant for it
+// covers the command whether it comes alone or joined with reads, and a
+// grant derived from the command covers only that part. Redirections to
+// /dev/null and between stdout and stderr are allowed; expansions,
+// substitutions, subshells, background jobs and redirections to files are
+// not.
+func GrantableRuntimeShell(command, cwd string, scope Scope) (Invocation, error) {
+	if len(command) > maxGrantableCommand {
+		return Invocation{}, errors.New("the command is too long")
+	}
+	segments, ok := parseShell(unwrapShell(command))
+	if !ok {
+		return Invocation{}, errors.New("the command uses shell expansions, substitutions, subshells, background jobs, " +
+			"here documents or redirections to files, so what it runs is only known when it runs")
+	}
+	start, err := grantDirectory(cwd, scope)
+	if err != nil {
+		return Invocation{}, err
+	}
+	part, err := grantedPart(segments, start, scope)
+	if err != nil {
+		return Invocation{}, err
+	}
+	dir, err := partDirectory(segments, part, start, scope)
+	if err != nil {
+		return Invocation{}, err
+	}
+	return grantableWords(segments[part].words, dir, scope)
+}
+
+// grantedPart returns the index of the one part of segments that is not a
+// read inside the worktree when run from start.
+func grantedPart(segments []segment, start string, scope Scope) (int, error) {
+	c := classifier{scope: scope, dirs: []string{start}}
+	var parts []int
+	for index, segment := range segments {
+		piped := segment.next == "|" || (index > 0 && segments[index-1].next == "|")
+		if c.segment(segment.words, piped) == Read {
+			continue
+		}
+		if directoryBuiltins[segment.words[0]] {
+			return 0, changesDirectory(segment.words)
+		}
+		parts = append(parts, index)
+	}
+	switch len(parts) {
+	case 0:
+		return 0, errors.New("every part of the command only reads in the worktree; there is nothing to grant")
+	case 1:
+		return parts[0], nil
+	}
+	return 0, fmt.Errorf("more than one part of the command needs approval (%q and %q); "+
+		"a grant covers one command joined only with reads in the worktree",
+		strings.Join(segments[parts[0]].words, " "), strings.Join(segments[parts[1]].words, " "))
+}
+
+func changesDirectory(words []string) error {
+	return fmt.Errorf("%q changes the directory; only a cd into a directory of the worktree "+
+		"can come before a granted command", strings.Join(words, " "))
+}
+
+// partDirectory returns the directory segments[part] runs in. Every cd
+// before it must have run, and succeeded, whenever the part runs: it is the
+// first part or follows &&, and only && joins it to the part. Otherwise a
+// skipped or failed cd ("true || cd a && ...", "cd a; ...") would leave the
+// part in another directory than the one its paths were checked against.
+func partDirectory(segments []segment, part int, start string, scope Scope) (string, error) {
+	resolver := classifier{scope: scope}
+	dir := start
+	for index := range part {
+		words := segments[index].words
+		if words[0] != "cd" {
+			continue
+		}
+		if !alwaysRunsBefore(segments, index, part) {
+			return "", errors.New("a cd before the command does not always run before it (only a cd that comes first " +
+				"or after &&, joined to the command with &&, counts), so the directory it runs in is open")
+		}
+		if len(words) != 2 {
+			return "", changesDirectory(words)
+		}
+		target, inside := resolver.resolve(dir, words[1])
+		if !inside {
+			return "", changesDirectory(words)
+		}
+		dir, resolver.changed = target, true
+	}
+	return dir, nil
+}
+
+// alwaysRunsBefore reports whether segments[first] has run and succeeded
+// whenever segments[last] runs. The shell's && and || bind equally from
+// the left, so this holds when first starts the line or follows && and
+// every operator from first to last is &&.
+func alwaysRunsBefore(segments []segment, first, last int) bool {
+	if first > 0 && segments[first-1].next != "&&" {
+		return false
+	}
+	for index := first; index < last; index++ {
+		if segments[index].next != "&&" {
+			return false
+		}
+	}
+	return true
+}
+
 // checkWords refuses programs and steps a grant can never cover.
 func checkWords(words []string) error {
 	program := words[0]
 	switch {
+	case directoryBuiltins[program]:
+		return fmt.Errorf("%s changes the shell's directory and is never allowed as a command of its own", program)
 	case strings.Contains(program, "="):
 		return errors.New("a variable assignment cannot be allowed")
 	case filepath.IsAbs(program):

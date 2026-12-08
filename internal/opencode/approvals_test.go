@@ -328,7 +328,10 @@ func TestCancelRequestResolvesAbandonedQuestionsAndApprovals(t *testing.T) {
 	}
 }
 
-func TestReadWithBackgroundTimeoutAsks(t *testing.T) {
+// OpenCode would move a read with a timeout to the background, so it never
+// runs there without asking. Without the host sandbox, which runs it in the
+// foreground instead (TestCommandWithATimeoutRunsInTheHostSandbox), it asks.
+func TestReadWithBackgroundTimeoutAsksWithoutTheHostSandbox(t *testing.T) {
 	f := newACPFixture(t)
 	f.session.shellScope = shellScope(WorkerPolicy{Checkout: f.checkout}, os.Environ(), t.TempDir())
 	f.ask(t, 4, "execute", "shell", "pwd", map[string]any{"command": "pwd", "workdir": f.checkout, "timeout": 1})
