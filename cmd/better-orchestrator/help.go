@@ -1,0 +1,189 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+)
+
+const (
+	docsURL          = "https://github.com/jphwwu/better-orchestrator/blob/main/docs/"
+	gettingStarted   = "getting-started.md"
+	coordinatingHelp = "coordinating-agent.md"
+)
+
+type commandHelp struct {
+	summary     string
+	usage       []string
+	description string
+	options     string
+	examples    []string
+	guide       string
+	review      bool
+}
+
+var helpGroups = []struct {
+	title    string
+	commands []string
+}{
+	{"Supervise", []string{"tui", "sessions", "ps"}},
+	{"Start and follow up", []string{"start", "profile", "submit", "wait"}},
+	{"Inspect", []string{"list", "status", "changes", "github-pr"}},
+	{"Review and corrections", []string{"review", "github-feedback"}},
+	{"Lifecycle", []string{"rename", "claim", "close", "cancel"}},
+	{"Service and MCP", []string{"serve", "mcp", "hook"}},
+}
+
+func runHelp(out io.Writer, args []string) (bool, error) {
+	if len(args) == 0 {
+		return false, nil
+	}
+
+	command, rest := args[0], args[1:]
+	if isHelpFlag(command) || command == "help" && len(rest) == 0 {
+		_, err := io.WriteString(out, helpOverview())
+		return true, err
+	}
+
+	switch {
+	case command == "help" && !isHelpFlag(rest[0]):
+		if len(rest) != 1 {
+			return true, errors.New("usage: better-orchestrator help [COMMAND]")
+		}
+
+		command = rest[0]
+	case !commandHelpRequested(command, rest):
+		return false, nil
+	}
+
+	page, ok := commandPages[command]
+	if !ok {
+		return true, fmt.Errorf("unknown command %q\n%s", command, helpOverview())
+	}
+
+	_, err := io.WriteString(out, page.render())
+	return true, err
+}
+
+func isHelpFlag(arg string) bool {
+	return arg == "--help" || arg == "-help" || arg == "-h"
+}
+
+func commandHelpRequested(command string, args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	if isHelpFlag(args[0]) {
+		return true
+	}
+	if !slices.ContainsFunc(args, isHelpFlag) {
+		return false
+	}
+
+	switch command {
+	case "profile":
+		if isHelpFlag(args[1]) {
+			return true
+		}
+		if args[0] != "save" && args[0] != "edit" {
+			return len(args) == 3 && isHelpFlag(args[2])
+		}
+		args = args[2:]
+	case "changes", "review", "github-pr", "github-feedback":
+		args = args[1:]
+	case "wait":
+		_, args = splitWaitRequest(args)
+	case "status", "claim", "close", "cancel", "hook":
+		return len(args) == 2 && isHelpFlag(args[1])
+	}
+
+	flags := commandFlagSet(command)
+	if flags == nil {
+		return false
+	}
+
+	// Follow the real parser so a flag value such as --task --help stays a value.
+	flags.SetOutput(io.Discard)
+	return errors.Is(flags.Parse(args), flag.ErrHelp)
+}
+
+func commandFlagSet(command string) *flag.FlagSet {
+	switch command {
+	case "tui":
+		flags, _, _ := tuiFlags()
+		return flags
+	case "ps":
+		flags, _ := psFlags()
+		return flags
+	case "start":
+		flags, _ := startFlags(new(core.StartInput))
+		return flags
+	case "profile":
+		return profileFlags("save", new(core.WorkerProfileInput))
+	case "submit":
+		return submitFlags(new(core.SubmitInput))
+	case "wait":
+		flags, _, _ := waitFlags()
+		return flags
+	case "changes":
+		flags, _ := changesFlags()
+		return flags
+	case "review":
+		return reviewFlags(new(core.ReviewerOptions))
+	case "github-pr":
+		return githubPRFlags(new(core.GitHubPRInput))
+	case "github-feedback":
+		return githubFeedbackFlags(new(core.GitHubFeedbackInput))
+	case "rename":
+		return renameFlags(new(core.RenameInput))
+	case "mcp":
+		flags, _, _, _ := mcpFlags()
+		return flags
+	default:
+		return nil
+	}
+}
+
+func helpOverview() string {
+	var out strings.Builder
+	out.WriteString("Usage: better-orchestrator [COMMAND]\n\n")
+	out.WriteString("Run without a command to open the supervision terminal.\n")
+	for _, group := range helpGroups {
+		fmt.Fprintf(&out, "\n%s\n", group.title)
+		for _, name := range group.commands {
+			fmt.Fprintf(&out, "  %-17s %s\n", name, commandPages[name].summary)
+		}
+	}
+	out.WriteString("\nRun better-orchestrator help COMMAND or better-orchestrator COMMAND --help for options and examples.\n")
+	return out.String()
+}
+
+func (page commandHelp) render() string {
+	var out strings.Builder
+	for index, usage := range page.usage {
+		prefix := "       "
+		if index == 0 {
+			prefix = "Usage: "
+		}
+		fmt.Fprintf(&out, "%sbetter-orchestrator %s\n", prefix, usage)
+	}
+	fmt.Fprintf(&out, "\n%s\n", page.description)
+	if page.options != "" {
+		fmt.Fprintf(&out, "\n%s\n", page.options)
+	}
+	if page.review {
+		fmt.Fprintf(&out, "\n%s\n\n%s\n", reviewOptions, correctionRoundsHelp)
+	}
+
+	out.WriteString("\nExamples\n")
+	for _, example := range page.examples {
+		fmt.Fprintf(&out, "  better-orchestrator %s\n", example)
+	}
+	fmt.Fprintf(&out, "\nRead more in %s%s\n", docsURL, page.guide)
+	return out.String()
+}

@@ -44,8 +44,7 @@ type workerRow struct {
 // or session ID, so it gives a coordinating agent no way to address another
 // session's workers.
 func runPS(ctx context.Context, args []string, out io.Writer, now func() time.Time) error {
-	flags := flag.NewFlagSet("ps", flag.ContinueOnError)
-	repository := flags.String("repo", os.Getenv("BETTER_ORCHESTRATOR_REPO"), "show only the workers of this Git repository")
+	flags, repository := psFlags()
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -86,6 +85,12 @@ func runPS(ctx context.Context, args []string, out io.Writer, now func() time.Ti
 	}
 
 	return nil
+}
+
+func psFlags() (*flag.FlagSet, *string) {
+	flags := flag.NewFlagSet("ps", flag.ContinueOnError)
+	repository := flags.String("repo", os.Getenv("BETTER_ORCHESTRATOR_REPO"), "show only the workers of this Git repository")
+	return flags, repository
 }
 
 // workerRows reads every running session's snapshot and returns one row per

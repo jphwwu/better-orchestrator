@@ -32,47 +32,7 @@ const reviewUsage = "review REQUEST_ID" + reviewerUsage
 
 const waitUsage = "wait REQUEST_ID [--reply] | wait --any"
 
-const usage = `Usage: better-orchestrator [command]
-
-  (no command)                 Open the supervision terminal for all sessions
-                               (limited to BETTER_ORCHESTRATOR_REPO when set)
-  tui [--session ID] [--repo PATH]
-                               Open the supervision terminal, optionally on one session
-                               and limited to the workers of one Git repository
-                               (BETTER_ORCHESTRATOR_REPO sets the default)
-  mcp [--session ID] [--name LABEL]
-                               Run an MCP server over stdio that owns a private session
-  mcp --shared                 Run an MCP server over stdio for the shared service
-  sessions                     List running sessions
-  serve                        Run the shared service in the foreground
-  hook claude                  Record a Claude subagent event from stdin
-  ` + startUsage + `
-                               Start a worker (Codex and read-only by default)
-  start --preview [--profile NAME] [start options]
-                               Show resolved settings without starting a worker
-  profile list | show NAME | save NAME [settings] | edit NAME [settings] | remove NAME
-                               Manage user-local worker profiles
-  ` + submitUsage + `
-                               Send a request to an existing worker
-  list                         List workers
-  ` + psUsage + `             Print one line per worker of the shared service and
-                               of every running session as a table
-  ` + renameUsage + `
-                               Set a worker’s display name, run label, or both
-  claim WORKER_ID              Link an idle unowned worker to this conversation without a new task
-  status REQUEST_ID            Check a request
-  changes REQUEST_ID [--patch] Inspect current worktree changes, tests and review
-  ` + reviewUsage + `
-                               Request an independent review of the current worktree
-  ` + githubPRUsage + `
-                               Inspect GitHub status for a writing worker
-  ` + githubFeedbackUsage + `
-                               Send selected findings to the linked writer
-  wait REQUEST_ID [--reply]    Wait for a request's result, or print only its reply
-  wait --any                   Wait for undelivered results from this conversation's workers
-  close WORKER_ID              Archive an idle worker owned by this conversation
-  cancel WORKER_ID             Cancel a worker's current and queued requests
-`
+const changesUsage = "changes REQUEST_ID [--patch]"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -92,14 +52,14 @@ func codexBinary() string {
 }
 
 func run(ctx context.Context, args []string) error {
+	if handled, err := runHelp(os.Stdout, args); handled {
+		return err
+	}
 	if len(args) == 0 {
 		return tui.Run(ctx, "", os.Getenv("BETTER_ORCHESTRATOR_REPO"))
 	}
+
 	command, args := args[0], args[1:]
-	if command == "help" || command == "--help" || command == "-h" {
-		fmt.Print(usage)
-		return nil
-	}
 	if command == "serve" {
 		if len(args) != 0 {
 			return errors.New("usage: better-orchestrator serve")
@@ -109,9 +69,7 @@ func run(ctx context.Context, args []string) error {
 
 	switch command {
 	case "tui":
-		flags := flag.NewFlagSet(command, flag.ContinueOnError)
-		session := flags.String("session", "", "open this session first")
-		repository := flags.String("repo", os.Getenv("BETTER_ORCHESTRATOR_REPO"), "show only the workers of this Git repository")
+		flags, session, repository := tuiFlags()
 		if err := flags.Parse(args); err != nil {
 			return err
 		}
@@ -147,6 +105,10 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	}
 
+	if _, ok := commandPages[command]; !ok {
+		return fmt.Errorf("unknown command %q\n%s", command, helpOverview())
+	}
+
 	client, err := local.CoordinatorClient()
 	if err != nil {
 		return err
@@ -160,20 +122,8 @@ func run(ctx context.Context, args []string) error {
 	case "profile":
 		return runProfile(ctx, client, args)
 	case "submit":
-		flags := flag.NewFlagSet(command, flag.ContinueOnError)
 		var input core.SubmitInput
-		reviewerFlags(flags, &input.Reviewer)
-		flags.StringVar(&input.WorkerID, "worker", "", "worker ID")
-		flags.StringVar(&input.Task, "task", "", "task or follow-up for the worker")
-		flags.Func("model", "Codex model to apply when this request starts; other runtimes accept only the worker's own model", func(value string) error {
-			input.Model = &value
-			return nil
-		})
-		flags.Func("effort", "reasoning effort supported by the selected model; other runtimes accept only the worker's own effort", func(value string) error {
-			input.Effort = &value
-			return nil
-		})
-		flags.StringVar(&input.SubmissionID, "submission-id", "", "reuse this unique ID to recover the receipt when retrying")
+		flags := submitFlags(&input)
 		if err := flags.Parse(args); err != nil {
 			return err
 		}
@@ -188,17 +138,8 @@ func run(ctx context.Context, args []string) error {
 		}
 		return printJSON(client.List(ctx))
 	case "rename":
-		flags := flag.NewFlagSet(command, flag.ContinueOnError)
 		var input core.RenameInput
-		flags.StringVar(&input.WorkerID, "worker", "", "worker ID")
-		flags.Func("name", "new display name, or empty to use the repository directory name", func(value string) error {
-			input.Name = &value
-			return nil
-		})
-		flags.Func("run", "new run label, or empty to clear the label", func(value string) error {
-			input.RunLabel = &value
-			return nil
-		})
+		flags := renameFlags(&input)
 		if err := flags.Parse(args); err != nil {
 			return err
 		}
@@ -224,15 +165,22 @@ func run(ctx context.Context, args []string) error {
 
 		return printJSON(client.Cancel(ctx, args[0]))
 	case "changes":
-		patch := len(args) == 2 && args[1] == "--patch"
-		if len(args) == 0 || strings.HasPrefix(args[0], "-") || (len(args) != 1 && !patch) {
-			return errors.New("usage: better-orchestrator changes REQUEST_ID [--patch]")
+		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+			return errors.New("usage: better-orchestrator " + changesUsage)
 		}
-		return printJSON(client.InspectRequestChanges(ctx, args[0], patch))
+
+		flags, patch := changesFlags()
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("usage: better-orchestrator " + changesUsage)
+		}
+
+		return printJSON(client.InspectRequestChanges(ctx, args[0], *patch))
 	case "review":
-		flags := flag.NewFlagSet(command, flag.ContinueOnError)
 		var input core.ReviewRequestInput
-		reviewerFlags(flags, &input.Reviewer)
+		flags := reviewFlags(&input.Reviewer)
 		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 			return errors.New("usage: better-orchestrator " + reviewUsage)
 		}
@@ -255,14 +203,18 @@ func run(ctx context.Context, args []string) error {
 		}
 		return printJSON(client.Status(ctx, args[0]))
 	default:
-		return fmt.Errorf("unknown command %q\n%s", command, usage)
+		return fmt.Errorf("unknown command %q", command)
 	}
 }
 
 func runWait(ctx context.Context, args []string) error {
-	waitAny := len(args) == 1 && args[0] == "--any"
-	replyOnly := len(args) == 2 && args[0] != "--any" && args[1] == "--reply"
-	if len(args) == 0 || args[0] == "--reply" || (len(args) != 1 && !replyOnly) {
+	requestID, flagArgs := splitWaitRequest(args)
+	flags, waitAny, replyOnly := waitFlags()
+	if err := flags.Parse(flagArgs); err != nil {
+		return err
+	}
+
+	if flags.NArg() != 0 || (*waitAny && (requestID != "" || *replyOnly)) || (!*waitAny && requestID == "") {
 		return errors.New("usage: better-orchestrator " + waitUsage)
 	}
 
@@ -271,7 +223,7 @@ func runWait(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if waitAny {
+	if *waitAny {
 		results, err := client.WaitAny(ctx)
 		if err != nil {
 			return err
@@ -291,8 +243,8 @@ func runWait(ctx context.Context, args []string) error {
 		return err
 	}
 
-	result, err := client.Wait(ctx, args[0])
-	if !replyOnly {
+	result, err := client.Wait(ctx, requestID)
+	if !*replyOnly {
 		return printJSON(result, err)
 	}
 	if err != nil {
@@ -311,11 +263,29 @@ func runWait(ctx context.Context, args []string) error {
 	return err
 }
 
+func splitWaitRequest(args []string) (string, []string) {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return "", args
+	}
+
+	return args[0], args[1:]
+}
+
+func waitFlags() (*flag.FlagSet, *bool, *bool) {
+	flags := flag.NewFlagSet("wait", flag.ContinueOnError)
+	anyResult := flags.Bool("any", false, "wait for any undelivered results")
+	replyOnly := flags.Bool("reply", false, "print only the reply for one request")
+	return flags, anyResult, replyOnly
+}
+
+func changesFlags() (*flag.FlagSet, *bool) {
+	flags := flag.NewFlagSet("changes", flag.ContinueOnError)
+	patch := flags.Bool("patch", false, "include bounded patches")
+	return flags, patch
+}
+
 func runMCP(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("mcp", flag.ContinueOnError)
-	shared := flags.Bool("shared", false, "use the shared service started with 'serve'")
-	sessionID := flags.String("session", os.Getenv("BETTER_ORCHESTRATOR_SESSION"), "resume this session")
-	label := flags.String("name", os.Getenv("BETTER_ORCHESTRATOR_SESSION_NAME"), "session label shown in the TUI")
+	flags, shared, sessionID, label := mcpFlags()
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -351,6 +321,58 @@ func runMCP(ctx context.Context, args []string) error {
 		}
 		return mcptools.Serve(ctx, mcptools.InProcess{Service: service}, describe, session.SetClient)
 	})
+}
+
+func tuiFlags() (*flag.FlagSet, *string, *string) {
+	flags := flag.NewFlagSet("tui", flag.ContinueOnError)
+	session := flags.String("session", "", "open this session first")
+	repository := flags.String("repo", os.Getenv("BETTER_ORCHESTRATOR_REPO"), "show only the workers of this Git repository")
+	return flags, session, repository
+}
+
+func mcpFlags() (*flag.FlagSet, *bool, *string, *string) {
+	flags := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	shared := flags.Bool("shared", false, "use the shared service started with 'serve'")
+	sessionID := flags.String("session", os.Getenv("BETTER_ORCHESTRATOR_SESSION"), "resume this session")
+	label := flags.String("name", os.Getenv("BETTER_ORCHESTRATOR_SESSION_NAME"), "session label shown in the TUI")
+	return flags, shared, sessionID, label
+}
+
+func submitFlags(input *core.SubmitInput) *flag.FlagSet {
+	flags := flag.NewFlagSet("submit", flag.ContinueOnError)
+	reviewerFlags(flags, &input.Reviewer)
+	flags.StringVar(&input.WorkerID, "worker", "", "worker ID")
+	flags.StringVar(&input.Task, "task", "", "task or follow-up for the worker")
+	flags.Func("model", "Codex model to apply when this request starts; other runtimes accept only the worker's own model", func(value string) error {
+		input.Model = &value
+		return nil
+	})
+	flags.Func("effort", "reasoning effort supported by the selected model; other runtimes accept only the worker's own effort", func(value string) error {
+		input.Effort = &value
+		return nil
+	})
+	flags.StringVar(&input.SubmissionID, "submission-id", "", "reuse this unique ID to recover the receipt when retrying")
+	return flags
+}
+
+func renameFlags(input *core.RenameInput) *flag.FlagSet {
+	flags := flag.NewFlagSet("rename", flag.ContinueOnError)
+	flags.StringVar(&input.WorkerID, "worker", "", "worker ID")
+	flags.Func("name", "new display name, or empty to use the repository directory name", func(value string) error {
+		input.Name = &value
+		return nil
+	})
+	flags.Func("run", "new run label, or empty to clear the label", func(value string) error {
+		input.RunLabel = &value
+		return nil
+	})
+	return flags
+}
+
+func reviewFlags(input *core.ReviewerOptions) *flag.FlagSet {
+	flags := flag.NewFlagSet("review", flag.ContinueOnError)
+	reviewerFlags(flags, input)
+	return flags
 }
 
 // startResult is the receipt of a started worker plus the command that opens
