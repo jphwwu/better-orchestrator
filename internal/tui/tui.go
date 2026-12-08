@@ -159,7 +159,7 @@ type model struct {
 	// mouseFree is true while mouse capture is off, so that the terminal's own
 	// text selection works. clipboard receives the text of "copy reply".
 	mouseFree         bool
-	clipboard         func(text string) error
+	clipboard         clipboardFunc
 	announcedClosures map[string]bool
 	closureNotices    []string
 	nextClosureNotice time.Time
@@ -217,7 +217,6 @@ func startModel(ctx context.Context, sessionID string, scope *local.RepositorySc
 	initial.requested, initial.scope = sessionID, scope
 	initial.conversation = &conversationWatch{}
 	initial.attention, initial.terminal = newAttentionWatches(terminalShowsNotifications(os.Getenv)), os.Stdout
-	initial.clipboard = systemClipboard(os.Stdout)
 	initial.loadSettings()
 	initial.inboxOpen = initial.settings != nil && initial.settings.Screen == local.ScreenInbox
 	initial.inboxNeedsReading = initial.settings != nil && initial.settings.InboxFilter == local.InboxNeedsReading
@@ -469,6 +468,8 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.modelPicker.saving, m.modelPicker.err = false, msg.err
 			}
 		}
+	case copyResultMessage:
+		m.finishCopy(msg)
 	case canceledMessage:
 		cmd := m.finishCancellation(msg)
 		return m, cmd
@@ -664,7 +665,10 @@ var mainKeyActions = map[string]string{
 	"f12": "scope", "f4": "review", "ctrl+r": "retry", "f5": "oldest", "f6": "cleanup", "f7": "rename", "f8": "model-picker", "f9": "settings", "f10": "changes", "ctrl+c": "quit",
 	"up": "up", "down": "down", "pgup": "pgup", "pgdown": "pgdown",
 	"ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group", "ctrl+g": "fold", "ctrl+t": "toggle-raw",
-	"ctrl+e": "details", "ctrl+l": "inbox", "ctrl+q": "mouse", "ctrl+w": "copy-reply",
+	"ctrl+e": "details", "ctrl+l": "inbox", "ctrl+w": "copy-reply",
+	// ctrl+q is handled first in key(), in every view; the entry is here so
+	// that the help lists it and its click runs the action.
+	"ctrl+q": "mouse",
 	"alt+up": "group-prev", "alt+down": "group-next", "alt+enter": "toggle-group",
 	"tab": "next-session", "shift+tab": "previous-session",
 }
@@ -940,7 +944,8 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 	case "toggle-raw":
 		m.toggleRaw(m.data.Workers[m.selected].ID)
 	case "copy-reply":
-		m.copyLastReply()
+		cmd := m.copyLastReply()
+		return m, cmd
 	case "fold":
 		if m.toggleRefutedFindings() {
 			return m, nil

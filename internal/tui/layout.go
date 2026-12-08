@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -275,11 +276,14 @@ func (m model) header() string {
 
 func (m model) footerButtons() []button {
 	buttons := m.screenFooterButtons()
-	if !m.mouseFree {
+	if !m.mouseFree || slices.ContainsFunc(buttons, func(b button) bool { return b.action == "mouse" }) {
 		return buttons
 	}
 
-	return append([]button{m.mouseFreeButton()}, buttons...)
+	// The reminder goes before the pinned last button (quit or "?"), so that
+	// it never pushes out a dialog's confirm key or the cancel button.
+	last := len(buttons) - 1
+	return append(buttons[:last:last], m.mouseFreeButton(), buttons[last])
 }
 
 func (m model) screenFooterButtons() []button {
