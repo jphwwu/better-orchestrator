@@ -109,8 +109,9 @@ func connectionAccess(provider string, connections []authConnection) Access {
 
 // copilotAccess reports Copilot AI credits for exactly one stored OAuth
 // sign-in. Several accounts, a key or environment variables leave the billing
-// path unknown. It sets no CredentialID, so no quota report is looked up:
-// GitHub documents no source for the remaining AI credits.
+// path unknown. It sets no CredentialID, so no quota report is looked up: the
+// remaining AI credits come from the Copilot CLI's own sign-in
+// (internal/copilotquota), never from OpenCode's stored token.
 func copilotAccess(connections []authConnection) Access {
 	if len(connections) == 1 {
 		connection := connections[0]

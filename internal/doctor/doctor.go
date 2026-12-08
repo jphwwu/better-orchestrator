@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
@@ -80,6 +81,9 @@ type Environment struct {
 	Run func(ctx context.Context, env []string, name string, args ...string) (string, error)
 	// Process looks up a process; an error means it is not running.
 	Process func(ctx context.Context, pid int) (Process, error)
+	// CopilotSignedIn asks the Copilot CLI whether it is signed in; nil skips
+	// the question.
+	CopilotSignedIn func(ctx context.Context, binary string) error
 }
 
 // DefaultEnvironment reads the real machine. stateDir is the shared
@@ -98,6 +102,7 @@ func DefaultEnvironment(stateDir string) (Environment, error) {
 	return Environment{
 		Executable: executable, Version: buildVersion(), Home: home, StateDir: stateDir, WorkDir: workDir,
 		Getenv: os.Getenv, LookPath: exec.LookPath, Run: runCommand, Process: lookupProcess,
+		CopilotSignedIn: copilotquota.SignedIn,
 	}, nil
 }
 
@@ -141,6 +146,7 @@ func Run(ctx context.Context, env Environment) Report {
 	checks = append(checks, checkService(ctx, env, own))
 	checks = append(checks, checkRegistrations(env, own)...)
 	checks = append(checks, checkRuntimes(ctx, env)...)
+	checks = append(checks, checkCopilot(ctx, env))
 
 	report := Report{OK: true, Checks: checks}
 	for _, check := range checks {

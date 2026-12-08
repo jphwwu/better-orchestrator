@@ -326,6 +326,8 @@ type Service struct {
 	unclaimedAttention map[string]unclaimedAttention
 
 	providerQuotaPath string
+	// copilotQuota is the cached remaining Copilot AI credits.
+	copilotQuota copilotQuotaCache
 	// silenceThreshold is how long a runtime can stay quiet before its worker
 	// shows the silence; zero turns that off.
 	silenceThreshold time.Duration
@@ -841,6 +843,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 		if run.openCodeAccess.CredentialID != "" {
 			run.refreshAccountQuota(readReport())
 		}
+		s.applyCopilotQuota(run)
 		worker := run.worker.snapshot()
 		if worker.Closed {
 			worker.Status = "closing"
@@ -944,6 +947,7 @@ func (w Worker) failedStartStatus() RequestWorkerStatus {
 }
 
 func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) RequestWorkerStatus {
+	s.applyCopilotQuota(worker)
 	status := worker.worker.snapshot()
 	return RequestWorkerStatus{
 		WorkerIdentity:  status.WorkerIdentity,
@@ -1181,6 +1185,7 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 	}
 
 	run.worker.LatestActivity = finishedRequestActivity(request.request.Status)
+	s.refreshCopilotQuota(run)
 	if len(run.queue) != 0 && s.context.Err() == nil {
 		run.worker.Status = working
 		run.worker.LatestActivity = "Starting next request"

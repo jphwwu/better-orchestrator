@@ -156,6 +156,7 @@ func (s *Service) activateStart(ctx context.Context, run *workerRun, provisioned
 	}
 	if access, ok := session.(worker.AccessSession); ok {
 		run.setOpenCodeAccess(info.Provider, info.Model, access.Access(), s.providerQuotaPath)
+		s.refreshCopilotQuota(run)
 	}
 
 	close(run.startupDone)

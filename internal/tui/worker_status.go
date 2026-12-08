@@ -122,8 +122,14 @@ func (m model) workerDetailLines(width int) []string {
 	return lines
 }
 
+// accountQuotaLines describes a quota the service reported. No quota at all
+// shows nothing: the service omits it where nothing is known, for example for
+// a Copilot worker whose query failed, and says "unavailable" where it is.
 func accountQuotaLines(quota *core.AccountQuota, now time.Time) []string {
-	if quota == nil || len(quota.Windows) == 0 {
+	if quota == nil {
+		return nil
+	}
+	if len(quota.Windows) == 0 && !quota.Unlimited {
 		return []string{"Quota unavailable"}
 	}
 
@@ -132,16 +138,29 @@ func accountQuotaLines(quota *core.AccountQuota, now time.Time) []string {
 		age := max(0, int64(now.Sub(quota.ReportedAt)/time.Minute))
 		lines = append(lines, "Quota stale · "+minutesLabel(age)+" old")
 	}
+	if quota.Unlimited {
+		lines = append(lines, "Quota unlimited")
+	}
 
 	for _, window := range quota.Windows {
-		reset := window.ResetsAt.In(now.Location())
-		resetLabel := reset.Format("15:04")
-		if reset.Year() != now.Year() || reset.YearDay() != now.YearDay() {
-			resetLabel = reset.Format("Jan 2 15:04")
+		// A Copilot allowance has no duration: it renews on a date.
+		label := "Quota "
+		if window.DurationMinutes > 0 {
+			label += minutesLabel(window.DurationMinutes) + " "
 		}
 
-		remaining := strconv.FormatFloat(window.Remaining, 'f', -1, 64)
-		lines = append(lines, "Quota "+minutesLabel(window.DurationMinutes)+" "+remaining+"% left · reset "+resetLabel)
+		label += strconv.FormatFloat(window.Remaining, 'f', -1, 64) + "% left"
+		if !window.ResetsAt.IsZero() {
+			reset := window.ResetsAt.In(now.Location())
+			resetLabel := reset.Format("15:04")
+			if reset.Year() != now.Year() || reset.YearDay() != now.YearDay() {
+				resetLabel = reset.Format("Jan 2 15:04")
+			}
+
+			label += " · reset " + resetLabel
+		}
+
+		lines = append(lines, label)
 	}
 
 	return lines

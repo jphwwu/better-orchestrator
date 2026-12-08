@@ -1,0 +1,121 @@
+// Package copilotquota reads how many GitHub AI credits a signed-in Copilot
+// user has left. It asks the installed Copilot CLI (account.getQuota over the
+// CLI's JSON-RPC server) and so uses the CLI's own sign-in: it passes no token
+// to the CLI and never reads OpenCode's stored Copilot token.
+//
+// It speaks the protocol directly instead of importing the Copilot SDK for Go:
+// the SDK module is deprecated in favor of a v2 module, needs a newer Go than
+// this repository, brings a dozen transitive modules, and marks the call as
+// experimental, while the two calls needed here are a few lines of framing.
+package copilotquota
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Binary is the Copilot CLI to run, found on PATH.
+func Binary() string {
+	return "copilot"
+}
+
+// ErrNone says the CLI answered but reported no AI credits for the user.
+var ErrNone = errors.New("no Copilot AI credits snapshot")
+
+// Quota is the user's remaining AI credits for the current period.
+type Quota struct {
+	// Unlimited is set when the plan has no limit; the other fields are unset.
+	Unlimited bool
+	// RemainingPercent is between 0 and 100.
+	RemainingPercent float64
+	// ResetsAt is when the allowance renews; zero when the CLI gave no date.
+	ResetsAt time.Time
+}
+
+// Fetch asks the Copilot CLI for the remaining AI credits. It returns ErrNone
+// when the CLI reports none for this user.
+func Fetch(ctx context.Context, binary string) (Quota, error) {
+	result, err := callMethod(ctx, binary, "account.getQuota")
+	if err != nil {
+		return Quota{}, err
+	}
+
+	return Parse(result)
+}
+
+// SignedIn reports whether the CLI is signed in, by asking it for the current
+// account. It runs the CLI like Fetch and reads no credential itself.
+func SignedIn(ctx context.Context, binary string) error {
+	result, err := callMethod(ctx, binary, "account.getCurrentAuth")
+	if err != nil {
+		return err
+	}
+
+	var auth struct {
+		AuthInfo json.RawMessage `json:"authInfo"`
+	}
+	if json.Unmarshal(result, &auth) != nil || len(auth.AuthInfo) == 0 || string(auth.AuthInfo) == "null" {
+		return errors.New("not signed in")
+	}
+
+	return nil
+}
+
+type snapshot struct {
+	// The counts are fractional when the credits are, so they are floats.
+	EntitlementRequests    float64    `json:"entitlementRequests"`
+	UsedRequests           float64    `json:"usedRequests"`
+	IsUnlimitedEntitlement bool       `json:"isUnlimitedEntitlement"`
+	RemainingPercentage    float64    `json:"remainingPercentage"`
+	ResetDate              *time.Time `json:"resetDate"`
+	// HasQuota is false for a quota the plan does not include; the CLI sends it
+	// next to the documented fields.
+	HasQuota *bool `json:"hasQuota"`
+}
+
+// included reports whether the plan includes this quota.
+func (s snapshot) included() bool {
+	return s.HasQuota == nil || *s.HasQuota
+}
+
+// Parse reads the result of account.getQuota. AI credits are the
+// premium_interactions snapshot whenever the plan includes it, whatever its
+// numbers say. Only when it is missing or has hasQuota false, the credits are
+// the chat snapshot. The completions snapshot counts code completions, not
+// credits. With neither snapshot, Parse returns ErrNone.
+//
+// Unverified: the choice of premium_interactions for paid plans is an
+// assumption. The only recording is from the Copilot Free plan, where
+// premium_interactions has hasQuota false and chat carries the monthly credits
+// (testdata/getquota-free-plan.json).
+func Parse(result []byte) (Quota, error) {
+	var answer struct {
+		QuotaSnapshots map[string]snapshot `json:"quotaSnapshots"`
+	}
+	if err := json.Unmarshal(result, &answer); err != nil {
+		return Quota{}, fmt.Errorf("read quota: %w", err)
+	}
+
+	entry, found := answer.QuotaSnapshots["premium_interactions"]
+	if !found || !entry.included() {
+		entry, found = answer.QuotaSnapshots["chat"]
+		if !found || !entry.included() {
+			return Quota{}, ErrNone
+		}
+	}
+
+	if entry.IsUnlimitedEntitlement || entry.EntitlementRequests == -1 {
+		return Quota{Unlimited: true}, nil
+	}
+
+	// Usage past the allowance (overage) reports a negative share: 0 % left.
+	quota := Quota{RemainingPercent: min(max(entry.RemainingPercentage, 0), 100)}
+	if entry.ResetDate != nil {
+		quota.ResetsAt = *entry.ResetDate
+	}
+
+	return quota, nil
+}

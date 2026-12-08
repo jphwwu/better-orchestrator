@@ -16,12 +16,17 @@ type AccountQuota struct {
 	Status     string        `json:"status,omitempty"`
 	ReportedAt time.Time     `json:"reported_at,omitzero"`
 	Windows    []QuotaWindow `json:"windows,omitempty"`
+	// Unlimited is set when the plan has no limit, which a Copilot plan can
+	// report; such a quota has no windows.
+	Unlimited bool `json:"unlimited,omitempty"`
 }
 
+// QuotaWindow is the share of an allowance still left. A Copilot allowance
+// renews at a date, not after a fixed span, so its window has no duration.
 type QuotaWindow struct {
-	DurationMinutes int64     `json:"duration_minutes"`
+	DurationMinutes int64     `json:"duration_minutes,omitempty"`
 	Remaining       float64   `json:"remaining_percent"`
-	ResetsAt        time.Time `json:"resets_at"`
+	ResetsAt        time.Time `json:"resets_at,omitzero"`
 }
 
 func (w Worker) accountQuotaSnapshot(now time.Time) *AccountQuota {
@@ -30,6 +35,11 @@ func (w Worker) accountQuotaSnapshot(now time.Time) *AccountQuota {
 	}
 
 	if w.AccountQuota == nil {
+		if w.BillingMode == worker.BillingCopilot {
+			// A failed query or a plan without credits shows nothing.
+			return nil
+		}
+
 		return &AccountQuota{Status: "unavailable"}
 	}
 
@@ -37,7 +47,7 @@ func (w Worker) accountQuotaSnapshot(now time.Time) *AccountQuota {
 	quota := *w.AccountQuota
 	quota.Windows = slices.Clone(quota.Windows)
 	if now.Sub(quota.ReportedAt) > maximumAge || slices.ContainsFunc(quota.Windows, func(window QuotaWindow) bool {
-		return !window.ResetsAt.After(now)
+		return !window.ResetsAt.IsZero() && !window.ResetsAt.After(now)
 	}) {
 		quota.Status = "stale"
 	}
@@ -67,7 +77,7 @@ func readQuotaReport(path string) quotaReport {
 }
 
 func (run *workerRun) setOpenCodeAccess(provider, model string, access worker.Access, quotaPath string) {
-	if run.worker.Provider != provider || run.openCodeAccess != access {
+	if run.worker.Provider != provider || run.openCodeAccess != access || run.worker.BillingMode != access.BillingMode {
 		run.worker.AccountQuota = nil
 	}
 	run.openCodeAccess = access

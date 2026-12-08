@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
 )
 
@@ -126,6 +127,35 @@ func (p runtimeProbe) check(ctx context.Context, env Environment) (Check, runtim
 	}
 
 	return check, ready
+}
+
+// checkCopilot looks at the GitHub Copilot CLI, which is no worker runtime: it
+// only tells workers on Copilot how many AI credits are left. Better
+// Orchestrator uses the CLI's own sign-in, so a missing CLI or sign-in only
+// leaves the quota out; it is a note, never a failure.
+func checkCopilot(ctx context.Context, env Environment) Check {
+	path, err := env.LookPath(copilotquota.Binary())
+	if err != nil {
+		return Check{
+			ID: "copilot", Status: Note, Fix: "install: https://docs.github.com/copilot/how-tos/copilot-cli",
+			Summary: "GitHub Copilot CLI: not found (optional, shows the remaining AI credits of Copilot workers)",
+		}
+	}
+
+	version := "version unreadable"
+	if output, err := env.Run(ctx, nil, path, "--version"); err == nil {
+		version = firstLine(output)
+	}
+	if env.CopilotSignedIn != nil {
+		if err := env.CopilotSignedIn(ctx, path); err != nil {
+			return Check{
+				ID: "copilot", Status: Note, Fix: "copilot login",
+				Summary: fmt.Sprintf("GitHub Copilot CLI: %s (%s), not signed in; the remaining AI credits of Copilot workers stay out", path, version),
+			}
+		}
+	}
+
+	return Check{ID: "copilot", Status: OK, Summary: fmt.Sprintf("GitHub Copilot CLI: %s (%s), signed in", path, version)}
 }
 
 func firstLine(text string) string {

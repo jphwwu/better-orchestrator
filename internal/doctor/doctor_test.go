@@ -422,6 +422,35 @@ func snapshot(t *testing.T, root string) map[string]string {
 	return files
 }
 
+func TestMissingCopilotCLIOrSignInIsANoteWithTheFix(t *testing.T) {
+	f := newFixture(t)
+	f.binaries["claude"] = "/usr/bin/claude"
+	f.claudeConfig(f.env.Executable, "mcp", "--shared")
+
+	report := Run(context.Background(), f.env)
+	if check := f.check(report, "copilot"); check.Status != Note || !strings.Contains(check.Summary, "not found") ||
+		!strings.Contains(check.Fix, "install") || !report.OK {
+		t.Errorf("missing CLI = %+v, report ok = %v; want a note that does not fail the report", check, report.OK)
+	}
+
+	f.binaries["copilot"] = "/opt/bin/copilot"
+	var asked string
+	f.env.CopilotSignedIn = func(_ context.Context, binary string) error {
+		asked = binary
+		return errors.New("not signed in")
+	}
+	report = Run(context.Background(), f.env)
+	if check := f.check(report, "copilot"); check.Status != Note || check.Fix != "copilot login" ||
+		!strings.Contains(check.Summary, "1.2.3") || !strings.Contains(check.Summary, "not signed in") || !report.OK || asked != "/opt/bin/copilot" {
+		t.Errorf("signed-out CLI = %+v (asked %q); want a note with the login command", check, asked)
+	}
+
+	f.env.CopilotSignedIn = func(context.Context, string) error { return nil }
+	if check := f.check(Run(context.Background(), f.env), "copilot"); check.Status != OK || !strings.Contains(check.Summary, "signed in") {
+		t.Errorf("signed-in CLI = %+v, want ok", check)
+	}
+}
+
 func TestReportWriteMarksEveryStatus(t *testing.T) {
 	report := Report{Checks: []Check{
 		{Status: OK, Summary: "good"},
