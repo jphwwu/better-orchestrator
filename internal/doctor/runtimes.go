@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/opencode"
 )
 
 type runtimeProbe struct {
@@ -46,7 +48,7 @@ func probes() []runtimeProbe {
 			install: "https://opencode.ai", login: "opencode auth login",
 			signedIn: func(ctx context.Context, env Environment, binary string) (bool, string) {
 				// An in-memory database keeps the probe from writing OpenCode's own.
-				output, err := env.Run(ctx, []string{"OPENCODE_DB=:memory:"}, binary, "auth", "list", "--format", "json")
+				output, err := env.Run(ctx, []string{opencode.InMemoryDatabaseEnv}, binary, "auth", "list", "--format", "json")
 				var providers []json.RawMessage
 				if err != nil || json.Unmarshal([]byte(output), &providers) != nil || len(providers) == 0 {
 					return false, "no provider connected"
@@ -57,34 +59,58 @@ func probes() []runtimeProbe {
 	}
 }
 
+// runtimeState is what doctor found for one runtime.
+type runtimeState int
+
+const (
+	missing runtimeState = iota
+	signedOut
+	ready
+)
+
 func checkRuntimes(ctx context.Context, env Environment) []Check {
 	var checks []Check
-	installed := 0
+	var installed, signedIn []runtimeProbe
 	for _, probe := range probes() {
-		check, found := probe.check(ctx, env)
-		if found {
-			installed++
+		check, state := probe.check(ctx, env)
+		if state != missing {
+			installed = append(installed, probe)
+		}
+		if state == ready {
+			signedIn = append(signedIn, probe)
 		}
 		checks = append(checks, check)
 	}
-	if installed == 0 {
+
+	switch {
+	case len(installed) == 0:
 		checks = append(checks, Check{
 			ID: "runtimes", Status: Fail, Summary: "runtimes: none of Codex, Claude Code or OpenCode is installed; a worker needs one",
 			Fix: "install one, for example: npm install -g @openai/codex",
+		})
+	case len(signedIn) == 0:
+		// One signed-in runtime is enough; a signed-out one is only a note.
+		logins := make([]string, len(installed))
+		for i, probe := range installed {
+			logins[i] = probe.login
+		}
+		checks = append(checks, Check{
+			ID: "runtimes", Status: Fail, Summary: "runtimes: none of the installed runtimes is signed in; a worker needs one",
+			Fix: strings.Join(logins, " or "),
 		})
 	}
 
 	return checks
 }
 
-func (p runtimeProbe) check(ctx context.Context, env Environment) (Check, bool) {
+func (p runtimeProbe) check(ctx context.Context, env Environment) (Check, runtimeState) {
 	binary := p.defaultBinary
 	if configured := env.Getenv(p.envVar); configured != "" {
 		binary = configured
 	}
 	path, err := env.LookPath(binary)
 	if err != nil {
-		return Check{ID: p.id, Status: Note, Summary: p.name + ": not found (optional; set " + p.envVar + " if it lives elsewhere)", Fix: "install: " + p.install}, false
+		return Check{ID: p.id, Status: Note, Summary: p.name + ": not found (optional; set " + p.envVar + " if it lives elsewhere)", Fix: "install: " + p.install}, missing
 	}
 
 	version := "version unreadable"
@@ -94,10 +120,12 @@ func (p runtimeProbe) check(ctx context.Context, env Environment) (Check, bool) 
 	ok, detail := p.signedIn(ctx, env, path)
 	check := Check{ID: p.id, Status: OK, Summary: fmt.Sprintf("%s: %s (%s), %s", p.name, path, version, detail)}
 	if !ok {
-		check.Status, check.Fix = Fail, p.login
+		check.Status, check.Fix = Note, p.login
+
+		return check, signedOut
 	}
 
-	return check, true
+	return check, ready
 }
 
 func firstLine(text string) string {

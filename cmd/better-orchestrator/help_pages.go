@@ -354,8 +354,9 @@ Private session
 Codex, and the installed runtimes. Each check prints one line, with ✓ when it
 passes, ✗ when something needed is wrong and · for a note, such as a runtime
 that is not installed. A ✗ line is followed by the command that fixes it.
-doctor only reads: it registers nothing, restarts nothing and writes no file,
-and it does not start the service. The exit code is 0 when every needed check
+doctor only reads: it registers nothing, restarts nothing, writes no file and
+starts no service. Its sign-in probes run the runtimes' own status commands,
+which may touch those runtimes' caches. The exit code is 0 when every needed check
 passes and 1 otherwise. A running client session does not pick up new MCP
 tools, so restart the client after a fix.`,
 		options: `Output

@@ -15,6 +15,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/local"
+)
+
+// probeTimeout bounds every program doctor runs; waitDelay then bounds the wait
+// for its output pipes after a kill, so a stuck child cannot hang doctor.
+const (
+	probeTimeout = 15 * time.Second
+	waitDelay    = 2 * time.Second
 )
 
 // Status is the outcome of one check.
@@ -70,7 +79,7 @@ type Environment struct {
 	// standard output.
 	Run func(ctx context.Context, env []string, name string, args ...string) (string, error)
 	// Process looks up a process; an error means it is not running.
-	Process func(pid int) (Process, error)
+	Process func(ctx context.Context, pid int) (Process, error)
 }
 
 // DefaultEnvironment reads the real machine. stateDir is the shared
@@ -113,10 +122,11 @@ func buildVersion() string {
 }
 
 func runCommand(ctx context.Context, env []string, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 
 	command := exec.CommandContext(ctx, name, args...)
+	command.WaitDelay = waitDelay
 	command.Env = append(os.Environ(), env...)
 	output, err := command.Output()
 
@@ -128,7 +138,7 @@ func Run(ctx context.Context, env Environment) Report {
 	var checks []Check
 	own, ownCheck := checkOwnBinary(env)
 	checks = append(checks, ownCheck)
-	checks = append(checks, checkService(env, own))
+	checks = append(checks, checkService(ctx, env, own))
 	checks = append(checks, checkRegistrations(env, own)...)
 	checks = append(checks, checkRuntimes(ctx, env)...)
 
@@ -171,8 +181,8 @@ func checkOwnBinary(env Environment) (string, Check) {
 	return path, Check{ID: "binary", Status: OK, Summary: fmt.Sprintf("binary %s (version %s)", path, env.Version)}
 }
 
-func checkService(env Environment, own string) Check {
-	pidFile := filepath.Join(env.StateDir, "service.pid")
+func checkService(ctx context.Context, env Environment, own string) Check {
+	pidFile := local.ServicePIDPath(env.StateDir)
 	data, err := os.ReadFile(pidFile)
 	if err != nil {
 		return Check{ID: "service", Status: OK, Summary: "shared service: not running; it starts on first use"}
@@ -181,18 +191,25 @@ func checkService(env Environment, own string) Check {
 	if err != nil || pid <= 0 {
 		return Check{ID: "service", Status: OK, Summary: "shared service: not running (unreadable " + pidFile + "); it starts on first use"}
 	}
-	process, err := env.Process(pid)
+	process, err := env.Process(ctx, pid)
 	if err != nil || !isServe(process.Args) {
 		return Check{ID: "service", Status: OK, Summary: fmt.Sprintf("shared service: not running (stale pid %d); it starts on first use", pid)}
 	}
 
-	restart := fmt.Sprintf("better-orchestrator ps, then kill %d once no worker is busy; the next command starts the service on this build (maintainers: scripts/update-service.sh)", pid)
+	// The fix is one pasteable command. The warning belongs to the message: the
+	// next command starts the service on this build, but stopping it
+	// interrupts a busy worker.
+	restart := fmt.Sprintf("kill %d", pid)
+	const stopAdvice = "; run `better-orchestrator ps` first and stop it only when no worker is busy, the next command starts it on this build"
 	check := func(status Status, text, fix string) Check {
+		if fix != "" {
+			text += stopAdvice
+		}
 		return Check{ID: "service", Status: status, Summary: fmt.Sprintf("shared service: pid %d %s", pid, text), Fix: fix}
 	}
 
 	if process.Executable == "" {
-		return check(Note, "is running; its binary could not be read, so its build is not compared", "")
+		return check(Note, "is running; its executable path could not be read, so its build is not compared", "")
 	}
 	running, err := filepath.EvalSymlinks(process.Executable)
 	if err != nil {
@@ -202,7 +219,8 @@ func checkService(env Environment, own string) Check {
 		same, err := sameContent(running, own)
 		switch {
 		case err != nil:
-			return check(Fail, "runs "+running+", which cannot be compared with this binary: "+err.Error(), restart)
+			// A healthy service must not fail doctor because a file is unreadable.
+			return check(Note, "runs "+running+", which cannot be compared with this binary: "+err.Error(), "")
 		case !same:
 			return check(Fail, "runs another build ("+running+"), not "+own, restart)
 		}
@@ -232,23 +250,51 @@ func sameContent(a, b string) (bool, error) {
 	return string(left) == string(right), nil
 }
 
-func lookupProcess(pid int) (Process, error) {
+func lookupProcess(ctx context.Context, pid int) (Process, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+
 	id := strconv.Itoa(pid)
-	args, err := exec.Command("ps", "-p", id, "-o", "args=").Output()
-	if err != nil || strings.TrimSpace(string(args)) == "" {
+	output := func(name string, args ...string) (string, error) {
+		command := exec.CommandContext(ctx, name, args...)
+		command.WaitDelay = waitDelay
+		data, err := command.Output()
+
+		return strings.TrimSpace(string(data)), err
+	}
+
+	args, err := output("ps", "-p", id, "-o", "args=")
+	if err != nil || args == "" {
 		return Process{}, errors.New("no such process")
 	}
-	process := Process{Args: strings.TrimSpace(string(args))}
+	process := Process{Args: args}
+	process.Executable = executablePath(id, output)
 
-	if target, err := os.Readlink("/proc/" + id + "/exe"); err == nil {
-		process.Executable = target
-	} else if comm, err := exec.Command("ps", "-p", id, "-o", "comm=").Output(); err == nil {
-		process.Executable = strings.TrimSpace(string(comm))
-	}
 	// lstart reads like "Mon Jan  2 15:04:05 2006" in local time.
-	if started, err := exec.Command("ps", "-p", id, "-o", "lstart=").Output(); err == nil {
-		process.Started, _ = time.ParseInLocation("Mon Jan _2 15:04:05 2006", strings.TrimSpace(string(started)), time.Local)
+	if started, err := output("ps", "-p", id, "-o", "lstart="); err == nil {
+		process.Started, _ = time.ParseInLocation("Mon Jan _2 15:04:05 2006", started, time.Local)
 	}
 
 	return process, nil
+}
+
+// executablePath finds the file a process runs: /proc on Linux, otherwise the
+// text mapping that lsof lists first, which is the executable on macOS. ps
+// comm= is the last resort and only counts when it is an absolute path.
+func executablePath(id string, output func(string, ...string) (string, error)) string {
+	if target, err := os.Readlink("/proc/" + id + "/exe"); err == nil {
+		return target
+	}
+	if listing, err := output("lsof", "-a", "-p", id, "-d", "txt", "-Fn"); err == nil {
+		for _, line := range strings.Split(listing, "\n") {
+			if path, ok := strings.CutPrefix(line, "n"); ok && filepath.IsAbs(path) {
+				return path
+			}
+		}
+	}
+	if comm, err := output("ps", "-p", id, "-o", "comm="); err == nil && filepath.IsAbs(comm) {
+		return comm
+	}
+
+	return ""
 }

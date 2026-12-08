@@ -49,7 +49,7 @@ func newFixture(t *testing.T) *fixture {
 			}
 			return "", nil
 		},
-		Process: func(int) (Process, error) {
+		Process: func(context.Context, int) (Process, error) {
 			if f.process == nil {
 				return Process{}, errors.New("no such process")
 			}
@@ -101,7 +101,7 @@ func TestRegistrationPointingToAMissingPathFailsWithTheFix(t *testing.T) {
 	f.claudeConfig(missing, "mcp", "--shared")
 
 	report := Run(context.Background(), f.env)
-	check := f.check(report, "claude-code-mcp")
+	check := f.check(report, "claude-code-mcp-user")
 
 	if report.OK || check.Status != Fail {
 		t.Fatalf("report.OK = %v, check = %+v, want a failure", report.OK, check)
@@ -123,7 +123,7 @@ func TestRegistrationOfThisBinaryPasses(t *testing.T) {
 
 	report := Run(context.Background(), f.env)
 
-	if check := f.check(report, "claude-code-mcp"); check.Status != OK {
+	if check := f.check(report, "claude-code-mcp-user"); check.Status != OK {
 		t.Errorf("claude registration = %+v, want ok", check)
 	}
 	if check := f.check(report, "codex-mcp"); check.Status != Note {
@@ -140,12 +140,12 @@ func TestRegistrationWithoutSharedOrOfAnotherBinaryFails(t *testing.T) {
 	writeFile(t, other, "build-b", 0o755)
 
 	f.claudeConfig(f.env.Executable, "mcp")
-	if check := f.check(Run(context.Background(), f.env), "claude-code-mcp"); check.Status != Fail || !strings.Contains(check.Summary, "--shared") {
+	if check := f.check(Run(context.Background(), f.env), "claude-code-mcp-user"); check.Status != Fail || !strings.Contains(check.Summary, "--shared") {
 		t.Errorf("registration without --shared = %+v", check)
 	}
 
 	f.claudeConfig(other, "mcp", "--shared")
-	if check := f.check(Run(context.Background(), f.env), "claude-code-mcp"); check.Status != Fail || !strings.Contains(check.Summary, "not this binary") {
+	if check := f.check(Run(context.Background(), f.env), "claude-code-mcp-user"); check.Status != Fail || !strings.Contains(check.Summary, "another build") {
 		t.Errorf("registration of another binary = %+v", check)
 	}
 }
@@ -186,7 +186,7 @@ command = "other"
 	var codex, project *Check
 	for i, check := range report.Checks {
 		switch {
-		case check.ID == "codex-mcp":
+		case check.ID == "codex-mcp-user":
 			codex = &report.Checks[i]
 		case strings.Contains(check.Summary, ".mcp.json"):
 			project = &report.Checks[i]
@@ -195,7 +195,7 @@ command = "other"
 	if codex == nil || codex.Status != OK {
 		t.Errorf("codex = %+v, want ok", codex)
 	}
-	if project == nil || project.Status != Fail || !strings.Contains(project.Fix, "--scope project") {
+	if project == nil || project.Status != Fail || project.ID != "claude-code-mcp-project" || !strings.Contains(project.Fix, "--scope project") {
 		t.Errorf("project registration = %+v, want a failure with a project-scope fix", project)
 	}
 }
@@ -212,8 +212,11 @@ func TestServiceOnAnotherBuildFailsWithTheUpdateCommand(t *testing.T) {
 	if check.Status != Fail || !strings.Contains(check.Summary, "another build") {
 		t.Fatalf("service = %+v, want another build", check)
 	}
-	if !strings.Contains(check.Fix, "kill 4242") || !strings.Contains(check.Fix, "scripts/update-service.sh") {
-		t.Errorf("fix = %q, want the restart and update commands", check.Fix)
+	if check.Fix != "kill 4242" {
+		t.Errorf("fix = %q, want a pasteable kill command", check.Fix)
+	}
+	if !strings.Contains(check.Summary, "no worker is busy") || strings.Contains(check.Summary+check.Fix, "update-service") {
+		t.Errorf("summary = %q, want the busy-worker advice and no maintainer script", check.Summary)
 	}
 }
 
@@ -281,9 +284,89 @@ func TestNoInstalledRuntimeAndASignedOutRuntimeFail(t *testing.T) {
 	f.env.Run = func(context.Context, []string, string, ...string) (string, error) {
 		return `{"loggedIn": false}`, errors.New("exit 1")
 	}
-	check := f.check(Run(context.Background(), f.env), "claude-code")
-	if check.Status != Fail || check.Fix != "claude auth login" {
-		t.Errorf("signed-out claude = %+v", check)
+	report = Run(context.Background(), f.env)
+	if check := f.check(report, "claude-code"); check.Status != Note || check.Fix != "claude auth login" {
+		t.Errorf("signed-out claude = %+v, want a note with the login command", check)
+	}
+	if report.OK || f.check(report, "runtimes").Status != Fail {
+		t.Errorf("report = %+v, want a failure when no installed runtime is signed in", report)
+	}
+}
+
+func TestOneSignedInRuntimeIsEnough(t *testing.T) {
+	f := newFixture(t)
+	f.binaries["claude"] = "/usr/bin/claude"
+	f.binaries["codex"] = "/usr/bin/codex"
+	f.claudeConfig(f.env.Executable, "mcp", "--shared")
+	f.env.Run = func(_ context.Context, _ []string, name string, args ...string) (string, error) {
+		if strings.Join(args, " ") == "login status" {
+			return "", nil
+		}
+		return `{"loggedIn": false}`, errors.New("exit 1")
+	}
+
+	report := Run(context.Background(), f.env)
+
+	if !report.OK || f.check(report, "claude-code").Status != Note || f.check(report, "codex").Status != OK {
+		t.Errorf("report = %+v, want ok with Claude Code signed out as a note", report)
+	}
+}
+
+func TestRegistrationOfACopyOfThisBinaryPasses(t *testing.T) {
+	f := newFixture(t)
+	f.binaries["claude"] = "/usr/bin/claude"
+	copyPath := filepath.Join(f.home, "copy", "better-orchestrator")
+	writeFile(t, copyPath, "build-a", 0o755)
+	f.claudeConfig(copyPath, "mcp", "--shared")
+
+	if check := f.check(Run(context.Background(), f.env), "claude-code-mcp-user"); check.Status != OK {
+		t.Errorf("registration of a copy = %+v, want ok", check)
+	}
+}
+
+func TestServiceThatCannotBeComparedIsANote(t *testing.T) {
+	f := newFixture(t)
+	f.binaries["claude"] = "/usr/bin/claude"
+	f.claudeConfig(f.env.Executable, "mcp", "--shared")
+	writeFile(t, filepath.Join(f.env.StateDir, "service.pid"), "4242\n", 0o600)
+
+	f.process = &Process{Executable: filepath.Join(f.home, "gone", "better-orchestrator"), Args: "x serve", Started: time.Now()}
+	report := Run(context.Background(), f.env)
+	if check := f.check(report, "service"); check.Status != Note || check.Fix != "" || !report.OK {
+		t.Errorf("unreadable service binary = %+v, report ok = %v, want a note", check, report.OK)
+	}
+
+	f.process.Executable = ""
+	report = Run(context.Background(), f.env)
+	if check := f.check(report, "service"); check.Status != Note || !report.OK {
+		t.Errorf("unknown service binary = %+v, report ok = %v, want a note", check, report.OK)
+	}
+}
+
+func TestCodexConfigCommentsAndDisabledServer(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.home, ".codex", "config.toml"), `[mcp_servers.better-orchestrator] # ours
+command = "`+f.env.Executable+`" # the binary
+args = ["mcp", "--shared"] # "stdio" mode
+`, 0o600)
+
+	if check := f.check(Run(context.Background(), f.env), "codex-mcp-user"); check.Status != OK {
+		t.Errorf("commented config = %+v, want ok", check)
+	}
+
+	writeFile(t, filepath.Join(f.home, ".codex", "config.toml"), `[mcp_servers.better-orchestrator]
+command = "nope"
+args = ["mcp"]
+enabled = false
+`, 0o600)
+	if check := f.check(Run(context.Background(), f.env), "codex-mcp-user"); check.Status != Note || !strings.Contains(check.Summary, "disabled") {
+		t.Errorf("disabled server = %+v, want a note", check)
+	}
+}
+
+func TestStripCommentKeepsHashInsideQuotes(t *testing.T) {
+	if got := stripComment(`command = "a#b" # note`); got != `command = "a#b"` {
+		t.Errorf("stripComment = %q", got)
 	}
 }
 

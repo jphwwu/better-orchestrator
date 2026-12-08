@@ -21,7 +21,7 @@ type ArchivedWorker struct {
 // Archive includes saved conversations from both running and stopped sessions.
 // It returns any readable conversations alongside errors from incomplete loads.
 func Archive() ([]ArchivedWorker, error) {
-	root, err := stateDirectory()
+	root, err := StateDirectory()
 	if err != nil {
 		return nil, err
 	}

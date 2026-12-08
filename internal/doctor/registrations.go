@@ -17,6 +17,8 @@ type registration struct {
 	scope   string
 	command string
 	args    []string
+	// disabled is set when the client's config switches the server off.
+	disabled bool
 }
 
 func checkRegistrations(env Environment, own string) []Check {
@@ -70,8 +72,11 @@ func registrationChecks(
 
 	var checks []Check
 	for _, entry := range found {
-		check := Check{ID: id, Status: OK, Summary: fmt.Sprintf("%s MCP registration (%s): %s mcp --shared", client, entry.where, entry.command)}
-		if problem := entry.problem(env, own); problem != "" {
+		check := Check{ID: id + "-" + entry.scope, Status: OK, Summary: fmt.Sprintf("%s MCP registration (%s): %s mcp --shared", client, entry.where, entry.command)}
+		if entry.disabled {
+			check.Status = Note
+			check.Summary = fmt.Sprintf("%s MCP registration (%s): disabled (enabled = false)", client, entry.where)
+		} else if problem := entry.problem(env, own); problem != "" {
 			check.Status = Fail
 			check.Summary = fmt.Sprintf("%s MCP registration (%s): %s", client, entry.where, problem)
 			check.Fix = fix(own, &entry)
@@ -103,7 +108,10 @@ func (r registration) problem(env Environment, own string) string {
 		return "command " + resolved + " is a directory"
 	}
 	if ownInfo, err := os.Stat(own); err == nil && !os.SameFile(info, ownInfo) {
-		return "command " + resolved + " is not this binary (" + own + ")"
+		// A copy of this build counts as this binary, as for the service.
+		if same, err := sameContent(resolved, own); err != nil || !same {
+			return "command " + resolved + " is another build than this binary (" + own + ")"
+		}
 	}
 	if !slices.Contains(r.args, "mcp") || !slices.Contains(r.args, "--shared") {
 		return "arguments are [" + strings.Join(r.args, " ") + "], expected mcp --shared"
@@ -183,7 +191,7 @@ func codexRegistrations(env Environment) []registration {
 	inTable, found := false, false
 	lines := strings.Split(string(data), "\n")
 	for i := 0; i < len(lines); i++ {
-		line := strings.TrimSpace(lines[i])
+		line := stripComment(strings.TrimSpace(lines[i]))
 		if strings.HasPrefix(line, "[") {
 			header := strings.Trim(line, "[] ")
 			inTable = header == "mcp_servers."+serverName || header == `mcp_servers."`+serverName+`"`
@@ -194,16 +202,18 @@ func codexRegistrations(env Environment) []registration {
 		if !inTable || !ok {
 			continue
 		}
-		value = strings.TrimSpace(value)
+		value = stripComment(strings.TrimSpace(value))
 		for strings.HasPrefix(value, "[") && !strings.Contains(value, "]") && i+1 < len(lines) {
 			i++
-			value += strings.TrimSpace(lines[i])
+			value += stripComment(strings.TrimSpace(lines[i]))
 		}
 		switch strings.TrimSpace(key) {
 		case "command":
 			entry.command = tomlString(value)
 		case "args":
 			entry.args = tomlStrings(value)
+		case "enabled":
+			entry.disabled = value == "false"
 		}
 	}
 	if !found {
@@ -212,6 +222,25 @@ func codexRegistrations(env Environment) []registration {
 	entry.where, entry.scope = filepath.Join(dir, "config.toml"), "user"
 
 	return []registration{entry}
+}
+
+// stripComment removes a trailing # comment that is not inside a quoted string.
+func stripComment(line string) string {
+	var quote rune
+	for i, char := range line {
+		switch {
+		case quote != 0:
+			if char == quote {
+				quote = 0
+			}
+		case char == '"' || char == '\x27':
+			quote = char
+		case char == '#':
+			return strings.TrimSpace(line[:i])
+		}
+	}
+
+	return line
 }
 
 func tomlString(value string) string {

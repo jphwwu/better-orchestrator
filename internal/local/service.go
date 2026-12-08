@@ -79,9 +79,7 @@ func requestWorkerOwner(r *http.Request) core.WorkerOwner {
 }
 
 // StateDirectory returns the shared service's state directory.
-func StateDirectory() (string, error) { return stateDirectory() }
-
-func stateDirectory() (string, error) {
+func StateDirectory() (string, error) {
 	if dir := os.Getenv(stateDirectoryEnv); dir != "" {
 		return filepath.Abs(dir)
 	}
@@ -95,7 +93,7 @@ func stateDirectory() (string, error) {
 // Serve runs the shared service in the state directory. Both the coordinating
 // agent's CLI and MCP clients and the TUI connect to it.
 func Serve(ctx context.Context, codexBinary string) error {
-	dir, err := stateDirectory()
+	dir, err := StateDirectory()
 	if err != nil {
 		return err
 	}

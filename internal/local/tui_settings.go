@@ -137,7 +137,7 @@ func (theme TUITheme) valid() bool {
 
 func ReadTUISettings() (TUISettings, error) {
 	defaults := TUISettings{ContextWarningThreshold: DefaultContextWarningThreshold, WorkerGrouping: GroupByConversation}
-	root, err := stateDirectory()
+	root, err := StateDirectory()
 	if err != nil {
 		return defaults, err
 	}
@@ -214,7 +214,7 @@ func UpdateTUISettings(original, revised TUISettings) (TUISettings, error) {
 		return TUISettings{}, fmt.Errorf("unknown terminal theme %q", revised.Theme)
 	}
 
-	root, err := stateDirectory()
+	root, err := StateDirectory()
 	if err != nil {
 		return TUISettings{}, err
 	}
