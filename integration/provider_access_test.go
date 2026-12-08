@@ -65,6 +65,14 @@ type providerAccessStatus struct {
 func serveOpenCodeMetadataFixture(operation string) error {
 	var path string
 	switch operation {
+	case "models":
+		// opencode models prints one provider/model per line.
+		models := os.Getenv("BO_TEST_OPENCODE_MODELS")
+		if models == "" {
+			models = fixtureOpenCodeModels
+		}
+		_, err := os.Stdout.WriteString(models)
+		return err
 	case "auth":
 		path = os.Getenv("BO_TEST_OPENCODE_AUTH_LIST")
 	case "debug":

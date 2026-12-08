@@ -55,7 +55,10 @@ func (m model) workerDetailLines(width int) []string {
 			settings += " · " + oneLine(worker.Provider)
 		}
 		settings += " · " + modelLabel
-		if worker.Profile != "" && effort != "" {
+		// A saved profile shows its effort; so does an effort the runtime
+		// confirmed for the session.
+		confirmed := worker.Usage != nil && worker.Usage.EffectiveEffort != ""
+		if (worker.Profile != "" || confirmed) && effort != "" {
 			settings += " · " + reasoning
 		}
 	}
