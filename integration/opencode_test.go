@@ -1020,6 +1020,8 @@ func serveOpenCodeFixture(option string) error {
 		return options
 	}
 	recorded := []string{}
+	// The fixture runs in its sandbox state directory; release files land in the checkout.
+	checkout := ""
 	record := func(entry string) { recorded = append(recorded, entry) }
 	for {
 		var request struct {
@@ -1065,6 +1067,7 @@ func serveOpenCodeFixture(option string) error {
 			record("resumed=" + session)
 			response["result"] = packet{"configOptions": config()}
 		case "session/new":
+			checkout = request.Params.Cwd
 			if os.Getenv("BO_TEST_OPENCODE_VERIFY_SANDBOX") == "1" {
 				if request.Params.Cwd == "" || len(request.Params.AdditionalDirectories) != 0 {
 					return errors.New("the ACP session must open on the checkout without directory grants")
@@ -1127,9 +1130,9 @@ func serveOpenCodeFixture(option string) error {
 				for _, step := range []func() error{
 					func() error { return tool("first", "before-check") },
 					func() error { return chunk("agent_thought_chunk", thinkingFirstLine) },
-					func() error { return waitForThinkingFixture(nextThinkingChunk) },
+					func() error { return waitForThinkingFixture(filepath.Join(checkout, nextThinkingChunk)) },
 					func() error { return chunk("agent_thought_chunk", "\n"+thinkingLatestLine) },
-					func() error { return waitForThinkingFixture(finishThinkingTurn) },
+					func() error { return waitForThinkingFixture(filepath.Join(checkout, finishThinkingTurn)) },
 					func() error { return tool("second", "after-check") },
 					func() error { return chunk("agent_message_chunk", thinkingReply) },
 				} {
