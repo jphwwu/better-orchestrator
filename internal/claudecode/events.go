@@ -176,6 +176,7 @@ func (t *turnUpdates) observePartial(data json.RawMessage) {
 		t.text.WriteString(event.Delta.Text)
 		t.reply(t.text.String())
 	case event.Type == "content_block_start" && event.Block.Type == "tool_use":
+		t.thinking.recordPosition(event.Index, runtime.ThinkingAnchor{TurnID: t.id, ItemID: event.Block.ID, Tool: true})
 		t.startTool(event.Block)
 	case event.Type == "content_block_start" && event.Block.isThinking():
 		t.thinking.startBlock(event.Index, event.Block)
@@ -206,20 +207,29 @@ func (t *turnUpdates) observeMessage(data json.RawMessage) {
 		pending = nil
 	}
 
+	positions := t.thinking.positions[message.ID]
+	split := len(message.Content) == 1
 	for index, block := range message.Content {
+		contentIndex := index
+		if split {
+			contentIndex = -1
+		}
+		if positions != nil {
+			contentIndex = positions.completeBlock(contentIndex, block)
+		}
+
 		switch block.Type {
 		case "thinking", "redacted_thinking":
 			if t.thinking.observe == nil {
 				continue
 			}
 
-			contentIndex := index
-			if len(message.Content) == 1 {
-				contentIndex = -1
-			}
 			update, streamed := t.thinking.completeBlock(message.ID, block, contentIndex)
 			if !streamed {
 				pending = append(pending, update)
+				if split && positions != nil {
+					emitThinking(positions.anchorAfter(contentIndex))
+				}
 				continue
 			}
 

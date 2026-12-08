@@ -15,6 +15,7 @@ type thinkingStream struct {
 	messageID string
 	streamed  map[thinkingReplay][]streamedThinkingBlock
 	active    map[int]string
+	positions map[string]*assistantBlockPositions
 }
 
 type thinkingReplay struct {
@@ -25,6 +26,16 @@ type thinkingReplay struct {
 type streamedThinkingBlock struct {
 	itemID string
 	index  int
+}
+
+type assistantBlockPositions struct {
+	blocks map[int]assistantBlockPosition
+	next   int
+}
+
+type assistantBlockPosition struct {
+	anchor   runtime.ThinkingAnchor
+	complete bool
 }
 
 func (block contentBlock) isThinking() bool {
@@ -41,6 +52,16 @@ func (block contentBlock) thinkingText() string {
 func (s *thinkingStream) startMessage(id string) {
 	s.finishMessage()
 	s.messageID = id
+	if id == "" || s.observe == nil {
+		return
+	}
+
+	if s.positions == nil {
+		s.positions = make(map[string]*assistantBlockPositions)
+	}
+	if s.positions[id] == nil {
+		s.positions[id] = &assistantBlockPositions{blocks: make(map[int]assistantBlockPosition)}
+	}
 }
 
 func (s *thinkingStream) finishMessage() {
@@ -66,7 +87,16 @@ func (s *thinkingStream) startBlock(index int, block contentBlock) {
 
 	replay := thinkingReplay{s.messageID, block.Type}
 	s.streamed[replay] = append(s.streamed[replay], streamedThinkingBlock{itemID: itemID, index: index})
+	s.recordPosition(index, runtime.ThinkingAnchor{TurnID: s.turnID, ItemID: itemID})
 	s.observe(runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: itemID, Delta: block.thinkingText(), Done: redacted})
+}
+
+func (s *thinkingStream) recordPosition(index int, anchor runtime.ThinkingAnchor) {
+	if positions := s.positions[s.messageID]; positions != nil && anchor.ItemID != "" {
+		position := positions.blocks[index]
+		position.anchor = anchor
+		positions.blocks[index] = position
+	}
 }
 
 func (s *thinkingStream) appendBlock(index int, text string) {
@@ -84,9 +114,9 @@ func (s *thinkingStream) finishBlock(index int) {
 
 func (s *thinkingStream) completeBlock(messageID string, block contentBlock, contentIndex int) (runtime.ThinkingUpdate, bool) {
 	// With partial messages enabled, Claude may also emit an assistant
-	// message containing the thinking blocks that already streamed. Full
-	// content lists carry block positions. Single-block replays match in
-	// stream order within the same message and block type.
+	// message containing the thinking blocks that already streamed. Match
+	// the original index when available, or use the stream order within
+	// the same message and block type.
 	replay := thinkingReplay{messageID, block.Type}
 	text := block.thinkingText()
 	pending := s.streamed[replay]
@@ -118,4 +148,45 @@ func (s *thinkingStream) completeBlock(messageID string, block contentBlock, con
 func (s *thinkingStream) nextItemID() string {
 	s.count++
 	return strconv.Itoa(s.count)
+}
+
+func (p *assistantBlockPositions) completeBlock(index int, block contentBlock) int {
+	if index < 0 {
+		index = p.next
+		if block.Type == "tool_use" {
+			// A tool replay carries its ID even in a single-block event.
+			// Using its streamed position leaves earlier gaps available.
+			for streamedIndex, position := range p.blocks {
+				if position.anchor.Tool && position.anchor.ItemID == block.ID {
+					index = streamedIndex
+					break
+				}
+			}
+		}
+	}
+
+	position := p.blocks[index]
+	position.complete = true
+	p.blocks[index] = position
+	for p.blocks[p.next].complete {
+		p.next++
+	}
+
+	return index
+}
+
+func (p *assistantBlockPositions) anchorAfter(index int) *runtime.ThinkingAnchor {
+	var anchor runtime.ThinkingAnchor
+	var closest int
+	for candidate, position := range p.blocks {
+		if candidate > index && position.anchor.ItemID != "" && (anchor.ItemID == "" || candidate < closest) {
+			anchor = position.anchor
+			closest = candidate
+		}
+	}
+	if anchor.ItemID == "" {
+		return nil
+	}
+
+	return &anchor
 }

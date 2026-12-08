@@ -45,7 +45,7 @@ Use `status REQUEST_ID` or `wait REQUEST_ID`; `wait REQUEST_ID --reply` prints o
 
 Inspect a finished writing request with `changes REQUEST_ID --patch` or MCP request_id and patch. It reports committed, staged, unstaged and untracked paths, bounded patches, and test and review evidence without delivering the reply. Refresh before acting: verified evidence matches the current content tree even if identical files were subsequently committed; stale means the tree differs, and unverified means applicability cannot be established. A verified test may still have failed; inspect its result and any skipped or blocked tests separately. See [evidence details](reference.md#use-the-cli-and-the-shared-service).
 
-Provider-supplied thinking appears as collapsible blocks in the user's TUI history. OpenCode thinking before and after a tool call appears in separate blocks. The TUI places Claude Code thinking from a completed assistant message in that message's original order. An open block shows **Thinking** until text arrives. An empty finished block shows **Thinking (hidden by the provider)**. CLI `status` and `wait` and MCP `request_status` and `wait_for_reply` omit these blocks.
+Provider-supplied thinking appears as collapsible blocks in the user's TUI history. OpenCode thinking before and after a tool call appears in separate blocks. The TUI places Claude Code thinking in the assistant message's original order, including when Claude Code sends the completed blocks in separate events. An open block shows **Thinking** until text arrives. An empty finished block shows **Thinking (hidden by the provider)**. CLI `status` and `wait` and MCP `request_status` and `wait_for_reply` omit these blocks.
 
 ## Review and corrections
 
