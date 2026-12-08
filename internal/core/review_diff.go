@@ -424,19 +424,39 @@ func hasPDFBinaryComment(prefix []byte) bool {
 		high++
 	}
 
-	return high >= 4
+	// Valid UTF-8 such as "%äöüß" is text. The convention is raw high bytes.
+	return high >= 4 && !validUTF8Prefix(rest[:high])
 }
 
 // hasBinaryGIFHeader matches "GIF87a" or "GIF89a" followed by width and height
-// bytes that are not all printable ASCII.
+// bytes that cannot be text.
 func hasBinaryGIFHeader(prefix []byte) bool {
 	rest, ok := bytes.CutPrefix(prefix, []byte("GIF8"))
 	if !ok || len(rest) < 6 || (rest[0] != '7' && rest[0] != '9') || rest[1] != 'a' {
 		return false
 	}
 
-	for _, b := range rest[2:6] {
-		if b < 0x20 || b > 0x7e {
+	// Tab, line feed and carriage return occur in text; other control bytes and
+	// bytes that are not UTF-8 do not.
+	dimensions := rest[2:6]
+	for _, b := range dimensions {
+		if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f {
+			return true
+		}
+	}
+
+	return !validUTF8Prefix(dimensions)
+}
+
+// validUTF8Prefix reports whether data is UTF-8 that may end inside a character,
+// as when a probe cuts the file.
+func validUTF8Prefix(data []byte) bool {
+	for cut := 0; cut < utf8.UTFMax && cut < len(data); cut++ {
+		tail := data[len(data)-cut:]
+		if cut > 0 && (utf8.FullRune(tail) || !utf8.RuneStart(tail[0])) {
+			continue
+		}
+		if utf8.Valid(data[:len(data)-cut]) {
 			return true
 		}
 	}
