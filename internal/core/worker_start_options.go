@@ -14,17 +14,17 @@ import (
 // WorkerStartOptions are the inputs a launch preview can resolve without a
 // checkout, a task or an open runtime.
 type WorkerStartOptions struct {
-	Profile      string  `json:"profile,omitempty" jsonschema:"User-local worker profile name"`
-	Runtime      Runtime `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode or claude-code"`
-	Role         string  `json:"role,omitempty" jsonschema:"Worker role: read-only or writing"`
-	Kind         string  `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
-	Model        string  `json:"model,omitempty" jsonschema:"Exact model name where supported"`
-	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
-	AskApprovals bool    `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals"`
-	Repository   string  `json:"repository,omitempty" jsonschema:"Git repository to resolve base against; required with base"`
-	Base         string  `json:"base,omitempty" jsonschema:"Git ref a writing worker's worktree starts from; the preview shows its commit"`
-	DiffBase     string  `json:"diff_base,omitempty" jsonschema:"Git ref a read-only worker reviews the checkout against; needs repository, and the preview shows the commits it resolves to"`
-	Commit       string  `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) or never; the preview shows the resolved value"`
+	Profile      string            `json:"profile,omitempty" jsonschema:"User-local worker profile name"`
+	Runtime      Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode or claude-code"`
+	Role         string            `json:"role,omitempty" jsonschema:"Worker role: read-only or writing"`
+	Kind         string            `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
+	Model        string            `json:"model,omitempty" jsonschema:"Exact model name where supported"`
+	Effort       *string           `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
+	AskApprovals bool              `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals"`
+	Repository   string            `json:"repository,omitempty" jsonschema:"Git repository to resolve base against; required with base"`
+	Base         string            `json:"base,omitempty" jsonschema:"Git ref a writing worker's worktree starts from; the preview shows its commit"`
+	DiffBase     string            `json:"diff_base,omitempty" jsonschema:"Git ref a read-only worker reviews the checkout against; needs repository, and the preview shows the commits it resolves to"`
+	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) or never; the preview shows the resolved value"`
 
 	// commitConvention is the profile's, resolved by withProfile; it is not a
 	// start option.
@@ -41,7 +41,7 @@ type WorkerStartPreview struct {
 	Kind         string  `json:"kind,omitempty"`
 	AskApprovals bool    `json:"ask_approvals"`
 	// Commit is a writing worker's resolved commit option, auto or never.
-	Commit string `json:"commit,omitempty"`
+	Commit worker.CommitMode `json:"commit,omitempty"`
 	// CommitConvention is the profile's commit message convention, shown for
 	// a writer that commits (commit: auto).
 	CommitConvention string `json:"commit_convention,omitempty"`
@@ -153,7 +153,7 @@ func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStart
 		if options.Commit == "" {
 			options.Commit = profile.Commit
 		}
-		options.commitConvention = profile.CommitConvention
+		options.commitConvention = collapseWhitespace(profile.CommitConvention)
 	}
 	if !options.NoReview {
 		options.Reviewer = options.Reviewer.withDefaults(profile.Reviewer)
@@ -237,8 +237,8 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 }
 
 // validateCommit accepts the values of the commit option; empty means auto.
-func validateCommit(commit string) error {
-	if commit != "" && commit != worker.CommitAuto && commit != worker.CommitNever {
+func validateCommit(commit worker.CommitMode) error {
+	if !commit.Valid() {
 		return fmt.Errorf("unsupported commit value %q: use auto or never", commit)
 	}
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 type workerStarter interface {
@@ -47,7 +48,10 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	flags.StringVar(&input.RunLabel, "run", "", "optional label shared by workers on the same run")
 	flags.StringVar(&input.Base, "base", "", "Git ref a writing worker's worktree starts from (default: the checkout's HEAD)")
 	flags.StringVar(&input.DiffBase, "diff-base", "", "Git ref a read-only worker reviews the checkout against (the diff to HEAD, uncommitted changes and commit log become files it can read)")
-	flags.StringVar(&input.Commit, "commit", "", "writing worker only: auto (default) lets the worker commit; never makes the Git broker refuse git commit and you commit from its worktree")
+	flags.Func("commit", "writing worker only: auto (default) lets the worker commit; never makes the Git broker refuse git commit and you commit from its worktree", func(value string) error {
+		input.Commit = worker.CommitMode(value)
+		return nil
+	})
 	flags.StringVar(&input.Role, "role", "", "worker role: read-only (default) or writing")
 	flags.BoolVar(&input.AskApprovals, "ask-approvals", false, "let a writing worker ask for approvals")
 	flags.Func("runtime", "worker runtime: codex (default), opencode or claude-code", func(value string) error {
@@ -201,7 +205,8 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 		return nil
 	})
 	flags.Func("commit", "default commit option of a writing worker: auto or never", func(value string) error {
-		input.Commit = &value
+		mode := worker.CommitMode(value)
+		input.Commit = &mode
 		return nil
 	})
 	flags.Func("commit-convention", "free-text commit message convention for a writing worker that commits", func(value string) error {

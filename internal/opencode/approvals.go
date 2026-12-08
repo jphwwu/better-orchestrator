@@ -12,7 +12,6 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
-	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 type permissionOption struct {
@@ -150,7 +149,7 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 		case sandbox.DenyCommit:
 			turn.addToolReport(sandbox.DeclinedGit(input.Command))
 		case sandbox.RefuseCommit:
-			turn.addToolReport(sandbox.CommitRefusal("commit"))
+			turn.addToolReport(sandbox.CommitRefusal())
 		}
 		return answer(deny)
 	}
@@ -406,7 +405,7 @@ func shellScope(policy WorkerPolicy, environment []string, writable ...string) *
 	}
 
 	return &sandbox.Scope{
-		GitEnv: environment, Checkout: checkout, Writable: private, Commits: policy.commits(), NoCommit: policy.Commit == worker.CommitNever,
+		GitEnv: environment, Checkout: checkout, Writable: private, Commits: policy.commits(), NoCommit: policy.Git.NoCommit,
 		LookPath: lookup, PathEntries: entries,
 	}
 }

@@ -36,21 +36,21 @@ func defaultBackends(s *Service) *worker.Registry {
 }
 
 type StartInput struct {
-	Profile      string  `json:"profile,omitempty" jsonschema:"User-local worker profile name to supply defaults"`
-	Name         string  `json:"name,omitempty" jsonschema:"Display name for the worker (default: repository directory name)"`
-	Kind         string  `json:"kind,omitempty" jsonschema:"Descriptive worker kind such as implementer, researcher, or reviewer"`
-	RunLabel     string  `json:"run_label,omitempty" jsonschema:"Optional label shared by workers on the same run"`
-	Repository   string  `json:"repository" jsonschema:"Path to the Git repository"`
-	Task         string  `json:"task" jsonschema:"Task for the worker"`
-	Runtime      Runtime `json:"runtime,omitempty" jsonschema:"Worker runtime: codex (default), opencode or claude-code"`
-	Model        string  `json:"model,omitempty" jsonschema:"Exact Codex model name or OpenCode provider/model (defaults to the selected runtime configuration)"`
-	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort: low, medium, high, xhigh, max, or ultra (defaults to the Codex configuration)"`
-	Role         string  `json:"role,omitempty" jsonschema:"Worker role: read-only (default) or writing (dedicated Git worktree)"`
-	AskApprovals bool    `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals (default: false)"`
-	Base         string  `json:"base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a writing worker's worktree starts from instead of the checkout's HEAD; fetch first, the service does not"`
-	DiffBase     string  `json:"diff_base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a read-only worker reviews the checkout against: the service captures the diff to the checkout's HEAD, the uncommitted changes and the commit log as files the worker can read. Not for writing workers, which use base"`
-	Commit       string  `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) lets the worker commit its work on its branch; never makes the Git broker refuse git commit, the worker leaves its changes in the worktree and you commit them. Put a ticket key a commit message needs into the task"`
-	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
+	Profile      string            `json:"profile,omitempty" jsonschema:"User-local worker profile name to supply defaults"`
+	Name         string            `json:"name,omitempty" jsonschema:"Display name for the worker (default: repository directory name)"`
+	Kind         string            `json:"kind,omitempty" jsonschema:"Descriptive worker kind such as implementer, researcher, or reviewer"`
+	RunLabel     string            `json:"run_label,omitempty" jsonschema:"Optional label shared by workers on the same run"`
+	Repository   string            `json:"repository" jsonschema:"Path to the Git repository"`
+	Task         string            `json:"task" jsonschema:"Task for the worker"`
+	Runtime      Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex (default), opencode or claude-code"`
+	Model        string            `json:"model,omitempty" jsonschema:"Exact Codex model name or OpenCode provider/model (defaults to the selected runtime configuration)"`
+	Effort       *string           `json:"effort,omitempty" jsonschema:"Reasoning effort: low, medium, high, xhigh, max, or ultra (defaults to the Codex configuration)"`
+	Role         string            `json:"role,omitempty" jsonschema:"Worker role: read-only (default) or writing (dedicated Git worktree)"`
+	AskApprovals bool              `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals (default: false)"`
+	Base         string            `json:"base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a writing worker's worktree starts from instead of the checkout's HEAD; fetch first, the service does not"`
+	DiffBase     string            `json:"diff_base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a read-only worker reviews the checkout against: the service captures the diff to the checkout's HEAD, the uncommitted changes and the commit log as files the worker can read. Not for writing workers, which use base"`
+	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) lets the worker commit its work on its branch; never makes the Git broker refuse git commit, the worker leaves its changes in the worktree and you commit them. Put a ticket key a commit message needs into the task"`
+	SubmissionID string            `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 
 	WorkerOwner WorkerOwner `json:"-"`
 
@@ -133,7 +133,7 @@ type RequestWorkerStatus struct {
 	Profile        string             `json:"profile,omitempty"`
 	Role           string             `json:"role"`
 	AskApprovals   bool               `json:"ask_approvals"`
-	Commit         string             `json:"commit,omitempty"`
+	Commit         worker.CommitMode  `json:"commit,omitempty"`
 	Runtime        Runtime            `json:"runtime"`
 	Provider       string             `json:"provider,omitempty"`
 	EffectiveModel string             `json:"effective_model,omitempty"`
@@ -169,7 +169,7 @@ type Worker struct {
 	AskApprovals bool   `json:"ask_approvals"`
 	// Commit is a writing worker's commit option, auto or never; a worker
 	// recorded before the option existed has none and commits as auto.
-	Commit string `json:"commit,omitempty"`
+	Commit worker.CommitMode `json:"commit,omitempty"`
 	// CommitConvention is the profile's commit message convention the worker
 	// started with; only a worker that commits carries it.
 	CommitConvention string    `json:"commit_convention,omitempty"`
@@ -385,6 +385,11 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
 		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Reviewer: input.Reviewer, NoReview: input.NoReview,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
+	// An empty commit option and auto are the same start, so a retry that
+	// only differs there replays instead of being rejected.
+	if submission.Commit == worker.CommitAuto {
+		submission.Commit = ""
+	}
 	submission.Model = input.Model
 	if input.Effort != nil {
 		submission.Effort = *input.Effort

@@ -41,17 +41,17 @@ const CommitGuidance = "The Git broker requires foreground commands at the workt
 
 // CommitRefusal tells a worker started with commit: never that the broker
 // refused a command that commits. It names the subcommand and the option.
-func CommitRefusal(subcommand string) string {
-	return fmt.Sprintf("The Git broker refused `git %s`: this worker runs with commit: never (start option --commit never), "+
-		"so it does not commit. Leave your changes in the worktree, staged or not; the coordinating agent commits them. "+
-		"Nothing in this command ran. git add still works as a command of its own.", subcommand)
+func CommitRefusal() string {
+	return "The Git broker refused `git commit`: this worker runs with commit: never (start option --commit never), " +
+		"so it does not commit. Leave your changes in the worktree, staged or not; the coordinating agent commits them. " +
+		"Nothing in this command ran. git add still works as a command of its own."
 }
 
 // CommitRefusedError is RunGit's refusal of a line that commits, for a worker
 // started with commit: never.
-type CommitRefusedError struct{ Subcommand string }
+type CommitRefusedError struct{}
 
-func (e *CommitRefusedError) Error() string { return CommitRefusal(e.Subcommand) }
+func (e *CommitRefusedError) Error() string { return CommitRefusal() }
 
 // DeclinedGit is what a worker is told when the broker declines a Git write
 // it cannot run: the subcommand of the first Git write in command, then the
@@ -120,7 +120,7 @@ func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata)
 	// A worker with commit: never keeps staging, but no line that commits
 	// runs, not even its staging steps.
 	if recorded.NoCommit && refusesCommit(command) {
-		return GitRun{}, &CommitRefusedError{Subcommand: "commit"}
+		return GitRun{}, &CommitRefusedError{}
 	}
 	if runtime.GOOS != "darwin" {
 		return GitRun{}, errors.New("own-branch commits outside the worker sandbox require macOS")

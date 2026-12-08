@@ -11,10 +11,21 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 	"golang.org/x/sys/unix"
 )
 
 const workerProfilesFile = "worker-profiles.json"
+
+// maxCommitConventionBytes caps a profile's commit message convention: it
+// goes into the charter, which Claude Code passes as an argument.
+const maxCommitConventionBytes = 2048
+
+// collapseWhitespace turns every run of whitespace, newlines included, into
+// one space, so a text stays one line wherever it goes.
+func collapseWhitespace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
 
 var workerProfileName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
@@ -26,7 +37,7 @@ type WorkerProfile struct {
 	Model   string  `json:"model,omitempty"`
 	Effort  string  `json:"effort,omitempty"`
 	// Commit is the default commit option of a writing worker: auto or never.
-	Commit string `json:"commit,omitempty"`
+	Commit worker.CommitMode `json:"commit,omitempty"`
 	// CommitConvention is free text for a writer that commits (commit: auto);
 	// it goes into the writer's charter.
 	CommitConvention string `json:"commit_convention,omitempty"`
@@ -35,13 +46,13 @@ type WorkerProfile struct {
 }
 
 type WorkerProfileInput struct {
-	Name    string   `json:"name" jsonschema:"Name of the worker profile"`
-	Runtime *Runtime `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode or claude-code"`
-	Role    *string  `json:"role,omitempty" jsonschema:"Worker role: read-only or writing"`
-	Kind    *string  `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
-	Model   *string  `json:"model,omitempty" jsonschema:"Exact model name where supported"`
-	Effort  *string  `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
-	Commit  *string  `json:"commit,omitempty" jsonschema:"Default commit option of a writing worker: auto or never"`
+	Name    string             `json:"name" jsonschema:"Name of the worker profile"`
+	Runtime *Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode or claude-code"`
+	Role    *string            `json:"role,omitempty" jsonschema:"Worker role: read-only or writing"`
+	Kind    *string            `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
+	Model   *string            `json:"model,omitempty" jsonschema:"Exact model name where supported"`
+	Effort  *string            `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
+	Commit  *worker.CommitMode `json:"commit,omitempty" jsonschema:"Default commit option of a writing worker: auto or never"`
 
 	CommitConvention *string `json:"commit_convention,omitempty" jsonschema:"Free-text commit message convention given to a writing worker that commits, for example Conventional Commits; the ticket key belongs in the task"`
 
@@ -297,7 +308,7 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 		profile.Commit = *input.Commit
 	}
 	if input.CommitConvention != nil {
-		profile.CommitConvention = strings.TrimSpace(*input.CommitConvention)
+		profile.CommitConvention = collapseWhitespace(*input.CommitConvention)
 	}
 
 	profile.Reviewer = input.Reviewer.withDefaults(profile.Reviewer)
@@ -335,6 +346,9 @@ func (profile WorkerProfile) validate() error {
 	}
 	if err := validateCommit(profile.Commit); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
+	}
+	if len(profile.CommitConvention) > maxCommitConventionBytes {
+		return fmt.Errorf("worker profile %q: commit_convention is %d bytes; keep it under %d", profile.Name, len(profile.CommitConvention), maxCommitConventionBytes)
 	}
 	// A profile without a role serves any start; its commit settings apply
 	// when the start is a writer. An explicit read-only role cannot use them.

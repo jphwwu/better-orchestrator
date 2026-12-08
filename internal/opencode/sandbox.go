@@ -31,7 +31,8 @@ type WorkerPolicy struct {
 	// Commit is the writer's commit option (worker.CommitAuto or
 	// worker.CommitNever) and CommitConvention the profile's convention for a
 	// writer that commits; both reach the charter.
-	Commit, CommitConvention string
+	Commit           worker.CommitMode
+	CommitConvention string
 	// InstructionsCommit is the commit a writing worker's checkout was
 	// created from. Its AGENTS.md is the repository's, unlike the file in
 	// the checkout, which the worker itself may have edited.

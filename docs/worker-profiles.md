@@ -32,7 +32,7 @@ Use `review REQUEST_ID --profile NAME` to apply the profile's review to an idle 
 Two profile fields tell a writing worker how to handle commits. Both are for writers; a read-only profile (`role` read-only) cannot set them, and a profile without a role applies them when the start is a writer.
 
 - `commit` is `auto` or `never` (CLI `--commit`, MCP `commit`). `auto` is the default: the writer commits its work on its branch unless the task tells it not to. With `never`, the Git broker refuses `git commit` with a message naming the option, staging still works, and you commit from the worker's worktree. An explicit `commit` on the start wins over the profile's. A start that makes the worker read-only ignores the profile's `commit`; an explicit `commit` on a read-only start is an error.
-- `commit_convention` is free text, for example `Conventional Commits, ticket key in the footer` (CLI `--commit-convention`, MCP `commit_convention`). Better Orchestrator adds it to the charter of a writer that commits (`commit: auto`), not under `never`. It is a profile field only, not a start option. The ticket key changes per task, so put it into the task; the convention says where it goes.
+- `commit_convention` is free text, for example `Conventional Commits, ticket key in the footer` (CLI `--commit-convention`, MCP `commit_convention`). Better Orchestrator adds it to the charter of a writer that commits (`commit: auto`), not under `never`. It is a profile field only, not a start option. It is kept to one line (whitespace and newlines collapse to single spaces) and to 2048 bytes; a longer text is rejected. The ticket key changes per task, so put it into the task; the convention says where it goes.
 
 ```sh
 better-orchestrator profile save implementer --role writing \

@@ -76,10 +76,17 @@ func TestWritingCharterSaysWhoCommits(t *testing.T) {
 	}
 }
 
+func TestCommitConventionStaysOneLineInTheCharter(t *testing.T) {
+	charter := Descriptor{Role: Writing, Branch: "b", CommitConvention: "first line\n\nsecond   line\r\n- third"}.Charter("/worktree")
+	if !strings.Contains(charter, "Commit message convention: first line second line - third\n") {
+		t.Errorf("the convention is not collapsed to one line:\n%s", charter)
+	}
+}
+
 func TestCommitConventionReachesOnlyAWorkerThatCommits(t *testing.T) {
 	const convention = "Conventional Commits, ticket key in the footer"
 	for _, test := range []struct {
-		commit string
+		commit CommitMode
 		want   bool
 	}{{"", true}, {CommitAuto, true}, {CommitNever, false}} {
 		charter := Descriptor{Role: Writing, Branch: "b", Commit: test.commit, CommitConvention: convention}.Charter("/worktree")

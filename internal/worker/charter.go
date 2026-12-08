@@ -1,6 +1,9 @@
 package worker
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Charter is the standing instruction text a worker receives from its runtime.
 func (d Descriptor) Charter(checkout string) string {
@@ -28,19 +31,35 @@ You are on the Git branch %q. %s Never create, rename or switch to another branc
 Finish each reply with a short summary of the changes you made and what remains open.`, checkout, d.Branch, d.commitRule(), d.commitConventionRule())
 }
 
-// Values of Descriptor.Commit. An empty value means CommitAuto.
+// CommitMode is a writer's commit option. An empty value means CommitAuto.
+type CommitMode string
+
 const (
 	// CommitAuto lets the writer commit its work on its branch.
-	CommitAuto = "auto"
+	CommitAuto CommitMode = "auto"
 	// CommitNever keeps the writer from committing: the Git broker refuses
 	// git commit and the coordinating agent commits from the worktree.
-	CommitNever = "never"
+	CommitNever CommitMode = "never"
 )
+
+// Valid reports whether the mode is empty or one of the two values.
+func (m CommitMode) Valid() bool { return m == "" || m == CommitAuto || m == CommitNever }
+
+// OrDefault returns CommitAuto for an empty mode.
+func (m CommitMode) OrDefault() CommitMode {
+	if m == "" {
+		return CommitAuto
+	}
+	return m
+}
+
+// NoCommit reports whether the writer must not commit.
+func (m CommitMode) NoCommit() bool { return m == CommitNever }
 
 // commitRule says who commits. Under auto the task decides: a task that tells
 // the writer not to commit wins over the standing instruction to commit.
 func (d Descriptor) commitRule() string {
-	if d.Commit == CommitNever {
+	if d.Commit.NoCommit() {
 		return "Do not commit: this worker runs with commit: never, and Better Orchestrator's Git broker refuses git commit. " +
 			"Leave your changes in the worktree, staged or not; the coordinating agent commits them from the worktree. " +
 			"This holds even if your task or the repository's AGENTS.md asks you to commit."
@@ -52,11 +71,13 @@ func (d Descriptor) commitRule() string {
 
 // commitConventionRule passes the profile's commit message convention to a
 // writer that commits. The ticket key changes per task, so it is not part of
-// the convention: the task carries it.
+// the convention: the task carries it. The text is one line, whatever the
+// profile file holds, so it adds no paragraph to the charter.
 func (d Descriptor) commitConventionRule() string {
-	if d.Commit == CommitNever || d.CommitConvention == "" {
+	convention := strings.Join(strings.Fields(d.CommitConvention), " ")
+	if d.Commit.NoCommit() || convention == "" {
 		return ""
 	}
 
-	return fmt.Sprintf("\n\nCommit message convention: %s\nA ticket key that the convention asks for is in your task.", d.CommitConvention)
+	return fmt.Sprintf("\n\nCommit message convention: %s\nA ticket key that the convention asks for is in your task.", convention)
 }

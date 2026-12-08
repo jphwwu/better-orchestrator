@@ -1,10 +1,13 @@
 package core
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -14,7 +17,7 @@ func TestPreviewResolvesTheCommitOption(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		options WorkerStartOptions
-		want    string
+		want    worker.CommitMode
 	}{
 		{"writer default", WorkerStartOptions{Role: writing}, "auto"},
 		{"explicit auto", WorkerStartOptions{Role: writing, Commit: "auto"}, "auto"},
@@ -37,7 +40,7 @@ func TestCommitOptionRejectsUnknownValuesAndReadOnlyWorkers(t *testing.T) {
 	}
 
 	for _, role := range []string{"", readOnly} {
-		for _, commit := range []string{"auto", "never"} {
+		for _, commit := range []worker.CommitMode{"auto", "never"} {
 			_, err := service.PreviewWorkerStart(WorkerStartOptions{Role: role, Commit: commit})
 			if err == nil || !strings.HasPrefix(err.Error(), "commit applies only to writing workers") {
 				t.Errorf("role %q with commit %q: error = %v", role, commit, err)
@@ -46,7 +49,7 @@ func TestCommitOptionRejectsUnknownValuesAndReadOnlyWorkers(t *testing.T) {
 	}
 
 	repo := initStartupTestRepository(t)
-	for _, commit := range []string{"auto", "never"} {
+	for _, commit := range []worker.CommitMode{"auto", "never"} {
 		service = newStartupTestService(t, t.TempDir(), startupTestBackend{entered: make(chan struct{})})
 		_, err := service.Start(StartInput{Repository: repo, Runtime: RuntimeOpenCode, Commit: commit, Task: "Read"})
 		if err == nil || !strings.HasPrefix(err.Error(), "commit applies only to writing workers") {
@@ -60,7 +63,7 @@ func TestCommitOptionRejectsUnknownValuesAndReadOnlyWorkers(t *testing.T) {
 
 func TestStartRecordsTheCommitOptionForTheWorkersDescriptor(t *testing.T) {
 	for _, test := range []struct {
-		commit, want string
+		commit, want worker.CommitMode
 	}{{"", "auto"}, {"auto", "auto"}, {"never", "never"}} {
 		stateDir := t.TempDir()
 		entered := make(chan struct{})
@@ -103,12 +106,33 @@ func TestRetriedStartWithADifferentCommitOptionIsADifferentSubmission(t *testing
 	}
 }
 
+func TestAnEmptyCommitOptionAndAutoAreTheSameSubmission(t *testing.T) {
+	entered := make(chan struct{})
+	service := newStartupTestService(t, t.TempDir(), startupTestBackend{entered: entered})
+	input := StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Role: writing, SubmissionID: "commit-default", Task: "Write"}
+
+	receipt, err := service.Start(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+
+	input.Commit = worker.CommitAuto
+	if replay, err := service.Start(input); err != nil || replay.RequestID != receipt.RequestID {
+		t.Fatalf("replay with commit auto after an empty one = %+v, %v", replay, err)
+	}
+	input.Commit = ""
+	if replay, err := service.Start(input); err != nil || replay.RequestID != receipt.RequestID {
+		t.Fatalf("replay with an empty commit option = %+v, %v", replay, err)
+	}
+}
+
 func TestProfileCarriesCommitAndCommitConvention(t *testing.T) {
 	service := newProfileTestService(t, t.Context(), t.TempDir())
 	const convention = "Conventional Commits, ticket key in the footer"
 
 	saved, err := service.SaveWorkerProfile(WorkerProfileInput{
-		Name: "implementer", Role: profilePointer(writing), Commit: profilePointer("never"), CommitConvention: profilePointer(convention),
+		Name: "implementer", Role: profilePointer(writing), Commit: profilePointer(worker.CommitNever), CommitConvention: profilePointer(convention),
 	})
 	if err != nil || saved.Commit != "never" || saved.CommitConvention != convention {
 		t.Fatalf("saved profile = %+v, %v", saved, err)
@@ -126,7 +150,7 @@ func TestProfileCarriesCommitAndCommitConvention(t *testing.T) {
 		t.Fatalf("an explicit start setting must win: preview = %+v, %v", preview, err)
 	}
 
-	edited, err := service.EditWorkerProfile(WorkerProfileInput{Name: "implementer", Commit: profilePointer("")})
+	edited, err := service.EditWorkerProfile(WorkerProfileInput{Name: "implementer", Commit: profilePointer(worker.CommitMode(""))})
 	if err != nil || edited.Commit != "" || edited.CommitConvention != convention {
 		t.Fatalf("edited profile = %+v, %v", edited, err)
 	}
@@ -138,6 +162,36 @@ func TestProfileCarriesCommitAndCommitConvention(t *testing.T) {
 	}
 }
 
+func TestCommitConventionIsCappedAndKeptToOneLine(t *testing.T) {
+	service := newProfileTestService(t, t.Context(), t.TempDir())
+
+	saved, err := service.SaveWorkerProfile(WorkerProfileInput{
+		Name: "lines", Role: profilePointer(writing), CommitConvention: profilePointer("  first\n\nsecond\r\n\tthird  "),
+	})
+	if err != nil || saved.CommitConvention != "first second third" {
+		t.Fatalf("saved convention = %q, %v; want one line", saved.CommitConvention, err)
+	}
+
+	atCap := strings.Repeat("a", maxCommitConventionBytes)
+	if saved, err = service.SaveWorkerProfile(WorkerProfileInput{Name: "cap", Role: profilePointer(writing), CommitConvention: profilePointer(atCap)}); err != nil || saved.CommitConvention != atCap {
+		t.Fatalf("a convention at the cap: %v", err)
+	}
+	for _, name := range []string{"save", "edit"} {
+		input := WorkerProfileInput{Name: "cap", Role: profilePointer(writing), CommitConvention: profilePointer(atCap + "b")}
+		save := service.EditWorkerProfile
+		if name == "save" {
+			input.Name = "toolong"
+			save = service.SaveWorkerProfile
+		}
+		if _, err := save(input); err == nil || !strings.Contains(err.Error(), "commit_convention") {
+			t.Errorf("%s over the cap: error = %v", name, err)
+		}
+	}
+	if shown, err := service.WorkerProfile("cap"); err != nil || shown.CommitConvention != atCap {
+		t.Errorf("the rejected edit changed the profile: %v", err)
+	}
+}
+
 func TestProfileCommitSettingsApplyToWritersOnly(t *testing.T) {
 	service := newProfileTestService(t, t.Context(), t.TempDir())
 
@@ -145,8 +199,8 @@ func TestProfileCommitSettingsApplyToWritersOnly(t *testing.T) {
 		input WorkerProfileInput
 		want  string
 	}{
-		{WorkerProfileInput{Name: "bad", Commit: profilePointer("always")}, `"always"`},
-		{WorkerProfileInput{Name: "reader", Role: profilePointer(readOnly), Commit: profilePointer("never")}, "commit applies only to writing workers"},
+		{WorkerProfileInput{Name: "bad", Commit: profilePointer(worker.CommitMode("always"))}, `"always"`},
+		{WorkerProfileInput{Name: "reader", Role: profilePointer(readOnly), Commit: profilePointer(worker.CommitNever)}, "commit applies only to writing workers"},
 		{WorkerProfileInput{Name: "reader", Role: profilePointer(readOnly), CommitConvention: profilePointer("Conventional Commits")}, "commit_convention applies only to writing workers"},
 	} {
 		if _, err := service.SaveWorkerProfile(test.input); err == nil || !strings.Contains(err.Error(), test.want) {
@@ -156,7 +210,7 @@ func TestProfileCommitSettingsApplyToWritersOnly(t *testing.T) {
 
 	// A profile without a role serves both kinds of start; the writer
 	// settings apply when the start is a writer.
-	if _, err := service.SaveWorkerProfile(WorkerProfileInput{Name: "either", Commit: profilePointer("never"), CommitConvention: profilePointer("Conventional Commits")}); err != nil {
+	if _, err := service.SaveWorkerProfile(WorkerProfileInput{Name: "either", Commit: profilePointer(worker.CommitNever), CommitConvention: profilePointer("Conventional Commits")}); err != nil {
 		t.Fatal(err)
 	}
 	if preview, err := service.PreviewWorkerStart(WorkerStartOptions{Profile: "either", Role: writing}); err != nil || preview.Commit != "never" {
@@ -167,7 +221,7 @@ func TestProfileCommitSettingsApplyToWritersOnly(t *testing.T) {
 	}
 
 	// A writing profile used for a read-only start keeps working.
-	if _, err := service.SaveWorkerProfile(WorkerProfileInput{Name: "writer", Role: profilePointer(writing), Commit: profilePointer("never")}); err != nil {
+	if _, err := service.SaveWorkerProfile(WorkerProfileInput{Name: "writer", Role: profilePointer(writing), Commit: profilePointer(worker.CommitNever)}); err != nil {
 		t.Fatal(err)
 	}
 	if preview, err := service.PreviewWorkerStart(WorkerStartOptions{Profile: "writer", Role: readOnly}); err != nil || preview.Commit != "" {
@@ -176,6 +230,82 @@ func TestProfileCommitSettingsApplyToWritersOnly(t *testing.T) {
 	if _, err := service.PreviewWorkerStart(WorkerStartOptions{Profile: "writer", Role: readOnly, Commit: "never"}); err == nil {
 		t.Error("an explicit commit on a read-only start succeeded")
 	}
+}
+
+// descriptorBackend records the descriptor of every request it runs, the way
+// a runtime backend receives it, and completes the request.
+type descriptorBackend struct {
+	descriptors []worker.Descriptor
+}
+
+func (*descriptorBackend) PreparesAtStart() bool { return false }
+
+func (*descriptorBackend) Open(context.Context, context.Context, worker.Descriptor, string, string) (worker.Session, worker.OpenInfo, error) {
+	return nil, worker.OpenInfo{}, errors.New("the fixture opens sessions inside Run")
+}
+
+func (b *descriptorBackend) Run(_ worker.Session, request worker.Request) (worker.Session, string, error) {
+	b.descriptors = append(b.descriptors, request.Descriptor)
+	return nil, "Done.", nil
+}
+
+func TestWorkerWithCommitNeverStillCannotCommitAfterAServiceRestart(t *testing.T) {
+	stateDir := t.TempDir()
+	first := &descriptorBackend{}
+	service, stop := commitRestartTestService(t, stateDir, first)
+
+	receipt, err := service.Start(StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Role: writing, Commit: worker.CommitNever, Task: "Write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request, err := service.Wait(t.Context(), receipt.RequestID); err != nil || request.Status != completed {
+		t.Fatalf("first request = %+v, %v", request, err)
+	}
+	stop()
+
+	second := &descriptorBackend{}
+	restarted, _ := commitRestartTestService(t, stateDir, second)
+	followUp, err := restarted.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Continue."}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request, err := restarted.Wait(t.Context(), followUp.RequestID); err != nil || request.Status != completed {
+		t.Fatalf("follow-up = %+v, %v", request, err)
+	}
+	if len(second.descriptors) != 1 || second.descriptors[0].Commit != worker.CommitNever {
+		t.Fatalf("restored worker runs with %+v; want commit never", second.descriptors)
+	}
+	if status, err := restarted.Status(followUp.RequestID); err != nil || status.Commit != worker.CommitNever {
+		t.Errorf("status after the restart shows commit %q, %v", status.Commit, err)
+	}
+
+	// A runtime builds its metadata from the descriptor it got; the broker
+	// then refuses the commit before anything runs.
+	descriptor := second.descriptors[0]
+	metadata := sandbox.GitMetadata{Branch: descriptor.Branch, NoCommit: descriptor.Commit.NoCommit()}
+	_, err = sandbox.RunGit(t.Context(), "git commit -m change", t.TempDir(), metadata)
+	var refused *sandbox.CommitRefusedError
+	if !errors.As(err, &refused) {
+		t.Errorf("a commit of the restored worker: %v; want the broker's refusal", err)
+	}
+}
+
+func commitRestartTestService(t *testing.T, stateDir string, backend worker.Backend) (*Service, func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	service, err := NewService(ctx, stateDir, "", "")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	service.backends.Register(worker.OpenCode, backend)
+	stop := func() {
+		cancel()
+		service.WaitForShutdown()
+	}
+	t.Cleanup(stop)
+
+	return service, stop
 }
 
 func TestProfileCommitSettingsReachTheWorkersDescriptor(t *testing.T) {

@@ -93,6 +93,54 @@ func TestCodexWorktreeGitToolStillCommitsWhenCommitIsAuto(t *testing.T) {
 	}
 }
 
+// Codex's shell wraps every command in zsh -lc, and a worker can spell a
+// commit without a literal git commit. None of these may run outside the
+// sandbox or reach the user: the shared Git directory is writable there.
+func TestCodexEscalationsThatMentionGitAreDeclinedWithoutAskingForAWorkerWithCommitNever(t *testing.T) {
+	session := neverSession(t, worker.Descriptor{Role: worker.Writing, Commit: worker.CommitNever, AskApprovals: true})
+	observer := &ApprovalObserver{Writable: true, ApprovalObserver: runtime.ApprovalObserver{
+		Pending: func(string, runtime.Operation, func(runtime.Decision) error) {
+			t.Error("the user was asked about an escalation that mentions git")
+		},
+	}}
+
+	for _, command := range []string{
+		`git -c alias.ci=commit ci -m change`,
+		`env -i git commit -m change`,
+		`/usr/bin/git commit -m change`,
+		`/bin/zsh -lc "sh -c 'git commit -m change'"`,
+		`/bin/zsh -lc "bash -c \"git -c alias.ci=commit ci\""`,
+		`git commit-tree HEAD^{tree} -m x && git update-ref refs/heads/better-orchestrator/w1 HEAD`,
+		`/bin/zsh -lc 'tree=$(git write-tree) && git update-ref refs/heads/better-orchestrator/w1 $(git commit-tree $tree -p HEAD -m x)'`,
+		`git-commit -m change`,
+		`git push origin HEAD`,
+	} {
+		steer, handled := session.answerInsideWorktree(observer, runtime.Operation{Kind: "command", Command: command, Cwd: session.checkout})
+		if !handled || !strings.Contains(steer, "commit: never") {
+			t.Errorf("escalated %q: handled %t, steer %q", command, handled, steer)
+		}
+	}
+}
+
+// Declining is for git only: other escalations still ask, with commit: never
+// as with commit: auto, and a worker that commits keeps its escalations.
+func TestCodexEscalationsWithoutGitStillAskForAWorkerWithCommitNever(t *testing.T) {
+	never := neverSession(t, worker.Descriptor{Role: worker.Writing, Commit: worker.CommitNever, AskApprovals: true})
+	auto := neverSession(t, worker.Descriptor{Role: worker.Writing, AskApprovals: true})
+	observer := &ApprovalObserver{Writable: true}
+
+	for _, command := range []string{"curl https://example.com", "/bin/zsh -lc 'npm test'", "xcrun simctl list", "digit install"} {
+		if steer, handled := never.answerInsideWorktree(observer, runtime.Operation{Kind: "command", Command: command, Cwd: never.checkout}); handled {
+			t.Errorf("escalated %q without git was handled: %q", command, steer)
+		}
+	}
+	for _, command := range []string{`git -c alias.ci=commit ci -m change`, `/bin/zsh -lc "sh -c 'git push'"`} {
+		if steer, handled := auto.answerInsideWorktree(observer, runtime.Operation{Kind: "command", Command: command, Cwd: auto.checkout}); handled {
+			t.Errorf("escalated %q of a worker with commit: auto was handled: %q", command, steer)
+		}
+	}
+}
+
 // With approvals enabled, an escalated git commit is declined with the
 // refusal instead of asking the user, and nothing runs outside the sandbox.
 func TestCodexEscalatedCommitIsRefusedWithoutAskingForAWorkerWithCommitNever(t *testing.T) {

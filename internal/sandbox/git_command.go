@@ -111,6 +111,35 @@ func refusesCommit(command string) bool {
 	return slices.ContainsFunc(segments, func(part segment) bool { return gitSubcommand(part.words) == "commit" })
 }
 
+// MentionsGit reports whether any token of any word of the command is git,
+// as visiblyNeedsRuntime scans a command: a program (git, /usr/bin/git, a
+// git-<name> helper), the program behind env or a global option, or a word
+// inside a quoted script such as sh -c 'git commit'. Aliases (git -c
+// alias.ci=commit ci) and plumbing (git commit-tree, git update-ref) commit
+// without a literal git commit, so a worker that must not commit cannot be
+// told apart from one that does by the subcommand; it needs the word alone.
+// The raw command is scanned too, for syntax scanShell does not accept.
+func MentionsGit(command string) bool {
+	var words []string
+	segments, _ := scanShell(unwrapShell(command))
+	for _, part := range segments {
+		words = append(words, part.words...)
+	}
+	words = append(words, strings.Fields(command)...)
+
+	for _, word := range words {
+		_, value, _ := strings.Cut(word, "=")
+		for _, token := range append(strings.Fields(word), strings.Fields(value)...) {
+			token = strings.Trim(token, "'\"`$(){};&|<>\\")
+			name := strings.ToLower(filepath.Base(token))
+			if name == "git" || strings.HasPrefix(name, "git-") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // dangerousGitOptions make a reading git command compare files outside the
 // worktree (--no-index), write a file (--output), run a program
 // (--ext-diff, --open-files-in-pager), descend into nested repositories

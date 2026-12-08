@@ -159,7 +159,7 @@ func TestClaudeCodeRefusesCommitsOfAWorkerWithCommitNever(t *testing.T) {
 		"git -C . commit -m change",
 	} {
 		decision := claudePermissionDecision(t, launch, command)
-		if decision.Behavior != "deny" || decision.Message != sandbox.CommitRefusal("commit") || decision.UpdatedInput != nil {
+		if decision.Behavior != "deny" || decision.Message != sandbox.CommitRefusal() || decision.UpdatedInput != nil {
 			t.Errorf("%q: decision = %+v, want a denial naming git commit and commit: never", command, decision)
 		}
 	}
@@ -178,7 +178,7 @@ func TestClaudeCodeStillStagesForAWorkerWithCommitNever(t *testing.T) {
 	// The fixture has no verified worktree, so the broker fails; what matters
 	// is that staging goes to the broker and is not refused as a commit.
 	decision := claudePermissionDecision(t, launch, "git add a.txt")
-	if strings.Contains(decision.Message, "commit: never") || strings.Contains(decision.Message, sandbox.CommitRefusal("commit")) {
+	if strings.Contains(decision.Message, "commit: never") || strings.Contains(decision.Message, sandbox.CommitRefusal()) {
 		t.Errorf("staging was refused as a commit: %+v", decision)
 	}
 }

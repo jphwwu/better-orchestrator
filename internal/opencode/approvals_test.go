@@ -409,7 +409,7 @@ func TestOpenCodeDeniesUnsupportedGitWritesWithoutApproval(t *testing.T) {
 
 func TestOpenCodeRefusesCommitsOfAWorkerWithCommitNever(t *testing.T) {
 	policy := func(f *acpFixture) WorkerPolicy {
-		return WorkerPolicy{Checkout: f.checkout, SourceCheckout: f.checkout, Commit: worker.CommitNever}
+		return WorkerPolicy{Checkout: f.checkout, SourceCheckout: f.checkout, Git: sandbox.GitMetadata{NoCommit: true}}
 	}
 	for _, command := range []string{
 		"git commit -m change",
@@ -425,7 +425,7 @@ func TestOpenCodeRefusesCommitsOfAWorkerWithCommitNever(t *testing.T) {
 			if len(f.operations) != 0 {
 				t.Fatalf("a refused commit was offered for approval: %+v", f.operations)
 			}
-			if !strings.Contains(f.reply(t), `"optionId":"reject"`) || !slices.Equal(f.turn.toolReports, []string{sandbox.CommitRefusal("commit")}) {
+			if !strings.Contains(f.reply(t), `"optionId":"reject"`) || !slices.Equal(f.turn.toolReports, []string{sandbox.CommitRefusal()}) {
 				t.Errorf("expected a runtime denial and the refusal naming git commit, got reports %q", f.turn.toolReports)
 			}
 		})
@@ -434,7 +434,7 @@ func TestOpenCodeRefusesCommitsOfAWorkerWithCommitNever(t *testing.T) {
 
 func TestOpenCodeStillStagesForAWorkerWithCommitNever(t *testing.T) {
 	f := newACPFixture(t)
-	f.session.shellScope = shellScope(WorkerPolicy{Checkout: f.checkout, SourceCheckout: f.checkout, Commit: worker.CommitNever}, os.Environ(), t.TempDir())
+	f.session.shellScope = shellScope(WorkerPolicy{Checkout: f.checkout, SourceCheckout: f.checkout, Git: sandbox.GitMetadata{NoCommit: true}}, os.Environ(), t.TempDir())
 	// The fixture has no verified worktree, so the broker itself fails; what
 	// matters is that staging is not refused as a commit.
 	f.ask(t, 1, "execute", "shell", "git add file", map[string]any{"command": "git add file", "cwd": f.checkout})

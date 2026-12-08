@@ -26,7 +26,7 @@ func TestRunGitRefusesCommitsOfAWorkerWithCommitNever(t *testing.T) {
 	} {
 		result, err := RunGit(t.Context(), command, tree.checkout, tree.metadata)
 		var refused *CommitRefusedError
-		if !errors.As(err, &refused) || refused.Subcommand != "commit" {
+		if !errors.As(err, &refused) {
 			t.Errorf("RunGit(%q) = %+v, %v; want a refusal of git commit", command, result, err)
 			continue
 		}
@@ -173,8 +173,30 @@ func TestNoOtherGitSubcommandCommitsThroughTheBroker(t *testing.T) {
 	}
 }
 
+func TestMentionsGitFindsEveryTokenThatNamesGit(t *testing.T) {
+	for command, want := range map[string]bool{
+		"git commit -m x":                                   true,
+		"git -c alias.ci=commit ci":                         true,
+		"env -i git commit -m x":                            true,
+		"/usr/bin/git commit -m x":                          true,
+		`/bin/zsh -lc "sh -c 'git commit -m x'"`:            true,
+		`zsh -lc 'echo ok; (git write-tree)'`:               true,
+		"git commit-tree HEAD^{tree} && git update-ref a b": true,
+		"GIT_DIR=/x make":                                   false,
+		"git-commit -m x":                                   true,
+		"curl https://github.com/x":                         false,
+		"npm test":                                          false,
+		"digit install":                                     false,
+		"cat .gitignore":                                    false,
+	} {
+		if got := MentionsGit(command); got != want {
+			t.Errorf("MentionsGit(%q) = %t, want %t", command, got, want)
+		}
+	}
+}
+
 func TestCommitRefusalNamesTheSubcommandAndTheOption(t *testing.T) {
-	message := CommitRefusal("commit")
+	message := CommitRefusal()
 	for _, want := range []string{"`git commit`", "commit: never", "--commit", "git add"} {
 		if !strings.Contains(message, want) {
 			t.Errorf("CommitRefusal = %q, want %q", message, want)
@@ -200,7 +222,7 @@ func TestDeclinedGitNamesTheSubcommand(t *testing.T) {
 }
 
 func TestGitBrokerReportKeepsTheRefusalOfACommit(t *testing.T) {
-	report, code := GitBrokerReport("git commit -m change", GitRun{}, &CommitRefusedError{Subcommand: "commit"})
+	report, code := GitBrokerReport("git commit -m change", GitRun{}, &CommitRefusedError{})
 	if code != 1 || !strings.Contains(report, "`git commit`") || !strings.Contains(report, "commit: never") {
 		t.Errorf("report = %q, %d", report, code)
 	}
@@ -208,7 +230,7 @@ func TestGitBrokerReportKeepsTheRefusalOfACommit(t *testing.T) {
 		t.Errorf("a refusal is not a broker failure: %q", report)
 	}
 
-	report = gitRunReport("git commit -m change", GitRun{}, &CommitRefusedError{Subcommand: "commit"})
+	report = gitRunReport("git commit -m change", GitRun{}, &CommitRefusedError{})
 	if !strings.Contains(report, "`git commit`") || !strings.Contains(report, "commit: never") {
 		t.Errorf("run report = %q", report)
 	}

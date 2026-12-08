@@ -131,7 +131,7 @@ func (l *launcher) prepareWriting(config, projects string, descriptor worker.Des
 	// The Git broker requires verified worktree metadata.
 	var gitErr error
 	l.git, gitErr = sandbox.WorktreeMetadata(l.checkout, descriptor.CommonGitDir, descriptor.GitDir, descriptor.Branch)
-	l.git.NoCommit = descriptor.Commit == worker.CommitNever
+	l.git.NoCommit = descriptor.Commit.NoCommit()
 	if l.profile, err = writingSandbox(l.checkout, l.directory, config, projects, descriptor); err != nil {
 		return err
 	}
@@ -140,7 +140,7 @@ func (l *launcher) prepareWriting(config, projects string, descriptor worker.Des
 	writable := []string{l.directory, projects, config, l.hostDirs.Temp.Path(), l.hostDirs.Cache.Path()}
 	l.scope = &sandbox.Scope{
 		GitEnv: append(os.Environ(), sandbox.ScopedGitEnvironment()...), Checkout: l.checkout, Writable: writable, Commits: gitErr == nil,
-		NoCommit: descriptor.Commit == worker.CommitNever,
+		NoCommit: l.git.NoCommit,
 		LookPath: exec.LookPath, PathEntries: filepath.SplitList(os.Getenv("PATH")),
 	}
 	return nil

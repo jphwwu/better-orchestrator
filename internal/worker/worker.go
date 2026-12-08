@@ -158,7 +158,7 @@ type Descriptor struct {
 	AskApprovals bool
 	// Commit is the writer's commit option: CommitAuto (or empty) or
 	// CommitNever.
-	Commit string
+	Commit CommitMode
 	// CommitConvention is the profile's free-text commit message convention,
 	// for a writer that commits.
 	CommitConvention string
