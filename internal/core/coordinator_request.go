@@ -39,6 +39,9 @@ type CoordinatorRequest struct {
 	Correction       *CorrectionLoop `json:"correction,omitempty"`
 	CorrectionRootID string          `json:"correction_root_id,omitempty"`
 	DetailsOmitted   bool            `json:"details_omitted,omitempty"`
+	// WaitTimedOut is true when a wait with a timeout ended before the request
+	// did; the rest of the result is the request's status at that moment.
+	WaitTimedOut bool `json:"wait_timed_out,omitempty"`
 }
 
 type StepSummary struct {

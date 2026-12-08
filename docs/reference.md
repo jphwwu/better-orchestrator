@@ -138,6 +138,7 @@ git -C /path/to/repo fetch origin && ./bin/better-orchestrator start --role writ
 ./bin/better-orchestrator review REQUEST_ID --reviewer-runtime claude-code
 ./bin/better-orchestrator wait REQUEST_ID
 ./bin/better-orchestrator wait REQUEST_ID --reply
+./bin/better-orchestrator wait REQUEST_ID --timeout 60
 ./bin/better-orchestrator wait --any
 ./bin/better-orchestrator cancel WORKER_ID
 ./bin/better-orchestrator close WORKER_ID
@@ -195,7 +196,7 @@ Commands that explicitly reuse existing builds, such as `swift test --skip-build
 
 The comparison covers HEAD, staged and unstaged changes, and untracked files Git does not ignore. It cannot detect edits reverted between observations. Use `changes` or `request_changes` again before acting on a verdict. In F10, press **R** to refresh the worktree, evidence applicability and GitHub data. GitHub connectivity is independent of the local comparisons.
 
-Use `wait REQUEST_ID --reply` to print the reply text as received and exit successfully when the request completes with a reply. If no reply is available, the command prints the request status and available error on stderr and exits nonzero. `--reply` requires a request ID. Plain `wait REQUEST_ID` returns the result as JSON.
+Use `wait REQUEST_ID --reply` to print the reply text as received and exit successfully when the request completes with a reply. If no reply is available, the command prints the request status and available error on stderr and exits nonzero. `--reply` requires a request ID. Plain `wait REQUEST_ID` returns the result as JSON. Add `--timeout SECONDS` (single request only) to stop waiting early: a request still running then returns its current status as JSON with `"wait_timed_out": true` and exit status 0, the worker keeps running, and a later `wait` returns the reply; with `--reply` the command fails instead. MCP `wait_for_reply` takes `timeout_seconds` the same way. `list` shortens `latest_activity` to one line of at most 120 characters and omits an unknown `billing_mode`.
 
 In Claude Code, run `wait --any` as a background command. It waits for a worker owned by the current conversation to finish a request, then prints every undelivered result as one JSON object per line in the same format as `wait REQUEST_ID` and exits. Claude Code wakes the conversation when the command exits. Run it again to receive later results. Delivery includes requests sent from the TUI and survives a service restart. Reading a finished request with `wait REQUEST_ID` (with or without `--reply`) or `status REQUEST_ID` counts as delivery. TUI read state stays separate, and pending approvals and worker questions remain available for the user in the TUI.
 

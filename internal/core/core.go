@@ -707,7 +707,40 @@ func (s *Service) List() WorkerList {
 		workers[i].WorkerOwner = WorkerOwner{}
 	}
 
-	return WorkerList{Workers: workers}
+	return CompactWorkerList(WorkerList{Workers: workers})
+}
+
+// MaxListedActivity is the longest latest_activity a worker list returns.
+const MaxListedActivity = 120
+
+// CompactWorkerList shortens what a coordinator reads in a worker list:
+// latest_activity becomes one line of at most MaxListedActivity characters,
+// and an unknown billing mode is left out. The full command stays in the
+// request's steps. It is idempotent, so a client can apply it to the answer of
+// an older service.
+func CompactWorkerList(list WorkerList) WorkerList {
+	workers := slices.Clone(list.Workers)
+	for i := range workers {
+		workers[i].LatestActivity = OneLineActivity(workers[i].LatestActivity, MaxListedActivity)
+		if workers[i].BillingMode == worker.BillingUnknown {
+			workers[i].BillingMode = ""
+		}
+	}
+	list.Workers = workers
+
+	return list
+}
+
+// OneLineActivity joins the lines of text and cuts it to at most limit
+// characters, ending in an ellipsis when it was cut.
+func OneLineActivity(text string, limit int) string {
+	line := strings.Join(strings.Fields(text), " ")
+	runes := []rune(line)
+	if len(runes) <= limit {
+		return line
+	}
+
+	return string(runes[:limit-1]) + "…"
 }
 
 func (s *Service) Snapshot() Snapshot {

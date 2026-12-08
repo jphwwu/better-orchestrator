@@ -36,6 +36,8 @@ func TestWaitAndChangesRejectInvalidArgumentsWithOneUsageLine(t *testing.T) {
 		{"wait", "R1", "R2"},
 		{"wait", "R1", "--any"},
 		{"wait", "R1", "--bogus"},
+		{"wait", "R1", "--timeout", "-1"},
+		{"wait", "--any", "--timeout", "5"},
 		{"changes", "R1", "--patch", "extra"},
 		{"changes", "R1", "--bogus"},
 	} {

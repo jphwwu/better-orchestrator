@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -245,12 +246,23 @@ func runWait(ctx context.Context, args []string) error {
 		return err
 	}
 
+	timeout := time.Duration(options.timeoutSeconds) * time.Second
 	if !options.replyOnly {
-		return printJSON(client.Wait(ctx, requestID, options.includeToolGroups))
+		return printJSON(local.WaitWithTimeout(ctx, client, requestID, options.includeToolGroups, timeout))
 	}
 
-	result, err := client.WaitReply(ctx, requestID)
+	waitCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	result, err := client.WaitReply(waitCtx, requestID)
 	if err != nil {
+		if timeout > 0 && ctx.Err() == nil && errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%w after %d seconds: request %s is still running; wait again later", local.ErrWaitTimeout, options.timeoutSeconds, requestID)
+		}
+
 		return err
 	}
 
@@ -270,6 +282,7 @@ type waitOptions struct {
 	anyResult         bool
 	replyOnly         bool
 	includeToolGroups bool
+	timeoutSeconds    int
 }
 
 func parseWaitArgs(args []string) (string, waitOptions, error) {
@@ -281,7 +294,8 @@ func parseWaitArgs(args []string) (string, waitOptions, error) {
 	}
 
 	if options.anyResult && (requestID != "" || options.replyOnly) || !options.anyResult && requestID == "" ||
-		options.replyOnly && options.includeToolGroups {
+		options.replyOnly && options.includeToolGroups || options.timeoutSeconds < 0 ||
+		options.anyResult && options.timeoutSeconds != 0 {
 		return "", waitOptions{}, commandUsageError("wait")
 	}
 
@@ -302,6 +316,7 @@ func waitFlags(options *waitOptions) *flag.FlagSet {
 	flags.BoolVar(&options.anyResult, "any", false, "wait for any undelivered results")
 	flags.BoolVar(&options.replyOnly, "reply", false, "print only the reply for one request")
 	flags.BoolVar(&options.includeToolGroups, "tool-groups", false, "include full tool groups and review history")
+	flags.IntVar(&options.timeoutSeconds, "timeout", 0, "stop waiting after this many seconds")
 	return flags
 }
 
