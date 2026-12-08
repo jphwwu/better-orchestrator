@@ -118,6 +118,9 @@ func TestIndependentReviewFlagsUnsupportedUnicodeText(t *testing.T) {
 		{"tracked UTF-16LE with BOM", "\xff\xfeN\x00o\x00t\x00e\x00s\x00\n\x00", "UTF-16", true},
 		{"untracked UTF-16LE without BOM", "N\x00o\x00t\x00e\x00s\x00\n\x00", "UTF-16", false},
 		{"tracked UTF-16BE without BOM", "\x00N\x00o\x00t\x00e\x00s\x00\n", "UTF-16", true},
+		{"untracked UTF-16LE with a zero-width space", "H\x00i\x00\x0b\x20\n\x00", "UTF-16", false},
+		{"tracked UTF-16BE with a zero-width space", "\x00H\x00i\x20\x0b\x00\n", "UTF-16", true},
+		{"untracked UTF-16LE with a private-use character", "N\x00o\x00t\x00\x00\xe0e\x00s\x00", "UTF-16", false},
 		{"untracked UTF-16LE without ASCII", "\x00\x01\x00\x02\xa3\x03", "UTF-16", false},
 		{"untracked UTF-32BE without BOM", "\x00\x00\x00N\x00\x00\x00o\x00\x00\x00t\x00\x00\x00e", "UTF-32", false},
 		{"tracked UTF-32LE without BOM", "N\x00\x00\x00o\x00\x00\x00t\x00\x00\x00e\x00\x00\x00", "UTF-32", true},
@@ -138,6 +141,64 @@ func TestIndependentReviewFlagsUnsupportedUnicodeText(t *testing.T) {
 			if result.Review.Status != "incomplete" || len(result.Review.BinaryFilesNotRead) != 0 ||
 				!strings.Contains(result.Review.CaptureError, test.encoding) {
 				t.Fatalf("review = %+v", result.Review)
+			}
+		})
+	}
+}
+
+func TestIndependentReviewListsPDFWithBinaryHeaderComment(t *testing.T) {
+	fixture := newSnapshotTest(t, ReviewerOptions{Runtime: RuntimeOpenCode})
+	pdf := []byte("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n")
+	fixture.write("manual.pdf", pdf)
+	fixture.writer.reply <- "Added the manual"
+
+	parent := fixture.wait(fixture.original.RequestID)
+	fixture.turn(fixture.reviewer)
+	fixture.reviewer.reply <- `{"verdict":"clean"}`
+	result := fixture.wait(parent.Review.ReviewerRequestID)
+	binaries := []ReviewBinaryFile{{Path: "manual.pdf", SizeBytes: int64(len(pdf)), Type: "application/pdf"}}
+	if result.Review.Status != "clean" || !slices.Equal(result.Review.BinaryFilesNotRead, binaries) {
+		t.Fatalf("review = %+v", result.Review)
+	}
+}
+
+func TestReviewBinaryTypeChecksSignaturesBeforeTheNULFreeShortcut(t *testing.T) {
+	for _, test := range []struct {
+		name, prefix, kind string
+	}{
+		{"PDF with a binary comment", "%PDF-1.7\r\n%\xe2\xe3\xcf\xd3\r\n1 0 obj", "application/pdf"},
+		{"PNG without NUL", "\x89PNG\r\n\x1a\nabc", "image/png"},
+		{"JPEG without NUL", "\xff\xd8\xff\xe1Exif", "image/jpeg"},
+		{"ZIP without NUL", "PK\x03\x04\x14\x03", "application/zip"},
+		{"GIF with a wide screen", "GIF89a\x90\x01\x2c\x01\xf7", "image/gif"},
+		{"PDF header alone", "%PDF-1.7\n1 0 obj\n", ""},
+		{"PDF header with Latin-1 text", "%PDF-1.7\nr\xe9sum\xe9\n", ""},
+		{"PDF comment of two high bytes", "%PDF-1.7\n%\xe2\xe3\n", ""},
+		{"text starting with GIF89a", "GIF89a is a format\n", ""},
+		{"text starting with PK", "PK is a prefix\n", ""},
+		{"text starting with a UTF-8 BOM", "\xef\xbb\xbf%PDF-1.7\n%\xe2\xe3\xcf\xd3\n", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			kind, err := reviewBinaryType([]byte(test.prefix))
+			if kind != test.kind || err != nil {
+				t.Fatalf("reviewBinaryType = %q, %v; want %q", kind, err, test.kind)
+			}
+		})
+	}
+}
+
+func TestReviewBinaryTypeNeverListsPossibleUnicodeText(t *testing.T) {
+	for name, prefix := range map[string]string{
+		"UTF-16LE with a zero-width space":      "H\x00i\x00\x0b\x20\n\x00",
+		"UTF-16BE with a zero-width joiner":     "\x00H\x00i\x20\x0d\x00\n",
+		"UTF-16LE with an unassigned character": "H\x00i\x00\xff\xff\n\x00",
+		"UTF-16LE with a trailing odd byte":     "H\x00i\x00\n\x00\x01",
+		"UTF-32LE with a zero-width space":      "H\x00\x00\x00i\x00\x00\x00\x0b\x20\x00\x00\n\x00\x00\x00",
+	} {
+		t.Run(name, func(t *testing.T) {
+			kind, err := reviewBinaryType([]byte(prefix))
+			if kind != "" || err == nil {
+				t.Fatalf("reviewBinaryType = %q, %v; want an error", kind, err)
 			}
 		})
 	}
