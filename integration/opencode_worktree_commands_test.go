@@ -172,6 +172,78 @@ func TestOpenCodeWriterReadsAndCommitsWithoutApprovals(t *testing.T) {
 	}
 }
 
+// An OpenCode writer started with --commit never stages through the Git
+// broker but cannot commit: the model gets a report that names the subcommand
+// and the option, the branch stays at its base and the change waits staged in
+// the worktree.
+func TestOpenCodeWriterWithCommitNeverStagesButCannotCommit(t *testing.T) {
+	const stageReport = `Command: "git add shared.txt"`
+	var mu sync.Mutex
+	var sawStageReport, sawRefusal, sawCharter bool
+	checkout := make(chan string, 1)
+	var path string
+	configureWritingOpenCode(t, func(request openCodeModelRequest) map[string]any {
+		if !request.hasTool("shell") {
+			return map[string]any{"content": "fixture"}
+		}
+		staged, refused := false, false
+		for _, text := range request.userTexts() {
+			staged = staged || strings.Contains(text, stageReport) && strings.Contains(text, "Git exit code 0")
+			refused = refused || strings.Contains(text, "`git commit`") && strings.Contains(text, "commit: never")
+		}
+		mu.Lock()
+		sawStageReport, sawRefusal = sawStageReport || staged, sawRefusal || refused
+		for _, message := range request.Messages {
+			sawCharter = sawCharter || strings.Contains(string(message.Content), "Do not commit: this worker runs with commit: never")
+		}
+		mu.Unlock()
+
+		switch {
+		case !request.hasResult("edit"):
+			if path == "" {
+				path = <-checkout
+			}
+			return openCodeTool("edit", "edit", map[string]string{"path": filepath.Join(path, "shared.txt"), "oldString": "main", "newString": "worker"})
+		case !staged:
+			return openCodeTool("stage", "shell", map[string]string{"command": "git add shared.txt", "description": "Stage"})
+		case !refused:
+			return openCodeTool("commit", "shell", map[string]string{"command": "git commit -m 'Worker change'", "description": "Commit"})
+		}
+		return map[string]any{"content": "Staged, not committed."}
+	})
+	setWorkerIdentity(t)
+
+	h := newSessionFixture(t)
+	commitInitialFile(h)
+	base := gitInCheckout(h, h.repo, "rev-parse", "HEAD")
+	receipt := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--runtime", "opencode", "--role", "writing", "--commit", "never", "--task", "Prepare a change.")
+	tree := waitForWritingCheckout(h, receipt.WorkerID)
+	checkout <- tree.Path
+
+	status := cliJSON[core.RequestStatus](h, "wait", receipt.RequestID)
+	if status.Status != "completed" || len(status.Approvals) != 0 || status.Commit != "never" {
+		t.Fatalf("want a completed request without approvals and commit never, got %s with %+v, commit %q (%s)", status.Status, status.Approvals, status.Commit, status.Error)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !sawStageReport {
+		t.Error("the model did not receive the broker's report of the staging step")
+	}
+	if !sawRefusal {
+		t.Error("the model did not receive a refusal naming git commit and the option")
+	}
+	if !sawCharter {
+		t.Error("the charter did not tell the worker that it does not commit")
+	}
+	if head := gitInCheckout(h, h.repo, "rev-parse", tree.Branch); head != base {
+		t.Errorf("the worker's branch moved from %s to %s", base, head)
+	}
+	if staged := gitInCheckout(h, tree.Path, "diff", "--cached", "--name-only"); staged != "shared.txt" {
+		t.Errorf("staged files = %q, want shared.txt", staged)
+	}
+}
+
 // The model sees Git's outcome and the runtime's separate execution status.
 func containsCommitReport(content string) bool {
 	const summary = "Better Orchestrator ran the Git command. Git exit code 0 (success). " +

@@ -86,6 +86,43 @@ func TestCLIDiffBaseOption(t *testing.T) {
 	}
 }
 
+func TestCLICommitOption(t *testing.T) {
+	starter := &profileTestStarter{}
+	args := []string{"--repo", t.TempDir(), "--task", "Implement", "--role", "writing", "--commit", "never"}
+	if err := runStart(t.Context(), starter, args); err != nil || starter.start.Commit != "never" {
+		t.Fatalf("start commit = %q, %v", starter.start.Commit, err)
+	}
+	if err := runStart(t.Context(), starter, append(args, "--preview")); err != nil || starter.preview.Commit != "never" {
+		t.Fatalf("preview options = %+v, %v", starter.preview, err)
+	}
+
+	starter = &profileTestStarter{}
+	if err := runStart(t.Context(), starter, args[:6]); err != nil || starter.start.Commit != "" {
+		t.Fatalf("a start without --commit sets %q, %v", starter.start.Commit, err)
+	}
+}
+
+func TestCLIProfileCarriesCommitAndCommitConvention(t *testing.T) {
+	var save core.WorkerProfileInput
+	err := profileFlags("save", &save).Parse([]string{"--role", "writing", "--commit", "never", "--commit-convention", "Conventional Commits, ticket key in the footer"})
+	if err != nil || save.Commit == nil || *save.Commit != "never" || save.CommitConvention == nil ||
+		*save.CommitConvention != "Conventional Commits, ticket key in the footer" {
+		t.Fatalf("profile save options = %+v, %v", save, err)
+	}
+
+	// An empty value clears the setting on edit.
+	var edit core.WorkerProfileInput
+	if err := profileFlags("edit", &edit).Parse([]string{"--commit", "", "--commit-convention", ""}); err != nil ||
+		edit.Commit == nil || *edit.Commit != "" || edit.CommitConvention == nil || *edit.CommitConvention != "" {
+		t.Fatalf("profile edit options = %+v, %v", edit, err)
+	}
+
+	// The convention belongs to profiles; a start has no such flag.
+	if err := runStart(t.Context(), &profileTestStarter{}, []string{"--commit-convention", "x"}); err == nil {
+		t.Error("start accepted --commit-convention")
+	}
+}
+
 func TestCLICorrectionRoundsRequirePositiveInteger(t *testing.T) {
 	for _, limit := range []string{"0", "-1", "1.5", "unlimited"} {
 		if err := runStart(t.Context(), &profileTestStarter{}, []string{"--correction-rounds", limit}); err == nil {

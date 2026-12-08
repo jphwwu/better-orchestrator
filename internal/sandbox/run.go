@@ -39,6 +39,33 @@ type GitRun struct {
 const CommitGuidance = "The Git broker requires foreground commands at the worktree root on your assigned branch. " +
 	"Run git add <paths> and then git commit -m 'message' as separate commands."
 
+// CommitRefusal tells a worker started with commit: never that the broker
+// refused a command that commits. It names the subcommand and the option.
+func CommitRefusal() string {
+	return "The Git broker refused `git commit`: this worker runs with commit: never (start option --commit never), " +
+		"so it does not commit. Leave your changes in the worktree, staged or not; the coordinating agent commits them. " +
+		"Nothing in this command ran. git add still works as a command of its own."
+}
+
+// CommitRefusedError is RunGit's refusal of a line that commits, for a worker
+// started with commit: never.
+type CommitRefusedError struct{}
+
+func (e *CommitRefusedError) Error() string { return CommitRefusal() }
+
+// DeclinedGit is what a worker is told when the broker declines a Git write
+// it cannot run: the subcommand of the first Git write in command, then the
+// guidance for the ones it supports.
+func DeclinedGit(command string) string {
+	segments, _ := scanShell(unwrapShell(command))
+	for _, part := range segments {
+		if invokesGitWrite(part.words) {
+			return "The Git broker declined " + stepName(part.words) + ". " + CommitGuidance
+		}
+	}
+	return CommitGuidance
+}
+
 // RunGitReport supplies the model with the outcome when the adapter
 // declines the runtime's original shell operation.
 func RunGitReport(ctx context.Context, command, checkout string, metadata GitMetadata) string {
@@ -48,6 +75,10 @@ func RunGitReport(ctx context.Context, command, checkout string, metadata GitMet
 
 func gitRunReport(command string, result GitRun, err error) string {
 	const runtimeStatus = "The runtime's declined/error status only means the runtime did not run the command itself."
+	var refused *CommitRefusedError
+	if errors.As(err, &refused) {
+		return fmt.Sprintf("Better Orchestrator did not run the Git command. %s\nCommand: %q\n%v", runtimeStatus, command, refused)
+	}
 	if err != nil {
 		return fmt.Sprintf("Better Orchestrator stopped without a final Git exit code. %s\nCommand: %q\n%v\n%s",
 			runtimeStatus, command, err, CommitGuidance)
@@ -66,6 +97,10 @@ func gitRunReport(command string, result GitRun, err error) string {
 // report and the exit status to give it, Git's own or 1 if the broker
 // stopped before Git finished.
 func GitBrokerReport(command string, result GitRun, err error) (string, int) {
+	var refused *CommitRefusedError
+	if errors.As(err, &refused) {
+		return fmt.Sprintf("%v\nCommand: %q\n", refused, command), 1
+	}
 	if err != nil {
 		return fmt.Sprintf("Better Orchestrator's Git broker stopped without a final Git exit code.\nCommand: %q\n%v\n%s\n",
 			command, err, CommitGuidance), 1
@@ -82,6 +117,11 @@ func GitBrokerReport(command string, result GitRun, err error) (string, int) {
 // Git executes, without network access, with writes limited to the assigned
 // branch metadata. The runtime cannot supply an executable or environment.
 func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata) (GitRun, error) {
+	// A worker with commit: never keeps staging, but no line that commits
+	// runs, not even its staging steps.
+	if recorded.NoCommit && refusesCommit(command) {
+		return GitRun{}, &CommitRefusedError{}
+	}
 	if runtime.GOOS != "darwin" {
 		return GitRun{}, errors.New("own-branch commits outside the worker sandbox require macOS")
 	}
@@ -149,7 +189,12 @@ func validatedBrokerSteps(command, checkout string) ([]brokerStep, error) {
 
 	steps, ok := brokerSteps(segments, checkout)
 	if !ok {
-		return nil, errors.New("only own-branch git add and git commit can run through the broker")
+		refused := refusedStep(segments, checkout)
+		if refused == "" {
+			refused = "the command"
+		}
+		return nil, fmt.Errorf("the Git broker refused %s: only own-branch git add and git commit, "+
+			"as foreground commands at the worktree root, can run through it", refused)
 	}
 	return steps, nil
 }

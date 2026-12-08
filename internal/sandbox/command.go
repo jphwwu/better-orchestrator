@@ -29,6 +29,9 @@ const (
 	Commit
 	// DenyCommit covers a Git write the runtime cannot perform itself.
 	DenyCommit
+	// RefuseCommit covers a command that commits when the worker runs with
+	// commit: never (Scope.NoCommit). The broker never runs it.
+	RefuseCommit
 	// HostSandbox covers a foreground command Better Orchestrator runs
 	// itself in the host sandbox without asking (RouteRuntimeShell,
 	// RunCommand). Only RouteRuntimeShell returns it.
@@ -39,6 +42,8 @@ func (v Verdict) String() string {
 	switch v {
 	case DenyCommit:
 		return "deny commit"
+	case RefuseCommit:
+		return "refuse commit"
 	case Read:
 		return "read"
 	case Commit:
@@ -63,6 +68,9 @@ type Scope struct {
 	Writable []string
 	// Commits enables delegation to RunGit for a verified linked worktree.
 	Commits bool
+	// NoCommit is the worker's option commit: never. A command that commits
+	// is refused (RefuseCommit); staging stays with the broker.
+	NoCommit bool
 	// LookPath resolves a program name like the worker's shell does.
 	LookPath func(string) (string, error)
 	// PathEntries is the worker's PATH. A relative or empty entry resolves
@@ -73,6 +81,9 @@ type Scope struct {
 // Classify decides whether command, run in cwd by a writing worker, needs an
 // approval.
 func Classify(command, cwd string, scope Scope) Verdict {
+	if scope.NoCommit && refusesCommit(command) {
+		return RefuseCommit
+	}
 	segments, ok := parseShell(unwrapShell(command))
 	if !ok {
 		return Ask
@@ -83,6 +94,9 @@ func Classify(command, cwd string, scope Scope) Verdict {
 // ClassifyRuntimeShell applies the approval policy for OpenCode and Claude
 // Code, whose runtime shells have read-only access to the common Git directory.
 func ClassifyRuntimeShell(command, cwd string, scope *Scope, foreground bool) Verdict {
+	if scope != nil && scope.NoCommit && refusesCommit(command) {
+		return RefuseCommit
+	}
 	segments, literal := scanShell(unwrapShell(command))
 	if literal && foreground && scope != nil {
 		if verdict := classifySegments(segments, cwd, *scope); verdict != Ask {

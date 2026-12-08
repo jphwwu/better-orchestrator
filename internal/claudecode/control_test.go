@@ -135,10 +135,82 @@ func TestClaudeCodeDeniesUnsupportedGitWritesWithoutApproval(t *testing.T) {
 				t.Fatal(err)
 			}
 			decision := response.Response.Response
-			if decision.Behavior != "deny" || decision.Message != sandbox.CommitGuidance || decision.UpdatedInput != nil {
+			if decision.Behavior != "deny" || decision.Message != sandbox.DeclinedGit(test.command) || decision.UpdatedInput != nil {
 				t.Errorf("expected a runtime denial and Git guidance, got %+v", decision)
 			}
 		})
+	}
+}
+
+func claudePermissionDecision(t *testing.T, launch launcher, command string) controlDecision {
+	t.Helper()
+	stream, reply, err := newControlStream(t.Context(), &exec.Cmd{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.close()
+	defer reply.Close()
+
+	input, err := json.Marshal(map[string]any{"command": command})
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer := &runtime.ApprovalObserver{Pending: func(_ string, op runtime.Operation, _ func(runtime.Decision) error) {
+		t.Errorf("%q was offered for approval: %+v", command, op)
+	}}
+	request := controlRequest{ToolName: "Bash", ToolUseID: "toolu_git", Input: input}
+	if err := stream.requestPermission("1", request, launch, observer); err != nil {
+		t.Fatal(err)
+	}
+
+	var response struct {
+		Response struct{ Response controlDecision }
+	}
+	if err := json.NewDecoder(reply).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	return response.Response.Response
+}
+
+func TestClaudeCodeRefusesCommitsOfAWorkerWithCommitNever(t *testing.T) {
+	checkout, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := launcher{
+		checkout: checkout, git: sandbox.GitMetadata{NoCommit: true},
+		scope: &sandbox.Scope{Checkout: checkout, Commits: true, NoCommit: true, LookPath: exec.LookPath},
+	}
+
+	for _, command := range []string{
+		"git commit -m change",
+		"git add -A && git commit -m change",
+		"git commit --amend --no-edit",
+		`git commit -m "$(cat message)"`,
+		"git -C . commit -m change",
+	} {
+		decision := claudePermissionDecision(t, launch, command)
+		if decision.Behavior != "deny" || decision.Message != sandbox.CommitRefusal() || decision.UpdatedInput != nil {
+			t.Errorf("%q: decision = %+v, want a denial naming git commit and commit: never", command, decision)
+		}
+	}
+}
+
+func TestClaudeCodeStillStagesForAWorkerWithCommitNever(t *testing.T) {
+	checkout, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := launcher{
+		checkout: checkout, git: sandbox.GitMetadata{NoCommit: true},
+		scope: &sandbox.Scope{Checkout: checkout, Commits: true, NoCommit: true, LookPath: exec.LookPath},
+	}
+
+	// The fixture has no verified worktree, so the broker fails; what matters
+	// is that staging goes to the broker and is not refused as a commit.
+	decision := claudePermissionDecision(t, launch, "git add a.txt")
+	if strings.Contains(decision.Message, "commit: never") || strings.Contains(decision.Message, sandbox.CommitRefusal()) {
+		t.Errorf("staging was refused as a commit: %+v", decision)
 	}
 }
 

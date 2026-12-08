@@ -92,6 +92,10 @@ func (s *Session) answerInsideWorktree(a *ApprovalObserver, op runtime.Operation
 	switch sandbox.Classify(op.Command, op.Cwd, scope) {
 	case sandbox.Read:
 		return noEscalationNeeded, true
+	case sandbox.RefuseCommit:
+		// Also with approvals enabled: the user chose commit: never for this
+		// worker, so no escalation may run git commit outside the sandbox.
+		return sandbox.CommitRefusal(), true
 	case sandbox.Commit:
 		result, err := sandbox.RunGit(s.context, op.Command, checkout, s.git)
 		if err != nil {
@@ -99,9 +103,21 @@ func (s *Session) answerInsideWorktree(a *ApprovalObserver, op runtime.Operation
 		}
 		return commitReport(op.Command, result), true
 	default:
+		// Git commits through aliases, plumbing and nested shells look like
+		// any other command, and outside the Codex sandbox the shared Git
+		// directory is writable. Under commit: never, no escalation that
+		// names git runs, and the user is not asked.
+		if scope.NoCommit && sandbox.MentionsGit(op.Command) {
+			return commitRefusedEscalation, true
+		}
 		return "", false
 	}
 }
+
+// commitRefusedEscalation answers an escalation of a commit: never worker
+// that names git and is not a plain read.
+var commitRefusedEscalation = sandbox.CommitRefusal() +
+	" Your escalation request was declined without asking the user: with commit: never, no command that mentions git runs outside your sandbox."
 
 // commandScope describes what a writing worker's Codex sandbox confines.
 func (s *Session) commandScope() (sandbox.Scope, bool) {
@@ -113,7 +129,7 @@ func (s *Session) commandScope() (sandbox.Scope, bool) {
 		return sandbox.Scope{}, false
 	}
 	return sandbox.Scope{
-		Checkout: checkout, Writable: []string{s.private}, Commits: s.git.Validate() == nil,
+		Checkout: checkout, Writable: []string{s.private}, Commits: s.git.Validate() == nil, NoCommit: s.git.NoCommit,
 		LookPath: exec.LookPath, PathEntries: filepath.SplitList(os.Getenv("PATH")),
 	}, true
 }

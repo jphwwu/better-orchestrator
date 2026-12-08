@@ -21,6 +21,10 @@ type GitMetadata struct {
 	GitDir string
 	// Branch is the worker's branch without "refs/heads/".
 	Branch string
+	// NoCommit is the worker's option commit: never. RunGit refuses every
+	// command of a line that commits and still stages. WorktreeMetadata
+	// does not set it; the runtime sets it on the verified metadata.
+	NoCommit bool
 }
 
 var (

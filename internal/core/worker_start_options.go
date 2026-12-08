@@ -8,21 +8,27 @@ import (
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // WorkerStartOptions are the inputs a launch preview can resolve without a
 // checkout, a task or an open runtime.
 type WorkerStartOptions struct {
-	Profile      string  `json:"profile,omitempty" jsonschema:"User-local worker profile name"`
-	Runtime      Runtime `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode or claude-code"`
-	Role         string  `json:"role,omitempty" jsonschema:"Worker role: read-only or writing"`
-	Kind         string  `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
-	Model        string  `json:"model,omitempty" jsonschema:"Exact model name where supported"`
-	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
-	AskApprovals bool    `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals"`
-	Repository   string  `json:"repository,omitempty" jsonschema:"Git repository to resolve base against; required with base"`
-	Base         string  `json:"base,omitempty" jsonschema:"Git ref a writing worker's worktree starts from; the preview shows its commit"`
-	DiffBase     string  `json:"diff_base,omitempty" jsonschema:"Git ref a read-only worker reviews the checkout against; needs repository, and the preview shows the commits it resolves to"`
+	Profile      string            `json:"profile,omitempty" jsonschema:"User-local worker profile name"`
+	Runtime      Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode or claude-code"`
+	Role         string            `json:"role,omitempty" jsonschema:"Worker role: read-only or writing"`
+	Kind         string            `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
+	Model        string            `json:"model,omitempty" jsonschema:"Exact model name where supported"`
+	Effort       *string           `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
+	AskApprovals bool              `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals"`
+	Repository   string            `json:"repository,omitempty" jsonschema:"Git repository to resolve base against; required with base"`
+	Base         string            `json:"base,omitempty" jsonschema:"Git ref a writing worker's worktree starts from; the preview shows its commit"`
+	DiffBase     string            `json:"diff_base,omitempty" jsonschema:"Git ref a read-only worker reviews the checkout against; needs repository, and the preview shows the commits it resolves to"`
+	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) or never; the preview shows the resolved value"`
+
+	// commitConvention is the profile's, resolved by withProfile; it is not a
+	// start option.
+	commitConvention string
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Start without the profile's review"`
@@ -34,8 +40,13 @@ type WorkerStartPreview struct {
 	Role         string  `json:"role"`
 	Kind         string  `json:"kind,omitempty"`
 	AskApprovals bool    `json:"ask_approvals"`
-	BaseRef      string  `json:"base_ref,omitempty"`
-	BaseCommit   string  `json:"base_commit,omitempty"`
+	// Commit is a writing worker's resolved commit option, auto or never.
+	Commit worker.CommitMode `json:"commit,omitempty"`
+	// CommitConvention is the profile's commit message convention, shown for
+	// a writer that commits (commit: auto).
+	CommitConvention string `json:"commit_convention,omitempty"`
+	BaseRef          string `json:"base_ref,omitempty"`
+	BaseCommit       string `json:"base_commit,omitempty"`
 	// base is what the worktree records: the full ref the base names, or no
 	// ref when it names a bare commit.
 	base worktreeBase
@@ -85,7 +96,7 @@ func (options ReviewerOptions) modelChecksAtStart() []ReviewerModelCheck {
 func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
-		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Repository: input.Repository,
+		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
 	}
 }
 
@@ -136,6 +147,14 @@ func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStart
 	if options.Effort == nil && profile.Effort != "" {
 		options.Effort = &profile.Effort
 	}
+	// The profile's commit settings are writer settings: a start that
+	// overrides the profile's role with read-only keeps working without them.
+	if options.Role == writing {
+		if options.Commit == "" {
+			options.Commit = profile.Commit
+		}
+		options.commitConvention = collapseWhitespace(profile.CommitConvention)
+	}
 	if !options.NoReview {
 		options.Reviewer = options.Reviewer.withDefaults(profile.Reviewer)
 	}
@@ -179,6 +198,12 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 	if options.DiffBase != "" && role != readOnly {
 		return WorkerStartPreview{}, errors.New("diff_base applies only to read-only workers; base chooses where a writing worker's worktree starts")
 	}
+	if err := validateCommit(options.Commit); err != nil {
+		return WorkerStartPreview{}, err
+	}
+	if options.Commit != "" && role != writing {
+		return WorkerStartPreview{}, errors.New("commit applies only to writing workers; a read-only worker never commits")
+	}
 	if err := options.Reviewer.validate(role); err != nil {
 		return WorkerStartPreview{}, err
 	}
@@ -193,6 +218,15 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 		Reviewer: options.Reviewer, Profile: options.Profile, Runtime: runtime, Role: role, Kind: workerLabel(options.Kind), ModelSettings: settings,
 		AskApprovals: role == writing && options.AskApprovals,
 	}
+	if role == writing {
+		preview.Commit = options.Commit
+		if preview.Commit == "" {
+			preview.Commit = worker.CommitAuto
+		}
+		if preview.Commit == worker.CommitAuto {
+			preview.CommitConvention = options.commitConvention
+		}
+	}
 	if (ReviewerSpec{Runtime: runtime, Model: settings.Model, Effort: settings.Effort}).needsModelLookup() {
 		preview.ModelCheck = ModelCheckAtStart
 	}
@@ -200,6 +234,15 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 		preview.ReviewerModelChecks = options.Reviewer.modelChecksAtStart()
 	}
 	return preview, nil
+}
+
+// validateCommit accepts the values of the commit option; empty means auto.
+func validateCommit(commit worker.CommitMode) error {
+	if !commit.Valid() {
+		return fmt.Errorf("unsupported commit value %q: use auto or never", commit)
+	}
+
+	return nil
 }
 
 func startModelSettings(runtime Runtime, model string, effort *string) (codex.ModelSettings, error) {

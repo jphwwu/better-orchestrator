@@ -226,7 +226,9 @@ func (s *controlStream) requestPermission(id string, request controlRequest, lau
 	case sandbox.Read:
 		return s.send(approvalResponse(id, controlDecision{Behavior: "allow", UpdatedInput: request.Input}))
 	case sandbox.DenyCommit:
-		return s.send(approvalResponse(id, controlDecision{Behavior: "deny", Message: sandbox.CommitGuidance}))
+		return s.send(approvalResponse(id, controlDecision{Behavior: "deny", Message: sandbox.DeclinedGit(operation.Command)}))
+	case sandbox.RefuseCommit:
+		return s.send(approvalResponse(id, controlDecision{Behavior: "deny", Message: sandbox.CommitRefusal()}))
 	case sandbox.Commit:
 		result, err := sandbox.RunGit(s.context, operation.Command, checkout, launch.git)
 		report, code := sandbox.GitBrokerReport(operation.Command, result, err)

@@ -145,7 +145,9 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 			report := sandbox.RunGitReport(ctx, input.Command, s.shellScope.Checkout, s.git)
 			turn.addToolReport(report)
 		case sandbox.DenyCommit:
-			turn.addToolReport(sandbox.CommitGuidance)
+			turn.addToolReport(sandbox.DeclinedGit(input.Command))
+		case sandbox.RefuseCommit:
+			turn.addToolReport(sandbox.CommitRefusal())
 		}
 		return answer(deny)
 	}
@@ -427,7 +429,7 @@ func shellScope(policy WorkerPolicy, environment []string, writable ...string) *
 	}
 
 	return &sandbox.Scope{
-		GitEnv: environment, Checkout: checkout, Writable: private, Commits: policy.commits(),
+		GitEnv: environment, Checkout: checkout, Writable: private, Commits: policy.commits(), NoCommit: policy.Git.NoCommit,
 		LookPath: lookup, PathEntries: entries,
 	}
 }

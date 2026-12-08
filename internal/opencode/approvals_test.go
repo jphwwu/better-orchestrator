@@ -403,9 +403,60 @@ func TestOpenCodeDeniesUnsupportedGitWritesWithoutApproval(t *testing.T) {
 			if len(f.operations) != 0 {
 				t.Fatalf("unsupported Git write was offered for approval: %+v", f.operations)
 			}
-			if !strings.Contains(f.reply(t), `"optionId":"reject"`) || !slices.Equal(f.turn.toolReports, []string{sandbox.CommitGuidance}) {
+			if !strings.Contains(f.reply(t), `"optionId":"reject"`) || !slices.Equal(f.turn.toolReports, []string{sandbox.DeclinedGit(test.command)}) {
 				t.Errorf("expected a runtime denial and Git guidance, got reports %q", f.turn.toolReports)
 			}
 		})
+	}
+}
+
+func TestOpenCodeRefusesCommitsOfAWorkerWithCommitNever(t *testing.T) {
+	policy := func(f *acpFixture) WorkerPolicy {
+		return WorkerPolicy{Checkout: f.checkout, SourceCheckout: f.checkout, Git: sandbox.GitMetadata{NoCommit: true}}
+	}
+	for _, command := range []string{
+		"git commit -m change",
+		"git add -A && git commit -m change",
+		"git commit --amend --no-edit",
+		`git commit -m "$(cat message)"`,
+	} {
+		t.Run(command, func(t *testing.T) {
+			f := newACPFixture(t)
+			f.session.shellScope = shellScope(policy(f), os.Environ(), t.TempDir())
+			f.ask(t, 1, "execute", "shell", command, map[string]any{"command": command, "cwd": f.checkout})
+
+			if len(f.operations) != 0 {
+				t.Fatalf("a refused commit was offered for approval: %+v", f.operations)
+			}
+			if !strings.Contains(f.reply(t), `"optionId":"reject"`) || !slices.Equal(f.turn.toolReports, []string{sandbox.CommitRefusal()}) {
+				t.Errorf("expected a runtime denial and the refusal naming git commit, got reports %q", f.turn.toolReports)
+			}
+		})
+	}
+}
+
+func TestOpenCodeStillStagesForAWorkerWithCommitNever(t *testing.T) {
+	f := newACPFixture(t)
+	f.session.shellScope = shellScope(WorkerPolicy{Checkout: f.checkout, SourceCheckout: f.checkout, Git: sandbox.GitMetadata{NoCommit: true}}, os.Environ(), t.TempDir())
+	// The fixture has no verified worktree, so the broker itself fails; what
+	// matters is that staging is not refused as a commit.
+	f.ask(t, 1, "execute", "shell", "git add file", map[string]any{"command": "git add file", "cwd": f.checkout})
+
+	for _, report := range f.turn.toolReports {
+		if strings.Contains(report, "commit: never") {
+			t.Errorf("staging was refused as a commit: %q", report)
+		}
+	}
+}
+
+func TestOpenCodeStillAllowsCommitsOfAWorkerWithCommitAuto(t *testing.T) {
+	f := newACPFixture(t)
+	f.session.shellScope = shellScope(WorkerPolicy{Checkout: f.checkout, SourceCheckout: f.checkout, Commit: worker.CommitAuto}, os.Environ(), t.TempDir())
+	f.ask(t, 1, "execute", "shell", "git commit -m change", map[string]any{"command": "git commit -m change", "cwd": f.checkout})
+
+	for _, report := range f.turn.toolReports {
+		if strings.Contains(report, "commit: never") {
+			t.Errorf("a worker with commit: auto was refused: %q", report)
+		}
 	}
 }

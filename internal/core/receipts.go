@@ -10,18 +10,20 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 type submission struct {
 	ID     string `json:"id"`
 	Target string `json:"target"`
 	// A worker start targets an absolute checkout path. A follow-up targets a worker ID.
-	Role         string  `json:"role,omitempty"`
-	Profile      string  `json:"profile,omitempty"`
-	Runtime      Runtime `json:"runtime,omitempty"`
-	AskApprovals bool    `json:"ask_approvals,omitempty"`
-	Base         string  `json:"base,omitempty"`
-	DiffBase     string  `json:"diff_base,omitempty"`
+	Role         string            `json:"role,omitempty"`
+	Profile      string            `json:"profile,omitempty"`
+	Runtime      Runtime           `json:"runtime,omitempty"`
+	AskApprovals bool              `json:"ask_approvals,omitempty"`
+	Base         string            `json:"base,omitempty"`
+	DiffBase     string            `json:"diff_base,omitempty"`
+	Commit       worker.CommitMode `json:"commit,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -70,6 +71,73 @@ func TestClaudeCodeWriterReadsAndCommitsWithoutApprovals(t *testing.T) {
 	}
 	if head := gitInCheckout(h, h.repo, "rev-parse", "HEAD"); head != main {
 		t.Errorf("main moved from %s to %s", main, head)
+	}
+}
+
+// A Claude Code writer started with --commit never stages through the Git
+// broker but cannot commit: the denial names the subcommand and the option,
+// the branch stays at its base and the change waits staged in the worktree.
+func TestClaudeCodeWriterWithCommitNeverStagesButCannotCommit(t *testing.T) {
+	steps := []struct {
+		id, tool string
+		input    claudePacket
+	}{
+		{"toolu_edit", "Edit", claudePacket{"file_path": "shared.txt", "old_string": "main", "new_string": "claude"}},
+		{"toolu_stage", "Bash", claudePacket{"command": "git add shared.txt", "description": "Stage"}},
+		{"toolu_commit", "Bash", claudePacket{"command": "git commit -m 'Worker change'", "description": "Commit"}},
+		{"toolu_chain", "Bash", claudePacket{"command": "git add shared.txt && git commit -m 'Worker change'", "description": "Commit"}},
+	}
+	setWorkerIdentity(t)
+	var calls atomic.Int32
+	var mu sync.Mutex
+	results := map[string]string{}
+	failed := map[string]bool{}
+	var system string
+	h := newClaudeCodeHarness(t, func(w http.ResponseWriter, _ *http.Request, request claudeModelRequest) {
+		call := calls.Add(1)
+		mu.Lock()
+		system = string(request.System)
+		for _, step := range steps {
+			if text, isError, found := claudeToolResult(request, step.id); found {
+				results[step.id], failed[step.id] = text, isError
+			}
+		}
+		mu.Unlock()
+		if index := int(call) - 1; index < len(steps) {
+			step := steps[index]
+			claudeSSE(w, request.Model, call, "tool_use", claudePacket{"type": "tool_use", "id": step.id, "name": step.tool, "input": step.input})
+			return
+		}
+		claudeSSE(w, request.Model, call, "end_turn", claudePacket{"type": "text", "text": "Staged, not committed."})
+	})
+	commitInitialFile(h)
+	base := gitInCheckout(h, h.repo, "rev-parse", "HEAD")
+
+	receipt := cliJSON[testReceipt](h, "start", "--runtime", "claude-code", "--role", "writing", "--commit", "never", "--repo", h.repo, "--task", "Prepare a change.")
+	status := cliJSON[core.RequestStatus](h, "wait", receipt.RequestID)
+	if status.Status != "completed" || len(status.Approvals) != 0 || status.Commit != "never" {
+		t.Fatalf("want a completed request without approvals and commit never, got %s with %+v, commit %q (%s)", status.Status, status.Approvals, status.Commit, status.Error)
+	}
+	tree := waitForWritingCheckout(h, receipt.WorkerID)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if failed["toolu_stage"] || !strings.Contains(results["toolu_stage"], "Git exit code 0") {
+		t.Errorf("staging did not run through the broker (error %v): %s", failed["toolu_stage"], results["toolu_stage"])
+	}
+	for _, id := range []string{"toolu_commit", "toolu_chain"} {
+		if !failed[id] || !strings.Contains(results[id], "`git commit`") || !strings.Contains(results[id], "commit: never") {
+			t.Errorf("%s: want a denial naming git commit and the option, got error %v: %s", id, failed[id], results[id])
+		}
+	}
+	if !strings.Contains(system, "Do not commit: this worker runs with commit: never") {
+		t.Error("the charter did not tell the worker that it does not commit")
+	}
+	if head := gitInCheckout(h, h.repo, "rev-parse", tree.Branch); head != base {
+		t.Errorf("the worker's branch moved from %s to %s", base, head)
+	}
+	if staged := gitInCheckout(h, tree.Path, "diff", "--cached", "--name-only"); staged != "shared.txt" {
+		t.Errorf("staged files = %q, want shared.txt", staged)
 	}
 }
 

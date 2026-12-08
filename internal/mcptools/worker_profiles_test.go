@@ -160,6 +160,70 @@ func TestMCPWorkerProfileTools(t *testing.T) {
 	}
 }
 
+func TestMCPCommitOptionAndCommitConvention(t *testing.T) {
+	service, err := core.NewService(t.Context(), t.TempDir(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	coordinator := &profileTestCoordinator{InProcess: InProcess{Service: service}}
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	server := newServer(coordinator, func() SessionInfo { return SessionInfo{} }, nil)
+	serverSession, err := server.Connect(t.Context(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serverSession.Close() })
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "commit-test", Version: "1"}, nil).Connect(t.Context(), clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	const convention = "Conventional Commits, ticket key in the footer"
+	profile := callProfileTool[core.WorkerProfile](t, session, "save_worker_profile", map[string]any{
+		"name": "implementer", "role": "writing", "commit": "never", "commit_convention": convention,
+	})
+	if profile.Commit != "never" || profile.CommitConvention != convention {
+		t.Fatalf("saved profile = %+v", profile)
+	}
+	if inspected := callProfileTool[core.WorkerProfile](t, session, "inspect_worker_profile", core.WorkerProfileName{Name: "implementer"}); inspected.CommitConvention != convention || inspected.Commit != "never" {
+		t.Fatalf("inspected profile = %+v", inspected)
+	}
+
+	preview := callProfileTool[core.WorkerStartPreview](t, session, "preview_worker_start", map[string]any{"profile": "implementer"})
+	if preview.Commit != "never" || preview.CommitConvention != "" {
+		t.Fatalf("preview of a profile with commit never = %+v", preview)
+	}
+	preview = callProfileTool[core.WorkerStartPreview](t, session, "preview_worker_start", map[string]any{"profile": "implementer", "commit": "auto"})
+	if preview.Commit != "auto" || preview.CommitConvention != convention {
+		t.Fatalf("an explicit commit must win: preview = %+v", preview)
+	}
+	if preview := callProfileTool[core.WorkerStartPreview](t, session, "preview_worker_start", map[string]any{"role": "writing"}); preview.Commit != "auto" {
+		t.Fatalf("default preview commit = %q", preview.Commit)
+	}
+
+	_ = callProfileTool[core.Receipt](t, session, "start_worker", map[string]any{"repository": "/fixture", "task": "Implement.", "role": "writing", "commit": "never"})
+	if coordinator.started.Commit != "never" {
+		t.Fatalf("start_worker commit = %q", coordinator.started.Commit)
+	}
+
+	// The coordinator here is a fixture, so only the preview shows the error
+	// that start_worker returns for the same options.
+	response, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "preview_worker_start", Arguments: map[string]any{"role": "read-only", "commit": "never"},
+	})
+	if err != nil || !response.IsError {
+		t.Errorf("preview with commit on a read-only worker = %+v, %v", response, err)
+	}
+	response, err = session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "save_worker_profile", Arguments: map[string]any{"name": "reader", "role": "read-only", "commit": "never"},
+	})
+	if err == nil && !response.IsError {
+		t.Errorf("a read-only profile accepted commit: %+v", response)
+	}
+}
+
 type profileTestCoordinator struct {
 	InProcess
 	started   core.StartInput
