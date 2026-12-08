@@ -17,6 +17,8 @@ type settingsDialog struct {
 	autoCloseIndex        int
 	notificationsDisabled bool
 	sounds                bool
+	// hiddenColumns holds the ids of the optional worker columns turned off.
+	hiddenColumns map[string]bool
 }
 
 const settingsThemeRow = 2
@@ -173,11 +175,16 @@ func (m *model) openSettings() {
 		original.AutoClose = m.settings.AutoClose
 		original.DesktopNotificationsDisabled = m.settings.DesktopNotificationsDisabled
 		original.WorkerSounds = m.settings.WorkerSounds
+		original.HiddenWorkerColumns = m.settings.HiddenWorkerColumns
 	}
 	value := []rune(strconv.Itoa(original.ContextWarningThreshold))
 	m.settingsDialog = &settingsDialog{
 		draft: draft{text: value, cursor: len(value)}, original: original, themeIndex: themeIndex(original.Theme),
 		notificationsDisabled: original.DesktopNotificationsDisabled, sounds: original.WorkerSounds,
+		hiddenColumns: map[string]bool{},
+	}
+	for _, id := range strings.Split(original.HiddenWorkerColumns, ",") {
+		m.settingsDialog.hiddenColumns[id] = true
 	}
 	for i, option := range autoCloseOptions {
 		if option.delay == original.AutoClose {
@@ -204,6 +211,11 @@ func (m model) settingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.updateSettings("toggle-sounds")
 	case tea.KeyDown:
 		return m.updateSettings("next-theme")
+	case tea.KeyRunes:
+		// Alt+1 to Alt+7 turn the optional columns on and off.
+		if msg.Alt && len(msg.Runes) == 1 && msg.Runes[0] >= '1' && int(msg.Runes[0]-'1') < len(optionalColumns) {
+			return m.updateSettings("column:" + optionalColumns[msg.Runes[0]-'1'].id)
+		}
 	}
 
 	dialog := m.settingsDialog
@@ -230,6 +242,11 @@ func (m model) updateSettings(action string) (tea.Model, tea.Cmd) {
 
 	if name, ok := strings.CutPrefix(action, "theme:"); ok {
 		dialog.themeIndex = themeIndex(local.TUITheme(name))
+		return m, nil
+	}
+
+	if id, ok := strings.CutPrefix(action, "column:"); ok {
+		dialog.hiddenColumns[id] = !dialog.hiddenColumns[id]
 		return m, nil
 	}
 
@@ -260,6 +277,7 @@ func (m model) updateSettings(action string) (tea.Model, tea.Cmd) {
 		settings.DesktopNotificationsDisabled = dialog.notificationsDisabled
 		settings.WorkerSounds = dialog.sounds
 		settings.Theme = themes[dialog.themeIndex].id
+		settings.HiddenWorkerColumns = dialog.hiddenColumnList(original.HiddenWorkerColumns)
 		dialog.pending, dialog.err = true, nil
 		cmd := m.queueSettingsEdit(&settingsEdit{dialog: dialog, original: original, revised: settings})
 		return m, cmd
@@ -268,7 +286,34 @@ func (m model) updateSettings(action string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// hiddenColumnList is the hidden columns in table order. Names this version
+// does not know stay as the file had them.
+func (dialog *settingsDialog) hiddenColumnList(saved string) string {
+	var hidden []string
+	for _, id := range strings.Split(saved, ",") {
+		if id == "" {
+			continue
+		}
+		if !isOptionalColumn(id) {
+			hidden = append(hidden, id)
+		}
+	}
+	for _, column := range optionalColumns {
+		if dialog.hiddenColumns[column.id] {
+			hidden = append(hidden, column.id)
+		}
+	}
+
+	return strings.Join(hidden, ",")
+}
+
 func (m model) settingsLines(width, rows int) []string {
+	lines, _ := m.settingsLayout(width, rows)
+	return lines
+}
+
+// settingsLayout is the dialog's lines and the index of the first column row.
+func (m model) settingsLayout(width, rows int) ([]string, int) {
 	s := m.theme()
 
 	var notices []string
@@ -314,10 +359,21 @@ func (m model) settingsLines(width, rows int) []string {
 		lines = append(lines, s.muted.Render(settingsConfirmHint))
 	}
 	lines = append(lines, notices...)
-	return append(lines,
+	lines = append(lines,
 		s.muted.Render("Set 0 to turn off the warning."),
 		s.styledStatus("ready")+"  "+s.styledStatus("awaiting approval")+"  "+s.styledStatus("failed"),
+		s.bold.Render("Worker columns")+s.muted.Render(" · Alt+1 to Alt+"+strconv.Itoa(len(optionalColumns))+" or click"),
 	)
+	first := len(lines)
+	for index, column := range optionalColumns {
+		box := "[x] "
+		if m.settingsDialog.hiddenColumns[column.id] {
+			box = "[ ] "
+		}
+		lines = append(lines, s.accent.Render(box+column.title)+s.muted.Render(" · Alt+"+strconv.Itoa(index+1)))
+	}
+
+	return lines, first
 }
 
 // settingsRow is a row's label followed by its key hint: with the click hint
@@ -367,6 +423,11 @@ func (m model) clickSettings(x, y int) (tea.Model, tea.Cmd) {
 	}
 	if y == body.y+1+settingsSoundsRow && y < body.y+body.h-1 && x >= body.x+2 && x < body.x+body.w-2 {
 		return m.updateSettings("toggle-sounds")
+	}
+	if _, first := m.settingsLayout(body.w-4, body.h-2); y >= body.y+1+first && y < body.y+body.h-1 && x >= body.x+2 && x < body.x+body.w-2 {
+		if index := y - body.y - 1 - first; index < len(optionalColumns) {
+			return m.updateSettings("column:" + optionalColumns[index].id)
+		}
 	}
 	noNotices := m.settingsDialog.err == nil && m.settingsError == nil
 	if noNotices && body.h-2 > settingsConfirmRow && y == body.y+1+settingsConfirmRow {

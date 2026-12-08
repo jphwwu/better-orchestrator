@@ -250,10 +250,10 @@ func workerModelSummary(worker core.Worker, width int) string {
 
 func shortModelSettings(worker core.Worker) string {
 	model := effectiveWorkerModel(worker)
-	if worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode {
+	effort := effectiveWorkerEffort(worker)
+	if (worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode) && effort == "" {
 		return modelSettingLabel(model)
 	}
-	effort := effectiveWorkerEffort(worker)
 	if model == "" && effort == "" {
 		return defaultModelSetting
 	}

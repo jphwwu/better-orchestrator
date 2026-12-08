@@ -11,9 +11,6 @@ import (
 )
 
 const (
-	// wideInbox is the width from which the table adds role, runtime and
-	// context usage.
-	wideInbox = 120
 	// tableGap is the space between two columns.
 	tableGap = 2
 )
@@ -29,13 +26,15 @@ type tableColumn struct {
 	yields int
 	// fromFront cuts a cell from the front, because its end tells cells apart.
 	fromFront bool
-	cells     []string
-	style     func(row int, text string) string
-	width     int
+	// stays keeps the column when the table is too narrow for all of them.
+	stays bool
+	cells []string
+	style func(row int, text string) string
+	width int
 }
 
 // minBranchColumn is the least width of the BRANCH column.
-const minBranchColumn = 4
+const minBranchColumn = 10
 
 func (c tableColumn) natural() int {
 	width := lipgloss.Width(c.title)
@@ -59,8 +58,44 @@ func (c tableColumn) cell(row int) string {
 	return fit(c.style(row, text), c.width)
 }
 
-// workerColumns are the columns for the width, in the order they show. Below
-// 65 columns only the glyph, name, state and time remain.
+// optionalColumns are the columns F9 turns on and off, in the order they
+// show. The glyph, NAME and STATE are always there. The id is what the
+// settings file stores for a hidden column.
+var optionalColumns = []struct{ id, title string }{
+	{"time", "TIME"},
+	{"changes", "CHANGES"},
+	{"model", "MODEL"},
+	{"role", "ROLE"},
+	{"runtime", "RUNTIME"},
+	{"branch", "BRANCH"},
+	{"context", "CONTEXT"},
+}
+
+func isOptionalColumn(id string) bool {
+	return slices.ContainsFunc(optionalColumns, func(column struct{ id, title string }) bool { return column.id == id })
+}
+
+// columnHidden is whether the user turned the optional column off in F9.
+func (m model) columnHidden(id string) bool {
+	return m.settings != nil && slices.Contains(strings.Split(m.settings.HiddenWorkerColumns, ","), id)
+}
+
+// anyContextReported is whether a listed worker reports its context usage.
+// CONTEXT shows only then; today only Codex reports it.
+func (m model) anyContextReported() bool {
+	for _, row := range m.inboxRows() {
+		if percent, _ := m.contextMeter(m.data.Workers[row]); percent != nil {
+			return true
+		}
+	}
+
+	return false
+}
+
+// workerColumns are the columns for the width, in the order they show:
+// glyph, NAME, STATE, then the optional ones the user keeps. When the table
+// is too wide, fitColumns drops them from the end, so BRANCH and CONTEXT go
+// first. Below 65 columns only the glyph, name, state and time remain.
 func (m model) workerColumns(width int) []tableColumn {
 	s := m.theme()
 	workers := m.data.Workers
@@ -86,35 +121,35 @@ func (m model) workerColumns(width int) []tableColumn {
 		return text
 	}
 
-	columns := []tableColumn{
-		column("", 1, 0, func(_ core.Worker, info cardInfo) string { return info.state.glyph() },
-			func(row int, text string) string {
-				return lipgloss.NewStyle().Foreground(infos[row].state.color(s)).Render(text)
-			}),
-		column("NAME", 6, 6, func(worker core.Worker, _ cardInfo) string { return oneLine(worker.DisplayName()) },
-			func(row int, text string) string {
-				if m.hasSelectedWorker() && row == m.selected {
-					return s.bold.Render(text)
-				}
+	glyph := column("", 1, 0, func(_ core.Worker, info cardInfo) string { return info.state.glyph() },
+		func(row int, text string) string {
+			return lipgloss.NewStyle().Foreground(infos[row].state.color(s)).Render(text)
+		})
+	name := column("NAME", 24, 6, func(worker core.Worker, _ cardInfo) string { return oneLine(worker.DisplayName()) },
+		func(row int, text string) string {
+			if m.hasSelectedWorker() && row == m.selected {
+				return s.bold.Render(text)
+			}
 
-				return s.text.Render(text)
-			}),
-		column("STATE", 7, 5, func(_ core.Worker, info cardInfo) string { return info.word },
-			func(row int, text string) string {
-				return lipgloss.NewStyle().Foreground(infos[row].state.color(s)).Render(text)
-			}),
-		column("TIME", 1, 0, func(_ core.Worker, info cardInfo) string { return orDash(info.elapsed) }, muted),
-	}
-	if m.isNarrow() {
-		return columns
-	}
+			return s.text.Render(text)
+		})
+	state := column("STATE", 7, 5, func(_ core.Worker, info cardInfo) string { return info.word },
+		func(row int, text string) string {
+			return lipgloss.NewStyle().Foreground(infos[row].state.color(s)).Render(text)
+		})
+	glyph.stays, name.stays, state.stays = true, true, true
+	columns := []tableColumn{glyph, name, state}
 
-	branch := column("BRANCH", minBranchColumn, 2, func(_ core.Worker, info cardInfo) string { return orDash(shortBranch(info.branch, 1<<10)) },
-		func(_ int, text string) string { return s.text.Render(text) })
-	branch.fromFront = true
-	columns = append(columns,
-		branch,
-		column("CHANGES", 1, 0, func(_ core.Worker, info cardInfo) string { return orDash(info.changesText()) },
+	optional := map[string]tableColumn{
+		"time": column("TIME", 1, 0, func(worker core.Worker, info cardInfo) string {
+			// A worker that finished keeps the duration of its last request.
+			if info.elapsed == "" {
+				return orDash(m.lastRequestDuration(worker))
+			}
+
+			return info.elapsed
+		}, muted),
+		"changes": column("CHANGES", 1, 0, func(_ core.Worker, info cardInfo) string { return orDash(info.changesText()) },
 			func(row int, text string) string {
 				if !infos[row].counts.known {
 					return s.muted.Render(text)
@@ -122,16 +157,13 @@ func (m model) workerColumns(width int) []tableColumn {
 
 				return s.styledChanges(infos[row].counts, lipgloss.NewStyle())
 			}),
-		column("MODEL", 4, 1, func(worker core.Worker, _ cardInfo) string { return shortModelSettings(worker) }, muted),
-	)
-	if width < wideInbox {
-		return columns
-	}
-
-	return append(columns,
-		column("ROLE", 4, 3, func(worker core.Worker, _ cardInfo) string { return orDash(oneLine(worker.Role)) }, muted),
-		column("RUNTIME", 4, 3, func(worker core.Worker, _ cardInfo) string { return orDash(runtimeName(worker)) }, muted),
-		column("CONTEXT", 1, 0, func(worker core.Worker, _ cardInfo) string { return orDash(m.contextCell(worker)) },
+		"model": column("MODEL", 12, 1, func(worker core.Worker, _ cardInfo) string { return shortModelSettings(worker) }, muted),
+		"role":  column("ROLE", 10, 3, func(worker core.Worker, _ cardInfo) string { return orDash(workerRoleCell(worker)) }, muted),
+		"runtime": column("RUNTIME", 7, 3, func(worker core.Worker, _ cardInfo) string { return orDash(worker.Runtime.Label()) },
+			muted),
+		"branch": column("BRANCH", minBranchColumn, 2, func(_ core.Worker, info cardInfo) string { return orDash(shortBranch(info.branch, 1<<10)) },
+			func(_ int, text string) string { return s.text.Render(text) }),
+		"context": column("CONTEXT", 1, 0, func(worker core.Worker, _ cardInfo) string { return orDash(m.contextCell(worker)) },
 			func(row int, text string) string {
 				if _, warned := m.contextMeter(workers[row]); warned {
 					return s.warning.Render(text)
@@ -139,16 +171,55 @@ func (m model) workerColumns(width int) []tableColumn {
 
 				return s.muted.Render(text)
 			}),
-	)
-}
+	}
+	optional["branch"] = withFromFront(optional["branch"])
+	time := optional["time"]
+	time.stays = true
+	optional["time"] = time
 
-// runtimeName is the worker's runtime, or its kind when it has one.
-func runtimeName(worker core.Worker) string {
-	if kind := oneLine(worker.Kind); kind != "" {
-		return kind
+	for _, entry := range optionalColumns {
+		switch {
+		case m.columnHidden(entry.id):
+		case entry.id == "context" && !m.anyContextReported():
+		case m.isNarrow() && !optional[entry.id].stays:
+		default:
+			columns = append(columns, optional[entry.id])
+		}
 	}
 
-	return worker.Runtime.Label()
+	return columns
+}
+
+func withFromFront(c tableColumn) tableColumn {
+	c.fromFront = true
+	return c
+}
+
+// workerRoleCell is "reviewer · <role>", the kind alone when the worker has no
+// role, or the role alone.
+func workerRoleCell(worker core.Worker) string {
+	kind, role := oneLine(worker.Kind), oneLine(worker.Role)
+	switch {
+	case kind != "" && role != "":
+		return kind + " · " + role
+	case kind != "":
+		return kind
+	default:
+		return role
+	}
+}
+
+// lastRequestDuration is how long the worker's latest finished request ran, or
+// "" when none did.
+func (m model) lastRequestDuration(worker core.Worker) string {
+	for _, id := range slices.Backward(worker.RequestIDs) {
+		request := m.data.Requests[id]
+		if !request.StartedAt.IsZero() && !request.FinishedAt.IsZero() {
+			return formatElapsed(request.FinishedAt.Sub(request.StartedAt))
+		}
+	}
+
+	return ""
 }
 
 func (m model) contextCell(worker core.Worker) string {
@@ -166,10 +237,10 @@ func (m model) contextCell(worker core.Worker) string {
 }
 
 // fitColumns sizes the columns to their content within width. When the table
-// is too wide, the columns that yield give up room first, down to their
-// least width, and the name only after all of them; a column that still does
-// not fit is left out from the end. So a name is never cut while another
-// column could give room.
+// is too wide, the columns that cannot fit even at their least width are
+// left out from the end; then the columns that yield give up room, down to
+// their least width, and the name only after all of them. So a name is never
+// cut while another column could give room.
 func fitColumns(columns []tableColumn, width int) []tableColumn {
 	columns = slices.Clone(columns)
 	for index := range columns {
@@ -188,6 +259,36 @@ func fitColumns(columns []tableColumn, width int) []tableColumn {
 		return sum
 	}
 
+	// A column that never yields keeps its natural width.
+	floor := func(c tableColumn) int {
+		if c.yields == 0 {
+			return c.natural()
+		}
+
+		return min(c.least, c.natural())
+	}
+	floors := func() int {
+		sum := tableMarker
+		for index, c := range columns {
+			if index > 0 {
+				sum += tableGap
+			}
+			sum += floor(c)
+		}
+
+		return sum
+	}
+
+	// The glyph, name, state and time stay; a column that does not fit even at
+	// its least width leaves from the end, before any column is squeezed.
+	for floors() > width {
+		last := len(columns) - 1
+		if columns[last].stays {
+			break
+		}
+		columns = columns[:last]
+	}
+
 	order := make([]int, 0, len(columns))
 	for index, c := range columns {
 		if c.yields > 0 {
@@ -198,14 +299,10 @@ func fitColumns(columns []tableColumn, width int) []tableColumn {
 
 	for _, index := range order {
 		if excess := total() - width; excess > 0 {
-			columns[index].width = max(columns[index].least, columns[index].width-excess)
+			columns[index].width = max(floor(columns[index]), columns[index].width-excess)
 		}
 	}
 
-	// The glyph, name, state and time stay; the rest leave from the end.
-	for len(columns) > 4 && total() > width {
-		columns = columns[:len(columns)-1]
-	}
 	if excess := total() - width; excess > 0 {
 		columns[1].width = max(1, columns[1].width-excess)
 	}

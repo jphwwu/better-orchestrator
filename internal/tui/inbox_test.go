@@ -296,7 +296,7 @@ func TestInboxTableShowsTheColumnsOfTheWidth(t *testing.T) {
 		missing []string
 	}{
 		{50, []string{"NAME", "STATE", "TIME"}, []string{"BRANCH", "MODEL"}},
-		{80, []string{"NAME", "STATE", "TIME", "BRANCH", "CHANGES", "MODEL"}, []string{"ROLE", "RUNTIME"}},
+		{80, []string{"NAME", "STATE", "TIME", "CHANGES", "MODEL", "ROLE"}, []string{"BRANCH", "CONTEXT"}},
 		{150, []string{"NAME", "STATE", "TIME", "BRANCH", "CHANGES", "MODEL", "ROLE", "RUNTIME", "CONTEXT"}, nil},
 	} {
 		t.Run(strconv.Itoa(tc.width), func(t *testing.T) {
@@ -323,8 +323,10 @@ func TestInboxTableShowsTheColumnsOfTheWidth(t *testing.T) {
 
 			find(t, m, "Documentation reviewer")
 			if tc.width >= 80 {
-				find(t, m, "worker_X3UH")
 				find(t, m, "+2 ~1")
+			}
+			if tc.width >= 150 {
+				find(t, m, "worker_X3UH")
 			}
 			if tc.width >= 150 {
 				find(t, m, "42%")
