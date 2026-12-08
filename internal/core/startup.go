@@ -76,7 +76,7 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 		checkout, provisioned.Repository = resolved, resolved
 	}
 	if provisioned.Role == writing {
-		tree, err := s.createWorktree(context.WithoutCancel(ctx), checkout, provisioned.ID)
+		tree, err := s.createWorktree(context.WithoutCancel(ctx), checkout, provisioned.ID, run.base)
 		if err != nil {
 			return provisioned, nil, worker.OpenInfo{}, err
 		}

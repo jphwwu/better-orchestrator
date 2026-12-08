@@ -58,7 +58,7 @@ reads the running sessions and can be used without starting the service.`,
 		usage:   []string{"start --repo PATH --task TEXT [options]", "start --preview [options]"},
 		description: `Start a worker for a task in a Git checkout and print its receipt as JSON.
 A writing worker gets a dedicated worktree based on the checkout's committed
-HEAD. Use the receipt's worker and request IDs for follow-ups and results.`,
+HEAD, or on the commit --base REF names. Use the receipt's worker and request IDs for follow-ups and results.`,
 		options: `Task and worker
   --repo PATH        Git checkout. Required for a start.
   --task TEXT        Nonblank task. Required for a start.
@@ -72,6 +72,10 @@ HEAD. Use the receipt's worker and request IDs for follow-ups and results.`,
                      By default, the run label is empty.
   --role ROLE        read-only or writing. Defaults to the profile's role
                      or read-only.
+  --base REF         Git ref (branch, tag or SHA) a writing worker's worktree
+                     starts from, resolved once at start. Defaults to the
+                     checkout's HEAD. Fetch first: the service does not.
+                     Not allowed for read-only workers. Not saved in profiles.
   --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
                      runtime or codex.
   --model NAME       Exact model name. Use provider/model for OpenCode.

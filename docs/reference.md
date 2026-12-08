@@ -124,9 +124,12 @@ After reviewing a worker's changes, select the worker and press F6 to preview wo
 
 Coordinating agents: follow the [coordinating agent guide](coordinating-agent.md) for the CLI and MCP workflow.
 
+A writing worker starts from the checkout's HEAD unless `--base REF` (MCP `base`) names another ref: a branch, tag or SHA, resolved once at start to a commit that is recorded as the worktree's `base_commit`. The service does not fetch; fetch first. `base` on a read-only worker, or a ref that does not resolve, fails before anything is created.
+
 ```sh
 ./bin/better-orchestrator start --role read-only --repo /path/to/repo --task "Summarize the current branch." --model gpt-6.2-sol --effort medium --submission-id SUMMARY_ID
 ./bin/better-orchestrator start --role writing --repo /path/to/repo --task "Implement the feature." --model gpt-6.2-astra --effort high
+git -C /path/to/repo fetch origin && ./bin/better-orchestrator start --role writing --repo /path/to/repo --base origin/main --task "Implement the feature."
 ./bin/better-orchestrator list
 ./bin/better-orchestrator ps
 ./bin/better-orchestrator submit --worker WORKER_ID --task "Which files should I review first?" --submission-id REVIEW_ORDER_ID
@@ -208,7 +211,7 @@ A writing worker receives only the selected provider’s active saved account or
 
 Set `runtime: "claude-code"` in MCP or `--runtime claude-code` in the CLI to start a read-only Claude Code worker. It requires macOS with `sandbox-exec` and Claude Code 2.1.332 or a later 2.1 patch. Sign in with `claude auth login` or use the credentials already configured for the CLI. The worker uses the configured model and supported provider environment variables from the Claude Code user settings. Its repository tools are Read, Glob, and Grep. Set `BETTER_ORCHESTRATOR_CLAUDE` in the MCP or shared service environment if Claude Code is outside PATH. Claude Code cannot renew an expired login inside the worker sandbox. When a request fails with API status 401, Better Orchestrator runs Claude Code once outside the sandbox with a fixed prompt and no tools, which renews the login, and runs the request again if it had not started any work. If that does not help, the error says so; run `claude auth login`.
 
-Use `role: "writing"` or `--role writing` to give Claude Code a dedicated Git worktree at the supplied checkout's committed HEAD. This role adds Edit, Write, and Bash and reads `AGENTS.md` from the base commit. Claude Code accepts ordinary edits in its worktree. By default a Bash command or protected edit that would need an approval is declined at once and the model is told why. Started with `--ask-approvals`, it asks instead; use F4 or F5 to allow that attempt once or deny it. The sandbox protects the source checkout, sibling worktrees, and shared Git metadata even after approval. Follow-ups use the same Claude Code conversation and worktree. Canceling stops the active request and keeps the worktree available for F10 diff review and F6 cleanup.
+Use `role: "writing"` or `--role writing` to give Claude Code a dedicated Git worktree at the supplied checkout's committed HEAD (or at `--base REF`, see below). This role adds Edit, Write, and Bash and reads `AGENTS.md` from the base commit. Claude Code accepts ordinary edits in its worktree. By default a Bash command or protected edit that would need an approval is declined at once and the model is told why. Started with `--ask-approvals`, it asks instead; use F4 or F5 to allow that attempt once or deny it. The sandbox protects the source checkout, sibling worktrees, and shared Git metadata even after approval. Follow-ups use the same Claude Code conversation and worktree. Canceling stops the active request and keeps the worktree available for F10 diff review and F6 cleanup.
 
 Prefer one worker per model for ordinary use. At worker start, `--model` selects an exact Codex model and `--effort` sets its reasoning effort. Codex resolves omitted settings from its configuration and model defaults.
 

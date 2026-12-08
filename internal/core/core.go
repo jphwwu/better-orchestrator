@@ -47,6 +47,7 @@ type StartInput struct {
 	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort: low, medium, high, xhigh, max, or ultra (defaults to the Codex configuration)"`
 	Role         string  `json:"role,omitempty" jsonschema:"Worker role: read-only (default) or writing (dedicated Git worktree)"`
 	AskApprovals bool    `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals (default: false)"`
+	Base         string  `json:"base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a writing worker's worktree starts from instead of the checkout's HEAD; fetch first, the service does not"`
 	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 
 	WorkerOwner WorkerOwner `json:"-"`
@@ -238,6 +239,9 @@ type workerRun struct {
 	// missingSince is when the finished-worker monitor first found the
 	// worker's checkout missing in a row of checks; zero while it is present.
 	missingSince time.Time
+	// base is the resolved start point of a writing worker's worktree; the
+	// zero value means the checkout's HEAD.
+	base worktreeBase
 }
 
 type requestRun struct {
@@ -365,7 +369,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	}
 
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
-		AskApprovals: input.AskApprovals, Reviewer: input.Reviewer, NoReview: input.NoReview,
+		AskApprovals: input.AskApprovals, Base: input.Base, Reviewer: input.Reviewer, NoReview: input.NoReview,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
 	submission.Model = input.Model
 	if input.Effort != nil {
@@ -429,6 +433,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		},
 		wake:        make(chan struct{}, 1),
 		startupDone: make(chan struct{}),
+		base:        worktreeBase{Ref: launch.BaseRef, Commit: launch.BaseCommit},
 	}
 
 	run.worker.WorkerOwner = input.WorkerOwner.normalized()
