@@ -91,6 +91,14 @@ func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{},
 	}
 	s.notifyDeliveryLocked()
 	_, err := s.cancelLocked(run)
+	if run.hasStopped() && worker.DiffBase != nil {
+		// No request loop runs for this worker to remove its diff snapshot.
+		s.active.Add(1)
+		go func() {
+			defer s.active.Done()
+			s.removeDiffSnapshot(worker)
+		}()
+	}
 	if run.hasStopped() && len(worker.ownedSessions()) != 0 {
 		// No request loop runs for this worker to retire its stored sessions.
 		// The removal may have to launch the runtime, so it continues in the

@@ -84,7 +84,7 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 	if descriptor.Role == worker.Writing && descriptor.Repository != "" {
 		checkouts = append(checkouts, descriptor.Repository)
 	}
-	settings, env, err := readSettings(config, role, checkouts)
+	settings, env, err := readSettings(config, role, checkouts, descriptor.ReadDirectories)
 	if err != nil {
 		return launcher{}, err
 	}
@@ -460,7 +460,7 @@ func isWithin(parent, path string) bool {
 	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
-func readSettings(config, role string, checkouts []string) (string, []string, error) {
+func readSettings(config, role string, checkouts, readDirectories []string) (string, []string, error) {
 	settings := struct {
 		Model             string              `json:"model,omitempty"`
 		Permissions       map[string][]string `json:"permissions,omitempty"`
@@ -468,6 +468,12 @@ func readSettings(config, role string, checkouts []string) (string, []string, er
 		AutoMemoryEnabled bool                `json:"autoMemoryEnabled"`
 	}{DisableAllHooks: true}
 
+	if len(readDirectories) != 0 && role != string(worker.Writing) {
+		// Claude Code reads outside its working directory only in
+		// directories added to its permissions. The sandbox profile already
+		// lets the worker read; this lets its Read, Glob and Grep tools.
+		settings.Permissions = map[string][]string{"additionalDirectories": readDirectories}
+	}
 	if role == string(worker.Writing) {
 		// Send even a Git invocation the CLI considers safe through the
 		// control stream so that the broker can return its result.

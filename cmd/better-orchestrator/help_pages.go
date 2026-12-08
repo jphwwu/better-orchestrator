@@ -58,7 +58,9 @@ reads the running sessions and can be used without starting the service.`,
 		usage:   []string{"start --repo PATH --task TEXT [options]", "start --preview [options]"},
 		description: `Start a worker for a task in a Git checkout and print its receipt as JSON.
 A writing worker gets a dedicated worktree based on the checkout's committed
-HEAD, or on the commit --base REF names. Use the receipt's worker and request IDs for follow-ups and results.`,
+HEAD, or on the commit --base REF names. A read-only worker can review what
+changed against any ref with --diff-base REF. Use the receipt's worker and
+request IDs for follow-ups and results.`,
 		options: `Task and worker
   --repo PATH        Git checkout. Required for a start.
   --task TEXT        Nonblank task. Required for a start.
@@ -76,6 +78,20 @@ HEAD, or on the commit --base REF names. Use the receipt's worker and request ID
                      starts from, resolved once at start. Defaults to the
                      checkout's HEAD. Fetch first: the service does not.
                      Not allowed for read-only workers. Not saved in profiles.
+  --diff-base REF    Git ref (branch, tag or SHA) a read-only worker reviews the
+                     checkout against. At start the service resolves REF and
+                     the checkout's HEAD to commits and captures the diff from
+                     their merge base to HEAD, the staged, unstaged and
+                     untracked changes, the changed binary files and the log
+                     of REF..HEAD as files in a directory the worker can read
+                     (committed.patch, staged.patch, unstaged.patch,
+                     commits.txt, changes.json). The task names the directory
+                     and both commits, and status shows them under
+                     diff_base. Same 8 MiB budget as the built-in review: past
+                     it the worker starts with a note that the diff is
+                     incomplete. The directory is removed when the worker
+                     closes. Not allowed for writing workers, which use
+                     --base. Not saved in profiles.
   --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
                      runtime or codex.
   --model NAME       Exact model name. Use provider/model for OpenCode.
@@ -96,9 +112,9 @@ Launch
                      Optional unique ID. Retry the same submission with this
                      ID to get the original receipt.`,
 		examples: []string{
-			"start --preview --profile implementer-reviewed",
 			`start --repo . --role writing --task "Fix the parser" --reviewer-runtime codex --correction-rounds 3`,
 			`start --repo . --role writing --task "Implement the feature" --reviewer-runtime codex --correction-rounds 100`,
+			`start --repo . --runtime opencode --diff-base origin/main --task "Review what changed since origin/main"`,
 		},
 		guide:  coordinatingHelp,
 		review: true,

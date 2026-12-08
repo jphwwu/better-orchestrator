@@ -23,6 +23,9 @@ func (b Backend) PreparesAtStart() bool { return true }
 
 func (b Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
 	policy := WorkerPolicy{Checkout: checkout}
+	if d.Role != worker.Writing {
+		policy.ReadDirectories = d.ReadDirectories
+	}
 	if d.Role == worker.Writing {
 		policy.SourceCheckout, policy.InstructionsCommit, policy.Branch = d.Repository, d.BaseCommit, d.Branch
 		policy.CommonGitDir = d.CommonGitDir

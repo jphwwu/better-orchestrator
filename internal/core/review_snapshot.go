@@ -22,6 +22,10 @@ type reviewSnapshot struct {
 	Untracked   []reviewFile       `json:"untracked_files,omitempty"`
 	BinaryFiles []ReviewBinaryFile `json:"binary_files,omitempty"`
 	Incomplete  string             `json:"incomplete,omitempty"`
+	// Diff and CommitLog belong to a snapshot of a read-only worker started
+	// with diff_base. The log goes to commits.txt, not the manifest.
+	Diff      *DiffBase `json:"diff_base,omitempty"`
+	CommitLog string    `json:"-"`
 }
 
 type reviewFile struct {
@@ -80,12 +84,37 @@ func (s *Service) reviewCheckout(reviewer *requestRun) RequestRevision {
 	return correctionRevision(s.context, writer)
 }
 
+func newReviewCapture() *reviewCapture {
+	return &reviewCapture{binaries: make(map[string]ReviewBinaryFile)}
+}
+
 func captureReviewSnapshot(ctx context.Context, w Worker, revision RequestRevision, options ReviewerOptions) *reviewSnapshot {
-	capture := &reviewCapture{binaries: make(map[string]ReviewBinaryFile)}
+	capture := newReviewCapture()
 	changes := inspectWorktree(ctx, w, inspectionOptions{review: capture})
 	// The snapshot has no live checkout paths or Git registrations.
 	changes.Path = ""
 	changes.Revision = revision
+
+	source := snapshotSource{worker: w}
+	if w.Worktree != nil {
+		source.checkout = w.Worktree.Path
+		source.current = func() RequestRevision { return worktreeRevision(ctx, w.Worktree, w.ID) }
+	}
+	return finishSnapshot(ctx, capture, changes, revision, source, options)
+}
+
+// snapshotSource is the checkout a snapshot is taken from and how to read its
+// revision again after the capture. worker is only used for the code digest
+// of a correction loop.
+type snapshotSource struct {
+	worker   Worker
+	checkout string
+	current  func() RequestRevision
+}
+
+// finishSnapshot reads the untracked files and applies the size budget to the
+// changes an inspection collected.
+func finishSnapshot(ctx context.Context, capture *reviewCapture, changes WorktreeChanges, revision RequestRevision, source snapshotSource, options ReviewerOptions) *reviewSnapshot {
 	snapshot := &reviewSnapshot{Changes: changes}
 	switch {
 	case changes.Unavailable != "":
@@ -94,7 +123,7 @@ func captureReviewSnapshot(ctx context.Context, w Worker, revision RequestRevisi
 	case !revision.canMatch():
 		snapshot.Incomplete = "Cannot match the captured changes to a recorded checkout revision."
 	default:
-		if err := snapshot.captureFiles(ctx, capture, w, options); err != nil {
+		if err := snapshot.captureFiles(ctx, capture, source, options); err != nil {
 			snapshot.Incomplete = err.Error()
 		}
 	}
@@ -120,12 +149,12 @@ func (s *reviewSnapshot) hasChanges() bool {
 	return len(c.Committed.Files)+len(c.Staged.Files)+len(c.Unstaged.Files)+len(c.Untracked) != 0
 }
 
-func (s *reviewSnapshot) captureFiles(ctx context.Context, capture *reviewCapture, w Worker, options ReviewerOptions) error {
+func (s *reviewSnapshot) captureFiles(ctx context.Context, capture *reviewCapture, source snapshotSource, options ReviewerOptions) error {
 	if capture.submodules {
 		capture.incomplete(errors.New("The captured patch omits submodule content."))
 	}
 
-	root, err := os.OpenRoot(w.Worktree.Path)
+	root, err := os.OpenRoot(source.checkout)
 	if err != nil {
 		return err
 	}
@@ -145,10 +174,10 @@ func (s *reviewSnapshot) captureFiles(ctx context.Context, capture *reviewCaptur
 	}
 
 	if capture.partial == nil && capture.bytes <= reviewBudgetBytes && options.CorrectionRounds > 0 {
-		s.codeDigest, capture.partial = correctionCodeDigest(ctx, root, w, s.Changes.Untracked)
+		s.codeDigest, capture.partial = correctionCodeDigest(ctx, root, source.worker, s.Changes.Untracked)
 	}
 
-	if !worktreeRevision(ctx, w.Worktree, w.ID).sameCapture(s.Changes.Revision) {
+	if !source.current().sameCapture(s.Changes.Revision) {
 		s.Changes.Revision.Unavailable = true
 		return errors.New("The writer's checkout changed during snapshot capture.")
 	}
