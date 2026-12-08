@@ -35,6 +35,9 @@ type WorkerStartPreview struct {
 	AskApprovals bool    `json:"ask_approvals"`
 	BaseRef      string  `json:"base_ref,omitempty"`
 	BaseCommit   string  `json:"base_commit,omitempty"`
+	// base is what the worktree records: the full ref the base names, or no
+	// ref when it names a bare commit.
+	base worktreeBase
 	codex.ModelSettings
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
@@ -48,6 +51,13 @@ func (input StartInput) Options() WorkerStartOptions {
 }
 
 func (s *Service) PreviewWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) {
+	return s.previewWorkerStart(options, true)
+}
+
+// previewWorkerStart resolves the start settings. resolveBase false skips the
+// Git lookup of the base ref, so Start can replay a retried submission before
+// it depends on a ref that may be gone.
+func (s *Service) previewWorkerStart(options WorkerStartOptions, resolveBase bool) (WorkerStartPreview, error) {
 	if options.Profile != "" {
 		profile, err := s.WorkerProfile(options.Profile)
 		if err != nil {
@@ -58,7 +68,7 @@ func (s *Service) PreviewWorkerStart(options WorkerStartOptions) (WorkerStartPre
 	}
 
 	preview, err := resolveWorkerStart(options)
-	if err == nil && options.Base != "" {
+	if err == nil && resolveBase && options.Base != "" {
 		err = resolvePreviewBase(&preview, options)
 	}
 	if err != nil && options.Profile != "" {
@@ -104,7 +114,7 @@ func resolvePreviewBase(preview *WorkerStartPreview, options WorkerStartOptions)
 	if err != nil {
 		return err
 	}
-	preview.BaseRef, preview.BaseCommit = base.Ref, base.Commit
+	preview.BaseRef, preview.BaseCommit, preview.base = options.Base, base.Commit, base
 
 	return nil
 }

@@ -60,7 +60,19 @@ func resolveWorktreeBase(ctx context.Context, repository, ref string) (worktreeB
 		return worktreeBase{}, fmt.Errorf("base %q does not resolve to a commit in %s; fetch first if it is a remote ref", ref, repository)
 	}
 
-	return worktreeBase{Ref: ref, Commit: commit}, nil
+	// A bare ref such as HEAD or origin/main would later resolve in whatever
+	// checkout cleanup runs in. Record the full ref name; a SHA or HEAD~1 has
+	// none, so the recorded commit stands.
+	full, err := gitOutput(ctx, repository, "rev-parse", "--symbolic-full-name", ref)
+	if err != nil {
+		full = ""
+	}
+	full, _, _ = strings.Cut(full, "\n")
+	if !strings.HasPrefix(full, "refs/") {
+		full = ""
+	}
+
+	return worktreeBase{Ref: full, Commit: commit}, nil
 }
 
 func (s *Service) createWorktree(ctx context.Context, repository, workerID string, chosen worktreeBase) (*Worktree, error) {

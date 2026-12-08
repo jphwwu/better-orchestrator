@@ -491,7 +491,7 @@ func verifyWorktree(ctx context.Context, tree *Worktree, workerID string) error 
 }
 
 func cleanupBase(ctx context.Context, tree *Worktree, path string) (string, error) {
-	if tree.BaseRef == "" {
+	if !strings.HasPrefix(tree.BaseRef, "refs/") {
 		return tree.BaseCommit, nil
 	}
 
