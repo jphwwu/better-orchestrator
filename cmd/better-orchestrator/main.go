@@ -245,10 +245,11 @@ func runWait(ctx context.Context, args []string) error {
 		return err
 	}
 
-	result, err := client.Wait(ctx, requestID, options.includeToolGroups)
 	if !options.replyOnly {
-		return printJSON(result, err)
+		return printJSON(client.Wait(ctx, requestID, options.includeToolGroups))
 	}
+
+	result, err := client.WaitReply(ctx, requestID)
 	if err != nil {
 		return err
 	}

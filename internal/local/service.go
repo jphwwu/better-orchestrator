@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -335,6 +336,12 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	})
 	mux.HandleFunc("GET /wait/{requestID}", func(w http.ResponseWriter, r *http.Request) {
 		result, err := service.WaitStatus(r.Context(), r.PathValue("requestID"), actor == coordinator)
+		if r.URL.Query().Get("reply_only") == "true" {
+			diagnostic, _, _ := strings.Cut(result.Error, "\n")
+			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply, Error: diagnostic}, err)
+			return
+		}
+
 		writeRequest(w, result.CoordinatorResult(includeToolGroups(r)), err)
 	})
 	if actor == coordinator {

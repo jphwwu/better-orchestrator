@@ -152,8 +152,8 @@ func (r *CoordinatorRequest) limitDetails() {
 		}
 	}
 
-	if r.Error != "" && r.metadataSize() >= metadataBudget {
-		r.shortenError(metadataBudget)
+	if r.metadataSize() >= metadataBudget {
+		r.shortenDiagnostics(metadataBudget)
 	}
 
 	if r.metadataSize() >= metadataBudget {
@@ -166,12 +166,48 @@ func (r *CoordinatorRequest) limitDetails() {
 	}
 }
 
-func (r *CoordinatorRequest) shortenError(budget int) {
-	message := r.Error
-	r.Error = ""
-	available := budget - 1 - r.metadataSize() - len(`,"error":`)
-	if available <= len(`""`) {
-		return
+func (r *CoordinatorRequest) shortenDiagnostics(budget int) {
+	type diagnostic struct {
+		name  string
+		value *string
+	}
+	fields := []diagnostic{{"error", &r.Error}}
+	if r.Review != nil {
+		r.Review = r.Review.snapshot()
+		fields = append(fields, diagnostic{"capture_error", &r.Review.CaptureError}, diagnostic{"reason", &r.Review.Reason})
+		if r.Review.Verification != nil {
+			fields = append(fields, diagnostic{"reason", &r.Review.Verification.Reason})
+		}
+		for i := range r.Review.Reviewers {
+			fields = append(fields, diagnostic{"reason", &r.Review.Reviewers[i].Reason})
+		}
+	}
+
+	messages := make([]string, len(fields))
+	for i, field := range fields {
+		messages[i] = *field.value
+		*field.value = ""
+	}
+
+	remaining := budget - 1 - r.metadataSize()
+	for i, field := range fields {
+		overhead := len(field.name) + len(`,"":`)
+		message, size := diagnosticPrefix(messages[i], remaining-overhead)
+		if message != "" {
+			*field.value = message
+			remaining -= size + overhead
+		}
+	}
+}
+
+func diagnosticPrefix(message string, available int) (string, int) {
+	if message == "" || available <= len(`""`) {
+		return "", 0
+	}
+
+	encoded, _ := json.Marshal(message)
+	if len(encoded) <= available {
+		return message, len(encoded)
 	}
 
 	characters := []rune(message)
@@ -179,7 +215,9 @@ func (r *CoordinatorRequest) shortenError(budget int) {
 		encoded, _ := json.Marshal(string(characters[:length]))
 		return len(encoded) > available
 	})
-	r.Error = string(characters[:firstTooLong-1])
+	prefix := string(characters[:firstTooLong-1])
+	encoded, _ = json.Marshal(prefix)
+	return prefix, len(encoded)
 }
 
 func (r CoordinatorRequest) metadataSize() int {

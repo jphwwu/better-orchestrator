@@ -97,3 +97,40 @@ func TestCoordinatorResultDropsOversizedCorrectionReportsWithoutChangingHistory(
 		t.Fatal("compacting the response changed the original report")
 	}
 }
+
+func TestCoordinatorResultBoundsIncompleteReviewDiagnostics(t *testing.T) {
+	reason := "The reviewer could not finish. " + strings.Repeat("<&é", 10_000)
+	status := RequestStatus{Request: Request{
+		Review: &Review{
+			Status: "incomplete", Reason: reason,
+			Reviewers: []ReviewerResult{{RequestID: "reviewer-request", Status: "incomplete", Reason: reason}},
+		},
+		ReviewHistory: []Review{{Status: "clean"}},
+	}}
+
+	compact := status.CoordinatorResult(false)
+	if !compact.DetailsOmitted || compact.metadataSize() >= 20_000 || len(compact.ReviewHistory) != 1 {
+		t.Fatalf("compact metadata is %d bytes, details_omitted = %t, %d prior reviews", compact.metadataSize(), compact.DetailsOmitted, len(compact.ReviewHistory))
+	}
+	if compact.Review.Status != "incomplete" || !strings.HasPrefix(compact.Review.Reason, "The reviewer could not finish.") ||
+		compact.Review.Reviewers[0].RequestID != "reviewer-request" || compact.Review.Reviewers[0].Status != "incomplete" {
+		t.Fatal("compaction lost the review verdict, reviewer state, or beginning of the reason")
+	}
+
+	full := status.CoordinatorResult(true)
+	if full.Review.Reason != reason || full.Review.Reviewers[0].Reason != reason {
+		t.Fatal("detailed status lost the full review diagnostics")
+	}
+}
+
+func TestCoordinatorResultKeepsRequiredFindingsEvenWhenTheyExceedTheBudget(t *testing.T) {
+	findings := []ReviewFinding{{Message: strings.Repeat("x", 21_000)}}
+	status := RequestStatus{Request: Request{
+		Review: &Review{Status: "findings", Findings: findings},
+	}}
+
+	compact := status.CoordinatorResult(false)
+	if !slices.Equal(compact.Review.Findings, findings) {
+		t.Fatal("compaction changed current findings that exceed the metadata budget")
+	}
+}

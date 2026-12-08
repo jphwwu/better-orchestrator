@@ -1,0 +1,139 @@
+package local
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+)
+
+func TestClientProjectsLegacyResponsesWithoutRepeatingDelivery(t *testing.T) {
+	t.Setenv(autostartEnv, "1")
+	output := strings.Repeat("tool output\n", 50_000)
+	request := core.Request{
+		Receipt: core.Receipt{RequestID: "request_old", Runtime: core.RuntimeCodex},
+		Status:  "completed", Reply: "Done.",
+		ToolGroups:    []core.ToolGroup{{Kind: "exec", Call: "go test", Output: output}},
+		ReviewHistory: []core.Review{{Status: "findings", Findings: []core.ReviewFinding{{Message: "Prior finding"}}}},
+	}
+
+	type readResult func(*Client, context.Context, bool) (core.CoordinatorRequest, error)
+	for _, test := range []struct {
+		path   string
+		legacy any
+		read   readResult
+	}{
+		{"/status/request_old", core.RequestStatus{Request: request, RequestWorkerStatus: core.RequestWorkerStatus{
+			Runtime: request.Runtime, Role: "writing",
+		}}, func(client *Client, ctx context.Context, detail bool) (core.CoordinatorRequest, error) {
+			return client.Status(ctx, request.RequestID, detail)
+		}},
+		{"/wait/request_old", request, func(client *Client, ctx context.Context, detail bool) (core.CoordinatorRequest, error) {
+			return client.Wait(ctx, request.RequestID, detail)
+		}},
+		{"/deliveries/wait", []core.Request{request}, func(client *Client, ctx context.Context, detail bool) (core.CoordinatorRequest, error) {
+			results, err := client.WaitAny(ctx, detail)
+			if err != nil {
+				return core.CoordinatorRequest{}, err
+			}
+			return results[0], nil
+		}},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			client := clientForDirectory(t.TempDir(), coordinator)
+			client.workerOwner.OwnerID = "conversation"
+			calls := 0
+			client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if req.URL.Path != test.path {
+					t.Fatalf("unexpected request to %s", req.URL.Path)
+				}
+				response := httptest.NewRecorder()
+				writeJSON(response, http.StatusOK, test.legacy)
+				return response.Result(), nil
+			})
+
+			compact, err := test.read(client, t.Context(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(compact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 || len(data) >= 20_000 || compact.StepSummary.Steps != 1 || compact.Runtime != request.Runtime ||
+				compact.Reply != request.Reply || strings.Contains(string(data), "Prior finding") || len(compact.ReviewHistory) != 1 {
+				t.Fatalf("compact result: %d calls, %d bytes, %+v step summary", calls, len(data), compact.StepSummary)
+			}
+
+			full, err := test.read(client, t.Context(), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err = json.Marshal(full.ReviewHistory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if calls != 2 || len(full.ToolGroups) != 1 || full.ToolGroups[0].Output != output || !strings.Contains(string(data), "Prior finding") {
+				t.Fatal("debug result lost legacy tool output or review history")
+			}
+		})
+	}
+}
+
+func TestWaitReplyPreservesTheFirstLineWhenFindingsExhaustTheMetadataBudget(t *testing.T) {
+	const requestID = "request_failed"
+	const diagnostic = "The worker failed to finish."
+	findings := []core.ReviewFinding{{Message: strings.Repeat("x", 21_000)}}
+	request := core.Request{
+		Receipt: core.Receipt{RequestID: requestID, WorkerID: "worker_failed"},
+		Status:  "failed", Error: diagnostic + "\nSecond line.",
+		Review: &core.Review{
+			WriterRequestID: requestID, Status: "findings", Findings: findings,
+			Reviewers: []core.ReviewerResult{{Status: "findings", Findings: findings}},
+		},
+	}
+	state := t.TempDir()
+	record, err := json.Marshal(map[string]any{
+		"worker":  core.Worker{ID: request.WorkerID, Role: "read-only"},
+		"request": request,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, requestID+".json"), record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	service, err := core.NewService(t.Context(), state, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.Status(requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.CoordinatorResult(false).Error != "" {
+		t.Fatal("fixture did not exhaust the compact metadata budget")
+	}
+
+	handler := serverFor(service, coordinator).Handler
+	client := clientForDirectory(state, coordinator)
+	client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response.Result(), nil
+	})
+	reply, err := client.WaitReply(t.Context(), requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.Status != "failed" || reply.Error != diagnostic || reply.Reply != "" {
+		t.Fatalf("wait reply = %+v", reply)
+	}
+}
