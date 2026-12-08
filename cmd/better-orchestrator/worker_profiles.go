@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -47,6 +48,11 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	flags.StringVar(&input.RunLabel, "run", "", "optional label shared by workers on the same run")
 	flags.StringVar(&input.Base, "base", "", "Git ref a writing worker's worktree starts from (default: the checkout's HEAD)")
 	flags.StringVar(&input.DiffBase, "diff-base", "", "Git ref a read-only worker reviews the checkout against (the diff to HEAD, uncommitted changes and commit log become files it can read)")
+	flags.Func("read-path", readPathUsage, func(value string) error {
+		path, err := absoluteReadPath(value)
+		input.ReadPaths = append(input.ReadPaths, path)
+		return err
+	})
 	flags.StringVar(&input.Role, "role", "", "worker role: read-only (default) or writing")
 	flags.BoolVar(&input.AskApprovals, "ask-approvals", false, "let a writing worker ask for approvals")
 	flags.Func("runtime", "worker runtime: codex (default), opencode or claude-code", func(value string) error {
@@ -199,5 +205,28 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 		input.Effort = &value
 		return nil
 	})
+	flags.Func("read-path", readPathUsage+"; replaces the saved list, an empty string clears it", func(value string) error {
+		if input.ReadPaths == nil {
+			input.ReadPaths = &[]string{}
+		}
+		if value == "" {
+			return nil
+		}
+		path, err := absoluteReadPath(value)
+		*input.ReadPaths = append(*input.ReadPaths, path)
+		return err
+	})
 	return flags
 }
+
+// absoluteReadPath resolves a read path against the working directory of the
+// command, which the service does not share.
+func absoluteReadPath(value string) (string, error) {
+	if value == "" {
+		return "", errors.New("a read path must not be empty")
+	}
+	return filepath.Abs(value)
+}
+
+const readPathUsage = "directory outside the repository the worker may read but never write (repeatable); " +
+	"refused: the home directory and its parents, ~/.* directories, ~/Library/Keychains and the service's state"

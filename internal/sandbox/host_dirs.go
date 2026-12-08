@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // HostDirs are what a writing worker's commands in the host sandbox get
@@ -19,6 +20,9 @@ type HostDirs struct {
 	// CommonGitDir is the repository's shared Git directory, readable but
 	// not writable in the host sandbox. It may be empty.
 	CommonGitDir string
+	// ReadPaths are the worker's read paths, readable but not writable in
+	// the host sandbox.
+	ReadPaths []string
 }
 
 // NewHostDirs creates Root with a random name starting with prefix in
@@ -42,7 +46,10 @@ func NewHostDirs(parent, prefix string) (HostDirs, error) {
 // Command is command for the host sandbox in worktree with these
 // directories.
 func (d HostDirs) Command(command, worktree string) HostCommand {
-	return HostCommand{Command: command, Worktree: worktree, TempDir: d.Temp, CacheDir: d.Cache, CommonGitDir: d.CommonGitDir}
+	return HostCommand{
+		Command: command, Worktree: worktree, TempDir: d.Temp, CacheDir: d.Cache, CommonGitDir: d.CommonGitDir,
+		ReadPaths: slices.Clone(d.ReadPaths),
+	}
 }
 
 // Remove removes Root and everything below it.
@@ -50,4 +57,10 @@ func (d HostDirs) Remove() {
 	if d.Root != "" {
 		_ = os.RemoveAll(d.Root)
 	}
+}
+
+// ExpressiblePath reports whether a sandbox profile can name path: an
+// absolute path of the characters SBPL strings take without escapes.
+func ExpressiblePath(path string) bool {
+	return safePath.MatchString(path)
 }

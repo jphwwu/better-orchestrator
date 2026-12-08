@@ -25,6 +25,8 @@ type WorkerProfile struct {
 	Kind    string  `json:"kind,omitempty"`
 	Model   string  `json:"model,omitempty"`
 	Effort  string  `json:"effort,omitempty"`
+	// ReadPaths are checked when a worker starts with the profile.
+	ReadPaths []string `json:"read_paths,omitempty"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
 }
@@ -36,6 +38,8 @@ type WorkerProfileInput struct {
 	Kind    *string  `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
 	Model   *string  `json:"model,omitempty" jsonschema:"Exact model name where supported"`
 	Effort  *string  `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
+	// ReadPaths replaces the saved list when set; an empty list clears it.
+	ReadPaths *[]string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; replaces the saved list, an empty list clears it. Checked when a worker starts"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Review defaults for a writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Remove the saved review block (edit only)"`
@@ -285,6 +289,12 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 	if input.Effort != nil {
 		profile.Effort = *input.Effort
 	}
+	if input.ReadPaths != nil {
+		profile.ReadPaths = slices.Clone(*input.ReadPaths)
+		if len(profile.ReadPaths) == 0 {
+			profile.ReadPaths = nil
+		}
+	}
 
 	profile.Reviewer = input.Reviewer.withDefaults(profile.Reviewer)
 	if input.NoReview {
@@ -310,6 +320,12 @@ func (profile WorkerProfile) validate() error {
 	}
 	if profile.Model != strings.TrimSpace(profile.Model) || strings.ContainsAny(profile.Model, " \r\n\t") {
 		return fmt.Errorf("worker profile %q: enter an exact model name without whitespace", profile.Name)
+	}
+
+	for _, path := range profile.ReadPaths {
+		if !filepath.IsAbs(path) {
+			return fmt.Errorf("worker profile %q: read path %q must be an absolute path", profile.Name, path)
+		}
 	}
 
 	options := WorkerStartOptions{Runtime: profile.Runtime, Role: profile.Role, Model: profile.Model}

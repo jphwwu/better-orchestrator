@@ -2,6 +2,7 @@ package tui
 
 import (
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -17,17 +18,18 @@ const meterCells = 6
 type headerLevel int
 
 const (
-	headerFull       headerLevel = iota
-	headerNoTime                 // drops the elapsed time of the running request
-	headerNoRole                 // drops the role
-	headerNoEffort               // drops the reasoning effort
-	headerNoModel                // drops the model, leaving the name and the meter
-	headerShortMeter             // writes the meter as a percentage without its bar
+	headerFull        headerLevel = iota
+	headerNoReadPaths             // drops the count of the read paths
+	headerNoTime                  // drops the elapsed time of the running request
+	headerNoRole                  // drops the role
+	headerNoEffort                // drops the reasoning effort
+	headerNoModel                 // drops the model, leaving the name and the meter
+	headerShortMeter              // writes the meter as a percentage without its bar
 )
 
 // conversationHeader is the one line in the top border of the conversation:
-// name, role, model, reasoning effort, the context meter and, while a request
-// runs, its elapsed time. The result is at most room cells wide, and room
+// name, role, model, reasoning effort, the count of the read paths, the
+// context meter and, while a request runs, its elapsed time. The result is at most room cells wide, and room
 // includes the space on both sides.
 func (m model) conversationHeader(worker core.Worker, room int) string {
 	s := m.theme()
@@ -48,6 +50,9 @@ func (m model) conversationHeader(worker core.Worker, room int) string {
 		}
 		if label := headerModelLabel(model, effort, level); label != "" {
 			parts = append(parts, s.muted.Render(label))
+		}
+		if level < headerNoReadPaths && len(worker.ReadPaths) != 0 {
+			parts = append(parts, s.muted.Render(readPathsLabel(len(worker.ReadPaths))))
 		}
 		if meter != nil {
 			parts = append(parts, s.styledMeter(*meter, warned, level >= headerShortMeter))
@@ -72,6 +77,15 @@ func (m model) conversationHeader(worker core.Worker, room int) string {
 	}
 
 	return " " + s.bold.Render(ansi.Truncate(name, room-2, "…")) + " "
+}
+
+// readPathsLabel counts the directories outside the repository the worker
+// may read; the detail view names them.
+func readPathsLabel(count int) string {
+	if count == 1 {
+		return "reads 1 path"
+	}
+	return "reads " + strconv.Itoa(count) + " paths"
 }
 
 // headerModel is the short model name and the reasoning effort the header

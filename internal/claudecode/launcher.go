@@ -127,6 +127,7 @@ func (l *launcher) prepareWriting(config, projects string, descriptor worker.Des
 		return err
 	}
 	l.hostDirs.CommonGitDir = descriptor.CommonGitDir
+	l.hostDirs.ReadPaths = descriptor.ReadDirectories
 
 	// The Git broker requires verified worktree metadata.
 	var gitErr error
@@ -468,16 +469,26 @@ func readSettings(config, role string, checkouts, readDirectories []string) (str
 		AutoMemoryEnabled bool                `json:"autoMemoryEnabled"`
 	}{DisableAllHooks: true}
 
-	if len(readDirectories) != 0 && role != string(worker.Writing) {
-		// Claude Code reads outside its working directory only in
-		// directories added to its permissions. The sandbox profile already
-		// lets the worker read; this lets its Read, Glob and Grep tools.
-		settings.Permissions = map[string][]string{"additionalDirectories": readDirectories}
-	}
 	if role == string(worker.Writing) {
 		// Send even a Git invocation the CLI considers safe through the
 		// control stream so that the broker can return its result.
 		settings.Permissions = map[string][]string{"ask": {"Bash(git add:*)", "Bash(git commit:*)"}}
+	}
+	if len(readDirectories) != 0 {
+		// Claude Code reads outside its working directory only in
+		// directories added to its permissions. The sandbox profile already
+		// lets the worker read; this lets its Read, Glob and Grep tools. An
+		// added directory is a working directory, where a writer's
+		// acceptEdits mode would apply edits without asking, so an Edit
+		// rule, which covers every tool that writes files, denies them. The
+		// writer's profile refuses the write in any case.
+		if settings.Permissions == nil {
+			settings.Permissions = map[string][]string{}
+		}
+		settings.Permissions["additionalDirectories"] = readDirectories
+		for _, directory := range readDirectories {
+			settings.Permissions["deny"] = append(settings.Permissions["deny"], "Edit(/"+directory+"/**)")
+		}
 	}
 
 	path, err := resolvedPath(filepath.Join(config, "settings.json"))

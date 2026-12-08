@@ -19,6 +19,8 @@ type hostPaths struct {
 	dir string
 	// common is the repository's shared Git directory, or empty.
 	common string
+	// read are the worker's read paths, readable but not writable.
+	read []string
 	// marker is the run's own directory below which the sandbox may write;
 	// only this run's processes may write it (ProcessMarker).
 	marker string
@@ -100,6 +102,18 @@ func resolveHostPaths(command HostCommand) (hostPaths, error) {
 				return hostPaths{}, errors.New("the private directories must not overlap the shared Git directory")
 			}
 		}
+	}
+	for _, path := range command.ReadPaths {
+		read, err := directory("read path", path)
+		if err != nil {
+			return hostPaths{}, err
+		}
+		for _, own := range []string{paths.worktree, paths.temp, paths.cache} {
+			if pathsOverlapping(read, own) {
+				return hostPaths{}, errors.New("a read path must not overlap the worktree or the private directories")
+			}
+		}
+		paths.read = append(paths.read, read)
 	}
 	paths.env = hostEnvironment(paths)
 	return paths, nil
@@ -237,7 +251,8 @@ func randomPart(length int) string {
 const developerToolsCache = `^/private/var/folders/[^/]+/[^/]+/C/com[.]apple[.]DeveloperTools/`
 
 // hostReadAllowlist returns the SBPL filters of what a command may read:
-// the worktree and the private directories, the shared Git directory,
+// the worktree and the private directories, the shared Git directory, the
+// worker's read paths,
 // system and toolchain resources, JDKs, and the Go, SwiftPM and Maven
 // caches, which can hold private modules (javaReadPaths).
 func hostReadAllowlist(paths hostPaths) []string {
@@ -258,6 +273,7 @@ func hostReadAllowlist(paths hostPaths) []string {
 	if paths.common != "" {
 		subpaths = append(subpaths, paths.common)
 	}
+	subpaths = append(subpaths, paths.read...)
 	subpaths = append(subpaths, goDirectories(paths)...)
 	javaSubpaths, javaLiterals := javaReadPaths(paths)
 	subpaths = append(subpaths, javaSubpaths...)

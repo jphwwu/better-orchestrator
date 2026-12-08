@@ -58,15 +58,22 @@ func TestReadDirectoriesLiftOnlyTheBlanketDenialAndStayReadOnly(t *testing.T) {
 	}
 }
 
-func TestWritingWorkerNeverLosesTheExternalDirectoryDenial(t *testing.T) {
-	policy := WorkerPolicy{Checkout: "/worktree", SourceCheckout: "/repo", Branch: "feature", ReadDirectories: []string{"/state/.review-worker_1"}}
-	if !policy.writing() {
-		t.Fatal("the fixture policy is not a writing policy")
+func TestWritingWorkerLiftsTheExternalDirectoryDenialOnlyForReadDirectories(t *testing.T) {
+	plain := WorkerPolicy{Checkout: "/worktree", SourceCheckout: "/repo", Branch: "feature"}
+	if denied, _ := externalDirectoryDenied(t, plain); !denied {
+		t.Fatal("a writing worker without read directories lost the policy denial for directories outside its checkout")
 	}
 
-	denied, _ := externalDirectoryDenied(t, policy)
-	if !denied {
-		t.Fatal("a writing worker lost the policy denial for directories outside its checkout")
+	reading := plain
+	reading.ReadDirectories = []string{"/Users/me/tickets"}
+	denied, permissions := externalDirectoryDenied(t, reading)
+	if denied {
+		t.Fatal("a writing worker with a read path kept the denial that blocks it")
+	}
+	// Every other directory outside the worktree stays refused, and the
+	// writer's own rules add no external directory.
+	if effect := openCodeEffect(permissions, "external_directory", "/Users/me/.ssh/*"); effect != "deny" {
+		t.Errorf("external_directory = %s, want deny", effect)
 	}
 }
 

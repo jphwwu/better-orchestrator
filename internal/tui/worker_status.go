@@ -84,6 +84,10 @@ func (m model) workerDetailLines(width int) []string {
 		}
 	}
 
+	for _, path := range worker.ReadPaths {
+		lines = append(lines, statusLines("Read path "+oneLine(path), width, s.muted)...)
+	}
+
 	if elapsed, running := m.requestElapsed(worker); running {
 		lines = append(lines, statusLines("Elapsed "+formatElapsed(elapsed), width, s.muted)...)
 	}

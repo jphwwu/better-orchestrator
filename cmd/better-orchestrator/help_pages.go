@@ -92,6 +92,20 @@ request IDs for follow-ups and results.`,
                      incomplete. The directory is removed when the worker
                      closes. Not allowed for writing workers, which use
                      --base. Not saved in profiles.
+  --read-path DIR    Directory outside the checkout the worker may read but
+                     never write, such as specs and tickets in another
+                     repository. Repeat for more. For read-only and writing
+                     workers of every runtime; a writer still writes only its
+                     worktree. Resolved at start to an absolute directory
+                     without symbolic links; the worker reads it live.
+                     Refused, naming the rule: a path that does not exist or
+                     is not a directory, the home directory, its parents and
+                     /, the dot directories directly under the home directory
+                     (~/.ssh, ~/.aws, ~/.config, ...) and everything in them,
+                     ~/Library/Keychains, the service's state directory, and
+                     the temporary directories with the workers' runtime
+                     directories. Defaults to the profile's read paths.
+                     Codex reads every file its sandbox allows anyway.
   --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
                      runtime or codex.
   --model NAME       Exact model name. Use provider/model for OpenCode.
@@ -138,6 +152,11 @@ requests. Use show or start --preview to see the review block.`,
                      subject to model support. OpenCode uses model-supported
                      levels. Omit to use the runtime's configured effort.
                      Claude Code uses its own model and effort settings.
+  --read-path DIR    Directory outside the checkout the worker may read but
+                     never write. Repeat for more; the list replaces the saved
+                     one, and an empty string clears it. Must be absolute
+                     after the command resolves it; the refusal rules of
+                     start --read-path apply when a worker starts.
   --no-review        Edit only. Remove the entire saved review block.`,
 		examples: []string{
 			"profile save implementer-reviewed --role writing --runtime codex --reviewer-runtime codex --reviewer-effort high --correction-rounds 100",

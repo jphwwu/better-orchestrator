@@ -117,6 +117,7 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 	defer cancel()
 
 	descriptor := workerDescriptor(provisioned)
+	descriptor.ReadDirectories = s.readDirectories(provisioned)
 	descriptor.RecordSession = func(id string) error { return s.recordStartSession(run, request, id) }
 	session, info, err := backend.Open(s.context, startup, descriptor, checkout, "")
 	return provisioned, session, info, err

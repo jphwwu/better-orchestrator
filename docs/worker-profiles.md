@@ -1,6 +1,6 @@
 # Named worker profiles
 
-Save settings you use regularly under a profile name. Profiles store runtime, role, kind, model, and reasoning effort. They can also store one to three independent reviewers for a writing request, finding verification, an optional verifier, and a correction limit. The shared service and private MCP sessions read `worker-profiles.json` from the same private state directory, normally `~/.better-orchestrator`. Existing profiles load as before. Older services reject files with the new review block and leave the file intact.
+Save settings you use regularly under a profile name. Profiles store runtime, role, kind, model, reasoning effort and read paths (`--read-path DIR`, repeatable; an empty value clears them). They can also store one to three independent reviewers for a writing request, finding verification, an optional verifier, and a correction limit. The shared service and private MCP sessions read `worker-profiles.json` from the same private state directory, normally `~/.better-orchestrator`. Existing profiles load as before. Older services reject files with the new review block and leave the file intact.
 
 ## CLI
 
@@ -31,7 +31,7 @@ Use `review REQUEST_ID --profile NAME` to apply the profile's review to an idle 
 
 | Tool | Arguments |
 |---|---|
-| `save_worker_profile` | `name` and any of `runtime`, `role`, `kind`, `model`, `effort`, `reviewer` |
+| `save_worker_profile` | `name` and any of `runtime`, `role`, `kind`, `model`, `effort`, `read_paths`, `reviewer` |
 | `list_worker_profiles` | None |
 | `inspect_worker_profile` | `name` |
 | `edit_worker_profile` | `name` and the settings to change. An empty string clears a worker setting, and `no_review: true` clears the review block. |

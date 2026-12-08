@@ -16,12 +16,13 @@ type submission struct {
 	ID     string `json:"id"`
 	Target string `json:"target"`
 	// A worker start targets an absolute checkout path. A follow-up targets a worker ID.
-	Role         string  `json:"role,omitempty"`
-	Profile      string  `json:"profile,omitempty"`
-	Runtime      Runtime `json:"runtime,omitempty"`
-	AskApprovals bool    `json:"ask_approvals,omitempty"`
-	Base         string  `json:"base,omitempty"`
-	DiffBase     string  `json:"diff_base,omitempty"`
+	Role         string   `json:"role,omitempty"`
+	Profile      string   `json:"profile,omitempty"`
+	Runtime      Runtime  `json:"runtime,omitempty"`
+	AskApprovals bool     `json:"ask_approvals,omitempty"`
+	Base         string   `json:"base,omitempty"`
+	DiffBase     string   `json:"diff_base,omitempty"`
+	ReadPaths    []string `json:"read_paths,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 

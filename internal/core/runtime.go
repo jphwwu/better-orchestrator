@@ -85,9 +85,6 @@ func workerDescriptor(w Worker) worker.Descriptor {
 		Model:        w.ModelSettings.Model,
 		Effort:       w.ModelSettings.Effort,
 	}
-	if w.DiffBase != nil && w.DiffBase.Snapshot != "" {
-		descriptor.ReadDirectories = []string{w.DiffBase.Snapshot}
-	}
 	if w.Worktree != nil {
 		descriptor.BaseCommit = w.Worktree.BaseCommit
 		descriptor.CommonGitDir = w.Worktree.CommonDir
@@ -199,6 +196,7 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 	s.mu.Lock()
 	snapshot := run.worker
 	s.mu.Unlock()
+	descriptor.ReadDirectories = s.readDirectories(snapshot)
 	ctx, cancel := context.WithTimeout(s.context, trustedCommandsTimeout)
 	trusted, err := committedTrustedCommands(ctx, snapshot, checkout)
 	cancel()
