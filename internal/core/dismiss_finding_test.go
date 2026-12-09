@@ -121,3 +121,24 @@ func TestRoundWithAllFindingsDismissedEndsWithoutCorrection(t *testing.T) {
 		t.Fatalf("restart lost the dismissal: %+v", after.Review)
 	}
 }
+
+func TestAllFindingsDismissedSkipVerification(t *testing.T) {
+	f := dismissalPanel(t, true)
+	f.reviewer.reply <- actionableVerdict
+	first := f.wait(f.original.Review.ReviewerRequestID)
+	if _, err := f.DismissFinding(DismissFindingInput{RequestID: first.RequestID, FindingID: first.Review.Findings[0].ID, Reason: "Obsolete."}); err != nil {
+		t.Fatal(err)
+	}
+	f.writer.reply <- `{"verdict":"clean"}`
+	f.wait(f.original.Review.Reviewers[1].RequestID)
+	select {
+	case turn := <-f.reviewer.started:
+		t.Fatalf("verifier started for dismissed findings: %s", turn.Task)
+	case <-time.After(200 * time.Millisecond):
+	}
+	f.requireNoWriterTurn()
+	status, err := f.Status(f.original.RequestID)
+	if err != nil || status.Correction.StopReason != correctionDismissed || status.Review.Verification != nil {
+		t.Fatalf("status = %+v, %+v, %v", status.Correction, status.Review.Verification, err)
+	}
+}

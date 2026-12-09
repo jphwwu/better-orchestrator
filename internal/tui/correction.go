@@ -201,6 +201,9 @@ func correctionLines(loop *core.CorrectionLoop, panelLines func(core.CorrectionR
 	if loop.StopReason != "" {
 		lines = append(lines, "Loop stopped · "+loop.StopReason)
 	}
+	if loop.StopReason == "" && !loop.StartsAt.IsZero() {
+		lines = append(lines, loop.HoldNotice()+" Alt+D dismisses.")
+	}
 
 	return lines
 }

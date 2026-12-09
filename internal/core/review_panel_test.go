@@ -22,6 +22,12 @@ func TestReviewFollowsWriterInstructionsInOrder(t *testing.T) {
 	if err := s.AnswerQuestion(first.request.Questions[0].ID, worker.QuestionAnswers{"choice": {"Reports"}}); err != nil {
 		t.Fatal(err)
 	}
+	s.questionObserver(run, first).Pending("token", []worker.QuestionPrompt{{ID: "key", Question: "API key?", IsSecret: true}}, respond, nil)
+	if err := s.AnswerQuestion(first.request.Questions[1].ID, worker.QuestionAnswers{"key": {"hunter-secret"}}); err != nil {
+		t.Fatal(err)
+	}
+	first.request.Questions = append(first.request.Questions, Question{ID: "auto", State: "answered", AnsweredBy: questionAnsweredAutomatically,
+		AnsweredAt: time.Now(), Prompts: []worker.QuestionPrompt{{ID: "lang", Question: "Which language?"}}, Answers: worker.QuestionAnswers{"lang": {"Go"}}})
 
 	next := s.newRequest(run.worker, "Use a folded section.", Coordinator, submission{}, ReviewerOptions{})
 	defer next.cancel()
@@ -32,9 +38,21 @@ func TestReviewFollowsWriterInstructionsInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A follow-up after the reviewed request belongs to a later review.
+	after := s.newRequest(run.worker, "Later follow-up.", Coordinator, submission{}, ReviewerOptions{})
+	defer after.cancel()
+	after.request.StartedAt = time.Now()
+	run.worker.RequestIDs = append(run.worker.RequestIDs, after.request.RequestID)
+	s.requests[after.request.RequestID] = after
+
 	panel := s.preparePanelLocked(run.worker, next, ReviewerOptions{Runtime: RuntimeCodex}, &reviewSnapshot{})
 	defer panel[0].active.cancel()
 	task := panel[0].active.request.Task
+	for _, absent := range []string{"hunter-secret", "API key?", "Which language?", "Later follow-up."} {
+		if strings.Contains(task, absent) {
+			t.Errorf("reviewer task contains %q: %s", absent, task)
+		}
+	}
 	for _, want := range []string{"Build a tab.", "overrides", "Which title?", "Reports", "overrides", "Use a folded section.", "overrides", "Expanded initially?", "Collapsed"} {
 		before, after, ok := strings.Cut(task, want)
 		if !ok {

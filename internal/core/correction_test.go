@@ -439,6 +439,10 @@ func TestExplicitCorrectionReviewRequiresCurrentWritingRequestAndOwner(t *testin
 		t.Fatal("enabled corrections across an intervening task")
 	}
 	review.RequestID = latest.RequestID
+	// The follow-up would hold the correction for dismissals; this test is about eligibility.
+	f.mu.Lock()
+	f.correctionHold = 0
+	f.mu.Unlock()
 	receipt, err := f.StartIndependentReview(t.Context(), review)
 	if err != nil {
 		t.Fatal(err)

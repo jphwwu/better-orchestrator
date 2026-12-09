@@ -33,6 +33,8 @@ func dismissFinding(w http.ResponseWriter, r *http.Request, service *core.Servic
 		writeError(w, http.StatusNotFound, err)
 	case errors.Is(err, core.ErrFindingDismissRefused):
 		writeError(w, http.StatusForbidden, err)
+	case errors.Is(err, core.ErrInvalidDismissal):
+		writeError(w, http.StatusBadRequest, err)
 	case err != nil:
 		writeError(w, http.StatusConflict, err)
 	default:

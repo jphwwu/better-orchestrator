@@ -19,6 +19,7 @@ const (
 var (
 	ErrFindingNotFound       = errors.New("finding not found")
 	ErrFindingDismissRefused = errors.New("finding dismissal refused")
+	ErrInvalidDismissal      = errors.New("invalid finding dismissal")
 )
 
 type DismissFindingInput struct {
@@ -107,10 +108,10 @@ func (s *Service) DismissSessionFinding(input DismissFindingInput, label string)
 func (s *Service) dismissFinding(input DismissFindingInput, source FindingDismissal, refusal func(Worker) string) (FindingDismissal, error) {
 	source.FindingID, source.Reason = input.FindingID, strings.TrimSpace(input.Reason)
 	if source.FindingID == "" {
-		return FindingDismissal{}, errors.New("a finding ID is required")
+		return FindingDismissal{}, fmt.Errorf("%w: a finding ID is required", ErrInvalidDismissal)
 	}
 	if source.Reason == "" {
-		return FindingDismissal{}, errors.New("a reason is required to dismiss a finding")
+		return FindingDismissal{}, fmt.Errorf("%w: a reason is required to dismiss a finding", ErrInvalidDismissal)
 	}
 
 	s.mu.Lock()

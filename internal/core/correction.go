@@ -11,9 +11,14 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 )
 
 const correctionNoConfirmedFindings = "no confirmed findings"
+
+// DefaultCorrectionHold gives the coordinating agent time to dismiss findings
+// that a later instruction made obsolete before the writer receives them.
+const DefaultCorrectionHold = 60 * time.Second
 
 // Zero is the Go default for manual follow-up. At the input boundary a
 // supplied round limit must be a positive integer.
@@ -35,6 +40,8 @@ type CorrectionLoop struct {
 	Limit      RoundLimit        `json:"limit"`
 	Rounds     []CorrectionRound `json:"rounds"`
 	StopReason string            `json:"stop_reason,omitempty"`
+	// StartsAt is set while a correction waits so findings can be dismissed.
+	StartsAt time.Time `json:"starts_at,omitzero"`
 }
 
 type CorrectionRound struct {
@@ -43,6 +50,11 @@ type CorrectionRound struct {
 	// Evidence and the writer's account of skipped tests are filled on read.
 	Test       *TestEvidence `json:"test,omitempty"`
 	TestReport string        `json:"test_report,omitempty"`
+}
+
+// HoldNotice tells the coordinating agent when a held correction starts.
+func (loop CorrectionLoop) HoldNotice() string {
+	return "Correction starts at " + loop.StartsAt.Local().Format("15:04:05") + "; dismiss findings before then that later instructions made obsolete."
 }
 
 func (loop *CorrectionLoop) current() *CorrectionRound { return &loop.Rounds[loop.Round] }
@@ -121,6 +133,9 @@ func (s *Service) correctionResultLocked(r Request) *CorrectionLoop {
 // structured fields and prints just the independent reviewer's reply.
 func (s *Service) reviewReplyLocked(child Request) string {
 	report := child.Review.Report()
+	if root := s.activeCorrectionLocked(child); root != nil && !root.request.Correction.StartsAt.IsZero() {
+		report += "\n\n" + root.request.Correction.HoldNotice()
+	}
 	if child.CorrectionRootID == "" || child.CorrectionRootID == child.Review.WriterRequestID {
 		return report
 	}
@@ -164,6 +179,7 @@ func (s *Service) stopCorrectionLocked(root *requestRun, reason string) error {
 		return nil
 	}
 	root.request.Correction.StopReason = reason
+	root.request.Correction.StartsAt = time.Time{}
 	if err := s.persistCorrectionLocked(root); err != nil {
 		log.Printf("record stopped correction loop: %v", err)
 		return err
@@ -217,10 +233,57 @@ func (s *Service) advanceCorrectionLocked(child Request, current RequestRevision
 		s.stopCorrectionLocked(root, reason)
 		return
 	}
+	if s.holdCorrectionLocked(root, writer, review, child.RequestID) {
+		return
+	}
 
+	loop.StartsAt = time.Time{}
 	if err := s.startCorrectionLocked(root, writer, review); err != nil {
 		s.stopCorrectionLocked(root, "correction failed: "+err.Error())
 	}
+}
+
+// holdCorrectionLocked delays a correction whose reviewed change carries later
+// instructions, the case where a finding can contradict a changed requirement.
+// It reports whether it started the hold. When the hold ends, the correction
+// takes the usual path again, with every check repeated.
+func (s *Service) holdCorrectionLocked(root *requestRun, writer *workerRun, review *Review, childID string) bool {
+	loop := root.request.Correction
+	reviewed := s.requests[review.WriterRequestID]
+	if !loop.StartsAt.IsZero() || s.correctionHold <= 0 || reviewed == nil {
+		return false
+	}
+	if _, later := s.reviewTaskLocked(writer.worker, reviewed.request); !later {
+		return false
+	}
+
+	loop.StartsAt = s.now().Add(s.correctionHold)
+	if err := s.persistCorrectionLocked(root); err != nil {
+		s.stopCorrectionLocked(root, "could not record the correction hold: "+err.Error())
+		return true
+	}
+	s.afterFunc(s.correctionHold, func() { s.resumeHeldCorrection(childID) })
+	return true
+}
+
+// resumeHeldCorrection inspects the checkout outside the service mutex, like
+// a finishing review, then rechecks the loop before sending the correction.
+func (s *Service) resumeHeldCorrection(childID string) {
+	s.mu.Lock()
+	child := s.requests[childID]
+	s.mu.Unlock()
+	if child == nil {
+		return
+	}
+
+	current := s.reviewCheckout(child)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	root := s.activeCorrectionLocked(child.request)
+	if root == nil || root.request.Correction.StartsAt.IsZero() {
+		return
+	}
+	s.advanceCorrectionLocked(child.request, current)
 }
 
 func (s *Service) startCorrectionLocked(root *requestRun, writer *workerRun, review *Review) error {
@@ -228,8 +291,12 @@ func (s *Service) startCorrectionLocked(root *requestRun, writer *workerRun, rev
 	if err != nil {
 		return err
 	}
+	originalTask := root.request.Task
+	if reviewed := s.requests[review.WriterRequestID]; reviewed != nil {
+		originalTask, _ = s.reviewTaskLocked(writer.worker, reviewed.request)
+	}
 	task := "Correct the following independent review findings for the original task. Rerun relevant tests. " +
-		"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\nOriginal task:\n" + root.request.Task + "\n\nFindings:\n" + string(findings)
+		"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\nOriginal task:\n" + originalTask + "\n\nFindings:\n" + string(findings)
 	request := s.newRequest(writer.worker, task, Coordinator, submission{}, ReviewerOptions{})
 	request.request.CorrectionRootID = root.request.RequestID
 	request.request.Reviewer = root.request.Reviewer
@@ -299,7 +366,7 @@ func (s *Service) interruptCorrectionLoops() error {
 		if writer := s.requests[step.WriterRequestID]; step.ReviewerRequestID == "" && writer != nil && writer.request.Review != nil {
 			step.ReviewerRequestID = writer.request.Review.ReviewerRequestID
 		}
-		loop.StopReason = interrupted
+		loop.StopReason, loop.StartsAt = interrupted, time.Time{}
 		if err := s.persistCorrectionLocked(root); err != nil {
 			return err
 		}
