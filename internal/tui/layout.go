@@ -297,6 +297,12 @@ func (m model) screenFooterButtons() []button {
 	s := m.theme()
 
 	quit := button{key: m.keys.ctrl("C"), label: "quit", action: "quit"}
+	if m.closeConfirmation != nil && m.closeConfirmation.cancel {
+		return []button{
+			{key: "Enter", label: "cancel worker", action: "confirm-cancel", style: s.deny},
+			{key: "Esc", label: "keep working", action: "esc"},
+		}
+	}
 	if m.closeConfirmation != nil {
 		confirm := button{key: "Enter", label: "close worker", action: "confirm-close", style: s.deny}
 		if section := m.sectionClose(); section != nil {

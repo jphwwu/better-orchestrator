@@ -20,7 +20,7 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `F10` | Inspect changes and review evidence. |
 | `Ctrl+Y` or `F11` | Open or close the archive of closed workers. `F11` shows the desktop on a Mac. |
 | `F12` | Switch repository scope. |
-| `Ctrl+K` | Cancel current and queued work. |
+| `Ctrl+K` | Cancel current and queued work, after asking: Enter cancels, any other key keeps it. |
 | `Ctrl+R` | Retry a failed request. |
 | `Ctrl+E` | Show worker details. |
 | `Ctrl+L` | Toggle the Inbox. |

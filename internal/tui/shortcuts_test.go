@@ -15,8 +15,14 @@ func TestCancelShortcutWorksFromWorktreeChanges(t *testing.T) {
 
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
 	updated := next.(model)
+	if !asksToCancel(updated, "w1") || cmd != nil {
+		t.Fatal("Ctrl+K in the worktree diff did not ask to cancel the selected worker")
+	}
+
+	next, cmd = updated.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated = next.(model)
 	if _, pending := updated.cancellations["w1"]; !pending || cmd == nil {
-		t.Fatal("Ctrl+K in the worktree diff did not cancel the selected worker")
+		t.Fatal("Enter did not cancel the selected worker")
 	}
 	if updated.changes != nil {
 		t.Fatal("the worktree diff hid the cancellation status")
@@ -40,8 +46,8 @@ func TestCancelButtonIsClickableInNarrowTerminal(t *testing.T) {
 				}
 
 				next, cmd := m.Update(tea.MouseMsg{X: button.x, Y: m.height - m.footerHeight(), Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
-				if _, pending := next.(model).cancellations["w1"]; !pending || cmd == nil {
-					t.Fatal("clicking Cancel worker did not cancel the selected worker")
+				if !asksToCancel(next.(model), "w1") || cmd != nil {
+					t.Fatal("clicking Cancel worker did not ask to cancel the selected worker")
 				}
 				return
 			}

@@ -891,7 +891,7 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 	case "quit":
 		return m, tea.Quit
 	case "cancel":
-		cmd := m.cancelSelected()
+		cmd := m.askCancelSelected()
 		return m, cmd
 	case "review":
 		if a, ok := m.selectedApproval(); ok {
@@ -1012,7 +1012,7 @@ func (m model) View() string {
 	case m.help != nil:
 		body = s.box("All keys", m.helpBody(), g.body.w, g.body.h, true)
 	case m.closeConfirmation != nil:
-		body = s.box("Confirm close", m.closeConfirmationLines(max(1, g.body.w-4)), g.body.w, g.body.h, true)
+		body = s.box(m.closeConfirmationTitle(), m.closeConfirmationLines(max(1, g.body.w-4)), g.body.w, g.body.h, true)
 	case m.archive != nil && m.cleanup == nil:
 		body = s.box(m.archiveTitle(), m.archiveBody(), g.body.w, g.body.h, true)
 	case m.settingsDialog != nil:
