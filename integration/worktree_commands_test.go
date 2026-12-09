@@ -278,7 +278,6 @@ func TestCodexWriterWithCommitNeverStagesButCannotCommit(t *testing.T) {
 func TestCodexWriterCanOptInToApprovalsForStepsLeavingTheWorktree(t *testing.T) {
 	outside := filepath.Join(os.TempDir(), "better-orchestrator-outside-probe")
 	commands := []string{
-		"git push origin HEAD",
 		"printf x > " + shellPath(outside),
 		"curl -sS https://example.com",
 		"cat $(echo shared.txt)",

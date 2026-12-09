@@ -625,3 +625,36 @@ func TestBrokerReadsTemporaryMessageThroughRecordedShellPath(t *testing.T) {
 		t.Fatalf("accepted redirected temporary directory: %+v", result)
 	}
 }
+
+func TestMergeRecordPermissionsUnderSeatbelt(t *testing.T) {
+	tree := newTestWorktree(t)
+	base, err := tree.metadata.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	abort, err := tree.metadata.checkoutWriteRules(tree.checkout, abortMerge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, policy := range []struct {
+		name, extra   string
+		cleanup, orig bool
+	}{
+		{"default", "", false, false}, {"commit", tree.metadata.mergeCleanupRules(), true, false}, {"abort", abort, true, true},
+	} {
+		t.Run(policy.name, func(t *testing.T) {
+			profile := "(version 1)\n(allow default)\n(deny file-write*)\n" + base + policy.extra
+			for _, name := range []string{"MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "AUTO_MERGE", "ORIG_HEAD"} {
+				path := filepath.Join(tree.metadata.GitDir, name)
+				writeTestFile(t, path, "fixture")
+				write := exec.Command(sandboxExecutable, "-p", profile, "/bin/sh", "-c", `printf changed > "$1"`, "fixture", path).Run()
+				remove := exec.Command(sandboxExecutable, "-p", profile, "/bin/rm", path).Run()
+				wantWrite := policy.orig && name == "ORIG_HEAD"
+				wantUnlink := policy.cleanup && name != "ORIG_HEAD" || wantWrite
+				if (write == nil) != wantWrite || (remove == nil) != wantUnlink {
+					t.Errorf("%s: write %v, unlink %v", name, write, remove)
+				}
+			}
+		})
+	}
+}

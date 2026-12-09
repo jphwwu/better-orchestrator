@@ -94,6 +94,9 @@ func (s *Service) workerDescriptor(w Worker) worker.Descriptor {
 		descriptor.BaseCommit = w.Worktree.BaseCommit
 		if !w.Worktree.Restored {
 			descriptor.MergeBase = w.Worktree.MergeBaseRef
+			if descriptor.MergeBase == "" && strings.HasPrefix(w.Worktree.BaseRef, "refs/") {
+				descriptor.MergeBase = w.Worktree.BaseRef
+			}
 			if descriptor.MergeBase == "" {
 				descriptor.MergeBase = w.Worktree.BaseCommit
 			}

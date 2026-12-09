@@ -3,7 +3,6 @@ package integration
 import (
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,7 +13,7 @@ import (
 
 // A Claude Code writing worker reads, edits and commits on its own branch
 // without an approval, and the commit reaches the model as a successful
-// tool result; git push still asks.
+// tool result; git push receives a refusal with guidance.
 func TestClaudeCodeWriterReadsAndCommitsWithoutApprovals(t *testing.T) {
 	const reply = "Committed on the worker branch."
 	steps := []struct {
@@ -44,23 +43,19 @@ func TestClaudeCodeWriterReadsAndCommitsWithoutApprovals(t *testing.T) {
 			claudeSSE(w, request.Model, call, "tool_use", claudePacket{"type": "tool_use", "id": step.id, "name": step.tool, "input": step.input})
 			return
 		}
+		text, failed, found := claudeToolResult(request, "toolu_push")
+		if !found || !failed || !strings.Contains(text, "git push") || !strings.Contains(text, "git add") {
+			t.Errorf("push refusal = %q", text)
+		}
 		claudeSSE(w, request.Model, call, "end_turn", claudePacket{"type": "text", "text": reply})
 	})
 	commitInitialFile(h)
 	main := gitInCheckout(h, h.repo, "rev-parse", "HEAD")
 
 	receipt := cliJSON[testReceipt](h, "start", "--runtime", "claude-code", "--role", "writing", "--ask-approvals", "--repo", h.repo, "--task", "Commit a change.")
-	approval := waitForPendingApproval(h, receipt.RequestID, 1)
-	if approval.Command != "git push origin HEAD" {
-		t.Fatalf("the first approval is %q, want the push", approval.Command)
-	}
-	if code := approvalHTTP(h, filepath.Join(h.stateDir, "tui.sock"), approval.ID, "deny"); code != http.StatusOK {
-		t.Fatalf("deny the push: HTTP %d", code)
-	}
-
 	status := cliJSON[core.RequestStatus](h, "wait", receipt.RequestID)
-	if status.Status != "completed" || len(status.Approvals) != 1 {
-		t.Fatalf("want only the push to ask, got %s with %+v (%s)", status.Status, status.Approvals, status.Error)
+	if status.Status != "completed" || len(status.Approvals) != 0 {
+		t.Fatalf("want a completed request without approvals, got %s with %+v (%s)", status.Status, status.Approvals, status.Error)
 	}
 	tree := waitForWritingCheckout(h, receipt.WorkerID)
 	if subject := gitInCheckout(h, h.repo, "log", "-1", "--format=%s", tree.Branch); subject != "Worker change" {

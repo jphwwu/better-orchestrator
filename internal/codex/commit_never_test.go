@@ -164,7 +164,7 @@ func TestCodexDeclinesEscalatedWritesOutsideBrokerPolicy(t *testing.T) {
 	session := neverSession(t, worker.Descriptor{Role: worker.Writing, AskApprovals: true})
 	session.git.MergeBase = "refs/heads/main"
 	observer := &ApprovalObserver{Writable: true}
-	for _, command := range []string{"git merge other", "git rebase main", "git cherry-pick main", "git -C .. mv a b"} {
+	for _, command := range []string{"git checkout --theirs a.txt", "git push origin HEAD", "git merge other", "git rebase main", "git cherry-pick main", "git -C .. mv a b"} {
 		report, handled := session.answerInsideWorktree(observer, runtime.Operation{Kind: "command", Command: command, Cwd: session.checkout})
 		if !handled || !strings.Contains(report, "git commit -F <file in $TMPDIR>") {
 			t.Errorf("%s: handled %t, %q", command, handled, report)

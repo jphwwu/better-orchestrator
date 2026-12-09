@@ -188,11 +188,11 @@ func TestRetriedStartReplaysEvenAfterItsBaseRefIsGone(t *testing.T) {
 	}
 }
 
-func TestWriterMergeBaseRecordsOnlyTheSelectedRefOrStartingCommit(t *testing.T) {
+func TestWriterMergeBaseUsesTheSelectedRefOrStartingBranch(t *testing.T) {
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{entered: make(chan struct{})})
 	gitFixture(t, repo, "branch", "chosen")
-	for worker, ref := range map[string]string{"default": "", "chosen": "refs/heads/chosen"} {
+	for worker, ref := range map[string]string{"default": "", "chosen": "refs/heads/chosen", "pinned": gitFixture(t, repo, "rev-parse", "HEAD")} {
 		var base worktreeBase
 		var err error
 		if ref != "" {
@@ -207,7 +207,7 @@ func TestWriterMergeBaseRecordsOnlyTheSelectedRefOrStartingCommit(t *testing.T) 
 		}
 		want := ref
 		if want == "" {
-			want = tree.BaseCommit
+			want = gitFixture(t, repo, "symbolic-ref", "HEAD")
 		}
 		if got := service.workerDescriptor(Worker{Role: writing, Worktree: tree}).MergeBase; got != want {
 			t.Errorf("selected %q: merge base = %q, want %q", ref, got, want)

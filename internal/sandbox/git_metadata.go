@@ -14,7 +14,7 @@ import (
 
 // GitWritePolicy records worker-specific inputs permitted by the Git broker.
 type GitWritePolicy struct {
-	MergeBase        string     // the full --base ref, or the starting commit
+	MergeBase        string     // the selected ref, the recorded source branch, or a pinned commit
 	MessageTempAlias string     // optional service-owned TMPDIR link (Codex)
 	MessageTemp      PrivateDir // the private temporary directory of worker shell commands
 }
@@ -119,7 +119,7 @@ func (m GitMetadata) Rules() (string, error) {
 
 	literal := func(path string) string { return "(literal " + strconv.Quote(path) + ")" }
 	var files []string
-	for _, name := range []string{"index.lock", "index.lock.lock", "HEAD.lock", "AUTO_MERGE.lock", "AUTO_MERGE", "ORIG_HEAD", "ORIG_HEAD.lock", "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "COMMIT_EDITMSG", filepath.Join("logs", "HEAD")} {
+	for _, name := range []string{"index.lock", "index.lock.lock", "HEAD.lock", "COMMIT_EDITMSG", filepath.Join("logs", "HEAD")} {
 		files = append(files, literal(filepath.Join(m.GitDir, name)))
 	}
 	refs := filepath.Join(m.CommonDir, "refs", "heads")
@@ -143,6 +143,20 @@ func (m GitMetadata) Rules() (string, error) {
 	return "(allow file-write* (require-all (vnode-type REGULAR-FILE) (require-any " + strings.Join(files, " ") + ")))\n" +
 		refDirs +
 		m.objectRules(), nil
+}
+
+func (m GitMetadata) worktreeFileRule(operation, name string) string {
+	return "(allow " + operation + " (require-all (vnode-type REGULAR-FILE) (literal " + strconv.Quote(filepath.Join(m.GitDir, name)) + ")))\n"
+}
+
+// Git unlinks these files when completing or aborting a merge. Its ref
+// transaction acquires a lock while deleting AUTO_MERGE.
+func (m GitMetadata) mergeCleanupRules() string {
+	rules := m.worktreeFileRule("file-write*", "AUTO_MERGE.lock")
+	for _, name := range []string{"AUTO_MERGE", "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG"} {
+		rules += m.worktreeFileRule("file-write-unlink", name)
+	}
+	return rules
 }
 
 func (m GitMetadata) objectRules() string {
@@ -194,7 +208,7 @@ func (m GitMetadata) checkoutWriteRules(checkout string, kind brokerStepKind) (s
 	// Abort uses Git's reset machinery and its own-branch locks. Moving
 	// paths and merging file contents need no branch or reflog writes.
 	if kind == abortMerge {
-		return rules, nil
+		return rules + m.mergeCleanupRules() + m.worktreeFileRule("file-write*", "ORIG_HEAD.lock") + m.worktreeFileRule("file-write*", "ORIG_HEAD"), nil
 	}
 	rules += "(deny file-write* (subpath " + strconv.Quote(m.CommonDir) + "))\n"
 	names := []string{"index.lock", "index.lock.lock"}

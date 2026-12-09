@@ -70,7 +70,7 @@ func (c *classifier) git(executable string, args []string) Verdict {
 // option selects another checkout. It is used only to decline execution.
 func invokesGitWrite(words []string) bool {
 	subcommand := gitSubcommand(words)
-	return slices.Contains([]string{"add", "commit", "mv", "rm", "merge", "rebase", "cherry-pick"}, subcommand)
+	return subcommand != "" && !gitReads[subcommand]
 }
 
 // gitSubcommand returns the subcommand of a literal git invocation, or "" when
@@ -301,7 +301,11 @@ func (c *classifier) worktreePathArgs(args []string) ([]string, bool) {
 	command := args[0]
 	argv := []string{command}
 	paths := args[1:]
-	for command == "rm" && len(paths) > 0 && (paths[0] == "-r" || paths[0] == "--cached") {
+	for command == "rm" && len(paths) > 0 {
+		flags, short := strings.CutPrefix(paths[0], "-")
+		if paths[0] != "--cached" && !(short && flags != "" && strings.Trim(flags, "fqr") == "") {
+			break
+		}
 		argv = append(argv, paths[0])
 		paths = paths[1:]
 	}

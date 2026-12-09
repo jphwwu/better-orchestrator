@@ -208,7 +208,7 @@ func TestDeclinedGitNamesTheSubcommand(t *testing.T) {
 		"git commit -m change -- file":      "`git commit`",
 		"git -C ../other add file":          "`git add`",
 		"git add file && go test ./...":     "`git add`",
-		"git switch other && git commit -m": "`git commit`",
+		"git switch other && git commit -m": "`git switch`",
 	} {
 		message := DeclinedGit(command)
 		if !strings.Contains(message, want) || !strings.Contains(message, CommitGuidance) {

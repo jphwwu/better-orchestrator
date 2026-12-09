@@ -37,7 +37,7 @@ type GitRun struct {
 
 // CommitGuidance tells a runtime worker how to submit a supported Git write.
 const CommitGuidance = "The Git broker requires foreground commands at the worktree root on your assigned branch. " +
-	"Run git add <paths>, then use git commit -F <file in $TMPDIR> or git commit -m 'message'."
+	"Run git add <paths>, then use git commit -F <file in $TMPDIR> or git commit -m 'message'. During a merge conflict, edit the file, git add it, git commit; or git merge --abort."
 
 // The reasons the request history gives for a Git write the broker did not run.
 const (
@@ -75,7 +75,11 @@ func DeclinedGit(command string) string {
 func gitGuidance(command string) string {
 	segments, _ := scanShell(unwrapShell(command))
 	for _, part := range segments {
-		if slices.Contains([]string{"merge", "rebase", "cherry-pick"}, gitSubcommand(part.words)) {
+		sub := gitSubcommand(part.words)
+		if sub == "mv" || sub == "rm" {
+			return "Use git " + sub + " [--] <paths inside the worktree>. " + CommitGuidance
+		}
+		if slices.Contains([]string{"merge", "rebase", "cherry-pick"}, sub) {
 			return "Only when the task requests it and commits are enabled, use git merge <base> with the base named in the worker charter, or git merge --abort for a pending merge. " + CommitGuidance
 		}
 	}
@@ -238,7 +242,7 @@ type gitBroker struct {
 	command  func(profile string, args []string) *exec.Cmd
 	profile  string
 	env      []string
-	output   io.Writer
+	output   *limitedWriter
 }
 
 // Only paths returned by Git with includes disabled may extend the profile.
@@ -291,18 +295,13 @@ func (b *gitBroker) runStep(step brokerStep, index, lockPath string) (int, error
 		return 0, errors.New("the worktree is no longer on the assigned branch")
 	}
 
-	var code int
 	if step.kind == mergeBase {
-		var publish bool
-		code, publish, err = b.merge()
-		if !publish {
-			return code, err
-		}
-	} else {
-		code, err = b.execute(step)
-		if code != 0 || err != nil {
-			return code, err
-		}
+		return b.merge(index, lockPath)
+	}
+
+	code, err := b.execute(step)
+	if code != 0 || err != nil {
+		return code, err
 	}
 
 	if err := os.Rename(lockPath, index); err != nil {
@@ -351,6 +350,9 @@ func (b *gitBroker) execute(step brokerStep) (int, error) {
 			if err := writer.checkMerge(); err != nil {
 				return 0, err
 			}
+			if err := writer.prepareInterruptedAbort(); err != nil {
+				return 0, err
+			}
 			code, err := writer.run([]string{"merge", "--abort"}, nil, writer.output, writer.output)
 			if err == nil && code == 0 {
 				writer.removeMergeParents()
@@ -372,12 +374,77 @@ func (b *gitBroker) execute(step brokerStep) (int, error) {
 	}
 }
 
+// Ask Git which indexed sources the command selects before it can move or
+// unlink any worktree files. rm uses pathspecs and mv uses literal paths.
+func (b *gitBroker) checkWorktreeGitlinks(args, links []string) error {
+	if len(links) == 0 {
+		return nil
+	}
+
+	paths := args[slices.Index(args, "--")+1:]
+	query := []string{"ls-files", "--stage", "-z", "--"}
+	if args[0] == "mv" {
+		query = append([]string{"--literal-pathspecs"}, query...)
+		dest := paths[len(paths)-1]
+		paths = paths[:len(paths)-1]
+		if err := b.checkMoveDestinations(dest, paths, links); err != nil {
+			return err
+		}
+	}
+	listing, err := b.query(append(query, paths...), 0)
+	if err != nil {
+		return err
+	}
+	for entry := range strings.SplitSeq(listing, "\x00") {
+		if strings.HasPrefix(entry, "160000 ") {
+			return errors.New("the broker cannot move or remove gitlinks")
+		}
+	}
+	return nil
+}
+
+func (b *gitBroker) checkMoveDestinations(dest string, sources, links []string) error {
+	if !filepath.IsAbs(dest) {
+		dest = filepath.Join(b.checkout, dest)
+	}
+	dest = filepath.Clean(dest)
+	resolved, err := resolveExisting(dest)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	for _, source := range sources {
+		target, resolvedTarget := dest, resolved
+		if info != nil && info.IsDir() {
+			target = filepath.Join(dest, filepath.Base(source))
+			resolvedTarget = filepath.Join(resolved, filepath.Base(source))
+		}
+		for _, entry := range links {
+			_, name, _ := strings.Cut(entry, "\t")
+			link := filepath.Join(b.checkout, name)
+			if pathsOverlapping(link, target) || pathsOverlapping(link, resolvedTarget) {
+				return errors.New("the move destination overlaps a gitlink")
+			}
+		}
+	}
+	return nil
+}
+
 func (b *gitBroker) stage(args []string) (int, error) {
 	before, err := b.gitlinks()
 	if err != nil {
 		return 0, err
 	}
 
+	if args[0] == "mv" || args[0] == "rm" {
+		if err := b.checkWorktreeGitlinks(args, before); err != nil {
+			return 0, err
+		}
+	}
 	code, err := b.run(args, nil, b.output, b.output)
 	if err != nil || code != 0 {
 		return code, err
@@ -387,16 +454,16 @@ func (b *gitBroker) stage(args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if after != before {
+	if !slices.Equal(after, before) {
 		return 0, errors.New("the staged gitlinks could not be verified; the worktree index was preserved")
 	}
 	return 0, nil
 }
 
-func (b *gitBroker) gitlinks() (string, error) {
+func (b *gitBroker) gitlinks() ([]string, error) {
 	listing, err := b.query([]string{"ls-files", "--stage", "-z"}, 0)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	var links []string
@@ -405,7 +472,7 @@ func (b *gitBroker) gitlinks() (string, error) {
 			links = append(links, entry)
 		}
 	}
-	return strings.Join(links, "\n"), nil
+	return links, nil
 }
 
 func (b *gitBroker) commit(step brokerStep) (int, error) {
@@ -433,7 +500,9 @@ func (b *gitBroker) commit(step brokerStep) (int, error) {
 	}
 
 	var stderr bytes.Buffer
-	code, err := b.run(step.args, message, b.output, &limitedWriter{&stderr})
+	committer := *b
+	committer.profile += b.metadata.mergeCleanupRules()
+	code, err := committer.run(step.args, message, b.output, &limitedWriter{&stderr})
 	if err != nil || code != 0 {
 		b.output.Write(stderr.Bytes())
 		return code, err
@@ -620,6 +689,13 @@ func gitProfile(ctx context.Context, checkout string, metadata GitMetadata) (str
 }
 
 type limitedWriter struct{ buffer *bytes.Buffer }
+
+// Keep recovery instructions visible even after Git fills the output limit.
+func (w *limitedWriter) appendNotice(notice string) {
+	line := "\n" + notice + "\n"
+	w.buffer.Truncate(min(w.buffer.Len(), max(0, outputLimit-len(line))))
+	io.WriteString(w, line)
+}
 
 func (w *limitedWriter) Write(data []byte) (int, error) {
 	if room := outputLimit - w.buffer.Len(); room > 0 {

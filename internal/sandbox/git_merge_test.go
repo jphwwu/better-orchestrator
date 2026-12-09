@@ -24,14 +24,19 @@ func TestWorkerMergeIndexTransaction(t *testing.T) {
 
 func fixtureGitTransaction(t *testing.T, tree testWorktree, command string) (GitRun, error) {
 	t.Helper()
+	return fixtureGitCommand(t, tree, command, func(_ string, args []string) *exec.Cmd { return exec.CommandContext(t.Context(), "git", args...) })
+}
+
+func fixtureGitCommand(t *testing.T, tree testWorktree, command string, start func(string, []string) *exec.Cmd) (GitRun, error) {
+	t.Helper()
 	var output bytes.Buffer
 	lock := filepath.Join(tree.metadata.GitDir, "index.lock")
 	b := gitBroker{
-		checkout: tree.checkout, metadata: tree.metadata, output: &output,
+		checkout: tree.checkout, metadata: tree.metadata, output: &limitedWriter{&output},
 		env: append(gitRunEnvironment(), "GIT_INDEX_FILE="+lock, "GIT_DIR="+tree.metadata.GitDir,
 			"GIT_COMMON_DIR="+tree.metadata.CommonDir, "GIT_WORK_TREE="+tree.checkout,
 			"GIT_CONFIG_NOSYSTEM=1", "HOME="+tree.private, "XDG_CONFIG_HOME="+tree.private),
-		command: func(_ string, args []string) *exec.Cmd { return exec.CommandContext(t.Context(), "git", args...) },
+		command: start,
 	}
 	steps, err := validatedBrokerSteps(command, Scope{Checkout: tree.checkout, GitWritePolicy: tree.metadata.GitWritePolicy})
 	if err != nil {
@@ -142,5 +147,131 @@ func TestMergeRefusesADeletedBaseRegardlessOfSimilarBranchNames(t *testing.T) {
 	}
 	if got := runGit(t, tree.checkout, "rev-parse", "HEAD"); got != before {
 		t.Errorf("branch moved to %s", got)
+	}
+}
+
+func TestIncompleteMergeCanAbort(t *testing.T) {
+	for _, outcome := range []string{"exit 1", "exit 1 before index update", "signal", "signal before index update"} {
+		t.Run(outcome, func(t *testing.T) {
+			tree := newTestWorktree(t)
+			tree.metadata.MergeBase = "refs/heads/main"
+			writeTestFile(t, filepath.Join(tree.repository, "a.txt"), "new value")
+			writeTestFile(t, filepath.Join(tree.repository, "new.txt"), "new file")
+			runGit(t, tree.repository, "add", ".")
+			runGit(t, tree.repository, "commit", "-qm", "Base")
+			writeTestFile(t, filepath.Join(tree.checkout, "unrelated"), "keep")
+			result, err := fixtureGitCommand(t, tree, "git merge main", func(_ string, args []string) *exec.Cmd {
+				if args[0] != "merge-recursive" {
+					return exec.CommandContext(t.Context(), "git", args...)
+				}
+				script := `git "$@" && exit 1`
+				if outcome == "exit 1 before index update" {
+					script = `echo partial > a.txt && echo partial > new.txt && exit 1`
+				}
+				if outcome == "signal" {
+					script = `printf "%9000s\n" progress && git "$@" && kill -TERM $$`
+				}
+				if outcome == "signal before index update" {
+					script = `echo partial > a.txt && echo partial > new.txt && touch "$GIT_INDEX_FILE.lock" && kill -TERM $$`
+				}
+				return exec.CommandContext(t.Context(), "/bin/sh", append([]string{"-c", script, "fixture"}, args...)...)
+			})
+			if err != nil || result.ExitCode == 0 {
+				t.Fatalf("merge: %+v, %v", result, err)
+			}
+			if strings.HasPrefix(outcome, "signal") && !strings.Contains(result.Output, "git merge --abort") {
+				t.Errorf("signal guidance: %s", result.Output)
+			}
+			if got := runGit(t, tree.checkout, "rev-parse", "--verify", "MERGE_HEAD"); got != runGit(t, tree.checkout, "rev-parse", "main") {
+				t.Fatalf("wrong pending merge: %s", got)
+			}
+			result, err = fixtureGitTransaction(t, tree, "git merge --abort")
+			if err != nil || result.ExitCode != 0 {
+				t.Fatalf("abort: %+v, %v", result, err)
+			}
+			if got := runGit(t, tree.checkout, "status", "--porcelain"); got != "?? unrelated" {
+				t.Errorf("after abort: %q", got)
+			}
+		})
+	}
+}
+
+func TestMergeIndexPublicationFailureLeavesNoMergeHead(t *testing.T) {
+	for name, conflict := range map[string]bool{"clean": false, "conflict": true} {
+		t.Run(name, func(t *testing.T) {
+			tree := newTestWorktree(t)
+			tree.metadata.MergeBase = "refs/heads/main"
+			if conflict {
+				writeTestFile(t, filepath.Join(tree.checkout, "a.txt"), "worker")
+				runGit(t, tree.checkout, "commit", "-qam", "Worker")
+			}
+			before := runGit(t, tree.checkout, "rev-parse", "HEAD")
+			writeTestFile(t, filepath.Join(tree.repository, "a.txt"), "base")
+			runGit(t, tree.repository, "commit", "-qam", "Base")
+			result, err := fixtureGitCommand(t, tree, "git merge main", func(_ string, args []string) *exec.Cmd {
+				if args[0] != "merge-recursive" {
+					return exec.CommandContext(t.Context(), "git", args...)
+				}
+				const script = `git "$@"; code=$?; mv "$GIT_DIR/index" "$GIT_DIR/old-index" && mkdir "$GIT_DIR/index" || exit 2; exit "$code"`
+				return exec.CommandContext(t.Context(), "/bin/sh", append([]string{"-c", script, "fixture"}, args...)...)
+			})
+			if err == nil {
+				t.Fatalf("expected publish failure: %+v", result)
+			}
+			if got := runGit(t, tree.repository, "rev-parse", tree.metadata.Branch); got != before {
+				t.Errorf("published commit %s", got)
+			}
+			if _, err := os.Lstat(filepath.Join(tree.metadata.GitDir, "MERGE_HEAD")); !os.IsNotExist(err) {
+				t.Errorf("pending merge: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorktreePathChangePreservesFilesWhenItSelectsGitlinks(t *testing.T) {
+	tree := newTestWorktree(t)
+	oid := runGit(t, tree.checkout, "rev-parse", "HEAD")
+	runGit(t, tree.checkout, "update-index", "--add", "--cacheinfo", "160000,"+oid+",group/sub")
+	writeTestFile(t, filepath.Join(tree.checkout, "group", "file"), "keep")
+	runGit(t, tree.checkout, "add", "group/file")
+	runGit(t, tree.checkout, "commit", "-qm", "Group")
+	for _, command := range []string{"git rm -r group", "git mv group renamed"} {
+		result, err := fixtureGitTransaction(t, tree, command)
+		if err == nil || !strings.Contains(err.Error(), "gitlink") {
+			t.Errorf("%s expected gitlink refusal: %+v, %v", command, result, err)
+		}
+		if data, err := os.ReadFile(filepath.Join(tree.checkout, "group", "file")); err != nil || string(data) != "keep" {
+			t.Fatalf("%s changed a file: %q, %v", command, data, err)
+		}
+	}
+}
+
+func TestMoveIntoDirectoryPreservesUnpopulatedGitlink(t *testing.T) {
+	tree := newTestWorktree(t)
+	writeTestFile(t, filepath.Join(tree.checkout, "group", "keep"), "keep")
+	runGit(t, tree.checkout, "add", "group/keep")
+	oid := runGit(t, tree.checkout, "rev-parse", "HEAD")
+	runGit(t, tree.checkout, "update-index", "--add", "--cacheinfo", "160000,"+oid+",group/a.txt")
+	result, err := fixtureGitTransaction(t, tree, "git mv a.txt group")
+	if err == nil || !strings.Contains(err.Error(), "gitlink") {
+		t.Errorf("expected a refusal for the destination gitlink: %+v, %v", result, err)
+	}
+	if _, err := os.Stat(filepath.Join(tree.checkout, "a.txt")); err != nil {
+		t.Errorf("source was moved: %v", err)
+	}
+}
+
+func TestDefaultGitRulesProtectMergeRecords(t *testing.T) {
+	tree := newTestWorktree(t)
+	rules, err := tree.metadata.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "AUTO_MERGE", "ORIG_HEAD", "ORIG_HEAD.lock"} {
+		for _, line := range strings.Split(rules, "\n") {
+			if strings.Contains(line, "(allow file-write*") && strings.Contains(line, filepath.Join(tree.metadata.GitDir, name)+"\"") {
+				t.Errorf("%s broadly writable", name)
+			}
+		}
 	}
 }

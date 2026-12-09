@@ -252,8 +252,7 @@ func containsCommitReport(content string) bool {
 }
 
 // Steps of an OpenCode writing worker that leave the worktree or need the
-// network still ask, one approval each: a remote Git step and a network
-// program before they run, a write outside the worktree after its denial in
+// network still ask, one approval each: network programs before they run, a write outside the worktree after its denial in
 // the host sandbox. Commands the classifier cannot read and reads that
 // write run in the host sandbox without asking, confined to the worktree.
 func TestOpenCodeWriterStillAsksForStepsLeavingTheWorktree(t *testing.T) {
@@ -261,7 +260,7 @@ func TestOpenCodeWriterStillAsksForStepsLeavingTheWorktree(t *testing.T) {
 	secret := filepath.Join(t.TempDir(), "secret.txt")
 	writeTestFile(t, secret, "test-owned secret")
 	commands := []string{
-		"git push origin HEAD",
+		"nc -vz 127.0.0.1 9",
 		"printf x > " + shellPath(outside),
 		"curl -sS https://example.com",
 		"cat " + shellPath(secret),

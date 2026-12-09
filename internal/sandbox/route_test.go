@@ -46,8 +46,7 @@ func TestRouteRuntimeShellKeepsReadsAndBrokeredGitAsBefore(t *testing.T) {
 func TestRouteRuntimeShellAsksForCommandsThatVisiblyNeedTheNetworkOrASimulator(t *testing.T) {
 	scope, checkout := testScope(t)
 	for _, command := range []string{
-		"git push origin HEAD",
-		"git ls-remote origin",
+
 		"go get example.com/module",
 		"npm install",
 		"npm i left-pad",
@@ -137,6 +136,28 @@ func TestBrokerAcceptsWorktreeMoveAndRemoveOperands(t *testing.T) {
 	scope, checkout := testScope(t)
 	for _, command := range []string{"git mv -- -old new", "git mv a b sub", "git rm -r sub", "git rm --cached -- a.txt"} {
 		if got := RouteRuntimeShell(command, checkout, &scope, true); got != Commit {
+			t.Errorf("%s = %s", command, got)
+		}
+	}
+}
+
+func TestWriterGitReviewRouting(t *testing.T) {
+	scope, checkout := testScope(t)
+	for _, command := range []string{"git checkout --theirs a.txt", "git restore --staged a.txt", "git reset", "git stash", "git push origin HEAD", "git ls-remote origin", "git unknown", "git rm -fq -- ../outside"} {
+		if got := RouteRuntimeShell(command, checkout, &scope, true); got != DenyCommit {
+			t.Errorf("%s routed to %s", command, got)
+		}
+		if hint := DeclinedGit(command); !strings.Contains(hint, "git merge --abort") || !strings.Contains(hint, "git add") {
+			t.Errorf("%s: %s", command, hint)
+		}
+	}
+	for _, sub := range []string{"mv", "rm"} {
+		if hint := DeclinedGit("git " + sub + " ../outside"); !strings.Contains(hint, "git "+sub+" [--] <paths inside the worktree>") {
+			t.Errorf("%s hint: %s", sub, hint)
+		}
+	}
+	for _, command := range []string{"git rm -f -- a.txt", "git rm -q -r --cached dir", "git rm -frq -- dir"} {
+		if got := Classify(command, checkout, scope); got != Commit {
 			t.Errorf("%s = %s", command, got)
 		}
 	}

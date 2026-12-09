@@ -83,12 +83,12 @@ func commitOutsideChecks(t *testing.T, h *harness, names ...string) {
 // different pattern, the worker's next request, another worker and a
 // command that leaves the worktree still ask.
 func TestOpenCodeWriterAllowForThisWorker(t *testing.T) {
-	tasks := []string{"Grant task.", "Follow-up task.", "Other worker task.", "Push task."}
+	tasks := []string{"Grant task.", "Follow-up task.", "Other worker task.", "Network task."}
 	openCodeTasks(t, tasks, map[string][]string{
 		"Grant task.":        {"./check.sh", "./check.sh again", "./other.sh"},
 		"Follow-up task.":    {"./check.sh"},
 		"Other worker task.": {"./check.sh"},
-		"Push task.":         {"git push origin HEAD"},
+		"Network task.":      {"curl -I https://example.invalid"},
 	})
 	h := newSessionFixture(t)
 	commitInitialFile(h)
@@ -128,16 +128,16 @@ func TestOpenCodeWriterAllowForThisWorker(t *testing.T) {
 	decide(h, waitForPendingApproval(h, otherWorker.RequestID, 1), "deny")
 	cliJSON[core.RequestStatus](h, "wait", otherWorker.RequestID)
 
-	push := cliJSON[testReceipt](h, "submit", "--worker", first.WorkerID, "--task", "Push task.")
-	pending := waitForPendingApproval(h, push.RequestID, 1)
+	network := cliJSON[testReceipt](h, "submit", "--worker", first.WorkerID, "--task", "Network task.")
+	pending := waitForPendingApproval(h, network.RequestID, 1)
 	if pending.Grant != "" {
-		t.Errorf("git push offered a grant: %q", pending.Grant)
+		t.Errorf("curl offered a grant: %q", pending.Grant)
 	}
 	if code := approvalHTTP(h, filepath.Join(h.stateDir, "tui.sock"), pending.ID, "allow-worker"); code == http.StatusOK {
-		t.Error("git push was allowed for the worker")
+		t.Error("curl was allowed for the worker")
 	}
 	decide(h, pending, "deny")
-	cliJSON[core.RequestStatus](h, "wait", push.RequestID)
+	cliJSON[core.RequestStatus](h, "wait", network.RequestID)
 }
 
 // The repository's trusted commands, confirmed once in the TUI, let every
