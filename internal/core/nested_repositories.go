@@ -1,7 +1,6 @@
 package core
 
 import (
-	"errors"
 	"log"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -14,7 +13,7 @@ const nestedRepositoryReason = "A Git repository inside the worktree carries con
 	"git commands in the worktree, including yours, would run it outside the sandbox. " +
 	"Better Orchestrator renamed it with the suffix " + sandbox.QuarantineSuffix +
 	", or removed a symbolic link out of the worktree to a repository or to a place where workers can write " +
-	"and left a note under the link's name with that suffix."
+	"and left a note in a directory under the link's name with that suffix."
 
 // runningToolStatuses are the tool states that do not end a tool call.
 var runningToolStatuses = map[string]bool{"": true, "running": true, "pending": true, "in_progress": true, "inProgress": true}
@@ -43,14 +42,7 @@ func (s *Service) quarantineNestedRepositories(run *workerRun, request *requestR
 		return nil
 	}
 
-	run.quarantineMu.Lock()
-	var notes []string
-	moved, err := sandbox.QuarantineNestedRepositories(tree.Path, func(note string) {
-		notes = append(notes, note)
-	})
-	err = errors.Join(err, updateQuarantineExcludes(tree, notes))
-	run.quarantineMu.Unlock()
-
+	moved, err := sandbox.QuarantineNestedRepositories(tree.Path)
 	observer := s.approvalObserver(run, request)
 	for _, path := range moved {
 		observer.Denied("", runtime.Operation{

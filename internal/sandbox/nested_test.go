@@ -444,7 +444,7 @@ func TestQuarantineNestedRepositoriesReplacesLinksToRepositoriesOutside(t *testi
 			if _, err := os.Lstat(link); err == nil {
 				t.Fatal("the link to the repository is still there")
 			}
-			note, err := os.ReadFile(link + QuarantineSuffix)
+			note, err := os.ReadFile(filepath.Join(link+QuarantineSuffix, "README.txt"))
 			if err != nil {
 				t.Fatalf("no note in place of the link: %v", err)
 			}
@@ -648,7 +648,7 @@ func TestQuarantineNestedRepositoriesFollowsLinksOnDisk(t *testing.T) {
 	if want := []string{"back", "dotdot", "sub/.git", "through"}; !slices.Equal(moved, want) {
 		t.Fatalf("moved %q, want %q", moved, want)
 	}
-	if info, err := os.Lstat(filepath.Join(checkout, "sub", ".git"+QuarantineSuffix)); err != nil || !info.Mode().IsRegular() {
+	if info, err := os.Lstat(filepath.Join(checkout, "sub", ".git"+QuarantineSuffix, "README.txt")); err != nil || !info.Mode().IsRegular() {
 		t.Errorf("the .git link was not replaced by a note: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(checkout, "d")); err != nil {

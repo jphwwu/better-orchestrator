@@ -10,58 +10,76 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
-func TestWritingWorkerQuarantineNotesAreExcludedOnlyWhilePresent(t *testing.T) {
+func TestWritingWorkerQuarantineNotesKeepRepositoryAndGlobalIgnores(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[core]\n\texcludesFile = ~/ignore\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "ignore"), []byte(".env\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	f, tree := startChangesFixture(t)
-	target := t.TempDir()
+	commonConfig := filepath.Join(tree.CommonDir, "config")
+	before, err := os.ReadFile(commonConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	link := filepath.Join(tree.Path, "data[1]*")
-	note := link + sandbox.QuarantineSuffix
-	lookalike := "data1-other" + sandbox.QuarantineSuffix
+	noteDir := link + sandbox.QuarantineSuffix
+	visible := "data1-other" + sandbox.QuarantineSuffix
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tree.Path, lookalike), nil, 0600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{".env", visible} {
+		if err := os.WriteFile(filepath.Join(tree.Path, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	f.testEvent("completed", "true", nil)
-	if info, err := os.Lstat(note); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("quarantine note missing: %v", err)
-	}
-	status, err := gitOutput(t.Context(), tree.Path, "status", "--porcelain", "--untracked-files=all")
-	if err != nil || status != "?? "+lookalike {
-		t.Errorf("worker status = %q, want just the unrelated file %q: %v", status, lookalike, err)
-	}
 
-	mainCheckout := filepath.Dir(tree.CommonDir)
-	if err := os.WriteFile(filepath.Join(mainCheckout, filepath.Base(note)), nil, 0600); err != nil {
+	contents, err := os.ReadFile(filepath.Join(noteDir, "README.txt"))
+	if err != nil || !strings.Contains(string(contents), target) {
+		t.Errorf("quarantine note = %q, want the link target %q: %v", contents, target, err)
+	}
+	after, err := os.ReadFile(commonConfig)
+	if err != nil || string(after) != string(before) {
+		t.Errorf("quarantining the link changed the shared Git config: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(tree.GitDir, "config.worktree")); !os.IsNotExist(err) {
+		t.Errorf("quarantining the link wrote a worktree Git config: %v", err)
+	}
+	for _, mode := range []string{"normal", "all"} {
+		status, err := gitOutput(t.Context(), tree.Path, "status", "--porcelain", "--untracked-files="+mode)
+		if err != nil || status != "?? "+visible {
+			t.Errorf("worker status (%s) = %q, want only %q: %v", mode, status, visible, err)
+		}
+	}
+	if _, err := gitOutput(t.Context(), tree.Path, "add", "-A"); err != nil {
 		t.Fatal(err)
 	}
-	status, err = gitOutput(t.Context(), mainCheckout, "status", "--porcelain", "--untracked-files=all")
-	if err != nil || !strings.Contains(status, filepath.Base(note)) {
-		t.Errorf("main checkout status = %q, want the same name visible: %v", status, err)
+	staged, err := gitOutput(t.Context(), tree.Path, "diff", "--cached", "--name-only")
+	if err != nil || staged != visible {
+		t.Errorf("git add -A staged %q, want only %q: %v", staged, visible, err)
 	}
 
-	exclude := filepath.Join(tree.GitDir, "info", "exclude")
-	patterns, err := os.ReadFile(exclude)
-	if err != nil || !strings.Contains(string(patterns), sandbox.QuarantineSuffix) {
-		t.Errorf("worktree exclude = %q, want a note pattern: %v", patterns, err)
-	}
-	if err := os.Remove(note); err != nil {
+	if err := os.RemoveAll(noteDir); err != nil {
 		t.Fatal(err)
 	}
-	finishChangesFixture(t, f)
-	patterns, err = os.ReadFile(exclude)
-	if (err != nil && !os.IsNotExist(err)) || strings.Contains(string(patterns), sandbox.QuarantineSuffix) {
-		t.Errorf("worktree exclude = %q, want the stale pattern removed: %v", patterns, err)
-	}
-
-	if err := os.WriteFile(note, nil, 0600); err != nil {
+	if err := os.WriteFile(noteDir, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	status, err = gitOutput(t.Context(), tree.Path, "status", "--porcelain", "--untracked-files=all")
-	if err != nil || !strings.Contains(status, filepath.Base(note)) {
+	status, err := gitOutput(t.Context(), tree.Path, "--literal-pathspecs", "status", "--porcelain", "--", filepath.Base(noteDir))
+	if err != nil || !strings.HasPrefix(status, "?? ") {
 		t.Errorf("worker status = %q, want the re-created path visible: %v", status, err)
 	}
+	finishChangesFixture(t, f)
 }
 
 func TestWritingWorkerBareRepositoryIsQuarantinedAfterToolCallsAndAtTheEnd(t *testing.T) {
