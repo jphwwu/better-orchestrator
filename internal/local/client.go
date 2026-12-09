@@ -70,13 +70,13 @@ func clientForDirectory(dir string, actor role) *Client {
 				if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
 					return nil, fmt.Errorf("%w: %w", errUnreachable, err)
 				}
-				return nil, err
+				return nil, fmt.Errorf("%w: %w", errNotSent, err)
 			}
 			if err := checkPrivate(path, os.ModeSocket, 0600); err != nil {
 				if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
 					return nil, fmt.Errorf("%w: %w", errUnreachable, err)
 				}
-				return nil, err
+				return nil, fmt.Errorf("%w: %w", errNotSent, err)
 			}
 			dialer := net.Dialer{Timeout: 2 * time.Second}
 			conn, err := dialer.DialContext(ctx, "unix", path)
@@ -241,10 +241,24 @@ func requestDetailsQuery(includeToolGroups bool) string {
 type transportError struct {
 	cause       error
 	unreachable bool
+	// notSent marks a refused dial that is no sign of a stopped service, such
+	// as a state directory with unsafe permissions.
+	notSent bool
 }
 
+// errNotSent marks a connection the client refused to open for a reason
+// other than a missing service.
+var errNotSent = errors.New("the orchestrator socket cannot be used")
+
 func (e *transportError) Error() string {
-	return fmt.Sprintf("connect to orchestrator (start it with 'better-orchestrator serve'): %v", e.cause)
+	switch {
+	case e.unreachable:
+		return fmt.Sprintf("connect to orchestrator (start it with 'better-orchestrator serve'): %v", e.cause)
+	case e.notSent:
+		return fmt.Sprintf("connect to orchestrator: %v", e.cause)
+	}
+
+	return fmt.Sprintf("the orchestrator closed the connection during the call (the service may be stopping): %v", e.cause)
 }
 
 func (e *transportError) Unwrap() error { return e.cause }
@@ -278,6 +292,8 @@ func call[Response any](ctx context.Context, c *Client, method, path string, bod
 	}
 
 	switch {
+	case lost.notSent:
+		return result, err
 	case !lost.unreachable && strings.HasPrefix(path, "/wait/"):
 		// The service stopped under a running wait. Starting it now would not
 		// give this wait its result, so the agent waits again.
@@ -320,7 +336,8 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 		if ctx.Err() != nil {
 			return result, fmt.Errorf("connect to orchestrator (start it with 'better-orchestrator serve'): %w", err)
 		}
-		return result, &transportError{cause: err, unreachable: errors.Is(err, errUnreachable)}
+		unreachable := errors.Is(err, errUnreachable)
+		return result, &transportError{cause: err, unreachable: unreachable, notSent: !unreachable && errors.Is(err, errNotSent)}
 	}
 	defer response.Body.Close()
 

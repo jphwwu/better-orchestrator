@@ -132,6 +132,9 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 		if err := writeServicePID(dir); err != nil {
 			return err
 		}
+		if err := writeServiceExecutable(dir); err != nil {
+			return err
+		}
 	}
 
 	listeners := map[role]*net.UnixListener{}

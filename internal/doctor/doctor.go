@@ -228,13 +228,13 @@ func checkService(ctx context.Context, env Environment, own string) Check {
 			// A healthy service must not fail doctor because a file is unreadable.
 			return check(Note, "runs "+running+", which cannot be compared with this binary: "+err.Error(), "")
 		case !same:
-			return check(Fail, "runs another build ("+running+"), not "+own, restart)
+			return check(Fail, "runs another build ("+running+"); doctor runs "+own, restart)
 		}
 	} else if info, err := os.Stat(own); err == nil && !process.Started.IsZero() && info.ModTime().After(process.Started.Add(2*time.Second)) {
-		return check(Fail, "runs an older build: the binary changed after the service started", restart)
+		return check(Fail, "runs an older build of "+running+": the binary changed after the service started; doctor runs "+own, restart)
 	}
 
-	return check(OK, "runs this build", "")
+	return check(OK, "runs this build ("+running+")", "")
 }
 
 func isServe(args string) bool {

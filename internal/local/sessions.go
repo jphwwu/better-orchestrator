@@ -265,6 +265,53 @@ func UserClientFor(session SessionInfo) *Client {
 // service's process ID.
 func ServicePIDPath(dir string) string { return filepath.Join(dir, "service.pid") }
 
+// ServiceExecutablePath is the file in the state directory dir that holds the
+// resolved path of the binary the shared service last ran from. It stays
+// after the service stops, so a client can tell which build may start it again.
+func ServiceExecutablePath(dir string) string { return filepath.Join(dir, "service.exe") }
+
+func writeServiceExecutable(dir string) error {
+	executable, err := resolvedExecutable()
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(ServiceExecutablePath(dir), []byte(executable+"\n"), 0600)
+}
+
+func resolvedExecutable() (string, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.EvalSymlinks(executable)
+}
+
+// checkStartBinary refuses a start from another binary than the one the
+// service last ran from. A missing record or a recorded file that is gone
+// allows the start.
+func checkStartBinary(dir, own string) error {
+	data, err := os.ReadFile(ServiceExecutablePath(dir))
+	if err != nil {
+		return nil
+	}
+	recorded := strings.TrimSpace(string(data))
+	if recorded == "" || recorded == own {
+		return nil
+	}
+	recordedInfo, err := os.Stat(recorded)
+	if err != nil {
+		return nil
+	}
+	if ownInfo, err := os.Stat(own); err == nil && os.SameFile(recordedInfo, ownInfo) {
+		return nil
+	}
+
+	return fmt.Errorf("the shared service is not running. It last ran from %s, but this MCP process runs %s, so it does not start the service from this binary. "+
+		"Start the service from the recorded binary (maintainer: run scripts/update-service.sh), then call again", recorded, own)
+}
+
 func writeServicePID(dir string) error {
 	return os.WriteFile(ServicePIDPath(dir), []byte(strconv.Itoa(os.Getpid())+"\n"), 0600)
 }
@@ -300,6 +347,15 @@ func (c *Client) ensureSharedService(ctx context.Context, stderr io.Writer, star
 	if err != nil {
 		return err
 	}
+	if c.restartable {
+		own, err := resolvedExecutable()
+		if err != nil {
+			return err
+		}
+		if err := checkStartBinary(dir, own); err != nil {
+			return err
+		}
+	}
 	logPath := filepath.Join(dir, "service.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
@@ -308,28 +364,35 @@ func (c *Client) ensureSharedService(ctx context.Context, stderr io.Writer, star
 		defer logFile.Close()
 	}
 
-	command := exec.Command(executable, "serve")
-	if logFile != nil {
-		command.Stdout, command.Stderr = logFile, logFile
-	}
-	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := start(command); err != nil {
-		return fmt.Errorf("start orchestrator service: %w", err)
-	}
-	exited := make(chan error, 1)
-	go func() { exited <- command.Wait() }()
+	launch := func() (<-chan error, error) {
+		command := exec.Command(executable, "serve")
+		if logFile != nil {
+			command.Stdout, command.Stderr = logFile, logFile
+		}
+		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := start(command); err != nil {
+			return nil, fmt.Errorf("start orchestrator service: %w", err)
+		}
+		exited := make(chan error, 1)
+		go func() { exited <- command.Wait() }()
 
-	// Two clients that find the service down start it at the same time. The
-	// service lock lets one win; the other process exits, and its client then
-	// uses the winner's service once that answers.
+		return exited, nil
+	}
+	exited, err := launch()
+	if err != nil {
+		return err
+	}
+
+	// A start that finds the service lock taken exits at once: another client
+	// won the race, or the old service is still shutting down and holds the
+	// lock until it is done. Until the deadline the client keeps probing, and
+	// after an exit it starts again, so it ends on whichever service runs.
 	var exitError error
-	var exitDeadline time.Time
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-exited:
 			exitError = err
-			exitDeadline = time.Now().Add(3 * time.Second)
 			exited = nil
 		case <-ctx.Done():
 			return ctx.Err()
@@ -341,12 +404,22 @@ func (c *Client) ensureSharedService(ctx context.Context, stderr io.Writer, star
 		if err == nil {
 			return nil
 		}
-		if exited == nil && time.Now().After(exitDeadline) {
-			if logFile == nil {
-				return fmt.Errorf("orchestrator service exited: %v", exitError)
+		if exited == nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(250 * time.Millisecond):
 			}
-			return fmt.Errorf("orchestrator service exited (see %s): %v", logPath, exitError)
+			if exited, err = launch(); err != nil {
+				return err
+			}
 		}
+	}
+	if exitError != nil {
+		if logFile == nil {
+			return fmt.Errorf("orchestrator service exited: %v", exitError)
+		}
+		return fmt.Errorf("orchestrator service exited (see %s): %v", logPath, exitError)
 	}
 	return errors.New("orchestrator service did not start within 10 seconds")
 }

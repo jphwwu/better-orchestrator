@@ -78,7 +78,7 @@ func TestClientWithoutRestartKeepsTheOriginalMessage(t *testing.T) {
 
 	_, err := client.List(t.Context(), false)
 
-	if sent.Load() != 1 || err == nil || !strings.Contains(err.Error(), "start it with 'better-orchestrator serve'") {
+	if sent.Load() != 1 || err == nil || strings.Contains(err.Error(), "better-orchestrator serve") {
 		t.Fatalf("list sent %d times, error %v", sent.Load(), err)
 	}
 }
