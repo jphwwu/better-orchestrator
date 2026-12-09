@@ -21,9 +21,9 @@ Each row names a CLI command and its MCP equivalent, if available. The command i
 | `start` | `start_worker` starts; `preview_worker_start` resolves settings without starting. |
 | `models` | No MCP tool. `--runtime opencode` lists OpenCode's models; `--check MODEL` checks one over ACP. |
 | `profile` | `list_worker_profiles`, `inspect_worker_profile`, `save_worker_profile`, `edit_worker_profile`, `remove_worker_profile` manage profiles. |
-| `submit` | `submit_request` sends a follow-up. |
+| `submit` | `submit_request` sends a follow-up. `submit WORKER_ID --task TEXT` takes the worker ID positionally; `--no-review` (MCP no_review) sends it without the profile's review. |
 | `list` | `list` and `list_workers` show the calling conversation's workers by default in the shared service. Use `list --all` or MCP all: true for every worker. Private sessions and callers without a recognized conversation see every worker of their service. |
-| `ps` | Show shared and private session workers as a table. |
+| `ps` | Show shared and private session workers as a table. `--mine` keeps the calling conversation's workers, `--run LABEL` those with a run label. |
 | `rename` | `rename_worker` changes a name or run label. |
 | `claim` | Link an idle unowned shared-service worker to this conversation. |
 | `status` | `request_status` checks a request. |
@@ -34,7 +34,7 @@ Each row names a CLI command and its MCP equivalent, if available. The command i
 | `reply` | Print a finished reply without waiting. |
 | `wait` | `wait_for_reply` waits for one request result or its next question. Use `wait REQUEST_ID --timeout SECONDS` for a time limit. Use `wait --any` for results and questions from the current conversation. |
 | `answer` | `answer_question` answers a pending worker question. |
-| `close` | `close_worker` archives an idle worker. |
+| `close` | `close_worker` archives an idle worker and answers with worker ID, name and "in the archive (TUI Ctrl+Y)". A worker that is still canceling is refused; `close WORKER_ID --wait` waits up to 30 seconds for it to become ready, then closes it. |
 | `cancel` | `cancel_worker` stops work and queued requests; a worker of another conversation is refused. |
 
 For a Go installation, run `better-orchestrator version --json` to identify the CLI build and `better-orchestrator update` to install main with `GOPROXY=direct go install`. The update runs the candidate’s version command before replacing the executable. It keeps the previous executable at the same path with a .previous suffix, and restores the previous executable and service if the restart fails. If the running service already reports the installed build, the update skips the restart and reconnect advice. If any shared worker is busy, the update lists the busy workers across all conversations and exits with status 2. Run `better-orchestrator update --wait` to wait up to two hours. The last worker check is immediately before the restart. Avoid submitting new shared work while the restart is in progress. After a successful update, follow the printed reconnect instruction for each running MCP session. Wait for any private session's workers to finish before reconnecting it. Maintainers who build from a checkout use `scripts/update-service.sh`.
@@ -62,7 +62,7 @@ A broker answer that says a Git call was blocked names the subcommand it refused
 
 On macOS, when the service adds the selected Xcode developer tools to `PATH`, read-only Codex workers run a non-login shell. They inherit the service’s `PATH` with the developer tool directories inserted before `/usr/bin`. Their login profile’s `PATH` settings do not apply.
 
-Record the worker and request IDs from the receipt. Send follow-ups to the same worker with `submit --worker WORKER_ID --task TEXT` or MCP worker_id and task. A unique submission ID makes a retry of the same start or follow-up return the original receipt; different arguments with that ID fail. Model and effort on a follow-up apply to that and later turns for Codex. OpenCode and Claude Code workers keep their model; they accept `--model` and `--effort` on a follow-up only when the values equal the worker's own, and reject any other value. The worker's final reply returns to the coordinator; the worker need not call the orchestrator.
+Record the worker and request IDs from the receipt. Send follow-ups to the same worker with `submit WORKER_ID --task TEXT` or MCP worker_id and task. A unique submission ID makes a retry of the same start or follow-up return the original receipt; different arguments with that ID fail. Model and effort on a follow-up apply to that and later turns for Codex. OpenCode and Claude Code workers keep their model; they accept `--model` and `--effort` on a follow-up only when the values equal the worker's own, and reject any other value. The worker's final reply returns to the coordinator; the worker need not call the orchestrator.
 
 ## Supervise and inspect
 

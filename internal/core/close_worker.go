@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // ErrWorkerCloseRefused marks a close that a coordinating agent may not make.
@@ -25,6 +26,38 @@ type closer struct {
 	// coordinating agent's does. A bulk close sets it, so a worker that got a
 	// request after the user chose it is skipped instead of cancelled.
 	idleOnly bool
+}
+
+const stillCancelingReason = "worker is still canceling its work; use close --wait to wait for it"
+
+// IsWorkerCanceling reports that a close was refused only because the worker is
+// still canceling its work.
+func IsWorkerCanceling(err error) bool {
+	return errors.Is(err, ErrWorkerCloseRefused) && strings.Contains(err.Error(), stillCancelingReason)
+}
+
+// archiveHint tells where a closed worker went.
+const archiveHint = "in the archive (TUI Ctrl+Y)"
+
+// CloseResult is what a close answers: the worker and where it went.
+type CloseResult struct {
+	WorkerID string `json:"worker_id"`
+	Name     string `json:"name"`
+	Message  string `json:"message"`
+}
+
+// ClosedWorkerResult describes a worker the caller has just closed.
+func (s *Service) ClosedWorkerResult(workerID string) (CloseResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	run, err := s.workerLocked(workerID)
+	if err != nil {
+		return CloseResult{}, err
+	}
+	name := run.worker.DisplayName()
+
+	return CloseResult{WorkerID: workerID, Name: name, Message: fmt.Sprintf("Closed %s (%s), now %s", name, workerID, archiveHint)}, nil
 }
 
 // CloseWorker closes a worker at the user's request, including any unfinished work.
@@ -165,7 +198,7 @@ func (s *Service) busyReasonLocked(run *workerRun) string {
 	case len(run.queue) != 0:
 		return "worker has a queued request" + useCancel
 	case run.worker.Status == canceling:
-		return "worker is still canceling its work; close it once it is ready"
+		return stillCancelingReason
 	case run.worker.Status != ready:
 		return "worker is " + run.worker.Status + useCancel
 	case run.active != nil || run.worker.StartupPending:

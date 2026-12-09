@@ -30,7 +30,12 @@ func registerWorkerClose(mux *http.ServeMux, service *core.Service, actor role) 
 		case err != nil:
 			writeError(w, http.StatusInternalServerError, err)
 		default:
-			writeJSON(w, http.StatusOK, struct{}{})
+			result, err := service.ClosedWorkerResult(workerID)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
 		}
 	})
 }
@@ -49,4 +54,15 @@ func (c *Client) CloseIdleWorker(ctx context.Context, workerID string) error {
 func (c *Client) CloseWorker(ctx context.Context, workerID string) error {
 	_, err := call[struct{}](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/close", nil)
 	return err
+}
+
+// CloseOwnedWorker closes an idle worker of this conversation and answers with
+// the worker and where it went. A refusal wraps core.ErrWorkerCloseRefused.
+func (c *Client) CloseOwnedWorker(ctx context.Context, workerID string) (core.CloseResult, error) {
+	result, err := call[core.CloseResult](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/close", nil)
+	if prefix := core.ErrWorkerCloseRefused.Error() + ": "; err != nil && strings.HasPrefix(err.Error(), prefix) {
+		return result, fmt.Errorf("%w: %s", core.ErrWorkerCloseRefused, strings.TrimPrefix(err.Error(), prefix))
+	}
+
+	return result, err
 }

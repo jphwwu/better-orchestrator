@@ -22,7 +22,7 @@ func TestCLICloseArchivesOwnedIdleWorkerAndKeepsStatus(t *testing.T) {
 	receipt := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", independent)
 	finished := cliJSON[core.Request](owner, "wait", receipt.RequestID)
 	for range 2 {
-		cliJSON[struct{}](owner, "close", receipt.WorkerID)
+		assertArchiveReceipt(t, cliJSON[archiveReceipt](owner, "close", receipt.WorkerID), receipt.WorkerID, filepath.Base(h.repo))
 	}
 
 	if workers := cliJSON[core.WorkerList](owner, "list"); len(workers.Workers) != 0 {
@@ -48,7 +48,8 @@ func TestMCPCloseArchivesOwnedIdleWorkerAndKeepsRequestStatus(t *testing.T) {
 			request := map[string]string{"request_id": receipt.RequestID}
 			finished := mcpJSON[core.Request](h, session, "wait_for_reply", request)
 			for range 2 {
-				mcpJSON[struct{}](h, session, "close_worker", map[string]string{"worker_id": receipt.WorkerID})
+				result := mcpJSON[archiveReceipt](h, session, "close_worker", map[string]string{"worker_id": receipt.WorkerID})
+				assertArchiveReceipt(t, result, receipt.WorkerID, filepath.Base(h.repo))
 			}
 
 			if workers := mcpJSON[core.WorkerList](h, session, "list_workers", struct{}{}); len(workers.Workers) != 0 {
@@ -65,6 +66,39 @@ func TestMCPCloseArchivesOwnedIdleWorkerAndKeepsRequestStatus(t *testing.T) {
 			requireCoordinatorArchive(t, dir, receipt.WorkerID)
 		})
 	}
+}
+
+type archiveReceipt struct {
+	WorkerID string `json:"worker_id"`
+	Name     string `json:"name"`
+	Message  string `json:"message"`
+}
+
+func assertArchiveReceipt(t *testing.T, result archiveReceipt, workerID, name string) {
+	t.Helper()
+	if result.WorkerID != workerID || result.Name != name || !strings.Contains(result.Message, "in the archive (TUI Ctrl+Y)") {
+		t.Fatalf("close result = %+v, want archive confirmation for %q (%s)", result, name, workerID)
+	}
+}
+
+func TestCLICloseWaitsForCancellation(t *testing.T) {
+	h := newSessionFixture(t)
+	owner := inCodexThread(h, deliveryOwnerSession)
+	const name = "Cancel and archive"
+	started := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--name", name, "--task", missingAckTask)
+	pollUntil(t, func() bool {
+		return cliJSON[testRequest](owner, "status", started.RequestID).Reply == partialReply
+	})
+	cliJSON[cancelReceipt](owner, "cancel", started.WorkerID)
+
+	output, err := owner.command("close", started.WorkerID).CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "--wait") {
+		t.Errorf("close while canceling = %q, %v, want --wait advice", output, err)
+	}
+
+	result := cliJSON[archiveReceipt](owner, "close", started.WorkerID, "--wait")
+	assertArchiveReceipt(t, result, started.WorkerID, name)
+	requireCoordinatorArchive(t, h.stateDir, started.WorkerID)
 }
 
 func requireCoordinatorArchive(t *testing.T, dir, workerID string) {

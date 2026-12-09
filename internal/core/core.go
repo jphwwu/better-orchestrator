@@ -73,6 +73,7 @@ type SubmitInput struct {
 	WorkerOwner       WorkerOwner `json:"-"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Independent read-only review and optional correction rounds for this writing request"`
+	NoReview bool            `json:"no_review,omitempty" jsonschema:"Send without the profile's review"`
 }
 
 type Sender string
@@ -580,6 +581,9 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	if input.Profile != "" && sender != Coordinator {
 		return Receipt{}, errors.New("only the coordinating agent can apply a worker profile to a request")
 	}
+	if input.NoReview && (input.Reviewer.requested() || input.Reviewer.VerifyFindings != nil) {
+		return Receipt{}, errNoReviewWithReviewer
+	}
 
 	change, err := requestModelChange(input, sender)
 	if err != nil {
@@ -589,7 +593,8 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	submission := submission{ID: input.SubmissionID, Target: input.WorkerID, Profile: input.Profile, ModelSettings: change, Reviewer: input.Reviewer}
+	submission := submission{ID: input.SubmissionID, Target: input.WorkerID, Profile: input.Profile,
+		ModelSettings: change, Reviewer: input.Reviewer, NoReview: input.NoReview}
 	var profile WorkerProfile
 	var run *workerRun
 	reviewer := input.Reviewer
@@ -608,7 +613,9 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 			if err != nil {
 				return Receipt{}, err
 			}
-			reviewer = reviewer.withDefaults(profile.Reviewer)
+			if !input.NoReview {
+				reviewer = reviewer.withDefaults(profile.Reviewer)
+			}
 			continue
 		}
 

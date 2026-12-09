@@ -136,13 +136,9 @@ func run(ctx context.Context, args []string) error {
 	case "profile":
 		return runProfile(ctx, client, args)
 	case "submit":
-		var input core.SubmitInput
-		flags := submitFlags(&input)
-		if err := flags.Parse(args); err != nil {
+		input, err := parseSubmitArgs(args)
+		if err != nil {
 			return err
-		}
-		if flags.NArg() != 0 || input.WorkerID == "" || input.Task == "" {
-			return commandUsageError(command)
 		}
 
 		return printJSON(client.Submit(ctx, input))
@@ -173,10 +169,12 @@ func run(ctx context.Context, args []string) error {
 		}
 		return printJSON(client.ClaimWorker(ctx, args[0]))
 	case "close":
-		if len(args) != 1 || args[0] == "" {
-			return commandUsageError(command)
+		workerID, wait, err := parseCloseArgs(args)
+		if err != nil {
+			return err
 		}
-		return printJSON(struct{}{}, client.CloseWorker(ctx, args[0]))
+
+		return printJSON(closeOwnedWorker(ctx, client, workerID, wait))
 	case "cancel":
 		if len(args) != 1 {
 			return commandUsageError(command)
@@ -500,10 +498,68 @@ func mcpFlags() (*flag.FlagSet, *bool, *string, *string) {
 	return flags, shared, sessionID, label
 }
 
+// closeWaitLimit bounds how long close --wait waits for a canceling worker.
+const closeWaitLimit = 30 * time.Second
+
+func closeFlags(wait *bool) *flag.FlagSet {
+	flags := flag.NewFlagSet("close", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.BoolVar(wait, "wait", false, "wait up to 30 seconds for a canceling worker to become ready")
+	return flags
+}
+
+func parseCloseArgs(args []string) (string, bool, error) {
+	workerID, rest := splitRequestArgs(args)
+	var wait bool
+	flags := closeFlags(&wait)
+	if err := flags.Parse(rest); err != nil || flags.NArg() != 0 || workerID == "" {
+		return "", false, commandUsageError("close")
+	}
+
+	return workerID, wait, nil
+}
+
+// closeOwnedWorker closes the worker. With wait, a worker that is still
+// canceling is retried until it is ready or the limit passes.
+func closeOwnedWorker(ctx context.Context, client *local.Client, workerID string, wait bool) (core.CloseResult, error) {
+	deadline := time.Now().Add(closeWaitLimit)
+	for {
+		result, err := client.CloseOwnedWorker(ctx, workerID)
+		if err == nil || !wait || !core.IsWorkerCanceling(err) || !time.Now().Before(deadline) {
+			return result, err
+		}
+
+		select {
+		case <-ctx.Done():
+			return result, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func parseSubmitArgs(args []string) (core.SubmitInput, error) {
+	workerID, args := splitRequestArgs(args)
+	var input core.SubmitInput
+	flags := submitFlags(&input)
+	if err := flags.Parse(args); err != nil {
+		return core.SubmitInput{}, err
+	}
+
+	if flags.NArg() != 0 || input.Task == "" || (workerID == "") == (input.WorkerID == "") {
+		return core.SubmitInput{}, commandUsageError("submit")
+	}
+	if workerID != "" {
+		input.WorkerID = workerID
+	}
+
+	return input, nil
+}
+
 func submitFlags(input *core.SubmitInput) *flag.FlagSet {
 	flags := flag.NewFlagSet("submit", flag.ContinueOnError)
 	reviewerFlags(flags, &input.Reviewer)
 	flags.StringVar(&input.Profile, "profile", "", "user-local worker profile for this request")
+	flags.BoolVar(&input.NoReview, "no-review", false, "send without the profile's review")
 	flags.StringVar(&input.WorkerID, "worker", "", "worker ID")
 	flags.StringVar(&input.Task, "task", "", "task or follow-up for the worker")
 	flags.Func("model", "Codex model to apply when this request starts; other runtimes accept only the worker's own model", func(value string) error {

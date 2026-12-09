@@ -36,7 +36,7 @@ type Coordinator interface {
 	InspectRequestChanges(context.Context, string, bool) (core.RequestChanges, error)
 	StartIndependentReview(context.Context, core.ReviewRequestInput) (core.Receipt, error)
 	Wait(context.Context, string, bool) (core.CoordinatorRequest, error)
-	CloseWorker(context.Context, string) error
+	CloseOwnedWorker(context.Context, string) (core.CloseResult, error)
 	Cancel(context.Context, string) (core.CancelResult, error)
 	AnswerCoordinatorQuestion(context.Context, core.AnswerQuestionInput) error
 	RenameWorker(context.Context, core.RenameInput) (core.WorkerIdentity, error)
@@ -171,11 +171,12 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 		return nil, struct{}{}, coordinator.AnswerCoordinatorQuestion(ctx, input)
 	})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "close_worker", Description: "Close an idle worker of this conversation once its work is done. The worker must be ready with no queued request, pending approval, or pending question; use cancel_worker first to stop work. The conversation moves to the archive, its requests stay readable, and its worktree stays on disk. A closed worker takes no further request."},
+	mcp.AddTool(server, &mcp.Tool{Name: "close_worker", Description: "Close an idle worker of this conversation once its work is done. The worker must be ready with no queued request, pending approval, or pending question; use cancel_worker first to stop work. The conversation moves to the archive, its requests stay readable, and its worktree stays on disk. A closed worker takes no further request. The answer names the worker ID, its name and where it went."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
 			WorkerID string `json:"worker_id" jsonschema:"ID of the worker to close"`
-		}) (*mcp.CallToolResult, struct{}, error) {
-			return nil, struct{}{}, coordinator.CloseWorker(ctx, input.WorkerID)
+		}) (*mcp.CallToolResult, core.CloseResult, error) {
+			result, err := coordinator.CloseOwnedWorker(ctx, input.WorkerID)
+			return nil, result, err
 		})
 
 	mcp.AddTool(server, &mcp.Tool{Name: "cancel_worker", Description: "Cancel a worker's current and queued requests and stop its active correction loop. A worker that another conversation owns is refused. Its conversation, partial reply and partial changes remain available for follow-up."},
@@ -232,13 +233,17 @@ func (p InProcess) AnswerCoordinatorQuestion(_ context.Context, input core.Answe
 	return p.Service.AnswerSessionQuestion(input, p.ConversationLabel)
 }
 
-// CloseWorker needs no owner: a private session's service holds only the
+// CloseOwnedWorker needs no owner: a private session's service holds only the
 // workers of this coordinating agent.
-func (p InProcess) CloseWorker(ctx context.Context, workerID string) error {
-	return p.Service.CloseSessionWorker(ctx, workerID)
+func (p InProcess) CloseOwnedWorker(ctx context.Context, workerID string) (core.CloseResult, error) {
+	if err := p.Service.CloseSessionWorker(ctx, workerID); err != nil {
+		return core.CloseResult{}, err
+	}
+
+	return p.Service.ClosedWorkerResult(workerID)
 }
 
-// Cancel needs no owner, as CloseWorker.
+// Cancel needs no owner, as CloseOwnedWorker.
 func (p InProcess) Cancel(_ context.Context, workerID string) (core.CancelResult, error) {
 	return p.Service.CancelSessionWorker(workerID)
 }

@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -443,5 +445,35 @@ func TestPSNarrowsToARepositoryLikeTheTUI(t *testing.T) {
 
 	if err := runPS(context.Background(), []string{"--repo", t.TempDir()}, &bytes.Buffer{}, psClock); err == nil {
 		t.Error("ps accepted a --repo that is not a Git repository")
+	}
+}
+
+func TestPSFiltersByConversationAndRun(t *testing.T) {
+	root := psStateDirectory(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "caller")
+	t.Setenv("CODEX_THREAD_ID", "")
+	// The snapshot uses the same hash the shared coordinator client sends.
+	digest := sha256.Sum256([]byte("caller"))
+	owner := fmt.Sprintf("%x", digest[:11])
+	startPSSession(t, root, local.SharedSessionID, core.Snapshot{Workers: []core.Worker{
+		{WorkerIdentity: core.WorkerIdentity{Name: "mine", RunLabel: "Release audit"}, WorkerOwner: core.WorkerOwner{OwnerID: owner}},
+		{WorkerIdentity: core.WorkerIdentity{Name: "other", RunLabel: "Release audit"}, WorkerOwner: core.WorkerOwner{OwnerID: "another owner"}},
+		{WorkerIdentity: core.WorkerIdentity{Name: "earlier", RunLabel: "Earlier run"}, WorkerOwner: core.WorkerOwner{OwnerID: owner}},
+		{WorkerIdentity: core.WorkerIdentity{Name: "unowned"}},
+	}})
+	startPSSession(t, root, "private", core.Snapshot{Workers: []core.Worker{
+		{WorkerIdentity: core.WorkerIdentity{Name: "private", RunLabel: "Release audit"}},
+	}})
+
+	for _, tc := range []struct{ args, want []string }{
+		{[]string{"--mine"}, []string{"mine", "earlier"}},
+		{[]string{"--run", "Release audit"}, []string{"mine", "other", "private"}},
+		{[]string{"--mine", "--run", "Release audit"}, []string{"mine"}},
+	} {
+		var output bytes.Buffer
+		err := runPS(t.Context(), tc.args, &output, psClock)
+		if got := workerNames(&output); err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("ps %v = %v, %v, want %v", tc.args, got, err, tc.want)
+		}
 	}
 }
