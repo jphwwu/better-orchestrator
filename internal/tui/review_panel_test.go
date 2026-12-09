@@ -174,6 +174,7 @@ func assertReviewScreen(t *testing.T, m model, want string) {
 
 func TestFoldKeyIgnoresReviewTextThatLooksLikeARefutedFinding(t *testing.T) {
 	m := testModel(120, 45)
+	m.sessions[0].info.Shared = true
 	request := m.data.Requests["r2"]
 	request.Review = &core.Review{WriterRequestID: "r2", Status: "incomplete", Reason: "▸ Refuted (1) is sample text"}
 	m.data.Requests["r2"] = request

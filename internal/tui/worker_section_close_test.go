@@ -60,6 +60,7 @@ func closeTestWorker(id, name, status string) core.Worker {
 
 func sectionCloseModel(width, height int, mode local.WorkerGrouping) model {
 	m := testModel(width, height)
+	m.sessions[0].info.Shared = true
 	m.settings = &local.TUISettings{WorkerGrouping: mode}
 	m.data = core.Snapshot{Workers: []core.Worker{
 		closeTestWorker("alpha", "Alpha", "ready"),

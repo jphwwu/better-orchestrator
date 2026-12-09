@@ -125,12 +125,29 @@ func (m model) currentTabLabel(before, after string) string {
 	return before + oneLine(tab.info.Label) + after
 }
 
-func (m model) showsSectionHeaders() bool {
+// groupsWorkers reports whether the F2 view arranges the workers in sections,
+// with or without the headers of those sections.
+func (m model) groupsWorkers() bool {
 	return !m.flatWorkerList() && len(m.data.Workers) > 0
 }
 
+// showsSectionHeaders reports whether the list shows a header per section. A
+// private session belongs to one conversation, so its conversation view has no
+// headers: the workers are listed like the flat view, in section order.
+func (m model) showsSectionHeaders() bool {
+	if !m.groupsWorkers() {
+		return false
+	}
+
+	if tab, ok := m.currentTab(); ok && !tab.info.Shared && m.workerGrouping() == local.GroupByConversation {
+		return false
+	}
+
+	return true
+}
+
 func (m model) workerSections() []workerSection {
-	if !m.showsSectionHeaders() {
+	if !m.groupsWorkers() {
 		return nil
 	}
 

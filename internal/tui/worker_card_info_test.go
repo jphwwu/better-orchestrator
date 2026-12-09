@@ -21,6 +21,7 @@ var cardNow = time.Unix(1_000_000, 0)
 // an approval, on a fixed clock.
 func cardModel(width, height int, grouping local.WorkerGrouping) model {
 	m := testModel(width, height)
+	m.sessions[0].info.Shared = true
 	m.settings = &local.TUISettings{WorkerGrouping: grouping, ContextWarningThreshold: local.DefaultContextWarningThreshold}
 	m.clock = func() time.Time { return cardNow }
 	m.markdown = newMarkdownCache()
