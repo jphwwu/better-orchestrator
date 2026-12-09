@@ -42,11 +42,17 @@ func (m model) mainKeys() []button {
 		}
 	}
 
+	// In the Inbox the key leaves it.
+	inboxLabel := "Inbox"
+	if m.inboxShown() {
+		inboxLabel = "main"
+	}
+
 	return []button{
 		{key: "F1", label: closeLabel, action: "close-worker"},
 		{key: "F2", label: "view", action: "worker-layout"},
 		{key: "F3", label: "attention", action: "attention"},
-		{key: m.keys.ctrl("L"), label: "Inbox", action: "inbox"},
+		{key: m.keys.ctrl("L"), label: inboxLabel, action: "inbox"},
 		{key: m.keys.ctrl("G"), label: "fold", action: "fold-section"},
 		{key: "?", label: "all keys", action: "help"},
 	}

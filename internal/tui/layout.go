@@ -55,6 +55,9 @@ func (m model) geometry() geometry {
 		}
 
 		rows := min(max(workerEntryRows, contentRows)+2, limit)
+		// The conversation keeps five rows: border, one line, separator, the
+		// message input and border. The list gives way, down to three rows.
+		rows = min(rows, max(3, body.h-5))
 		g.workers = rect{x: 0, y: body.y, w: width, h: rows}
 		g.history = rect{x: 0, y: body.y + rows, w: width, h: max(3, body.h-rows)}
 		return g

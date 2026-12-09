@@ -164,3 +164,35 @@ func TestDialogFootersStayOneRow(t *testing.T) {
 		t.Errorf("review dialog footer has %d rows", len(review.footerRows()))
 	}
 }
+
+func TestMessageInputStaysVisibleInSmallTerminals(t *testing.T) {
+	for _, size := range [][2]int{{50, 12}, {50, 13}, {80, 24}} {
+		m := testModel(size[0], size[1])
+		if text := strings.Join(screen(m), "\n"); !strings.Contains(text, "Message this worker") {
+			t.Errorf("%dx%d: the message input is gone:\n%s", size[0], size[1], text)
+		}
+	}
+}
+
+func TestAttentionButtonOfTheSecondRowWorksAt50Columns(t *testing.T) {
+	m := testModel(50, 24)
+	next, _ := m.trigger("attention")
+	want := next.(model)
+	x, y := footerButtonPosition(t, m, "attention")
+	got := click(m, x, y)
+	if got.current != want.current || got.selected != want.selected || got.attentionNotice != want.attentionNotice || (got.review == nil) != (want.review == nil) {
+		t.Error("clicking F3 at 50 columns did not run the attention action")
+	}
+}
+
+func TestInboxButtonReadsMainInTheInbox(t *testing.T) {
+	withoutSettings(t)
+	m, clock := approvalModel(120, 30, map[string][]core.Approval{"r2": {shortApproval("approval_1", 1)}})
+	if text := footerText(m); !strings.Contains(text, "Ctrl+L Inbox") {
+		t.Errorf("main footer: %s", text)
+	}
+	m = openInbox(t, m, clock)
+	if text := footerText(m); !strings.Contains(text, "Ctrl+L main") || strings.Contains(text, "Ctrl+L Inbox") {
+		t.Errorf("Inbox footer: %s", text)
+	}
+}
