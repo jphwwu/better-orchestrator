@@ -38,6 +38,7 @@ func configureReadOnlyShell(config map[string]any) {
 // and a sandboxed write through the link fails while it points at escalated.
 type workerEnvironment struct {
 	base, sandbox, escalated string
+	messageTemp              sandbox.PrivateDir
 
 	mu      sync.Mutex
 	outside map[string]bool // command items running outside the sandbox
@@ -57,10 +58,11 @@ func newWorkerEnvironment(checkout string) (*workerEnvironment, error) {
 		base: base, sandbox: filepath.Join(base, "sandbox"), escalated: filepath.Join(base, "escalated"),
 		outside: make(map[string]bool),
 	}
-	for _, dir := range []string{e.sandbox, e.escalated} {
-		if err == nil {
-			err = os.Mkdir(dir, 0700)
-		}
+	if err == nil {
+		e.messageTemp, err = sandbox.NewPrivateDir(e.sandbox)
+	}
+	if err == nil {
+		err = os.Mkdir(e.escalated, 0700)
 	}
 	if err == nil {
 		err = e.point(e.sandbox)

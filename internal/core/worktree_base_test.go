@@ -187,3 +187,30 @@ func TestRetriedStartReplaysEvenAfterItsBaseRefIsGone(t *testing.T) {
 		t.Fatalf("retry = %+v, %v; want receipt %s", again, err, first.RequestID)
 	}
 }
+
+func TestWriterMergeBaseUsesTheSelectedRefOrStartingBranch(t *testing.T) {
+	repo := initStartupTestRepository(t)
+	service := newStartupTestService(t, t.TempDir(), startupTestBackend{entered: make(chan struct{})})
+	gitFixture(t, repo, "branch", "chosen")
+	for worker, ref := range map[string]string{"default": "", "chosen": "refs/heads/chosen", "pinned": gitFixture(t, repo, "rev-parse", "HEAD")} {
+		var base worktreeBase
+		var err error
+		if ref != "" {
+			base, err = resolveWorktreeBase(t.Context(), repo, ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		tree, err := service.createWorktree(t.Context(), repo, worker, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := ref
+		if want == "" {
+			want = gitFixture(t, repo, "symbolic-ref", "HEAD")
+		}
+		if got := service.workerDescriptor(Worker{Role: writing, Worktree: tree}).MergeBase; got != want {
+			t.Errorf("selected %q: merge base = %q, want %q", ref, got, want)
+		}
+	}
+}

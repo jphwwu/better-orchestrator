@@ -278,14 +278,13 @@ func TestCodexWriterWithCommitNeverStagesButCannotCommit(t *testing.T) {
 func TestCodexWriterCanOptInToApprovalsForStepsLeavingTheWorktree(t *testing.T) {
 	outside := filepath.Join(os.TempDir(), "better-orchestrator-outside-probe")
 	commands := []string{
-		"git push origin HEAD",
 		"printf x > " + shellPath(outside),
 		"curl -sS https://example.com",
 		"cat $(echo shared.txt)",
 		"sed -i '' s/main/x/ shared.txt",
 		"find . -name shared.txt -delete",
 		"rg --pre ./x main .",
-		"git branch -D main",
+		"git reflog",
 	}
 	model := &commandModel{outputs: map[int]string{}}
 	for _, command := range commands {
@@ -322,5 +321,42 @@ func TestCodexWriterCanOptInToApprovalsForStepsLeavingTheWorktree(t *testing.T) 
 	}
 	if _, err := os.Stat(outside); err == nil {
 		t.Errorf("a file outside the worktree was written")
+	}
+}
+
+func TestWriterCommitsCommonGitCommandShapes(t *testing.T) {
+	model := &commandModel{outputs: map[int]string{}, commands: []scriptedCommand{
+		{command: "printf message > \"$TMPDIR/message\""},
+		{command: "git mv shared.txt renamed.txt", brokered: true},
+		{command: "git commit -F \"$TMPDIR/message\"", brokered: true},
+		{command: "printf updated > renamed.txt"},
+		{command: "git commit -am tracked", brokered: true},
+		{command: "git rm renamed.txt", brokered: true},
+		{command: "git commit -m \"$(cat <<'END'\nRemove file\nEND\n)\"", brokered: true},
+		{command: "git cherry-pick main", brokered: true},
+	}}
+	setWorkerIdentity(t)
+	h := newHarness(t, model)
+	commitInitialFile(h)
+	main := gitInCheckout(h, h.repo, "rev-parse", "HEAD")
+	receipt := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--role", "writing", "--task", "Commit worktree changes.")
+	tree := waitForWritingCheckout(h, receipt.WorkerID)
+	result := cliJSON[core.RequestStatus](h, "wait", receipt.RequestID)
+	if result.Status != "completed" || len(result.Approvals) != 0 {
+		t.Fatalf("request = %+v", result)
+	}
+	for _, i := range []int{1, 2, 4, 5, 6} {
+		if output := model.output(i); !strings.Contains(output, "Git exit code 0") {
+			t.Errorf("command %d: %s", i, output)
+		}
+	}
+	if output := model.output(7); !strings.Contains(output, "git commit -F <file in $TMPDIR>") {
+		t.Errorf("refusal: %s", output)
+	}
+	if got := gitInCheckout(h, h.repo, "log", "--format=%s", main+".."+tree.Branch); got != "Remove file\ntracked\nmessage" {
+		t.Errorf("commits = %q", got)
+	}
+	if got := gitInCheckout(h, h.repo, "rev-parse", "HEAD"); got != main {
+		t.Errorf("source HEAD = %q", got)
 	}
 }

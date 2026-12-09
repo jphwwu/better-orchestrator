@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -56,6 +57,24 @@ func RouteRuntimeShell(command, cwd string, scope *Scope, foreground bool) Verdi
 // is seen too. xcodebuild with a simulator destination or SDK needs
 // CoreSimulator to resolve it, for a build as for a test.
 func visiblyNeedsRuntime(words []string) bool {
+	// These local Git verbs share their spelling with remote steps. Keep
+	// scanning the wrappers and operands for programs that need the runtime.
+	if cmd := gitCommand(words); len(cmd) > 0 {
+		prefix := words[:len(words)-len(cmd)]
+		switch {
+		case cmd[0] == "remote":
+			args := cmd[1:]
+			if len(args) > 0 && (args[0] == "-v" || args[0] == "--verbose") {
+				args = args[1:]
+			}
+			if len(args) == 0 || args[0] == "get-url" {
+				words = slices.Concat(prefix, args)
+			}
+		case cmd[0] == "config" && len(cmd) > 1 && cmd[1] == "get":
+			words = slices.Concat(prefix, cmd[2:])
+		}
+	}
+
 	var tokens []string
 	for _, word := range words {
 		_, value, _ := strings.Cut(word, "=")

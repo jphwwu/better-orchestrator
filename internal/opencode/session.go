@@ -153,6 +153,7 @@ func Open(ctx, startup context.Context, policy WorkerPolicy, model, effort strin
 	}
 	session.processes = launch.processes
 	if policy.writing() {
+		policy.Git.MessageTemp = launch.hostDirs.Temp
 		session.git = policy.Git
 		session.hostDirs = launch.hostDirs
 		session.shellScope = shellScope(policy, launch.process.Environ(), launch.directory, launch.hostDirs.Temp.Path(), launch.hostDirs.Cache.Path())

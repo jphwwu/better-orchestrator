@@ -97,6 +97,15 @@ func (s *Service) describeWorker(w Worker, readDirectories []string) worker.Desc
 	}
 	if w.Worktree != nil {
 		descriptor.BaseCommit = w.Worktree.BaseCommit
+		if !w.Worktree.Restored {
+			descriptor.MergeBase = w.Worktree.MergeBaseRef
+			if descriptor.MergeBase == "" && strings.HasPrefix(w.Worktree.BaseRef, "refs/") {
+				descriptor.MergeBase = w.Worktree.BaseRef
+			}
+			if descriptor.MergeBase == "" {
+				descriptor.MergeBase = w.Worktree.BaseCommit
+			}
+		}
 		descriptor.CommonGitDir = w.Worktree.CommonDir
 		descriptor.GitDir = w.Worktree.GitDir
 		descriptor.Branch = w.Worktree.Branch

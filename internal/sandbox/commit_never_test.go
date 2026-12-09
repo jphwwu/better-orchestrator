@@ -138,9 +138,8 @@ func TestClassifyStillCommitsWhenCommitIsAuto(t *testing.T) {
 	}
 }
 
-// Only git add and git commit reach the shared Git data through the broker;
-// every other command that creates a commit finds no way in: the classifier
-// never routes it to the broker and the broker never runs it.
+// A worker without an authorized merge base cannot route other commands
+// that create commits or refs through the broker.
 func TestNoOtherGitSubcommandCommitsThroughTheBroker(t *testing.T) {
 	scope, checkout := testScope(t)
 	for _, command := range []string{
@@ -167,7 +166,7 @@ func TestNoOtherGitSubcommandCommitsThroughTheBroker(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if _, ok := brokerSteps(segments, checkout); ok {
+		if _, ok := brokerSteps(segments, scope); ok {
 			t.Errorf("brokerSteps accepted %q", command)
 		}
 	}
@@ -209,7 +208,7 @@ func TestDeclinedGitNamesTheSubcommand(t *testing.T) {
 		"git commit -m change -- file":      "`git commit`",
 		"git -C ../other add file":          "`git add`",
 		"git add file && go test ./...":     "`git add`",
-		"git switch other && git commit -m": "`git commit`",
+		"git switch other && git commit -m": "`git switch`",
 	} {
 		message := DeclinedGit(command)
 		if !strings.Contains(message, want) || !strings.Contains(message, CommitGuidance) {

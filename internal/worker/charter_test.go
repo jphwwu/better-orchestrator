@@ -6,7 +6,7 @@ import (
 )
 
 func TestWritingWorkerCharterIdentifiesItsCheckoutAndPreservesBranchRules(t *testing.T) {
-	worker := Descriptor{Role: Writing, Repository: "/source", Branch: "better-orchestrator/worker_abc"}
+	worker := Descriptor{Role: Writing, Repository: "/source", Branch: "better-orchestrator/worker_abc", MergeBase: "refs/heads/topic"}
 	text := worker.Charter("/worktree")
 
 	for _, want := range []string{
@@ -18,7 +18,9 @@ func TestWritingWorkerCharterIdentifiesItsCheckoutAndPreservesBranchRules(t *tes
 		"You do not need to run any Better Orchestrator command to report your results.",
 		"Never create, rename or switch to another branch",
 		"AGENTS.md",
-		"never merge or rebase branches",
+		"git commit -F <file in $TMPDIR>",
+		"only when your task asks",
+		"refs/heads/topic",
 		"never push to a remote",
 		"never remove the worktree or runtime files",
 	} {

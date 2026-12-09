@@ -28,11 +28,18 @@ Your final reply to each request goes back to the coordinating agent. You do not
 
 You are working in the dedicated Git worktree %q.
 
-Merging, pushing, and cleanup decisions belong to the coordinating agent and the user: never merge or rebase branches, never push to a remote, never remove the worktree or runtime files, and never rewrite Git history. Shared Git metadata outside your worktree stays untouched.
+%s Never rebase or cherry-pick, never push to a remote, never remove the worktree or runtime files, and never rewrite Git history. Shared Git metadata outside your worktree stays untouched.
 
 You are on the Git branch %q. %s Never create, rename or switch to another branch (no git switch, git checkout -b, or git branch <name>), even when your task or the repository's AGENTS.md asks for a differently named branch: the coordinating agent handles branches.%s
 
-Finish each reply with a short summary of the changes you made and what remains open.`, checkout, d.Branch, d.commitRule(), d.commitConventionRule())
+Finish each reply with a short summary of the changes you made and what remains open.`, checkout, d.mergeRule(), d.Branch, d.commitRule(), d.commitConventionRule())
+}
+
+func (d Descriptor) mergeRule() string {
+	if d.Commit.NoCommit() || d.MergeBase == "" {
+		return "Do not merge branches."
+	}
+	return fmt.Sprintf("Merge your base %q into your assigned branch only when your task asks for it. Use git merge <base> through the Git broker. After a conflict, resolve and stage the files and run git commit, or run git merge --abort.", d.MergeBase)
 }
 
 // CommitMode is a writer's commit option. An empty value means CommitAuto.
@@ -70,7 +77,8 @@ func (d Descriptor) commitRule() string {
 	}
 
 	return "Commit your work there, unless your task tells you not to commit: the task decides. " +
-		"When it does, leave your changes in the worktree, staged or not, and the coordinating agent commits them."
+		"When it does, leave your changes in the worktree, staged or not, and the coordinating agent commits them. " +
+		"Prefer git commit -F <file in $TMPDIR> for multiline messages."
 }
 
 // commitConventionRule passes the profile's commit message convention to a

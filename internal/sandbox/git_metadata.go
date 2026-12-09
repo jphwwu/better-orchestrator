@@ -12,9 +12,17 @@ import (
 	"syscall"
 )
 
+// GitWritePolicy records worker-specific inputs permitted by the Git broker.
+type GitWritePolicy struct {
+	MergeBase        string     // the selected ref, the recorded source branch, or a pinned commit
+	MessageTempAlias string     // optional service-owned TMPDIR link (Codex)
+	MessageTemp      PrivateDir // the private temporary directory of worker shell commands
+}
+
 // GitMetadata locates the shared Git data a worker's own-branch commits
 // write. All paths are absolute with symbolic links resolved.
 type GitMetadata struct {
+	GitWritePolicy
 	// CommonDir is the repository's shared Git directory.
 	CommonDir string
 	// GitDir is the worktree's private directory, CommonDir/worktrees/<name>.
@@ -111,7 +119,7 @@ func (m GitMetadata) Rules() (string, error) {
 
 	literal := func(path string) string { return "(literal " + strconv.Quote(path) + ")" }
 	var files []string
-	for _, name := range []string{"index.lock", "index.lock.lock", "HEAD.lock", "AUTO_MERGE.lock", "COMMIT_EDITMSG", filepath.Join("logs", "HEAD")} {
+	for _, name := range []string{"index.lock", "index.lock.lock", "HEAD.lock", "COMMIT_EDITMSG", filepath.Join("logs", "HEAD")} {
 		files = append(files, literal(filepath.Join(m.GitDir, name)))
 	}
 	refs := filepath.Join(m.CommonDir, "refs", "heads")
@@ -128,18 +136,36 @@ func (m GitMetadata) Rules() (string, error) {
 		}
 	}
 
-	hexDigit := "[0-9a-f]"
-	objectName := strings.Repeat(hexDigit, 38) + "(" + strings.Repeat(hexDigit, 24) + ")?"
-	objects := regexPath(filepath.Join(m.CommonDir, "objects")) + "/[0-9a-f][0-9a-f]"
 	var refDirs string
 	if len(dirs) > 0 {
 		refDirs = "(allow file-write-create (require-all (vnode-type DIRECTORY) (require-any " + strings.Join(dirs, " ") + ")))\n"
 	}
 	return "(allow file-write* (require-all (vnode-type REGULAR-FILE) (require-any " + strings.Join(files, " ") + ")))\n" +
 		refDirs +
-		`(allow file-write-create (require-all (vnode-type DIRECTORY) (regex #"^` + objects + `$")))` + "\n" +
+		m.objectRules(), nil
+}
+
+func (m GitMetadata) worktreeFileRule(operation, name string) string {
+	return "(allow " + operation + " (require-all (vnode-type REGULAR-FILE) (literal " + strconv.Quote(filepath.Join(m.GitDir, name)) + ")))\n"
+}
+
+// Git unlinks these files when completing or aborting a merge. Its ref
+// transaction acquires a lock while deleting AUTO_MERGE.
+func (m GitMetadata) mergeCleanupRules() string {
+	rules := m.worktreeFileRule("file-write*", "AUTO_MERGE.lock")
+	for _, name := range []string{"AUTO_MERGE", "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG"} {
+		rules += m.worktreeFileRule("file-write-unlink", name)
+	}
+	return rules
+}
+
+func (m GitMetadata) objectRules() string {
+	hexDigit := "[0-9a-f]"
+	objectName := strings.Repeat(hexDigit, 38) + "(" + strings.Repeat(hexDigit, 24) + ")?"
+	objects := regexPath(filepath.Join(m.CommonDir, "objects")) + "/[0-9a-f][0-9a-f]"
+	return `(allow file-write-create (require-all (vnode-type DIRECTORY) (regex #"^` + objects + `$")))` + "\n" +
 		`(allow file-write-create (require-all (vnode-type REGULAR-FILE) (regex #"^` + objects + "/" + objectName + `$")))` + "\n" +
-		`(allow file-write* (require-all (vnode-type REGULAR-FILE) (regex #"^` + objects + `/tmp_obj_[A-Za-z0-9]+$")))` + "\n", nil
+		`(allow file-write* (require-all (vnode-type REGULAR-FILE) (regex #"^` + objects + `/tmp_obj_[A-Za-z0-9]+$")))` + "\n"
 }
 
 // WorkerGitRules protects the worktree root and its Git pointer, including
@@ -166,6 +192,35 @@ func WorkerGitRules(checkout, private, common string) (string, error) {
 			return "", errors.New("the shared Git directory path cannot be expressed in the sandbox rules")
 		}
 		rules += "(deny file-write* file-link (subpath " + strconv.Quote(resolved) + "))\n"
+	}
+	return rules, nil
+}
+
+// Limit Git's checkout edits to the same files a writer may edit. Keep the
+// root, the worktree pointer and nested Git metadata protected.
+func (m GitMetadata) checkoutWriteRules(checkout string, kind brokerStepKind) (string, error) {
+	if !safePath.MatchString(checkout) {
+		return "", errors.New("invalid worktree path")
+	}
+	rules := "(allow file-write* (subpath " + strconv.Quote(checkout) + "))\n" +
+		"(deny file-write-unlink (literal " + strconv.Quote(checkout) + "))\n" +
+		"(deny file-write* (regex #\"^" + regexPath(checkout) + "/(.+/)?[.][gG][iI][tT](/|$)\"))\n"
+	// Abort uses Git's reset machinery and its own-branch locks. Moving
+	// paths and merging file contents need no branch or reflog writes.
+	if kind == abortMerge {
+		return rules + m.mergeCleanupRules() + m.worktreeFileRule("file-write*", "ORIG_HEAD.lock") + m.worktreeFileRule("file-write*", "ORIG_HEAD"), nil
+	}
+	rules += "(deny file-write* (subpath " + strconv.Quote(m.CommonDir) + "))\n"
+	names := []string{"index.lock", "index.lock.lock"}
+	if kind == mergeBase {
+		rules += m.objectRules()
+		names = append(names, "AUTO_MERGE", "AUTO_MERGE.lock")
+	} else {
+		rules += "(deny file-link)\n"
+	}
+	for _, name := range names {
+		rules += "(allow file-write* (require-all (vnode-type REGULAR-FILE) (literal " +
+			strconv.Quote(filepath.Join(m.GitDir, name)) + ")))\n"
 	}
 	return rules, nil
 }

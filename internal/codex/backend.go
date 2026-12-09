@@ -111,6 +111,7 @@ func (b *Backend) openSession(req worker.Request, settings, replacement ModelSet
 		if verified, err := sandbox.WorktreeMetadata(req.Checkout, d.CommonGitDir, d.GitDir, d.Branch); err == nil {
 			git = verified
 		}
+		git.MergeBase = d.MergeBase
 		git.NoCommit = d.Commit.NoCommit()
 	}
 

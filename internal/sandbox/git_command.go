@@ -43,7 +43,7 @@ func (c *classifier) git(executable string, args []string) Verdict {
 
 	subcommand, args := args[0], args[1:]
 	switch {
-	case subcommand == "add" || subcommand == "commit":
+	case slices.Contains([]string{"add", "commit", "mv", "rm", "merge"}, subcommand):
 		if c.scope.Commits {
 			return Commit // Classify validates the complete broker command below.
 		}
@@ -69,14 +69,50 @@ func (c *classifier) git(executable string, args []string) Verdict {
 // invokesGitWrite recognizes a literal Git subcommand even when a global
 // option selects another checkout. It is used only to decline execution.
 func invokesGitWrite(words []string) bool {
-	subcommand := gitSubcommand(words)
-	return subcommand == "add" || subcommand == "commit"
+	cmd := gitCommand(words)
+	if len(cmd) == 0 {
+		return false
+	}
+	args := cmd[1:]
+	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
+		return false
+	}
+
+	var action string
+	if len(args) > 0 {
+		action = args[0]
+	}
+	switch cmd[0] {
+	case "add", "commit", "mv", "rm", "merge", "rebase", "cherry-pick",
+		"checkout", "switch", "restore", "reset", "revert", "am", "apply", "clean",
+		"update-ref", "update-index", "read-tree", "write-tree", "commit-tree",
+		"gc", "prune", "repack", "pull", "fetch", "push":
+		return true
+	case "stash":
+		return action != "list" && action != "show"
+	case "worktree":
+		return action != "" && action != "list"
+	case "submodule":
+		return slices.Contains([]string{"add", "init", "deinit", "update", "set-branch", "set-url", "sync", "absorbgitdirs", "foreach"}, firstGitOperand(args))
+	case "remote":
+		return slices.Contains([]string{"add", "remove", "rm", "rename", "set-head", "set-branches", "set-url", "prune", "update"}, firstGitOperand(args))
+	case "reflog":
+		return slices.Contains([]string{"delete", "drop", "expire", "write"}, firstGitOperand(args))
+	case "notes":
+		return slices.Contains([]string{"add", "append", "copy", "edit", "merge", "prune", "remove"}, firstGitOperand(args))
+	case "symbolic-ref":
+		return symbolicRefWrites(args)
+	case "branch", "tag":
+		return refCommandWrites(cmd[0], args)
+	case "config":
+		return configWrites(args)
+	}
+	return false
 }
 
-// gitSubcommand returns the subcommand of a literal git invocation, or "" when
-// words is no git invocation or names none. It skips env wrappers and global
-// options with their values.
-func gitSubcommand(words []string) string {
+// gitCommand returns the literal subcommand and its arguments, skipping env
+// wrappers and global options with their values.
+func gitCommand(words []string) []string {
 	for len(words) > 0 {
 		word := words[0]
 		if word != "command" && word != "env" && !strings.Contains(word, "=") {
@@ -85,23 +121,117 @@ func gitSubcommand(words []string) string {
 		words = words[1:]
 	}
 	if len(words) == 0 || filepath.Base(words[0]) != "git" {
-		return ""
+		return nil
 	}
 
 	for args := words[1:]; len(args) > 0; args = args[1:] {
 		switch args[0] {
 		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--exec-path":
 			if len(args) < 2 {
-				return ""
+				return nil
 			}
 			args = args[1:]
 		default:
 			if !strings.HasPrefix(args[0], "-") {
-				return args[0]
+				return args
 			}
 		}
 	}
+	return nil
+}
+
+func gitSubcommand(words []string) string {
+	if cmd := gitCommand(words); len(cmd) > 0 {
+		return cmd[0]
+	}
 	return ""
+}
+
+func firstGitOperand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--ref" {
+			i++
+			continue
+		}
+		if !strings.HasPrefix(args[i], "-") {
+			return args[i]
+		}
+	}
+	return ""
+}
+
+func symbolicRefWrites(args []string) bool {
+	operands := 0
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-d", "--delete":
+			return true
+		case "-m":
+			i++
+		default:
+			if !strings.HasPrefix(args[i], "-") {
+				operands++
+			}
+		}
+	}
+	return operands > 1
+}
+
+// Both commands create a ref from a positional name unless a listing mode
+// consumes it as a pattern or filter.
+func refCommandWrites(command string, args []string) bool {
+	var named, listing bool
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, _, attached := strings.Cut(arg, "=")
+		switch name {
+		case "--":
+			return !listing && (named || len(args) > i+1)
+		case "-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--show-current", "--verify":
+			listing = true
+		case "-v":
+			listing = listing || command == "tag"
+		case "--sort", "--format":
+			if !attached {
+				i++
+			}
+		case "-d", "-D", "--delete", "-m", "--message", "-F", "--file", "--edit-description", "--unset-upstream", "--set-upstream-to":
+			return true
+		default:
+			if strings.HasPrefix(arg, "-u") {
+				return true
+			}
+			if !strings.HasPrefix(arg, "-") {
+				named = true
+			}
+		}
+	}
+	return named && !listing
+}
+
+// Git config has explicit verbs, legacy action flags, and a shorthand where
+// a key alone reads and a key followed by a value writes.
+func configWrites(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		name, _, attached := strings.Cut(args[i], "=")
+		switch name {
+		case "list", "get", "--list", "-l", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool":
+			return false
+		case "set", "unset", "rename-section", "remove-section", "edit", "--unset", "--unset-all", "--replace-all", "--add", "--rename-section", "--remove-section", "--edit", "-e":
+			return true
+		case "-f", "--file", "--blob", "--type", "-t", "--default", "--comment", "--value":
+			if !attached {
+				i++
+			}
+		case "--":
+			return len(args[i+1:]) >= 2
+		default:
+			if !strings.HasPrefix(args[i], "-") {
+				return len(args[i:]) >= 2
+			}
+		}
+	}
+	return false
 }
 
 // refusesCommit reports whether any command of the line runs git commit,
@@ -193,8 +323,12 @@ type brokerStepKind int
 
 const (
 	stagePaths brokerStepKind = iota + 1
+	stageWorktreePaths
 	commitIndex
 	stageTrackedAndCommit
+	mergeBase
+	abortMerge
+	finishMerge
 )
 
 // A brokerStep holds validated Git argv and an optional worktree file
@@ -206,8 +340,8 @@ type brokerStep struct {
 	next        string
 }
 
-func brokerSteps(segments []segment, checkout string) ([]brokerStep, bool) {
-	c := classifier{scope: Scope{Checkout: checkout}, dirs: []string{checkout}}
+func brokerSteps(segments []segment, scope Scope) ([]brokerStep, bool) {
+	c := classifier{scope: scope, dirs: []string{scope.Checkout}}
 	var steps []brokerStep
 	for _, part := range segments {
 		if part.redirected || (part.next != "&&" && part.next != ";" && part.next != "") ||
@@ -223,7 +357,29 @@ func brokerSteps(segments []segment, checkout string) ([]brokerStep, bool) {
 				return nil, false
 			}
 			step = brokerStep{kind: stagePaths, args: args}
+		case "mv", "rm":
+			argv, ok := c.worktreePathArgs(args)
+			if !ok {
+				return nil, false
+			}
+			step = brokerStep{kind: stageWorktreePaths, args: argv}
+		case "merge":
+			if scope.NoCommit || scope.MergeBase == "" || len(args) != 2 {
+				return nil, false
+			}
+			switch {
+			case args[1] == "--abort":
+				step.kind = abortMerge
+			case acceptsMergeBase(scope.MergeBase, args[1]):
+				step.kind = mergeBase
+			default:
+				return nil, false
+			}
 		case "commit":
+			if scope.MergeBase != "" && (len(args) == 1 || slices.Equal(args, []string{"commit", "--no-edit"})) {
+				step = brokerStep{kind: finishMerge}
+				break
+			}
 			commit, ok := c.gitCommit(args[1:])
 			if !ok {
 				return nil, false
@@ -243,10 +399,10 @@ func brokerSteps(segments []segment, checkout string) ([]brokerStep, bool) {
 // refusedStep names the first command of a line that keeps the broker from
 // running it, such as "`git commit`" or "`touch`". The broker validates the
 // whole line before it runs any step, so a refused line stages nothing.
-func refusedStep(segments []segment, checkout string) string {
+func refusedStep(segments []segment, scope Scope) string {
 	for _, part := range segments {
 		single := []segment{{words: part.words, redirected: part.redirected}}
-		_, supported := brokerSteps(single, checkout)
+		_, supported := brokerSteps(single, scope)
 		if supported && (part.next == "&&" || part.next == ";" || part.next == "") {
 			continue
 		}
@@ -269,6 +425,34 @@ func stepName(words []string) string {
 
 func (c *classifier) gitPath(path string) bool {
 	return path != "" && !strings.HasPrefix(path, ":") && c.inside(path)
+}
+
+func (c *classifier) worktreePathArgs(args []string) ([]string, bool) {
+	command := args[0]
+	argv := []string{command}
+	paths := args[1:]
+	for command == "rm" && len(paths) > 0 {
+		flags, short := strings.CutPrefix(paths[0], "-")
+		if paths[0] != "--cached" && !(short && flags != "" && strings.Trim(flags, "fqr") == "") {
+			break
+		}
+		argv = append(argv, paths[0])
+		paths = paths[1:]
+	}
+
+	explicit := len(paths) > 0 && paths[0] == "--"
+	if explicit {
+		paths = paths[1:]
+	}
+	if len(paths) == 0 || (command == "mv" && len(paths) < 2) {
+		return nil, false
+	}
+	for _, path := range paths {
+		if (!explicit && strings.HasPrefix(path, "-")) || !c.gitPath(path) {
+			return nil, false
+		}
+	}
+	return append(append(argv, "--"), paths...), true
 }
 
 func (c *classifier) gitAdd(args []string) bool {
@@ -353,10 +537,11 @@ func (c *classifier) gitCommit(args []string) (brokerStep, bool) {
 			case "--message":
 				message = true
 			case "--file":
-				if messageFile != "" || strings.HasPrefix(value, "-") || !c.gitPath(value) {
+				path, allowed := c.messagePath(value)
+				if messageFile != "" || !allowed {
 					return brokerStep{}, false
 				}
-				messageFile, message = value, true
+				messageFile, message = path, true
 				if attached {
 					arg = "--file=-"
 				} else {

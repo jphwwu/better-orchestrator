@@ -337,7 +337,7 @@ func TestRuntimeShellRecognizesGitWritesOnlyForDenial(t *testing.T) {
 			t.Errorf("Codex verdict for %q = %v, want ask", command, got)
 		}
 	}
-	for _, command := range []string{"git push origin HEAD", "make 'git add file'", "git log -- commit"} {
+	for _, command := range []string{"make 'git add file'", "git log -- commit"} {
 		if got := ClassifyRuntimeShell(command, checkout, nil, true); got != Ask {
 			t.Errorf("runtime verdict for %q = %v, want ask", command, got)
 		}

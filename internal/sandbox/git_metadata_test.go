@@ -524,3 +524,137 @@ func TestBrokerGitCannotLeaveAPackedRefsLock(t *testing.T) {
 		t.Fatalf("existing shared lock = %q, %v", data, err)
 	}
 }
+
+func TestBrokerCommitsRenameRemovalAndLiteralMessage(t *testing.T) {
+	tree := newTestWorktree(t)
+	writeTestFile(t, filepath.Join(tree.checkout, "b.txt"), "remove me")
+	runGit(t, tree.checkout, "add", "b.txt")
+	runGit(t, tree.checkout, "commit", "-qm", "Prepare removal")
+
+	for _, command := range []string{"git mv a.txt renamed.txt", "git rm b.txt", "git commit -F - <<'END'\nMove and remove\n\nKeep $(date) literal.\nEND"} {
+		result, err := RunGit(t.Context(), command, tree.checkout, tree.metadata)
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("%q: %+v, %v", command, result, err)
+		}
+	}
+	if got := runGit(t, tree.checkout, "diff", "-M", "--name-status", "HEAD^", "HEAD"); !strings.Contains(got, "R100\ta.txt\trenamed.txt") || !strings.Contains(got, "D\tb.txt") {
+		t.Errorf("committed changes = %q", got)
+	}
+	if got := runGit(t, tree.checkout, "log", "-1", "--format=%B"); got != "Move and remove\n\nKeep $(date) literal." {
+		t.Errorf("commit message = %q", got)
+	}
+}
+
+// Exercise file operations independently of installing the Seatbelt profile.
+func TestWorkerGitFileTransactions(t *testing.T) {
+	tree := newTestWorktree(t)
+	writeTestFile(t, filepath.Join(tree.checkout, "hooks", "pre-commit"), "#!/bin/sh\nexit 1\n")
+	runGit(t, tree.repository, "config", "core.hooksPath", "hooks")
+
+	for _, command := range []string{
+		"git mv a.txt renamed.txt",
+		"git commit -m \"$(cat <<'END'\nRename file\n\nKeep $(date) literal.\nEND\n)\"",
+	} {
+		result, err := fixtureGitTransaction(t, tree, command)
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("%s: %+v, %v", command, result, err)
+		}
+	}
+	if got := runGit(t, tree.checkout, "log", "-1", "--format=%B"); got != "Rename file\n\nKeep $(date) literal." {
+		t.Errorf("message = %q", got)
+	}
+	if got := runGit(t, tree.checkout, "diff", "-M", "--name-status", "HEAD^", "HEAD"); got != "R100\ta.txt\trenamed.txt" {
+		t.Errorf("rename = %q", got)
+	}
+	for _, command := range []string{"git rm renamed.txt", "git commit -F - <<'END'\nRemove file\nEND"} {
+		result, err := fixtureGitTransaction(t, tree, command)
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("%s: %+v, %v", command, result, err)
+		}
+	}
+	if got := runGit(t, tree.checkout, "ls-tree", "--name-only", "HEAD"); got != "" {
+		t.Errorf("remaining paths = %q", got)
+	}
+}
+
+func TestBrokerUsesOnlyThePinnedPrivateMessageDirectory(t *testing.T) {
+	tree := newTestWorktree(t)
+	temp, err := NewPrivateDir(filepath.Join(tree.private, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.metadata.MessageTemp = temp
+	writeTestFile(t, filepath.Join(temp.Path(), "message"), "From private file")
+	writeTestFile(t, filepath.Join(tree.checkout, "a.txt"), "modified")
+	result, err := RunGit(t.Context(), "git commit -aF \"$TMPDIR/message\"", tree.checkout, tree.metadata)
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("commit: %+v, %v", result, err)
+	}
+	if got := runGit(t, tree.checkout, "log", "-1", "--format=%s"); got != "From private file" {
+		t.Errorf("message = %q", got)
+	}
+}
+
+func TestBrokerReadsTemporaryMessageThroughRecordedShellPath(t *testing.T) {
+	tree := newTestWorktree(t)
+	temp, err := NewPrivateDir(filepath.Join(tree.private, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(tree.private, "current")
+	if err := os.Symlink(temp.Path(), alias); err != nil {
+		t.Fatal(err)
+	}
+	tree.metadata.MessageTemp, tree.metadata.MessageTempAlias = temp, alias
+	message := filepath.Join(alias, "message")
+	writeTestFile(t, message, "Private message")
+	writeTestFile(t, filepath.Join(tree.checkout, "a.txt"), "changed")
+	result, err := fixtureGitTransaction(t, tree, "git commit -aF '"+message+"'")
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("temporary message: %+v, %v", result, err)
+	}
+
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(tree.repository, alias); err != nil {
+		t.Fatal(err)
+	}
+	result, err = fixtureGitTransaction(t, tree, "git commit -F '"+message+"'")
+	if err == nil {
+		t.Fatalf("accepted redirected temporary directory: %+v", result)
+	}
+}
+
+func TestMergeRecordPermissionsUnderSeatbelt(t *testing.T) {
+	tree := newTestWorktree(t)
+	base, err := tree.metadata.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	abort, err := tree.metadata.checkoutWriteRules(tree.checkout, abortMerge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, policy := range []struct {
+		name, extra   string
+		cleanup, orig bool
+	}{
+		{"default", "", false, false}, {"commit", tree.metadata.mergeCleanupRules(), true, false}, {"abort", abort, true, true},
+	} {
+		t.Run(policy.name, func(t *testing.T) {
+			profile := "(version 1)\n(allow default)\n(deny file-write*)\n" + base + policy.extra
+			for _, name := range []string{"MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "AUTO_MERGE", "ORIG_HEAD"} {
+				path := filepath.Join(tree.metadata.GitDir, name)
+				writeTestFile(t, path, "fixture")
+				write := exec.Command(sandboxExecutable, "-p", profile, "/bin/sh", "-c", `printf changed > "$1"`, "fixture", path).Run()
+				remove := exec.Command(sandboxExecutable, "-p", profile, "/bin/rm", path).Run()
+				wantWrite := policy.orig && name == "ORIG_HEAD"
+				wantUnlink := policy.cleanup && name != "ORIG_HEAD" || wantWrite
+				if (write == nil) != wantWrite || (remove == nil) != wantUnlink {
+					t.Errorf("%s: write %v, unlink %v", name, write, remove)
+				}
+			}
+		})
+	}
+}

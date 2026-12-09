@@ -15,10 +15,12 @@ const worktreeOwnerFile = "better-orchestrator-owner"
 
 // Worktree records the checkout and Git registration created for a writing worker.
 type Worktree struct {
-	Path       string `json:"path"`
-	Branch     string `json:"branch"`
-	BaseRef    string `json:"base_ref,omitempty"`
-	BaseCommit string `json:"base_commit"`
+	Path   string `json:"path"`
+	Branch string `json:"branch"`
+	// MergeBaseRef is set only for an explicitly selected, named --base.
+	MergeBaseRef string `json:"merge_base_ref,omitempty"`
+	BaseRef      string `json:"base_ref,omitempty"`
+	BaseCommit   string `json:"base_commit"`
 	// Restored marks a checkout rebuilt after a crash before it was
 	// recorded. Its BaseCommit was derived from the branch tip, not recorded
 	// when the worktree was created.
@@ -130,7 +132,7 @@ func (s *Service) createWorktree(ctx context.Context, repository, workerID strin
 		return nil, fmt.Errorf("worktree directory %s must be a directory with permissions 0700", root)
 	}
 	path, branch := workerCheckoutPath(root, workerID), workerBranch(workerID)
-	tree := &Worktree{Path: path, Branch: branch, BaseRef: baseRef, BaseCommit: base, CommonDir: commonDir}
+	tree := &Worktree{Path: path, Branch: branch, MergeBaseRef: chosen.Ref, BaseRef: baseRef, BaseCommit: base, CommonDir: commonDir}
 	if _, err := os.Lstat(tree.Path); !errors.Is(err, os.ErrNotExist) {
 		if err == nil {
 			err = fmt.Errorf("%s already exists", tree.Path)

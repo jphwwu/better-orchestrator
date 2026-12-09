@@ -54,6 +54,7 @@ func workerPolicy(d worker.Descriptor, checkout string) WorkerPolicy {
 		}
 		// The one place of the no-commit flag: the scope of shell commands
 		// reads it from the metadata, and it holds without verified metadata.
+		policy.Git.MergeBase = d.MergeBase
 		policy.Git.NoCommit = d.Commit.NoCommit()
 	}
 
