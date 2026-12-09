@@ -32,10 +32,11 @@ type CoordinatorRequest struct {
 	// recorded before the service kept it. The owner ID stays out.
 	CanceledBy *CancelSource `json:"canceled_by,omitempty"`
 
-	StepSummary StepSummary `json:"step_summary"`
-	ToolGroups  []ToolGroup `json:"tool_groups,omitempty"`
-	Approvals   []Approval  `json:"approvals,omitempty"`
-	Questions   []Question  `json:"questions,omitempty"`
+	StepSummary    StepSummary `json:"step_summary"`
+	ToolGroups     []ToolGroup `json:"tool_groups,omitempty"`
+	Approvals      []Approval  `json:"approvals,omitempty"`
+	Questions      []Question  `json:"questions,omitempty"`
+	AwaitingAnswer bool        `json:"awaiting_answer,omitempty"`
 
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
 	Reviewer         ReviewerOptions `json:"reviewer,omitzero"`
@@ -93,7 +94,8 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		CanceledBy:           r.cancelSource(),
 		StepSummary:          r.stepSummary(),
 		Approvals:            r.Approvals,
-		Questions:            r.Questions,
+		Questions:            slices.Clone(r.Questions),
+		AwaitingAnswer:       s.AwaitingAnswer,
 		FinishedRevision:     r.FinishedRevision,
 		Reviewer:             r.Reviewer,
 		Review:               r.Review,
@@ -101,6 +103,9 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		ReviewHistory:        make([]any, 0, len(r.ReviewHistory)),
 		Correction:           r.Correction,
 		CorrectionRootID:     r.CorrectionRootID,
+	}
+	for i, question := range result.Questions {
+		result.Questions[i] = question.coordinatorView()
 	}
 	if result.CanceledBy != nil {
 		result.CanceledBy.OwnerID = ""
@@ -199,7 +204,10 @@ func (r *CoordinatorRequest) limitDetails() {
 	}
 
 	r.DetailsOmitted = true
-	r.Approvals, r.Questions = nil, nil
+	r.Approvals = nil
+	r.Questions = slices.DeleteFunc(slices.Clone(r.Questions), func(question Question) bool {
+		return question.State != "pending"
+	})
 	if r.Correction != nil {
 		r.Correction = r.Correction.snapshot()
 		for i := range r.Correction.Rounds {
@@ -220,6 +228,49 @@ func (r *CoordinatorRequest) limitDetails() {
 		})
 		r.ReviewHistory = history[first:]
 	}
+
+	if r.metadataSize() >= metadataBudget {
+		r.limitQuestionText(metadataBudget)
+	}
+}
+
+// Pending prompts take priority over other details. Limit unusually large
+// question text while keeping the IDs and choices needed to answer.
+func (r *CoordinatorRequest) limitQuestionText(budget int) {
+	onlyQuestions := CoordinatorRequest{Questions: r.Questions}
+	if onlyQuestions.metadataSize() < budget {
+		return
+	}
+
+	for i := range r.Questions {
+		r.Questions[i].Prompts = slices.Clone(r.Questions[i].Prompts)
+	}
+
+	var fields []*string
+	var originals []string
+	for i := range r.Questions {
+		for j := range r.Questions[i].Prompts {
+			prompt := &r.Questions[i].Prompts[j]
+			fields = append(fields, &prompt.Question)
+			originals = append(originals, prompt.Question)
+		}
+	}
+
+	apply := func(limit int) {
+		for i, field := range fields {
+			*field = originals[i]
+			if excerpt, _ := diagnosticExcerpt(originals[i], limit); excerpt != "" {
+				*field = excerpt
+			} else if originals[i] != "" {
+				*field = "[question text omitted]"
+			}
+		}
+	}
+	limit := sort.Search(budget, func(limit int) bool {
+		apply(limit)
+		return r.metadataSize() >= budget
+	})
+	apply(max(0, limit-1))
 }
 
 func (r *CoordinatorRequest) shortenDiagnostics(budget int) {

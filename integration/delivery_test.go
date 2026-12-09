@@ -100,6 +100,10 @@ func TestDeliveryWakesOnlyOneWaitForEachFinishedRequest(t *testing.T) {
 		return len(status.Questions) == 1 && status.Questions[0].State == "pending"
 	})
 
+	if event := cliJSON[core.CoordinatorRequest](owner, "wait", question.RequestID); !event.AwaitingAnswer {
+		t.Fatalf("first wait did not return the question: %+v", event)
+	}
+
 	first, second := startDeliveryWait(owner), startDeliveryWait(owner)
 	requireDeliveryWaitBlocked(t, first)
 	requireDeliveryWaitBlocked(t, second)

@@ -397,7 +397,13 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		writeRequest(w, result.CoordinatorResult(includeToolGroups(r)), err)
 	})
 	mux.HandleFunc("GET /wait/{requestID}", func(w http.ResponseWriter, r *http.Request) {
-		result, err := service.WaitStatus(r.Context(), r.PathValue("requestID"), actor == coordinator)
+		var result core.RequestStatus
+		var err error
+		if actor == coordinator && r.URL.Query().Get("question_events") == "true" {
+			result, err = service.WaitCoordinatorStatus(r.Context(), r.PathValue("requestID"), requestWorkerOwner(r).OwnerID, false)
+		} else {
+			result, err = service.WaitStatus(r.Context(), r.PathValue("requestID"), actor == coordinator)
+		}
 		if r.URL.Query().Get("reply_only") == "true" {
 			diagnostic, _, _ := strings.Cut(result.Error, "\n")
 			coordinator := result.CoordinatorResult(false)
@@ -410,7 +416,11 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	})
 	if actor == coordinator {
 		mux.HandleFunc("POST /deliveries/wait", func(w http.ResponseWriter, r *http.Request) {
-			statuses, err := service.WaitAnyStatus(r.Context(), r.Header.Get(workerOwnerHeader))
+			wait := service.WaitAnyStatus
+			if r.URL.Query().Get("question_events") == "true" {
+				wait = service.WaitAnyCoordinatorStatus
+			}
+			statuses, err := wait(r.Context(), r.Header.Get(workerOwnerHeader))
 			results := make([]core.CoordinatorRequest, 0, len(statuses))
 			for _, status := range statuses {
 				results = append(results, status.CoordinatorResult(includeToolGroups(r)))

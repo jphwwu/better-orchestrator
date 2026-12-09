@@ -285,10 +285,23 @@ Model settings
 		guide:  coordinatingHelp,
 		review: true,
 	},
+	"answer": {
+		summary: "Answer a pending worker question.",
+		usage:   []string{"answer REQUEST_ID [--question ID] --text TEXT", "answer REQUEST_ID [--question ID] --answer PROMPT_ID=VALUE [...]"},
+		description: `Answer a question on a worker of your conversation or an unowned worker.
+Use status to find prompt IDs and choices. Secret questions stay in the TUI.`,
+		options: `  --question ID             Required when several questions are pending.
+  --text TEXT               Answer a question with exactly one prompt.
+  --answer PROMPT_ID=VALUE  Supply an option label, value or free text.
+                            Repeat for each prompt or multiple selection.`,
+		examples: []string{"answer REQUEST_ID --text 'Use SQLite.'"},
+		guide:    coordinatingHelp,
+	},
 	"wait": {
 		summary: "Wait for a request or any undelivered results.",
 		usage:   []string{"wait REQUEST_ID [--reply | --tool-groups] [--timeout SECONDS]", "wait --any [--tool-groups]"},
-		description: `Wait for a shared-service request to finish and print its result as JSON.
+		description: `Wait for a shared-service request to finish or ask a question. A JSON result
+with "awaiting_answer": true includes each new pending question once.
 The default JSON includes summaries of steps and prior review rounds.
 Reading a finished result counts as delivery for its owning conversation.
 With --timeout, a request that is still running when the time is up is not an
@@ -298,13 +311,13 @@ worker keeps running. Wait again later for the reply.`,
   --timeout SECONDS
                  Stop waiting after SECONDS (single request only). With --reply
                  the command fails instead, saying the request is still
-                 running. Off by default: wait until the request finishes.
+                 running. Off by default: wait for a result or question.
   --reply        Print the reply alone for one request. Fails if the request
                  did not complete successfully with a reply. Off by default.
   --tool-groups  Include full tool groups with output and complete review
                  history in the JSON result.
-  --any          Wait for any undelivered results owned by the current
-                 recognized conversation. Print all available results as
+  --any          Wait for any undelivered results or new questions from
+                 workers of the current recognized conversation. Print all available results as
                  one JSON object per line. By default, wait for a single ID.`,
 		examples: []string{"wait REQUEST_ID --timeout 60", "wait REQUEST_ID --reply", "wait --any"},
 		guide:    coordinatingHelp,
@@ -313,7 +326,7 @@ worker keeps running. Wait again later for the reply.`,
 		summary: "List this conversation's workers in the shared service.",
 		usage:   []string{"list [--all]"},
 		description: `List shared-service workers as JSON with their full worker IDs, states,
-settings and the label of the conversation that owns each. Use these IDs for
+settings, pending question summaries and the owning conversation label. Use these IDs for
 commands that address a worker.
 
   --all          List the workers of every conversation. By default, list

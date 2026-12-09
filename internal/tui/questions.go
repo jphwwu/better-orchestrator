@@ -50,20 +50,79 @@ func (m model) selectedQuestion() (attentionItem, bool) {
 }
 
 func (m *model) openQuestion(requestID, questionID string) {
-	question, pending := m.pendingQuestion(requestID, questionID)
-	if pending && len(question.Prompts) != 0 {
+	question, found := m.findQuestion(requestID, questionID)
+	if found && len(question.Prompts) != 0 {
 		m.question = &questionReview{question: question, requestID: requestID, answers: make(worker.QuestionAnswers)}
 	}
 }
 
-func (m model) pendingQuestion(requestID, questionID string) (core.Question, bool) {
+func (m model) findQuestion(requestID, questionID string) (core.Question, bool) {
 	for _, question := range m.data.Requests[requestID].Questions {
-		if question.ID == questionID && question.State == "pending" {
+		if question.ID == questionID {
 			return question, true
 		}
 	}
 
 	return core.Question{}, false
+}
+
+func (m *model) refreshQuestion() {
+	if m.question == nil {
+		return
+	}
+
+	review := m.question
+	question, found := m.findQuestion(review.requestID, review.question.ID)
+	if !found {
+		m.question = nil
+		return
+	}
+	if review.question.State == "pending" && question.State != "pending" {
+		m.question = &questionReview{question: question, requestID: review.requestID}
+	}
+}
+
+func questionOutcome(question core.Question) string {
+	switch {
+	case question.State == "answered":
+		return "answered by " + question.Answerer()
+	case question.State == "declined" && question.AnsweredBy != "":
+		return "declined by " + question.Answerer()
+	case question.EndReason != "":
+		return question.State + " · " + question.EndReason
+	default:
+		return question.State
+	}
+}
+
+func questionAnswerLines(question core.Question) []string {
+	var lines []string
+	for _, prompt := range question.Prompts {
+		if prompt.IsSecret {
+			continue
+		}
+
+		var values []string
+		for _, value := range question.Answers[prompt.ID] {
+			for _, option := range prompt.Options {
+				if option.Answer() == value {
+					value = option.Label
+					break
+				}
+			}
+			values = append(values, value)
+		}
+		if len(values) == 0 {
+			continue
+		}
+
+		line := strings.Join(values, ", ")
+		if prompt.Header != "" {
+			line = prompt.Header + ": " + line
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 func (q *questionReview) current() codex.QuestionPrompt {
@@ -150,6 +209,14 @@ func (q *questionReview) chosen() (worker.QuestionAnswer, bool) {
 
 func (m model) questionKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	q := m.question
+	if q.question.State != "pending" {
+		switch key.String() {
+		case "ctrl+c", "esc", "pgup", "pgdown", "ctrl+u", "ctrl+d":
+		default:
+			return m, nil
+		}
+	}
+
 	switch key.String() {
 	case "ctrl+c":
 		return m.trigger("quit")
@@ -206,9 +273,15 @@ func (m model) questionAction(action string) (tea.Model, tea.Cmd) {
 	case "pgdown":
 		m.scrollQuestion(m.reviewHeight())
 	case "answer-question":
+		if q.question.State != "pending" {
+			return m, nil
+		}
 		cmd := m.answerQuestion()
 		return m, cmd
 	case "decline-question":
+		if q.question.State != "pending" {
+			return m, nil
+		}
 		cmd := m.declineQuestion()
 		return m, cmd
 	}
@@ -270,9 +343,18 @@ type questionLine struct {
 
 func (m model) questionLines() []questionLine {
 	s, q := m.theme(), m.question
-	prompt := q.current()
 	width := m.reviewWidth()
 	var lines []questionLine
+	if q.question.State != "pending" {
+		for _, text := range append([]string{questionOutcome(q.question)}, questionAnswerLines(q.question)...) {
+			for _, line := range wrapStyled(clean(text), width, s.text) {
+				lines = append(lines, questionLine{text: line, option: -1})
+			}
+		}
+		return lines
+	}
+
+	prompt := q.current()
 	for _, line := range wrapStyled(clean(prompt.Question), width, s.bold) {
 		lines = append(lines, questionLine{text: line, option: -1})
 	}

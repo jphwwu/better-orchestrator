@@ -2,6 +2,7 @@ package mcptools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -17,7 +18,7 @@ type requestInput struct {
 
 type waitInput struct {
 	requestInput
-	TimeoutSeconds int `json:"timeout_seconds,omitempty" jsonschema:"Stop waiting after this many seconds and return the compact status of the still running request with wait_timed_out true. The worker keeps running and a later wait returns its reply. Without it the wait lasts until the request finishes."`
+	TimeoutSeconds int `json:"timeout_seconds,omitempty" jsonschema:"Stop waiting after this many seconds and return the compact status of the still running request with wait_timed_out true. The worker keeps running and a later wait returns its reply. Without it the wait lasts until the request finishes or asks a question."`
 }
 
 // Coordinator is the coordinating agent's access to a service: the shared
@@ -34,6 +35,7 @@ type Coordinator interface {
 	Wait(context.Context, string, bool) (core.CoordinatorRequest, error)
 	CloseWorker(context.Context, string) error
 	Cancel(context.Context, string) (core.CancelResult, error)
+	AnswerCoordinatorQuestion(context.Context, core.AnswerQuestionInput) error
 	RenameWorker(context.Context, core.RenameInput) (core.WorkerIdentity, error)
 }
 
@@ -77,14 +79,14 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 			receipt, err := coordinator.Submit(ctx, input)
 			return nil, receipt, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "list_workers", Description: "List orchestrator workers, their model settings, their current activity and the label of the conversation that owns each. In the shared service the list holds only this conversation's workers; set all to list every worker of the service."},
+	mcp.AddTool(server, &mcp.Tool{Name: "list_workers", Description: "List orchestrator workers, their model settings, their current activity, a summary of any pending question, and the label of the conversation that owns each. In the shared service the list holds only this conversation's workers; set all to list every worker of the service."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
 			All bool `json:"all,omitempty" jsonschema:"List the workers of every conversation of the shared service. By default, list only this conversation's workers."`
 		}) (*mcp.CallToolResult, core.WorkerList, error) {
 			workers, err := coordinator.List(ctx, input.All)
 			return nil, workers, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "request_status", Description: "Check a request's state, model settings, and available reply. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history."},
+	mcp.AddTool(server, &mcp.Tool{Name: "request_status", Description: "Check a request's state, model settings, and available reply. Pending questions include prompt IDs and options so you can use answer_question. Secret questions are TUI-only. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input requestInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
 			request, err := coordinator.Status(ctx, input.RequestID, input.IncludeToolGroups)
 			return nil, request, err
@@ -102,7 +104,7 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 			receipt, err := coordinator.StartIndependentReview(ctx, input)
 			return nil, receipt, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request to finish and return its result. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history. Set timeout_seconds to stop waiting early: the call then returns the request's compact status with wait_timed_out true, not an error, while the worker keeps running; wait again later for the reply."},
+	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request to finish or ask a question. An awaiting_answer result includes each new pending question once. Use answer_question or ask the user to open the TUI for a secret question, then wait again. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history. Set timeout_seconds to stop waiting early: the call then returns the request's compact status with wait_timed_out true, not an error, while the worker keeps running; wait again later for the reply."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input waitInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
 			if input.TimeoutSeconds < 0 || input.TimeoutSeconds > local.MaxWaitTimeoutSeconds {
 				return nil, core.CoordinatorRequest{}, errors.New("timeout_seconds must be between 0 and 86400")
@@ -110,6 +112,23 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 			request, err := local.WaitWithTimeout(ctx, coordinator, input.RequestID, input.IncludeToolGroups, time.Duration(input.TimeoutSeconds)*time.Second)
 			return nil, request, err
 		})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "answer_question",
+		Description: "Answer a pending question on your own or an unowned worker. Use request_status for prompt IDs and choices. Send an option label or value, or a string array for multiple selections. Secret questions must be answered in the TUI. The first answer wins.",
+		InputSchema: json.RawMessage(`{
+   "type":"object","required":["request_id","answers"],"additionalProperties":false,
+   "properties":{
+    "request_id":{"type":"string","description":"ID of the request waiting for an answer"},
+    "question_id":{"type":"string","description":"Question ID; omit only when exactly one question is pending"},
+    "answers":{"type":"object","description":"Map from prompt IDs to answer values","additionalProperties":{
+     "anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]
+    }}
+   }
+  }`),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input core.AnswerQuestionInput) (*mcp.CallToolResult, struct{}, error) {
+		return nil, struct{}{}, coordinator.AnswerCoordinatorQuestion(ctx, input)
+	})
 
 	mcp.AddTool(server, &mcp.Tool{Name: "close_worker", Description: "Close an idle worker of this conversation once its work is done. The worker must be ready with no queued request, pending approval, or pending question; use cancel_worker first to stop work. The conversation moves to the archive, its requests stay readable, and its worktree stays on disk. A closed worker takes no further request."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
@@ -138,7 +157,8 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 // InProcess addresses a service hosted by this process as its only
 // coordinating agent.
 type InProcess struct {
-	Service *core.Service
+	Service           *core.Service
+	ConversationLabel string
 }
 
 func (p InProcess) Start(_ context.Context, input core.StartInput) (core.Receipt, error) {
@@ -163,8 +183,12 @@ func (p InProcess) Status(_ context.Context, requestID string, includeToolGroups
 }
 
 func (p InProcess) Wait(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
-	status, err := p.Service.WaitStatus(ctx, requestID, false)
+	status, err := p.Service.WaitCoordinatorStatus(ctx, requestID, "", true)
 	return status.CoordinatorResult(includeToolGroups), err
+}
+
+func (p InProcess) AnswerCoordinatorQuestion(_ context.Context, input core.AnswerQuestionInput) error {
+	return p.Service.AnswerSessionQuestion(input, p.ConversationLabel)
 }
 
 // CloseWorker needs no owner: a private session's service holds only the

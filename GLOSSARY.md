@@ -116,7 +116,7 @@ A task or question addressed to a worker. When the coordinating agent submits on
 
 **Delivery**
 
-The handover of a finished request — completed, failed, a startup failure, canceled, or interrupted by a service restart — to the coordinating agent that owns its worker. Each finished request is delivered once: the next wait for any reply returns every request still undelivered, and a request the coordinating agent has already read through `wait` or `status` counts as delivered. A request that finishes while no one waits stays undelivered until the next wait, also across a service restart, and a request that finishes while its worker has no owner goes to the conversation that takes the worker over. Requests that finished before delivery existed count as delivered. Delivery is separate from the user's read state in the TUI. Pending approvals and worker questions are not delivered; the user handles them in the TUI.
+The handover of a finished request — completed, failed, a startup failure, canceled, or interrupted by a service restart — to the coordinating agent that owns its worker. Each finished request is delivered once: the next wait for any reply returns every request still undelivered, and a request the coordinating agent has already read through `wait` or `status` counts as delivered. A request that finishes while no one waits stays undelivered until the next wait, also across a service restart, and a request that finishes while its worker has no owner goes to the conversation that takes the worker over. Requests that finished before delivery existed count as delivered. Delivery is separate from the user's read state in the TUI. Pending worker questions can wake one wait per conversation, independent of delivery. The user decides approvals in the TUI.
 
 **Cancel source**
 
@@ -208,7 +208,7 @@ An approval a writing worker with approvals enabled can open after a failed run 
 
 **Worker question**
 
-A structured input request from a worker during an active request. The user can answer in the TUI while the question is pending. The response belongs to the waiting request. Runtimes that support it, such as OpenCode ACP forms, can also be declined, which tells the worker to continue without an answer. A form the TUI cannot present, such as one with a nested object, is declined automatically and appears in the request as a declined question.
+A structured input request from a worker during an active request. The user can answer in the TUI while the question is pending. The coordinating agent of the worker’s conversation or private session can also answer, as can any conversation for an unowned worker. A secret question requires the TUI. The first answer goes to the waiting request, and the history records who sent it. Runtimes that support it, such as OpenCode ACP forms, can also be declined, which tells the worker to continue without an answer. A form the TUI cannot present, such as one with a nested object, is declined automatically and appears in the request as a declined question.
 
 **Native session**
 

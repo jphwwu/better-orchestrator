@@ -29,7 +29,7 @@ func TestThinkingIsAbsentFromMCPStatusAndWaitSchemasAndResults(t *testing.T) {
 	}
 
 	server, client := mcp.NewInMemoryTransports()
-	host, err := newServer(InProcess{service}, nil, nil).Connect(ctx, server, nil)
+	host, err := newServer(InProcess{Service: service}, nil, nil).Connect(ctx, server, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

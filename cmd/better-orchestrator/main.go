@@ -93,6 +93,8 @@ func run(ctx context.Context, args []string) error {
 		return runMCP(ctx, args)
 	case "wait":
 		return runWait(ctx, args)
+	case "answer":
+		return runAnswer(ctx, args)
 	case "status":
 		return runStatus(ctx, args)
 	case "changes":
@@ -265,23 +267,29 @@ func runWait(ctx context.Context, args []string) error {
 		return printJSON(local.WaitWithTimeout(ctx, client, requestID, options.includeToolGroups, timeout))
 	}
 
-	var result local.WaitReplyResult
+	waitCtx, cancel := context.WithCancel(ctx)
 	if timeout > 0 {
-		// Re-reads the status on the deadline, so a reply that arrived meanwhile is printed.
-		request, err := local.WaitWithTimeout(ctx, client, requestID, false, timeout)
+		cancel()
+		waitCtx, cancel = context.WithTimeout(ctx, timeout)
+	}
+	defer cancel()
+
+	result, err := client.WaitReply(waitCtx, requestID)
+	if err != nil {
+		if ctx.Err() != nil || !errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+			return err
+		}
+
+		// Re-read status so a reply that arrived at the deadline is printed.
+		request, err := client.Status(ctx, requestID, false)
 		if err != nil {
 			return err
 		}
-		if request.WaitTimedOut {
+		if !core.RequestFinished(request.Status) {
 			return fmt.Errorf("%w after %d seconds: request %s is still running; wait again later", local.ErrWaitTimeout, options.timeoutSeconds, requestID)
 		}
 		result = local.WaitReplyResult{Status: request.Status, Reply: request.Reply, Error: request.Error,
 			Incomplete: request.Incomplete, CanceledBy: request.CanceledBy}
-	} else {
-		var err error
-		if result, err = client.WaitReply(ctx, requestID); err != nil {
-			return err
-		}
 	}
 
 	return printReply(os.Stdout, result)
@@ -433,7 +441,7 @@ func runMCP(ctx context.Context, args []string) error {
 			return mcptools.SessionInfo{SessionInfo: info, TUICommand: info.TUICommand(),
 				Isolation: "Private session: only this MCP connection can start and address its workers. The user supervises them in the TUI."}
 		}
-		return mcptools.Serve(ctx, mcptools.InProcess{Service: service}, describe, session.SetClient)
+		return mcptools.Serve(ctx, mcptools.InProcess{Service: service, ConversationLabel: session.Info().Label}, describe, session.SetClient)
 	})
 }
 

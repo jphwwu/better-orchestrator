@@ -28,7 +28,45 @@ func (s *Service) WaitAny(ctx context.Context, owner string) ([]Request, error) 
 	return results, nil
 }
 
+// WaitCoordinatorStatus returns the next pending question or the request's
+// final status. A question wake leaves final reply delivery untouched.
+func (s *Service) WaitCoordinatorStatus(ctx context.Context, requestID, owner string, private bool) (RequestStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	request, exists := s.requests[requestID]
+	if !exists {
+		return RequestStatus{}, ErrRequestNotFound
+	}
+
+	for {
+		if err := s.waitContextError(ctx); err != nil {
+			return RequestStatus{}, err
+		}
+		if request.request.finished() {
+			return s.statusLocked(requestID, !private)
+		}
+
+		run, err := s.workerLocked(request.request.WorkerID)
+		if err == nil && (private || run.worker.OwnerID == "" || run.worker.OwnerID == owner) {
+			if status, found := s.questionWaitStatusLocked(run, request, owner); found {
+				return status, nil
+			}
+		}
+
+		s.waitForDeliveryChangeLocked(ctx)
+	}
+}
+
 func (s *Service) WaitAnyStatus(ctx context.Context, owner string) ([]RequestStatus, error) {
+	return s.waitAnyStatus(ctx, owner, false)
+}
+
+func (s *Service) WaitAnyCoordinatorStatus(ctx context.Context, owner string) ([]RequestStatus, error) {
+	return s.waitAnyStatus(ctx, owner, true)
+}
+
+func (s *Service) waitAnyStatus(ctx context.Context, owner string, includeQuestions bool) ([]RequestStatus, error) {
 	if owner == "" {
 		return nil, ErrNoConversation
 	}
@@ -36,33 +74,79 @@ func (s *Service) WaitAnyStatus(ctx context.Context, owner string) ([]RequestSta
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if err := s.context.Err(); err != nil {
+		if err := s.waitContextError(ctx); err != nil {
 			return nil, err
 		}
 
 		pending, ownsWorker := s.pendingDeliveriesLocked(owner)
+		var results []RequestStatus
 		if len(pending) != 0 {
-			return s.deliverLocked(pending)
+			var err error
+			results, err = s.deliverLocked(pending)
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		if includeQuestions {
+			for _, run := range s.workers {
+				if run.worker.OwnerID == owner && run.active != nil {
+					if status, found := s.questionWaitStatusLocked(run, run.active, owner); found {
+						results = append(results, status)
+					}
+				}
+			}
+		}
+		if len(results) != 0 {
+			return results, nil
 		}
 		if !ownsWorker {
 			return nil, ErrNoOwnedWorkers
 		}
 
-		if s.deliveryChanged == nil {
-			s.deliveryChanged = make(chan struct{})
-		}
-		changed := s.deliveryChanged
-		s.mu.Unlock()
-		select {
-		case <-changed:
-		case <-ctx.Done():
-		case <-s.context.Done():
-		}
-		s.mu.Lock()
+		s.waitForDeliveryChangeLocked(ctx)
 	}
+}
+
+func (s *Service) questionWaitStatusLocked(run *workerRun, request *requestRun, owner string) (RequestStatus, bool) {
+	var questions []Question
+	for _, question := range request.request.Questions {
+		if pending, exists := s.pendingQuestions[question.ID]; exists && !pending.returnedTo[owner] {
+			pending.returnedTo[owner] = true
+			questions = append(questions, question)
+		}
+	}
+	if len(questions) == 0 {
+		return RequestStatus{}, false
+	}
+
+	result := s.resultLocked(request.request)
+	result.Questions = questions
+
+	return RequestStatus{
+		Request: result, RequestWorkerStatus: s.requestWorkerStatusLocked(run, request), AwaitingAnswer: true,
+	}, true
+}
+
+func (s *Service) waitContextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.context.Err()
+}
+
+func (s *Service) waitForDeliveryChangeLocked(ctx context.Context) {
+	if s.deliveryChanged == nil {
+		s.deliveryChanged = make(chan struct{})
+	}
+	changed := s.deliveryChanged
+	s.mu.Unlock()
+	select {
+	case <-changed:
+	case <-ctx.Done():
+	case <-s.context.Done():
+	}
+	s.mu.Lock()
 }
 
 type pendingDelivery struct {

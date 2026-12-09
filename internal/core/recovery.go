@@ -286,6 +286,7 @@ func recoverOutcome(r *Request) (bool, error) {
 	for i := range r.Questions {
 		if r.Questions[i].State == "pending" {
 			r.Questions[i].State = "expired"
+			r.Questions[i].EndReason = questionRequestEnded
 			changed = true
 		}
 	}

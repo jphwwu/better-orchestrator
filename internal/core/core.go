@@ -134,6 +134,7 @@ type Request struct {
 type RequestStatus struct {
 	Request
 	RequestWorkerStatus
+	AwaitingAnswer bool `json:"awaiting_answer,omitempty"`
 }
 
 type RequestWorkerStatus struct {
@@ -183,6 +184,7 @@ type Worker struct {
 	CommitConvention string    `json:"commit_convention,omitempty"`
 	Status           string    `json:"status"`
 	LatestActivity   string    `json:"latest_activity"`
+	PendingQuestion  string    `json:"pending_question,omitempty"`
 	LatestRequestID  string    `json:"latest_request_id"`
 	RequestIDs       []string  `json:"request_ids,omitempty"`
 	Worktree         *Worktree `json:"worktree,omitempty"`
@@ -795,6 +797,16 @@ func (s *Service) ListWorkers(ownerID string, all bool) WorkerList {
 		if owner.OwnerID != "" {
 			workers[i].OwnerLabel = owner.normalized().OwnerLabel
 		}
+
+		run, _ := s.workerLocked(workers[i].ID)
+		if run.active != nil {
+			for _, question := range run.active.request.Questions {
+				if question.State == "pending" {
+					workers[i].PendingQuestion = question.summary()
+					break
+				}
+			}
+		}
 	}
 
 	return CompactWorkerList(WorkerList{Workers: workers})
@@ -918,6 +930,11 @@ func (s *Service) DeliveryStatus(requestID string) (RequestStatus, error) {
 func (s *Service) status(requestID string, deliver bool) (RequestStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	return s.statusLocked(requestID, deliver)
+}
+
+func (s *Service) statusLocked(requestID string, deliver bool) (RequestStatus, error) {
 	run, exists := s.requests[requestID]
 	if !exists {
 		return RequestStatus{}, ErrRequestNotFound

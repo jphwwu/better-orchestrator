@@ -72,6 +72,7 @@ func TestCodexQuestionContinuesTheWaitingRequest(t *testing.T) {
 	}
 
 	terminal.typeKeys(t, "\x1b[B\r\r")
+	terminal.expect(h.context, t, "answered by the user in the TUI")
 	result := cliJSON[testRequest](h, "wait", receipt.RequestID)
 	if result.testReceipt != receipt || result.Status != "completed" || result.Reply != reply || received.Load() != 1 {
 		t.Fatalf("waiting request result = %+v, answer deliveries = %d", result, received.Load())

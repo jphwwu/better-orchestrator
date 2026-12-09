@@ -1,0 +1,74 @@
+package integration
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+)
+
+func TestCoordinatorAnswersWorkerQuestionOverCLI(t *testing.T) {
+	h := newSessionFixture(t)
+	owner := inClaudeConversation(h, deliveryOwnerSession)
+	foreign := inClaudeConversation(h, deliveryOtherSession)
+	first := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", pendingQuestionTask,
+		"--conversation-label", "Release planning")
+	question := cliJSON[core.CoordinatorRequest](owner, "wait", first.RequestID, "--timeout", "8")
+	if !question.AwaitingAnswer || len(question.Questions) != 1 {
+		t.Fatalf("question wait = %+v", question)
+	}
+
+	list := cliJSON[core.WorkerList](owner, "list")
+	if len(list.Workers) != 1 || list.Workers[0].PendingQuestion != "What output format?" {
+		t.Fatalf("worker list = %+v", list)
+	}
+	output, err := foreign.command("answer", first.RequestID, "--text", "Markdown").CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "worker belongs to another conversation") {
+		t.Fatalf("foreign answer = %q, %v", output, err)
+	}
+
+	secondWait := cliJSON[core.CoordinatorRequest](owner, "wait", first.RequestID, "--timeout", "1")
+	if !secondWait.WaitTimedOut || secondWait.AwaitingAnswer {
+		t.Fatalf("question woke wait again: %+v", secondWait)
+	}
+
+	cliJSON[struct{}](owner, "answer", first.RequestID, "--text", "Markdown")
+	id := question.Questions[0].ID
+	output, err = owner.command("answer", first.RequestID, "--question", id, "--answer", "format=Markdown").CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "already answered by conversation Release planning") {
+		t.Fatalf("second answer = %q, %v", output, err)
+	}
+	status := cliJSON[core.CoordinatorRequest](owner, "status", first.RequestID)
+	if got := status.Questions[0]; got.State != "answered" || !slices.Equal(got.Answers["format"], []string{"Markdown"}) {
+		t.Fatalf("question history = %+v", got)
+	}
+	cliJSON[cancelReceipt](owner, "cancel", first.WorkerID)
+	requireDelivery(t, waitForDelivery(owner), first, "canceled")
+}
+
+func TestPrivateMCPWaitReturnsAndAnswersWorkerQuestion(t *testing.T) {
+	h := newSessionFixture(t)
+	session := connectSession(h, "question-fixture")
+	receipt := mcpJSON[testReceipt](h, session, "start_worker", map[string]any{
+		"repository": h.repo, "task": pendingQuestionTask,
+	})
+	input := map[string]any{"request_id": receipt.RequestID, "timeout_seconds": 8}
+	waited := mcpJSON[core.CoordinatorRequest](h, session, "wait_for_reply", input)
+	if !waited.AwaitingAnswer || len(waited.Questions) != 1 {
+		t.Fatalf("private wait = %+v", waited)
+	}
+
+	list := mcpJSON[core.WorkerList](h, session, "list_workers", struct{}{})
+	if len(list.Workers) != 1 || list.Workers[0].PendingQuestion != "What output format?" {
+		t.Fatalf("private worker list = %+v", list)
+	}
+	mcpJSON[struct{}](h, session, "answer_question", map[string]any{
+		"request_id": receipt.RequestID, "question_id": waited.Questions[0].ID,
+		"answers": map[string]string{"format": "Markdown"},
+	})
+	status := mcpJSON[core.CoordinatorRequest](h, session, "request_status", map[string]string{"request_id": receipt.RequestID})
+	if status.Questions[0].State != "answered" || status.Questions[0].AnsweredBy != "coordinating agent" {
+		t.Fatalf("private answer = %+v", status.Questions[0])
+	}
+}
