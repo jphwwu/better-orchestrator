@@ -522,8 +522,12 @@ func (m *model) applySnapshot(data core.Snapshot) {
 	data, m.hidden = m.scopeSnapshot(data)
 	previous := m.tabSelections[m.current].workerID
 	hadSelection := m.hasSelectedWorker()
+	var neighbours []string
 	if m.selected < len(m.data.Workers) {
 		previous = m.data.Workers[m.selected].ID
+		if !slices.ContainsFunc(data.Workers, func(w core.Worker) bool { return w.ID == previous }) {
+			neighbours = m.screenNeighbours()
+		}
 	}
 	m.data = data
 	m.clearUnavailableCloseConfirmation()
@@ -533,6 +537,9 @@ func (m *model) applySnapshot(data core.Snapshot) {
 		if hadSelection && m.showsSectionHeaders() {
 			delete(m.foldedSections, m.sectionKey(index))
 		}
+	} else if index := m.firstWorkerOf(neighbours); previous != "" && index >= 0 {
+		// The selected worker left: the one shown below it takes over.
+		m.selected = index
 	} else if previous == "" && m.selectedNative == "" && m.focusedSection == nil {
 		for _, section := range m.workerSections() {
 			if len(section.workers) > 0 {
