@@ -50,19 +50,31 @@ func (s *Service) resolveReadPaths(paths []string, repository string) ([]string,
 // changed after the worker started, for example by a link a git pull
 // brought in, is left out and logged.
 func (s *Service) readDirectories(w Worker) []string {
+	directories, err := s.checkedReadDirectories(w)
+	if err != nil {
+		log.Printf("worker %s opens without refused read paths: %v", w.ID, err)
+	}
+
+	return directories
+}
+
+// checkedReadDirectories reports refused paths to callers that require every
+// read path, such as a reviewer that needs the writer's context.
+func (s *Service) checkedReadDirectories(w Worker) ([]string, error) {
 	var directories []string
 	if w.DiffBase != nil && w.DiffBase.Snapshot != "" {
 		directories = append(directories, w.DiffBase.Snapshot)
 	}
 	if len(w.ReadPaths) == 0 {
-		return directories
+		return directories, nil
 	}
 
 	rules, err := s.readPathRules(w.Repository)
 	if err != nil {
-		log.Printf("worker %s opens without its read paths: %v", w.ID, err)
-		return directories
+		return directories, err
 	}
+
+	var refusals error
 	for _, path := range w.ReadPaths {
 		resolved, err := rules.resolve(path)
 		if err == nil && resolved != path {
@@ -72,12 +84,13 @@ func (s *Service) readDirectories(w Worker) []string {
 			err = linksStayInside(path)
 		}
 		if err != nil {
-			log.Printf("worker %s opens without a read path: %v", w.ID, err)
+			refusals = errors.Join(refusals, err)
 			continue
 		}
 		directories = append(directories, path)
 	}
-	return directories
+
+	return directories, refusals
 }
 
 // readPathRules are the directories a read path must stay clear of. All are

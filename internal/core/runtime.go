@@ -79,6 +79,10 @@ func (s *Service) backendFor(runtime Runtime) (worker.Backend, error) {
 // outside its checkout it may read. It checks the read paths on disk, so
 // call it without holding s.mu.
 func (s *Service) workerDescriptor(w Worker) worker.Descriptor {
+	return s.describeWorker(w, s.readDirectories(w))
+}
+
+func (s *Service) describeWorker(w Worker, readDirectories []string) worker.Descriptor {
 	descriptor := worker.Descriptor{
 		Runtime:      worker.Runtime(w.Runtime.orDefault()),
 		Role:         worker.Role(w.Role),
@@ -97,7 +101,7 @@ func (s *Service) workerDescriptor(w Worker) worker.Descriptor {
 		descriptor.GitDir = w.Worktree.GitDir
 		descriptor.Branch = w.Worktree.Branch
 	}
-	descriptor.ReadDirectories = s.readDirectories(w)
+	descriptor.ReadDirectories = readDirectories
 	descriptor.StateDirectories = s.stateDirectories()
 
 	return descriptor

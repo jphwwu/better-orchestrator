@@ -8,6 +8,7 @@ import (
 	"log"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
 )
@@ -53,7 +54,7 @@ func (s *Service) newReviewWorker(writer Worker, writerRequestID string, options
 			Runtime: options.Runtime, ModelSettings: codex.ModelSettings{Model: options.Model, Effort: options.Effort},
 			WorkerIdentity: WorkerIdentity{Name: workerName(name + writer.DisplayName()), Kind: kind, RunLabel: writer.RunLabel},
 			Role:           readOnly, Status: queued, StartupPending: true, LatestActivity: "Starting independent review",
-			WorkerOwner: writer.WorkerOwner},
+			WorkerOwner: writer.WorkerOwner, ReadPaths: slices.Clone(writer.ReadPaths)},
 		wake: make(chan struct{}, 1), startupDone: make(chan struct{}),
 	}
 }
@@ -67,14 +68,19 @@ func originalReviewTask(parent Request, root *requestRun) string {
 
 func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, options ReviewerSpec, panel *Review, root *requestRun) *workerRun {
 	run := s.newReviewWorker(writer, parent.request.RequestID, options, "reviewer", "Review of ")
+	scope := "Review only this snapshot."
+	if len(run.worker.ReadPaths) > 0 {
+		scope = "Review the implementation captured in this snapshot."
+	}
+
 	task := fmt.Sprintf("Independently review the implementation of the task below. Read changes.json in this directory. "+
 		"It lists the changes from comparison base %s. Read committed.patch, staged.patch and unstaged.patch, and the snapshot_file for each untracked file. "+
 		"Changed binary files are listed by path, size and type. Their contents are unavailable. You may report findings about their use. "+
-		"Review only this snapshot. Reply with only the JSON object, without Markdown or any other text. "+
+		"%s Reply with only the JSON object, without Markdown or any other text. "+
 		"The object has verdict (clean, findings, or incomplete) and findings "+
 		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason.\n\nReviewer focus: %s. %s You may report any actionable finding.\n\nOriginal task:\n%s",
-		panel.BaseCommit, options.Focus, reviewerFocusPrompt(options.Focus), originalReviewTask(parent.request, root))
-	r := s.newRequest(run.worker, task, Coordinator, submission{}, ReviewerOptions{})
+		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), originalReviewTask(parent.request, root))
+	r := s.newRequest(run.worker, reviewReadPathsPrompt(run.worker.ReadPaths)+task, Coordinator, submission{}, ReviewerOptions{})
 	member := ReviewerResult{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort, Focus: options.Focus, RequestID: r.request.RequestID, WorkerID: run.worker.ID, Status: reviewPending}
 	review := *panel
 	review.ReviewerRequestID, review.ReviewerWorkerID, review.Reviewers = member.RequestID, member.WorkerID, []ReviewerResult{member}
@@ -84,6 +90,14 @@ func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, optio
 	}
 	run.active = r
 	return run
+}
+
+func reviewReadPathsPrompt(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+
+	return "Use the writer's read-only paths as context for the snapshot when relevant.\n\n- " + strings.Join(paths, "\n- ") + "\n\n"
 }
 
 func reviewerFocusPrompt(focus string) string {

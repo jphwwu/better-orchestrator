@@ -105,12 +105,20 @@ func serveSessionFixture() error {
 			Method string
 			Result json.RawMessage
 			Params struct {
-				Input         []struct{ Text string }
-				Model         string
-				Effort        string
-				IncludeHidden bool
-				Config        struct {
-					Effort string `json:"model_reasoning_effort"`
+				Input          []struct{ Text string }
+				Model          string
+				Effort         string
+				IncludeHidden  bool
+				Sandbox        string
+				ApprovalPolicy string
+				Config         struct {
+					Effort         string `json:"model_reasoning_effort"`
+					WorkspaceWrite struct {
+						WritableRoots       []string `json:"writable_roots"`
+						NetworkAccess       bool     `json:"network_access"`
+						ExcludeTmpdirEnvVar bool     `json:"exclude_tmpdir_env_var"`
+						ExcludeSlashTmp     bool     `json:"exclude_slash_tmp"`
+					} `json:"sandbox_workspace_write"`
 				}
 				Items []struct{ Content []struct{ Text string } }
 			}
@@ -200,9 +208,15 @@ func serveSessionFixture() error {
 			if err != nil {
 				return err
 			}
+			sandbox := packet{"type": "readOnly"}
+			if request.Params.Sandbox == "workspace-write" {
+				policy := request.Params.Config.WorkspaceWrite
+				sandbox = packet{"type": "workspaceWrite", "writableRoots": policy.WritableRoots, "networkAccess": policy.NetworkAccess,
+					"excludeTmpdirEnvVar": policy.ExcludeTmpdirEnvVar, "excludeSlashTmp": policy.ExcludeSlashTmp}
+			}
 			if err := respond(packet{
 				"thread": packet{"id": "thread"}, "cwd": cwd, "model": settings.Model, "reasoningEffort": settings.Effort,
-				"sandbox": packet{"type": "readOnly"}, "approvalPolicy": "never", "approvalsReviewer": "user",
+				"sandbox": sandbox, "approvalPolicy": request.Params.ApprovalPolicy, "approvalsReviewer": "user",
 			}); err != nil {
 				return err
 			}
@@ -265,6 +279,10 @@ func serveSessionFixture() error {
 			}
 
 			switch task {
+			case readPathReviewWriterTask:
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": readPathReviewWriterReply}}); err != nil {
+					return err
+				}
 			case thinkingTask:
 				tool := func(id, call string) error {
 					return emit("item/completed", packet{"item": packet{
