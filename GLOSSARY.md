@@ -122,6 +122,10 @@ The handover of a finished request — completed, failed, a startup failure, can
 
 Who stopped a canceled request: the user in the TUI, a coordinating agent (with its conversation's label), or the service on its own (an intervening request, a review timeout, a writer canceled or failed before its reviewers started). The service derives it from the connection the cancel arrived on, never from a field the client sends, and records it when it accepts the cancel. A request recorded before the source was kept shows it as unknown. A close that stops work records the closer as the source.
 
+**WIP commit**
+
+The single commit "WIP: <worker name> (canceled)" that saves a canceled writer's remaining changes, tracked and untracked but not ignored, on the worker's branch. The service makes it through the Git broker after the runtime has stopped. A writer started with `--commit never`, a worktree without changes, a cancel with `--no-wip`, and a merge, cherry-pick, revert, rebase or bisect in progress get none. `git reset --soft HEAD~1` drops it and keeps the changes.
+
 **Request revision**
 
 The state of the checkout a request starts from. The worker sees the commit at HEAD and, when the checkout has uncommitted changes, a hash of those changes. The request also records a tree ID for the checkout's content so a test or review can still match after the worker commits the same files.
@@ -141,6 +145,10 @@ The first area a **review panel** member is asked to examine. The choices are `g
 **Finding verification**
 
 An optional step after an **independent review** with findings in which one read-only verifier tries to refute each finding against the reviewed snapshot. Completed verification records `confirmed` or `refuted` with a reason for each finding and forwards only confirmed findings to a **correction round**. When the capture and all reviewers are complete and every finding is refuted, the verdict is `clean after verification`. Incomplete verification retains the `findings` verdict and all findings remain eligible for correction.
+
+**Dismissed finding**
+
+A finding of an **independent review** that the owning **coordinating agent** or the user in the TUI has marked as not applying, with a reason, before a **correction round** sent it. A correction round never sends a dismissed finding; when none are left, the loop stops with `dismissed`. The finding stays visible in the review with its reason and who dismissed it.
 
 **Correction round**
 

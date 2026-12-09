@@ -179,7 +179,7 @@ func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{},
 		s.autoClosed = append(s.autoClosed, worker.ID)
 	}
 	s.notifyDeliveryLocked()
-	_, err := s.cancelLocked(run, closeCancelSource(run, by))
+	_, err := s.cancelLocked(run, closeCancelSource(run, by), false)
 	var background sync.WaitGroup
 	if run.hasStopped() && worker.DiffBase != nil {
 		// No request loop runs for this worker to remove its diff snapshot.

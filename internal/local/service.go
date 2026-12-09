@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -323,12 +324,20 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	mux.HandleFunc("POST /workers/{workerID}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		// The socket and the owner header say who cancels; the user may
 		// cancel any worker, a coordinating agent only its own.
+		var options core.CancelOptions
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&options); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+
 		var result core.CancelResult
 		var err error
 		if actor == user {
-			result, err = service.Cancel(r.PathValue("workerID"))
+			result, err = service.Cancel(r.PathValue("workerID"), options)
 		} else {
-			result, err = service.CancelOwnedWorker(r.PathValue("workerID"), requestWorkerOwner(r))
+			result, err = service.CancelOwnedWorker(r.PathValue("workerID"), requestWorkerOwner(r), options)
 		}
 		switch {
 		case errors.Is(err, core.ErrWorkerNotFound):
@@ -340,6 +349,9 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		default:
 			writeJSON(w, http.StatusOK, result)
 		}
+	})
+	mux.HandleFunc("POST /findings/dismiss", func(w http.ResponseWriter, r *http.Request) {
+		dismissFinding(w, r, service, actor)
 	})
 	mux.HandleFunc("POST /workers/rename", func(w http.ResponseWriter, r *http.Request) {
 		var input core.RenameInput
@@ -412,7 +424,8 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			diagnostic, _, _ := strings.Cut(result.Error, "\n")
 			coordinator := result.CoordinatorResult(false)
 			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply, Error: diagnostic,
-				Incomplete: coordinator.Incomplete, CanceledBy: coordinator.CanceledBy}, err)
+				Incomplete: coordinator.Incomplete, CanceledBy: coordinator.CanceledBy,
+				WIPCommit: coordinator.WIPCommit, WIPMessage: coordinator.WIPMessage}, err)
 			return
 		}
 

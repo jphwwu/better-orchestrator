@@ -227,7 +227,7 @@ func TestSilenceDoesNotOverwriteTheActivityOfACanceledRequest(t *testing.T) {
 	f.do(func(req worker.Request) { req.PromptSent() })
 	f.waitForActivity(isSilence)
 
-	if _, err := f.service.Cancel(f.receipt.WorkerID); err != nil {
+	if _, err := f.service.Cancel(f.receipt.WorkerID, CancelOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.service.Wait(t.Context(), f.receipt.RequestID); err != nil {

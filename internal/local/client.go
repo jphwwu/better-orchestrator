@@ -114,8 +114,13 @@ func (c *Client) submit(ctx context.Context, path string, input any) (core.Recei
 	return call[core.Receipt](ctx, c, http.MethodPost, path, bytes.NewReader(body))
 }
 
-func (c *Client) Cancel(ctx context.Context, workerID string) (core.CancelResult, error) {
-	return call[core.CancelResult](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/cancel", nil)
+func (c *Client) Cancel(ctx context.Context, workerID string, options core.CancelOptions) (core.CancelResult, error) {
+	body, err := json.Marshal(options)
+	if err != nil {
+		return core.CancelResult{}, err
+	}
+
+	return call[core.CancelResult](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/cancel", bytes.NewReader(body))
 }
 
 func (c *Client) ClaimWorker(ctx context.Context, id string) (core.WorkerIdentity, error) {
@@ -187,6 +192,9 @@ type WaitReplyResult struct {
 	// service sends neither; the status tells an incomplete reply then.
 	Incomplete bool               `json:"incomplete,omitempty"`
 	CanceledBy *core.CancelSource `json:"canceled_by,omitempty"`
+	// WIPCommit and WIPMessage are as in core.CoordinatorRequest.
+	WIPCommit  string `json:"wip_commit,omitempty"`
+	WIPMessage string `json:"wip_message,omitempty"`
 }
 
 func (c *Client) WaitReply(ctx context.Context, requestID string) (WaitReplyResult, error) {

@@ -416,6 +416,25 @@ Correction eligibility
 		guide:  coordinatingHelp,
 		review: true,
 	},
+	"dismiss": {
+		summary: "Dismiss one independent review finding.",
+		usage:   []string{"dismiss REQUEST_ID FINDING_ID --reason TEXT"},
+		description: `Dismiss a finding of the current independent review before a correction
+round sends it, for example when a later instruction or answer changed the
+requirement. REQUEST_ID is the writing request or one of its reviewers or its
+verifier. Take FINDING_ID from the review's findings in status. A correction
+round sends only findings that are not dismissed; when none are left, the loop
+stops with the reason dismissed. Only workers of your conversation and
+unowned workers are accepted. Dismissing is refused once the correction round
+for that review started. The dismissal stays visible in the review with its
+reason and source.`,
+		options: `  --reason TEXT  Why the finding does not apply. Required.`,
+		examples: []string{
+			"dismiss REQUEST_ID REVIEWER_REQUEST_ID-1 --reason 'The follow-up asked for a folded section.'",
+			"status REQUEST_ID && better-orchestrator dismiss REQUEST_ID FINDING_ID --reason 'Out of scope.'",
+		},
+		guide: coordinatingHelp,
+	},
 	"github-feedback": {
 		summary: "Send selected GitHub findings to the linked writer.",
 		usage:   []string{"github-feedback WORKER_ID --pr PR --head SHA --finding ID [--finding ID ...]"},
@@ -472,14 +491,26 @@ and then closes it.`,
 	},
 	"cancel": {
 		summary: "Cancel active and queued requests for a worker.",
-		usage:   []string{"cancel WORKER_ID"},
+		usage:   []string{"cancel WORKER_ID [--no-wip]"},
 		description: `Cancel the active request and any queued requests for the specified
 shared-service worker; a worker that another conversation owns is refused.
 An unowned worker can be canceled by any caller. To stop automatic corrections,
 cancel the writer. Use the review or verification worker's own ID to stop its
 active request. The canceled request keeps its partial reply and records who
-canceled it.`,
-		examples: []string{"cancel WRITER_WORKER_ID", "cancel REVIEWER_WORKER_ID"},
+canceled it.
+
+Once the runtime has stopped, a writer's remaining changes (tracked and
+untracked files, not ignored ones) become one commit "WIP: <worker name>
+(canceled)" on its branch, made through the Git broker. The answer's wip_commit
+names it, and so does the request's status. git reset --soft HEAD~1 in the
+worktree drops the commit and keeps the changes. A writer started with
+--commit never, a writer without changes and a read-only worker get no WIP
+commit. With a merge in progress nothing is committed, and wip_message says
+the merge was left in progress.`,
+		options: `Partial changes
+  --no-wip       Leave a writer's changes uncommitted in its worktree.
+                 Off by default.`,
+		examples: []string{"cancel WRITER_WORKER_ID", "cancel WRITER_WORKER_ID --no-wip", "cancel REVIEWER_WORKER_ID"},
 		guide:    coordinatingHelp,
 	},
 	"serve": {

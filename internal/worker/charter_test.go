@@ -50,6 +50,8 @@ func TestWritingCharterSaysWhoCommits(t *testing.T) {
 		"Commit your work there",
 		"unless your task tells you not to commit",
 		"the task decides",
+		"make small commits after each step that builds or passes its tests",
+		"follow your task's commit message convention",
 	} {
 		if !strings.Contains(auto, want) {
 			t.Errorf("charter for commit: auto lacks %q:\n%s", want, auto)
@@ -73,7 +75,7 @@ func TestWritingCharterSaysWhoCommits(t *testing.T) {
 			t.Errorf("charter for commit: never lacks %q:\n%s", want, never)
 		}
 	}
-	if strings.Contains(never, "Commit your work there") {
+	if strings.Contains(never, "Commit your work there") || strings.Contains(never, "make small commits") {
 		t.Errorf("charter for commit: never tells the worker to commit:\n%s", never)
 	}
 }
@@ -101,7 +103,7 @@ func TestCommitConventionReachesOnlyAWorkerThatCommits(t *testing.T) {
 	if !strings.Contains(charter, "ticket key") || !strings.Contains(charter, "your task") {
 		t.Errorf("the charter does not point to the task for the ticket key:\n%s", charter)
 	}
-	if charter := (Descriptor{Role: Writing, Branch: "b"}).Charter("/worktree"); strings.Contains(charter, "convention") {
+	if charter := (Descriptor{Role: Writing, Branch: "b"}).Charter("/worktree"); strings.Contains(charter, "Commit message convention:") {
 		t.Errorf("a charter without a convention mentions one:\n%s", charter)
 	}
 	if charter := (Descriptor{Role: ReadOnly, CommitConvention: convention}).Charter("/worktree"); strings.Contains(charter, convention) {

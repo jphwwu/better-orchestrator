@@ -59,11 +59,55 @@ func (s *Service) newReviewWorker(writer Worker, writerRequestID string, options
 	}
 }
 
-func originalReviewTask(parent Request, root *requestRun) string {
-	if root != nil {
-		return root.request.Task
+// reviewTaskLocked is the task a review of parent checks: the first task,
+// then every later follow-up and answered question up to parent, each marked
+// as overriding. later reports whether there is any such later instruction.
+func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, later bool) {
+	const laterInstruction = "\n\nLater instruction (overrides earlier instructions):\n"
+	var text strings.Builder
+	for _, id := range writer.RequestIDs {
+		run := s.requests[id]
+		if run == nil {
+			continue
+		}
+
+		request := run.request
+		if id != parent.RequestID && request.StartedAt.IsZero() && !request.finished() {
+			continue
+		}
+
+		if request.CorrectionRootID == "" {
+			if text.Len() > 0 {
+				text.WriteString(laterInstruction)
+				later = true
+			}
+			text.WriteString(request.Task)
+		}
+
+		questions := slices.Clone(request.Questions)
+		slices.SortStableFunc(questions, func(a, b Question) int { return a.AnsweredAt.Compare(b.AnsweredAt) })
+		for _, question := range questions {
+			// Automatic answers under no-questions are the worker's own assumptions.
+			if question.State != "answered" || question.hasSecretPrompt() || question.AnsweredBy == questionAnsweredAutomatically {
+				continue
+			}
+			text.WriteString(laterInstruction)
+			later = true
+			for _, prompt := range question.Prompts {
+				fmt.Fprintf(&text, "Question: %s\nAnswer from %s: %s\n", cmp.Or(prompt.Question, prompt.Header, prompt.ID), question.Answerer(), strings.Join(question.Answers[prompt.ID], ", "))
+			}
+		}
+
+		// Later follow-ups belong to a later review.
+		if id == parent.RequestID {
+			break
+		}
 	}
-	return parent.Task
+
+	if text.Len() == 0 {
+		return parent.Task, false
+	}
+	return text.String(), later
 }
 
 func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, options ReviewerSpec, panel *Review, root *requestRun) *workerRun {
@@ -73,13 +117,14 @@ func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, optio
 		scope = "Review the implementation captured in this snapshot."
 	}
 
+	reviewTask, _ := s.reviewTaskLocked(writer, parent.request)
 	task := fmt.Sprintf("Independently review the implementation of the task below. Read changes.json in this directory. "+
 		"It lists the changes from comparison base %s. Read committed.patch, staged.patch and unstaged.patch, and the snapshot_file for each untracked file. "+
 		"Changed binary files are listed by path, size and type. Their contents are unavailable. You may report findings about their use. "+
 		"%s Reply with only the JSON object, without Markdown or any other text. "+
 		"The object has verdict (clean, findings, or incomplete) and findings "+
 		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason.\n\nReviewer focus: %s. %s You may report any actionable finding.\n\nOriginal task:\n%s",
-		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), originalReviewTask(parent.request, root))
+		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), reviewTask)
 	r := s.newRequest(run.worker, reviewReadPathsPrompt(run.worker.ReadPaths)+task, Coordinator, submission{}, ReviewerOptions{})
 	member := ReviewerResult{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort, Focus: options.Focus, RequestID: r.request.RequestID, WorkerID: run.worker.ID, Status: reviewPending}
 	review := *panel
@@ -184,7 +229,10 @@ func (s *Service) updateReviewedRequestLocked(parent *requestRun, child Request)
 
 	panel := parent.request.Review
 	if panel.verifies(child.RequestID) {
+		// Dismissals made while the verifier ran are only on the writer.
+		dismissals := panel.Dismissals
 		parent.request.Review = child.Review.snapshot()
+		parent.request.Review.Dismissals = dismissals
 		return s.persist(writer.worker, parent.request)
 	}
 	index := panel.index(child.RequestID)
@@ -197,7 +245,8 @@ func (s *Service) updateReviewedRequestLocked(parent *requestRun, child Request)
 	panel.Reviewers[index] = child.Review.Reviewers[0]
 	panel.summarize()
 	if panel.Status != reviewPending && panel.Verification != nil {
-		if panel.Status == reviewFindings {
+		// Findings that are all dismissed have nothing left to verify.
+		if panel.Status == reviewFindings && len(panel.correctableFindings()) > 0 {
 			return s.startVerificationLocked(writer.worker, parent, s.correctionRootLocked(child))
 		}
 		parent.verificationSnapshot = nil

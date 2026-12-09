@@ -108,10 +108,17 @@ func appendFindingLines(lines []string, review *core.Review, finding core.Review
 	case "refuted":
 		state = "✕ refuted · "
 	}
+	dismissal, dismissed := review.Dismissal(finding.ID)
+	if dismissed {
+		state = "⊘ dismissed · " + state
+	}
 
 	lines = append(lines, state+reviewer+strings.TrimSpace(location+" "+finding.Message))
 	if finding.VerificationReason != "" {
 		lines = append(lines, finding.VerificationReason)
+	}
+	if dismissed {
+		lines = append(lines, "Dismissed by "+dismissal.Dismisser()+": "+dismissal.Reason)
 	}
 
 	return lines
@@ -193,6 +200,9 @@ func correctionLines(loop *core.CorrectionLoop, panelLines func(core.CorrectionR
 
 	if loop.StopReason != "" {
 		lines = append(lines, "Loop stopped · "+loop.StopReason)
+	}
+	if loop.StopReason == "" && !loop.StartsAt.IsZero() {
+		lines = append(lines, loop.HoldNotice()+" Alt+D dismisses.")
 	}
 
 	return lines

@@ -245,6 +245,7 @@ type Review struct {
 	Reason             string               `json:"reason,omitempty"`
 	BinaryFilesNotRead []ReviewBinaryFile   `json:"binary_files_not_read,omitempty"`
 	Findings           []ReviewFinding      `json:"findings,omitempty"`
+	Dismissals         []FindingDismissal   `json:"dismissals,omitempty"`
 }
 
 type ReviewFinding struct {
@@ -267,6 +268,7 @@ func (r *Review) snapshot() *Review {
 		review.Verification = &v
 	}
 	review.Findings = slices.Clone(r.Findings)
+	review.Dismissals = slices.Clone(r.Dismissals)
 	review.BinaryFilesNotRead = slices.Clone(r.BinaryFilesNotRead)
 	review.Reviewers = slices.Clone(r.Reviewers)
 	for i := range review.Reviewers {
@@ -328,18 +330,18 @@ func (r Review) Report() string {
 		if member.Reason != "" && member.Reason != r.CaptureError {
 			lines = append(lines, member.Reason)
 		}
-		lines = appendFindings(lines, member.Findings)
+		lines = r.appendFindings(lines, member.Findings)
 	}
 	if len(r.Reviewers) == 0 {
 		if reason := r.Reason; reason != "" {
 			lines = append(lines, reason)
 		}
-		lines = appendFindings(lines, r.Findings)
+		lines = r.appendFindings(lines, r.Findings)
 	}
 	return strings.Join(lines, "\n")
 }
 
-func appendFindings(lines []string, findings []ReviewFinding) []string {
+func (r Review) appendFindings(lines []string, findings []ReviewFinding) []string {
 	for _, finding := range findings {
 		location := finding.File
 		if finding.Line > 0 {
@@ -348,6 +350,9 @@ func appendFindings(lines []string, findings []ReviewFinding) []string {
 		lines = append(lines, strings.TrimSpace(location+" "+finding.Message))
 		if finding.Verification != "" {
 			lines = append(lines, finding.Verification+" · "+finding.VerificationReason)
+		}
+		if dismissal, ok := r.Dismissal(finding.ID); ok {
+			lines = append(lines, "dismissed by "+dismissal.Dismisser()+" · "+dismissal.Reason)
 		}
 	}
 	return lines

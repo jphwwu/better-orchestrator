@@ -317,7 +317,7 @@ func TestCorrectionLoopStopsDuringReview(t *testing.T) {
 			f := startCorrectionFixture(t, 1)
 			switch reason {
 			case canceled:
-				stopped, err := f.Cancel(f.original.WorkerID)
+				stopped, err := f.Cancel(f.original.WorkerID, CancelOptions{})
 				if err != nil || len(stopped.RequestIDs) != 0 || f.review.Cancel.Err() != nil {
 					t.Fatalf("cancel idle writer = %+v, %v", stopped, err)
 				}
@@ -406,7 +406,7 @@ func TestCorrectionRequiresAssignedBranchAtReviewCompletionAndDispatch(t *testin
 func TestCancelingReviewerStopsItsReviewAndFutureCorrections(t *testing.T) {
 	f := startCorrectionFixture(t, 1)
 	review := f.original.Review
-	stopped, err := f.Cancel(review.ReviewerWorkerID)
+	stopped, err := f.Cancel(review.ReviewerWorkerID, CancelOptions{})
 	if err != nil || len(stopped.RequestIDs) != 1 || stopped.RequestIDs[0] != review.ReviewerRequestID {
 		t.Fatalf("cancel reviewer = %+v, %v", stopped, err)
 	}
@@ -439,6 +439,10 @@ func TestExplicitCorrectionReviewRequiresCurrentWritingRequestAndOwner(t *testin
 		t.Fatal("enabled corrections across an intervening task")
 	}
 	review.RequestID = latest.RequestID
+	// The follow-up would hold the correction for dismissals; this test is about eligibility.
+	f.mu.Lock()
+	f.correctionHold = 0
+	f.mu.Unlock()
 	receipt, err := f.StartIndependentReview(t.Context(), review)
 	if err != nil {
 		t.Fatal(err)

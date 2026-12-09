@@ -379,6 +379,17 @@ func (m model) screenFooterButtons() []button {
 			quit,
 		}
 	}
+	if m.dismiss != nil {
+		if m.dismiss.pending {
+			return []button{{label: "Dismissing finding…", style: s.muted}, quit}
+		}
+
+		return []button{
+			{key: "Enter", label: "dismiss", action: "dismiss-finding-confirm", style: s.deny},
+			{key: "Esc", label: "back", action: "esc"},
+			quit,
+		}
+	}
 	if m.rename != nil {
 		if m.rename.ownerID != "" {
 			if m.rename.pending {
@@ -512,7 +523,7 @@ func (m model) cancelButton() button {
 // keep their one row.
 func (m model) hasMainKeys() bool {
 	return m.closeConfirmation == nil && m.archive == nil && m.help == nil &&
-		m.settingsDialog == nil && m.modelPicker == nil && m.restart == nil &&
+		m.settingsDialog == nil && m.modelPicker == nil && m.restart == nil && m.dismiss == nil &&
 		m.rename == nil && m.cleanup == nil && m.question == nil &&
 		m.review == nil && m.changes == nil
 }
@@ -581,7 +592,7 @@ func (m model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				return m.modelPickerAction("up")
 			}
 			return m.modelPickerAction("down")
-		case m.rename != nil || m.restart != nil || m.settingsDialog != nil:
+		case m.rename != nil || m.restart != nil || m.dismiss != nil || m.settingsDialog != nil:
 			return m, nil
 		case m.cleanup != nil:
 			m.cleanup.offset = min(max(0, len(m.cleanupLines())-m.reviewHeight()), max(0, m.cleanup.offset+wheel*3))
@@ -643,7 +654,7 @@ func (m model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m.clickQuestion(msg.Y)
 	}
 
-	if m.cleanup != nil || m.review != nil || m.rename != nil || m.restart != nil {
+	if m.cleanup != nil || m.review != nil || m.rename != nil || m.restart != nil || m.dismiss != nil {
 		return m, nil
 	}
 	g := m.geometry()

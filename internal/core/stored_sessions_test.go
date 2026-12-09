@@ -175,7 +175,7 @@ func TestStartCanceledRightAfterOpenRemovesItsStoredSession(t *testing.T) {
 		t.Fatalf("the created session was not recorded as owned before the start continued: %+v", owned)
 	}
 
-	if _, err := service.Cancel(receipt.WorkerID); err != nil {
+	if _, err := service.Cancel(receipt.WorkerID, CancelOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if outcome, err := service.Wait(t.Context(), receipt.RequestID); err != nil || outcome.Status != canceled {
@@ -231,7 +231,7 @@ func TestStoredSessionsKeptAfterAFailedRemovalAreRetriedAfterRestart(t *testing.
 		t.Fatal(err)
 	}
 	<-backend.opened
-	if _, err := service.Cancel(receipt.WorkerID); err != nil {
+	if _, err := service.Cancel(receipt.WorkerID, CancelOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.Wait(t.Context(), receipt.RequestID); err != nil {

@@ -37,8 +37,9 @@ type Coordinator interface {
 	StartIndependentReview(context.Context, core.ReviewRequestInput) (core.Receipt, error)
 	Wait(context.Context, string, bool) (core.CoordinatorRequest, error)
 	CloseOwnedWorker(context.Context, string) (core.CloseResult, error)
-	Cancel(context.Context, string) (core.CancelResult, error)
+	Cancel(context.Context, string, core.CancelOptions) (core.CancelResult, error)
 	AnswerCoordinatorQuestion(context.Context, core.AnswerQuestionInput) error
+	DismissFinding(context.Context, core.DismissFindingInput) (core.FindingDismissal, error)
 	RenameWorker(context.Context, core.RenameInput) (core.WorkerIdentity, error)
 }
 
@@ -171,6 +172,12 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 		return nil, struct{}{}, coordinator.AnswerCoordinatorQuestion(ctx, input)
 	})
 
+	mcp.AddTool(server, &mcp.Tool{Name: "dismiss_finding", Description: "Dismiss one independent review finding on your own or an unowned worker before a correction round sends it, for example when a later instruction or answer changed the requirement. Take the finding ID from the review's findings. A correction round sends only findings that are not dismissed and ends with stop_reason dismissed when none are left. Refused once the correction round for that review has started. The dismissal stays visible in the review with its reason and source."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input core.DismissFindingInput) (*mcp.CallToolResult, core.FindingDismissal, error) {
+			dismissal, err := coordinator.DismissFinding(ctx, input)
+			return nil, dismissal, err
+		})
+
 	mcp.AddTool(server, &mcp.Tool{Name: "close_worker", Description: "Close an idle worker of this conversation once its work is done. The worker must be ready with no queued request, pending approval, or pending question; use cancel_worker first to stop work. The conversation moves to the archive and its requests stay readable. A writer that holds nothing (no uncommitted or untracked file, no commit beyond its base, no unfinished Git operation, no stash, no process working in it; ignored files do not count but are deleted and listed in the answer) loses its worktree and branch with the close; otherwise both stay and the answer names the reason. A closed worker takes no further request. The answer names the worker ID, its name, where it went and what became of the worktree."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
 			WorkerID string `json:"worker_id" jsonschema:"ID of the worker to close"`
@@ -179,11 +186,12 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			return nil, result, err
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "cancel_worker", Description: "Cancel a worker's current and queued requests and stop its active correction loop. A worker that another conversation owns is refused. Its conversation, partial reply and partial changes remain available for follow-up."},
+	mcp.AddTool(server, &mcp.Tool{Name: "cancel_worker", Description: "Cancel a worker's current and queued requests and stop its active correction loop. A worker that another conversation owns is refused. Its conversation and partial reply remain available for follow-up. Once the runtime has stopped, a writer's remaining changes (tracked and untracked, not ignored files) become one commit \"WIP: <worker name> (canceled)\" on its branch; the answer's wip_commit names it, and git reset --soft HEAD~1 in the worktree drops the commit and keeps the changes. A writer started with commit never, and a writer with a merge in progress, gets no WIP commit (wip_message says why). Pass no_wip to leave the changes uncommitted."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
 			WorkerID string `json:"worker_id" jsonschema:"ID of the worker whose work should stop"`
+			core.CancelOptions
 		}) (*mcp.CallToolResult, core.CancelResult, error) {
-			result, err := coordinator.Cancel(ctx, input.WorkerID)
+			result, err := coordinator.Cancel(ctx, input.WorkerID, input.CancelOptions)
 			return nil, result, err
 		})
 
@@ -233,6 +241,10 @@ func (p InProcess) AnswerCoordinatorQuestion(_ context.Context, input core.Answe
 	return p.Service.AnswerSessionQuestion(input, p.ConversationLabel)
 }
 
+func (p InProcess) DismissFinding(_ context.Context, input core.DismissFindingInput) (core.FindingDismissal, error) {
+	return p.Service.DismissSessionFinding(input, p.ConversationLabel)
+}
+
 // CloseOwnedWorker needs no owner: a private session's service holds only the
 // workers of this coordinating agent.
 func (p InProcess) CloseOwnedWorker(ctx context.Context, workerID string) (core.CloseResult, error) {
@@ -240,8 +252,8 @@ func (p InProcess) CloseOwnedWorker(ctx context.Context, workerID string) (core.
 }
 
 // Cancel needs no owner, as CloseOwnedWorker.
-func (p InProcess) Cancel(_ context.Context, workerID string) (core.CancelResult, error) {
-	return p.Service.CancelSessionWorker(workerID)
+func (p InProcess) Cancel(_ context.Context, workerID string, options core.CancelOptions) (core.CancelResult, error) {
+	return p.Service.CancelSessionWorker(workerID, options)
 }
 
 func (p InProcess) InspectRequestChanges(ctx context.Context, requestID string, patch bool) (core.RequestChanges, error) {

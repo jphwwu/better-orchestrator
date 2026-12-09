@@ -255,7 +255,7 @@ func TestIndependentReviewUsesStableSnapshotAndRetainsWriterOwnership(t *testing
 	if _, err := foreign.Status(r.ReviewerRequestID); !errors.Is(err, ErrRequestNotFound) {
 		t.Fatalf("another session read the review: %v", err)
 	}
-	if _, err := foreign.Cancel(r.ReviewerWorkerID); !errors.Is(err, ErrWorkerNotFound) {
+	if _, err := foreign.Cancel(r.ReviewerWorkerID, CancelOptions{}); !errors.Is(err, ErrWorkerNotFound) {
 		t.Fatalf("another session canceled the review: %v", err)
 	}
 	followup, err := s.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Edit during review",
@@ -404,7 +404,7 @@ func TestIndependentReviewSkipsUnchangedFailedAndCanceledWrites(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(req.Checkout, "partial"), []byte("canceled"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Cancel(receipt.WorkerID); err != nil {
+			if _, err := s.Cancel(receipt.WorkerID, CancelOptions{}); err != nil {
 				t.Fatal(err)
 			}
 		}
