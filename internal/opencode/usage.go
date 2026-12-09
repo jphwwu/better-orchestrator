@@ -53,6 +53,10 @@ type turnUsage struct {
 }
 
 func (u *turnUsage) recordContext(used, size int64) {
+	if used <= 0 || size <= 0 {
+		return
+	}
+
 	u.contextUsed, u.contextSize, u.hasContext = used, size, true
 	if u.observe == nil || u.pending != nil {
 		return
@@ -64,14 +68,6 @@ func (u *turnUsage) recordContext(used, size int64) {
 	}
 
 	u.publishContext()
-}
-
-func (turn *turnUpdates) usageUpdates() <-chan time.Time {
-	if turn == nil || turn.usage.pending == nil {
-		return nil
-	}
-
-	return turn.usage.pending.C
 }
 
 func (u *turnUsage) publishContext() {

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -58,6 +59,14 @@ type contentBlock struct {
 	Type    string        `json:"type"`
 	Text    string        `json:"text"`
 	Content *contentBlock `json:"content"`
+}
+
+func (turn *turnUpdates) usageUpdates() <-chan time.Time {
+	if turn == nil || turn.usage.pending == nil {
+		return nil
+	}
+
+	return turn.usage.pending.C
 }
 
 func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
