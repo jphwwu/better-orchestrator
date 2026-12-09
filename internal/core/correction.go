@@ -13,6 +13,8 @@ import (
 	"strings"
 )
 
+const correctionNoConfirmedFindings = "no confirmed findings"
+
 // Zero is the Go default for manual follow-up. At the input boundary a
 // supplied round limit must be a positive integer.
 type RoundLimit int
@@ -203,7 +205,7 @@ func (s *Service) advanceCorrectionLocked(child Request, current RequestRevision
 	case review.Status == reviewClean:
 		reason = reviewClean
 	case review.Status == cleanAfterVerification:
-		reason = "no confirmed findings"
+		reason = correctionNoConfirmedFindings
 	case review.allFindingsRefuted():
 		reason = "incomplete review"
 	case loop.Round >= int(loop.Limit):

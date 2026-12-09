@@ -40,6 +40,7 @@ type CoordinatorRequest struct {
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
 	Reviewer         ReviewerOptions `json:"reviewer,omitzero"`
 	Review           *Review         `json:"review,omitempty"`
+	ReviewOutcome    string          `json:"review_outcome,omitempty" jsonschema:"Outcome on the root request after its review and any corrections finish."`
 	// Each entry is a reviewRoundSummary by default or a Review in debug mode.
 	ReviewHistory    []any           `json:"review_history,omitempty" jsonschema:"Previous review rounds as summaries by default or complete reviews when include_tool_groups is true"`
 	Correction       *CorrectionLoop `json:"correction,omitempty"`
@@ -96,6 +97,7 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		FinishedRevision:     r.FinishedRevision,
 		Reviewer:             r.Reviewer,
 		Review:               r.Review,
+		ReviewOutcome:        r.reviewOutcome(),
 		ReviewHistory:        make([]any, 0, len(r.ReviewHistory)),
 		Correction:           r.Correction,
 		CorrectionRootID:     r.CorrectionRootID,
@@ -119,6 +121,42 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 	}
 
 	return result
+}
+
+func (r Request) reviewOutcome() string {
+	if r.CorrectionRootID != "" || (r.Review != nil && r.Review.WriterRequestID != "" && r.Review.WriterRequestID != r.RequestID) {
+		return ""
+	}
+
+	if loop := r.Correction; loop != nil {
+		switch {
+		case loop.StopReason == "":
+			return ""
+		case loop.StopReason != reviewClean && loop.StopReason != correctionNoConfirmedFindings:
+			return "stopped: " + loop.StopReason
+		case loop.Round == 0:
+			return "clean"
+		case loop.Round == 1:
+			return "corrected in 1 round"
+		default:
+			return fmt.Sprintf("corrected in %d rounds", loop.Round)
+		}
+	}
+
+	if r.Review == nil {
+		return "no review"
+	}
+
+	switch r.Review.Status {
+	case reviewClean, cleanAfterVerification:
+		return "clean"
+	case reviewFindings:
+		return "findings, no correction requested"
+	case reviewIncomplete:
+		return "stopped: incomplete review"
+	default:
+		return ""
+	}
 }
 
 func (r *Review) withoutReviewerFindings() *Review {

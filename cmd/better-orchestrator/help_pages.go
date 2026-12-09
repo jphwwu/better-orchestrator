@@ -160,12 +160,13 @@ Launch
                      Optional unique ID. Retry the same submission with this
                      ID to get the original receipt.`,
 		examples: []string{
+			`start --repo . --role read-only --diff-base origin/main --task "Review the changes"`,
+			`start --repo . --role writing --base origin/main --task "Fix the parser" --reviewer-runtime codex`,
 			`start --repo . --role writing --task "Fix the parser" --reviewer-runtime codex --correction-rounds 3`,
-			`start --repo . --role writing --task "Implement the feature" --reviewer-runtime codex --correction-rounds 100`,
-			`start --repo . --runtime opencode --diff-base origin/main --task "Review what changed since origin/main"`,
 		},
-		guide:  coordinatingHelp,
-		review: true,
+		examplesFirst: true,
+		guide:         coordinatingHelp,
+		review:        true,
 	},
 	"models": {
 		summary: "List OpenCode models or check one over ACP.",
@@ -532,9 +533,9 @@ const reviewOptions = `Independent review options
                      eligible.
   --verifier RUNTIME[,model=NAME][,effort=LEVEL]
                      Override verifier settings when verification is enabled.
-                     By default, use the first reviewer's runtime with its
-                     default model and effort. Use the same runtime and model
-                     formats as for a reviewer.
+                     By default, use the first reviewer's runtime with that
+                     runtime's default model and effort. Set model=NAME
+                     to choose a different model.
   --correction-rounds N
                      Allow up to N automatic correction rounds on a writing
                      request with a reviewer. N must be a positive integer.

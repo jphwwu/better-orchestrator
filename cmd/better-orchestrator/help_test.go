@@ -59,6 +59,56 @@ func TestHelpUnknownCommandExitsWithAnError(t *testing.T) {
 	}
 }
 
+func TestStartHelpShowsReviewExamplesInFirstFifteenLines(t *testing.T) {
+	page := callCLIHelp(t, "help", "start")
+	lines := strings.SplitN(page, "\n", 16)
+	examples := []struct {
+		name  string
+		flags []string
+	}{
+		{"read-only review", []string{"--role read-only", "--diff-base origin/main"}},
+		{"writer with reviewer and base", []string{"--role writing", "--reviewer-runtime", "--base origin/main"}},
+		{"writer with corrections", []string{"--role writing", "--reviewer-runtime", "--correction-rounds 3"}},
+	}
+
+	var nextLine int
+	for _, example := range examples {
+		index := slices.IndexFunc(lines[nextLine:min(len(lines), 15)], func(line string) bool {
+			return strings.HasPrefix(strings.TrimSpace(line), "better-orchestrator start ") &&
+				!slices.ContainsFunc(example.flags, func(flag string) bool { return !strings.Contains(line, flag) })
+		})
+		if index == -1 {
+			t.Errorf("first 15 lines lack a one-line example for %s", example.name)
+			continue
+		}
+		nextLine += index + 1
+	}
+}
+
+func TestReviewHelpAndReferenceExplainVerifierModel(t *testing.T) {
+	reference, err := os.ReadFile("../../docs/reference.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, source := range []struct{ name, content string }{
+		{"help start", callHelp(t, "help", "start")},
+		{"help submit", callHelp(t, "help", "submit")},
+		{"help review", callHelp(t, "help", "review")},
+		{"reference", string(reference)},
+	} {
+		content := strings.Join(strings.Fields(source.content), " ")
+		for _, required := range []string{
+			"first reviewer's runtime with that runtime's default model",
+			"--verifier RUNTIME[,model=NAME][,effort=LEVEL]",
+		} {
+			if !strings.Contains(content, required) {
+				t.Errorf("%s lacks %q", source.name, required)
+			}
+		}
+	}
+}
+
 func TestOverviewGroupsEveryCommand(t *testing.T) {
 	overview := callHelp(t, "help")
 	if got := callHelp(t, "--help"); got != overview {
@@ -92,9 +142,8 @@ func TestCommandHelpDescribesExactlyTheCommandFlags(t *testing.T) {
 	for _, command := range slices.Sorted(maps.Keys(commandPages)) {
 		t.Run(command, func(t *testing.T) {
 			page := callHelp(t, "help", command)
-			beforeExamples, _, _ := strings.Cut(page, "\nExamples\n")
 			var documented []string
-			for _, match := range option.FindAllStringSubmatch(beforeExamples, -1) {
+			for _, match := range option.FindAllStringSubmatch(page, -1) {
 				documented = append(documented, match[1])
 			}
 			slices.Sort(documented)
@@ -122,14 +171,14 @@ func TestWritingCommandHelpExplainsCorrectionRounds(t *testing.T) {
 			if !found {
 				t.Error("page lacks a correction-rounds section")
 			}
-			section, examples, _ := strings.Cut(rounds, "\nExamples\n")
+			section, _, _ := strings.Cut(rounds, "\nExamples\n")
+			section, _, _ = strings.Cut(section, "\nRead more in ")
 			if !strings.HasSuffix(strings.TrimSpace(section), reference) {
 				t.Error("correction-rounds section does not end with the reference link")
 			}
-			for _, example := range []string{"--reviewer-runtime codex --correction-rounds 3", "--correction-rounds 100"} {
-				if !strings.Contains(examples, example) {
-					t.Errorf("page lacks a correction example with %q", example)
-				}
+			if !strings.Contains(page, "--reviewer-runtime codex --correction-rounds 3") ||
+				!strings.Contains(section, "100 permits up to 100 corrections") {
+				t.Error("page lacks an example of a correction limit or an explanation of a large limit")
 			}
 		})
 	}

@@ -16,6 +16,27 @@ func TestCoordinatingDocumentNamesEveryCLICommand(t *testing.T) {
 	checkDocumentedCommands(t, string(doc), true)
 }
 
+func TestCoordinatingDocumentExplainsReviewOutcomeAndCommonOptions(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/coordinating-agent.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, required := range []string{
+		"\x60wait REQUEST_ID --timeout SECONDS\x60",
+		"\x60list\x60 and \x60list_workers\x60 show the calling conversation's workers by default",
+		"\x60--correction-rounds N\x60",
+		"review_outcome",
+		"findings, no correction requested",
+		"corrected in N rounds",
+		"stopped: <reason>",
+	} {
+		if !strings.Contains(string(doc), required) {
+			t.Errorf("coordinating guide lacks %q", required)
+		}
+	}
+}
+
 func checkDocumentedCommands(t *testing.T, table string, requireAll bool) {
 	t.Helper()
 	documented := map[string]bool{}
