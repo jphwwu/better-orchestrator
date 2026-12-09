@@ -15,7 +15,8 @@ Each row names a CLI command and its MCP equivalent, if available. The command i
 | `sessions` | List running sessions. |
 | `serve` | Run the shared service in the foreground. |
 | `hook` | Record native Claude subagent events. |
-| `doctor` | Check the setup (binary, service, MCP registrations, runtimes) and name the fix; changes nothing. |
+| `doctor` | Read the setup and report fixes and newer builds on main. Use `--offline` to skip the update check. |
+| `version` | Print this binary's module version, commit, date and dirty flag. Use `--json` for JSON. |
 | `start` | `start_worker` starts; `preview_worker_start` resolves settings without starting. |
 | `models` | No MCP tool. `--runtime opencode` lists OpenCode's models; `--check MODEL` checks one over ACP. |
 | `profile` | `list_worker_profiles`, `inspect_worker_profile`, `save_worker_profile`, `edit_worker_profile`, `remove_worker_profile` manage profiles. |

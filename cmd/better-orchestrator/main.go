@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/mcptools"
@@ -56,6 +57,8 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	switch command {
+	case "version":
+		return runVersion(args, os.Stdout, buildinfo.Current())
 	case "tui":
 		flags, session, repository := tuiFlags()
 		if err := flags.Parse(args); err != nil {

@@ -15,17 +15,18 @@ import (
 // sets the exit code.
 var errReported = errors.New("setup check failed")
 
-func doctorFlags() (*flag.FlagSet, *bool) {
+func doctorFlags() (*flag.FlagSet, *bool, *bool) {
 	flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	asJSON := flags.Bool("json", false, "print the report as JSON")
 
-	return flags, asJSON
+	offline := flags.Bool("offline", false, "skip the check for a newer build on main")
+	return flags, asJSON, offline
 }
 
 // runDoctor prints the setup report. It only reads: it starts no service and
 // writes no file. It returns errReported when a needed check failed.
 func runDoctor(ctx context.Context, args []string, out io.Writer) error {
-	flags, asJSON := doctorFlags()
+	flags, asJSON, offline := doctorFlags()
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -42,6 +43,7 @@ func runDoctor(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 
+	env.Offline = *offline
 	report := doctor.Run(ctx, env)
 	if *asJSON {
 		encoder := json.NewEncoder(out)

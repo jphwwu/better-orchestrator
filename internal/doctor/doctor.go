@@ -11,11 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/signin"
@@ -69,7 +69,8 @@ type Process struct {
 type Environment struct {
 	// Executable is the path of the running binary.
 	Executable string
-	Version    string
+	Build      buildinfo.Build
+	Offline    bool
 	Home       string
 	StateDir   string
 	// WorkDir is where a project .mcp.json and a local-scope registration of
@@ -101,30 +102,10 @@ func DefaultEnvironment(stateDir string) (Environment, error) {
 	workDir, _ := os.Getwd()
 
 	return Environment{
-		Executable: executable, Version: buildVersion(), Home: home, StateDir: stateDir, WorkDir: workDir,
+		Executable: executable, Build: buildinfo.Current(), Home: home, StateDir: stateDir, WorkDir: workDir,
 		Getenv: os.Getenv, LookPath: exec.LookPath, Run: signin.RunCommand, Process: lookupProcess,
 		CopilotSignedIn: copilotquota.SignedIn,
 	}, nil
-}
-
-func buildVersion() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return "unknown"
-	}
-	version := info.Main.Version
-	for _, setting := range info.Settings {
-		switch setting.Key {
-		case "vcs.revision":
-			version += " " + setting.Value[:min(12, len(setting.Value))]
-		case "vcs.modified":
-			if setting.Value == "true" {
-				version += " (modified)"
-			}
-		}
-	}
-
-	return strings.TrimSpace(version)
 }
 
 // Run performs every check. It changes nothing.
@@ -132,6 +113,9 @@ func Run(ctx context.Context, env Environment) Report {
 	var checks []Check
 	own, ownCheck := checkOwnBinary(env)
 	checks = append(checks, ownCheck)
+	if update := checkMain(ctx, env); update != nil {
+		checks = append(checks, *update)
+	}
 	checks = append(checks, checkService(ctx, env, own))
 	checks = append(checks, checkRegistrations(env, own)...)
 	checks = append(checks, checkRuntimes(ctx, env)...)
@@ -147,6 +131,29 @@ func Run(ctx context.Context, env Environment) Report {
 	return report
 }
 
+func checkMain(ctx context.Context, env Environment) *Check {
+	if env.Offline || env.Build.Commit == "" {
+		return nil
+	}
+	git, err := env.LookPath("git")
+	if err != nil {
+		return nil
+	}
+
+	args := []string{"ls-remote", buildinfo.Repository, buildinfo.MainRef}
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	output, err := env.Run(ctx, []string{"GIT_TERMINAL_PROMPT=0"}, git, args...)
+	fields := strings.Fields(output)
+	if err != nil || len(fields) != 2 || fields[1] != buildinfo.MainRef || strings.HasPrefix(fields[0], env.Build.Commit) {
+		return nil
+	}
+
+	return &Check{ID: "main-build", Status: Note, Summary: fmt.Sprintf(
+		"newer build available on main (%s); check with git %s; install with better-orchestrator update",
+		fields[0], strings.Join(args, " "))}
+}
+
 // Write prints the report as one line per check, with the fix under a failed
 // one.
 func (r Report) Write(out io.Writer) {
@@ -158,9 +165,9 @@ func (r Report) Write(out io.Writer) {
 		}
 	}
 	if r.OK {
-		fmt.Fprintln(out, "Everything needed is in place. After any change, restart the client: a running session does not pick up new MCP tools.")
+		fmt.Fprintln(out, "Everything needed is in place. After an MCP change, "+buildinfo.ReconnectHint+".")
 	} else {
-		fmt.Fprintln(out, "Something needed is missing. Run the fix commands above, then restart the client: a running session does not pick up new MCP tools.")
+		fmt.Fprintln(out, "Something needed is missing. Run the fix commands above. After an MCP change, "+buildinfo.ReconnectHint+".")
 	}
 }
 
@@ -173,7 +180,7 @@ func checkOwnBinary(env Environment) (string, Check) {
 		}
 	}
 
-	return path, Check{ID: "binary", Status: OK, Summary: fmt.Sprintf("binary %s (version %s)", path, env.Version)}
+	return path, Check{ID: "binary", Status: OK, Summary: fmt.Sprintf("binary %s (%s)", path, env.Build)}
 }
 
 func checkService(ctx context.Context, env Environment, own string) Check {
@@ -195,7 +202,7 @@ func checkService(ctx context.Context, env Environment, own string) Check {
 	// next command starts the service on this build, but stopping it
 	// interrupts a busy worker.
 	restart := fmt.Sprintf("kill %d", pid)
-	const stopAdvice = "; run `better-orchestrator ps` first and stop it only when no worker is busy, the next command starts it on this build, and running MCP processes recover on their next call without restarting their session"
+	const stopAdvice = "; run `better-orchestrator ps` first and stop it only when no worker is busy. Older MCP processes need one CLI command (`better-orchestrator list`) to start the service again. Recent MCP processes can recover on their next tool call when they use the recorded binary path"
 	check := func(status Status, text, fix string) Check {
 		if fix != "" {
 			text += stopAdvice
