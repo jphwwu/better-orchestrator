@@ -1,0 +1,111 @@
+package local
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+)
+
+// olderService answers like a service that predates stalls: no /waits route,
+// a wait that blocks until request_2 finishes, and a status with the
+// silence display.
+func olderService(t *testing.T, silence int) autostartProbe {
+	return func(req *http.Request) (*http.Response, error) {
+		response := httptest.NewRecorder()
+		switch {
+		case req.URL.Path == "/waits":
+			http.NotFound(response, req)
+		case req.URL.Path == "/wait/request_2" && silence == 0:
+			writeJSON(response, http.StatusOK, core.RequestStatus{Request: core.Request{Receipt: core.Receipt{RequestID: "request_2"}, Status: "completed"}})
+		case strings.HasPrefix(req.URL.Path, "/wait/"):
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		case strings.HasPrefix(req.URL.Path, "/status/"):
+			status := core.RequestStatus{Request: core.Request{Receipt: core.Receipt{RequestID: strings.TrimPrefix(req.URL.Path, "/status/")}, Status: "working"}}
+			if silence > 0 {
+				status.ModelSilence = &core.ModelSilence{Message: "No answer", Seconds: silence}
+			}
+			writeJSON(response, http.StatusOK, status)
+		default:
+			t.Errorf("unexpected request to %s", req.URL.Path)
+			return nil, http.ErrNotSupported
+		}
+		return response.Result(), nil
+	}
+}
+
+func TestWaitForSeveralRequestsOnAnOlderServiceWaitsOnEach(t *testing.T) {
+	t.Setenv(autostartEnv, "1")
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = olderService(t, 0)
+
+	result, err := WaitForRequests(t.Context(), client, []string{"request_1", "request_2"}, false, nil, 0)
+	if err != nil || result.RequestID != "request_2" || result.Status != "completed" {
+		t.Fatalf("wait = %+v, %v; want the request that finished", result, err)
+	}
+}
+
+func TestWaitStallOnAnOlderServiceWatchesTheSilenceAndSaysSoOnce(t *testing.T) {
+	t.Setenv(autostartEnv, "1")
+	var mu sync.Mutex
+	var notices []string
+	OlderServiceNotice = func(message string) {
+		mu.Lock()
+		defer mu.Unlock()
+		notices = append(notices, message)
+	}
+	t.Cleanup(func() { OlderServiceNotice = func(string) {} })
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = olderService(t, 300)
+
+	stall := 50 * time.Millisecond
+	result, err := WaitForRequests(t.Context(), client, []string{"request_1"}, false, &stall, 0)
+	if err != nil || result.Stalled == nil || result.Stalled.Seconds != 300 || result.Status != "working" {
+		t.Fatalf("wait --stall = %+v, %v", result.Stalled, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(notices) != 1 || !strings.Contains(notices[0], "older build") {
+		t.Fatalf("notices = %q", notices)
+	}
+}
+
+func TestRestartOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
+	t.Setenv(autostartEnv, "1")
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
+		response := httptest.NewRecorder()
+		http.NotFound(response, req)
+		return response.Result(), nil
+	})
+
+	_, err := client.Restart(t.Context(), core.RestartInput{RequestID: "request_1", Model: "provider/model"})
+	if err == nil || err.Error() != updateSharedServiceHint {
+		t.Fatalf("restart on an older service = %v", err)
+	}
+}
+
+func TestStartWithAStallLimitOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
+	t.Setenv(autostartEnv, "1")
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
+		response := httptest.NewRecorder()
+		writeError(response, http.StatusBadRequest, errorString(`json: unknown field "stall_after_seconds"`))
+		return response.Result(), nil
+	})
+
+	seconds := 60
+	_, err := client.Start(t.Context(), core.StartInput{Repository: "/tmp", Task: "x", StallAfterSeconds: &seconds})
+	if err == nil || err.Error() != updateSharedServiceHint {
+		t.Fatalf("start on an older service = %v", err)
+	}
+}
+
+type errorString string
+
+func (e errorString) Error() string { return string(e) }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -13,6 +14,11 @@ import (
 type runningCoordinator struct{ Coordinator }
 
 func (runningCoordinator) Wait(ctx context.Context, _ string, _ bool) (core.CoordinatorRequest, error) {
+	<-ctx.Done()
+	return core.CoordinatorRequest{}, ctx.Err()
+}
+
+func (runningCoordinator) WaitFirst(ctx context.Context, _ []string, _ bool, _ *time.Duration) (core.CoordinatorRequest, error) {
 	<-ctx.Done()
 	return core.CoordinatorRequest{}, ctx.Err()
 }

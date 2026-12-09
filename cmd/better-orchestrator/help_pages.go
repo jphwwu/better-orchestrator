@@ -514,6 +514,36 @@ and then closes it.`,
 		examples: []string{"close WORKER_ID", "cancel WORKER_ID && better-orchestrator close WORKER_ID --wait"},
 		guide:    coordinatingHelp,
 	},
+	"restart": {
+		summary: "Restart a running request with another model.",
+		usage:   []string{"restart REQUEST_ID --model MODEL [--effort LEVEL] [--runtime RUNTIME]", "restart REQUEST_ID --effort LEVEL"},
+		description: `Restart a working or stalled request of a worker of your conversation, or of
+an unowned worker, with another model. The command cancels the request, waits
+until the runtime stopped, saves a writer's partial changes as a WIP commit
+(as cancel does) and hands its worktree and branch to a new worker. The new
+worker runs the original task with a note that the partial work is in the
+worktree and should be continued, not redone; a read-only worker gets the same
+task without the note. It keeps the runtime unless --runtime is given, and the
+role, read paths, commit option, review settings, --no-questions and stall
+limit. --effort without --model keeps the model.
+
+The old request ends canceled (canceled_by.action restart) with restarted_as
+naming the new worker and request, which carries restart_of; the old worker
+moves to the archive. A model or effort the runtime refuses, or a runtime that
+is not signed in, is refused before the cancel and the request keeps running.
+If the new worker cannot start after the cancel, the old worker keeps its
+worktree and the answer says why. A finished or failed request is refused:
+send a follow-up instead. A request whose review runs, and the reviewers of a
+review panel, cannot be restarted. The service never restarts on its own.`,
+		options: `New worker
+  --model MODEL      Model of the new worker.
+  --effort LEVEL     Reasoning effort of the new worker.
+  --runtime RUNTIME  codex, opencode or claude-code. Defaults to the
+                     worker's runtime; another runtime starts without the
+                     old model and effort unless given.`,
+		examples: []string{"restart REQUEST_ID --model provider/model", "restart REQUEST_ID --effort high"},
+		guide:    coordinatingHelp,
+	},
 	"cancel": {
 		summary: "Cancel active and queued requests for a worker.",
 		usage:   []string{"cancel WORKER_ID [--no-wip]"},

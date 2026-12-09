@@ -1,0 +1,223 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// restartRun is what the restart backend saw of one turn.
+type restartRun struct {
+	task, checkout string
+}
+
+// restartBackend writes a partial file in the first turn and runs until it is
+// canceled; a turn of a restarted task finishes at once.
+type restartBackend struct {
+	runs chan restartRun
+}
+
+func (restartBackend) PreparesAtStart() bool { return false }
+
+func (restartBackend) Open(context.Context, context.Context, worker.Descriptor, string, string) (worker.Session, worker.OpenInfo, error) {
+	return nil, worker.OpenInfo{}, errors.New("the fixture opens sessions inside Run")
+}
+
+func (b restartBackend) Run(_ worker.Session, req worker.Request) (worker.Session, string, error) {
+	req.PromptSent()
+	b.runs <- restartRun{task: req.Task, checkout: req.Checkout}
+	if strings.Contains(req.Task, "restarted with another model") {
+		return shutdownSession{}, "Continued.", nil
+	}
+	if err := os.WriteFile(filepath.Join(req.Checkout, "partial.txt"), []byte("half done"), 0600); err != nil {
+		return shutdownSession{}, "", err
+	}
+	select {
+	case <-req.Cancel.Done():
+	case <-req.Service.Done():
+	}
+	return shutdownSession{}, "Partial.", nil
+}
+
+type restartFixture struct {
+	service *Service
+	receipt Receipt
+	runs    chan restartRun
+	first   restartRun
+}
+
+const restartOwner = "conversation-restart"
+
+func startRestartFixture(t *testing.T, role string) *restartFixture {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	backend := restartBackend{runs: make(chan restartRun, 4)}
+	ctx, cancel := context.WithCancel(t.Context())
+	service, err := NewService(ctx, t.TempDir(), "", "")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	service.backends.Register(worker.Runtime(RuntimeOpenCode), backend)
+	t.Cleanup(func() {
+		cancel()
+		service.WaitForShutdown()
+	})
+
+	repository := initStartupTestRepository(t)
+	gitFixture(t, repository, "config", "user.name", "Fixture")
+	gitFixture(t, repository, "config", "user.email", "fixture@example.invalid")
+	f := &restartFixture{service: service, runs: backend.runs}
+	f.receipt, err = service.Start(StartInput{Repository: repository, Runtime: RuntimeOpenCode, Model: "provider/old", Role: role,
+		Task: "Build the feature.", WorkerOwner: WorkerOwner{OwnerID: restartOwner}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.first = f.nextRun(t)
+	return f
+}
+
+func (f *restartFixture) nextRun(t *testing.T) restartRun {
+	t.Helper()
+	select {
+	case run := <-f.runs:
+		return run
+	case <-time.After(10 * time.Second):
+		t.Fatal("no turn reached the backend")
+		return restartRun{}
+	}
+}
+
+func (f *restartFixture) restart(model string) (RestartResult, error) {
+	return f.service.RestartOwnedRequest(context.Background(), RestartInput{RequestID: f.receipt.RequestID, Model: model},
+		WorkerOwner{OwnerID: restartOwner})
+}
+
+func TestRestartHandsTheWorktreeWithItsPartialWorkToANewWorker(t *testing.T) {
+	f := startRestartFixture(t, writing)
+
+	result, err := f.restart("provider/new")
+	if err != nil || result.WorkerID == "" || result.WIPCommit == "" {
+		t.Fatalf("restart = %+v, %v", result, err)
+	}
+	second := f.nextRun(t)
+	if second.checkout != f.first.checkout {
+		t.Fatalf("the new worker runs in %s, not in the handed-over worktree %s", second.checkout, f.first.checkout)
+	}
+	if !strings.Contains(second.task, "\n\nBuild the feature.\n\nThis task was restarted") || !strings.Contains(second.task, "Continue it, do not redo it") ||
+		!strings.Contains(second.task, shortCommit(result.WIPCommit)) {
+		t.Fatalf("new task = %q", second.task)
+	}
+	if contents, err := os.ReadFile(filepath.Join(second.checkout, "partial.txt")); err != nil || string(contents) != "half done" {
+		t.Fatalf("partial work in the worktree = %q, %v", contents, err)
+	}
+	if head := gitFixture(t, second.checkout, "rev-parse", "HEAD"); head != result.WIPCommit {
+		t.Fatalf("HEAD = %s, want the WIP commit %s", head, result.WIPCommit)
+	}
+
+	old, err := f.service.Status(f.receipt.RequestID)
+	if err != nil || old.Status != canceled || old.RestartedAs == nil || old.RestartedAs.RequestID != result.RequestID ||
+		old.CanceledBy == nil || old.CanceledBy.Action != restartAction || !old.WorkerClosed {
+		t.Fatalf("old request = %q, restarted as %+v, canceled by %+v, worker closed %t, %v",
+			old.Status, old.RestartedAs, old.CanceledBy, old.WorkerClosed, err)
+	}
+	fresh, err := f.service.Status(result.RequestID)
+	if err != nil || fresh.RestartOf != f.receipt.RequestID || fresh.Model != "provider/new" {
+		t.Fatalf("new request = restart_of %q, model %q, %v", fresh.RestartOf, fresh.Model, err)
+	}
+	if list := f.service.ListWorkers(restartOwner, false); len(list.Workers) != 1 || list.Workers[0].ID != result.WorkerID {
+		t.Fatalf("the conversation lists %+v, want only the new worker", list.Workers)
+	}
+	for _, listed := range f.service.Snapshot().Workers {
+		if listed.ID == f.receipt.WorkerID {
+			t.Fatal("the old worker is still listed instead of in the archive")
+		}
+	}
+
+	// The coordinating agent got the old request with the restart answer.
+	waited, err := f.service.WaitRequests(t.Context(), []string{f.receipt.RequestID}, restartOwner, false, WaitOptions{Stalls: true})
+	if err != nil || waited.RestartedAs == nil {
+		t.Fatalf("wait on the old request = %+v, %v", waited.RestartedAs, err)
+	}
+	if _, err := os.Stat(second.checkout); err != nil {
+		t.Fatalf("closing the old worker removed the handed-over worktree: %v", err)
+	}
+
+	again, err := f.restart("provider/other")
+	if !errors.Is(err, ErrRestartRefused) || !strings.Contains(err.Error(), "already restarted as "+result.WorkerID) {
+		t.Fatalf("second restart = %+v, %v", again, err)
+	}
+}
+
+func TestRestartRefusesAForeignWorkerAndKeepsItRunning(t *testing.T) {
+	f := startRestartFixture(t, writing)
+
+	for name, owner := range map[string]string{"another conversation": "someone-else", "no conversation": ""} {
+		_, err := f.service.RestartOwnedRequest(context.Background(), RestartInput{RequestID: f.receipt.RequestID, Model: "provider/new"},
+			WorkerOwner{OwnerID: owner})
+		if !errors.Is(err, ErrRestartRefused) {
+			t.Errorf("%s: restart = %v, want a refusal", name, err)
+		}
+	}
+	if status, _ := f.service.Status(f.receipt.RequestID); status.Status != working {
+		t.Fatalf("the refused restart changed the request to %q", status.Status)
+	}
+}
+
+func TestRestartOfAFinishedRequestAsksForAFollowUp(t *testing.T) {
+	f := startRestartFixture(t, writing)
+	if _, err := f.service.Cancel(f.receipt.WorkerID, CancelOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.Wait(t.Context(), f.receipt.RequestID); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := f.restart("provider/new")
+	if !errors.Is(err, ErrRestartRefused) || !strings.Contains(err.Error(), "use a follow-up") {
+		t.Fatalf("restart of a finished request = %v", err)
+	}
+}
+
+func TestRestartNeedsANewModelEffortOrRuntime(t *testing.T) {
+	f := startRestartFixture(t, writing)
+	_, err := f.restart("")
+	if !errors.Is(err, ErrRestartRefused) {
+		t.Fatalf("restart without settings = %v", err)
+	}
+	if status, _ := f.service.Status(f.receipt.RequestID); status.Status != working {
+		t.Fatalf("the refused restart changed the request to %q", status.Status)
+	}
+}
+
+func TestRestartOfAReadOnlyWorkerRunsTheSameTaskWithoutANote(t *testing.T) {
+	f := startRestartFixture(t, readOnly)
+
+	result, err := f.service.RestartRequest(context.Background(), RestartInput{RequestID: f.receipt.RequestID, Model: "provider/new"})
+	if err != nil || result.RequestID == "" {
+		t.Fatalf("restart = %+v, %v", result, err)
+	}
+	second := f.nextRun(t)
+	if !strings.HasSuffix(second.task, "Build the feature.") || strings.Contains(second.task, "restarted") {
+		t.Fatalf("read-only task after the restart = %q", second.task)
+	}
+
+	// A restart from the TUI leaves the old request for the owner's wait --any.
+	results, err := f.service.WaitAnyEvents(t.Context(), restartOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, result := range results {
+		found = found || (result.RequestID == f.receipt.RequestID && result.RestartedAs != nil)
+	}
+	if !found {
+		t.Fatalf("wait --any after a TUI restart = %+v", results)
+	}
+}

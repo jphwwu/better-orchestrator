@@ -351,3 +351,40 @@ func TestFinishedOrCanceledRequestIsNeverStalled(t *testing.T) {
 		t.Fatalf("list shows a stall after the cancel: %+v", listed)
 	}
 }
+
+func TestOnlyATUIThatKnowsStallsIsAskedToNotifyThem(t *testing.T) {
+	f := startStallFixture(t, stallLimit, 0)
+	notified := make(chan WorkerAttention, 4)
+	f.service.SetWorkerAttentionNotifier(func(event WorkerAttention) { notified <- event })
+	older, stopOlder := f.service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})
+	defer stopOlder()
+	f.do(func(req worker.Request) { req.PromptSent() })
+
+	// An older TUI hears nothing, so the service shows the notification.
+	select {
+	case event := <-notified:
+		if event.Kind != AttentionStalled || event.ShownByTUI {
+			t.Fatalf("service notification = %+v", event)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("nobody notified the stall")
+	}
+	select {
+	case event := <-older:
+		t.Fatalf("an older TUI got %+v", event)
+	default:
+	}
+
+	newer, stopNewer := f.service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true, Kinds: []AttentionKind{AttentionStalled}})
+	defer stopNewer()
+	f.do(func(req worker.Request) { req.ObserveEvent() })
+	select {
+	case event := <-newer:
+		if event.Kind != AttentionStalled || !event.Notify || !f.service.ClaimAttention(event.ID) {
+			t.Fatalf("a TUI that knows stalls got %+v", event)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the TUI that knows stalls heard nothing")
+	}
+	f.end()
+}

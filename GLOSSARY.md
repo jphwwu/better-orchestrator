@@ -229,3 +229,11 @@ Continuing a worker's recorded native session after a service restart, so the mo
 **Model silence**
 
 The state of an active request whose runtime has sent no event for the silence threshold (2 minutes by default) since its prompt went out, while no command runs and nothing waits for the user. The worker's latest activity and `status` show it; Better Orchestrator never fails a request for it. Any event from the runtime ends it.
+
+**Stalled request**
+
+A working request whose model silence has lasted longer than its stall limit (10 minutes by default; set per start, profile or with `BETTER_ORCHESTRATOR_STALL_LIMIT`, `0` turns it off). Stalled is a field next to the status, not a status: the request stays working, and the service never fails or restarts it. A pending question or approval and a running command never stall a request. Each stall episode ends with the next runtime event and reaches a conversation's waits once. _Avoid_: hung request, timeout.
+
+**Restart (of a running request)**
+
+Canceling a working or stalled request and handing its worktree, branch and partial work (as a WIP commit) to a new worker on another model, which continues the original task. The old request ends canceled with restarted_as; the new one carries restart_of. Different from the retry or model change of a failed request, which reruns it in the same worker.

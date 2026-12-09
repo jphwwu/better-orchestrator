@@ -127,16 +127,15 @@ func (s *Service) noteModelEventLocked(run *workerRun, request *requestRun) {
 	}
 
 	s.restartQuietClockLocked(request)
-	if request.stalled {
-		// The episode ends; a later silence is a new one.
-		request.stalled = false
-		s.scheduleQuietCheckLocked(run, request)
-	}
-	if !request.silent {
+	if !request.stalled && !request.silent {
 		return
 	}
 
+	// A shown silence or stall ends; a later silence is a new one, and the
+	// next check is due one threshold or limit from now.
+	request.stalled = false
 	request.silent = false
+	s.scheduleQuietCheckLocked(run, request)
 	if run.worker.LatestActivity == request.silenceActivity {
 		run.worker.LatestActivity = working
 	}

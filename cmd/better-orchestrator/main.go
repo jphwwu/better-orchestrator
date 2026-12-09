@@ -195,6 +195,21 @@ func run(ctx context.Context, args []string) error {
 		}
 
 		return printJSON(client.Cancel(ctx, args[0], options))
+	case "restart":
+		var input core.RestartInput
+		flags := restartFlags(&input)
+		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+			return commandUsageError(command)
+		}
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || (input.Model == "" && input.Effort == nil && input.Runtime == "") {
+			return commandUsageError(command)
+		}
+		input.RequestID = args[0]
+
+		return printJSON(client.Restart(ctx, input))
 	case "review":
 		var input core.ReviewRequestInput
 		flags := reviewFlags(&input)
@@ -670,6 +685,20 @@ func renameFlags(input *core.RenameInput) *flag.FlagSet {
 func cancelFlags(options *core.CancelOptions) *flag.FlagSet {
 	flags := flag.NewFlagSet("cancel", flag.ContinueOnError)
 	flags.BoolVar(&options.NoWIP, "no-wip", false, "leave a writer's partial changes uncommitted instead of saving them as a WIP commit")
+	return flags
+}
+
+func restartFlags(input *core.RestartInput) *flag.FlagSet {
+	flags := flag.NewFlagSet("restart", flag.ContinueOnError)
+	flags.StringVar(&input.Model, "model", "", "model of the new worker")
+	flags.Func("effort", "reasoning effort of the new worker; without --model the model stays", func(value string) error {
+		input.Effort = &value
+		return nil
+	})
+	flags.Func("runtime", "runtime of the new worker: codex, opencode or claude-code (default: the worker's)", func(value string) error {
+		input.Runtime = core.Runtime(value)
+		return nil
+	})
 	return flags
 }
 
