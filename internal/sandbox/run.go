@@ -66,7 +66,17 @@ func DeclinedGit(command string) string {
 	segments, _ := scanShell(unwrapShell(command))
 	for _, part := range segments {
 		if invokesGitWrite(part.words) {
-			return "The Git broker declined " + stepName(part.words) + ". " + CommitGuidance
+			return "The Git broker declined " + stepName(part.words) + ". " + gitGuidance(command)
+		}
+	}
+	return CommitGuidance
+}
+
+func gitGuidance(command string) string {
+	segments, _ := scanShell(unwrapShell(command))
+	for _, part := range segments {
+		if slices.Contains([]string{"merge", "rebase", "cherry-pick"}, gitSubcommand(part.words)) {
+			return "Only when the task requests it and commits are enabled, use git merge <base> with the base named in the worker charter, or git merge --abort for a pending merge. " + CommitGuidance
 		}
 	}
 	return CommitGuidance
@@ -100,7 +110,7 @@ func gitRunReport(command string, result GitRun, err error) string {
 	}
 	if err != nil {
 		return fmt.Sprintf("Better Orchestrator stopped without a final Git exit code. %s\nCommand: %q\n%v\n%s",
-			runtimeStatus, command, err, CommitGuidance)
+			runtimeStatus, command, err, gitGuidance(command))
 	}
 
 	outcome := "success"
@@ -122,7 +132,7 @@ func GitBrokerReport(command string, result GitRun, err error) (string, int) {
 	}
 	if err != nil {
 		return fmt.Sprintf("Better Orchestrator's Git broker stopped without a final Git exit code.\nCommand: %q\n%v\n%s\n",
-			command, err, CommitGuidance), 1
+			command, err, gitGuidance(command)), 1
 	}
 	output := result.Output
 	if output != "" && !strings.HasSuffix(output, "\n") {
@@ -145,7 +155,7 @@ func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata)
 		return GitRun{}, errors.New("own-branch commits outside the worker sandbox require macOS")
 	}
 
-	steps, err := validatedBrokerSteps(command, Scope{Checkout: checkout, GitWritePolicy: recorded.GitWritePolicy})
+	steps, err := validatedBrokerSteps(command, Scope{Checkout: checkout, GitWritePolicy: recorded.GitWritePolicy, NoCommit: recorded.NoCommit})
 	if err != nil {
 		return GitRun{}, err
 	}
@@ -170,7 +180,10 @@ func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata)
 
 	var output bytes.Buffer
 	broker := gitBroker{
-		ctx: ctx, checkout: checkout, metadata: metadata, git: git, profile: profile,
+		checkout: checkout, metadata: metadata, profile: profile,
+		command: func(profile string, args []string) *exec.Cmd {
+			return exec.CommandContext(ctx, sandboxExecutable, append([]string{"-p", profile, git}, args...)...)
+		},
 		env:    append(gitRunEnvironment(), "GIT_DIR="+metadata.GitDir, "GIT_COMMON_DIR="+metadata.CommonDir, "GIT_WORK_TREE="+checkout),
 		output: &limitedWriter{&output},
 	}
@@ -220,10 +233,9 @@ func validatedBrokerSteps(command string, scope Scope) ([]brokerStep, error) {
 }
 
 type gitBroker struct {
-	ctx      context.Context
 	checkout string
 	metadata GitMetadata
-	git      string
+	command  func(profile string, args []string) *exec.Cmd
 	profile  string
 	env      []string
 	output   io.Writer
@@ -279,15 +291,25 @@ func (b *gitBroker) runStep(step brokerStep, index, lockPath string) (int, error
 		return 0, errors.New("the worktree is no longer on the assigned branch")
 	}
 
-	if code, err := b.execute(step); err != nil || code != 0 {
-		return code, err
+	var code int
+	if step.kind == mergeBase {
+		var publish bool
+		code, publish, err = b.merge()
+		if !publish {
+			return code, err
+		}
+	} else {
+		code, err = b.execute(step)
+		if code != 0 || err != nil {
+			return code, err
+		}
 	}
 
 	if err := os.Rename(lockPath, index); err != nil {
 		return 0, fmt.Errorf("publish the worktree index: %w", err)
 	}
 	published = true
-	return 0, nil
+	return code, err
 }
 
 func (b *gitBroker) copyIndex(index string, lock *os.File) (int, error) {
@@ -313,13 +335,28 @@ func (b *gitBroker) copyIndex(index string, lock *os.File) (int, error) {
 
 func (b *gitBroker) execute(step brokerStep) (int, error) {
 	switch step.kind {
-	case stageWorktreePaths:
-		rules, err := checkoutWriteRules(b.checkout)
+	case finishMerge:
+		if err := b.checkMerge(); err != nil {
+			return 0, err
+		}
+		return b.commit(brokerStep{args: []string{"commit", "--no-edit"}})
+	case abortMerge, stageWorktreePaths:
+		rules, err := b.metadata.checkoutWriteRules(b.checkout, step.kind)
 		if err != nil {
 			return 0, err
 		}
 		writer := *b
 		writer.profile += rules
+		if step.kind == abortMerge {
+			if err := writer.checkMerge(); err != nil {
+				return 0, err
+			}
+			code, err := writer.run([]string{"merge", "--abort"}, nil, writer.output, writer.output)
+			if err == nil && code == 0 {
+				writer.removeMergeParents()
+			}
+			return code, err
+		}
 		return writer.stage(step.args)
 	case stagePaths:
 		return b.stage(step.args)
@@ -372,6 +409,14 @@ func (b *gitBroker) gitlinks() (string, error) {
 }
 
 func (b *gitBroker) commit(step brokerStep) (int, error) {
+	_, statErr := os.Lstat(filepath.Join(b.metadata.GitDir, "MERGE_HEAD"))
+	if statErr == nil {
+		if err := b.checkMerge(); err != nil {
+			return 0, err
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return 0, statErr
+	}
 	var message *os.File
 	if step.messageFile != "" {
 		var err error
@@ -394,6 +439,9 @@ func (b *gitBroker) commit(step brokerStep) (int, error) {
 		return code, err
 	}
 
+	if statErr == nil {
+		b.removeMergeParents()
+	}
 	b.writeCommitNotices(stderr.String())
 	return 0, nil
 }
@@ -426,7 +474,7 @@ func (b *gitBroker) query(args []string, allowedCodes ...int) (string, error) {
 }
 
 func (b *gitBroker) run(args []string, stdin *os.File, stdout, stderr io.Writer) (int, error) {
-	process := exec.CommandContext(b.ctx, sandboxExecutable, append([]string{"-p", b.profile, b.git}, args...)...)
+	process := b.command(b.profile, args)
 	// Give Git time to release the locks it owns on cancellation.
 	process.Cancel = func() error { return process.Process.Signal(syscall.SIGTERM) }
 	process.WaitDelay = 2 * time.Second

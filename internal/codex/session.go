@@ -106,6 +106,7 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 		}
 		private = environment.sandbox
 		git.MessageTemp = environment.messageTemp
+		git.MessageTempAlias = environment.current()
 	}
 	var processes sandbox.ProcessMarker
 	if environment != nil {

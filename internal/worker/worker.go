@@ -165,6 +165,7 @@ type Descriptor struct {
 	Repository       string // the source checkout the worker was started from
 	Model            string // requested model: a backend-native name or provider/model
 	Effort           string // requested reasoning effort variant, when the backend offers one
+	MergeBase        string // the only ref or commit this worker may merge
 	BaseCommit       string // the commit a writing worker's checkout was created from
 	Branch           string // the branch the orchestrator created for a writing worker
 	CommonGitDir     string // the shared Git directory of an assigned worktree

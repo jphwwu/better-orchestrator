@@ -13,13 +13,14 @@ import (
 )
 
 type workerCheckout struct {
-	Path       string `json:"path"`
-	Branch     string `json:"branch"`
-	BaseRef    string `json:"base_ref"`
-	BaseCommit string `json:"base_commit"`
-	Restored   bool   `json:"restored,omitempty"`
-	CommonDir  string `json:"common_dir"`
-	GitDir     string `json:"git_dir"`
+	Path         string `json:"path"`
+	Branch       string `json:"branch"`
+	MergeBaseRef string `json:"merge_base_ref,omitempty"`
+	BaseRef      string `json:"base_ref"`
+	BaseCommit   string `json:"base_commit"`
+	Restored     bool   `json:"restored,omitempty"`
+	CommonDir    string `json:"common_dir"`
+	GitDir       string `json:"git_dir"`
 }
 
 type listedWorktrees struct {

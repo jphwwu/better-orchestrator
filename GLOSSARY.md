@@ -192,7 +192,7 @@ A writing worker's command that can proceed without an approval. Recognized read
 
 **Git broker**
 
-The part of Better Orchestrator that validates a worker's `git add` and `git commit` commands, runs Git in a separate sandbox, and returns Git's result to the worker. It verifies the assigned branch and limits Git writes to the metadata needed to stage and commit there. [Git metadata of the own branch](docs/worktree-commands.md#git-metadata-of-the-own-branch)
+The part of Better Orchestrator that validates a worker's staging, commit and assigned-base merge commands, runs Git in a separate sandbox, and returns Git's result to the worker. It verifies the assigned branch and limits Git writes to the metadata needed to stage, commit and merge there. [Git metadata of the own branch](docs/worktree-commands.md#git-metadata-of-the-own-branch)
 
 **Nested repository**
 

@@ -545,6 +545,38 @@ func TestBrokerCommitsRenameRemovalAndLiteralMessage(t *testing.T) {
 	}
 }
 
+// Exercise file operations independently of installing the Seatbelt profile.
+func TestWorkerGitFileTransactions(t *testing.T) {
+	tree := newTestWorktree(t)
+	writeTestFile(t, filepath.Join(tree.checkout, "hooks", "pre-commit"), "#!/bin/sh\nexit 1\n")
+	runGit(t, tree.repository, "config", "core.hooksPath", "hooks")
+
+	for _, command := range []string{
+		"git mv a.txt renamed.txt",
+		"git commit -m \"$(cat <<'END'\nRename file\n\nKeep $(date) literal.\nEND\n)\"",
+	} {
+		result, err := fixtureGitTransaction(t, tree, command)
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("%s: %+v, %v", command, result, err)
+		}
+	}
+	if got := runGit(t, tree.checkout, "log", "-1", "--format=%B"); got != "Rename file\n\nKeep $(date) literal." {
+		t.Errorf("message = %q", got)
+	}
+	if got := runGit(t, tree.checkout, "diff", "-M", "--name-status", "HEAD^", "HEAD"); got != "R100\ta.txt\trenamed.txt" {
+		t.Errorf("rename = %q", got)
+	}
+	for _, command := range []string{"git rm renamed.txt", "git commit -F - <<'END'\nRemove file\nEND"} {
+		result, err := fixtureGitTransaction(t, tree, command)
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("%s: %+v, %v", command, result, err)
+		}
+	}
+	if got := runGit(t, tree.checkout, "ls-tree", "--name-only", "HEAD"); got != "" {
+		t.Errorf("remaining paths = %q", got)
+	}
+}
+
 func TestBrokerUsesOnlyThePinnedPrivateMessageDirectory(t *testing.T) {
 	tree := newTestWorktree(t)
 	temp, err := NewPrivateDir(filepath.Join(tree.private, "tmp"))
@@ -560,5 +592,36 @@ func TestBrokerUsesOnlyThePinnedPrivateMessageDirectory(t *testing.T) {
 	}
 	if got := runGit(t, tree.checkout, "log", "-1", "--format=%s"); got != "From private file" {
 		t.Errorf("message = %q", got)
+	}
+}
+
+func TestBrokerReadsTemporaryMessageThroughRecordedShellPath(t *testing.T) {
+	tree := newTestWorktree(t)
+	temp, err := NewPrivateDir(filepath.Join(tree.private, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(tree.private, "current")
+	if err := os.Symlink(temp.Path(), alias); err != nil {
+		t.Fatal(err)
+	}
+	tree.metadata.MessageTemp, tree.metadata.MessageTempAlias = temp, alias
+	message := filepath.Join(alias, "message")
+	writeTestFile(t, message, "Private message")
+	writeTestFile(t, filepath.Join(tree.checkout, "a.txt"), "changed")
+	result, err := fixtureGitTransaction(t, tree, "git commit -aF '"+message+"'")
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("temporary message: %+v, %v", result, err)
+	}
+
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(tree.repository, alias); err != nil {
+		t.Fatal(err)
+	}
+	result, err = fixtureGitTransaction(t, tree, "git commit -F '"+message+"'")
+	if err == nil {
+		t.Fatalf("accepted redirected temporary directory: %+v", result)
 	}
 }

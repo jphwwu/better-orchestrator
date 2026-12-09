@@ -177,6 +177,7 @@ func (l *launcher) prepareWriting(config, projects string, descriptor worker.Des
 	// The Git broker requires verified worktree metadata.
 	var gitErr error
 	l.git, gitErr = sandbox.WorktreeMetadata(l.checkout, descriptor.CommonGitDir, descriptor.GitDir, descriptor.Branch)
+	l.git.MergeBase = descriptor.MergeBase
 	l.git.MessageTemp = l.hostDirs.Temp
 	l.git.NoCommit = descriptor.Commit.NoCommit()
 	if l.profile, err = writingSandbox(l.checkout, l.directory, config, projects, descriptor); err != nil {

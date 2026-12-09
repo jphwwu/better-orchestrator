@@ -138,9 +138,8 @@ func TestClassifyStillCommitsWhenCommitIsAuto(t *testing.T) {
 	}
 }
 
-// Only git add and git commit reach the shared Git data through the broker;
-// every other command that creates a commit finds no way in: the classifier
-// never routes it to the broker and the broker never runs it.
+// A worker without an authorized merge base cannot route other commands
+// that create commits or refs through the broker.
 func TestNoOtherGitSubcommandCommitsThroughTheBroker(t *testing.T) {
 	scope, checkout := testScope(t)
 	for _, command := range []string{

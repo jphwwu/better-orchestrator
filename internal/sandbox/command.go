@@ -24,8 +24,7 @@ const (
 	Ask Verdict = iota
 	// Read covers commands that only read inside the worktree.
 	Read
-	// Commit covers git add and git commit on the worker's own branch,
-	// joined only with other add or commit operations.
+	// Commit delegates supported Git writes on the assigned branch to the broker.
 	Commit
 	// DenyCommit covers a Git write the runtime cannot perform itself.
 	DenyCommit

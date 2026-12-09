@@ -114,3 +114,30 @@ func TestUnsupportedWriterGitReturnsFileMessageHint(t *testing.T) {
 		}
 	}
 }
+
+func TestBrokerRoutesOnlyTheRecordedMergeBase(t *testing.T) {
+	scope, checkout := testScope(t)
+	scope.MergeBase = "refs/remotes/origin/main"
+	for command, want := range map[string]Verdict{
+		"git merge origin/main": Commit, "git merge refs/remotes/origin/main": Commit, "git merge --abort": Commit,
+		"git merge main": DenyCommit, "git merge origin/main side": DenyCommit,
+		"git merge origin/main~1": DenyCommit, "git merge -- squash": DenyCommit, "git -C . merge origin/main": DenyCommit,
+	} {
+		if got := RouteRuntimeShell(command, checkout, &scope, true); got != want {
+			t.Errorf("%s = %v, want %v", command, got, want)
+		}
+	}
+	scope.NoCommit = true
+	if got := RouteRuntimeShell("git merge origin/main", checkout, &scope, true); got == Commit {
+		t.Error("commit: never may not merge")
+	}
+}
+
+func TestBrokerAcceptsWorktreeMoveAndRemoveOperands(t *testing.T) {
+	scope, checkout := testScope(t)
+	for _, command := range []string{"git mv -- -old new", "git mv a b sub", "git rm -r sub", "git rm --cached -- a.txt"} {
+		if got := RouteRuntimeShell(command, checkout, &scope, true); got != Commit {
+			t.Errorf("%s = %s", command, got)
+		}
+	}
+}

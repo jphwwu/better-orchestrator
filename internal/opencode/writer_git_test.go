@@ -22,6 +22,8 @@ func TestWriterGitCommandShapes(t *testing.T) {
 	session := Session{checkout: checkout, shellScope: scope}
 	for _, command := range []string{
 		"git commit -F - <<'END'\nChange\nEND",
+		"git commit -F - <<END\nChange\nEND",
+		"git commit -F - <<\"END\"\nChange\nEND",
 		"git commit -m \"$(cat <<'END'\nChange\nEND\n)\"",
 		"git commit -F \"$TMPDIR/message\"",
 		"git commit -am Change",

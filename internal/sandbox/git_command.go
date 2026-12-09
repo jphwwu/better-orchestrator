@@ -43,7 +43,7 @@ func (c *classifier) git(executable string, args []string) Verdict {
 
 	subcommand, args := args[0], args[1:]
 	switch {
-	case slices.Contains([]string{"add", "commit", "mv", "rm"}, subcommand):
+	case slices.Contains([]string{"add", "commit", "mv", "rm", "merge"}, subcommand):
 		if c.scope.Commits {
 			return Commit // Classify validates the complete broker command below.
 		}
@@ -196,6 +196,9 @@ const (
 	stageWorktreePaths
 	commitIndex
 	stageTrackedAndCommit
+	mergeBase
+	abortMerge
+	finishMerge
 )
 
 // A brokerStep holds validated Git argv and an optional worktree file
@@ -225,20 +228,28 @@ func brokerSteps(segments []segment, scope Scope) ([]brokerStep, bool) {
 			}
 			step = brokerStep{kind: stagePaths, args: args}
 		case "mv", "rm":
-			paths := args[1:]
-			if len(paths) > 0 && paths[0] == "--" {
-				paths = paths[1:]
-			}
-			if len(paths) == 0 || (args[0] == "mv" && len(paths) != 2) {
+			argv, ok := c.worktreePathArgs(args)
+			if !ok {
 				return nil, false
 			}
-			for _, path := range paths {
-				if strings.HasPrefix(path, "-") || !c.gitPath(path) {
-					return nil, false
-				}
+			step = brokerStep{kind: stageWorktreePaths, args: argv}
+		case "merge":
+			if scope.NoCommit || scope.MergeBase == "" || len(args) != 2 {
+				return nil, false
 			}
-			step = brokerStep{kind: stageWorktreePaths, args: append([]string{args[0], "--"}, paths...)}
+			switch {
+			case args[1] == "--abort":
+				step.kind = abortMerge
+			case acceptsMergeBase(scope.MergeBase, args[1]):
+				step.kind = mergeBase
+			default:
+				return nil, false
+			}
 		case "commit":
+			if scope.MergeBase != "" && (len(args) == 1 || slices.Equal(args, []string{"commit", "--no-edit"})) {
+				step = brokerStep{kind: finishMerge}
+				break
+			}
 			commit, ok := c.gitCommit(args[1:])
 			if !ok {
 				return nil, false
@@ -284,6 +295,30 @@ func stepName(words []string) string {
 
 func (c *classifier) gitPath(path string) bool {
 	return path != "" && !strings.HasPrefix(path, ":") && c.inside(path)
+}
+
+func (c *classifier) worktreePathArgs(args []string) ([]string, bool) {
+	command := args[0]
+	argv := []string{command}
+	paths := args[1:]
+	for command == "rm" && len(paths) > 0 && (paths[0] == "-r" || paths[0] == "--cached") {
+		argv = append(argv, paths[0])
+		paths = paths[1:]
+	}
+
+	explicit := len(paths) > 0 && paths[0] == "--"
+	if explicit {
+		paths = paths[1:]
+	}
+	if len(paths) == 0 || (command == "mv" && len(paths) < 2) {
+		return nil, false
+	}
+	for _, path := range paths {
+		if (!explicit && strings.HasPrefix(path, "-")) || !c.gitPath(path) {
+			return nil, false
+		}
+	}
+	return append(append(argv, "--"), paths...), true
 }
 
 func (c *classifier) gitAdd(args []string) bool {
@@ -368,10 +403,11 @@ func (c *classifier) gitCommit(args []string) (brokerStep, bool) {
 			case "--message":
 				message = true
 			case "--file":
-				if messageFile != "" || strings.HasPrefix(value, "-") || !(c.gitPath(value) || (filepath.IsAbs(value) && c.scope.MessageTemp.Path() != "" && filepath.Clean(value) == value && within(c.scope.MessageTemp.Path(), value))) {
+				path, allowed := c.messagePath(value)
+				if messageFile != "" || !allowed {
 					return brokerStep{}, false
 				}
-				messageFile, message = value, true
+				messageFile, message = path, true
 				if attached {
 					arg = "--file=-"
 				} else {

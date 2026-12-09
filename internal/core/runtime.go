@@ -92,6 +92,12 @@ func (s *Service) workerDescriptor(w Worker) worker.Descriptor {
 	}
 	if w.Worktree != nil {
 		descriptor.BaseCommit = w.Worktree.BaseCommit
+		if !w.Worktree.Restored {
+			descriptor.MergeBase = w.Worktree.MergeBaseRef
+			if descriptor.MergeBase == "" {
+				descriptor.MergeBase = w.Worktree.BaseCommit
+			}
+		}
 		descriptor.CommonGitDir = w.Worktree.CommonDir
 		descriptor.GitDir = w.Worktree.GitDir
 		descriptor.Branch = w.Worktree.Branch

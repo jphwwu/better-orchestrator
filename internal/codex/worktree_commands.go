@@ -18,11 +18,11 @@ const worktreeGitToolName = "worktree_git"
 func worktreeGitTool() map[string]any {
 	return map[string]any{
 		"type": "function", "name": worktreeGitToolName,
-		"description": "Stage files or commit on your assigned branch using Better Orchestrator's sandboxed Git broker.",
+		"description": "Stage, rename, remove or commit files on your assigned branch, or merge your assigned base when the task requests it.",
 		"inputSchema": map[string]any{
 			"type": "object", "required": []string{"command"}, "additionalProperties": false,
 			"properties": map[string]any{"command": map[string]string{
-				"type": "string", "description": "A git add, mv, rm or commit command at the worktree root.",
+				"type": "string", "description": "A git add, mv, rm, commit or assigned-base merge command at the worktree root.",
 			}},
 		},
 	}
@@ -71,7 +71,7 @@ const noEscalationNeeded = "Your last escalation request was declined without as
 //
 //   - a read the sandbox already allows is declined with the hint to run it
 //     without escalation;
-//   - git add and git commit on the worker's branch, which the Codex sandbox
+//   - supported Git writes on the worker's branch, which the Codex sandbox
 //     cannot allow because its writable roots are whole directories, run in
 //     Better Orchestrator's own sandbox (sandbox.RunGit), which confines
 //     Git writes to the assigned branch metadata, denies the
@@ -102,7 +102,9 @@ func (s *Session) answerInsideWorktree(a *ApprovalObserver, op runtime.Operation
 	case sandbox.Commit:
 		result, err := sandbox.RunGit(s.context, op.Command, checkout, s.git)
 		if err != nil {
-			return "", false
+			report, _ := sandbox.GitBrokerReport(op.Command, result, err)
+			s.turn.recordRefusal(op.ItemID, report)
+			return report, true
 		}
 		s.turn.recordBrokered(op.ItemID, result.Output, result.ExitCode)
 		return commitReport(op.Command, result), true
@@ -114,6 +116,11 @@ func (s *Session) answerInsideWorktree(a *ApprovalObserver, op runtime.Operation
 		if scope.NoCommit && sandbox.MentionsGit(op.Command) {
 			s.turn.recordRefusal(op.ItemID, commitRefusedEscalation)
 			return commitRefusedEscalation, true
+		}
+		if sandbox.ClassifyRuntimeShell(op.Command, op.Cwd, &scope, true) == sandbox.DenyCommit {
+			report := sandbox.DeclinedGit(op.Command)
+			s.turn.recordRefusal(op.ItemID, report)
+			return report, true
 		}
 		return "", false
 	}
