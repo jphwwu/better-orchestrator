@@ -56,6 +56,10 @@ type HostCommand struct {
 	// Stdout and Stderr, if set, receive the output as it arrives, within
 	// the output limit. They are called from other goroutines.
 	Stdout, Stderr io.Writer
+
+	// argv, if set, is run directly instead of Command through zsh
+	// (RunDependencyCacheCommand).
+	argv []string
 }
 
 // CommandRun is the outcome of RunCommand.
@@ -109,7 +113,15 @@ func RunCommand(ctx context.Context, command HostCommand) (CommandRun, error) {
 	if err != nil {
 		return CommandRun{}, err
 	}
+	return runInHostProfile(ctx, command, paths, hostProfile)
+}
 
+// runInHostProfile runs command with the profile build returns for paths.
+// A read-only run (paths.readOnly) has no private directories of its own:
+// its TMPDIR and cache are the run's process marker directory, and it gets
+// no copy of the Maven settings.
+func runInHostProfile(ctx context.Context, command HostCommand, paths hostPaths,
+	build func(hostPaths, string) (string, error)) (CommandRun, error) {
 	// Not in the user's temporary directory, which the profile hides.
 	marker, err := os.MkdirTemp("/private/tmp", "bo-host-sandbox-")
 	if err != nil {
@@ -128,16 +140,22 @@ func RunCommand(ctx context.Context, command HostCommand) (CommandRun, error) {
 	if err := os.WriteFile(probe, nil, 0600); err != nil {
 		return CommandRun{}, err
 	}
-	// The marker directory is readable only where the profile names it and
-	// writable only in run, so the settings copy cannot be replaced.
-	paths.mavenSettings = writeMavenSettings(paths.home, paths.marker)
-	paths.env = append(paths.env, mavenEnvironment(paths.mavenSettings)...)
+	if paths.readOnly {
+		paths.temp = filepath.Join(paths.marker, "run")
+		paths.cache = paths.temp
+		paths.env = hostEnvironment(paths)
+	} else {
+		// The marker directory is readable only where the profile names it
+		// and writable only in run, so the settings copy cannot be replaced.
+		paths.mavenSettings = writeMavenSettings(paths.home, paths.marker)
+		paths.env = append(paths.env, mavenEnvironment(paths.mavenSettings)...)
+	}
 
 	tag, err := denialTag()
 	if err != nil {
 		return CommandRun{}, err
 	}
-	profile, err := hostProfile(paths, tag)
+	profile, err := build(paths, tag)
 	if err != nil {
 		return CommandRun{}, err
 	}
@@ -170,6 +188,9 @@ func denialTag() (string, error) {
 // runSandboxed runs the command and ends every process it leaves.
 func runSandboxed(ctx context.Context, command HostCommand, paths hostPaths, profile string) (CommandRun, error) {
 	process := exec.Command(sandboxExecutable, "-p", profile, "/bin/zsh", "-f", "-c", command.Command)
+	if len(command.argv) != 0 {
+		process = exec.Command(sandboxExecutable, append([]string{"-p", profile}, command.argv...)...)
+	}
 	process.Dir = paths.dir
 	process.Env = paths.env
 	// A new session also takes away the controlling terminal, the TUI's.

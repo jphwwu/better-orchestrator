@@ -24,6 +24,9 @@ type hostRequest struct {
 	// answer selects allow or deny for the permission request.
 	answer      func(string) error
 	allow, deny string
+	// readOnly marks a read-only worker's command in the dependency caches,
+	// which runs in the read-only host sandbox and never asks.
+	readOnly bool
 }
 
 // hostOutcome is a finished run of a hostRequest.
@@ -52,11 +55,17 @@ func (s *Session) runInHostSandbox(ctx context.Context, turn *turnUpdates, reque
 	if turn.hostDone == nil {
 		turn.hostDone = make(chan hostOutcome)
 	}
-	command := s.hostDirs.Command(request.input.Command, s.shellScope.Checkout)
-	command.Dir, command.OutputLimit = request.input.directory(), hostOutputLimit
+	execute := func(ctx context.Context) (sandbox.CommandRun, error) {
+		return sandbox.RunDependencyCacheCommand(ctx, request.input.Command, request.input.directory(), *s.readOnlyScope)
+	}
+	if !request.readOnly {
+		command := s.hostDirs.Command(request.input.Command, s.shellScope.Checkout)
+		command.Dir, command.OutputLimit = request.input.directory(), hostOutputLimit
+		execute = func(ctx context.Context) (sandbox.CommandRun, error) { return sandbox.RunCommand(ctx, command) }
+	}
 	done := turn.hostDone
 	turn.hostRuns.Go(ctx, request.callbackID, func(ctx context.Context, finish func() bool) {
-		run, err := sandbox.RunCommand(ctx, command)
+		run, err := execute(ctx)
 		select {
 		case done <- hostOutcome{hostRequest: request, run: run, err: err, finish: finish}:
 		case <-ctx.Done():
@@ -91,7 +100,7 @@ func (s *Session) finishHostRun(outcome hostOutcome, turn *turnUpdates) error {
 		turn.addHostResult(outcome.toolID, followUp, hostResult{output: report, exit: code})
 		return outcome.answer(outcome.deny)
 	}
-	if !sandbox.HostDenied(outcome.run, outcome.err) || turn.approvals == nil {
+	if !sandbox.HostDenied(outcome.run, outcome.err) || turn.approvals == nil || outcome.readOnly {
 		return deliver()
 	}
 

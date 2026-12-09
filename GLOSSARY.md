@@ -72,7 +72,7 @@ A file or directory whose contents no OpenCode or Claude Code worker may read, d
 
 **Dependency cache**
 
-The local Maven repository `~/.m2/repository` or Gradle's caches `~/.gradle/caches`, resolved with their links. Every worker may read them without a **read path**, in every role, and a writing OpenCode or Claude Code worker runs `unzip -l`, `unzip -p` and `javap` on files there without asking. Nothing there is writable, and the credential files next to them (`~/.m2/settings.xml`, `~/.m2/settings-security.xml`, `~/.gradle/gradle.properties`) are not part of them. [Dependency caches are readable without a read path](docs/coordinating-agent.md#dependency-caches-are-readable-without-a-read-path)
+The local Maven repository `~/.m2/repository` or Gradle's caches `~/.gradle/caches`, resolved with their links. Every worker may read them without a **read path**, in every role, and every OpenCode and Claude Code worker runs `unzip -l`, `unzip -p` and `javap` on files there without asking; a read-only worker runs nothing else, in a read-only host sandbox. Nothing there is writable, and the credential files next to them (`~/.m2/settings.xml`, `~/.m2/settings-security.xml`, `~/.gradle/gradle.properties`) are not part of them. [Dependency caches are readable without a read path](docs/coordinating-agent.md#dependency-caches-are-readable-without-a-read-path)
 
 **Worker agent**
 

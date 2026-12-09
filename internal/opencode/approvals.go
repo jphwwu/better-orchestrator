@@ -104,6 +104,9 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 		return answer(deny)
 	}
 	if !s.private {
+		if tool.Name == "shell" && s.readOnlyScope != nil {
+			return s.readOnlyShell(ctx, turn, tool, callbackID, allow, deny, answer)
+		}
 		return answer(deny)
 	}
 	if tool.Name == "webfetch" {
@@ -461,4 +464,36 @@ func (s *Session) EndWorkerProcesses() error {
 	}
 	_, err := s.processes.EndProcesses(s.ownProcesses)
 	return err
+}
+
+// readOnlyShell answers a read-only worker's shell command. A read-only
+// worker has no shell: a command the dependency cache rule accepts
+// (sandbox.DependencyCacheCommand) runs in the read-only host sandbox and
+// its result goes into the follow-up prompt; every other command is refused
+// without asking.
+func (s *Session) readOnlyShell(ctx context.Context, turn *turnUpdates, tool toolCall, callbackID, allow, deny string,
+	answer func(string) error) error {
+	call, found := turn.shellCalls[tool.ID]
+	input, valid := tool.shellOperation()
+	if !valid || tool.Status != "pending" || !found || call.closed || call.callbackID != "" || call.automatic ||
+		call.input != input || allow == "" || deny == "" {
+		return answer(deny)
+	}
+	_, _, err := sandbox.DependencyCacheCommand(input.Command, input.directory(), *s.readOnlyScope)
+	if err == nil && input.Background {
+		err = errors.New(sandbox.ReasonBackground)
+	}
+	if err != nil {
+		turn.addToolReport(fmt.Sprintf("Better Orchestrator refused the command without asking: %v\nCommand: %q", err, input.Command))
+		turn.refuse(tool.ID, err.Error())
+		return answer(deny)
+	}
+
+	call.automatic, call.held = true, true
+	turn.shellCalls[tool.ID] = call
+	s.runInHostSandbox(ctx, turn, hostRequest{
+		toolID: tool.ID, callbackID: callbackID, input: input, operation: shellOperation(tool.ID, input),
+		answer: answer, allow: allow, deny: deny, readOnly: true,
+	})
+	return nil
 }

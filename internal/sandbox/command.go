@@ -195,10 +195,8 @@ func (c *classifier) segment(words []string, piped bool) Verdict {
 		return Read
 	case "type", "which":
 		return c.plain(args, nil)
-	case "unzip":
-		return c.unzipFromDependencyCache(args)
-	case "javap":
-		return c.javapFromDependencyCache(args)
+	case "unzip", "javap":
+		return c.dependencyCacheCommand(program, args)
 	}
 
 	check, known := readPrograms[program]

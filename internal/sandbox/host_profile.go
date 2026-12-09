@@ -29,6 +29,8 @@ type hostPaths struct {
 	// mavenSettings is the run's sanitized copy of the user's Maven
 	// settings in marker, or empty (writeMavenSettings).
 	mavenSettings string
+	// readOnly marks a run of a read-only worker (RunDependencyCacheCommand).
+	readOnly bool
 }
 
 // resolveHostPaths checks that the caller's directories exist, that the

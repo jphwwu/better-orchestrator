@@ -367,13 +367,23 @@ func applyWorkerConfig(policy WorkerPolicy, config map[string]json.RawMessage) m
 			// agent; keep OpenCode's own removal tool out of reach.
 			restriction{"tool.use", "opencode_worktree_remove:*", "deny"},
 		)
+	} else if len(policy.DependencyCaches) != 0 {
+		// The shell is offered only so that the worker can look into the
+		// dependency caches: every command asks, and the session refuses
+		// all but the cache reads (Session.readOnlyShell).
+		permissions = append(permissions, restriction{"shell", "*", "ask"})
+		policies = append(policies, restriction{"tool.use", "edit:*", "deny"})
 	} else {
 		policies = append(policies, restriction{"tool.use", "edit:*", "deny"}, restriction{"tool.use", "shell:*", "deny"})
 	}
 
+	charter := descriptor.Charter(policy.Checkout)
+	if !policy.writing() && len(policy.DependencyCaches) != 0 {
+		charter += sandbox.ReadOnlyCacheCommandsInstructions
+	}
 	config["default_agent"], _ = json.Marshal(agent)
 	config["agents"], _ = json.Marshal(object{agent: object{
-		"mode": "primary", "system": descriptor.Charter(policy.Checkout), "permissions": permissions,
+		"mode": "primary", "system": charter, "permissions": permissions,
 	}})
 	config["policies"], _ = json.Marshal(policies)
 	config["permissions"], _ = json.Marshal(permissions)

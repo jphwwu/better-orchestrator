@@ -66,11 +66,14 @@ type Session struct {
 	// instead of creating it, and resumeNote says why it could not.
 	// keptSessionID is the stored session a failed resume left in place
 	// because it may still exist, so a later restart can resume it.
-	canResume        bool
-	resumed          bool
-	resumeNote       string
-	keptSessionID    string
-	private          bool
+	canResume     bool
+	resumed       bool
+	resumeNote    string
+	keptSessionID string
+	private       bool
+	// readOnlyScope is a read-only worker's scope for the commands it may
+	// run in the dependency caches (sandbox.DependencyCacheCommand), or nil.
+	readOnlyScope    *sandbox.Scope
 	instructions     string
 	instructionsNote string
 	modelID          string
@@ -150,6 +153,8 @@ func Open(ctx, startup context.Context, policy WorkerPolicy, model, effort strin
 		session.git = policy.Git
 		session.hostDirs = launch.hostDirs
 		session.shellScope = shellScope(policy, launch.process.Environ(), launch.directory, launch.hostDirs.Temp.Path(), launch.hostDirs.Cache.Path())
+	} else if len(policy.DependencyCaches) != 0 {
+		session.readOnlyScope = shellScope(policy, launch.process.Environ(), launch.directory)
 	}
 	return session, nil
 }
