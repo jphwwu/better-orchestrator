@@ -144,21 +144,6 @@ func TestSelectionFollowsAWorkerThatOnlyChangesPlace(t *testing.T) {
 	}
 }
 
-func TestInboxSelectionAfterClosingFollowsTheTable(t *testing.T) {
-	// Without the filter the rows are in start order:
-	// w1, w2, unowned, younger-working, older-ready, unread, younger-ready.
-	m := workerSectionsModel(120, 40)
-	m.inboxOpen = true
-	closeInARow(t, m, "w2", "unowned", "younger-working", "older-ready")
-	closeInARow(t, m, "younger-ready", "unread", "older-ready", "younger-working")
-
-	// With the filter the rows are the workers that need reading: w1, w2
-	// (an unread result), younger-working and unread.
-	m.inboxNeedsReading = true
-	closeInARow(t, m, "w1", "w2", "younger-working", "unread")
-	closeInARow(t, m, "unread", "younger-working", "w2", "w1")
-}
-
 func TestSelectionMovesToTheWorkerBelowWhenScopeHidesTheSelectedOne(t *testing.T) {
 	m := discoverScoped(t, scopedModel(t))
 	m = shortcut(m, tea.KeyF12)

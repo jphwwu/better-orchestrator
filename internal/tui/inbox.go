@@ -30,6 +30,10 @@ var inboxKeyActions = map[string]string{
 	"alt+up": "group-prev", "alt+down": "group-next", "alt+enter": "toggle-group",
 	"ctrl+t": "toggle-raw", "f5": "oldest", "f7": "rename", "f8": "model-picker", "f9": "settings", "f12": "scope",
 	"ctrl+r": "retry", "ctrl+x": "close-failed", "alt+x": "close-finished", "ctrl+w": "copy-reply", "ctrl+c": "quit", "tab": "next-session", "shift+tab": "previous-session",
+	// The table folds its sections like the main list. left and right only run
+	// these while a section header is focused; with a worker selected they move
+	// the draft cursor.
+	"ctrl+g": "fold", "left": "section-fold", "right": "section-unfold",
 }
 
 // needsYouCard is a pending approval or worker question of the current
@@ -55,9 +59,10 @@ func (card needsYouCard) id() string {
 // out for the screen. The conversation fills the rest.
 type inboxView struct {
 	lines []string
-	// rows maps a line of the view to the worker its table row shows, and
-	// cards to the card it shows.
-	rows  map[int]int
+	// rows maps a line of the view to the item its table row shows: a section
+	// header, a worker or a Claude subagent. cards maps a line to the card it
+	// shows.
+	rows  map[int]workerListItem
 	cards map[int]needsYouCard
 	// filterLine is the line of the table's title, which switches the filter.
 	filterLine int
@@ -175,8 +180,16 @@ func (m model) inboxKey(key string, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "?" && m.helpMayOpen(msg) {
 		return m.trigger("help")
 	}
-	if action, ok := inboxKeyActions[key]; ok {
+	if action, ok := inboxKeyActions[key]; ok && (m.focusedSection != nil || (key != "left" && key != "right")) {
 		return m.trigger(action)
+	}
+	if key == "enter" && !m.hasSelectedWorker() {
+		// A subagent's history opens at its start.
+		if _, ok := m.selectedClaudeSubagent(); ok {
+			m.offset = 0
+		}
+
+		return m, nil
 	}
 	if !m.hasSelectedWorker() {
 		return m, nil
@@ -216,20 +229,6 @@ func (m model) needsReading(worker core.Worker) bool {
 	return m.stateOf(m.current, m.data, worker) == stateWorking
 }
 
-// inboxRows are the workers the table lists, by index. With the filter on
-// they are the workers that need reading, and the selected worker, so that
-// the conversation below always belongs to a row.
-func (m model) inboxRows() []int {
-	var rows []int
-	for index, worker := range m.data.Workers {
-		if !m.inboxNeedsReading || m.needsReading(worker) || m.hasSelectedWorker() && index == m.selected {
-			rows = append(rows, index)
-		}
-	}
-
-	return rows
-}
-
 // inboxMatches counts the workers the filter lets through.
 func (m model) inboxMatches() int {
 	if !m.inboxNeedsReading {
@@ -247,36 +246,28 @@ func (m model) inboxMatches() int {
 }
 
 // selectInboxRow selects the first row that needs reading when the filter
-// is on and the selected worker does not.
+// is on and the selected worker does not. A focused header or a selected
+// subagent stays selected: the table keeps it in view.
 func (m *model) selectInboxRow() {
-	if !m.inboxNeedsReading || len(m.data.Workers) == 0 {
+	if !m.inboxNeedsReading || len(m.data.Workers) == 0 || m.focusedSection != nil || m.selectedNative != "" {
 		return
 	}
 	if m.hasSelectedWorker() && m.needsReading(m.data.Workers[m.selected]) {
 		return
 	}
 
-	for index, worker := range m.data.Workers {
-		if m.needsReading(worker) {
-			m.selectWorker(index)
+	for _, item := range m.inboxItems() {
+		if item.selection.kind == workerRow && m.needsReading(m.data.Workers[item.index]) {
+			m.selectWorker(item.index)
 			return
 		}
 	}
 }
 
+// moveInboxSelection moves the selection through the table's rows, as the
+// arrow keys do on the main screen's list.
 func (m *model) moveInboxSelection(step int) {
-	rows := m.inboxRows()
-	if len(rows) == 0 {
-		return
-	}
-
-	position := slices.Index(rows, m.selected)
-	if position < 0 || !m.hasSelectedWorker() {
-		m.selectWorker(rows[0])
-		return
-	}
-
-	m.selectWorker(rows[min(max(position+step, 0), len(rows)-1)])
+	m.moveSelection(m.inboxItems(), step)
 }
 
 // openFirstCard opens the first card in its dialog.
@@ -315,9 +306,11 @@ const (
 // screen.
 func (m model) inboxTop(width, height int) inboxView {
 	s := m.theme()
-	view := inboxView{rows: make(map[int]int), cards: make(map[int]needsYouCard)}
+	view := inboxView{rows: make(map[int]workerListItem), cards: make(map[int]needsYouCard)}
 
-	table := m.inboxTableHeight(height)
+	// The table's lines are laid out once for the height and the drawing.
+	layout := m.inboxLayout(m.inboxItems())
+	table := m.inboxTableHeight(height, len(layout))
 	// The cards take at most about a third of the height too, so the
 	// conversation keeps the most room; F4 shows the whole step.
 	room := min(height-inboxConversationRows-table, max(height/3, leastCardRows+2))
@@ -359,19 +352,20 @@ func (m model) inboxTop(width, height int) inboxView {
 		}
 	}
 
-	m.addWorkerTable(&view, width, table)
+	m.addWorkerTable(&view, layout, width, table)
 	return view
 }
 
 // inboxTableHeight is the height of the worker table: its title, its
-// headings and its rows, at most about a third of the body.
-func (m model) inboxTableHeight(height int) int {
-	rows := len(m.inboxRows())
-	if rows == 0 {
+// headings and its lines (section headers, workers, the heading of the
+// subagents and the subagents, lines in all), at most about a third of the
+// body.
+func (m model) inboxTableHeight(height, lines int) int {
+	if lines == 0 {
 		return 1 + len(m.emptyListLines(max(1, m.width-1)))
 	}
 
-	return 2 + min(rows, max(1, height/3-2))
+	return 2 + min(lines, max(1, height/3-2))
 }
 
 // inboxTopRows is the number of rows the cards and the table take.
@@ -498,8 +492,9 @@ func (m model) clickInbox(y int) (tea.Model, tea.Cmd) {
 		m.openCard(card)
 		return m, nil
 	}
-	if index, ok := view.rows[line]; ok {
-		m.selectWorker(index)
+	if item, ok := view.rows[line]; ok {
+		// A header folds or unfolds its section, a row selects its worker or subagent.
+		m.selectListItem(item)
 		return m, nil
 	}
 	if line == view.filterLine {

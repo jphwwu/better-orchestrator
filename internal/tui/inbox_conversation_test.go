@@ -186,8 +186,10 @@ func TestTheFilterShowsTheWorkersThatNeedReadingAndSurvivesARestart(t *testing.T
 
 	m = applySettingsInput(m, tea.KeyMsg{Type: tea.KeyCtrlF})
 	find(t, m, "WORKERS · needs reading 3")
-	if m.data.Workers[m.selected].ID != "w1" {
-		t.Fatalf("the filter kept %s selected, which needs nothing", m.data.Workers[m.selected].ID)
+	// The table lists the section's rows in the main list's order: the unread
+	// result and the approval before the work under way.
+	if m.data.Workers[m.selected].ID != "w2" {
+		t.Fatalf("the filter kept %s selected, not the first row that needs reading", m.data.Workers[m.selected].ID)
 	}
 	for _, name := range []string{"busy", "fresh", "asking"} {
 		find(t, m, name)
@@ -198,7 +200,7 @@ func TestTheFilterShowsTheWorkersThatNeedReadingAndSurvivesARestart(t *testing.T
 	m = applySettingsInput(m, tea.KeyMsg{Type: tea.KeyDown})
 	m = applySettingsInput(m, tea.KeyMsg{Type: tea.KeyDown})
 	m = applySettingsInput(m, tea.KeyMsg{Type: tea.KeyDown})
-	if m.data.Workers[m.selected].ID != "w3" {
+	if m.data.Workers[m.selected].ID != "w1" {
 		t.Fatalf("↓ moved to %s, not within the filter", m.data.Workers[m.selected].ID)
 	}
 

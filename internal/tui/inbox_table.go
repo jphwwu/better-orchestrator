@@ -82,8 +82,8 @@ func (m model) columnHidden(id string) bool {
 // anyContextReported is whether a listed worker reports its context usage.
 // CONTEXT shows only then; today only Codex reports it.
 func (m model) anyContextReported() bool {
-	for _, row := range m.inboxRows() {
-		if percent, _ := m.contextMeter(m.data.Workers[row]); percent != nil {
+	for index, worker := range m.data.Workers {
+		if percent, _ := m.contextMeter(worker); percent != nil && m.inboxKeeps(index) {
 			return true
 		}
 	}
@@ -94,19 +94,34 @@ func (m model) anyContextReported() bool {
 // workerColumns are the columns for the width, in the order they show:
 // glyph, NAME, STATE, then the optional ones the user keeps. fitColumns
 // leaves columns out when the table is too wide, BRANCH and CONTEXT first.
-// Below 65 columns only the glyph, name, state and time remain.
+// Below 65 columns only the glyph, name, state and time remain. Each column
+// has a cell for every worker, by index, and then one for every Claude
+// subagent of the tab; only the glyph, NAME, STATE and TIME of a subagent have
+// text.
 func (m model) workerColumns() []tableColumn {
 	s := m.theme()
-	workers := m.data.Workers
+	workers, agents := m.data.Workers, m.claudeSubagents()
 	infos := make([]cardInfo, len(workers))
 	for index, worker := range workers {
 		infos[index] = m.cardInfo(worker)
 	}
 
+	selectedRow := m.selectedTableRow()
 	column := func(c tableColumn, text func(core.Worker, cardInfo) string, style func(int, string) string) tableColumn {
-		c.style = style
 		for index, worker := range workers {
 			c.cells = append(c.cells, text(worker, infos[index]))
+		}
+		for _, agent := range agents {
+			c.cells = append(c.cells, m.subagentCell(c.title, agent))
+		}
+
+		title := c.title
+		c.style = func(row int, text string) string {
+			if row >= len(workers) {
+				return m.subagentCellStyle(title, agents[row-len(workers)], text, row == selectedRow)
+			}
+
+			return style(row, text)
 		}
 
 		return c
@@ -127,13 +142,13 @@ func (m model) workerColumns() []tableColumn {
 		column(tableColumn{least: 1, stays: true}, func(_ core.Worker, info cardInfo) string { return info.state.glyph() }, stateStyle),
 		column(tableColumn{title: "NAME", least: 16, yields: 5, stays: true}, func(worker core.Worker, _ cardInfo) string { return oneLine(worker.DisplayName()) },
 			func(row int, text string) string {
-				if m.hasSelectedWorker() && row == m.selected {
+				if row == selectedRow {
 					return s.bold.Render(text)
 				}
 
 				return s.text.Render(text)
 			}),
-		column(tableColumn{title: "STATE", least: 9, yields: 3, stays: true}, func(_ core.Worker, info cardInfo) string { return info.word }, stateStyle),
+		column(tableColumn{title: "STATE", least: 9, yields: 4, stays: true}, func(_ core.Worker, info cardInfo) string { return info.word }, stateStyle),
 	}
 
 	// The cells of a hidden column are never built.
@@ -159,7 +174,7 @@ func (m model) workerColumns() []tableColumn {
 				})
 		},
 		"model": func() tableColumn {
-			return column(tableColumn{title: "MODEL", least: 12, yields: 4, dropOrder: 5}, func(worker core.Worker, _ cardInfo) string { return shortModelSettings(worker) }, muted)
+			return column(tableColumn{title: "MODEL", least: 12, yields: 3, dropOrder: 5}, func(worker core.Worker, _ cardInfo) string { return shortModelSettings(worker) }, muted)
 		},
 		"role": func() tableColumn {
 			return column(tableColumn{title: "ROLE", least: 10, yields: 2, dropOrder: 4}, func(worker core.Worker, _ cardInfo) string { return orDash(workerRoleCell(worker)) }, muted)
@@ -373,15 +388,39 @@ func (m model) tableTitle(width int) string {
 	return fit(title, width)
 }
 
+// inboxLine is one line of the table below its headings: the row of an item,
+// or the heading that precedes the Claude subagents, which belongs to no item.
+type inboxLine struct {
+	item    workerListItem
+	heading bool
+}
+
+// inboxLayout turns the items into the table's lines. The subagents get a
+// heading of their own, as in the main list.
+func (m model) inboxLayout(items []workerListItem) []inboxLine {
+	lines := make([]inboxLine, 0, len(items)+1)
+	headed := false
+	for _, item := range items {
+		if item.selection.kind == subagentRow && !headed {
+			lines = append(lines, inboxLine{heading: true})
+			headed = true
+		}
+
+		lines = append(lines, inboxLine{item: item})
+	}
+
+	return lines
+}
+
 // addWorkerTable adds the workers of the filter as a table within height
-// rows: a title, the column headings and one row per worker, as many as fit,
-// keeping the selected one in view.
-func (m model) addWorkerTable(view *inboxView, width, height int) {
+// rows: a title, the column headings and the lines of the main list's view,
+// section headers with their workers and the Claude subagents below, as many
+// as fit, keeping the selected one in view.
+func (m model) addWorkerTable(view *inboxView, layout []inboxLine, width, height int) {
 	s := m.theme()
 	view.filterLine = len(view.lines)
 	view.add(m.tableTitle(width))
-	rows := m.inboxRows()
-	if len(rows) == 0 {
+	if len(layout) == 0 {
 		for _, line := range m.emptyListLines(width - 1) {
 			view.add(" " + line)
 		}
@@ -395,22 +434,33 @@ func (m model) addWorkerTable(view *inboxView, width, height int) {
 	}
 	view.add(fit(s.muted.Render(strings.Repeat(" ", tableMarker)+strings.Join(headings, strings.Repeat(" ", tableGap))), width))
 
-	room := min(max(1, height-2), len(rows))
+	selection := m.currentListSelection()
+	selected := slices.IndexFunc(layout, func(line inboxLine) bool { return !line.heading && line.item.selection == selection })
+	room := min(max(1, height-2), len(layout))
 	start := 0
-	if position := slices.Index(rows, m.selected); m.hasSelectedWorker() && position >= 0 {
-		start = min(max(0, position-room+1), len(rows)-room)
+	if selected >= 0 {
+		start = min(max(0, selected-room+1), len(layout)-room)
 	}
-	for _, row := range rows[start : start+room] {
-		marker := strings.Repeat(" ", tableMarker)
-		if m.hasSelectedWorker() && row == m.selected {
-			marker = s.active.Render("▌") + " "
-		}
+	for _, line := range layout[start : start+room] {
+		switch {
+		case line.heading:
+			view.add(fit(s.bold.Render("Claude subagents"), width))
+		case line.item.selection.kind == sectionRow:
+			view.rows[len(view.lines)] = line.item
+			view.add(fit(m.sectionHeading(*line.item.section, width), width))
+		default:
+			marker := strings.Repeat(" ", tableMarker)
+			if line.item.selection == selection {
+				marker = s.active.Render("▌") + " "
+			}
 
-		cells := make([]string, len(columns))
-		for index, c := range columns {
-			cells[index] = c.cell(row)
+			row := m.tableRow(line.item)
+			cells := make([]string, len(columns))
+			for index, c := range columns {
+				cells[index] = c.cell(row)
+			}
+			view.rows[len(view.lines)] = line.item
+			view.add(fit(marker+strings.Join(cells, strings.Repeat(" ", tableGap)), width))
 		}
-		view.rows[len(view.lines)] = row
-		view.add(fit(marker+strings.Join(cells, strings.Repeat(" ", tableGap)), width))
 	}
 }
