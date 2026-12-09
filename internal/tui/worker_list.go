@@ -3,6 +3,7 @@ package tui
 import (
 	"slices"
 
+	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
@@ -203,4 +204,53 @@ func (m model) workerListEntries(g geometry) []workerListEntry {
 	}
 
 	return entries
+}
+
+// screenNeighbours are the IDs of the workers shown around the selected
+// worker, in the order of the screen: first those below it, then those above
+// it, nearest first. Sections folded away and the section rows are skipped,
+// as with the arrow keys; the Inbox table lists its own rows. The result is
+// empty when no worker is selected.
+func (m model) screenNeighbours() []string {
+	if !m.hasSelectedWorker() {
+		return nil
+	}
+
+	var order []int
+	if m.inboxShown() {
+		order = m.inboxRows()
+	} else {
+		for _, item := range m.workerListItems() {
+			if item.selection.kind == workerRow {
+				order = append(order, item.index)
+			}
+		}
+	}
+
+	position := slices.Index(order, m.selected)
+	if position < 0 {
+		return nil
+	}
+
+	var ids []string
+	for _, index := range order[position+1:] {
+		ids = append(ids, m.data.Workers[index].ID)
+	}
+	for i := position - 1; i >= 0; i-- {
+		ids = append(ids, m.data.Workers[order[i]].ID)
+	}
+
+	return ids
+}
+
+// firstWorkerOf is the index of the first of the IDs that is still in the
+// data, or -1.
+func (m model) firstWorkerOf(ids []string) int {
+	for _, id := range ids {
+		if index := slices.IndexFunc(m.data.Workers, func(w core.Worker) bool { return w.ID == id }); index >= 0 {
+			return index
+		}
+	}
+
+	return -1
 }
