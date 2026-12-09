@@ -9,6 +9,14 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
+func TestWaitReplyTimeoutFallbackKeepsTheWIPNote(t *testing.T) {
+	result := replyFromStatus(core.CoordinatorRequest{Status: "canceled", Reply: "Partial.", Incomplete: true,
+		WIPCommit: "0123456789abcdef", WIPMessage: "saved later"})
+	if result.WIPCommit != "0123456789abcdef" || result.WIPMessage != "saved later" {
+		t.Fatalf("reply from status = %+v, want the WIP commit and message", result)
+	}
+}
+
 func TestWaitReplyPrintsThePartialReplyOfACanceledRequest(t *testing.T) {
 	const warning = "unable to confirm termination of worker background terminals: operation not permitted"
 	for _, tc := range []struct {

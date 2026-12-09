@@ -1,6 +1,7 @@
 package local
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -108,6 +109,55 @@ func TestStartWithAStallLimitOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
 	_, err := client.Start(t.Context(), core.StartInput{Repository: "/tmp", Task: "x", StallAfterSeconds: &seconds})
 	if err == nil || err.Error() != updateSharedServiceHint {
 		t.Fatalf("start on an older service = %v", err)
+	}
+}
+
+func TestWaitOnAnOlderServiceKeepsAnAnswerItDidNotReturnForTheNextWait(t *testing.T) {
+	t.Setenv(autostartEnv, "1")
+	client := clientForDirectory(t.TempDir(), coordinator)
+	// Each wait route answers once, as an older service that marks the
+	// answer returned. request_kept_a answers only after request_kept_b was
+	// asked, so both answers reach the client in the same wait.
+	var mu sync.Mutex
+	answered := map[string]bool{}
+	bAsked := make(chan struct{})
+	client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
+		response := httptest.NewRecorder()
+		if req.URL.Path == "/waits" {
+			http.NotFound(response, req)
+			return response.Result(), nil
+		}
+		id := strings.TrimPrefix(req.URL.Path, "/wait/")
+		mu.Lock()
+		again := answered[id]
+		answered[id] = true
+		mu.Unlock()
+		switch {
+		case again:
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		case id == "request_kept_b":
+			close(bAsked)
+		default:
+			<-bAsked
+		}
+		writeJSON(response, http.StatusOK, core.RequestStatus{Request: core.Request{Receipt: core.Receipt{RequestID: id}, Status: "completed"}})
+		return response.Result(), nil
+	})
+
+	ids := []string{"request_kept_a", "request_kept_b"}
+	returned := map[string]bool{}
+	for range ids {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		result, err := WaitForRequests(ctx, client, ids, false, nil, 0)
+		cancel()
+		if err != nil {
+			t.Fatalf("wait after %v = %v; an answer the older service gave was lost", returned, err)
+		}
+		returned[result.RequestID] = true
+	}
+	if len(returned) != 2 {
+		t.Fatalf("waits returned %v, want each request once", returned)
 	}
 }
 

@@ -2,10 +2,12 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,7 +86,7 @@ func TestRestartCancelsQueuedFollowUpsAndRefusesNewWorkUntilTheHandOverEnds(t *t
 		!strings.Contains(err.Error(), "restart") {
 		t.Fatalf("follow-up during the hand-over = %v, want a refusal", err)
 	}
-	if err := f.service.CloseWorker(context.Background(), f.receipt.WorkerID); !errors.Is(err, ErrWorkerCloseRefused) {
+	if err := f.service.CloseWorker(context.Background(), f.receipt.WorkerID); !errors.Is(err, ErrWorkerCloseRefused) || !IsWorkerRestarting(err) {
 		t.Fatalf("close during the hand-over = %v, want a refusal", err)
 	}
 	release()
@@ -219,5 +221,84 @@ func TestStoredSessionsOfAWorkerThatHandedItsWorktreeOverAreNotDeletedInTheSourc
 		WorktreeHandedTo: "worker_new", NativeSessionID: "ses_1"}, nil)
 	if checkout := <-backend.checkouts; checkout == repository {
 		t.Fatalf("the deletion ran the runtime in the source checkout %s", checkout)
+	}
+}
+
+// openingBackend opens a session at start once prepares is set, and its
+// Open blocks until the startup ends, so a test can copy the state while a
+// new worker owns its checkout but its runtime has not opened.
+type openingBackend struct {
+	restartBackend
+	prepares *atomic.Bool
+	opened   chan struct{}
+}
+
+func (b openingBackend) PreparesAtStart() bool { return b.prepares.Load() }
+
+func (b openingBackend) Open(_ context.Context, startup context.Context, _ worker.Descriptor, _, _ string) (worker.Session, worker.OpenInfo, error) {
+	b.opened <- struct{}{}
+	<-startup.Done()
+	return nil, worker.OpenInfo{}, startup.Err()
+}
+
+func TestCrashDuringARestartHandOverGivesTheWorktreeBackToTheOldWorker(t *testing.T) {
+	backend := openingBackend{restartBackend: restartBackend{runs: make(chan restartRun, 4)}, prepares: &atomic.Bool{}, opened: make(chan struct{}, 1)}
+	f := startRestartFixtureWith(t, writing, backend.restartBackend)
+	f.service.backends.Register(worker.Runtime(RuntimeOpenCode), backend)
+	tree := f.service.Snapshot().Workers[0].Worktree
+	backend.prepares.Store(true)
+	go func() { _, _ = f.restart("provider/new") }()
+	select {
+	case <-backend.opened:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the new worker's runtime never started to open")
+	}
+
+	// The service dies here: the new worker owns the checkout, its runtime
+	// has not opened, and the old worker does not know of the hand-over.
+	crashed := copyReviewRecords(t, f.service.stateDir)
+	restored := restartService(t, crashed)
+	restored.backends.Register(worker.Runtime(RuntimeOpenCode), restartBackend{runs: f.runs})
+
+	owner, err := os.ReadFile(filepath.Join(tree.GitDir, worktreeOwnerFile))
+	if err != nil || string(owner) != f.receipt.WorkerID {
+		t.Fatalf("worktree owner after recovery = %q, %v, want the old worker %s", owner, err, f.receipt.WorkerID)
+	}
+	records, err := filepath.Glob(filepath.Join(crashed, "request_*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failedStart *historyRecord
+	for _, path := range records {
+		var record historyRecord
+		data, err := os.ReadFile(path)
+		if err == nil {
+			err = json.Unmarshal(data, &record)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.Request.RestartOf == f.receipt.RequestID {
+			failedStart = &record
+		}
+	}
+	if failedStart == nil || !failedStart.Worker.StartupFailed || failedStart.Worker.Worktree != nil ||
+		failedStart.Worker.AdoptedFrom != f.receipt.WorkerID {
+		t.Fatalf("recovered restart start = %+v, want a failed start without the handed-over worktree", failedStart)
+	}
+
+	followUp, err := restored.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Finish the feature.",
+		WorkerOwner: WorkerOwner{OwnerID: restartOwner}}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case run := <-f.runs:
+		if run.checkout != tree.Path {
+			t.Fatalf("the follow-up ran in %s, want the old worker's worktree %s", run.checkout, tree.Path)
+		}
+	case <-time.After(10 * time.Second):
+		status, err := restored.Status(followUp.RequestID)
+		t.Fatalf("the old worker's follow-up never ran: %s %q, %v", status.Status, status.Error, err)
 	}
 }

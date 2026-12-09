@@ -150,3 +150,18 @@ func TestRestartDuringCorrectionHoldRecordsInterrupted(t *testing.T) {
 		t.Fatalf("restored correction = %+v, %v", status.Correction, err)
 	}
 }
+
+func TestListMarksWriterInHeldCorrectionAsInCorrectionLoop(t *testing.T) {
+	f, clock, _ := startFollowUpCorrection(t)
+	clock.delay(t)
+
+	var writer *Worker
+	for _, listed := range f.List().Workers {
+		if listed.ID == f.original.WorkerID {
+			writer = &listed
+		}
+	}
+	if writer == nil || writer.Status != ready || !writer.InCorrectionLoop {
+		t.Fatalf("writer during the hold = %+v, want ready and in a correction loop", writer)
+	}
+}

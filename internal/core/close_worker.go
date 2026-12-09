@@ -51,6 +51,30 @@ func CancelingRefusal(reason string) error {
 // still canceling its work.
 func IsWorkerCanceling(err error) bool { return errors.Is(err, ErrWorkerCanceling) }
 
+const restartHandingReason = "a restart is handing this worker's request to a new worker; wait for it"
+
+// ErrWorkerRestarting marks a close that was refused because a restart is
+// handing the worker's request to a new worker. It is returned together with
+// ErrWorkerCloseRefused.
+var ErrWorkerRestarting = errors.New("a restart is handing the worker over")
+
+// restartingRefusal is a close refusal whose reason keeps its own wording and
+// still matches ErrWorkerRestarting.
+type restartingRefusal string
+
+func (r restartingRefusal) Error() string      { return string(r) }
+func (restartingRefusal) Is(target error) bool { return target == ErrWorkerRestarting }
+
+// RestartingRefusal is the refusal to close a worker that a restart is
+// handing over, with the reason as a service worded it.
+func RestartingRefusal(reason string) error {
+	return fmt.Errorf("%w: %w", ErrWorkerCloseRefused, restartingRefusal(reason))
+}
+
+// IsWorkerRestarting reports that a close was refused because a restart is
+// handing the worker over; the close can succeed once the hand-over ends.
+func IsWorkerRestarting(err error) bool { return errors.Is(err, ErrWorkerRestarting) }
+
 // archiveHint tells where a closed worker went.
 const archiveHint = "in the archive (TUI Ctrl+Y)"
 
@@ -147,8 +171,11 @@ func (s *Service) beginWorkerClose(workerID string, by closer) (*workerRun, <-ch
 	}
 	// The checks share the lock with the close, so no request can arrive between them.
 	if reason := s.closeRefusalLocked(run, by); reason != "" {
-		if reason == stillCancelingReason {
+		switch reason {
+		case stillCancelingReason:
 			return nil, nil, CloseResult{}, CancelingRefusal(reason)
+		case restartHandingReason:
+			return nil, nil, CloseResult{}, RestartingRefusal(reason)
 		}
 		return nil, nil, CloseResult{}, fmt.Errorf("%w: %s", ErrWorkerCloseRefused, reason)
 	}
@@ -240,7 +267,7 @@ func (run *workerRun) loopDoneLocked() <-chan struct{} {
 func (s *Service) closeRefusalLocked(run *workerRun, by closer) string {
 	if run.restarting != nil {
 		// The restart closes the worker itself once the new one started.
-		return "a restart is handing this worker's request to a new worker; wait for it"
+		return restartHandingReason
 	}
 	if by.actor == User && !by.idleOnly {
 		return ""
@@ -282,11 +309,18 @@ func (s *Service) busyReasonLocked(run *workerRun) string {
 		return "worker has an active request" + useCancel
 	}
 
-	// The next round of a correction loop would send the worker a request.
-	if latest := s.requests[run.worker.LatestRequestID]; latest != nil && s.activeCorrectionLocked(latest.request) != nil {
+	if s.inCorrectionLoopLocked(run) {
 		return "worker belongs to an active correction loop" + useCancel
 	}
 	return ""
+}
+
+// inCorrectionLoopLocked reports whether the worker's latest request belongs
+// to an active correction loop, whose next round would send the worker a
+// request, also while the worker itself is ready, as in a correction hold.
+func (s *Service) inCorrectionLoopLocked(run *workerRun) bool {
+	latest := s.requests[run.worker.LatestRequestID]
+	return latest != nil && s.activeCorrectionLocked(latest.request) != nil
 }
 
 func (run *workerRun) hasStopped() bool {

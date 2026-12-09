@@ -370,7 +370,8 @@ func runWait(ctx context.Context, args []string) error {
 
 func replyFromStatus(request core.CoordinatorRequest) local.WaitReplyResult {
 	return local.WaitReplyResult{Status: request.Status, Reply: request.Reply, Error: request.Error,
-		Incomplete: request.Incomplete, CanceledBy: request.CanceledBy}
+		Incomplete: request.Incomplete, CanceledBy: request.CanceledBy,
+		WIPCommit: request.WIPCommit, WIPMessage: request.WIPMessage}
 }
 
 // incompleteReplyMarker ends the partial reply of a canceled or interrupted
@@ -588,7 +589,7 @@ const closeWaitLimit = 30 * time.Second
 func closeFlags(wait *bool) *flag.FlagSet {
 	flags := flag.NewFlagSet("close", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	flags.BoolVar(wait, "wait", false, "wait up to 30 seconds for a canceling worker to become ready")
+	flags.BoolVar(wait, "wait", false, "wait up to 30 seconds for a canceling worker to become ready, or for a restart to hand it over")
 	return flags
 }
 
@@ -604,16 +605,21 @@ func parseCloseArgs(args []string) (string, bool, error) {
 }
 
 // closeOwnedWorker closes the worker. With wait, a worker that is still
-// canceling is retried every interval until it is ready or the limit passes.
+// canceling, or that a restart is handing over, is retried every interval
+// until the close goes through or the limit passes.
 func closeOwnedWorker(ctx context.Context, closeWorker func(context.Context, string) (core.CloseResult, error),
 	workerID string, wait bool, limit, interval time.Duration) (core.CloseResult, error) {
 	deadline := time.Now().Add(limit)
 	for {
 		result, err := closeWorker(ctx, workerID)
-		if err == nil || !wait || !core.IsWorkerCanceling(err) {
+		restarting := core.IsWorkerRestarting(err)
+		if err == nil || !wait || (!core.IsWorkerCanceling(err) && !restarting) {
 			return result, err
 		}
 		if !time.Now().Before(deadline) {
+			if restarting {
+				return result, fmt.Errorf("a restart is still handing worker %s over after %d seconds; try again later", workerID, int(limit.Seconds()))
+			}
 			return result, fmt.Errorf("worker %s is still canceling after %d seconds; try again later", workerID, int(limit.Seconds()))
 		}
 

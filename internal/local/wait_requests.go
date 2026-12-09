@@ -106,25 +106,57 @@ func firstReturnOfOlderStall(requestID string, began time.Time) bool {
 	return true
 }
 
-// waitFirstOnOlderService waits on each request through the older wait route
-// and returns the first answer. With a stall limit it also reads each
-// request's model_silence every few seconds and returns a request whose
-// silence passed the limit.
-func (c *Client) waitFirstOnOlderService(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration) (core.CoordinatorRequest, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+// keptOlderAnswers holds, per request ID, an answer an older service gave a
+// wait of this process that returned another request first. The older service
+// marks an answer returned, so it would not give it again; the next wait on
+// that request returns it instead.
+var keptOlderAnswers sync.Map
 
+// takeKeptOlderAnswer returns and forgets a kept answer for one of the
+// requests, in their order.
+func takeKeptOlderAnswer(requestIDs []string) (core.CoordinatorRequest, bool) {
+	for _, id := range requestIDs {
+		if kept, found := keptOlderAnswers.LoadAndDelete(id); found {
+			return kept.(core.CoordinatorRequest), true
+		}
+	}
+	return core.CoordinatorRequest{}, false
+}
+
+// waitFirstOnOlderService waits on each request through the older wait route
+// and returns the first answer. Answers of the other requests that arrive
+// until their waits stopped are kept for the next wait. With a stall limit it
+// also reads each request's model_silence every few seconds and returns a
+// request whose silence passed the limit.
+func (c *Client) waitFirstOnOlderService(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration) (core.CoordinatorRequest, error) {
+	if kept, found := takeKeptOlderAnswer(requestIDs); found {
+		return kept, nil
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
 	type answer struct {
 		result core.CoordinatorRequest
 		err    error
 	}
 	answers := make(chan answer, len(requestIDs))
+	var waits sync.WaitGroup
 	for _, id := range requestIDs {
-		go func() {
+		waits.Go(func() {
 			result, err := c.Wait(ctx, id, includeToolGroups)
 			answers <- answer{result, err}
-		}()
+		})
 	}
+	defer func() {
+		// Stop the other waits and keep what they still got.
+		cancel()
+		waits.Wait()
+		close(answers)
+		for late := range answers {
+			if late.err == nil {
+				keptOlderAnswers.Store(late.result.RequestID, late.result)
+			}
+		}
+	}()
 
 	var poll <-chan time.Time
 	if stall != nil && *stall > 0 {

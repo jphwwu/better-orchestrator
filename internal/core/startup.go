@@ -94,7 +94,8 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 		var err error
 		if run.adopt != nil {
 			adopted := run.adopt.tree
-			tree, err = &adopted, adoptWorktree(adopted, provisioned.ID)
+			tree = &adopted
+			provisioned.AdoptedFrom = run.adopt.from
 		} else {
 			tree, err = s.createWorktree(context.WithoutCancel(ctx), checkout, provisioned.ID, run.base)
 		}
@@ -106,7 +107,7 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 		checkout = tree.Path
 		s.mu.Lock()
 		pending := run.worker
-		pending.Worktree = tree
+		pending.Worktree, pending.AdoptedFrom = tree, provisioned.AdoptedFrom
 		err = s.persist(pending, request.request)
 		if err == nil {
 			run.worker = pending
@@ -114,6 +115,13 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 		s.mu.Unlock()
 		if err != nil {
 			return provisioned, nil, worker.OpenInfo{}, fmt.Errorf("record assigned checkout: %w", err)
+		}
+		// The record names the handed-over worktree and its source before the
+		// new worker owns it, so recovery after a crash can give it back.
+		if run.adopt != nil {
+			if err := adoptWorktree(*tree, provisioned.ID); err != nil {
+				return provisioned, nil, worker.OpenInfo{}, err
+			}
 		}
 	}
 
