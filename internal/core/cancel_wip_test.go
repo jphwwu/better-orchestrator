@@ -1,7 +1,9 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,5 +251,131 @@ func TestWIPSummaryNamesTheCommitOrTheReason(t *testing.T) {
 		if got := tc.request.WIPSummary(); got != tc.want {
 			t.Errorf("WIPSummary(%+v) = %q, want %q", tc.request, got, tc.want)
 		}
+	}
+}
+
+func TestCancelBetweenTakingTheRequestAndRunningItSavesWIP(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var service *Service
+	afterRequestTaken = func(run *workerRun, request *requestRun) {
+		afterRequestTaken = func(*workerRun, *requestRun) {}
+		service.mu.Lock()
+		tree, id := run.worker.Worktree, run.worker.ID
+		service.mu.Unlock()
+		gitFixture(t, tree.Path, "config", "--local", "user.name", "Fixture")
+		gitFixture(t, tree.Path, "config", "user.email", "fixture@example.invalid")
+		writeWIPFile(t, tree, "untracked.txt", "partial")
+		go service.Cancel(id, CancelOptions{})
+		for !request.isCanceled() {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	t.Cleanup(func() { afterRequestTaken = func(*workerRun, *requestRun) {} })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var err error
+	service, err = NewService(ctx, t.TempDir(), "", "")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		service.WaitForShutdown()
+	})
+	service.backends.Register(worker.Runtime(RuntimeOpenCode), slowStopBackend{entered: make(chan struct{}), release: make(chan struct{})})
+	receipt, err := service.Start(StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Task: "Write code.", Role: writing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Wait(t.Context(), receipt.RequestID); err != nil {
+		t.Fatal(err)
+	}
+
+	status, err := service.Status(receipt.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := service.Snapshot().Workers[0].Worktree
+	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
+	if got := wipReport(t, status.CoordinatorResult(false)); got.Commit != head || got.Message != "" || status.Status != canceled {
+		t.Errorf("status = %s, %+v, want the WIP commit %s", status.Status, got, head)
+	}
+	if got := gitFixture(t, tree.Path, "status", "--porcelain"); got != "" {
+		t.Errorf("worktree status = %q, want clean", got)
+	}
+}
+
+type unconfirmedTerminalsSession struct{ shutdownSession }
+
+func (unconfirmedTerminalsSession) StopBackgroundTerminals() error {
+	return errors.New("the terminals did not answer")
+}
+
+func TestCancelWithUnconfirmedBackgroundTerminalsLeavesTheChangesUncommitted(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := startCancelFixtureWithSession(t, StartInput{Task: "Write code.", Role: writing}, unconfirmedTerminalsSession{})
+	tree := f.service.Snapshot().Workers[0].Worktree
+	gitFixture(t, tree.Path, "config", "--local", "user.name", "Fixture")
+	gitFixture(t, tree.Path, "config", "user.email", "fixture@example.invalid")
+	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
+	writeWIPFile(t, tree, "untracked.txt", "partial")
+
+	result, status := cancelWriterAndRelease(t, f, func() {})
+
+	if result.Commit != "" || !strings.Contains(result.Message, "background terminal") || status != result {
+		t.Errorf("cancel = %+v, status = %+v, want no commit and the reason", result, status)
+	}
+	if gitFixture(t, tree.Path, "rev-parse", "HEAD") != head || gitFixture(t, tree.Path, "status", "--porcelain") != "?? untracked.txt" {
+		t.Error("the worktree changed")
+	}
+}
+
+func TestCancelAnswerSaysWhenTheServiceStoppedBeforeTheWIPCommit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f, tree := cancelWriterFixture(t, worker.CommitAuto)
+	writeWIPFile(t, tree, "untracked.txt", "partial")
+	type outcome struct {
+		result CancelResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := f.service.Cancel(f.receipt.WorkerID, CancelOptions{})
+		done <- outcome{result, err}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for f.recorded().Status != canceling {
+		if time.Now().After(deadline) {
+			t.Fatal("cancel did not reach the runtime")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	f.shutdown()
+
+	select {
+	case got := <-done:
+		if got.err != nil || got.result.WIPCommit != "" || !strings.Contains(got.result.WIPMessage, "service stopped before the WIP commit") {
+			t.Errorf("cancel = %+v, %v, want a note that the service stopped", got.result, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancel did not return when the service stopped")
+	}
+}
+
+func TestCancelNamesTheOperationLeftInProgress(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f, tree := cancelWriterFixture(t, worker.CommitAuto)
+	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(tree.GitDir, "CHERRY_PICK_HEAD"), []byte(head+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeWIPFile(t, tree, "untracked.txt", "partial")
+
+	result, _ := cancelWriterAndRelease(t, f, func() {})
+
+	if result.Commit != "" || !strings.Contains(result.Message, "cherry-pick was left in progress") {
+		t.Errorf("cancel = %+v, want the cherry-pick named", result)
 	}
 }

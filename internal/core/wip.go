@@ -31,13 +31,14 @@ func (w Worker) wipSubject() string {
 // saveWIP commits everything a worker changed in its worktree, tracked and
 // untracked but not ignored, as one commit on its branch through the Git
 // broker. The caller has stopped the runtime first, so nothing writes to the
-// worktree meanwhile. It is the one WIP step: a cancel and a restart both
-// call it.
+// worktree meanwhile. It is the one WIP step: a cancel calls it today, and
+// ticket 01's restart will.
 //
 // It never loses work and never commits what must not be committed. It
-// commits nothing for a worker that must not commit, with a merge in progress
-// (the commit would finish the merge, so the answer says it was left in
-// progress), or without changes. When Git fails, the worktree stays as it
+// commits nothing for a worker that must not commit, with a merge,
+// cherry-pick, revert, rebase or bisect in progress (a commit would finish or
+// confuse it, so the answer says it was left in progress), or without
+// changes. When Git fails, the worktree stays as it
 // was and the outcome says why.
 func (s *Service) saveWIP(ctx context.Context, w Worker) wipOutcome {
 	if !w.savesWIP() {
@@ -52,12 +53,17 @@ func (s *Service) saveWIP(ctx context.Context, w Worker) wipOutcome {
 
 	commit, err := sandbox.CommitWIP(ctx, tree.Path, metadata, w.wipSubject())
 	var refused *sandbox.CommitRefusedError
+	var inProgress *sandbox.InProgressError
 	switch {
-	case errors.Is(err, sandbox.ErrMergeInProgress):
-		return wipOutcome{Message: "a merge was left in progress, so its changes stay uncommitted in the worktree; " +
-			"finish it with git commit or drop it with git merge --abort"}
+	case errors.As(err, &inProgress):
+		return wipOutcome{Message: "a " + inProgress.Operation + " was left in progress, so the changes stay uncommitted in the worktree; " +
+			"finish or abort it there"}
 	case errors.As(err, &refused):
 		return wipOutcome{}
+	case errors.Is(err, sandbox.ErrWIPCommitUnnamed):
+		return wipOutcome{Message: "the WIP commit was made, but Git could not name it; it is the tip of the worker's branch"}
+	case errors.Is(err, sandbox.ErrWIPTimeout), errors.Is(err, sandbox.ErrWIPInterrupted):
+		return wipOutcome{Message: err.Error() + "; the changes stay uncommitted in the worktree"}
 	case err != nil:
 		return wipFailure(err)
 	}

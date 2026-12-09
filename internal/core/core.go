@@ -1157,7 +1157,10 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 			}
 		}
 
+		afterRequestTaken(run, request)
 		if request.isCanceled() {
+			// No turn runs, so the runtime has nothing left to stop.
+			s.saveCanceledWIP(run, request)
 			s.complete(run, request, "", nil)
 			continue
 		}
@@ -1180,6 +1183,7 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 					}
 				}
 
+				s.saveCanceledWIP(run, request)
 				s.complete(run, request, "", err)
 				continue
 			}
@@ -1194,6 +1198,10 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 		session = s.runWorkerRequest(run, request, worker.Runtime, session, checkout)
 	}
 }
+
+// afterRequestTaken lets a test act between the moment a request becomes the
+// worker's active one and the moment its turn starts, as a cancel can.
+var afterRequestTaken = func(*workerRun, *requestRun) {}
 
 func (s *Service) nextRequest(run *workerRun) (*requestRun, bool) {
 	s.mu.Lock()

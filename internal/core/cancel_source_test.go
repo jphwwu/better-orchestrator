@@ -20,6 +20,8 @@ import (
 type slowStopBackend struct {
 	entered chan struct{}
 	release chan struct{}
+	// session is what Run returns; nil means a plain shutdownSession.
+	session worker.Session
 }
 
 func (slowStopBackend) PreparesAtStart() bool { return false }
@@ -33,6 +35,9 @@ func (b slowStopBackend) Run(_ worker.Session, req worker.Request) (worker.Sessi
 	close(b.entered)
 	<-req.Cancel.Done()
 	<-b.release
+	if b.session != nil {
+		return b.session, "Partial review.", nil
+	}
 	return shutdownSession{}, "Partial review.", nil
 }
 
@@ -42,6 +47,8 @@ type cancelFixture struct {
 	stateDir string
 	receipt  Receipt
 	release  func()
+	// shutdown stops the service as a shutdown does.
+	shutdown context.CancelFunc
 }
 
 func startCancelFixture(t *testing.T, owner WorkerOwner) *cancelFixture {
@@ -49,9 +56,13 @@ func startCancelFixture(t *testing.T, owner WorkerOwner) *cancelFixture {
 }
 
 func startCancelFixtureWithOptions(t *testing.T, input StartInput) *cancelFixture {
+	return startCancelFixtureWithSession(t, input, nil)
+}
+
+func startCancelFixtureWithSession(t *testing.T, input StartInput, session worker.Session) *cancelFixture {
 	t.Helper()
 	stateDir := t.TempDir()
-	backend := slowStopBackend{entered: make(chan struct{}), release: make(chan struct{})}
+	backend := slowStopBackend{entered: make(chan struct{}), release: make(chan struct{}), session: session}
 	ctx, cancel := context.WithCancel(t.Context())
 	service, err := NewService(ctx, stateDir, "", "")
 	if err != nil {
@@ -59,7 +70,7 @@ func startCancelFixtureWithOptions(t *testing.T, input StartInput) *cancelFixtur
 		t.Fatal(err)
 	}
 	service.backends.Register(worker.Runtime(RuntimeOpenCode), backend)
-	f := &cancelFixture{t: t, service: service, stateDir: stateDir, release: sync.OnceFunc(func() { close(backend.release) })}
+	f := &cancelFixture{t: t, service: service, stateDir: stateDir, shutdown: cancel, release: sync.OnceFunc(func() { close(backend.release) })}
 	t.Cleanup(func() {
 		f.release()
 		cancel()

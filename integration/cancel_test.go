@@ -93,6 +93,7 @@ type cancelReceipt struct {
 	WorkerID string   `json:"worker_id"`
 	Requests []string `json:"canceled_request_ids"`
 	WIP      string   `json:"wip_commit"`
+	Message  string   `json:"wip_message"`
 }
 
 func TestCancelWriterWIPAcrossCLIAndMCP(t *testing.T) {

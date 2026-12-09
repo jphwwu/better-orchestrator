@@ -110,9 +110,10 @@ func (s *Service) addWIPOutcome(result *CancelResult, request *requestRun) {
 	select {
 	case <-request.done:
 	case <-timer.C:
-		result.WIPMessage = "the runtime is still stopping; its partial changes become a WIP commit when it has stopped, and the request's status names it"
+		result.WIPMessage = "the runtime is still stopping or the commit is still running; the partial changes become a WIP commit, and the request's status names it"
 		return
 	case <-s.context.Done():
+		result.WIPMessage = "the service stopped before the WIP commit; the changes are uncommitted in the worktree"
 		return
 	}
 
@@ -205,6 +206,13 @@ func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker
 		session.Close()
 	}
 
+	// A session that ends the worker's processes itself has done that
+	// already (runWorkerRequest blocks the WIP when it could not confirm it),
+	// and the real Codex often leaves this cleanup call unanswered for the
+	// control timeout. Only a session without that guarantee depends on it.
+	if _, endsProcesses := session.(worker.ProcessEnder); cleanupError != nil && !endsProcesses {
+		s.blockWIP(request, "Better Orchestrator could not confirm that every background terminal of the worker ended")
+	}
 	// The runtime has stopped and its background work is gone, so the
 	// worktree no longer changes.
 	s.saveCanceledWIP(run, request)

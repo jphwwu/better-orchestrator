@@ -250,8 +250,12 @@ type gitBroker struct {
 	profile  string
 	env      []string
 	output   *limitedWriter
-	// wipCommit is the commit a commitWIP step made, empty when it had nothing to commit.
-	wipCommit string
+	// wipCommit is the commit a commitWIP step made, empty when it had nothing
+	// to commit. wipCommitted is set once Git committed, wipHeadErr when it
+	// could not name the commit afterwards.
+	wipCommit    string
+	wipCommitted bool
+	wipHeadErr   error
 }
 
 // Only paths returned by Git with includes disabled may extend the profile.
