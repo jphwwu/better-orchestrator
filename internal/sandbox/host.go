@@ -47,6 +47,9 @@ type HostCommand struct {
 	// ReadPaths are the worker's read paths, directories outside the
 	// worktree that are readable but not writable.
 	ReadPaths []string
+	// StateDirectories are the service's state directories, which no
+	// dependency cache may lead into (DependencyCaches).
+	StateDirectories []string
 
 	// Timeout and OutputLimit replace HostTimeout and HostOutputLimit if
 	// they are positive. The limit counts stdout and stderr together.
@@ -56,6 +59,13 @@ type HostCommand struct {
 	// Stdout and Stderr, if set, receive the output as it arrives, within
 	// the output limit. They are called from other goroutines.
 	Stdout, Stderr io.Writer
+
+	// argv, if set, is run directly instead of Command through zsh
+	// (RunDependencyCacheCommand).
+	argv []string
+	// killAtLimit ends the command once its output reaches the limit, so
+	// an endless output (an archive that unpacks without end) stops there.
+	killAtLimit bool
 }
 
 // CommandRun is the outcome of RunCommand.
@@ -109,7 +119,15 @@ func RunCommand(ctx context.Context, command HostCommand) (CommandRun, error) {
 	if err != nil {
 		return CommandRun{}, err
 	}
+	return runInHostProfile(ctx, command, paths, hostProfile)
+}
 
+// runInHostProfile runs command with the profile build returns for paths.
+// A read-only run (paths.readOnly) has no private directories of its own:
+// its TMPDIR and cache are the run's process marker directory, and it gets
+// no copy of the Maven settings.
+func runInHostProfile(ctx context.Context, command HostCommand, paths hostPaths,
+	build func(hostPaths, string) (string, error)) (CommandRun, error) {
 	// Not in the user's temporary directory, which the profile hides.
 	marker, err := os.MkdirTemp("/private/tmp", "bo-host-sandbox-")
 	if err != nil {
@@ -128,16 +146,22 @@ func RunCommand(ctx context.Context, command HostCommand) (CommandRun, error) {
 	if err := os.WriteFile(probe, nil, 0600); err != nil {
 		return CommandRun{}, err
 	}
-	// The marker directory is readable only where the profile names it and
-	// writable only in run, so the settings copy cannot be replaced.
-	paths.mavenSettings = writeMavenSettings(paths.home, paths.marker)
-	paths.env = append(paths.env, mavenEnvironment(paths.mavenSettings)...)
+	if paths.readOnly {
+		paths.temp = filepath.Join(paths.marker, "run")
+		paths.cache = paths.temp
+		paths.env = hostEnvironment(paths)
+	} else {
+		// The marker directory is readable only where the profile names it
+		// and writable only in run, so the settings copy cannot be replaced.
+		paths.mavenSettings = writeMavenSettings(paths.home, paths.marker)
+		paths.env = append(paths.env, mavenEnvironment(paths.mavenSettings)...)
+	}
 
 	tag, err := denialTag()
 	if err != nil {
 		return CommandRun{}, err
 	}
-	profile, err := hostProfile(paths, tag)
+	profile, err := build(paths, tag)
 	if err != nil {
 		return CommandRun{}, err
 	}
@@ -170,6 +194,9 @@ func denialTag() (string, error) {
 // runSandboxed runs the command and ends every process it leaves.
 func runSandboxed(ctx context.Context, command HostCommand, paths hostPaths, profile string) (CommandRun, error) {
 	process := exec.Command(sandboxExecutable, "-p", profile, "/bin/zsh", "-f", "-c", command.Command)
+	if len(command.argv) != 0 {
+		process = exec.Command(sandboxExecutable, append([]string{"-p", profile}, command.argv...)...)
+	}
 	process.Dir = paths.dir
 	process.Env = paths.env
 	// A new session also takes away the controlling terminal, the TUI's.
@@ -179,7 +206,7 @@ func runSandboxed(ctx context.Context, command HostCommand, paths hostPaths, pro
 	if limit <= 0 {
 		limit = HostOutputLimit
 	}
-	budget := &outputBudget{left: limit, limit: limit}
+	budget := &outputBudget{left: limit, limit: limit, full: make(chan struct{})}
 	var stdout, stderr strings.Builder
 	outputs, err := attachOutput(process,
 		budget.writer(&stdout, command.Stdout), budget.writer(&stderr, command.Stderr))
@@ -213,6 +240,9 @@ func runSandboxed(ctx context.Context, command HostCommand, paths hostPaths, pro
 		run.TimedOut = true
 		_ = syscall.Kill(-group, syscall.SIGKILL)
 		err = <-exited
+	case <-budget.fullIf(command.killAtLimit):
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		err = <-exited
 	}
 
 	// Nothing of the command outlives it: its group, and processes that
@@ -242,6 +272,17 @@ type outputBudget struct {
 	mu          sync.Mutex
 	left, limit int
 	truncated   bool
+	// full is closed when the output reaches the limit.
+	full chan struct{}
+}
+
+// fullIf returns the channel closed at the limit, or nil, which never
+// delivers, when the command keeps running past it.
+func (b *outputBudget) fullIf(kill bool) <-chan struct{} {
+	if !kill {
+		return nil
+	}
+	return b.full
 }
 
 func (b *outputBudget) writer(kept *strings.Builder, live io.Writer) io.Writer {
@@ -253,6 +294,7 @@ func (b *outputBudget) writer(kept *strings.Builder, live io.Writer) io.Writer {
 		b.left -= len(part)
 		if len(part) < len(data) && !b.truncated {
 			b.truncated = true
+			close(b.full)
 			part = append(part[:len(part):len(part)],
 				fmt.Sprintf("\n[Better Orchestrator truncated the output at %d bytes.]\n", b.limit)...)
 		}

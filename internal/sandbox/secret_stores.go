@@ -68,7 +68,11 @@ func SecretStores(stateDirectories []string, keychains Keychains) ([]SecretStore
 	if err != nil {
 		return nil, fmt.Errorf("find the home directory for the secret stores: %w", err)
 	}
+	return secretStores(home, stateDirectories, keychains)
+}
 
+// secretStores is SecretStores for the home directory home.
+func secretStores(home string, stateDirectories []string, keychains Keychains) ([]SecretStore, error) {
 	list := &storeList{seen: map[string]bool{}}
 	var directories []string
 	for _, name := range homeSecretStores {
@@ -225,13 +229,45 @@ type WorkerReads struct {
 	Readable []string
 	// Keychains is DenyKeychains or ReadKeychains.
 	Keychains Keychains
+	// ReadOnly marks a read-only worker, whose profile also denies the
+	// build credentials (buildCredentials).
+	ReadOnly bool
 }
 
+// buildCredentials are the files next to the dependency caches that hold
+// repository passwords and tokens. A read-only worker never needs them; a
+// writer keeps them, because a Maven or Gradle run the user allows in the
+// runtime's sandbox reads them (the host sandbox never does).
+var buildCredentials = []string{".m2/settings.xml", ".m2/settings-security.xml", ".gradle/gradle.properties"}
+
 // WorkerSecretRules returns the secret store rules of a worker's profile.
+// For a read-only worker the build credentials are file stores too; the OS
+// matches the resolved path, so a link to one, in a dependency cache or in
+// the checkout, is denied as well.
 func WorkerSecretRules(reads WorkerReads) (string, error) {
 	stores, err := SecretStores(reads.StateDirectories, reads.Keychains)
 	if err != nil {
 		return "", err
+	}
+	if reads.ReadOnly {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("find the home directory for the secret stores: %w", err)
+		}
+		list := &storeList{stores: stores, seen: map[string]bool{}}
+		for _, store := range stores {
+			list.seen[store.Path] = true
+		}
+		for _, name := range buildCredentials {
+			store, err := list.add(filepath.Join(home, name), false)
+			if err != nil {
+				return "", err
+			}
+			if store != nil {
+				store.File = true
+			}
+		}
+		stores = list.stores
 	}
 	return SecretStoreRules(stores, reads.Readable)
 }

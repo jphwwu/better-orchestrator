@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -29,17 +30,23 @@ func mavenRepository(home string) string {
 // read besides the toolchain paths: the installed JDKs, the JDK JAVA_HOME
 // names (jenv and SDKMAN put links or JDKs below the home directory), the
 // local Maven repository and the run's sanitized copy of the user's Maven
-// settings (ticket 04 of the work day feedback of December 8, 2026). Nothing
-// of ~/.m2 but the repository is readable: settings.xml can hold server
-// passwords in plain text, settings-security.xml the master password that
-// decrypts the others.
+// settings (ticket 04 of the work day feedback of December 8, 2026), and
+// Gradle's caches (ticket 04 of December 9). Nothing of ~/.m2 but the
+// repository and nothing of ~/.gradle but the caches is readable:
+// settings.xml can hold server passwords in plain text, settings-security.xml
+// the master password that decrypts the others, gradle.properties tokens.
 func javaReadPaths(paths hostPaths) (subpaths, literals []string) {
 	subpaths = append(subpaths, javaVirtualMachines)
 	if home := javaHome(paths); home != "" {
 		subpaths = append(subpaths, home)
 	}
-	if repository, err := filepath.EvalSymlinks(mavenRepository(paths.home)); err == nil && expressibleToolchainDir(repository, paths) {
-		subpaths = append(subpaths, repository)
+	// The Maven repository and Gradle's caches (DependencyCaches), left out
+	// when one leads into a secret store, the home directory or a state
+	// directory of the service.
+	for _, cache := range dependencyCaches(paths.home, paths.state) {
+		if !slices.Contains(subpaths, cache) && expressibleToolchainDir(cache, paths) {
+			subpaths = append(subpaths, cache)
+		}
 	}
 	if paths.mavenSettings != "" {
 		literals = append(literals, paths.mavenSettings)

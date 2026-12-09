@@ -207,9 +207,9 @@ func (s *Session) verifyWritingInit(event streamEvent) error {
 	switch {
 	case event.SessionID != s.id:
 		return errors.New("Claude Code confirmed a different writing session ID")
-	case event.PermissionMode != writingPermissionMode:
-		return fmt.Errorf("Claude Code writing workers require permission mode %s; the CLI reported %q", writingPermissionMode, event.PermissionMode)
-	case !slices.Equal(tools, writingTools):
+	case event.PermissionMode != s.expectedPermissionMode():
+		return fmt.Errorf("Claude Code %s workers require permission mode %s; the CLI reported %q", s.role, s.expectedPermissionMode(), event.PermissionMode)
+	case !slices.Equal(tools, s.expectedTools()):
 		return fmt.Errorf("Claude Code did not confirm the writing tool restrictions; the CLI reported %q", tools)
 	case event.MCPServers == nil:
 		return errors.New("Claude Code did not confirm the writing worker's MCP restrictions")
@@ -221,6 +221,9 @@ func (s *Session) verifyWritingInit(event streamEvent) error {
 }
 
 func (s *controlStream) requestPermission(id string, request controlRequest, launch launcher, observer *runtime.ApprovalObserver) error {
+	if launch.readOnlyScope != nil {
+		return s.readOnlyPermission(id, request, launch)
+	}
 	checkout, scope := launch.checkout, launch.scope
 	operation, ok := request.operation(checkout)
 	if !ok {
@@ -644,4 +647,51 @@ func (s *controlStream) close() {
 		_ = os.Remove(report)
 	}
 	s.reports = nil
+}
+
+// readOnlyPermission answers a read-only worker's permission request. A
+// read-only worker has no shell: a foreground Bash command the dependency
+// cache rule accepts (sandbox.DependencyCacheCommand) runs in the read-only
+// host sandbox, and its output reaches the model as the denial message;
+// every other command and every other tool request is refused without
+// asking.
+func (s *controlStream) readOnlyPermission(id string, request controlRequest, launch launcher) error {
+	operation, ok := request.operation(launch.checkout)
+	if !ok || request.ToolName != "Bash" || launch.readOnlyScope == nil {
+		return s.send(approvalResponse(id, controlDecision{Behavior: "deny", Message: "Operation unavailable to this worker"}))
+	}
+	var input struct {
+		Background bool `json:"run_in_background"`
+	}
+	_ = json.Unmarshal(request.Input, &input)
+	_, _, err := sandbox.DependencyCacheCommand(operation.Command, launch.checkout, *launch.readOnlyScope)
+	if err == nil && input.Background {
+		err = errors.New(sandbox.ReasonBackground)
+	}
+	if err != nil {
+		s.refuse(operation.ItemID, err.Error())
+		return s.send(approvalResponse(id, controlDecision{Behavior: "deny", Message: "Better Orchestrator refused the command: " + err.Error()}))
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.context.Err() != nil || s.closed {
+		return s.write(approvalResponse(id, controlDecision{Behavior: "deny", Message: "Request canceled"}))
+	}
+	s.hostRuns.Go(s.context, id, func(ctx context.Context, finish func() bool) {
+		run, err := sandbox.RunDependencyCacheCommand(ctx, operation.Command, launch.checkout, *launch.readOnlyScope)
+		if !finish() {
+			return
+		}
+		report, code := sandbox.HostReport(run, err)
+		var result *hostToolResult
+		if err == nil && !run.Canceled {
+			result = &hostToolResult{itemID: operation.ItemID, exitCode: run.ExitCode}
+		}
+		message := fmt.Sprintf("Better Orchestrator ran the command in its read-only host sandbox: exit code %d.\n%s", code, report)
+		if err := s.sendHostAnswer(id, controlDecision{Behavior: "deny", Message: message}, result); err != nil {
+			log.Printf("Claude Code worker in %s: %v", launch.checkout, err)
+		}
+	})
+	return nil
 }

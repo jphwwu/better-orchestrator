@@ -70,6 +70,10 @@ A directory outside the worker's repository that the worker may read but never w
 
 A file or directory whose contents no OpenCode or Claude Code worker may read, denied by the operating system sandbox: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.docker`, `~/.kube`, `~/.netrc`, `~/.git-credentials`, `~/Library/Keychains` (readable for Claude Code, which signs in through it), whatever a link inside one of them leads to, and the service's state directories, apart from the worker's own worktree, Git directories and diff snapshot. Codex workers are not limited. [Secret stores stay unreadable](docs/coordinating-agent.md#secret-stores-stay-unreadable)
 
+**Dependency cache**
+
+The local Maven repository `~/.m2/repository` or Gradle's caches `~/.gradle/caches`, resolved with their links. Every worker may read them without a **read path**, in every role, and every OpenCode and Claude Code worker runs `unzip -l`, `unzip -p` and `javap` on files there without asking; a read-only worker runs nothing else, in a read-only host sandbox. Nothing there is writable, and the credential files next to them (`~/.m2/settings.xml`, `~/.m2/settings-security.xml`, `~/.gradle/gradle.properties`) are not part of them. [Dependency caches are readable without a read path](docs/coordinating-agent.md#dependency-caches-are-readable-without-a-read-path)
+
 **Worker agent**
 
 The OpenCode agent selected for a worker. Better Orchestrator configures a dedicated agent for each role and supplies the worker charter as its system text.
