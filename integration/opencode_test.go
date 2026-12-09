@@ -727,8 +727,6 @@ func TestInstalledOpenCodeReceivesRepositoryInstructions(t *testing.T) {
 
 func TestOpenCodeElicitationAnswersDeclinesAndExpires(t *testing.T) {
 	h := newOpenCodeFixture(t)
-	// Only the owning conversation may cancel the worker.
-	h = inClaudeConversation(h, deliveryOwnerSession)
 	session := connectMCP(h)
 	status := func(receipt testReceipt) core.RequestStatus {
 		return mcpJSON[core.RequestStatus](h, session, "request_status", map[string]any{"request_id": receipt.RequestID})
@@ -1544,8 +1542,6 @@ func verifyFixturePermissionDenial(decoder *json.Decoder, encoder *json.Encoder,
 
 func TestOpenCodeElicitationDeclinesInTheTUIAndExpiresWhenAbandonedOrDisconnected(t *testing.T) {
 	h := newOpenCodeFixture(t)
-	// Only the owning conversation may cancel the worker.
-	h = inClaudeConversation(h, deliveryOwnerSession)
 	session := connectMCP(h)
 	status := func(receipt testReceipt) core.RequestStatus {
 		return mcpJSON[core.RequestStatus](h, session, "request_status", map[string]any{"request_id": receipt.RequestID})

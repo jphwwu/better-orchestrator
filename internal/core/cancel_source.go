@@ -112,6 +112,15 @@ func (r Request) CancelSummary() string {
 	}
 }
 
+// cancelUnlaunchedReviewers cancels the reviewers prepared for a writer's
+// request that ended without completing, and records why.
+func cancelUnlaunchedReviewers(reviewers []*workerRun, writerStatus string) {
+	for _, reviewer := range reviewers {
+		reviewer.active.recordCancel(CancelSource{Source: CancelFromService, Reason: "writer " + writerStatus})
+		reviewer.active.cancel()
+	}
+}
+
 // coordinatorRefusalLocked returns why the conversation ownerID may not act
 // on the worker, or "". verb names the action in the message.
 func coordinatorRefusalLocked(run *workerRun, ownerID, verb string) string {
@@ -126,13 +135,15 @@ func coordinatorRefusalLocked(run *workerRun, ownerID, verb string) string {
 	return ""
 }
 
-// closeCancelSource is the source of the work a close stops.
-func closeCancelSource(by closer) CancelSource {
+// closeCancelSource is the source of the work a close stops. A coordinating
+// agent closes only a worker of its own conversation, so the worker's owner
+// label names that conversation.
+func closeCancelSource(run *workerRun, by closer) CancelSource {
 	switch by.actor {
 	case User:
 		return CancelSource{Source: CancelFromTUI, Action: closeAction}
 	case Coordinator:
-		return CancelSource{Source: CancelFromCoordinator, Action: closeAction, OwnerID: by.ownerID}
+		return CancelSource{Source: CancelFromCoordinator, Action: closeAction, OwnerID: by.ownerID, OwnerLabel: run.worker.OwnerLabel}
 	default:
 		return CancelSource{Source: CancelFromService, Action: closeAction, Reason: by.reason}
 	}

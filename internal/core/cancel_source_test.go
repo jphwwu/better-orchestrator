@@ -161,6 +161,28 @@ func TestCancelKeepsTheFirstSource(t *testing.T) {
 	}
 }
 
+func TestCoordinatorCloseRecordsItsOwnerLabel(t *testing.T) {
+	owner := WorkerOwner{OwnerID: "conversation-1", OwnerLabel: "api · claude"}
+	source := closeCancelSource(&workerRun{worker: Worker{WorkerOwner: owner}}, closer{actor: Coordinator, ownerID: owner.OwnerID})
+	if source.Source != CancelFromCoordinator || source.Action != closeAction || source.OwnerID != owner.OwnerID || source.OwnerLabel != owner.OwnerLabel {
+		t.Fatalf("close source = %+v, want the coordinator with its owner label", source)
+	}
+}
+
+func TestReviewersOfACanceledWriterRecordWhy(t *testing.T) {
+	for _, tc := range []struct{ writerStatus, reason string }{{canceled, "writer canceled"}, {failed, "writer failed"}} {
+		reviewer := &workerRun{active: &requestRun{cancelContext: context.Background(), cancel: func() {}}}
+		ctx, cancel := context.WithCancel(context.Background())
+		reviewer.active.cancelContext, reviewer.active.cancel = ctx, cancel
+
+		cancelUnlaunchedReviewers([]*workerRun{reviewer}, tc.writerStatus)
+		source := reviewer.active.request.CanceledBy
+		if ctx.Err() == nil || source == nil || source.Source != CancelFromService || source.Reason != tc.reason {
+			t.Errorf("writer %s: reviewer canceled %v by %+v, want reason %q", tc.writerStatus, ctx.Err() != nil, source, tc.reason)
+		}
+	}
+}
+
 func TestUserCloseRecordsTheTUIAsCancelSource(t *testing.T) {
 	f := startCancelFixture(t, WorkerOwner{})
 	closed := make(chan error, 1)
@@ -183,6 +205,8 @@ func TestUserCloseRecordsTheTUIAsCancelSource(t *testing.T) {
 	}
 }
 
+// A coordinating agent cannot cancel another conversation's worker. An
+// unowned worker, for example one an older CLI started, is anyone's to cancel.
 func TestCoordinatorCancelIsLimitedToItsOwnWorkers(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -192,8 +216,9 @@ func TestCoordinatorCancelIsLimitedToItsOwnWorkers(t *testing.T) {
 	}{
 		{"own worker", "conversation-1", "conversation-1", ""},
 		{"worker of another conversation", "conversation-1", "conversation-2", "worker belongs to another conversation"},
-		{"unowned worker", "", "conversation-1", "worker has no owning conversation"},
-		{"caller without conversation", "conversation-1", "", "cancel requires a conversation identity"},
+		{"unowned worker", "", "conversation-1", ""},
+		{"caller without conversation, unowned worker", "", "", ""},
+		{"caller without conversation, owned worker", "conversation-1", "", "worker belongs to a conversation; cancel it from that conversation or in the TUI"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := startCancelFixture(t, WorkerOwner{OwnerID: tc.workerOwner})
@@ -201,6 +226,9 @@ func TestCoordinatorCancelIsLimitedToItsOwnWorkers(t *testing.T) {
 			if tc.refusedReason == "" {
 				if err != nil || len(result.RequestIDs) != 1 {
 					t.Fatalf("cancel = %+v, %v; want the active request canceled", result, err)
+				}
+				if status := f.finish(); status.CanceledBy == nil || status.CanceledBy.Source != CancelFromCoordinator || status.CanceledBy.OwnerID != tc.callerOwner {
+					t.Fatalf("canceled by %+v, want the calling coordinator", status.CanceledBy)
 				}
 				return
 			}

@@ -23,13 +23,22 @@ func (s *Service) Cancel(workerID string) (CancelResult, error) {
 	return s.cancel(workerID, CancelSource{Source: CancelFromTUI, Action: cancelAction}, nil)
 }
 
-// CancelOwnedWorker stops the work of a worker that belongs to the calling
-// conversation, with the ownership check of close_worker.
+// CancelOwnedWorker stops a worker's work for a coordinating agent of the
+// shared service. It refuses a worker that another conversation owns, also
+// to a caller without a conversation; an unowned worker, such as one an
+// older CLI started, is anyone's to cancel.
 func (s *Service) CancelOwnedWorker(workerID string, owner WorkerOwner) (CancelResult, error) {
 	owner = owner.normalized()
 	source := CancelSource{Source: CancelFromCoordinator, Action: cancelAction, OwnerID: owner.OwnerID, OwnerLabel: owner.OwnerLabel}
 	return s.cancel(workerID, source, func(run *workerRun) string {
-		return coordinatorRefusalLocked(run, owner.OwnerID, "cancel")
+		switch {
+		case run.worker.OwnerID == "" || run.worker.OwnerID == owner.OwnerID:
+			return ""
+		case owner.OwnerID == "":
+			return "worker belongs to a conversation; cancel it from that conversation or in the TUI"
+		default:
+			return "worker belongs to another conversation"
+		}
 	})
 }
 

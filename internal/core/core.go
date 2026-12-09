@@ -1244,9 +1244,7 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 		if request.request.Status == completed {
 			_ = s.launchPanelLocked(run.worker, request, reviewers, evidence.snapshot)
 		} else {
-			for _, reviewer := range reviewers {
-				reviewer.active.cancel()
-			}
+			cancelUnlaunchedReviewers(reviewers, request.request.Status)
 			s.stopCorrectionLocked(root, failed)
 		}
 	}

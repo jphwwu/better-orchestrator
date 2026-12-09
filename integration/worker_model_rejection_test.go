@@ -60,8 +60,6 @@ const (
 
 func TestCancelUnconfirmedModelChangeRestoresVerifiedSettings(t *testing.T) {
 	h := newSessionFixture(t)
-	// Only the owning conversation may cancel the worker.
-	h = inClaudeConversation(h, deliveryOwnerSession)
 	worker := startModelFixtureWorker(h)
 	change := cliJSON[testReceipt](h, "submit", "--worker", worker.WorkerID, "--task", unconfirmedModelTask,
 		"--model", otherFixtureModel)

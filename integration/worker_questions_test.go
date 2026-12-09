@@ -96,8 +96,6 @@ func TestPendingCodexQuestionExpires(t *testing.T) {
 	} {
 		t.Run(stop.name, func(t *testing.T) {
 			h := newSessionFixture(t)
-			// Only the owning conversation may cancel the worker.
-			h = inClaudeConversation(h, deliveryOwnerSession)
 			receipt := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", stop.task)
 			read := func() core.RequestStatus { return cliJSON[core.RequestStatus](h, "status", receipt.RequestID) }
 			pollUntil(t, func() bool {

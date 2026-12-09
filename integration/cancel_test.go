@@ -115,8 +115,6 @@ func TestCancelStartingWorkerFromCLI(t *testing.T) {
 		}
 		conversationReply(w, "started", task)
 	}))
-	// Only the owning conversation may cancel the worker.
-	h = inClaudeConversation(h, deliveryOwnerSession)
 	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", initialTask)
 	pollUntil(t, func() bool {
 		_, err := os.Stat(launched)
@@ -160,8 +158,6 @@ func TestCancelAwaitingApprovalFromMCP(t *testing.T) {
 
 		conversationReply(w, "after-cancel", followUp)
 	}))
-	// Only the owning conversation may cancel the worker.
-	h = inClaudeConversation(h, deliveryOwnerSession)
 	commitInitialFile(h)
 	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--role", "writing", "--ask-approvals", "--task", approvalTask)
 	tree := waitForWritingCheckout(h, first.WorkerID)

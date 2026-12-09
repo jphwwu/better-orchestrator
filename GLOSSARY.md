@@ -116,7 +116,7 @@ The handover of a finished request — completed, failed, a startup failure, can
 
 **Cancel source**
 
-Who stopped a canceled request: the user in the TUI, a coordinating agent (with its conversation's label), or the service on its own (an intervening request, a review timeout, a stopped correction loop). The service derives it from the connection the cancel arrived on, never from a field the client sends, and records it when it accepts the cancel. A request recorded before the source was kept shows it as unknown. A close that stops work records the closer as the source.
+Who stopped a canceled request: the user in the TUI, a coordinating agent (with its conversation's label), or the service on its own (an intervening request, a review timeout, a writer canceled or failed before its reviewers started). The service derives it from the connection the cancel arrived on, never from a field the client sends, and records it when it accepts the cancel. A request recorded before the source was kept shows it as unknown. A close that stops work records the closer as the source.
 
 **Request revision**
 

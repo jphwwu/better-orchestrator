@@ -34,8 +34,6 @@ esac
 	t.Setenv("CLAUDE_CONFIG_DIR", profile)
 
 	h := newSessionFixture(t)
-	// Only the owning conversation may cancel the worker.
-	h = inClaudeConversation(h, deliveryOwnerSession)
 	session := connectMCP(h)
 	receipt := cliJSON[testReceipt](h, "start", "--runtime", "claude-code", "--repo", h.repo, "--task", "Review the checkout.")
 	pollUntil(t, func() bool {

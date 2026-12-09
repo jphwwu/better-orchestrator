@@ -321,8 +321,6 @@ func TestOpenCodeCancelEndsACommandInTheHostSandbox(t *testing.T) {
 		shellStep("slow", "sh -c 'touch started; sleep 5; touch finished'"),
 	}, "Never.")
 	h := newSessionFixture(t)
-	// Only the owning conversation may cancel the worker.
-	h = inClaudeConversation(h, deliveryOwnerSession)
 	commitInitialFile(h)
 
 	receipt := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--runtime", "opencode", "--role", "writing", "--task", "Wait.")

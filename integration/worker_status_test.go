@@ -8,8 +8,6 @@ import (
 func TestWorkerElapsedTimeIncludesThreadStartup(t *testing.T) {
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_WITHHOLD_THREAD_START", "1")
 	h := newSessionFixture(t)
-	// Only the owning conversation may cancel the worker.
-	h = inClaudeConversation(h, deliveryOwnerSession)
 	active := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", independent)
 	status := cliJSON[struct {
 		testRequest
@@ -32,8 +30,6 @@ func TestWorkerElapsedTimeStartsWithItsTurn(t *testing.T) {
 	}
 
 	h := newSessionFixture(t)
-	// Only the owning conversation may cancel the worker.
-	h = inClaudeConversation(h, deliveryOwnerSession)
 	active := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", canceledUsageTask)
 	pollUntil(t, func() bool {
 		usage := workerUsageFromStatus(h, active.RequestID)

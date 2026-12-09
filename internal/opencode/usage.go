@@ -3,7 +3,11 @@ package opencode
 import "github.com/jphwwu/better-orchestrator/internal/worker"
 
 // promptUsage is the token usage ACP puts in a session/prompt answer.
-// OpenCode counts input without the cache and output without reasoning.
+// OpenCode 2.4.6 (its cli.acp.turn.run) starts every prompt with fresh turn
+// state and sums the tokens of that prompt's model steps into it, so the
+// usage covers one prompt, not the session. It counts input without the
+// cache and output without reasoning; totalTokens is the sum of input,
+// output, reasoning, cache reads and cache writes.
 type promptUsage struct {
 	TotalTokens       int64 `json:"totalTokens"`
 	InputTokens       int64 `json:"inputTokens"`

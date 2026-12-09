@@ -57,27 +57,52 @@ func TestCanceledRequestKeepsItsPartialReplyAndNamesWhoCanceledIt(t *testing.T) 
 	}
 }
 
-// A private session cannot reach another session's worker at all.
-func TestCancelRefusesForeignAndUnownedWorkersOfTheSharedService(t *testing.T) {
+// A coordinating agent cannot cancel another conversation's worker; an
+// unowned worker is anyone's to cancel. A private session cannot reach
+// another session's worker at all.
+func TestCancelRefusesOnlyWorkersOfAnotherConversation(t *testing.T) {
 	h := newSessionFixture(t)
 	caller := inCodexThread(h, deliveryOwnerSession)
 	session := connectSession(caller, "Caller", "--shared")
+	foreign := inClaudeConversation(h, deliveryOtherSession)
 
-	reasons := []string{"another conversation", "no owning conversation"}
-	for index, owner := range []*harness{inClaudeConversation(h, deliveryOtherSession), inClaudeConversation(h, "")} {
-		receipt := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", missingAckTask)
-		pollUntil(t, func() bool {
-			return cliJSON[testRequest](owner, "status", receipt.RequestID).Reply == partialReply
+	for _, tc := range []struct {
+		name    string
+		owner   *harness
+		caller  *harness
+		refusal string
+	}{
+		{"worker of another conversation", foreign, caller, "worker belongs to another conversation"},
+		{"owned worker, caller without conversation", foreign, h, "worker belongs to a conversation"},
+		{"unowned worker", h, caller, ""},
+		{"unowned worker, caller without conversation", h, h, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt := cliJSON[testReceipt](tc.owner, "start", "--repo", h.repo, "--task", missingAckTask)
+			pollUntil(t, func() bool {
+				return cliJSON[testRequest](tc.owner, "status", receipt.RequestID).Reply == partialReply
+			})
+
+			output, err := tc.caller.command("cancel", receipt.WorkerID).CombinedOutput()
+			if tc.refusal == "" {
+				if err != nil {
+					t.Fatalf("CLI cancel = %q, %v", output, err)
+				}
+				pollUntil(t, func() bool {
+					return cliJSON[testRequest](tc.owner, "status", receipt.RequestID).Status == "canceled"
+				})
+				return
+			}
+
+			if err == nil || !strings.Contains(string(output), "worker cancel refused") || !strings.Contains(string(output), tc.refusal) {
+				t.Fatalf("CLI refusal = %q, %v", output, err)
+			}
+			if tc.caller == caller {
+				expectMCPRequestError(h, session, "cancel_worker", map[string]string{"worker_id": receipt.WorkerID}, tc.refusal)
+			}
+			if status := cliJSON[canceledRequest](tc.owner, "status", receipt.RequestID); status.Status == "canceled" || status.Status == "canceling" || status.CanceledBy != nil {
+				t.Fatalf("refused cancels changed the request: %+v", status)
+			}
 		})
-
-		output, err := caller.command("cancel", receipt.WorkerID).CombinedOutput()
-		if err == nil || !strings.Contains(string(output), "worker cancel refused") || !strings.Contains(string(output), reasons[index]) {
-			t.Fatalf("CLI refusal = %q, %v", output, err)
-		}
-		expectMCPRequestError(h, session, "cancel_worker", map[string]string{"worker_id": receipt.WorkerID}, reasons[index])
-
-		if status := cliJSON[canceledRequest](owner, "status", receipt.RequestID); status.Status == "canceled" || status.Status == "canceling" || status.CanceledBy != nil {
-			t.Fatalf("refused cancels changed the request: %+v", status)
-		}
 	}
 }
