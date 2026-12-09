@@ -86,7 +86,7 @@ func TestRestartCancelsQueuedFollowUpsAndRefusesNewWorkUntilTheHandOverEnds(t *t
 		!strings.Contains(err.Error(), "restart") {
 		t.Fatalf("follow-up during the hand-over = %v, want a refusal", err)
 	}
-	if err := f.service.CloseWorker(context.Background(), f.receipt.WorkerID); !errors.Is(err, ErrWorkerCloseRefused) {
+	if err := f.service.CloseWorker(context.Background(), f.receipt.WorkerID); !errors.Is(err, ErrWorkerCloseRefused) || !IsWorkerRestarting(err) {
 		t.Fatalf("close during the hand-over = %v, want a refusal", err)
 	}
 	release()

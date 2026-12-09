@@ -71,8 +71,11 @@ func (c *Client) CloseOwnedWorker(ctx context.Context, workerID string) (core.Cl
 		reason := strings.TrimPrefix(err.Error(), prefix)
 		err = fmt.Errorf("%w: %s", core.ErrWorkerCloseRefused, reason)
 		// The text is all that crosses the socket; an older service words it differently.
-		if strings.Contains(reason, "still canceling") || strings.Contains(reason, "close it once it is ready") {
+		switch {
+		case strings.Contains(reason, "still canceling") || strings.Contains(reason, "close it once it is ready"):
 			err = core.CancelingRefusal(reason)
+		case strings.Contains(reason, "a restart is handing"):
+			err = core.RestartingRefusal(reason)
 		}
 	}
 	if err == nil && result.WorkerID == "" {
