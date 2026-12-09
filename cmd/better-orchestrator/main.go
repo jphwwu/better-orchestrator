@@ -333,7 +333,8 @@ func runWait(ctx context.Context, args []string) error {
 		if err := printJSON(result, err); err != nil {
 			return err
 		}
-		if result.Stalled != nil && !core.RequestFinished(result.Status) {
+		// A wait that timed out did not return for the stall, so it is no error.
+		if result.Stalled != nil && !result.WaitTimedOut && !core.RequestFinished(result.Status) {
 			return errStalled
 		}
 		return nil
