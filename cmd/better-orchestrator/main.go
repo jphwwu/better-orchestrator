@@ -385,6 +385,8 @@ func runMCP(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		// This process outlives the service: a later call starts it again.
+		client.RestartServiceOnLoss()
 		info := local.SessionInfo{ID: local.SharedSessionID, Label: "shared", Shared: true}
 		describe := func() mcptools.SessionInfo {
 			return mcptools.SessionInfo{SessionInfo: info, TUICommand: info.TUICommand(),

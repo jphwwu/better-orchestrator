@@ -280,7 +280,7 @@ func (c *Client) ensureSharedService(ctx context.Context, stderr io.Writer, star
 		return nil
 	}
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-	_, err := call[core.WorkerList](probe, c, "GET", "/workers", nil)
+	_, err := callOnce[core.WorkerList](probe, c, "GET", "/workers", nil)
 	cancel()
 	if !errors.Is(err, errUnreachable) {
 		return nil
@@ -319,23 +319,33 @@ func (c *Client) ensureSharedService(ctx context.Context, stderr io.Writer, star
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 
+	// Two clients that find the service down start it at the same time. The
+	// service lock lets one win; the other process exits, and its client then
+	// uses the winner's service once that answers.
+	var exitError error
+	var exitDeadline time.Time
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-exited:
-			if logFile == nil {
-				return fmt.Errorf("orchestrator service exited: %v", err)
-			}
-			return fmt.Errorf("orchestrator service exited (see %s): %v", logPath, err)
+			exitError = err
+			exitDeadline = time.Now().Add(3 * time.Second)
+			exited = nil
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(50 * time.Millisecond):
 		}
 		probe, cancel := context.WithTimeout(ctx, time.Second)
-		_, err := call[core.WorkerList](probe, c, "GET", "/workers", nil)
+		_, err := callOnce[core.WorkerList](probe, c, "GET", "/workers", nil)
 		cancel()
 		if err == nil {
 			return nil
+		}
+		if exited == nil && time.Now().After(exitDeadline) {
+			if logFile == nil {
+				return fmt.Errorf("orchestrator service exited: %v", exitError)
+			}
+			return fmt.Errorf("orchestrator service exited (see %s): %v", logPath, exitError)
 		}
 	}
 	return errors.New("orchestrator service did not start within 10 seconds")

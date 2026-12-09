@@ -103,9 +103,6 @@ func Serve(ctx context.Context, codexBinary string) error {
 	if err := ensurePrivateDirectory(dir); err != nil {
 		return err
 	}
-	if err := writeServicePID(dir); err != nil {
-		return err
-	}
 	return host(ctx, dir, dir, codexBinary, "shared", true, nil)
 }
 
@@ -129,6 +126,13 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 		return fmt.Errorf("lock orchestrator service in %s: %w", dir, err)
 	}
 	defer lock.Close()
+	// Only the process that holds the lock is the service. A start that loses
+	// the race to another one must leave the winner's pid file alone.
+	if coordinatorSocket {
+		if err := writeServicePID(dir); err != nil {
+			return err
+		}
+	}
 
 	listeners := map[role]*net.UnixListener{}
 	actors := []role{user}
@@ -372,6 +376,12 @@ func includeToolGroups(r *http.Request) bool {
 
 func writeRequest(w http.ResponseWriter, request any, err error) {
 	switch {
+	case errors.Is(err, context.Canceled):
+		// The call was cut short because its client left or the service is
+		// stopping. Closing the connection without an answer lets a client that
+		// is still there see the loss, instead of an error that reads like a
+		// refusal of the call.
+		panic(http.ErrAbortHandler)
 	case errors.Is(err, core.ErrRequestNotFound):
 		writeError(w, http.StatusNotFound, err)
 	case errors.Is(err, core.ErrNoConversation):

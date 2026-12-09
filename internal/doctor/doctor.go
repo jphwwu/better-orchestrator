@@ -206,7 +206,7 @@ func checkService(ctx context.Context, env Environment, own string) Check {
 	// next command starts the service on this build, but stopping it
 	// interrupts a busy worker.
 	restart := fmt.Sprintf("kill %d", pid)
-	const stopAdvice = "; run `better-orchestrator ps` first and stop it only when no worker is busy, the next command starts it on this build"
+	const stopAdvice = "; run `better-orchestrator ps` first and stop it only when no worker is busy, the next command starts it on this build, and running MCP processes recover on their next call without restarting their session"
 	check := func(status Status, text, fix string) Check {
 		if fix != "" {
 			text += stopAdvice
