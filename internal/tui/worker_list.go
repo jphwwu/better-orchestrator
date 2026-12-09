@@ -101,9 +101,14 @@ func (m model) currentListSelection() workerListSelection {
 
 func (m *model) moveListSelection(step int) {
 	items := m.workerListItems()
-	items = slices.DeleteFunc(items, func(item workerListItem) bool {
-		return item.selection.kind == sectionRow && !m.foldedSections[item.section.key]
-	})
+	// Up stops at every header, so that a header is reached from above its
+	// first worker; Down passes unfolded headers unless it starts on one.
+	focused := m.currentListSelection()
+	if step > 0 {
+		items = slices.DeleteFunc(items, func(item workerListItem) bool {
+			return item.selection.kind == sectionRow && !m.foldedSections[item.section.key] && item.selection != focused
+		})
+	}
 	if len(items) == 0 {
 		return
 	}

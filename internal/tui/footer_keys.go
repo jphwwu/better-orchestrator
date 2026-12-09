@@ -120,6 +120,10 @@ func (m model) footerCandidates() []button {
 			buttons = append(buttons, button{key: "F1", label: "close section", action: "close-worker"})
 		}
 
+		if m.focusedSection != nil {
+			buttons = append(buttons, button{key: "←/→", label: "fold", action: "section-toggle", compact: m.isNarrow()})
+		}
+
 		buttons = append(buttons, m.attentionIfNeeded()...)
 		return append(buttons, m.prefsButton())
 	}

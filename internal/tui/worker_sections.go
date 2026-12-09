@@ -300,6 +300,21 @@ func (m *model) toggleSelectedSection() {
 	}
 }
 
+// setFocusedSectionFolded folds or unfolds the section whose header is
+// focused. It does nothing when the section already is in that state, and the
+// selection stays on the header.
+func (m *model) setFocusedSectionFolded(folded bool) {
+	if m.focusedSection == nil || m.foldedSections[*m.focusedSection] == folded {
+		return
+	}
+
+	key := *m.focusedSection
+	m.toggleWorkerSection(key)
+	if m.focusedSection == nil || *m.focusedSection != key {
+		m.focusSection(key)
+	}
+}
+
 func (m *model) toggleWorkerSection(key workerSectionKey) {
 	for _, section := range m.workerSections() {
 		if section.key != key {
@@ -342,7 +357,7 @@ func (m *model) reconcileWorkerSections() {
 
 	if m.focusedSection != nil {
 		for _, section := range m.workerSections() {
-			if section.key == *m.focusedSection && m.foldedSections[section.key] {
+			if section.key == *m.focusedSection {
 				return
 			}
 		}

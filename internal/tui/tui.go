@@ -671,6 +671,9 @@ var earlyKeyActions = map[tea.KeyType]string{
 var mainKeyActions = map[string]string{
 	"f12": "scope", "f4": "review", "ctrl+r": "retry", "f5": "oldest", "f6": "cleanup", "f7": "rename", "f8": "model-picker", "f9": "settings", "f10": "changes", "ctrl+c": "quit",
 	"up": "up", "down": "down", "pgup": "pgup", "pgdown": "pgdown",
+	// left and right only run these while a section header is focused; with a
+	// worker selected they move the draft cursor.
+	"left": "section-fold", "right": "section-unfold",
 	"ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group", "ctrl+g": "fold", "ctrl+t": "toggle-raw",
 	"ctrl+e": "details", "ctrl+l": "inbox", "ctrl+x": "close-failed", "alt+x": "close-finished", "ctrl+w": "copy-reply",
 	// ctrl+q is handled first in key(), in every view; the entry is here so
@@ -774,7 +777,7 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "?" && m.helpMayOpen(msg) {
 		return m.trigger("help")
 	}
-	if action, ok := mainKeyActions[key]; ok {
+	if action, ok := mainKeyActions[key]; ok && (m.focusedSection != nil || (key != "left" && key != "right")) {
 		return m.trigger(action)
 	}
 	if !m.hasSelectedWorker() {
@@ -966,8 +969,10 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		fallthrough
-	case "fold-section":
+	case "fold-section", "section-toggle":
 		m.toggleSelectedSection()
+	case "section-fold", "section-unfold":
+		m.setFocusedSectionFolded(action == "section-fold")
 	case "next-session", "previous-session":
 		if len(m.sessions) > 1 && (m.review == nil || !m.review.submitting) {
 			index := slices.IndexFunc(m.sessions, func(tab sessionTab) bool { return tab.info.ID == m.current })
