@@ -50,8 +50,8 @@ func registerAttention(mux *http.ServeMux, service *core.Service, actor role) {
 	}
 
 	mux.HandleFunc("POST /questions/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
-		if actor != user {
-			writeError(w, http.StatusForbidden, errors.New("only the TUI can answer worker questions"))
+		if actor == coordinator {
+			answerCoordinatorQuestion(w, r, service)
 			return
 		}
 
@@ -215,6 +215,53 @@ func (c *Client) WatchAttention(ctx context.Context, options core.AttentionWatch
 		}
 		notice(event)
 	}
+}
+
+func answerCoordinatorQuestion(w http.ResponseWriter, r *http.Request, service *core.Service) {
+	var input core.AnswerQuestionInput
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	err := service.AnswerOwnedQuestion(input, requestWorkerOwner(r))
+	switch {
+	case errors.Is(err, core.ErrQuestionNotFound), errors.Is(err, core.ErrRequestNotFound):
+		writeError(w, http.StatusNotFound, err)
+	case errors.Is(err, core.ErrQuestionAnswerRefused):
+		writeError(w, http.StatusForbidden, err)
+	case err != nil:
+		writeError(w, http.StatusConflict, err)
+	default:
+		writeJSON(w, http.StatusOK, struct{}{})
+	}
+}
+
+const (
+	oldQuestionAnswerError  = "only the TUI can answer worker questions"
+	updateSharedServiceHint = "the shared service runs an older build; update it"
+)
+
+func (c *Client) AnswerCoordinatorQuestion(ctx context.Context, input core.AnswerQuestionInput) error {
+	body, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+
+	// Use the existing answer route so an older service returns its known
+	// refusal. The request ID and optional question ID travel in the body.
+	id := input.QuestionID
+	if id == "" {
+		id = "pending"
+	}
+
+	_, err = call[struct{}](ctx, c, http.MethodPost, "/questions/"+url.PathEscape(id)+"/answer", bytes.NewReader(body))
+	if err != nil && err.Error() == oldQuestionAnswerError {
+		return errors.New(updateSharedServiceHint)
+	}
+	return err
 }
 
 func (c *Client) AnswerQuestion(ctx context.Context, id string, answers worker.QuestionAnswers) error {

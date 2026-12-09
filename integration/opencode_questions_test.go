@@ -158,6 +158,7 @@ func TestInstalledOpenCodeQuestionFormsReturnTheUsersAnswers(t *testing.T) {
 			terminal.typeKeys(t, scenario.keys[0])
 			terminal.expect(h.context, t, "Which extras?")
 			terminal.typeKeys(t, scenario.keys[1])
+			terminal.expect(h.context, t, "answered by the user in the TUI")
 
 			result := mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": receipt.RequestID})
 			if result.Status != "completed" || !strings.Contains(result.Reply, scenario.reply) {

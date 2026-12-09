@@ -21,6 +21,7 @@ type WorkerStartOptions struct {
 	Model        string            `json:"model,omitempty" jsonschema:"Exact model name where supported"`
 	Effort       *string           `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
 	AskApprovals bool              `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals"`
+	NoQuestions  *bool             `json:"no_questions,omitempty" jsonschema:"Tell the worker to proceed on its own and state assumptions in its reply"`
 	Repository   string            `json:"repository,omitempty" jsonschema:"Git repository to resolve base against; required with base"`
 	Base         string            `json:"base,omitempty" jsonschema:"Git ref a writing worker's worktree starts from; the preview shows its commit"`
 	DiffBase     string            `json:"diff_base,omitempty" jsonschema:"Git ref a read-only worker reviews the checkout against; needs repository, and the preview shows the commits it resolves to"`
@@ -41,6 +42,7 @@ type WorkerStartPreview struct {
 	Role         string  `json:"role"`
 	Kind         string  `json:"kind,omitempty"`
 	AskApprovals bool    `json:"ask_approvals"`
+	NoQuestions  bool    `json:"no_questions,omitempty"`
 	// Commit is a writing worker's resolved commit option, auto or never.
 	Commit worker.CommitMode `json:"commit,omitempty"`
 	// CommitConvention is the profile's commit message convention, shown for
@@ -100,7 +102,7 @@ func (options ReviewerOptions) modelChecksAtStart() []ReviewerModelCheck {
 func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
-		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
+		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
 		ReadPaths: input.ReadPaths,
 	}
 }
@@ -176,6 +178,9 @@ func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStart
 	if options.ReadPaths == nil {
 		options.ReadPaths = profile.ReadPaths
 	}
+	if options.NoQuestions == nil && profile.NoQuestions {
+		options.NoQuestions = &profile.NoQuestions
+	}
 	if !options.NoReview {
 		options.Reviewer = options.Reviewer.withDefaults(profile.Reviewer)
 	}
@@ -238,6 +243,7 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 	preview := WorkerStartPreview{
 		Reviewer: options.Reviewer, Profile: options.Profile, Runtime: runtime, Role: role, Kind: workerLabel(options.Kind), ModelSettings: settings,
 		AskApprovals: role == writing && options.AskApprovals,
+		NoQuestions:  options.NoQuestions != nil && *options.NoQuestions,
 	}
 	if role == writing {
 		preview.Commit = options.Commit

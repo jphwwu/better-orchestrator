@@ -238,3 +238,35 @@ func TestInvalidNumberIsCaughtOnItsOwnPrompt(t *testing.T) {
 		t.Fatalf("a corrected number must move on: prompt %d, err %v, answers %v", m.question.prompt, m.question.err, m.question.answers)
 	}
 }
+
+func TestQuestionFormClosesAndHistoryShowsTheCoordinatorAnswer(t *testing.T) {
+	m := questionModelAt(120, codex.QuestionPrompt{ID: "format", Header: "Format", Question: "Which output?"})
+	m = typeText(m, "My draft")
+	snapshot := m.data
+	request := snapshot.Requests["r2"]
+	request.Questions = []core.Question{{
+		ID: "question-one", State: "answered", AnsweredBy: "coordinating agent", AnswerConversationLabel: "Release planning",
+		Prompts: request.Questions[0].Prompts, Answers: worker.QuestionAnswers{"format": {"Markdown"}},
+	}}
+	snapshot.Requests["r2"] = request
+
+	m.applySnapshot(snapshot)
+
+	if m.question != nil {
+		t.Fatal("answered question form is still open")
+	}
+	find(t, m, "answered by conversation Release planning")
+	find(t, m, "Format: Markdown")
+	view := strings.Join(screen(m), "\n")
+	if strings.Contains(view, "My draft") || strings.Contains(view, "send answer") {
+		t.Fatalf("answer form is still visible:\n%s", view)
+	}
+
+	m = typeText(m, "Follow up")
+	if got := string(m.drafts[m.data.Workers[m.selected].ID].text); got != "Follow up" {
+		t.Fatalf("message draft = %q", got)
+	}
+
+	m.openQuestion("r2", "question-one")
+	find(t, m, "Format: Markdown")
+}

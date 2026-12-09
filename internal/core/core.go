@@ -47,6 +47,7 @@ type StartInput struct {
 	Effort       *string           `json:"effort,omitempty" jsonschema:"Reasoning effort: low, medium, high, xhigh, max, or ultra (defaults to the Codex configuration)"`
 	Role         string            `json:"role,omitempty" jsonschema:"Worker role: read-only (default) or writing (dedicated Git worktree)"`
 	AskApprovals bool              `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals (default: false)"`
+	NoQuestions  *bool             `json:"no_questions,omitempty" jsonschema:"Tell the worker to proceed on its own and state assumptions in its reply. Automatically handle supported structured questions."`
 	Base         string            `json:"base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a writing worker's worktree starts from instead of the checkout's HEAD; fetch first, the service does not"`
 	DiffBase     string            `json:"diff_base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a read-only worker reviews the checkout against: the service captures the diff to the checkout's HEAD, the uncommitted changes and the commit log as files the worker can read. Not for writing workers, which use base"`
 	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) lets the worker commit its work on its branch; never makes the Git broker refuse git commit, the worker leaves its changes in the worktree and you commit them. Put a ticket key a commit message needs into the task"`
@@ -134,12 +135,14 @@ type Request struct {
 type RequestStatus struct {
 	Request
 	RequestWorkerStatus
+	AwaitingAnswer bool `json:"awaiting_answer,omitempty"`
 }
 
 type RequestWorkerStatus struct {
 	Profile        string             `json:"profile,omitempty"`
 	Role           string             `json:"role"`
 	AskApprovals   bool               `json:"ask_approvals"`
+	NoQuestions    bool               `json:"no_questions,omitempty"`
 	Commit         worker.CommitMode  `json:"commit,omitempty"`
 	Runtime        Runtime            `json:"runtime"`
 	Provider       string             `json:"provider,omitempty"`
@@ -175,18 +178,21 @@ type Worker struct {
 	Repository   string `json:"repository"`
 	Role         string `json:"role"`
 	AskApprovals bool   `json:"ask_approvals"`
+	NoQuestions  bool   `json:"no_questions,omitempty"`
 	// Commit is a writing worker's commit option, auto or never; a worker
 	// recorded before the option existed has none and commits as auto.
 	Commit worker.CommitMode `json:"commit,omitempty"`
 	// CommitConvention is the profile's commit message convention the worker
 	// started with; only a worker that commits carries it.
-	CommitConvention string    `json:"commit_convention,omitempty"`
-	Status           string    `json:"status"`
-	LatestActivity   string    `json:"latest_activity"`
-	LatestRequestID  string    `json:"latest_request_id"`
-	RequestIDs       []string  `json:"request_ids,omitempty"`
-	Worktree         *Worktree `json:"worktree,omitempty"`
-	WorktreeRemoved  bool      `json:"worktree_removed,omitempty"`
+	CommitConvention string `json:"commit_convention,omitempty"`
+	Status           string `json:"status"`
+	LatestActivity   string `json:"latest_activity"`
+	// PendingQuestion is set only on the copies returned by ListWorkers.
+	PendingQuestion string    `json:"pending_question,omitempty"`
+	LatestRequestID string    `json:"latest_request_id"`
+	RequestIDs      []string  `json:"request_ids,omitempty"`
+	Worktree        *Worktree `json:"worktree,omitempty"`
+	WorktreeRemoved bool      `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
 	DiffBase *DiffBase `json:"diff_base,omitempty"`
@@ -401,7 +407,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
 		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, ReadPaths: input.ReadPaths,
-		Reviewer: input.Reviewer, NoReview: input.NoReview,
+		Reviewer: input.Reviewer, NoReview: input.NoReview, NoQuestions: input.NoQuestions,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
 	// An empty commit option and auto are the same start, so a retry that
 	// only differs there replays instead of being rejected.
@@ -425,6 +431,9 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 
 		submission.Role = launch.Role
 		submission.Runtime = launch.Runtime
+		if !launch.NoQuestions {
+			submission.NoQuestions = nil
+		}
 	}
 
 	s.mu.Lock()
@@ -482,8 +491,8 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 			ID: "worker_" + rand.Text(), Repository: repository, Role: launch.Role, Profile: launch.Profile,
 			LatestActivity: "Starting " + launch.Runtime.Label(), ModelSettings: launch.ModelSettings, Runtime: launch.Runtime,
 			Status: queued, StartupPending: true,
-			AskApprovals: launch.AskApprovals,
-			Commit:       launch.Commit, CommitConvention: launch.CommitConvention,
+			AskApprovals: launch.AskApprovals, NoQuestions: launch.NoQuestions,
+			Commit: launch.Commit, CommitConvention: launch.CommitConvention,
 			WorkerIdentity: WorkerIdentity{Name: workerName(input.Name), Kind: launch.Kind, RunLabel: workerLabel(input.RunLabel)},
 			DiffBase:       launch.DiffBase,
 			ReadPaths:      launch.ReadPaths,
@@ -789,12 +798,21 @@ func (s *Service) ListWorkers(ownerID string, all bool) WorkerList {
 	if !all && ownerID != "" {
 		workers = slices.DeleteFunc(workers, func(worker Worker) bool { return worker.OwnerID != ownerID })
 	}
+	questions := make(map[string]Question, len(s.pendingQuestions))
+	for _, pending := range s.pendingQuestions {
+		id := pending.worker.worker.ID
+		question := pending.request.request.Questions[pending.index]
+		if earliest, found := questions[id]; !found || question.RequestedAt.Before(earliest.RequestedAt) {
+			questions[id] = question
+		}
+	}
 	for i := range workers {
 		owner := workers[i].WorkerOwner
 		workers[i].WorkerOwner = WorkerOwner{}
 		if owner.OwnerID != "" {
 			workers[i].OwnerLabel = owner.normalized().OwnerLabel
 		}
+		workers[i].PendingQuestion = questions[workers[i].ID].summary()
 	}
 
 	return CompactWorkerList(WorkerList{Workers: workers})
@@ -918,6 +936,11 @@ func (s *Service) DeliveryStatus(requestID string) (RequestStatus, error) {
 func (s *Service) status(requestID string, deliver bool) (RequestStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	return s.statusLocked(requestID, deliver)
+}
+
+func (s *Service) statusLocked(requestID string, deliver bool) (RequestStatus, error) {
 	run, exists := s.requests[requestID]
 	if !exists {
 		return RequestStatus{}, ErrRequestNotFound
@@ -968,6 +991,7 @@ func (w Worker) failedStartStatus() RequestWorkerStatus {
 		Role:            w.Role,
 		Runtime:         w.Runtime.orDefault(),
 		AskApprovals:    w.AskApprovals,
+		NoQuestions:     w.NoQuestions,
 		Commit:          w.Commit,
 		ModelSettings:   w.ModelSettings,
 		Worktree:        w.Worktree,
@@ -984,6 +1008,7 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 		Role:            status.Role,
 		Runtime:         status.Runtime,
 		AskApprovals:    status.AskApprovals,
+		NoQuestions:     status.NoQuestions,
 		Commit:          status.Commit,
 		Provider:        status.Provider,
 		EffectiveModel:  status.EffectiveModel,

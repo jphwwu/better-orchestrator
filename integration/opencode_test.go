@@ -764,6 +764,7 @@ func TestOpenCodeElicitationAnswersDeclinesAndExpires(t *testing.T) {
 	terminal.typeKeys(t, "\x1bOR") // F3
 	terminal.expect(h.context, t, "Bold approach")
 	terminal.typeKeys(t, "\x1b[B\r\r")
+	terminal.expect(h.context, t, "answered by the user in the TUI")
 	if result := mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": answered.RequestID}); result.Status != "completed" ||
 		result.Reply != `The form content was {"approach":"bold"}.` {
 		t.Fatalf("answered elicitation request = %+v", result)

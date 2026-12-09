@@ -560,11 +560,7 @@ func (m *model) applySnapshot(data core.Snapshot) {
 	if m.review != nil && !m.approvalStillPending() {
 		m.review = nil
 	}
-	if m.question != nil {
-		if _, pending := m.pendingQuestion(m.question.requestID, m.question.question.ID); !pending {
-			m.question = nil
-		}
-	}
+	m.refreshQuestion()
 	if m.openOldest {
 		m.openOldest = false
 		if index, approval := m.oldestPendingApproval(m.data.Workers); index >= 0 {
@@ -1320,13 +1316,20 @@ func (m model) historyLines(width int) historyView {
 		}
 
 		for _, question := range request.Questions {
-			summary := "? Worker question · " + question.State
+			summary := "? Worker question · " + questionOutcome(question)
 			target := lineTarget{}
-			if m.archive == nil && question.State == "pending" && len(question.Prompts) != 0 {
-				target = lineTarget{requestID: requestID, pendingQuestion: question.ID}
-				summary += " · " + oneLine(question.Prompts[0].Question)
+			if len(question.Prompts) != 0 {
+				if m.archive == nil {
+					target = lineTarget{requestID: requestID, pendingQuestion: question.ID}
+				}
+				if question.State == "pending" {
+					summary += " · " + oneLine(question.Prompts[0].Question)
+				}
 			}
-			view.add(target, wrapStyled(summary, width, lipgloss.NewStyle().Foreground(s.statusColor(question.State)))...)
+			view.add(target, wrapStyled(clean(summary), width, lipgloss.NewStyle().Foreground(s.statusColor(question.State)))...)
+			for _, answer := range questionAnswerLines(question) {
+				view.add(target, wrapStyled(clean(answer), width, s.text)...)
+			}
 		}
 
 		unread := m.archive == nil && !request.ResultRead && !m.readResults[requestID]

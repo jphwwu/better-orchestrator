@@ -166,7 +166,7 @@ func (c *Client) Status(ctx context.Context, requestID string, includeToolGroups
 }
 
 func (c *Client) Wait(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
-	path := "/wait/" + url.PathEscape(requestID) + requestDetailsQuery(includeToolGroups)
+	path := "/wait/" + url.PathEscape(requestID) + waitEventsQuery(includeToolGroups)
 	return c.requestResult(ctx, path, includeToolGroups)
 }
 
@@ -203,7 +203,7 @@ func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool) ([]core.Co
 		return nil, err
 	}
 
-	raw, err := call[[]json.RawMessage](ctx, c, http.MethodPost, "/deliveries/wait"+requestDetailsQuery(includeToolGroups), nil)
+	raw, err := call[[]json.RawMessage](ctx, c, http.MethodPost, "/deliveries/wait"+waitEventsQuery(includeToolGroups), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -241,6 +241,14 @@ func decodeRequestResult(raw json.RawMessage, includeToolGroups bool) (core.Coor
 	}
 
 	return legacy.CoordinatorResult(includeToolGroups), nil
+}
+
+func waitEventsQuery(includeToolGroups bool) string {
+	query := "?question_events=true"
+	if includeToolGroups {
+		query += "&include_tool_groups=true"
+	}
+	return query
 }
 
 func requestDetailsQuery(includeToolGroups bool) string {
@@ -377,6 +385,11 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 		if err := decoder.Decode(&problem); err != nil {
 			return result, httpResponseError{status: response.StatusCode}
 		}
+		if c.actor == coordinator && response.StatusCode == http.StatusBadRequest &&
+			strings.Contains(problem.Error, `json: unknown field "no_questions"`) {
+			return result, errors.New(updateSharedServiceHint)
+		}
+
 		return result, httpResponseError{status: response.StatusCode, message: problem.Error}
 	}
 	if err := decoder.Decode(&result); err != nil {

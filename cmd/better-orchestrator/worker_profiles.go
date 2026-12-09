@@ -83,6 +83,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	readPathFlag(flags, "; an empty string starts without the profile's read paths", func() *[]string { return &input.ReadPaths })
 	flags.StringVar(&input.Role, "role", "", "worker role: read-only (default) or writing")
 	flags.BoolVar(&input.AskApprovals, "ask-approvals", false, "let a writing worker ask for approvals")
+	noQuestionsFlag(flags, &input.NoQuestions)
 	flags.Func("runtime", "worker runtime: codex (default), opencode or claude-code", func(value string) error {
 		input.Runtime = core.Runtime(value)
 		return nil
@@ -209,6 +210,7 @@ func runProfile(ctx context.Context, client *local.Client, args []string) error 
 func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet {
 	flags := flag.NewFlagSet("profile "+command, flag.ContinueOnError)
 	reviewerFlags(flags, &input.Reviewer)
+	noQuestionsFlag(flags, &input.NoQuestions)
 	if command == "edit" {
 		flags.BoolVar(&input.NoReview, "no-review", false, "remove the saved review block")
 	}
@@ -249,4 +251,15 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 		return input.ReadPaths
 	})
 	return flags
+}
+
+func noQuestionsFlag(flags *flag.FlagSet, setting **bool) {
+	flags.BoolFunc("no-questions", "tell the worker to proceed on its own and state assumptions in its reply", func(value string) error {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return err
+		}
+		*setting = &enabled
+		return nil
+	})
 }

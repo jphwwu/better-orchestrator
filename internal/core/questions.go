@@ -3,7 +3,9 @@ package core
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -17,8 +19,103 @@ type Question struct {
 	State       string    `json:"state"`
 	// Declinable reports whether the worker's runtime accepts an explicit
 	// decline for this question. Codex questions cannot be declined.
-	Declinable bool                    `json:"declinable,omitempty"`
-	Prompts    []worker.QuestionPrompt `json:"prompts"`
+	Declinable              bool                    `json:"declinable,omitempty"`
+	Prompts                 []worker.QuestionPrompt `json:"prompts"`
+	Secret                  bool                    `json:"secret,omitempty"`
+	AnsweredBy              string                  `json:"answered_by,omitempty"`
+	AnswerConversationLabel string                  `json:"answer_conversation_label,omitempty"`
+	AnsweredAt              time.Time               `json:"answered_at,omitzero"`
+	Answers                 worker.QuestionAnswers  `json:"answers,omitempty"`
+	EndReason               string                  `json:"end_reason,omitempty"`
+}
+
+const (
+	questionAnsweredByUser        = "user"
+	questionAnsweredByCoordinator = "coordinating agent"
+	questionAnsweredAutomatically = "no-questions"
+	questionWithdrawn             = "withdrawn by the worker"
+	questionRequestEnded          = "request ended"
+	questionWriteFailed           = "answer could not be written to the runtime"
+	questionRecordFailed          = "question could not be recorded"
+	questionUnsupported           = "the runtime declined an unsupported question"
+)
+
+var (
+	ErrQuestionNotFound      = errors.New("question not found")
+	ErrQuestionAnswerRefused = errors.New("worker question answer refused")
+)
+
+type AnswerQuestionInput struct {
+	RequestID  string                 `json:"request_id" jsonschema:"ID of the request that is waiting for the answer"`
+	QuestionID string                 `json:"question_id,omitempty" jsonschema:"Question ID; can be omitted when exactly one question is pending"`
+	Answers    worker.QuestionAnswers `json:"answers" jsonschema:"Map of prompt IDs to a string or an array of strings. Use the option label or value for a choice."`
+	Text       *string                `json:"text,omitempty" jsonschema:"Shorthand answer for a question with one prompt"`
+}
+
+// Answerer describes the recorded source without revealing a conversation ID.
+func (q Question) Answerer() string {
+	switch q.AnsweredBy {
+	case questionAnsweredByUser:
+		return "the user in the TUI"
+	case questionAnsweredByCoordinator:
+		if q.AnswerConversationLabel != "" {
+			return "conversation " + q.AnswerConversationLabel
+		}
+		return "the coordinating agent"
+	case questionAnsweredAutomatically:
+		return "no-questions"
+	default:
+		return "an unknown source"
+	}
+}
+
+func (q Question) hasSecretPrompt() bool {
+	return q.Secret || slices.ContainsFunc(q.Prompts, func(prompt worker.QuestionPrompt) bool { return prompt.IsSecret })
+}
+
+func (q Question) coordinatorView() Question {
+	q.Secret = q.hasSecretPrompt()
+	q.Prompts = slices.Clone(q.Prompts)
+	for i, prompt := range q.Prompts {
+		if prompt.IsSecret {
+			q.Prompts[i] = worker.QuestionPrompt{ID: prompt.ID, Header: prompt.Header, IsSecret: true}
+			continue
+		}
+
+		if slices.ContainsFunc(prompt.Options, func(option worker.QuestionOption) bool { return option.Value == nil }) {
+			prompt.Options = slices.Clone(prompt.Options)
+			for i, option := range prompt.Options {
+				if option.Value == nil {
+					value := option.Label
+					prompt.Options[i].Value = &value
+				}
+			}
+			q.Prompts[i] = prompt
+		}
+	}
+	return q
+}
+
+func (q Question) summary() string {
+	if len(q.Prompts) == 0 {
+		return ""
+	}
+
+	first := q.Prompts[0]
+	title := first.Question
+	if first.IsSecret || q.Secret {
+		title = first.Header
+	}
+
+	suffix := ""
+	if q.hasSecretPrompt() {
+		suffix += " (secret · TUI only)"
+	}
+	if more := len(q.Prompts) - 1; more != 0 {
+		suffix += fmt.Sprintf(" (+%d more)", more)
+	}
+
+	return OneLineActivity(title, MaxListedActivity-len([]rune(suffix))) + suffix
 }
 
 type pendingQuestion struct {
@@ -27,6 +124,9 @@ type pendingQuestion struct {
 	index   int
 	respond func(worker.QuestionAnswers) error
 	decline func() error
+	// A waiter sees an outstanding question at most once per conversation.
+	// This state disappears when the runtime's callback is retired.
+	returnedTo map[string]bool
 }
 
 func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.QuestionObserver {
@@ -36,7 +136,7 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 			s.mu.Lock()
 			defer s.mu.Unlock()
 
-			if request.isCanceled() || ids[serverID] != "" {
+			if request.isCanceled() || request.request.finished() || ids[serverID] != "" {
 				return
 			}
 
@@ -44,7 +144,7 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 			ids[serverID] = question.ID
 			index := len(request.request.Questions)
 			request.request.Questions = append(slices.Clone(request.request.Questions), question)
-			pending := pendingQuestion{worker: run, request: request, index: index, respond: respond, decline: decline}
+			pending := pendingQuestion{worker: run, request: request, index: index, respond: respond, decline: decline, returnedTo: make(map[string]bool)}
 			s.pendingQuestions[question.ID] = pending
 			s.updateBlockingStatus(run)
 
@@ -58,21 +158,29 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 				} else {
 					_ = respond(nil)
 				}
-				s.finishQuestion(question.ID, pending, "expired")
+				s.finishQuestion(pending, "expired", questionRecordFailed, "", "", nil)
 				return
 			}
 
+			if run.worker.NoQuestions && s.handleQuestionAutomatically(question, pending) {
+				return
+			}
+
+			s.notifyDeliveryLocked()
 			s.announceAttentionLocked(run.worker, AttentionQuestion)
 		},
 		Rejected: func(serverID string, prompts []worker.QuestionPrompt) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 
-			if request.isCanceled() || ids[serverID] != "" {
+			if request.isCanceled() || request.request.finished() || ids[serverID] != "" {
 				return
 			}
 
-			question := Question{ID: "question_" + rand.Text(), RequestedAt: time.Now(), State: "declined", Prompts: prompts}
+			question := Question{ID: "question_" + rand.Text(), RequestedAt: time.Now(), State: "declined", Prompts: prompts, EndReason: questionUnsupported}
+			if run.worker.NoQuestions {
+				question.AnsweredBy, question.AnsweredAt = questionAnsweredAutomatically, time.Now()
+			}
 			ids[serverID] = question.ID
 			request.request.Questions = append(slices.Clone(request.request.Questions), question)
 			s.persistProgress(run, request)
@@ -83,40 +191,232 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 
 			id := ids[serverID]
 			if pending, exists := s.pendingQuestions[id]; exists {
-				s.finishQuestion(id, pending, "expired")
+				s.finishQuestion(pending, "expired", questionWithdrawn, "", "", nil)
 			}
 			delete(ids, serverID)
 		},
 	}
 }
 
+const automaticQuestionAnswer = "Decide yourself and name the assumption in your reply."
+
+// handleQuestionAutomatically returns whether the callback was retired. A
+// Codex question with any incompatible prompt remains pending. With ACP,
+// optional incompatible fields can be omitted and forms with secrets or
+// incompatible required fields can be declined.
+func (s *Service) handleQuestionAutomatically(question Question, pending pendingQuestion) bool {
+	if question.hasSecretPrompt() {
+		return s.declineQuestionAutomatically(question.ID, pending)
+	}
+
+	answers := make(worker.QuestionAnswers)
+	for _, prompt := range question.Prompts {
+		if !prompt.Kind.IsNumeric() && (prompt.IsOther || len(prompt.Options) == 0) {
+			answers[prompt.ID] = worker.QuestionAnswer{automaticQuestionAnswer}
+			continue
+		}
+		if pending.decline == nil {
+			return false
+		}
+		if !prompt.Optional {
+			return s.declineQuestionAutomatically(question.ID, pending)
+		}
+	}
+
+	err := s.answerPendingQuestion(pending, answers, questionAnsweredAutomatically, "")
+	if errors.Is(err, worker.ErrInvalidAnswer) {
+		return s.declineQuestionAutomatically(question.ID, pending)
+	}
+	if err != nil {
+		log.Printf("automatically answer question %s: %v", question.ID, err)
+	}
+
+	return true
+}
+
+func (s *Service) declineQuestionAutomatically(id string, pending pendingQuestion) bool {
+	if pending.decline == nil {
+		return false
+	}
+	if err := s.declinePendingQuestion(pending, questionAnsweredAutomatically, ""); err != nil {
+		log.Printf("automatically decline question %s: %v", id, err)
+	}
+
+	return true
+}
+
+// AnswerQuestion answers from the TUI, which can address any worker.
 func (s *Service) AnswerQuestion(id string, answers worker.QuestionAnswers) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	pending, exists := s.pendingQuestions[id]
 	if !exists {
-		return errors.New("question is no longer pending")
+		return s.closedQuestionErrorLocked(id)
 	}
 
-	question := pending.request.request.Questions[pending.index]
-	answers, err := validateAnswers(question, answers)
+	return s.answerPendingQuestion(pending, answers, questionAnsweredByUser, "")
+}
+
+func (s *Service) AnswerOwnedQuestion(input AnswerQuestionInput, owner WorkerOwner) error {
+	return s.answerCoordinatorQuestion(input, owner.normalized(), false)
+}
+
+func (s *Service) AnswerSessionQuestion(input AnswerQuestionInput, label string) error {
+	return s.answerCoordinatorQuestion(input, WorkerOwner{OwnerLabel: label}, true)
+}
+
+func (s *Service) answerCoordinatorQuestion(input AnswerQuestionInput, owner WorkerOwner, private bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	request, exists := s.requests[input.RequestID]
+	if !exists {
+		return ErrRequestNotFound
+	}
+
+	label := owner.OwnerLabel
+	run, err := s.workerLocked(request.request.WorkerID)
+	if err == nil && run.worker.OwnerID != "" {
+		switch {
+		case private || run.worker.OwnerID == owner.OwnerID:
+			label = run.worker.WorkerOwner.normalized().OwnerLabel
+		case owner.OwnerID == "":
+			return fmt.Errorf("%w: answer it from its conversation or in the TUI", ErrQuestionAnswerRefused)
+		default:
+			return fmt.Errorf("%w: worker belongs to another conversation", ErrQuestionAnswerRefused)
+		}
+	}
+
+	question, err := request.request.questionToAnswer(input.QuestionID)
 	if err != nil {
 		return err
 	}
-
-	// An ambiguous write failure retires the callback rather than sending twice.
-	// A refused answer was never sent, so the user can correct it.
-	if err := pending.respond(answers); err != nil {
-		if errors.Is(err, worker.ErrInvalidAnswer) {
-			return err
-		}
-
-		s.finishQuestion(id, pending, "expired")
-		return err
+	if question.State != "pending" {
+		return question.endedError(request.request.Status)
+	}
+	if question.hasSecretPrompt() {
+		return fmt.Errorf("%w: answer this secret question in the TUI", ErrQuestionAnswerRefused)
 	}
 
-	s.finishQuestion(id, pending, "answered")
+	answers := input.Answers
+	if input.Text != nil {
+		if len(input.Answers) != 0 || len(question.Prompts) != 1 {
+			return worker.InvalidAnswer("use text alone for one prompt; use answers keyed by prompt ID for several prompts")
+		}
+		answers = worker.QuestionAnswers{question.Prompts[0].ID: {*input.Text}}
+	}
+
+	pending, exists := s.pendingQuestions[question.ID]
+	if !exists {
+		return question.endedError(request.request.Status)
+	}
+
+	return s.answerPendingQuestion(pending, answers, questionAnsweredByCoordinator, label)
+}
+
+func (r Request) questionToAnswer(id string) (Question, error) {
+	if id != "" {
+		for _, question := range r.Questions {
+			if question.ID == id {
+				return question, nil
+			}
+		}
+		return Question{}, ErrQuestionNotFound
+	}
+
+	var ids []string
+	var selected Question
+	for _, question := range r.Questions {
+		if question.State == "pending" {
+			ids = append(ids, question.ID)
+			selected = question
+		}
+	}
+	switch len(ids) {
+	case 1:
+		return selected, nil
+	case 0:
+		return Question{}, errors.New("no pending questions; supply the question ID to check a past question")
+	default:
+		return Question{}, fmt.Errorf("specify a question ID; pending questions: %s", strings.Join(ids, ", "))
+	}
+}
+
+func (s *Service) closedQuestionErrorLocked(id string) error {
+	for _, request := range s.requests {
+		for _, question := range request.request.Questions {
+			if question.ID == id {
+				return question.endedError(request.request.Status)
+			}
+		}
+	}
+	return ErrQuestionNotFound
+}
+
+func (q Question) endedError(requestStatus string) error {
+	switch q.State {
+	case "answered":
+		return fmt.Errorf("question already answered by %s", q.Answerer())
+	case "declined":
+		switch {
+		case q.AnsweredBy == questionAnsweredAutomatically:
+			return errors.New("question declined by no-questions")
+		case q.EndReason == questionUnsupported:
+			return errors.New(questionUnsupported)
+		default:
+			return errors.New("question declined by the user")
+		}
+	case "expired":
+		switch q.EndReason {
+		case questionWriteFailed:
+			return errors.New("question expired: answer could not be written to the runtime; send the answer as a follow-up when the request ends")
+		case questionRecordFailed:
+			return errors.New(questionRecordFailed)
+		case questionWithdrawn:
+			return errors.New("question withdrawn by the worker")
+		}
+	}
+
+	if requestStatus == canceling {
+		requestStatus = canceled
+	}
+	if RequestFinished(requestStatus) {
+		return fmt.Errorf("the request ended (%s) before an answer", requestStatus)
+	}
+
+	return errors.New("question is no longer pending")
+}
+
+func (s *Service) answerPendingQuestion(pending pendingQuestion, answers worker.QuestionAnswers, source, label string) error {
+	question := pending.request.request.Questions[pending.index]
+	checked, err := validateAnswers(question, answers)
+	if err != nil {
+		return withAllowedOptions(question, err)
+	}
+
+	// A refused answer was never sent. An ambiguous write failure retires
+	// the callback rather than sending twice.
+	if err := pending.respond(checked); err != nil {
+		if errors.Is(err, worker.ErrInvalidAnswer) {
+			return withAllowedOptions(question, err)
+		}
+
+		s.finishQuestion(pending, "expired", questionWriteFailed, "", "", nil)
+		return fmt.Errorf("%w: %w", pending.request.request.Questions[pending.index].endedError(pending.request.request.Status), err)
+	}
+
+	recorded := checked
+	if question.hasSecretPrompt() {
+		recorded = maps.Clone(checked)
+		for _, prompt := range question.Prompts {
+			if prompt.IsSecret {
+				delete(recorded, prompt.ID)
+			}
+		}
+	}
+
+	s.finishQuestion(pending, "answered", "", source, label, recorded)
 	return nil
 }
 
@@ -128,19 +428,47 @@ func (s *Service) DeclineQuestion(id string) error {
 
 	pending, exists := s.pendingQuestions[id]
 	if !exists {
-		return errors.New("question is no longer pending")
+		return s.closedQuestionErrorLocked(id)
 	}
+	return s.declinePendingQuestion(pending, questionAnsweredByUser, "")
+}
+
+func (s *Service) declinePendingQuestion(pending pendingQuestion, source, reason string) error {
 	if pending.decline == nil {
 		return errors.New("the worker's runtime does not support declining a question; answer it instead")
 	}
 
 	if err := pending.decline(); err != nil {
-		s.finishQuestion(id, pending, "expired")
+		s.finishQuestion(pending, "expired", questionWriteFailed, "", "", nil)
 		return err
 	}
 
-	s.finishQuestion(id, pending, "declined")
+	s.finishQuestion(pending, "declined", reason, source, "", nil)
 	return nil
+}
+
+func withAllowedOptions(question Question, err error) error {
+	var prompts []string
+	for _, prompt := range question.Prompts {
+		if len(prompt.Options) == 0 || prompt.IsSecret {
+			continue
+		}
+		var options []string
+		for _, option := range prompt.Options {
+			description := option.Label
+			if value := option.Answer(); value != option.Label {
+				description += " (" + value + ")"
+			}
+			options = append(options, description)
+		}
+		prompts = append(prompts, prompt.Header+": "+strings.Join(options, ", "))
+	}
+
+	if len(prompts) == 0 {
+		return err
+	}
+
+	return fmt.Errorf("%w; allowed options: %s", err, strings.Join(prompts, "; "))
 }
 
 // validateAnswers checks the answers against the prompts and returns them
@@ -156,7 +484,7 @@ func validateAnswers(question Question, answers worker.QuestionAnswers) (worker.
 	for _, prompt := range question.Prompts {
 		values := slices.DeleteFunc(slices.Clone(answers[prompt.ID]), func(value string) bool { return strings.TrimSpace(value) == "" })
 		for i, value := range values {
-			values[i] = strings.TrimSpace(value)
+			values[i] = optionValue(prompt.Options, strings.TrimSpace(value))
 		}
 		if len(values) == 0 {
 			if !prompt.Optional {
@@ -172,6 +500,20 @@ func validateAnswers(question Question, answers worker.QuestionAnswers) (worker.
 	}
 
 	return checked, nil
+}
+
+func optionValue(options []worker.QuestionOption, value string) string {
+	for _, option := range options {
+		if option.Answer() == value {
+			return value
+		}
+	}
+	for _, option := range options {
+		if option.Label == value {
+			return option.Answer()
+		}
+	}
+	return value
 }
 
 func validateAnswer(prompt worker.QuestionPrompt, values []string) error {
@@ -209,17 +551,25 @@ func validateAnswer(prompt worker.QuestionPrompt, values []string) error {
 }
 
 func (s *Service) expireQuestionsLocked(request *requestRun) {
-	for id, pending := range s.pendingQuestions {
+	for _, pending := range s.pendingQuestions {
 		if pending.request == request {
-			s.finishQuestion(id, pending, "expired")
+			s.finishQuestion(pending, "expired", questionRequestEnded, "", "", nil)
 		}
 	}
 }
 
-func (s *Service) finishQuestion(id string, pending pendingQuestion, state string) {
-	delete(s.pendingQuestions, id)
-	pending.request.request.Questions = slices.Clone(pending.request.request.Questions)
-	pending.request.request.Questions[pending.index].State = state
+func (s *Service) finishQuestion(pending pendingQuestion, state, reason, source, label string, answers worker.QuestionAnswers) {
+	request := &pending.request.request
+	request.Questions = slices.Clone(request.Questions)
+	question := &request.Questions[pending.index]
+	delete(s.pendingQuestions, question.ID)
+	question.State, question.EndReason = state, reason
+	question.AnsweredBy, question.AnswerConversationLabel = source, label
+	if source != "" {
+		question.AnsweredAt = time.Now()
+	}
+	question.Answers = answers
+
 	s.updateBlockingStatus(pending.worker)
 	s.persistProgress(pending.worker, pending.request)
 }

@@ -415,6 +415,9 @@ func (m model) screenFooterButtons() []button {
 			button{key: "Esc", label: "back", action: "esc", compact: m.isNarrow()}, quit)
 	}
 	if m.question != nil {
+		if m.question.question.State != "pending" {
+			return []button{{key: "Esc", label: "back", action: "esc"}, quit}
+		}
 		if m.question.submitting {
 			return []button{{label: "Sending answer…", style: s.muted}, quit}
 		}

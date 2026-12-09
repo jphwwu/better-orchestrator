@@ -72,6 +72,7 @@ func TestCodexQuestionContinuesTheWaitingRequest(t *testing.T) {
 	}
 
 	terminal.typeKeys(t, "\x1b[B\r\r")
+	terminal.expect(h.context, t, "answered by the user in the TUI")
 	result := cliJSON[testRequest](h, "wait", receipt.RequestID)
 	if result.testReceipt != receipt || result.Status != "completed" || result.Reply != reply || received.Load() != 1 {
 		t.Fatalf("waiting request result = %+v, answer deliveries = %d", result, received.Load())
@@ -97,15 +98,15 @@ func TestPendingCodexQuestionExpires(t *testing.T) {
 		t.Run(stop.name, func(t *testing.T) {
 			h := newSessionFixture(t)
 			receipt := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", stop.task)
-			read := func() core.RequestStatus { return cliJSON[core.RequestStatus](h, "status", receipt.RequestID) }
-			pollUntil(t, func() bool {
-				result := read()
-				return len(result.Questions) == 1 && result.Questions[0].State == "pending"
-			})
+			question := cliJSON[core.CoordinatorRequest](h, "wait", receipt.RequestID)
+			if !question.AwaitingAnswer || len(question.Questions) != 1 || question.Questions[0].State != "pending" {
+				t.Fatalf("first wait did not return the pending question: %+v", question)
+			}
 
 			stop.end(h, receipt)
-			result := cliJSON[core.Request](h, "wait", receipt.RequestID)
-			if result.Status != stop.want || len(result.Questions) != 1 || result.Questions[0].State != "expired" {
+			result := cliJSON[core.CoordinatorRequest](h, "wait", receipt.RequestID)
+			if result.AwaitingAnswer || result.Status != stop.want || len(result.Questions) != 1 ||
+				result.Questions[0].State != "expired" || result.Questions[0].ID != question.Questions[0].ID {
 				t.Fatalf("request after worker stops = %+v", result)
 			}
 		})
