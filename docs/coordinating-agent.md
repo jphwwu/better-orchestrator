@@ -87,7 +87,7 @@ When a request stalls, decide:
 
 A restart is refused, and nothing changes, for a worker of another conversation, a finished or failed request ("use a follow-up"), a request whose review runs, a reviewer or verifier of a review panel, a second restart of the same request ("already restarted as WORKER/REQUEST"), and a model, effort or runtime that `start` would refuse, including a runtime that is not signed in. If the new worker cannot start after the cancel, the old worker keeps the worktree and the answer names the error. A provider that rejects the model at the first prompt fails the new request; the worktree stays with the new worker. A running correction round can be restarted: the loop stops, and the new worker gets the original task, the note and the findings of that round, and is reviewed again. The restart of a failed request in the TUI is a different action and stays as it was.
 
-Against an older shared service, `wait --stall` watches the request's model_silence and says so once; `restart`, `--stall-after` and stall_after_seconds fail with "the shared service runs an older build; update it". An older CLI or MCP process sees a stalled request as `working` and keeps waiting.
+Against an older shared service, a wait on several requests waits on each; an answer of another request that arrives meanwhile is kept for the next wait in the same process (the MCP process, not a new CLI call). `wait --stall` watches the request's model_silence and says so once; `restart`, `--stall-after` and stall_after_seconds fail with "the shared service runs an older build; update it". An older CLI or MCP process sees a stalled request as `working` and keeps waiting.
 
 ### Answer workers' questions
 
