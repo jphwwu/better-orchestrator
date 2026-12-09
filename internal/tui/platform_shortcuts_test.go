@@ -50,7 +50,7 @@ func TestCancelShortcutLabelFollowsThePlatform(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s at %d columns: the footer omitted Cancel worker", goos, width)
 			}
-			if !strings.Contains(screen(m)[m.height-1], label+" ") {
+			if !strings.Contains(screen(m)[m.height-m.footerHeight()], label+" ") {
 				t.Fatalf("%s at %d columns: footer lacks %q:\n%s", goos, width, label, strings.Join(screen(m), "\n"))
 			}
 			if cancel.key != label {

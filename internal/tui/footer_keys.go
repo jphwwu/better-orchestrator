@@ -2,7 +2,7 @@ package tui
 
 import "slices"
 
-// footerKeyLimit is how many keys the main screen's footer shows next to "?".
+// footerKeyLimit is how many state keys the first footer row shows.
 const footerKeyLimit = 4
 
 func (m model) attentionButton() button {
@@ -27,11 +27,65 @@ func (m model) prefsButton() button {
 	return button{key: "F9", label: label, action: "settings", compact: m.isNarrow()}
 }
 
-// mainFooterButtons is the footer of the main screen: the keys that matter for
-// the selected worker's state, at most footerKeyLimit of them, and "?" pinned
-// at the right edge. Every other key still works; the key help lists them.
+// secondRowActions are the actions of the fixed second row, so that the first
+// row never shows the same key twice.
+var secondRowActions = []string{"close-worker", "worker-layout", "attention", "inbox", "fold-section", "help"}
+
+// mainKeys is the fixed second row of the main screen's and the Inbox's
+// footer, always in this order. Every other key still works; the key help
+// lists them.
+func (m model) mainKeys() []button {
+	closeLabel := "close"
+	if !m.hasSelectedWorker() {
+		if _, ok := m.focusedSectionForClose(); ok {
+			closeLabel = "close section"
+		}
+	}
+
+	return []button{
+		{key: "F1", label: closeLabel, action: "close-worker"},
+		{key: "F2", label: "view", action: "worker-layout"},
+		{key: "F3", label: "attention", action: "attention"},
+		{key: m.keys.ctrl("L"), label: "Inbox", action: "inbox"},
+		{key: m.keys.ctrl("G"), label: "fold", action: "fold-section"},
+		{key: "?", label: "all keys", action: "help"},
+	}
+}
+
+// mainKeysPlaced lays out the second row. It uses the widest form that fits:
+// padded labels, then tight labels, then the keys alone. It never wraps; a key
+// that does not fit at an extreme width is left out.
+func (m model) mainKeysPlaced() []placed {
+	s := m.theme()
+	buttons := m.mainKeys()
+	for _, compact := range []bool{false, true} {
+		for index := range buttons {
+			buttons[index].compact = compact
+		}
+		if row := s.place(buttons, m.width, false); len(row) == len(buttons) {
+			return row
+		}
+	}
+
+	for index := range buttons {
+		buttons[index].label = ""
+	}
+
+	return s.place(buttons, m.width, false)
+}
+
+// withoutMainKeys drops the buttons the second row shows.
+func withoutMainKeys(buttons []button) []button {
+	return slices.DeleteFunc(slices.Clone(buttons), func(b button) bool {
+		return slices.Contains(secondRowActions, b.action)
+	})
+}
+
+// mainFooterButtons is the first footer row of the main screen: the keys that
+// matter for the selected worker's state, at most footerKeyLimit of them,
+// without those of the fixed second row.
 func (m model) mainFooterButtons() []button {
-	candidates := m.footerCandidates()
+	candidates := withoutMainKeys(m.footerCandidates())
 	limit := footerKeyLimit
 	if m.mouseFree {
 		// The reminder takes the place of the least useful key.
@@ -47,7 +101,7 @@ func (m model) mainFooterButtons() []button {
 		candidates = slices.Insert(candidates, at, m.mouseFreeButton())
 	}
 
-	return append(candidates, m.helpButton())
+	return candidates
 }
 
 // footerCandidates lists the useful keys for the situation, most useful

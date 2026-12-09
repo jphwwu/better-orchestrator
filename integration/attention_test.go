@@ -14,7 +14,7 @@ func TestAttentionOpensResultsAcrossSessionsAndKeepsThemRead(t *testing.T) {
 	reply := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", independent)
 	cliJSON[testRequest](h, "wait", reply.RequestID)
 
-	terminal := openTerminalAt(h, 22, 60)
+	terminal := openTerminalAt(h, 22, 80)
 	ctx, cancel := context.WithTimeout(h.context, 15*time.Second)
 	defer cancel()
 	terminal.expect(ctx, t, "•1")
@@ -37,16 +37,16 @@ func TestAttentionOpensResultsAcrossSessionsAndKeepsThemRead(t *testing.T) {
 
 	terminal.expect(ctx, t, "review ✕1")
 	terminal.expect(ctx, t, "F3 attention")
-	terminal.typeKeys(t, "\x1b[<0;2;22M") // Click F3 in the footer, there while something needs the user.
+	terminal.typeKeys(t, "\x1b[<0;24;22M") // Click F3 in the second footer row: F1 close and F2 view come first.
 	terminal.expect(ctx, t, "Intentional fixture failure.")
 	pollUntil(t, func() bool {
 		return mcpJSON[core.RequestStatus](h, private, "request_status", request).ResultRead
 	})
 
 	terminal.detach(ctx, t)
-	reopened := openTerminalAt(h, 22, 60)
-	// Nothing needs the user any more, so the footer has no F3 button; the key
-	// still answers once the worker's conversation is open.
+	reopened := openTerminalAt(h, 22, 80)
+	// Nothing needs the user any more; the F3 key still answers once the
+	// worker's conversation is open.
 	reopened.expectConversation(ctx, t, h.repo)
 	reopened.typeKeys(t, "\x1bOR")
 	reopened.expect(ctx, t, "No items need attention")

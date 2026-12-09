@@ -29,9 +29,8 @@ func TestSettingsDialogSavesAtSupportedWidths(t *testing.T) {
 			}}
 			m.data.Requests["r2"] = request
 
-			for _, button := range []string{"F4 review", "all keys"} {
-				find(t, m, button)
-			}
+			find(t, m, "F4 review")
+			footerButtonPosition(t, m, "help")
 
 			m = applySettingsInput(m, tea.KeyMsg{Type: tea.KeyF9})
 			find(t, m, "Context warning (%)")
@@ -45,7 +44,7 @@ func TestSettingsDialogSavesAtSupportedWidths(t *testing.T) {
 			m = editSettingsThreshold(m, "0")
 			x, y := find(t, m, "Enter save")
 			m = applySettingsInput(m, tea.MouseMsg{X: x, Y: y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
-			find(t, m, "all keys")
+			footerButtonPosition(t, m, "help")
 
 			// A separate TUI refreshes the same account settings.
 			reader := applySettingsInput(testModel(width, 24), discoverMessage{})

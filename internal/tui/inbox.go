@@ -519,18 +519,14 @@ func (m model) inboxFooterButtons() []button {
 		buttons = append(buttons, b)
 	}
 
-	buttons = append(buttons, m.attentionIfNeeded()...)
-	buttons = append(buttons, m.filterButton(), button{key: m.keys.ctrl("L"), label: "main", action: "inbox", compact: m.isNarrow()})
+	// Attention, close, the way back to the main screen and "?" are in the
+	// fixed second row.
+	buttons = append(buttons, m.filterButton())
 	if len(buttons) > footerKeyLimit {
 		buttons = buttons[:footerKeyLimit]
 	}
-	// The filter and the way back to the main screen come first. Close for a
-	// failed worker takes only a free slot, before them in the row.
-	if _, _, failed := m.selectedFailedWorker(); failed && len(buttons) < footerKeyLimit {
-		buttons = slices.Insert(buttons, len(buttons)-2, m.closeWorkerButton())
-	}
 
-	return append(buttons, m.helpButton())
+	return buttons
 }
 
 // filterButton switches the table's filter; its label is what the key

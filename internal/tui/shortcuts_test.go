@@ -39,7 +39,7 @@ func TestCancelButtonIsClickableInNarrowTerminal(t *testing.T) {
 					continue
 				}
 
-				next, cmd := m.Update(tea.MouseMsg{X: button.x, Y: m.height - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+				next, cmd := m.Update(tea.MouseMsg{X: button.x, Y: m.height - m.footerHeight(), Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 				if _, pending := next.(model).cancellations["w1"]; !pending || cmd == nil {
 					t.Fatal("clicking Cancel worker did not cancel the selected worker")
 				}
