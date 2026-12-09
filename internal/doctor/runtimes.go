@@ -70,7 +70,12 @@ func checkRuntime(ctx context.Context, env Environment, p signin.Runtime) (Check
 	}
 	check := Check{ID: p.ID, Status: OK, Summary: fmt.Sprintf("%s: %s (%s), %s", p.Name, path, version, detail)}
 	if state != signin.SignedIn {
-		check.Status, check.Fix = Note, p.Login
+		check.Status = Note
+		// A probe that could not run says nothing about the login, so logging
+		// in is not the fix.
+		if state == signin.SignedOut {
+			check.Fix = p.Login
+		}
 
 		return check, signedOut
 	}

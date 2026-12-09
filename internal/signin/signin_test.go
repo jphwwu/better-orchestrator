@@ -38,6 +38,16 @@ func (f *fakeRuntimes) environment() Environment {
 
 			return answer.output, answer.err
 		},
+		// Stands in for OpenCode's own coverage rule: only these providers
+		// are available.
+		OpenCodeProvider: func(_ context.Context, _, provider string) error {
+			f.calls++
+			if provider == "github-copilot" {
+				return nil
+			}
+
+			return errors.New("OpenCode provider `" + provider + "` is not connected; run opencode auth login " + provider)
+		},
 	}
 }
 
@@ -76,7 +86,7 @@ func TestCheckRefusesWhenSignedOutWithTheDoctorsFix(t *testing.T) {
 	for _, test := range []struct{ runtime, provider, wantDetail, wantFix string }{
 		{"codex", "", "not signed in", "codex login"},
 		{"claude-code", "", "not signed in", "claude auth login"},
-		{"opencode", "", "no provider connected", "opencode auth login"},
+		{"opencode", "openai", "not connected", "opencode auth login"},
 	} {
 		runtime, _ := Lookup(test.runtime)
 		err := runtime.Check(t.Context(), env, test.provider)
@@ -177,6 +187,93 @@ func TestCheckerCachesSuccessBrieflyAndNeverFailure(t *testing.T) {
 func TestCheckerLetsAnUnknownRuntimePass(t *testing.T) {
 	checker := newChecker(signedInRuntimes().environment(), time.Now)
 	if err := checker.Check(t.Context(), "nonsense", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckAllowsOpenCodeWithoutAModelEvenWithNothingConnected(t *testing.T) {
+	fake := signedInRuntimes()
+	fake.outputs["opencode auth list --format json"] = fakeAnswer{output: `[]`}
+	runtime, _ := Lookup("opencode")
+
+	if err := runtime.Check(t.Context(), fake.environment(), ""); err != nil {
+		t.Fatalf("a start without a model was refused: %v", err)
+	}
+}
+
+func TestRunCommandSaysCanceledForACanceledCaller(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := RunCommand(ctx, nil, "sleep", "5")
+
+	var notRun *NotRunError
+	if !errors.As(err, &notRun) || !strings.Contains(err.Error(), "canceled") || strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("a canceled run is %v, want a canceled NotRunError", err)
+	}
+}
+
+// slowEnvironment holds the probes of one program until released.
+func slowEnvironment(slow string, release <-chan struct{}) Environment {
+	return Environment{
+		Getenv:   func(string) string { return "" },
+		LookPath: func(name string) (string, error) { return "/fake/bin/" + name, nil },
+		Run: func(ctx context.Context, _ []string, name string, _ ...string) (string, error) {
+			if strings.HasSuffix(name, "/"+slow) {
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+
+			return `{"loggedIn": true}`, nil
+		},
+	}
+}
+
+func TestCheckerDoesNotLetASlowProbeDelayAnotherRuntime(t *testing.T) {
+	release := make(chan struct{})
+	checker := newChecker(slowEnvironment("codex", release), time.Now)
+	stuck := make(chan error, 1)
+	go func() { stuck <- checker.Check(context.Background(), "codex", "") }()
+	time.Sleep(50 * time.Millisecond)
+
+	done := make(chan error, 1)
+	go func() { done <- checker.Check(context.Background(), "claude-code", "") }()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a start of Claude Code waited for the stuck Codex probe")
+	}
+	close(release)
+	<-stuck
+}
+
+func TestCheckerReturnsPromptlyForACanceledCallerAndKeepsTheProbe(t *testing.T) {
+	release := make(chan struct{})
+	checker := newChecker(slowEnvironment("codex", release), time.Now)
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- checker.Check(ctx, "codex", "") }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("a canceled caller got %v, want its cancellation", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a canceled caller kept waiting for the probe")
+	}
+
+	// The probe goes on for the next caller, which gets its answer.
+	close(release)
+	if err := checker.Check(context.Background(), "codex", ""); err != nil {
 		t.Fatal(err)
 	}
 }

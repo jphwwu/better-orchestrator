@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/signin"
 )
 
 type fixture struct {
@@ -309,6 +311,23 @@ func TestOneSignedInRuntimeIsEnough(t *testing.T) {
 
 	if !report.OK || f.check(report, "claude-code").Status != Note || f.check(report, "codex").Status != OK {
 		t.Errorf("report = %+v, want ok with Claude Code signed out as a note", report)
+	}
+}
+
+func TestProbeThatCannotRunNamesNoLoginFix(t *testing.T) {
+	f := newFixture(t)
+	f.binaries["codex"] = "/usr/bin/codex"
+	f.env.Run = func(_ context.Context, _ []string, name string, args ...string) (string, error) {
+		if strings.Join(args, " ") == "login status" {
+			return "", &signin.NotRunError{Err: errors.New("codex timed out after 15s")}
+		}
+		return "1.2.3\n", nil
+	}
+
+	check := f.check(Run(context.Background(), f.env), "codex")
+
+	if check.Status != Note || check.Fix != "" || !strings.Contains(check.Summary, "sign-in check failed") {
+		t.Errorf("check = %+v, want a note that the check failed, with no login fix", check)
 	}
 }
 

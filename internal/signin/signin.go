@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +46,10 @@ type Environment struct {
 	// standard output. It returns a *NotRunError when the program could not
 	// run or timed out.
 	Run func(ctx context.Context, env []string, name string, args ...string) (string, error)
+	// OpenCodeProvider says whether OpenCode's own rule covers a provider; it
+	// returns an *opencode.NotConnectedError only when the provider is
+	// certainly missing. Nil means opencode.CheckProvider.
+	OpenCodeProvider func(ctx context.Context, binary, provider string) error
 }
 
 // DefaultEnvironment reads the real machine.
@@ -56,6 +59,7 @@ func DefaultEnvironment() Environment {
 
 // RunCommand runs a program under ProbeTimeout and returns its standard output.
 func RunCommand(ctx context.Context, env []string, name string, args ...string) (string, error) {
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 	defer cancel()
 
@@ -65,6 +69,9 @@ func RunCommand(ctx context.Context, env []string, name string, args ...string) 
 	output, err := command.Output()
 	if err == nil {
 		return string(output), nil
+	}
+	if errors.Is(parent.Err(), context.Canceled) {
+		return string(output), &NotRunError{fmt.Errorf("%s canceled", name)}
 	}
 	if ctx.Err() != nil {
 		return string(output), &NotRunError{fmt.Errorf("%s timed out after %s", name, ProbeTimeout)}
@@ -171,7 +178,22 @@ type authProvider struct {
 }
 
 func openCodeSignedIn(ctx context.Context, env Environment, binary, provider string) (State, string) {
-	// An in-memory database keeps the probe from writing OpenCode's own.
+	if provider != "" {
+		// A start's question: the worker's own rule for a chosen provider, so
+		// both can never disagree. It lets a start through when it cannot decide.
+		check := env.OpenCodeProvider
+		if check == nil {
+			check = opencode.CheckProvider
+		}
+		if err := check(ctx, binary, provider); err != nil {
+			return SignedOut, err.Error()
+		}
+
+		return SignedIn, provider + " is available"
+	}
+
+	// Doctor's advisory question: is any provider connected? An in-memory
+	// database keeps the probe from writing OpenCode's own.
 	output, err := env.Run(ctx, []string{opencode.InMemoryDatabaseEnv}, binary, "auth", "list", "--format", "json")
 	if failed(err) {
 		return Failed, err.Error()
@@ -181,18 +203,8 @@ func openCodeSignedIn(ctx context.Context, env Environment, binary, provider str
 	if err != nil || json.Unmarshal([]byte(output), &providers) != nil || len(providers) == 0 {
 		return SignedOut, "no provider connected"
 	}
-	if provider == "" {
-		return SignedIn, fmt.Sprintf("%d provider(s) connected", len(providers))
-	}
 
-	connected := slices.ContainsFunc(providers, func(entry authProvider) bool {
-		return entry.ID == provider && len(entry.Connections) > 0
-	})
-	if !connected {
-		return SignedOut, "provider " + provider + " not connected"
-	}
-
-	return SignedIn, provider + " connected"
+	return SignedIn, fmt.Sprintf("%d provider(s) connected", len(providers))
 }
 
 // Binary returns the path of the runtime's program: the one its environment
@@ -222,9 +234,20 @@ func (r Runtime) Check(ctx context.Context, env Environment, provider string) er
 		return fmt.Errorf("%s is not installed or not found (set %s if it lives elsewhere); install: %s", r.Name, r.EnvVar, r.Install)
 	}
 
+	if r.ID == "opencode" && provider == "" {
+		// A worker without a model starts with whatever OpenCode has, even no
+		// connection (the free models), so there is nothing to refuse.
+		return nil
+	}
+
 	state, detail := r.SignedIn(ctx, env, path, provider)
 	switch state {
 	case SignedOut:
+		if r.ID == "opencode" {
+			// The detail already names the provider and what to run.
+			return fmt.Errorf("%s: %s", r.Name, detail)
+		}
+
 		return fmt.Errorf("%s is not signed in (%s); sign in with: %s", r.Name, detail, r.Login)
 	case Failed:
 		return fmt.Errorf("could not check the %s sign-in: %s; run doctor to see the state of the runtimes", r.Name, detail)
@@ -234,13 +257,22 @@ func (r Runtime) Check(ctx context.Context, env Environment, provider string) er
 }
 
 // Checker runs Check and remembers successes for CacheTTL, so parallel starts
-// do not each run the probe. Failures are probed again every time.
+// do not each run the probe. Failures are probed again every time. One probe
+// per runtime and provider runs at a time and callers for the same key wait
+// for it; a different key never waits, and a waiter leaves when its context
+// ends.
 type Checker struct {
 	env Environment
 	now func() time.Time
 
-	mu   sync.Mutex
-	last map[string]time.Time
+	mu       sync.Mutex
+	last     map[string]time.Time
+	inFlight map[string]*probeRun
+}
+
+type probeRun struct {
+	done chan struct{}
+	err  error
 }
 
 // NewChecker returns a Checker that reads the real machine.
@@ -249,7 +281,7 @@ func NewChecker() *Checker {
 }
 
 func newChecker(env Environment, now func() time.Time) *Checker {
-	return &Checker{env: env, now: now, last: make(map[string]time.Time)}
+	return &Checker{env: env, now: now, last: make(map[string]time.Time), inFlight: make(map[string]*probeRun)}
 }
 
 // Check returns nil when the user is signed in to the runtime, else the
@@ -261,20 +293,42 @@ func (c *Checker) Check(ctx context.Context, runtimeID, provider string) error {
 	}
 
 	key := runtimeID + "/" + strings.TrimSpace(provider)
-	// The lock spans the probe, so a parallel start waits for it and then
-	// finds its result in the cache.
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if at, found := c.last[key]; found && c.now().Sub(at) < CacheTTL {
+		c.mu.Unlock()
+
 		return nil
 	}
-
-	if err := runtime.Check(ctx, c.env, provider); err != nil {
-		delete(c.last, key)
-
-		return err
+	run, running := c.inFlight[key]
+	if !running {
+		run = &probeRun{done: make(chan struct{})}
+		c.inFlight[key] = run
+		// The probe outlives a caller that gives up, so callers waiting for
+		// the same key still get its answer. Its programs have timeouts.
+		go c.probe(context.WithoutCancel(ctx), runtime, provider, key, run)
 	}
-	c.last[key] = c.now()
+	c.mu.Unlock()
 
-	return nil
+	select {
+	case <-run.done:
+		return run.err
+	case <-ctx.Done():
+		return fmt.Errorf("could not check the %s sign-in: %w", runtime.Name, ctx.Err())
+	}
+}
+
+func (c *Checker) probe(ctx context.Context, runtime Runtime, provider, key string, run *probeRun) {
+	err := runtime.Check(ctx, c.env, provider)
+
+	c.mu.Lock()
+	delete(c.inFlight, key)
+	if err == nil {
+		c.last[key] = c.now()
+	} else {
+		delete(c.last, key)
+	}
+	c.mu.Unlock()
+
+	run.err = err
+	close(run.done)
 }

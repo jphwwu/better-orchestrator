@@ -12,12 +12,14 @@ import (
 // answers the sign-in question; it never touches a real account.
 func TestStartRefusesAnUnsignedRuntimeThroughMCPPreviewAndCLI(t *testing.T) {
 	fixture := filepath.Join(t.TempDir(), "opencode")
-	script := "#!/bin/sh\ncase \"$*\" in\n*\"auth list\"*) echo '[{\"id\":\"openai\",\"connections\":[{\"type\":\"credential\"}]}]' ;;\n*) exit 1 ;;\nesac\n"
+	script := "#!/bin/sh\ncase \"$*\" in\n*\"auth list\"*) echo '[{\"id\":\"openai\",\"connections\":[{\"type\":\"credential\"}]}]' ;;\n*\"debug config\"*) echo '[{\"info\":{}}]' ;;\n*) exit 1 ;;\nesac\n"
 	if err := os.WriteFile(fixture, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("BETTER_ORCHESTRATOR_OPENCODE", fixture)
 	t.Setenv("BETTER_ORCHESTRATOR_NO_SIGNIN_CHECK", "")
+	// The check reads OpenCode's login files; point them at an empty home.
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	h := newSessionFixture(t)
 	session := connectMCP(h)
 	input := map[string]any{"runtime": "opencode", "model": "github-copilot/gpt-5", "repository": h.repo, "task": "Review."}
