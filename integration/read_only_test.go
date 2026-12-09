@@ -208,6 +208,10 @@ type harness struct {
 	service  *exec.Cmd
 }
 
+// suiteHome is the home directory the suite started with, before any test
+// set its own.
+var suiteHome = os.Getenv("HOME")
+
 func newHarness(t *testing.T, handler http.Handler) *harness {
 	t.Helper()
 
@@ -264,8 +268,31 @@ supports_websockets = false
 			"BETTER_ORCHESTRATOR_NO_AUTOSTART=1",
 		),
 	}
+	// The service runs with an empty fixture home unless the test chose
+	// one, so the user's own home, such as a ~/.m2/repository that gives
+	// read-only workers the dependency cache commands, never decides a
+	// result.
+	if os.Getenv("HOME") == suiteHome {
+		fixtureHome := filepath.Join(root, "home")
+		if err := os.Mkdir(fixtureHome, 0700); err != nil {
+			t.Fatal(err)
+		}
+		test.env = append(test.env, "HOME="+fixtureHome)
+	}
 	test.startService()
 	return test
+}
+
+// home returns the service's home directory: the last HOME of its
+// environment.
+func (h *harness) home() string {
+	home := ""
+	for _, variable := range h.env {
+		if value, ok := strings.CutPrefix(variable, "HOME="); ok {
+			home = value
+		}
+	}
+	return home
 }
 
 // Configure the test double at its own entry point. Production App Servers

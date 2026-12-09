@@ -354,10 +354,7 @@ func TestInstalledCodexReadsAReadPath(t *testing.T) {
 func TestRefusedReadPathsFailBeforeAnyWorkerExists(t *testing.T) {
 	h := newHarness(t, http.HandlerFunc(scriptedReply))
 	session := connectMCP(h)
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	home := h.home()
 	stateDir, err := filepath.EvalSymlinks(h.stateDir)
 	if err != nil {
 		t.Fatal(err)
