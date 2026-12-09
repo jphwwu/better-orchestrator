@@ -69,8 +69,9 @@ func TestUpdateWithFakeInstallerRefusesBusyWorkersThenWaitsAndRestarts(t *testin
 		t.Fatalf("update --wait finished while busy: %v\n%s", result.err, result.output)
 	case <-time.After(300 * time.Millisecond):
 	}
-	if output, err := h.command("cancel", "--worker", worker.WorkerID).CombinedOutput(); err != nil {
-		t.Fatalf("cancel busy fixture: %v\n%s", err, output)
+	canceled := cliJSON[cancelReceipt](h, "cancel", worker.WorkerID)
+	if canceled.WorkerID != worker.WorkerID || len(canceled.Requests) != 1 || canceled.Requests[0] != worker.RequestID {
+		t.Fatalf("cancel busy fixture returned %+v, want request %s on worker %s", canceled, worker.RequestID, worker.WorkerID)
 	}
 
 	result := <-done

@@ -477,17 +477,19 @@ Private session
 		summary:     "Install the newest main build and restart the idle shared service.",
 		usage:       []string{"update [--wait]"},
 		description: "Install main with GOPROXY=direct go install. The update prints both builds and how to reconnect running MCP sessions. A busy shared service causes exit code 2.",
-		options:     "--wait   Wait up to two hours for shared workers to finish.",
-		examples:    []string{"update", "update --wait"},
-		guide:       coordinatingHelp,
+		options: `Service
+  --wait   Wait up to two hours for shared workers to finish.`,
+		examples: []string{"update", "update --wait"},
+		guide:    coordinatingHelp,
 	},
 	"version": {
 		summary:     "Print the build of this binary.",
 		usage:       []string{"version [--json]"},
 		description: "Print the module version, commit, date and dirty flag on one line.",
-		options:     "--json   Print the build as a JSON object.",
-		examples:    []string{"version", "version --json"},
-		guide:       coordinatingHelp,
+		options: `Output
+  --json   Print the build as a JSON object.`,
+		examples: []string{"version", "version --json"},
+		guide:    coordinatingHelp,
 	},
 	"doctor": {
 		summary: "Check the setup and name the fix for every problem.",
