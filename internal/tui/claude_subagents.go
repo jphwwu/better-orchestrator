@@ -104,14 +104,7 @@ func (m model) hasSelectedWorker() bool {
 }
 
 func (s *theme) claudeSubagentEntry(agent local.ClaudeSubagent, width, rows int, selected bool) []string {
-	name := oneLine(agent.Type)
-	if name == "" {
-		name = oneLine(agent.ID)
-	}
-	if description := oneLine(agent.Description); description != "" {
-		name += " · " + description
-	}
-
+	name := subagentName(agent)
 	marker, style := "  ", s.text
 	if selected {
 		marker, style = s.active.Render("▌")+" ", s.bold
@@ -125,14 +118,21 @@ func (s *theme) claudeSubagentEntry(agent local.ClaudeSubagent, width, rows int,
 	return []string{fit(marker+style.Render(name), width), fit(marker+status, width)}
 }
 
-func (s *theme) claudeSubagentStatus(agent local.ClaudeSubagent) string {
-	status, end := "running", time.Now()
-	if !agent.FinishedAt.IsZero() {
-		status, end = "finished", agent.FinishedAt
-	} else if !agent.LastEventAt.IsZero() && time.Since(agent.LastEventAt) > staleSubagentAfter {
-		status, end = "unknown", agent.LastEventAt
+// subagentStatus is "running", "finished", or "unknown" for a running subagent
+// that has been silent too long, and the time its duration is measured to.
+func subagentStatus(agent local.ClaudeSubagent, now time.Time) (status string, end time.Time) {
+	switch {
+	case !agent.FinishedAt.IsZero():
+		return "finished", agent.FinishedAt
+	case !agent.LastEventAt.IsZero() && now.Sub(agent.LastEventAt) > staleSubagentAfter:
+		return "unknown", agent.LastEventAt
+	default:
+		return "running", now
 	}
+}
 
+func (s *theme) claudeSubagentStatus(agent local.ClaudeSubagent) string {
+	status, end := subagentStatus(agent, time.Now())
 	line := s.styledStatus(status)
 	if !agent.StartedAt.IsZero() {
 		elapsed := max(0, end.Sub(agent.StartedAt)).Truncate(time.Second)

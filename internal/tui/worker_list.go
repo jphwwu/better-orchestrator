@@ -49,8 +49,18 @@ func (m model) compactWorkerRows() int {
 	return rows + len(keys)
 }
 
+// workerListItems are the rows of the main screen's list in screen order:
+// the section headers with their workers, then the Claude subagents.
 func (m model) workerListItems() []workerListItem {
-	sections := m.workerSections()
+	return m.listItems(m.workerSections(), nil, nil)
+}
+
+// listItems lays out sections, or the workers alone when the view has no
+// headers, and then the Claude subagents. The main list and the Inbox table
+// share it; the Inbox passes sections narrowed to its filter. A nil keepWorker
+// or keepAgent keeps all. A subagent's index is its place among all of the
+// tab's subagents.
+func (m model) listItems(sections []workerSection, keepWorker func(index int) bool, keepAgent func(local.ClaudeSubagent) bool) []workerListItem {
 	agents := m.claudeSubagents()
 	items := make([]workerListItem, 0, len(m.data.Workers)+len(sections)+len(agents))
 	appendWorker := func(index int) {
@@ -58,9 +68,11 @@ func (m model) workerListItems() []workerListItem {
 			selection: workerListSelection{kind: workerRow, id: m.data.Workers[index].ID}})
 	}
 
-	if len(sections) == 0 {
+	if !m.showsSectionHeaders() {
 		for index := range m.data.Workers {
-			appendWorker(index)
+			if keepWorker == nil || keepWorker(index) {
+				appendWorker(index)
+			}
 		}
 	}
 
@@ -78,8 +90,10 @@ func (m model) workerListItems() []workerListItem {
 	}
 
 	for index, agent := range agents {
-		items = append(items, workerListItem{index: index,
-			selection: workerListSelection{kind: subagentRow, id: agent.ID}})
+		if keepAgent == nil || keepAgent(agent) {
+			items = append(items, workerListItem{index: index,
+				selection: workerListSelection{kind: subagentRow, id: agent.ID}})
+		}
 	}
 
 	return items
@@ -100,7 +114,12 @@ func (m model) currentListSelection() workerListSelection {
 }
 
 func (m *model) moveListSelection(step int) {
-	items := m.workerListItems()
+	m.moveSelection(m.workerListItems(), step)
+}
+
+// moveSelection moves the selection by step rows of items, the rows of the
+// main list or of the Inbox table.
+func (m *model) moveSelection(items []workerListItem, step int) {
 	// Up stops at every header, so that a header is reached from above its
 	// first worker; Down passes unfolded headers unless it starts on one.
 	// Headers of empty sections are skipped: folding them does nothing.
@@ -116,8 +135,7 @@ func (m *model) moveListSelection(step int) {
 		return
 	}
 
-	selection := m.currentListSelection()
-	selected := slices.IndexFunc(items, func(item workerListItem) bool { return item.selection == selection })
+	selected := slices.IndexFunc(items, func(item workerListItem) bool { return item.selection == focused })
 	index := min(max(0, selected+step), len(items)-1)
 	item := items[index]
 	if item.selection.kind == sectionRow {
@@ -217,21 +235,23 @@ func (m model) workerListEntries(g geometry) []workerListEntry {
 // screenNeighbours are the IDs of the workers shown around the selected
 // worker, in the order of the screen: first those below it, then those above
 // it, nearest first. Sections folded away and the section rows are skipped,
-// as with the arrow keys; the Inbox table lists its own rows. The result is
+// as with the arrow keys; the Inbox table lists its own rows, grouped like the
+// main list. The result is
 // empty when no worker is selected.
 func (m model) screenNeighbours() []string {
 	if !m.hasSelectedWorker() {
 		return nil
 	}
 
-	var order []int
+	items := m.workerListItems()
 	if m.inboxShown() {
-		order = m.inboxRows()
-	} else {
-		for _, item := range m.workerListItems() {
-			if item.selection.kind == workerRow {
-				order = append(order, item.index)
-			}
+		items = m.inboxItems()
+	}
+
+	var order []int
+	for _, item := range items {
+		if item.selection.kind == workerRow {
+			order = append(order, item.index)
 		}
 	}
 

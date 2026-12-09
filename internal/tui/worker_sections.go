@@ -324,13 +324,15 @@ func (m *model) toggleWorkerSection(key workerSectionKey) {
 		if m.foldedSections[key] {
 			delete(m.foldedSections, key)
 			if m.focusedSection != nil && *m.focusedSection == key {
-				if len(section.workers) == 0 {
+				// The Inbox's filter may list only some of the section's workers.
+				listed := m.listedWorkers(section)
+				if len(listed) == 0 {
 					m.focusedSection = nil
 					m.reconcileWorkerSections()
 					return
 				}
 
-				index := section.workers[0].index
+				index := listed[0].index
 				if m.selected < len(m.data.Workers) && m.sectionKey(m.selected) == key {
 					index = m.selected
 				}

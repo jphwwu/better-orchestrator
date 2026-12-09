@@ -92,7 +92,7 @@ The Git repository the TUI is limited to with `tui --repo PATH`. It matches a wo
 
 **Inbox**
 
-The TUI's second screen next to the main screen, opened and left with Ctrl+L or a click on **inbox** in the header. Top to bottom it shows the **needs-you cards** of the selected session and scope, one table row per worker, and the selected worker's conversation at full width with the message input below it. Ctrl+F switches the table between all workers and those that need reading (a pending approval or question, an unread result, or work under way). The TUI remembers which screen was open and the table's filter.
+The TUI's second screen next to the main screen, opened and left with Ctrl+L or a click on **inbox** in the header. Top to bottom it shows the **needs-you cards** of the selected session and scope, one table row per worker, grouped by the F2 view of the main screen with the same section headers and fold state, with the Claude subagents in a section below, and the selected worker's conversation at full width with the message input below it. Ctrl+F switches the table between all workers and those that need reading (a pending approval or question, an unread result, or work under way). The TUI remembers which screen was open and the table's filter.
 
 **Needs-you card**
 

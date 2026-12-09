@@ -109,7 +109,8 @@ func helpGroups() []helpGroup {
 		}},
 		{"Inbox", []helpEntry{
 			typed("Review or answer the first card in its dialog", "f4"),
-			typed("Select a worker; its conversation shows below", "up", "down"),
+			typed("Select a worker, a section header or a Claude subagent; its conversation or history shows below", "up", "down"),
+			typed("Fold or unfold a section, as on the main screen; Left and Right while a header is selected", "ctrl+g", "left", "right"),
 			typed("All workers or only those that need reading", "ctrl+f"),
 			typed("Back to the main screen", "ctrl+l"),
 		}},
