@@ -469,11 +469,24 @@ func TestPSFiltersByConversationAndRun(t *testing.T) {
 		{[]string{"--mine"}, []string{"mine", "earlier"}},
 		{[]string{"--run", "Release audit"}, []string{"mine", "other", "private"}},
 		{[]string{"--mine", "--run", "Release audit"}, []string{"mine"}},
+		{[]string{"--run", "  Release   audit "}, []string{"mine", "other", "private"}},
 	} {
 		var output bytes.Buffer
 		err := runPS(t.Context(), tc.args, &output, psClock)
 		if got := workerNames(&output); err != nil || !slices.Equal(got, tc.want) {
 			t.Errorf("ps %v = %v, %v, want %v", tc.args, got, err, tc.want)
 		}
+	}
+}
+
+func TestPSSaysWhenTheFilterMatchesNothing(t *testing.T) {
+	root := psStateDirectory(t)
+	startPSSession(t, root, local.SharedSessionID, core.Snapshot{Workers: []core.Worker{
+		{WorkerIdentity: core.WorkerIdentity{Name: "one", RunLabel: "Run"}},
+	}})
+
+	var output bytes.Buffer
+	if err := runPS(t.Context(), []string{"--run", "Other"}, &output, psClock); err != nil || !strings.Contains(output.String(), "No workers match the filter.") {
+		t.Errorf("ps --run Other = %q, %v", output.String(), err)
 	}
 }

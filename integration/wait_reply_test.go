@@ -3,7 +3,6 @@ package integration
 import (
 	"bytes"
 	"context"
-
 	"errors"
 	"os/exec"
 	"strings"

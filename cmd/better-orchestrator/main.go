@@ -174,7 +174,7 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 
-		return printJSON(closeOwnedWorker(ctx, client, workerID, wait))
+		return printJSON(closeOwnedWorker(ctx, client.CloseOwnedWorker, workerID, wait, closeWaitLimit, 200*time.Millisecond))
 	case "cancel":
 		if len(args) != 1 {
 			return commandUsageError(command)
@@ -520,19 +520,23 @@ func parseCloseArgs(args []string) (string, bool, error) {
 }
 
 // closeOwnedWorker closes the worker. With wait, a worker that is still
-// canceling is retried until it is ready or the limit passes.
-func closeOwnedWorker(ctx context.Context, client *local.Client, workerID string, wait bool) (core.CloseResult, error) {
-	deadline := time.Now().Add(closeWaitLimit)
+// canceling is retried every interval until it is ready or the limit passes.
+func closeOwnedWorker(ctx context.Context, closeWorker func(context.Context, string) (core.CloseResult, error),
+	workerID string, wait bool, limit, interval time.Duration) (core.CloseResult, error) {
+	deadline := time.Now().Add(limit)
 	for {
-		result, err := client.CloseOwnedWorker(ctx, workerID)
-		if err == nil || !wait || !core.IsWorkerCanceling(err) || !time.Now().Before(deadline) {
+		result, err := closeWorker(ctx, workerID)
+		if err == nil || !wait || !core.IsWorkerCanceling(err) {
 			return result, err
+		}
+		if !time.Now().Before(deadline) {
+			return result, fmt.Errorf("worker %s is still canceling after %d seconds; try again later", workerID, int(limit.Seconds()))
 		}
 
 		select {
 		case <-ctx.Done():
 			return result, ctx.Err()
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(interval):
 		}
 	}
 }

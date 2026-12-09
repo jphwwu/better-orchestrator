@@ -116,7 +116,7 @@ func TestCloseOwnedWorkerAsksToWaitForARunningCancel(t *testing.T) {
 	service := &Service{context: t.Context(), workers: []*workerRun{run}}
 
 	err := service.CloseOwnedWorker(t.Context(), run.worker.ID, "owner")
-	if !errors.Is(err, ErrWorkerCloseRefused) || !strings.Contains(err.Error(), "close --wait") || strings.Contains(err.Error(), "use cancel") {
+	if !errors.Is(err, ErrWorkerCloseRefused) || !IsWorkerCanceling(err) || !strings.Contains(err.Error(), "close --wait") || strings.Contains(err.Error(), "use cancel") {
 		t.Fatalf("close returned %v", err)
 	}
 }

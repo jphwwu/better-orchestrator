@@ -105,9 +105,7 @@ func commandHelpRequested(command string, args []string) bool {
 		args = args[2:]
 	case "answer", "changes", "review", "github-pr", "github-feedback":
 		args = args[1:]
-	case "wait", "status", "submit":
-		_, args = splitRequestArgs(args)
-	case "close":
+	case "wait", "status", "submit", "close":
 		_, args = splitRequestArgs(args)
 	case "claim", "cancel", "hook", "reply":
 		return len(args) == 2 && isHelpFlag(args[1])

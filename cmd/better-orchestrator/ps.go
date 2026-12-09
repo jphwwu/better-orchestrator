@@ -65,6 +65,7 @@ func runPS(ctx context.Context, args []string, out io.Writer, now func() time.Ti
 		}
 	}
 
+	filter.runLabel = strings.Join(strings.Fields(filter.runLabel), " ")
 	rows, running, hidden, err := workerRows(ctx, scope, *filter, now())
 	if err != nil {
 		return err
@@ -73,6 +74,8 @@ func runPS(ctx context.Context, args []string, out io.Writer, now func() time.Ti
 	case !running:
 		fmt.Fprintln(out, "No Better Orchestrator service is running.")
 		return nil
+	case len(rows) == 0 && (filter.mine || filter.runLabel != ""):
+		fmt.Fprintln(out, "No workers match the filter.")
 	case len(rows) == 0 && scope != nil:
 		fmt.Fprintln(out, "No workers in this repository.")
 	case len(rows) == 0:
@@ -106,7 +109,7 @@ func psFlags() (*flag.FlagSet, *string, *psFilter) {
 	flags := flag.NewFlagSet("ps", flag.ContinueOnError)
 	repository := flags.String("repo", os.Getenv("BETTER_ORCHESTRATOR_REPO"), "show only the workers of this Git repository")
 	filter := &psFilter{}
-	flags.BoolVar(&filter.mine, "mine", false, "show only the workers of this conversation")
+	flags.BoolVar(&filter.mine, "mine", false, "show only the workers of this conversation; needs a recognized conversation and hides private-session workers")
 	flags.StringVar(&filter.runLabel, "run", "", "show only the workers of this run label")
 	return flags, repository, filter
 }
@@ -130,12 +133,12 @@ func workerRows(ctx context.Context, scope *local.RepositoryScope, filter psFilt
 		}
 		running = true
 
-		workers, leftOut := tui.ScopedWorkers(snapshot, scope, now)
+		// Only the workers the filter keeps count as hidden.
+		filtered := snapshot
+		filtered.Workers = slices.DeleteFunc(slices.Clone(snapshot.Workers), func(worker core.Worker) bool { return !filter.keeps(worker) })
+		workers, leftOut := tui.ScopedWorkers(filtered, scope, now)
 		hidden += leftOut
 		for _, worker := range workers {
-			if !filter.keeps(worker) {
-				continue
-			}
 			rows = append(rows, workerRowFor(snapshot, worker, now))
 		}
 	}

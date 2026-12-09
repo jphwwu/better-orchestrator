@@ -236,11 +236,7 @@ func (p InProcess) AnswerCoordinatorQuestion(_ context.Context, input core.Answe
 // CloseOwnedWorker needs no owner: a private session's service holds only the
 // workers of this coordinating agent.
 func (p InProcess) CloseOwnedWorker(ctx context.Context, workerID string) (core.CloseResult, error) {
-	if err := p.Service.CloseSessionWorker(ctx, workerID); err != nil {
-		return core.CloseResult{}, err
-	}
-
-	return p.Service.ClosedWorkerResult(workerID)
+	return p.Service.CloseSessionWorkerResult(ctx, workerID)
 }
 
 // Cancel needs no owner, as CloseOwnedWorker.

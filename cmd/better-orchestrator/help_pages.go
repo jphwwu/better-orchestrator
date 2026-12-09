@@ -51,6 +51,8 @@ reads the running sessions and can be used without starting the service.`,
                  view hides idle workers from earlier runs. Defaults to
                  BETTER_ORCHESTRATOR_REPO when set, or all repositories.
   --mine         Show only the workers of this conversation, as list does.
+                 Fails outside a recognized conversation, and hides private-
+                 session workers, which have no owner.
   --run LABEL    Show only the workers with this run label.`,
 		examples: []string{"ps", "ps --repo .", "ps --mine --run \"Release audit\""},
 		guide:    gettingStarted,
