@@ -1,0 +1,242 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// DefaultStallLimit is how long a working request's runtime can send nothing,
+// with no command running and nobody to wait for, before the request is
+// stalled.
+const DefaultStallLimit = 10 * time.Minute
+
+// MaxStallLimit bounds a stall limit: one day, like a wait's timeout.
+const MaxStallLimit = 24 * time.Hour
+
+// AttentionStalled is the attention event of a request that stalled. A TUI
+// gets it only once it announced that it knows the kind.
+const AttentionStalled AttentionKind = "stalled"
+
+// Stall reports that a working request's runtime has been silent longer than
+// its stall limit. The request stays working: the service never fails or
+// restarts it on its own (docs/connection-loss.md). The owner decides to
+// wait on, cancel, send a follow-up or restart it with another model.
+type Stall struct {
+	// Since is when the silence passed the limit.
+	Since time.Time `json:"since"`
+	// Seconds is the time since the runtime's last event.
+	Seconds int `json:"seconds"`
+	// LimitSeconds is the limit the silence passed.
+	LimitSeconds int `json:"limit_seconds"`
+}
+
+// ErrStallLimit refuses a stall limit outside 0 to one day.
+var ErrStallLimit = errors.New("stall limit must be between 0 (off) and 86400 seconds")
+
+// ValidateStallSeconds checks a stall limit given in seconds.
+func ValidateStallSeconds(seconds int) error {
+	if seconds < 0 || time.Duration(seconds)*time.Second > MaxStallLimit {
+		return ErrStallLimit
+	}
+
+	return nil
+}
+
+// SetStallLimit changes the stall limit of workers started without their
+// own. A limit of zero or less turns stalls off for them.
+func (s *Service) SetStallLimit(limit time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stallLimit = max(limit, 0)
+}
+
+// stallLimitLocked is the worker's own stall limit, or the service's.
+func (s *Service) stallLimitLocked(run *workerRun) time.Duration {
+	if seconds := run.worker.StallAfterSeconds; seconds != nil {
+		return time.Duration(*seconds) * time.Second
+	}
+
+	return s.stallLimit
+}
+
+// markStalledLocked starts a stall episode: waits that block on the request
+// return it, and the user is notified once.
+func (s *Service) markStalledLocked(run *workerRun, request *requestRun) {
+	request.stalled = true
+	request.stalledAt = time.Now()
+	s.announceAttentionLocked(run.worker, AttentionStalled)
+	s.notifyDeliveryLocked()
+}
+
+// stallLocked returns the stall of an active request, or nil.
+func (s *Service) stallLocked(run *workerRun, request *requestRun) *Stall {
+	if !request.stalled {
+		return nil
+	}
+	quiet, counts := s.quietLocked(run, request)
+	if !counts {
+		return nil
+	}
+
+	return &Stall{Since: request.stalledAt, Seconds: int(quiet / time.Second), LimitSeconds: int(s.stallLimitLocked(run) / time.Second)}
+}
+
+// WaitOptions shape a coordinating agent's wait.
+type WaitOptions struct {
+	// Stalls makes the wait return a waited request that stalls. A caller
+	// that does not know stalls leaves it off and waits as before.
+	Stalls bool
+	// Stall overrides the requests' stall limit for this wait; zero waits
+	// without stall returns. Nil keeps each worker's limit.
+	Stall *time.Duration
+}
+
+// waitStallLocked returns the stall a wait reports for the request: its
+// silence passed the wait's limit, and the episode was not returned to this
+// conversation before the wait began (seen). Otherwise it returns when the
+// silence can pass the limit next, zero when it cannot.
+func (s *Service) waitStallLocked(run *workerRun, request *requestRun, seen int, options WaitOptions) (*Stall, time.Duration) {
+	limit := s.stallLimitLocked(run)
+	if options.Stall != nil {
+		limit = *options.Stall
+	}
+	if limit <= 0 {
+		return nil, 0
+	}
+	quiet, counts := s.quietLocked(run, request)
+	if !counts || request.quietEpisode == seen {
+		// A new episode starts no earlier than now, so it cannot pass the
+		// limit before limit from now. Nothing announces an episode that
+		// stalls only under this wait's own limit, so the wait looks then.
+		return nil, limit
+	}
+	if quiet < limit {
+		return nil, limit - quiet
+	}
+
+	since := request.lastEvent.Add(limit)
+	if options.Stall == nil && request.stalled {
+		since = request.stalledAt
+	}
+	return &Stall{Since: since, Seconds: int(quiet / time.Second), LimitSeconds: int(limit / time.Second)}, 0
+}
+
+// returnStallLocked records that the request's current stall episode reached
+// the conversation. It marks nothing delivered and leaves the result unread.
+func (request *requestRun) returnStallLocked(owner string) {
+	if request.stallReturned == nil {
+		request.stallReturned = make(map[string]int)
+	}
+	request.stallReturned[owner] = request.quietEpisode
+}
+
+// WaitRequests waits for the first of the requests to finish, to ask the
+// conversation a question, or, with options.Stalls, to stall. Each stall
+// episode reaches a conversation once: every wait that blocks when the
+// request stalls returns it, and a wait that begins after that blocks until
+// the request finishes, recovers and stalls again. A private session's
+// coordinating agent owns every worker.
+func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner string, private bool, options WaitOptions) (RequestStatus, error) {
+	if len(requestIDs) == 0 {
+		return RequestStatus{}, errors.New("name at least one request to wait for")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	requests := make([]*requestRun, 0, len(requestIDs))
+	seen := make(map[*requestRun]int, len(requestIDs))
+	for _, id := range requestIDs {
+		request, exists := s.requests[id]
+		if !exists {
+			return RequestStatus{}, fmt.Errorf("%w: %s", ErrRequestNotFound, id)
+		}
+		requests = append(requests, request)
+		seen[request] = request.stallReturned[owner]
+	}
+
+	for {
+		if err := s.waitContextError(ctx); err != nil {
+			return RequestStatus{}, err
+		}
+		for _, request := range requests {
+			// A restart that is handing the request over names its
+			// successor only once the new worker started.
+			if request.request.finished() && !request.restartPending() {
+				return s.statusLocked(request.request.RequestID, !private)
+			}
+		}
+
+		var wake time.Duration
+		for _, request := range requests {
+			run, err := s.workerLocked(request.request.WorkerID)
+			if err != nil || !(private || run.worker.OwnerID == "" || run.worker.OwnerID == owner) {
+				continue
+			}
+			if status, found := s.questionWaitStatusLocked(run, request, owner); found {
+				return status, nil
+			}
+			if !options.Stalls {
+				continue
+			}
+
+			stall, due := s.waitStallLocked(run, request, seen[request], options)
+			if stall != nil {
+				request.returnStallLocked(owner)
+				status := RequestStatus{Request: s.resultLocked(request.request), RequestWorkerStatus: s.requestWorkerStatusLocked(run, request)}
+				status.Stalled = stall
+				return status, nil
+			}
+			if due > 0 && (wake == 0 || due < wake) {
+				wake = due
+			}
+		}
+
+		s.waitForDeliveryChangeOrLocked(ctx, wake)
+	}
+}
+
+// stalledWaitAnyLocked adds the stalled requests of the conversation that no
+// earlier wait returned to it.
+func (s *Service) stalledWaitAnyLocked(owner string, seen map[*requestRun]int) ([]RequestStatus, time.Duration) {
+	var results []RequestStatus
+	var wake time.Duration
+	for _, run := range s.workers {
+		request := run.active
+		if run.worker.OwnerID != owner || request == nil {
+			continue
+		}
+		before, known := seen[request]
+		if !known {
+			before = request.stallReturned[owner]
+			seen[request] = before
+		}
+
+		stall, due := s.waitStallLocked(run, request, before, WaitOptions{Stalls: true})
+		if stall != nil {
+			request.returnStallLocked(owner)
+			status := RequestStatus{Request: s.resultLocked(request.request), RequestWorkerStatus: s.requestWorkerStatusLocked(run, request)}
+			status.Stalled = stall
+			results = append(results, status)
+		} else if due > 0 && (wake == 0 || due < wake) {
+			wake = due
+		}
+	}
+
+	return results, wake
+}
+
+// waitForDeliveryChangeOrLocked waits like waitForDeliveryChangeLocked, and
+// at most for wake when it is positive.
+func (s *Service) waitForDeliveryChangeOrLocked(ctx context.Context, wake time.Duration) {
+	if wake <= 0 {
+		s.waitForDeliveryChangeLocked(ctx)
+		return
+	}
+
+	limited, cancel := context.WithTimeout(ctx, wake)
+	defer cancel()
+	s.waitForDeliveryChangeLocked(limited)
+}

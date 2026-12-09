@@ -53,12 +53,24 @@ type StartInput struct {
 	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) lets the worker commit its work on its branch; never makes the Git broker refuse git commit, the worker leaves its changes in the worktree and you commit them. Put a ticket key a commit message needs into the task"`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write, for example specs and tickets in another repository. Each must exist and resolves to a directory without symbolic links at start. Refused: the home directory, its parents and /, dot directories directly under the home directory and everything in them, ~/Library/Keychains, the service state, the workers' runtime directories, directories that contain the repository and directories with a symbolic link leading out of them. Overrides a profile's read paths; an empty list starts without them. Codex workers gain nothing: their sandbox already reads every file"`
 	SubmissionID string            `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
+	// StallAfterSeconds is the worker's stall limit (stall.go).
+	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
 
 	ConversationLabel string      `json:"conversation_label,omitempty" jsonschema:"Label of your conversation in the TUI, for all its workers, old and new, until you set it again. Name the topic of the work, not the directory. Without it the label stays the directory name"`
 	WorkerOwner       WorkerOwner `json:"-"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Independent read-only review and optional correction rounds for this writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Start without the profile's review"`
+
+	// adopt hands a restarted worker's worktree to the new worker instead of
+	// creating one; restartOf names the restarted request (restart_request.go).
+	adopt     *adoptedWorktree
+	restartOf string
+	// profileName and commitConvention carry the restarted worker's profile
+	// and its commit convention, which a start otherwise takes from the
+	// profile it applies.
+	profileName      string
+	commitConvention string
 }
 
 type SubmitInput struct {
@@ -126,6 +138,11 @@ type Request struct {
 	WIPCommit  string `json:"wip_commit,omitempty"`
 	WIPMessage string `json:"wip_message,omitempty"`
 
+	// RestartedAs names the worker and request a restart started in place of
+	// this canceled request; RestartOf names the request this one restarted.
+	RestartedAs *RestartLink `json:"restarted_as,omitempty"`
+	RestartOf   string       `json:"restart_of,omitempty"`
+
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
 	Reviewer         ReviewerOptions `json:"reviewer,omitzero"`
 	Review           *Review         `json:"review,omitempty"`
@@ -160,6 +177,12 @@ type RequestWorkerStatus struct {
 	// ModelSilence is set while the runtime has sent nothing for longer than
 	// the silence threshold, with no command running (docs/connection-loss.md).
 	ModelSilence *ModelSilence `json:"model_silence,omitempty"`
+	// Stalled is set while the request's runtime has been silent longer than
+	// its stall limit (stall.go). The request stays working.
+	Stalled *Stall `json:"stalled,omitempty"`
+	// StallAfterSeconds is the worker's own stall limit; without it the
+	// service's applies.
+	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 	Worktree        *Worktree    `json:"worktree,omitempty"`
@@ -196,21 +219,30 @@ type Worker struct {
 	Status           string `json:"status"`
 	LatestActivity   string `json:"latest_activity"`
 	// PendingQuestion is set only on the copies returned by ListWorkers.
-	PendingQuestion string    `json:"pending_question,omitempty"`
-	LatestRequestID string    `json:"latest_request_id"`
-	RequestIDs      []string  `json:"request_ids,omitempty"`
-	Worktree        *Worktree `json:"worktree,omitempty"`
-	WorktreeRemoved bool      `json:"worktree_removed,omitempty"`
+	PendingQuestion string `json:"pending_question,omitempty"`
+	// Stalled is set only on the copies returned by List, ListWorkers and
+	// Snapshot, while the worker's active request is stalled.
+	Stalled *Stall `json:"stalled,omitempty"`
+	// StallAfterSeconds is the worker's own stall limit (stall_after_seconds);
+	// without it the service's applies, and 0 turns stalls off.
+	StallAfterSeconds *int      `json:"stall_after_seconds,omitempty"`
+	LatestRequestID   string    `json:"latest_request_id"`
+	RequestIDs        []string  `json:"request_ids,omitempty"`
+	Worktree          *Worktree `json:"worktree,omitempty"`
+	WorktreeRemoved   bool      `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
 	DiffBase *DiffBase `json:"diff_base,omitempty"`
 	// ReadPaths are the resolved directories outside the repository the
 	// worker may read (read_paths).
-	ReadPaths   []string `json:"read_paths,omitempty"`
-	Closed      bool     `json:"closed,omitempty"`
-	ClosedBy    Sender   `json:"closed_by,omitempty"`
-	CloseReason string   `json:"close_reason,omitempty"`
-	ReviewOf    string   `json:"review_of,omitempty"`
+	ReadPaths []string `json:"read_paths,omitempty"`
+	// WorktreeHandedTo names the worker a restart handed this worker's
+	// worktree and branch to; the worktree is no longer this worker's.
+	WorktreeHandedTo string `json:"worktree_handed_to,omitempty"`
+	Closed           bool   `json:"closed,omitempty"`
+	ClosedBy         Sender `json:"closed_by,omitempty"`
+	CloseReason      string `json:"close_reason,omitempty"`
+	ReviewOf         string `json:"review_of,omitempty"`
 	// StartupFailed marks a worker whose runtime never started. Recovery keeps
 	// its single failed request queryable without resurrecting the worker.
 	StartupFailed  bool `json:"startup_failed,omitempty"`
@@ -283,6 +315,11 @@ type workerRun struct {
 	// base is the resolved start point of a writing worker's worktree; the
 	// zero value means the checkout's HEAD.
 	base worktreeBase
+	// adopt is the worktree a restart hands to this worker at start.
+	adopt *adoptedWorktree
+	// restarting is the request a restart is handing over to a new worker;
+	// meanwhile the worker takes no follow-up and cannot be closed.
+	restarting *requestRun
 }
 
 type requestRun struct {
@@ -319,6 +356,19 @@ type requestRun struct {
 	silenceTimer    *time.Timer
 	silent          bool
 	silenceActivity string
+
+	// watching is set from the prompt until the request stops running.
+	// quietEpisode counts the restarts of its silence clock; stalled is set
+	// while the current silence passed the stall limit, since stalledAt.
+	// stallReturned records, per conversation, the episode a wait last
+	// returned as stalled (stall.go).
+	watching      bool
+	quietEpisode  int
+	stalled       bool
+	stalledAt     time.Time
+	stallReturned map[string]int
+	// restart is set once a restart of this request has begun (restart_request.go).
+	restart *requestRestart
 }
 
 type Service struct {
@@ -359,7 +409,10 @@ type Service struct {
 	// silenceThreshold is how long a runtime can stay quiet before its worker
 	// shows the silence; zero turns that off.
 	silenceThreshold time.Duration
-	reviewTimeout    time.Duration
+	// stallLimit is how long a runtime can stay quiet before its request is
+	// stalled, for workers started without their own limit; zero turns it off.
+	stallLimit    time.Duration
+	reviewTimeout time.Duration
 	// correctionHold is how long a correction waits for dismissals when the
 	// reviewed change carries later instructions. now and afterFunc are the
 	// clock of that hold, replaceable in tests.
@@ -390,6 +443,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 		pendingApprovals: make(map[string]pendingApproval),
 		pendingQuestions: make(map[string]pendingQuestion),
 		silenceThreshold: DefaultSilenceThreshold,
+		stallLimit:       DefaultStallLimit,
 		reviewTimeout:    15 * time.Minute,
 		correctionHold:   DefaultCorrectionHold,
 		now:              time.Now,
@@ -436,7 +490,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
 		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, ReadPaths: input.ReadPaths,
-		Reviewer: input.Reviewer, NoReview: input.NoReview, NoQuestions: input.NoQuestions,
+		Reviewer: input.Reviewer, NoReview: input.NoReview, NoQuestions: input.NoQuestions, StallAfterSeconds: input.StallAfterSeconds,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
 	// An empty commit option and auto are the same start, so a retry that
 	// only differs there replays instead of being rejected.
@@ -525,10 +579,17 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 			WorkerIdentity: WorkerIdentity{Name: workerName(input.Name), Kind: launch.Kind, RunLabel: workerLabel(input.RunLabel)},
 			DiffBase:       launch.DiffBase,
 			ReadPaths:      launch.ReadPaths,
+
+			StallAfterSeconds: launch.StallAfterSeconds,
 		},
 		wake:        make(chan struct{}, 1),
 		startupDone: make(chan struct{}),
 		base:        launch.base,
+		adopt:       input.adopt,
+	}
+	if input.restartOf != "" {
+		run.worker.Profile = cmp.Or(run.worker.Profile, input.profileName)
+		run.worker.CommitConvention = cmp.Or(run.worker.CommitConvention, input.commitConvention)
 	}
 
 	s.mu.Lock()
@@ -555,6 +616,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	}
 	run.worker.WorkerOwner = owner
 	request := s.newRequest(run.worker, input.Task, Coordinator, submission, launch.Reviewer)
+	request.request.RestartOf = input.restartOf
 	if err := s.recordStartLocked(run, request); err != nil {
 		s.mu.Unlock()
 		sourceUse.Close()
@@ -685,6 +747,9 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 
 	if run.worker.Closed {
 		return Receipt{}, errors.New("worker was closed")
+	}
+	if handed := run.restarting; handed != nil {
+		return Receipt{}, fmt.Errorf("request %s of this worker is being restarted with another model; wait for the restart and send the follow-up to the new worker", handed.request.RequestID)
 	}
 	// Only Codex applies new model settings to a worker. The other runtimes
 	// accept the worker's own values, which change nothing.
@@ -927,6 +992,9 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 		}
 		s.applyCopilotQuota(run)
 		worker := run.worker.snapshot()
+		if run.active != nil {
+			worker.Stalled = s.stallLocked(run, run.active)
+		}
 		if worker.Closed {
 			worker.Status = "closing"
 			worker.LatestActivity = "Closing worker"
@@ -1063,6 +1131,9 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 		Usage:           status.Usage,
 		CanRetry:        worker.retryable(run.request),
 		ModelSilence:    s.modelSilenceLocked(worker, run),
+		Stalled:         s.stallLocked(worker, run),
+
+		StallAfterSeconds: status.StallAfterSeconds,
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -37,7 +38,8 @@ func registerAttention(mux *http.ServeMux, service *core.Service, actor role) {
 		// notifications it claims them, and the service leaves the
 		// notification to the terminal, where a click leads back.
 		mux.HandleFunc("GET /attention", func(w http.ResponseWriter, r *http.Request) {
-			events, stop := service.WatchAttention(core.AttentionWatchOptions{ClaimNotifications: claimsAttentionNotifications(r), HostApp: requestHostApp(r)})
+			events, stop := service.WatchAttention(core.AttentionWatchOptions{ClaimNotifications: claimsAttentionNotifications(r), HostApp: requestHostApp(r),
+				Kinds: requestAttentionKinds(r)})
 			defer stop()
 			streamAttention(w, r, events)
 		})
@@ -104,6 +106,21 @@ const attentionClaimParameter = "notify"
 
 // attentionHostParameter carries the bundle ID of the app that hosts the TUI.
 const attentionHostParameter = "host"
+
+// attentionKindsParameter lists the attention kinds a TUI knows beyond
+// approvals and questions, separated by commas.
+const attentionKindsParameter = "kinds"
+
+// requestAttentionKinds returns the known kinds a TUI announced.
+func requestAttentionKinds(r *http.Request) []core.AttentionKind {
+	var kinds []core.AttentionKind
+	for kind := range strings.SplitSeq(r.URL.Query().Get(attentionKindsParameter), ",") {
+		if core.AttentionKind(kind) == core.AttentionStalled {
+			kinds = append(kinds, core.AttentionStalled)
+		}
+	}
+	return kinds
+}
 
 var bundleIdentifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$`)
 
@@ -184,6 +201,13 @@ func (c *Client) WatchAttention(ctx context.Context, options core.AttentionWatch
 	}
 	if options.HostApp != "" {
 		query.Set(attentionHostParameter, options.HostApp)
+	}
+	if len(options.Kinds) != 0 {
+		kinds := make([]string, 0, len(options.Kinds))
+		for _, kind := range options.Kinds {
+			kinds = append(kinds, string(kind))
+		}
+		query.Set(attentionKindsParameter, strings.Join(kinds, ","))
 	}
 	address := "http://orchestrator/attention"
 	if len(query) > 0 {

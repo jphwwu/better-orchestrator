@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,6 +49,7 @@ type silenceFixture struct {
 	service *Service
 	script  chan func(worker.Request)
 	receipt Receipt
+	endOnce sync.Once
 }
 
 func startSilenceFixture(t *testing.T, runtime Runtime) *silenceFixture {

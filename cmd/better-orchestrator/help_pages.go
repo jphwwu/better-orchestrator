@@ -149,6 +149,13 @@ request IDs for follow-ups and results.`,
 
 Launch
   --no-questions     Have the worker proceed on its own and report assumptions.
+  --stall-after DURATION
+                     Stall limit, such as 15m: a request whose runtime sends
+                     nothing this long, with no command running and nothing
+                     waiting for the user, is shown as stalled and wakes
+                     wait and wait --any. 0 turns stalls off. Defaults to the
+                     profile's limit or the service's (10 minutes, or
+                     BETTER_ORCHESTRATOR_STALL_LIMIT). Nothing is canceled.
   --no-review        Skip the profile's review and correction rounds for this start.
   --ask-approvals    Allow a writing worker to ask the user for approvals.
                      Approvals are disabled by default. OpenCode and Claude
@@ -248,6 +255,9 @@ requests. Use show or start --preview to see the review block.`,
                      start --read-path apply when a worker starts.
   --no-questions     Set the default for new workers using this profile.
                      Use --no-questions=false to clear it.
+  --stall-after DURATION
+                     Stall limit of the profile's workers, such as 15m; 0
+                     turns stalls off, default removes the setting.
   --no-review        Edit only. Remove the entire saved review block.`,
 		examples: []string{
 			"profile save implementer-reviewed --role writing --runtime codex --reviewer-runtime codex --reviewer-effort high --correction-rounds 100",
@@ -309,9 +319,17 @@ Use status to find prompt IDs and choices. Secret questions stay in the TUI.`,
 	},
 	"wait": {
 		summary: "Wait for a request or any undelivered results.",
-		usage:   []string{"wait REQUEST_ID [--reply | --tool-groups] [--timeout SECONDS]", "wait --any [--tool-groups]"},
-		description: `Wait for a shared-service request to finish or ask a question. A JSON result
-with "awaiting_answer": true includes each new pending question once.
+		usage: []string{"wait REQUEST_ID [REQUEST_ID ...] [--tool-groups] [--timeout SECONDS] [--stall DURATION]",
+			"wait REQUEST_ID --reply [--timeout SECONDS]", "wait --any [--tool-groups]"},
+		description: `Wait for a shared-service request to finish, ask a question or stall. A JSON
+result with "awaiting_answer": true includes each new pending question once.
+A request whose runtime stays silent longer than its stall limit (10 minutes
+unless the worker was started with another) returns once per stall with
+"status": "working" and a "stalled" object (since, seconds, limit_seconds),
+and the command exits with code 3. The worker keeps running: wait again,
+cancel it, send a follow-up or restart it with another model. Waiting again
+blocks until the request finishes or stalls anew. With several request IDs
+the first of them to finish, ask or stall is returned.
 The default JSON includes summaries of steps and prior review rounds.
 Reading a finished result counts as delivery for its owning conversation.
 With --timeout, a request that is still running when the time is up is not an
@@ -319,17 +337,24 @@ error: the JSON is its current status with "wait_timed_out": true, and the
 worker keeps running. Wait again later for the reply.`,
 		options: `Result
   --timeout SECONDS
-                 Stop waiting after SECONDS (single request only). With --reply
-                 the command fails instead, saying the request is still
-                 running. Off by default: wait for a result or question.
+                 Stop waiting after SECONDS. With --reply the command fails
+                 instead, saying the request is still running. Off by
+                 default: wait for a result, question or stall.
+  --stall DURATION
+                 Return a request once its runtime was silent for DURATION,
+                 such as 5m, instead of its stall limit; 0 waits without
+                 stall returns. Against an older service the wait watches
+                 the request's model_silence instead and says so once.
   --reply        Print the reply alone for one request. Fails if the request
                  did not complete successfully with a reply. Off by default.
   --tool-groups  Include full tool groups with output and complete review
                  history in the JSON result.
   --any          Wait for any undelivered results or new questions from
-                 workers of the current recognized conversation. Print all available results as
-                 one JSON object per line. By default, wait for a single ID.`,
-		examples: []string{"wait REQUEST_ID --timeout 60", "wait REQUEST_ID --reply", "wait --any"},
+                 workers of the current recognized conversation, or for any
+                 of its requests to stall (each stall once, marked
+                 "stalled"). Print all available results as one JSON object
+                 per line. By default, wait for the named IDs.`,
+		examples: []string{"wait REQUEST_ID OTHER_ID --stall 5m", "wait REQUEST_ID --reply", "wait --any"},
 		guide:    coordinatingHelp,
 	},
 	"list": {
@@ -487,6 +512,36 @@ and then closes it.`,
 		options: `Options
   --wait         Wait up to 30 seconds for a canceling worker.`,
 		examples: []string{"close WORKER_ID", "cancel WORKER_ID && better-orchestrator close WORKER_ID --wait"},
+		guide:    coordinatingHelp,
+	},
+	"restart": {
+		summary: "Restart a running request with another model.",
+		usage:   []string{"restart REQUEST_ID --model MODEL [--effort LEVEL] [--runtime RUNTIME]", "restart REQUEST_ID --effort LEVEL"},
+		description: `Restart a working or stalled request of a worker of your conversation, or of
+an unowned worker, with another model. The command cancels the request, waits
+until the runtime stopped, saves a writer's partial changes as a WIP commit
+(as cancel does) and hands its worktree and branch to a new worker. The new
+worker runs the original task with a note that the partial work is in the
+worktree and should be continued, not redone; a read-only worker gets the same
+task without the note. It keeps the runtime unless --runtime is given, and the
+role, read paths, commit option, review settings, --no-questions and stall
+limit. --effort without --model keeps the model.
+
+The old request ends canceled (canceled_by.action restart) with restarted_as
+naming the new worker and request, which carries restart_of; the old worker
+moves to the archive. A model or effort the runtime refuses, or a runtime that
+is not signed in, is refused before the cancel and the request keeps running.
+If the new worker cannot start after the cancel, the old worker keeps its
+worktree and the answer says why. A finished or failed request is refused:
+send a follow-up instead. A request whose review runs, and the reviewers of a
+review panel, cannot be restarted. The service never restarts on its own.`,
+		options: `New worker
+  --model MODEL      Model of the new worker.
+  --effort LEVEL     Reasoning effort of the new worker.
+  --runtime RUNTIME  codex, opencode or claude-code. Defaults to the
+                     worker's runtime; another runtime starts without the
+                     old model and effort unless given.`,
+		examples: []string{"restart REQUEST_ID --model provider/model", "restart REQUEST_ID --effort high"},
 		guide:    coordinatingHelp,
 	},
 	"cancel": {

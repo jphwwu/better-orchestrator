@@ -26,6 +26,8 @@ type submission struct {
 	DiffBase     string            `json:"diff_base,omitempty"`
 	Commit       worker.CommitMode `json:"commit,omitempty"`
 	ReadPaths    []string          `json:"read_paths,omitempty"`
+	// StallAfterSeconds is the start's stall limit, when it set one.
+	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 

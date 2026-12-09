@@ -459,6 +459,8 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.restart.pending, m.restart.err = false, msg.err
 			}
 		}
+	case runningRestartMessage:
+		m.finishRunningRestart(msg)
 	case modelSavedMessage:
 		if m.modelPicker == msg.picker {
 			if msg.err == nil {
@@ -531,6 +533,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) applySnapshot(data core.Snapshot) {
+	defer m.reconcileRunningRestart()
 	// Keep the selected worker when workers are added before it, and return
 	// to the worker that was selected when the user last left this session.
 	data, m.hidden = m.scopeSnapshot(data)
@@ -729,7 +732,7 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	if m.modelPicker != nil {
 		actions := map[string]string{"ctrl+c": "quit", "esc": "esc", "up": "up", "down": "down",
-			"left": "left", "right": "right", "enter": "apply-model"}
+			"left": "left", "right": "right", "enter": "apply-model", "ctrl+r": "restart-running"}
 		return m.modelPickerAction(actions[msg.String()])
 	}
 
@@ -1063,7 +1066,7 @@ func (m model) View() string {
 		}
 		body = s.box(title, m.rename.lines(s, g.body.w-4, g.body.h-2, m.keys), g.body.w, g.body.h, true)
 	case m.restart != nil:
-		body = s.box("Restart failed request", m.restart.lines(s, g.body.w-4), g.body.w, g.body.h, true)
+		body = s.box(m.restart.title(), m.restartLines(g.body.w-4), g.body.w, g.body.h, true)
 	case m.dismiss != nil:
 		body = s.box("Dismiss review finding", m.dismiss.lines(s, g.body.w-4), g.body.w, g.body.h, true)
 	case m.cleanup != nil:
@@ -1278,7 +1281,7 @@ func (m model) historyLines(width int) historyView {
 	roots, raw := workerMarkdownRoots(worker), m.rawConversations[worker.ID]
 	focus, _ := m.focusedKey(worker)
 	status := m.conversationStatus(worker)
-	if activity := oneLine(worker.LatestActivity); activity != "" && activity != worker.Status {
+	if activity := workerActivity(worker); activity != "" {
 		status += s.muted.Render(" · " + activity)
 	}
 	if raw {

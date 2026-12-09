@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -277,8 +279,24 @@ func shortModelName(model string) string {
 func workerActivity(worker core.Worker) string {
 	activity := oneLine(worker.LatestActivity)
 	if activity == worker.Status {
-		return ""
+		activity = ""
+	}
+	if worker.Stalled == nil {
+		return activity
 	}
 
-	return activity
+	stall := stallText(worker.Stalled)
+	if activity == "" {
+		return stall
+	}
+	return stall + " · " + activity
+}
+
+// stallText words a stall for the worker list and the conversation header.
+func stallText(stall *core.Stall) string {
+	quiet := time.Duration(stall.Seconds) * time.Second
+	if quiet < time.Minute {
+		return fmt.Sprintf("Stalled for %d s", stall.Seconds)
+	}
+	return fmt.Sprintf("Stalled for %d min", int(quiet/time.Minute))
 }

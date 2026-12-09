@@ -358,10 +358,20 @@ func (m model) screenFooterButtons() []button {
 		}
 	}
 	if m.modelPicker != nil {
+		picker := m.modelPicker
 		buttons := []button{{key: "Esc", label: "back", action: "esc"}}
-		if !m.modelPicker.loading && !m.modelPicker.saving && len(m.modelPicker.options) > 0 {
+		switch {
+		case picker.loading || picker.saving || len(picker.options) == 0:
+		case picker.confirm:
+			buttons = append([]button{{key: "Enter", label: "cancel and restart", action: "apply-model", style: s.allow}}, buttons...)
+		case picker.running != "":
+			buttons = append([]button{
+				{key: "Enter", label: "next request", action: "apply-model", style: s.allow},
+				{key: m.keys.ctrl("R"), label: "restart now", action: "restart-running"},
+			}, buttons...)
+		default:
 			label := "apply"
-			if m.modelPicker.restart {
+			if picker.restart {
 				label = "restart"
 			}
 			buttons = append([]button{{key: "Enter", label: label, action: "apply-model", style: s.allow}}, buttons...)
@@ -373,8 +383,12 @@ func (m model) screenFooterButtons() []button {
 			return []button{{label: "Restarting request…", style: s.muted}, quit}
 		}
 
+		label := "restart"
+		if m.restart.confirm {
+			label = "cancel and restart"
+		}
 		return []button{
-			{key: "Enter", label: "restart", action: "restart-worker", style: s.allow},
+			{key: "Enter", label: label, action: "restart-worker", style: s.allow},
 			{key: "Esc", label: "back", action: "esc"},
 			quit,
 		}

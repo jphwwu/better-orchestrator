@@ -238,6 +238,10 @@ func (run *workerRun) loopDoneLocked() <-chan struct{} {
 // closeRefusalLocked returns why by may not close the worker, or "". A worker
 // that is already closed is refused only to a conversation that does not own it.
 func (s *Service) closeRefusalLocked(run *workerRun, by closer) string {
+	if run.restarting != nil {
+		// The restart closes the worker itself once the new one started.
+		return "a restart is handing this worker's request to a new worker; wait for it"
+	}
 	if by.actor == User && !by.idleOnly {
 		return ""
 	}

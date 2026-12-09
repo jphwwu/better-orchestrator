@@ -140,6 +140,9 @@ func (m model) footerCandidates() []button {
 		buttons = append(buttons,
 			button{key: m.keys.ctrl("R"), label: "retry", action: "retry", compact: m.isNarrow()},
 			button{key: "F8", label: "restart", action: "model-picker", compact: m.isNarrow()})
+	} else if _, working := m.runningRequest(worker); working {
+		// Distinct from the restart of a failed request: this one cancels.
+		buttons = append(buttons, button{key: "F8", label: "restart on new model", action: "model-picker", compact: m.isNarrow()})
 	}
 	if m.busyWorker(worker) {
 		buttons = append(buttons, m.cancelButton())

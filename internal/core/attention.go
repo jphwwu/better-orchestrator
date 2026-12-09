@@ -52,6 +52,15 @@ type attentionWatch struct {
 	claims bool
 	// hostApp is the bundle ID of the app that hosts the TUI, or empty.
 	hostApp string
+	// kinds are the attention kinds the TUI announced beyond approvals and
+	// questions, which every TUI knows.
+	kinds []AttentionKind
+}
+
+// knows reports whether the TUI understands events of the kind. A TUI that
+// does not gets no such event, so the service notifies for it.
+func (watch *attentionWatch) knows(kind AttentionKind) bool {
+	return kind == AttentionApproval || kind == AttentionQuestion || slices.Contains(watch.kinds, kind)
 }
 
 // unclaimedAttention is an event a TUI was asked to notify, until the TUI
@@ -69,6 +78,9 @@ type AttentionWatchOptions struct {
 	// is unknown. A notification the service shows itself brings that app to
 	// the front on a click.
 	HostApp string
+	// Kinds are the attention kinds the TUI knows beyond approvals and
+	// questions, such as stalled. An older TUI announces none.
+	Kinds []AttentionKind
 }
 
 // WatchAttention hands new attention events to a connected TUI until the
@@ -79,7 +91,8 @@ func (s *Service) WatchAttention(options AttentionWatchOptions) (<-chan WorkerAt
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	watch := &attentionWatch{events: make(chan WorkerAttention, attentionWatchBuffer), claims: options.ClaimNotifications, hostApp: options.HostApp}
+	watch := &attentionWatch{events: make(chan WorkerAttention, attentionWatchBuffer), claims: options.ClaimNotifications, hostApp: options.HostApp,
+		kinds: slices.Clone(options.Kinds)}
 	s.attentionWatches = append(s.attentionWatches, watch)
 
 	return watch.events, sync.OnceFunc(func() {
@@ -159,6 +172,9 @@ func (s *Service) announceAttentionLocked(worker Worker, kind AttentionKind) {
 	asked := false
 	for index := len(s.attentionWatches) - 1; index >= 0; index-- {
 		watch := s.attentionWatches[index]
+		if !watch.knows(kind) {
+			continue
+		}
 		notice := event
 		notice.Notify = watch.claims && !asked
 

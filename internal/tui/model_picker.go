@@ -23,9 +23,14 @@ type modelPicker struct {
 	model    int
 	effort   int
 	restart  bool
-	loading  bool
-	saving   bool
-	err      error
+	// running is the working request Ctrl+R restarts with the chosen model;
+	// Enter still queues the model for the next request.
+	running string
+	// confirm shows the confirmation of that restart, which names the cancel.
+	confirm bool
+	loading bool
+	saving  bool
+	err     error
 }
 
 type modelOptionsMessage struct {
@@ -52,9 +57,19 @@ func (m *model) openModelPicker() tea.Cmd {
 		return nil
 	}
 
+	running, working := m.runningRequest(worker)
+	if !restart && working && worker.Runtime != "" && worker.Runtime != core.RuntimeCodex {
+		// Only Codex has a catalog; the others type the model to restart with.
+		m.openRunningRestart(worker, running)
+		return nil
+	}
+
 	picker := &modelPicker{
 		workerID: worker.ID, current: worker.ModelSettings, pending: worker.PendingModelSettings, loading: true,
 		restart: restart,
+	}
+	if !restart && working {
+		picker.running = running.RequestID
 	}
 	m.modelPicker, m.modelNotice = picker, ""
 	return func() tea.Msg {
@@ -122,7 +137,11 @@ func (m model) modelPickerAction(action string) (tea.Model, tea.Cmd) {
 	case "quit":
 		return m, tea.Quit
 	case "esc":
-		if !picker.saving {
+		switch {
+		case picker.saving:
+		case picker.confirm:
+			picker.confirm = false
+		default:
 			m.modelPicker = nil
 		}
 		return m, nil
@@ -132,7 +151,20 @@ func (m model) modelPickerAction(action string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if picker.confirm {
+		if action == "apply-model" {
+			picker.saving, picker.err = true, nil
+			settings := picker.choice()
+			return m, m.sendRunningRestart(picker, nil, core.RestartInput{RequestID: picker.running, Model: settings.Model, Effort: &settings.Effort})
+		}
+		return m, nil
+	}
+
 	switch action {
+	case "restart-running":
+		if picker.running != "" {
+			picker.confirm, picker.err = true, nil
+		}
 	case "up", "down":
 		next := picker.model - 1
 		if action == "down" {
@@ -179,8 +211,21 @@ func (m model) modelPickerLines() []string {
 	}
 
 	chosen := picker.choice()
+	if picker.confirm {
+		lines := append([]string{current}, m.runningRestartLines(picker.workerID, picker.running, chosen.Model+" · "+chosen.Effort, m.width-4)...)
+		switch {
+		case picker.saving:
+			lines = append(lines, s.muted.Render("Canceling the request and starting the new worker…"))
+		case picker.err != nil:
+			lines = append(lines, wrapStyled(clean(picker.err.Error()), m.width-4, s.failure)...)
+		}
+		return lines
+	}
 	next := "Next " + oneLine(chosen.Model) + " · " + oneLine(chosen.Effort)
 	hint := s.muted.Render("↑/↓ model · ←/→ reasoning")
+	if picker.running != "" {
+		hint = s.muted.Render("↑/↓ model · ←/→ reasoning · Enter for the next request · Ctrl+R restarts the working request now")
+	}
 	switch {
 	case picker.saving:
 		hint = s.muted.Render("Saving model choice…")

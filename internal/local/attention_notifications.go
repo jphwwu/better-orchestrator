@@ -59,6 +59,8 @@ func AttentionNotificationText(event core.WorkerAttention, sessionLabel string) 
 		return worker + " in " + session + " needs approval.", true
 	case core.AttentionQuestion:
 		return worker + " in " + session + " has a question.", true
+	case core.AttentionStalled:
+		return worker + " in " + session + " is stalled: no answer from the model provider.", true
 	default:
 		return "", false
 	}
