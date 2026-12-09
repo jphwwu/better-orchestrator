@@ -20,9 +20,9 @@ type closeConfirmation struct {
 }
 
 type workerCloseClient interface {
-	CloseWorker(context.Context, string) error
-	// CloseIdleWorker refuses with core.ErrWorkerCloseRefused a worker that has work.
-	CloseIdleWorker(context.Context, string) error
+	CloseWorkerResult(context.Context, string) (core.CloseResult, error)
+	// CloseIdleWorkerResult refuses with core.ErrWorkerCloseRefused a worker that has work.
+	CloseIdleWorkerResult(context.Context, string) (core.CloseResult, error)
 	PreviewCleanup(context.Context, string) (core.CleanupPreview, error)
 }
 
@@ -30,7 +30,9 @@ type workerClosedMessage struct {
 	sessionID string
 	workerID  string
 	err       error
-	section   *sectionCloseResult
+	// result says what became of the worker's worktree.
+	result  core.CloseResult
+	section *sectionCloseResult
 }
 
 func (m *model) confirmClose(client workerCloseClient) tea.Cmd {
@@ -157,12 +159,12 @@ func (m *model) closeWorker(client workerCloseClient, workerID string, section *
 		ctx, cancel := context.WithTimeout(parent, closeTimeout)
 		defer cancel()
 
-		closeWorker := client.CloseWorker
+		closeWorker := client.CloseWorkerResult
 		if section != nil && section.idleOnly {
-			closeWorker = client.CloseIdleWorker
+			closeWorker = client.CloseIdleWorkerResult
 		}
-		err := closeWorker(ctx, workerID)
-		return workerClosedMessage{sessionID: sessionID, workerID: workerID, err: err, section: section}
+		result, err := closeWorker(ctx, workerID)
+		return workerClosedMessage{sessionID: sessionID, workerID: workerID, err: err, result: result, section: section}
 	}
 }
 
@@ -182,7 +184,7 @@ func (m *model) finishWorkerClose(msg workerClosedMessage) {
 	if msg.err != nil {
 		m.attentionNotice = "Close worker: " + clean(msg.err.Error())
 	} else {
-		m.attentionNotice = "Worker closed · History saved"
+		m.attentionNotice = "Worker closed · History saved" + closedWorktreeNotice(msg.result)
 	}
 }
 
@@ -241,4 +243,19 @@ func (m *model) showNextClosureNotice() {
 	m.attentionNotice = "Closed automatically: " + m.closureNotices[0]
 	m.closureNotices = m.closureNotices[1:]
 	m.nextClosureNotice = m.now().Add(3 * time.Second)
+}
+
+// closedWorktreeNotice says what a close did to the worker's worktree, or
+// returns "" for a worker without one.
+func closedWorktreeNotice(result core.CloseResult) string {
+	switch {
+	case result.WorktreeRemoved && result.BranchRemoved:
+		return " · Unchanged worktree and branch removed"
+	case result.WorktreeRemoved:
+		return " · Unchanged worktree removed, branch kept"
+	case result.WorktreeKept != "":
+		return " · Worktree kept: " + oneLine(result.WorktreeKept)
+	}
+
+	return ""
 }

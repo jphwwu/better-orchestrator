@@ -196,7 +196,7 @@ func inspectFinishedWorktree(ctx context.Context, w Worker, eligible bool) (reas
 		if err != nil || ref != "refs/heads/"+tree.Branch {
 			return "", false
 		}
-		files, err := cleanupChanges(ctx, tree.Path)
+		files, err := cleanupChanges(ctx, tree.Path, false)
 		if err != nil || slices.ContainsFunc(files, uncommitted) {
 			return "", false
 		}

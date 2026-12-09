@@ -69,11 +69,17 @@ func (s *Service) removeUnchangedWorktree(ctx context.Context, run *workerRun, r
 	review.blocked = s.cleanupBlockerLocked(run, request)
 	s.mu.Unlock()
 
+	return s.removeReviewedWorktree(ctx, review)
+}
+
+// removeReviewedWorktree removes the worktree of review and its start branch
+// the way removeUnchangedWorktree does, for a review that is already set up.
+func (s *Service) removeReviewedWorktree(ctx context.Context, review cleanupReview) string {
 	if review.blocked != "" {
 		return review.blocked
 	}
 
-	preview, err := s.inspectCleanup(ctx, review.worker)
+	preview, err := s.inspectReview(ctx, review)
 	if err != nil {
 		return "could not check it for changes: " + err.Error()
 	}
@@ -93,7 +99,7 @@ func (s *Service) removeUnchangedWorktree(ctx context.Context, run *workerRun, r
 		return ""
 	}
 	if err := deleteStartBranch(ctx, review.worker.Repository, tree); err != nil {
-		log.Printf("worker %s: removed the worktree of a rejected model but kept its branch %s: %v", review.worker.ID, tree.Branch, err)
+		log.Printf("worker %s: removed the unchanged worktree but kept its branch %s: %v", review.worker.ID, tree.Branch, err)
 	}
 
 	return ""

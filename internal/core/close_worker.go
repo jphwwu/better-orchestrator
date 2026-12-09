@@ -53,11 +53,18 @@ func IsWorkerCanceling(err error) bool { return errors.Is(err, ErrWorkerCancelin
 // archiveHint tells where a closed worker went.
 const archiveHint = "in the archive (TUI Ctrl+Y)"
 
-// CloseResult is what a close answers: the worker and where it went.
+// CloseResult is what a close answers: the worker, where it went and what
+// became of its worktree.
 type CloseResult struct {
 	WorkerID string `json:"worker_id"`
 	Name     string `json:"name"`
 	Message  string `json:"message"`
+	// WorktreeRemoved and BranchRemoved say that a writer that held nothing
+	// lost its worktree and its branch with the close.
+	WorktreeRemoved bool `json:"worktree_removed,omitempty"`
+	BranchRemoved   bool `json:"branch_removed,omitempty"`
+	// WorktreeKept is why a writer's worktree and branch stayed.
+	WorktreeKept string `json:"worktree_kept,omitempty"`
 }
 
 func closeResult(run *workerRun) CloseResult {
@@ -110,44 +117,47 @@ func (s *Service) CloseSessionWorkerResult(ctx context.Context, workerID string)
 }
 
 func (s *Service) closeWorker(ctx context.Context, workerID string, by closer) (CloseResult, error) {
-	stopped, result, err := s.beginWorkerClose(workerID, by)
+	run, stopped, result, err := s.beginWorkerClose(workerID, by)
 	if stopped == nil {
 		return result, err
 	}
 
 	select {
 	case <-stopped:
-		return result, err
+		if err != nil {
+			return result, err
+		}
+		return s.removeClosedWorktree(run, result), nil
 	case <-ctx.Done():
 		return result, errors.Join(err, ctx.Err())
 	}
 }
 
-func (s *Service) beginWorkerClose(workerID string, by closer) (<-chan struct{}, CloseResult, error) {
+func (s *Service) beginWorkerClose(workerID string, by closer) (*workerRun, <-chan struct{}, CloseResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	run, err := s.workerLocked(workerID)
 	if err != nil {
-		return nil, CloseResult{}, err
+		return nil, nil, CloseResult{}, err
 	}
 	// The checks share the lock with the close, so no request can arrive between them.
 	if reason := s.closeRefusalLocked(run, by); reason != "" {
 		if reason == stillCancelingReason {
-			return nil, CloseResult{}, CancelingRefusal(reason)
+			return nil, nil, CloseResult{}, CancelingRefusal(reason)
 		}
-		return nil, CloseResult{}, fmt.Errorf("%w: %s", ErrWorkerCloseRefused, reason)
+		return nil, nil, CloseResult{}, fmt.Errorf("%w: %s", ErrWorkerCloseRefused, reason)
 	}
 	result := closeResult(run)
 	if run.worker.Closed {
-		return run.stopped, result, nil
+		return run, run.stopped, result, nil
 	}
 	if err := s.context.Err(); err != nil {
-		return nil, CloseResult{}, err
+		return nil, nil, CloseResult{}, err
 	}
 
 	stopped, err := s.closeWorkerLocked(run, by)
-	return stopped, result, err
+	return run, stopped, result, err
 }
 
 func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{}, error) {

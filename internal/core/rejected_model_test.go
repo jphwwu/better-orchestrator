@@ -27,6 +27,9 @@ type rejectingBackend struct {
 	entered chan struct{}
 	// endErr, when set, is what the session's EndWorkerProcesses returns.
 	endErr error
+	// work, when set, runs in the checkout on every prompt that succeeds, like
+	// a worker that changed files.
+	work func(checkout string)
 }
 
 func (*rejectingBackend) PreparesAtStart() bool { return true }
@@ -51,6 +54,9 @@ func (b *rejectingBackend) Run(session worker.Session, req worker.Request) (work
 	}
 
 	if !rejected {
+		if b.work != nil {
+			b.work(req.Checkout)
+		}
 		return session, "done", nil
 	}
 	if b.dirty != nil {

@@ -344,3 +344,52 @@ func TestClosingBusyWorkerCancelsItsQueue(t *testing.T) {
 		}
 	}
 }
+
+type closeWorktreeReceipt struct {
+	archiveReceipt
+	WorktreeRemoved bool   `json:"worktree_removed"`
+	BranchRemoved   bool   `json:"branch_removed"`
+	WorktreeKept    string `json:"worktree_kept"`
+}
+
+func TestCloseRemovesAnUnchangedWritersWorktreeAndKeepsOneWithWork(t *testing.T) {
+	h := newHarness(t, http.HandlerFunc(scriptedReply))
+	commitInitialFile(h)
+	owner := inCodexThread(h, deliveryOwnerSession)
+	session := connectSession(owner, "Owner", "--shared")
+
+	empty := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--role", "writing", "--task", "Change nothing.")
+	cliJSON[core.Request](owner, "wait", empty.RequestID)
+	emptyTree := findWritingCheckout(t, cliJSON[listedWorktrees](owner, "list", "--all"), empty.WorkerID)
+
+	result := cliJSON[closeWorktreeReceipt](owner, "close", empty.WorkerID)
+	if !result.WorktreeRemoved || !result.BranchRemoved || !strings.Contains(result.Message, "Removed its unchanged worktree "+emptyTree.Path) {
+		t.Fatalf("CLI close of an unchanged writer = %+v", result)
+	}
+	if _, err := os.Lstat(emptyTree.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the unchanged worktree remains: %v", err)
+	}
+	if branches := gitInCheckout(h, h.repo, "branch", "--list", emptyTree.Branch); branches != "" {
+		t.Fatalf("the unchanged writer's branch remains: %q", branches)
+	}
+
+	changed := mcpJSON[testReceipt](owner, session, "start_worker", map[string]any{
+		"repository": h.repo, "role": "writing", "task": "Change something.",
+	})
+	mcpJSON[core.Request](owner, session, "wait_for_reply", map[string]any{"request_id": changed.RequestID})
+	changedTree := findWritingCheckout(t, mcpJSON[listedWorktrees](owner, session, "list_workers", map[string]any{"all": true}), changed.WorkerID)
+	notes := filepath.Join(changedTree.Path, "notes.txt")
+	if err := os.WriteFile(notes, []byte("work"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	kept := mcpJSON[closeWorktreeReceipt](owner, session, "close_worker", map[string]string{"worker_id": changed.WorkerID})
+	if kept.WorktreeRemoved || !strings.Contains(kept.WorktreeKept, "uncommitted files") ||
+		!strings.Contains(kept.Message, "Kept its worktree "+changedTree.Path) {
+		t.Fatalf("MCP close of a writer with an untracked file = %+v", kept)
+	}
+	if got := readFile(t, notes); got != "work" {
+		t.Fatalf("the writer's file = %q", got)
+	}
+	gitInCheckout(h, h.repo, "show-ref", "--verify", "refs/heads/"+changedTree.Branch)
+}

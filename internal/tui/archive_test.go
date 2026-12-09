@@ -324,3 +324,24 @@ func TestHeaderArchiveButtonShowsTheControlKeyInTheNotationOfTheSystem(t *testin
 		}
 	}
 }
+
+func TestWorkerCloseNoticeSaysWhatBecameOfTheWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result core.CloseResult
+		notice string
+	}{
+		{"removed", core.CloseResult{WorktreeRemoved: true, BranchRemoved: true}, "Worker closed · History saved · Unchanged worktree and branch removed"},
+		{"branch kept", core.CloseResult{WorktreeRemoved: true}, "Worker closed · History saved · Unchanged worktree removed, branch kept"},
+		{"kept", core.CloseResult{WorktreeKept: "Checkout has uncommitted files"}, "Worker closed · History saved · Worktree kept: Checkout has uncommitted files"},
+		{"no worktree", core.CloseResult{}, "Worker closed · History saved"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testModel(140, 22)
+			m.closingWorkers = map[string]bool{"w1": true}
+
+			next, _ := m.Update(workerClosedMessage{sessionID: m.current, workerID: "w1", result: tc.result})
+			find(t, next.(model), tc.notice)
+		})
+	}
+}
