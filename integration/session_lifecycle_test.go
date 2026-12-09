@@ -103,6 +103,7 @@ func serveSessionFixture() error {
 		var request struct {
 			ID     json.RawMessage
 			Method string
+			Result json.RawMessage
 			Params struct {
 				Input         []struct{ Text string }
 				Model         string
@@ -116,6 +117,33 @@ func serveSessionFixture() error {
 		}
 		if err := dec.Decode(&request); err != nil {
 			return err
+		}
+
+		if request.Method == "" && string(request.ID) == "911" {
+			var result struct {
+				Answers map[string]struct{ Answers []string }
+			}
+			if err := json.Unmarshal(request.Result, &result); err != nil {
+				return err
+			}
+			values := result.Answers["format"].Answers
+			if len(values) != 1 {
+				return fmt.Errorf("expected one format answer, got %v", values)
+			}
+
+			if err := enc.Encode(packet{"method": "item/completed", "params": packet{
+				"threadId": "thread", "turnId": unconfirmedModelTurn,
+				"item": packet{"type": "agentMessage", "text": "Received: " + values[0]},
+			}}); err != nil {
+				return err
+			}
+			if err := enc.Encode(packet{"method": "turn/completed", "params": packet{
+				"threadId": "thread", "turn": packet{"id": unconfirmedModelTurn, "status": "completed"},
+			}}); err != nil {
+				return err
+			}
+			unconfirmedModelTurn = ""
+			continue
 		}
 
 		respond := func(result packet) error {

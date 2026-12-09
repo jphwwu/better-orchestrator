@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -26,5 +27,19 @@ func TestCLIAnswerParsesSingleTextOrPromptValues(t *testing.T) {
 		if _, err := parseAnswerArgs(args); err == nil {
 			t.Errorf("parsed invalid answer %v", args)
 		}
+	}
+}
+
+func TestNoQuestionsFlagSetsStartAndProfileDefaults(t *testing.T) {
+	var start core.StartInput
+	flags, _ := startFlags(&start)
+	if err := flags.Parse([]string{"--no-questions"}); err != nil || start.NoQuestions == nil || !*start.NoQuestions {
+		t.Fatalf("start option = %v, %v", start.NoQuestions, err)
+	}
+
+	var profile core.WorkerProfileInput
+	flags = profileFlags("edit", &profile)
+	if err := flags.Parse([]string{"--no-questions=false"}); err != nil || profile.NoQuestions == nil || *profile.NoQuestions {
+		t.Fatalf("profile option = %v, %v", profile.NoQuestions, err)
 	}
 }

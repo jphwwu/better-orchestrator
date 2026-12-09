@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -73,15 +74,23 @@ func (q Question) hasSecretPrompt() bool {
 }
 
 func (q Question) coordinatorView() Question {
-	if !q.hasSecretPrompt() {
-		return q
-	}
-
-	q.Secret = true
+	q.Secret = q.hasSecretPrompt()
 	q.Prompts = slices.Clone(q.Prompts)
 	for i, prompt := range q.Prompts {
 		if prompt.IsSecret {
 			q.Prompts[i] = worker.QuestionPrompt{ID: prompt.ID, Header: prompt.Header, IsSecret: true}
+			continue
+		}
+
+		if slices.ContainsFunc(prompt.Options, func(option worker.QuestionOption) bool { return option.Value == nil }) {
+			prompt.Options = slices.Clone(prompt.Options)
+			for i, option := range prompt.Options {
+				if option.Value == nil {
+					value := option.Label
+					prompt.Options[i].Value = &value
+				}
+			}
+			q.Prompts[i] = prompt
 		}
 	}
 	return q
@@ -127,7 +136,7 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 			s.mu.Lock()
 			defer s.mu.Unlock()
 
-			if request.isCanceled() || ids[serverID] != "" {
+			if request.isCanceled() || request.request.finished() || ids[serverID] != "" {
 				return
 			}
 
@@ -153,6 +162,10 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 				return
 			}
 
+			if run.worker.NoQuestions && s.handleQuestionAutomatically(question, pending) {
+				return
+			}
+
 			s.notifyDeliveryLocked()
 			s.announceAttentionLocked(run.worker, AttentionQuestion)
 		},
@@ -160,11 +173,14 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 			s.mu.Lock()
 			defer s.mu.Unlock()
 
-			if request.isCanceled() || ids[serverID] != "" {
+			if request.isCanceled() || request.request.finished() || ids[serverID] != "" {
 				return
 			}
 
 			question := Question{ID: "question_" + rand.Text(), RequestedAt: time.Now(), State: "declined", Prompts: prompts, EndReason: questionUnsupported}
+			if run.worker.NoQuestions {
+				question.AnsweredBy, question.AnsweredAt = questionAnsweredAutomatically, time.Now()
+			}
 			ids[serverID] = question.ID
 			request.request.Questions = append(slices.Clone(request.request.Questions), question)
 			s.persistProgress(run, request)
@@ -180,6 +196,49 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 			delete(ids, serverID)
 		},
 	}
+}
+
+const automaticQuestionAnswer = "Decide yourself and name the assumption in your reply."
+
+// handleQuestionAutomatically returns whether the callback was retired. A
+// Codex question with any incompatible prompt remains pending. With ACP,
+// optional incompatible fields can be omitted and a required one can be declined.
+func (s *Service) handleQuestionAutomatically(question Question, pending pendingQuestion) bool {
+	if question.hasSecretPrompt() {
+		return false
+	}
+
+	answers := make(worker.QuestionAnswers)
+	for _, prompt := range question.Prompts {
+		if !prompt.Kind.IsNumeric() && (prompt.IsOther || len(prompt.Options) == 0) {
+			answers[prompt.ID] = worker.QuestionAnswer{automaticQuestionAnswer}
+			continue
+		}
+		if pending.decline == nil {
+			return false
+		}
+		if !prompt.Optional {
+			if err := s.declinePendingQuestion(pending, questionAnsweredAutomatically, ""); err != nil {
+				log.Printf("automatically decline question %s: %v", question.ID, err)
+			}
+			return true
+		}
+	}
+
+	err := s.answerPendingQuestion(pending, answers, questionAnsweredAutomatically, "")
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, worker.ErrInvalidAnswer) {
+		if pending.decline == nil {
+			return false
+		}
+		err = s.declinePendingQuestion(pending, questionAnsweredAutomatically, "")
+	}
+	if err != nil {
+		log.Printf("automatically respond to question %s: %v", question.ID, err)
+	}
+	return true
 }
 
 // AnswerQuestion answers from the TUI, which can address any worker.
@@ -296,6 +355,9 @@ func (q Question) endedError(requestStatus string) error {
 	case "answered":
 		return fmt.Errorf("question already answered by %s", q.Answerer())
 	case "declined":
+		if q.AnsweredBy == questionAnsweredAutomatically {
+			return errors.New("question declined by no-questions")
+		}
 		if q.EndReason == "" {
 			return errors.New("question declined by the user")
 		}
@@ -337,13 +399,17 @@ func (s *Service) answerPendingQuestion(pending pendingQuestion, answers worker.
 		return fmt.Errorf("%w: %w", pending.request.request.Questions[pending.index].endedError(pending.request.request.Status), err)
 	}
 
-	for _, prompt := range question.Prompts {
-		if prompt.IsSecret {
-			delete(checked, prompt.ID)
+	recorded := checked
+	if question.hasSecretPrompt() {
+		recorded = maps.Clone(checked)
+		for _, prompt := range question.Prompts {
+			if prompt.IsSecret {
+				delete(recorded, prompt.ID)
+			}
 		}
 	}
 
-	s.finishQuestion(pending, "answered", "", source, label, checked)
+	s.finishQuestion(pending, "answered", "", source, label, recorded)
 	return nil
 }
 

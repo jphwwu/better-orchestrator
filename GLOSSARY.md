@@ -60,7 +60,7 @@ The label the coordinating agent can give a worker at start to describe its work
 
 **Worker profile**
 
-A named set of user-local defaults for starting a **Worker**, covering the runtime, role, kind, model, reasoning effort, **read paths** and **independent review** settings. Explicit options take precedence. A coordinating agent can also select a profile when sending a follow-up or requesting an independent review. [Named worker profiles](docs/worker-profiles.md)
+A named set of user-local defaults for starting a **Worker**, covering the runtime, role, kind, model, reasoning effort, whether the worker should proceed on assumptions, **read paths** and **independent review** settings. Explicit options take precedence. A coordinating agent can also select a profile when sending a follow-up or requesting an independent review. [Named worker profiles](docs/worker-profiles.md)
 
 **Read path**
 

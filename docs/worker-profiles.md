@@ -73,3 +73,7 @@ Pass these arguments to `save_worker_profile` to save a writing profile with a o
   }
 }
 ```
+
+## Worker questions
+
+Use `profile save NAME --no-questions` or `profile edit NAME --no-questions` to make new workers proceed on their own and state their assumptions. The equivalent MCP field is no_questions. Set it to false in an edit to clear the saved field, or on a start to override the profile for that worker. The preview shows the resolved setting. See [runtime behavior](coordinating-agent.md#start-a-worker-that-proceeds-on-assumptions).

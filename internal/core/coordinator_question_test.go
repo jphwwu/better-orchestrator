@@ -18,7 +18,7 @@ func questionService(t *testing.T, owner WorkerOwner) (*Service, *workerRun, *re
 	t.Cleanup(cancel)
 	request := &requestRun{request: Request{Receipt: Receipt{RequestID: "request_one", WorkerID: "worker_one"}, Status: working},
 		cancelContext: ctx, cancel: cancel, done: make(chan struct{})}
-	run := &workerRun{worker: Worker{ID: "worker_one", WorkerOwner: owner, RequestIDs: []string{"request_one"}}, active: request}
+	run := &workerRun{worker: Worker{ID: "worker_one", WorkerOwner: owner, Role: readOnly, RequestIDs: []string{"request_one"}}, active: request}
 	service := &Service{context: ctx, stateDir: t.TempDir(), workers: []*workerRun{run},
 		requests: map[string]*requestRun{"request_one": request}, pendingQuestions: make(map[string]pendingQuestion)}
 	return service, run, request
@@ -45,6 +45,73 @@ func TestCoordinatorQuestionTextSurvivesCompaction(t *testing.T) {
 	}
 	if status.Questions[0].Prompts[0].Question != prompts[0].Question {
 		t.Fatal("compaction changed the full question")
+	}
+}
+
+func TestCoordinatorQuestionListsTheValueOfEveryChoice(t *testing.T) {
+	status := RequestStatus{Request: Request{Questions: []Question{{
+		State: "pending", Prompts: []worker.QuestionPrompt{{ID: "format", Options: options("Markdown")}},
+	}}}}
+	choice := status.CoordinatorResult(false).Questions[0].Prompts[0].Options[0]
+	if choice.Value == nil || *choice.Value != "Markdown" || choice.Label != "Markdown" {
+		t.Fatalf("choice = %+v, want explicit label and value", choice)
+	}
+}
+
+func TestAnswerWithSeveralPendingQuestionsAndRequiredPrompts(t *testing.T) {
+	service, run, request := questionService(t, WorkerOwner{})
+	observer := service.questionObserver(run, request)
+	var sent worker.QuestionAnswers
+	respond := func(answers worker.QuestionAnswers) error {
+		sent = answers
+		return nil
+	}
+	observer.Pending("database", []worker.QuestionPrompt{
+		{ID: "format", Header: "Format", Options: options("Plain", "Markdown")},
+		{ID: "number", Header: "Copies", Kind: worker.AnswerInteger},
+	}, respond, nil)
+	observer.Pending("location", []worker.QuestionPrompt{{ID: "text", Question: "Where?"}}, respond, nil)
+
+	first, second := request.request.Questions[0].ID, request.request.Questions[1].ID
+	text := "Markdown"
+	input := AnswerQuestionInput{RequestID: "request_one", Text: &text}
+	if err := service.AnswerOwnedQuestion(input, WorkerOwner{}); err == nil ||
+		!strings.Contains(err.Error(), first) || !strings.Contains(err.Error(), second) {
+		t.Fatalf("ambiguous request = %v; want both IDs", err)
+	}
+
+	input.QuestionID = first
+	if err := service.AnswerOwnedQuestion(input, WorkerOwner{}); !errors.Is(err, worker.ErrInvalidAnswer) {
+		t.Fatalf("single text for two prompts = %v", err)
+	}
+
+	input.Text = nil
+	input.Answers = worker.QuestionAnswers{"format": {"Markdown"}}
+	if err := service.AnswerOwnedQuestion(input, WorkerOwner{}); err == nil || !strings.Contains(err.Error(), "answer each prompt") {
+		t.Fatalf("omitted required answer = %v", err)
+	}
+	input.Answers["number"] = worker.QuestionAnswer{"several"}
+	if err := service.AnswerOwnedQuestion(input, WorkerOwner{}); err == nil || !strings.Contains(err.Error(), "enter a whole number for Copies") {
+		t.Fatalf("text for number = %v", err)
+	}
+
+	if sent != nil {
+		t.Fatalf("refused answer reached worker: %v", sent)
+	}
+	input.Answers["number"] = worker.QuestionAnswer{"2"}
+	if err := service.AnswerOwnedQuestion(input, WorkerOwner{}); err != nil {
+		t.Fatal(err)
+	}
+	if sent["format"][0] != "Markdown" || sent["number"][0] != "2" {
+		t.Fatalf("sent answers = %v", sent)
+	}
+
+	input = AnswerQuestionInput{RequestID: "request_one", Text: &text}
+	if err := service.AnswerOwnedQuestion(input, WorkerOwner{}); err != nil {
+		t.Fatal(err)
+	}
+	if sent["text"][0] != "Markdown" {
+		t.Fatalf("single prompt shorthand = %v", sent)
 	}
 }
 
@@ -248,6 +315,39 @@ func TestQuestionEndReasons(t *testing.T) {
 				t.Fatalf("unknown question error = %v", err)
 			}
 		})
+	}
+}
+
+func TestLateAnswerAfterServiceInterruptionNamesTheRequestOutcome(t *testing.T) {
+	service, run, request := questionService(t, WorkerOwner{})
+	service.questionObserver(run, request).Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "What now?"}},
+		func(worker.QuestionAnswers) error { return errors.New("late answer reached the old runtime") }, nil)
+
+	recovered, err := NewService(t.Context(), service.stateDir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := AnswerQuestionInput{
+		RequestID: "request_one", QuestionID: request.request.Questions[0].ID, Answers: worker.QuestionAnswers{"text": {"go"}},
+	}
+	if err := recovered.AnswerSessionQuestion(input, "Private"); err == nil || !strings.Contains(err.Error(), "the request ended (interrupted) before an answer") {
+		t.Fatalf("answer after recovery = %v", err)
+	}
+}
+
+func TestWaitAnyReturnsPendingQuestionsAndFinishedRepliesTogether(t *testing.T) {
+	owner := WorkerOwner{OwnerID: "owner"}
+	service, run, request := questionService(t, owner)
+	finished := Request{Receipt: Receipt{RequestID: "request_finished", WorkerID: run.worker.ID}, Status: completed, Reply: "Done."}
+	service.requests[finished.RequestID] = &requestRun{request: finished}
+	run.worker.RequestIDs = append(run.worker.RequestIDs, finished.RequestID)
+	service.questionObserver(run, request).Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "What now?"}},
+		func(worker.QuestionAnswers) error { return nil }, nil)
+
+	results, err := service.WaitAnyCoordinatorStatus(t.Context(), owner.OwnerID)
+	if err != nil || len(results) != 2 || results[0].Reply != "Done." || results[0].AwaitingAnswer ||
+		!results[1].AwaitingAnswer || results[1].Questions[0].Prompts[0].Question != "What now?" {
+		t.Fatalf("wait any = %+v, %v", results, err)
 	}
 }
 

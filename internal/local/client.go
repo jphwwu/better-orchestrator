@@ -373,6 +373,11 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 		if err := decoder.Decode(&problem); err != nil {
 			return result, fmt.Errorf("orchestrator returned HTTP %d", response.StatusCode)
 		}
+		if c.actor == coordinator && response.StatusCode == http.StatusBadRequest &&
+			strings.Contains(problem.Error, `json: unknown field "no_questions"`) {
+			return result, errors.New(updateSharedServiceHint)
+		}
+
 		return result, errors.New(problem.Error)
 	}
 	if err := decoder.Decode(&result); err != nil {

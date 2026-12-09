@@ -21,6 +21,7 @@ type submission struct {
 	Profile      string            `json:"profile,omitempty"`
 	Runtime      Runtime           `json:"runtime,omitempty"`
 	AskApprovals bool              `json:"ask_approvals,omitempty"`
+	NoQuestions  *bool             `json:"no_questions,omitempty"`
 	Base         string            `json:"base,omitempty"`
 	DiffBase     string            `json:"diff_base,omitempty"`
 	Commit       worker.CommitMode `json:"commit,omitempty"`

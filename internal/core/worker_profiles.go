@@ -30,12 +30,13 @@ func collapseWhitespace(text string) string {
 var workerProfileName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
 type WorkerProfile struct {
-	Name    string  `json:"name"`
-	Runtime Runtime `json:"runtime,omitempty"`
-	Role    string  `json:"role,omitempty"`
-	Kind    string  `json:"kind,omitempty"`
-	Model   string  `json:"model,omitempty"`
-	Effort  string  `json:"effort,omitempty"`
+	Name        string  `json:"name"`
+	Runtime     Runtime `json:"runtime,omitempty"`
+	Role        string  `json:"role,omitempty"`
+	Kind        string  `json:"kind,omitempty"`
+	Model       string  `json:"model,omitempty"`
+	Effort      string  `json:"effort,omitempty"`
+	NoQuestions bool    `json:"no_questions,omitempty"`
 	// Commit is the default commit option of a writing worker: auto or never.
 	Commit worker.CommitMode `json:"commit,omitempty"`
 	// CommitConvention is free text for a writer that commits (commit: auto);
@@ -57,6 +58,8 @@ type WorkerProfileInput struct {
 	Commit  *worker.CommitMode `json:"commit,omitempty" jsonschema:"Default commit option of a writing worker: auto or never"`
 
 	CommitConvention *string `json:"commit_convention,omitempty" jsonschema:"Free-text commit message convention given to a writing worker that commits, for example Conventional Commits; the ticket key belongs in the task"`
+	NoQuestions      *bool   `json:"no_questions,omitempty" jsonschema:"Default to proceeding on assumptions for new workers; false clears the setting"`
+
 	// ReadPaths replaces the saved list when set; an empty list clears it.
 	ReadPaths *[]string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; replaces the saved list, an empty list clears it. Checked when a worker starts. Codex workers gain nothing: their sandbox already reads every file"`
 
@@ -90,6 +93,9 @@ func (profile WorkerProfile) ignoredFollowUpFields(worker Worker) []string {
 	}
 	if profile.Kind != "" && profile.Kind != worker.Kind {
 		ignored = append(ignored, "kind")
+	}
+	if profile.NoQuestions && !worker.NoQuestions {
+		ignored = append(ignored, "no_questions")
 	}
 	if !profile.modelSettingsApplyTo(worker) {
 		if profile.Model != "" {
@@ -307,6 +313,9 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 	}
 	if input.Effort != nil {
 		profile.Effort = *input.Effort
+	}
+	if input.NoQuestions != nil {
+		profile.NoQuestions = *input.NoQuestions
 	}
 	if input.Commit != nil {
 		profile.Commit = *input.Commit

@@ -83,6 +83,7 @@ func (s *Service) workerDescriptor(w Worker) worker.Descriptor {
 		Runtime:      worker.Runtime(w.Runtime.orDefault()),
 		Role:         worker.Role(w.Role),
 		AskApprovals: w.AskApprovals,
+		NoQuestions:  w.NoQuestions,
 		Repository:   w.Repository,
 		Model:        w.ModelSettings.Model,
 		Effort:       w.ModelSettings.Effort,

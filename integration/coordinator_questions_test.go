@@ -39,12 +39,13 @@ func TestCoordinatorAnswersWorkerQuestionOverCLI(t *testing.T) {
 	if err == nil || !strings.Contains(string(output), "already answered by conversation Release planning") {
 		t.Fatalf("second answer = %q, %v", output, err)
 	}
-	status := cliJSON[core.CoordinatorRequest](owner, "status", first.RequestID)
+	status := cliJSON[core.CoordinatorRequest](owner, "wait", first.RequestID)
+	if status.Status != "completed" || status.Reply != "Received: Markdown" {
+		t.Fatalf("reply after answering = %+v", status)
+	}
 	if got := status.Questions[0]; got.State != "answered" || !slices.Equal(got.Answers["format"], []string{"Markdown"}) {
 		t.Fatalf("question history = %+v", got)
 	}
-	cliJSON[cancelReceipt](owner, "cancel", first.WorkerID)
-	requireDelivery(t, waitForDelivery(owner), first, "canceled")
 }
 
 func TestPrivateMCPWaitReturnsAndAnswersWorkerQuestion(t *testing.T) {
@@ -67,8 +68,24 @@ func TestPrivateMCPWaitReturnsAndAnswersWorkerQuestion(t *testing.T) {
 		"request_id": receipt.RequestID, "question_id": waited.Questions[0].ID,
 		"answers": map[string]string{"format": "Markdown"},
 	})
-	status := mcpJSON[core.CoordinatorRequest](h, session, "request_status", map[string]string{"request_id": receipt.RequestID})
+	status := mcpJSON[core.CoordinatorRequest](h, session, "wait_for_reply", input)
+	if status.Status != "completed" || status.Reply != "Received: Markdown" {
+		t.Fatalf("private reply after answering = %+v", status)
+	}
 	if status.Questions[0].State != "answered" || status.Questions[0].AnsweredBy != "coordinating agent" {
 		t.Fatalf("private answer = %+v", status.Questions[0])
+	}
+}
+
+func TestNoQuestionsAnswersCodexWithoutStoppingTheWait(t *testing.T) {
+	h := newSessionFixture(t)
+	receipt := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", pendingQuestionTask, "--no-questions")
+	result := cliJSON[core.CoordinatorRequest](h, "wait", receipt.RequestID, "--timeout", "8")
+	const reply = "Received: Decide yourself and name the assumption in your reply."
+	if result.Status != "completed" || result.AwaitingAnswer || result.Reply != reply || !result.NoQuestions {
+		t.Fatalf("automatic answer result = %+v", result)
+	}
+	if len(result.Questions) != 1 || result.Questions[0].State != "answered" || result.Questions[0].AnsweredBy != "no-questions" {
+		t.Fatalf("automatic answer history = %+v", result.Questions)
 	}
 }

@@ -144,6 +144,7 @@ request IDs for follow-ups and results.`,
                      use the profile or runtime default.
 
 Launch
+  --no-questions     Have the worker proceed on its own and report assumptions.
   --no-review        Skip the profile's review and correction rounds for this start.
   --ask-approvals    Allow a writing worker to ask the user for approvals.
                      Approvals are disabled by default. OpenCode and Claude
@@ -241,6 +242,8 @@ requests. Use show or start --preview to see the review block.`,
                      one, and an empty string clears it. Must be absolute
                      after the command resolves it; the refusal rules of
                      start --read-path apply when a worker starts.
+  --no-questions     Set the default for new workers using this profile.
+                     Use --no-questions=false to clear it.
   --no-review        Edit only. Remove the entire saved review block.`,
 		examples: []string{
 			"profile save implementer-reviewed --role writing --runtime codex --reviewer-runtime codex --reviewer-effort high --correction-rounds 100",

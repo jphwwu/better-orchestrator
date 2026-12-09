@@ -156,6 +156,7 @@ type Descriptor struct {
 	Runtime      Runtime
 	Role         Role
 	AskApprovals bool
+	NoQuestions  bool
 	// Commit is the writer's commit option: CommitAuto (or empty) or
 	// CommitNever.
 	Commit CommitMode

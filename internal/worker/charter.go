@@ -16,6 +16,10 @@ Your final reply to each request goes back to the coordinating agent. You do not
 		charter += "\n\nApprovals are disabled. If a tool needs approval or a sandbox blocks an operation, report the blocked step in your reply. Continue with the work your sandbox allows."
 	}
 
+	if d.NoQuestions {
+		charter += "\n\nDo not ask questions. Continue using your best judgment and state your assumptions in your reply."
+	}
+
 	if d.Role != Writing {
 		return charter
 	}

@@ -69,7 +69,7 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, SessionInfo, error) {
 			return nil, info(), nil
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "start_worker", Description: "Start a worker in a Git checkout. Prefer one worker per model for ordinary use. Use a named profile for defaults and preview_worker_start to inspect the resolved settings. OpenCode models and efforts, also of reviewers and the verifier, are checked over ACP when the worker starts, so a rejected one fails the start."},
+	mcp.AddTool(server, &mcp.Tool{Name: "start_worker", Description: "Start a worker in a Git checkout. Prefer one worker per model for ordinary use. Use a named profile for defaults and preview_worker_start to inspect the resolved settings. Set no_questions to have the worker proceed on its own and state assumptions, with automatic responses to supported structured questions. OpenCode models and efforts, also of reviewers and the verifier, are checked over ACP when the worker starts, so a rejected one fails the start."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input core.StartInput) (*mcp.CallToolResult, core.Receipt, error) {
 			receipt, err := coordinator.Start(ctx, input)
 			return nil, receipt, err
