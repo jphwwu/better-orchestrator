@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
@@ -84,6 +85,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	flags.StringVar(&input.Role, "role", "", "worker role: read-only (default) or writing")
 	flags.BoolVar(&input.AskApprovals, "ask-approvals", false, "let a writing worker ask for approvals")
 	noQuestionsFlag(flags, &input.NoQuestions)
+	stallAfterFlag(flags, &input.StallAfterSeconds, false)
 	flags.Func("runtime", "worker runtime: codex (default), opencode or claude-code", func(value string) error {
 		input.Runtime = core.Runtime(value)
 		return nil
@@ -211,6 +213,7 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 	flags := flag.NewFlagSet("profile "+command, flag.ContinueOnError)
 	reviewerFlags(flags, &input.Reviewer)
 	noQuestionsFlag(flags, &input.NoQuestions)
+	stallAfterFlag(flags, &input.StallAfterSeconds, true)
 	if command == "edit" {
 		flags.BoolVar(&input.NoReview, "no-review", false, "remove the saved review block")
 	}
@@ -251,6 +254,29 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 		return input.ReadPaths
 	})
 	return flags
+}
+
+// stallAfterFlag reads --stall-after DURATION into whole seconds; 0 turns
+// stalls off. A profile also takes "default", which removes its setting.
+func stallAfterFlag(flags *flag.FlagSet, setting **int, profile bool) {
+	usage := "stall limit: how long the runtime may stay silent before the request is shown as stalled, such as 15m; 0 turns stalls off"
+	if profile {
+		usage += "; default removes the setting"
+	}
+	flags.Func("stall-after", usage, func(value string) error {
+		if profile && value == "default" {
+			cleared := -1
+			*setting = &cleared
+			return nil
+		}
+		duration, err := time.ParseDuration(value)
+		if err != nil || duration < 0 || duration > core.MaxStallLimit || duration%time.Second != 0 {
+			return errors.New("use a whole number of seconds such as 90s or 15m, at most 24h, or 0 to turn stalls off")
+		}
+		seconds := int(duration / time.Second)
+		*setting = &seconds
+		return nil
+	})
 }
 
 func noQuestionsFlag(flags *flag.FlagSet, setting **bool) {

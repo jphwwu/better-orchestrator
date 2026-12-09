@@ -44,6 +44,9 @@ type WorkerProfile struct {
 	CommitConvention string `json:"commit_convention,omitempty"`
 	// ReadPaths are checked when a worker starts with the profile.
 	ReadPaths []string `json:"read_paths,omitempty"`
+	// StallAfterSeconds is the stall limit of the profile's workers; a
+	// profile without it saves no field.
+	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
 }
@@ -62,6 +65,8 @@ type WorkerProfileInput struct {
 
 	// ReadPaths replaces the saved list when set; an empty list clears it.
 	ReadPaths *[]string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; replaces the saved list, an empty list clears it. Checked when a worker starts. Codex workers gain nothing: their sandbox already reads every file"`
+
+	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Stall limit of the profile's workers in seconds: how long the runtime may stay silent before the request is shown as stalled; 0 turns stalls off, -1 removes the setting"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Review defaults for a writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Remove the saved review block (edit only)"`
@@ -320,6 +325,12 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 	if input.Commit != nil {
 		profile.Commit = *input.Commit
 	}
+	if input.StallAfterSeconds != nil {
+		profile.StallAfterSeconds = nil
+		if seconds := *input.StallAfterSeconds; seconds != -1 {
+			profile.StallAfterSeconds = &seconds
+		}
+	}
 	if input.CommitConvention != nil {
 		profile.CommitConvention = collapseWhitespace(*input.CommitConvention)
 	}
@@ -371,6 +382,11 @@ func (profile WorkerProfile) validate() error {
 	}
 	if err := validateCommit(profile.Commit); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
+	}
+	if profile.StallAfterSeconds != nil {
+		if err := ValidateStallSeconds(*profile.StallAfterSeconds); err != nil {
+			return fmt.Errorf("worker profile %q: %w", profile.Name, err)
+		}
 	}
 	if len(profile.CommitConvention) > maxCommitConventionBytes {
 		return fmt.Errorf("worker profile %q: commit_convention is %d bytes; keep it under %d", profile.Name, len(profile.CommitConvention), maxCommitConventionBytes)

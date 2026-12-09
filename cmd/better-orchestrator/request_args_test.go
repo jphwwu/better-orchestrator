@@ -2,27 +2,39 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
 func TestWaitAcceptsRequestReplyAndAny(t *testing.T) {
 	for _, test := range []struct {
-		args      []string
-		requestID string
-		options   waitOptions
+		args       []string
+		requestIDs []string
+		options    waitOptions
 	}{
-		{[]string{"REQ", "--reply"}, "REQ", waitOptions{replyOnly: true}},
-		{[]string{"--any"}, "", waitOptions{anyResult: true}},
+		{[]string{"REQ", "--reply"}, []string{"REQ"}, waitOptions{replyOnly: true}},
+		{[]string{"--any"}, nil, waitOptions{anyResult: true}},
+		{[]string{"R1", "R2"}, []string{"R1", "R2"}, waitOptions{}},
 	} {
 		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
-			requestID, options, err := parseWaitArgs(test.args)
-			if err != nil || requestID != test.requestID || options != test.options {
-				t.Errorf("wait %v parsed as request %q, options %+v, error %v", test.args, requestID, options, err)
+			requestIDs, options, err := parseWaitArgs(test.args)
+			if err != nil || !slices.Equal(requestIDs, test.requestIDs) || options != test.options {
+				t.Errorf("wait %v parsed as requests %q, options %+v, error %v", test.args, requestIDs, options, err)
 			}
 		})
+	}
+}
+
+func TestWaitStallOverridesTheLimitForOneWait(t *testing.T) {
+	for text, want := range map[string]time.Duration{"90s": 90 * time.Second, "0": 0} {
+		requestIDs, options, err := parseWaitArgs([]string{"R1", "R2", "--stall", text})
+		if err != nil || len(requestIDs) != 2 || options.stall == nil || *options.stall != want {
+			t.Errorf("wait R1 R2 --stall %s parsed as %v, %+v, %v", text, requestIDs, options, err)
+		}
 	}
 }
 
@@ -49,7 +61,9 @@ func TestSubmitAcceptsNoReviewFlag(t *testing.T) {
 func TestWaitAndChangesRejectInvalidArgumentsWithOneUsageLine(t *testing.T) {
 	for _, args := range [][]string{
 		{"wait", "--reply", "REQ"},
-		{"wait", "R1", "R2"},
+		{"wait", "R1", "R2", "--reply"},
+		{"wait", "R1", "--stall", "-1s"},
+		{"wait", "--any", "--stall", "5m"},
 		{"wait", "R1", "--any"},
 		{"wait", "R1", "--bogus"},
 		{"wait", "R1", "--timeout", "-1"},

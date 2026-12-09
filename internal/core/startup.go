@@ -40,7 +40,13 @@ func (s *Service) startWorker(run *workerRun, admitted Worker, request *requestR
 		session.Close()
 	}
 	var rollbackErr error
-	if tree := provisioned.Worktree; tree != nil {
+	if adopted := run.adopt; adopted != nil {
+		// The handed-over worktree goes back to the restarted worker.
+		if err := adoptWorktree(adopted.tree, adopted.from); err != nil {
+			rollbackErr = fmt.Errorf("return the worktree to worker %s: %w", adopted.from, err)
+		}
+		provisioned.Worktree = nil
+	} else if tree := provisioned.Worktree; tree != nil {
 		rollbackErr = rollbackNewWorktree(admitted.Repository, tree)
 		provisioned.WorktreeRemoved = rollbackErr == nil
 	} else if provisioned.Role == writing {
@@ -84,7 +90,14 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 		provisioned.DiffBase = diff
 	}
 	if provisioned.Role == writing {
-		tree, err := s.createWorktree(context.WithoutCancel(ctx), checkout, provisioned.ID, run.base)
+		var tree *Worktree
+		var err error
+		if run.adopt != nil {
+			adopted := run.adopt.tree
+			tree, err = &adopted, adoptWorktree(adopted, provisioned.ID)
+		} else {
+			tree, err = s.createWorktree(context.WithoutCancel(ctx), checkout, provisioned.ID, run.base)
+		}
 		if err != nil {
 			return provisioned, nil, worker.OpenInfo{}, err
 		}

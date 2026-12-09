@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -31,6 +32,9 @@ func main() {
 		}
 		if errors.Is(err, local.ErrUpdateBusy) {
 			os.Exit(2)
+		}
+		if errors.Is(err, errStalled) {
+			os.Exit(stalledExitCode)
 		}
 		os.Exit(1)
 	}
@@ -268,11 +272,20 @@ func runReply(ctx context.Context, args []string) error {
 	return printReply(os.Stdout, replyFromStatus(request))
 }
 
+// stalledExitCode ends a wait that returned a stalled request, so a script
+// tells it from a finished one.
+const stalledExitCode = 3
+
+// errStalled marks a wait that printed a stalled request; main exits with
+// stalledExitCode and prints nothing more.
+var errStalled = fmt.Errorf("%w: the request is stalled", errReported)
+
 func runWait(ctx context.Context, args []string) error {
-	requestID, options, err := parseWaitArgs(args)
+	requestIDs, options, err := parseWaitArgs(args)
 	if err != nil {
 		return err
 	}
+	local.OlderServiceNotice = onceToStderr()
 
 	client, err := local.CoordinatorClient()
 	if err != nil {
@@ -301,8 +314,16 @@ func runWait(ctx context.Context, args []string) error {
 
 	timeout := time.Duration(options.timeoutSeconds) * time.Second
 	if !options.replyOnly {
-		return printJSON(local.WaitWithTimeout(ctx, client, requestID, options.includeToolGroups, timeout))
+		result, err := local.WaitForRequests(ctx, client, requestIDs, options.includeToolGroups, options.stall, timeout)
+		if err := printJSON(result, err); err != nil {
+			return err
+		}
+		if result.Stalled != nil && !core.RequestFinished(result.Status) {
+			return errStalled
+		}
+		return nil
 	}
+	requestID := requestIDs[0]
 
 	waitCtx, cancel := context.WithCancel(ctx)
 	if timeout > 0 {
@@ -384,23 +405,56 @@ type waitOptions struct {
 	replyOnly         bool
 	includeToolGroups bool
 	timeoutSeconds    int
+	// stall overrides the stall limit for this wait; nil keeps the workers'.
+	stall *time.Duration
 }
 
-func parseWaitArgs(args []string) (string, waitOptions, error) {
-	requestID, flagArgs := splitRequestArgs(args)
+// stallFlag is the --stall duration of a wait; set only when given.
+type stallFlag struct{ value **time.Duration }
+
+func (f stallFlag) String() string {
+	if f.value == nil || *f.value == nil {
+		return ""
+	}
+	return (**f.value).String()
+}
+
+func (f stallFlag) Set(text string) error {
+	duration, err := time.ParseDuration(text)
+	if err != nil || duration < 0 || duration > core.MaxStallLimit {
+		return local.ErrStallLimit
+	}
+	*f.value = &duration
+	return nil
+}
+
+func parseWaitArgs(args []string) ([]string, waitOptions, error) {
+	var requestIDs []string
+	for len(args) != 0 && !strings.HasPrefix(args[0], "-") {
+		requestIDs, args = append(requestIDs, args[0]), args[1:]
+	}
 	var options waitOptions
 	flags := waitFlags(&options)
-	if err := flags.Parse(flagArgs); err != nil || flags.NArg() != 0 {
-		return "", waitOptions{}, commandUsageError("wait")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+		return nil, waitOptions{}, commandUsageError("wait")
 	}
 
-	if options.anyResult && (requestID != "" || options.replyOnly) || !options.anyResult && requestID == "" ||
-		options.replyOnly && options.includeToolGroups || options.timeoutSeconds < 0 || options.timeoutSeconds > local.MaxWaitTimeoutSeconds ||
+	if options.anyResult && (len(requestIDs) != 0 || options.replyOnly || options.stall != nil) || !options.anyResult && len(requestIDs) == 0 ||
+		options.replyOnly && (options.includeToolGroups || len(requestIDs) != 1 || options.stall != nil) ||
+		options.timeoutSeconds < 0 || options.timeoutSeconds > local.MaxWaitTimeoutSeconds ||
 		options.anyResult && options.timeoutSeconds != 0 {
-		return "", waitOptions{}, commandUsageError("wait")
+		return nil, waitOptions{}, commandUsageError("wait")
 	}
 
-	return requestID, options, nil
+	return requestIDs, options, nil
+}
+
+// onceToStderr prints the first message it gets on stderr and drops the rest.
+func onceToStderr() func(string) {
+	var once sync.Once
+	return func(message string) {
+		once.Do(func() { fmt.Fprintln(os.Stderr, message) })
+	}
 }
 
 func splitRequestArgs(args []string) (string, []string) {
@@ -418,6 +472,7 @@ func waitFlags(options *waitOptions) *flag.FlagSet {
 	flags.BoolVar(&options.replyOnly, "reply", false, "print only the reply for one request")
 	flags.BoolVar(&options.includeToolGroups, "tool-groups", false, "include full tool groups and review history")
 	flags.IntVar(&options.timeoutSeconds, "timeout", 0, "stop waiting after this many seconds")
+	flags.Var(stallFlag{&options.stall}, "stall", "return a request whose runtime stays silent this long; 0 waits without stall returns")
 	return flags
 }
 

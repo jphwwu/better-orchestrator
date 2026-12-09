@@ -35,6 +35,9 @@ type CoordinatorRequest struct {
 	// changes. WIPMessage says why they were not committed when they were not.
 	WIPCommit  string `json:"wip_commit,omitempty"`
 	WIPMessage string `json:"wip_message,omitempty"`
+	// RestartedAs and RestartOf link a restarted request and its successor.
+	RestartedAs *RestartLink `json:"restarted_as,omitempty"`
+	RestartOf   string       `json:"restart_of,omitempty"`
 
 	StepSummary    StepSummary `json:"step_summary"`
 	ToolGroups     []ToolGroup `json:"tool_groups,omitempty"`
@@ -98,6 +101,8 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		CanceledBy:           r.cancelSource(),
 		WIPCommit:            r.WIPCommit,
 		WIPMessage:           r.WIPMessage,
+		RestartedAs:          r.RestartedAs,
+		RestartOf:            r.RestartOf,
 		StepSummary:          r.stepSummary(),
 		Approvals:            r.Approvals,
 		Questions:            slices.Clone(r.Questions),

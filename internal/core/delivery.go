@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 var (
@@ -31,48 +32,42 @@ func (s *Service) WaitAny(ctx context.Context, owner string) ([]Request, error) 
 // WaitCoordinatorStatus returns the next pending question or the request's
 // final status. A question wake leaves final reply delivery untouched.
 func (s *Service) WaitCoordinatorStatus(ctx context.Context, requestID, owner string, private bool) (RequestStatus, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	request, exists := s.requests[requestID]
-	if !exists {
-		return RequestStatus{}, ErrRequestNotFound
+	status, err := s.WaitRequests(ctx, []string{requestID}, owner, private, WaitOptions{})
+	if errors.Is(err, ErrRequestNotFound) {
+		err = ErrRequestNotFound
 	}
-
-	for {
-		if err := s.waitContextError(ctx); err != nil {
-			return RequestStatus{}, err
-		}
-		if request.request.finished() {
-			return s.statusLocked(requestID, !private)
-		}
-
-		run, err := s.workerLocked(request.request.WorkerID)
-		if err == nil && (private || run.worker.OwnerID == "" || run.worker.OwnerID == owner) {
-			if status, found := s.questionWaitStatusLocked(run, request, owner); found {
-				return status, nil
-			}
-		}
-
-		s.waitForDeliveryChangeLocked(ctx)
-	}
+	return status, err
 }
 
 func (s *Service) WaitAnyStatus(ctx context.Context, owner string) ([]RequestStatus, error) {
-	return s.waitAnyStatus(ctx, owner, false)
+	return s.waitAnyStatus(ctx, owner, false, false)
 }
 
 func (s *Service) WaitAnyCoordinatorStatus(ctx context.Context, owner string) ([]RequestStatus, error) {
-	return s.waitAnyStatus(ctx, owner, true)
+	return s.waitAnyStatus(ctx, owner, true, false)
 }
 
-func (s *Service) waitAnyStatus(ctx context.Context, owner string, includeQuestions bool) ([]RequestStatus, error) {
+// WaitAnyEvents is WaitAnyCoordinatorStatus that also returns the
+// conversation's stalled requests, each stall episode once (stall.go).
+func (s *Service) WaitAnyEvents(ctx context.Context, owner string) ([]RequestStatus, error) {
+	return s.waitAnyStatus(ctx, owner, true, true)
+}
+
+func (s *Service) waitAnyStatus(ctx context.Context, owner string, includeQuestions, includeStalls bool) ([]RequestStatus, error) {
 	if owner == "" {
 		return nil, ErrNoConversation
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	seen := make(map[*requestRun]int)
+	if includeStalls {
+		for _, run := range s.workers {
+			if run.worker.OwnerID == owner && run.active != nil {
+				seen[run.active] = run.active.stallReturned[owner]
+			}
+		}
+	}
 	for {
 		if err := s.waitContextError(ctx); err != nil {
 			return nil, err
@@ -97,6 +92,12 @@ func (s *Service) waitAnyStatus(ctx context.Context, owner string, includeQuesti
 				}
 			}
 		}
+		var wake time.Duration
+		if includeStalls {
+			var stalled []RequestStatus
+			stalled, wake = s.stalledWaitAnyLocked(owner, seen)
+			results = append(results, stalled...)
+		}
 		if len(results) != 0 {
 			return results, nil
 		}
@@ -104,7 +105,7 @@ func (s *Service) waitAnyStatus(ctx context.Context, owner string, includeQuesti
 			return nil, ErrNoOwnedWorkers
 		}
 
-		s.waitForDeliveryChangeLocked(ctx)
+		s.waitForDeliveryChangeOrLocked(ctx, wake)
 	}
 }
 
@@ -164,8 +165,9 @@ func (s *Service) pendingDeliveriesLocked(owner string) ([]pendingDelivery, bool
 
 		ownsWorker = ownsWorker || !run.worker.Closed || run.active != nil
 		for _, id := range run.worker.RequestIDs {
-			request := &s.requests[id].request
-			if request.finished() && !request.delivered {
+			queued := s.requests[id]
+			request := &queued.request
+			if request.finished() && !request.delivered && !queued.restartPending() {
 				pending = append(pending, pendingDelivery{&run.worker, request})
 			}
 		}

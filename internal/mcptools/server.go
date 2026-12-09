@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
@@ -20,8 +21,23 @@ type requestInput struct {
 }
 
 type waitInput struct {
-	requestInput
-	TimeoutSeconds int `json:"timeout_seconds,omitempty" jsonschema:"Stop waiting after this many seconds and return the compact status of the still running request with wait_timed_out true. The worker keeps running and a later wait returns its reply. Without it the wait lasts until the request finishes or asks a question."`
+	RequestID         string   `json:"request_id,omitempty" jsonschema:"ID of the request returned by the submission"`
+	RequestIDs        []string `json:"request_ids,omitempty" jsonschema:"Wait for the first of these requests to finish, ask a question or stall, instead of request_id"`
+	IncludeToolGroups bool     `json:"include_tool_groups,omitempty" jsonschema:"Include full tool groups with output and complete review history. By default, return step and review history summaries."`
+	TimeoutSeconds    int      `json:"timeout_seconds,omitempty" jsonschema:"Stop waiting after this many seconds and return the compact status of the still running request with wait_timed_out true. The worker keeps running and a later wait returns its reply. Without it the wait lasts until the request finishes, asks a question or stalls."`
+	StallSeconds      *int     `json:"stall_seconds,omitempty" jsonschema:"Return a request once its runtime was silent this many seconds, instead of the worker's stall limit (10 minutes unless started with another); 0 waits without stall returns"`
+}
+
+// requestIDs returns the requests a wait names.
+func (input waitInput) requestIDs() ([]string, error) {
+	ids := slices.Clone(input.RequestIDs)
+	if input.RequestID != "" {
+		ids = append([]string{input.RequestID}, ids...)
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("name request_id or request_ids")
+	}
+	return ids, nil
 }
 
 // Coordinator is the coordinating agent's access to a service: the shared
@@ -36,6 +52,8 @@ type Coordinator interface {
 	InspectRequestChanges(context.Context, string, bool) (core.RequestChanges, error)
 	StartIndependentReview(context.Context, core.ReviewRequestInput) (core.Receipt, error)
 	Wait(context.Context, string, bool) (core.CoordinatorRequest, error)
+	WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration) (core.CoordinatorRequest, error)
+	Restart(context.Context, core.RestartInput) (core.RestartResult, error)
 	CloseOwnedWorker(context.Context, string) (core.CloseResult, error)
 	Cancel(context.Context, string, core.CancelOptions) (core.CancelResult, error)
 	AnswerCoordinatorQuestion(context.Context, core.AnswerQuestionInput) error
@@ -146,13 +164,31 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			receipt, err := coordinator.StartIndependentReview(ctx, input)
 			return nil, receipt, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request to finish or ask a question. An awaiting_answer result includes each new pending question once. Use answer_question or ask the user to open the TUI for a secret question, then wait again. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history. Set timeout_seconds to stop waiting early: the call then returns the request's compact status with wait_timed_out true, not an error, while the worker keeps running; wait again later for the reply."},
+	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request, or the first of request_ids, to finish, ask a question or stall. An awaiting_answer result includes each new pending question once. Use answer_question or ask the user to open the TUI for a secret question, then wait again. A request whose runtime stays silent longer than its stall limit returns once per stall with status working and a stalled object; the worker keeps running: wait again, cancel_worker, send a follow-up or restart_request with another model. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history. Set timeout_seconds to stop waiting early: the call then returns the request's compact status with wait_timed_out true, not an error, while the worker keeps running; wait again later for the reply."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input waitInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
 			if input.TimeoutSeconds < 0 || input.TimeoutSeconds > local.MaxWaitTimeoutSeconds {
 				return nil, core.CoordinatorRequest{}, errors.New("timeout_seconds must be between 0 and 86400")
 			}
-			request, err := local.WaitWithTimeout(ctx, coordinator, input.RequestID, input.IncludeToolGroups, time.Duration(input.TimeoutSeconds)*time.Second)
+			ids, err := input.requestIDs()
+			if err != nil {
+				return nil, core.CoordinatorRequest{}, err
+			}
+			var stall *time.Duration
+			if input.StallSeconds != nil {
+				if err := core.ValidateStallSeconds(*input.StallSeconds); err != nil {
+					return nil, core.CoordinatorRequest{}, err
+				}
+				limit := time.Duration(*input.StallSeconds) * time.Second
+				stall = &limit
+			}
+			request, err := local.WaitForRequests(ctx, coordinator, ids, input.IncludeToolGroups, stall, time.Duration(input.TimeoutSeconds)*time.Second)
 			return nil, request, err
+		})
+
+	mcp.AddTool(server, &mcp.Tool{Name: "restart_request", Description: "Restart a working or stalled request of your own worker with another model: cancel it, save the writer's partial changes as a WIP commit (as cancel_worker does), and hand its worktree and branch to a new worker that runs the original task with a note to continue the partial work, not redo it. The new worker keeps the runtime unless runtime is given, and copies role, read paths, base, commit option, review settings, no_questions and the stall limit; effort without model keeps the model. The old worker is closed into the archive; its request ends canceled with restarted_as naming the new worker and request, which carries restart_of. A model or effort the runtime refuses is refused before the cancel. A finished or failed request is refused: send a follow-up instead. The service never restarts on its own."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input core.RestartInput) (*mcp.CallToolResult, core.RestartResult, error) {
+			result, err := coordinator.Restart(ctx, input)
+			return nil, result, err
 		})
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -235,6 +271,18 @@ func (p InProcess) Status(_ context.Context, requestID string, includeToolGroups
 func (p InProcess) Wait(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
 	status, err := p.Service.WaitCoordinatorStatus(ctx, requestID, "", true)
 	return status.CoordinatorResult(includeToolGroups), err
+}
+
+// WaitFirst returns stalls: a private session's MCP process is always this
+// build.
+func (p InProcess) WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration) (core.CoordinatorRequest, error) {
+	status, err := p.Service.WaitRequests(ctx, requestIDs, "", true, core.WaitOptions{Stalls: true, Stall: stall})
+	return status.CoordinatorResult(includeToolGroups), err
+}
+
+// Restart needs no owner, as Cancel.
+func (p InProcess) Restart(ctx context.Context, input core.RestartInput) (core.RestartResult, error) {
+	return p.Service.RestartSessionRequest(ctx, input)
 }
 
 func (p InProcess) AnswerCoordinatorQuestion(_ context.Context, input core.AnswerQuestionInput) error {

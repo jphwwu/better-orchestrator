@@ -28,6 +28,8 @@ type WorkerStartOptions struct {
 	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) or never; the preview shows the resolved value"`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write; overrides a profile's read paths, an empty list starts without them. The preview shows them resolved, or names the path and the rule that refuses it. Codex workers gain nothing: their sandbox already reads every file"`
 
+	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
+
 	// commitConvention is the profile's, resolved by withProfile; it is not a
 	// start option.
 	commitConvention string
@@ -58,6 +60,9 @@ type WorkerStartPreview struct {
 	// ReadPaths are the resolved directories outside the repository the
 	// worker may read.
 	ReadPaths []string `json:"read_paths,omitempty"`
+	// StallAfterSeconds is the worker's own stall limit; without it the
+	// service's applies.
+	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
 	codex.ModelSettings
 	// ModelCheck is "at start" for an OpenCode worker with a model or effort:
 	// the preview opens no runtime, so OpenCode checks them when the worker
@@ -103,7 +108,7 @@ func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
 		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
-		ReadPaths: input.ReadPaths,
+		ReadPaths: input.ReadPaths, StallAfterSeconds: input.StallAfterSeconds,
 	}
 }
 
@@ -178,6 +183,10 @@ func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStart
 	if options.ReadPaths == nil {
 		options.ReadPaths = profile.ReadPaths
 	}
+	if options.StallAfterSeconds == nil && profile.StallAfterSeconds != nil {
+		seconds := *profile.StallAfterSeconds
+		options.StallAfterSeconds = &seconds
+	}
 	if options.NoQuestions == nil && profile.NoQuestions {
 		options.NoQuestions = &profile.NoQuestions
 	}
@@ -233,6 +242,11 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 	if err := options.Reviewer.validate(role); err != nil {
 		return WorkerStartPreview{}, err
 	}
+	if options.StallAfterSeconds != nil {
+		if err := ValidateStallSeconds(*options.StallAfterSeconds); err != nil {
+			return WorkerStartPreview{}, err
+		}
+	}
 
 	runtime := options.Runtime.orDefault()
 	settings, err := startModelSettings(runtime, options.Model, options.Effort)
@@ -244,6 +258,8 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 		Reviewer: options.Reviewer, Profile: options.Profile, Runtime: runtime, Role: role, Kind: workerLabel(options.Kind), ModelSettings: settings,
 		AskApprovals: role == writing && options.AskApprovals,
 		NoQuestions:  options.NoQuestions != nil && *options.NoQuestions,
+
+		StallAfterSeconds: options.StallAfterSeconds,
 	}
 	if role == writing {
 		preview.Commit = options.Commit

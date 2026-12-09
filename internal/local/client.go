@@ -123,6 +123,25 @@ func (c *Client) Cancel(ctx context.Context, workerID string, options core.Cance
 	return call[core.CancelResult](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/cancel", bytes.NewReader(body))
 }
 
+// Restart restarts a running request with another model. An older service
+// without the route is told apart from a missing request by its bare 404.
+func (c *Client) Restart(ctx context.Context, input core.RestartInput) (core.RestartResult, error) {
+	id := input.RequestID
+	input.RequestID = ""
+	body, err := json.Marshal(input)
+	if err != nil {
+		return core.RestartResult{}, err
+	}
+
+	result, err := call[core.RestartResult](ctx, c, http.MethodPost, "/requests/"+url.PathEscape(id)+"/restart", bytes.NewReader(body))
+	var response httpResponseError
+	if errors.As(err, &response) && response.message == "" &&
+		(response.status == http.StatusNotFound || response.status == http.StatusMethodNotAllowed) {
+		return core.RestartResult{}, errors.New(updateSharedServiceHint)
+	}
+	return result, err
+}
+
 func (c *Client) ClaimWorker(ctx context.Context, id string) (core.WorkerIdentity, error) {
 	return call[core.WorkerIdentity](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(id)+"/claim", nil)
 }
@@ -211,7 +230,8 @@ func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool) ([]core.Co
 		return nil, err
 	}
 
-	raw, err := call[[]json.RawMessage](ctx, c, http.MethodPost, "/deliveries/wait"+waitEventsQuery(includeToolGroups), nil)
+	// An older service ignores stall_events and returns no stalls.
+	raw, err := call[[]json.RawMessage](ctx, c, http.MethodPost, "/deliveries/wait"+waitEventsQuery(includeToolGroups)+"&stall_events=true", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +346,7 @@ func call[Response any](ctx context.Context, c *Client, method, path string, bod
 	switch {
 	case lost.notSent:
 		return result, err
-	case !lost.unreachable && strings.HasPrefix(path, "/wait/"):
+	case !lost.unreachable && (strings.HasPrefix(path, "/wait/") || strings.HasPrefix(path, "/waits?")):
 		// The service stopped under a running wait. Starting it now would not
 		// give this wait its result, so the agent waits again.
 		return result, errors.New("service restarted; call wait_for_reply again")
@@ -393,8 +413,7 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 		if err := decoder.Decode(&problem); err != nil {
 			return result, httpResponseError{status: response.StatusCode}
 		}
-		if c.actor == coordinator && response.StatusCode == http.StatusBadRequest &&
-			strings.Contains(problem.Error, `json: unknown field "no_questions"`) {
+		if c.actor == coordinator && response.StatusCode == http.StatusBadRequest && newerFieldRefused(problem.Error) {
 			return result, errors.New(updateSharedServiceHint)
 		}
 
@@ -404,4 +423,18 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 		return result, err
 	}
 	return result, nil
+}
+
+// newerFields are request fields an older shared service refuses as unknown.
+var newerFields = []string{"no_questions", "stall_after_seconds"}
+
+// newerFieldRefused reports a refusal of a field this build knows and an
+// older service does not.
+func newerFieldRefused(message string) bool {
+	for _, field := range newerFields {
+		if strings.Contains(message, `json: unknown field "`+field+`"`) {
+			return true
+		}
+	}
+	return false
 }

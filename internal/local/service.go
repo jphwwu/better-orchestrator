@@ -73,6 +73,26 @@ func silenceThreshold() time.Duration {
 	return threshold
 }
 
+// stallLimitEnv sets how long a working request's runtime can send nothing
+// before the request is stalled, as a duration such as 15m, for workers
+// started without their own limit. Zero turns stalls off.
+const stallLimitEnv = "BETTER_ORCHESTRATOR_STALL_LIMIT"
+
+func stallLimit() time.Duration {
+	value := os.Getenv(stallLimitEnv)
+	if value == "" {
+		return core.DefaultStallLimit
+	}
+
+	limit, err := time.ParseDuration(value)
+	if err != nil || limit < 0 || limit > core.MaxStallLimit {
+		log.Printf("Ignoring %s=%q: use a duration such as 15m, at most 24h, or 0 to turn stalls off", stallLimitEnv, value)
+		return core.DefaultStallLimit
+	}
+
+	return limit
+}
+
 type role string
 
 const (
@@ -183,6 +203,7 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 	service.SetTrustedCommandsFile(filepath.Join(stateRoot, "trusted-commands.json"))
 	service.SetWorkerProfilesDirectory(stateRoot)
 	service.SetSilenceThreshold(silenceThreshold())
+	service.SetStallLimit(stallLimit())
 	if os.Getenv(signInCheckOffEnv) == "" {
 		service.SetSignInCheck(signin.NewChecker().Check)
 	}
@@ -350,6 +371,36 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			writeJSON(w, http.StatusOK, result)
 		}
 	})
+	mux.HandleFunc("POST /requests/{requestID}/restart", func(w http.ResponseWriter, r *http.Request) {
+		// As for cancel: the user may restart any worker's request, a
+		// coordinating agent only its own.
+		var input core.RestartInput
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		input.RequestID = r.PathValue("requestID")
+
+		var result core.RestartResult
+		var err error
+		if actor == user {
+			result, err = service.RestartRequest(r.Context(), input)
+		} else {
+			result, err = service.RestartOwnedRequest(r.Context(), input, requestWorkerOwner(r))
+		}
+		switch {
+		case errors.Is(err, core.ErrRequestNotFound):
+			writeError(w, http.StatusNotFound, err)
+		case errors.Is(err, core.ErrRestartRefused):
+			writeError(w, http.StatusConflict, err)
+		case err != nil:
+			writeError(w, http.StatusInternalServerError, err)
+		default:
+			writeJSON(w, http.StatusOK, result)
+		}
+	})
 	mux.HandleFunc("POST /findings/dismiss", func(w http.ResponseWriter, r *http.Request) {
 		dismissFinding(w, r, service, actor)
 	})
@@ -431,10 +482,37 @@ func serverFor(service *core.Service, actor role) *http.Server {
 
 		writeRequest(w, result.CoordinatorResult(includeToolGroups(r)), err)
 	})
+	mux.HandleFunc("GET /waits", func(w http.ResponseWriter, r *http.Request) {
+		options := core.WaitOptions{Stalls: true}
+		if value := r.URL.Query().Get("stall"); value != "" {
+			stall, err := time.ParseDuration(value)
+			if err != nil || stall < 0 || stall > core.MaxStallLimit {
+				writeError(w, http.StatusBadRequest, errors.New("stall must be a duration between 0 and 24h"))
+				return
+			}
+			options.Stall = &stall
+		}
+		var ids []string
+		for id := range strings.SplitSeq(r.URL.Query().Get("ids"), ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			writeError(w, http.StatusBadRequest, errors.New("name at least one request ID in ids"))
+			return
+		}
+
+		result, err := service.WaitRequests(r.Context(), ids, requestWorkerOwner(r).OwnerID, false, options)
+		writeRequest(w, result.CoordinatorResult(includeToolGroups(r)), err)
+	})
 	if actor == coordinator {
 		mux.HandleFunc("POST /deliveries/wait", func(w http.ResponseWriter, r *http.Request) {
 			wait := service.WaitAnyStatus
-			if r.URL.Query().Get("question_events") == "true" {
+			switch {
+			case r.URL.Query().Get("stall_events") == "true":
+				wait = service.WaitAnyEvents
+			case r.URL.Query().Get("question_events") == "true":
 				wait = service.WaitAnyCoordinatorStatus
 			}
 			statuses, err := wait(r.Context(), r.Header.Get(workerOwnerHeader))
