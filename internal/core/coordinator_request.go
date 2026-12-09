@@ -124,6 +124,10 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 }
 
 func (r Request) reviewOutcome() string {
+	if !r.finished() && r.Reviewer.requested() {
+		return ""
+	}
+
 	if r.CorrectionRootID != "" || (r.Review != nil && r.Review.WriterRequestID != "" && r.Review.WriterRequestID != r.RequestID) {
 		return ""
 	}
@@ -147,13 +151,13 @@ func (r Request) reviewOutcome() string {
 		return "no review"
 	}
 
-	switch r.Review.Status {
-	case reviewClean, cleanAfterVerification:
+	switch {
+	case r.Review.Status == reviewClean, r.Review.Status == cleanAfterVerification:
 		return "clean"
-	case reviewFindings:
-		return "findings, no correction requested"
-	case reviewIncomplete:
+	case r.Review.Status == reviewIncomplete, r.Review.Status == reviewFindings && r.Review.allFindingsRefuted():
 		return "stopped: incomplete review"
+	case r.Review.Status == reviewFindings:
+		return "findings, no correction requested"
 	default:
 		return ""
 	}

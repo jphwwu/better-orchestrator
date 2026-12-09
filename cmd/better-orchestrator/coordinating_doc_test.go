@@ -37,6 +37,21 @@ func TestCoordinatingDocumentExplainsReviewOutcomeAndCommonOptions(t *testing.T)
 	}
 }
 
+func TestReviewOutcomeDocumentationIncludesSingularAndIncompleteReview(t *testing.T) {
+	for _, path := range []string{"../../docs/coordinating-agent.md", "../../docs/reference.md"} {
+		doc, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, required := range []string{"corrected in 1 round", "stopped: incomplete review"} {
+			if !strings.Contains(string(doc), required) {
+				t.Errorf("%s lacks %q", path, required)
+			}
+		}
+	}
+}
+
 func checkDocumentedCommands(t *testing.T, table string, requireAll bool) {
 	t.Helper()
 	documented := map[string]bool{}

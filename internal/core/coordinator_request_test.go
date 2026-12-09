@@ -10,14 +10,32 @@ import (
 )
 
 func TestCoordinatorResultReviewOutcome(t *testing.T) {
+	requestedReviewer := ReviewerOptions{Runtime: RuntimeCodex}
+	refutedFinding := ReviewFinding{Verification: "refuted"}
+	incompletePanel := &Review{
+		Status:   "findings",
+		Findings: []ReviewFinding{refutedFinding},
+		Reviewers: []ReviewerResult{
+			{Status: "findings", Findings: []ReviewFinding{refutedFinding}},
+			{Status: "incomplete", Reason: "Missing test fixture."},
+		},
+		Verification: &FindingVerification{Status: "completed"},
+	}
+
 	tests := []struct {
 		name       string
+		status     string
+		reviewer   ReviewerOptions
 		review     *Review
 		correction *CorrectionLoop
 		rootID     string
 		want       string
 	}{
 		{name: "without review", want: "no review"},
+		{name: "queued writer awaiting review", status: "queued", reviewer: requestedReviewer},
+		{name: "working writer awaiting review", status: "working", reviewer: requestedReviewer},
+		{name: "failed writer before review", status: "failed", reviewer: requestedReviewer, want: "no review"},
+		{name: "canceled writer before review", status: "canceled", reviewer: requestedReviewer, want: "no review"},
 		{name: "first review clean", review: &Review{Status: "clean"}, want: "clean"},
 		{name: "loop clean at round zero", review: &Review{Status: "clean"},
 			correction: &CorrectionLoop{StopReason: "clean"}, want: "clean"},
@@ -35,8 +53,15 @@ func TestCoordinatorResultReviewOutcome(t *testing.T) {
 		{name: "limit reached", review: &Review{Status: "findings"},
 			correction: &CorrectionLoop{Round: 2, StopReason: "round limit reached"}, want: "stopped: round limit reached"},
 		{name: "incomplete standalone review", review: &Review{Status: "incomplete"}, want: "stopped: incomplete review"},
+		{name: "incomplete panel with every finding refuted", review: incompletePanel, want: "stopped: incomplete review"},
+		{name: "incomplete panel with every finding refuted stops corrections", review: incompletePanel,
+			correction: &CorrectionLoop{StopReason: "incomplete review"}, want: "stopped: incomplete review"},
 		{name: "canceled before review started", correction: &CorrectionLoop{StopReason: "canceled"}, want: "stopped: canceled"},
 		{name: "pending review", review: &Review{Status: "pending"}},
+		{name: "pending verification", status: "completed", review: &Review{
+			Status: "pending", Reviewers: []ReviewerResult{{Status: "findings"}},
+			Verification: &FindingVerification{Status: "pending"},
+		}},
 		{name: "correction in progress", review: &Review{Status: "findings"}, correction: &CorrectionLoop{Round: 1}},
 		{name: "reviewer", review: &Review{WriterRequestID: "original", Status: "clean"}},
 		{name: "correction request", rootID: "original", correction: &CorrectionLoop{Round: 1, StopReason: "clean"}},
@@ -45,7 +70,7 @@ func TestCoordinatorResultReviewOutcome(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			status := RequestStatus{Request: Request{
-				Receipt: Receipt{RequestID: "requested"}, Review: tt.review,
+				Receipt: Receipt{RequestID: "requested"}, Status: tt.status, Reviewer: tt.reviewer, Review: tt.review,
 				Correction: tt.correction, CorrectionRootID: tt.rootID,
 			}}
 
