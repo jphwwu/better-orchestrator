@@ -230,8 +230,15 @@ func TestServiceStartedBeforeTheBinaryChangedRunsAnOlderBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if check := f.check(Run(context.Background(), f.env), "service"); check.Status != Fail || !strings.Contains(check.Summary, "older build") {
+	check := f.check(Run(context.Background(), f.env), "service")
+	if check.Status != Fail || !strings.Contains(check.Summary, "older build") {
 		t.Errorf("service = %+v, want an older build", check)
+	}
+	if !strings.Contains(check.Summary, "doctor runs ") {
+		t.Errorf("summary = %q, want the binary doctor runs named next to the service's", check.Summary)
+	}
+	if !strings.Contains(check.Summary, "running MCP processes recover on their next call without restarting their session") {
+		t.Errorf("summary = %q, want the advice that running MCP processes recover", check.Summary)
 	}
 
 	f.process.Started = time.Now().Add(time.Hour)

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -22,7 +23,16 @@ type Client struct {
 	actor role
 
 	workerOwner core.WorkerOwner
+
+	// restartable lets a call that finds the shared service gone start it
+	// again; see RestartServiceOnLoss.
+	restartable bool
 }
+
+// RestartServiceOnLoss makes the client's calls survive a restart of the
+// shared service: a call that finds the service unreachable starts it from
+// this binary and tries once more.
+func (c *Client) RestartServiceOnLoss() { c.restartable = true }
 
 func CoordinatorClient() (*Client, error) {
 	client, err := newClient(coordinator)
@@ -60,13 +70,13 @@ func clientForDirectory(dir string, actor role) *Client {
 				if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
 					return nil, fmt.Errorf("%w: %w", errUnreachable, err)
 				}
-				return nil, err
+				return nil, fmt.Errorf("%w: %w", errNotSent, err)
 			}
 			if err := checkPrivate(path, os.ModeSocket, 0600); err != nil {
 				if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
 					return nil, fmt.Errorf("%w: %w", errUnreachable, err)
 				}
-				return nil, err
+				return nil, fmt.Errorf("%w: %w", errNotSent, err)
 			}
 			dialer := net.Dialer{Timeout: 2 * time.Second}
 			conn, err := dialer.DialContext(ctx, "unix", path)
@@ -225,7 +235,84 @@ func requestDetailsQuery(includeToolGroups bool) string {
 	return ""
 }
 
+// transportError is a failed exchange with the service socket, as opposed to
+// an HTTP error answer of a live service. The call never reached the service
+// when unreachable is set.
+type transportError struct {
+	cause       error
+	unreachable bool
+	// notSent marks a refused dial that is no sign of a stopped service, such
+	// as a state directory with unsafe permissions.
+	notSent bool
+}
+
+// errNotSent marks a connection the client refused to open for a reason
+// other than a missing service.
+var errNotSent = errors.New("the orchestrator socket cannot be used")
+
+func (e *transportError) Error() string {
+	switch {
+	case e.unreachable:
+		return fmt.Sprintf("connect to orchestrator (start it with 'better-orchestrator serve'): %v", e.cause)
+	case e.notSent:
+		return fmt.Sprintf("connect to orchestrator: %v", e.cause)
+	}
+
+	return fmt.Sprintf("the orchestrator closed the connection during the call (the service may be stopping): %v", e.cause)
+}
+
+func (e *transportError) Unwrap() error { return e.cause }
+
+// call sends one request. A restartable client that finds the service gone
+// starts it and sends the request once more, but only when that cannot run
+// it twice: the service never received it (unreachable), or it only reads
+// (GET). A call a service may have executed before it vanished is not
+// repeated, and a wait cut off by the loss tells the agent to wait again.
 func call[Response any](ctx context.Context, c *Client, method, path string, body io.Reader) (Response, error) {
+	var payload []byte
+	if body != nil {
+		var err error
+		if payload, err = io.ReadAll(body); err != nil {
+			var none Response
+			return none, err
+		}
+	}
+	send := func() (Response, error) {
+		var reader io.Reader
+		if payload != nil {
+			reader = bytes.NewReader(payload)
+		}
+		return callOnce[Response](ctx, c, method, path, reader)
+	}
+
+	result, err := send()
+	var lost *transportError
+	if err == nil || !c.restartable || ctx.Err() != nil || !errors.As(err, &lost) {
+		return result, err
+	}
+
+	switch {
+	case lost.notSent:
+		return result, err
+	case !lost.unreachable && strings.HasPrefix(path, "/wait/"):
+		// The service stopped under a running wait. Starting it now would not
+		// give this wait its result, so the agent waits again.
+		return result, errors.New("service restarted; call wait_for_reply again")
+	case !lost.unreachable && method != http.MethodGet:
+		// The service may have run the call before it stopped. Bring it back
+		// for the check the message asks for, but do not send the call again.
+		_ = c.EnsureSharedService(ctx)
+		return result, errors.New("the service stopped during this call and may or may not have run it; check list_workers before sending it again")
+	}
+
+	if startErr := c.EnsureSharedService(ctx); startErr != nil {
+		return result, startErr
+	}
+
+	return send()
+}
+
+func callOnce[Response any](ctx context.Context, c *Client, method, path string, body io.Reader) (Response, error) {
 	var result Response
 	request, err := http.NewRequestWithContext(ctx, method, "http://orchestrator"+path, body)
 	if err != nil {
@@ -246,7 +333,11 @@ func call[Response any](ctx context.Context, c *Client, method, path string, bod
 		if c.actor == coordinator && errors.Is(err, errUnreachable) && errors.Is(err, os.ErrPermission) {
 			return result, fmt.Errorf("Better Orchestrator is not reachable from here. A worker's final reply goes back to the coordinating agent. %w", err)
 		}
-		return result, fmt.Errorf("connect to orchestrator (start it with 'better-orchestrator serve'): %w", err)
+		if ctx.Err() != nil {
+			return result, fmt.Errorf("connect to orchestrator (start it with 'better-orchestrator serve'): %w", err)
+		}
+		unreachable := errors.Is(err, errUnreachable)
+		return result, &transportError{cause: err, unreachable: unreachable, notSent: !unreachable && errors.Is(err, errNotSent)}
 	}
 	defer response.Body.Close()
 
