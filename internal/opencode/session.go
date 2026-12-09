@@ -155,6 +155,9 @@ func Open(ctx, startup context.Context, policy WorkerPolicy, model, effort strin
 		session.shellScope = shellScope(policy, launch.process.Environ(), launch.directory, launch.hostDirs.Temp.Path(), launch.hostDirs.Cache.Path())
 	} else if len(policy.DependencyCaches) != 0 {
 		session.readOnlyScope = shellScope(policy, launch.process.Environ(), launch.directory)
+		if session.readOnlyScope != nil {
+			session.readOnlyScope.StateDirectories = policy.StateDirectories
+		}
 	}
 	return session, nil
 }

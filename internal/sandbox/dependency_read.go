@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // dependencyCacheCommand is the one rule for the commands that look into
@@ -113,7 +114,7 @@ func RunDependencyCacheCommand(ctx context.Context, command, cwd string, scope S
 	if err != nil {
 		return CommandRun{}, err
 	}
-	paths := hostPaths{home: home, worktree: scope.Checkout, dir: dir, readOnly: true}
+	paths := hostPaths{home: home, worktree: scope.Checkout, dir: dir, readOnly: true, state: scope.StateDirectories}
 	if jdk != "" {
 		paths.read = []string{jdk}
 	}
@@ -123,11 +124,23 @@ func RunDependencyCacheCommand(ctx context.Context, command, cwd string, scope S
 		}
 	}
 
-	host := HostCommand{Command: command, Worktree: scope.Checkout, argv: append([]string{executable}, args...)}
+	host := HostCommand{
+		Command: command, Worktree: scope.Checkout, argv: append([]string{executable}, args...),
+		Timeout: dependencyReadTimeout, OutputLimit: dependencyReadOutputLimit, killAtLimit: true,
+	}
 	return runInHostProfile(ctx, host, paths, func(paths hostPaths, tag string) (string, error) {
 		return readOnlyHostProfile(paths, executable, tag), nil
 	})
 }
+
+// dependencyReadTimeout and dependencyReadOutputLimit bound a read-only
+// worker's command. A listing, a member or a class takes seconds and fits in
+// the output; unzip -p on a crafted archive could otherwise unpack without
+// end, so the run ends at the output limit.
+const (
+	dependencyReadTimeout     = 60 * time.Second
+	dependencyReadOutputLimit = HostOutputLimit
+)
 
 // javapOfJDK returns the JDK a javap program belongs to and its javap
 // launcher. A javap that is a version manager's shim or the macOS stub in

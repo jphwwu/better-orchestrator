@@ -47,6 +47,9 @@ type HostCommand struct {
 	// ReadPaths are the worker's read paths, directories outside the
 	// worktree that are readable but not writable.
 	ReadPaths []string
+	// StateDirectories are the service's state directories, which no
+	// dependency cache may lead into (DependencyCaches).
+	StateDirectories []string
 
 	// Timeout and OutputLimit replace HostTimeout and HostOutputLimit if
 	// they are positive. The limit counts stdout and stderr together.
@@ -60,6 +63,9 @@ type HostCommand struct {
 	// argv, if set, is run directly instead of Command through zsh
 	// (RunDependencyCacheCommand).
 	argv []string
+	// killAtLimit ends the command once its output reaches the limit, so
+	// an endless output (an archive that unpacks without end) stops there.
+	killAtLimit bool
 }
 
 // CommandRun is the outcome of RunCommand.
@@ -200,7 +206,7 @@ func runSandboxed(ctx context.Context, command HostCommand, paths hostPaths, pro
 	if limit <= 0 {
 		limit = HostOutputLimit
 	}
-	budget := &outputBudget{left: limit, limit: limit}
+	budget := &outputBudget{left: limit, limit: limit, full: make(chan struct{})}
 	var stdout, stderr strings.Builder
 	outputs, err := attachOutput(process,
 		budget.writer(&stdout, command.Stdout), budget.writer(&stderr, command.Stderr))
@@ -234,6 +240,9 @@ func runSandboxed(ctx context.Context, command HostCommand, paths hostPaths, pro
 		run.TimedOut = true
 		_ = syscall.Kill(-group, syscall.SIGKILL)
 		err = <-exited
+	case <-budget.fullIf(command.killAtLimit):
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		err = <-exited
 	}
 
 	// Nothing of the command outlives it: its group, and processes that
@@ -263,6 +272,17 @@ type outputBudget struct {
 	mu          sync.Mutex
 	left, limit int
 	truncated   bool
+	// full is closed when the output reaches the limit.
+	full chan struct{}
+}
+
+// fullIf returns the channel closed at the limit, or nil, which never
+// delivers, when the command keeps running past it.
+func (b *outputBudget) fullIf(kill bool) <-chan struct{} {
+	if !kill {
+		return nil
+	}
+	return b.full
 }
 
 func (b *outputBudget) writer(kept *strings.Builder, live io.Writer) io.Writer {
@@ -274,6 +294,7 @@ func (b *outputBudget) writer(kept *strings.Builder, live io.Writer) io.Writer {
 		b.left -= len(part)
 		if len(part) < len(data) && !b.truncated {
 			b.truncated = true
+			close(b.full)
 			part = append(part[:len(part):len(part)],
 				fmt.Sprintf("\n[Better Orchestrator truncated the output at %d bytes.]\n", b.limit)...)
 		}

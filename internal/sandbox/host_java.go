@@ -40,13 +40,10 @@ func javaReadPaths(paths hostPaths) (subpaths, literals []string) {
 	if home := javaHome(paths); home != "" {
 		subpaths = append(subpaths, home)
 	}
-	if repository, err := filepath.EvalSymlinks(mavenRepository(paths.home)); err == nil && expressibleToolchainDir(repository, paths) {
-		subpaths = append(subpaths, repository)
-	}
-	// Gradle's caches, which a worker reads like the Maven repository
-	// (DependencyCaches): a read of a worker that runs here, such as unzip
-	// -l on an archive there, finds them too.
-	for _, cache := range dependencyCaches(paths.home, nil) {
+	// The Maven repository and Gradle's caches (DependencyCaches), left out
+	// when one leads into a secret store, the home directory or a state
+	// directory of the service.
+	for _, cache := range dependencyCaches(paths.home, paths.state) {
 		if !slices.Contains(subpaths, cache) && expressibleToolchainDir(cache, paths) {
 			subpaths = append(subpaths, cache)
 		}

@@ -80,6 +80,9 @@ type Scope struct {
 	// read (DependencyCaches). unzip -l, unzip -p and javap on files there
 	// run without asking; everything else in them still does.
 	DependencyCaches []string
+	// StateDirectories are the service's state directories; a read-only
+	// worker's host sandbox reads no dependency cache that leads into one.
+	StateDirectories []string
 }
 
 // Classify decides whether command, run in cwd by a writing worker, needs an

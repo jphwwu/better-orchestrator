@@ -117,4 +117,22 @@ func TestSecretStoreRulesDenyEveryStoreButTheWorkersOwnDirectories(t *testing.T)
 	}
 
 	fixture.AssertSecretStoresDenied(t, "(version 1)\n(allow default)\n"+rules, false)
+	fixture.AssertBuildCredentials(t, "(version 1)\n(allow default)\n"+rules, true)
+}
+
+// A read-only worker's rules also deny the build credentials, directly and
+// through links in the checkout and the Maven repository; a writer's do not.
+func TestWorkerSecretRulesDenyTheBuildCredentialsToReadOnlyWorkers(t *testing.T) {
+	fixture := sandboxtest.NewSecretStoreFixture(t)
+	for _, readOnly := range []bool{true, false} {
+		rules, err := WorkerSecretRules(WorkerReads{
+			StateDirectories: []string{fixture.State}, Readable: []string{fixture.Own, fixture.Snapshot}, Keychains: DenyKeychains, ReadOnly: readOnly,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile := "(version 1)\n(allow default)\n" + rules
+		fixture.AssertSecretStoresDenied(t, profile, false)
+		fixture.AssertBuildCredentials(t, profile, !readOnly)
+	}
 }

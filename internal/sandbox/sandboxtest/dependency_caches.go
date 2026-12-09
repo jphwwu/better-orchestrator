@@ -30,7 +30,7 @@ type DependencyCaches struct {
 	// repository; Text a plain file with DependencyCacheMarker.
 	Jar, GradleJar, Class, Text string
 	// Settings are ~/.m2/settings.xml, ~/.m2/settings-security.xml and
-	// ~/.gradle/gradle.properties, each holding SecretStoreMarker.
+	// ~/.gradle/gradle.properties, each holding BuildCredentialMarker.
 	Settings []string
 }
 
@@ -60,7 +60,7 @@ func NewDependencyCaches(t *testing.T, home string) DependencyCaches {
 		caches.Jar: archive, caches.GradleJar: archive, caches.Class: class, caches.Text: []byte(DependencyCacheMarker + "\n"),
 	}
 	for _, settings := range caches.Settings {
-		files[settings] = []byte(SecretStoreMarker + "\n")
+		files[settings] = []byte(BuildCredentialMarker + "\n")
 	}
 	for path, contents := range files {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

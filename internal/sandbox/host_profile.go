@@ -31,6 +31,9 @@ type hostPaths struct {
 	mavenSettings string
 	// readOnly marks a run of a read-only worker (RunDependencyCacheCommand).
 	readOnly bool
+	// state are the service's state directories; a dependency cache that
+	// leads into one stays unreadable (dependencyCaches).
+	state []string
 }
 
 // resolveHostPaths checks that the caller's directories exist, that the
@@ -70,7 +73,7 @@ func resolveHostPaths(command HostCommand) (hostPaths, error) {
 		return resolved, nil
 	}
 
-	paths := hostPaths{home: home}
+	paths := hostPaths{home: home, state: command.StateDirectories}
 	if paths.worktree, err = directory("worktree", command.Worktree); err != nil {
 		return hostPaths{}, err
 	}

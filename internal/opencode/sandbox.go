@@ -124,6 +124,7 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 		}
 		hostDirs.CommonGitDir = policy.CommonGitDir
 		hostDirs.ReadPaths = policy.ReadDirectories
+		hostDirs.StateDirectories = policy.StateDirectories
 		cleanup, err = guardRuntimeDirectory(directory, hostDirs.Root)
 		if err != nil {
 			_ = os.RemoveAll(directory)
@@ -298,6 +299,7 @@ func secretStoreRules(policy WorkerPolicy, runtimeDirectory string) (string, err
 		Readable: append([]string{policy.Checkout, runtimeDirectory, policy.CommonGitDir, policy.Git.GitDir},
 			policy.ReadDirectories...),
 		Keychains: sandbox.DenyKeychains,
+		ReadOnly:  !policy.writing(),
 	})
 }
 

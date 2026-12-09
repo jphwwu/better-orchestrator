@@ -110,7 +110,7 @@ func TestReadOnlyWorkerGetsBashOnlyWithTheCaches(t *testing.T) {
 	launch, _ := readOnlyCacheLauncher(t)
 	session := &Session{role: worker.ReadOnly, launch: launch}
 	arguments := strings.Join(session.command(t.Context()).Args, " ")
-	if !strings.Contains(arguments, "--tools Bash,Glob,Grep,Read --permission-mode default --permission-prompt-tool stdio") {
+	if !strings.Contains(arguments, "--tools Bash,Glob,Grep,Read --permission-mode plan --permission-prompt-tool stdio") {
 		t.Errorf("arguments = %s", arguments)
 	}
 	plain := &Session{role: worker.ReadOnly}

@@ -122,6 +122,7 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 		launch.readOnlyScope = &sandbox.Scope{
 			Checkout: checkout, Writable: []string{directory, projects, config}, LookPath: exec.LookPath,
 			PathEntries: filepath.SplitList(os.Getenv("PATH")), DependencyCaches: caches,
+			StateDirectories: descriptor.StateDirectories,
 		}
 	}
 	if descriptor.Role == worker.Writing {
@@ -171,6 +172,7 @@ func (l *launcher) prepareWriting(config, projects string, descriptor worker.Des
 	}
 	l.hostDirs.CommonGitDir = descriptor.CommonGitDir
 	l.hostDirs.ReadPaths = descriptor.ReadDirectories
+	l.hostDirs.StateDirectories = descriptor.StateDirectories
 
 	// The Git broker requires verified worktree metadata.
 	var gitErr error
@@ -227,6 +229,7 @@ func secretStoreRules(checkout, directory string, descriptor worker.Descriptor) 
 		StateDirectories: descriptor.StateDirectories,
 		Readable:         append([]string{checkout, directory, descriptor.CommonGitDir, descriptor.GitDir}, descriptor.ReadDirectories...),
 		Keychains:        sandbox.ReadKeychains,
+		ReadOnly:         descriptor.Role != worker.Writing,
 	})
 }
 
@@ -530,6 +533,9 @@ func readSettings(config, role string, checkouts, readDirectories []string) (str
 		Permissions       map[string][]string `json:"permissions,omitempty"`
 		DisableAllHooks   bool                `json:"disableAllHooks"`
 		AutoMemoryEnabled bool                `json:"autoMemoryEnabled"`
+		// UseAutoModeDuringPlan is false for a read-only worker with Bash,
+		// so every command in plan mode reaches the permission prompt.
+		UseAutoModeDuringPlan *bool `json:"useAutoModeDuringPlan,omitempty"`
 	}{DisableAllHooks: true}
 
 	if role == string(worker.Writing) {
@@ -542,6 +548,7 @@ func readSettings(config, role string, checkouts, readDirectories []string) (str
 		// stream, also one the CLI considers safe: Better Orchestrator runs
 		// the dependency cache reads itself and refuses everything else.
 		settings.Permissions = map[string][]string{"ask": {"Bash"}}
+		settings.UseAutoModeDuringPlan = new(bool)
 		role = string(worker.ReadOnly)
 	}
 	if len(readDirectories) != 0 {

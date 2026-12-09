@@ -23,6 +23,9 @@ type HostDirs struct {
 	// ReadPaths are the worker's read paths, readable but not writable in
 	// the host sandbox.
 	ReadPaths []string
+	// StateDirectories are the service's state directories, which no
+	// dependency cache the host sandbox reads may lead into.
+	StateDirectories []string
 }
 
 // RuntimeDirectoryPrefix starts the name of every directory the runtimes
@@ -79,7 +82,7 @@ func NewHostDirs(parent, prefix string) (HostDirs, error) {
 func (d HostDirs) Command(command, worktree string) HostCommand {
 	return HostCommand{
 		Command: command, Worktree: worktree, TempDir: d.Temp, CacheDir: d.Cache, CommonGitDir: d.CommonGitDir,
-		ReadPaths: slices.Clone(d.ReadPaths),
+		ReadPaths: slices.Clone(d.ReadPaths), StateDirectories: slices.Clone(d.StateDirectories),
 	}
 }
 

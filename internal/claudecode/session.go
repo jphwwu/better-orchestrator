@@ -375,11 +375,14 @@ func (s *Session) expectedTools() []string {
 }
 
 // expectedPermissionMode is acceptEdits for a writer. A read-only worker
-// with Bash runs in the default mode, which asks for every command (the
-// settings' ask rule) and for every read outside its directories.
+// with Bash stays in plan mode: there a bare Bash ask rule prompts for every
+// command, also when managed settings turn on the sandbox's
+// autoAllowBashIfSandboxed, which skips the rule in the other modes; and
+// useAutoModeDuringPlan is off in its settings, so the auto mode classifier
+// does not decide in place of the prompt.
 func (s *Session) expectedPermissionMode() string {
 	if s.launch.readOnlyScope == nil {
 		return writingPermissionMode
 	}
-	return "default"
+	return "plan"
 }

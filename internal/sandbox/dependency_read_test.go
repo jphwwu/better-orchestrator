@@ -3,11 +3,15 @@
 package sandbox
 
 import (
+	"archive/zip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/sandbox/sandboxtest"
 )
@@ -122,6 +126,31 @@ func TestRunDependencyCacheCommandReadsTheCachesAndWritesNothing(t *testing.T) {
 	if run, _ := runReadOnlyArgv(t, scope, "/usr/bin/unzip", "-p", filepath.Join(caches.Repository, "secret.jar")); strings.Contains(run.Stdout, sandboxtest.SecretStoreMarker) {
 		t.Error("the profile read a secret through a link in a cache")
 	}
+
+	if run, err := runReadOnlyArgv(t, scope, "/bin/cat", filepath.Join(scope.Checkout, "a.txt")); err != nil || run.Stdout != "x" {
+		t.Fatalf("cat in the profile cannot read the checkout, so the checks below prove nothing: %v %+v", err, run)
+	}
+	// Nor a build credential, directly or through a link in a cache or in
+	// the checkout, and the command check refuses every such path.
+	for i, settings := range caches.Settings {
+		inCache := filepath.Join(caches.Repository, "linked-settings-"+strconv.Itoa(i))
+		inCheckout := filepath.Join(scope.Checkout, "linked-settings-"+strconv.Itoa(i))
+		for _, link := range []string{inCache, inCheckout} {
+			if err := os.Symlink(settings, link); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, path := range []string{settings, inCache, inCheckout} {
+			for _, command := range []string{"unzip -p " + path, "unzip -l " + path, "javap " + path} {
+				if _, _, err := DependencyCacheCommand(command, scope.Checkout, scope); err == nil {
+					t.Errorf("DependencyCacheCommand(%q) accepted a build credential", command)
+				}
+			}
+			if run, _ := runReadOnlyArgv(t, scope, "/bin/cat", path); strings.Contains(run.Stdout, sandboxtest.BuildCredentialMarker) {
+				t.Errorf("the profile read the build credential %s", path)
+			}
+		}
+	}
 }
 
 // runReadOnlyArgv runs argv in the read-only host profile without the
@@ -137,4 +166,75 @@ func runReadOnlyArgv(t *testing.T, scope Scope, argv ...string) (CommandRun, err
 		func(paths hostPaths, tag string) (string, error) {
 			return readOnlyHostProfile(paths, argv[0], tag), nil
 		})
+}
+
+// An archive member that unpacks without end stops at the output limit:
+// the run is killed there, not left to write to the end.
+func TestRunDependencyCacheCommandEndsAtTheOutputLimit(t *testing.T) {
+	scope, caches := readOnlyCacheScope(t)
+	bomb := filepath.Join(caches.Repository, "com", "example", "bomb", "1.0", "bomb-1.0.jar")
+	if err := os.MkdirAll(filepath.Dir(bomb), 0700); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(bomb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := zip.NewWriter(file)
+	member, err := archive.Create("zeros.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := make([]byte, 1<<20)
+	for range 512 {
+		if _, err := member.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	run, err := RunDependencyCacheCommand(t.Context(), "unzip -p "+bomb+" zeros.txt", scope.Checkout, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !run.Truncated || run.ExitCode != 128+9 || len(run.Stdout) > dependencyReadOutputLimit+200 {
+		t.Errorf("truncated %t, exit %d, %d bytes; want the run killed at the limit", run.Truncated, run.ExitCode, len(run.Stdout))
+	}
+	if dependencyReadTimeout > 60*time.Second {
+		t.Errorf("timeout %v, want at most a minute", dependencyReadTimeout)
+	}
+}
+
+// The host sandbox reads no dependency cache that leads into a state
+// directory of the service.
+func TestJavaReadPathsLeaveOutACacheInAStateDirectory(t *testing.T) {
+	root := sandboxtest.HostTempDir(t)
+	home, state := filepath.Join(root, "home"), filepath.Join(root, "state")
+	inside := filepath.Join(state, "worktrees")
+	if err := os.MkdirAll(inside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, cache := range []string{filepath.Join(home, ".m2", "repository"), filepath.Join(home, ".gradle", "caches")} {
+		if err := os.MkdirAll(filepath.Dir(cache), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(inside, cache); err != nil {
+			t.Fatal(err)
+		}
+	}
+	subpaths, _ := javaReadPaths(hostPaths{home: home, state: []string{state}})
+	for _, path := range subpaths {
+		if within(path, state) || within(state, path) {
+			t.Errorf("javaReadPaths reads %s, which leads into the state directory", path)
+		}
+	}
+	subpaths, _ = javaReadPaths(hostPaths{home: home})
+	if !slices.Contains(subpaths, inside) {
+		t.Errorf("without the state directory the cache %s is missing from %q; the test proves nothing", inside, subpaths)
+	}
 }
