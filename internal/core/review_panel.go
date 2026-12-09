@@ -217,7 +217,10 @@ func (s *Service) updateReviewedRequestLocked(parent *requestRun, child Request)
 
 	panel := parent.request.Review
 	if panel.verifies(child.RequestID) {
+		// Dismissals made while the verifier ran are only on the writer.
+		dismissals := panel.Dismissals
 		parent.request.Review = child.Review.snapshot()
+		parent.request.Review.Dismissals = dismissals
 		return s.persist(writer.worker, parent.request)
 	}
 	index := panel.index(child.RequestID)

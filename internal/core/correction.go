@@ -208,6 +208,8 @@ func (s *Service) advanceCorrectionLocked(child Request, current RequestRevision
 		reason = correctionNoConfirmedFindings
 	case review.allFindingsRefuted():
 		reason = "incomplete review"
+	case len(review.correctableFindings()) == 0:
+		reason = correctionDismissed
 	case loop.Round >= int(loop.Limit):
 		reason = "round limit reached"
 	}
@@ -222,11 +224,7 @@ func (s *Service) advanceCorrectionLocked(child Request, current RequestRevision
 }
 
 func (s *Service) startCorrectionLocked(root *requestRun, writer *workerRun, review *Review) error {
-	confirmed := review.Findings
-	if review.Verification != nil && review.Verification.Status == completed {
-		confirmed = slices.DeleteFunc(slices.Clone(confirmed), func(f ReviewFinding) bool { return f.Verification != "confirmed" })
-	}
-	findings, err := json.Marshal(confirmed)
+	findings, err := json.Marshal(review.correctableFindings())
 	if err != nil {
 		return err
 	}

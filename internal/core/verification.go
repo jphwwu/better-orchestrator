@@ -108,6 +108,8 @@ func (s *Service) restoreVerification(panel *Review) error {
 			return err
 		}
 	}
+	dismissals := panel.Dismissals
 	*panel = *r.Review.snapshot()
+	panel.Dismissals = dismissals
 	return nil
 }
