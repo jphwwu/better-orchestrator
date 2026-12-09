@@ -109,23 +109,13 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 	}
 
 	backend, err := s.backendFor(provisioned.Runtime)
-	if err != nil {
+	if err != nil || !backend.PreparesAtStart() {
 		return provisioned, nil, worker.OpenInfo{}, err
 	}
 
-	preparesAtStart := backend.PreparesAtStart()
-	var descriptor worker.Descriptor
-	if provisioned.ReviewOf != "" {
-		directories, err := s.checkedReadDirectories(provisioned)
-		if err != nil {
-			return provisioned, nil, worker.OpenInfo{}, fmt.Errorf("check inherited read paths: %w", err)
-		}
-		descriptor = s.describeWorker(provisioned, directories)
-	} else if preparesAtStart {
-		descriptor = s.workerDescriptor(provisioned)
-	}
-	if !preparesAtStart {
-		return provisioned, nil, worker.OpenInfo{}, nil
+	descriptor, err := s.startupDescriptor(provisioned)
+	if err != nil {
+		return provisioned, nil, worker.OpenInfo{}, err
 	}
 
 	startup, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
@@ -134,6 +124,19 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 	descriptor.RecordSession = func(id string) error { return s.recordStartSession(run, request, id) }
 	session, info, err := backend.Open(s.context, startup, descriptor, checkout, "")
 	return provisioned, session, info, err
+}
+
+func (s *Service) startupDescriptor(w Worker) (worker.Descriptor, error) {
+	if w.ReviewOf == "" {
+		return s.workerDescriptor(w), nil
+	}
+
+	directories, err := s.checkedReadDirectories(w)
+	if err != nil {
+		return worker.Descriptor{}, fmt.Errorf("check inherited read paths: %w", err)
+	}
+
+	return s.describeWorker(w, directories), nil
 }
 
 func (s *Service) activateStart(ctx context.Context, run *workerRun, provisioned Worker, request *requestRun, session worker.Session, info worker.OpenInfo) error {

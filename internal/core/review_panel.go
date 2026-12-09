@@ -68,13 +68,18 @@ func originalReviewTask(parent Request, root *requestRun) string {
 
 func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, options ReviewerSpec, panel *Review, root *requestRun) *workerRun {
 	run := s.newReviewWorker(writer, parent.request.RequestID, options, "reviewer", "Review of ")
+	scope := "Review only this snapshot."
+	if len(run.worker.ReadPaths) > 0 {
+		scope = "Review the implementation captured in this snapshot."
+	}
+
 	task := fmt.Sprintf("Independently review the implementation of the task below. Read changes.json in this directory. "+
 		"It lists the changes from comparison base %s. Read committed.patch, staged.patch and unstaged.patch, and the snapshot_file for each untracked file. "+
 		"Changed binary files are listed by path, size and type. Their contents are unavailable. You may report findings about their use. "+
-		"Review the implementation captured in this snapshot. Reply with only the JSON object, without Markdown or any other text. "+
+		"%s Reply with only the JSON object, without Markdown or any other text. "+
 		"The object has verdict (clean, findings, or incomplete) and findings "+
 		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason.\n\nReviewer focus: %s. %s You may report any actionable finding.\n\nOriginal task:\n%s",
-		panel.BaseCommit, options.Focus, reviewerFocusPrompt(options.Focus), originalReviewTask(parent.request, root))
+		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), originalReviewTask(parent.request, root))
 	r := s.newRequest(run.worker, reviewReadPathsPrompt(run.worker.ReadPaths)+task, Coordinator, submission{}, ReviewerOptions{})
 	member := ReviewerResult{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort, Focus: options.Focus, RequestID: r.request.RequestID, WorkerID: run.worker.ID, Status: reviewPending}
 	review := *panel
