@@ -1,0 +1,261 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// slowStopBackend runs one request that keeps running after a cancel until
+// the test releases it, like a runtime that takes its time to stop. It
+// returns the partial reply it streamed so far.
+type slowStopBackend struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (slowStopBackend) PreparesAtStart() bool { return false }
+
+func (slowStopBackend) Open(context.Context, context.Context, worker.Descriptor, string, string) (worker.Session, worker.OpenInfo, error) {
+	return nil, worker.OpenInfo{}, errors.New("the fixture opens sessions inside Run")
+}
+
+func (b slowStopBackend) Run(_ worker.Session, req worker.Request) (worker.Session, string, error) {
+	req.PromptSent()
+	close(b.entered)
+	<-req.Cancel.Done()
+	<-b.release
+	return shutdownSession{}, "Partial review.", nil
+}
+
+type cancelFixture struct {
+	t        *testing.T
+	service  *Service
+	stateDir string
+	receipt  Receipt
+	release  func()
+}
+
+func startCancelFixture(t *testing.T, owner WorkerOwner) *cancelFixture {
+	t.Helper()
+	stateDir := t.TempDir()
+	backend := slowStopBackend{entered: make(chan struct{}), release: make(chan struct{})}
+	ctx, cancel := context.WithCancel(t.Context())
+	service, err := NewService(ctx, stateDir, "", "")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	service.backends.Register(worker.Runtime(RuntimeOpenCode), backend)
+	f := &cancelFixture{t: t, service: service, stateDir: stateDir, release: sync.OnceFunc(func() { close(backend.release) })}
+	t.Cleanup(func() {
+		f.release()
+		cancel()
+		service.WaitForShutdown()
+	})
+
+	f.receipt, err = service.Start(StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Task: "Review the code.", WorkerOwner: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-backend.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request did not reach the backend")
+	}
+
+	return f
+}
+
+// finish lets the backend stop and waits for the request's result.
+func (f *cancelFixture) finish() RequestStatus {
+	f.t.Helper()
+	f.release()
+	if _, err := f.service.Wait(f.t.Context(), f.receipt.RequestID); err != nil {
+		f.t.Fatal(err)
+	}
+	status, err := f.service.Status(f.receipt.RequestID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return status
+}
+
+func (f *cancelFixture) recorded() Request {
+	f.t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.stateDir, f.receipt.RequestID+".json"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var record historyRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		f.t.Fatal(err)
+	}
+	return record.Request
+}
+
+func TestCancelRecordsItsSourceWhenTheServiceAcceptsIt(t *testing.T) {
+	owner := WorkerOwner{OwnerID: "conversation-1", OwnerLabel: "better-orchestrator · claude"}
+	for _, tc := range []struct {
+		name   string
+		cancel func(*Service, string) (CancelResult, error)
+		want   CancelSource
+	}{
+		{"tui", (*Service).Cancel, CancelSource{Source: CancelFromTUI, Action: "cancel"}},
+		{"coordinator", func(s *Service, id string) (CancelResult, error) { return s.CancelOwnedWorker(id, owner) },
+			CancelSource{Source: CancelFromCoordinator, Action: "cancel", OwnerID: owner.OwnerID, OwnerLabel: owner.OwnerLabel}},
+		{"private session", (*Service).CancelSessionWorker, CancelSource{Source: CancelFromCoordinator, Action: "cancel"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := startCancelFixture(t, owner)
+			if _, err := tc.cancel(f.service, f.receipt.WorkerID); err != nil {
+				t.Fatal(err)
+			}
+
+			// Recorded while the runtime still stops, so a restart keeps it.
+			recorded := f.recorded()
+			if recorded.Status != canceling || recorded.CanceledBy == nil || !sameCancelSource(*recorded.CanceledBy, tc.want) {
+				t.Fatalf("recorded request = %s, canceled by %+v; want canceling by %+v", recorded.Status, recorded.CanceledBy, tc.want)
+			}
+
+			status := f.finish()
+			if status.Status != canceled || status.Reply != "Partial review." || !sameCancelSource(*status.CanceledBy, tc.want) {
+				t.Fatalf("status = %s, reply %q, canceled by %+v", status.Status, status.Reply, status.CanceledBy)
+			}
+			result := status.CoordinatorResult(false)
+			if !result.Incomplete || result.CanceledBy == nil || result.CanceledBy.Source != tc.want.Source ||
+				result.CanceledBy.OwnerID != "" || result.CanceledBy.OwnerLabel != tc.want.OwnerLabel {
+				t.Fatalf("coordinator result = incomplete %v, canceled by %+v; want the source without the owner ID", result.Incomplete, result.CanceledBy)
+			}
+		})
+	}
+}
+
+func sameCancelSource(got, want CancelSource) bool {
+	if got.At.IsZero() {
+		return false
+	}
+	got.At = time.Time{}
+	return got == want
+}
+
+func TestCancelKeepsTheFirstSource(t *testing.T) {
+	f := startCancelFixture(t, WorkerOwner{OwnerID: "conversation-1"})
+	if _, err := f.service.CancelOwnedWorker(f.receipt.WorkerID, WorkerOwner{OwnerID: "conversation-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.Cancel(f.receipt.WorkerID); err != nil {
+		t.Fatal(err)
+	}
+
+	if status := f.finish(); status.CanceledBy.Source != CancelFromCoordinator {
+		t.Fatalf("canceled by %+v, want the coordinating agent that canceled first", status.CanceledBy)
+	}
+}
+
+func TestUserCloseRecordsTheTUIAsCancelSource(t *testing.T) {
+	f := startCancelFixture(t, WorkerOwner{})
+	closed := make(chan error, 1)
+	go func() { closed <- f.service.CloseWorker(t.Context(), f.receipt.WorkerID) }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for f.recorded().CanceledBy == nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	f.release()
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	status, err := f.service.Status(f.receipt.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.CanceledBy == nil || status.CanceledBy.Source != CancelFromTUI || status.CanceledBy.Action != "close" {
+		t.Fatalf("canceled by %+v, want a close from the TUI", status.CanceledBy)
+	}
+}
+
+func TestCoordinatorCancelIsLimitedToItsOwnWorkers(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		workerOwner   string
+		callerOwner   string
+		refusedReason string
+	}{
+		{"own worker", "conversation-1", "conversation-1", ""},
+		{"worker of another conversation", "conversation-1", "conversation-2", "worker belongs to another conversation"},
+		{"unowned worker", "", "conversation-1", "worker has no owning conversation"},
+		{"caller without conversation", "conversation-1", "", "cancel requires a conversation identity"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := startCancelFixture(t, WorkerOwner{OwnerID: tc.workerOwner})
+			result, err := f.service.CancelOwnedWorker(f.receipt.WorkerID, WorkerOwner{OwnerID: tc.callerOwner})
+			if tc.refusedReason == "" {
+				if err != nil || len(result.RequestIDs) != 1 {
+					t.Fatalf("cancel = %+v, %v; want the active request canceled", result, err)
+				}
+				return
+			}
+
+			if !errors.Is(err, ErrWorkerCancelRefused) || !strings.Contains(err.Error(), tc.refusedReason) {
+				t.Fatalf("cancel returned %v, want %q", err, tc.refusedReason)
+			}
+			if status, _ := f.service.Status(f.receipt.RequestID); status.Status != working || status.CanceledBy != nil {
+				t.Fatalf("refused cancel changed the request: %s, %+v", status.Status, status.CanceledBy)
+			}
+			// The user may still cancel it in the TUI.
+			if _, err := f.service.Cancel(f.receipt.WorkerID); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRequestFilesWithoutCancelSourceShowItAsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	request := Request{Receipt: Receipt{WorkerID: "worker", RequestID: "request_old"}, Status: canceled, Reply: "Partial reply",
+		Error: "unable to confirm termination of worker background terminals: operation not permitted"}
+	writeArchiveFixture(t, filepath.Join(dir, "request_old.json"), historyRecord{Worker: Worker{ID: "worker", Role: readOnly, Status: ready}, Request: request})
+	service := restartService(t, dir)
+
+	status, err := service.Status("request_old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := status.CoordinatorResult(false)
+	if result.CanceledBy == nil || result.CanceledBy.Source != CancelSourceUnknown || !result.Incomplete || result.Reply != "Partial reply" {
+		t.Fatalf("old canceled request = canceled by %+v, incomplete %v, reply %q", result.CanceledBy, result.Incomplete, result.Reply)
+	}
+	if summary := status.CancelSummary(); summary != "canceled by an unknown source" {
+		t.Fatalf("summary = %q", summary)
+	}
+}
+
+func TestCancelSummaryNamesTheSource(t *testing.T) {
+	for _, tc := range []struct {
+		source CancelSource
+		want   string
+	}{
+		{CancelSource{Source: CancelFromTUI, Action: "cancel"}, "canceled in the TUI"},
+		{CancelSource{Source: CancelFromTUI, Action: "close"}, "canceled in the TUI by closing the worker"},
+		{CancelSource{Source: CancelFromCoordinator, Action: "cancel", OwnerLabel: "repo · claude"}, "canceled by the coordinating agent repo · claude"},
+		{CancelSource{Source: CancelFromCoordinator, Action: "cancel"}, "canceled by the coordinating agent"},
+		{CancelSource{Source: CancelFromService, Reason: "review timeout"}, "canceled by the service: review timeout"},
+	} {
+		request := Request{Status: canceled, CanceledBy: &tc.source}
+		if got := request.CancelSummary(); got != tc.want {
+			t.Errorf("%+v: summary = %q, want %q", tc.source, got, tc.want)
+		}
+	}
+	if got := (Request{Status: completed}).CancelSummary(); got != "" {
+		t.Errorf("completed request summary = %q", got)
+	}
+}

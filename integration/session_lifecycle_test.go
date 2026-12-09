@@ -41,6 +41,8 @@ func TestFollowUpAfterAppServerDisconnect(t *testing.T) {
 
 func TestCancelWhileAppServerWithholdsTurnStartAcknowledgement(t *testing.T) {
 	h := newSessionFixture(t)
+	// Only the owning conversation may cancel the worker.
+	h = inClaudeConversation(h, deliveryOwnerSession)
 	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", missingAckTask)
 	second := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", independent)
 	if result := cliJSON[testRequest](h, "wait", second.RequestID); result.Status != "completed" || result.Reply != "Independent session ready." {

@@ -96,6 +96,7 @@ func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session
 	source.Questions = req.Questions
 	source.ObserveEvent = req.ObserveEvent
 	source.ObserveThinking = req.ObserveThinking
+	source.ObserveUsage = req.ObserveUsage
 
 	req.PromptSent()
 	reply, err := source.Run(req.Cancel, req.Task, req.ObserveTool, req.ObserveReply)

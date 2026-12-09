@@ -100,7 +100,7 @@ func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{},
 		s.autoClosed = append(s.autoClosed, worker.ID)
 	}
 	s.notifyDeliveryLocked()
-	_, err := s.cancelLocked(run)
+	_, err := s.cancelLocked(run, closeCancelSource(by))
 	if run.hasStopped() && worker.DiffBase != nil {
 		// No request loop runs for this worker to remove its diff snapshot.
 		s.active.Add(1)
@@ -136,13 +136,8 @@ func (s *Service) closeRefusalLocked(run *workerRun, by closer) string {
 		return ""
 	}
 	if !by.ownsService && by.actor != User {
-		switch {
-		case run.worker.OwnerID == "":
-			return "worker has no owning conversation"
-		case by.ownerID == "":
-			return "close requires a conversation identity"
-		case run.worker.OwnerID != by.ownerID:
-			return "worker belongs to another conversation"
+		if reason := coordinatorRefusalLocked(run, by.ownerID, "close"); reason != "" {
+			return reason
 		}
 	}
 	if run.worker.Closed {

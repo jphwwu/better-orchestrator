@@ -114,6 +114,8 @@ func TestInstalledOpenCodeStartWithUnsupportedEffortLeavesNoStoredSession(t *tes
 
 func TestInstalledOpenCodeCanceledStartLeavesNoStoredSession(t *testing.T) {
 	h, database := newInstalledOpenCodeStorage(t)
+	// Only the owning conversation may cancel the worker.
+	h = inClaudeConversation(h, deliveryOwnerSession)
 
 	start := cliJSON[testReceipt](h, "start", "--runtime", "opencode", "--repo", h.repo, "--task", "Review until canceled.")
 	cliJSON[cancelReceipt](h, "cancel", start.WorkerID)

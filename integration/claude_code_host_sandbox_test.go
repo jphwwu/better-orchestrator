@@ -296,6 +296,8 @@ func TestClaudeCodeCancelEndsACommandInTheHostSandbox(t *testing.T) {
 	}
 	reply, calls := scriptedClaude(t, steps, "Never.")
 	h := newClaudeCodeHarness(t, reply)
+	// Only the owning conversation may cancel the worker.
+	h = inClaudeConversation(h, deliveryOwnerSession)
 	commitInitialFile(h)
 
 	receipt := cliJSON[testReceipt](h, "start", "--runtime", "claude-code", "--role", "writing", "--repo", h.repo, "--task", "Wait.")

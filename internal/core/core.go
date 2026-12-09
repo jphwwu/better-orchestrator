@@ -111,6 +111,10 @@ type Request struct {
 	Error      string          `json:"error,omitempty"`
 	ToolGroups []ToolGroup     `json:"tool_groups,omitempty"`
 
+	// CanceledBy says who stopped the request; it is recorded when the
+	// service accepts the cancel.
+	CanceledBy *CancelSource `json:"canceled_by,omitempty"`
+
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
 	Reviewer         ReviewerOptions `json:"reviewer,omitzero"`
 	Review           *Review         `json:"review,omitempty"`
@@ -710,7 +714,9 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 			}
 			s.stopCorrectionLocked(root, reason)
 			if previous == run.active && previous.request.CorrectionRootID != "" {
-				s.cancelActiveLocked(run)
+				if err := s.cancelActiveLocked(run, CancelSource{Source: CancelFromService, Reason: reason}); err != nil {
+					log.Printf("cancel correction round: %v", err)
+				}
 			}
 		}
 	}
@@ -1174,6 +1180,7 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 		request.request.Error = runError.Error()
 	case request.isCanceled():
 		request.request.Status = canceled
+		request.recordServiceCancel()
 		for i := range request.request.ToolGroups {
 			group := &request.request.ToolGroups[i]
 			if group.Status == toolRunning {

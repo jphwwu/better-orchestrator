@@ -29,6 +29,8 @@ func TestClaudeCodeWritingControlProtocol(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			configureClaudeControlFixture(t, len(test.decisions), "acceptEdits")
 			h := newSessionFixture(t)
+			// Only the owning conversation may cancel the worker.
+			h = inClaudeConversation(h, deliveryOwnerSession)
 			base := commitInitialFile(h)
 			receipt := cliJSON[testReceipt](h, "start", "--runtime", "claude-code", "--role", "writing", "--ask-approvals",
 				"--repo", h.repo, "--task", "Run the fixture command.")

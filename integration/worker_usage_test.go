@@ -103,6 +103,8 @@ func TestWorkerUsageIsVisibleThroughCLIAndMCP(t *testing.T) {
 
 func TestWorkerUsageIgnoresDuplicatesAndSurvivesCancellationAndRestart(t *testing.T) {
 	h := newSessionFixture(t)
+	// Only the owning conversation may cancel the worker.
+	h = inClaudeConversation(h, deliveryOwnerSession)
 	worker := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", usageTask)
 	if result := cliJSON[testRequest](h, "wait", worker.RequestID); result.Status != "completed" {
 		t.Fatalf("turn result = %+v", result)

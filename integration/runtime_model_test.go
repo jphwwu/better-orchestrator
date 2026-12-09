@@ -195,6 +195,8 @@ func TestCancelingQueuedModelChangeLeavesWorkerSettingsIntact(t *testing.T) {
 
 		conversationReply(w, "continued", "The worker continued.")
 	}))
+	// Only the owning conversation may cancel the worker.
+	h = inClaudeConversation(h, deliveryOwnerSession)
 	worker := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", activeTask,
 		"--model", "gpt-6.2-sol", "--effort", "low")
 	select {

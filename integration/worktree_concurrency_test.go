@@ -30,6 +30,8 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 
 				scriptedReply(w, r)
 			}))
+			// Only the owning conversation may cancel the worker.
+			h = inClaudeConversation(h, deliveryOwnerSession)
 			commitInitialFile(h)
 
 			task := []string{"start", "--repo", h.repo, "--task", busyTask, "--submission-id", "independent-worker"}

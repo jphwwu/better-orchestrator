@@ -118,7 +118,7 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 			return nil, struct{}{}, coordinator.CloseWorker(ctx, input.WorkerID)
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "cancel_worker", Description: "Cancel a worker's current and queued requests and stop its active correction loop. Its conversation and partial changes remain available for follow-up."},
+	mcp.AddTool(server, &mcp.Tool{Name: "cancel_worker", Description: "Cancel the current and queued requests of a worker of this conversation and stop its active correction loop. A worker of another conversation is refused. Its conversation, partial reply and partial changes remain available for follow-up."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
 			WorkerID string `json:"worker_id" jsonschema:"ID of the worker whose work should stop"`
 		}) (*mcp.CallToolResult, core.CancelResult, error) {
@@ -173,8 +173,9 @@ func (p InProcess) CloseWorker(ctx context.Context, workerID string) error {
 	return p.Service.CloseSessionWorker(ctx, workerID)
 }
 
+// Cancel needs no owner, as CloseWorker.
 func (p InProcess) Cancel(_ context.Context, workerID string) (core.CancelResult, error) {
-	return p.Service.Cancel(workerID)
+	return p.Service.CancelSessionWorker(workerID)
 }
 
 func (p InProcess) InspectRequestChanges(ctx context.Context, requestID string, patch bool) (core.RequestChanges, error) {
