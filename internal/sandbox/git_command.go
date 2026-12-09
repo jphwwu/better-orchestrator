@@ -329,6 +329,7 @@ const (
 	mergeBase
 	abortMerge
 	finishMerge
+	commitWIP
 )
 
 // A brokerStep holds validated Git argv and an optional worktree file
