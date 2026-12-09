@@ -68,7 +68,11 @@ func SecretStores(stateDirectories []string, keychains Keychains) ([]SecretStore
 	if err != nil {
 		return nil, fmt.Errorf("find the home directory for the secret stores: %w", err)
 	}
+	return secretStores(home, stateDirectories, keychains)
+}
 
+// secretStores is SecretStores for the home directory home.
+func secretStores(home string, stateDirectories []string, keychains Keychains) ([]SecretStore, error) {
 	list := &storeList{seen: map[string]bool{}}
 	var directories []string
 	for _, name := range homeSecretStores {

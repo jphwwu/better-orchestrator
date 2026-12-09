@@ -76,6 +76,10 @@ type Scope struct {
 	// PathEntries is the worker's PATH. A relative or empty entry resolves
 	// programs inside the working directory, so it disables every program.
 	PathEntries []string
+	// DependencyCaches are the resolved dependency caches the worker may
+	// read (DependencyCaches). unzip -l, unzip -p and javap on files there
+	// run without asking; everything else in them still does.
+	DependencyCaches []string
 }
 
 // Classify decides whether command, run in cwd by a writing worker, needs an
@@ -191,6 +195,10 @@ func (c *classifier) segment(words []string, piped bool) Verdict {
 		return Read
 	case "type", "which":
 		return c.plain(args, nil)
+	case "unzip":
+		return c.unzipFromDependencyCache(args)
+	case "javap":
+		return c.javapFromDependencyCache(args)
 	}
 
 	check, known := readPrograms[program]

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,6 +27,11 @@ type WorkerPolicy struct {
 	// read but not write: its read paths and, for a read-only worker started
 	// with diff_base, the diff snapshot.
 	ReadDirectories []string
+	// DependencyCaches are the dependency caches every worker may read
+	// (sandbox.DependencyCaches). They are granted like ReadDirectories in
+	// OpenCode's own permissions but, unlike read paths, are not walked for
+	// links and do not reopen anything in a state directory.
+	DependencyCaches []string
 	// StateDirectories are the service's state directories, which the
 	// profile denies reading apart from the checkout and ReadDirectories
 	// (sandbox.SecretStores).
@@ -333,11 +339,12 @@ func applyWorkerConfig(policy WorkerPolicy, config map[string]json.RawMessage) m
 		{"websearch.use", "*", "deny"},
 	}
 	// A policy denial cannot be overridden by a grant, so a worker that may
-	// read an additional directory drops the blanket denial. The permission
+	// read an additional directory, a read directory or a dependency cache,
+	// drops the blanket denial. The permission
 	// rules above still deny external_directory for every directory that is
 	// not the checkout or an additional directory, and the operating system
 	// profile keeps a writer from writing an additional directory.
-	if len(policy.ReadDirectories) == 0 {
+	if len(policy.additionalDirectories()) == 0 {
 		policies = append(policies, restriction{"tool.use", "external_directory:*", "deny"})
 	}
 
@@ -476,8 +483,20 @@ func verifyVersion(ctx context.Context, process *exec.Cmd) error {
 // in applyWorkerConfig.
 func (p WorkerPolicy) newSessionParams() object {
 	params := object{"cwd": p.Checkout, "mcpServers": []any{}}
-	if len(p.ReadDirectories) != 0 {
-		params["additionalDirectories"] = p.ReadDirectories
+	if directories := p.additionalDirectories(); len(directories) != 0 {
+		params["additionalDirectories"] = directories
 	}
 	return params
+}
+
+// additionalDirectories are the directories outside the checkout OpenCode's
+// tools may read: the read directories and the dependency caches.
+func (p WorkerPolicy) additionalDirectories() []string {
+	directories := slices.Clone(p.ReadDirectories)
+	for _, cache := range p.DependencyCaches {
+		if !slices.Contains(directories, cache) {
+			directories = append(directories, cache)
+		}
+	}
+	return directories
 }

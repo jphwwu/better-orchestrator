@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -35,6 +36,9 @@ type launcher struct {
 	git   sandbox.GitMetadata
 	// processes finds every process of a writing worker's sandbox.
 	processes *sandbox.ProcessMarker
+	// dependencyCaches are the dependency caches the worker may read
+	// (sandbox.DependencyCaches).
+	dependencyCaches []string
 
 	// hostDirs are a writing worker's host sandbox directories (ADR 0009),
 	// and reports, below their root, holds the reports Claude Code shows
@@ -84,7 +88,8 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 	if descriptor.Role == worker.Writing && descriptor.Repository != "" {
 		checkouts = append(checkouts, descriptor.Repository)
 	}
-	settings, env, err := readSettings(config, role, checkouts, descriptor.ReadDirectories)
+	granted, caches := grantedDirectories(descriptor)
+	settings, env, err := readSettings(config, role, checkouts, granted)
 	if err != nil {
 		return launcher{}, err
 	}
@@ -102,7 +107,7 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 
 	launch := launcher{
 		binary: binary, checkout: checkout, directory: directory, profile: readOnlySandbox(checkout, directory, config, projects) + secrets,
-		settings: settings, env: env, role: descriptor.Role,
+		settings: settings, env: env, role: descriptor.Role, dependencyCaches: caches,
 	}
 	if descriptor.Role == worker.Writing {
 		if err := launch.prepareWriting(config, projects, descriptor, secrets); err != nil {
@@ -111,6 +116,22 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 		}
 	}
 	return launch, nil
+}
+
+// grantedDirectories returns the directories outside the checkout Claude
+// Code's tools may read, the read directories and the dependency caches,
+// and the caches alone. The caches are granted like read directories, but
+// they are neither walked for links nor reopened in a state directory
+// (sandbox.DependencyCaches).
+func grantedDirectories(descriptor worker.Descriptor) (granted, caches []string) {
+	caches = sandbox.DependencyCaches(descriptor.StateDirectories)
+	granted = slices.Clone(descriptor.ReadDirectories)
+	for _, cache := range caches {
+		if !slices.Contains(granted, cache) {
+			granted = append(granted, cache)
+		}
+	}
+	return granted, caches
 }
 
 // prepareWriting gives a writing worker its process marker, host sandbox
@@ -150,7 +171,7 @@ func (l *launcher) prepareWriting(config, projects string, descriptor worker.Des
 	l.scope = &sandbox.Scope{
 		GitEnv: append(os.Environ(), sandbox.ScopedGitEnvironment()...), Checkout: l.checkout, Writable: writable, Commits: gitErr == nil,
 		NoCommit: l.git.NoCommit,
-		LookPath: exec.LookPath, PathEntries: filepath.SplitList(os.Getenv("PATH")),
+		LookPath: exec.LookPath, PathEntries: filepath.SplitList(os.Getenv("PATH")), DependencyCaches: l.dependencyCaches,
 	}
 	return nil
 }
