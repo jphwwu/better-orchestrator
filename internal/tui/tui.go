@@ -525,7 +525,9 @@ func (m *model) applySnapshot(data core.Snapshot) {
 	var neighbours []string
 	if m.selected < len(m.data.Workers) {
 		previous = m.data.Workers[m.selected].ID
-		neighbours = m.screenNeighbours()
+		if !slices.ContainsFunc(data.Workers, func(w core.Worker) bool { return w.ID == previous }) {
+			neighbours = m.screenNeighbours()
+		}
 	}
 	m.data = data
 	m.clearUnavailableCloseConfirmation()

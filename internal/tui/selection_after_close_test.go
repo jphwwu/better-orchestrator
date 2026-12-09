@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
@@ -156,4 +157,19 @@ func TestInboxSelectionAfterClosingFollowsTheTable(t *testing.T) {
 	m.inboxNeedsReading = true
 	closeInARow(t, m, "w1", "w2", "younger-working", "unread")
 	closeInARow(t, m, "unread", "younger-working", "w2", "w1")
+}
+
+func TestSelectionMovesToTheWorkerBelowWhenScopeHidesTheSelectedOne(t *testing.T) {
+	m := discoverScoped(t, scopedModel(t))
+	m = shortcut(m, tea.KeyF12)
+	if got := workerIDs(m); !slices.Equal(got, []string{"wa", "wb", "wl"}) {
+		t.Fatalf("unscoped workers = %v", got)
+	}
+
+	m = selectByID(t, m, "wb")
+	m = shortcut(m, tea.KeyF12)
+	// The working wb is listed first, so wa is shown below it.
+	if got := selectedID(m); got != "wa" {
+		t.Fatalf("selection after scope hid wb = %q (workers %v), want wa", got, workerIDs(m))
+	}
 }
