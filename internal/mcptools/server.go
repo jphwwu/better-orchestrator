@@ -3,8 +3,11 @@ package mcptools
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -40,18 +43,28 @@ type Coordinator interface {
 // SessionInfo is the result of the session_info tool.
 type SessionInfo struct {
 	local.SessionInfo
-	TUICommand string `json:"tui_command"`
-	Isolation  string `json:"isolation"`
+	TUICommand    string           `json:"tui_command"`
+	Isolation     string           `json:"isolation"`
+	MCPBuild      buildinfo.Build  `json:"mcp_build"`
+	ServiceBuild  *buildinfo.Build `json:"service_build,omitempty"`
+	ReconnectHint string           `json:"reconnect_hint,omitempty"`
 }
 
 // Serve runs the MCP server over stdio. info describes the service the tools
 // address and may be called repeatedly. onClient receives the name of the
 // connecting app.
-func Serve(ctx context.Context, coordinator Coordinator, info func() SessionInfo, onClient func(string)) error {
+func Serve(ctx context.Context, coordinator Coordinator, info func(context.Context) SessionInfo, onClient func(string)) error {
+	cleanup, err := local.TrackMCPBuild()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Record MCP build:", err)
+	} else {
+		defer cleanup()
+	}
+
 	return newServer(coordinator, info, onClient).Run(ctx, &mcp.StdioTransport{})
 }
 
-func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(string)) *mcp.Server {
+func newServer(coordinator Coordinator, info func(context.Context) SessionInfo, onClient func(string)) *mcp.Server {
 	options := &mcp.ServerOptions{}
 	if onClient != nil {
 		options.InitializedHandler = func(_ context.Context, request *mcp.InitializedRequest) {
@@ -60,12 +73,18 @@ func newServer(coordinator Coordinator, info func() SessionInfo, onClient func(s
 			}
 		}
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "better-orchestrator", Version: "0.2.0"}, options)
+	build := buildinfo.Current()
+	server := mcp.NewServer(&mcp.Implementation{Name: "better-orchestrator", Version: build.String()}, options)
 	addWorkerProfileTools(server, coordinator)
 	addGitHubPRTools(server, coordinator)
-	mcp.AddTool(server, &mcp.Tool{Name: "session_info", Description: "Describe this orchestrator session and the command that opens its supervision terminal for the user."},
-		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, SessionInfo, error) {
-			return nil, info(), nil
+	mcp.AddTool(server, &mcp.Tool{Name: "session_info", Description: "Describe this orchestrator session, its MCP and service builds, and the command that opens its supervision terminal for the user."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, SessionInfo, error) {
+			result := info(ctx)
+			result.MCPBuild = build
+			if result.ServiceBuild != nil && *result.ServiceBuild != build {
+				result.ReconnectHint = buildinfo.ReconnectHint
+			}
+			return nil, result, nil
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "start_worker", Description: "Start a worker in a Git checkout. Prefer one worker per model for ordinary use. Use a named profile for defaults and preview_worker_start to inspect the resolved settings. OpenCode models and efforts, also of reviewers and the verifier, are checked over ACP when the worker starts, so a rejected one fails the start."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input core.StartInput) (*mcp.CallToolResult, core.Receipt, error) {

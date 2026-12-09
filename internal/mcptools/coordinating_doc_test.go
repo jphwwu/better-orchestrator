@@ -1,6 +1,7 @@
 package mcptools
 
 import (
+	"context"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"os"
 	"regexp"
@@ -19,7 +20,7 @@ func TestCoordinatingDocumentNamesEveryMCPTool(t *testing.T) {
 		documented[match[1]] = true
 	}
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	serverSession, err := newServer(InProcess{}, func() SessionInfo { return SessionInfo{} }, nil).Connect(t.Context(), serverTransport, nil)
+	serverSession, err := newServer(InProcess{}, func(context.Context) SessionInfo { return SessionInfo{} }, nil).Connect(t.Context(), serverTransport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

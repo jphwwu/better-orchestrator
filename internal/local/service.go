@@ -250,6 +250,7 @@ func acquireServiceLock(dir string, create int) (*os.File, error) {
 
 func serverFor(service *core.Service, actor role) *http.Server {
 	mux := http.NewServeMux()
+	registerServiceIdentity(mux)
 	if actor == coordinator {
 		mux.HandleFunc("POST /workers/{workerID}/claim", func(w http.ResponseWriter, r *http.Request) {
 			result, err := service.ClaimWorker(r.PathValue("workerID"), requestWorkerOwner(r))

@@ -117,6 +117,10 @@ func Run(ctx context.Context, env Environment) Report {
 		checks = append(checks, *update)
 	}
 	checks = append(checks, checkService(ctx, env, own))
+	for _, process := range local.RunningMCPBuilds(env.StateDir) {
+		checks = append(checks, Check{ID: "mcp-process-" + strconv.Itoa(process.PID), Status: Note,
+			Summary: fmt.Sprintf("MCP process: pid %d (%s)", process.PID, process.Build)})
+	}
 	checks = append(checks, checkRegistrations(env, own)...)
 	checks = append(checks, checkRuntimes(ctx, env)...)
 	checks = append(checks, checkCopilot(ctx, env))

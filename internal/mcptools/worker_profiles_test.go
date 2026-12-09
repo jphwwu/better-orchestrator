@@ -20,7 +20,7 @@ func TestMCPWorkerProfileTools(t *testing.T) {
 
 	coordinator := &profileTestCoordinator{InProcess: InProcess{Service: service}}
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	server := newServer(coordinator, func() SessionInfo { return SessionInfo{} }, nil)
+	server := newServer(coordinator, func(context.Context) SessionInfo { return SessionInfo{} }, nil)
 	serverSession, err := server.Connect(t.Context(), serverTransport, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +168,7 @@ func TestMCPCommitOptionAndCommitConvention(t *testing.T) {
 
 	coordinator := &profileTestCoordinator{InProcess: InProcess{Service: service}}
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	server := newServer(coordinator, func() SessionInfo { return SessionInfo{} }, nil)
+	server := newServer(coordinator, func(context.Context) SessionInfo { return SessionInfo{} }, nil)
 	serverSession, err := server.Connect(t.Context(), serverTransport, nil)
 	if err != nil {
 		t.Fatal(err)
