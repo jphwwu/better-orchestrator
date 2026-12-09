@@ -338,6 +338,16 @@ commands that address a worker.
 		examples: []string{"list", "list --all", "list | jq '.workers[].id'"},
 		guide:    coordinatingHelp,
 	},
+	"reply": {
+		summary: "Print an available reply without waiting.",
+		usage:   []string{"reply REQUEST_ID"},
+		description: `Print the reply of a finished request. A canceled or interrupted request's
+partial reply is marked incomplete and the command exits with status 1.
+If the request is still running, the command reports that and exits immediately.
+Reading a finished request counts as delivery, like status and wait.`,
+		examples: []string{"reply REQUEST_ID", "reply REQUEST_ID > reply.txt"},
+		guide:    coordinatingHelp,
+	},
 	"status": {
 		summary: "Check a request without waiting.",
 		usage:   []string{"status REQUEST_ID [--tool-groups]"},

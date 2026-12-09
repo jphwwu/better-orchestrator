@@ -101,6 +101,8 @@ func run(ctx context.Context, args []string) error {
 		return runMCP(ctx, args)
 	case "wait":
 		return runWait(ctx, args)
+	case "reply":
+		return runReply(ctx, args)
 	case "answer":
 		return runAnswer(ctx, args)
 	case "status":
@@ -239,6 +241,25 @@ func statusFlags() (*flag.FlagSet, *bool) {
 	return flags, includeToolGroups
 }
 
+func runReply(ctx context.Context, args []string) error {
+	requestID, rest := splitRequestArgs(args)
+	if requestID == "" || len(rest) != 0 {
+		return commandUsageError("reply")
+	}
+
+	client, err := sharedClient(ctx)
+	if err != nil {
+		return err
+	}
+
+	request, err := client.Status(ctx, requestID, false)
+	if err != nil {
+		return err
+	}
+
+	return printReply(os.Stdout, replyFromStatus(request))
+}
+
 func runWait(ctx context.Context, args []string) error {
 	requestID, options, err := parseWaitArgs(args)
 	if err != nil {
@@ -296,11 +317,15 @@ func runWait(ctx context.Context, args []string) error {
 		if !core.RequestFinished(request.Status) {
 			return fmt.Errorf("%w after %d seconds: request %s is still running; wait again later", local.ErrWaitTimeout, options.timeoutSeconds, requestID)
 		}
-		result = local.WaitReplyResult{Status: request.Status, Reply: request.Reply, Error: request.Error,
-			Incomplete: request.Incomplete, CanceledBy: request.CanceledBy}
+		result = replyFromStatus(request)
 	}
 
 	return printReply(os.Stdout, result)
+}
+
+func replyFromStatus(request core.CoordinatorRequest) local.WaitReplyResult {
+	return local.WaitReplyResult{Status: request.Status, Reply: request.Reply, Error: request.Error,
+		Incomplete: request.Incomplete, CanceledBy: request.CanceledBy}
 }
 
 // incompleteReplyMarker ends the partial reply of a canceled or interrupted
@@ -311,6 +336,10 @@ const incompleteReplyMarker = "\n\n[Incomplete reply: the request stopped before
 // interrupted request's partial reply is printed too, marked incomplete, and
 // its status, cancel source and diagnostic go to stderr through the error.
 func printReply(stdout io.Writer, result local.WaitReplyResult) error {
+	if !core.RequestFinished(result.Status) {
+		return fmt.Errorf("request is still running (%s); try again later", result.Status)
+	}
+
 	message, _, _ := strings.Cut(result.Error, "\n")
 	if result.Status == "completed" && result.Reply != "" {
 		_, err := io.WriteString(stdout, result.Reply)
