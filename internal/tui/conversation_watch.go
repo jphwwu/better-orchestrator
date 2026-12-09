@@ -43,7 +43,7 @@ func (m model) visibleConversationWorker() string {
 	if m.blurred || m.client == nil || !m.hasSelectedWorker() || !m.discovered ||
 		m.err != nil || m.discoverErr != nil ||
 		m.help != nil || m.archive != nil || m.settingsDialog != nil || m.closeConfirmation != nil ||
-		m.modelPicker != nil || m.rename != nil || m.restart != nil || m.cleanup != nil ||
+		m.modelPicker != nil || m.rename != nil || m.restart != nil || m.dismiss != nil || m.cleanup != nil ||
 		m.question != nil || m.review != nil || m.changes != nil || m.detailOpen() {
 		return ""
 	}

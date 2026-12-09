@@ -142,6 +142,10 @@ The first area a **review panel** member is asked to examine. The choices are `g
 
 An optional step after an **independent review** with findings in which one read-only verifier tries to refute each finding against the reviewed snapshot. Completed verification records `confirmed` or `refuted` with a reason for each finding and forwards only confirmed findings to a **correction round**. When the capture and all reviewers are complete and every finding is refuted, the verdict is `clean after verification`. Incomplete verification retains the `findings` verdict and all findings remain eligible for correction.
 
+**Dismissed finding**
+
+A finding of an **independent review** that the owning **coordinating agent** or the user in the TUI has marked as not applying, with a reason, before a **correction round** sent it. A correction round never sends a dismissed finding; when none are left, the loop stops with `dismissed`. The finding stays visible in the review with its reason and who dismissed it.
+
 **Correction round**
 
 One follow-up **request** to the original writing **worker** to address actionable findings, followed by a fresh **independent review** of its changes. The **coordinating agent** can authorize a finite number of rounds for a writing request.

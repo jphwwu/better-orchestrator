@@ -135,7 +135,7 @@ func demoApprovalTab(now time.Time) sessionTab {
 
 func demoNeedsService(action string) bool {
 	switch action {
-	case "archive", "cancel", "cleanup", "close-worker", "close-failed", "close-finished", "model-picker", "rename", "retry",
+	case "archive", "cancel", "cleanup", "dismiss-finding", "close-worker", "close-failed", "close-finished", "model-picker", "rename", "retry",
 		"answer-question", "decline-question",
 		core.DecisionAllow, core.DecisionDeny, core.DecisionAllowForWorker, core.DecisionTrustRepository:
 		return true

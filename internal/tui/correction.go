@@ -108,10 +108,17 @@ func appendFindingLines(lines []string, review *core.Review, finding core.Review
 	case "refuted":
 		state = "✕ refuted · "
 	}
+	dismissal, dismissed := review.Dismissal(finding.ID)
+	if dismissed {
+		state = "⊘ dismissed · " + state
+	}
 
 	lines = append(lines, state+reviewer+strings.TrimSpace(location+" "+finding.Message))
 	if finding.VerificationReason != "" {
 		lines = append(lines, finding.VerificationReason)
+	}
+	if dismissed {
+		lines = append(lines, "Dismissed by "+dismissal.Dismisser()+": "+dismissal.Reason)
 	}
 
 	return lines

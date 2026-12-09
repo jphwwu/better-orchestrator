@@ -399,6 +399,25 @@ Correction eligibility
 		guide:  coordinatingHelp,
 		review: true,
 	},
+	"dismiss": {
+		summary: "Dismiss one independent review finding.",
+		usage:   []string{"dismiss REQUEST_ID FINDING_ID --reason TEXT"},
+		description: `Dismiss a finding of the current independent review before a correction
+round sends it, for example when a later instruction or answer changed the
+requirement. REQUEST_ID is the writing request or one of its reviewers or its
+verifier. Take FINDING_ID from the review's findings in status. A correction
+round sends only findings that are not dismissed; when none are left, the loop
+stops with the reason dismissed. Only workers of your conversation and
+unowned workers are accepted. Dismissing is refused once the correction round
+for that review started. The dismissal stays visible in the review with its
+reason and source.`,
+		options: `  --reason TEXT  Why the finding does not apply. Required.`,
+		examples: []string{
+			"dismiss REQUEST_ID REVIEWER_REQUEST_ID-1 --reason 'The follow-up asked for a folded section.'",
+			"status REQUEST_ID && better-orchestrator dismiss REQUEST_ID FINDING_ID --reason 'Out of scope.'",
+		},
+		guide: coordinatingHelp,
+	},
 	"github-feedback": {
 		summary: "Send selected GitHub findings to the linked writer.",
 		usage:   []string{"github-feedback WORKER_ID --pr PR --head SHA --finding ID [--finding ID ...]"},

@@ -76,6 +76,7 @@ func helpGroups() []helpGroup {
 			bound("Changes in the worktree", "f10"),
 			bound("Change how workers are grouped", "f2"),
 			bound("Fold or unfold a section or refuted findings", "ctrl+g"),
+			bound("Dismiss a finding of the latest review", "alt+d"),
 			{keys: []string{"left", "right"}, label: "Fold or unfold the focused section header", action: "section-toggle"},
 		}},
 		{"Conversation", []helpEntry{

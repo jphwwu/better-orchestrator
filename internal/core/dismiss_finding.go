@@ -137,6 +137,10 @@ func (s *Service) dismissFinding(input DismissFindingInput, source FindingDismis
 			return FindingDismissal{}, fmt.Errorf("%w: %s", ErrFindingDismissRefused, reason)
 		}
 	}
+	// As with answers, an owned worker's own conversation label names the source.
+	if source.DismissedBy == findingDismissedByCoordinator && writer.worker.OwnerID != "" {
+		source.ConversationLabel = writer.worker.WorkerOwner.normalized().OwnerLabel
+	}
 
 	panel := parent.request.Review
 	if id := input.RequestID; id != parent.request.RequestID && panel.index(id) < 0 && !panel.verifies(id) {
