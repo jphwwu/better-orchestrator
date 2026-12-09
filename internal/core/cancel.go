@@ -17,20 +17,58 @@ const (
 	canceled  = "canceled"
 )
 
+// Cancel stops a worker's work at the user's request in the TUI. The user may
+// cancel any worker.
 func (s *Service) Cancel(workerID string) (CancelResult, error) {
+	return s.cancel(workerID, CancelSource{Source: CancelFromTUI, Action: cancelAction}, nil)
+}
+
+// CancelOwnedWorker stops a worker's work for a coordinating agent of the
+// shared service. It refuses a worker that another conversation owns, also
+// to a caller without a conversation; an unowned worker, such as one an
+// older CLI started, is anyone's to cancel.
+func (s *Service) CancelOwnedWorker(workerID string, owner WorkerOwner) (CancelResult, error) {
+	owner = owner.normalized()
+	source := CancelSource{Source: CancelFromCoordinator, Action: cancelAction, OwnerID: owner.OwnerID, OwnerLabel: owner.OwnerLabel}
+	return s.cancel(workerID, source, func(run *workerRun) string {
+		switch {
+		case run.worker.OwnerID == "" || run.worker.OwnerID == owner.OwnerID:
+			return ""
+		case owner.OwnerID == "":
+			return "worker belongs to a conversation; cancel it from that conversation or in the TUI"
+		default:
+			return "worker belongs to another conversation"
+		}
+	})
+}
+
+// CancelSessionWorker stops a worker's work for the coordinating agent of a
+// private session, whose service holds only its own workers.
+func (s *Service) CancelSessionWorker(workerID string) (CancelResult, error) {
+	return s.cancel(workerID, CancelSource{Source: CancelFromCoordinator, Action: cancelAction}, nil)
+}
+
+func (s *Service) cancel(workerID string, source CancelSource, refusal func(*workerRun) string) (CancelResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	for _, run := range s.workers {
-		if run.worker.ID == workerID {
-			return s.cancelLocked(run)
+		if run.worker.ID != workerID {
+			continue
 		}
+		// The check shares the lock with the cancel.
+		if refusal != nil {
+			if reason := refusal(run); reason != "" {
+				return CancelResult{}, fmt.Errorf("%w: %s", ErrWorkerCancelRefused, reason)
+			}
+		}
+		return s.cancelLocked(run, source)
 	}
 
 	return CancelResult{}, ErrWorkerNotFound
 }
 
-func (s *Service) cancelLocked(run *workerRun) (CancelResult, error) {
+func (s *Service) cancelLocked(run *workerRun, source CancelSource) (CancelResult, error) {
 	result := CancelResult{WorkerID: run.worker.ID, RequestIDs: []string{}}
 	var persistenceError error
 	if latest := s.requests[run.worker.LatestRequestID]; latest != nil && !latest.request.Review.verifies(latest.request.RequestID) {
@@ -40,7 +78,7 @@ func (s *Service) cancelLocked(run *workerRun) (CancelResult, error) {
 	}
 
 	if request := run.active; request != nil {
-		s.cancelActiveLocked(run)
+		persistenceError = errors.Join(persistenceError, s.cancelActiveLocked(run, source))
 		result.RequestIDs = append(result.RequestIDs, request.request.RequestID)
 	} else if len(run.queue) > 0 {
 		run.worker.Status = ready
@@ -49,6 +87,7 @@ func (s *Service) cancelLocked(run *workerRun) (CancelResult, error) {
 
 	for _, request := range run.queue {
 		request.request.Status = canceled
+		request.recordCancel(source)
 		if err := s.persist(run.worker, request.request); err != nil {
 			persistenceError = errors.Join(persistenceError, fmt.Errorf("record canceled request %s: %w", request.request.RequestID, err))
 		}
@@ -61,10 +100,12 @@ func (s *Service) cancelLocked(run *workerRun) (CancelResult, error) {
 	return result, persistenceError
 }
 
-func (s *Service) cancelActiveLocked(run *workerRun) {
+// cancelActiveLocked stops the active request and records who stopped it
+// before the runtime has stopped, so a restart in between keeps the source.
+func (s *Service) cancelActiveLocked(run *workerRun, source CancelSource) error {
 	request := run.active
 	if request.isCanceled() {
-		return
+		return nil
 	}
 	request.cancel()
 	request.request.Status = canceling
@@ -76,6 +117,11 @@ func (s *Service) cancelActiveLocked(run *workerRun) {
 	s.expireQuestionsLocked(request)
 	run.worker.Status = canceling
 	run.worker.LatestActivity = "Stopping request"
+	request.recordCancel(source)
+	if err := s.persist(run.worker, request.request); err != nil {
+		return fmt.Errorf("record canceled request %s: %w", request.request.RequestID, err)
+	}
+	return nil
 }
 
 func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker.Session, reply string, err error) bool {

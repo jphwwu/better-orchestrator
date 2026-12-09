@@ -311,10 +311,20 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		}
 	})
 	mux.HandleFunc("POST /workers/{workerID}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		result, err := service.Cancel(r.PathValue("workerID"))
+		// The socket and the owner header say who cancels; the user may
+		// cancel any worker, a coordinating agent only its own.
+		var result core.CancelResult
+		var err error
+		if actor == user {
+			result, err = service.Cancel(r.PathValue("workerID"))
+		} else {
+			result, err = service.CancelOwnedWorker(r.PathValue("workerID"), requestWorkerOwner(r))
+		}
 		switch {
 		case errors.Is(err, core.ErrWorkerNotFound):
 			writeError(w, http.StatusNotFound, err)
+		case errors.Is(err, core.ErrWorkerCancelRefused):
+			writeError(w, http.StatusForbidden, err)
 		case err != nil:
 			writeError(w, http.StatusInternalServerError, err)
 		default:
@@ -363,7 +373,9 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		result, err := service.WaitStatus(r.Context(), r.PathValue("requestID"), actor == coordinator)
 		if r.URL.Query().Get("reply_only") == "true" {
 			diagnostic, _, _ := strings.Cut(result.Error, "\n")
-			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply, Error: diagnostic}, err)
+			coordinator := result.CoordinatorResult(false)
+			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply, Error: diagnostic,
+				Incomplete: coordinator.Incomplete, CanceledBy: coordinator.CanceledBy}, err)
 			return
 		}
 

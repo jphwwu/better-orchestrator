@@ -25,6 +25,12 @@ type CoordinatorRequest struct {
 	ResultRead           bool            `json:"result_read,omitempty"`
 	Reply                string          `json:"reply,omitempty"`
 	Error                string          `json:"error,omitempty"`
+	// Incomplete is set for a canceled or interrupted request: its reply is
+	// the partial text the worker wrote before it stopped.
+	Incomplete bool `json:"incomplete,omitempty"`
+	// CanceledBy names who canceled the request, unknown for a request
+	// recorded before the service kept it. The owner ID stays out.
+	CanceledBy *CancelSource `json:"canceled_by,omitempty"`
 
 	StepSummary StepSummary `json:"step_summary"`
 	ToolGroups  []ToolGroup `json:"tool_groups,omitempty"`
@@ -82,6 +88,8 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		ResultRead:           r.ResultRead,
 		Reply:                r.Reply,
 		Error:                r.Error,
+		Incomplete:           r.Incomplete(),
+		CanceledBy:           r.cancelSource(),
 		StepSummary:          r.stepSummary(),
 		Approvals:            r.Approvals,
 		Questions:            r.Questions,
@@ -91,6 +99,9 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		ReviewHistory:        make([]any, 0, len(r.ReviewHistory)),
 		Correction:           r.Correction,
 		CorrectionRootID:     r.CorrectionRootID,
+	}
+	if result.CanceledBy != nil {
+		result.CanceledBy.OwnerID = ""
 	}
 	for round, review := range r.ReviewHistory {
 		if includeToolGroups {

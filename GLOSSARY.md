@@ -114,6 +114,10 @@ A task or question addressed to a worker. When the coordinating agent submits on
 
 The handover of a finished request — completed, failed, a startup failure, canceled, or interrupted by a service restart — to the coordinating agent that owns its worker. Each finished request is delivered once: the next wait for any reply returns every request still undelivered, and a request the coordinating agent has already read through `wait` or `status` counts as delivered. A request that finishes while no one waits stays undelivered until the next wait, also across a service restart, and a request that finishes while its worker has no owner goes to the conversation that takes the worker over. Requests that finished before delivery existed count as delivered. Delivery is separate from the user's read state in the TUI. Pending approvals and worker questions are not delivered; the user handles them in the TUI.
 
+**Cancel source**
+
+Who stopped a canceled request: the user in the TUI, a coordinating agent (with its conversation's label), or the service on its own (an intervening request, a review timeout, a writer canceled or failed before its reviewers started). The service derives it from the connection the cancel arrived on, never from a field the client sends, and records it when it accepts the cancel. A request recorded before the source was kept shows it as unknown. A close that stops work records the closer as the source.
+
 **Request revision**
 
 The state of the checkout a request starts from. The worker sees the commit at HEAD and, when the checkout has uncommitted changes, a hash of those changes. The request also records a tree ID for the checkout's content so a test or review can still match after the worker commits the same files.

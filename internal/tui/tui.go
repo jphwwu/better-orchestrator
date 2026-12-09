@@ -1273,6 +1273,9 @@ func (m model) historyLines(width int) historyView {
 			headerTarget.resultID = requestID
 		}
 		view.add(headerTarget, fit(senderStyle.Render(senderLabel(request.Sender))+statusStyle.Render(" · "+request.Status), width))
+		if summary := request.CancelSummary(); summary != "" {
+			view.add(lineTarget{}, wrapStyled("Request "+summary, width, s.muted)...)
+		}
 		view.add(lineTarget{}, m.messageLines(request.Task, width, senderStyle, roots, raw)...)
 		m.addToolGroups(&view, worker, requestID, request, focus, width)
 

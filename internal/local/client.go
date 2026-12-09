@@ -171,6 +171,10 @@ type WaitReplyResult struct {
 	Status string `json:"status"`
 	Reply  string `json:"reply,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Incomplete and CanceledBy are as in core.CoordinatorRequest. An older
+	// service sends neither; the status tells an incomplete reply then.
+	Incomplete bool               `json:"incomplete,omitempty"`
+	CanceledBy *core.CancelSource `json:"canceled_by,omitempty"`
 }
 
 func (c *Client) WaitReply(ctx context.Context, requestID string) (WaitReplyResult, error) {
