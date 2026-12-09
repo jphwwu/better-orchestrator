@@ -28,6 +28,9 @@ type WorkerUsage struct {
 	EffectiveModel  string       `json:"effective_model,omitempty"`
 	EffectiveEffort string       `json:"effective_effort,omitempty"`
 	VerifiedModel   string       `json:"verified_model,omitempty"`
+	// TokensNotReported is set while the runtime has reported no token
+	// counts, so a total of 0 does not read as a request that used none.
+	TokensNotReported bool `json:"tokens_not_reported,omitempty"`
 }
 
 func (s *Service) recordWorkerUsage(run *workerRun, update codex.UsageUpdate) {
@@ -111,6 +114,7 @@ func (u *WorkerUsage) snapshot() *WorkerUsage {
 	}
 
 	copy := *u
+	copy.TokensNotReported = copy.Latest == nil
 	if copy.Latest != nil {
 		latest := *copy.Latest
 		copy.Latest = &latest

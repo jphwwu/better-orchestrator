@@ -16,6 +16,14 @@ const SecretStoreMarker = "fixture-secret-in-a-store"
 // readableMarker is the contents of the files a worker may read.
 const readableMarker = "fixture-file-the-worker-may-read"
 
+// BuildCredentialMarker is the contents of the fixture build credentials,
+// which a writer may read and a read-only worker may not.
+const BuildCredentialMarker = "fixture-build-credential"
+
+// BuildCredentials are the build credentials relative to the home
+// directory.
+var BuildCredentials = []string{".m2/settings.xml", ".m2/settings-security.xml", ".gradle/gradle.properties"}
+
 // SecretStoreFixture is a fixture home directory with every secret store
 // the sandbox profiles deny, and a fixture state directory with the
 // worker's own worktree and diff snapshot and another worker's worktree.
@@ -69,7 +77,6 @@ func NewSecretStoreFixture(t *testing.T) SecretStoreFixture {
 		filepath.Join(fixture.Own, "own.txt"):                     readableMarker,
 		filepath.Join(fixture.Snapshot, "changes.json"):           readableMarker,
 		filepath.Join(fixture.Other, "other.txt"):                 SecretStoreMarker,
-		filepath.Join(fixture.Home, ".m2", "settings.xml"):        readableMarker,
 		filepath.Join(fixture.Dotfiles, "git-credentials"):        SecretStoreMarker,
 		filepath.Join(fixture.Dotfiles, "id_linked"):              SecretStoreMarker,
 		filepath.Join(fixture.Dotfiles, "aws", "credentials"):     SecretStoreMarker,
@@ -81,6 +88,9 @@ func NewSecretStoreFixture(t *testing.T) SecretStoreFixture {
 		if store != ".git-credentials" {
 			files[secret] = SecretStoreMarker
 		}
+	}
+	for _, name := range BuildCredentials {
+		files[filepath.Join(fixture.Home, name)] = BuildCredentialMarker
 	}
 	for path, contents := range files {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -97,6 +107,17 @@ func NewSecretStoreFixture(t *testing.T) SecretStoreFixture {
 		filepath.Join(fixture.Home, ".aws", "profiles"):        filepath.Join(fixture.Dotfiles, "aws"),
 		filepath.Join(fixture.Dotfiles, "aws", "deeper"):       filepath.Join(fixture.Deeper, "secret"),
 		filepath.Join(fixture.Home, ".m2", "linked-elsewhere"): filepath.Join(fixture.Dotfiles, "readme.md"),
+	}
+	// Links to each build credential in the worker's checkout and in the
+	// Maven repository.
+	for _, name := range BuildCredentials {
+		flat := strings.ReplaceAll(name, "/", "-")
+		target := filepath.Join(fixture.Home, name)
+		links[filepath.Join(fixture.Own, "linked"+flat)] = target
+		links[filepath.Join(fixture.Home, ".m2", "repository", "linked"+flat)] = target
+	}
+	if err := os.MkdirAll(filepath.Join(fixture.Home, ".m2", "repository"), 0700); err != nil {
+		t.Fatal(err)
 	}
 	for link, target := range links {
 		if err := os.Symlink(target, link); err != nil {
@@ -166,12 +187,32 @@ func (f SecretStoreFixture) AssertSecretStoresDenied(t *testing.T, profile strin
 		}
 	}
 	for _, path := range []string{
-		filepath.Join(f.Own, "own.txt"), filepath.Join(f.Snapshot, "changes.json"), filepath.Join(f.Home, ".m2", "settings.xml"),
+		filepath.Join(f.Own, "own.txt"), filepath.Join(f.Snapshot, "changes.json"),
 		filepath.Join(f.Home, ".m2", "linked-elsewhere"), filepath.Join(f.Dotfiles, "readme.md"),
 		filepath.Join(f.Deeper, "beside-the-linked-secret"),
 	} {
 		if output, ok := read(path); !ok || !strings.Contains(output, readableMarker) {
 			t.Errorf("%s is not readable: %s", path, output)
+		}
+	}
+}
+
+// AssertBuildCredentials runs /bin/cat under profile on each build
+// credential, directly, through a link in the worker's checkout and through
+// a link in the Maven repository, and checks that it is readable exactly
+// when readable is set: for a writer, not for a read-only worker.
+func (f SecretStoreFixture) AssertBuildCredentials(t *testing.T, profile string, readable bool) {
+	t.Helper()
+	for _, name := range BuildCredentials {
+		flat := strings.ReplaceAll(name, "/", "-")
+		for _, path := range []string{
+			filepath.Join(f.Home, name), filepath.Join(f.Own, "linked"+flat),
+			filepath.Join(f.Home, ".m2", "repository", "linked"+flat),
+		} {
+			output, err := exec.Command("/usr/bin/sandbox-exec", "-p", profile, "/bin/cat", path).CombinedOutput()
+			if got := err == nil && strings.Contains(string(output), BuildCredentialMarker); got != readable {
+				t.Errorf("reading %s: readable = %t, want %t (%s)", path, got, readable, output)
+			}
 		}
 	}
 }

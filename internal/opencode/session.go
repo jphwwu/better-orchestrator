@@ -33,6 +33,9 @@ type Session struct {
 	// OpenCode sends while a call waits for its answer.
 	ObserveEvent    func()
 	ObserveThinking func(runtime.ThinkingUpdate)
+	// ObserveUsage receives the token usage of a request once its prompts
+	// end, when OpenCode reports any.
+	ObserveUsage func(worker.UsageUpdate)
 
 	context context.Context
 	process *exec.Cmd
@@ -66,11 +69,14 @@ type Session struct {
 	// instead of creating it, and resumeNote says why it could not.
 	// keptSessionID is the stored session a failed resume left in place
 	// because it may still exist, so a later restart can resume it.
-	canResume        bool
-	resumed          bool
-	resumeNote       string
-	keptSessionID    string
-	private          bool
+	canResume     bool
+	resumed       bool
+	resumeNote    string
+	keptSessionID string
+	private       bool
+	// readOnlyScope is a read-only worker's scope for the commands it may
+	// run in the dependency caches (sandbox.DependencyCacheCommand), or nil.
+	readOnlyScope    *sandbox.Scope
 	instructions     string
 	instructionsNote string
 	modelID          string
@@ -150,6 +156,11 @@ func Open(ctx, startup context.Context, policy WorkerPolicy, model, effort strin
 		session.git = policy.Git
 		session.hostDirs = launch.hostDirs
 		session.shellScope = shellScope(policy, launch.process.Environ(), launch.directory, launch.hostDirs.Temp.Path(), launch.hostDirs.Cache.Path())
+	} else if len(policy.DependencyCaches) != 0 {
+		session.readOnlyScope = shellScope(policy, launch.process.Environ(), launch.directory)
+		if session.readOnlyScope != nil {
+			session.readOnlyScope.StateDirectories = policy.StateDirectories
+		}
 	}
 	return session, nil
 }
@@ -286,12 +297,7 @@ func storedSessionMissing(failure *rpcError) bool {
 func startProcess(ctx context.Context, process *exec.Cmd, directory string) (*Session, error) {
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	process.Cancel = sync.OnceValue(func() error {
-		err := syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-
-		return err
+		return killProcessGroup(process.Process.Pid)
 	})
 
 	input, err := process.StdinPipe()
@@ -528,7 +534,8 @@ func (s *Session) Run(
 		approvals: s.Approvals, questions: s.Questions, shellCalls: make(map[string]approvalCall[shellInput]), fetchCalls: make(map[string]approvalCall[fetchInput]), callbackIDs: make(map[string]bool),
 	}
 	var result struct {
-		StopReason string `json:"stopReason"`
+		StopReason string       `json:"stopReason"`
+		Usage      *promptUsage `json:"usage"`
 	}
 	params := object{"sessionId": s.sessionID, "prompt": []object{{"type": "text", "text": task}}}
 	// ACP permission responses carry only a selected option. Once the
@@ -536,9 +543,17 @@ func (s *Session) Run(
 	// Orchestrator produced to the same model session before completing
 	// the worker request.
 	defer turn.endHostRuns()
+	// The usage counts on every outcome, a canceled or failed one too.
+	defer func() {
+		if update, reported := turn.usage.update(); reported && s.ObserveUsage != nil {
+			s.ObserveUsage(update)
+		}
+	}()
 	var err error
 	for {
 		err = s.call(ctx, "session/prompt", params, &result, &turn)
+		turn.usage.addPrompt(result.Usage)
+		result.Usage = nil
 		turn.finishThought()
 		turn.endHostRuns()
 		if err != nil || ctx.Err() != nil {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/signin"
 	"golang.org/x/sys/unix"
 )
 
@@ -26,6 +27,12 @@ const stateDirectoryEnv = "BETTER_ORCHESTRATOR_STATE_DIR"
 // notifications and playing worker sounds. Test suites set it, because every
 // service they start reads its own preferences and would reach the desktop.
 const alertsOffEnv = "BETTER_ORCHESTRATOR_NO_ALERTS"
+
+// signInCheckOffEnv, set to any value, keeps the service from checking the
+// sign-in of a runtime before a start. Test suites set it, because their
+// fixture runtimes answer no sign-in question and a real check would run the
+// user's own programs.
+const signInCheckOffEnv = "BETTER_ORCHESTRATOR_NO_SIGNIN_CHECK"
 
 // workerAlerts returns the functions that tell the user about a worker that
 // needs them or finished: a macOS notification and, with the preference on, a
@@ -109,9 +116,6 @@ func Serve(ctx context.Context, codexBinary string) error {
 	if err := ensurePrivateDirectory(dir); err != nil {
 		return err
 	}
-	if err := writeServicePID(dir); err != nil {
-		return err
-	}
 	return host(ctx, dir, dir, codexBinary, "shared", true, nil)
 }
 
@@ -135,6 +139,16 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 		return fmt.Errorf("lock orchestrator service in %s: %w", dir, err)
 	}
 	defer lock.Close()
+	// Only the process that holds the lock is the service. A start that loses
+	// the race to another one must leave the winner's pid file alone.
+	if coordinatorSocket {
+		if err := writeServicePID(dir); err != nil {
+			return err
+		}
+		if err := writeServiceExecutable(dir); err != nil {
+			return err
+		}
+	}
 
 	listeners := map[role]*net.UnixListener{}
 	actors := []role{user}
@@ -168,6 +182,9 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 	service.SetTrustedCommandsFile(filepath.Join(stateRoot, "trusted-commands.json"))
 	service.SetWorkerProfilesDirectory(stateRoot)
 	service.SetSilenceThreshold(silenceThreshold())
+	if os.Getenv(signInCheckOffEnv) == "" {
+		service.SetSignInCheck(signin.NewChecker().Check)
+	}
 	service.SetCopilotQuotaSource(func(ctx context.Context) (copilotquota.Quota, error) {
 		return copilotquota.Fetch(ctx, copilotquota.Binary())
 	})
@@ -300,10 +317,20 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		}
 	})
 	mux.HandleFunc("POST /workers/{workerID}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		result, err := service.Cancel(r.PathValue("workerID"))
+		// The socket and the owner header say who cancels; the user may
+		// cancel any worker, a coordinating agent only its own.
+		var result core.CancelResult
+		var err error
+		if actor == user {
+			result, err = service.Cancel(r.PathValue("workerID"))
+		} else {
+			result, err = service.CancelOwnedWorker(r.PathValue("workerID"), requestWorkerOwner(r))
+		}
 		switch {
 		case errors.Is(err, core.ErrWorkerNotFound):
 			writeError(w, http.StatusNotFound, err)
+		case errors.Is(err, core.ErrWorkerCancelRefused):
+			writeError(w, http.StatusForbidden, err)
 		case err != nil:
 			writeError(w, http.StatusInternalServerError, err)
 		default:
@@ -373,7 +400,9 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		result, err := service.WaitStatus(r.Context(), r.PathValue("requestID"), actor == coordinator)
 		if r.URL.Query().Get("reply_only") == "true" {
 			diagnostic, _, _ := strings.Cut(result.Error, "\n")
-			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply, Error: diagnostic}, err)
+			coordinator := result.CoordinatorResult(false)
+			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply, Error: diagnostic,
+				Incomplete: coordinator.Incomplete, CanceledBy: coordinator.CanceledBy}, err)
 			return
 		}
 
@@ -399,6 +428,12 @@ func includeToolGroups(r *http.Request) bool {
 
 func writeRequest(w http.ResponseWriter, request any, err error) {
 	switch {
+	case errors.Is(err, context.Canceled):
+		// The call was cut short because its client left or the service is
+		// stopping. Closing the connection without an answer lets a client that
+		// is still there see the loss, instead of an error that reads like a
+		// refusal of the call.
+		panic(http.ErrAbortHandler)
 	case errors.Is(err, core.ErrRequestNotFound):
 		writeError(w, http.StatusNotFound, err)
 	case errors.Is(err, core.ErrNoConversation):

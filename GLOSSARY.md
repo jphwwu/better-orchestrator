@@ -70,6 +70,10 @@ A directory outside the worker's repository that the worker may read but never w
 
 A file or directory whose contents no OpenCode or Claude Code worker may read, denied by the operating system sandbox: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.docker`, `~/.kube`, `~/.netrc`, `~/.git-credentials`, `~/Library/Keychains` (readable for Claude Code, which signs in through it), whatever a link inside one of them leads to, and the service's state directories, apart from the worker's own worktree, Git directories and diff snapshot. Codex workers are not limited. [Secret stores stay unreadable](docs/coordinating-agent.md#secret-stores-stay-unreadable)
 
+**Dependency cache**
+
+The local Maven repository `~/.m2/repository` or Gradle's caches `~/.gradle/caches`, resolved with their links. Every worker may read them without a **read path**, in every role, and every OpenCode and Claude Code worker runs `unzip -l`, `unzip -p` and `javap` on files there without asking; a read-only worker runs nothing else, in a read-only host sandbox. Nothing there is writable, and the credential files next to them (`~/.m2/settings.xml`, `~/.m2/settings-security.xml`, `~/.gradle/gradle.properties`) are not part of them. [Dependency caches are readable without a read path](docs/coordinating-agent.md#dependency-caches-are-readable-without-a-read-path)
+
 **Worker agent**
 
 The OpenCode agent selected for a worker. Better Orchestrator configures a dedicated agent for each role and supplies the worker charter as its system text.
@@ -113,6 +117,10 @@ A task or question addressed to a worker. When the coordinating agent submits on
 **Delivery**
 
 The handover of a finished request — completed, failed, a startup failure, canceled, or interrupted by a service restart — to the coordinating agent that owns its worker. Each finished request is delivered once: the next wait for any reply returns every request still undelivered, and a request the coordinating agent has already read through `wait` or `status` counts as delivered. A request that finishes while no one waits stays undelivered until the next wait, also across a service restart, and a request that finishes while its worker has no owner goes to the conversation that takes the worker over. Requests that finished before delivery existed count as delivered. Delivery is separate from the user's read state in the TUI. Pending approvals and worker questions are not delivered; the user handles them in the TUI.
+
+**Cancel source**
+
+Who stopped a canceled request: the user in the TUI, a coordinating agent (with its conversation's label), or the service on its own (an intervening request, a review timeout, a writer canceled or failed before its reviewers started). The service derives it from the connection the cancel arrived on, never from a field the client sends, and records it when it accepts the cancel. A request recorded before the source was kept shows it as unknown. A close that stops work records the closer as the source.
 
 **Request revision**
 

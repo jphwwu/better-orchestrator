@@ -435,8 +435,11 @@ remain available for inspection and cleanup.`,
 		summary: "Cancel active and queued requests for a worker.",
 		usage:   []string{"cancel WORKER_ID"},
 		description: `Cancel the active request and any queued requests for the specified
-shared-service worker. To stop automatic corrections, cancel the writer.
-Use the review or verification worker's own ID to stop its active request.`,
+shared-service worker; a worker that another conversation owns is refused.
+An unowned worker can be canceled by any caller. To stop automatic corrections,
+cancel the writer. Use the review or verification worker's own ID to stop its
+active request. The canceled request keeps its partial reply and records who
+canceled it.`,
 		examples: []string{"cancel WRITER_WORKER_ID", "cancel REVIEWER_WORKER_ID"},
 		guide:    coordinatingHelp,
 	},
