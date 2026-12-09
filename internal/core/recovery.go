@@ -189,11 +189,38 @@ func (s *Service) restoreInterruptedStart(worker *Worker, request *Request) erro
 	request.Status, request.FinishedAt = interrupted, time.Now()
 	request.Error = "Startup was interrupted before the worker became available."
 
-	if err := s.rollBackStart(worker); err != nil {
+	if worker.AdoptedFrom != "" && worker.Worktree != nil {
+		// A restart was handing this worktree over; it stays the old worker's.
+		if err := giveBackAdoptedWorktree(worker); err != nil {
+			appendStartupError(request, fmt.Errorf("give the worktree back to worker %s: %w", worker.AdoptedFrom, err))
+		}
+	} else if err := s.rollBackStart(worker); err != nil {
 		appendStartupError(request, fmt.Errorf("roll back interrupted checkout: %w", err))
 	}
 
 	return s.persist(*worker, *request)
+}
+
+// giveBackAdoptedWorktree returns the worktree an interrupted restart start
+// adopted to the worker it came from, and clears it from the failed start.
+// It only rewrites an owner file that names the failed start or its source.
+func giveBackAdoptedWorktree(w *Worker) error {
+	owner, err := os.ReadFile(filepath.Join(w.Worktree.GitDir, worktreeOwnerFile))
+	if err != nil {
+		return err
+	}
+	switch string(owner) {
+	case w.AdoptedFrom:
+	case w.ID:
+		if err := adoptWorktree(*w.Worktree, w.AdoptedFrom); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("the worktree belongs to worker %s", owner)
+	}
+
+	w.Worktree = nil
+	return nil
 }
 
 func (s *Service) restoreWorker(run *workerRun) error {

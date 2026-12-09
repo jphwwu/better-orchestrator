@@ -244,10 +244,13 @@ type Worker struct {
 	// WorktreeHandedTo names the worker a restart handed this worker's
 	// worktree and branch to; the worktree is no longer this worker's.
 	WorktreeHandedTo string `json:"worktree_handed_to,omitempty"`
-	Closed           bool   `json:"closed,omitempty"`
-	ClosedBy         Sender `json:"closed_by,omitempty"`
-	CloseReason      string `json:"close_reason,omitempty"`
-	ReviewOf         string `json:"review_of,omitempty"`
+	// AdoptedFrom names the worker a restart took this worker's worktree
+	// from. Recovery of a start that never completed gives the worktree back.
+	AdoptedFrom string `json:"adopted_from,omitempty"`
+	Closed      bool   `json:"closed,omitempty"`
+	ClosedBy    Sender `json:"closed_by,omitempty"`
+	CloseReason string `json:"close_reason,omitempty"`
+	ReviewOf    string `json:"review_of,omitempty"`
 	// StartupFailed marks a worker whose runtime never started. Recovery keeps
 	// its single failed request queryable without resurrecting the worker.
 	StartupFailed  bool `json:"startup_failed,omitempty"`
