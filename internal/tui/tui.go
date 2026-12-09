@@ -1278,7 +1278,7 @@ func (m model) historyLines(width int) historyView {
 	roots, raw := workerMarkdownRoots(worker), m.rawConversations[worker.ID]
 	focus, _ := m.focusedKey(worker)
 	status := m.conversationStatus(worker)
-	if activity := oneLine(worker.LatestActivity); activity != "" && activity != worker.Status {
+	if activity := workerActivity(worker); activity != "" {
 		status += s.muted.Render(" · " + activity)
 	}
 	if raw {
