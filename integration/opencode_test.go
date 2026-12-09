@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"io"
 	"net"
 	"net/http"
@@ -780,7 +781,7 @@ func TestOpenCodeElicitationAnswersDeclinesAndExpires(t *testing.T) {
 	if err := declineQuestionHTTP(h, question.ID); err != nil {
 		t.Fatal(err)
 	}
-	if result := mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": declined.RequestID}); result.Status != "completed" ||
+	if result := waitUntilEnded(h, session, declined.RequestID); result.Status != "completed" ||
 		result.Reply != "The form was declined." {
 		t.Fatalf("declined elicitation request = %+v", result)
 	}
@@ -1577,7 +1578,7 @@ func TestOpenCodeElicitationDeclinesInTheTUIAndExpiresWhenAbandonedOrDisconnecte
 	terminal.typeKeys(t, "\x1bOR") // F3
 	terminal.expect(h.context, t, ctrlLabel("X")+" decline")
 	terminal.typeKeys(t, "\x18")
-	if result := mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": declined.RequestID}); result.Status != "completed" ||
+	if result := waitUntilEnded(h, session, declined.RequestID); result.Status != "completed" ||
 		result.Reply != "The form was declined." {
 		t.Fatalf("form declined with ctrl+x = %+v", result)
 	}
@@ -1594,7 +1595,7 @@ func TestOpenCodeElicitationDeclinesInTheTUIAndExpiresWhenAbandonedOrDisconnecte
 
 	// An ACP disconnect ends the request and expires the open form.
 	disconnected := start("Elicitation disconnect probe.", "elicit-disconnect-1")
-	if result := mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": disconnected.RequestID}); result.Status != "failed" {
+	if result := waitUntilEnded(h, session, disconnected.RequestID); result.Status != "failed" {
 		t.Fatalf("request after the ACP disconnect = %+v", result)
 	}
 	waitForQuestion(disconnected, "expired")
@@ -1632,4 +1633,14 @@ func editHistorySection(t *testing.T, path, section string, edit func(map[string
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// waitUntilEnded waits for a request to end. wait_for_reply also returns once
+// when the worker asks a question, so it waits again while the request works.
+func waitUntilEnded(h *harness, session *mcp.ClientSession, requestID string) core.Request {
+	result := mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": requestID})
+	for attempt := 0; result.Status == "working" && attempt < 3; attempt++ {
+		result = mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": requestID})
+	}
+	return result
 }

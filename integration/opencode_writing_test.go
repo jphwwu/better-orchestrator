@@ -596,7 +596,7 @@ func TestOpenCodeWritingCancellationRetainsTheWorktreeAndLeavesCodexRunning(t *t
 }
 
 func TestOpenCodeWritingWorkerReceivesTheWorkerCharter(t *testing.T) {
-	const charterMarker = "Merging, pushing, and cleanup decisions belong to the coordinating agent"
+	const charterMarker = "never push to a remote, never remove the worktree or runtime files"
 	const task = "Confirm the charter."
 	const reply = "The charter is in effect."
 	var checked atomic.Bool
