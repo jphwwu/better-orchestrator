@@ -22,7 +22,7 @@ func TestRenameDialogStripsColorsFromPastedName(t *testing.T) {
 func TestRenameDialogOpensByClickAndFitsTheTerminal(t *testing.T) {
 	for _, width := range []int{120, 80, 50} {
 		m := testModel(width, 24)
-		x, y := find(t, m, "all keys")
+		x, y := footerButtonPosition(t, m, "help")
 		m = click(m, x, y)
 		x, y = find(t, m, "Rename the worker")
 		m = click(m, x, y)
@@ -34,6 +34,6 @@ func TestRenameDialogOpensByClickAndFitsTheTerminal(t *testing.T) {
 			}
 		}
 		m = click(m, x, y)
-		find(t, m, "all keys")
+		footerButtonPosition(t, m, "help")
 	}
 }

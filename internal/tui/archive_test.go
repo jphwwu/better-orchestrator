@@ -67,7 +67,7 @@ func TestArchiveAndWorkerActionsFitInNarrowTerminal(t *testing.T) {
 				{"Change the model", func(m model) bool { return m.modelPicker != nil }},
 				{"Preferences", func(m model) bool { return m.settingsDialog != nil }},
 			} {
-				x, y := find(t, m, "all keys")
+				x, y := footerButtonPosition(t, m, "help")
 				help := click(m, x, y)
 				if help.help == nil {
 					t.Fatal("click on the help button did not open the key help")

@@ -55,6 +55,9 @@ func (m model) geometry() geometry {
 		}
 
 		rows := min(max(workerEntryRows, contentRows)+2, limit)
+		// The conversation keeps five rows: border, one line, separator, the
+		// message input and border. The list gives way, down to three rows.
+		rows = min(rows, max(3, body.h-5))
 		g.workers = rect{x: 0, y: body.y, w: width, h: rows}
 		g.history = rect{x: 0, y: body.y + rows, w: width, h: max(3, body.h-rows)}
 		return g
@@ -280,8 +283,12 @@ func (m model) footerButtons() []button {
 		return buttons
 	}
 
-	// The reminder goes before the pinned last button (quit or "?"), so that
-	// it never pushes out a dialog's confirm key or the cancel button.
+	if m.hasMainKeys() {
+		return append(buttons[:len(buttons):len(buttons)], m.mouseFreeButton())
+	}
+
+	// The reminder goes before the pinned last button (quit), so that it
+	// never pushes out a dialog's confirm key or the cancel button.
 	last := len(buttons) - 1
 	return append(buttons[:last:last], m.mouseFreeButton(), buttons[last])
 }
@@ -480,16 +487,39 @@ func (m model) cancelButton() button {
 	return button{key: m.keys.ctrl("K"), label: label, action: "cancel", compact: m.isNarrow()}
 }
 
-// The footer is one row. The main screen keeps it short; every other key is
-// in the key help.
-func (m model) footerHeight() int { return 1 }
-
-func (m model) footerRows() [][]placed {
-	return [][]placed{m.footerPlaced()}
+// hasMainKeys is true on the screens whose footer has the fixed second row of
+// main keys: the main screen and the Inbox. Dialogs and the worktree changes
+// keep their one row.
+func (m model) hasMainKeys() bool {
+	return m.closeConfirmation == nil && m.archive == nil && m.help == nil &&
+		m.settingsDialog == nil && m.modelPicker == nil && m.restart == nil &&
+		m.rename == nil && m.cleanup == nil && m.question == nil &&
+		m.review == nil && m.changes == nil
 }
 
+// The footer is one row, and two on the main screen and in the Inbox: the keys
+// of the worker's state, then the fixed main keys. Every other key is in the
+// key help.
+func (m model) footerHeight() int {
+	if m.hasMainKeys() {
+		return 2
+	}
+
+	return 1
+}
+
+func (m model) footerRows() [][]placed {
+	rows := [][]placed{m.footerPlaced()}
+	if m.hasMainKeys() {
+		rows = append(rows, m.mainKeysPlaced())
+	}
+
+	return rows
+}
+
+// footerPlaced is the first footer row.
 func (m model) footerPlaced() []placed {
-	return m.theme().place(m.footerButtons(), m.width, true)
+	return m.theme().place(m.footerButtons(), m.width, !m.hasMainKeys())
 }
 
 func (m model) footer() []string {

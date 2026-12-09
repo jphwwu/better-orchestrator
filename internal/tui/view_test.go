@@ -364,7 +364,7 @@ func TestModelSaveLeavesNarrowFooterActionsAvailable(t *testing.T) {
 		opened func(model) bool
 	}{
 		{"F4 review", func(m model) bool { return m.review != nil }},
-		{"all keys", func(m model) bool { return m.help != nil }},
+		{"?", func(m model) bool { return m.help != nil }},
 	} {
 		t.Run(action.label, func(t *testing.T) {
 			footerStart := m.height - m.footerHeight()

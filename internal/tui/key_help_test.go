@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,8 +29,31 @@ func scrollHelpTo(t *testing.T, m model, text string) (model, int, int) {
 	return m, 0, 0
 }
 
+// footerText is every row of the footer, joined by a space.
 func footerText(m model) string {
-	return strings.TrimSpace(screen(m)[m.height-1])
+	rows := screen(m)[m.height-m.footerHeight():]
+	for index := range rows {
+		rows[index] = strings.TrimSpace(rows[index])
+	}
+
+	return strings.Join(rows, " ")
+}
+
+// footerButtonPosition is where the button of an action sits in the footer: the
+// column and the screen row.
+func footerButtonPosition(t *testing.T, m model, action string) (int, int) {
+	t.Helper()
+
+	for row, placed := range m.footerRows() {
+		for _, b := range placed {
+			if b.action == action {
+				return b.x, m.height - m.footerHeight() + row
+			}
+		}
+	}
+
+	t.Fatalf("the footer has no %q button:\n%s", action, footerText(m))
+	return 0, 0
 }
 
 // footerKeys counts the keys in the footer, without the "?" button.
@@ -63,7 +87,7 @@ func failedWorker(m model) model {
 	return m
 }
 
-func TestFooterShowsAtMostFourKeysAndTheHelpKey(t *testing.T) {
+func TestFooterShowsAtMostFourStateKeysAndTheHelpKey(t *testing.T) {
 	states := map[string]func(model) model{
 		"working":  func(m model) model { return m },
 		"approval": pendingApproval,
@@ -82,10 +106,8 @@ func TestFooterShowsAtMostFourKeysAndTheHelpKey(t *testing.T) {
 			if keys := footerKeys(m); keys > footerKeyLimit {
 				t.Errorf("%s at %d columns: the footer shows %d keys:\n%s", name, width, keys, footerText(m))
 			}
-			if !strings.Contains(footerText(m), "? all keys") && !strings.Contains(footerText(m), "?all keys") {
-				t.Errorf("%s at %d columns: the footer lacks the help key:\n%s", name, width, footerText(m))
-			}
-			if rows := len(m.footerRows()); rows != 1 {
+			footerButtonPosition(t, m, "help")
+			if rows := len(m.footerRows()); rows != 2 {
 				t.Errorf("%s at %d columns: the footer has %d rows", name, width, rows)
 			}
 		}
@@ -139,10 +161,13 @@ func TestCancelStaysInTheFooterWhileTheSelectedWorkerHasWork(t *testing.T) {
 	}
 }
 
-func TestFooterOffersAttentionOnlyWhenSomethingNeedsTheUser(t *testing.T) {
+func TestFooterListsAttentionInTheFirstRowOnlyWhenItIsAMainKeyOfTheSecond(t *testing.T) {
 	m := testModel(120, 24)
 	if !strings.Contains(footerText(m), "F3 attention") {
 		t.Fatalf("an unread reply needs the user, but the footer lacks F3:\n%s", footerText(m))
+	}
+	if slices.ContainsFunc(m.footerPlaced(), func(b placed) bool { return b.action == "attention" }) {
+		t.Fatalf("the first row repeats the key of the second row:\n%s", footerText(m))
 	}
 
 	for id, request := range m.data.Requests {
@@ -150,8 +175,8 @@ func TestFooterOffersAttentionOnlyWhenSomethingNeedsTheUser(t *testing.T) {
 		m.data.Requests[id] = request
 	}
 	m.sessions = m.sessions[:1]
-	if strings.Contains(footerText(m), "F3") {
-		t.Fatalf("nothing needs the user, but the footer shows F3:\n%s", footerText(m))
+	if !strings.Contains(footerText(m), "F3") {
+		t.Fatalf("the second row always shows F3:\n%s", footerText(m))
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -87,13 +86,8 @@ func TestFooterOffersRetryAndRestartForAFailedWorker(t *testing.T) {
 	find(t, m, "F8 restart")
 	find(t, m, "F1 close")
 
-	lines := screen(m)
-	y := len(lines) - 1
-	x := strings.Index(lines[y], "Ctrl+R retry")
-	if x < 0 {
-		t.Fatalf("footer lacks retry:\n%s", strings.Join(lines, "\n"))
-	}
-	if !click(m, lipgloss.Width(lines[y][:x]), y).retrying["w9"] {
+	x, y := footerButtonPosition(t, m, "retry")
+	if !click(m, x, y).retrying["w9"] {
 		t.Fatal("click on retry did not start it")
 	}
 }

@@ -523,7 +523,7 @@ func TestInboxFooterHoldsNoDecision(t *testing.T) {
 			t.Fatalf("the footer offers %q", b.action)
 		}
 	}
-	for _, want := range []string{"F4 review", "Ctrl+F needs reading", "Ctrl+L main", "all keys"} {
+	for _, want := range []string{"F4 review", "Ctrl+F needs reading", "F1 close", "Ctrl+L main", "all keys"} {
 		if !strings.Contains(footerText(m), want) {
 			t.Errorf("the footer lacks %q: %s", want, footerText(m))
 		}

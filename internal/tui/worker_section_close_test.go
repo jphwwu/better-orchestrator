@@ -420,7 +420,7 @@ func TestSectionCloseIsListedInTheFooterKeyHelpAndReference(t *testing.T) {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			m := sectionCloseModel(width, 24, local.GroupByRun)
 			m = shortcut(m, tea.KeyCtrlG)
-			x, y := find(t, m, "F1 close section")
+			x, y := footerButtonPosition(t, m, "close-worker")
 			find(t, click(m, x, y), "Close 2 workers in Night run?")
 
 			next, _ := m.Update(letter("?"))
@@ -446,7 +446,7 @@ func TestAClickNeverConfirmsTheSectionClose(t *testing.T) {
 
 		// The dialog's confirm label takes the place of the button that opened
 		// it, so a double click lands on it.
-		x, y := find(t, m, "F1 close section")
+		x, y := footerButtonPosition(t, m, "close-worker")
 		m = click(m, x, y)
 		find(t, m, "Close 2 workers in Night run?")
 		m = click(m, x, y)
