@@ -289,7 +289,7 @@ func TestQuestionEndReasons(t *testing.T) {
 			s.completeLocked(run, r, "", errors.New("Codex App Server disconnected"), finishEvidence{})
 		}},
 		{name: "canceled", want: "the request ended (canceled) before an answer", finish: func(s *Service, _ *workerRun, _ *requestRun, _ *worker.QuestionObserver, _ string) {
-			if _, err := s.Cancel("worker_one"); err != nil {
+			if _, err := s.Cancel("worker_one", CancelOptions{}); err != nil {
 				t.Fatal(err)
 			}
 		}},

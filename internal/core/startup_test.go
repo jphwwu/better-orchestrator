@@ -100,7 +100,7 @@ func TestStartReturnsDurableReceiptBeforeBackendAndCanBeCanceled(t *testing.T) {
 		t.Fatalf("startup replay = %+v, %v, want %+v", replay, err, receipt)
 	}
 
-	canceledStart, err := service.Cancel(receipt.WorkerID)
+	canceledStart, err := service.Cancel(receipt.WorkerID, CancelOptions{})
 	if err != nil || !slices.Equal(canceledStart.RequestIDs, []string{receipt.RequestID}) {
 		t.Fatalf("cancel returned %+v, %v", canceledStart, err)
 	}

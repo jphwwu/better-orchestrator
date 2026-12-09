@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -110,6 +111,23 @@ func (r Request) CancelSummary() string {
 	default:
 		return "canceled by an unknown source"
 	}
+}
+
+// WIPSummary names the WIP commit that saved the partial changes of a canceled
+// writer, or says why there is none, or returns "" when the cancel made no
+// WIP commit.
+func (r Request) WIPSummary() string {
+	switch {
+	case r.WIPCommit != "":
+		return "WIP commit " + shortCommit(r.WIPCommit) + " saved the partial changes; git reset --soft HEAD~1 in the worktree drops it and keeps them"
+	case r.WIPMessage != "":
+		return strings.Join(strings.Fields(r.WIPMessage), " ")
+	}
+	return ""
+}
+
+func shortCommit(commit string) string {
+	return commit[:min(len(commit), 12)]
 }
 
 // cancelUnlaunchedReviewers cancels the reviewers prepared for a writer's

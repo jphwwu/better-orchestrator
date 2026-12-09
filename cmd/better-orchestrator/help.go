@@ -103,7 +103,7 @@ func commandHelpRequested(command string, args []string) bool {
 			return len(args) == 3 && isHelpFlag(args[2])
 		}
 		args = args[2:]
-	case "answer", "changes", "review", "github-pr", "github-feedback":
+	case "answer", "changes", "review", "github-pr", "github-feedback", "cancel":
 		args = args[1:]
 	case "dismiss":
 		if len(args) < 2 {
@@ -112,7 +112,7 @@ func commandHelpRequested(command string, args []string) bool {
 		args = args[2:]
 	case "wait", "status", "submit", "close":
 		_, args = splitRequestArgs(args)
-	case "claim", "cancel", "hook", "reply":
+	case "claim", "hook", "reply":
 		return len(args) == 2 && isHelpFlag(args[1])
 	}
 
@@ -159,6 +159,8 @@ func commandFlagSet(command string) *flag.FlagSet {
 		return reviewFlags(new(core.ReviewRequestInput))
 	case "dismiss":
 		return dismissFlags(new(core.DismissFindingInput))
+	case "cancel":
+		return cancelFlags(new(core.CancelOptions))
 	case "github-pr":
 		return githubPRFlags(new(core.GitHubPRInput))
 	case "github-feedback":

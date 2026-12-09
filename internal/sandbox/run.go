@@ -164,14 +164,21 @@ func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata)
 		return GitRun{}, err
 	}
 
+	result, _, err := runBrokerSteps(ctx, steps, checkout, recorded)
+	return result, err
+}
+
+// runBrokerSteps runs validated steps in the worktree and returns the broker
+// that ran them, for the results a step keeps.
+func runBrokerSteps(ctx context.Context, steps []brokerStep, checkout string, recorded GitMetadata) (GitRun, *gitBroker, error) {
 	metadata, err := WorktreeMetadata(checkout, recorded.CommonDir, recorded.GitDir, recorded.Branch)
 	if err != nil {
-		return GitRun{}, err
+		return GitRun{}, nil, err
 	}
 
 	metadata.GitWritePolicy = recorded.GitWritePolicy
 	if nested := NestedRepository(checkout); nested != "" {
-		return GitRun{}, fmt.Errorf("the worktree contains the nested repository %s", nested)
+		return GitRun{}, nil, fmt.Errorf("the worktree contains the nested repository %s", nested)
 	}
 	afterNestedCheck()
 
@@ -179,11 +186,11 @@ func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata)
 	defer cancel()
 	git, profile, err := gitProfile(ctx, checkout, metadata)
 	if err != nil {
-		return GitRun{}, err
+		return GitRun{}, nil, err
 	}
 
 	var output bytes.Buffer
-	broker := gitBroker{
+	broker := &gitBroker{
 		checkout: checkout, metadata: metadata, profile: profile,
 		command: func(profile string, args []string) *exec.Cmd {
 			return exec.CommandContext(ctx, sandboxExecutable, append([]string{"-p", profile, git}, args...)...)
@@ -192,11 +199,11 @@ func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata)
 		output: &limitedWriter{&output},
 	}
 	if err := checkDriverConfig(broker.query); err != nil {
-		return GitRun{}, err
+		return GitRun{}, nil, err
 	}
 
 	if err := broker.allowConfiguredInputReads(); err != nil {
-		return GitRun{}, err
+		return GitRun{}, nil, err
 	}
 
 	index := filepath.Join(metadata.GitDir, "index")
@@ -210,12 +217,12 @@ func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata)
 
 		result.ExitCode, err = broker.runStep(step, index, lockPath)
 		if err != nil {
-			return GitRun{}, err
+			return GitRun{}, nil, err
 		}
 	}
 
 	result.Output = output.String()
-	return result, nil
+	return result, broker, nil
 }
 
 func validatedBrokerSteps(command string, scope Scope) ([]brokerStep, error) {
@@ -243,6 +250,12 @@ type gitBroker struct {
 	profile  string
 	env      []string
 	output   *limitedWriter
+	// wipCommit is the commit a commitWIP step made, empty when it had nothing
+	// to commit. wipCommitted is set once Git committed, wipHeadErr when it
+	// could not name the commit afterwards.
+	wipCommit    string
+	wipCommitted bool
+	wipHeadErr   error
 }
 
 // Only paths returned by Git with includes disabled may extend the profile.
@@ -369,6 +382,8 @@ func (b *gitBroker) execute(step brokerStep) (int, error) {
 		return b.commit(step)
 	case commitIndex:
 		return b.commit(step)
+	case commitWIP:
+		return b.commitWorktreeAsWIP(step)
 	default:
 		return 0, errors.New("unknown Git broker step")
 	}

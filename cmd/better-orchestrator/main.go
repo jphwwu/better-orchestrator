@@ -178,11 +178,19 @@ func run(ctx context.Context, args []string) error {
 
 		return printJSON(closeOwnedWorker(ctx, client.CloseOwnedWorker, workerID, wait, closeWaitLimit, 200*time.Millisecond))
 	case "cancel":
-		if len(args) != 1 {
+		var options core.CancelOptions
+		flags := cancelFlags(&options)
+		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+			return commandUsageError(command)
+		}
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
 			return commandUsageError(command)
 		}
 
-		return printJSON(client.Cancel(ctx, args[0]))
+		return printJSON(client.Cancel(ctx, args[0], options))
 	case "review":
 		var input core.ReviewRequestInput
 		flags := reviewFlags(&input)
@@ -362,6 +370,9 @@ func printReply(stdout io.Writer, result local.WaitReplyResult) error {
 		status += " (" + summary + ")"
 	}
 	status += "; its reply is incomplete"
+	if note := (core.Request{WIPCommit: result.WIPCommit, WIPMessage: result.WIPMessage}).WIPSummary(); note != "" {
+		status += "; " + note
+	}
 	if message != "" {
 		status += ": " + message
 	}
@@ -598,6 +609,12 @@ func renameFlags(input *core.RenameInput) *flag.FlagSet {
 		input.RunLabel = &value
 		return nil
 	})
+	return flags
+}
+
+func cancelFlags(options *core.CancelOptions) *flag.FlagSet {
+	flags := flag.NewFlagSet("cancel", flag.ContinueOnError)
+	flags.BoolVar(&options.NoWIP, "no-wip", false, "leave a writer's partial changes uncommitted instead of saving them as a WIP commit")
 	return flags
 }
 

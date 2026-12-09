@@ -31,6 +31,10 @@ type CoordinatorRequest struct {
 	// CanceledBy names who canceled the request, unknown for a request
 	// recorded before the service kept it. The owner ID stays out.
 	CanceledBy *CancelSource `json:"canceled_by,omitempty"`
+	// WIPCommit names the commit that saved a canceled writer's partial
+	// changes. WIPMessage says why they were not committed when they were not.
+	WIPCommit  string `json:"wip_commit,omitempty"`
+	WIPMessage string `json:"wip_message,omitempty"`
 
 	StepSummary    StepSummary `json:"step_summary"`
 	ToolGroups     []ToolGroup `json:"tool_groups,omitempty"`
@@ -92,6 +96,8 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		Error:                r.Error,
 		Incomplete:           r.Incomplete(),
 		CanceledBy:           r.cancelSource(),
+		WIPCommit:            r.WIPCommit,
+		WIPMessage:           r.WIPMessage,
 		StepSummary:          r.stepSummary(),
 		Approvals:            r.Approvals,
 		Questions:            slices.Clone(r.Questions),

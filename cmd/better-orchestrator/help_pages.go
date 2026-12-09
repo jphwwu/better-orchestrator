@@ -491,14 +491,26 @@ and then closes it.`,
 	},
 	"cancel": {
 		summary: "Cancel active and queued requests for a worker.",
-		usage:   []string{"cancel WORKER_ID"},
+		usage:   []string{"cancel WORKER_ID [--no-wip]"},
 		description: `Cancel the active request and any queued requests for the specified
 shared-service worker; a worker that another conversation owns is refused.
 An unowned worker can be canceled by any caller. To stop automatic corrections,
 cancel the writer. Use the review or verification worker's own ID to stop its
 active request. The canceled request keeps its partial reply and records who
-canceled it.`,
-		examples: []string{"cancel WRITER_WORKER_ID", "cancel REVIEWER_WORKER_ID"},
+canceled it.
+
+Once the runtime has stopped, a writer's remaining changes (tracked and
+untracked files, not ignored ones) become one commit "WIP: <worker name>
+(canceled)" on its branch, made through the Git broker. The answer's wip_commit
+names it, and so does the request's status. git reset --soft HEAD~1 in the
+worktree drops the commit and keeps the changes. A writer started with
+--commit never, a writer without changes and a read-only worker get no WIP
+commit. With a merge in progress nothing is committed, and wip_message says
+the merge was left in progress.`,
+		options: `Partial changes
+  --no-wip       Leave a writer's changes uncommitted in its worktree.
+                 Off by default.`,
+		examples: []string{"cancel WRITER_WORKER_ID", "cancel WRITER_WORKER_ID --no-wip", "cancel REVIEWER_WORKER_ID"},
 		guide:    coordinatingHelp,
 	},
 	"serve": {

@@ -37,6 +37,20 @@ func TestCoordinatingDocumentExplainsReviewOutcomeAndCommonOptions(t *testing.T)
 	}
 }
 
+func TestCancelWIPDocumentationExplainsHowToKeepOrUncommitPartialWork(t *testing.T) {
+	for _, path := range []string{"../../docs/coordinating-agent.md", "../../docs/reference.md"} {
+		doc, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, required := range []string{"--no-wip", "no_wip", "wip_commit", "git reset --soft HEAD~1"} {
+			if !strings.Contains(string(doc), required) {
+				t.Errorf("%s lacks %q", path, required)
+			}
+		}
+	}
+}
+
 func TestReviewOutcomeDocumentationIncludesSingularAndIncompleteReview(t *testing.T) {
 	for _, path := range []string{"../../docs/coordinating-agent.md", "../../docs/reference.md"} {
 		doc, err := os.ReadFile(path)
