@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +29,17 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		return
+	}
+	if len(os.Args) > 2 && os.Args[1] == "login" && os.Args[2] == "status" {
+		// `doctor` asks the runtime binary, which is this test binary, for its sign-in.
+		fmt.Println("Logged in using the integration fixture")
+		return
+	}
+	if os.Getenv("BETTER_ORCHESTRATOR_STATE_DIR") != "" && !strings.HasPrefix(strings.Join(os.Args[1:], " "), "-test.") && (len(os.Args) < 2 || os.Args[1] != "app-server") {
+		// A fixture runtime must never start the suite again: that nested run
+		// leaves its own services behind.
+		fmt.Fprintln(os.Stderr, "integration fixture: unexpected arguments", os.Args[1:])
+		os.Exit(1)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "app-server" {
 		serve := serveApprovalFixture
