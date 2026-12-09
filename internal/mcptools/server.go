@@ -214,7 +214,7 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			return nil, dismissal, err
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "close_worker", Description: "Close an idle worker of this conversation once its work is done. The worker must be ready with no queued request, pending approval, or pending question; use cancel_worker first to stop work. The conversation moves to the archive, its requests stay readable, and its worktree stays on disk. A closed worker takes no further request. The answer names the worker ID, its name and where it went."},
+	mcp.AddTool(server, &mcp.Tool{Name: "close_worker", Description: "Close an idle worker of this conversation once its work is done. The worker must be ready with no queued request, pending approval, or pending question; use cancel_worker first to stop work. The conversation moves to the archive and its requests stay readable. A writer that holds nothing (no uncommitted or untracked file, no commit beyond its base, no unfinished Git operation, no stash, no process working in it; ignored files do not count but are deleted and listed in the answer) loses its worktree and branch with the close; otherwise both stay and the answer names the reason. A closed worker takes no further request. The answer names the worker ID, its name, where it went and what became of the worktree."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
 			WorkerID string `json:"worker_id" jsonschema:"ID of the worker to close"`
 		}) (*mcp.CallToolResult, core.CloseResult, error) {

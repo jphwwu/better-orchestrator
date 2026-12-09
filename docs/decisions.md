@@ -43,7 +43,7 @@ The initial review used documentation. The entries below identify the checks tha
 | 9 | Closing the TUI leaves workers running and approvals pending. Reopening the TUI shows current progress and lets the user decide outstanding requests. |
 | 10 | As soon as the orchestrator accepts a request from the coordinating agent, it returns a request ID. The coordinating agent can continue other work and use that ID to check progress or wait for the reply. |
 | 11 | After an orchestrator crash, restore the recorded history, mark the unfinished step `interrupted`, and show its last known output. The user decides whether to retry because the step may already have changed files. |
-| 12 | A finished worker keeps its worktree available for review. Cleanup is a separate action that checks for uncommitted changes and unmerged commits. |
+| 12 | A finished worker keeps its worktree available for review. Cleanup is a separate action that checks for uncommitted changes and unmerged commits. *Changed on December 9, 2026 (day feedback ticket 09):* closing a writer by hand removes its worktree and branch when they hold nothing; the automatic close still keeps them. |
 | 13 | A busy worker’s row shows a short description from its latest tool event, such as `running tests` or `editing README.md`. When the event supplies no detail, the row shows `working`. |
 | 14 | A new approval request leaves the current conversation selected while the user is typing. A shortcut opens the request that has been waiting longest. |
 | 15 | Cleanup shows the exact path and branch before removal. Only worktrees created by Better Orchestrator are eligible. The main checkout, manually managed worktrees, and worktrees another worker still uses are preserved. |

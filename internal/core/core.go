@@ -287,11 +287,14 @@ var (
 )
 
 type workerRun struct {
-	worker         Worker
-	active         *requestRun
-	queue          []*requestRun
-	wake           chan struct{}
-	stopped        chan struct{}
+	worker  Worker
+	active  *requestRun
+	queue   []*requestRun
+	wake    chan struct{}
+	stopped chan struct{}
+	// cleanupDone closes when the background cleanup of a close that found the
+	// request loop already ended has finished.
+	cleanupDone    chan struct{}
 	openCodeAccess worker.Access
 	startupDone    chan struct{}
 	// reopenSession makes the next request open a fresh backend session, so a
