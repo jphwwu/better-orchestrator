@@ -111,6 +111,10 @@ type Request struct {
 	Error      string          `json:"error,omitempty"`
 	ToolGroups []ToolGroup     `json:"tool_groups,omitempty"`
 
+	// CanceledBy says who stopped the request; it is recorded when the
+	// service accepts the cancel.
+	CanceledBy *CancelSource `json:"canceled_by,omitempty"`
+
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
 	Reviewer         ReviewerOptions `json:"reviewer,omitzero"`
 	Review           *Review         `json:"review,omitempty"`
@@ -339,6 +343,10 @@ type Service struct {
 
 	githubClient       githubpr.Client
 	githubObservations map[string]cachedGitHubPR
+
+	// signInCheck refuses a start whose runtime is not signed in; nil skips
+	// the check.
+	signInCheck SignInCheck
 }
 
 func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string) (*Service, error) {
@@ -425,7 +433,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	}
 
 	if input.Profile != "" {
-		launch, err = s.PreviewWorkerStart(input.Options())
+		launch, err = s.previewWorkerStart(input.Options(), true)
 	} else {
 		// The refs resolve only now: a retried submission replayed above
 		// without depending on refs that may be gone.
@@ -451,6 +459,11 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		return Receipt{}, fmt.Errorf("%s is not a Git checkout: %w", repository, err)
 	}
 
+	// Nothing is created before this: a runtime that is not signed in would
+	// only fail after the worker and its worktree exist.
+	if err := s.checkSignedIn(s.context, launch); err != nil {
+		return Receipt{}, err
+	}
 	if err := s.validateReviewModel(s.context, launch.Reviewer); err != nil {
 		return Receipt{}, err
 	}
@@ -710,7 +723,9 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 			}
 			s.stopCorrectionLocked(root, reason)
 			if previous == run.active && previous.request.CorrectionRootID != "" {
-				s.cancelActiveLocked(run)
+				if err := s.cancelActiveLocked(run, CancelSource{Source: CancelFromService, Reason: reason}); err != nil {
+					log.Printf("cancel correction round: %v", err)
+				}
 			}
 		}
 	}
@@ -1174,6 +1189,7 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 		request.request.Error = runError.Error()
 	case request.isCanceled():
 		request.request.Status = canceled
+		request.recordServiceCancel()
 		for i := range request.request.ToolGroups {
 			group := &request.request.ToolGroups[i]
 			if group.Status == toolRunning {
@@ -1237,9 +1253,7 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 		if request.request.Status == completed {
 			_ = s.launchPanelLocked(run.worker, request, reviewers, evidence.snapshot)
 		} else {
-			for _, reviewer := range reviewers {
-				reviewer.active.cancel()
-			}
+			cancelUnlaunchedReviewers(reviewers, request.request.Status)
 			s.stopCorrectionLocked(root, failed)
 		}
 	}

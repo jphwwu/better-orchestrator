@@ -275,7 +275,8 @@ func runWait(ctx context.Context, args []string) error {
 		if request.WaitTimedOut {
 			return fmt.Errorf("%w after %d seconds: request %s is still running; wait again later", local.ErrWaitTimeout, options.timeoutSeconds, requestID)
 		}
-		result = local.WaitReplyResult{Status: request.Status, Reply: request.Reply, Error: request.Error}
+		result = local.WaitReplyResult{Status: request.Status, Reply: request.Reply, Error: request.Error,
+			Incomplete: request.Incomplete, CanceledBy: request.CanceledBy}
 	} else {
 		var err error
 		if result, err = client.WaitReply(ctx, requestID); err != nil {
@@ -283,16 +284,43 @@ func runWait(ctx context.Context, args []string) error {
 		}
 	}
 
-	if result.Status != "completed" || result.Reply == "" {
-		if message, _, _ := strings.Cut(result.Error, "\n"); message != "" {
+	return printReply(os.Stdout, result)
+}
+
+// incompleteReplyMarker ends the partial reply of a canceled or interrupted
+// request on stdout, so a reader of the reply alone sees that it stops early.
+const incompleteReplyMarker = "\n\n[Incomplete reply: the request stopped before the worker finished.]\n"
+
+// printReply writes the reply of a finished request to stdout. A canceled or
+// interrupted request's partial reply is printed too, marked incomplete, and
+// its status, cancel source and diagnostic go to stderr through the error.
+func printReply(stdout io.Writer, result local.WaitReplyResult) error {
+	message, _, _ := strings.Cut(result.Error, "\n")
+	if result.Status == "completed" && result.Reply != "" {
+		_, err := io.WriteString(stdout, result.Reply)
+		return err
+	}
+
+	incomplete := result.Incomplete || result.Status == "canceled" || result.Status == "interrupted"
+	if !incomplete || result.Reply == "" {
+		if message != "" {
 			return fmt.Errorf("request %s: %s", result.Status, message)
 		}
-
 		return fmt.Errorf("request %s without a reply", result.Status)
 	}
 
-	_, err = io.WriteString(os.Stdout, result.Reply)
-	return err
+	if _, err := io.WriteString(stdout, result.Reply+incompleteReplyMarker); err != nil {
+		return err
+	}
+	status := "request " + result.Status
+	if summary := (core.Request{Status: result.Status, CanceledBy: result.CanceledBy}).CancelSummary(); summary != "" {
+		status += " (" + summary + ")"
+	}
+	status += "; its reply is incomplete"
+	if message != "" {
+		status += ": " + message
+	}
+	return errors.New(status)
 }
 
 type waitOptions struct {
@@ -385,6 +413,8 @@ func runMCP(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		// This process outlives the service: a later call starts it again.
+		client.RestartServiceOnLoss()
 		info := local.SessionInfo{ID: local.SharedSessionID, Label: "shared", Shared: true}
 		describe := func() mcptools.SessionInfo {
 			return mcptools.SessionInfo{SessionInfo: info, TUICommand: info.TUICommand(),

@@ -18,13 +18,14 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/jphwwu/better-orchestrator/internal/signin"
 )
 
 // probeTimeout bounds every program doctor runs; waitDelay then bounds the wait
 // for its output pipes after a kill, so a stuck child cannot hang doctor.
 const (
-	probeTimeout = 15 * time.Second
-	waitDelay    = 2 * time.Second
+	probeTimeout = signin.ProbeTimeout
+	waitDelay    = signin.WaitDelay
 )
 
 // Status is the outcome of one check.
@@ -101,7 +102,7 @@ func DefaultEnvironment(stateDir string) (Environment, error) {
 
 	return Environment{
 		Executable: executable, Version: buildVersion(), Home: home, StateDir: stateDir, WorkDir: workDir,
-		Getenv: os.Getenv, LookPath: exec.LookPath, Run: runCommand, Process: lookupProcess,
+		Getenv: os.Getenv, LookPath: exec.LookPath, Run: signin.RunCommand, Process: lookupProcess,
 		CopilotSignedIn: copilotquota.SignedIn,
 	}, nil
 }
@@ -124,18 +125,6 @@ func buildVersion() string {
 	}
 
 	return strings.TrimSpace(version)
-}
-
-func runCommand(ctx context.Context, env []string, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-
-	command := exec.CommandContext(ctx, name, args...)
-	command.WaitDelay = waitDelay
-	command.Env = append(os.Environ(), env...)
-	output, err := command.Output()
-
-	return string(output), err
 }
 
 // Run performs every check. It changes nothing.
@@ -206,7 +195,7 @@ func checkService(ctx context.Context, env Environment, own string) Check {
 	// next command starts the service on this build, but stopping it
 	// interrupts a busy worker.
 	restart := fmt.Sprintf("kill %d", pid)
-	const stopAdvice = "; run `better-orchestrator ps` first and stop it only when no worker is busy, the next command starts it on this build"
+	const stopAdvice = "; run `better-orchestrator ps` first and stop it only when no worker is busy, the next command starts it on this build, and running MCP processes recover on their next call without restarting their session"
 	check := func(status Status, text, fix string) Check {
 		if fix != "" {
 			text += stopAdvice
@@ -228,13 +217,13 @@ func checkService(ctx context.Context, env Environment, own string) Check {
 			// A healthy service must not fail doctor because a file is unreadable.
 			return check(Note, "runs "+running+", which cannot be compared with this binary: "+err.Error(), "")
 		case !same:
-			return check(Fail, "runs another build ("+running+"), not "+own, restart)
+			return check(Fail, "runs another build ("+running+"); doctor runs "+own, restart)
 		}
 	} else if info, err := os.Stat(own); err == nil && !process.Started.IsZero() && info.ModTime().After(process.Started.Add(2*time.Second)) {
-		return check(Fail, "runs an older build: the binary changed after the service started", restart)
+		return check(Fail, "runs an older build of "+running+": the binary changed after the service started; doctor runs "+own, restart)
 	}
 
-	return check(OK, "runs this build", "")
+	return check(OK, "runs this build ("+running+")", "")
 }
 
 func isServe(args string) bool {

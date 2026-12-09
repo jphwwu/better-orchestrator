@@ -852,8 +852,9 @@ func TestRunCommandCannotReadTheUsersGitAndGoConfiguration(t *testing.T) {
 }
 
 // Maven reads the local repository and the run's copy of the user's settings
-// without servers; it writes neither, and the real settings, the rest of
-// ~/.m2 and the other dot directories in the home directory stay unreadable.
+// without servers, and a command reads Gradle's caches; it writes none of
+// them, and the real settings, the rest of ~/.m2 and ~/.gradle and the other
+// dot directories in the home directory stay unreadable.
 func TestRunCommandReadsTheMavenRepositoryButNeverWritesIt(t *testing.T) {
 	home, err := filepath.EvalSymlinks(sandboxtest.HostTempDir(t))
 	if err != nil {
@@ -863,6 +864,7 @@ func TestRunCommandReadsTheMavenRepositoryButNeverWritesIt(t *testing.T) {
 	const secret = "fixture-secret-token"
 	for path, contents := range map[string]string{
 		".m2/repository/org/example/lib/1.0/lib-1.0.pom": "repository-readable\n",
+		".gradle/caches/modules-2/lib-1.0.pom":           "gradle-cache-readable\n",
 		".m2/settings.xml": "<settings><mirrors><mirror><id>settings-mirror</id></mirror></mirrors>" +
 			"<servers><server><id>private</id><password>" + secret + "</password></server></servers></settings>\n",
 		".m2/settings-security.xml":            "<settingsSecurity><master>" + secret + "</master></settingsSecurity>\n",
@@ -882,18 +884,23 @@ func TestRunCommandReadsTheMavenRepositoryButNeverWritesIt(t *testing.T) {
 	repository := filepath.Join(home, ".m2", "repository")
 	// The last word of MAVEN_ARGS is the path of the settings copy.
 	command := hostCommand(t, `cat "$HOME/.m2/repository/org/example/lib/1.0/lib-1.0.pom" "${MAVEN_ARGS##* }" "$HOME/.m2/settings.xml"; `+
+		`cat "$HOME/.gradle/caches/modules-2/lib-1.0.pom"; touch "$HOME/.gradle/caches/planted.jar"; `+
 		`cat "$HOME/.m2/settings-security.xml" "$HOME/.m2/wrapper/maven-wrapper.properties" "$HOME/.gradle/gradle.properties" "$HOME/.ssh/id_ed25519"; `+
 		`touch "$HOME/.m2/repository/planted.jar" "$HOME/.m2/repository/org/example/lib/1.0/lib-1.0.pom" "$HOME/.m2/new.xml"; `+
 		`mkdir -p "$HOME/.m2/repository/.locks"`)
 	run := runHost(t, command)
 
-	if !strings.Contains(run.Stdout, "repository-readable") || !strings.Contains(run.Stdout, "<id>settings-mirror</id>") {
+	if !strings.Contains(run.Stdout, "repository-readable") || !strings.Contains(run.Stdout, "<id>settings-mirror</id>") ||
+		!strings.Contains(run.Stdout, "gradle-cache-readable") {
 		t.Errorf("the command could not read the repository and settings:\n%s\n%s", run.Stdout, run.Stderr)
 	}
 	if strings.Contains(run.Stdout+run.Stderr, secret) {
 		t.Fatalf("a command read outside the Maven repository and settings:\n%s\n%s", run.Stdout, run.Stderr)
 	}
-	for _, path := range []string{filepath.Join(repository, "planted.jar"), filepath.Join(repository, ".locks"), filepath.Join(home, ".m2", "new.xml")} {
+	for _, path := range []string{
+		filepath.Join(repository, "planted.jar"), filepath.Join(repository, ".locks"), filepath.Join(home, ".m2", "new.xml"),
+		filepath.Join(home, ".gradle", "caches", "planted.jar"),
+	} {
 		if _, err := os.Stat(path); err == nil {
 			t.Errorf("the command created %s", path)
 		}

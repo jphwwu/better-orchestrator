@@ -44,6 +44,9 @@ type turnUpdates struct {
 
 	// retrying is set while OpenCode retries a failed model request.
 	retrying bool
+	// usage collects the token usage OpenCode reports for the request.
+	usage turnUsage
+
 	// answered is set once OpenCode streams output of this prompt (model
 	// text, reasoning or a tool call), which shows that the prompt is part
 	// of the session even if the turn fails afterwards. Retry notices and
@@ -76,6 +79,10 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 	}
 	if update.Type == "session_info_update" {
 		turn.observeRetry(update.Meta)
+		return
+	}
+	if update.Type == "usage_update" {
+		turn.usage.contextUsed, turn.usage.contextSize = update.Used, update.Size
 		return
 	}
 	if turn.retrying && (update.Type == "agent_message_chunk" || update.Type == "agent_thought_chunk" || update.Type == "tool_call" || update.Type == "tool_call_update") {
@@ -224,6 +231,9 @@ type toolCall struct {
 	Content   json.RawMessage `json:"content"`
 	RawInput  json.RawMessage `json:"rawInput"`
 	RawOutput json.RawMessage `json:"rawOutput"`
+	// Used and Size belong to a usage_update.
+	Used int64 `json:"used"`
+	Size int64 `json:"size"`
 }
 
 func toolStatus(status string) string {

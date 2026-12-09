@@ -27,6 +27,7 @@ func TestProfilesDenyEverySecretStore(t *testing.T) {
 			}
 
 			fixture.AssertSecretStoresDenied(t, process.Args[2], false)
+			fixture.AssertBuildCredentials(t, process.Args[2], writing)
 		})
 	}
 }

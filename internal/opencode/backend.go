@@ -22,7 +22,27 @@ type Backend struct{}
 func (b Backend) PreparesAtStart() bool { return true }
 
 func (b Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
-	policy := WorkerPolicy{Checkout: checkout, ReadDirectories: d.ReadDirectories, StateDirectories: d.StateDirectories}
+	session, err := Open(ctx, startup, workerPolicy(d, checkout), d.Model, d.Effort, OpenOptions{
+		History: history, Resume: d.ResumeSessionID, ResumeMissesRequests: d.ResumeMissesRequests, Record: d.RecordSession,
+	})
+	if err != nil {
+		return nil, worker.OpenInfo{}, err
+	}
+
+	provider, model := session.Model()
+	return session, worker.OpenInfo{
+		Provider: provider, Model: model, SessionID: session.ID(),
+		VerifiedModel: session.modelID, EffectiveEffort: session.effort,
+	}, nil
+}
+
+// workerPolicy is the sandbox policy of a worker on checkout. Every worker
+// may read the dependency caches (sandbox.DependencyCaches).
+func workerPolicy(d worker.Descriptor, checkout string) WorkerPolicy {
+	policy := WorkerPolicy{
+		Checkout: checkout, ReadDirectories: d.ReadDirectories, StateDirectories: d.StateDirectories,
+		DependencyCaches: sandbox.DependencyCaches(d.StateDirectories),
+	}
 	if d.Role == worker.Writing {
 		policy.SourceCheckout, policy.InstructionsCommit, policy.Branch = d.Repository, d.BaseCommit, d.Branch
 		policy.CommonGitDir = d.CommonGitDir
@@ -37,18 +57,7 @@ func (b Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkou
 		policy.Git.NoCommit = d.Commit.NoCommit()
 	}
 
-	session, err := Open(ctx, startup, policy, d.Model, d.Effort, OpenOptions{
-		History: history, Resume: d.ResumeSessionID, ResumeMissesRequests: d.ResumeMissesRequests, Record: d.RecordSession,
-	})
-	if err != nil {
-		return nil, worker.OpenInfo{}, err
-	}
-
-	provider, model := session.Model()
-	return session, worker.OpenInfo{
-		Provider: provider, Model: model, SessionID: session.ID(),
-		VerifiedModel: session.modelID, EffectiveEffort: session.effort,
-	}, nil
+	return policy
 }
 
 // Run executes one OpenCode request over ACP. It reports the session's
@@ -96,6 +105,7 @@ func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session
 	source.Questions = req.Questions
 	source.ObserveEvent = req.ObserveEvent
 	source.ObserveThinking = req.ObserveThinking
+	source.ObserveUsage = req.ObserveUsage
 
 	req.PromptSent()
 	reply, err := source.Run(req.Cancel, req.Task, req.ObserveTool, req.ObserveReply)

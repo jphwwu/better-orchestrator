@@ -37,6 +37,9 @@ func TestProfilesDenyEverySecretStoreButTheKeychains(t *testing.T) {
 			}
 
 			fixture.AssertSecretStoresDenied(t, profile+secrets, true)
+			// A writer's allowed Maven run reads the build credentials; a
+			// read-only worker never does, also not through a link.
+			fixture.AssertBuildCredentials(t, profile+secrets, writing)
 		})
 	}
 }

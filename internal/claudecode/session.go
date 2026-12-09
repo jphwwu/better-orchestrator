@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -72,6 +73,9 @@ func Open(ctx, startup context.Context, descriptor worker.Descriptor, checkout, 
 		context: ctx, launch: launch, id: newSessionID(),
 		history: history, provider: auth.provider(), subscription: auth.subscription(launch.env),
 		role: descriptor.Role, charter: descriptor.Charter(checkout),
+	}
+	if launch.readOnlyScope != nil {
+		session.charter += sandbox.ReadOnlyCacheCommandsInstructions
 	}
 	if session.role == worker.Writing {
 		session.instructions, err = worker.CommittedInstructions(startup, checkout, descriptor.BaseCommit)
@@ -193,7 +197,7 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 	cmd := s.command(ctx)
 	var input *controlStream
 	var childInput *os.File
-	if s.role == worker.Writing {
+	if s.controlled() {
 		stream, stdin, err := newControlStream(ctx, cmd)
 		if err != nil {
 			return "", nil, err
@@ -300,9 +304,9 @@ func (s *Session) command(ctx context.Context) *exec.Cmd {
 	}
 
 	arguments := []string{"--print", "--restricted", "--safe-mode", "--strict-mcp-config", "--disallowedTools", "mcp__*"}
-	if s.role == worker.Writing {
-		arguments = append(arguments, "--tools", strings.Join(writingTools, ","),
-			"--permission-mode", writingPermissionMode, "--permission-prompt-tool", "stdio",
+	if s.controlled() {
+		arguments = append(arguments, "--tools", strings.Join(s.expectedTools(), ","),
+			"--permission-mode", s.expectedPermissionMode(), "--permission-prompt-tool", "stdio",
 			"--input-format", "stream-json", "--disable-slash-commands")
 	} else {
 		arguments = append(arguments, "--tools", strings.Join(readOnlyTools, ","),
@@ -349,4 +353,36 @@ func (s *Session) readTurn(scanner *bufio.Scanner, turn *turnUpdates) error {
 	}
 
 	return nil
+}
+
+// readOnlyShellTools are the tools of a read-only worker that may look into
+// the dependency caches; Bash runs only what Better Orchestrator runs for it
+// (controlStream.readOnlyPermission).
+var readOnlyShellTools = []string{"Bash", "Glob", "Grep", "Read"}
+
+// controlled reports whether the session answers Claude Code's permission
+// requests over the control stream: a writer, or a read-only worker with the
+// Bash tool for the dependency caches.
+func (s *Session) controlled() bool {
+	return s.role == worker.Writing || s.launch.readOnlyScope != nil
+}
+
+func (s *Session) expectedTools() []string {
+	if s.launch.readOnlyScope == nil {
+		return writingTools
+	}
+	return readOnlyShellTools
+}
+
+// expectedPermissionMode is acceptEdits for a writer. A read-only worker
+// with Bash stays in plan mode: there a bare Bash ask rule prompts for every
+// command, also when managed settings turn on the sandbox's
+// autoAllowBashIfSandboxed, which skips the rule in the other modes; and
+// useAutoModeDuringPlan is off in its settings, so the auto mode classifier
+// does not decide in place of the prompt.
+func (s *Session) expectedPermissionMode() string {
+	if s.launch.readOnlyScope == nil {
+		return writingPermissionMode
+	}
+	return "plan"
 }

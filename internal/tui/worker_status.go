@@ -116,6 +116,8 @@ func (m model) workerDetailLines(width int) []string {
 			lines = append(lines, statusLines(totals, width, s.muted)...)
 			lines = append(lines, statusLines(tokenDetail("Latest", *usage.Latest), width, s.muted)...)
 			lines = append(lines, statusLines(tokenDetail("Lifetime", usage.Total), width, s.muted)...)
+		} else if usage.TokensNotReported {
+			lines = append(lines, statusLines("Token usage not reported", width, s.muted)...)
 		}
 	}
 

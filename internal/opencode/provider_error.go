@@ -1,7 +1,6 @@
 package opencode
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -81,6 +80,12 @@ func checkProviderCoverage(provider string, known map[string]struct{}, sdkChain 
 	}
 	slices.Sort(connected)
 
-	return errors.New("OpenCode provider `" + provider + "` is not connected on this account (connected: " +
-		strings.Join(connected, ", ") + "); choose a provider/model from a connected provider or run opencode auth login " + provider)
+	return &NotConnectedError{message: "OpenCode provider `" + provider + "` is not connected on this account (connected: " +
+		strings.Join(connected, ", ") + "); choose a provider/model from a connected provider or run opencode auth login " + provider}
 }
+
+// NotConnectedError says that the profile certainly has no login for a
+// provider, as opposed to a check that could not run.
+type NotConnectedError struct{ message string }
+
+func (e *NotConnectedError) Error() string { return e.message }

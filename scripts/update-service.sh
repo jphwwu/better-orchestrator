@@ -166,4 +166,16 @@ new_pid=$(running_pid) || {
 	echo "The new service did not start; see $state/service.log." >&2
 	exit 1
 }
+# A shared MCP process or a CLI call of another build may have started the
+# service in the gap. A service that runs another executable is not this
+# update's result, so say so loudly instead of reporting success.
+if ! new_exe=$(process_executable "$new_pid"); then
+	echo "The service (pid $new_pid) started, but the executable it runs could not be read (expected $want_exe)." >&2
+	exit 1
+fi
+if [ "$new_exe" != "$want_exe" ]; then
+	echo "The service restarted on the wrong build: pid $new_pid runs $new_exe, not this checkout's $want_exe." >&2
+	echo "Stop it (kill $new_pid) and run this script again." >&2
+	exit 1
+fi
 echo "The service runs the new build (pid $new_pid). Reopen open TUIs if they do not reconnect."

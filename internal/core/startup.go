@@ -181,6 +181,7 @@ func (s *Service) finishStartupFailure(run *workerRun, provisioned Worker, reque
 	case request.isCanceled():
 		failedWorker.Status, failedWorker.LatestActivity = canceled, "Start canceled"
 		request.request.Status = canceled
+		request.recordServiceCancel()
 	case s.context.Err() != nil:
 		failedWorker.Status, failedWorker.LatestActivity = interrupted, "Start interrupted"
 		request.request.Status = interrupted

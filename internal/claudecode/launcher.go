@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -35,6 +36,14 @@ type launcher struct {
 	git   sandbox.GitMetadata
 	// processes finds every process of a writing worker's sandbox.
 	processes *sandbox.ProcessMarker
+	// dependencyCaches are the dependency caches the worker may read
+	// (sandbox.DependencyCaches).
+	dependencyCaches []string
+	// readOnlyScope is a read-only worker's scope for the commands it may
+	// run in the dependency caches (sandbox.DependencyCacheCommand), or nil:
+	// such a worker gets the Bash tool, and every command goes through the
+	// control stream.
+	readOnlyScope *sandbox.Scope
 
 	// hostDirs are a writing worker's host sandbox directories (ADR 0009),
 	// and reports, below their root, holds the reports Claude Code shows
@@ -84,7 +93,12 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 	if descriptor.Role == worker.Writing && descriptor.Repository != "" {
 		checkouts = append(checkouts, descriptor.Repository)
 	}
-	settings, env, err := readSettings(config, role, checkouts, descriptor.ReadDirectories)
+	granted, caches := grantedDirectories(descriptor)
+	settingsRole := role
+	if descriptor.Role != worker.Writing && len(caches) != 0 {
+		settingsRole = readOnlyShellRole
+	}
+	settings, env, err := readSettings(config, settingsRole, checkouts, granted)
 	if err != nil {
 		return launcher{}, err
 	}
@@ -102,7 +116,14 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 
 	launch := launcher{
 		binary: binary, checkout: checkout, directory: directory, profile: readOnlySandbox(checkout, directory, config, projects) + secrets,
-		settings: settings, env: env, role: descriptor.Role,
+		settings: settings, env: env, role: descriptor.Role, dependencyCaches: caches,
+	}
+	if descriptor.Role != worker.Writing && len(caches) != 0 {
+		launch.readOnlyScope = &sandbox.Scope{
+			Checkout: checkout, Writable: []string{directory, projects, config}, LookPath: exec.LookPath,
+			PathEntries: filepath.SplitList(os.Getenv("PATH")), DependencyCaches: caches,
+			StateDirectories: descriptor.StateDirectories,
+		}
 	}
 	if descriptor.Role == worker.Writing {
 		if err := launch.prepareWriting(config, projects, descriptor, secrets); err != nil {
@@ -111,6 +132,22 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 		}
 	}
 	return launch, nil
+}
+
+// grantedDirectories returns the directories outside the checkout Claude
+// Code's tools may read, the read directories and the dependency caches,
+// and the caches alone. The caches are granted like read directories, but
+// they are neither walked for links nor reopened in a state directory
+// (sandbox.DependencyCaches).
+func grantedDirectories(descriptor worker.Descriptor) (granted, caches []string) {
+	caches = sandbox.DependencyCaches(descriptor.StateDirectories)
+	granted = slices.Clone(descriptor.ReadDirectories)
+	for _, cache := range caches {
+		if !slices.Contains(granted, cache) {
+			granted = append(granted, cache)
+		}
+	}
+	return granted, caches
 }
 
 // prepareWriting gives a writing worker its process marker, host sandbox
@@ -135,6 +172,7 @@ func (l *launcher) prepareWriting(config, projects string, descriptor worker.Des
 	}
 	l.hostDirs.CommonGitDir = descriptor.CommonGitDir
 	l.hostDirs.ReadPaths = descriptor.ReadDirectories
+	l.hostDirs.StateDirectories = descriptor.StateDirectories
 
 	// The Git broker requires verified worktree metadata.
 	var gitErr error
@@ -150,7 +188,7 @@ func (l *launcher) prepareWriting(config, projects string, descriptor worker.Des
 	l.scope = &sandbox.Scope{
 		GitEnv: append(os.Environ(), sandbox.ScopedGitEnvironment()...), Checkout: l.checkout, Writable: writable, Commits: gitErr == nil,
 		NoCommit: l.git.NoCommit,
-		LookPath: exec.LookPath, PathEntries: filepath.SplitList(os.Getenv("PATH")),
+		LookPath: exec.LookPath, PathEntries: filepath.SplitList(os.Getenv("PATH")), DependencyCaches: l.dependencyCaches,
 	}
 	return nil
 }
@@ -191,6 +229,7 @@ func secretStoreRules(checkout, directory string, descriptor worker.Descriptor) 
 		StateDirectories: descriptor.StateDirectories,
 		Readable:         append([]string{checkout, directory, descriptor.CommonGitDir, descriptor.GitDir}, descriptor.ReadDirectories...),
 		Keychains:        sandbox.ReadKeychains,
+		ReadOnly:         descriptor.Role != worker.Writing,
 	})
 }
 
@@ -484,18 +523,33 @@ func isWithin(parent, path string) bool {
 	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
+// readOnlyShellRole is the settings role of a read-only worker with the
+// Bash tool for the dependency caches.
+const readOnlyShellRole = "read-only-shell"
+
 func readSettings(config, role string, checkouts, readDirectories []string) (string, []string, error) {
 	settings := struct {
 		Model             string              `json:"model,omitempty"`
 		Permissions       map[string][]string `json:"permissions,omitempty"`
 		DisableAllHooks   bool                `json:"disableAllHooks"`
 		AutoMemoryEnabled bool                `json:"autoMemoryEnabled"`
+		// UseAutoModeDuringPlan is false for a read-only worker with Bash,
+		// so every command in plan mode reaches the permission prompt.
+		UseAutoModeDuringPlan *bool `json:"useAutoModeDuringPlan,omitempty"`
 	}{DisableAllHooks: true}
 
 	if role == string(worker.Writing) {
 		// Send even a Git invocation the CLI considers safe through the
 		// control stream so that the broker can return its result.
 		settings.Permissions = map[string][]string{"ask": {"Bash(git add:*)", "Bash(git commit:*)"}}
+	}
+	if role == readOnlyShellRole {
+		// Every command of a read-only worker goes through the control
+		// stream, also one the CLI considers safe: Better Orchestrator runs
+		// the dependency cache reads itself and refuses everything else.
+		settings.Permissions = map[string][]string{"ask": {"Bash"}}
+		settings.UseAutoModeDuringPlan = new(bool)
+		role = string(worker.ReadOnly)
 	}
 	if len(readDirectories) != 0 {
 		// Claude Code reads outside its working directory only in

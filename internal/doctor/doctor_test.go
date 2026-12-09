@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/signin"
 )
 
 type fixture struct {
@@ -228,8 +230,15 @@ func TestServiceStartedBeforeTheBinaryChangedRunsAnOlderBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if check := f.check(Run(context.Background(), f.env), "service"); check.Status != Fail || !strings.Contains(check.Summary, "older build") {
+	check := f.check(Run(context.Background(), f.env), "service")
+	if check.Status != Fail || !strings.Contains(check.Summary, "older build") {
 		t.Errorf("service = %+v, want an older build", check)
+	}
+	if !strings.Contains(check.Summary, "doctor runs ") {
+		t.Errorf("summary = %q, want the binary doctor runs named next to the service's", check.Summary)
+	}
+	if !strings.Contains(check.Summary, "running MCP processes recover on their next call without restarting their session") {
+		t.Errorf("summary = %q, want the advice that running MCP processes recover", check.Summary)
 	}
 
 	f.process.Started = time.Now().Add(time.Hour)
@@ -309,6 +318,23 @@ func TestOneSignedInRuntimeIsEnough(t *testing.T) {
 
 	if !report.OK || f.check(report, "claude-code").Status != Note || f.check(report, "codex").Status != OK {
 		t.Errorf("report = %+v, want ok with Claude Code signed out as a note", report)
+	}
+}
+
+func TestProbeThatCannotRunNamesNoLoginFix(t *testing.T) {
+	f := newFixture(t)
+	f.binaries["codex"] = "/usr/bin/codex"
+	f.env.Run = func(_ context.Context, _ []string, name string, args ...string) (string, error) {
+		if strings.Join(args, " ") == "login status" {
+			return "", &signin.NotRunError{Err: errors.New("codex timed out after 15s")}
+		}
+		return "1.2.3\n", nil
+	}
+
+	check := f.check(Run(context.Background(), f.env), "codex")
+
+	if check.Status != Note || check.Fix != "" || !strings.Contains(check.Summary, "sign-in check failed") {
+		t.Errorf("check = %+v, want a note that the check failed, with no login fix", check)
 	}
 }
 

@@ -1207,6 +1207,19 @@ func serveOpenCodeFixture(option string) error {
 				response["result"] = packet{"stopReason": "end_turn"}
 				break
 			}
+			if text == openCodeUsageTask {
+				// OpenCode 2.4.6 reports the context use, then answers with the turn's tokens.
+				if err := update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Usage reported."}}); err != nil {
+					return err
+				}
+				if err := update(packet{"sessionUpdate": "usage_update", "used": 5300, "size": 200000, "cost": packet{"amount": 0.01, "currency": "USD"}}); err != nil {
+					return err
+				}
+				response["result"] = packet{"stopReason": "end_turn", "usage": packet{
+					"inputTokens": 9000, "outputTokens": 700, "totalTokens": 12000, "thoughtTokens": 300, "cachedReadTokens": 1500, "cachedWriteTokens": 500,
+				}}
+				break
+			}
 			if text == "Wait for cancel." {
 				if err := update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Working on the first request."}}); err != nil {
 					return err
