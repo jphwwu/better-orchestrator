@@ -19,6 +19,9 @@ const (
 	questionAttention
 	failureAttention
 	replyAttention
+	// stalledAttention is a working request whose model provider stays
+	// silent past the stall limit; only the Inbox shows it as a card.
+	stalledAttention
 )
 
 type attentionItem struct {
@@ -37,7 +40,7 @@ func (i attentionItem) priority() int {
 	return 1
 }
 
-type attentionCounts [4]int
+type attentionCounts [5]int
 
 func (counts attentionCounts) marker(kind attentionKind, glyph string) string {
 	if counts[kind] == 0 {

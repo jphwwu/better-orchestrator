@@ -16,6 +16,12 @@ import (
 type restartDialog struct {
 	workerID string
 	task     string
+	// running is the working request this dialog restarts; empty for the
+	// restart of a failed request. confirm shows the confirmation that names
+	// the cancel.
+	running string
+	runtime core.Runtime
+	confirm bool
 	draft
 }
 
@@ -32,6 +38,13 @@ func (m *model) openRestart(worker core.Worker, request core.Request) {
 	}
 }
 
+// openRunningRestart asks for the model a working request restarts with,
+// for a runtime without a model catalog.
+func (m *model) openRunningRestart(worker core.Worker, request core.Request) {
+	m.openRestart(worker, request)
+	m.restart.running, m.restart.runtime = request.RequestID, worker.Runtime
+}
+
 func (m model) restartKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyCtrlC:
@@ -42,7 +55,7 @@ func (m model) restartKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.trigger("restart-worker")
 	}
 
-	if !m.restart.pending {
+	if !m.restart.pending && !m.restart.confirm {
 		if msg.Type == tea.KeyCtrlU {
 			m.restart.text, m.restart.cursor = nil, 0
 		} else {
@@ -67,10 +80,17 @@ func (m model) updateRestart(action string) (tea.Model, tea.Cmd) {
 
 	switch action {
 	case "esc":
-		m.restart = nil
+		if m.restart.confirm {
+			m.restart.confirm = false
+		} else {
+			m.restart = nil
+		}
 	case "restart-worker":
 		dialog := m.restart
 		model := strings.TrimSpace(string(dialog.text))
+		if dialog.running != "" {
+			return m.restartRunning(dialog, model)
+		}
 		if !strings.Contains(model, "/") {
 			dialog.err = errors.New("specify the model as provider/model")
 			return m, nil
@@ -88,6 +108,50 @@ func (m model) updateRestart(action string) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+// restartRunning confirms, then sends, the restart of a working request.
+func (m model) restartRunning(dialog *restartDialog, model string) (tea.Model, tea.Cmd) {
+	switch {
+	case model == "":
+		dialog.err = errors.New("name the model to restart with")
+		return m, nil
+	case dialog.runtime == core.RuntimeOpenCode && !strings.Contains(model, "/"):
+		dialog.err = errors.New("specify the model as provider/model")
+		return m, nil
+	case !dialog.confirm:
+		dialog.confirm, dialog.err = true, nil
+		return m, nil
+	}
+
+	dialog.pending, dialog.err = true, nil
+	return m, m.sendRunningRestart(nil, dialog, core.RestartInput{RequestID: dialog.running, Model: model})
+}
+
+func (d restartDialog) title() string {
+	if d.running != "" {
+		return "Restart working request"
+	}
+	return "Restart failed request"
+}
+
+func (m model) restartLines(width int) []string {
+	s, d := m.theme(), m.restart
+	if d.running == "" {
+		return d.lines(s, width)
+	}
+
+	var lines []string
+	if d.confirm {
+		lines = m.runningRestartLines(d.running, strings.TrimSpace(string(d.text)), width)
+	} else {
+		lines = wrapStyled("Restarts the working task with another model: "+d.task, width, s.muted)
+		lines = append(lines, s.muted.Render("Model to continue with"), d.inputText(s, width))
+	}
+	if d.err != nil {
+		lines = append(lines, wrapStyled(clean(d.err.Error()), width, s.failure)...)
+	}
+	return lines
 }
 
 func (d restartDialog) lines(s *theme, width int) []string {

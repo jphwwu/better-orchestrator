@@ -44,12 +44,16 @@ type needsYouCard struct {
 	requestID string
 	approval  core.Approval
 	question  core.Question
+	stall     *core.Stall
 	arrived   time.Time
 }
 
 func (card needsYouCard) id() string {
-	if card.kind == approvalAttention {
+	switch card.kind {
+	case approvalAttention:
 		return card.approval.ID
+	case stalledAttention:
+		return "stalled:" + card.requestID
 	}
 
 	return card.question.ID
@@ -72,11 +76,16 @@ func (v *inboxView) add(lines ...string) {
 	v.lines = append(v.lines, lines...)
 }
 
-// needsYouCards lists the pending approvals and worker questions, oldest
-// first. A question without prompts has nothing to answer in the dialog.
+// needsYouCards lists the pending approvals, worker questions and stalled
+// requests, oldest first. A question without prompts has nothing to answer
+// in the dialog. A stalled request leaves when its stall ends.
 func (m model) needsYouCards() []needsYouCard {
 	var cards []needsYouCard
 	for index, worker := range m.data.Workers {
+		if request, working := m.runningRequest(worker); working && worker.Stalled != nil {
+			cards = append(cards, needsYouCard{kind: stalledAttention, worker: index, requestID: request.RequestID,
+				stall: worker.Stalled, arrived: worker.Stalled.Since})
+		}
 		for _, requestID := range worker.RequestIDs {
 			request := m.data.Requests[requestID]
 			for _, approval := range request.Approvals {
@@ -212,7 +221,8 @@ func (m model) inboxAction(action string) (tea.Model, tea.Cmd) {
 	case "inbox-down":
 		m.moveInboxSelection(1)
 	case "inbox-review":
-		m.openFirstCard()
+		cmd := m.openFirstCard()
+		return m, cmd
 	}
 
 	return m, nil
@@ -271,22 +281,29 @@ func (m *model) moveInboxSelection(step int) {
 }
 
 // openFirstCard opens the first card in its dialog.
-func (m *model) openFirstCard() {
+func (m *model) openFirstCard() tea.Cmd {
 	if cards := m.needsYouCards(); len(cards) > 0 {
-		m.openCard(cards[0])
+		return m.openCard(cards[0])
 	}
+	return nil
 }
 
-// openCard opens a card in its dialog: the review of an approval or the
-// worker question.
-func (m *model) openCard(card needsYouCard) {
-	if card.kind == approvalAttention {
+// openCard opens a card in its dialog: the review of an approval, the
+// worker question, or for a stalled request the model picker, which offers
+// its restart with another model.
+func (m *model) openCard(card needsYouCard) tea.Cmd {
+	switch card.kind {
+	case approvalAttention:
 		m.openApproval(card.worker, card.approval)
-		return
+		return nil
+	case stalledAttention:
+		m.selectWorker(card.worker)
+		return m.openModelPicker()
 	}
 
 	m.selectWorker(card.worker)
 	m.openQuestion(card.requestID, card.question.ID)
+	return nil
 }
 
 const (
@@ -383,9 +400,13 @@ func (m model) firstCard(cards []needsYouCard, width, room int) []string {
 	inner := max(1, width-4)
 
 	var step []string
-	if card.kind == approvalAttention {
+	switch card.kind {
+	case approvalAttention:
 		step = m.approvalLines(card.approval, m.data.Workers[card.worker].ID, inner)
-	} else {
+	case stalledAttention:
+		step = wrapStyled(stallSummary(card.stall), inner, s.text)
+		step = append(step, s.muted.Render("Wait, cancel with "+m.keys.ctrl("K")+", or restart with another model"))
+	default:
 		step = wrapStyled(clean(card.question.Prompts[0].Question), inner, s.text)
 		if more := len(card.question.Prompts) - 1; more > 0 {
 			step = append(step, s.muted.Render(fmt.Sprintf("+%d more %s", more, plural(more, "question"))))
@@ -412,8 +433,11 @@ func (m model) firstCard(cards []needsYouCard, width, room int) []string {
 // cardButton is the key that opens a card in its dialog.
 func (m model) cardButton(card needsYouCard) button {
 	label := "answer"
-	if card.kind == approvalAttention {
+	switch card.kind {
+	case approvalAttention:
 		label = "review"
+	case stalledAttention:
+		return button{key: "F8", label: "restart", compact: m.isNarrow()}
 	}
 
 	return button{key: "F4", label: label, compact: m.isNarrow()}
@@ -433,8 +457,11 @@ func (m model) cardTitle(card needsYouCard, position, total, width int) string {
 	}
 
 	kind := "approval"
-	if card.kind == questionAttention {
+	switch card.kind {
+	case questionAttention:
 		kind = "question"
+	case stalledAttention:
+		kind = "stalled"
 	}
 	tail := " · " + kind
 	if !card.arrived.IsZero() {
@@ -458,7 +485,9 @@ func (m model) nextCard(card needsYouCard, position, total, width int) []string 
 	s := m.theme()
 
 	summary := ""
-	if card.kind == approvalAttention {
+	if card.kind == stalledAttention {
+		summary = stallSummary(card.stall)
+	} else if card.kind == approvalAttention {
 		parts := []string{oneLine(card.approval.Kind)}
 		for _, text := range []string{card.approval.Command, card.approval.Purpose} {
 			if text := oneLine(text); text != "" {
@@ -489,8 +518,8 @@ func (m model) clickInbox(y int) (tea.Model, tea.Cmd) {
 	view := m.inboxTop(g.body.w, g.body.h)
 	line := y - g.body.y
 	if card, ok := view.cards[line]; ok {
-		m.openCard(card)
-		return m, nil
+		cmd := m.openCard(card)
+		return m, cmd
 	}
 	if item, ok := view.rows[line]; ok {
 		// A header folds or unfolds its section, a row selects its worker or subagent.

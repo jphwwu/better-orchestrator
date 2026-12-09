@@ -15,7 +15,7 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `F5` | Find the oldest pending approval. |
 | `F6` | Review worktree cleanup. |
 | `F7` | Rename worker or change run label. |
-| `F8` | Pick a model or restart a failed request. |
+| `F8` | Pick a model, restart a failed request, or restart a working one with another model (cancels it). |
 | `F9` | Preferences, including notifications and sound. |
 | `F10` | Inspect changes and review evidence. |
 | `Ctrl+Y` or `F11` | Open or close the archive of closed workers. `F11` shows the desktop on a Mac. |
