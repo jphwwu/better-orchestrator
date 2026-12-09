@@ -978,6 +978,10 @@ func (w Worker) failedStartStatus() RequestWorkerStatus {
 func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) RequestWorkerStatus {
 	s.applyCopilotQuota(worker)
 	status := worker.worker.snapshot()
+	if status.ReviewOf != "" && status.StartupPending {
+		status.ReadPaths = nil
+	}
+
 	return RequestWorkerStatus{
 		WorkerIdentity:  status.WorkerIdentity,
 		Profile:         status.Profile,
