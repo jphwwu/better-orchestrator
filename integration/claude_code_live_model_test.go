@@ -52,6 +52,9 @@ esac
 	if status.Status != "working" || status.Reply != "" || status.Provider != "anthropic" || status.EffectiveModel != "claude-fixture" || status.Worktree != nil || status.WorktreeRemoved {
 		t.Fatalf("live Claude Code status = %+v", status)
 	}
+	if status.Usage != nil {
+		t.Fatalf("live Claude Code usage = %+v, want no usage report", status.Usage)
+	}
 
 	mcpJSON[core.CancelResult](h, session, "cancel_worker", map[string]any{"worker_id": receipt.WorkerID})
 	if result := cliJSON[core.Request](h, "wait", receipt.RequestID); result.Status != "canceled" {

@@ -1,6 +1,12 @@
 package opencode
 
-import "github.com/jphwwu/better-orchestrator/internal/worker"
+import (
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+const usageUpdateInterval = 2 * time.Second
 
 // promptUsage is the token usage ACP puts in a session/prompt answer.
 // OpenCode 2.4.6 (its cli.acp.turn.run) starts every prompt with fresh turn
@@ -33,12 +39,47 @@ func (u promptUsage) counts() worker.TokenCounts {
 // turnUsage collects the token usage of one worker request, which can span
 // several prompts.
 type turnUsage struct {
-	tokens   worker.TokenCounts
-	reported bool
+	observe    func(worker.UsageUpdate)
+	tokens     worker.TokenCounts
+	hasTotals  bool
+	lastReport time.Time
+	pending    *time.Timer
+
 	// contextUsed and contextSize come from OpenCode's usage_update: the
 	// last model call's tokens and the model's context window.
+	hasContext  bool
 	contextUsed int64
 	contextSize int64
+}
+
+func (u *turnUsage) recordContext(used, size int64) {
+	if used <= 0 || size <= 0 {
+		return
+	}
+
+	u.contextUsed, u.contextSize, u.hasContext = used, size, true
+	if u.observe == nil || u.pending != nil {
+		return
+	}
+
+	if delay := time.Until(u.lastReport.Add(usageUpdateInterval)); delay > 0 {
+		u.pending = time.NewTimer(delay)
+		return
+	}
+
+	u.publishContext()
+}
+
+func (u *turnUsage) publishContext() {
+	u.pending = nil
+	u.lastReport = time.Now()
+	u.observe(u.contextUpdate())
+}
+
+func (u *turnUsage) contextUpdate() worker.UsageUpdate {
+	return worker.UsageUpdate{
+		Latest: &worker.TokenCounts{TotalTokens: u.contextUsed}, ContextWindow: u.contextSize,
+	}
 }
 
 func (u *turnUsage) addPrompt(usage *promptUsage) {
@@ -46,22 +87,24 @@ func (u *turnUsage) addPrompt(usage *promptUsage) {
 		return
 	}
 	u.tokens = u.tokens.Add(usage.counts())
-	u.reported = true
+	u.hasTotals = true
 }
 
-// update returns the usage update for the request, or false when OpenCode
-// reported no token counts.
-func (u turnUsage) update() (worker.UsageUpdate, bool) {
-	if !u.reported {
-		return worker.UsageUpdate{}, false
+func (u *turnUsage) finish() {
+	hadPending := u.pending != nil
+	if hadPending {
+		u.pending.Stop()
+		u.pending = nil
 	}
 
-	latest := u.tokens
-	window := int64(0)
-	if u.contextUsed > 0 && u.contextSize > 0 {
-		// OpenCode reports only the total of the last model call.
-		latest = worker.TokenCounts{TotalTokens: u.contextUsed}
-		window = u.contextSize
+	if u.observe == nil || !u.hasTotals && !hadPending {
+		return
 	}
-	return worker.UsageUpdate{Latest: &latest, Increase: u.tokens, ContextWindow: window}, true
+
+	update := worker.UsageUpdate{Latest: &u.tokens}
+	if u.hasContext {
+		update = u.contextUpdate()
+	}
+	update.Increase = u.tokens
+	u.observe(update)
 }

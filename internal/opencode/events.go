@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -60,6 +61,14 @@ type contentBlock struct {
 	Content *contentBlock `json:"content"`
 }
 
+func (turn *turnUpdates) usageUpdates() <-chan time.Time {
+	if turn == nil || turn.usage.pending == nil {
+		return nil
+	}
+
+	return turn.usage.pending.C
+}
+
 func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 	var event struct {
 		SessionID string `json:"sessionId"`
@@ -82,7 +91,7 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 		return
 	}
 	if update.Type == "usage_update" {
-		turn.usage.contextUsed, turn.usage.contextSize = update.Used, update.Size
+		turn.usage.recordContext(update.Used, update.Size)
 		return
 	}
 	if turn.retrying && (update.Type == "agent_message_chunk" || update.Type == "agent_thought_chunk" || update.Type == "tool_call" || update.Type == "tool_call_update") {
