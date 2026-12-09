@@ -284,7 +284,7 @@ func TestCodexWriterCanOptInToApprovalsForStepsLeavingTheWorktree(t *testing.T) 
 		"sed -i '' s/main/x/ shared.txt",
 		"find . -name shared.txt -delete",
 		"rg --pre ./x main .",
-		"git branch -D main",
+		"git reflog",
 	}
 	model := &commandModel{outputs: map[int]string{}}
 	for _, command := range commands {

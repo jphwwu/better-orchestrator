@@ -69,14 +69,50 @@ func (c *classifier) git(executable string, args []string) Verdict {
 // invokesGitWrite recognizes a literal Git subcommand even when a global
 // option selects another checkout. It is used only to decline execution.
 func invokesGitWrite(words []string) bool {
-	subcommand := gitSubcommand(words)
-	return subcommand != "" && !gitReads[subcommand]
+	cmd := gitCommand(words)
+	if len(cmd) == 0 {
+		return false
+	}
+	args := cmd[1:]
+	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
+		return false
+	}
+
+	var action string
+	if len(args) > 0 {
+		action = args[0]
+	}
+	switch cmd[0] {
+	case "add", "commit", "mv", "rm", "merge", "rebase", "cherry-pick",
+		"checkout", "switch", "restore", "reset", "revert", "am", "apply", "clean",
+		"update-ref", "update-index", "read-tree", "write-tree", "commit-tree",
+		"gc", "prune", "repack", "pull", "fetch", "push":
+		return true
+	case "stash":
+		return action != "list" && action != "show"
+	case "worktree":
+		return action != "" && action != "list"
+	case "submodule":
+		return slices.Contains([]string{"add", "init", "deinit", "update", "set-branch", "set-url", "sync", "absorbgitdirs", "foreach"}, firstGitOperand(args))
+	case "remote":
+		return slices.Contains([]string{"add", "remove", "rm", "rename", "set-head", "set-branches", "set-url", "prune", "update"}, firstGitOperand(args))
+	case "reflog":
+		return slices.Contains([]string{"delete", "drop", "expire", "write"}, firstGitOperand(args))
+	case "notes":
+		return slices.Contains([]string{"add", "append", "copy", "edit", "merge", "prune", "remove"}, firstGitOperand(args))
+	case "symbolic-ref":
+		return symbolicRefWrites(args)
+	case "branch", "tag":
+		return refCommandWrites(cmd[0], args)
+	case "config":
+		return configWrites(args)
+	}
+	return false
 }
 
-// gitSubcommand returns the subcommand of a literal git invocation, or "" when
-// words is no git invocation or names none. It skips env wrappers and global
-// options with their values.
-func gitSubcommand(words []string) string {
+// gitCommand returns the literal subcommand and its arguments, skipping env
+// wrappers and global options with their values.
+func gitCommand(words []string) []string {
 	for len(words) > 0 {
 		word := words[0]
 		if word != "command" && word != "env" && !strings.Contains(word, "=") {
@@ -85,23 +121,117 @@ func gitSubcommand(words []string) string {
 		words = words[1:]
 	}
 	if len(words) == 0 || filepath.Base(words[0]) != "git" {
-		return ""
+		return nil
 	}
 
 	for args := words[1:]; len(args) > 0; args = args[1:] {
 		switch args[0] {
 		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--exec-path":
 			if len(args) < 2 {
-				return ""
+				return nil
 			}
 			args = args[1:]
 		default:
 			if !strings.HasPrefix(args[0], "-") {
-				return args[0]
+				return args
 			}
 		}
 	}
+	return nil
+}
+
+func gitSubcommand(words []string) string {
+	if cmd := gitCommand(words); len(cmd) > 0 {
+		return cmd[0]
+	}
 	return ""
+}
+
+func firstGitOperand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--ref" {
+			i++
+			continue
+		}
+		if !strings.HasPrefix(args[i], "-") {
+			return args[i]
+		}
+	}
+	return ""
+}
+
+func symbolicRefWrites(args []string) bool {
+	operands := 0
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-d", "--delete":
+			return true
+		case "-m":
+			i++
+		default:
+			if !strings.HasPrefix(args[i], "-") {
+				operands++
+			}
+		}
+	}
+	return operands > 1
+}
+
+// Both commands create a ref from a positional name unless a listing mode
+// consumes it as a pattern or filter.
+func refCommandWrites(command string, args []string) bool {
+	var named, listing bool
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, _, attached := strings.Cut(arg, "=")
+		switch name {
+		case "--":
+			return !listing && (named || len(args) > i+1)
+		case "-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--show-current", "--verify":
+			listing = true
+		case "-v":
+			listing = listing || command == "tag"
+		case "--sort", "--format":
+			if !attached {
+				i++
+			}
+		case "-d", "-D", "--delete", "-m", "--message", "-F", "--file", "--edit-description", "--unset-upstream", "--set-upstream-to":
+			return true
+		default:
+			if strings.HasPrefix(arg, "-u") {
+				return true
+			}
+			if !strings.HasPrefix(arg, "-") {
+				named = true
+			}
+		}
+	}
+	return named && !listing
+}
+
+// Git config has explicit verbs, legacy action flags, and a shorthand where
+// a key alone reads and a key followed by a value writes.
+func configWrites(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		name, _, attached := strings.Cut(args[i], "=")
+		switch name {
+		case "list", "get", "--list", "-l", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool":
+			return false
+		case "set", "unset", "rename-section", "remove-section", "edit", "--unset", "--unset-all", "--replace-all", "--add", "--rename-section", "--remove-section", "--edit", "-e":
+			return true
+		case "-f", "--file", "--blob", "--type", "-t", "--default", "--comment", "--value":
+			if !attached {
+				i++
+			}
+		case "--":
+			return len(args[i+1:]) >= 2
+		default:
+			if !strings.HasPrefix(args[i], "-") {
+				return len(args[i:]) >= 2
+			}
+		}
+	}
+	return false
 }
 
 // refusesCommit reports whether any command of the line runs git commit,

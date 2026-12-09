@@ -46,7 +46,7 @@ func TestRouteRuntimeShellKeepsReadsAndBrokeredGitAsBefore(t *testing.T) {
 func TestRouteRuntimeShellAsksForCommandsThatVisiblyNeedTheNetworkOrASimulator(t *testing.T) {
 	scope, checkout := testScope(t)
 	for _, command := range []string{
-
+		"git ls-remote origin",
 		"go get example.com/module",
 		"npm install",
 		"npm i left-pad",
@@ -143,7 +143,7 @@ func TestBrokerAcceptsWorktreeMoveAndRemoveOperands(t *testing.T) {
 
 func TestWriterGitReviewRouting(t *testing.T) {
 	scope, checkout := testScope(t)
-	for _, command := range []string{"git checkout --theirs a.txt", "git restore --staged a.txt", "git reset", "git stash", "git push origin HEAD", "git ls-remote origin", "git unknown", "git rm -fq -- ../outside"} {
+	for _, command := range []string{"git checkout --theirs a.txt", "git restore --staged a.txt", "git reset", "git stash", "git push origin HEAD", "git rm -fq -- ../outside"} {
 		if got := RouteRuntimeShell(command, checkout, &scope, true); got != DenyCommit {
 			t.Errorf("%s routed to %s", command, got)
 		}
@@ -159,6 +159,41 @@ func TestWriterGitReviewRouting(t *testing.T) {
 	for _, command := range []string{"git rm -f -- a.txt", "git rm -q -r --cached dir", "git rm -frq -- dir"} {
 		if got := Classify(command, checkout, scope); got != Commit {
 			t.Errorf("%s = %s", command, got)
+		}
+	}
+}
+
+func TestReadOnlyGitCommandsReachHostSandbox(t *testing.T) {
+	scope, checkout := testScope(t)
+	for _, command := range []string{
+		"git reflog", "git remote -v", "git remote get-url origin", "git config --get user.name", "git config --list", "git config user.name",
+		"git config --file config user.name", "git config get user.name", "git config list",
+		"git tag -l 'v*'", "git tag", "git tag --sort version:refname", "git stash list", "git stash show -p",
+		"git worktree list --porcelain", "git for-each-ref", "git show-ref", "git var -l", "git help status",
+		"git count-objects", "git symbolic-ref --short HEAD", "git notes list", "git custom-command",
+		"git -C . stash list", "git -c alias.test=anything worktree list",
+	} {
+		if got := RouteRuntimeShell(command, checkout, &scope, true); got != HostSandbox {
+			t.Errorf("%s = %s, want host sandbox", command, got)
+		}
+	}
+}
+
+func TestGitMutationsReceiveConflictGuidance(t *testing.T) {
+	scope, checkout := testScope(t)
+	for _, command := range []string{
+		"git checkout --theirs a.txt", "git switch feature", "git restore --staged a.txt", "git reset", "git stash", "git stash pop",
+		"git worktree prune", "git -C . worktree add ../new", "git tag v1", "git tag -d v1", "git tag --sort version:refname v1",
+		"git tag -m --list v1", "git branch -uorigin/main", "git remote rename origin upstream", "git reflog delete HEAD@{1}",
+		"git branch feature", "git branch -D feature", "git config user.name worker", "git config --file config user.name worker",
+		"git config set user.name worker", "git config --unset user.name", "git config --edit", "git notes add -m note",
+		"git symbolic-ref HEAD refs/heads/feature", "git update-ref refs/heads/feature HEAD", "git gc", "git submodule update",
+	} {
+		if got := RouteRuntimeShell(command, checkout, &scope, true); got != DenyCommit {
+			t.Errorf("%s = %s, want refusal", command, got)
+		}
+		if hint := DeclinedGit(command); !strings.Contains(hint, "git merge --abort") || !strings.Contains(hint, "git add") {
+			t.Errorf("%s: %s", command, hint)
 		}
 	}
 }
