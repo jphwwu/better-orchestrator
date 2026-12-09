@@ -239,7 +239,7 @@ func TestInvalidNumberIsCaughtOnItsOwnPrompt(t *testing.T) {
 	}
 }
 
-func TestQuestionFormShowsTheCoordinatorAnswerAfterRefresh(t *testing.T) {
+func TestQuestionFormClosesAndHistoryShowsTheCoordinatorAnswer(t *testing.T) {
 	m := questionModelAt(120, codex.QuestionPrompt{ID: "format", Header: "Format", Question: "Which output?"})
 	m = typeText(m, "My draft")
 	snapshot := m.data
@@ -252,6 +252,9 @@ func TestQuestionFormShowsTheCoordinatorAnswerAfterRefresh(t *testing.T) {
 
 	m.applySnapshot(snapshot)
 
+	if m.question != nil {
+		t.Fatal("answered question form is still open")
+	}
 	find(t, m, "answered by conversation Release planning")
 	find(t, m, "Format: Markdown")
 	view := strings.Join(screen(m), "\n")
@@ -259,9 +262,10 @@ func TestQuestionFormShowsTheCoordinatorAnswerAfterRefresh(t *testing.T) {
 		t.Fatalf("answer form is still visible:\n%s", view)
 	}
 
-	m = shortcut(m, tea.KeyEsc)
-	find(t, m, "answered by conversation Release planning")
-	find(t, m, "Format: Markdown")
+	m = typeText(m, "Follow up")
+	if got := string(m.drafts[m.data.Workers[m.selected].ID].text); got != "Follow up" {
+		t.Fatalf("message draft = %q", got)
+	}
 
 	m.openQuestion("r2", "question-one")
 	find(t, m, "Format: Markdown")

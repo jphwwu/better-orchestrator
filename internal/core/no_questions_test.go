@@ -40,7 +40,8 @@ func TestNoQuestionsAnswersTextAndDeclinesOnlySupportedForms(t *testing.T) {
 		{name: "OpenCode required choice", prompts: []worker.QuestionPrompt{choice}, form: true, wantState: "declined"},
 		{name: "OpenCode required number", prompts: []worker.QuestionPrompt{number}, form: true, wantState: "declined"},
 		{name: "OpenCode form rejects text", prompts: []worker.QuestionPrompt{text}, form: true, refuses: true, wantState: "declined"},
-		{name: "secret stays in TUI", prompts: []worker.QuestionPrompt{secret}, form: true, wantState: "pending"},
+		{name: "Codex secret stays in TUI", prompts: []worker.QuestionPrompt{secret}, wantState: "pending"},
+		{name: "OpenCode secret form is declined", prompts: []worker.QuestionPrompt{text, secret}, form: true, wantState: "declined"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, run, request := questionService(t, WorkerOwner{})

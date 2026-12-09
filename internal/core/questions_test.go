@@ -125,3 +125,25 @@ func TestUnrecordedQuestionIsDeclinedSoTheWorkerContinues(t *testing.T) {
 		t.Fatalf("question must not stay pending: %v, %+v", service.pendingQuestions, request.request.Questions)
 	}
 }
+
+func TestLateAnswerExplainsWhyTheQuestionCouldNotBeRecorded(t *testing.T) {
+	service, run, request := questionService(t, WorkerOwner{})
+	service.stateDir += "/missing"
+	service.questionObserver(run, request).Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "What now?"}},
+		func(worker.QuestionAnswers) error { return nil }, func() error { return nil })
+
+	input := AnswerQuestionInput{RequestID: "request_one", QuestionID: request.request.Questions[0].ID}
+	if err := service.AnswerSessionQuestion(input, "Private"); err == nil || err.Error() != "question could not be recorded" {
+		t.Fatalf("answer to unrecorded question = %v", err)
+	}
+}
+
+func TestLateAnswerExplainsWhyTheRuntimeDeclinedAnUnsupportedQuestion(t *testing.T) {
+	service, run, request := questionService(t, WorkerOwner{})
+	service.questionObserver(run, request).Rejected("server", []worker.QuestionPrompt{{ID: "form", Header: "Unsupported form"}})
+
+	input := AnswerQuestionInput{RequestID: "request_one", QuestionID: request.request.Questions[0].ID}
+	if err := service.AnswerSessionQuestion(input, "Private"); err == nil || err.Error() != "the runtime declined an unsupported question" {
+		t.Fatalf("answer to unsupported question = %v", err)
+	}
+}

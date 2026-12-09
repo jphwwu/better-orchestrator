@@ -202,10 +202,11 @@ const automaticQuestionAnswer = "Decide yourself and name the assumption in your
 
 // handleQuestionAutomatically returns whether the callback was retired. A
 // Codex question with any incompatible prompt remains pending. With ACP,
-// optional incompatible fields can be omitted and a required one can be declined.
+// optional incompatible fields can be omitted and forms with secrets or
+// incompatible required fields can be declined.
 func (s *Service) handleQuestionAutomatically(question Question, pending pendingQuestion) bool {
 	if question.hasSecretPrompt() {
-		return false
+		return s.declineQuestionAutomatically(question.ID, pending)
 	}
 
 	answers := make(worker.QuestionAnswers)
@@ -218,26 +219,29 @@ func (s *Service) handleQuestionAutomatically(question Question, pending pending
 			return false
 		}
 		if !prompt.Optional {
-			if err := s.declinePendingQuestion(pending, questionAnsweredAutomatically, ""); err != nil {
-				log.Printf("automatically decline question %s: %v", question.ID, err)
-			}
-			return true
+			return s.declineQuestionAutomatically(question.ID, pending)
 		}
 	}
 
 	err := s.answerPendingQuestion(pending, answers, questionAnsweredAutomatically, "")
-	if err == nil {
-		return true
-	}
 	if errors.Is(err, worker.ErrInvalidAnswer) {
-		if pending.decline == nil {
-			return false
-		}
-		err = s.declinePendingQuestion(pending, questionAnsweredAutomatically, "")
+		return s.declineQuestionAutomatically(question.ID, pending)
 	}
 	if err != nil {
-		log.Printf("automatically respond to question %s: %v", question.ID, err)
+		log.Printf("automatically answer question %s: %v", question.ID, err)
 	}
+
+	return true
+}
+
+func (s *Service) declineQuestionAutomatically(id string, pending pendingQuestion) bool {
+	if pending.decline == nil {
+		return false
+	}
+	if err := s.declinePendingQuestion(pending, questionAnsweredAutomatically, ""); err != nil {
+		log.Printf("automatically decline question %s: %v", id, err)
+	}
+
 	return true
 }
 
@@ -355,19 +359,22 @@ func (q Question) endedError(requestStatus string) error {
 	case "answered":
 		return fmt.Errorf("question already answered by %s", q.Answerer())
 	case "declined":
-		if q.AnsweredBy == questionAnsweredAutomatically {
+		switch {
+		case q.AnsweredBy == questionAnsweredAutomatically:
 			return errors.New("question declined by no-questions")
-		}
-		if q.EndReason == "" {
+		case q.EndReason == questionUnsupported:
+			return errors.New(questionUnsupported)
+		default:
 			return errors.New("question declined by the user")
 		}
-		return fmt.Errorf("question %s", q.EndReason)
 	case "expired":
-		if q.EndReason == questionWriteFailed {
+		switch q.EndReason {
+		case questionWriteFailed:
 			return errors.New("question expired: answer could not be written to the runtime; send the answer as a follow-up when the request ends")
-		}
-		if q.EndReason != "" && q.EndReason != questionRequestEnded {
-			return fmt.Errorf("question %s", q.EndReason)
+		case questionRecordFailed:
+			return errors.New(questionRecordFailed)
+		case questionWithdrawn:
+			return errors.New("question withdrawn by the worker")
 		}
 	}
 

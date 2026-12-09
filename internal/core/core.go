@@ -184,14 +184,15 @@ type Worker struct {
 	Commit worker.CommitMode `json:"commit,omitempty"`
 	// CommitConvention is the profile's commit message convention the worker
 	// started with; only a worker that commits carries it.
-	CommitConvention string    `json:"commit_convention,omitempty"`
-	Status           string    `json:"status"`
-	LatestActivity   string    `json:"latest_activity"`
-	PendingQuestion  string    `json:"pending_question,omitempty"`
-	LatestRequestID  string    `json:"latest_request_id"`
-	RequestIDs       []string  `json:"request_ids,omitempty"`
-	Worktree         *Worktree `json:"worktree,omitempty"`
-	WorktreeRemoved  bool      `json:"worktree_removed,omitempty"`
+	CommitConvention string `json:"commit_convention,omitempty"`
+	Status           string `json:"status"`
+	LatestActivity   string `json:"latest_activity"`
+	// PendingQuestion is set only on the copies returned by ListWorkers.
+	PendingQuestion string    `json:"pending_question,omitempty"`
+	LatestRequestID string    `json:"latest_request_id"`
+	RequestIDs      []string  `json:"request_ids,omitempty"`
+	Worktree        *Worktree `json:"worktree,omitempty"`
+	WorktreeRemoved bool      `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
 	DiffBase *DiffBase `json:"diff_base,omitempty"`

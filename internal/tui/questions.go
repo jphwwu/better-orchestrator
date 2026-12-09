@@ -73,12 +73,8 @@ func (m *model) refreshQuestion() {
 
 	review := m.question
 	question, found := m.findQuestion(review.requestID, review.question.ID)
-	if !found {
+	if !found || (review.question.State == "pending" && question.State != "pending") {
 		m.question = nil
-		return
-	}
-	if review.question.State == "pending" && question.State != "pending" {
-		m.question = &questionReview{question: question, requestID: review.requestID}
 	}
 }
 
