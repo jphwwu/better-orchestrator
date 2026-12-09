@@ -105,8 +105,18 @@ func (input StartInput) Options() WorkerStartOptions {
 	}
 }
 
+// PreviewWorkerStart resolves the start settings and reports what a start
+// would refuse, including a runtime that is not signed in.
 func (s *Service) PreviewWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) {
-	return s.previewWorkerStart(options, true)
+	preview, err := s.previewWorkerStart(options, true)
+	if err != nil {
+		return preview, err
+	}
+	if err := s.checkSignedIn(s.context, preview); err != nil {
+		return WorkerStartPreview{}, err
+	}
+
+	return preview, nil
 }
 
 // previewWorkerStart resolves the start settings. resolveBase false skips the

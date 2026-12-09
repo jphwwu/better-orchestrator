@@ -18,13 +18,14 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/jphwwu/better-orchestrator/internal/signin"
 )
 
 // probeTimeout bounds every program doctor runs; waitDelay then bounds the wait
 // for its output pipes after a kill, so a stuck child cannot hang doctor.
 const (
-	probeTimeout = 15 * time.Second
-	waitDelay    = 2 * time.Second
+	probeTimeout = signin.ProbeTimeout
+	waitDelay    = signin.WaitDelay
 )
 
 // Status is the outcome of one check.
@@ -101,7 +102,7 @@ func DefaultEnvironment(stateDir string) (Environment, error) {
 
 	return Environment{
 		Executable: executable, Version: buildVersion(), Home: home, StateDir: stateDir, WorkDir: workDir,
-		Getenv: os.Getenv, LookPath: exec.LookPath, Run: runCommand, Process: lookupProcess,
+		Getenv: os.Getenv, LookPath: exec.LookPath, Run: signin.RunCommand, Process: lookupProcess,
 		CopilotSignedIn: copilotquota.SignedIn,
 	}, nil
 }
@@ -124,18 +125,6 @@ func buildVersion() string {
 	}
 
 	return strings.TrimSpace(version)
-}
-
-func runCommand(ctx context.Context, env []string, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-
-	command := exec.CommandContext(ctx, name, args...)
-	command.WaitDelay = waitDelay
-	command.Env = append(os.Environ(), env...)
-	output, err := command.Output()
-
-	return string(output), err
 }
 
 // Run performs every check. It changes nothing.

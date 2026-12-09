@@ -17,6 +17,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/signin"
 	"golang.org/x/sys/unix"
 )
 
@@ -26,6 +27,12 @@ const stateDirectoryEnv = "BETTER_ORCHESTRATOR_STATE_DIR"
 // notifications and playing worker sounds. Test suites set it, because every
 // service they start reads its own preferences and would reach the desktop.
 const alertsOffEnv = "BETTER_ORCHESTRATOR_NO_ALERTS"
+
+// signInCheckOffEnv, set to any value, keeps the service from checking the
+// sign-in of a runtime before a start. Test suites set it, because their
+// fixture runtimes answer no sign-in question and a real check would run the
+// user's own programs.
+const signInCheckOffEnv = "BETTER_ORCHESTRATOR_NO_SIGNIN_CHECK"
 
 // workerAlerts returns the functions that tell the user about a worker that
 // needs them or finished: a macOS notification and, with the preference on, a
@@ -162,6 +169,9 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 	service.SetTrustedCommandsFile(filepath.Join(stateRoot, "trusted-commands.json"))
 	service.SetWorkerProfilesDirectory(stateRoot)
 	service.SetSilenceThreshold(silenceThreshold())
+	if os.Getenv(signInCheckOffEnv) == "" {
+		service.SetSignInCheck(signin.NewChecker().Check)
+	}
 	service.SetCopilotQuotaSource(func(ctx context.Context) (copilotquota.Quota, error) {
 		return copilotquota.Fetch(ctx, copilotquota.Binary())
 	})

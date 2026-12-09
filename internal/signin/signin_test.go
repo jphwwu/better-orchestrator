@@ -1,0 +1,182 @@
+package signin
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeRuntimes answers the sign-in commands of the runtimes from canned output;
+// it never runs a real program.
+type fakeRuntimes struct {
+	installed map[string]bool
+	// outputs maps a runtime program and its arguments to the answer.
+	outputs map[string]fakeAnswer
+	calls   int
+}
+
+type fakeAnswer struct {
+	output string
+	err    error
+}
+
+func (f *fakeRuntimes) environment() Environment {
+	return Environment{
+		Getenv: func(string) string { return "" },
+		LookPath: func(name string) (string, error) {
+			if f.installed[name] {
+				return "/fake/bin/" + name, nil
+			}
+
+			return "", errors.New("not found")
+		},
+		Run: func(_ context.Context, _ []string, name string, args ...string) (string, error) {
+			f.calls++
+			answer := f.outputs[strings.TrimPrefix(name, "/fake/bin/")+" "+strings.Join(args, " ")]
+
+			return answer.output, answer.err
+		},
+	}
+}
+
+func signedInRuntimes() *fakeRuntimes {
+	return &fakeRuntimes{
+		installed: map[string]bool{"codex": true, "claude": true, "opencode": true},
+		outputs: map[string]fakeAnswer{
+			"codex login status":        {output: "Logged in"},
+			"claude auth status --json": {output: `{"loggedIn": true}`},
+			"opencode auth list --format json": {output: `[
+				{"id":"github-copilot","connections":[{"type":"credential","id":"cred"}]},
+				{"id":"openai","connections":[]}]`},
+		},
+	}
+}
+
+func TestCheckPassesWhenSignedIn(t *testing.T) {
+	env := signedInRuntimes().environment()
+	for _, target := range []struct{ runtime, provider string }{
+		{"codex", ""}, {"claude-code", ""}, {"opencode", ""}, {"opencode", "github-copilot"},
+	} {
+		runtime, _ := Lookup(target.runtime)
+		if err := runtime.Check(t.Context(), env, target.provider); err != nil {
+			t.Errorf("%s %q: %v", target.runtime, target.provider, err)
+		}
+	}
+}
+
+func TestCheckRefusesWhenSignedOutWithTheDoctorsFix(t *testing.T) {
+	fake := signedInRuntimes()
+	fake.outputs["codex login status"] = fakeAnswer{err: errors.New("exit status 1")}
+	fake.outputs["claude auth status --json"] = fakeAnswer{output: `{"loggedIn": false}`, err: errors.New("exit status 1")}
+	fake.outputs["opencode auth list --format json"] = fakeAnswer{output: `[]`}
+	env := fake.environment()
+
+	for _, test := range []struct{ runtime, provider, wantDetail, wantFix string }{
+		{"codex", "", "not signed in", "codex login"},
+		{"claude-code", "", "not signed in", "claude auth login"},
+		{"opencode", "", "no provider connected", "opencode auth login"},
+	} {
+		runtime, _ := Lookup(test.runtime)
+		err := runtime.Check(t.Context(), env, test.provider)
+		if err == nil || !strings.Contains(err.Error(), test.wantDetail) || !strings.Contains(err.Error(), test.wantFix) {
+			t.Errorf("%s: got %v, want the detail %q and the fix %q", test.runtime, err, test.wantDetail, test.wantFix)
+		}
+	}
+}
+
+func TestCheckAsksOpenCodeAboutTheChosenProvider(t *testing.T) {
+	env := signedInRuntimes().environment()
+	runtime, _ := Lookup("opencode")
+
+	for _, provider := range []string{"openai", "anthropic"} {
+		err := runtime.Check(t.Context(), env, provider)
+		if err == nil || !strings.Contains(err.Error(), provider) || !strings.Contains(err.Error(), "opencode auth login") {
+			t.Errorf("provider %s: got %v, want a refusal naming it and the fix", provider, err)
+		}
+	}
+}
+
+func TestCheckSaysWhenTheProbeCannotRunInsteadOfNotSignedIn(t *testing.T) {
+	fake := signedInRuntimes()
+	fake.outputs["codex login status"] = fakeAnswer{err: &NotRunError{errors.New("codex timed out after 15s")}}
+	fake.installed["claude"] = false
+	env := fake.environment()
+
+	codex, _ := Lookup("codex")
+	err := codex.Check(t.Context(), env, "")
+	if err == nil || !strings.Contains(err.Error(), "timed out") || strings.Contains(err.Error(), "not signed in") {
+		t.Errorf("timeout: got %v, want its own message", err)
+	}
+
+	claude, _ := Lookup("claude-code")
+	err = claude.Check(t.Context(), env, "")
+	if err == nil || !strings.Contains(err.Error(), "not installed") || strings.Contains(err.Error(), "not signed in") {
+		t.Errorf("missing binary: got %v, want its own message", err)
+	}
+}
+
+func TestRunCommandTellsAnExitFromAProgramThatCannotRun(t *testing.T) {
+	_, err := RunCommand(t.Context(), nil, "/nonexistent/program")
+	var notRun *NotRunError
+	if !errors.As(err, &notRun) {
+		t.Fatalf("a missing program is %v, want a NotRunError", err)
+	}
+
+	_, err = RunCommand(t.Context(), nil, "false")
+	if err == nil || errors.As(err, &notRun) {
+		t.Fatalf("a program that exits with an error is %v, want a plain error", err)
+	}
+}
+
+func TestCheckerCachesSuccessBrieflyAndNeverFailure(t *testing.T) {
+	fake := signedInRuntimes()
+	now := time.Now()
+	checker := newChecker(fake.environment(), func() time.Time { return now })
+
+	for range 3 {
+		if err := checker.Check(t.Context(), "codex", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fake.calls != 1 {
+		t.Fatalf("three checks ran the probe %d times, want once", fake.calls)
+	}
+
+	now = now.Add(CacheTTL + time.Second)
+	if err := checker.Check(t.Context(), "codex", ""); err != nil || fake.calls != 2 {
+		t.Fatalf("after the cache expired: err %v, %d probes, want one more", err, fake.calls)
+	}
+
+	// A provider is its own entry.
+	if err := checker.Check(t.Context(), "opencode", "github-copilot"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checker.Check(t.Context(), "opencode", "openai"); err == nil {
+		t.Fatal("the openai provider is not connected but passed on the copilot entry")
+	}
+
+	// The sign-in expires: the probe runs again once the entry is old, and a
+	// failure leaves nothing behind that lets the next check pass.
+	fake.outputs["codex login status"] = fakeAnswer{err: errors.New("exit status 1")}
+	now = now.Add(CacheTTL + time.Second)
+	for range 2 {
+		before := fake.calls
+		if err := checker.Check(t.Context(), "codex", ""); err == nil || fake.calls != before+1 {
+			t.Fatalf("a signed-out check returned %v after %d probes, want a refusal from a fresh probe", err, fake.calls-before)
+		}
+	}
+
+	fake.outputs["codex login status"] = fakeAnswer{output: "Logged in"}
+	if err := checker.Check(t.Context(), "codex", ""); err != nil {
+		t.Fatalf("signing in again did not take effect: %v", err)
+	}
+}
+
+func TestCheckerLetsAnUnknownRuntimePass(t *testing.T) {
+	checker := newChecker(signedInRuntimes().environment(), time.Now)
+	if err := checker.Check(t.Context(), "nonsense", ""); err != nil {
+		t.Fatal(err)
+	}
+}
