@@ -127,6 +127,9 @@ func writeStatusHistory(t *testing.T, state, repo string, request core.Request) 
 
 func assertStatusFields(t *testing.T, request core.Request, compact, full map[string]json.RawMessage) {
 	t.Helper()
+	assertStatusField(t, compact["review_outcome"], "stopped: round limit reached")
+	assertStatusField(t, full["review_outcome"], "stopped: round limit reached")
+
 	assertStatusField(t, compact["task"], request.Task)
 	assertStatusField(t, compact["reply"], request.Reply)
 	assertStatusField(t, compact["status"], request.Status)

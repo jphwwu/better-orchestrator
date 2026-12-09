@@ -18,13 +18,14 @@ const (
 )
 
 type commandHelp struct {
-	summary     string
-	usage       []string
-	description string
-	options     string
-	examples    []string
-	guide       string
-	review      bool
+	summary       string
+	usage         []string
+	description   string
+	options       string
+	examples      []string
+	examplesFirst bool
+	guide         string
+	review        bool
 }
 
 var helpGroups = []struct {
@@ -189,6 +190,10 @@ func (page commandHelp) render() string {
 		}
 		fmt.Fprintf(&out, "%sbetter-orchestrator %s\n", prefix, usage)
 	}
+	if page.examplesFirst {
+		page.writeExamples(&out)
+	}
+
 	fmt.Fprintf(&out, "\n%s\n", page.description)
 	if page.options != "" {
 		fmt.Fprintf(&out, "\n%s\n", page.options)
@@ -197,10 +202,17 @@ func (page commandHelp) render() string {
 		fmt.Fprintf(&out, "\n%s\n\n%s\n", reviewOptions, correctionRoundsHelp)
 	}
 
-	out.WriteString("\nExamples\n")
-	for _, example := range page.examples {
-		fmt.Fprintf(&out, "  better-orchestrator %s\n", example)
+	if !page.examplesFirst {
+		page.writeExamples(&out)
 	}
+
 	fmt.Fprintf(&out, "\nRead more in %s%s\n", docsURL, page.guide)
 	return out.String()
+}
+
+func (page commandHelp) writeExamples(out *strings.Builder) {
+	out.WriteString("\nExamples\n")
+	for _, example := range page.examples {
+		fmt.Fprintf(out, "  better-orchestrator %s\n", example)
+	}
 }

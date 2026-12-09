@@ -9,6 +9,94 @@ import (
 	"unicode/utf8"
 )
 
+func TestCoordinatorResultReviewOutcome(t *testing.T) {
+	requestedReviewer := ReviewerOptions{Runtime: RuntimeCodex}
+	refutedFinding := ReviewFinding{Verification: "refuted"}
+	incompletePanel := &Review{
+		Status:   "findings",
+		Findings: []ReviewFinding{refutedFinding},
+		Reviewers: []ReviewerResult{
+			{Status: "findings", Findings: []ReviewFinding{refutedFinding}},
+			{Status: "incomplete", Reason: "Missing test fixture."},
+		},
+		Verification: &FindingVerification{Status: "completed"},
+	}
+
+	tests := []struct {
+		name       string
+		status     string
+		reviewer   ReviewerOptions
+		review     *Review
+		correction *CorrectionLoop
+		rootID     string
+		want       string
+	}{
+		{name: "without review", want: "no review"},
+		{name: "queued writer awaiting review", status: "queued", reviewer: requestedReviewer},
+		{name: "working writer awaiting review", status: "working", reviewer: requestedReviewer},
+		{name: "failed writer before review", status: "failed", reviewer: requestedReviewer, want: "no review"},
+		{name: "canceled writer before review", status: "canceled", reviewer: requestedReviewer, want: "no review"},
+		{name: "first review clean", review: &Review{Status: "clean"}, want: "clean"},
+		{name: "loop clean at round zero", review: &Review{Status: "clean"},
+			correction: &CorrectionLoop{StopReason: "clean"}, want: "clean"},
+		{name: "all findings refuted", review: &Review{Status: "clean after verification"},
+			correction: &CorrectionLoop{StopReason: "no confirmed findings"}, want: "clean"},
+		{name: "manual follow-up after confirmed finding",
+			review: &Review{Status: "findings", Findings: []ReviewFinding{{Verification: "confirmed"}}},
+			want:   "findings, no correction requested"},
+		{name: "one correction succeeded", review: &Review{Status: "findings"},
+			correction: &CorrectionLoop{Round: 1, StopReason: "clean"}, want: "corrected in 1 round"},
+		{name: "two corrections succeeded", review: &Review{Status: "findings"},
+			correction: &CorrectionLoop{Round: 2, StopReason: "clean"}, want: "corrected in 2 rounds"},
+		{name: "verification clears latest round", review: &Review{Status: "findings"},
+			correction: &CorrectionLoop{Round: 2, StopReason: "no confirmed findings"}, want: "corrected in 2 rounds"},
+		{name: "limit reached", review: &Review{Status: "findings"},
+			correction: &CorrectionLoop{Round: 2, StopReason: "round limit reached"}, want: "stopped: round limit reached"},
+		{name: "incomplete standalone review", review: &Review{Status: "incomplete"}, want: "stopped: incomplete review"},
+		{name: "incomplete panel with every finding refuted", review: incompletePanel, want: "stopped: incomplete review"},
+		{name: "incomplete panel with every finding refuted stops corrections", review: incompletePanel,
+			correction: &CorrectionLoop{StopReason: "incomplete review"}, want: "stopped: incomplete review"},
+		{name: "canceled before review started", correction: &CorrectionLoop{StopReason: "canceled"}, want: "stopped: canceled"},
+		{name: "pending review", review: &Review{Status: "pending"}},
+		{name: "pending verification", status: "completed", review: &Review{
+			Status: "pending", Reviewers: []ReviewerResult{{Status: "findings"}},
+			Verification: &FindingVerification{Status: "pending"},
+		}},
+		{name: "correction in progress", review: &Review{Status: "findings"}, correction: &CorrectionLoop{Round: 1}},
+		{name: "reviewer", review: &Review{WriterRequestID: "original", Status: "clean"}},
+		{name: "correction request", rootID: "original", correction: &CorrectionLoop{Round: 1, StopReason: "clean"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status := RequestStatus{Request: Request{
+				Receipt: Receipt{RequestID: "requested"}, Status: tt.status, Reviewer: tt.reviewer, Review: tt.review,
+				Correction: tt.correction, CorrectionRootID: tt.rootID,
+			}}
+
+			data, err := json.Marshal(status.CoordinatorResult(false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data, &fields); err != nil {
+				t.Fatal(err)
+			}
+
+			got, present := fields["review_outcome"]
+			if tt.want == "" {
+				if present {
+					t.Fatalf("unexpected review_outcome = %s", got)
+				}
+				return
+			}
+			if string(got) != fmt.Sprintf("%q", tt.want) {
+				t.Errorf("review_outcome = %s, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCoordinatorResultSerializesCurrentFindingsOnceByDefault(t *testing.T) {
 	findings := []ReviewFinding{{
 		ID: "finding-1", ReviewerRequestID: "reviewer-request", File: "main.go", Line: 5,
