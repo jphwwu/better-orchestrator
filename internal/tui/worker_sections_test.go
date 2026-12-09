@@ -207,6 +207,7 @@ func TestCtrlGAndMouseFoldWorkerSections(t *testing.T) {
 				t.Fatal("Down did not skip workers in the folded section")
 			}
 			m = shortcut(m, tea.KeyUp)
+			m = shortcut(m, tea.KeyUp)
 			m = shortcut(m, tea.KeyCtrlG)
 			if !m.hasSelectedWorker() || m.sectionKey(m.selected).value != "first" {
 				t.Fatal("Ctrl+G did not reopen the focused section")

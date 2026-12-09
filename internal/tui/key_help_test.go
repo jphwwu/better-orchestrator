@@ -265,6 +265,9 @@ func TestHelpEntriesRunTheActionOfTheirKey(t *testing.T) {
 			if entry.keys[0] == "enter" {
 				want = "send"
 			}
+			if entry.keys[0] == "left" {
+				want = "section-toggle"
+			}
 			if entry.keys[0] == "?" {
 				want = "help"
 			}

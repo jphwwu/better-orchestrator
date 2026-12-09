@@ -87,6 +87,10 @@ func (n keyNotation) show(key string) string {
 		return "↑"
 	case "down":
 		return "↓"
+	case "left":
+		return "←"
+	case "right":
+		return "→"
 	case "pgup":
 		return "PgUp"
 	case "pgdown":
