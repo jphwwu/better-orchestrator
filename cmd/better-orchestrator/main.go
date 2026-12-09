@@ -29,6 +29,9 @@ func main() {
 		if !errors.Is(err, errReported) {
 			fmt.Fprintln(os.Stderr, err)
 		}
+		if errors.Is(err, local.ErrUpdateBusy) {
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }
@@ -57,6 +60,8 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	switch command {
+	case "update":
+		return runUpdate(ctx, args, os.Stdout)
 	case "version":
 		return runVersion(args, os.Stdout, buildinfo.Current())
 	case "tui":

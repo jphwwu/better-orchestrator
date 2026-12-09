@@ -36,7 +36,7 @@ var helpGroups = []struct {
 	{"Inspect", []string{"list", "status", "changes", "github-pr"}},
 	{"Review and corrections", []string{"review", "github-feedback"}},
 	{"Lifecycle", []string{"rename", "claim", "close", "cancel"}},
-	{"Service and MCP", []string{"serve", "mcp", "hook", "doctor", "version"}},
+	{"Service and MCP", []string{"serve", "mcp", "hook", "doctor", "version", "update"}},
 }
 
 func runHelp(out io.Writer, args []string) (bool, error) {
@@ -160,6 +160,9 @@ func commandFlagSet(command string) *flag.FlagSet {
 		return flags
 	case "doctor":
 		flags, _, _ := doctorFlags()
+		return flags
+	case "update":
+		flags, _ := updateFlags()
 		return flags
 	case "version":
 		flags, _ := versionFlags()

@@ -16,6 +16,7 @@ Each row names a CLI command and its MCP equivalent, if available. The command i
 | `serve` | Run the shared service in the foreground. |
 | `hook` | Record native Claude subagent events. |
 | `doctor` | Read the setup and report fixes and newer builds on main. Use `--offline` to skip the update check. |
+| `update` | Install the latest main build and restart the idle shared service. Use `--wait` to wait for busy workers. |
 | `version` | Print this binary's module version, commit, date and dirty flag. Use `--json` for JSON. |
 | `start` | `start_worker` starts; `preview_worker_start` resolves settings without starting. |
 | `models` | No MCP tool. `--runtime opencode` lists OpenCode's models; `--check MODEL` checks one over ACP. |
@@ -33,6 +34,8 @@ Each row names a CLI command and its MCP equivalent, if available. The command i
 | `wait` | `wait_for_reply` waits for one request; CLI `wait --any` delivers all pending results for the current conversation. |
 | `close` | `close_worker` archives an idle worker. |
 | `cancel` | `cancel_worker` stops work and queued requests; a worker of another conversation is refused. |
+
+For a Go installation, run `better-orchestrator version --json` to identify the CLI build and `better-orchestrator update` to install main with `GOPROXY=direct go install`. The update stages the binary before replacing the current executable. If any shared worker is busy, the update lists the busy workers across all conversations and exits with status 2. Run `better-orchestrator update --wait` to wait up to two hours. The last worker check is immediately before the restart. Avoid submitting new shared work while the restart is in progress. After a successful update, follow the printed reconnect instruction for each running MCP session. Wait for any private session's workers to finish before reconnecting it. Maintainers who build from a checkout use `scripts/update-service.sh`.
 
 The `session_info` tool reports mcp_build and service_build. The service build is available when the service reports it. When they differ, follow reconnect_hint. In Claude Code, use **/mcp → Reconnect** to load the new tools. In clients without that option, restart the session. A private session hosts its service inside the MCP process, so both builds match. Run `doctor --offline` to see the builds of registered running MCP processes.
 

@@ -13,6 +13,7 @@ func TestDoctorReportsRunningSharedAndPrivateMCPBuilds(t *testing.T) {
 	shared := connectMCP(h)
 	private := connectSession(h, "private")
 	build := cliJSON[buildinfo.Build](h, "version", "--json")
+	report, _ := h.command("doctor", "--offline").CombinedOutput()
 	for _, session := range []struct {
 		name string
 		info mcpBuildResult
@@ -23,7 +24,6 @@ func TestDoctorReportsRunningSharedAndPrivateMCPBuilds(t *testing.T) {
 		if session.info.PID == 0 || session.info.MCPBuild != build || session.info.ServiceBuild == nil || *session.info.ServiceBuild != build {
 			t.Fatalf("%s session_info: %+v, want a pid and the same build for MCP and service (%s)", session.name, session.info, build)
 		}
-		report, _ := h.command("doctor", "--offline").CombinedOutput()
 		if want := fmt.Sprintf("MCP process: pid %d (%s)", session.info.PID, build); !strings.Contains(string(report), want) {
 			t.Errorf("doctor did not report %q:\n%s", want, report)
 		}

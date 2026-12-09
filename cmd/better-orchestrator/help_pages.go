@@ -473,6 +473,14 @@ Private session
 		examples: []string{"mcp", `mcp --session demo --name "Demo session"`, "mcp --shared"},
 		guide:    coordinatingHelp,
 	},
+	"update": {
+		summary:     "Install the newest main build and restart the idle shared service.",
+		usage:       []string{"update [--wait]"},
+		description: "Install main with GOPROXY=direct go install. The update prints both builds and how to reconnect running MCP sessions. A busy shared service causes exit code 2.",
+		options:     "--wait   Wait up to two hours for shared workers to finish.",
+		examples:    []string{"update", "update --wait"},
+		guide:       coordinatingHelp,
+	},
 	"version": {
 		summary:     "Print the build of this binary.",
 		usage:       []string{"version [--json]"},

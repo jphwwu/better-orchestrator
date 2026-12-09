@@ -5,6 +5,7 @@ package doctor
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -149,13 +150,20 @@ func checkMain(ctx context.Context, env Environment) *Check {
 	defer cancel()
 	output, err := env.Run(ctx, []string{"GIT_TERMINAL_PROMPT=0"}, git, args...)
 	fields := strings.Fields(output)
-	if err != nil || len(fields) != 2 || fields[1] != buildinfo.MainRef || strings.HasPrefix(fields[0], env.Build.Commit) {
+	if err != nil || len(fields) != 2 || fields[1] != buildinfo.MainRef {
+		return nil
+	}
+	commit := fields[0]
+	if decoded, err := hex.DecodeString(commit); err != nil || len(decoded) != 20 && len(decoded) != 32 {
+		return nil
+	}
+	if strings.HasPrefix(commit, env.Build.Commit) {
 		return nil
 	}
 
 	return &Check{ID: "main-build", Status: Note, Summary: fmt.Sprintf(
 		"newer build available on main (%s); check with git %s; install with better-orchestrator update",
-		fields[0], strings.Join(args, " "))}
+		commit, strings.Join(args, " "))}
 }
 
 // Write prints the report as one line per check, with the fix under a failed

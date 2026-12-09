@@ -356,6 +356,10 @@ func (c *Client) ensureSharedService(ctx context.Context, stderr io.Writer, star
 			return err
 		}
 	}
+	return c.startSharedService(ctx, dir, executable, stderr, start)
+}
+
+func (c *Client) startSharedService(ctx context.Context, dir, executable string, stderr io.Writer, start func(*exec.Cmd) error) error {
 	logPath := filepath.Join(dir, "service.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {

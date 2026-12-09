@@ -537,7 +537,7 @@ func TestReportWriteMarksEveryStatus(t *testing.T) {
 
 	report.Write(&out)
 
-	for _, want := range []string{"✓ good\n", "✗ bad\n    fix: do it\n", "· meh\n", "restart the client"} {
+	for _, want := range []string{"✓ good\n", "✗ bad\n    fix: do it\n", "· meh\n", "/mcp → Reconnect"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
