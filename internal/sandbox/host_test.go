@@ -6,10 +6,12 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,6 +59,24 @@ func runHost(t *testing.T, command HostCommand) CommandRun {
 		t.Fatal(err)
 	}
 	return run
+}
+
+func TestRunCommandRunsNodeCryptoWithoutReadingSecretStores(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("Node is not installed")
+	}
+	fixture := sandboxtest.NewSecretStoreFixture(t)
+	command := hostCommand(t, `node -e "require('crypto').createHash('sha256')" || exit "$?"
+for secret in "$@"; do
+	if /bin/cat "$secret"; then exit 1; fi
+done`)
+	command.Command = "set -- " + strings.Join(slices.Sorted(maps.Values(fixture.Secrets)), " ") + "\n" + command.Command
+
+	run := runHost(t, command)
+
+	if run.ExitCode != 0 || strings.Contains(run.Stdout+run.Stderr, sandboxtest.SecretStoreMarker) {
+		t.Fatalf("Node or secret store check failed: exit %d, stdout %q, stderr %q, denials %+v", run.ExitCode, run.Stdout, run.Stderr, run.Denials)
+	}
 }
 
 func TestRunCommandReportsStdoutStderrAndExitStatusSeparately(t *testing.T) {

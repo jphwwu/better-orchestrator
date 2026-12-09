@@ -6,6 +6,16 @@ import (
 	"testing"
 )
 
+func TestHostEnvironmentUsesAnEmptyOpenSSLConfig(t *testing.T) {
+	t.Setenv("OPENSSL_CONF", "/service-only/openssl.cnf")
+
+	env := hostEnvironment(hostPaths{home: "/h", temp: "/t", cache: "/c"})
+
+	if got := lookupEnv(env, "OPENSSL_CONF"); got != os.DevNull {
+		t.Errorf("host OpenSSL config = %q, want %q", got, os.DevNull)
+	}
+}
+
 // assertNoSSHAgent fails if env reaches the user's SSH agent.
 func assertNoSSHAgent(t *testing.T, name string, env []string) {
 	t.Helper()
