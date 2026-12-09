@@ -77,7 +77,9 @@ func TestViewFillsTheTerminalExactly(t *testing.T) {
 }
 
 func TestViewShowsSessionsWorkersAndConversation(t *testing.T) {
-	text := strings.Join(screen(testModel(120, 30)), "\n")
+	m := testModel(120, 30)
+	m.sessions[0].info.Shared = true
+	text := strings.Join(screen(m), "\n")
 	for _, want := range []string{
 		"Better Orchestrator", "better-orchestrator ●1", "website ◉2",
 		"● api working", "◐ docs ready, unread", "api · writing · sol medium",

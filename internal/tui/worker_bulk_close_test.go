@@ -14,6 +14,7 @@ import (
 // working worker of one conversation, and one failed worker of another.
 func bulkCloseModel(mode local.WorkerGrouping) model {
 	m := testModel(120, 30)
+	m.sessions[0].info.Shared = true
 	m.settings = &local.TUISettings{WorkerGrouping: mode}
 	failedWorker := func(id, owner string) core.Worker {
 		worker := closeTestWorker(id, id, "ready")

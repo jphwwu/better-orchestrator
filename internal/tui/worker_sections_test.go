@@ -169,6 +169,7 @@ func TestWorkerSectionsFitAtSupportedWidths(t *testing.T) {
 
 func TestWorkerSectionsScrollToKeepKeyboardSelectionVisible(t *testing.T) {
 	m := testModel(50, 20)
+	m.sessions[0].info.Shared = true
 	m.data = core.Snapshot{}
 	m.applySnapshot(workerSectionsModel(50, 20).data)
 	find(t, m, "▾ First")
@@ -331,6 +332,7 @@ func TestF2KeepsApprovalCancellationAvailableWhenReturningToGroupedLayout(t *tes
 		t.Run(action, func(t *testing.T) {
 			writeSettingsFixture(t, `{"context_warning_threshold":80}`, 0600)
 			m := approvalReviewModel(t, 50, "linux")
+			m.sessions[0].info.Shared = true
 			m.review = nil
 			m.data.Workers[0].OwnerID = "first"
 			m.data.Workers[1].OwnerID = "second"
@@ -372,6 +374,7 @@ func TestF2KeepsApprovalCancellationAvailableWhenReturningToGroupedLayout(t *tes
 
 func TestSingleConversationHasAVisibleFoldableHeader(t *testing.T) {
 	m := testModel(120, 30)
+	m.sessions[0].info.Shared = true
 	for i := range m.data.Workers {
 		m.data.Workers[i].OwnerID, m.data.Workers[i].OwnerLabel = "same", "Shared project"
 	}

@@ -69,11 +69,24 @@ func (m model) listItems(sections []workerSection, keepWorker func(index int) bo
 	}
 
 	if !m.showsSectionHeaders() {
-		for index := range m.data.Workers {
-			if keepWorker == nil || keepWorker(index) {
-				appendWorker(index)
+		if len(sections) == 0 {
+			for index := range m.data.Workers {
+				if keepWorker == nil || keepWorker(index) {
+					appendWorker(index)
+				}
 			}
 		}
+
+		// A grouped view without headers lists the workers in section order.
+		for _, section := range sections {
+			for _, worker := range section.workers {
+				if keepWorker == nil || keepWorker(worker.index) {
+					appendWorker(worker.index)
+				}
+			}
+		}
+
+		sections = nil
 	}
 
 	for i := range sections {
