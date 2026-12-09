@@ -163,6 +163,8 @@ type model struct {
 	announcedClosures map[string]bool
 	closureNotices    []string
 	nextClosureNotice time.Time
+	// ignoreEnterUntil swallows an Enter meant for a dialog that closed itself.
+	ignoreEnterUntil time.Time
 }
 
 type snapshotMessage struct {
@@ -683,6 +685,10 @@ var mainKeyActions = map[string]string{
 func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.String() == "ctrl+q" && !msg.Paste {
 		return m.toggleMouse()
+	}
+
+	if msg.Type == tea.KeyEnter && m.now().Before(m.ignoreEnterUntil) {
+		return m, nil
 	}
 
 	if m.help != nil {

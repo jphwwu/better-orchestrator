@@ -34,12 +34,18 @@ func (m *model) askCancelSelected() tea.Cmd {
 	if _, pending := m.cancellations[worker.ID]; pending {
 		return nil
 	}
-	if !m.workerHasCancelableWork(worker.ID) {
+	if !m.cancelHasWork(worker.ID) {
 		return m.cancelWorkerByID(worker.ID)
 	}
 
 	m.closeConfirmation = &closeConfirmation{workerID: worker.ID, name: worker.DisplayName(), cancel: true}
 	return nil
+}
+
+// cancelHasWork is workerHasCancelableWork plus a submitted message that has
+// not reached the worker yet: Enter cancels that one too.
+func (m model) cancelHasWork(workerID string) bool {
+	return m.workerHasCancelableWork(workerID) || m.drafts[workerID].pending
 }
 
 // cancelRequestCounts counts the requests a cancellation stops. A worker with
@@ -58,7 +64,7 @@ func (m model) cancelRequestCounts(workerID string) (active, queued int) {
 			}
 		}
 	}
-	if active+queued == 0 && m.workerHasCancelableWork(workerID) {
+	if active+queued == 0 && m.cancelHasWork(workerID) {
 		active = 1
 	}
 
@@ -89,7 +95,7 @@ func (m model) closeConfirmationTitle() string {
 func (m *model) confirmCancel() tea.Cmd {
 	dialog := m.closeConfirmation
 	m.closeConfirmation = nil
-	if dialog == nil || !m.workerHasCancelableWork(dialog.workerID) {
+	if dialog == nil || !m.cancelHasWork(dialog.workerID) {
 		return nil
 	}
 

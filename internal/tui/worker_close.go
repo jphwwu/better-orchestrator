@@ -199,8 +199,10 @@ func (m *model) clearUnavailableCloseConfirmation() {
 		return
 	}
 	if m.closeConfirmation.cancel {
-		if !m.workerHasCancelableWork(m.closeConfirmation.workerID) {
+		if !m.cancelHasWork(m.closeConfirmation.workerID) {
 			m.closeConfirmation = nil
+			// The user may be about to press Enter for the dialog.
+			m.ignoreEnterUntil = m.now().Add(300 * time.Millisecond)
 		}
 		return
 	}
