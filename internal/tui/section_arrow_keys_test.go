@@ -110,6 +110,52 @@ func TestFooterAndHelpNameArrowKeysForSections(t *testing.T) {
 	}
 }
 
+func TestUpStopsAtEveryHeaderWithWorkersAndSkipsEmptyOnes(t *testing.T) {
+	m := workerSectionsModel(80, 40)
+	m.settings = &local.TUISettings{WorkerGrouping: local.GroupByState}
+	for id, request := range m.data.Requests {
+		request.ResultRead = true
+		m.data.Requests[id] = request
+	}
+	m.reconcileWorkerSections()
+
+	sections := m.workerSections()
+	populated, empty := 0, 0
+	for _, section := range sections {
+		if len(section.workers) == 0 {
+			empty++
+		} else {
+			populated++
+		}
+	}
+	if populated != 2 || empty != 1 {
+		t.Fatalf("fixture has %d populated and %d empty sections, want two and one", populated, empty)
+	}
+
+	m.selectWorker(len(m.data.Workers) - 1)
+	headers := 0
+	for range 3 * len(m.data.Workers) {
+		before := m.currentListSelection()
+		m = shortcut(m, tea.KeyUp)
+		if m.currentListSelection() == before {
+			break
+		}
+		if m.focusedSection == nil {
+			continue
+		}
+
+		headers++
+		for _, section := range sections {
+			if section.key == *m.focusedSection && len(section.workers) == 0 {
+				t.Fatalf("Up stopped at the empty section %q", section.label)
+			}
+		}
+	}
+	if headers != populated {
+		t.Fatalf("Up stopped at %d headers, want %d", headers, populated)
+	}
+}
+
 func workerIndexByID(m model, id string) int {
 	for index, worker := range m.data.Workers {
 		if worker.ID == id {
