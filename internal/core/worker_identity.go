@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/rivo/uniseg"
 )
 
 // WorkerIdentity contains the descriptive labels of a worker. Its role
@@ -25,6 +26,10 @@ type WorkerOwner struct {
 	// OwnerLabelSet marks a label that was chosen explicitly. A label that
 	// only names the caller's directory never replaces such a label.
 	OwnerLabelSet bool `json:"owner_label_set,omitempty"`
+	// OwnerLabelRev orders explicit labels (Unix nanoseconds, raised above
+	// every earlier revision of the conversation), so that after a crash
+	// halfway through a relabel the newest label wins.
+	OwnerLabelRev int64 `json:"owner_label_rev,omitempty"`
 }
 
 type RenameInput struct {
@@ -108,12 +113,29 @@ func NormalizeOwnerLabel(id, label string) string {
 	return string(runes[:min(len(runes), fallbackLength)])
 }
 
-// maxOwnerLabelLength limits a conversation label in runes.
+// maxOwnerLabelLength limits a conversation label in graphemes.
 const maxOwnerLabelLength = 60
 
+// ownerLabel cleans a conversation label like a display name, also removing
+// format characters, and cuts it to maxOwnerLabelLength characters without
+// splitting a grapheme cluster.
 func ownerLabel(value string) string {
-	label := []rune(workerLabel(value))
-	return strings.TrimSpace(string(label[:min(maxOwnerLabelLength, len(label))]))
+	value = strings.Map(func(character rune) rune {
+		if unicode.Is(unicode.Cf, character) {
+			return -1
+		}
+		return character
+	}, value)
+
+	var label strings.Builder
+	count := 0
+	graphemes := uniseg.NewGraphemes(workerLabel(value))
+	for graphemes.Next() && count < maxOwnerLabelLength {
+		label.WriteString(graphemes.Str())
+		count++
+	}
+
+	return strings.TrimSpace(label.String())
 }
 
 func workerName(value string) string {

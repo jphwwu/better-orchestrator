@@ -367,6 +367,17 @@ func (m model) screenFooterButtons() []button {
 		}
 	}
 	if m.rename != nil {
+		if m.rename.ownerID != "" {
+			if m.rename.pending {
+				return []button{{label: "Saving label…", style: s.muted}, quit}
+			}
+
+			return []button{
+				{key: "Enter", label: "save", action: "save-name"},
+				{key: "Esc", label: "back", action: "esc"},
+				quit,
+			}
+		}
 		if m.rename.pending {
 			return []button{{label: "Saving name…", style: s.muted}, quit}
 		}

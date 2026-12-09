@@ -489,6 +489,9 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case renameResult:
 		if m.rename == msg.dialog {
 			if msg.err == nil {
+				if m.rename.ownerID != "" {
+					m.attentionNotice = "Conversation renamed to " + clean(msg.label)
+				}
 				m.rename = nil
 			} else {
 				m.rename.pending, m.rename.err = false, msg.err

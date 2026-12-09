@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -14,7 +15,7 @@ type fakeConversationRenamer struct {
 
 func (f *fakeConversationRenamer) RenameConversation(_ context.Context, ownerID, label string) (string, error) {
 	f.ownerID, f.label = ownerID, label
-	return label, nil
+	return "Stored " + label, nil
 }
 
 func TestF7OnAConversationHeaderRenamesTheConversation(t *testing.T) {
@@ -36,11 +37,16 @@ func TestF7OnAConversationHeaderRenamesTheConversation(t *testing.T) {
 		t.Fatal("Tab moved to a run label field that a conversation does not have")
 	}
 
+	if strings.Contains(strings.Join(screen(m), "\n"), "field") {
+		t.Fatal("the conversation dialog offers a field switch")
+	}
+
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = next.(model)
 	if cmd == nil || !m.rename.pending {
 		t.Fatal("Enter did not save the conversation label")
 	}
+	find(t, m, "Saving label…")
 
 	service := &fakeConversationRenamer{}
 	result := renameConversation(t.Context(), service, m.rename)()
@@ -51,6 +57,19 @@ func TestF7OnAConversationHeaderRenamesTheConversation(t *testing.T) {
 	next, _ = m.Update(result)
 	if next.(model).rename != nil {
 		t.Fatal("dialog stays open after the rename")
+	}
+	find(t, next.(model), "Conversation renamed to Stored Release audit")
+}
+
+func TestConversationRenameDialogCapsTheLabel(t *testing.T) {
+	m := sectionCloseModel(100, 24, local.GroupByConversation)
+	m = shortcut(m, tea.KeyCtrlG)
+	m = shortcut(m, tea.KeyF7)
+	m = shortcut(m, tea.KeyCtrlU)
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune(strings.Repeat("x", 100))})
+	if got := len(next.(model).rename.text); got != 60 {
+		t.Fatalf("label holds %d characters, want 60", got)
 	}
 }
 

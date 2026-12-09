@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // adoptOwnerLocked returns the owner a worker takes when the conversation
@@ -16,23 +17,62 @@ func (s *Service) adoptOwnerLocked(owner WorkerOwner, label string) (WorkerOwner
 		return WorkerOwner{}, nil
 	}
 
-	owner.OwnerLabelSet = false
-	if label = ownerLabel(label); label != "" {
-		owner.OwnerLabel, owner.OwnerLabelSet = label, true
-	}
+	newest, found := s.explicitOwnerLocked(owner.OwnerID)
+	owner.OwnerLabelSet, owner.OwnerLabelRev = false, 0
+	if label != "" {
+		cleaned := ownerLabel(label)
+		if cleaned == "" {
+			return WorkerOwner{}, errors.New("conversation label is empty after cleaning")
+		}
+		if found && newest.OwnerLabel == cleaned {
+			return newest, s.relabelConversationLocked(newest)
+		}
 
-	owner = owner.normalized()
-	if owner.OwnerLabelSet {
+		owner.OwnerLabel, owner.OwnerLabelSet = cleaned, true
+		owner.OwnerLabelRev = max(time.Now().UnixNano(), newest.OwnerLabelRev+1)
+		owner = owner.normalized()
 		return owner, s.relabelConversationLocked(owner)
 	}
+	if found {
+		return newest, nil
+	}
 
+	return owner.normalized(), nil
+}
+
+// explicitOwnerLocked finds the newest explicitly chosen label of a conversation.
+func (s *Service) explicitOwnerLocked(ownerID string) (WorkerOwner, bool) {
+	var newest WorkerOwner
+	found := false
 	for _, run := range s.workers {
-		if run.worker.OwnerID == owner.OwnerID && run.worker.OwnerLabelSet {
-			return run.worker.WorkerOwner, nil
+		owner := run.worker.WorkerOwner
+		if owner.OwnerID == ownerID && owner.OwnerLabelSet && (!found || owner.OwnerLabelRev > newest.OwnerLabelRev) {
+			newest, found = owner, true
 		}
 	}
 
-	return owner, nil
+	return newest, found
+}
+
+// reconcileConversationLabelsLocked makes the workers of every conversation
+// agree on its newest explicit label, as a crash halfway through a relabel
+// leaves them disagreeing.
+func (s *Service) reconcileConversationLabelsLocked() error {
+	var errs []error
+	seen := map[string]bool{}
+	for _, run := range s.workers {
+		id := run.worker.OwnerID
+		if id == "" || seen[id] {
+			continue
+		}
+
+		seen[id] = true
+		if newest, found := s.explicitOwnerLocked(id); found {
+			errs = append(errs, s.relabelConversationLocked(newest))
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // relabelConversationLocked gives every worker of the conversation the label
@@ -61,8 +101,7 @@ func (s *Service) relabelConversationLocked(owner WorkerOwner) error {
 // workers. Only the TUI reaches it: a coordinating agent labels its own
 // conversation through the conversation label of start and submit.
 func (s *Service) RenameConversation(ownerID, label string) (string, error) {
-	label = ownerLabel(label)
-	if ownerID == "" || label == "" {
+	if ownerID == "" || ownerLabel(label) == "" {
 		return "", errors.New("a conversation and a non-empty label are required")
 	}
 
@@ -81,6 +120,6 @@ func (s *Service) RenameConversation(ownerID, label string) (string, error) {
 		return "", errors.New("conversation not found")
 	}
 
-	owner := WorkerOwner{OwnerID: ownerID, OwnerLabel: label, OwnerLabelSet: true}
-	return label, s.relabelConversationLocked(owner)
+	owner, err := s.adoptOwnerLocked(WorkerOwner{OwnerID: ownerID}, label)
+	return owner.OwnerLabel, err
 }

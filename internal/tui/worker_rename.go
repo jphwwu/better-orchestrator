@@ -21,9 +21,15 @@ type renameDialog struct {
 	draft
 }
 
+// maxConversationLabelLength is the longest label the service keeps.
+const maxConversationLabelLength = 60
+
 type renameResult struct {
 	dialog *renameDialog
-	err    error
+	// label is the conversation label the service stored, which can differ
+	// from what was typed.
+	label string
+	err   error
 }
 
 func (m *model) openRename() {
@@ -90,6 +96,11 @@ func (m model) renameKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			field.editText(msg)
 		}
+
+		if m.rename.ownerID != "" && len(field.text) > maxConversationLabelLength {
+			field.text = field.text[:maxConversationLabelLength]
+			field.cursor = min(field.cursor, len(field.text))
+		}
 	}
 
 	return m, nil
@@ -105,8 +116,8 @@ func renameConversation(parent context.Context, client conversationRenamer, dial
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()
 
-		_, err := client.RenameConversation(ctx, ownerID, label)
-		return renameResult{dialog: dialog, err: err}
+		stored, err := client.RenameConversation(ctx, ownerID, label)
+		return renameResult{dialog: dialog, label: stored, err: err}
 	}
 }
 
