@@ -184,8 +184,9 @@ func TestClosingReadyWorkerStopsProcessAndPreservesHistory(t *testing.T) {
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("closed worker process remains: %v", err)
 	}
-	if _, err := os.Stat(checkout.Path); err != nil {
-		t.Fatalf("closing removed the retained worktree: %v", err)
+	// The worker changed nothing, so closing removes its worktree (ticket 09).
+	if _, err := os.Stat(checkout.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("closing kept the unchanged worktree: %v", err)
 	}
 
 	checkHistory := func() {
