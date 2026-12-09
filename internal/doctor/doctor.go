@@ -146,9 +146,9 @@ func checkMain(ctx context.Context, env Environment) *Check {
 	}
 
 	args := []string{"ls-remote", buildinfo.Repository, buildinfo.MainRef}
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	output, err := env.Run(ctx, []string{"GIT_TERMINAL_PROMPT=0"}, git, args...)
+	output, err := env.Run(ctx, []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=true", "GIT_SSH_COMMAND=ssh -o BatchMode=yes"}, git, args...)
 	fields := strings.Fields(output)
 	if err != nil || len(fields) != 2 || fields[1] != buildinfo.MainRef {
 		return nil
@@ -162,8 +162,8 @@ func checkMain(ctx context.Context, env Environment) *Check {
 	}
 
 	return &Check{ID: "main-build", Status: Note, Summary: fmt.Sprintf(
-		"newer build available on main (%s); check with git %s; install with better-orchestrator update",
-		commit, strings.Join(args, " "))}
+		"main is at %s, this build is %s; check with git %s",
+		commit, env.Build.Commit, strings.Join(args, " "))}
 }
 
 // Write prints the report as one line per check, with the fix under a failed
@@ -188,7 +188,7 @@ func checkOwnBinary(env Environment) (string, Check) {
 	if err != nil {
 		return env.Executable, Check{
 			ID: "binary", Status: Fail, Summary: "binary " + env.Executable + ": cannot be read: " + err.Error(),
-			Fix: "go install github.com/jphwwu/better-orchestrator/cmd/better-orchestrator@latest",
+			Fix: "GOPROXY=direct go install " + buildinfo.InstallMain,
 		}
 	}
 

@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 
@@ -13,10 +14,17 @@ type ServiceIdentity struct {
 	Build buildinfo.Build `json:"build"`
 }
 
+var ErrServiceBuildUnsupported = errors.New("shared service does not report its build")
+
 // ServiceIdentity reports the process actually serving this socket. An
 // older service can answer with an unsupported route.
 func (c *Client) ServiceIdentity(ctx context.Context) (ServiceIdentity, error) {
-	return call[ServiceIdentity](ctx, c, http.MethodGet, "/service", nil)
+	identity, err := call[ServiceIdentity](ctx, c, http.MethodGet, "/service", nil)
+	var response httpResponseError
+	if errors.As(err, &response) && (response.status == http.StatusNotFound || response.status == http.StatusMethodNotAllowed) {
+		return ServiceIdentity{}, ErrServiceBuildUnsupported
+	}
+	return identity, err
 }
 
 func registerServiceIdentity(mux *http.ServeMux) {

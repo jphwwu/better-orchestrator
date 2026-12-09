@@ -32,6 +32,10 @@ func TrackMCPBuild() (func(), error) {
 		return nil, err
 	}
 
+	for _, path := range mcpBuildRecords(dir) {
+		readMCPBuild(path, true)
+	}
+
 	file, err := os.CreateTemp(dir, "mcp-*")
 	if err != nil {
 		return nil, err
@@ -65,17 +69,9 @@ func RunningMCPBuilds(root string) []MCPBuild {
 	if checkPrivate(dir, os.ModeDir, 0700) != nil {
 		return nil
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-
 	var builds []MCPBuild
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		if build, ok := readLiveMCPBuild(filepath.Join(dir, entry.Name())); ok {
+	for _, path := range mcpBuildRecords(dir) {
+		if build, ok := readMCPBuild(path, false); ok {
 			builds = append(builds, build)
 		}
 	}
@@ -83,7 +79,21 @@ func RunningMCPBuilds(root string) []MCPBuild {
 	return builds
 }
 
-func readLiveMCPBuild(path string) (MCPBuild, bool) {
+func mcpBuildRecords(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var records []string
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), "mcp-") && strings.HasSuffix(entry.Name(), ".json") {
+			records = append(records, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return records
+}
+
+func readMCPBuild(path string, prune bool) (MCPBuild, bool) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return MCPBuild{}, false
@@ -91,6 +101,12 @@ func readLiveMCPBuild(path string) (MCPBuild, bool) {
 	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
 
+	if prune {
+		if unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB) == nil {
+			_ = os.Remove(path)
+		}
+		return MCPBuild{}, false
+	}
 	if !errors.Is(unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB), unix.EWOULDBLOCK) {
 		return MCPBuild{}, false
 	}

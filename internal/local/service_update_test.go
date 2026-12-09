@@ -8,12 +8,17 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
 func TestUpdatePollsAllWorkersUntilIdle(t *testing.T) {
+	synctest.Test(t, testUpdatePollsAllWorkersUntilIdle)
+}
+
+func testUpdatePollsAllWorkersUntilIdle(t *testing.T) {
 	var ready atomic.Bool
 	polled := make(chan struct{}, 1)
 	client := &Client{actor: coordinator, http: &http.Client{Transport: profileTestTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +41,7 @@ func TestUpdatePollsAllWorkersUntilIdle(t *testing.T) {
 	})}}}
 	const pid = 123
 	servicePID := func(context.Context) (int, error) { return pid, nil }
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	_, err := waitForIdleService(t.Context(), client, servicePID, false, deadline)
 	if !errors.Is(err, ErrUpdateBusy) || !strings.Contains(err.Error(), "busy-worker: awaiting approval") ||
 		strings.Contains(err.Error(), "finished-worker") {
@@ -61,12 +66,16 @@ func TestUpdatePollsAllWorkersUntilIdle(t *testing.T) {
 		t.Fatal("update did not check workers")
 	}
 	ready.Store(true)
+	waitStarted := time.Now()
 	select {
 	case result := <-done:
 		if result.err != nil || result.pid != pid {
 			t.Fatalf("idle service = %+v, want pid %d", result, pid)
 		}
-	case <-time.After(5 * time.Second):
+		if elapsed := time.Since(waitStarted); elapsed != 10*time.Second {
+			t.Errorf("busy worker was polled after %s, want 10s", elapsed)
+		}
+	case <-time.After(15 * time.Second):
 		t.Fatal("update did not resume after the worker became idle")
 	}
 }

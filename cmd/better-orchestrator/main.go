@@ -428,12 +428,7 @@ func runMCP(ctx context.Context, args []string) error {
 		describe := func(ctx context.Context) mcptools.SessionInfo {
 			result := mcptools.SessionInfo{SessionInfo: info, TUICommand: info.TUICommand(),
 				Isolation: "Shared service: every coordinating agent under this account can address its workers. list_workers shows only this conversation's workers by default; all lists every conversation's."}
-			probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-			defer cancel()
-			if identity, err := client.ServiceIdentity(probe); err == nil {
-				result.ServiceBuild = &identity.Build
-			}
-			return result
+			return result.WithServiceBuild(ctx, client.ServiceIdentity)
 		}
 		return mcptools.Serve(ctx, client, describe, nil)
 	}

@@ -32,6 +32,9 @@ func TestUpdateDocumentationExplainsHowToReconnect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if strings.HasSuffix(path, "README.md") && (!strings.Contains(string(doc), "GOPROXY=direct go install github.com/jphwwu/better-orchestrator/cmd/better-orchestrator@main") || strings.Contains(string(doc), "better-orchestrator@latest")) {
+			t.Errorf("%s documents a different install target than update", path)
+		}
 		for _, want := range []string{"update --wait", "/mcp → Reconnect"} {
 			if !strings.Contains(string(doc), want) {
 				t.Errorf("%s is missing %q", path, want)

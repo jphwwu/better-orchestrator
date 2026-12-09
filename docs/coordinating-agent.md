@@ -15,7 +15,7 @@ Each row names a CLI command and its MCP equivalent, if available. The command i
 | `sessions` | List running sessions. |
 | `serve` | Run the shared service in the foreground. |
 | `hook` | Record native Claude subagent events. |
-| `doctor` | Read the setup and report fixes and newer builds on main. Use `--offline` to skip the update check. |
+| `doctor` | Read the setup and report fixes and differences from main. Use `--offline` to skip the update check. |
 | `update` | Install the latest main build and restart the idle shared service. Use `--wait` to wait for busy workers. |
 | `version` | Print this binary's module version, commit, date and dirty flag. Use `--json` for JSON. |
 | `start` | `start_worker` starts; `preview_worker_start` resolves settings without starting. |
@@ -35,9 +35,9 @@ Each row names a CLI command and its MCP equivalent, if available. The command i
 | `close` | `close_worker` archives an idle worker. |
 | `cancel` | `cancel_worker` stops work and queued requests; a worker of another conversation is refused. |
 
-For a Go installation, run `better-orchestrator version --json` to identify the CLI build and `better-orchestrator update` to install main with `GOPROXY=direct go install`. The update stages the binary before replacing the current executable. If any shared worker is busy, the update lists the busy workers across all conversations and exits with status 2. Run `better-orchestrator update --wait` to wait up to two hours. The last worker check is immediately before the restart. Avoid submitting new shared work while the restart is in progress. After a successful update, follow the printed reconnect instruction for each running MCP session. Wait for any private session's workers to finish before reconnecting it. Maintainers who build from a checkout use `scripts/update-service.sh`.
+For a Go installation, run `better-orchestrator version --json` to identify the CLI build and `better-orchestrator update` to install main with `GOPROXY=direct go install`. The update runs the candidate’s version command before replacing the executable. It keeps the previous executable at the same path with a .previous suffix, and restores the previous executable and service if the restart fails. If the running service already reports the installed build, the update skips the restart and reconnect advice. If any shared worker is busy, the update lists the busy workers across all conversations and exits with status 2. Run `better-orchestrator update --wait` to wait up to two hours. The last worker check is immediately before the restart. Avoid submitting new shared work while the restart is in progress. After a successful update, follow the printed reconnect instruction for each running MCP session. Wait for any private session's workers to finish before reconnecting it. Maintainers who build from a checkout use `scripts/update-service.sh`.
 
-The `session_info` tool reports mcp_build and service_build. The service build is available when the service reports it. When they differ, follow reconnect_hint. In Claude Code, use **/mcp → Reconnect** to load the new tools. In clients without that option, restart the session. A private session hosts its service inside the MCP process, so both builds match. Run `doctor --offline` to see the builds of registered running MCP processes.
+The `session_info` tool reports mcp_build and service_build. The service build is available when the service reports it. When the service build is newer, follow reconnect_hint. In Claude Code, use **/mcp → Reconnect** to load the new tools. If the MCP build date is newer, or the service predates build reporting, update the service first. For this comparison, builds with an unknown commit (such as some development builds and go run builds) compare equal. In clients without that option, restart the session. A private session hosts its service inside the MCP process, so both builds match. Run `doctor --offline` to see the builds of registered running MCP processes.
 
 ## Start and follow up
 

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -250,11 +251,14 @@ func TestServiceStartedBeforeTheBinaryChangedRunsAnOlderBuild(t *testing.T) {
 
 func TestDoctorChecksMainOnceAndStaysQuietOffline(t *testing.T) {
 	const command = "git ls-remote https://github.com/jphwwu/better-orchestrator.git refs/heads/main"
-	for _, mode := range []string{"online", "unreachable", "offline flag", "current"} {
+	for _, mode := range []string{"online", "unreachable", "offline flag", "current", "unknown build"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)
 			f.env.Build = buildinfo.Build{Commit: "0123456789ab"}
 			f.env.Offline = mode == "offline flag"
+			if mode == "unknown build" {
+				f.env.Build.Commit = ""
+			}
 			f.binaries["git"] = "git"
 			probes := 0
 			run := f.env.Run
@@ -263,6 +267,14 @@ func TestDoctorChecksMainOnceAndStaysQuietOffline(t *testing.T) {
 					return run(ctx, env, name, args...)
 				}
 				probes++
+				for _, setting := range []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=true", "GIT_SSH_COMMAND=ssh -o BatchMode=yes"} {
+					if !slices.Contains(env, setting) {
+						t.Errorf("git environment %q lacks %q", env, setting)
+					}
+				}
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+					t.Errorf("git deadline = %v, want about four seconds", deadline)
+				}
 				if got := name + " " + strings.Join(args, " "); got != command {
 					t.Errorf("remote check = %q, want %q", got, command)
 				}
@@ -280,14 +292,15 @@ func TestDoctorChecksMainOnceAndStaysQuietOffline(t *testing.T) {
 			Run(t.Context(), f.env).Write(&output)
 			got := output.String()
 			if mode == "online" {
-				if !strings.Contains(got, "newer build available") || !strings.Contains(got, command) || !strings.Contains(got, "better-orchestrator update") {
-					t.Errorf("doctor did not explain how to check and update the newer build:\n%s", got)
+				if !strings.Contains(got, "main is at abcdef0123456789abcdef0123456789abcdef01, this build is 0123456789ab") ||
+					strings.Contains(got, "newer build available") || !strings.Contains(got, command) {
+					t.Errorf("doctor did not report both commits without inferring which is newer:\n%s", got)
 				}
 			} else if strings.Contains(got, "newer build available") || strings.Contains(got, command) {
 				t.Errorf("doctor reported an available update in %s mode:\n%s", mode, got)
 			}
 			wantProbes := 1
-			if mode == "offline flag" {
+			if mode == "offline flag" || mode == "unknown build" {
 				wantProbes = 0
 			}
 			if probes != wantProbes {

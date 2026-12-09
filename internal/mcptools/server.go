@@ -50,6 +50,20 @@ type SessionInfo struct {
 	ReconnectHint string           `json:"reconnect_hint,omitempty"`
 }
 
+// WithServiceBuild describes the live shared service when it answers.
+func (s SessionInfo) WithServiceBuild(ctx context.Context, identify func(context.Context) (local.ServiceIdentity, error)) SessionInfo {
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	identity, err := identify(probe)
+	switch {
+	case err == nil:
+		s.ServiceBuild = &identity.Build
+	case errors.Is(err, local.ErrServiceBuildUnsupported):
+		s.ReconnectHint = "the service predates build reporting; run better-orchestrator update"
+	}
+	return s
+}
+
 // Serve runs the MCP server over stdio. info describes the service the tools
 // address and may be called repeatedly. onClient receives the name of the
 // connecting app.
@@ -65,6 +79,10 @@ func Serve(ctx context.Context, coordinator Coordinator, info func(context.Conte
 }
 
 func newServer(coordinator Coordinator, info func(context.Context) SessionInfo, onClient func(string)) *mcp.Server {
+	return newServerWithBuild(coordinator, info, onClient, buildinfo.Current())
+}
+
+func newServerWithBuild(coordinator Coordinator, info func(context.Context) SessionInfo, onClient func(string), build buildinfo.Build) *mcp.Server {
 	options := &mcp.ServerOptions{}
 	if onClient != nil {
 		options.InitializedHandler = func(_ context.Context, request *mcp.InitializedRequest) {
@@ -73,7 +91,6 @@ func newServer(coordinator Coordinator, info func(context.Context) SessionInfo, 
 			}
 		}
 	}
-	build := buildinfo.Current()
 	server := mcp.NewServer(&mcp.Implementation{Name: "better-orchestrator", Version: build.String()}, options)
 	addWorkerProfileTools(server, coordinator)
 	addGitHubPRTools(server, coordinator)
@@ -81,8 +98,13 @@ func newServer(coordinator Coordinator, info func(context.Context) SessionInfo, 
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, SessionInfo, error) {
 			result := info(ctx)
 			result.MCPBuild = build
-			if result.ServiceBuild != nil && *result.ServiceBuild != build {
+			if service := result.ServiceBuild; service != nil && service.Commit != "" && build.Commit != "" && *service != build {
 				result.ReconnectHint = buildinfo.ReconnectHint
+				mcpDate, mcpErr := time.Parse(time.RFC3339, build.Date)
+				serviceDate, serviceErr := time.Parse(time.RFC3339, service.Date)
+				if mcpErr == nil && serviceErr == nil && mcpDate.After(serviceDate) {
+					result.ReconnectHint = "the MCP process is newer than the service; run better-orchestrator update"
+				}
 			}
 			return nil, result, nil
 		})

@@ -19,7 +19,7 @@ func doctorFlags() (*flag.FlagSet, *bool, *bool) {
 	flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	asJSON := flags.Bool("json", false, "print the report as JSON")
 
-	offline := flags.Bool("offline", false, "skip the check for a newer build on main")
+	offline := flags.Bool("offline", false, "skip comparing this build with main")
 	return flags, asJSON, offline
 }
 

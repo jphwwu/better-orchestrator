@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	debugbuild "debug/buildinfo"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +21,7 @@ import (
 )
 
 const (
-	updateWorkerPoll = time.Second
+	updateWorkerPoll = 10 * time.Second
 	updateWaitLimit  = 2 * time.Hour
 	updateStopLimit  = 30 * time.Second
 )
@@ -36,6 +37,9 @@ func Update(ctx context.Context, wait bool, out io.Writer) error {
 	}
 	executable, err := resolvedExecutable()
 	if err != nil {
+		return err
+	}
+	if err := checkUpdateExecutable(executable); err != nil {
 		return err
 	}
 	if err := ensurePrivateDirectory(dir); err != nil {
@@ -69,6 +73,9 @@ func Update(ctx context.Context, wait bool, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := verifyUpdateCandidate(ctx, candidate, installed); err != nil {
+		return err
+	}
 
 	previous, _ := updateServiceIdentity(ctx, client)
 	servicePID, err := waitForIdleService(ctx, client, getServicePID, wait, deadline)
@@ -83,22 +90,112 @@ func Update(ctx context.Context, wait bool, out io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.Rename(candidate, executable); err != nil {
-		return fmt.Errorf("replace %s with the installed build: %w", executable, err)
+	sameService := servicePID != 0 && previous.PID == servicePID && previous.Build == installed
+	if sameService {
+		disk, err := debugbuild.ReadFile(executable)
+		if err == nil && buildinfo.From(disk) == installed {
+			fmt.Fprintf(out, "Shared service (pid %d) already runs the current build: %s\n", servicePID, installed)
+			return nil
+		}
+	}
+
+	// Once the executable is replaced, finish the restart or rollback even
+	// if the caller interrupts the command.
+	restart := context.WithoutCancel(ctx)
+	var launched *os.Process
+	var failedPID int
+	start := func(cmd *exec.Cmd) error {
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		launched = cmd.Process
+		return nil
+	}
+	identity, err := activateInstalledBuild(dir, executable, candidate, func() (ServiceIdentity, error) {
+		if sameService {
+			return previous, nil
+		}
+		identity, err := restartUpdatedService(restart, dir, executable, servicePID, client, installed, start)
+		if err != nil {
+			// Identify any replacement already answering from this installation
+			// while the candidate is still at the executable path.
+			failedPID, _ = updateServicePID(restart, dir, executable)
+		}
+		return identity, err
+	}, func() error {
+		return restorePreviousService(restart, dir, executable, client, servicePID, failedPID, launched, installed)
+	})
+	if err != nil {
+		return err
 	}
 	fmt.Fprintf(out, "%s: %s\nNew build: %s\n", oldLabel, old, installed)
-
-	// Once the executable has been replaced, finish the restart even if the
-	// caller interrupts the command. The stop and startup each have a limit.
-	restart := context.WithoutCancel(ctx)
-	identity, err := restartUpdatedService(restart, dir, executable, servicePID, client, installed)
-	if err != nil {
-		return fmt.Errorf("installed the new build but could not restart the shared service: %w", err)
+	if sameService {
+		fmt.Fprintf(out, "Shared service (pid %d) already runs the current build.\n", identity.PID)
+		return nil
 	}
 
 	fmt.Fprintf(out, "Shared service is running (pid %d). In Claude Code, %s. In other clients, restart the session.\n",
 		identity.PID, buildinfo.ReconnectHint)
 	return nil
+}
+
+func checkUpdateExecutable(executable string) error {
+	if root := RepositoryRoot(filepath.Dir(executable)); root != "" {
+		return fmt.Errorf("%s: this binary is built from a checkout; run scripts/update-service.sh in that checkout (%s)", executable, root)
+	}
+	return nil
+}
+
+func verifyUpdateCandidate(ctx context.Context, candidate string, expected buildinfo.Build) error {
+	probe, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	command := exec.CommandContext(probe, candidate, "version", "--json")
+	command.WaitDelay = time.Second
+	output, err := command.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+			return fmt.Errorf("run the installed binary's version command: %w: %s", err, strings.TrimSpace(string(exit.Stderr)))
+		}
+		return fmt.Errorf("run the installed binary's version command: %w", err)
+	}
+
+	var reported buildinfo.Build
+	if err := json.Unmarshal(output, &reported); err != nil {
+		return fmt.Errorf("read the installed binary's version command: %w", err)
+	}
+	if reported != expected {
+		return fmt.Errorf("installed binary reports %s; expected %s", reported, expected)
+	}
+	return nil
+}
+
+func activateInstalledBuild(dir, executable, candidate string, restart func() (ServiceIdentity, error), restore func() error) (ServiceIdentity, error) {
+	previous := executable + ".previous"
+	backup := candidate + ".previous"
+	if err := os.Link(executable, backup); err != nil {
+		return ServiceIdentity{}, fmt.Errorf("back up %s: %w", executable, err)
+	}
+	defer os.Remove(backup)
+	if err := os.Rename(backup, previous); err != nil {
+		return ServiceIdentity{}, fmt.Errorf("save the previous executable at %s: %w", previous, err)
+	}
+	if err := os.Rename(candidate, executable); err != nil {
+		return ServiceIdentity{}, fmt.Errorf("replace %s with the installed build: %w", executable, err)
+	}
+
+	identity, err := restart()
+	if err == nil {
+		return identity, nil
+	}
+	logPath := filepath.Join(dir, "service.log")
+	if rollbackErr := os.Rename(previous, executable); rollbackErr != nil {
+		return ServiceIdentity{}, fmt.Errorf("new service failed: %w; restore %s manually from %s: %w; see %s", err, executable, previous, rollbackErr, logPath)
+	}
+	if rollbackErr := restore(); rollbackErr != nil {
+		return ServiceIdentity{}, fmt.Errorf("new service failed: %w; restored the previous binary but could not start it: %w; see %s", err, rollbackErr, logPath)
+	}
+	return ServiceIdentity{}, fmt.Errorf("new service failed: %w; restored the previous binary and service; see %s", err, logPath)
 }
 
 func installMain(ctx context.Context, staging string) (string, buildinfo.Build, error) {
@@ -166,7 +263,7 @@ func waitForIdleService(ctx context.Context, client *Client, servicePID func(con
 		select {
 		case <-ctx.Done():
 			return 0, ctx.Err()
-		case <-time.After(updateWorkerPoll):
+		case <-time.After(min(updateWorkerPoll, time.Until(deadline))):
 		}
 	}
 }
@@ -191,8 +288,9 @@ func updateServicePID(ctx context.Context, dir, executable string) (int, error) 
 	if err != nil {
 		return 0, fmt.Errorf("read the executable of shared service pid %d: %w", pid, err)
 	}
-	if path := strings.TrimSpace(string(recorded)); path != executable {
-		return 0, fmt.Errorf("shared service pid %d runs %s; run the update from that installation instead of %s", pid, path, executable)
+	path := strings.TrimSpace(string(recorded))
+	if path != executable {
+		return 0, updateInstallationMismatch(pid, path, executable)
 	}
 	recordedPID, err := os.ReadFile(ServicePIDPath(dir))
 	if err != nil || strings.TrimSpace(string(recordedPID)) != strconv.Itoa(pid) {
@@ -200,6 +298,13 @@ func updateServicePID(ctx context.Context, dir, executable string) (int, error) 
 	}
 
 	return pid, nil
+}
+
+func updateInstallationMismatch(pid int, recorded, executable string) error {
+	if err := checkUpdateExecutable(recorded); err != nil {
+		return fmt.Errorf("shared service pid %d: %w", pid, err)
+	}
+	return fmt.Errorf("shared service pid %d runs %s; run %s update to update that installation instead of %s", pid, recorded, shellQuote(recorded), executable)
 }
 
 func coordinatorPeerPID(ctx context.Context, dir string) (int, error) {
@@ -245,7 +350,7 @@ func serviceLockHeld(dir string) (bool, error) {
 	}
 }
 
-func restartUpdatedService(ctx context.Context, dir, executable string, oldPID int, client *Client, installed buildinfo.Build) (ServiceIdentity, error) {
+func restartUpdatedService(ctx context.Context, dir, executable string, oldPID int, client *Client, installed buildinfo.Build, start func(*exec.Cmd) error) (ServiceIdentity, error) {
 	if oldPID != 0 {
 		peer, err := coordinatorPeerPID(ctx, dir)
 		switch {
@@ -263,7 +368,7 @@ func restartUpdatedService(ctx context.Context, dir, executable string, oldPID i
 
 	identity, err := updateServiceIdentity(ctx, client)
 	if err != nil && errors.Is(err, errUnreachable) {
-		if err := client.startSharedService(ctx, dir, executable, os.Stderr, (*exec.Cmd).Start); err != nil {
+		if err := client.startSharedService(ctx, dir, executable, os.Stderr, start); err != nil {
 			return ServiceIdentity{}, err
 		}
 		identity, err = updateServiceIdentity(ctx, client)
@@ -283,6 +388,50 @@ func restartUpdatedService(ctx context.Context, dir, executable string, oldPID i
 	}
 
 	return identity, nil
+}
+
+func restorePreviousService(ctx context.Context, dir, executable string, client *Client, oldPID, failedPID int, launched *os.Process, installed buildinfo.Build) error {
+	if launched != nil {
+		if err := launched.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		if err := waitForServiceShutdown(ctx, dir, launched.Pid); err != nil {
+			return err
+		}
+	}
+
+	// An MCP process can start the candidate in the gap between services.
+	// Only stop that process if both its current build and path match.
+	identity, err := updateServiceIdentity(ctx, client)
+	if err == nil && identity.Build == installed && identity.PID != oldPID {
+		failedPID = identity.PID
+	}
+	if failedPID != 0 && failedPID != oldPID {
+		pid, err := updateServicePID(ctx, dir, executable)
+		if err != nil {
+			return err
+		}
+		if pid == failedPID {
+			if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+				return err
+			}
+			if err := waitForServiceShutdown(ctx, dir, pid); err != nil {
+				return err
+			}
+		}
+	}
+
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	_, err = client.List(probe, true)
+	cancel()
+	if err == nil {
+		_, err = updateServicePID(ctx, dir, executable)
+		return err
+	}
+	if !errors.Is(err, errUnreachable) {
+		return err
+	}
+	return client.startSharedService(ctx, dir, executable, os.Stderr, (*exec.Cmd).Start)
 }
 
 func updateServiceIdentity(ctx context.Context, client *Client) (ServiceIdentity, error) {

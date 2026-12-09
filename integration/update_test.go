@@ -14,19 +14,8 @@ import (
 )
 
 func TestUpdateWithFakeInstallerRefusesBusyWorkersThenWaitsAndRestarts(t *testing.T) {
-	h := newSessionFixture(t)
-	h.crash()
-	dir := t.TempDir()
-	data, err := os.ReadFile(h.binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.binary = filepath.Join(dir, "better-orchestrator")
-	if err := os.WriteFile(h.binary, data, 0700); err != nil {
-		t.Fatal(err)
-	}
-	h.startService()
-	stopStartedService(h)
+	h := newUpdateHarness(t)
+	dir := filepath.Dir(h.binary)
 	oldPID, _ := servicePID(h)
 	oldBuild := cliJSON[buildinfo.Build](h, "version", "--json")
 	mcp := connectMCP(h)
@@ -91,9 +80,16 @@ func TestUpdateWithFakeInstallerRefusesBusyWorkersThenWaitsAndRestarts(t *testin
 		}
 	}
 	info := mcpJSON[mcpBuildResult](h, mcp, "session_info", struct{}{})
-	if info.ServiceBuild == nil || *info.ServiceBuild != newBuild || info.MCPBuild != oldBuild ||
-		!strings.Contains(info.ReconnectHint, "/mcp → Reconnect") {
-		t.Fatalf("session_info after update = %+v, want the two builds and reconnect hint", info)
+	if info.ServiceBuild == nil || *info.ServiceBuild != newBuild || info.MCPBuild != oldBuild || info.ReconnectHint != "" {
+		t.Fatalf("session_info after update = %+v, want both builds and no hint for a build without a commit", info)
+	}
+
+	output, err = h.command("update").CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "already runs the current build") || strings.Contains(string(output), "Reconnect") {
+		t.Fatalf("update with the current build = %v\n%s", err, output)
+	}
+	if pid, _ := servicePID(h); pid != newPID {
+		t.Fatalf("current build restarted the service: %d → %d", newPID, pid)
 	}
 }
 
@@ -110,6 +106,98 @@ func TestUpdateWithOfflineInstallerLeavesServiceRunning(t *testing.T) {
 	if got, _ := servicePID(h); got != pid || !processAlive(pid) {
 		t.Fatalf("offline update changed service pid %d → %d", pid, got)
 	}
+}
+
+func TestUpdateRestoresThePreviousServiceWhenCandidateCrashes(t *testing.T) {
+	h := newUpdateHarness(t)
+	original, err := os.Stat(h.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPID, _ := servicePID(h)
+	oldBuild := cliJSON[buildinfo.Build](h, "version", "--json")
+	candidate := buildCrashingUpdateCandidate(t)
+	installer := writeUpdateInstaller(t, `cp `+shellPath(candidate)+` "$GOBIN/better-orchestrator"`)
+	h.env = append(h.env, "PATH="+installer+":"+os.Getenv("PATH"))
+
+	output, err := h.command("update").CombinedOutput()
+	for _, want := range []string{"restored the previous binary and service", filepath.Join(h.stateDir, "service.log")} {
+		if err == nil || !strings.Contains(string(output), want) {
+			t.Fatalf("update after startup failure = %v, want %q\n%s", err, want, output)
+		}
+	}
+	installed, err := os.Stat(h.binary)
+	if err != nil || !os.SameFile(original, installed) {
+		t.Fatalf("update did not restore the previous executable: %v", err)
+	}
+
+	pid, _ := servicePID(h)
+	session := connectMCP(h)
+	result := mcpJSON[mcpBuildResult](h, session, "session_info", struct{}{})
+	if pid == oldPID || !processAlive(pid) || result.ServiceBuild == nil || *result.ServiceBuild != oldBuild {
+		t.Fatalf("rollback service pid %d → %d, session_info = %+v, want a running service on the previous build %s", oldPID, pid, result, oldBuild)
+	}
+}
+
+func buildCrashingUpdateCandidate(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	module := "module github.com/jphwwu/better-orchestrator\n\ngo 1.25.0\n"
+	source := `package main
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"runtime/debug"
+)
+func main() {
+	if len(os.Args) == 3 && os.Args[1] == "version" && os.Args[2] == "--json" {
+		build, _ := debug.ReadBuildInfo()
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"version": build.Main.Version})
+		return
+	}
+	fmt.Fprintln(os.Stderr, "fixture service failed to start")
+	os.Exit(1)
+}
+`
+	packageDir := filepath.Join(dir, "cmd", "better-orchestrator")
+	if err := os.MkdirAll(packageDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		filepath.Join(dir, "go.mod"):         module,
+		filepath.Join(packageDir, "main.go"): source,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	candidate := filepath.Join(dir, "candidate")
+	command := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", candidate, "./cmd/better-orchestrator")
+	command.Dir = dir
+	command.Env = append(os.Environ(), "GOWORK=off")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("build crashing update candidate: %v\n%s", err, output)
+	}
+	return candidate
+}
+
+func newUpdateHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newSessionFixture(t)
+	h.crash()
+	dir := t.TempDir()
+	data, err := os.ReadFile(h.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.binary = filepath.Join(dir, "better-orchestrator")
+	if err := os.WriteFile(h.binary, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h.startService()
+	stopStartedService(h)
+	return h
 }
 
 func writeUpdateInstaller(t *testing.T, script string) string {
