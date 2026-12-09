@@ -546,7 +546,11 @@ func TestOpenCodeWritingCancellationRetainsTheWorktreeAndLeavesCodexRunning(t *t
 	afterBack := len(terminal.contents())
 	terminal.typeKeys(t, "\x1b[21~")
 	terminal.expectAfter(h.context, t, afterBack, "Worktree changes")
-	terminal.typeKeys(t, "\x0b") // Ctrl+K cancels from the changes view.
+	// Ctrl+K asks from the changes view; Enter cancels.
+	afterChanges := len(terminal.contents())
+	terminal.typeKeys(t, "\x0b")
+	terminal.expectAfter(h.context, t, afterChanges, "Confirm cancel")
+	terminal.typeKeys(t, "\r")
 	terminal.expect(h.context, t, "Coordinating agent · canceled")
 	canceled := cliJSON[core.Request](h, "wait", held.RequestID)
 	if canceled.Status != "canceled" || len(canceled.Approvals) != 1 || canceled.Approvals[0].State != "canceled" {

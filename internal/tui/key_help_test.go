@@ -299,8 +299,8 @@ func TestHelpEntryIsAButton(t *testing.T) {
 	m.openHelp()
 	x, y := find(t, m, "Cancel the worker's work")
 	next := click(m, x, y)
-	if _, pending := next.cancellations["w1"]; !pending || next.help != nil {
-		t.Fatalf("click on the entry did not close the help and cancel (help open: %v)", next.help != nil)
+	if !asksToCancel(next, "w1") || next.help != nil {
+		t.Fatalf("click on the entry did not close the help and ask to cancel (help open: %v)", next.help != nil)
 	}
 }
 

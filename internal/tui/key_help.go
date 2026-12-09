@@ -65,7 +65,7 @@ func helpGroups() []helpGroup {
 			bound("Next item that needs you", "f3"),
 			bound("Review the pending approval or question", "f4"),
 			bound("Oldest pending approval, in any session", "f5"),
-			bound("Cancel the worker's work", "ctrl+k"),
+			bound("Cancel the worker's work, after asking", "ctrl+k"),
 			bound("Retry a failed request", "ctrl+r"),
 			bound("Change the model, or restart a failed request", "f8"),
 			bound("Rename the worker", "f7"),

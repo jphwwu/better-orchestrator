@@ -45,8 +45,7 @@ func TestArchiveAndWorkerActionsFitInNarrowTerminal(t *testing.T) {
 				acted func(model) bool
 			}{
 				{"Ctrl+K stop", func(m model) bool {
-					_, pending := m.cancellations["w1"]
-					return pending
+					return asksToCancel(m, "w1")
 				}},
 				{"F10 changes", func(m model) bool { return m.changes != nil }},
 				{"archive", func(m model) bool { return m.archive != nil }},

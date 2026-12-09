@@ -359,6 +359,10 @@ func TestF2KeepsApprovalCancellationAvailableWhenReturningToGroupedLayout(t *tes
 				input = tea.MouseMsg{X: cancel.x, Y: m.height - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
 			}
 			next, cmd := m.Update(input)
+			if !asksToCancel(next.(model), "w1") || cmd != nil {
+				t.Fatal("cancel did not ask about the worker under review")
+			}
+			next, cmd = next.Update(tea.KeyMsg{Type: tea.KeyEnter})
 			if _, pending := next.(model).cancellations["w1"]; !pending || cmd == nil {
 				t.Fatal("cancel did not target the worker under review")
 			}

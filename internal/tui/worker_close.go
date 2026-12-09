@@ -14,6 +14,9 @@ type closeConfirmation struct {
 	name     string
 	client   workerCloseClient
 	section  *sectionCloseConfirmation
+	// cancel makes this the confirmation of Ctrl+K, which cancels the work of
+	// the worker and keeps the worker.
+	cancel bool
 }
 
 type workerCloseClient interface {
@@ -51,6 +54,14 @@ func (m model) closeConfirmationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.closeConfirmation.cancel {
+		// Only Enter cancels; Ctrl+C and every other key keep the work.
+		if msg.Type == tea.KeyEnter {
+			return m.closeConfirmationAction("confirm-cancel")
+		}
+		return m.closeConfirmationAction("esc")
+	}
+
 	switch msg.Type {
 	case tea.KeyCtrlC:
 		return m.closeConfirmationAction("quit")
@@ -72,6 +83,20 @@ func (m model) closeConfirmationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) closeConfirmationAction(action string) (tea.Model, tea.Cmd) {
+	if m.closeConfirmation.cancel {
+		switch action {
+		case "confirm-cancel":
+			cmd := m.confirmCancel()
+			return m, cmd
+		case "up", "down", "pgup", "pgdown":
+			return m, nil
+		}
+
+		// Quit and every other action keep the work running.
+		m.closeConfirmation = nil
+		return m, nil
+	}
+
 	switch action {
 	case "quit":
 		return m, tea.Quit
@@ -105,6 +130,9 @@ func (m model) closeConfirmationAction(action string) (tea.Model, tea.Cmd) {
 }
 
 func (m model) closeConfirmationLines(width int) []string {
+	if m.closeConfirmation.cancel {
+		return m.cancelConfirmationLines(width)
+	}
 	if m.closeConfirmation.section != nil {
 		return m.sectionCloseLines(width)
 	}
@@ -168,6 +196,14 @@ func (m *model) clearUnavailableCloseConfirmation() {
 	}
 	if m.closeConfirmation.section != nil {
 		m.reconcileSectionClose()
+		return
+	}
+	if m.closeConfirmation.cancel {
+		if !m.cancelHasWork(m.closeConfirmation.workerID) {
+			m.closeConfirmation = nil
+			// The user may be about to press Enter for the dialog.
+			m.ignoreEnterUntil = m.now().Add(300 * time.Millisecond)
+		}
 		return
 	}
 

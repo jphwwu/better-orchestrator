@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -17,12 +18,91 @@ type canceledMessage struct {
 	err          error
 }
 
-func (m *model) cancelSelected() tea.Cmd {
+// askCancelSelected is what Ctrl+K, the footer's cancel button and the key
+// help run. A worker with work to stop gets a confirmation first; nothing is
+// canceled before Enter. A worker without work is canceled at once, which only
+// reports that there was nothing to stop.
+func (m *model) askCancelSelected() tea.Cmd {
 	if len(m.data.Workers) == 0 {
 		return nil
 	}
 
-	workerID := m.data.Workers[m.selected].ID
+	worker := m.data.Workers[m.selected]
+	if m.closingWorkers[worker.ID] || m.closeConfirmation != nil {
+		return nil
+	}
+	if _, pending := m.cancellations[worker.ID]; pending {
+		return nil
+	}
+	if !m.cancelHasWork(worker.ID) {
+		return m.cancelWorkerByID(worker.ID)
+	}
+
+	m.closeConfirmation = &closeConfirmation{workerID: worker.ID, name: worker.DisplayName(), cancel: true}
+	return nil
+}
+
+// cancelHasWork is workerHasCancelableWork plus a submitted message that has
+// not reached the worker yet: Enter cancels that one too.
+func (m model) cancelHasWork(workerID string) bool {
+	return m.workerHasCancelableWork(workerID) || m.drafts[workerID].pending
+}
+
+// cancelRequestCounts counts the requests a cancellation stops. A worker with
+// work always has at least one active request.
+func (m model) cancelRequestCounts(workerID string) (active, queued int) {
+	for _, worker := range m.data.Workers {
+		if worker.ID != workerID {
+			continue
+		}
+		for _, requestID := range worker.RequestIDs {
+			switch m.data.Requests[requestID].Status {
+			case "working":
+				active++
+			case "queued":
+				queued++
+			}
+		}
+	}
+	if active+queued == 0 && m.cancelHasWork(workerID) {
+		active = 1
+	}
+
+	return active, queued
+}
+
+func (m model) cancelConfirmationLines(width int) []string {
+	s := m.theme()
+	active, queued := m.cancelRequestCounts(m.closeConfirmation.workerID)
+	total := active + queued
+	detail := fmt.Sprintf("This cancels %d %s: %d active, %d queued.", total, plural(total, "request"), active, queued)
+
+	lines := wrapStyled("Cancel the work of "+clean(m.closeConfirmation.name)+"?", width, s.bold)
+	lines = append(lines, wrapStyled(detail, width, s.text)...)
+	return append(lines, wrapStyled("The worker stays and keeps its conversation. Enter cancels; any other key keeps the work running.", width, s.muted)...)
+}
+
+func (m model) closeConfirmationTitle() string {
+	if m.closeConfirmation.cancel {
+		return "Confirm cancel"
+	}
+
+	return "Confirm close"
+}
+
+// confirmCancel runs when Enter answers the cancel confirmation. A worker
+// whose work ended while the dialog was open has nothing left to cancel.
+func (m *model) confirmCancel() tea.Cmd {
+	dialog := m.closeConfirmation
+	m.closeConfirmation = nil
+	if dialog == nil || !m.cancelHasWork(dialog.workerID) {
+		return nil
+	}
+
+	return m.cancelWorkerByID(dialog.workerID)
+}
+
+func (m *model) cancelWorkerByID(workerID string) tea.Cmd {
 	if m.closingWorkers[workerID] {
 		return nil
 	}

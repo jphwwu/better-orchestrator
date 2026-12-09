@@ -81,8 +81,8 @@ func TestCancelButtonStaysVisibleAndAlignedDuringApprovalReview(t *testing.T) {
 			}
 
 			next, cmd := m.Update(tea.MouseMsg{X: cancel.x + cancel.w - 1, Y: m.height - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
-			if _, pending := next.(model).cancellations["w1"]; !pending || cmd == nil {
-				t.Fatalf("%s at %d columns: clicking the last cell of Cancel worker did not cancel", goos, width)
+			if !asksToCancel(next.(model), "w1") || cmd != nil {
+				t.Fatalf("%s at %d columns: clicking the last cell of Cancel worker did not ask to cancel", goos, width)
 			}
 		}
 	}

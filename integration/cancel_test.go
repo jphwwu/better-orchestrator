@@ -57,7 +57,10 @@ func TestCancelSelectedWorkerAndInspectPartialWorkFromTUI(t *testing.T) {
 	terminal.expect(h.context, t, coordinatorCanceledTask)
 
 	canceled := len(terminal.contents())
-	terminal.typeKeys(t, "\x0b"+inspectTask+"\r")
+	// Ctrl+K asks first; only Enter cancels.
+	terminal.typeKeys(t, "\x0b")
+	terminal.expectAfter(h.context, t, canceled, "Confirm cancel")
+	terminal.typeKeys(t, "\r"+inspectTask+"\r")
 	ctx, stop := context.WithTimeout(h.context, 5*time.Second)
 	defer stop()
 	terminal.expectAfter(ctx, t, canceled, "User · canceled")
