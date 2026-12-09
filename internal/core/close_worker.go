@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 )
 
 // ErrWorkerCloseRefused marks a close that a coordinating agent may not make.
@@ -53,11 +54,21 @@ func IsWorkerCanceling(err error) bool { return errors.Is(err, ErrWorkerCancelin
 // archiveHint tells where a closed worker went.
 const archiveHint = "in the archive (TUI Ctrl+Y)"
 
-// CloseResult is what a close answers: the worker and where it went.
+// CloseResult is what a close answers: the worker, where it went and what
+// became of its worktree.
 type CloseResult struct {
 	WorkerID string `json:"worker_id"`
 	Name     string `json:"name"`
 	Message  string `json:"message"`
+	// WorktreeRemoved and BranchRemoved say that a writer that held nothing
+	// lost its worktree and its branch with the close.
+	WorktreeRemoved bool `json:"worktree_removed,omitempty"`
+	BranchRemoved   bool `json:"branch_removed,omitempty"`
+	// IgnoredFilesRemoved lists the entries Git ignores that went with the
+	// worktree, such as build output, collapsed to top-level names.
+	IgnoredFilesRemoved []string `json:"ignored_files_removed,omitempty"`
+	// WorktreeKept is why a writer's worktree and branch stayed.
+	WorktreeKept string `json:"worktree_kept,omitempty"`
 }
 
 func closeResult(run *workerRun) CloseResult {
@@ -110,44 +121,47 @@ func (s *Service) CloseSessionWorkerResult(ctx context.Context, workerID string)
 }
 
 func (s *Service) closeWorker(ctx context.Context, workerID string, by closer) (CloseResult, error) {
-	stopped, result, err := s.beginWorkerClose(workerID, by)
+	run, stopped, result, err := s.beginWorkerClose(workerID, by)
 	if stopped == nil {
 		return result, err
 	}
 
 	select {
 	case <-stopped:
-		return result, err
+		if err != nil {
+			return result, err
+		}
+		return s.removeClosedWorktree(run, result), nil
 	case <-ctx.Done():
 		return result, errors.Join(err, ctx.Err())
 	}
 }
 
-func (s *Service) beginWorkerClose(workerID string, by closer) (<-chan struct{}, CloseResult, error) {
+func (s *Service) beginWorkerClose(workerID string, by closer) (*workerRun, <-chan struct{}, CloseResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	run, err := s.workerLocked(workerID)
 	if err != nil {
-		return nil, CloseResult{}, err
+		return nil, nil, CloseResult{}, err
 	}
 	// The checks share the lock with the close, so no request can arrive between them.
 	if reason := s.closeRefusalLocked(run, by); reason != "" {
 		if reason == stillCancelingReason {
-			return nil, CloseResult{}, CancelingRefusal(reason)
+			return nil, nil, CloseResult{}, CancelingRefusal(reason)
 		}
-		return nil, CloseResult{}, fmt.Errorf("%w: %s", ErrWorkerCloseRefused, reason)
+		return nil, nil, CloseResult{}, fmt.Errorf("%w: %s", ErrWorkerCloseRefused, reason)
 	}
 	result := closeResult(run)
 	if run.worker.Closed {
-		return run.stopped, result, nil
+		return run, run.loopDoneLocked(), result, nil
 	}
 	if err := s.context.Err(); err != nil {
-		return nil, CloseResult{}, err
+		return nil, nil, CloseResult{}, err
 	}
 
 	stopped, err := s.closeWorkerLocked(run, by)
-	return stopped, result, err
+	return run, stopped, result, err
 }
 
 func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{}, error) {
@@ -166,11 +180,14 @@ func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{},
 	}
 	s.notifyDeliveryLocked()
 	_, err := s.cancelLocked(run, closeCancelSource(run, by), false)
+	var background sync.WaitGroup
 	if run.hasStopped() && worker.DiffBase != nil {
 		// No request loop runs for this worker to remove its diff snapshot.
 		s.active.Add(1)
+		background.Add(1)
 		go func() {
 			defer s.active.Done()
+			defer background.Done()
 			s.removeDiffSnapshot(worker)
 		}()
 	}
@@ -181,9 +198,21 @@ func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{},
 		// the sessions it cannot remove stay on record for the retry after a
 		// restart.
 		s.active.Add(1)
+		background.Add(1)
 		go func() {
 			defer s.active.Done()
+			defer background.Done()
 			s.deleteClosedWorkerSessions(run, nil)
+		}()
+	}
+	if run.hasStopped() {
+		// The close itself does not wait for this work, but the removal of a
+		// worktree does: removing the sessions may launch the runtime in it.
+		done := make(chan struct{})
+		run.cleanupDone = done
+		go func() {
+			background.Wait()
+			close(done)
 		}()
 	}
 	select {
@@ -191,7 +220,19 @@ func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{},
 	default:
 	}
 
-	return run.stopped, err
+	return run.loopDoneLocked(), err
+}
+
+// loopDoneLocked returns a channel that closes once the worker's request loop
+// has ended. A worker restored after a restart has no request loop.
+func (run *workerRun) loopDoneLocked() <-chan struct{} {
+	if run.stopped != nil {
+		return run.stopped
+	}
+
+	done := make(chan struct{})
+	close(done)
+	return done
 }
 
 // closeRefusalLocked returns why by may not close the worker, or "". A worker

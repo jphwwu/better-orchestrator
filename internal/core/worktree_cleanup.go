@@ -45,6 +45,13 @@ type cleanupReview struct {
 	// is removed: the request that is itself ending the worker's worktree.
 	// Archive cleanup leaves it nil, so any active request blocks.
 	running *requestRun
+	// skipIgnored leaves files that Git ignores out of the changes. Archive
+	// cleanup lists them; a close that removes an unchanged worktree does not
+	// count them as work, because they are build output and caches.
+	skipIgnored bool
+	// beforeRemove, when set, runs once the worktree is locked and inspected
+	// again, and keeps the worktree by returning why.
+	beforeRemove func(CleanupPreview) string
 }
 
 // ArchivedCleanup uses a fresh review key and reloads history under the caller's
@@ -195,7 +202,7 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 	}
 	defer lock.Close()
 
-	rechecked, err := s.inspectCleanup(ctx, review.worker)
+	rechecked, err := s.inspectReview(ctx, review)
 	if err != nil {
 		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %w", err)
 	}
@@ -204,6 +211,11 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 	}
 	if rechecked.Token != token {
 		return CleanupResult{}, errors.New("worktree changed since preview; review cleanup again")
+	}
+	if review.beforeRemove != nil {
+		if reason := review.beforeRemove(rechecked); reason != "" {
+			return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %s", reason)
+		}
 	}
 
 	record := worktreeRemoval{Worktree: *tree}
@@ -319,6 +331,15 @@ func (s *Service) cleanupCandidate(workerID string) (cleanupReview, error) {
 }
 
 func (s *Service) inspectCleanup(ctx context.Context, worker Worker) (CleanupPreview, error) {
+	return s.inspectCleanupFiles(ctx, worker, false)
+}
+
+// inspectReview inspects the worktree of review the way review counts files.
+func (s *Service) inspectReview(ctx context.Context, review cleanupReview) (CleanupPreview, error) {
+	return s.inspectCleanupFiles(ctx, review.worker, review.skipIgnored)
+}
+
+func (s *Service) inspectCleanupFiles(ctx context.Context, worker Worker, skipIgnored bool) (CleanupPreview, error) {
 	tree := worker.Worktree
 	preview := CleanupPreview{Path: worker.Repository}
 	if tree != nil {
@@ -352,7 +373,7 @@ func (s *Service) inspectCleanup(ctx context.Context, worker Worker) (CleanupPre
 		return preview, err
 	}
 
-	preview.Changes, err = cleanupChanges(ctx, preview.Path)
+	preview.Changes, err = cleanupChanges(ctx, preview.Path, skipIgnored)
 	if err != nil {
 		return preview, err
 	}
@@ -404,7 +425,7 @@ func (s *Service) inspectCleanup(ctx context.Context, worker Worker) (CleanupPre
 	return preview, nil
 }
 
-func cleanupChanges(ctx context.Context, path string) ([]string, error) {
+func cleanupChanges(ctx context.Context, path string, skipIgnored bool) ([]string, error) {
 	// A worker can write a nested repository's configuration, so git status
 	// must not descend into one on its own (--ignore-submodules=none would
 	// run its filters). Changed submodule commits still show; uncommitted
@@ -414,8 +435,12 @@ func cleanupChanges(ctx context.Context, path string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	changes, err := reviewGit(ctx, path, env, "status",
-		"--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=dirty")
+	arguments := []string{"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"}
+	if !skipIgnored {
+		arguments = append(arguments, "--ignored=matching")
+	}
+	arguments = append(arguments, "--ignore-submodules=dirty")
+	changes, err := reviewGit(ctx, path, env, arguments...)
 	if err != nil {
 		return nil, err
 	}

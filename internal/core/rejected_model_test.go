@@ -27,6 +27,9 @@ type rejectingBackend struct {
 	entered chan struct{}
 	// endErr, when set, is what the session's EndWorkerProcesses returns.
 	endErr error
+	// work, when set, runs in the checkout on every prompt that succeeds, like
+	// a worker that changed files.
+	work func(checkout string)
 }
 
 func (*rejectingBackend) PreparesAtStart() bool { return true }
@@ -51,6 +54,9 @@ func (b *rejectingBackend) Run(session worker.Session, req worker.Request) (work
 	}
 
 	if !rejected {
+		if b.work != nil {
+			b.work(req.Checkout)
+		}
 		return session, "done", nil
 	}
 	if b.dirty != nil {
@@ -84,6 +90,14 @@ func (s *rejectingSession) WaitForWork(wake <-chan struct{}) bool {
 
 func newRejectingService(t *testing.T, backend *rejectingBackend) *Service {
 	t.Helper()
+	service, _ := newRejectingServiceIn(t, t.TempDir(), backend)
+	return service
+}
+
+// newRejectingServiceIn starts a service on stateDir and returns it with the
+// function that shuts it down, for a test that restarts it.
+func newRejectingServiceIn(t *testing.T, stateDir string, backend *rejectingBackend) (*Service, func()) {
+	t.Helper()
 	previous := newBackends
 	newBackends = func(*Service) *worker.Registry {
 		registry := worker.NewRegistry()
@@ -93,17 +107,18 @@ func newRejectingService(t *testing.T, backend *rejectingBackend) *Service {
 	defer func() { newBackends = previous }()
 
 	ctx, cancel := context.WithCancel(t.Context())
-	service, err := NewService(ctx, t.TempDir(), "", "")
+	service, err := NewService(ctx, stateDir, "", "")
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	shutdown := func() {
 		cancel()
 		service.WaitForShutdown()
-	})
+	}
+	t.Cleanup(shutdown)
 
-	return service
+	return service, shutdown
 }
 
 func startRejectedWriter(t *testing.T, service *Service) (Receipt, Request) {

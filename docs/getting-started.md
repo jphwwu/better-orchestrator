@@ -90,7 +90,7 @@ After checking the changes, tests, and review, ask the coordinator to merge. To 
 
 ## 7. Close
 
-Select the worker, press F1, and confirm with Enter. Press Ctrl+Y to find its saved conversation in the archive. The worktree remains available for reviewed cleanup with F6. By default the service also archives [finished workers](../GLOSSARY.md#roles) after 24 hours. [Archive and preferences](reference.md#open-the-tui)
+Select the worker, press F1, and confirm with Enter. Press Ctrl+Y to find its saved conversation in the archive. A writer that held nothing loses its worktree and branch with the close; otherwise the worktree remains available for reviewed cleanup with F6. By default the service also archives [finished workers](../GLOSSARY.md#roles) after 24 hours. [Archive and preferences](reference.md#open-the-tui)
 
 ## If work is stuck
 

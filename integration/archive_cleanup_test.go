@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -33,9 +34,26 @@ func TestArchiveWorktreeCleanupProtectsOtherSessionsAndRequiresFreshReview(t *te
 	}
 	ownerInfo := mcpJSON[sessionInfo](h, owner, "session_info", struct{}{})
 	tree := findWritingCheckout(t, mcpJSON[listedWorktrees](h, owner, "list_workers", struct{}{}), receipt.WorkerID)
-	if err := local.UserClientFor(local.SessionInfo{StateDir: ownerInfo.StateDir}).CloseWorker(h.context, receipt.WorkerID); err != nil {
+	// A close removes a worktree that holds nothing, so a process of the user
+	// keeps this one while the worker closes.
+	holder := exec.Command("sleep", "600")
+	holder.Dir = tree.Path
+	if err := holder.Start(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		holder.Process.Kill()
+		holder.Wait()
+	})
+	closed, err := local.UserClientFor(local.SessionInfo{StateDir: ownerInfo.StateDir}).CloseWorkerResult(h.context, receipt.WorkerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed.WorktreeRemoved || !strings.Contains(closed.WorktreeKept, "working directory") {
+		t.Fatalf("close result = %+v, want the worktree kept for the process in it", closed)
+	}
+	holder.Process.Kill()
+	holder.Wait()
 
 	terminal := openTerminal(h)
 	terminal.expect(h.context, t, ctrlLabel("Y")+" archive")

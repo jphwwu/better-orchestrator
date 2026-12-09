@@ -37,17 +37,30 @@ func registerWorkerClose(mux *http.ServeMux, service *core.Service, actor role) 
 // CloseIdleWorker closes the worker unless it has work to do. A refusal wraps
 // core.ErrWorkerCloseRefused.
 func (c *Client) CloseIdleWorker(ctx context.Context, workerID string) error {
-	_, err := call[struct{}](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/close?idle=true", nil)
-	if prefix := core.ErrWorkerCloseRefused.Error() + ": "; err != nil && strings.HasPrefix(err.Error(), prefix) {
-		return fmt.Errorf("%w: %s", core.ErrWorkerCloseRefused, strings.TrimPrefix(err.Error(), prefix))
-	}
-
+	_, err := c.CloseIdleWorkerResult(ctx, workerID)
 	return err
 }
 
+// CloseIdleWorkerResult is CloseIdleWorker that also answers with what became
+// of the worker's worktree.
+func (c *Client) CloseIdleWorkerResult(ctx context.Context, workerID string) (core.CloseResult, error) {
+	result, err := call[core.CloseResult](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/close?idle=true", nil)
+	if prefix := core.ErrWorkerCloseRefused.Error() + ": "; err != nil && strings.HasPrefix(err.Error(), prefix) {
+		return result, fmt.Errorf("%w: %s", core.ErrWorkerCloseRefused, strings.TrimPrefix(err.Error(), prefix))
+	}
+
+	return result, err
+}
+
 func (c *Client) CloseWorker(ctx context.Context, workerID string) error {
-	_, err := call[struct{}](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/close", nil)
+	_, err := c.CloseWorkerResult(ctx, workerID)
 	return err
+}
+
+// CloseWorkerResult is CloseWorker that also answers with what became of the
+// worker's worktree. An older service answers {}.
+func (c *Client) CloseWorkerResult(ctx context.Context, workerID string) (core.CloseResult, error) {
+	return call[core.CloseResult](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/close", nil)
 }
 
 // CloseOwnedWorker closes an idle worker of this conversation and answers with
