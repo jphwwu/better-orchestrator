@@ -52,6 +52,7 @@ The [command-line interface (CLI)](../GLOSSARY.md#roles) uses the shared service
 | `status` | Check a request. |
 | `changes` | Inspect changes and evidence. |
 | `review` | Request an independent review. |
+| `reply` | Print a finished reply without waiting. |
 | `wait` | Wait for a reply. |
 | `cancel` | Cancel a worker's work. |
 | `close` | Archive an idle worker. |

@@ -31,6 +31,10 @@ func currentConversation() conversation {
 	}
 }
 
+// CurrentConversationID is the ID workers of the calling conversation carry as
+// their owner, or "" when the caller is not a recognized conversation.
+func CurrentConversationID() string { return currentConversation().id }
+
 func claudeSessionID(rawID string) string {
 	// Existing sessions and native Claude hook logs use this hash.
 	return sessionHash(rawID)

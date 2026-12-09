@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
 func TestWaitAcceptsRequestReplyAndAny(t *testing.T) {
@@ -27,6 +30,19 @@ func TestChangesAcceptsRequestThenPatchFlag(t *testing.T) {
 	requestID, patch, err := parseChangesArgs([]string{"R1", "--patch"})
 	if err != nil || requestID != "R1" || !patch {
 		t.Errorf("changes R1 --patch parsed as request %q, patch %t, error %v", requestID, patch, err)
+	}
+}
+
+func TestSubmitAcceptsNoReviewFlag(t *testing.T) {
+	var input core.SubmitInput
+	err := submitFlags(&input).Parse([]string{"--profile", "reviewed", "--no-review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := json.Marshal(input)
+	if err != nil || !strings.Contains(string(data), `"no_review":true`) {
+		t.Fatalf("submit input = %s, %v, want explicit review opt-out", data, err)
 	}
 }
 

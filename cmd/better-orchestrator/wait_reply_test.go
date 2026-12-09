@@ -63,3 +63,11 @@ func TestWaitReplyKeepsCompletedAndFailedRequestsAsBefore(t *testing.T) {
 		t.Fatalf("canceled without reply = stdout %q, error %v", stdout.String(), err)
 	}
 }
+
+func TestReplyReportsRunningRequestWithoutPrintingItsDraft(t *testing.T) {
+	var stdout bytes.Buffer
+	err := printReply(&stdout, local.WaitReplyResult{Status: "working", Reply: "Draft reply."})
+	if err == nil || !strings.Contains(err.Error(), "still running") || stdout.Len() != 0 {
+		t.Fatalf("running reply = stdout %q, error %v", stdout.String(), err)
+	}
+}

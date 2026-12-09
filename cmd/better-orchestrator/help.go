@@ -34,7 +34,7 @@ var helpGroups = []struct {
 }{
 	{"Supervise", []string{"tui", "demo", "sessions", "ps"}},
 	{"Start and follow up", []string{"start", "models", "profile", "submit", "wait", "answer"}},
-	{"Inspect", []string{"list", "status", "changes", "github-pr"}},
+	{"Inspect", []string{"list", "status", "reply", "changes", "github-pr"}},
 	{"Review and corrections", []string{"review", "github-feedback"}},
 	{"Lifecycle", []string{"rename", "claim", "close", "cancel"}},
 	{"Service and MCP", []string{"serve", "mcp", "hook", "doctor", "version", "update"}},
@@ -105,9 +105,9 @@ func commandHelpRequested(command string, args []string) bool {
 		args = args[2:]
 	case "answer", "changes", "review", "github-pr", "github-feedback":
 		args = args[1:]
-	case "wait", "status":
+	case "wait", "status", "submit", "close":
 		_, args = splitRequestArgs(args)
-	case "claim", "close", "cancel", "hook":
+	case "claim", "cancel", "hook", "reply":
 		return len(args) == 2 && isHelpFlag(args[1])
 	}
 
@@ -127,8 +127,10 @@ func commandFlagSet(command string) *flag.FlagSet {
 		flags, _, _ := tuiFlags()
 		return flags
 	case "ps":
-		flags, _ := psFlags()
+		flags, _, _ := psFlags()
 		return flags
+	case "close":
+		return closeFlags(new(bool))
 	case "start":
 		flags, _ := startFlags(new(core.StartInput))
 		return flags

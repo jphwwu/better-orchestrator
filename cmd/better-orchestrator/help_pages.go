@@ -42,15 +42,19 @@ service when it is running. Use a session ID to open that session in the TUI.`,
 	},
 	"ps": {
 		summary: "Show workers across sessions as a table.",
-		usage:   []string{"ps [--repo PATH]"},
+		usage:   []string{"ps [--repo PATH] [--mine] [--run LABEL]"},
 		description: `Show one row per worker from the shared service and running private sessions.
 The table includes each worker's state and what needs attention. This command
 reads the running sessions and can be used without starting the service.`,
 		options: `View
   --repo PATH    Show workers for a Git checkout and its worktrees. A scoped
                  view hides idle workers from earlier runs. Defaults to
-                 BETTER_ORCHESTRATOR_REPO when set, or all repositories.`,
-		examples: []string{"ps", "ps --repo ."},
+                 BETTER_ORCHESTRATOR_REPO when set, or all repositories.
+  --mine         Show only the workers of this conversation, as list does.
+                 Fails outside a recognized conversation, and hides private-
+                 session workers, which have no owner.
+  --run LABEL    Show only the workers with this run label.`,
+		examples: []string{"ps", "ps --repo .", "ps --mine --run \"Release audit\""},
 		guide:    gettingStarted,
 	},
 	"start": {
@@ -255,19 +259,22 @@ requests. Use show or start --preview to see the review block.`,
 	},
 	"submit": {
 		summary: "Send a follow-up to a worker.",
-		usage:   []string{"submit --worker WORKER_ID --task TEXT [options]"},
+		usage:   []string{"submit WORKER_ID --task TEXT [options]", "submit --worker WORKER_ID --task TEXT [options]"},
 		description: `Send a task to an existing worker and print its receipt as JSON. If the
 worker is busy, the request queues. Use the request ID to check progress or
 wait for the reply.`,
 		options: `Request
   --worker WORKER_ID
-                     Required. Use the full worker ID from a receipt or list.
+                     Alternative to the positional worker ID. Use the full ID
+                     from a receipt or list.
   --task TEXT        Required nonblank task or follow-up.
   --profile NAME     Apply saved review settings to this request. A Codex
                      profile also supplies model and effort defaults to a
                      Codex worker. The receipt lists mismatched runtime,
                      role, kind and unused model settings as ignored.
                      Each follow-up selects its own review settings.
+  --no-review        Skip the profile's review for this request. Incompatible
+                     with explicit reviewer options.
   --submission-id ID
                      Optional unique ID. Retry the same submission with this
                      ID to get the original receipt.
@@ -281,7 +288,7 @@ Model settings
                      without this option uses the new model's default effort.
   OpenCode and Claude Code accept only the worker's existing model and effort.`,
 		examples: []string{
-			`submit --worker WORKER_ID --task "Fix the edge case" --profile implementer-reviewed`,
+			`submit WORKER_ID --task "Fix the edge case" --profile implementer-reviewed --no-review`,
 			`submit --worker WORKER_ID --task "Fix the edge case" --reviewer-runtime codex --correction-rounds 3`,
 			`submit --worker WORKER_ID --task "Finish the migration" --reviewer-runtime codex --correction-rounds 100`,
 		},
@@ -336,6 +343,16 @@ commands that address a worker.
                  only those of the current recognized conversation. Without
                  a recognized conversation, list every worker.`,
 		examples: []string{"list", "list --all", "list | jq '.workers[].id'"},
+		guide:    coordinatingHelp,
+	},
+	"reply": {
+		summary: "Print an available reply without waiting.",
+		usage:   []string{"reply REQUEST_ID"},
+		description: `Print the reply of a finished request. A canceled or interrupted request's
+partial reply is marked incomplete and the command exits with status 1.
+If the request is still running, the command reports that and exits immediately.
+Reading a finished request counts as delivery, like status and wait.`,
+		examples: []string{"reply REQUEST_ID", "reply REQUEST_ID > reply.txt"},
 		guide:    coordinatingHelp,
 	},
 	"status": {
@@ -442,10 +459,15 @@ then be picked up with wait --any.`,
 	},
 	"close": {
 		summary: "Archive an idle worker owned by this conversation.",
-		usage:   []string{"close WORKER_ID"},
-		description: `Archive an idle shared-service worker you own. Its history and worktree
-remain available for inspection and cleanup.`,
-		examples: []string{"close WORKER_ID", "wait REQUEST_ID && better-orchestrator close WORKER_ID"},
+		usage:   []string{"close WORKER_ID [--wait]"},
+		description: `Archive an idle shared-service worker you own and print its worker ID,
+name and where it went (the archive, TUI Ctrl+Y). Its history and worktree
+remain available for inspection and cleanup. A worker that is still
+canceling is refused; --wait waits up to 30 seconds for it to become ready
+and then closes it.`,
+		options: `Options
+  --wait         Wait up to 30 seconds for a canceling worker.`,
+		examples: []string{"close WORKER_ID", "cancel WORKER_ID && better-orchestrator close WORKER_ID --wait"},
 		guide:    coordinatingHelp,
 	},
 	"cancel": {

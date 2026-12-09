@@ -226,6 +226,10 @@ func TestHelpCanFollowOptionsAndPositionalArguments(t *testing.T) {
 		{"changes", "REQUEST_ID", "--patch", "--help"},
 		{"wait", "REQUEST_ID", "--reply", "--help"},
 		{"wait", "--any", "--help"},
+		{"reply", "REQUEST_ID", "--help"},
+		{"submit", "WORKER_ID", "--no-review", "--help"},
+		{"ps", "--mine", "--run", "Release audit", "--help"},
+		{"close", "WORKER_ID", "--wait", "--help"},
 	} {
 		if got, want := callHelp(t, args...), callHelp(t, "help", args[0]); got != want {
 			t.Errorf("%v returned different output from help %s", args, args[0])

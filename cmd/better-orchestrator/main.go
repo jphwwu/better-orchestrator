@@ -101,6 +101,8 @@ func run(ctx context.Context, args []string) error {
 		return runMCP(ctx, args)
 	case "wait":
 		return runWait(ctx, args)
+	case "reply":
+		return runReply(ctx, args)
 	case "answer":
 		return runAnswer(ctx, args)
 	case "status":
@@ -134,13 +136,9 @@ func run(ctx context.Context, args []string) error {
 	case "profile":
 		return runProfile(ctx, client, args)
 	case "submit":
-		var input core.SubmitInput
-		flags := submitFlags(&input)
-		if err := flags.Parse(args); err != nil {
+		input, err := parseSubmitArgs(args)
+		if err != nil {
 			return err
-		}
-		if flags.NArg() != 0 || input.WorkerID == "" || input.Task == "" {
-			return commandUsageError(command)
 		}
 
 		return printJSON(client.Submit(ctx, input))
@@ -171,10 +169,12 @@ func run(ctx context.Context, args []string) error {
 		}
 		return printJSON(client.ClaimWorker(ctx, args[0]))
 	case "close":
-		if len(args) != 1 || args[0] == "" {
-			return commandUsageError(command)
+		workerID, wait, err := parseCloseArgs(args)
+		if err != nil {
+			return err
 		}
-		return printJSON(struct{}{}, client.CloseWorker(ctx, args[0]))
+
+		return printJSON(closeOwnedWorker(ctx, client.CloseOwnedWorker, workerID, wait, closeWaitLimit, 200*time.Millisecond))
 	case "cancel":
 		if len(args) != 1 {
 			return commandUsageError(command)
@@ -239,6 +239,25 @@ func statusFlags() (*flag.FlagSet, *bool) {
 	return flags, includeToolGroups
 }
 
+func runReply(ctx context.Context, args []string) error {
+	requestID, rest := splitRequestArgs(args)
+	if requestID == "" || len(rest) != 0 {
+		return commandUsageError("reply")
+	}
+
+	client, err := sharedClient(ctx)
+	if err != nil {
+		return err
+	}
+
+	request, err := client.Status(ctx, requestID, false)
+	if err != nil {
+		return err
+	}
+
+	return printReply(os.Stdout, replyFromStatus(request))
+}
+
 func runWait(ctx context.Context, args []string) error {
 	requestID, options, err := parseWaitArgs(args)
 	if err != nil {
@@ -296,11 +315,15 @@ func runWait(ctx context.Context, args []string) error {
 		if !core.RequestFinished(request.Status) {
 			return fmt.Errorf("%w after %d seconds: request %s is still running; wait again later", local.ErrWaitTimeout, options.timeoutSeconds, requestID)
 		}
-		result = local.WaitReplyResult{Status: request.Status, Reply: request.Reply, Error: request.Error,
-			Incomplete: request.Incomplete, CanceledBy: request.CanceledBy}
+		result = replyFromStatus(request)
 	}
 
 	return printReply(os.Stdout, result)
+}
+
+func replyFromStatus(request core.CoordinatorRequest) local.WaitReplyResult {
+	return local.WaitReplyResult{Status: request.Status, Reply: request.Reply, Error: request.Error,
+		Incomplete: request.Incomplete, CanceledBy: request.CanceledBy}
 }
 
 // incompleteReplyMarker ends the partial reply of a canceled or interrupted
@@ -311,6 +334,10 @@ const incompleteReplyMarker = "\n\n[Incomplete reply: the request stopped before
 // interrupted request's partial reply is printed too, marked incomplete, and
 // its status, cancel source and diagnostic go to stderr through the error.
 func printReply(stdout io.Writer, result local.WaitReplyResult) error {
+	if !core.RequestFinished(result.Status) {
+		return fmt.Errorf("request is still running (%s); try again later", result.Status)
+	}
+
 	message, _, _ := strings.Cut(result.Error, "\n")
 	if result.Status == "completed" && result.Reply != "" {
 		_, err := io.WriteString(stdout, result.Reply)
@@ -471,10 +498,72 @@ func mcpFlags() (*flag.FlagSet, *bool, *string, *string) {
 	return flags, shared, sessionID, label
 }
 
+// closeWaitLimit bounds how long close --wait waits for a canceling worker.
+const closeWaitLimit = 30 * time.Second
+
+func closeFlags(wait *bool) *flag.FlagSet {
+	flags := flag.NewFlagSet("close", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.BoolVar(wait, "wait", false, "wait up to 30 seconds for a canceling worker to become ready")
+	return flags
+}
+
+func parseCloseArgs(args []string) (string, bool, error) {
+	workerID, rest := splitRequestArgs(args)
+	var wait bool
+	flags := closeFlags(&wait)
+	if err := flags.Parse(rest); err != nil || flags.NArg() != 0 || workerID == "" {
+		return "", false, commandUsageError("close")
+	}
+
+	return workerID, wait, nil
+}
+
+// closeOwnedWorker closes the worker. With wait, a worker that is still
+// canceling is retried every interval until it is ready or the limit passes.
+func closeOwnedWorker(ctx context.Context, closeWorker func(context.Context, string) (core.CloseResult, error),
+	workerID string, wait bool, limit, interval time.Duration) (core.CloseResult, error) {
+	deadline := time.Now().Add(limit)
+	for {
+		result, err := closeWorker(ctx, workerID)
+		if err == nil || !wait || !core.IsWorkerCanceling(err) {
+			return result, err
+		}
+		if !time.Now().Before(deadline) {
+			return result, fmt.Errorf("worker %s is still canceling after %d seconds; try again later", workerID, int(limit.Seconds()))
+		}
+
+		select {
+		case <-ctx.Done():
+			return result, ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+func parseSubmitArgs(args []string) (core.SubmitInput, error) {
+	workerID, args := splitRequestArgs(args)
+	var input core.SubmitInput
+	flags := submitFlags(&input)
+	if err := flags.Parse(args); err != nil {
+		return core.SubmitInput{}, err
+	}
+
+	if flags.NArg() != 0 || input.Task == "" || (workerID == "") == (input.WorkerID == "") {
+		return core.SubmitInput{}, commandUsageError("submit")
+	}
+	if workerID != "" {
+		input.WorkerID = workerID
+	}
+
+	return input, nil
+}
+
 func submitFlags(input *core.SubmitInput) *flag.FlagSet {
 	flags := flag.NewFlagSet("submit", flag.ContinueOnError)
 	reviewerFlags(flags, &input.Reviewer)
 	flags.StringVar(&input.Profile, "profile", "", "user-local worker profile for this request")
+	flags.BoolVar(&input.NoReview, "no-review", false, "send without the profile's review")
 	flags.StringVar(&input.WorkerID, "worker", "", "worker ID")
 	flags.StringVar(&input.Task, "task", "", "task or follow-up for the worker")
 	flags.Func("model", "Codex model to apply when this request starts; other runtimes accept only the worker's own model", func(value string) error {

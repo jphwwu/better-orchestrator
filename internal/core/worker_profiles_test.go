@@ -389,8 +389,23 @@ func TestWorkerProfileReviewsApplyToOneFollowUpOrStandaloneReview(t *testing.T) 
 		t.Fatalf("plain follow-up review = %+v", result.Review)
 	}
 
+	withoutReview := SubmitInput{WorkerID: initial.WorkerID, Task: "Check without review",
+		Profile: profile.Name, SubmissionID: "skip-profile-review", WorkerOwner: owner}
+	if err := json.Unmarshal([]byte(`{"no_review":true}`), &withoutReview); err != nil {
+		t.Fatal(err)
+	}
+	skipped, err := service.Submit(withoutReview, Coordinator)
+	if err != nil || skipped.Reviewer != nil || skipped.Correction != nil {
+		t.Fatalf("follow-up with review disabled = %+v, %v", skipped, err)
+	}
+	fixture.turn(fixture.writer)
+	fixture.writer.reply <- "Checked without review"
+	if result := fixture.wait(skipped.RequestID); result.Reviewer.requested() || result.Review != nil {
+		t.Fatalf("unreviewed follow-up got a review: %+v", result.Review)
+	}
+
 	standalone, err := service.StartIndependentReview(t.Context(), ReviewRequestInput{
-		Profile: profile.Name, RequestID: plain.RequestID, WorkerOwner: owner, Reviewer: ReviewerOptions{CorrectionRounds: 3},
+		Profile: profile.Name, RequestID: skipped.RequestID, WorkerOwner: owner, Reviewer: ReviewerOptions{CorrectionRounds: 3},
 	})
 	if err != nil || standalone.Reviewer == nil || standalone.Correction == nil || standalone.Correction.Limit != 3 {
 		t.Fatalf("standalone review = %+v, %v", standalone, err)

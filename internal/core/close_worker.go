@@ -27,62 +27,127 @@ type closer struct {
 	idleOnly bool
 }
 
+const stillCancelingReason = "worker is still canceling its work; use close --wait to wait for it"
+
+// ErrWorkerCanceling marks a close that was refused only because the worker is
+// still canceling its work. It is returned together with ErrWorkerCloseRefused.
+var ErrWorkerCanceling = errors.New("worker is still canceling its work")
+
+// cancelingRefusal is a close refusal whose reason keeps its own wording and
+// still matches ErrWorkerCanceling.
+type cancelingRefusal string
+
+func (r cancelingRefusal) Error() string      { return string(r) }
+func (cancelingRefusal) Is(target error) bool { return target == ErrWorkerCanceling }
+
+// CancelingRefusal is the refusal to close a worker that is still canceling,
+// with the reason as a service worded it.
+func CancelingRefusal(reason string) error {
+	return fmt.Errorf("%w: %w", ErrWorkerCloseRefused, cancelingRefusal(reason))
+}
+
+// IsWorkerCanceling reports that a close was refused only because the worker is
+// still canceling its work.
+func IsWorkerCanceling(err error) bool { return errors.Is(err, ErrWorkerCanceling) }
+
+// archiveHint tells where a closed worker went.
+const archiveHint = "in the archive (TUI Ctrl+Y)"
+
+// CloseResult is what a close answers: the worker and where it went.
+type CloseResult struct {
+	WorkerID string `json:"worker_id"`
+	Name     string `json:"name"`
+	Message  string `json:"message"`
+}
+
+func closeResult(run *workerRun) CloseResult {
+	name := run.worker.DisplayName()
+	id := run.worker.ID
+
+	return CloseResult{WorkerID: id, Name: name, Message: fmt.Sprintf("Closed %s (%s), now %s", name, id, archiveHint)}
+}
+
 // CloseWorker closes a worker at the user's request, including any unfinished work.
 func (s *Service) CloseWorker(ctx context.Context, workerID string) error {
-	return s.closeWorker(ctx, workerID, closer{actor: User})
+	_, err := s.CloseWorkerResult(ctx, workerID, false)
+	return err
+}
+
+// CloseWorkerResult closes a worker at the user's request and describes it.
+// With idleOnly the worker must have no work, as for CloseIdleWorker.
+func (s *Service) CloseWorkerResult(ctx context.Context, workerID string, idleOnly bool) (CloseResult, error) {
+	return s.closeWorker(ctx, workerID, closer{actor: User, idleOnly: idleOnly})
 }
 
 // CloseIdleWorker closes a worker at the user's request only while it has no
 // active or queued work, no pending approval and no pending question.
 func (s *Service) CloseIdleWorker(ctx context.Context, workerID string) error {
-	return s.closeWorker(ctx, workerID, closer{actor: User, idleOnly: true})
+	_, err := s.CloseWorkerResult(ctx, workerID, true)
+	return err
 }
 
 // CloseOwnedWorker archives an idle worker for the conversation that owns it.
 func (s *Service) CloseOwnedWorker(ctx context.Context, workerID, ownerID string) error {
+	_, err := s.CloseOwnedWorkerResult(ctx, workerID, ownerID)
+	return err
+}
+
+// CloseOwnedWorkerResult is CloseOwnedWorker that also describes the worker.
+func (s *Service) CloseOwnedWorkerResult(ctx context.Context, workerID, ownerID string) (CloseResult, error) {
 	return s.closeWorker(ctx, workerID, closer{actor: Coordinator, ownerID: ownerID})
 }
 
 // CloseSessionWorker archives an idle worker for the coordinating agent of a
 // private session.
 func (s *Service) CloseSessionWorker(ctx context.Context, workerID string) error {
+	_, err := s.CloseSessionWorkerResult(ctx, workerID)
+	return err
+}
+
+// CloseSessionWorkerResult is CloseSessionWorker that also describes the worker.
+func (s *Service) CloseSessionWorkerResult(ctx context.Context, workerID string) (CloseResult, error) {
 	return s.closeWorker(ctx, workerID, closer{actor: Coordinator, ownsService: true})
 }
 
-func (s *Service) closeWorker(ctx context.Context, workerID string, by closer) error {
-	stopped, err := s.beginWorkerClose(workerID, by)
+func (s *Service) closeWorker(ctx context.Context, workerID string, by closer) (CloseResult, error) {
+	stopped, result, err := s.beginWorkerClose(workerID, by)
 	if stopped == nil {
-		return err
+		return result, err
 	}
 
 	select {
 	case <-stopped:
-		return err
+		return result, err
 	case <-ctx.Done():
-		return errors.Join(err, ctx.Err())
+		return result, errors.Join(err, ctx.Err())
 	}
 }
 
-func (s *Service) beginWorkerClose(workerID string, by closer) (<-chan struct{}, error) {
+func (s *Service) beginWorkerClose(workerID string, by closer) (<-chan struct{}, CloseResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	run, err := s.workerLocked(workerID)
 	if err != nil {
-		return nil, err
+		return nil, CloseResult{}, err
 	}
 	// The checks share the lock with the close, so no request can arrive between them.
 	if reason := s.closeRefusalLocked(run, by); reason != "" {
-		return nil, fmt.Errorf("%w: %s", ErrWorkerCloseRefused, reason)
+		if reason == stillCancelingReason {
+			return nil, CloseResult{}, CancelingRefusal(reason)
+		}
+		return nil, CloseResult{}, fmt.Errorf("%w: %s", ErrWorkerCloseRefused, reason)
 	}
+	result := closeResult(run)
 	if run.worker.Closed {
-		return run.stopped, nil
+		return run.stopped, result, nil
 	}
 	if err := s.context.Err(); err != nil {
-		return nil, err
+		return nil, CloseResult{}, err
 	}
 
-	return s.closeWorkerLocked(run, by)
+	stopped, err := s.closeWorkerLocked(run, by)
+	return stopped, result, err
 }
 
 func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{}, error) {
@@ -165,7 +230,7 @@ func (s *Service) busyReasonLocked(run *workerRun) string {
 	case len(run.queue) != 0:
 		return "worker has a queued request" + useCancel
 	case run.worker.Status == canceling:
-		return "worker is still canceling its work; close it once it is ready"
+		return stillCancelingReason
 	case run.worker.Status != ready:
 		return "worker is " + run.worker.Status + useCancel
 	case run.active != nil || run.worker.StartupPending:
