@@ -49,6 +49,8 @@ type historyRecord struct {
 type recordedWorkerOwner struct {
 	OwnerID    string `json:"worker_owner,omitempty"`
 	OwnerLabel string `json:"worker_owner_label,omitempty"`
+	// Records from before explicit labels leave it false: their labels are directory names.
+	OwnerLabelSet bool `json:"worker_owner_label_set,omitempty"`
 }
 
 // replayLocked and acceptance share the same critical section.

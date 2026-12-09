@@ -22,6 +22,9 @@ type WorkerIdentity struct {
 type WorkerOwner struct {
 	OwnerID    string `json:"owner_id,omitempty"`
 	OwnerLabel string `json:"owner_label,omitempty"`
+	// OwnerLabelSet marks a label that was chosen explicitly. A label that
+	// only names the caller's directory never replaces such a label.
+	OwnerLabelSet bool `json:"owner_label_set,omitempty"`
 }
 
 type RenameInput struct {
@@ -96,13 +99,21 @@ func NormalizeOwnerLabel(id, label string) string {
 		return ""
 	}
 
-	if label = workerLabel(label); label != "" {
+	if label = ownerLabel(label); label != "" {
 		return label
 	}
 
 	const fallbackLength = 8
 	runes := []rune(workerLabel(id))
 	return string(runes[:min(len(runes), fallbackLength)])
+}
+
+// maxOwnerLabelLength limits a conversation label in runes.
+const maxOwnerLabelLength = 60
+
+func ownerLabel(value string) string {
+	label := []rune(workerLabel(value))
+	return strings.TrimSpace(string(label[:min(maxOwnerLabelLength, len(label))]))
 }
 
 func workerName(value string) string {

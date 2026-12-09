@@ -35,7 +35,12 @@ func (s *Service) ClaimWorker(id string, owner WorkerOwner) (WorkerIdentity, err
 		return WorkerIdentity{}, errors.New("worker still has unfinished work")
 	}
 
-	w.WorkerOwner = owner.normalized()
+	adopted, err := s.adoptOwnerLocked(owner, "")
+	if err != nil {
+		return WorkerIdentity{}, err
+	}
+
+	w.WorkerOwner = adopted
 	if err := s.persist(w, latest.request); err != nil {
 		return WorkerIdentity{}, err
 	}

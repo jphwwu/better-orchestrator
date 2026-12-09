@@ -92,7 +92,7 @@ To associate a known older worker with your current conversation, run `better-or
 
 Press **Ctrl+G** on a worker or a focused section header, or click a header, to fold or unfold that section. When the selected conversation or worktree view contains refuted findings, **Ctrl+G** folds or unfolds the findings. Click the section header to fold the worker list in that case. The counts and attention markers stay visible while the workers are folded. Use ↑/↓ to move between visible workers and folded headers. Folding lasts for the current TUI process. Claude subagents appear in their own section below the workers.
 
-Select a worker and press F7 (or pick Rename the worker in the key help) to edit its display name. Tab switches to the run label. Clear that field to remove the worker from its run. Press Enter or click Save to keep the change. An empty name restores the repository directory name.
+Select a worker and press F7 (or pick Rename the worker in the key help) to edit its display name. Tab switches to the run label. Clear that field to remove the worker from its run. Press Enter or click Save to keep the change. An empty name restores the repository directory name. With the focus on a section header of the conversation view, F7 renames the conversation instead (one field, the label); the coordinating agent sets it with `start --conversation-label` or the MCP argument conversation_label.
 
 Press **F1** (or pick **Close the worker or section** in the key help). Confirm the selected worker with **Enter close worker**, or use **Esc back**. Confirming stops the worker, cancels its active and queued requests, and removes it from the worker list. Any assigned worktree stays on disk.
 

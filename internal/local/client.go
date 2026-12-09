@@ -121,6 +121,18 @@ func (c *Client) RenameWorker(ctx context.Context, input core.RenameInput) (core
 	return call[core.WorkerIdentity](ctx, c, http.MethodPost, "/workers/rename", bytes.NewReader(body))
 }
 
+// RenameConversation sets the label of the conversation ownerID. Only the
+// TUI's client may; the coordinator socket has no such route.
+func (c *Client) RenameConversation(ctx context.Context, ownerID, label string) (string, error) {
+	body, err := json.Marshal(ConversationRename{OwnerID: ownerID, Label: label})
+	if err != nil {
+		return "", err
+	}
+
+	result, err := call[ConversationRename](ctx, c, http.MethodPost, "/conversations/rename", bytes.NewReader(body))
+	return result.Label, err
+}
+
 // List lists the workers of the calling conversation, or of every
 // conversation with all. A caller without a conversation sees every worker.
 func (c *Client) List(ctx context.Context, all bool) (core.WorkerList, error) {

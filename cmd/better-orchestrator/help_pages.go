@@ -72,6 +72,11 @@ request IDs for follow-ups and results.`,
                      or no label.
   --run LABEL        Optional label shared by workers on the same run.
                      By default, the run label is empty.
+  --conversation-label TEXT
+                     Label of your conversation in the TUI, shared by all its
+                     workers, old and new, until you set it again. Name the
+                     topic of the work, not the directory. By default the
+                     label is the directory name.
   --role ROLE        read-only or writing. Defaults to the profile's role
                      or read-only.
   --base REF         Git ref (branch, tag or SHA) a writing worker's worktree
