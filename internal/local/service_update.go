@@ -239,13 +239,17 @@ func waitForIdleService(ctx context.Context, client *Client, servicePID func(con
 		}
 		var busy []string
 		for _, worker := range workers.Workers {
-			switch worker.Status {
-			case "ready", "failed", "closed":
+			name := worker.Name
+			if name == "" {
+				name = worker.ID
+			}
+			switch {
+			case worker.InCorrectionLoop:
+				// A restart would end the loop as interrupted, also during
+				// a correction hold while the worker itself is ready.
+				busy = append(busy, fmt.Sprintf("  %s: %s, in an active correction loop", name, worker.Status))
+			case worker.Status == "ready", worker.Status == "failed", worker.Status == "closed":
 			default:
-				name := worker.Name
-				if name == "" {
-					name = worker.ID
-				}
 				busy = append(busy, fmt.Sprintf("  %s: %s", name, worker.Status))
 			}
 		}

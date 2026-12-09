@@ -79,3 +79,19 @@ func testUpdatePollsAllWorkersUntilIdle(t *testing.T) {
 		t.Fatal("update did not resume after the worker became idle")
 	}
 }
+
+func TestUpdateCountsWorkerInCorrectionLoopAsBusy(t *testing.T) {
+	client := &Client{actor: coordinator, http: &http.Client{Transport: profileTestTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(core.WorkerList{Workers: []core.Worker{
+			{ID: "held-writer", Status: "ready", InCorrectionLoop: true},
+			{ID: "idle-worker", Status: "ready"},
+		}})
+	})}}}
+	servicePID := func(context.Context) (int, error) { return 123, nil }
+
+	_, err := waitForIdleService(t.Context(), client, servicePID, false, time.Now().Add(time.Minute))
+	if !errors.Is(err, ErrUpdateBusy) || !strings.Contains(err.Error(), "held-writer: ready, in an active correction loop") ||
+		strings.Contains(err.Error(), "idle-worker") {
+		t.Fatalf("update refusal = %v, want the writer in a correction loop", err)
+	}
+}

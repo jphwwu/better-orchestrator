@@ -282,11 +282,18 @@ func (s *Service) busyReasonLocked(run *workerRun) string {
 		return "worker has an active request" + useCancel
 	}
 
-	// The next round of a correction loop would send the worker a request.
-	if latest := s.requests[run.worker.LatestRequestID]; latest != nil && s.activeCorrectionLocked(latest.request) != nil {
+	if s.inCorrectionLoopLocked(run) {
 		return "worker belongs to an active correction loop" + useCancel
 	}
 	return ""
+}
+
+// inCorrectionLoopLocked reports whether the worker's latest request belongs
+// to an active correction loop, whose next round would send the worker a
+// request, also while the worker itself is ready, as in a correction hold.
+func (s *Service) inCorrectionLoopLocked(run *workerRun) bool {
+	latest := s.requests[run.worker.LatestRequestID]
+	return latest != nil && s.activeCorrectionLocked(latest.request) != nil
 }
 
 func (run *workerRun) hasStopped() bool {

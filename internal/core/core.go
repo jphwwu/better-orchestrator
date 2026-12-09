@@ -225,11 +225,16 @@ type Worker struct {
 	Stalled *Stall `json:"stalled,omitempty"`
 	// StallAfterSeconds is the worker's own stall limit (stall_after_seconds);
 	// without it the service's applies, and 0 turns stalls off.
-	StallAfterSeconds *int      `json:"stall_after_seconds,omitempty"`
-	LatestRequestID   string    `json:"latest_request_id"`
-	RequestIDs        []string  `json:"request_ids,omitempty"`
-	Worktree          *Worktree `json:"worktree,omitempty"`
-	WorktreeRemoved   bool      `json:"worktree_removed,omitempty"`
+	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
+	// InCorrectionLoop is set only on the copies returned by List, ListWorkers
+	// and Snapshot, while the worker belongs to an active correction loop that
+	// will send it another request, also during a correction hold when the
+	// worker itself is ready.
+	InCorrectionLoop bool      `json:"in_correction_loop,omitempty"`
+	LatestRequestID  string    `json:"latest_request_id"`
+	RequestIDs       []string  `json:"request_ids,omitempty"`
+	Worktree         *Worktree `json:"worktree,omitempty"`
+	WorktreeRemoved  bool      `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
 	DiffBase *DiffBase `json:"diff_base,omitempty"`
@@ -995,6 +1000,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 		if run.active != nil {
 			worker.Stalled = s.stallLocked(run, run.active)
 		}
+		worker.InCorrectionLoop = !worker.Closed && s.inCorrectionLoopLocked(run)
 		if worker.Closed {
 			worker.Status = "closing"
 			worker.LatestActivity = "Closing worker"
