@@ -59,11 +59,44 @@ func (s *Service) newReviewWorker(writer Worker, writerRequestID string, options
 	}
 }
 
-func originalReviewTask(parent Request, root *requestRun) string {
-	if root != nil {
-		return root.request.Task
+func (s *Service) reviewTaskLocked(writer Worker, parent Request) string {
+	const later = "\n\nLater instruction (overrides earlier instructions):\n"
+	var task strings.Builder
+	for _, id := range writer.RequestIDs {
+		run := s.requests[id]
+		if run == nil {
+			continue
+		}
+
+		request := run.request
+		if id != parent.RequestID && request.StartedAt.IsZero() && !request.finished() {
+			continue
+		}
+
+		if request.CorrectionRootID == "" {
+			if task.Len() > 0 {
+				task.WriteString(later)
+			}
+			task.WriteString(request.Task)
+		}
+
+		questions := slices.Clone(request.Questions)
+		slices.SortStableFunc(questions, func(a, b Question) int { return a.AnsweredAt.Compare(b.AnsweredAt) })
+		for _, question := range questions {
+			if question.State != "answered" || question.hasSecretPrompt() {
+				continue
+			}
+			task.WriteString(later)
+			for _, prompt := range question.Prompts {
+				fmt.Fprintf(&task, "Question: %s\nAnswer from %s: %s\n", cmp.Or(prompt.Question, prompt.Header, prompt.ID), question.Answerer(), strings.Join(question.Answers[prompt.ID], ", "))
+			}
+		}
 	}
-	return parent.Task
+
+	if task.Len() == 0 {
+		return parent.Task
+	}
+	return task.String()
 }
 
 func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, options ReviewerSpec, panel *Review, root *requestRun) *workerRun {
@@ -79,7 +112,7 @@ func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, optio
 		"%s Reply with only the JSON object, without Markdown or any other text. "+
 		"The object has verdict (clean, findings, or incomplete) and findings "+
 		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason.\n\nReviewer focus: %s. %s You may report any actionable finding.\n\nOriginal task:\n%s",
-		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), originalReviewTask(parent.request, root))
+		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), s.reviewTaskLocked(writer, parent.request))
 	r := s.newRequest(run.worker, reviewReadPathsPrompt(run.worker.ReadPaths)+task, Coordinator, submission{}, ReviewerOptions{})
 	member := ReviewerResult{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort, Focus: options.Focus, RequestID: r.request.RequestID, WorkerID: run.worker.ID, Status: reviewPending}
 	review := *panel

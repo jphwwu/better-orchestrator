@@ -12,6 +12,38 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
+func TestReviewFollowsWriterInstructionsInOrder(t *testing.T) {
+	owner := WorkerOwner{OwnerID: "owner", OwnerLabel: "Layout"}
+	s, run, first := questionService(t, owner)
+	first.request.Task = "Build a tab."
+	first.request.StartedAt = time.Now()
+	respond := func(worker.QuestionAnswers) error { return nil }
+	s.questionObserver(run, first).Pending("first", []worker.QuestionPrompt{{ID: "choice", Question: "Which title?"}}, respond, nil)
+	if err := s.AnswerQuestion(first.request.Questions[0].ID, worker.QuestionAnswers{"choice": {"Reports"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	next := s.newRequest(run.worker, "Use a folded section.", Coordinator, submission{}, ReviewerOptions{})
+	defer next.cancel()
+	run.worker.RequestIDs = append(run.worker.RequestIDs, next.request.RequestID)
+	s.requests[next.request.RequestID] = next
+	s.questionObserver(run, next).Pending("second", []worker.QuestionPrompt{{ID: "open", Question: "Expanded initially?"}}, respond, nil)
+	if err := s.AnswerOwnedQuestion(AnswerQuestionInput{RequestID: next.request.RequestID, Answers: worker.QuestionAnswers{"open": {"Collapsed"}}}, owner); err != nil {
+		t.Fatal(err)
+	}
+
+	panel := s.preparePanelLocked(run.worker, next, ReviewerOptions{Runtime: RuntimeCodex}, &reviewSnapshot{})
+	defer panel[0].active.cancel()
+	task := panel[0].active.request.Task
+	for _, want := range []string{"Build a tab.", "overrides", "Which title?", "Reports", "overrides", "Use a folded section.", "overrides", "Expanded initially?", "Collapsed"} {
+		before, after, ok := strings.Cut(task, want)
+		if !ok {
+			t.Fatalf("missing %q in remaining reviewer task %q", want, before)
+		}
+		task = after
+	}
+}
+
 func TestPanelReviewsTheSameRevisionInPrivateSnapshots(t *testing.T) {
 	tests, correctness := reviewRuntime(), reviewRuntime()
 	f := startPanel(t, tests, correctness, 0, 15*time.Minute)

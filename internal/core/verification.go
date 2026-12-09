@@ -31,7 +31,7 @@ func (s *Service) startVerificationLocked(writer Worker, parent *requestRun, roo
 	snapshot := parent.verificationSnapshot
 	parent.verificationSnapshot = nil
 	v := panel.Verification
-	task, err := panel.verificationTask(originalReviewTask(parent.request, root))
+	task, err := panel.verificationTask(s.reviewTaskLocked(writer, parent.request))
 	if err != nil {
 		return err
 	}
