@@ -37,7 +37,7 @@ type Coordinator interface {
 	StartIndependentReview(context.Context, core.ReviewRequestInput) (core.Receipt, error)
 	Wait(context.Context, string, bool) (core.CoordinatorRequest, error)
 	CloseWorker(context.Context, string) error
-	Cancel(context.Context, string) (core.CancelResult, error)
+	Cancel(context.Context, string, core.CancelOptions) (core.CancelResult, error)
 	AnswerCoordinatorQuestion(context.Context, core.AnswerQuestionInput) error
 	RenameWorker(context.Context, core.RenameInput) (core.WorkerIdentity, error)
 }
@@ -178,11 +178,12 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			return nil, struct{}{}, coordinator.CloseWorker(ctx, input.WorkerID)
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "cancel_worker", Description: "Cancel a worker's current and queued requests and stop its active correction loop. A worker that another conversation owns is refused. Its conversation, partial reply and partial changes remain available for follow-up."},
+	mcp.AddTool(server, &mcp.Tool{Name: "cancel_worker", Description: "Cancel a worker's current and queued requests and stop its active correction loop. A worker that another conversation owns is refused. Its conversation and partial reply remain available for follow-up. Once the runtime has stopped, a writer's remaining changes (tracked and untracked, not ignored files) become one commit \"WIP: <worker name> (canceled)\" on its branch; the answer's wip_commit names it, and git reset --soft HEAD~1 in the worktree drops the commit and keeps the changes. A writer started with commit never, and a writer with a merge in progress, gets no WIP commit (wip_message says why). Pass no_wip to leave the changes uncommitted."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
 			WorkerID string `json:"worker_id" jsonschema:"ID of the worker whose work should stop"`
+			core.CancelOptions
 		}) (*mcp.CallToolResult, core.CancelResult, error) {
-			result, err := coordinator.Cancel(ctx, input.WorkerID)
+			result, err := coordinator.Cancel(ctx, input.WorkerID, input.CancelOptions)
 			return nil, result, err
 		})
 
@@ -239,8 +240,8 @@ func (p InProcess) CloseWorker(ctx context.Context, workerID string) error {
 }
 
 // Cancel needs no owner, as CloseWorker.
-func (p InProcess) Cancel(_ context.Context, workerID string) (core.CancelResult, error) {
-	return p.Service.CancelSessionWorker(workerID)
+func (p InProcess) Cancel(_ context.Context, workerID string, options core.CancelOptions) (core.CancelResult, error) {
+	return p.Service.CancelSessionWorker(workerID, options)
 }
 
 func (p InProcess) InspectRequestChanges(ctx context.Context, requestID string, patch bool) (core.RequestChanges, error) {

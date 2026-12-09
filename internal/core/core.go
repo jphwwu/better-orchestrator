@@ -118,6 +118,13 @@ type Request struct {
 	// service accepts the cancel.
 	CanceledBy *CancelSource `json:"canceled_by,omitempty"`
 
+	// WIPCommit is the commit that saved a canceled writer's partial changes.
+	// WIPMessage says why the changes were not committed, when they were not.
+	// Both are empty for a request that was not canceled, whose writer was
+	// not to commit, or whose worktree had no changes.
+	WIPCommit  string `json:"wip_commit,omitempty"`
+	WIPMessage string `json:"wip_message,omitempty"`
+
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
 	Reviewer         ReviewerOptions `json:"reviewer,omitzero"`
 	Review           *Review         `json:"review,omitempty"`
@@ -280,6 +287,11 @@ type requestRun struct {
 	done          chan struct{}
 	cancelContext context.Context
 	cancel        context.CancelFunc
+	// wip is set when the cancel asked for the request's partial changes to
+	// be committed; wipDone, once that was tried. wipBlocked is why it must
+	// not be tried: a process of the worker may still change the worktree.
+	wip, wipDone  bool
+	wipBlocked    string
 	progressTimer *time.Timer
 	// grants are the command classes the user allowed for this worker during
 	// this request (Allow for this worker); they end with the request.
@@ -1234,6 +1246,10 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 	case request.isCanceled():
 		request.request.Status = canceled
 		request.recordServiceCancel()
+		if request.wip && !request.wipDone {
+			request.request.WIPMessage = "no WIP commit was made: the request ended before its runtime stopped; " +
+				"any changes stay uncommitted in the worktree"
+		}
 		for i := range request.request.ToolGroups {
 			group := &request.request.ToolGroups[i]
 			if group.Status == toolRunning {

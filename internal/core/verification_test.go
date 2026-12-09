@@ -221,7 +221,7 @@ func TestCancelingVerifierSendsAllFindingsToWriter(t *testing.T) {
 	f.reviewer.reply <- mixedFindings
 	v := f.wait(f.original.Review.ReviewerRequestID).Review.Verification
 	f.turn(f.reviewer)
-	if _, err := f.Cancel(v.WorkerID); err != nil {
+	if _, err := f.Cancel(v.WorkerID, CancelOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	result := f.wait(v.RequestID)

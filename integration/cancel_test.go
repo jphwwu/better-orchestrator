@@ -29,6 +29,8 @@ func TestCancelSelectedWorkerAndInspectPartialWorkFromTUI(t *testing.T) {
 	releaseOther := make(chan struct{})
 	h := newHarness(t, cancelModel(releaseOther))
 	commitInitialFile(h)
+	gitInCheckout(h, h.repo, "config", "user.name", "Fixture")
+	gitInCheckout(h, h.repo, "config", "user.email", "fixture@example.invalid")
 
 	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--role", "writing", "--task", cancelTask)
 	second := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", independentTask)
@@ -65,6 +67,7 @@ func TestCancelSelectedWorkerAndInspectPartialWorkFromTUI(t *testing.T) {
 	defer stop()
 	terminal.expectAfter(ctx, t, canceled, "User · canceled")
 	terminal.expectAfter(ctx, t, canceled, "Coordinating agent · canceled")
+	terminal.expectAfter(h.context, t, canceled, "WIP commit")
 	active := cliJSON[testRequest](h, "wait", first.RequestID)
 	queuedResult := mcpJSON[testRequest](h, session, "wait_for_reply", map[string]any{"request_id": queued.RequestID})
 	if active.Status != "canceled" || queuedResult.Status != "canceled" || queuedResult.Reply != "" {
@@ -89,6 +92,55 @@ func TestCancelSelectedWorkerAndInspectPartialWorkFromTUI(t *testing.T) {
 type cancelReceipt struct {
 	WorkerID string   `json:"worker_id"`
 	Requests []string `json:"canceled_request_ids"`
+	WIP      string   `json:"wip_commit"`
+}
+
+func TestCancelWriterWIPAcrossCLIAndMCP(t *testing.T) {
+	h := newSessionFixture(t)
+	base := commitInitialFile(h)
+	gitInCheckout(h, h.repo, "config", "user.name", "Fixture")
+	gitInCheckout(h, h.repo, "config", "user.email", "fixture@example.invalid")
+	session := connectMCP(h)
+
+	for _, option := range []string{"CLI default", "CLI --no-wip", "MCP no_wip", "--commit never"} {
+		t.Run(option, func(t *testing.T) {
+			args := []string{"start", "--repo", h.repo, "--role", "writing", "--task", missingAckTask}
+			if option == "--commit never" {
+				args = append(args, "--commit", "never")
+			}
+			first := cliJSON[testReceipt](h, args...)
+			tree := waitForWritingCheckout(h, first.WorkerID)
+			pollUntil(t, func() bool {
+				return cliJSON[testRequest](h, "status", first.RequestID).Reply == partialReply
+			})
+			if err := os.WriteFile(filepath.Join(tree.Path, "wip.txt"), []byte("partial"), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			var result cancelReceipt
+			switch option {
+			case "CLI --no-wip":
+				result = cliJSON[cancelReceipt](h, "cancel", first.WorkerID, "--no-wip")
+			case "MCP no_wip":
+				result = mcpJSON[cancelReceipt](h, session, "cancel_worker", map[string]any{"worker_id": first.WorkerID, "no_wip": true})
+			default:
+				result = cliJSON[cancelReceipt](h, "cancel", first.WorkerID)
+			}
+			type wipStatus struct {
+				testRequest
+				WIP string `json:"wip_commit"`
+			}
+			status := cliJSON[wipStatus](h, "wait", first.RequestID)
+			head := gitInCheckout(h, tree.Path, "rev-parse", "HEAD")
+			if option == "CLI default" {
+				if head == base || result.WIP != head || status.WIP != head {
+					t.Fatalf("cancel = %+v, status WIP = %q, HEAD = %s (base %s)", result, status.WIP, head, base)
+				}
+			} else if head != base || result.WIP != "" || status.WIP != "" || gitInCheckout(h, tree.Path, "status", "--porcelain") != "?? wip.txt" {
+				t.Fatalf("cancel = %+v, status WIP = %q, HEAD = %s (base %s), want uncommitted changes", result, status.WIP, head, base)
+			}
+		})
+	}
 }
 
 func TestCancelStartingWorkerFromCLI(t *testing.T) {

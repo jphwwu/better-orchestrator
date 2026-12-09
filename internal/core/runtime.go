@@ -143,6 +143,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	if ender, ok := session.(worker.ProcessEnder); ok && session != nil {
 		if endErr := ender.EndWorkerProcesses(); endErr != nil {
 			processesEnded = false
+			s.blockWIP(request, "Better Orchestrator could not confirm that every process of the worker ended")
 			err = errors.Join(err, endErr)
 			log.Printf("end the processes of worker %s: %v", run.worker.ID, endErr)
 			s.approvalObserver(run, request).Denied("", runtime.Operation{
@@ -179,6 +180,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 		if request.isCanceled() {
 			err = nil
 		}
+		s.saveCanceledWIP(run, request)
 		s.complete(run, request, reply, err)
 		return nil
 	}

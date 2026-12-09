@@ -3,14 +3,32 @@ package core
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
+// CancelOptions say what a cancel does with the worker's partial changes.
+type CancelOptions struct {
+	// NoWIP leaves a writer's remaining changes uncommitted in its worktree.
+	// Without it, the changes become one WIP commit once the runtime stopped.
+	NoWIP bool `json:"no_wip,omitempty" jsonschema:"Leave the writer's partial changes uncommitted in its worktree instead of saving them as a WIP commit"`
+}
+
 type CancelResult struct {
 	WorkerID   string   `json:"worker_id"`
 	RequestIDs []string `json:"canceled_request_ids"`
+	// WIPCommit is the WIP commit that saved the writer's partial changes.
+	// WIPMessage says why there is none when the changes could not be
+	// committed, or that the commit is still to come.
+	WIPCommit  string `json:"wip_commit,omitempty"`
+	WIPMessage string `json:"wip_message,omitempty"`
 }
+
+// cancelWIPWait bounds how long a cancel waits for the runtime to stop so
+// that its answer can name the WIP commit. A slower runtime gets its WIP
+// commit later; the request's status names it then.
+var cancelWIPWait = 20 * time.Second
 
 const (
 	canceling = "canceling"
@@ -19,18 +37,18 @@ const (
 
 // Cancel stops a worker's work at the user's request in the TUI. The user may
 // cancel any worker.
-func (s *Service) Cancel(workerID string) (CancelResult, error) {
-	return s.cancel(workerID, CancelSource{Source: CancelFromTUI, Action: cancelAction}, nil)
+func (s *Service) Cancel(workerID string, options CancelOptions) (CancelResult, error) {
+	return s.cancel(workerID, CancelSource{Source: CancelFromTUI, Action: cancelAction}, options, nil)
 }
 
 // CancelOwnedWorker stops a worker's work for a coordinating agent of the
 // shared service. It refuses a worker that another conversation owns, also
 // to a caller without a conversation; an unowned worker, such as one an
 // older CLI started, is anyone's to cancel.
-func (s *Service) CancelOwnedWorker(workerID string, owner WorkerOwner) (CancelResult, error) {
+func (s *Service) CancelOwnedWorker(workerID string, owner WorkerOwner, options CancelOptions) (CancelResult, error) {
 	owner = owner.normalized()
 	source := CancelSource{Source: CancelFromCoordinator, Action: cancelAction, OwnerID: owner.OwnerID, OwnerLabel: owner.OwnerLabel}
-	return s.cancel(workerID, source, func(run *workerRun) string {
+	return s.cancel(workerID, source, options, func(run *workerRun) string {
 		switch {
 		case run.worker.OwnerID == "" || run.worker.OwnerID == owner.OwnerID:
 			return ""
@@ -44,31 +62,68 @@ func (s *Service) CancelOwnedWorker(workerID string, owner WorkerOwner) (CancelR
 
 // CancelSessionWorker stops a worker's work for the coordinating agent of a
 // private session, whose service holds only its own workers.
-func (s *Service) CancelSessionWorker(workerID string) (CancelResult, error) {
-	return s.cancel(workerID, CancelSource{Source: CancelFromCoordinator, Action: cancelAction}, nil)
+func (s *Service) CancelSessionWorker(workerID string, options CancelOptions) (CancelResult, error) {
+	return s.cancel(workerID, CancelSource{Source: CancelFromCoordinator, Action: cancelAction}, options, nil)
 }
 
-func (s *Service) cancel(workerID string, source CancelSource, refusal func(*workerRun) string) (CancelResult, error) {
+func (s *Service) cancel(workerID string, source CancelSource, options CancelOptions, refusal func(*workerRun) string) (CancelResult, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	var result CancelResult
+	var err error
+	var active *requestRun
+	found := false
 	for _, run := range s.workers {
 		if run.worker.ID != workerID {
 			continue
 		}
+		found = true
 		// The check shares the lock with the cancel.
 		if refusal != nil {
 			if reason := refusal(run); reason != "" {
+				s.mu.Unlock()
 				return CancelResult{}, fmt.Errorf("%w: %s", ErrWorkerCancelRefused, reason)
 			}
 		}
-		return s.cancelLocked(run, source)
-	}
 
-	return CancelResult{}, ErrWorkerNotFound
+		result, err = s.cancelLocked(run, source, !options.NoWIP && run.worker.savesWIP())
+		if run.active != nil && run.active.wip {
+			active = run.active
+		}
+		break
+	}
+	s.mu.Unlock()
+
+	if !found {
+		return CancelResult{}, ErrWorkerNotFound
+	}
+	if active != nil {
+		s.addWIPOutcome(&result, active)
+	}
+	return result, err
 }
 
-func (s *Service) cancelLocked(run *workerRun, source CancelSource) (CancelResult, error) {
+// addWIPOutcome waits for the canceled request to finish, which happens after
+// the runtime stopped and the WIP commit was tried, and names the outcome.
+func (s *Service) addWIPOutcome(result *CancelResult, request *requestRun) {
+	timer := time.NewTimer(cancelWIPWait)
+	defer timer.Stop()
+	select {
+	case <-request.done:
+	case <-timer.C:
+		result.WIPMessage = "the runtime is still stopping; its partial changes become a WIP commit when it has stopped, and the request's status names it"
+		return
+	case <-s.context.Done():
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result.WIPCommit, result.WIPMessage = request.request.WIPCommit, request.request.WIPMessage
+}
+
+// cancelLocked stops the worker's work. saveWIP asks for the active request's
+// partial changes to be committed once its runtime stopped (saveWIP in wip.go).
+func (s *Service) cancelLocked(run *workerRun, source CancelSource, saveWIP bool) (CancelResult, error) {
 	result := CancelResult{WorkerID: run.worker.ID, RequestIDs: []string{}}
 	var persistenceError error
 	if latest := s.requests[run.worker.LatestRequestID]; latest != nil && !latest.request.Review.verifies(latest.request.RequestID) {
@@ -78,6 +133,10 @@ func (s *Service) cancelLocked(run *workerRun, source CancelSource) (CancelResul
 	}
 
 	if request := run.active; request != nil {
+		if !request.isCanceled() {
+			// The first cancel decides; a later one does not change it.
+			request.wip = saveWIP
+		}
 		persistenceError = errors.Join(persistenceError, s.cancelActiveLocked(run, source))
 		result.RequestIDs = append(result.RequestIDs, request.request.RequestID)
 	} else if len(run.queue) > 0 {
@@ -146,6 +205,9 @@ func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker
 		session.Close()
 	}
 
+	// The runtime has stopped and its background work is gone, so the
+	// worktree no longer changes.
+	s.saveCanceledWIP(run, request)
 	revision := s.captureFinish(run, request, err)
 	s.mu.Lock()
 	defer s.mu.Unlock()

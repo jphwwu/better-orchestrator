@@ -38,7 +38,7 @@ func TestPanelReviewsTheSameRevisionInPrivateSnapshots(t *testing.T) {
 		if _, err := foreign.Status(member.RequestID); !errors.Is(err, ErrRequestNotFound) {
 			t.Fatalf("foreign status: %v", err)
 		}
-		if _, err := foreign.Cancel(member.WorkerID); !errors.Is(err, ErrWorkerNotFound) {
+		if _, err := foreign.Cancel(member.WorkerID, CancelOptions{}); !errors.Is(err, ErrWorkerNotFound) {
 			t.Fatalf("foreign cancel: %v", err)
 		}
 	}
