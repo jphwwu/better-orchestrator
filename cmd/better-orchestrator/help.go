@@ -35,7 +35,7 @@ var helpGroups = []struct {
 	{"Supervise", []string{"tui", "demo", "sessions", "ps"}},
 	{"Start and follow up", []string{"start", "models", "profile", "submit", "wait", "answer"}},
 	{"Inspect", []string{"list", "status", "reply", "changes", "github-pr"}},
-	{"Review and corrections", []string{"review", "github-feedback"}},
+	{"Review and corrections", []string{"review", "dismiss", "github-feedback"}},
 	{"Lifecycle", []string{"rename", "claim", "close", "cancel"}},
 	{"Service and MCP", []string{"serve", "mcp", "hook", "doctor", "version", "update"}},
 }
@@ -105,6 +105,11 @@ func commandHelpRequested(command string, args []string) bool {
 		args = args[2:]
 	case "answer", "changes", "review", "github-pr", "github-feedback":
 		args = args[1:]
+	case "dismiss":
+		if len(args) < 2 {
+			return false
+		}
+		args = args[2:]
 	case "wait", "status", "submit", "close":
 		_, args = splitRequestArgs(args)
 	case "claim", "cancel", "hook", "reply":
@@ -152,6 +157,8 @@ func commandFlagSet(command string) *flag.FlagSet {
 		return flags
 	case "review":
 		return reviewFlags(new(core.ReviewRequestInput))
+	case "dismiss":
+		return dismissFlags(new(core.DismissFindingInput))
 	case "github-pr":
 		return githubPRFlags(new(core.GitHubPRInput))
 	case "github-feedback":

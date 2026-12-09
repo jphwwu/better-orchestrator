@@ -345,6 +345,12 @@ type Service struct {
 	// shows the silence; zero turns that off.
 	silenceThreshold time.Duration
 	reviewTimeout    time.Duration
+	// correctionHold is how long a correction waits for dismissals when the
+	// reviewed change carries later instructions. now and afterFunc are the
+	// clock of that hold, replaceable in tests.
+	correctionHold time.Duration
+	now            func() time.Time
+	afterFunc      func(time.Duration, func())
 	// trustedCommandsFile records the repository lists the user confirmed.
 	trustedCommandsFile string
 
@@ -370,8 +376,15 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 		pendingQuestions: make(map[string]pendingQuestion),
 		silenceThreshold: DefaultSilenceThreshold,
 		reviewTimeout:    15 * time.Minute,
+		correctionHold:   DefaultCorrectionHold,
+		now:              time.Now,
 
 		workerProfilesDirectory: stateDir,
+	}
+	s.afterFunc = func(delay time.Duration, run func()) {
+		timer := time.AfterFunc(delay, run)
+		// A stopped service leaves the hold to recovery, which records interrupted.
+		context.AfterFunc(ctx, func() { timer.Stop() })
 	}
 	s.backends = newBackends(s)
 	if err := s.restoreHistory(); err != nil {

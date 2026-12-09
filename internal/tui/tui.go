@@ -70,6 +70,7 @@ type model struct {
 	changes       *worktreeReview
 	rename        *renameDialog
 	restart       *restartDialog
+	dismiss       *dismissDialog
 	retrying      map[string]bool
 	modelPicker   *modelPicker
 	modelNotice   string
@@ -488,6 +489,14 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case settingsSaved:
 		cmd := m.finishSettingsSave(msg)
 		return m, cmd
+	case dismissResult:
+		if m.dismiss == msg.dialog {
+			if msg.err == nil {
+				m.dismiss, m.attentionNotice = nil, "Finding dismissed"
+			} else {
+				m.dismiss.pending, m.dismiss.err = false, msg.err
+			}
+		}
 	case renameResult:
 		if m.rename == msg.dialog {
 			if msg.err == nil {
@@ -574,7 +583,7 @@ func (m *model) updateSessions(tabs []sessionTab) {
 	if tab, ok := m.currentTab(); ok {
 		if (m.client == nil) != (tab.client == nil) {
 			m.client, m.err = tab.client, nil
-			m.modelPicker, m.rename = nil, nil
+			m.modelPicker, m.rename, m.dismiss = nil, nil, nil
 			if m.archive == nil {
 				m.cleanup = nil
 			}
@@ -620,7 +629,7 @@ func (m *model) switchSession(id string) {
 	m.data, m.selected, m.offset, m.hidden = core.Snapshot{}, 0, 0, 0
 	m.selectedNative = ""
 	m.focusedSection = nil
-	m.review, m.rename, m.restart, m.approvalError = nil, nil, nil, ""
+	m.review, m.rename, m.restart, m.dismiss, m.approvalError = nil, nil, nil, nil, ""
 	if m.archive == nil {
 		m.cleanup = nil
 	}
@@ -677,6 +686,7 @@ var mainKeyActions = map[string]string{
 	"left": "section-fold", "right": "section-unfold",
 	"ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group", "ctrl+g": "fold", "ctrl+t": "toggle-raw",
 	"ctrl+e": "details", "ctrl+l": "inbox", "ctrl+x": "close-failed", "alt+x": "close-finished", "ctrl+w": "copy-reply",
+	"alt+d": "dismiss-finding",
 	// ctrl+q is handled first in key(), in every view; the entry is here so
 	// that the help lists it and its click runs the action.
 	"ctrl+q": "mouse",
@@ -729,6 +739,9 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.restart != nil {
 		return m.restartKey(msg)
+	}
+	if m.dismiss != nil {
+		return m.dismissKey(msg)
 	}
 
 	key := msg.String()
@@ -821,6 +834,9 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 	if m.restart != nil {
 		return m.updateRestart(action)
 	}
+	if m.dismiss != nil {
+		return m.updateDismiss(action)
+	}
 
 	m.attentionNotice = ""
 	if m.demo != nil && demoNeedsService(action) {
@@ -872,7 +888,7 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 	if !m.hasSelectedWorker() {
 		switch action {
 		case "cancel", "review", "model-picker", "changes", "test-source",
-			"cleanup", "rename", "send", "group-prev", "group-next", "toggle-group", "toggle-raw", "details", "copy-reply":
+			"cleanup", "rename", "send", "group-prev", "group-next", "toggle-group", "toggle-raw", "details", "copy-reply", "dismiss-finding":
 			return m, nil
 		case "oldest":
 			if _, ok := m.selectedClaudeSubagent(); ok {
@@ -947,6 +963,8 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case "rename":
 		m.openRename()
+	case "dismiss-finding":
+		m.openDismiss()
 	case "retry":
 		cmd := m.retrySelected()
 		return m, cmd
@@ -1046,6 +1064,8 @@ func (m model) View() string {
 		body = s.box(title, m.rename.lines(s, g.body.w-4, g.body.h-2, m.keys), g.body.w, g.body.h, true)
 	case m.restart != nil:
 		body = s.box("Restart failed request", m.restart.lines(s, g.body.w-4), g.body.w, g.body.h, true)
+	case m.dismiss != nil:
+		body = s.box("Dismiss review finding", m.dismiss.lines(s, g.body.w-4), g.body.w, g.body.h, true)
 	case m.cleanup != nil:
 		body = s.box("Review worktree cleanup", m.visible(m.cleanupLines(), m.cleanup.offset), g.body.w, g.body.h, true)
 	case m.question != nil:

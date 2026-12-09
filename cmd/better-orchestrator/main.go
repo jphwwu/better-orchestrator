@@ -105,6 +105,8 @@ func run(ctx context.Context, args []string) error {
 		return runReply(ctx, args)
 	case "answer":
 		return runAnswer(ctx, args)
+	case "dismiss":
+		return runDismiss(ctx, args)
 	case "status":
 		return runStatus(ctx, args)
 	case "changes":

@@ -341,6 +341,9 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			writeJSON(w, http.StatusOK, result)
 		}
 	})
+	mux.HandleFunc("POST /findings/dismiss", func(w http.ResponseWriter, r *http.Request) {
+		dismissFinding(w, r, service, actor)
+	})
 	mux.HandleFunc("POST /workers/rename", func(w http.ResponseWriter, r *http.Request) {
 		var input core.RenameInput
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))

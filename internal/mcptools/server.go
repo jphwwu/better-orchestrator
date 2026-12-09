@@ -39,6 +39,7 @@ type Coordinator interface {
 	CloseOwnedWorker(context.Context, string) (core.CloseResult, error)
 	Cancel(context.Context, string) (core.CancelResult, error)
 	AnswerCoordinatorQuestion(context.Context, core.AnswerQuestionInput) error
+	DismissFinding(context.Context, core.DismissFindingInput) (core.FindingDismissal, error)
 	RenameWorker(context.Context, core.RenameInput) (core.WorkerIdentity, error)
 }
 
@@ -171,6 +172,12 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 		return nil, struct{}{}, coordinator.AnswerCoordinatorQuestion(ctx, input)
 	})
 
+	mcp.AddTool(server, &mcp.Tool{Name: "dismiss_finding", Description: "Dismiss one independent review finding on your own or an unowned worker before a correction round sends it, for example when a later instruction or answer changed the requirement. Take the finding ID from the review's findings. A correction round sends only findings that are not dismissed and ends with stop_reason dismissed when none are left. Refused once the correction round for that review has started. The dismissal stays visible in the review with its reason and source."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input core.DismissFindingInput) (*mcp.CallToolResult, core.FindingDismissal, error) {
+			dismissal, err := coordinator.DismissFinding(ctx, input)
+			return nil, dismissal, err
+		})
+
 	mcp.AddTool(server, &mcp.Tool{Name: "close_worker", Description: "Close an idle worker of this conversation once its work is done. The worker must be ready with no queued request, pending approval, or pending question; use cancel_worker first to stop work. The conversation moves to the archive, its requests stay readable, and its worktree stays on disk. A closed worker takes no further request. The answer names the worker ID, its name and where it went."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
 			WorkerID string `json:"worker_id" jsonschema:"ID of the worker to close"`
@@ -231,6 +238,10 @@ func (p InProcess) Wait(ctx context.Context, requestID string, includeToolGroups
 
 func (p InProcess) AnswerCoordinatorQuestion(_ context.Context, input core.AnswerQuestionInput) error {
 	return p.Service.AnswerSessionQuestion(input, p.ConversationLabel)
+}
+
+func (p InProcess) DismissFinding(_ context.Context, input core.DismissFindingInput) (core.FindingDismissal, error) {
+	return p.Service.DismissSessionFinding(input, p.ConversationLabel)
 }
 
 // CloseOwnedWorker needs no owner: a private session's service holds only the
