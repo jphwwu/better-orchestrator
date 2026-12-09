@@ -30,6 +30,9 @@ type RestartResult struct {
 	// ends canceled with restarted_as naming the new one.
 	CanceledWorkerID  string `json:"canceled_worker_id"`
 	CanceledRequestID string `json:"canceled_request_id"`
+	// CanceledQueuedRequestIDs are the follow-ups queued on the old worker,
+	// which the restart canceled as cancel does.
+	CanceledQueuedRequestIDs []string `json:"canceled_queued_request_ids,omitempty"`
 	// WorkerID and RequestID name the new worker and its request; both are
 	// empty when the new worker could not start.
 	WorkerID  string  `json:"worker_id,omitempty"`
@@ -109,7 +112,7 @@ func (s *Service) RestartSessionRequest(ctx context.Context, input RestartInput)
 // runs before anything changes; then: cancel, wait for the runtime to stop
 // and the WIP commit, hand over the worktree, start the new worker, and only
 // then close the old one.
-func (s *Service) restartRequest(ctx context.Context, input RestartInput, by restarter) (RestartResult, error) {
+func (s *Service) restartRequest(_ context.Context, input RestartInput, by restarter) (RestartResult, error) {
 	start, err := s.restartStart(input, by)
 	if err != nil {
 		return RestartResult{}, err
@@ -134,25 +137,28 @@ func (s *Service) restartRequest(ctx context.Context, input RestartInput, by res
 		return RestartResult{}, err
 	}
 	request.restart = &requestRestart{pending: true}
-	saveWIP := old.worker.savesWIP()
-	if latest := s.requests[old.worker.LatestRequestID]; latest != nil {
-		if root := s.activeCorrectionLocked(latest.request); root != nil {
-			err = s.stopCorrectionLocked(root, canceled)
+	// Until the hand-over ends the old worker takes no follow-up and cannot be
+	// closed, so nothing runs in the worktree the new worker adopts.
+	old.restarting = request
+	// As cancel: the correction loop stops, the active request is canceled
+	// with a WIP commit, and queued follow-ups are canceled too.
+	cancelResult, err := s.cancelLocked(old, by.source, old.worker.savesWIP())
+	s.mu.Unlock()
+	result := RestartResult{CanceledWorkerID: old.worker.ID, CanceledRequestID: request.request.RequestID}
+	for _, id := range cancelResult.RequestIDs {
+		if id != request.request.RequestID {
+			result.CanceledQueuedRequestIDs = append(result.CanceledQueuedRequestIDs, id)
 		}
 	}
-	request.wip = saveWIP
-	err = errors.Join(err, s.cancelActiveLocked(old, by.source))
-	s.mu.Unlock()
 	if err != nil {
-		s.endRestart(request)
+		s.endRestart(old, request)
 		return RestartResult{}, err
 	}
 
-	result := RestartResult{CanceledWorkerID: old.worker.ID, CanceledRequestID: request.request.RequestID}
 	select {
 	case <-request.done:
 	case <-s.context.Done():
-		s.endRestart(request)
+		s.endRestart(old, request)
 		return result, s.context.Err()
 	}
 
@@ -167,10 +173,12 @@ func (s *Service) restartRequest(ctx context.Context, input RestartInput, by res
 	}
 	receipt, err := s.Start(start)
 	if err == nil {
-		err = s.awaitRestartedStart(ctx, receipt)
+		// Once the request is canceled the hand-over completes, also when
+		// the caller disconnects, so the restart is always recorded.
+		err = s.awaitRestartedStart(receipt)
 	}
 	if err != nil {
-		s.endRestart(request)
+		s.endRestart(old, request)
 		result.Message = fmt.Sprintf("the request %s is canceled, but the new worker did not start: %v. "+
 			"The old worker %s keeps its worktree and branch", request.request.RequestID, err, snapshot.ID)
 		if result.WIPCommit != "" {
@@ -209,6 +217,7 @@ func (s *Service) restartStart(input RestartInput, by restarter) (StartInput, er
 		Commit: w.Commit, ReadPaths: slices.Clone(w.ReadPaths), Reviewer: request.request.Reviewer,
 		NoReview: !request.request.Reviewer.requested(), StallAfterSeconds: w.StallAfterSeconds,
 		WorkerOwner: w.WorkerOwner, restartOf: request.request.RequestID,
+		profileName: w.Profile, commitConvention: w.CommitConvention,
 	}
 	if root := s.requests[request.request.CorrectionRootID]; root != nil {
 		start.Reviewer = root.request.Reviewer
@@ -300,10 +309,10 @@ func restartNote(old Worker, result RestartResult) string {
 		note += " Its uncommitted changes were saved as the WIP commit " + shortCommit(result.WIPCommit) +
 			" at the tip of the branch; build on it, or run git reset --soft HEAD~1 to keep the changes and drop the commit."
 	case result.WIPMessage != "":
-		note += " Its changes were not committed (" + strings.TrimSuffix(strings.Join(strings.Fields(result.WIPMessage), " "), ".") +
-			"); check git status and the branch's commits first."
+		note += " Saving its changes: " + strings.TrimSuffix(strings.Join(strings.Fields(result.WIPMessage), " "), ".") +
+			". Check git status and the branch's commits first."
 	default:
-		note += " Check git status and the branch's commits first."
+		note += " No WIP commit was made, so any changes it left are uncommitted in this worktree; check git status and the branch's commits first."
 	}
 	return note
 }
@@ -320,7 +329,7 @@ func adoptWorktree(tree Worktree, workerID string) error {
 }
 
 // awaitRestartedStart waits until the new worker started or failed to.
-func (s *Service) awaitRestartedStart(ctx context.Context, receipt Receipt) error {
+func (s *Service) awaitRestartedStart(receipt Receipt) error {
 	s.mu.Lock()
 	run, err := s.workerLocked(receipt.WorkerID)
 	s.mu.Unlock()
@@ -330,8 +339,6 @@ func (s *Service) awaitRestartedStart(ctx context.Context, receipt Receipt) erro
 
 	select {
 	case <-run.startupDone:
-	case <-ctx.Done():
-		return ctx.Err()
 	case <-s.context.Done():
 		return s.context.Err()
 	}
@@ -351,11 +358,15 @@ func (s *Service) failedStartError(receipt Receipt) error {
 	return errors.New(message)
 }
 
-// endRestart lets waits see the canceled request as finished.
-func (s *Service) endRestart(request *requestRun) {
+// endRestart ends a restart that did not hand the request over: waits see
+// the canceled request as finished, and the old worker takes work again.
+func (s *Service) endRestart(old *workerRun, request *requestRun) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	request.restart.pending = false
+	request.restart = nil
+	if old.restarting == request {
+		old.restarting = nil
+	}
 	s.notifyDeliveryLocked()
 }
 
@@ -365,6 +376,7 @@ func (s *Service) finishRestartLocked(old *workerRun, request *requestRun, recei
 	link := &RestartLink{WorkerID: receipt.WorkerID, RequestID: receipt.RequestID}
 	request.request.RestartedAs = link
 	request.restart.pending = false
+	old.restarting = nil
 	worker := old.worker
 	if worker.Role == writing && worker.Worktree != nil {
 		worker.WorktreeHandedTo = receipt.WorkerID

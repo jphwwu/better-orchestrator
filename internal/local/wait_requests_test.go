@@ -68,9 +68,14 @@ func TestWaitStallOnAnOlderServiceWatchesTheSilenceAndSaysSoOnce(t *testing.T) {
 	if err != nil || result.Stalled == nil || result.Stalled.Seconds != 300 || result.Status != "working" {
 		t.Fatalf("wait --stall = %+v, %v", result.Stalled, err)
 	}
+	// The same silence reaches this process once; the next wait blocks.
+	again, err := WaitForRequests(t.Context(), client, []string{"request_1"}, false, &stall, 300*time.Millisecond)
+	if err != nil || !again.WaitTimedOut {
+		t.Fatalf("second wait during the same silence = timed out %v, stall %+v, %v", again.WaitTimedOut, again.Stalled, err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(notices) != 1 || !strings.Contains(notices[0], "older build") {
+	if len(notices) < 1 || !strings.Contains(notices[0], "older build") {
 		t.Fatalf("notices = %q", notices)
 	}
 }

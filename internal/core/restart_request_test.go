@@ -21,6 +21,9 @@ type restartRun struct {
 // canceled; a turn of a restarted task finishes at once.
 type restartBackend struct {
 	runs chan restartRun
+	// hold, when set, keeps a canceled turn from ending until it closes, so
+	// a test can act while the restart hands the request over.
+	hold chan struct{}
 }
 
 func (restartBackend) PreparesAtStart() bool { return false }
@@ -42,6 +45,12 @@ func (b restartBackend) Run(_ worker.Session, req worker.Request) (worker.Sessio
 	case <-req.Cancel.Done():
 	case <-req.Service.Done():
 	}
+	if b.hold != nil {
+		select {
+		case <-b.hold:
+		case <-req.Service.Done():
+		}
+	}
 	return shutdownSession{}, "Partial.", nil
 }
 
@@ -56,8 +65,12 @@ const restartOwner = "conversation-restart"
 
 func startRestartFixture(t *testing.T, role string) *restartFixture {
 	t.Helper()
+	return startRestartFixtureWith(t, role, restartBackend{runs: make(chan restartRun, 4)})
+}
+
+func startRestartFixtureWith(t *testing.T, role string, backend restartBackend) *restartFixture {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	backend := restartBackend{runs: make(chan restartRun, 4)}
 	ctx, cancel := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
 	if err != nil {

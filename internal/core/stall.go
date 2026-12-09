@@ -102,9 +102,15 @@ func (s *Service) waitStallLocked(run *workerRun, request *requestRun, seen int,
 	if options.Stall != nil {
 		limit = *options.Stall
 	}
-	quiet, counts := s.quietLocked(run, request)
-	if limit <= 0 || !counts || request.quietEpisode == seen {
+	if limit <= 0 {
 		return nil, 0
+	}
+	quiet, counts := s.quietLocked(run, request)
+	if !counts || request.quietEpisode == seen {
+		// A new episode starts no earlier than now, so it cannot pass the
+		// limit before limit from now. Nothing announces an episode that
+		// stalls only under this wait's own limit, so the wait looks then.
+		return nil, limit
 	}
 	if quiet < limit {
 		return nil, limit - quiet

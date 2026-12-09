@@ -68,9 +68,11 @@ func (s *Service) deleteOwnedSessions(w Worker, session worker.Session) sessionD
 	} else if backend, err := s.backendFor(w.Runtime); err == nil && ctx.Err() == nil {
 		if store, ok := backend.(worker.SessionStore); ok {
 			checkout := workerCheckout(w)
-			if w.ReviewOf != "" {
-				// A restart may be retrying deletion after the snapshot is gone.
-				// Give the read-only backend an empty directory for that call.
+			if w.ReviewOf != "" || w.WorktreeHandedTo != "" {
+				// A restart may be retrying deletion after the snapshot is gone,
+				// or this worker handed its worktree to the worker a restart
+				// started. Give the backend an empty directory for that call,
+				// never the source checkout or another worker's worktree.
 				checkout = s.reviewDirectory(w.ID)
 				if err := os.Mkdir(checkout, 0700); err == nil {
 					defer os.Remove(checkout)

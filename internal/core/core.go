@@ -66,6 +66,11 @@ type StartInput struct {
 	// creating one; restartOf names the restarted request (restart_request.go).
 	adopt     *adoptedWorktree
 	restartOf string
+	// profileName and commitConvention carry the restarted worker's profile
+	// and its commit convention, which a start otherwise takes from the
+	// profile it applies.
+	profileName      string
+	commitConvention string
 }
 
 type SubmitInput struct {
@@ -312,6 +317,9 @@ type workerRun struct {
 	base worktreeBase
 	// adopt is the worktree a restart hands to this worker at start.
 	adopt *adoptedWorktree
+	// restarting is the request a restart is handing over to a new worker;
+	// meanwhile the worker takes no follow-up and cannot be closed.
+	restarting *requestRun
 }
 
 type requestRun struct {
@@ -579,6 +587,10 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		base:        launch.base,
 		adopt:       input.adopt,
 	}
+	if input.restartOf != "" {
+		run.worker.Profile = cmp.Or(run.worker.Profile, input.profileName)
+		run.worker.CommitConvention = cmp.Or(run.worker.CommitConvention, input.commitConvention)
+	}
 
 	s.mu.Lock()
 	if err := s.context.Err(); err != nil {
@@ -735,6 +747,9 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 
 	if run.worker.Closed {
 		return Receipt{}, errors.New("worker was closed")
+	}
+	if handed := run.restarting; handed != nil {
+		return Receipt{}, fmt.Errorf("request %s of this worker is being restarted with another model; wait for the restart and send the follow-up to the new worker", handed.request.RequestID)
 	}
 	// Only Codex applies new model settings to a worker. The other runtimes
 	// accept the worker's own values, which change nothing.

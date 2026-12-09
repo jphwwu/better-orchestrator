@@ -107,7 +107,9 @@ func (c *ArchivedCleanup) load(ctx context.Context) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	if filepath.Base(worker.ID) != worker.ID || worker.Worktree.Path != filepath.Join(stateDir, "worktrees", worker.ID) {
+	// A restart hands a worktree over under its first worker's ID; the owner
+	// file, which the preview verifies, names the worker that holds it now.
+	if filepath.Base(worker.ID) != worker.ID || filepath.Dir(worker.Worktree.Path) != filepath.Join(stateDir, "worktrees") {
 		return nil, errors.New("archived worktree is outside its recorded session")
 	}
 	if err := history.restoreWorktreeRemovals(); err != nil {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -85,6 +86,26 @@ func (c *Client) WaitFirst(ctx context.Context, requestIDs []string, includeTool
 	return decodeRequestResult(raw, includeToolGroups)
 }
 
+// returnedOlderStalls holds, per request, when the silence began whose stall
+// a wait of this process returned from an older service. A later wait returns
+// only a new silence, as the service does with stall episodes.
+var returnedOlderStalls sync.Map
+
+// olderStallTolerance absorbs the whole seconds model_silence reports in.
+const olderStallTolerance = 3 * time.Second
+
+// firstReturnOfOlderStall reports whether the silence that began at began is
+// one no earlier wait of this process returned, and records it.
+func firstReturnOfOlderStall(requestID string, began time.Time) bool {
+	if previous, found := returnedOlderStalls.Load(requestID); found {
+		if gap := began.Sub(previous.(time.Time)); gap < olderStallTolerance && gap > -olderStallTolerance {
+			return false
+		}
+	}
+	returnedOlderStalls.Store(requestID, began)
+	return true
+}
+
 // waitFirstOnOlderService waits on each request through the older wait route
 // and returns the first answer. With a stall limit it also reads each
 // request's model_silence every few seconds and returns a request whose
@@ -123,7 +144,8 @@ func (c *Client) waitFirstOnOlderService(ctx context.Context, requestIDs []strin
 				if err != nil || core.RequestFinished(status.Status) || status.ModelSilence == nil {
 					continue
 				}
-				if quiet := time.Duration(status.ModelSilence.Seconds) * time.Second; quiet >= *stall {
+				quiet := time.Duration(status.ModelSilence.Seconds) * time.Second
+				if quiet >= *stall && firstReturnOfOlderStall(id, time.Now().Add(-quiet)) {
 					status.Stalled = &core.Stall{Since: time.Now().Add(*stall - quiet), Seconds: status.ModelSilence.Seconds,
 						LimitSeconds: int(*stall / time.Second)}
 					return status, nil
