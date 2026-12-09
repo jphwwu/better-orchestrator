@@ -12,6 +12,11 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
+const (
+	readPathReviewWriterTask  = "Write an answer."
+	readPathReviewWriterReply = "Writer fixture ready."
+)
+
 func TestInstalledOpenCodeReviewAndVerifierReadWriterPaths(t *testing.T) {
 	fixture := newReadPathFixture(t, "")
 	ticket := filepath.Join(fixture.spec, "ticket.md")
@@ -106,10 +111,10 @@ func readPathReviewReply(task string) (phase, reply string) {
 func runReviewWithReadPath(h *harness, path, runtime string) {
 	h.t.Helper()
 	commitInitialFile(h)
-	writer := cliJSON[testReceipt](h, "start", "--role", "writing", "--repo", h.repo,
-		"--read-path", path, "--task", "Write an answer.")
+	writer := cliJSON[testReceipt](h, "start", "--runtime", "codex", "--role", "writing", "--repo", h.repo,
+		"--read-path", path, "--task", readPathReviewWriterTask)
 	status := cliJSON[core.RequestStatus](h, "wait", writer.RequestID)
-	if status.Status != "completed" || status.Worktree == nil {
+	if status.Status != "completed" || status.Reply != readPathReviewWriterReply || status.Worktree == nil {
 		h.t.Fatalf("writer status = %+v", status)
 	}
 	writeClaudeTestFile(h.t, filepath.Join(status.Worktree.Path, "answer"), "41\n")
