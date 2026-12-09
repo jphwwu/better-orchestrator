@@ -341,7 +341,13 @@ func TestInboxGroupsConversationsAndShowsSubagentsInARealTerminal(t *testing.T) 
 
 			// A Claude conversation's own session: its worker and its subagents.
 			terminal = openTerminalWith(h, rows, uint16(columns), "tui", "--session", private.ID)
-			screen = terminal.expectScreen(t, rows, columns, "the subagents in the Inbox", screenHas("Claude subagents", "Explore", "Plan", "ready"))
+			screen = terminal.expectScreen(t, rows, columns, "the private session's workers", func(screen string) bool {
+				return strings.Contains(screen, "WORKERS ·") || strings.Contains(screen, "╭─ Workers")
+			})
+			if !strings.Contains(screen, "WORKERS ·") {
+				terminal.typeKeys(t, "\x0c")
+			}
+			screen = terminal.expectScreen(t, rows, columns, "the subagents in the Inbox", screenHas("WORKERS · all 1", "Claude subagents", "Explore", "Plan", "ready"))
 			if order := []int{rowOf(screen, "WORKERS ·"), rowOf(screen, "Claude subagents"), rowOf(screen, "Explore"), rowOf(screen, "Plan")}; !slices.IsSorted(order) || slices.Contains(order, -1) {
 				t.Fatalf("the subagents are not below the workers %v:\n%s", order, screen)
 			}

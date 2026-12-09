@@ -139,10 +139,10 @@ func TestWidthsKeepExactlyTheColumnsThatFitAndDropBranchAndContextFirst(t *testi
 		fitsTheTerminal(t, m)
 	}
 
-	// MODEL with its effort is whole at 100 columns, and so are the other
-	// engines'.
+	// At 100 columns the state words are whole; MODEL gives its room first and
+	// keeps at least its model name.
 	m := mixedModel(100)
-	for _, want := range []string{"claude-opus-4-7 · high", "openai/gpt-5.1 · medium", "sol · medium"} {
+	for _, want := range []string{"ready, read", "working", "claude-opus-4-7", "openai/gpt-5.1", "sol · medium"} {
 		find(t, m, want)
 	}
 }

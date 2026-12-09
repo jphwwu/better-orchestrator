@@ -308,7 +308,9 @@ func (m model) inboxTop(width, height int) inboxView {
 	s := m.theme()
 	view := inboxView{rows: make(map[int]workerListItem), cards: make(map[int]needsYouCard)}
 
-	table := m.inboxTableHeight(height)
+	// The table's lines are laid out once for the height and the drawing.
+	layout := m.inboxLayout(m.inboxItems())
+	table := m.inboxTableHeight(height, len(layout))
 	// The cards take at most about a third of the height too, so the
 	// conversation keeps the most room; F4 shows the whole step.
 	room := min(height-inboxConversationRows-table, max(height/3, leastCardRows+2))
@@ -350,15 +352,15 @@ func (m model) inboxTop(width, height int) inboxView {
 		}
 	}
 
-	m.addWorkerTable(&view, width, table)
+	m.addWorkerTable(&view, layout, width, table)
 	return view
 }
 
 // inboxTableHeight is the height of the worker table: its title, its
 // headings and its lines (section headers, workers, the heading of the
-// subagents and the subagents), at most about a third of the body.
-func (m model) inboxTableHeight(height int) int {
-	lines := len(m.inboxLayout(m.inboxItems()))
+// subagents and the subagents, lines in all), at most about a third of the
+// body.
+func (m model) inboxTableHeight(height, lines int) int {
 	if lines == 0 {
 		return 1 + len(m.emptyListLines(max(1, m.width-1)))
 	}

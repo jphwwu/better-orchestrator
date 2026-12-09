@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
@@ -484,5 +485,36 @@ func TestInboxHelpListsHowToSelectHeadersAndSubagents(t *testing.T) {
 	}
 	if joined := strings.Join(text, "\n"); !strings.Contains(joined, "header") || !strings.Contains(joined, "subagent") {
 		t.Fatalf("the Inbox help does not mention headers and subagents:\n%s", joined)
+	}
+}
+
+func TestInboxKeepsTheWholeStateWordWhenColumnsShrink(t *testing.T) {
+	withoutSettings(t)
+	m := inboxGroupsModel(80, 60)
+	for index := range m.data.Workers {
+		m.data.Workers[index].ModelSettings = codex.ModelSettings{Model: "fixture-model", Effort: "low"}
+		m.data.Workers[index].Role = "read-only"
+	}
+
+	// The model gives its room before the state word is cut.
+	row := screen(m)[yOf(m, "◐  unread")]
+	if !strings.Contains(row, "ready, unread") {
+		t.Fatalf("the state word is cut at 80 columns: %q", row)
+	}
+	fitsTheTerminal(t, m)
+}
+
+func TestInboxSubagentNameGrowsWithTheWidth(t *testing.T) {
+	withoutSettings(t)
+	description := strings.Repeat("the parser entry points ", 6)
+	cut := func(width int) int {
+		m := inboxGroupsModel(width, 60)
+		m.sessions[0].subagents[0].Description = description
+		line := screen(m)[yOf(m, "Explore · ")]
+		return len([]rune(strings.TrimSpace(line)))
+	}
+
+	if narrow, wide := cut(80), cut(150); wide <= narrow {
+		t.Fatalf("a subagent's row takes %d cells at 150 columns and %d at 80", wide, narrow)
 	}
 }

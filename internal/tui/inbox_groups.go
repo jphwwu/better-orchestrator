@@ -14,8 +14,11 @@ import (
 // the sections to its filter and adds the columns of a subagent's row.
 
 // subagentNameCells is the most a subagent's name takes of the NAME column, so
-// that a long description does not squeeze the other columns.
-const subagentNameCells = 36
+// that a long description does not squeeze the other columns: a fifth of
+// the width, and at least 16 cells.
+func (m model) subagentNameCells() int {
+	return max(16, m.width/5)
+}
 
 // inboxKeeps reports whether the table lists the worker at index: every worker,
 // or with the filter on the workers that need reading and the selected one, so
@@ -144,7 +147,7 @@ func (m model) subagentCell(title string, agent local.ClaudeSubagent) string {
 	case "":
 		return statusGlyph(status)
 	case "NAME":
-		return ansi.Truncate(subagentName(agent), subagentNameCells, "…")
+		return ansi.Truncate(subagentName(agent), m.subagentNameCells(), "…")
 	case "STATE":
 		return status
 	case "TIME":

@@ -148,7 +148,7 @@ func (m model) workerColumns() []tableColumn {
 
 				return s.text.Render(text)
 			}),
-		column(tableColumn{title: "STATE", least: 9, yields: 3, stays: true}, func(_ core.Worker, info cardInfo) string { return info.word }, stateStyle),
+		column(tableColumn{title: "STATE", least: 9, yields: 4, stays: true}, func(_ core.Worker, info cardInfo) string { return info.word }, stateStyle),
 	}
 
 	// The cells of a hidden column are never built.
@@ -174,7 +174,7 @@ func (m model) workerColumns() []tableColumn {
 				})
 		},
 		"model": func() tableColumn {
-			return column(tableColumn{title: "MODEL", least: 12, yields: 4, dropOrder: 5}, func(worker core.Worker, _ cardInfo) string { return shortModelSettings(worker) }, muted)
+			return column(tableColumn{title: "MODEL", least: 12, yields: 3, dropOrder: 5}, func(worker core.Worker, _ cardInfo) string { return shortModelSettings(worker) }, muted)
 		},
 		"role": func() tableColumn {
 			return column(tableColumn{title: "ROLE", least: 10, yields: 2, dropOrder: 4}, func(worker core.Worker, _ cardInfo) string { return orDash(workerRoleCell(worker)) }, muted)
@@ -416,11 +416,10 @@ func (m model) inboxLayout(items []workerListItem) []inboxLine {
 // rows: a title, the column headings and the lines of the main list's view,
 // section headers with their workers and the Claude subagents below, as many
 // as fit, keeping the selected one in view.
-func (m model) addWorkerTable(view *inboxView, width, height int) {
+func (m model) addWorkerTable(view *inboxView, layout []inboxLine, width, height int) {
 	s := m.theme()
 	view.filterLine = len(view.lines)
 	view.add(m.tableTitle(width))
-	layout := m.inboxLayout(m.inboxItems())
 	if len(layout) == 0 {
 		for _, line := range m.emptyListLines(width - 1) {
 			view.add(" " + line)
