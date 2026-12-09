@@ -58,7 +58,7 @@ func (m *model) openModelPicker() tea.Cmd {
 	}
 
 	running, working := m.runningRequest(worker)
-	if !restart && working && worker.Runtime.Label() != core.RuntimeCodex.Label() {
+	if !restart && working && worker.Runtime != "" && worker.Runtime != core.RuntimeCodex {
 		// Only Codex has a catalog; the others type the model to restart with.
 		m.openRunningRestart(worker, running)
 		return nil
@@ -212,7 +212,7 @@ func (m model) modelPickerLines() []string {
 
 	chosen := picker.choice()
 	if picker.confirm {
-		lines := append([]string{current}, m.runningRestartLines(picker.running, chosen.Model+" · "+chosen.Effort, m.width-4)...)
+		lines := append([]string{current}, m.runningRestartLines(picker.workerID, picker.running, chosen.Model+" · "+chosen.Effort, m.width-4)...)
 		switch {
 		case picker.saving:
 			lines = append(lines, s.muted.Render("Canceling the request and starting the new worker…"))

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -24,16 +25,48 @@ type runningRestartMessage struct {
 	err    error
 }
 
-// runningRequest returns the worker's latest request while it works and a
-// restart could take it over with another model. The service decides the
-// rest (ownership, a running review) and says why it refuses.
+// runningRequest returns the worker's working request, which a restart could
+// take over with another model. A follow-up queued behind it is the latest
+// request but not the working one. The service decides the rest (ownership,
+// a running review) and says why it refuses.
 func (m model) runningRequest(worker core.Worker) (core.Request, bool) {
 	if m.archive != nil || worker.Closed || worker.WorktreeRemoved || worker.ReviewOf != "" {
 		return core.Request{}, false
 	}
 
-	request, found := m.data.Requests[worker.LatestRequestID]
-	return request, found && request.Status == "working" && request.RestartedAs == nil
+	for _, id := range worker.RequestIDs {
+		if request, found := m.data.Requests[id]; found && request.Status == "working" && request.RestartedAs == nil {
+			return request, true
+		}
+	}
+	return core.Request{}, false
+}
+
+// stillRestartable reports whether the request an open restart names still
+// works on the worker.
+func (m model) stillRestartable(workerID, requestID string) bool {
+	index := slices.IndexFunc(m.data.Workers, func(worker core.Worker) bool { return worker.ID == workerID })
+	if index < 0 {
+		return false
+	}
+	request, working := m.runningRequest(m.data.Workers[index])
+	return working && request.RequestID == requestID
+}
+
+// reconcileRunningRestart follows an open restart of a working request after
+// new data: when the request stopped working, was restarted elsewhere or its
+// worker closed, the picker keeps only the model choice and the restart
+// dialog closes. A restart already sent waits for its answer.
+func (m *model) reconcileRunningRestart() {
+	const gone = "The request no longer works; nothing was restarted"
+	if picker := m.modelPicker; picker != nil && picker.running != "" && !picker.saving && !m.stillRestartable(picker.workerID, picker.running) {
+		picker.running, picker.confirm = "", false
+		m.modelNotice = gone
+	}
+	if dialog := m.restart; dialog != nil && dialog.running != "" && !dialog.pending && !m.stillRestartable(dialog.workerID, dialog.running) {
+		m.restart = nil
+		m.modelNotice = gone
+	}
 }
 
 // sendRunningRestart asks the service, off the update loop, to restart the
@@ -56,6 +89,9 @@ func (m *model) finishRunningRestart(msg runningRestartMessage) {
 			m.modelPicker.saving, m.modelPicker.err = false, msg.err
 		case msg.dialog != nil && m.restart == msg.dialog:
 			m.restart.pending, m.restart.err = false, msg.err
+		default:
+			// The dialog is gone, for example after a session switch.
+			m.attentionNotice = "Restart: " + oneLine(msg.err.Error())
 		}
 		return
 	}
@@ -73,18 +109,21 @@ func (m *model) finishRunningRestart(msg runningRestartMessage) {
 	m.modelNotice = notice
 }
 
+// readOnlyRole is the role of a worker that does not write (core's readOnly).
+const readOnlyRole = "read-only"
+
 // runningRestartLines confirm a restart: they name the model and the cancel
 // of the working request before anything happens.
-func (m model) runningRestartLines(requestID, choice string, width int) []string {
+func (m model) runningRestartLines(workerID, requestID, choice string, width int) []string {
 	s := m.theme()
 
-	worker := ""
-	if m.hasSelectedWorker() {
-		worker = m.data.Workers[m.selected].Role
+	role := ""
+	if index := slices.IndexFunc(m.data.Workers, func(worker core.Worker) bool { return worker.ID == workerID }); index >= 0 {
+		role = m.data.Workers[index].Role
 	}
 	lines := []string{s.bold.Render("Restart with " + oneLine(choice) + "?")}
 	text := "Cancels request " + oneLine(requestID) + " now. "
-	if worker == "read-only" {
+	if role == readOnlyRole {
 		text += "A new worker runs the same task; the old worker goes to the archive."
 	} else {
 		text += "Its partial changes become a WIP commit on the worker's branch, and a new worker continues the task " +

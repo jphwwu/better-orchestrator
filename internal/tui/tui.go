@@ -533,6 +533,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) applySnapshot(data core.Snapshot) {
+	defer m.reconcileRunningRestart()
 	// Keep the selected worker when workers are added before it, and return
 	// to the worker that was selected when the user last left this session.
 	data, m.hidden = m.scopeSnapshot(data)

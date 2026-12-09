@@ -143,7 +143,7 @@ func (m model) restartLines(width int) []string {
 
 	var lines []string
 	if d.confirm {
-		lines = m.runningRestartLines(d.running, strings.TrimSpace(string(d.text)), width)
+		lines = m.runningRestartLines(d.workerID, d.running, strings.TrimSpace(string(d.text)), width)
 	} else {
 		lines = wrapStyled("Restarts the working task with another model: "+d.task, width, s.muted)
 		lines = append(lines, s.muted.Render("Model to continue with"), d.inputText(s, width))

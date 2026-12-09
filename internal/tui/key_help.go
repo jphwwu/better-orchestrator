@@ -109,7 +109,7 @@ func helpGroups() []helpGroup {
 			typed("Back to the conversation", "esc"),
 		}},
 		{"Inbox", []helpEntry{
-			typed("Review or answer the first card in its dialog", "f4"),
+			typed("Review or answer the first card in its dialog, or restart a stalled worker with another model", "f4"),
 			typed("Select a worker, a section header or a Claude subagent; its conversation or history shows below", "up", "down"),
 			typed("Fold or unfold a section, as on the main screen; Left and Right while a header is selected", "ctrl+g", "left", "right"),
 			typed("All workers or only those that need reading", "ctrl+f"),
@@ -136,6 +136,7 @@ func helpGroups() []helpGroup {
 			typed("Decline a question", "ctrl+x"),
 			typed("Choose in a list, a picker or a theme", "up", "down"),
 			typed("Switch between the fields of the model picker", "left", "right"),
+			typed("Restart the working request now, in the model picker; a confirmation names the cancel", "ctrl+r"),
 			typed("Next field of the rename dialog", "tab"),
 			typed("Remove the worktree, in the cleanup review", "r"),
 			typed("Clear a text field", "ctrl+u"),

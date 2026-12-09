@@ -11,7 +11,7 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `F1` | Close worker or selected section after confirmation. |
 | `F2` | Cycle worker grouping. |
 | `F3` | Find the next item needing you. |
-| `F4` | Review the selected worker's pending approval or question. |
+| `F4` | Review the selected worker's pending approval or question; in the Inbox, open the first card, which for a stalled worker is its restart on a new model. |
 | `F5` | Find the oldest pending approval. |
 | `F6` | Review worktree cleanup. |
 | `F7` | Rename worker or change run label. |
@@ -21,7 +21,7 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `Ctrl+Y` or `F11` | Open or close the archive of closed workers. `F11` shows the desktop on a Mac. |
 | `F12` | Switch repository scope. |
 | `Ctrl+K` | Cancel current and queued work, after asking: Enter cancels, any other key keeps it. |
-| `Ctrl+R` | Retry a failed request. |
+| `Ctrl+R` | Retry a failed request; in the model picker of a working worker, restart its request now (after a confirmation). |
 | `Ctrl+E` | Show worker details. |
 | `Ctrl+L` | Toggle the Inbox. |
 | `Ctrl+F` | In the Inbox, list all workers or only those that need reading. |

@@ -105,6 +105,10 @@ func (m model) needsYouCards() []needsYouCard {
 	}
 
 	slices.SortStableFunc(cards, func(a, b needsYouCard) int {
+		// Approvals and questions come first, so F4 reaches them first.
+		if order := cmp.Compare(boolOrder(a.kind == stalledAttention), boolOrder(b.kind == stalledAttention)); order != 0 {
+			return order
+		}
 		if order := a.arrived.Compare(b.arrived); order != 0 {
 			return order
 		}
@@ -437,7 +441,8 @@ func (m model) cardButton(card needsYouCard) button {
 	case approvalAttention:
 		label = "review"
 	case stalledAttention:
-		return button{key: "F8", label: "restart", compact: m.isNarrow()}
+		// Distinct from the restart of a failed request, which F8 runs.
+		return button{key: "F4", label: "restart on new model", compact: m.isNarrow()}
 	}
 
 	return button{key: "F4", label: label, compact: m.isNarrow()}
@@ -500,6 +505,14 @@ func (m model) nextCard(card needsYouCard, position, total, width int) []string 
 	}
 
 	return s.framed(m.cardTitle(card, position, total, width), []string{s.text.Render(summary)}, width, nextCardRows, false)
+}
+
+// boolOrder sorts false before true.
+func boolOrder(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func plural(count int, word string) string {

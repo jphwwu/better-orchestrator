@@ -149,7 +149,7 @@ func TestInboxListsAStalledWorkerUntilTheStallEnds(t *testing.T) {
 		t.Fatalf("cards = %+v", cards)
 	}
 	text := strings.Join(screen(m), "\n")
-	for _, want := range []string{"stalled", "No answer from the model provider for 12 min", "F8 restart"} {
+	for _, want := range []string{"stalled", "No answer from the model provider for 12 min", "F4 restart on new model"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Inbox lacks %q:\n%s", want, text)
 		}
