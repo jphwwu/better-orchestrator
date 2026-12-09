@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"log"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -42,7 +43,14 @@ func (s *Service) quarantineNestedRepositories(run *workerRun, request *requestR
 		return nil
 	}
 
-	moved, err := sandbox.QuarantineNestedRepositories(tree.Path)
+	run.quarantineMu.Lock()
+	var notes []string
+	moved, err := sandbox.QuarantineNestedRepositories(tree.Path, func(note string) {
+		notes = append(notes, note)
+	})
+	err = errors.Join(err, updateQuarantineExcludes(tree, notes))
+	run.quarantineMu.Unlock()
+
 	observer := s.approvalObserver(run, request)
 	for _, path := range moved {
 		observer.Denied("", runtime.Operation{

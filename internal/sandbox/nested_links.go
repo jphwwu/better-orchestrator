@@ -273,7 +273,7 @@ func holdsRepository(dir string) bool {
 // the link would not help: it would still lead where it led. All file
 // operations stay inside root, also if the worker swaps the link for a
 // directory meanwhile.
-func replaceRepositoryLink(root *os.Root, entry nestedEntry) error {
+func replaceRepositoryLink(root *os.Root, entry nestedEntry, recordNote func(string)) error {
 	err := func() error {
 		info, err := root.Lstat(entry.path)
 		if err != nil {
@@ -297,6 +297,7 @@ func replaceRepositoryLink(root *os.Root, entry nestedEntry) error {
 		if err != nil {
 			return err
 		}
+		recordNote(note)
 		_, err = fmt.Fprintf(file, "Better Orchestrator removed a symbolic link to %s here: Git finds a repository there, "+
 			"or a worker could place one there or redirect a link on the way, and a git command run inside the link would use its configuration "+
 			"outside every sandbox.\n", entry.linkTarget)

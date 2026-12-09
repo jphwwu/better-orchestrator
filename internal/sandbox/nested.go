@@ -67,11 +67,20 @@ type nestedEntry struct {
 // orchestrator or the user meet it. All writes stay inside checkout, also if
 // the worker swaps a directory for a symbolic link meanwhile; only resolving
 // links reads outside it.
-func QuarantineNestedRepositories(checkout string) ([]string, error) {
-	return quarantineNestedRepositories(checkout, WorkerWritablePlaces())
+func QuarantineNestedRepositories(checkout string, noteCreated ...func(string)) ([]string, error) {
+	recordNote := func(name string) {
+		for _, record := range noteCreated {
+			record(name)
+		}
+	}
+	return quarantineNestedRepositoriesRecordingNotes(checkout, WorkerWritablePlaces(), recordNote)
 }
 
 func quarantineNestedRepositories(checkout string, writable []string) ([]string, error) {
+	return quarantineNestedRepositoriesRecordingNotes(checkout, writable, func(string) {})
+}
+
+func quarantineNestedRepositoriesRecordingNotes(checkout string, writable []string, recordNote func(string)) ([]string, error) {
 	root, err := os.OpenRoot(checkout)
 	if err != nil {
 		return nil, err
@@ -98,7 +107,7 @@ func quarantineNestedRepositories(checkout string, writable []string) ([]string,
 		entry := found[i]
 		var quarantineErr error
 		if entry.linkTarget != "" {
-			quarantineErr = replaceRepositoryLink(root, entry)
+			quarantineErr = replaceRepositoryLink(root, entry, recordNote)
 		} else {
 			_, quarantineErr = quarantine(checkout, entry.path)
 		}

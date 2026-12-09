@@ -247,6 +247,7 @@ var (
 
 type workerRun struct {
 	worker         Worker
+	quarantineMu   sync.Mutex
 	active         *requestRun
 	queue          []*requestRun
 	wake           chan struct{}
