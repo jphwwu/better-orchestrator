@@ -53,7 +53,8 @@ type StartInput struct {
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write, for example specs and tickets in another repository. Each must exist and resolves to a directory without symbolic links at start. Refused: the home directory, its parents and /, dot directories directly under the home directory and everything in them, ~/Library/Keychains, the service state, the workers' runtime directories, directories that contain the repository and directories with a symbolic link leading out of them. Overrides a profile's read paths; an empty list starts without them. Codex workers gain nothing: their sandbox already reads every file"`
 	SubmissionID string            `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 
-	WorkerOwner WorkerOwner `json:"-"`
+	ConversationLabel string      `json:"conversation_label,omitempty" jsonschema:"Label of your conversation in the TUI, for all its workers, old and new, until you set it again. Name the topic of the work, not the directory. Without it the label stays the directory name"`
+	WorkerOwner       WorkerOwner `json:"-"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Independent read-only review and optional correction rounds for this writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Start without the profile's review"`
@@ -67,7 +68,8 @@ type SubmitInput struct {
 	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort supported by the selected model; other runtimes accept only the worker's own effort"`
 	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 
-	WorkerOwner WorkerOwner `json:"-"`
+	ConversationLabel string      `json:"conversation_label,omitempty" jsonschema:"Label of your conversation in the TUI, for all its workers, old and new, until you set it again. Name the topic of the work, not the directory. Without it the label stays as it is"`
+	WorkerOwner       WorkerOwner `json:"-"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Independent read-only review and optional correction rounds for this writing request"`
 }
@@ -491,8 +493,6 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		base:        launch.base,
 	}
 
-	run.worker.WorkerOwner = input.WorkerOwner.normalized()
-
 	s.mu.Lock()
 	if err := s.context.Err(); err != nil {
 		s.mu.Unlock()
@@ -509,6 +509,13 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		sourceUse.Close()
 		return Receipt{}, errors.New("source checkout is being removed")
 	}
+	owner, err := s.adoptOwnerLocked(input.WorkerOwner, input.ConversationLabel)
+	if err != nil {
+		s.mu.Unlock()
+		sourceUse.Close()
+		return Receipt{}, err
+	}
+	run.worker.WorkerOwner = owner
 	request := s.newRequest(run.worker, input.Task, Coordinator, submission, launch.Reviewer)
 	if err := s.recordStartLocked(run, request); err != nil {
 		s.mu.Unlock()
@@ -664,9 +671,16 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 		}
 	}
 
-	worker := run.worker
+	var owner WorkerOwner
 	if sender == Coordinator && input.WorkerOwner.OwnerID != "" {
-		worker.WorkerOwner = input.WorkerOwner.normalized()
+		var err error
+		if owner, err = s.adoptOwnerLocked(input.WorkerOwner, input.ConversationLabel); err != nil {
+			return Receipt{}, err
+		}
+	}
+	worker := run.worker
+	if owner.OwnerID != "" {
+		worker.WorkerOwner = owner
 	}
 	request := s.newRequest(worker, input.Task, sender, submission, reviewer)
 	request.modelChange = applied

@@ -82,6 +82,12 @@ const (
 const workerOwnerHeader = "X-Better-Orchestrator-Worker-Owner"
 const workerOwnerLabelHeader = "X-Better-Orchestrator-Worker-Owner-Label"
 
+// ConversationRename is the TUI's request to label a conversation.
+type ConversationRename struct {
+	OwnerID string `json:"owner_id"`
+	Label   string `json:"label"`
+}
+
 func requestWorkerOwner(r *http.Request) core.WorkerOwner {
 	return core.WorkerOwner{
 		OwnerID: r.Header.Get(workerOwnerHeader), OwnerLabel: r.Header.Get(workerOwnerLabelHeader),
@@ -350,6 +356,27 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			writeJSON(w, http.StatusOK, result)
 		}
 	})
+	if actor == user {
+		// Only the TUI labels a conversation from outside: a coordinating
+		// agent labels its own through the conversation label of start and
+		// submit, so it cannot rename another conversation.
+		mux.HandleFunc("POST /conversations/rename", func(w http.ResponseWriter, r *http.Request) {
+			var input ConversationRename
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&input); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+
+			label, err := service.RenameConversation(input.OwnerID, input.Label)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, ConversationRename{OwnerID: input.OwnerID, Label: label})
+		})
+	}
 	mux.HandleFunc("GET /workers", func(w http.ResponseWriter, r *http.Request) {
 		all := r.URL.Query().Get("all") == "true"
 		writeJSON(w, http.StatusOK, service.ListWorkers(requestWorkerOwner(r).OwnerID, all))

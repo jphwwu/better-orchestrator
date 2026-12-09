@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,6 +31,9 @@ func (s *Service) restoreHistory() error {
 
 	if err := s.restoreReviews(); err != nil {
 		return err
+	}
+	if err := s.reconcileConversationLabelsLocked(); err != nil {
+		log.Printf("Reconcile conversation labels: %v", err)
 	}
 	return s.interruptCorrectionLoops()
 }

@@ -491,6 +491,9 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case renameResult:
 		if m.rename == msg.dialog {
 			if msg.err == nil {
+				if m.rename.ownerID != "" {
+					m.attentionNotice = "Conversation renamed to " + clean(msg.label)
+				}
 				m.rename = nil
 			} else {
 				m.rename.pending, m.rename.err = false, msg.err
@@ -865,6 +868,11 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		}
 		return m.inboxAction(action)
 	}
+	if action == "rename" && m.focusedSection != nil {
+		// A section header has no worker; F7 renames its conversation.
+		m.openConversationRename()
+		return m, nil
+	}
 	if !m.hasSelectedWorker() {
 		switch action {
 		case "cancel", "review", "model-picker", "changes", "test-source",
@@ -1035,7 +1043,11 @@ func (m model) View() string {
 		}
 		body = s.box(title, m.modelPickerLines(), g.body.w, g.body.h, true)
 	case m.rename != nil:
-		body = s.box("Rename worker", m.rename.lines(s, g.body.w-4, g.body.h-2, m.keys), g.body.w, g.body.h, true)
+		title := "Rename worker"
+		if m.rename.ownerID != "" {
+			title = "Rename conversation"
+		}
+		body = s.box(title, m.rename.lines(s, g.body.w-4, g.body.h-2, m.keys), g.body.w, g.body.h, true)
 	case m.restart != nil:
 		body = s.box("Restart failed request", m.restart.lines(s, g.body.w-4), g.body.w, g.body.h, true)
 	case m.cleanup != nil:

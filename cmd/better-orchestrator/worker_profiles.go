@@ -73,6 +73,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	flags.StringVar(&input.Name, "name", "", "display name for the worker (defaults to the repository directory name)")
 	flags.StringVar(&input.Kind, "kind", "", "descriptive worker kind")
 	flags.StringVar(&input.RunLabel, "run", "", "optional label shared by workers on the same run")
+	flags.StringVar(&input.ConversationLabel, "conversation-label", "", "label of your conversation in the TUI for all its workers (default: the directory name)")
 	flags.StringVar(&input.Base, "base", "", "Git ref a writing worker's worktree starts from (default: the checkout's HEAD)")
 	flags.StringVar(&input.DiffBase, "diff-base", "", "Git ref a read-only worker reviews the checkout against (the diff to HEAD, uncommitted changes and commit log become files it can read)")
 	flags.Func("commit", "writing worker only: auto (default) lets the worker commit; never makes the Git broker refuse git commit and you commit from its worktree", func(value string) error {
