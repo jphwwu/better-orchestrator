@@ -36,6 +36,19 @@ func (s *Service) removeClosedWorktree(run *workerRun, result CloseResult) Close
 		return result
 	}
 
+	// The background cleanup of the closure may launch the runtime in the
+	// worktree, so the worktree is looked at only after it has finished.
+	s.mu.Lock()
+	cleanup := run.cleanupDone
+	s.mu.Unlock()
+	if cleanup != nil {
+		select {
+		case <-cleanup:
+		case <-s.context.Done():
+			return result
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
 	defer cancel()
 

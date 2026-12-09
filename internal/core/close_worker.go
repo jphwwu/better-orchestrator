@@ -154,7 +154,7 @@ func (s *Service) beginWorkerClose(workerID string, by closer) (*workerRun, <-ch
 	}
 	result := closeResult(run)
 	if run.worker.Closed {
-		return run, run.settledLocked(), result, nil
+		return run, run.loopDoneLocked(), result, nil
 	}
 	if err := s.context.Err(); err != nil {
 		return nil, nil, CloseResult{}, err
@@ -206,8 +206,8 @@ func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{},
 		}()
 	}
 	if run.hasStopped() {
-		// A close that removes the worktree waits for this work: removing the
-		// sessions may launch the runtime in the worktree.
+		// The close itself does not wait for this work, but the removal of a
+		// worktree does: removing the sessions may launch the runtime in it.
 		done := make(chan struct{})
 		run.cleanupDone = done
 		go func() {
@@ -220,31 +220,18 @@ func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{},
 	default:
 	}
 
-	return run.settledLocked(), err
+	return run.loopDoneLocked(), err
 }
 
-// settledLocked returns a channel that closes once the worker's request loop
-// has ended and the background cleanup of its closure has finished. A worker
-// restored after a restart has no request loop.
-func (run *workerRun) settledLocked() <-chan struct{} {
-	loop, cleanup := run.stopped, run.cleanupDone
-	switch {
-	case loop == nil && cleanup == nil:
-		done := make(chan struct{})
-		close(done)
-		return done
-	case cleanup == nil:
-		return loop
-	case loop == nil:
-		return cleanup
+// loopDoneLocked returns a channel that closes once the worker's request loop
+// has ended. A worker restored after a restart has no request loop.
+func (run *workerRun) loopDoneLocked() <-chan struct{} {
+	if run.stopped != nil {
+		return run.stopped
 	}
 
 	done := make(chan struct{})
-	go func() {
-		<-loop
-		<-cleanup
-		close(done)
-	}()
+	close(done)
 	return done
 }
 
