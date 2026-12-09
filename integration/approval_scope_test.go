@@ -55,6 +55,9 @@ func runIntegrationTests(m *testing.M) int {
 	// Every fixture's service has its own preferences, so without this each
 	// attention event would reach the user's desktop as a real notification.
 	os.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
+	// The fixture runtimes answer no sign-in question, and a real check would
+	// run the user's own programs. One test turns the check back on.
+	os.Setenv("BETTER_ORCHESTRATOR_NO_SIGNIN_CHECK", "1")
 
 	root, err := os.MkdirTemp("", "bo-test-cli-")
 	if err != nil {

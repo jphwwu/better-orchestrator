@@ -339,6 +339,10 @@ type Service struct {
 
 	githubClient       githubpr.Client
 	githubObservations map[string]cachedGitHubPR
+
+	// signInCheck refuses a start whose runtime is not signed in; nil skips
+	// the check.
+	signInCheck SignInCheck
 }
 
 func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string) (*Service, error) {
@@ -425,7 +429,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	}
 
 	if input.Profile != "" {
-		launch, err = s.PreviewWorkerStart(input.Options())
+		launch, err = s.previewWorkerStart(input.Options(), true)
 	} else {
 		// The refs resolve only now: a retried submission replayed above
 		// without depending on refs that may be gone.
@@ -451,6 +455,11 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		return Receipt{}, fmt.Errorf("%s is not a Git checkout: %w", repository, err)
 	}
 
+	// Nothing is created before this: a runtime that is not signed in would
+	// only fail after the worker and its worktree exist.
+	if err := s.checkSignedIn(s.context, launch); err != nil {
+		return Receipt{}, err
+	}
 	if err := s.validateReviewModel(s.context, launch.Reviewer); err != nil {
 		return Receipt{}, err
 	}
