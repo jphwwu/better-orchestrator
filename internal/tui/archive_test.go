@@ -332,7 +332,9 @@ func TestWorkerCloseNoticeSaysWhatBecameOfTheWorktree(t *testing.T) {
 		notice string
 	}{
 		{"removed", core.CloseResult{WorktreeRemoved: true, BranchRemoved: true}, "Worker closed · History saved · Unchanged worktree and branch removed"},
-		{"branch kept", core.CloseResult{WorktreeRemoved: true}, "Worker closed · History saved · Unchanged worktree removed, branch kept"},
+		{"branch kept", core.CloseResult{WorktreeRemoved: true}, "Worker closed · History saved · Worktree removed, branch kept"},
+		{"ignored files", core.CloseResult{WorktreeRemoved: true, BranchRemoved: true, IgnoredFilesRemoved: []string{".env", "build/"}},
+			"Worker closed · History saved · Worktree and branch removed · 2 ignored entries deleted"},
 		{"kept", core.CloseResult{WorktreeKept: "Checkout has uncommitted files"}, "Worker closed · History saved · Worktree kept: Checkout has uncommitted files"},
 		{"no worktree", core.CloseResult{}, "Worker closed · History saved"},
 	} {

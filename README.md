@@ -139,7 +139,7 @@ Use it with `start --profile panel-review`, and preview it with `start --preview
 
 **Archive.** A closed worker leaves the list but keeps its conversation. Press **Ctrl+Y** (or **F11**) to read it.
 
-**Automatic clean-up.** In **F9** prefs, *Close finished workers* archives finished workers after a delay. The automatic close keeps worktrees. Closing a worker by hand (F1, `close`, MCP `close_worker`) removes the worktree and branch of a writer that holds nothing, and keeps them otherwise. Press **F6** on a worker, live or archived, to review and remove its worktree.
+**Automatic clean-up.** In **F9** prefs, *Close finished workers* archives finished workers after a delay. The automatic close keeps worktrees. Closing a worker by hand (F1, `close`, MCP `close_worker`) removes the worktree and branch of a writer that holds nothing (ignored files such as build output are deleted with it and listed in the answer), and keeps them otherwise. Press **F6** on a worker, live or archived, to review and remove its worktree.
 
 The [full reference](docs/reference.md) has the details.
 

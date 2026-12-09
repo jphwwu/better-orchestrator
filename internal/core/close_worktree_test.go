@@ -1,10 +1,12 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -15,7 +17,15 @@ var closeTestIdentity = []string{"-c", "user.name=Fixture", "-c", "user.email=fi
 // checkout, and waits until the request has completed.
 func startFinishedWriter(t *testing.T, repo string, work func(t *testing.T, checkout string)) (*Service, Worker) {
 	t.Helper()
-	service := newRejectingService(t, &rejectingBackend{rejectFrom: 99, work: func(checkout string) {
+	service, worker, _ := startFinishedWriterIn(t, t.TempDir(), repo, work)
+	return service, worker
+}
+
+// startFinishedWriterIn is startFinishedWriter on stateDir; it also returns the
+// function that shuts the service down.
+func startFinishedWriterIn(t *testing.T, stateDir, repo string, work func(t *testing.T, checkout string)) (*Service, Worker, func()) {
+	t.Helper()
+	service, shutdown := newRejectingServiceIn(t, stateDir, &rejectingBackend{rejectFrom: 99, work: func(checkout string) {
 		if work != nil {
 			work(t, checkout)
 		}
@@ -32,7 +42,7 @@ func startFinishedWriter(t *testing.T, repo string, work func(t *testing.T, chec
 		t.Fatalf("request = %+v, %v", outcome, err)
 	}
 
-	return service, onlyWorker(t, service)
+	return service, onlyWorker(t, service), shutdown
 }
 
 func closeGit(t *testing.T, checkout string, args ...string) string {
@@ -146,6 +156,10 @@ func TestCloseKeepsTheWorktreeOfAWriterThatHoldsWork(t *testing.T) {
 		{"commit beyond the base", func(t *testing.T, checkout string) {
 			closeGit(t, checkout, "commit", "-q", "--allow-empty", "-m", "Worker commit")
 		}, "unmerged commits"},
+		{"commit reset away", func(t *testing.T, checkout string) {
+			closeGit(t, checkout, "commit", "-q", "--allow-empty", "-m", "Worker commit")
+			closeGit(t, checkout, "reset", "-q", "--hard", "HEAD~1")
+		}, "reflog holds commits that are no longer on it"},
 		{"stash", func(t *testing.T, checkout string) {
 			if err := os.WriteFile(filepath.Join(checkout, "notes.txt"), []byte("work"), 0o600); err != nil {
 				t.Error(err)
@@ -221,6 +235,11 @@ func TestCloseDoesNotCountFilesGitIgnoresAsWork(t *testing.T) {
 	if !result.WorktreeRemoved || !result.BranchRemoved {
 		t.Fatalf("result = %+v, want a worktree with only ignored files removed", result)
 	}
+	if !reflect.DeepEqual(result.IgnoredFilesRemoved, []string{"build/", "test.log"}) ||
+		!strings.Contains(result.Message, "(ignored files deleted: build/, test.log)") ||
+		strings.Contains(result.Message, "unchanged") {
+		t.Fatalf("result = %+v, want the ignored files named and the worktree not called unchanged", result)
+	}
 	if _, err := os.Lstat(worker.Worktree.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the worktree remains: %v", err)
 	}
@@ -293,5 +312,77 @@ func TestCloseOfAReaderAnswersWithoutAWorktreeNote(t *testing.T) {
 
 	if result.WorktreeRemoved || result.WorktreeKept != "" || strings.Contains(result.Message, "worktree") {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestCloseAfterAServiceRestartRemovesTheUnchangedWorktree(t *testing.T) {
+	stateDir := t.TempDir()
+	_, worker, shutdown := startFinishedWriterIn(t, stateDir, initStartupTestRepository(t), nil)
+	shutdown()
+
+	restarted := restartService(t, stateDir)
+	result, err := restarted.CloseWorkerResult(t.Context(), worker.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !result.WorktreeRemoved || !result.BranchRemoved || !strings.Contains(result.Message, "Removed its unchanged worktree") {
+		t.Fatalf("result = %+v, want the worktree removed after a restart", result)
+	}
+	if _, err := os.Lstat(worker.Worktree.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the worktree remains: %v", err)
+	}
+	if branchExists(t, worker.Repository, worker.Worktree.Branch) {
+		t.Fatal("the branch remains")
+	}
+}
+
+func TestCloseAfterAServiceRestartKeepsAWorktreeThatHoldsWork(t *testing.T) {
+	stateDir := t.TempDir()
+	_, worker, shutdown := startFinishedWriterIn(t, stateDir, initStartupTestRepository(t), func(t *testing.T, checkout string) {
+		if err := os.WriteFile(filepath.Join(checkout, "notes.txt"), []byte("work"), 0o600); err != nil {
+			t.Error(err)
+		}
+	})
+	shutdown()
+
+	restarted := restartService(t, stateDir)
+	result, err := restarted.CloseWorkerResult(t.Context(), worker.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	requireWorktreeKept(t, restarted, worker, result, "uncommitted files")
+}
+
+func TestCloseKeepsABranchThatMovedBeyondItsBase(t *testing.T) {
+	repo := initStartupTestRepository(t)
+	service, worker := startFinishedWriter(t, repo, func(t *testing.T, checkout string) {
+		base := closeGit(t, repo, "rev-parse", "--abbrev-ref", "HEAD")
+		closeGit(t, repo, "commit", "-q", "--allow-empty", "-m", "Later commit of the base branch")
+		closeGit(t, checkout, "merge", "-q", "--ff-only", base)
+	})
+
+	result := closeWriterFor(t, service, worker)
+
+	requireWorktreeKept(t, service, worker, result, "moved beyond its base")
+}
+
+func TestCloseNamesAtMostFiveIgnoredEntries(t *testing.T) {
+	names := []string{"a/", "b/", "c.log", "d/", "e.log", "f/", "g.log"}
+	if got, want := ignoredFilesNote(names), " (ignored files deleted: a/, b/, c.log, d/, e.log and 2 more)"; got != want {
+		t.Fatalf("note = %q, want %q", got, want)
+	}
+	if got := ignoredFilesNote(nil); got != "" {
+		t.Fatalf("note = %q, want none", got)
+	}
+}
+
+func TestProcessListingCutShortByItsTimeoutIsNotTrusted(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if processes, err := processesInDirectory(ctx, t.TempDir()); err == nil {
+		t.Fatalf("processes = %v, want an error for a listing that did not finish", processes)
 	}
 }

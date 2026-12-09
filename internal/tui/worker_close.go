@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -142,7 +143,8 @@ func (m model) closeConfirmationLines(width int) []string {
 	s := m.theme()
 	lines := wrapStyled("Close "+clean(m.closeConfirmation.name)+"?", width, s.bold)
 	lines = append(lines, wrapStyled("This stops the worker and cancels its active and queued requests.", width, s.text)...)
-	return append(lines, wrapStyled("The conversation stays in the archive.", width, s.muted)...)
+	lines = append(lines, wrapStyled("The conversation stays in the archive.", width, s.muted)...)
+	return append(lines, wrapStyled("A writer that holds nothing loses its worktree and branch; otherwise both stay.", width, s.muted)...)
 }
 
 func (m *model) closeWorker(client workerCloseClient, workerID string, section *sectionCloseResult) tea.Cmd {
@@ -155,7 +157,9 @@ func (m *model) closeWorker(client workerCloseClient, workerID string, section *
 	m.attentionNotice = "Closing worker…"
 	parent, sessionID := m.ctx, m.current
 	return func() tea.Msg {
-		const closeTimeout = 15 * time.Second
+		// The close waits for the worker to stop and then for the removal of
+		// its worktree, which has its own budget of ten seconds.
+		const closeTimeout = 30 * time.Second
 		ctx, cancel := context.WithTimeout(parent, closeTimeout)
 		defer cancel()
 
@@ -248,11 +252,18 @@ func (m *model) showNextClosureNotice() {
 // closedWorktreeNotice says what a close did to the worker's worktree, or
 // returns "" for a worker without one.
 func closedWorktreeNotice(result core.CloseResult) string {
+	ignored := ""
+	if count := len(result.IgnoredFilesRemoved); count > 0 {
+		ignored = fmt.Sprintf(" · %d ignored %s deleted", count, map[bool]string{true: "entry", false: "entries"}[count == 1])
+	}
+
 	switch {
-	case result.WorktreeRemoved && result.BranchRemoved:
+	case result.WorktreeRemoved && result.BranchRemoved && ignored == "":
 		return " · Unchanged worktree and branch removed"
+	case result.WorktreeRemoved && result.BranchRemoved:
+		return " · Worktree and branch removed" + ignored
 	case result.WorktreeRemoved:
-		return " · Unchanged worktree removed, branch kept"
+		return " · Worktree removed, branch kept" + ignored
 	case result.WorktreeKept != "":
 		return " · Worktree kept: " + oneLine(result.WorktreeKept)
 	}

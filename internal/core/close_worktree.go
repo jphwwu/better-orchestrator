@@ -10,15 +10,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // removeClosedWorktree removes the worktree and branch of a writer that was
 // just closed, but only while they hold nothing: no changed or untracked file
-// (files Git ignores do not count), no commit beyond the base the worktree
-// started from, no unfinished Git operation, no stash of the branch and no
-// other process whose working directory is in the worktree. Otherwise
-// everything stays, and the result says why. The worker has stopped when this
-// runs.
+// (files Git ignores do not count, but the result lists them), no commit
+// beyond the base the worktree started from or left in a reflog, no
+// unfinished Git operation, no stash of the branch and no other process whose
+// working directory is in the worktree. Otherwise everything stays, and the
+// result says why. The worker has stopped when this runs.
 //
 // It never forces the removal of a worktree and never deletes a branch that
 // moved off its base commit: the removal goes through the same checks as the
@@ -38,8 +39,13 @@ func (s *Service) removeClosedWorktree(run *workerRun, result CloseResult) Close
 	ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
 	defer cancel()
 
-	review.beforeRemove = func(preview CleanupPreview) string { return closedWorktreeHolds(ctx, tree, preview) }
-	if tree.Restored {
+	var ignored []string
+	review.beforeRemove = func(preview CleanupPreview) string {
+		reason, files := closedWorktreeHolds(ctx, tree, preview)
+		ignored = files
+		return reason
+	}
+	if tree.Restored || tree.BaseCommit == "" {
 		// The base of a restored worktree is the branch tip at restore time,
 		// so a commit of the worker cannot be told from the base.
 		review.blocked = "its base commit is unknown, because the worktree was rebuilt after a crash"
@@ -51,45 +57,132 @@ func (s *Service) removeClosedWorktree(run *workerRun, result CloseResult) Close
 	}
 
 	result.WorktreeRemoved = true
+	result.IgnoredFilesRemoved = ignored
+	removed := "unchanged worktree " + tree.Path
+	if len(ignored) > 0 {
+		removed = "worktree " + tree.Path
+	}
 	if worktreeBranchExists(ctx, worker.Repository, tree.Branch) {
-		result.Message += fmt.Sprintf(". Removed its unchanged worktree %s; kept branch %s", tree.Path, tree.Branch)
+		result.Message += ". Removed its " + removed + "; kept branch " + tree.Branch +
+			", which Git would not delete while it points at its base commit" + ignoredFilesNote(ignored)
 		return result
 	}
 
 	result.BranchRemoved = true
-	result.Message += fmt.Sprintf(". Removed its unchanged worktree %s and branch %s", tree.Path, tree.Branch)
+	result.Message += ". Removed its " + removed + " and branch " + tree.Branch + ignoredFilesNote(ignored)
 	return result
+}
+
+// maxNamedIgnoredFiles is how many ignored entries a close names in its message.
+const maxNamedIgnoredFiles = 5
+
+// ignoredFilesNote names the ignored entries a removal deleted, as
+// " (ignored files deleted: .env, node_modules/ and 2 more)", or returns "".
+func ignoredFilesNote(ignored []string) string {
+	if len(ignored) == 0 {
+		return ""
+	}
+
+	shown := ignored[:min(len(ignored), maxNamedIgnoredFiles)]
+	note := " (ignored files deleted: " + strings.Join(shown, ", ")
+	if more := len(ignored) - len(shown); more > 0 {
+		note += fmt.Sprintf(" and %d more", more)
+	}
+
+	return note + ")"
 }
 
 // closedWorktreeHolds returns what keeps a closed worker's worktree from being
 // removed beyond what the cleanup review checks, or "". It runs while the
 // worktree is locked and was inspected again, so it is the last look before
 // Git removes it.
-func closedWorktreeHolds(ctx context.Context, tree *Worktree, preview CleanupPreview) string {
-	if tree.BaseCommit == "" || preview.Head != tree.BaseCommit {
-		return "the branch has a commit beyond its base"
+//
+// It also returns the top-level entries Git ignores in the worktree, which the
+// removal deletes with it.
+func closedWorktreeHolds(ctx context.Context, tree *Worktree, preview CleanupPreview) (reason string, ignored []string) {
+	if tree.BaseCommit == "" {
+		return "its base commit is unknown", nil
+	}
+	if preview.Head != tree.BaseCommit {
+		return "the branch moved beyond its base", nil
 	}
 	if state := unfinishedGitOperation(tree.GitDir); state != "" {
-		return "a Git operation is unfinished (" + state + ")"
+		return "a Git operation is unfinished (" + state + ")", nil
+	}
+
+	// A commit that was reset away is on no branch, but a reflog still
+	// lists it, and removing the worktree and the branch removes both reflogs.
+	for _, ref := range []string{"refs/heads/" + tree.Branch, "HEAD"} {
+		lost, err := reflogHoldsOtherCommits(ctx, tree, ref)
+		if err != nil {
+			return "could not check the reflog of " + ref + ": " + err.Error(), nil
+		}
+		if lost {
+			return "the branch reflog holds commits that are no longer on it", nil
+		}
 	}
 
 	stashed, err := branchHasStash(ctx, tree)
 	if err != nil {
-		return "could not check for a stash of the branch: " + err.Error()
+		return "could not check for a stash of the branch: " + err.Error(), nil
 	}
 	if stashed {
-		return "the branch has a stash"
+		return "the branch has a stash", nil
 	}
 
 	processes, err := processesInDirectory(ctx, tree.Path)
 	if err != nil {
-		return "could not check which processes use it: " + err.Error()
+		return "could not check which processes use it: " + err.Error(), nil
 	}
 	if len(processes) > 0 {
-		return "another process has it as its working directory (" + strings.Join(processes, ", ") + ")"
+		return "another process has it as its working directory (" + strings.Join(processes, ", ") + ")", nil
 	}
 
-	return ""
+	ignored, err = ignoredEntries(ctx, tree.Path)
+	if err != nil {
+		return "could not list its ignored files: " + err.Error(), nil
+	}
+
+	return "", ignored
+}
+
+// reflogHoldsOtherCommits reports whether the reflog of ref, read in the
+// worktree, lists a commit other than the base the worktree started from.
+func reflogHoldsOtherCommits(ctx context.Context, tree *Worktree, ref string) (bool, error) {
+	commits, err := gitOutput(ctx, tree.Path, "rev-list", "-g", ref)
+	if err != nil {
+		return false, err
+	}
+	for _, commit := range splitGitRecords(commits, "\n") {
+		if commit != tree.BaseCommit {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
+// ignoredEntries lists what Git ignores in the worktree, collapsed to
+// top-level entries: a directory shows as "node_modules/".
+func ignoredEntries(ctx context.Context, path string) ([]string, error) {
+	env, err := reviewGitEnvironment(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	status, err := reviewGit(ctx, path, env, "status", "--porcelain=v1", "-z", "--no-renames",
+		"--untracked-files=normal", "--ignored=matching", "--ignore-submodules=dirty")
+	if err != nil {
+		return nil, err
+	}
+
+	var ignored []string
+	for _, entry := range splitGitRecords(status, "\x00") {
+		if name, found := strings.CutPrefix(entry, "!! "); found {
+			ignored = append(ignored, name)
+		}
+	}
+
+	return ignored, nil
 }
 
 // unfinishedGitOperationFiles are the entries of a worktree's own Git
@@ -145,11 +238,24 @@ func worktreeBranchExists(ctx context.Context, repository, branch string) bool {
 	return !errors.As(err, &exit) || exit.ExitCode() != 1
 }
 
+// lsofTimeout is how long the listing of working directories may take.
+const lsofTimeout = 3 * time.Second
+
 // processesInDirectory lists the processes, as "name pid", that have path or a
 // directory below it as their working directory. It fails when it cannot tell,
 // as without lsof.
 func processesInDirectory(ctx context.Context, path string) ([]string, error) {
-	output, err := exec.CommandContext(ctx, "lsof", "-n", "-P", "-d", "cwd", "-F", "pcn").Output()
+	// lsof gets its own budget, so a slow listing cannot use up the time that
+	// the removal needs.
+	ctx, cancel := context.WithTimeout(ctx, lsofTimeout)
+	defer cancel()
+
+	output, err := exec.CommandContext(ctx, "lsof", "-b", "-n", "-P", "-d", "cwd", "-F", "pcn").Output()
+	if ctx.Err() != nil {
+		// A listing cut short by the timeout is partial, and a process it
+		// missed may still use the worktree.
+		return nil, fmt.Errorf("lsof: %w", ctx.Err())
+	}
 	var exit *exec.ExitError
 	if err != nil && !(errors.As(err, &exit) && len(output) > 0) {
 		// lsof exits non-zero when it could not read some processes; with no
