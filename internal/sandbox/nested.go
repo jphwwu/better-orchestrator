@@ -22,7 +22,7 @@ var errNestedFound = errors.New("nested repository found")
 // of a directory with the layout of a repository, that
 // QuarantineNestedRepositories moves aside; git does not recognize the
 // result as a repository. A symbolic link that repositoryLinks replaces
-// leaves a note under its name with this suffix.
+// leaves a note in a directory under its name with this suffix.
 const QuarantineSuffix = "-quarantined-by-better-orchestrator"
 
 // nestedScan says which nested repositories walkNestedRepositories reports.
@@ -60,8 +60,9 @@ type nestedEntry struct {
 // directory Git would take for a repository although nothing in it is named
 // .git (see gitDirectoryHead). A symbolic link that leads out of checkout to
 // a repository, or to a place where workers can write (WorkerWritablePlaces),
-// is replaced by a note (repositoryLinks). It returns the slash-separated
-// paths it moved or replaced, relative to checkout. A worker sandbox that
+// is replaced by an ignored directory containing a note (repositoryLinks).
+// It returns the slash-separated paths it moved or replaced, relative to
+// checkout. A worker sandbox that
 // cannot forbid nested repositories (Codex), or a directory moved into the
 // worktree in one piece, is caught this way before git commands of the
 // orchestrator or the user meet it. All writes stay inside checkout, also if

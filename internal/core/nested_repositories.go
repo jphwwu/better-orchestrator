@@ -13,7 +13,7 @@ const nestedRepositoryReason = "A Git repository inside the worktree carries con
 	"git commands in the worktree, including yours, would run it outside the sandbox. " +
 	"Better Orchestrator renamed it with the suffix " + sandbox.QuarantineSuffix +
 	", or removed a symbolic link out of the worktree to a repository or to a place where workers can write " +
-	"and left a note under the link's name with that suffix."
+	"and left a note in a directory under the link's name with that suffix."
 
 // runningToolStatuses are the tool states that do not end a tool call.
 var runningToolStatuses = map[string]bool{"": true, "running": true, "pending": true, "in_progress": true, "inProgress": true}

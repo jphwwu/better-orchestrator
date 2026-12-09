@@ -269,10 +269,8 @@ func holdsRepository(dir string) bool {
 }
 
 // replaceRepositoryLink removes the symbolic link entry.path below root and
-// leaves a note in its place under an available quarantine name. Renaming
-// the link would not help: it would still lead where it led. All file
-// operations stay inside root, also if the worker swaps the link for a
-// directory meanwhile.
+// leaves a note in an ignored directory under an available quarantine name.
+// Renaming the link would not help: it would still lead where it led.
 func replaceRepositoryLink(root *os.Root, entry nestedEntry) error {
 	err := func() error {
 		info, err := root.Lstat(entry.path)
@@ -282,7 +280,7 @@ func replaceRepositoryLink(root *os.Root, entry nestedEntry) error {
 		if info.Mode()&fs.ModeSymlink == 0 {
 			return errors.New("it is no longer a symbolic link")
 		}
-		note, err := availableQuarantineName(func(name string) error {
+		noteDir, err := availableQuarantineName(func(name string) error {
 			_, err := root.Lstat(name)
 			return err
 		}, entry.path)
@@ -293,17 +291,52 @@ func replaceRepositoryLink(root *os.Root, entry nestedEntry) error {
 		if err := root.Remove(entry.path); err != nil {
 			return err
 		}
-		file, err := root.OpenFile(note, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintf(file, "Better Orchestrator removed a symbolic link to %s here: Git finds a repository there, "+
-			"or a worker could place one there or redirect a link on the way, and a git command run inside the link would use its configuration "+
-			"outside every sandbox.\n", entry.linkTarget)
-		return errors.Join(err, file.Close())
+		return writeQuarantineNote(root, noteDir, entry.linkTarget)
 	}()
 	if err != nil {
 		return fmt.Errorf("replace the link %s: %w", entry.path, err)
+	}
+	return nil
+}
+
+func writeQuarantineNote(root *os.Root, name, target string) error {
+	if err := root.Mkdir(name, 0700); err != nil {
+		return err
+	}
+	dir, err := root.OpenRoot(name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+
+	// A symlink swapped in for the new directory must not receive the ignore.
+	entry, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	opened, err := dir.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !entry.IsDir() || !os.SameFile(entry, opened) {
+		return errors.New("the quarantine note directory was replaced")
+	}
+
+	note := fmt.Sprintf("Better Orchestrator removed a symbolic link to %s here: Git finds a repository there, "+
+		"or a worker could place one there or redirect a link on the way, and a git command run inside the link would use its configuration "+
+		"outside every sandbox.\n", target)
+	for _, file := range []struct{ name, contents string }{
+		{".gitignore", "*\n"},
+		{"README.txt", note},
+	} {
+		out, err := dir.OpenFile(file.name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		_, err = out.WriteString(file.contents)
+		if err := errors.Join(err, out.Close()); err != nil {
+			return err
+		}
 	}
 	return nil
 }

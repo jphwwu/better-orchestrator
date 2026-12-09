@@ -152,6 +152,9 @@ func hostEnvironment(paths hostPaths) []string {
 	}
 
 	env = append(env,
+		// Homebrew Node loads OpenSSL's default configuration from Homebrew
+		// etc, which the host sandbox keeps outside its read allowlist.
+		"OPENSSL_CONF="+os.DevNull,
 		"TMPDIR="+paths.temp,
 		"GOTMPDIR="+paths.temp,
 		"GOCACHE="+filepath.Join(paths.cache, "go-build"),
