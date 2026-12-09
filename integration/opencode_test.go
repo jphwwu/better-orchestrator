@@ -1215,6 +1215,15 @@ func serveOpenCodeFixture(option string) error {
 				if err := update(packet{"sessionUpdate": "usage_update", "used": 5300, "size": 200000, "cost": packet{"amount": 0.01, "currency": "USD"}}); err != nil {
 					return err
 				}
+				if err := waitForThinkingFixture(filepath.Join(checkout, nextUsageUpdate)); err != nil {
+					return err
+				}
+				if err := update(packet{"sessionUpdate": "usage_update", "used": 10000, "size": 200000}); err != nil {
+					return err
+				}
+				if err := waitForThinkingFixture(filepath.Join(checkout, finishUsageTurn)); err != nil {
+					return err
+				}
 				response["result"] = packet{"stopReason": "end_turn", "usage": packet{
 					"inputTokens": 9000, "outputTokens": 700, "totalTokens": 12000, "thoughtTokens": 300, "cachedReadTokens": 1500, "cachedWriteTokens": 500,
 				}}

@@ -80,7 +80,6 @@ func (m model) columnHidden(id string) bool {
 }
 
 // anyContextReported is whether a listed worker reports its context usage.
-// CONTEXT shows only then; today only Codex reports it.
 func (m model) anyContextReported() bool {
 	for index, worker := range m.data.Workers {
 		if percent, _ := m.contextMeter(worker); percent != nil && m.inboxKeeps(index) {

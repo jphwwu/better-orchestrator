@@ -33,8 +33,8 @@ type Session struct {
 	// OpenCode sends while a call waits for its answer.
 	ObserveEvent    func()
 	ObserveThinking func(runtime.ThinkingUpdate)
-	// ObserveUsage receives the token usage of a request once its prompts
-	// end, when OpenCode reports any.
+	// ObserveUsage receives live context use and final prompt totals when
+	// OpenCode reports them.
 	ObserveUsage func(worker.UsageUpdate)
 
 	context context.Context
@@ -530,7 +530,7 @@ func (s *Session) Run(
 
 	turn := turnUpdates{
 		tool: observeTool, reply: observeReply, id: strconv.Itoa(s.nextID + 1),
-		thinking:  s.ObserveThinking,
+		thinking: s.ObserveThinking, usage: turnUsage{observe: s.ObserveUsage},
 		approvals: s.Approvals, questions: s.Questions, shellCalls: make(map[string]approvalCall[shellInput]), fetchCalls: make(map[string]approvalCall[fetchInput]), callbackIDs: make(map[string]bool),
 	}
 	var result struct {
@@ -544,11 +544,7 @@ func (s *Session) Run(
 	// the worker request.
 	defer turn.endHostRuns()
 	// The usage counts on every outcome, a canceled or failed one too.
-	defer func() {
-		if update, reported := turn.usage.update(); reported && s.ObserveUsage != nil {
-			s.ObserveUsage(update)
-		}
-	}()
+	defer turn.usage.finish()
 	var err error
 	for {
 		err = s.call(ctx, "session/prompt", params, &result, &turn)
@@ -869,6 +865,8 @@ func (s *Session) call(ctx context.Context, method string, params object, result
 			if err := s.finishHostRun(outcome, turn); err != nil {
 				return err
 			}
+		case <-turn.usageUpdates():
+			turn.usage.publishContext()
 		}
 	}
 }
