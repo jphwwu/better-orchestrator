@@ -435,7 +435,7 @@ func shellScope(policy WorkerPolicy, environment []string, writable ...string) *
 	}
 
 	return &sandbox.Scope{
-		GitEnv: environment, Checkout: checkout, Writable: private, Commits: policy.commits(), NoCommit: policy.Git.NoCommit,
+		GitWritePolicy: policy.Git.GitWritePolicy, GitEnv: environment, Checkout: checkout, Writable: private, Commits: policy.commits(), NoCommit: policy.Git.NoCommit,
 		LookPath: lookup, PathEntries: entries, DependencyCaches: policy.DependencyCaches,
 	}
 }

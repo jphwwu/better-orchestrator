@@ -66,6 +66,7 @@ func (d Descriptor) commitRule() string {
 	}
 
 	return "Commit your work there, unless your task tells you not to commit: the task decides. " +
+		"Prefer git commit -F <file in $TMPDIR> for multiline messages. " +
 		"When it does, leave your changes in the worktree, staged or not, and the coordinating agent commits them."
 }
 

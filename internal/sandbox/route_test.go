@@ -1,6 +1,9 @@
 package sandbox
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRouteRuntimeShellSendsOtherForegroundCommandsToTheHostSandbox(t *testing.T) {
 	scope, checkout := testScope(t)
@@ -91,6 +94,23 @@ func TestNetworkProgramsAreNeverGrantable(t *testing.T) {
 	for program := range networkPrograms {
 		if !deniedPrograms[program] {
 			t.Errorf("%s visibly needs the network but a grant could cover it", program)
+		}
+	}
+}
+
+func TestUnsupportedWriterGitReturnsFileMessageHint(t *testing.T) {
+	scope, checkout := testScope(t)
+	for _, command := range []string{
+		"git rm ../outside", "git mv a.txt link", "git -c core.hooksPath=.hooks mv a b",
+		"git --git-dir=elsewhere rm a", "git commit -F ../outside", "git commit -m hi -- file",
+		"git merge other", "git rebase main", "git cherry-pick main",
+		"git commit -F - <<'END'\nMessage\nEND\ngit status", "git commit -F - <<END\n$(date)\nEND",
+	} {
+		if got := RouteRuntimeShell(command, checkout, &scope, true); got != DenyCommit {
+			t.Errorf("%q routed to %s", command, got)
+		}
+		if report := DeclinedGit(command); strings.Count(report, "git commit -F <file in $TMPDIR>") != 1 {
+			t.Errorf("%q refusal = %s", command, report)
 		}
 	}
 }

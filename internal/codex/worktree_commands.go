@@ -22,7 +22,7 @@ func worktreeGitTool() map[string]any {
 		"inputSchema": map[string]any{
 			"type": "object", "required": []string{"command"}, "additionalProperties": false,
 			"properties": map[string]any{"command": map[string]string{
-				"type": "string", "description": "A git add or git commit command at the worktree root.",
+				"type": "string", "description": "A git add, mv, rm or commit command at the worktree root.",
 			}},
 		},
 	}
@@ -134,7 +134,7 @@ func (s *Session) commandScope() (sandbox.Scope, bool) {
 		return sandbox.Scope{}, false
 	}
 	return sandbox.Scope{
-		Checkout: checkout, Writable: []string{s.private}, Commits: s.git.Validate() == nil, NoCommit: s.git.NoCommit,
+		GitWritePolicy: s.git.GitWritePolicy, Checkout: checkout, Writable: []string{s.private}, Commits: s.git.Validate() == nil, NoCommit: s.git.NoCommit,
 		LookPath: exec.LookPath, PathEntries: filepath.SplitList(os.Getenv("PATH")),
 	}, true
 }

@@ -57,6 +57,7 @@ func (v Verdict) String() string {
 
 // Scope is what a writing worker may touch without asking.
 type Scope struct {
+	GitWritePolicy
 	// GitEnv is the launch environment for a shell with network access.
 	// Auto-approved Git must have no configured external drivers in that shell.
 	GitEnv []string
@@ -91,7 +92,7 @@ func Classify(command, cwd string, scope Scope) Verdict {
 	if scope.NoCommit && refusesCommit(command) {
 		return RefuseCommit
 	}
-	segments, ok := parseShell(unwrapShell(command))
+	segments, ok := gitShellSegments(command, scope.MessageTemp)
 	if !ok {
 		return Ask
 	}
@@ -104,7 +105,11 @@ func ClassifyRuntimeShell(command, cwd string, scope *Scope, foreground bool) Ve
 	if scope != nil && scope.NoCommit && refusesCommit(command) {
 		return RefuseCommit
 	}
-	segments, literal := scanShell(unwrapShell(command))
+	var temp PrivateDir
+	if scope != nil {
+		temp = scope.MessageTemp
+	}
+	segments, literal := gitShellSegments(command, temp)
 	if literal && foreground && scope != nil {
 		if verdict := classifySegments(segments, cwd, *scope); verdict != Ask {
 			return verdict
@@ -146,7 +151,7 @@ func classifySegments(segments []segment, cwd string, scope Scope) Verdict {
 	}
 
 	if verdict == Commit {
-		if _, ok := brokerSteps(segments, scope.Checkout); !ok {
+		if _, ok := brokerSteps(segments, scope); !ok {
 			return Ask
 		}
 	}

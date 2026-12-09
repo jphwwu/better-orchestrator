@@ -524,3 +524,41 @@ func TestBrokerGitCannotLeaveAPackedRefsLock(t *testing.T) {
 		t.Fatalf("existing shared lock = %q, %v", data, err)
 	}
 }
+
+func TestBrokerCommitsRenameRemovalAndLiteralMessage(t *testing.T) {
+	tree := newTestWorktree(t)
+	writeTestFile(t, filepath.Join(tree.checkout, "b.txt"), "remove me")
+	runGit(t, tree.checkout, "add", "b.txt")
+	runGit(t, tree.checkout, "commit", "-qm", "Prepare removal")
+
+	for _, command := range []string{"git mv a.txt renamed.txt", "git rm b.txt", "git commit -F - <<'END'\nMove and remove\n\nKeep $(date) literal.\nEND"} {
+		result, err := RunGit(t.Context(), command, tree.checkout, tree.metadata)
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("%q: %+v, %v", command, result, err)
+		}
+	}
+	if got := runGit(t, tree.checkout, "diff", "-M", "--name-status", "HEAD^", "HEAD"); !strings.Contains(got, "R100\ta.txt\trenamed.txt") || !strings.Contains(got, "D\tb.txt") {
+		t.Errorf("committed changes = %q", got)
+	}
+	if got := runGit(t, tree.checkout, "log", "-1", "--format=%B"); got != "Move and remove\n\nKeep $(date) literal." {
+		t.Errorf("commit message = %q", got)
+	}
+}
+
+func TestBrokerUsesOnlyThePinnedPrivateMessageDirectory(t *testing.T) {
+	tree := newTestWorktree(t)
+	temp, err := NewPrivateDir(filepath.Join(tree.private, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.metadata.MessageTemp = temp
+	writeTestFile(t, filepath.Join(temp.Path(), "message"), "From private file")
+	writeTestFile(t, filepath.Join(tree.checkout, "a.txt"), "modified")
+	result, err := RunGit(t.Context(), "git commit -aF \"$TMPDIR/message\"", tree.checkout, tree.metadata)
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("commit: %+v, %v", result, err)
+	}
+	if got := runGit(t, tree.checkout, "log", "-1", "--format=%s"); got != "From private file" {
+		t.Errorf("message = %q", got)
+	}
+}

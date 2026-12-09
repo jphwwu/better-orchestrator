@@ -167,7 +167,7 @@ func TestNoOtherGitSubcommandCommitsThroughTheBroker(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if _, ok := brokerSteps(segments, checkout); ok {
+		if _, ok := brokerSteps(segments, scope); ok {
 			t.Errorf("brokerSteps accepted %q", command)
 		}
 	}

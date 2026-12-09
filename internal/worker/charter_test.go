@@ -18,7 +18,7 @@ func TestWritingWorkerCharterIdentifiesItsCheckoutAndPreservesBranchRules(t *tes
 		"You do not need to run any Better Orchestrator command to report your results.",
 		"Never create, rename or switch to another branch",
 		"AGENTS.md",
-		"never merge or rebase branches",
+		"git commit -F <file in $TMPDIR>",
 		"never push to a remote",
 		"never remove the worktree or runtime files",
 	} {

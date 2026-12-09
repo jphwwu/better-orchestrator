@@ -43,7 +43,7 @@ func (c *classifier) git(executable string, args []string) Verdict {
 
 	subcommand, args := args[0], args[1:]
 	switch {
-	case subcommand == "add" || subcommand == "commit":
+	case slices.Contains([]string{"add", "commit", "mv", "rm"}, subcommand):
 		if c.scope.Commits {
 			return Commit // Classify validates the complete broker command below.
 		}
@@ -70,7 +70,7 @@ func (c *classifier) git(executable string, args []string) Verdict {
 // option selects another checkout. It is used only to decline execution.
 func invokesGitWrite(words []string) bool {
 	subcommand := gitSubcommand(words)
-	return subcommand == "add" || subcommand == "commit"
+	return slices.Contains([]string{"add", "commit", "mv", "rm", "merge", "rebase", "cherry-pick"}, subcommand)
 }
 
 // gitSubcommand returns the subcommand of a literal git invocation, or "" when
@@ -193,6 +193,7 @@ type brokerStepKind int
 
 const (
 	stagePaths brokerStepKind = iota + 1
+	stageWorktreePaths
 	commitIndex
 	stageTrackedAndCommit
 )
@@ -206,8 +207,8 @@ type brokerStep struct {
 	next        string
 }
 
-func brokerSteps(segments []segment, checkout string) ([]brokerStep, bool) {
-	c := classifier{scope: Scope{Checkout: checkout}, dirs: []string{checkout}}
+func brokerSteps(segments []segment, scope Scope) ([]brokerStep, bool) {
+	c := classifier{scope: scope, dirs: []string{scope.Checkout}}
 	var steps []brokerStep
 	for _, part := range segments {
 		if part.redirected || (part.next != "&&" && part.next != ";" && part.next != "") ||
@@ -223,6 +224,20 @@ func brokerSteps(segments []segment, checkout string) ([]brokerStep, bool) {
 				return nil, false
 			}
 			step = brokerStep{kind: stagePaths, args: args}
+		case "mv", "rm":
+			paths := args[1:]
+			if len(paths) > 0 && paths[0] == "--" {
+				paths = paths[1:]
+			}
+			if len(paths) == 0 || (args[0] == "mv" && len(paths) != 2) {
+				return nil, false
+			}
+			for _, path := range paths {
+				if strings.HasPrefix(path, "-") || !c.gitPath(path) {
+					return nil, false
+				}
+			}
+			step = brokerStep{kind: stageWorktreePaths, args: append([]string{args[0], "--"}, paths...)}
 		case "commit":
 			commit, ok := c.gitCommit(args[1:])
 			if !ok {
@@ -243,10 +258,10 @@ func brokerSteps(segments []segment, checkout string) ([]brokerStep, bool) {
 // refusedStep names the first command of a line that keeps the broker from
 // running it, such as "`git commit`" or "`touch`". The broker validates the
 // whole line before it runs any step, so a refused line stages nothing.
-func refusedStep(segments []segment, checkout string) string {
+func refusedStep(segments []segment, scope Scope) string {
 	for _, part := range segments {
 		single := []segment{{words: part.words, redirected: part.redirected}}
-		_, supported := brokerSteps(single, checkout)
+		_, supported := brokerSteps(single, scope)
 		if supported && (part.next == "&&" || part.next == ";" || part.next == "") {
 			continue
 		}
@@ -353,7 +368,7 @@ func (c *classifier) gitCommit(args []string) (brokerStep, bool) {
 			case "--message":
 				message = true
 			case "--file":
-				if messageFile != "" || strings.HasPrefix(value, "-") || !c.gitPath(value) {
+				if messageFile != "" || strings.HasPrefix(value, "-") || !(c.gitPath(value) || (filepath.IsAbs(value) && c.scope.MessageTemp.Path() != "" && filepath.Clean(value) == value && within(c.scope.MessageTemp.Path(), value))) {
 					return brokerStep{}, false
 				}
 				messageFile, message = value, true

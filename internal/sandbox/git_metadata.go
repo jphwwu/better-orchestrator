@@ -12,9 +12,15 @@ import (
 	"syscall"
 )
 
+// GitWritePolicy records worker-specific inputs permitted by the Git broker.
+type GitWritePolicy struct {
+	MessageTemp PrivateDir // the private temporary directory of worker shell commands
+}
+
 // GitMetadata locates the shared Git data a worker's own-branch commits
 // write. All paths are absolute with symbolic links resolved.
 type GitMetadata struct {
+	GitWritePolicy
 	// CommonDir is the repository's shared Git directory.
 	CommonDir string
 	// GitDir is the worktree's private directory, CommonDir/worktrees/<name>.
@@ -168,6 +174,17 @@ func WorkerGitRules(checkout, private, common string) (string, error) {
 		rules += "(deny file-write* file-link (subpath " + strconv.Quote(resolved) + "))\n"
 	}
 	return rules, nil
+}
+
+// Limit Git's checkout edits to the same files a writer may edit. Keep the
+// root, the worktree pointer and nested Git metadata protected.
+func checkoutWriteRules(checkout string) (string, error) {
+	if !safePath.MatchString(checkout) {
+		return "", errors.New("invalid worktree path")
+	}
+	return "(allow file-write* (subpath " + strconv.Quote(checkout) + "))\n" +
+		"(deny file-write-unlink (literal " + strconv.Quote(checkout) + "))\n" +
+		"(deny file-write* (regex #\"^" + regexPath(checkout) + "/(.+/)?[.][gG][iI][tT](/|$)\"))\n", nil
 }
 
 // regexPath writes a path that matches safePath as a regular expression.

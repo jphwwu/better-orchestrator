@@ -37,7 +37,7 @@ type GitRun struct {
 
 // CommitGuidance tells a runtime worker how to submit a supported Git write.
 const CommitGuidance = "The Git broker requires foreground commands at the worktree root on your assigned branch. " +
-	"Run git add <paths> and then git commit -m 'message' as separate commands."
+	"Run git add <paths>, then use git commit -F <file in $TMPDIR> or git commit -m 'message'."
 
 // The reasons the request history gives for a Git write the broker did not run.
 const (
@@ -145,7 +145,7 @@ func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata)
 		return GitRun{}, errors.New("own-branch commits outside the worker sandbox require macOS")
 	}
 
-	steps, err := validatedBrokerSteps(command, checkout)
+	steps, err := validatedBrokerSteps(command, Scope{Checkout: checkout, GitWritePolicy: recorded.GitWritePolicy})
 	if err != nil {
 		return GitRun{}, err
 	}
@@ -155,6 +155,7 @@ func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata)
 		return GitRun{}, err
 	}
 
+	metadata.GitWritePolicy = recorded.GitWritePolicy
 	if nested := NestedRepository(checkout); nested != "" {
 		return GitRun{}, fmt.Errorf("the worktree contains the nested repository %s", nested)
 	}
@@ -200,19 +201,19 @@ func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata)
 	return result, nil
 }
 
-func validatedBrokerSteps(command, checkout string) ([]brokerStep, error) {
-	segments, ok := parseShell(unwrapShell(command))
+func validatedBrokerSteps(command string, scope Scope) ([]brokerStep, error) {
+	segments, ok := gitShellSegments(command, scope.MessageTemp)
 	if !ok {
 		return nil, errors.New("the command cannot be run without a shell")
 	}
 
-	steps, ok := brokerSteps(segments, checkout)
+	steps, ok := brokerSteps(segments, scope)
 	if !ok {
-		refused := refusedStep(segments, checkout)
+		refused := refusedStep(segments, scope)
 		if refused == "" {
 			refused = "the command"
 		}
-		return nil, fmt.Errorf("the Git broker refused %s: only own-branch git add and git commit, "+
+		return nil, fmt.Errorf("the Git broker refused %s: only supported own-branch Git writes, "+
 			"as foreground commands at the worktree root, can run through it", refused)
 	}
 	return steps, nil
@@ -312,6 +313,14 @@ func (b *gitBroker) copyIndex(index string, lock *os.File) (int, error) {
 
 func (b *gitBroker) execute(step brokerStep) (int, error) {
 	switch step.kind {
+	case stageWorktreePaths:
+		rules, err := checkoutWriteRules(b.checkout)
+		if err != nil {
+			return 0, err
+		}
+		writer := *b
+		writer.profile += rules
+		return writer.stage(step.args)
 	case stagePaths:
 		return b.stage(step.args)
 	case stageTrackedAndCommit:
@@ -366,7 +375,12 @@ func (b *gitBroker) commit(step brokerStep) (int, error) {
 	var message *os.File
 	if step.messageFile != "" {
 		var err error
-		message, err = openCommitMessage(b.checkout, step.messageFile)
+		temp := b.metadata.MessageTemp
+		if temp.Path() != "" && filepath.IsAbs(step.messageFile) && within(temp.Path(), step.messageFile) {
+			message, err = temp.openMessage(step.messageFile)
+		} else {
+			message, err = openCommitMessage(b.checkout, step.messageFile)
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -453,14 +467,35 @@ func openCommitMessage(checkout, path string) (*os.File, error) {
 	}
 	defer root.Close()
 
+	return readMessageFile(root, path)
+}
+
+func (d PrivateDir) openMessage(path string) (*os.File, error) {
+	root, err := os.OpenRoot(d.Path())
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, d.info) {
+		return nil, errors.New("the private temporary directory changed")
+	}
+	relative, err := filepath.Rel(d.Path(), path)
+	if err != nil {
+		return nil, err
+	}
+	return readMessageFile(root, relative)
+}
+
+func readMessageFile(root *os.Root, path string) (*os.File, error) {
 	file, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 {
 		file.Close()
-		return nil, errors.New("the commit message must be a regular file in the worktree")
+		return nil, errors.New("the commit message must be a regular file with one link inside the worktree or private temporary directory")
 	}
 	return file, nil
 }

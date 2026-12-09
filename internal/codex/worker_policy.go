@@ -39,7 +39,7 @@ Your commands run in a sandbox. They can read files, write inside this worktree 
 
 const approvalInstructions = ` git add and git commit on your branch need shared Git data the sandbox does not let you write: run them with escalated permissions, and Better Orchestrator runs them on your branch without asking the user. Request escalated permissions for anything else only when the step must leave the worktree or needs the network, and say why.`
 
-const noApprovalInstructions = ` Approvals are disabled. If a command fails because of the sandbox, report it in your reply and continue with the work the sandbox allows. Do not retry the failed command or request escalated permissions. Use the worktree_git tool for git add and git commit on your assigned branch.`
+const noApprovalInstructions = ` Approvals are disabled. If a command fails because of the sandbox, report it in your reply and continue with the work the sandbox allows. Do not retry the failed command or request escalated permissions. Use the worktree_git tool for staging, renaming, removing and committing files on your assigned branch.`
 
 // threadOptions configures a worker thread. private is a writing worker's
 // own directory for temporary files and the Go build cache, writable in the
