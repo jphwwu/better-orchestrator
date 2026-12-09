@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/mcptools"
@@ -27,6 +28,9 @@ func main() {
 	if err := run(ctx, os.Args[1:]); err != nil {
 		if !errors.Is(err, errReported) {
 			fmt.Fprintln(os.Stderr, err)
+		}
+		if errors.Is(err, local.ErrUpdateBusy) {
+			os.Exit(2)
 		}
 		os.Exit(1)
 	}
@@ -56,6 +60,10 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	switch command {
+	case "update":
+		return runUpdate(ctx, args, os.Stdout)
+	case "version":
+		return runVersion(args, os.Stdout, buildinfo.Current())
 	case "tui":
 		flags, session, repository := tuiFlags()
 		if err := flags.Parse(args); err != nil {
@@ -415,10 +423,12 @@ func runMCP(ctx context.Context, args []string) error {
 		}
 		// This process outlives the service: a later call starts it again.
 		client.RestartServiceOnLoss()
-		info := local.SessionInfo{ID: local.SharedSessionID, Label: "shared", Shared: true}
-		describe := func() mcptools.SessionInfo {
-			return mcptools.SessionInfo{SessionInfo: info, TUICommand: info.TUICommand(),
+		info := local.SessionInfo{ID: local.SharedSessionID, Label: "shared", Shared: true, PID: os.Getpid(), StartedAt: time.Now().UTC()}
+		info.StateDir, _ = local.StateDirectory()
+		describe := func(ctx context.Context) mcptools.SessionInfo {
+			result := mcptools.SessionInfo{SessionInfo: info, TUICommand: info.TUICommand(),
 				Isolation: "Shared service: every coordinating agent under this account can address its workers. list_workers shows only this conversation's workers by default; all lists every conversation's."}
+			return result.WithServiceBuild(ctx, client.ServiceIdentity)
 		}
 		return mcptools.Serve(ctx, client, describe, nil)
 	}
@@ -428,9 +438,10 @@ func runMCP(ctx context.Context, args []string) error {
 		ID: *sessionID, Label: *label, Directory: directory,
 	}
 	return local.ServeSession(ctx, codexBinary(), options, func(ctx context.Context, service *core.Service, session *local.Session) error {
-		describe := func() mcptools.SessionInfo {
+		describe := func(context.Context) mcptools.SessionInfo {
 			info := session.Info()
-			return mcptools.SessionInfo{SessionInfo: info, TUICommand: info.TUICommand(),
+			build := buildinfo.Current()
+			return mcptools.SessionInfo{SessionInfo: info, TUICommand: info.TUICommand(), ServiceBuild: &build,
 				Isolation: "Private session: only this MCP connection can start and address its workers. The user supervises them in the TUI."}
 		}
 		return mcptools.Serve(ctx, mcptools.InProcess{Service: service}, describe, session.SetClient)

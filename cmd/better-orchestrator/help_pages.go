@@ -474,9 +474,27 @@ Private session
 		examples: []string{"mcp", `mcp --session demo --name "Demo session"`, "mcp --shared"},
 		guide:    coordinatingHelp,
 	},
+	"update": {
+		summary:     "Install the newest main build and restart the idle shared service.",
+		usage:       []string{"update [--wait]"},
+		description: "Install main with GOPROXY=direct go install. The update prints both builds and how to reconnect running MCP sessions. A busy shared service causes exit code 2.",
+		options: `Service
+  --wait   Wait up to two hours for shared workers to finish.`,
+		examples: []string{"update", "update --wait"},
+		guide:    coordinatingHelp,
+	},
+	"version": {
+		summary:     "Print the build of this binary.",
+		usage:       []string{"version [--json]"},
+		description: "Print the module version, commit, date and dirty flag on one line.",
+		options: `Output
+  --json   Print the build as a JSON object.`,
+		examples: []string{"version", "version --json"},
+		guide:    coordinatingHelp,
+	},
 	"doctor": {
 		summary: "Check the setup and name the fix for every problem.",
-		usage:   []string{"doctor [--json]"},
+		usage:   []string{"doctor [--json] [--offline]"},
 		description: `Check the binary, the shared service, the MCP registrations of Claude Code and
 Codex, and the installed runtimes. Each check prints one line, with ✓ when it
 passes, ✗ when something needed is wrong and · for a note, such as a runtime
@@ -484,11 +502,12 @@ that is not installed. A ✗ line is followed by the command that fixes it.
 doctor only reads: it registers nothing, restarts nothing, writes no file and
 starts no service. Its sign-in probes run the runtimes' own status commands,
 which may touch those runtimes' caches. The exit code is 0 when every needed check
-passes and 1 otherwise. A running client session does not pick up new MCP
-tools, so restart the client after a fix.`,
+passes and 1 otherwise. Doctor checks main once for a different commit when online.
+After an MCP change, reconnect the session to load the new tools.`,
 		options: `Output
   --json         Print the report as JSON: ok, and the checks with id, status
-                 (ok, fail or note), summary and fix. Off by default.`,
+                 (ok, fail or note), summary and fix. Off by default.
+  --offline      Skip checking main for a newer build.`,
 		examples: []string{"doctor", "doctor --json"},
 		guide:    gettingStarted,
 	},

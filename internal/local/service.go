@@ -229,7 +229,10 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 }
 
 func acquireServiceLock(dir string, create int) (*os.File, error) {
-	path := filepath.Join(dir, "service.lock")
+	return acquirePrivateLock(filepath.Join(dir, "service.lock"), create)
+}
+
+func acquirePrivateLock(path string, create int) (*os.File, error) {
 	fd, err := unix.Open(path, create|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
@@ -250,6 +253,7 @@ func acquireServiceLock(dir string, create int) (*os.File, error) {
 
 func serverFor(service *core.Service, actor role) *http.Server {
 	mux := http.NewServeMux()
+	registerServiceIdentity(mux)
 	if actor == coordinator {
 		mux.HandleFunc("POST /workers/{workerID}/claim", func(w http.ResponseWriter, r *http.Request) {
 			result, err := service.ClaimWorker(r.PathValue("workerID"), requestWorkerOwner(r))

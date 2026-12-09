@@ -328,6 +328,18 @@ func call[Response any](ctx context.Context, c *Client, method, path string, bod
 	return send()
 }
 
+type httpResponseError struct {
+	status  int
+	message string
+}
+
+func (e httpResponseError) Error() string {
+	if e.message != "" {
+		return e.message
+	}
+	return fmt.Sprintf("orchestrator returned HTTP %d", e.status)
+}
+
 func callOnce[Response any](ctx context.Context, c *Client, method, path string, body io.Reader) (Response, error) {
 	var result Response
 	request, err := http.NewRequestWithContext(ctx, method, "http://orchestrator"+path, body)
@@ -363,9 +375,9 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 			Error string `json:"error"`
 		}
 		if err := decoder.Decode(&problem); err != nil {
-			return result, fmt.Errorf("orchestrator returned HTTP %d", response.StatusCode)
+			return result, httpResponseError{status: response.StatusCode}
 		}
-		return result, errors.New(problem.Error)
+		return result, httpResponseError{status: response.StatusCode, message: problem.Error}
 	}
 	if err := decoder.Decode(&result); err != nil {
 		return result, err

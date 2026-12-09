@@ -26,7 +26,7 @@ Set up the runtimes you plan to use.
 ### Install with Go
 
 ```sh
-go install github.com/jphwwu/better-orchestrator/cmd/better-orchestrator@latest
+GOPROXY=direct go install github.com/jphwwu/better-orchestrator/cmd/better-orchestrator@main
 ```
 
 Add Go's binary directory to your `PATH` (`GOBIN` if set, otherwise the `bin` directory under the first entry in `GOPATH`, usually `~/go/bin`). Save the absolute path for the commands below.
@@ -57,7 +57,7 @@ claude mcp add --scope user better-orchestrator -- "$BO_BIN" mcp --shared
 codex mcp add better-orchestrator -- "$BO_BIN" mcp --shared
 ```
 
-Then check the setup with `better-orchestrator doctor`, and restart the client: a running session does not pick up new MCP tools. `doctor` prints one line per check (the binary, the shared service, the MCP registrations of Claude Code and Codex, the installed runtimes) and, for a problem, the command that fixes it. It only reads; it changes nothing. See the [reference](docs/reference.md#check-the-setup-with-doctor).
+Then check the setup with `better-orchestrator doctor`. To refresh an existing registration, use **/mcp → Reconnect** in Claude Code or restart the session in other clients. `doctor` prints one line per check (the binary, the shared service, the MCP registrations of Claude Code and Codex, the installed runtimes) and, for a problem, the command that fixes it. It only reads; it changes nothing. See the [reference](docs/reference.md#check-the-setup-with-doctor).
 
 For a private service per conversation, see the [private session setup](docs/reference.md#give-each-conversation-its-own-workers).
 
@@ -73,32 +73,18 @@ If you built from a clone, use the absolute path to `bin/better-orchestrator`. T
 
 ### Update
 
-Let active work finish and close the MCP clients. Then stop the shared service, install the new version and start it again.
+For a Go installation, check your build and update to the latest commit on main.
 
-1. Stop the shared service. Check that the PID belongs to Better Orchestrator before you stop it. With a custom state directory, read `service.pid` there instead.
+```sh
+better-orchestrator version
+better-orchestrator update
+```
 
-   ```sh
-   pid=$(cat ~/.better-orchestrator/service.pid)
-   ps -p "$pid" -o command=
-   kill "$pid"
-   ```
+Use `version --json` for JSON output. The updater runs `GOPROXY=direct go install github.com/jphwwu/better-orchestrator/cmd/better-orchestrator@main`, verifies the candidate, replaces the executable at its current path and restarts the shared service when its build changes. If the new service fails to start, the update restores the previous executable and service. If any shared worker is busy, the updater lists the workers and exits with status 2. Run `better-orchestrator update --wait` to wait up to two hours. If the install fails offline, the existing service keeps running.
 
-2. Get the new version. If you installed with `go install`:
+If you build from a clone on main, run `git pull --ff-only` and `scripts/update-service.sh` from the main checkout.
 
-   ```sh
-   go install github.com/jphwwu/better-orchestrator/cmd/better-orchestrator@latest
-   ```
-
-   If you built from a clone, run this in the clone:
-
-   ```sh
-   git pull --ff-only
-   go build -o bin/better-orchestrator ./cmd/better-orchestrator
-   ```
-
-3. Reopen your MCP client. The new service starts on its first use.
-
-The MCP registrations stay valid as long as the binary keeps its path. If it moved, remove the registration and add it again with the new path.
+After updating, use **/mcp → Reconnect** in each running Claude Code session to load the new MCP tools. Restart sessions in clients without a reconnect option. Let any private session's workers finish before reconnecting it, since its workers run inside the MCP process. MCP registrations stay valid at the same executable path. If the binary moved, remove the registration and add it again with the new path.
 
 ### Uninstall
 

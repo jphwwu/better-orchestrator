@@ -6,11 +6,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/signin"
 )
 
@@ -34,7 +36,7 @@ func newFixture(t *testing.T) *fixture {
 
 	f := &fixture{t: t, home: home, binaries: map[string]string{}}
 	f.env = Environment{
-		Executable: bin, Version: "test", Home: home, StateDir: filepath.Join(home, "state"), WorkDir: filepath.Join(home, "project"),
+		Executable: bin, Build: buildinfo.Build{Version: "test"}, Home: home, StateDir: filepath.Join(home, "state"), WorkDir: filepath.Join(home, "project"),
 		Getenv: func(string) string { return "" },
 		LookPath: func(name string) (string, error) {
 			if path, ok := f.binaries[name]; ok {
@@ -237,13 +239,74 @@ func TestServiceStartedBeforeTheBinaryChangedRunsAnOlderBuild(t *testing.T) {
 	if !strings.Contains(check.Summary, "doctor runs ") {
 		t.Errorf("summary = %q, want the binary doctor runs named next to the service's", check.Summary)
 	}
-	if !strings.Contains(check.Summary, "running MCP processes recover on their next call without restarting their session") {
-		t.Errorf("summary = %q, want the advice that running MCP processes recover", check.Summary)
+	if !strings.Contains(check.Summary, "Older MCP processes need one CLI command") || !strings.Contains(check.Summary, "better-orchestrator list") {
+		t.Errorf("summary = %q, want the CLI startup advice for older MCP processes", check.Summary)
 	}
 
 	f.process.Started = time.Now().Add(time.Hour)
 	if check := f.check(Run(context.Background(), f.env), "service"); check.Status != OK || !strings.Contains(check.Summary, "this build") {
 		t.Errorf("service = %+v, want this build", check)
+	}
+}
+
+func TestDoctorChecksMainOnceAndStaysQuietOffline(t *testing.T) {
+	const command = "git ls-remote https://github.com/jphwwu/better-orchestrator.git refs/heads/main"
+	for _, mode := range []string{"online", "unreachable", "offline flag", "current", "unknown build"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t)
+			f.env.Build = buildinfo.Build{Commit: "0123456789ab"}
+			f.env.Offline = mode == "offline flag"
+			if mode == "unknown build" {
+				f.env.Build.Commit = ""
+			}
+			f.binaries["git"] = "git"
+			probes := 0
+			run := f.env.Run
+			f.env.Run = func(ctx context.Context, env []string, name string, args ...string) (string, error) {
+				if name != "git" {
+					return run(ctx, env, name, args...)
+				}
+				probes++
+				for _, setting := range []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=true", "GIT_SSH_COMMAND=ssh -o BatchMode=yes"} {
+					if !slices.Contains(env, setting) {
+						t.Errorf("git environment %q lacks %q", env, setting)
+					}
+				}
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+					t.Errorf("git deadline = %v, want about four seconds", deadline)
+				}
+				if got := name + " " + strings.Join(args, " "); got != command {
+					t.Errorf("remote check = %q, want %q", got, command)
+				}
+				switch mode {
+				case "unreachable":
+					return "", errors.New("could not resolve host")
+				case "current":
+					return "0123456789abcdef0123456789abcdef01234567\trefs/heads/main\n", nil
+				default:
+					return "abcdef0123456789abcdef0123456789abcdef01\trefs/heads/main\n", nil
+				}
+			}
+
+			var output strings.Builder
+			Run(t.Context(), f.env).Write(&output)
+			got := output.String()
+			if mode == "online" {
+				if !strings.Contains(got, "main is at abcdef0123456789abcdef0123456789abcdef01, this build is 0123456789ab") ||
+					strings.Contains(got, "newer build available") || !strings.Contains(got, command) {
+					t.Errorf("doctor did not report both commits without inferring which is newer:\n%s", got)
+				}
+			} else if strings.Contains(got, "newer build available") || strings.Contains(got, command) {
+				t.Errorf("doctor reported an available update in %s mode:\n%s", mode, got)
+			}
+			wantProbes := 1
+			if mode == "offline flag" || mode == "unknown build" {
+				wantProbes = 0
+			}
+			if probes != wantProbes {
+				t.Errorf("remote probes = %d, want %d", probes, wantProbes)
+			}
+		})
 	}
 }
 
@@ -487,7 +550,7 @@ func TestReportWriteMarksEveryStatus(t *testing.T) {
 
 	report.Write(&out)
 
-	for _, want := range []string{"✓ good\n", "✗ bad\n    fix: do it\n", "· meh\n", "restart the client"} {
+	for _, want := range []string{"✓ good\n", "✗ bad\n    fix: do it\n", "· meh\n", "/mcp → Reconnect"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
