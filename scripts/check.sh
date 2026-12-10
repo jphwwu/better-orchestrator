@@ -43,4 +43,5 @@ echo "== go test (all packages but ./integration)"
 go test -count=1 $(go list ./... | grep -v '/integration$')
 
 echo "== go test ./integration"
-go test -count=1 ./integration
+# The package runs about ten minutes, longer than go test's default timeout.
+go test -count=1 -timeout 20m ./integration
