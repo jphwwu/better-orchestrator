@@ -354,6 +354,9 @@ func (s *Service) conversationBefore(run *workerRun, sequence int) string {
 	for _, id := range ids {
 		r := s.requests[id].request
 		fmt.Fprintf(&history, "\n%s [%s] %s\n", r.Sender, r.Status, excerpt(r.Task))
+		for _, message := range r.SentNow {
+			fmt.Fprintf(&history, "Message from the %s during the work: %s\n", message.Sender, excerpt(message.Text))
+		}
 		for _, g := range r.ToolGroups[max(0, len(r.ToolGroups)-recentGroups):] {
 			fmt.Fprintf(&history, "Tool [%s] %s\nOutput: %s\n", g.Status, excerpt(g.Call), excerpt(g.Output))
 		}

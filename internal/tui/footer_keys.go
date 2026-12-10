@@ -3,6 +3,8 @@ package tui
 import (
 	"slices"
 	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
 // footerKeyLimit is how many state keys the first footer row shows.
@@ -152,7 +154,8 @@ func (m model) footerCandidates() []button {
 		// A click path for a key that needs Option as Meta on a Mac; it
 		// shows only while there is a message to send.
 		if strings.TrimSpace(string(m.drafts[worker.ID].text)) != "" {
-			buttons = append(buttons, button{key: m.keys.alt("I"), label: "interrupt & send", action: "interrupt-send", compact: m.isNarrow()})
+			buttons = append(buttons, button{key: m.keys.alt("I"), label: "interrupt & send", action: "interrupt-send", compact: m.isNarrow()},
+				m.sendNowButton(worker))
 		}
 	}
 
@@ -199,4 +202,15 @@ func (m model) anythingNeedsAttention() bool {
 	}
 
 	return false
+}
+
+// sendNowButton offers Send now for a working worker with a message to send.
+// For a worker whose runtime cannot take a message mid-turn it is shown
+// disabled, without a key; a click says why and names the alternatives.
+func (m model) sendNowButton(worker core.Worker) button {
+	if worker.SendNowUnavailable != "" {
+		return button{label: "send now unavailable", action: "send-now", style: m.theme().muted, compact: m.isNarrow()}
+	}
+
+	return button{key: m.keys.alt("N"), label: "send now", action: "send-now", compact: m.isNarrow()}
 }

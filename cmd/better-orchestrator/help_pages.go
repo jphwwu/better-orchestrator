@@ -316,7 +316,20 @@ that was sent with --interrupt before it.
 It is refused for a worker of another conversation (the user may interrupt any
 worker in the TUI), and for a runtime that ends its session when a turn is
 stopped (OpenCode): queue the message or
-cancel the request first.`,
+cancel the request first.
+
+With --now the message goes into the running turn, which goes on: the runtime
+reads it at its next step, as "send now" in the Codex and Claude Code apps does.
+No request is recorded for it. The receipt names the running request and says
+sent_into_running_request; that request's steps show the message, its sent_now
+lists it, and its review checks the changes against the task and this message.
+Queued messages stay queued behind the running request. On an idle worker --now
+is a normal submit. It is refused, and nothing is sent, for a worker of another
+conversation, while the running request is being stopped, while it has no turn
+that takes messages (before its turn starts, or during its check and review),
+and for a runtime that cannot take a message mid-turn (a Claude Code read-only
+worker without dependency caches, an OpenCode without ACP steering): use
+--interrupt or queue the message.`,
 		options: `Request
   --worker WORKER_ID
                      Alternative to the positional worker ID. Use the full ID
@@ -324,6 +337,8 @@ cancel the request first.`,
   --task TEXT        Required nonblank task or follow-up.
   --interrupt        Stop the worker's running request and start this message
                      at once. Off by default: the message queues.
+  --now              Send this message into the worker's running turn, which
+                     goes on. Excludes --interrupt.
   --profile NAME     Apply saved review settings to this request. A Codex
                      profile also supplies model and effort defaults to a
                      Codex worker. The receipt lists mismatched runtime,

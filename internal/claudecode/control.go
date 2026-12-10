@@ -56,6 +56,11 @@ type controlStream struct {
 	// reports are the display command's report files of this turn.
 	reports []string
 	closed  bool
+	// sentNow are the uuids of messages sent into the running turn that
+	// Claude Code has not echoed yet; turnEnded is set once the turn ended
+	// and takes no more (send_now.go).
+	sentNow   map[string]bool
+	turnEnded bool
 }
 
 // pendingAnswer is what Claude Code receives once the user decides.
@@ -115,7 +120,9 @@ func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, inp
 			streamEvent
 			RequestID string `json:"request_id"`
 			Request   controlRequest
-			NumTurns  *int `json:"num_turns"`
+			NumTurns  *int   `json:"num_turns"`
+			IsReplay  bool   `json:"isReplay"`
+			UUID      string `json:"uuid"`
 			Response  struct {
 				Subtype   string
 				RequestID string `json:"request_id"`
@@ -166,6 +173,8 @@ func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, inp
 				return err
 			}
 			prompted = true
+			detach := turn.steering.Attach(input.sendNow)
+			defer detach()
 		case event.Type == "control_request":
 			if !turnVerified || turn.result.Seen || event.RequestID == "" || callbacks[event.RequestID] || event.Request.Subtype != "can_use_tool" {
 				return errors.New("Claude Code returned an unexpected writing permission request")
@@ -177,12 +186,17 @@ func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, inp
 			}
 		case event.Type == "control_cancel_request":
 			input.withdraw(event.RequestID, turn.approvals)
+		case event.Type == "user" && event.IsReplay:
+			// --replay-user-messages echoes what Better Orchestrator wrote.
+			input.sentNowReplayed(event.UUID)
 		case !prompted && (event.Type == "assistant" || event.Type == "stream_event"):
 			return errors.New("Claude Code began a model turn during the writing policy check")
 		case turnVerified && event.SessionID == s.id:
 			turn.observe(event.streamEvent)
-			if event.Type == "result" {
-				input.close()
+			if event.Type == "result" && !input.endTurn() {
+				// A message sent now starts another turn in this process;
+				// its result is the request's.
+				turn.result.Seen = false
 			}
 		}
 	}
@@ -620,12 +634,7 @@ func (s *controlStream) send(value any) error {
 }
 
 func (s *controlStream) write(value any) error {
-	_ = s.input.SetWriteDeadline(time.Now().Add(time.Second))
-	if err := s.encoder.Encode(value); err != nil {
-		return fmt.Errorf("write Claude Code control message: %w", err)
-	}
-
-	return nil
+	return s.writeBefore(context.Background(), value)
 }
 
 // close ends the host sandbox runs in progress, waits for them, and

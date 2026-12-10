@@ -22,6 +22,8 @@ func (s *Service) planDeliveryLocked(run *workerRun, input SubmitInput, sender S
 	switch input.Delivery {
 	case DeliveryInterrupt:
 		return s.planInterruptLocked(run, input.WorkerOwner, sender)
+	case DeliveryNow:
+		return s.planNowLocked(run, input.WorkerOwner, sender)
 	default:
 		return deliveryPlan{}, nil
 	}
@@ -48,12 +50,8 @@ func (s *Service) planInterruptLocked(run *workerRun, caller WorkerOwner, sender
 	source := CancelSource{Source: CancelFromTUI, Action: interruptAction}
 	if sender == Coordinator {
 		caller = caller.normalized()
-		switch {
-		case run.worker.OwnerID == "" || run.worker.OwnerID == caller.OwnerID:
-		case caller.OwnerID == "":
-			return deliveryPlan{}, refuseInterrupt("worker belongs to a conversation; interrupt it from that conversation or in the TUI")
-		default:
-			return deliveryPlan{}, refuseInterrupt("worker belongs to another conversation")
+		if reason := foreignWorker(run.worker, caller, "interrupt"); reason != "" {
+			return deliveryPlan{}, refuseInterrupt(reason)
 		}
 		source = CancelSource{Source: CancelFromCoordinator, Action: interruptAction, OwnerID: caller.OwnerID, OwnerLabel: caller.OwnerLabel}
 	}
@@ -61,8 +59,26 @@ func (s *Service) planInterruptLocked(run *workerRun, caller WorkerOwner, sender
 		return deliveryPlan{}, refuseInterrupt(reason + "; send the message with the default delivery (queue), or cancel the request first")
 	}
 
+	if run.active.sending != nil {
+		return deliveryPlan{}, refuseInterrupt("a message sent now is being handed to the running turn; interrupt again in a moment")
+	}
+
 	plan.stop, plan.target = &source, run.active
 	return plan, nil
+}
+
+// foreignWorker returns why a coordinating agent may not act on the running
+// request of the worker, or "" when the worker is its own or unowned. action
+// names what it tried, for the hint.
+func foreignWorker(w Worker, caller WorkerOwner, action string) string {
+	switch {
+	case w.OwnerID == "" || w.OwnerID == caller.OwnerID:
+		return ""
+	case caller.OwnerID == "":
+		return "worker belongs to a conversation; " + action + " it from that conversation or in the TUI"
+	default:
+		return "worker belongs to another conversation"
+	}
 }
 
 func refuseInterrupt(reason string) error {

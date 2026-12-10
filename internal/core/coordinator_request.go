@@ -43,6 +43,9 @@ type CoordinatorRequest struct {
 	// InterruptedRequestID names the request this one stopped.
 	InterruptedBy        string `json:"interrupted_by,omitempty"`
 	InterruptedRequestID string `json:"interrupted_request_id,omitempty"`
+	// SentNow are the messages that went into the request's running turn
+	// (delivery now).
+	SentNow []SentNowMessage `json:"sent_now,omitempty"`
 
 	StepSummary    StepSummary `json:"step_summary"`
 	ToolGroups     []ToolGroup `json:"tool_groups,omitempty"`
@@ -113,6 +116,7 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		RestartOf:            r.RestartOf,
 		InterruptedBy:        r.InterruptedBy,
 		InterruptedRequestID: r.InterruptedRequestID,
+		SentNow:              slices.Clone(r.SentNow),
 		StepSummary:          r.stepSummary(),
 		Approvals:            r.Approvals,
 		Questions:            slices.Clone(r.Questions),

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 type streamEvent struct {
@@ -64,7 +65,10 @@ type turnUpdates struct {
 	approvals         *runtime.ApprovalObserver
 	hostExit          func(itemID string) *int
 	refusal           func(itemID string) string
-	startedModel      bool
+	// steering takes messages into the running turn of a session with the
+	// control stream (send_now.go).
+	steering     *worker.Steering
+	startedModel bool
 	// startedTool is set once the model called a tool in this turn.
 	startedTool bool
 	result      struct {

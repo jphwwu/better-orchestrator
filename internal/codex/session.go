@@ -63,6 +63,13 @@ type Session struct {
 	// steerID numbers steering messages, which decisions from the TUI
 	// can send outside the reading goroutine.
 	steerID atomic.Int64
+	// steerAnswers wait for Codex's answers to messages sent into the
+	// running turn (sendNow), by request ID.
+	steerMu      sync.Mutex
+	steerAnswers map[string]chan *rpcError
+	// Steering is worker.Request.Steering: Run attaches sendNow to it while
+	// a turn runs.
+	Steering *worker.Steering
 	// checkout and branch are the writing worker's worktree and assigned
 	// branch; the branch guard denies commands that leave the branch.
 	checkout     string
@@ -363,6 +370,9 @@ func (s *Session) Run(ctx context.Context, task string, settings ModelSettings, 
 		return result.reply, errors.New("Codex returned an unexpected turn ID")
 	}
 	result.turnID = started.Turn.ID
+	turnID := result.turnID
+	detach := s.Steering.Attach(func(ctx context.Context, text string) error { return s.sendNow(ctx, turnID, text) })
+	defer detach()
 
 	modelChange.started = true
 	if err := s.verifyModelChange(&modelChange); err != nil {
@@ -741,7 +751,7 @@ func (s *Session) read(output *bufio.Scanner) {
 			return
 		}
 
-		if s.handlePlanLimits(event) {
+		if s.handlePlanLimits(event) || s.takeSteerAnswer(event) {
 			continue
 		}
 

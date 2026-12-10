@@ -235,6 +235,9 @@ type Request struct {
 
 	Approvals *runtime.ApprovalObserver
 	Questions *QuestionObserver
+	// Steering takes messages into the running turn (delivery now); it may
+	// be nil.
+	Steering *Steering
 
 	// RetireSessions contains owned sessions superseded by a replacement.
 	// RecordSession persists the new session and any outstanding removals.
@@ -275,6 +278,17 @@ type Backend interface {
 	// a service shutdown cut the request short; a nil error means the turn
 	// completed.
 	Run(session Session, req Request) (Session, string, error)
+}
+
+// SendNowSupport is implemented by a backend that can say before a turn
+// runs whether a worker's session can take a message mid-turn.
+type SendNowSupport interface {
+	// SendNowUnavailable returns why the described worker's session cannot
+	// take a message while a turn runs (delivery now), or "" when it can or
+	// the backend cannot tell yet. session is the worker's open session, or
+	// nil. The backend's Run says the same through Request.Steering once it
+	// runs; this answer covers the time before.
+	SendNowUnavailable(session Session, d Descriptor) string
 }
 
 // SessionAfterStop is implemented by a backend that says whether the session

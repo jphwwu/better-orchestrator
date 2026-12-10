@@ -36,6 +36,9 @@ type Session struct {
 	// ObserveUsage receives live context use and final prompt totals when
 	// OpenCode reports them.
 	ObserveUsage func(worker.UsageUpdate)
+	// Steering is worker.Request.Steering: Run attaches sendNow to it while
+	// the prompt runs (send_now.go).
+	Steering *worker.Steering
 
 	context context.Context
 	process *exec.Cmd
@@ -69,11 +72,21 @@ type Session struct {
 	// instead of creating it, and resumeNote says why it could not.
 	// keptSessionID is the stored session a failed resume left in place
 	// because it may still exist, so a later restart can resume it.
-	canResume     bool
-	resumed       bool
-	resumeNote    string
-	keptSessionID string
-	private       bool
+	canResume bool
+	// canSteer is whether OpenCode offered ACP steering in its handshake;
+	// steerAnswers wait for the answers to messages sent into the running
+	// prompt, by request ID.
+	canSteer bool
+	steerID  atomic.Int64
+	// injectedUnseen is set when OpenCode took a message sent now and no
+	// session update followed yet (continueForSentNow).
+	injectedUnseen atomic.Bool
+	steerMu        sync.Mutex
+	steerAnswers   map[string]chan message
+	resumed        bool
+	resumeNote     string
+	keptSessionID  string
+	private        bool
 	// readOnlyScope is a read-only worker's scope for the commands it may
 	// run in the dependency caches (sandbox.DependencyCacheCommand), or nil.
 	readOnlyScope    *sandbox.Scope
@@ -392,7 +405,12 @@ func (s *Session) selectSettings(ctx context.Context, options sessionConfig, mod
 // handshake negotiates ACP version 1 with the OpenCode process.
 func (s *Session) handshake(ctx context.Context) error {
 	var initialized struct {
-		ProtocolVersion   int `json:"protocolVersion"`
+		ProtocolVersion int `json:"protocolVersion"`
+		Meta            struct {
+			Steering struct {
+				Supported bool `json:"supported"`
+			} `json:"steering"`
+		} `json:"_meta"`
 		AgentCapabilities struct {
 			SessionCapabilities struct {
 				Resume *struct{} `json:"resume"`
@@ -414,6 +432,7 @@ func (s *Session) handshake(ctx context.Context) error {
 	}
 
 	s.canResume = initialized.AgentCapabilities.SessionCapabilities.Resume != nil
+	s.canSteer = initialized.Meta.Steering.Supported
 	return nil
 }
 
@@ -544,6 +563,7 @@ func (s *Session) Run(
 	// Orchestrator produced to the same model session before completing
 	// the worker request.
 	defer turn.endHostRuns()
+	defer s.offerSendNow()()
 	// The usage counts on every outcome, a canceled or failed one too.
 	defer turn.usage.finish()
 	var err error
@@ -558,7 +578,16 @@ func (s *Session) Run(
 		}
 		reports := turn.takeToolReports()
 		if len(reports) == 0 {
-			break
+			if !s.continueForSentNow(result.StopReason) {
+				break
+			}
+			// The message sent now waits in OpenCode's session; this prompt
+			// runs it, and its answer is the request's reply.
+			params["prompt"] = []object{{"type": "text", "text": continueWithSentNow}}
+			turn.text.Reset()
+			turn.id = strconv.Itoa(s.nextID + 1)
+			result.StopReason = ""
+			continue
 		}
 		switch result.StopReason {
 		case "cancelled", "end_turn", "stop_sequence":
@@ -802,6 +831,12 @@ func (s *Session) read(output io.Reader) {
 		var event message
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil || event.JSONRPC != "2.0" {
 			return
+		}
+		if s.takeSteerAnswer(event) {
+			continue
+		}
+		if event.Method == "session/update" {
+			s.injectedUnseen.Store(false)
 		}
 
 		select {

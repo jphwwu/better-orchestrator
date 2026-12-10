@@ -135,6 +135,7 @@ func (s *Session) Run(req worker.Request) (string, error) {
 	stop := context.AfterFunc(s.context, cancel)
 	defer stop()
 
+	s.refuseSendNow(req)
 	task := req.Task
 	if s.instructionsNote != "" && req.ObserveTool != nil {
 		req.ObserveTool(runtime.ToolUpdate{Activity: s.instructionsNote})
@@ -228,6 +229,9 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 	if req.ObserveThinking != nil {
 		turn.thinking = thinkingStream{turnID: newSessionID(), observe: req.ObserveThinking}
 	}
+	if input != nil {
+		turn.steering = req.Steering
+	}
 	scanner := bufio.NewScanner(output)
 	var readError error
 	if input != nil {
@@ -310,7 +314,7 @@ func (s *Session) command(ctx context.Context) *exec.Cmd {
 	if s.controlled() {
 		arguments = append(arguments, "--tools", strings.Join(s.expectedTools(), ","),
 			"--permission-mode", s.expectedPermissionMode(), "--permission-prompt-tool", "stdio",
-			"--input-format", "stream-json", "--disable-slash-commands")
+			"--input-format", "stream-json", "--replay-user-messages", "--disable-slash-commands")
 	} else {
 		arguments = append(arguments, "--tools", strings.Join(readOnlyTools, ","),
 			"--permission-mode", "plan", "--permission-prompts", "none")

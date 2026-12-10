@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
 )
@@ -76,7 +77,8 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 			continue
 		}
 
-		if request.CorrectionRootID == "" {
+		// A retry repeats the failed request's task, which is already here.
+		if request.CorrectionRootID == "" && request.RetryOf == "" {
 			if text.Len() > 0 {
 				text.WriteString(laterInstruction)
 				later = true
@@ -84,18 +86,32 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 			text.WriteString(request.Task)
 		}
 
-		questions := slices.Clone(request.Questions)
-		slices.SortStableFunc(questions, func(a, b Question) int { return a.AnsweredAt.Compare(b.AnsweredAt) })
-		for _, question := range questions {
+		// Answers and messages sent into the running turn reached the worker
+		// during the request, in the order of their time.
+		type instruction struct {
+			at   time.Time
+			text string
+		}
+		var instructions []instruction
+		for _, question := range request.Questions {
 			// Automatic answers under no-questions are the worker's own assumptions.
 			if question.State != "answered" || question.hasSecretPrompt() || question.AnsweredBy == questionAnsweredAutomatically {
 				continue
 			}
+			var answer strings.Builder
+			for _, prompt := range question.Prompts {
+				fmt.Fprintf(&answer, "Question: %s\nAnswer from %s: %s\n", cmp.Or(prompt.Question, prompt.Header, prompt.ID), question.Answerer(), strings.Join(question.Answers[prompt.ID], ", "))
+			}
+			instructions = append(instructions, instruction{question.AnsweredAt, answer.String()})
+		}
+		for _, message := range request.SentNow {
+			instructions = append(instructions, instruction{message.SentAt, fmt.Sprintf("Message from the %s during the work: %s\n", message.Sender, message.Text)})
+		}
+		slices.SortStableFunc(instructions, func(a, b instruction) int { return a.at.Compare(b.at) })
+		for _, entry := range instructions {
 			text.WriteString(laterInstruction)
 			later = true
-			for _, prompt := range question.Prompts {
-				fmt.Fprintf(&text, "Question: %s\nAnswer from %s: %s\n", cmp.Or(prompt.Question, prompt.Header, prompt.ID), question.Answerer(), strings.Join(question.Answers[prompt.ID], ", "))
-			}
+			text.WriteString(entry.text)
 		}
 
 		// Later follow-ups belong to a later review.

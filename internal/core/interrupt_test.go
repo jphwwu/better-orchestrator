@@ -43,10 +43,11 @@ type interruptBackend struct {
 	// ends is what StopEndsSession answers; "" keeps the session.
 	ends string
 	runs chan interruptRun
-	// replies finish the running request normally.
-	replies chan string
-	opened  *atomic.Int32
-	done    <-chan struct{}
+	// replies finish the running request normally; failures fail it.
+	replies  chan string
+	failures chan error
+	opened   *atomic.Int32
+	done     <-chan struct{}
 }
 
 type interruptRun struct {
@@ -55,7 +56,7 @@ type interruptRun struct {
 }
 
 func newInterruptBackend(t *testing.T, ends string) interruptBackend {
-	return interruptBackend{ends: ends, runs: make(chan interruptRun, 8), replies: make(chan string, 8),
+	return interruptBackend{ends: ends, runs: make(chan interruptRun, 8), replies: make(chan string, 8), failures: make(chan error, 8),
 		opened: new(atomic.Int32), done: t.Context().Done()}
 }
 
@@ -75,6 +76,8 @@ func (b interruptBackend) Run(session worker.Session, req worker.Request) (worke
 	select {
 	case reply := <-b.replies:
 		return session, reply, nil
+	case err := <-b.failures:
+		return session, "", err
 	case <-req.Cancel.Done():
 		return session, "Partial: " + req.Task, nil
 	case <-req.Service.Done():

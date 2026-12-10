@@ -68,6 +68,10 @@ func (s *Service) replayLocked(input submission, task string, sender Sender) (Re
 		return Receipt{}, false, nil
 	}
 
+	if run.request.submission == nil || run.request.submission.ID != input.ID {
+		return replaySentNowLocked(run, input, task, sender)
+	}
+
 	original := run.request
 	if original.Task != task || original.Sender != sender || !original.submission.matches(input) {
 		return Receipt{}, true, errors.New("submission ID is already associated with a different submission")
@@ -126,7 +130,7 @@ func (s *Service) newRequest(worker Worker, task string, sender Sender, submissi
 	}
 	request := &requestRun{
 		request: Request{Receipt: receipt, Reviewer: reviewer, Task: task, Sender: sender, Sequence: len(worker.RequestIDs) + 1, Status: queued},
-		done:    make(chan struct{}), cancelContext: cancelContext, cancel: cancel,
+		done:    make(chan struct{}), cancelContext: cancelContext, cancel: cancel, steering: newSteering(),
 	}
 	if reviewer.CorrectionRounds > 0 {
 		request.enableCorrection(worker, reviewer)
@@ -176,5 +180,10 @@ func (s *Service) indexRequestLocked(run *requestRun) {
 	s.requests[request.RequestID] = run
 	if request.submission != nil {
 		s.submissions[request.submission.ID] = run
+	}
+	for _, message := range request.SentNow {
+		if message.SubmissionID != "" {
+			s.submissions[message.SubmissionID] = run
+		}
 	}
 }

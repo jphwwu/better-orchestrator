@@ -83,13 +83,18 @@ type SubmitInput struct {
 	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort supported by the selected model; other runtimes accept only the worker's own effort"`
 	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 	// Delivery is when the message reaches a working worker (delivery_mode.go).
-	Delivery DeliveryMode `json:"delivery,omitempty" jsonschema:"When the message reaches a worker that is working: queue (default) waits for the running request to end; interrupt stops the running request without a WIP commit, starts this message at once ahead of queued ones, and keeps the worker and its session. An idle worker takes it as a normal submit. Refused for a worker of another conversation and for a runtime that cannot keep its session after a stopped turn"`
+	Delivery DeliveryMode `json:"delivery,omitempty" jsonschema:"When the message reaches a worker that is working: queue (default) waits for the running request to end; interrupt stops the running request without a WIP commit, starts this message at once ahead of queued ones, and keeps the worker and its session; now sends the message into the running turn, which goes on, records it as a step of the running request (the receipt names that request and sets sent_into_running_request) and includes it in that request's review. An idle worker takes interrupt and now as a normal submit. Both are refused for a worker of another conversation; interrupt for a runtime that cannot keep its session after a stopped turn, now for a runtime that cannot take a message mid-turn and while the running request has no turn that takes messages"`
 
 	ConversationLabel string      `json:"conversation_label,omitempty" jsonschema:"Label of your conversation in the TUI, for all its workers, old and new, until you set it again. Name the topic of the work, not the directory. Without it the label stays as it is"`
 	WorkerOwner       WorkerOwner `json:"-"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Independent read-only review and optional correction rounds for this writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Send without the profile's review"`
+
+	// retryOf names the failed request a retry runs again; carried are the
+	// messages sent now into it (restart.go).
+	retryOf string
+	carried []SentNowMessage
 }
 
 type Sender string
@@ -109,6 +114,9 @@ type Receipt struct {
 	// InterruptedRequestID names the running request this message stopped
 	// when it was sent with delivery interrupt.
 	InterruptedRequestID string `json:"interrupted_request_id,omitempty"`
+	// SentIntoRunningRequest reports that the message went into the running
+	// turn of RequestID (delivery now) instead of becoming a request.
+	SentIntoRunningRequest bool `json:"sent_into_running_request,omitempty"`
 	// Request exposes its recorded reviewer settings and live correction loop.
 	Reviewer   *ReviewerOptions   `json:"reviewer,omitempty"`
 	Correction *ReceiptCorrection `json:"correction,omitempty"`
@@ -148,6 +156,16 @@ type Request struct {
 	// InterruptedBy names the request whose delivery interrupt stopped this
 	// one. The request ends canceled; canceled_by.action says interrupt.
 	InterruptedBy string `json:"interrupted_by,omitempty"`
+
+	// SentNow are the messages that went into this request's running turn
+	// (delivery now), in the order the runtime took them.
+	SentNow []SentNowMessage `json:"sent_now,omitempty"`
+	// CarriedSentNow are the messages sent now into an earlier run that this
+	// request repeats (a retry) or stopped (an interrupt). The runtime gets
+	// them after the task, because that run may not have read them all.
+	CarriedSentNow []SentNowMessage `json:"carried_sent_now,omitempty"`
+	// RetryOf names the failed request this request runs again.
+	RetryOf string `json:"retry_of,omitempty"`
 
 	// RestartedAs names the worker and request a restart started in place of
 	// this canceled request; RestartOf names the request this one restarted.
@@ -249,11 +267,15 @@ type Worker struct {
 	// and Snapshot, while the worker belongs to an active correction loop that
 	// will send it another request, also during a correction hold when the
 	// worker itself is ready.
-	InCorrectionLoop bool      `json:"in_correction_loop,omitempty"`
-	LatestRequestID  string    `json:"latest_request_id"`
-	RequestIDs       []string  `json:"request_ids,omitempty"`
-	Worktree         *Worktree `json:"worktree,omitempty"`
-	WorktreeRemoved  bool      `json:"worktree_removed,omitempty"`
+	InCorrectionLoop bool `json:"in_correction_loop,omitempty"`
+	// SendNowUnavailable is set only on the copies returned by List,
+	// ListWorkers and Snapshot: why the runtime session of the worker's
+	// running request cannot take a message mid-turn (delivery now).
+	SendNowUnavailable string    `json:"send_now_unavailable,omitempty"`
+	LatestRequestID    string    `json:"latest_request_id"`
+	RequestIDs         []string  `json:"request_ids,omitempty"`
+	Worktree           *Worktree `json:"worktree,omitempty"`
+	WorktreeRemoved    bool      `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
 	DiffBase *DiffBase `json:"diff_base,omitempty"`
@@ -365,7 +387,15 @@ type requestRun struct {
 	wipBlocked   string
 	// front marks a message that was queued ahead of the others by its
 	// delivery mode; a later one of the same kind goes behind it.
-	front         bool
+	front bool
+	// steering takes messages into the request's running turn (delivery
+	// now) while the backend attaches it.
+	steering *worker.Steering
+	// sending is open while a message sent now is being handed to the
+	// running turn and closed when it was recorded or refused. One message
+	// is handed over at a time, so they are recorded in the order the
+	// runtime took them, and the turn's end waits for it (awaitSendNow).
+	sending       chan struct{}
 	progressTimer *time.Timer
 	// grants are the command classes the user allowed for this worker during
 	// this request (Allow for this worker); they end with the request.
@@ -405,15 +435,18 @@ type requestRun struct {
 }
 
 type Service struct {
-	context          context.Context
-	binary           string
-	stateDir         string
-	backends         *worker.Registry
-	mu               sync.Mutex
-	workers          []*workerRun
-	failedStarts     map[string]Worker
-	requests         map[string]*requestRun
-	submissions      map[string]*requestRun
+	context      context.Context
+	binary       string
+	stateDir     string
+	backends     *worker.Registry
+	mu           sync.Mutex
+	workers      []*workerRun
+	failedStarts map[string]Worker
+	requests     map[string]*requestRun
+	submissions  map[string]*requestRun
+	// sendingNow are the submission IDs of messages that are being handed
+	// to a running turn (delivery now) outside the service lock.
+	sendingNow       map[string]bool
 	startingFrom     map[string]int
 	removing         map[string]bool
 	active           sync.WaitGroup
@@ -475,6 +508,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 		failedStarts:     make(map[string]Worker),
 		requests:         make(map[string]*requestRun),
 		submissions:      make(map[string]*requestRun),
+		sendingNow:       make(map[string]bool),
 		startingFrom:     make(map[string]int),
 		removing:         make(map[string]bool),
 		pendingApprovals: make(map[string]pendingApproval),
@@ -818,6 +852,9 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	if err != nil {
 		return Receipt{}, err
 	}
+	if plan.into != nil {
+		return s.sendNowLocked(run, plan.into, input, sender)
+	}
 
 	var undo func()
 	if prepare != nil {
@@ -841,6 +878,7 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	request := s.newRequest(worker, input.Task, sender, submission, reviewer)
 	request.modelChange = applied
 	request.request.IgnoredProfileFields = profile.ignoredFollowUpFields(worker)
+	request.request.RetryOf, request.request.CarriedSentNow = input.retryOf, slices.Clone(input.carried)
 	receipt, err := s.acceptLocked(run, worker, request, plan)
 	if err != nil && undo != nil {
 		undo()
@@ -873,6 +911,7 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 	if plan.stop != nil && plan.target != nil && run.active == plan.target && !run.active.isCanceled() {
 		stopped = run.active
 		request.request.InterruptedRequestID = stopped.request.RequestID
+		request.request.CarriedSentNow = append(request.request.CarriedSentNow, stopped.request.SentNow...)
 	}
 	receipt := request.request.Receipt.withReview(request.request.Reviewer)
 	isIdle := run.active == nil && len(run.queue) == 0
@@ -1081,6 +1120,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 		worker := run.worker.snapshot()
 		if run.active != nil {
 			worker.Stalled = s.stallLocked(run, run.active)
+			worker.SendNowUnavailable = run.active.steering.Unavailable()
 		}
 		worker.InCorrectionLoop = !worker.Closed && s.inCorrectionLoopLocked(run)
 		if worker.Closed {
@@ -1344,6 +1384,7 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 		}
 
 		afterRequestTaken(run, request)
+		s.noteSendNowSupport(request, worker, session)
 		if request.isCanceled() {
 			// No turn runs, so the runtime has nothing left to stop.
 			s.saveCanceledWIP(run, request)
