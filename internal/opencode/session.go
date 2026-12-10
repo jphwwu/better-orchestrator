@@ -74,15 +74,13 @@ type Session struct {
 	// because it may still exist, so a later restart can resume it.
 	canResume bool
 	// canSteer is whether OpenCode offered ACP steering in its handshake;
-	// steerAnswers wait for the answers to messages sent into the running
-	// prompt, by request ID.
+	// sentNow waits for the answers to messages sent into the running
+	// prompt.
 	canSteer bool
-	steerID  atomic.Int64
+	sentNow  worker.PendingCalls[message]
 	// injectedUnseen is set when OpenCode took a message sent now and no
 	// session update followed yet (continueForSentNow).
 	injectedUnseen atomic.Bool
-	steerMu        sync.Mutex
-	steerAnswers   map[string]chan message
 	resumed        bool
 	resumeNote     string
 	keptSessionID  string
@@ -334,6 +332,7 @@ func startProcess(ctx context.Context, process *exec.Cmd, directory string) (*Se
 	s := &Session{
 		context: ctx, process: process, input: input.(*os.File), temporaryDirectory: directory,
 		updates: make(chan message, 16), closing: make(chan struct{}), stopped: make(chan struct{}),
+		sentNow: worker.PendingCalls[message]{Prefix: "send-now-"},
 	}
 	go s.read(output)
 

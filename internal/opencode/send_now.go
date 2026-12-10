@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -37,50 +36,46 @@ func (s *Session) offerSendNow() (detach func()) {
 // waits for the prompt, so the answer comes back through the reader
 // (takeSteerAnswer).
 func (s *Session) sendNow(ctx context.Context, text string) error {
-	id := "send-now-" + strconv.FormatInt(s.steerID.Add(1), 10)
-	answer := make(chan message, 1)
-	s.steerMu.Lock()
-	if s.steerAnswers == nil {
-		s.steerAnswers = make(map[string]chan message)
-	}
-	s.steerAnswers[id] = answer
-	s.steerMu.Unlock()
-	defer func() {
-		s.steerMu.Lock()
-		delete(s.steerAnswers, id)
-		s.steerMu.Unlock()
-	}()
-
-	raw, _ := json.Marshal(id)
 	params := object{"sessionId": s.sessionID, "prompt": []object{{"type": "text", "text": text}}}
-	if err := s.send(ctx, message{ID: raw, Method: steeringMethod, Params: marshal(params)}); err != nil {
-		return fmt.Errorf("send the message to OpenCode: %w", err)
-	}
-
-	select {
-	case event := <-answer:
-		if event.Error != nil {
-			return fmt.Errorf("OpenCode refused the message (ACP code %d)", event.Error.Code)
+	event, err := s.sentNow.Call(ctx, s.stopped, func(id string) error {
+		raw, _ := json.Marshal(id)
+		if err := s.send(ctx, message{ID: raw, Method: steeringMethod, Params: marshal(params)}); err != nil {
+			return fmt.Errorf("send the message to OpenCode: %w", err)
 		}
-		var result struct {
-			Outcome string `json:"outcome"`
-		}
-		if json.Unmarshal(event.Result, &result) != nil {
-			return errors.New("OpenCode returned an invalid " + steeringMethod + " response")
-		}
-		switch result.Outcome {
-		case "injected":
-			return nil
-		case "promptRequired":
-			return worker.ErrNoRunningTurn
-		default:
-			return fmt.Errorf("OpenCode answered the message with outcome %q", result.Outcome)
-		}
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-s.stopped:
+		return nil
+	})
+	if errors.Is(err, worker.ErrAnswererEnded) {
 		return errors.New("OpenCode ended before it took the message")
 	}
+	if err != nil {
+		return err
+	}
+
+	if event.Error != nil {
+		return fmt.Errorf("OpenCode refused the message (ACP code %d)", event.Error.Code)
+	}
+	switch steeringOutcome(event) {
+	case "injected":
+		return nil
+	case "promptRequired":
+		return worker.ErrNoRunningTurn
+	case "":
+		return errors.New("OpenCode returned an invalid " + steeringMethod + " response")
+	default:
+		return fmt.Errorf("OpenCode answered the message with outcome %q", steeringOutcome(event))
+	}
+}
+
+// steeringOutcome is the outcome of a _session/steering answer, or "" when
+// the answer has none.
+func steeringOutcome(event message) string {
+	var result struct {
+		Outcome string `json:"outcome"`
+	}
+	if event.Error != nil || json.Unmarshal(event.Result, &result) != nil {
+		return ""
+	}
+	return result.Outcome
 }
 
 // takeSteerAnswer passes the answer to a waiting sendNow and reports whether
@@ -94,20 +89,15 @@ func (s *Session) takeSteerAnswer(event message) bool {
 		return false
 	}
 
-	s.steerMu.Lock()
-	answer, waiting := s.steerAnswers[id]
-	s.steerMu.Unlock()
-	if !waiting {
+	if !s.sentNow.Answer(id, event) {
 		return false
 	}
 
-	var result struct {
-		Outcome string `json:"outcome"`
-	}
-	if event.Error == nil && json.Unmarshal(event.Result, &result) == nil && result.Outcome == "injected" {
+	// The reader handles the next event only after this, so a session
+	// update that follows the answer clears the mark.
+	if steeringOutcome(event) == "injected" {
 		s.injectedUnseen.Store(true)
 	}
-	answer <- event
 	return true
 }
 
