@@ -24,6 +24,41 @@ const readPathUsage = "directory outside the repository the worker may read but 
 	"refused: the home directory and its parents, ~/.* directories, ~/Library/Keychains, the service's state " +
 	"and directories that contain the repository"
 
+const checkUsage = "shell command the service runs in the host sandbox after each request of the writing worker completes " +
+	"and before any review (repeatable, at most 8, for example --check \"mvn -q test-compile\"); " +
+	"a failed check goes back to the writer as a correction within --correction-rounds"
+
+// checkFlags adds the repeatable --check option and --no-check, which makes
+// the list explicit and empty, so it overrides or clears a profile's checks.
+func checkFlags(flags *flag.FlagSet, usage string, list func() *[]string) {
+	flags.Func("check", checkUsage+usage, func(value string) error {
+		if strings.TrimSpace(value) == "" {
+			return errors.New("a check command must not be empty; use --no-check for none")
+		}
+		commands := list()
+		if *commands == nil {
+			*commands = []string{}
+		}
+		*commands = append(*commands, value)
+		return nil
+	})
+	flags.BoolFunc("no-check", "run no check"+usage, func(value string) error {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return nil
+		}
+		commands := list()
+		if len(*commands) != 0 {
+			return errors.New("--no-check cannot be combined with --check")
+		}
+		*commands = []string{}
+		return nil
+	})
+}
+
 // readPathFlag adds the repeatable --read-path option. Each value becomes
 // absolute against the command's working directory, which the service does
 // not share. An empty value adds nothing but makes the list explicit, so an
@@ -82,6 +117,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 		return nil
 	})
 	readPathFlag(flags, "; an empty string starts without the profile's read paths", func() *[]string { return &input.ReadPaths })
+	checkFlags(flags, "; --check replaces the profile's checks, --no-check starts without them", func() *[]string { return &input.CheckCommands })
 	flags.StringVar(&input.Role, "role", "", "worker role: read-only (default) or writing")
 	flags.BoolVar(&input.AskApprovals, "ask-approvals", false, "let a writing worker ask for approvals")
 	noQuestionsFlag(flags, &input.NoQuestions)
@@ -252,6 +288,12 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 			input.ReadPaths = &[]string{}
 		}
 		return input.ReadPaths
+	})
+	checkFlags(flags, "; --check replaces the saved list, --no-check clears it", func() *[]string {
+		if input.CheckCommands == nil {
+			input.CheckCommands = &[]string{}
+		}
+		return input.CheckCommands
 	})
 	return flags
 }

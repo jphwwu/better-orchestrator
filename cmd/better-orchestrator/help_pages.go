@@ -137,6 +137,29 @@ request IDs for follow-ups and results.`,
                      workers' worktrees and state, also through a link.
                      Codex reads every file, so the refusals do not limit
                      Codex.
+  --check COMMAND    Writing workers only. A shell command the service itself
+                     runs, in order with the other --check commands, in the
+                     worker's worktree after each of its requests completes
+                     and before any review starts, for example --check "mvn -q
+                     test-compile". Repeat for more, at most 8. It runs in the
+                     host sandbox like the worker's own commands: no network,
+                     writing only the worktree and the private directories,
+                     the worker Git rules. Each command has 10 minutes
+                     (BETTER_ORCHESTRATOR_CHECK_TIMEOUT) and the last 40 lines
+                     of its output (at most 8 KiB) are kept. A check never
+                     commits; its commands write only what they write, so
+                     keep build output in ignored files. The first command
+                     that exits non-zero or times out fails the check. With
+                     --correction-rounds left the failure goes back to the
+                     same writer as a correction (command, exit code, output)
+                     and the review starts only after a passing check; with
+                     none left, or without --correction-rounds, the request
+                     ends with the failed check and review_outcome says the
+                     review did not run. The result is the request's check in
+                     status and wait. Defaults to the profile's checks;
+                     --check replaces them, --no-check starts without them.
+                     Not allowed for read-only workers.
+  --no-check         Start without the profile's check commands.
   --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
                      runtime or codex.
   --model NAME       Exact model name. Use provider/model for OpenCode.
@@ -174,7 +197,7 @@ Launch
 		examples: []string{
 			`start --repo . --role read-only --diff-base origin/main --task "Review the changes"`,
 			`start --repo . --role writing --base origin/main --task "Fix the parser" --reviewer-runtime codex`,
-			`start --repo . --role writing --task "Fix the parser" --reviewer-runtime codex --correction-rounds 3`,
+			`start --repo . --role writing --task "Fix the parser" --check "mvn -q test-compile" --reviewer-runtime codex --correction-rounds 3`,
 		},
 		examplesFirst: true,
 		guide:         coordinatingHelp,
@@ -253,6 +276,12 @@ requests. Use show or start --preview to see the review block.`,
                      one, and an empty string clears it. Must be absolute
                      after the command resolves it; the refusal rules of
                      start --read-path apply when a worker starts.
+  --check COMMAND    Check command of the profile's writing workers, run after
+                     each request completes and before any review (see start
+                     --check). Repeat for more; the list replaces the saved
+                     one. A start with --check replaces it, --no-check starts
+                     without it. Not allowed with the read-only role.
+  --no-check         Clear the saved check commands.
   --no-questions     Set the default for new workers using this profile.
                      Use --no-questions=false to clear it.
   --stall-after DURATION
@@ -524,7 +553,7 @@ until the runtime stopped, saves a writer's partial changes as a WIP commit
 worker runs the original task with a note that the partial work is in the
 worktree and should be continued, not redone; a read-only worker gets the same
 task without the note. It keeps the runtime unless --runtime is given, and the
-role, read paths, commit option, review settings, --no-questions and stall
+role, read paths, check commands, commit option, review settings, --no-questions and stall
 limit. --effort without --model keeps the model.
 
 The old request ends canceled (canceled_by.action restart) with restarted_as
