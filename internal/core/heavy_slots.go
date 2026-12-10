@@ -264,7 +264,7 @@ func (s *Service) countCodexCommand(run *workerRun, request *requestRun, update 
 	if command == "" {
 		command = update.Call
 	}
-	if counted || update.Kind != "exec" || !sandbox.HeavyCommand(command) {
+	if counted || update.Kind != "exec" || update.OwnHeavySlot || !sandbox.HeavyCommand(command) {
 		return
 	}
 

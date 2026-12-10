@@ -73,9 +73,12 @@ func (item toolItem) update(turnID string, completed bool) (ToolUpdate, bool) {
 		update.Call = joinCall(detail, string(item.Arguments))
 		update.Output = rawOutput(item.ContentItems)
 		var arguments struct{ Command string }
-		if item.Namespace == "" && item.Tool == worktreeGitToolName && json.Unmarshal(item.Arguments, &arguments) == nil {
-			// The broker runs a command for the worker; the history shows it as one.
+		if item.Namespace == "" && (item.Tool == worktreeGitToolName || item.Tool == simulatorTestToolName) &&
+			json.Unmarshal(item.Arguments, &arguments) == nil {
+			// The service runs a command for the worker; the history shows it as one.
 			update.Kind, detail, update.Call = "exec", arguments.Command, arguments.Command
+			// A simulator test took its heavy-command slot already.
+			update.OwnHeavySlot = item.Tool == simulatorTestToolName
 		}
 	case "collabAgentToolCall":
 		update.Kind, detail = "agent tool", item.Tool
@@ -155,6 +158,8 @@ func (t *turnResult) recordBrokered(itemID, output string, exitCode int) {
 	if t == nil || itemID == "" {
 		return
 	}
+	t.ownMu.Lock()
+	defer t.ownMu.Unlock()
 	if t.brokered == nil {
 		t.brokered = make(map[string]brokerRun)
 	}
@@ -165,6 +170,8 @@ func (t *turnResult) recordRefusal(itemID, reason string) {
 	if t == nil || itemID == "" {
 		return
 	}
+	t.ownMu.Lock()
+	defer t.ownMu.Unlock()
 	if t.refused == nil {
 		t.refused = make(map[string]string)
 	}
@@ -175,6 +182,8 @@ func (t *turnResult) recordRefusal(itemID, reason string) {
 // update of an item: the reason for a command it refused, and the result of
 // a command it ran itself, which Codex reports as declined.
 func (t *turnResult) applyOwnAnswer(update *ToolUpdate) {
+	t.ownMu.Lock()
+	defer t.ownMu.Unlock()
 	update.Refusal = t.refused[update.ItemID]
 	run, ok := t.brokered[update.ItemID]
 	if !ok || update.Status == "running" {

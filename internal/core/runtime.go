@@ -101,6 +101,7 @@ func (s *Service) describeWorker(w Worker, readDirectories []string) worker.Desc
 	if w.Role == writing {
 		descriptor.Commit, descriptor.CommitConvention = w.Commit, w.CommitConvention
 		descriptor.EnvFile, descriptor.LocalhostPorts = w.EnvFile, slices.Clone(w.AllowLocalhost)
+		descriptor.SimulatorTests = w.SimulatorTests
 	}
 	if w.Worktree != nil {
 		descriptor.BaseCommit = w.Worktree.BaseCommit
@@ -241,6 +242,7 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 	s.mu.Lock()
 	request.trusted = trusted
 	s.mu.Unlock()
+	simulatorTests := committedSimulatorTests(s.context, snapshot, checkout)
 
 	recordSession := func(opened string, abandoned []string) error {
 		s.mu.Lock()
@@ -277,23 +279,24 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 
 	tests := testObservations{}
 	return worker.Request{
-		WorkerID:      snapshot.ID,
-		RequestID:     request.request.RequestID,
-		Task:          request.request.Revision.task(snapshot.DiffBase.preamble() + request.request.Task + runSentNowNotes(request.request)),
-		Service:       s.context,
-		Cancel:        request.cancelContext,
-		Descriptor:    descriptor,
-		Checkout:      checkout,
-		History:       s.conversationBefore(run, request.request.Sequence),
-		Current:       current,
-		Requested:     change.settings,
-		Verify:        change.verify,
-		Approvals:     s.approvalObserver(run, request),
-		Questions:     s.questionObserver(run, request),
-		Steering:      request.steering,
-		ObservePrompt: func() { s.watchModelSilence(run, request) },
-		ObserveEvent:  func() { s.noteModelEvent(run, request) },
-		HeavySlot:     s.heavySlot(run, request),
+		WorkerID:       snapshot.ID,
+		RequestID:      request.request.RequestID,
+		Task:           request.request.Revision.task(snapshot.DiffBase.preamble() + request.request.Task + runSentNowNotes(request.request)),
+		Service:        s.context,
+		Cancel:         request.cancelContext,
+		Descriptor:     descriptor,
+		Checkout:       checkout,
+		History:        s.conversationBefore(run, request.request.Sequence),
+		Current:        current,
+		Requested:      change.settings,
+		Verify:         change.verify,
+		Approvals:      s.approvalObserver(run, request),
+		Questions:      s.questionObserver(run, request),
+		Steering:       request.steering,
+		ObservePrompt:  func() { s.watchModelSilence(run, request) },
+		ObserveEvent:   func() { s.noteModelEvent(run, request) },
+		HeavySlot:      s.heavySlot(run, request),
+		SimulatorTests: simulatorTests,
 		ObserveTool: func(update runtime.ToolUpdate) {
 			if snapshot.Runtime.orDefault() == RuntimeCodex {
 				s.countCodexCommand(run, request, update)

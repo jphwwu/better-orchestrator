@@ -45,13 +45,17 @@ const noApprovalInstructions = ` Approvals are disabled. If a command fails beca
 // own directory for temporary files and the Go build cache, writable in the
 // sandbox; environment is the path the command environment names for it
 // (workerEnvironment).
-func (p WorkerPolicy) threadOptions(checkout, charter, private, environment, approvalPolicy string, settings ModelSettings, projectToTrust string) map[string]any {
+func (p WorkerPolicy) threadOptions(checkout, charter, private, environment, approvalPolicy string, settings ModelSettings, projectToTrust string, simulatorTests bool) map[string]any {
+	simulatorTests = simulatorTests && p == WorkspaceWrite
 	if p == WorkspaceWrite {
 		charter += sandboxInstructions
 		if approvalPolicy == "on-request" {
 			charter += approvalInstructions
 		} else {
 			charter += noApprovalInstructions
+		}
+		if simulatorTests {
+			charter += simulatorTestInstructions
 		}
 	}
 
@@ -60,8 +64,17 @@ func (p WorkerPolicy) threadOptions(checkout, charter, private, environment, app
 		"cwd": checkout, "sandbox": p, "approvalPolicy": approvalPolicy,
 		"approvalsReviewer": "user", "ephemeral": true, "developerInstructions": charter,
 	}
+	// The simulator test tool works whatever the approval policy: an
+	// accepted escalation would run the test without any sandbox.
+	var tools []map[string]any
 	if p == WorkspaceWrite && approvalPolicy == "never" {
-		options["dynamicTools"] = []map[string]any{worktreeGitTool()}
+		tools = append(tools, worktreeGitTool())
+	}
+	if simulatorTests {
+		tools = append(tools, simulatorTestTool())
+	}
+	if len(tools) > 0 {
+		options["dynamicTools"] = tools
 	}
 	if settings.Model != "" {
 		options["model"] = settings.Model

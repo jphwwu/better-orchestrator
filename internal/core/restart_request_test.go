@@ -78,6 +78,7 @@ func startRestartFixtureWith(t *testing.T, role string, backend restartBackend, 
 		t.Fatal(err)
 	}
 	service.backends.Register(worker.Runtime(RuntimeOpenCode), backend)
+	service.backends.Register(worker.Runtime(RuntimeCodex), backend)
 	t.Cleanup(func() {
 		cancel()
 		service.WaitForShutdown()

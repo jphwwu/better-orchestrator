@@ -34,6 +34,7 @@ type submission struct {
 	// the file's values.
 	EnvFile        *string `json:"env_file,omitempty"`
 	AllowLocalhost []int   `json:"allow_localhost,omitempty"`
+	SimulatorTests *bool   `json:"simulator_tests,omitempty"`
 	// StallAfterSeconds is the start's stall limit, when it set one.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
 	WorkerIdentity

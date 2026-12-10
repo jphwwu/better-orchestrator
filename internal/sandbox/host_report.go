@@ -13,6 +13,16 @@ import (
 // it ended, with the denials Seatbelt reported. A runner error becomes a
 // failure with the error in the report.
 func HostReport(run CommandRun, err error) (string, int) {
+	return hostReport(run, err, "its host sandbox", "no iOS Simulator")
+}
+
+// SimulatorTestReport is HostReport for a simulator test the service ran
+// (RunSimulatorTest).
+func SimulatorTestReport(run CommandRun, err error) (string, int) {
+	return hostReport(run, err, "its host sandbox for simulator tests", "the iOS Simulator")
+}
+
+func hostReport(run CommandRun, err error, place, simulator string) (string, int) {
 	var report strings.Builder
 	report.WriteString(run.Stdout)
 	if run.Stderr != "" {
@@ -29,9 +39,9 @@ func HostReport(run CommandRun, err error) (string, int) {
 	if err != nil && code == 0 {
 		code = 1
 	}
-	fmt.Fprintf(&report, "[Better Orchestrator ran this command in its host sandbox: %s, no iOS Simulator, "+
+	fmt.Fprintf(&report, "[Better Orchestrator ran this command in %s: %s, %s, "+
 		"reads limited to the worktree, the shared Git directory, system and toolchain files and the Go and SwiftPM caches; "+
-		"exit code %d.", NetworkDescription(run.LocalhostPorts), code)
+		"exit code %d.", place, NetworkDescription(run.LocalhostPorts), simulator, code)
 	if run.TimedOut {
 		report.WriteString(" It ended the command at the host sandbox's timeout.")
 	}

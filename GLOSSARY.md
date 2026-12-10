@@ -226,6 +226,10 @@ The user's permission for one writing worker with approvals enabled to run a cla
 
 A repository's list of command grant patterns in `.better-orchestrator/trusted-commands`, read from the commit a writing worker's worktree was created from, so a worker's edits never count. The patterns apply to writing workers with approvals enabled. The user confirms the list once per repository and runtime when the review of a command it covers shows it; the confirmation names the list's SHA-256, so a changed list asks again.
 
+**Simulator test list** _(built December 10, 2026)_
+
+A repository's list of `xcodebuild` test patterns in `.better-orchestrator/simulator-tests`, read from the commit a Codex writer's worktree was created from, so a worker's edits never count. A Codex writer started with `--simulator-tests` (MCP simulator_tests, a profile field) gets the tool `worktree_simulator_test`; the service runs a command the list covers itself, in the **Host sandbox** for simulator tests, with a **Heavy command** slot and without any confirmation. Lines with other programs, `simctl` or `xcrun` are ignored with their reason. [ADR 0013](docs/adr/0013-simulator-tests-for-codex-writers.md)
+
 **Worktree command**
 
 A writing worker's command that can proceed without an approval. Recognized reads run inside the worker's sandbox. The **Git broker** handles supported staging and commits on the worker's own branch. Builds and tests also run without an approval in the Codex sandbox, which blocks the network, and for OpenCode and Claude Code in the **Host sandbox**. [Commands inside the worktree](docs/worktree-commands.md)

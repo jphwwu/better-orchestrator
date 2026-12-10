@@ -120,6 +120,13 @@ type CommandRun struct {
 // --disable-sandbox here, and HostReport tells the model so. The runtime's
 // own sandbox cannot nest one either, so the failure is no reason to ask.
 func RunCommand(ctx context.Context, command HostCommand) (CommandRun, error) {
+	return runHostCommand(ctx, command, hostProfile, nil)
+}
+
+// runHostCommand runs command in the profile build returns; prepare, if
+// set, completes the paths before the run.
+func runHostCommand(ctx context.Context, command HostCommand, build func(hostPaths, string) (string, error),
+	prepare func(*hostPaths) error) (CommandRun, error) {
 	if runtime.GOOS != "darwin" {
 		return CommandRun{}, errors.New("the host sandbox requires macOS")
 	}
@@ -136,7 +143,12 @@ func RunCommand(ctx context.Context, command HostCommand) (CommandRun, error) {
 	if paths.ports, err = checkedPorts(command.LocalhostPorts); err != nil {
 		return CommandRun{}, err
 	}
-	run, err := runInHostProfile(ctx, command, paths, hostProfile)
+	if prepare != nil {
+		if err := prepare(&paths); err != nil {
+			return CommandRun{}, err
+		}
+	}
+	run, err := runInHostProfile(ctx, command, paths, build)
 	run.LocalhostPorts = paths.ports
 	return run, err
 }

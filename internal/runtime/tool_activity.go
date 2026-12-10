@@ -17,4 +17,7 @@ type ToolUpdate struct {
 
 	Directory  string
 	Background bool
+	// OwnHeavySlot marks a command the service ran itself with a
+	// heavy-command slot of its own, which counts only once.
+	OwnHeavySlot bool
 }

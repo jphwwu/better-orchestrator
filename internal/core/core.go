@@ -59,7 +59,10 @@ type StartInput struct {
 	// database (env_file.go).
 	EnvFile        *string `json:"env_file,omitempty" jsonschema:"Writing workers only: absolute path of an env file (KEY=VALUE per line, # comments, no export, quotes or expansion, at most 64 KiB) whose variables the service sets for the commands it runs itself: the check and, for Claude Code and OpenCode, the host sandbox runs; it reads the file at each command and records only the path. Values of 8 or more characters are masked in their output. Refused: the home directory, anything below a dot entry of it, the secret stores, the service state, the worktrees, files not owned by you or writable by group or other, and keys such as PATH, DYLD_*, GIT_*, *_OPTIONS, *_OPTS, MAVEN_ARGS and those the host sandbox sets. Commands in a runtime's own sandbox and Codex's own commands get none; Codex workers can read the file. Overrides a profile's env file; an empty string starts without it"`
 	AllowLocalhost []int   `json:"allow_localhost,omitzero" jsonschema:"Writing workers only: TCP ports on localhost (1 to 65535) the commands the service runs itself may connect to, for example 5432 for a test database: the check and, for Claude Code and OpenCode, the host sandbox runs. The network stays closed otherwise; Seatbelt's localhost also covers the Mac's own interface addresses on these ports. Overrides a profile's ports; an empty list starts without them"`
-	SubmissionID   string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
+	// SimulatorTests lets a Codex writer run the repository's listed
+	// simulator tests through the service (simulator_tests.go).
+	SimulatorTests *bool  `json:"simulator_tests,omitempty" jsonschema:"Codex writing workers only: offer the worker a tool through which the service runs the simulator tests that .better-orchestrator/simulator-tests in the worktree's base commit lists (xcodebuild test, test-without-building or build-for-testing with a simulator destination), in the host sandbox for simulator tests: no network, writes only the worktree and private directories, after a heavy-command slot is free. The list needs no confirmation in the TUI; a worker's edit of it changes nothing. Processes the simulator starts run outside every sandbox. Overrides a profile's setting; false starts without it"`
+	SubmissionID   string `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 	// StallAfterSeconds is the worker's stall limit (stall.go).
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
 
@@ -243,6 +246,7 @@ type RequestWorkerStatus struct {
 	CheckCommands   []string     `json:"check_commands,omitempty"`
 	EnvFile         string       `json:"env_file,omitempty"`
 	AllowLocalhost  []int        `json:"allow_localhost,omitempty"`
+	SimulatorTests  bool         `json:"simulator_tests,omitempty"`
 	WorkerClosed    bool         `json:"worker_closed,omitempty"`
 	Usage           *WorkerUsage `json:"usage,omitempty"`
 	// CanRetry reports that the request failed and can run again: the worker
@@ -319,6 +323,9 @@ type Worker struct {
 	// holds the path, never the values.
 	EnvFile        string `json:"env_file,omitempty"`
 	AllowLocalhost []int  `json:"allow_localhost,omitempty"`
+	// SimulatorTests marks a Codex writer that runs the repository's listed
+	// simulator tests through the service.
+	SimulatorTests bool `json:"simulator_tests,omitempty"`
 	// WorktreeHandedTo names the worker a restart handed this worker's
 	// worktree and branch to; the worktree is no longer this worker's.
 	WorktreeHandedTo string `json:"worktree_handed_to,omitempty"`
@@ -657,7 +664,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
 		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, ReadPaths: input.ReadPaths,
 		Reviewer: input.Reviewer, NoReview: input.NoReview, NoQuestions: input.NoQuestions, StallAfterSeconds: input.StallAfterSeconds,
-		CheckCommands: input.CheckCommands, EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost,
+		CheckCommands: input.CheckCommands, EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
 	// An empty commit option and auto are the same start, so a retry that
 	// only differs there replays instead of being rejected.
@@ -683,6 +690,9 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		submission.Runtime = launch.Runtime
 		if !launch.NoQuestions {
 			submission.NoQuestions = nil
+		}
+		if !launch.SimulatorTests {
+			submission.SimulatorTests = nil
 		}
 	}
 
@@ -752,6 +762,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 			CheckCommands:  slices.Clone(launch.CheckCommands),
 			EnvFile:        launch.EnvFile,
 			AllowLocalhost: slices.Clone(launch.AllowLocalhost),
+			SimulatorTests: launch.SimulatorTests,
 
 			StallAfterSeconds: launch.StallAfterSeconds,
 		},
@@ -1372,6 +1383,7 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 		CheckCommands:   status.CheckCommands,
 		EnvFile:         status.EnvFile,
 		AllowLocalhost:  status.AllowLocalhost,
+		SimulatorTests:  status.SimulatorTests,
 		WorkerClosed:    status.Closed,
 		Usage:           status.Usage,
 		CanRetry:        worker.retryable(run.request),

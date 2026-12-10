@@ -201,6 +201,11 @@ type Descriptor struct {
 	EnvFile        string
 	LocalhostPorts []int
 
+	// SimulatorTests is set for a Codex writer started with
+	// --simulator-tests: its thread offers a tool through which the
+	// service runs the repository's listed simulator tests (ADR 0013).
+	SimulatorTests bool
+
 	// ResumeSessionID is the stored session the worker owned before a
 	// service restart, set only for the first open after the restart. A
 	// backend that can continue it does so, and otherwise opens a fresh
@@ -264,6 +269,11 @@ type Request struct {
 	// commands before a backend runs a command itself in the host sandbox
 	// (WaitForHeavySlot); it may be nil.
 	HeavySlot HeavySlot
+
+	// SimulatorTests is the repository's list of simulator tests from the
+	// worktree's base commit, for a worker started with --simulator-tests;
+	// nil when the list could not be read or the option is off.
+	SimulatorTests *SimulatorTests
 
 	// RetireSessions contains owned sessions superseded by a replacement.
 	// RecordSession persists the new session and any outstanding removals.

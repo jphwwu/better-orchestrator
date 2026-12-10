@@ -50,6 +50,9 @@ type WorkerProfile struct {
 	// the profile's writing workers; the env file is checked at start.
 	EnvFile        string `json:"env_file,omitempty"`
 	AllowLocalhost []int  `json:"allow_localhost,omitempty"`
+	// SimulatorTests gives the profile's Codex writers the simulator test
+	// tool.
+	SimulatorTests bool `json:"simulator_tests,omitempty"`
 	// StallAfterSeconds is the stall limit of the profile's workers; a
 	// profile without it saves no field.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
@@ -68,6 +71,7 @@ type WorkerProfileInput struct {
 
 	CommitConvention *string `json:"commit_convention,omitempty" jsonschema:"Free-text commit message convention given to a writing worker that commits, for example Conventional Commits; the ticket key belongs in the task"`
 	NoQuestions      *bool   `json:"no_questions,omitempty" jsonschema:"Default to proceeding on assumptions for new workers; false clears the setting"`
+	SimulatorTests   *bool   `json:"simulator_tests,omitempty" jsonschema:"Give the profile's Codex writing workers the tool through which the service runs the simulator tests .better-orchestrator/simulator-tests in the base commit lists; false clears the setting"`
 
 	// ReadPaths replaces the saved list when set; an empty list clears it.
 	ReadPaths *[]string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; replaces the saved list, an empty list clears it. Checked when a worker starts. Codex workers gain nothing: their sandbox already reads every file"`
@@ -115,6 +119,9 @@ func (profile WorkerProfile) ignoredFollowUpFields(worker Worker) []string {
 	}
 	if profile.NoQuestions && !worker.NoQuestions {
 		ignored = append(ignored, "no_questions")
+	}
+	if profile.SimulatorTests && !worker.SimulatorTests {
+		ignored = append(ignored, "simulator_tests")
 	}
 	if !profile.modelSettingsApplyTo(worker) {
 		if profile.Model != "" {
@@ -338,6 +345,9 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 	if input.NoQuestions != nil {
 		profile.NoQuestions = *input.NoQuestions
 	}
+	if input.SimulatorTests != nil {
+		profile.SimulatorTests = *input.SimulatorTests
+	}
 	if input.Commit != nil {
 		profile.Commit = *input.Commit
 	}
@@ -449,6 +459,9 @@ func (profile WorkerProfile) validate() error {
 	}
 	if profile.Role == readOnly && (profile.EnvFile != "" || len(profile.AllowLocalhost) > 0) {
 		return fmt.Errorf("worker profile %q: env_file and allow_localhost apply only to writing workers; remove them or set the role to writing", profile.Name)
+	}
+	if profile.SimulatorTests && (profile.Role == readOnly || profile.Runtime.orDefault() != RuntimeCodex) {
+		return fmt.Errorf("worker profile %q: %w", profile.Name, errSimulatorTestsOutsideCodexWriters)
 	}
 	if err := profile.Reviewer.validate(writing); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)

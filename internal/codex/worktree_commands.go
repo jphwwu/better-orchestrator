@@ -90,6 +90,11 @@ func (s *Session) answerInsideWorktree(a *ApprovalObserver, op runtime.Operation
 		return "", false
 	}
 	checkout := scope.Checkout
+	// An accepted escalation would run the test without any sandbox.
+	if s.offersSimulatorTests && sandbox.NeedsSimulator(op.Command) {
+		s.turn.recordRefusal(op.ItemID, simulatorTestSteer)
+		return simulatorTestSteer, true
+	}
 
 	switch sandbox.Classify(op.Command, op.Cwd, scope) {
 	case sandbox.Read:

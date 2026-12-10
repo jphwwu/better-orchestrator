@@ -19,6 +19,9 @@ type scriptedCommand struct {
 	command   string
 	escalated bool
 	brokered  bool
+	// tool names a dynamic tool the step calls with the command, instead of
+	// exec_command; brokered calls worktree_git.
+	tool string
 }
 
 // commandModel plays commands one after another and records what the worker
@@ -70,10 +73,14 @@ func (m *commandModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	step := m.commands[next]
-	if step.brokered {
+	if step.brokered || step.tool != "" {
 		id := fmt.Sprintf("step-%d", next)
 		arguments, _ := json.Marshal(map[string]string{"command": step.command})
-		writeResponse(w, id, map[string]any{"type": "function_call", "id": id, "call_id": id, "name": "worktree_git", "arguments": string(arguments)})
+		tool := step.tool
+		if tool == "" {
+			tool = "worktree_git"
+		}
+		writeResponse(w, id, map[string]any{"type": "function_call", "id": id, "call_id": id, "name": tool, "arguments": string(arguments)})
 		return
 	}
 

@@ -189,6 +189,16 @@ request IDs for follow-ups and results.`,
                      addresses on these ports; an open port can be a way out
                      (a local proxy, a Docker API over TCP). Defaults to the
                      profile's; --allow-localhost "" starts without them.
+  --simulator-tests  Codex writing workers only. The worker gets the tool
+                     worktree_simulator_test: the service runs the xcodebuild
+                     test commands .better-orchestrator/simulator-tests in the
+                     worktree's base commit lists, on a simulator, in its host
+                     sandbox for simulator tests (no network, writes only in
+                     the worktree and private directories), after a heavy-
+                     command slot is free. The list needs no confirmation; the
+                     worker's own edit of it changes nothing. Processes the
+                     simulator starts run outside every sandbox. Defaults to
+                     the profile's; --simulator-tests=false starts without it.
   --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
                      runtime or codex.
   --model NAME       Exact model name. Use provider/model for OpenCode.
@@ -318,6 +328,9 @@ requests. Use show or start --preview to see the review block.`,
                      Localhost port of the profile's writing workers (see
                      start --allow-localhost). Repeat for more; the list
                      replaces the saved one, an empty string clears it.
+  --simulator-tests  Give the profile's Codex writing workers the simulator
+                     test tool (see start --simulator-tests). Use
+                     --simulator-tests=false to clear it.
   --no-questions     Set the default for new workers using this profile.
                      Use --no-questions=false to clear it.
   --stall-after DURATION

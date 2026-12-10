@@ -35,6 +35,8 @@ type WorkerStartOptions struct {
 	EnvFile        *string `json:"env_file,omitempty" jsonschema:"Writing workers only: absolute path of an env file for the commands the service runs itself; overrides a profile's env file, an empty string starts without it. The preview shows it resolved, or names the path and the rule that refuses it"`
 	AllowLocalhost []int   `json:"allow_localhost,omitzero" jsonschema:"Writing workers only: TCP ports on localhost (1 to 65535) the commands the service runs itself may connect to; overrides a profile's ports, an empty list starts without them"`
 
+	SimulatorTests *bool `json:"simulator_tests,omitempty" jsonschema:"Codex writing workers only: offer a tool through which the service runs the simulator tests .better-orchestrator/simulator-tests in the base commit lists; overrides a profile's setting, false starts without it"`
+
 	// commitConvention is the profile's, resolved by withProfile; it is not a
 	// start option.
 	commitConvention string
@@ -74,6 +76,9 @@ type WorkerStartPreview struct {
 	// ports the worker would start with.
 	EnvFile        string `json:"env_file,omitempty"`
 	AllowLocalhost []int  `json:"allow_localhost,omitempty"`
+	// SimulatorTests says whether the Codex writer would get the simulator
+	// test tool.
+	SimulatorTests bool `json:"simulator_tests,omitempty"`
 	codex.ModelSettings
 	// ModelCheck is "at start" for an OpenCode worker with a model or effort:
 	// the preview opens no runtime, so OpenCode checks them when the worker
@@ -120,7 +125,7 @@ func (input StartInput) Options() WorkerStartOptions {
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
 		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
 		ReadPaths: input.ReadPaths, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
-		EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost,
+		EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests,
 	}
 }
 
@@ -215,6 +220,9 @@ func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStart
 	if options.NoQuestions == nil && profile.NoQuestions {
 		options.NoQuestions = &profile.NoQuestions
 	}
+	if options.SimulatorTests == nil && profile.SimulatorTests {
+		options.SimulatorTests = &profile.SimulatorTests
+	}
 	if !options.NoReview {
 		options.Reviewer = options.Reviewer.withDefaults(profile.Reviewer)
 	}
@@ -274,6 +282,9 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 	if len(checks) > 0 && role != writing {
 		return WorkerStartPreview{}, errors.New("check applies only to writing workers; a read-only worker never runs a check")
 	}
+	if options.SimulatorTests != nil && *options.SimulatorTests && (role != writing || options.Runtime.orDefault() != RuntimeCodex) {
+		return WorkerStartPreview{}, errSimulatorTestsOutsideCodexWriters
+	}
 	ports, err := normalizeLocalhostPorts(options.AllowLocalhost)
 	if err != nil {
 		return WorkerStartPreview{}, err
@@ -301,6 +312,7 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 		StallAfterSeconds: options.StallAfterSeconds,
 		CheckCommands:     checks,
 		AllowLocalhost:    ports,
+		SimulatorTests:    options.SimulatorTests != nil && *options.SimulatorTests,
 	}
 	if role == writing {
 		preview.Commit = options.Commit

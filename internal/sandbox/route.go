@@ -51,6 +51,29 @@ func RouteRuntimeShell(command, cwd string, scope *Scope, foreground bool) Verdi
 	return HostSandbox
 }
 
+// NeedsSimulator reports a command that visibly reaches the iOS
+// Simulator: simctl, or xcodebuild with a simulator destination or SDK.
+func NeedsSimulator(command string) bool {
+	segments, _ := scanShell(unwrapShell(command))
+	for _, segment := range segments {
+		xcodebuild, simulator := false, false
+		for _, word := range segment.words {
+			for _, token := range strings.Fields(word) {
+				name := programName(token)
+				if name == "simctl" {
+					return true
+				}
+				xcodebuild = xcodebuild || name == "xcodebuild"
+				simulator = simulator || strings.Contains(strings.ToLower(token), "simulator")
+			}
+		}
+		if xcodebuild && simulator {
+			return true
+		}
+	}
+	return false
+}
+
 // visiblyNeedsRuntime reports a simple command that needs the network or a
 // simulator, which the host sandbox denies. Every whitespace-separated
 // token of every word counts, so a quoted script ("sh -c 'npm install'")

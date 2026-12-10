@@ -91,6 +91,10 @@ func (s *Session) handleRequest(event message) error {
 	case "item/tool/requestUserInput":
 		return s.handleQuestion(event, respond)
 	case "item/tool/call":
+		var call struct{ Tool string }
+		if json.Unmarshal(event.Params, &call) == nil && call.Tool == simulatorTestToolName {
+			return s.handleSimulatorTest(event.Params, respond)
+		}
 		return s.handleWorktreeGit(event.Params, respond)
 	case "item/permissions/requestApproval":
 		// Even the shortest nonempty permission-profile grant lasts a whole turn.

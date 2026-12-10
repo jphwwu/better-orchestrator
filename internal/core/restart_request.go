@@ -231,6 +231,10 @@ func (s *Service) restartStart(input RestartInput, by restarter) (StartInput, er
 		noQuestions := true
 		start.NoQuestions = &noQuestions
 	}
+	if w.SimulatorTests {
+		simulatorTests := true
+		start.SimulatorTests = &simulatorTests
+	}
 	if w.Effort != "" {
 		effort := w.Effort
 		start.Effort = &effort

@@ -91,6 +91,20 @@ type Session struct {
 	turn         *turnResult
 	retired      bool
 
+	// offersSimulatorTests is set for a writer started with
+	// --simulator-tests: its thread offers the simulator test tool.
+	offersSimulatorTests bool
+	// SimulatorTests and HeavySlot are those of the running request
+	// (worker.Request): the repository's list from the base commit, and the
+	// slot a simulator test waits for.
+	SimulatorTests *worker.SimulatorTests
+	HeavySlot      worker.HeavySlot
+	// host holds what a simulator test's host sandbox reads besides the
+	// worktree, and the worker's env file and ports; runSimulatorTest runs
+	// the test, sandbox.RunSimulatorTest unless a test replaces it.
+	host             sandbox.HostDirs
+	runSimulatorTest func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error)
+
 	usageObserver func(UsageUpdate)
 	usage         threadUsage
 
@@ -133,6 +147,9 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 
 	session.checkout, session.branch, session.git, session.private = checkout, git.Branch, git, private
 	session.askApprovals = policy == WorkspaceWrite && descriptor.AskApprovals
+	session.offersSimulatorTests = policy == WorkspaceWrite && descriptor.SimulatorTests
+	session.host = sandbox.HostDirs{CommonGitDir: descriptor.CommonGitDir, ReadPaths: descriptor.ReadDirectories,
+		StateDirectories: descriptor.StateDirectories, EnvFile: descriptor.EnvFile, LocalhostPorts: descriptor.LocalhostPorts}
 	session.environment, session.processes = environment, processes
 	err = session.initialize(startup)
 	if err == nil && replacement.Model != "" {
@@ -281,7 +298,7 @@ func (s *Session) startThread(ctx context.Context, charter string, policy Worker
 	if err != nil {
 		return err
 	}
-	options := policy.threadOptions(s.checkout, charter, s.private, s.environmentPath(), approvalPolicy, settings, project)
+	options := policy.threadOptions(s.checkout, charter, s.private, s.environmentPath(), approvalPolicy, settings, project, s.offersSimulatorTests)
 	if err := s.call(ctx, "thread/start", options, &started, nil); err != nil {
 		return err
 	}
@@ -453,6 +470,9 @@ type turnResult struct {
 	// brokered are the results of commands Better Orchestrator ran in its
 	// broker, and refused the reasons it refused commands, by item ID. Codex
 	// shows both as declined escalations.
+	// A simulator test records its result from its own goroutine
+	// (handleSimulatorTest), so ownMu guards both.
+	ownMu        sync.Mutex
 	brokered     map[string]brokerRun
 	refused      map[string]string
 	status       string

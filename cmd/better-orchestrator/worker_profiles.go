@@ -166,6 +166,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	flags.StringVar(&input.Role, "role", "", "worker role: read-only (default) or writing")
 	flags.BoolVar(&input.AskApprovals, "ask-approvals", false, "let a writing worker ask for approvals")
 	noQuestionsFlag(flags, &input.NoQuestions)
+	simulatorTestsFlag(flags, &input.SimulatorTests)
 	stallAfterFlag(flags, &input.StallAfterSeconds, false)
 	flags.Func("runtime", "worker runtime: codex (default), opencode or claude-code", func(value string) error {
 		input.Runtime = core.Runtime(value)
@@ -294,6 +295,7 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 	flags := flag.NewFlagSet("profile "+command, flag.ContinueOnError)
 	reviewerFlags(flags, &input.Reviewer)
 	noQuestionsFlag(flags, &input.NoQuestions)
+	simulatorTestsFlag(flags, &input.SimulatorTests)
 	stallAfterFlag(flags, &input.StallAfterSeconds, true)
 	if command == "edit" {
 		flags.BoolVar(&input.NoReview, "no-review", false, "remove the saved review block")
@@ -373,6 +375,20 @@ func stallAfterFlag(flags *flag.FlagSet, setting **int, profile bool) {
 		}
 		seconds := int(duration / time.Second)
 		*setting = &seconds
+		return nil
+	})
+}
+
+// simulatorTestsFlag adds --simulator-tests; =false makes it explicit, so
+// it overrides or clears a profile's.
+func simulatorTestsFlag(flags *flag.FlagSet, setting **bool) {
+	flags.BoolFunc("simulator-tests", "Codex writing worker only: offer a tool through which the service runs the simulator tests "+
+		".better-orchestrator/simulator-tests in the base commit lists, without network and writing only the worktree", func(value string) error {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return err
+		}
+		*setting = &enabled
 		return nil
 	})
 }

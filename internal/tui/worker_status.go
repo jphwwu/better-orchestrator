@@ -103,6 +103,9 @@ func (m model) workerDetailLines(width int) []string {
 	if len(worker.AllowLocalhost) > 0 {
 		lines = append(lines, statusLines(sandbox.NetworkDescription(worker.AllowLocalhost), width, s.muted)...)
 	}
+	if worker.SimulatorTests {
+		lines = append(lines, statusLines("Simulator tests listed in .better-orchestrator/simulator-tests", width, s.muted)...)
+	}
 
 	if elapsed, running := m.requestElapsed(worker); running {
 		lines = append(lines, statusLines("Elapsed "+formatElapsed(elapsed), width, s.muted)...)
