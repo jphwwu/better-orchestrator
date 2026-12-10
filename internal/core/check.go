@@ -472,6 +472,23 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 // canceled or the service stops. It reports that the service stopped.
 func (s *Service) runCheckCommands(ctx context.Context, run *workerRun, request *requestRun, check *CheckRun, dirs sandbox.HostDirs, worktree string, commands []string, limit time.Duration) (interrupted bool) {
 	for i, command := range commands {
+		// Every check command is heavy. The slot comes first, so the wait
+		// never counts toward the command's time limit.
+		hold, waitErr := s.takeHeavySlot(ctx, run, request)
+		if waitErr != nil {
+			s.mu.Lock()
+			switch {
+			case request.isCanceled():
+				check.Status = canceled
+			case s.context.Err() != nil:
+				interrupted = true
+			default:
+				check.Status, check.Error = checkError, fmt.Sprintf("%s: wait for a heavy-command slot: %v", command, waitErr)
+			}
+			s.mu.Unlock()
+			break
+		}
+
 		s.mu.Lock()
 		run.worker.LatestActivity = OneLineActivity(fmt.Sprintf("Running check %d of %d: %s", i+1, len(commands), command), MaxListedActivity)
 		s.mu.Unlock()
@@ -480,6 +497,7 @@ func (s *Service) runCheckCommands(ctx context.Context, run *workerRun, request 
 		host.Timeout, host.OutputLimit = limit, CheckOutputLimit
 		started := time.Now()
 		output, err := s.runCheckCommand(ctx, host)
+		s.releaseHold(hold)
 		result := checkResult(command, output, time.Since(started))
 
 		s.mu.Lock()

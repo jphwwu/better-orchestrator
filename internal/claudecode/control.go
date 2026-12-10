@@ -61,6 +61,9 @@ type controlStream struct {
 	// turnEnded is set once the turn ended and takes no more (send_now.go).
 	sentNow   map[string]chan struct{}
 	turnEnded bool
+	// heavySlot holds a heavy command's host sandbox run until a slot of
+	// the machine-wide limit is free.
+	heavySlot worker.HeavySlot
 }
 
 // pendingAnswer is what Claude Code receives once the user decides.
@@ -326,7 +329,7 @@ func (s *controlStream) runInHostSandbox(id string, request controlRequest, oper
 	}
 
 	s.hostRuns.Go(s.context, id, func(ctx context.Context, finish func() bool) {
-		run, err := sandbox.RunCommand(ctx, launch.hostDirs.Command(operation.Command, launch.checkout))
+		run, err := s.heavySlot.Run(ctx, launch.hostDirs.Command(operation.Command, launch.checkout), sandbox.RunCommand)
 		if !finish() {
 			return
 		}

@@ -97,6 +97,32 @@ func TestSettingsDialogTogglesWorkerSounds(t *testing.T) {
 	find(t, m, "Sounds: Off")
 }
 
+func TestSettingsDialogSetsTheHeavyCommandLimit(t *testing.T) {
+	writeSettingsFixture(t, `{"context_warning_threshold":80}`, 0600)
+	m := applySettingsInput(testModel(50, 24), discoverMessage{})
+	m = applySettingsInput(m, tea.KeyMsg{Type: tea.KeyF9})
+	find(t, m, "Heavy commands at once: 2")
+
+	m = applySettingsInput(m, tea.KeyMsg{Type: tea.KeyCtrlT})
+	find(t, m, "Heavy commands at once: 3")
+	m = applySettingsInput(m, tea.KeyMsg{Type: tea.KeyEnter})
+	settings, err := local.ReadTUISettings()
+	if err != nil || settings.HeavyCommandLimit != 3 {
+		t.Fatalf("saved settings = %+v, %v", settings, err)
+	}
+
+	m = applySettingsInput(testModel(50, 24), discoverMessage{})
+	m = applySettingsInput(m, tea.KeyMsg{Type: tea.KeyF9})
+	x, y := find(t, m, "Heavy commands at once: 3")
+	for range 5 {
+		m = click(m, x, y)
+	}
+	// After 8 comes 1 again.
+	find(t, m, "Heavy commands at once: 8")
+	m = click(m, x, y)
+	find(t, m, "Heavy commands at once: 1")
+}
+
 func applySettingsInput(m model, msg tea.Msg) model {
 	next, cmd := m.Update(msg)
 	if cmd != nil {

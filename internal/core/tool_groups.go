@@ -42,7 +42,7 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 
 	if update.ItemID == "" {
 		if !request.isCanceled() && update.Activity != "" {
-			run.worker.LatestActivity = update.Activity
+			s.showActivityLocked(run, update.Activity)
 		}
 		return
 	}
@@ -99,7 +99,7 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 
 	group.Output += update.Delta
 	if !request.isCanceled() {
-		run.worker.LatestActivity = group.activity
+		s.showActivityLocked(run, group.activity)
 	}
 
 	if update.Status != "" {

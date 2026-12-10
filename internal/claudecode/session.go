@@ -207,6 +207,7 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 		}
 		defer stream.close()
 		defer stdin.Close()
+		stream.heavySlot = req.HeavySlot
 		input, childInput = stream, stdin
 	} else {
 		cmd.Stdin = strings.NewReader(task)

@@ -7,6 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/jphwwu/better-orchestrator/internal/heavyslots"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
@@ -17,6 +18,8 @@ type settingsDialog struct {
 	autoCloseIndex        int
 	notificationsDisabled bool
 	sounds                bool
+	// heavyLimit is how many heavy commands run at once on this machine.
+	heavyLimit int
 	// hiddenColumns holds the optional worker columns turned off.
 	hiddenColumns local.WorkerColumns
 }
@@ -25,7 +28,8 @@ const settingsThemeRow = 2
 const settingsAutoCloseRow = 3
 const settingsNotificationsRow = 4
 const settingsSoundsRow = 5
-const settingsConfirmRow = 6
+const settingsHeavyRow = 6
+const settingsConfirmRow = 7
 
 // The confirm line's two parts are click targets of their own.
 const (
@@ -176,12 +180,13 @@ func (m *model) openSettings() {
 		original.DesktopNotificationsDisabled = m.settings.DesktopNotificationsDisabled
 		original.WorkerSounds = m.settings.WorkerSounds
 		original.HiddenWorkerColumns = m.settings.HiddenWorkerColumns
+		original.HeavyCommandLimit = m.settings.HeavyCommandLimit
 	}
 	value := []rune(strconv.Itoa(original.ContextWarningThreshold))
 	m.settingsDialog = &settingsDialog{
 		draft: draft{text: value, cursor: len(value)}, original: original, themeIndex: themeIndex(original.Theme),
 		notificationsDisabled: original.DesktopNotificationsDisabled, sounds: original.WorkerSounds,
-		hiddenColumns: original.HiddenWorkerColumns,
+		hiddenColumns: original.HiddenWorkerColumns, heavyLimit: original.HeavyLimit(),
 	}
 	for i, option := range autoCloseOptions {
 		if option.delay == original.AutoClose {
@@ -206,6 +211,8 @@ func (m model) settingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.updateSettings("toggle-notifications")
 	case tea.KeyCtrlS:
 		return m.updateSettings("toggle-sounds")
+	case tea.KeyCtrlT:
+		return m.updateSettings("next-heavy-limit")
 	case tea.KeyDown:
 		return m.updateSettings("next-theme")
 	case tea.KeyRunes:
@@ -260,6 +267,8 @@ func (m model) updateSettings(action string) (tea.Model, tea.Cmd) {
 		dialog.notificationsDisabled = !dialog.notificationsDisabled
 	case "toggle-sounds":
 		dialog.sounds = !dialog.sounds
+	case "next-heavy-limit":
+		dialog.heavyLimit = dialog.heavyLimit%heavyslots.MaxLimit + 1
 	case "save-settings":
 		threshold, err := strconv.Atoi(strings.TrimSpace(string(dialog.text)))
 		if err != nil || threshold < 0 || threshold > 100 {
@@ -275,6 +284,9 @@ func (m model) updateSettings(action string) (tea.Model, tea.Cmd) {
 		settings.WorkerSounds = dialog.sounds
 		settings.Theme = themes[dialog.themeIndex].id
 		settings.HiddenWorkerColumns = dialog.hiddenColumns
+		if dialog.heavyLimit != original.HeavyLimit() {
+			settings.HeavyCommandLimit = dialog.heavyLimit
+		}
 		dialog.pending, dialog.err = true, nil
 		cmd := m.queueSettingsEdit(&settingsEdit{dialog: dialog, original: original, revised: settings})
 		return m, cmd
@@ -313,10 +325,11 @@ func (m model) settingsLayout(width, rows int) ([]string, int) {
 		soundStatus = "On"
 	}
 	sounds := settingsRow(s, "Sounds: "+soundStatus, m.keys.ctrl("S"), width)
+	heavy := settingsRow(s, "Heavy commands at once: "+strconv.Itoa(m.settingsDialog.heavyLimit), m.keys.ctrl("T"), width)
 	if rows <= settingsAutoCloseRow {
 		heading = autoClose
 	}
-	if rows <= settingsSoundsRow+1 && len(notices) > 0 {
+	if rows <= settingsHeavyRow+1 && len(notices) > 0 {
 		heading = notices[0]
 		notices = notices[1:]
 	}
@@ -328,10 +341,11 @@ func (m model) settingsLayout(width, rows int) ([]string, int) {
 		autoClose,
 		notifications,
 		sounds,
+		heavy,
 	}
 	// The line is the last to go when the dialog is short, so that a save
 	// error stays visible.
-	if rows > settingsSoundsRow+1+len(notices) {
+	if rows > settingsHeavyRow+1+len(notices) {
 		lines = append(lines, s.muted.Render(settingsConfirmHint))
 	}
 	lines = append(lines, notices...)
@@ -404,6 +418,9 @@ func (m model) clickSettings(x, y int) (tea.Model, tea.Cmd) {
 	}
 	if y == body.y+1+settingsSoundsRow && y < body.y+body.h-1 && x >= body.x+2 && x < body.x+body.w-2 {
 		return m.updateSettings("toggle-sounds")
+	}
+	if y == body.y+1+settingsHeavyRow && y < body.y+body.h-1 && x >= body.x+2 && x < body.x+body.w-2 {
+		return m.updateSettings("next-heavy-limit")
 	}
 	if _, first := m.settingsLayout(body.w-4, body.h-2); y >= body.y+1+first && y < body.y+body.h-1 && x >= body.x+2 && x < body.x+body.w-2 {
 		if index := y - body.y - 1 - first; index < len(optionalColumns) {

@@ -55,6 +55,7 @@ func (s *Service) approvalObserver(worker *workerRun, request *requestRun) *runt
 			if request.isCanceled() || alreadyPending {
 				return
 			}
+			respond = s.allowAfterHeavySlot(worker, request, operation, respond)
 
 			// Only a command the backend parsed can be covered or granted.
 			if operation.Invocation == nil {
@@ -123,6 +124,7 @@ func (s *Service) approvalObserver(worker *workerRun, request *requestRun) *runt
 		Completed: func(itemID, status string, exitCode *int) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
+			s.releaseRequestHoldLocked(request, "approval:"+itemID)
 			match := -1
 			for i, entry := range request.request.Approvals {
 				if entry.ItemID != itemID {

@@ -18,6 +18,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/claudecode"
 	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/githubpr"
+	"github.com/jphwwu/better-orchestrator/internal/heavyslots"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -226,6 +227,9 @@ type RequestWorkerStatus struct {
 	// StallAfterSeconds is the worker's own stall limit; without it the
 	// service's applies.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
+	// HeavySlot is set while a heavy command of the worker waits for a slot
+	// of the machine-wide limit or runs with one (heavy_slots.go).
+	HeavySlot *HeavySlot `json:"heavy_slot,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 	Worktree        *Worktree    `json:"worktree,omitempty"`
@@ -274,6 +278,10 @@ type Worker struct {
 	// StallAfterSeconds is the worker's own stall limit (stall_after_seconds);
 	// without it the service's applies, and 0 turns stalls off.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
+	// HeavySlot is set only on the copies returned by List, ListWorkers and
+	// Snapshot, while a heavy command of the worker waits for a slot or
+	// runs with one (heavy_slots.go).
+	HeavySlot *HeavySlot `json:"heavy_slot,omitempty"`
 	// InCorrectionLoop is set only on the copies returned by List, ListWorkers
 	// and Snapshot, while the worker belongs to an active correction loop that
 	// will send it another request, also during a correction hold when the
@@ -395,6 +403,8 @@ type workerRun struct {
 	// restarting is the request a restart is handing over to a new worker;
 	// meanwhile the worker takes no follow-up and cannot be closed.
 	restarting *requestRun
+	// heavy is the worker's share of the heavy-command slots.
+	heavy heavyUse
 }
 
 type requestRun struct {
@@ -458,6 +468,13 @@ type requestRun struct {
 	// stalledAtCancel is set when the request was stalled as it was
 	// canceled: its session may carry the fault, so it ends (finishTurn).
 	stalledAtCancel bool
+	// heavyWaiting counts the request's commands that wait for a
+	// heavy-command slot; the stall clock does not run meanwhile.
+	// heavyHolds are the places that end with an event of the request or
+	// its turn; heavyClosed is set once the turn ended (heavy_slots.go).
+	heavyWaiting int
+	heavyHolds   map[string]*heavyHold
+	heavyClosed  bool
 }
 
 type Service struct {
@@ -524,6 +541,9 @@ type Service struct {
 	checkRunner  func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error)
 	now          func() time.Time
 	afterFunc    func(time.Duration, func())
+	// heavySlots is the machine-wide store of heavy-command slots, shared
+	// with the other services of the state root; nil limits nothing.
+	heavySlots *heavyslots.Store
 	// trustedCommandsFile records the repository lists the user confirmed.
 	trustedCommandsFile string
 
@@ -1195,6 +1215,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 			worker.SendNowUnavailable = run.active.steering.Unavailable()
 			worker.InterruptUnavailable = s.stopEndsSession(run)
 		}
+		worker.HeavySlot = s.heavySlotLocked(run)
 		worker.InCorrectionLoop = !worker.Closed && s.inCorrectionLoopLocked(run)
 		if worker.Closed {
 			worker.Status = "closing"
@@ -1337,6 +1358,7 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 		CanRetry:        worker.retryable(run.request),
 		ModelSilence:    s.modelSilenceLocked(worker, run),
 		Stalled:         s.stallLocked(worker, run),
+		HeavySlot:       s.heavySlotLocked(worker),
 
 		StallAfterSeconds: status.StallAfterSeconds,
 	}

@@ -32,3 +32,20 @@ func TestWorkerTableShowsAStalledRequestAsStalledAndASilentOneWithItsSilence(t *
 		t.Errorf("worker waiting for an approval shows a silence: %q", lines[3])
 	}
 }
+
+func TestWorkerTableShowsAWaitForAHeavyCommandSlot(t *testing.T) {
+	data := psSnapshot()
+	data.Workers[1].Status = "working"
+	data.Workers[1].HeavySlot = &core.HeavySlot{Waiting: true, Running: 2, Limit: 2, Position: 1}
+	data.Requests["r3"] = core.Request{Receipt: core.Receipt{WorkerID: data.Workers[1].ID, RequestID: "r3"}, Status: "working", StartedAt: psNow.Add(-5 * time.Minute)}
+	data.Workers[1].RequestIDs = []string{"r3"}
+	data.Workers[1].LatestRequestID = "r3"
+
+	var out bytes.Buffer
+	renderWorkerTable(&out, psRows(data), false)
+
+	lines := strings.Split(out.String(), "\n")
+	if !strings.Contains(lines[2], "● working · slot wait (2 running)") {
+		t.Errorf("waiting worker line = %q", lines[2])
+	}
+}

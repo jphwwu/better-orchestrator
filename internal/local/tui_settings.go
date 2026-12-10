@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/heavyslots"
 	"golang.org/x/sys/unix"
 )
 
@@ -125,6 +126,29 @@ type TUISettings struct {
 	// Every column shows by default, so a settings file from an older version
 	// keeps the full table. Ids the TUI does not know are kept and ignored.
 	HiddenWorkerColumns WorkerColumns `json:"hidden_worker_columns,omitempty"`
+	// HeavyCommandLimit is how many heavy commands (xcodebuild, simctl,
+	// checks) run at once on this machine, across every service of the
+	// state root; 0 means heavyslots.DefaultLimit. Services read it at each
+	// slot request.
+	HeavyCommandLimit int `json:"heavy_command_limit,omitempty"`
+}
+
+// HeavyLimit is the heavy-command limit in effect.
+func (settings TUISettings) HeavyLimit() int {
+	if heavyslots.ValidLimit(settings.HeavyCommandLimit) {
+		return settings.HeavyCommandLimit
+	}
+	return heavyslots.DefaultLimit
+}
+
+// heavyCommandLimit reads the limit for one slot request, so a change in F9
+// applies to every service without a restart.
+func heavyCommandLimit() int {
+	settings, err := ReadTUISettings()
+	if err != nil {
+		return heavyslots.DefaultLimit
+	}
+	return settings.HeavyLimit()
 }
 
 func (settings TUISettings) validThreshold() bool {
@@ -210,6 +234,10 @@ func readTUISettings(path string) (TUISettings, error) {
 		settings.InboxFilter = InboxAllWorkers
 	}
 
+	if !heavyslots.ValidLimit(settings.HeavyCommandLimit) {
+		settings.HeavyCommandLimit = 0
+	}
+
 	return settings.TUISettings, nil
 }
 
@@ -291,6 +319,13 @@ func UpdateTUISettings(original, revised TUISettings) (TUISettings, error) {
 		}
 
 		settings.InboxFilter = revised.InboxFilter
+	}
+
+	if revised.HeavyCommandLimit != original.HeavyCommandLimit {
+		if revised.HeavyCommandLimit != 0 && !heavyslots.ValidLimit(revised.HeavyCommandLimit) {
+			return TUISettings{}, fmt.Errorf("heavy-command limit must be from %d to %d", heavyslots.MinLimit, heavyslots.MaxLimit)
+		}
+		settings.HeavyCommandLimit = revised.HeavyCommandLimit
 	}
 
 	if revised.HiddenWorkerColumns != original.HiddenWorkerColumns {

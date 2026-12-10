@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
 // Runtime identifies one worker backend.
@@ -252,6 +253,11 @@ type Request struct {
 	// be nil.
 	Steering *Steering
 
+	// HeavySlot waits for a slot of the machine-wide limit of heavy
+	// commands before a backend runs a command itself in the host sandbox
+	// (WaitForHeavySlot); it may be nil.
+	HeavySlot HeavySlot
+
 	// RetireSessions contains owned sessions superseded by a replacement.
 	// RecordSession persists the new session and any outstanding removals.
 	RetireSessions []string
@@ -275,6 +281,40 @@ type Request struct {
 	ObserveProvider func(provider, model string)
 	ObserveAccess   func(provider, model string, access Access)
 	ObserveUsage    func(UsageUpdate)
+}
+
+// HeavySlot takes a slot for command when it is heavy (xcodebuild, simctl)
+// and returns at once otherwise. It waits until a slot is free or ctx ends;
+// release frees the slot and is safe to call more than once.
+type HeavySlot func(ctx context.Context, command string) (release func(), err error)
+
+// WaitForHeavySlot takes a heavy-command slot for command, or nothing when
+// the request has no limit. Without an error the caller runs the command
+// and calls release when it ended; with one, ctx ended and the command must
+// not run.
+func (r Request) WaitForHeavySlot(ctx context.Context, command string) (release func(), err error) {
+	return r.HeavySlot.Wait(ctx, command)
+}
+
+// Wait is WaitForHeavySlot for a backend that keeps only the HeavySlot.
+func (h HeavySlot) Wait(ctx context.Context, command string) (release func(), err error) {
+	if h == nil {
+		return func() {}, ctx.Err()
+	}
+	return h(ctx, command)
+}
+
+// Run runs a command in the host sandbox once it holds a slot, so the wait
+// never counts toward the command's time limit, and frees the slot when the
+// run returns: sandbox.RunCommand has then ended the command's process
+// group. A wait that ctx ends runs nothing and returns a canceled run.
+func (h HeavySlot) Run(ctx context.Context, command sandbox.HostCommand, run func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error)) (sandbox.CommandRun, error) {
+	release, err := h.Wait(ctx, command.Command)
+	if err != nil {
+		return sandbox.CommandRun{Canceled: true}, nil
+	}
+	defer release()
+	return run(ctx, command)
 }
 
 // Backend implements one runtime behind the worker boundary.

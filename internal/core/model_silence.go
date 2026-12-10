@@ -172,10 +172,10 @@ func (s *Service) checkModelSilence(run *workerRun, request *requestRun) {
 
 // quietLocked returns how long the request's runtime has been silent, and
 // whether that silence counts: only while the worker works, no command
-// runs and nothing waits for the user.
+// runs or waits for a heavy-command slot, and nothing waits for the user.
 func (s *Service) quietLocked(run *workerRun, request *requestRun) (time.Duration, bool) {
 	if run.active != request || !request.watching || request.isCanceled() ||
-		run.worker.Status != working || request.request.hasRunningTool() {
+		run.worker.Status != working || request.request.hasRunningTool() || request.heavyWaiting > 0 {
 		return 0, false
 	}
 

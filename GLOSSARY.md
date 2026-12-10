@@ -282,9 +282,9 @@ A working request whose provider refused further model calls until a reset time 
 
 A **run label** in which nothing works any more: no running request, review, verifier or correction round, no correction hold and no queued follow-up. `wait --run LABEL --until-quiescent` returns once the run is quiescent, or at once on a worker question, a stall, a rate limit or a failure.
 
-**Heavy command** _(agreed December 10, 2026, not built yet)_
+**Heavy command** _(built December 10, 2026)_
 
-A worker command that loads the machine for minutes: simulator commands, `xcodebuild` and **check** commands. The service runs at most a set number of them at a time across all workers (2 by default, a setting); a further one waits for a free slot, its worker shows the wait, and the wait never counts as model silence.
+A worker command that loads the machine for minutes: one in which any whitespace-separated token, also inside a quoted script (`bash -c 'cd app && xcodebuild test'`), is `xcodebuild` or `simctl` (`xcrun simctl …` included), and every **check** command. A wrapper that calls them (`make test`, `./scripts/test.sh`) is not recognized. At most `heavy_command_limit` of them (1 to 8, default 2, set in F9) run at a time on the whole machine, across the shared service and every session service of one state root: each running one holds a **heavy-command slot**, a file in `heavy-slots/` of the state root that its service locks, so a killed service frees its slots. A further one waits for a free slot; its worker shows the wait (`heavy_slot`), and the wait is neither model silence nor a stall. Codex commands inside the Codex sandbox are only counted: they occupy a place while their item runs but never wait.
 
 **Restart (of a running request)**
 

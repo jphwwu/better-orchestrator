@@ -166,6 +166,9 @@ func workerRowFor(data core.Snapshot, worker core.Worker, now time.Time) workerR
 	if summary.Silence != "" {
 		state += " · silent " + summary.Silence
 	}
+	if slot := worker.HeavySlot; slot != nil && slot.Waiting {
+		state += fmt.Sprintf(" · slot wait (%d running)", slot.Running)
+	}
 
 	return workerRow{
 		id:         orDash(shortWorkerID(worker.ID)),

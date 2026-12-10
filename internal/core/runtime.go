@@ -137,6 +137,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 
 	req, change := s.backendRequest(run, request, checkout)
 	session, reply, err := backend.Run(session, req)
+	s.releaseRequestHolds(request)
 	s.keepRuntimeRecord(run, request, session, err)
 	s.awaitSendNow(request)
 	if session != nil {
@@ -291,7 +292,11 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 		Steering:      request.steering,
 		ObservePrompt: func() { s.watchModelSilence(run, request) },
 		ObserveEvent:  func() { s.noteModelEvent(run, request) },
+		HeavySlot:     s.heavySlot(run, request),
 		ObserveTool: func(update runtime.ToolUpdate) {
+			if snapshot.Runtime.orDefault() == RuntimeCodex {
+				s.countCodexCommand(run, request, update)
+			}
 			var tested RequestRevision
 			if snapshot.Worktree != nil {
 				tested = tests.observe(request.cancelContext, snapshot, update)

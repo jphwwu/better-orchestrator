@@ -88,8 +88,8 @@ type checkFixture struct {
 // startWithCheck starts a writer with check commands and the given reviewer
 // options, and waits until its first turn runs. The first turn has not
 // replied yet.
-func startWithCheck(t *testing.T, checks []string, reviewer ReviewerOptions, script *checkScript) *checkFixture {
-	return startWithCheckIn(t, t.TempDir(), initStartupTestRepository(t), checks, reviewer, script)
+func startWithCheck(t *testing.T, checks []string, reviewer ReviewerOptions, script *checkScript, prepare ...func(*Service)) *checkFixture {
+	return startWithCheckIn(t, t.TempDir(), initStartupTestRepository(t), checks, reviewer, script, prepare...)
 }
 
 // startWithCheckIn keeps the service state in stateDir. The real host sandbox

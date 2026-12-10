@@ -130,6 +130,7 @@ func helpGroups() []helpGroup {
 			typed("Cycle the auto-close delay of finished workers", "tab"),
 			typed("Turn macOS notifications on or off", "ctrl+n"),
 			typed("Turn worker sounds on or off", "ctrl+s"),
+			typed("Cycle how many heavy commands run at once (1 to 8)", "ctrl+t"),
 			typed("Save", "enter"),
 			typed("Cancel", "esc"),
 		}},

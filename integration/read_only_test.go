@@ -208,6 +208,11 @@ type harness struct {
 	service  *exec.Cmd
 }
 
+// harnessLifetime bounds a harness: its service and every command it runs.
+// A test that waits longer, such as for a heavy-command slot, raises it
+// before it creates the harness (longHarness).
+var harnessLifetime = 90 * time.Second
+
 // suiteHome is the home directory the suite started with, before any test
 // set its own.
 var suiteHome = os.Getenv("HOME")
@@ -217,7 +222,7 @@ func newHarness(t *testing.T, handler http.Handler) *harness {
 
 	codex := harnessCodexBinary(t)
 	// Scenarios can start two installed runtimes and drive multiple turns.
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), harnessLifetime)
 	t.Cleanup(cancel)
 
 	// A short prefix leaves room for Unix domain socket paths on macOS.

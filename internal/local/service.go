@@ -18,6 +18,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/heavyslots"
 	"github.com/jphwwu/better-orchestrator/internal/signin"
 	"golang.org/x/sys/unix"
 )
@@ -231,6 +232,13 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 	service.SetSilenceThreshold(silenceThreshold())
 	service.SetStallLimit(stallLimit())
 	service.SetCheckTimeout(checkTimeout())
+	// Every service of the state root shares the slots, so the limit holds
+	// for the whole machine.
+	slots, err := heavyslots.Open(filepath.Join(stateRoot, "heavy-slots"), heavyCommandLimit)
+	if err != nil {
+		return err
+	}
+	service.SetHeavySlots(slots)
 	if os.Getenv(signInCheckOffEnv) == "" {
 		service.SetSignInCheck(signin.NewChecker().Check)
 	}
