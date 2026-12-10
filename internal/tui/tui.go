@@ -695,8 +695,8 @@ var mainKeyActions = map[string]string{
 	"ctrl+q": "mouse",
 	"alt+up": "group-prev", "alt+down": "group-next", "alt+enter": "toggle-group",
 	"tab": "next-session", "shift+tab": "previous-session",
-	// Not a Control key: Ctrl+J is a bare line feed, which Shift+Enter
-	// mappings and pastes can produce.
+	// Interrupt & send is not on Ctrl+J: that is a bare line feed, which
+	// Shift+Enter mappings and pastes can produce.
 	"alt+i": "interrupt-send",
 	"alt+n": "send-now",
 }

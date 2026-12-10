@@ -90,11 +90,6 @@ type SubmitInput struct {
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Independent read-only review and optional correction rounds for this writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Send without the profile's review"`
-
-	// retryOf names the failed request a retry runs again; carried are the
-	// messages sent now into it (restart.go).
-	retryOf string
-	carried []SentNowMessage
 }
 
 type Sender string
@@ -160,10 +155,14 @@ type Request struct {
 	// SentNow are the messages that went into this request's running turn
 	// (delivery now), in the order the runtime took them.
 	SentNow []SentNowMessage `json:"sent_now,omitempty"`
-	// CarriedSentNow are the messages sent now into an earlier run that this
-	// request repeats (a retry) or stopped (an interrupt). The runtime gets
-	// them after the task, because that run may not have read them all.
+	// CarriedSentNow are the messages sent now into the requests this
+	// request stopped (an interrupt), which may not have read them all. They
+	// came before this request's task, which overrides them.
 	CarriedSentNow []SentNowMessage `json:"carried_sent_now,omitempty"`
+	// RepeatedSentNow are the messages sent now into the failed run this
+	// request repeats (a retry), and into the runs that one repeated. They
+	// came after the task, as later instructions.
+	RepeatedSentNow []SentNowMessage `json:"repeated_sent_now,omitempty"`
 	// RetryOf names the failed request this request runs again.
 	RetryOf string `json:"retry_of,omitempty"`
 
@@ -271,11 +270,15 @@ type Worker struct {
 	// SendNowUnavailable is set only on the copies returned by List,
 	// ListWorkers and Snapshot: why the runtime session of the worker's
 	// running request cannot take a message mid-turn (delivery now).
-	SendNowUnavailable string    `json:"send_now_unavailable,omitempty"`
-	LatestRequestID    string    `json:"latest_request_id"`
-	RequestIDs         []string  `json:"request_ids,omitempty"`
-	Worktree           *Worktree `json:"worktree,omitempty"`
-	WorktreeRemoved    bool      `json:"worktree_removed,omitempty"`
+	SendNowUnavailable string `json:"send_now_unavailable,omitempty"`
+	// InterruptUnavailable is set only on the copies returned by List,
+	// ListWorkers and Snapshot while the worker works: why its runtime does
+	// not take a message with delivery interrupt (a stop ends its session).
+	InterruptUnavailable string    `json:"interrupt_unavailable,omitempty"`
+	LatestRequestID      string    `json:"latest_request_id"`
+	RequestIDs           []string  `json:"request_ids,omitempty"`
+	Worktree             *Worktree `json:"worktree,omitempty"`
+	WorktreeRemoved      bool      `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
 	DiffBase *DiffBase `json:"diff_base,omitempty"`
@@ -727,14 +730,16 @@ func (s *Service) removeWorkerLocked(run *workerRun) {
 }
 
 func (s *Service) Submit(input SubmitInput, sender Sender) (Receipt, error) {
-	return s.submit(input, sender, nil)
+	return s.submit(input, sender, nil, nil)
 }
 
 // submit accepts a request. A non-nil prepare runs under the service lock once
 // the worker accepts requests, so a check or change it makes and the queued
 // request form one step. Its returned undo runs under the lock when the
 // request is then refused.
-func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerRun) (undo func(), err error)) (Receipt, error) {
+// A retry names the failed request it repeats in retry (restart.go); it is
+// not part of SubmitInput, which callers fill from JSON.
+func (s *Service) submit(input SubmitInput, sender Sender, retry *retryOrigin, prepare func(*workerRun) (undo func(), err error)) (Receipt, error) {
 	if strings.TrimSpace(input.Task) == "" {
 		return Receipt{}, errors.New("task is required")
 	}
@@ -878,7 +883,11 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	request := s.newRequest(worker, input.Task, sender, submission, reviewer)
 	request.modelChange = applied
 	request.request.IgnoredProfileFields = profile.ignoredFollowUpFields(worker)
-	request.request.RetryOf, request.request.CarriedSentNow = input.retryOf, slices.Clone(input.carried)
+	if retry != nil {
+		request.request.RetryOf = retry.of
+		request.request.CarriedSentNow = slices.Clone(retry.carried)
+		request.request.RepeatedSentNow = slices.Clone(retry.repeated)
+	}
 	receipt, err := s.acceptLocked(run, worker, request, plan)
 	if err != nil && undo != nil {
 		undo()
@@ -1121,6 +1130,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 		if run.active != nil {
 			worker.Stalled = s.stallLocked(run, run.active)
 			worker.SendNowUnavailable = run.active.steering.Unavailable()
+			worker.InterruptUnavailable = s.stopEndsSession(run.worker)
 		}
 		worker.InCorrectionLoop = !worker.Closed && s.inCorrectionLoopLocked(run)
 		if worker.Closed {

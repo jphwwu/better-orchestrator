@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -27,35 +26,22 @@ func (s *Session) sendNow(ctx context.Context, turnID, text string) error {
 		return err
 	}
 
-	id := "send-now-" + strconv.FormatInt(s.steerID.Add(1), 10)
-	answer := make(chan *rpcError, 1)
-	s.steerMu.Lock()
-	if s.steerAnswers == nil {
-		s.steerAnswers = make(map[string]chan *rpcError)
-	}
-	s.steerAnswers[id] = answer
-	s.steerMu.Unlock()
-	defer func() {
-		s.steerMu.Lock()
-		delete(s.steerAnswers, id)
-		s.steerMu.Unlock()
-	}()
-
-	raw, _ := json.Marshal(id)
-	if err := s.send(message{ID: raw, Method: "turn/steer", Params: params}); err != nil {
-		return fmt.Errorf("send the message to Codex: %w", err)
-	}
-
-	select {
-	case refusal := <-answer:
-		if refusal != nil {
-			return fmt.Errorf("%w: Codex refused the message: %s", worker.ErrNoRunningTurn, refusal.Message)
+	refusal, err := s.sentNow.Call(ctx, s.readDone, func(id string) error {
+		raw, _ := json.Marshal(id)
+		if err := s.send(message{ID: raw, Method: "turn/steer", Params: params}); err != nil {
+			return fmt.Errorf("send the message to Codex: %w", err)
 		}
 		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-s.readDone:
+	})
+	switch {
+	case errors.Is(err, worker.ErrAnswererEnded):
 		return errors.New("the Codex App Server ended before it took the message")
+	case err != nil:
+		return err
+	case refusal != nil:
+		return worker.NoRunningTurn("Codex refused the message: " + refusal.Message)
+	default:
+		return nil
 	}
 }
 
@@ -70,13 +56,5 @@ func (s *Session) takeSteerAnswer(event message) bool {
 		return false
 	}
 
-	s.steerMu.Lock()
-	answer, waiting := s.steerAnswers[id]
-	s.steerMu.Unlock()
-	if !waiting {
-		return false
-	}
-
-	answer <- event.Error
-	return true
+	return s.sentNow.Answer(id, event.Error)
 }

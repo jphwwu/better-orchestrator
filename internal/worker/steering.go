@@ -10,6 +10,23 @@ import (
 // none: the turn has not started yet, or it has already ended.
 var ErrNoRunningTurn = errors.New("no running turn")
 
+// NoRunningTurnError is ErrNoRunningTurn with the runtime's own reason.
+type NoRunningTurnError struct {
+	Reason string
+}
+
+func (e *NoRunningTurnError) Error() string { return ErrNoRunningTurn.Error() + ": " + e.Reason }
+
+func (e *NoRunningTurnError) Is(target error) bool { return target == ErrNoRunningTurn }
+
+// NoRunningTurn returns ErrNoRunningTurn with the runtime's reason.
+func NoRunningTurn(reason string) error { return &NoRunningTurnError{Reason: reason} }
+
+// ErrDeliveryUnconfirmed reports that a message meant for the running turn
+// left for the runtime, but the runtime did not confirm that the turn took
+// it: it may or may not have.
+var ErrDeliveryUnconfirmed = errors.New("the runtime did not confirm the message")
+
 // Steering carries messages into a request's running turn (delivery now). The
 // core creates one for each request and hands it to the backend in
 // Request.Steering. While the turn can take a message, the backend attaches
@@ -24,8 +41,10 @@ type Steering struct {
 
 // Attach makes deliver the way messages reach the running turn until the
 // returned detach runs. deliver hands text to the runtime and returns nil
-// once the runtime took it into the turn; it returns ErrNoRunningTurn when
-// the turn ended meanwhile. It may run on any goroutine, also after detach.
+// once the runtime confirmed that the turn took it; it returns
+// ErrNoRunningTurn when the turn ended meanwhile, and ErrDeliveryUnconfirmed
+// when the message left but no confirmation came. It may run on any
+// goroutine, also after detach.
 func (s *Steering) Attach(deliver func(ctx context.Context, text string) error) (detach func()) {
 	if s == nil {
 		return func() {}

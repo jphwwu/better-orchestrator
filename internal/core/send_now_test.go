@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -50,6 +51,13 @@ func startNowFixture(t *testing.T, unsupported string) (*interruptFixture, nowBa
 // through deliver.
 func startNowFixtureWith(t *testing.T, unsupported string, deliver func(context.Context, string) error) (*interruptFixture, nowBackend) {
 	t.Helper()
+	return startNowFixtureOn(t, unsupported, "", deliver)
+}
+
+// startNowFixtureOn is startNowFixtureWith on a runtime whose stop ends its
+// session when ends says so.
+func startNowFixtureOn(t *testing.T, unsupported, ends string, deliver func(context.Context, string) error) (*interruptFixture, nowBackend) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	ctx, stop := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
@@ -58,7 +66,7 @@ func startNowFixtureWith(t *testing.T, unsupported string, deliver func(context.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { stop(); service.WaitForShutdown() })
-	backend := nowBackend{interruptBackend: newInterruptBackend(t, ""), unsupported: unsupported, steered: make(chan string, 8), deliver: deliver}
+	backend := nowBackend{interruptBackend: newInterruptBackend(t, ends), unsupported: unsupported, steered: make(chan string, 8), deliver: deliver}
 	service.backends.Register(worker.Codex, backend)
 	f := &interruptFixture{T: t, Service: service, backend: backend.interruptBackend, owner: WorkerOwner{OwnerID: "owner", OwnerLabel: "Send now project"}}
 	input := StartInput{Repository: initStartupTestRepository(t), Role: writing, WorkerOwner: f.owner, Task: "First task"}
@@ -142,8 +150,9 @@ func TestSendNowRefusesWhatCannotGoIntoTheRunningTurn(t *testing.T) {
 	t.Run("runtime cannot", func(t *testing.T) {
 		f, _ := startNowFixture(t, "this session reads its task as plain text")
 		_, err := f.submitNow("Now please.", "")
-		if !errors.Is(err, ErrSendNowRefused) || !strings.Contains(err.Error(), sendNowUnsupported) {
-			t.Fatalf("send now = %v, want the refusal %q", err, sendNowUnsupported)
+		if !errors.Is(err, ErrSendNowRefused) || !strings.Contains(err.Error(), "cannot take a message mid-turn") ||
+			!strings.Contains(err.Error(), "interrupt") || !strings.Contains(err.Error(), "queue") {
+			t.Fatalf("send now = %v, want the refusal with interrupt and queue", err)
 		}
 		if ids := f.Snapshot().Workers[0].RequestIDs; len(ids) != 1 {
 			t.Fatalf("a refused message was recorded: %q", ids)
@@ -437,5 +446,152 @@ func TestSendNowIsUnavailableFromTheStartOfTheRequest(t *testing.T) {
 	}
 	if _, err := f.submitNow("Now please.", ""); !errors.Is(err, ErrSendNowRefused) || !strings.Contains(err.Error(), "this version cannot") {
 		t.Fatalf("send now = %v, want the runtime's reason", err)
+	}
+}
+
+// A runtime that can neither take a message mid-turn nor keep its session
+// after a stop (OpenCode 2.4) is offered only the queue: the refusal and the
+// worker name no interrupt.
+func TestSendNowRefusalNamesOnlyTheAlternativesThatWork(t *testing.T) {
+	const ends = "this runtime ends its session when a turn is stopped"
+	f, _ := startNowFixtureOn(t, "this version cannot", ends, nil)
+
+	_, err := f.submitNow("Now please.", "")
+
+	if !errors.Is(err, ErrSendNowRefused) || strings.Contains(err.Error(), "interrupt") || !strings.Contains(err.Error(), "queue") {
+		t.Fatalf("send now = %v, want a refusal that names only the queue", err)
+	}
+	if reason := f.Snapshot().Workers[0].InterruptUnavailable; reason != ends {
+		t.Fatalf("interrupt_unavailable = %q, want the runtime's reason", reason)
+	}
+}
+
+// A worker whose runtime keeps its session after a stop says nothing about
+// interrupt.
+func TestWorkerThatTakesAnInterruptSaysNothingAboutIt(t *testing.T) {
+	f, _ := startNowFixture(t, "")
+	if reason := f.Snapshot().Workers[0].InterruptUnavailable; reason != "" {
+		t.Fatalf("interrupt_unavailable = %q", reason)
+	}
+}
+
+// A runtime that handed the message over but got no confirmation from the
+// turn leaves the outcome unknown at once, without waiting for the timeout,
+// and nothing is recorded.
+func TestSendNowWithoutTheRuntimesConfirmationReportsAnUnknownOutcome(t *testing.T) {
+	f, _ := startNowFixtureWith(t, "", func(context.Context, string) error {
+		return fmt.Errorf("%w: the runtime ended before it echoed the message", worker.ErrDeliveryUnconfirmed)
+	})
+
+	_, err := f.submitNow("Now please.", "")
+
+	if !errors.Is(err, ErrSendNowUnknown) || errors.Is(err, ErrSendNowRefused) || !strings.Contains(err.Error(), "echoed") {
+		t.Fatalf("send now = %v, want an unknown outcome with the runtime's reason", err)
+	}
+	if status := f.status(f.receipt.RequestID); len(status.SentNow) != 0 {
+		t.Fatalf("an unconfirmed message was recorded: %+v", status.SentNow)
+	}
+}
+
+// interruptAfterSendNow sends "Old message." into the first request, then
+// interrupts it with "Stop and do this.", and returns the interrupting
+// request once it runs.
+func interruptAfterSendNow(t *testing.T) (*interruptFixture, nowBackend, Receipt) {
+	t.Helper()
+	f, backend := startNowFixture(t, "")
+	if _, err := f.submitNow("Old message.", ""); err != nil {
+		t.Fatal(err)
+	}
+	<-backend.steered
+	interrupting := f.submit("Stop and do this.", DeliveryInterrupt)
+	f.wait(f.receipt.RequestID)
+	f.run()
+	return f, backend, interrupting
+}
+
+// assertCarriedBefore checks that task gives the messages sent into the
+// stopped request as earlier than the task, never as later instructions,
+// and the messages sent into the repeated run, if any, as later ones.
+func assertCarriedBefore(t *testing.T, task, later string) {
+	t.Helper()
+	old := strings.Index(task, "Old message.")
+	if old < 0 || !strings.Contains(task[:old], "before this task") {
+		t.Fatalf("task = %q, want the stopped request's message as one that came before", task)
+	}
+	if heading := strings.Index(task, "later instructions"); heading >= 0 && heading < old {
+		t.Fatalf("task = %q, gives the stopped request's message as a later instruction", task)
+	}
+	if strings.Contains(task, "earlier run of this task") && later == "" {
+		t.Fatalf("task = %q, says the stopped request's message went into this task", task)
+	}
+	if later != "" {
+		newer, heading := strings.Index(task, later), strings.Index(task, "later instructions")
+		if newer < 0 || heading < 0 || heading > newer {
+			t.Fatalf("task = %q, want %q as a later instruction", task, later)
+		}
+	}
+}
+
+// A retry of a request that interrupted another gives the messages sent into
+// the stopped request as earlier than its task, and those sent into the
+// failed run as later instructions.
+func TestRetryOfAnInterruptingRequestKeepsTheStoppedRequestsMessagesBeforeIt(t *testing.T) {
+	f, backend, interrupting := interruptAfterSendNow(t)
+	if _, err := f.submitNow("Newer message.", ""); err != nil {
+		t.Fatal(err)
+	}
+	<-backend.steered
+	f.backend.failures <- errors.New("the model failed")
+	f.wait(interrupting.RequestID)
+
+	if _, err := f.RetryFailedRequest(f.receipt.WorkerID); err != nil {
+		t.Fatal(err)
+	}
+
+	rerun := f.run()
+	if !strings.Contains(rerun.request.Task, "Stop and do this.") {
+		t.Fatalf("retry got %q", rerun.request.Task)
+	}
+	assertCarriedBefore(t, rerun.request.Task, "Newer message.")
+}
+
+// A restart of a request that interrupted another gives the messages sent
+// into the stopped request as earlier than its task, not as messages sent
+// into the restarted run.
+func TestRestartOfAnInterruptingRequestKeepsTheStoppedRequestsMessagesBeforeIt(t *testing.T) {
+	f, _, interrupting := interruptAfterSendNow(t)
+
+	start, err := f.restartStart(RestartInput{RequestID: interrupting.RequestID, Model: "other"}, restarter{actor: User})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.HasPrefix(start.Task, "Stop and do this.") {
+		t.Fatalf("restarted task = %q", start.Task)
+	}
+	assertCarriedBefore(t, start.Task, "")
+}
+
+// The review of a queued request sees a message that interrupted the request
+// before it and ran first: it changed the worktree before the queued one.
+func TestReviewOfAQueuedRequestSeesTheMessageThatRanAheadOfIt(t *testing.T) {
+	f := startInterruptFixture(t, "", StartInput{})
+	queued := f.submit("Queued message", "")
+	interrupting := f.submit("Interrupting message", DeliveryInterrupt)
+	f.run()
+	f.backend.replies <- "Interrupting reply"
+	f.wait(interrupting.RequestID)
+	f.run()
+	f.backend.replies <- "Queued reply"
+	f.wait(queued.RequestID)
+
+	f.mu.Lock()
+	run, _ := f.workerLocked(f.receipt.WorkerID)
+	task, _ := f.reviewTaskLocked(run.worker, f.requests[queued.RequestID].request)
+	f.mu.Unlock()
+
+	first, ahead, last := strings.Index(task, "First task"), strings.Index(task, "Interrupting message"), strings.Index(task, "Queued message")
+	if first < 0 || ahead < first || last < ahead {
+		t.Fatalf("review task = %q, want the tasks in the order they ran", task)
 	}
 }

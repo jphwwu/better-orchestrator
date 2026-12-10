@@ -208,11 +208,11 @@ func (s *Service) restartStart(input RestartInput, by restarter) (StartInput, er
 	task := request.request.Task
 	if rootID := request.request.CorrectionRootID; rootID != "" {
 		if root := s.requests[rootID]; root != nil {
-			task = root.request.Task + sentNowNote(sentNowOf(root.request), restartedSentNowHeading) +
+			task = root.request.Task + sentNowNotes(root.request, restartedSentNowHeading) +
 				"\n\nThe canceled run was in a correction round. It was fixing these findings:\n\n" + request.request.Task
 		}
 	}
-	task += sentNowNote(sentNowOf(request.request), restartedSentNowHeading)
+	task += sentNowNotes(request.request, restartedSentNowHeading)
 	start := StartInput{
 		Name: w.Name, Kind: w.Kind, RunLabel: w.RunLabel, Repository: w.Repository, Task: task,
 		Runtime: w.Runtime.orDefault(), Model: w.Model, Role: w.Role, AskApprovals: w.AskApprovals,

@@ -79,6 +79,41 @@ func TestComposerHintNamesInterruptAndSendWhileTheWorkerHasWork(t *testing.T) {
 	}
 }
 
+// A runtime that ends its session on a stop refuses interrupt (OpenCode):
+// the footer shows it disabled, Alt+I sends nothing and says why, and no
+// hint offers it.
+func TestInterruptAndSendIsDisabledForAWorkerWhoseRuntimeRefusesIt(t *testing.T) {
+	m := testModel(160, 30)
+	m.data.Workers[0].InterruptUnavailable = "OpenCode ends its session when a turn is stopped"
+	if hint := m.composer(150); strings.Contains(hint, "interrupts") {
+		t.Fatalf("composer offers interrupt: %q", hint)
+	}
+	m = typeText(m, "stop and do this")
+
+	button, ok := footerButton(m, "interrupt-send")
+	if !ok || button.key != "" || !strings.Contains(button.label, "unavailable") {
+		t.Fatalf("footer = %+v, %v; want a disabled interrupt & send", button, ok)
+	}
+	m, cmd := keyOf(m, interruptKey)
+	if cmd != nil || m.drafts["w1"].pending {
+		t.Fatal("Alt+I sent to a worker whose runtime refuses an interrupt")
+	}
+	if !strings.Contains(m.attentionNotice, "ends its session") || !strings.Contains(m.attentionNotice, m.keys.alt("N")) || !strings.Contains(m.attentionNotice, "Enter queues") {
+		t.Fatalf("notice = %q, want the reason, send now and the queue", m.attentionNotice)
+	}
+
+	// Where send now is refused too (OpenCode 2.4), only the queue is left.
+	m.data.Workers[0].SendNowUnavailable = "this OpenCode does not offer ACP steering"
+	for _, key := range []tea.KeyMsg{interruptKey, sendNowKey} {
+		m.attentionNotice = ""
+		m, _ = keyOf(m, key)
+		if strings.Contains(m.attentionNotice, m.keys.alt("I")+" interrupts") || strings.Contains(m.attentionNotice, m.keys.alt("N")+" sends") ||
+			!strings.Contains(m.attentionNotice, "Enter queues") {
+			t.Fatalf("notice after %s = %q, want only the queue", key, m.attentionNotice)
+		}
+	}
+}
+
 func TestFooterOffersInterruptAndSendOnlyWithAMessageToSend(t *testing.T) {
 	m := testModel(160, 30)
 	has := func() bool {

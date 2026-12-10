@@ -32,36 +32,62 @@ func (s *Session) refuseSendNow(req worker.Request) {
 // message the first turn missed still gets its turn. The write gives up at
 // the deadline of ctx, and after a second at most, like every control write,
 // so a Claude Code that stops reading never holds the stream.
+//
+// A written message is no confirmation: sendNow returns nil only with the
+// echo. Without it by the deadline of ctx, or when the stream ends first,
+// it returns ErrDeliveryUnconfirmed, and the turn still waits for the echo.
 func (s *controlStream) sendNow(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
+	id, replayed, err := s.writeSentNow(ctx, text)
+	if err != nil {
+		return err
+	}
+
+	select {
+	case <-replayed:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("%w: Claude Code did not echo the message: %w", worker.ErrDeliveryUnconfirmed, ctx.Err())
+	case <-s.context.Done():
+		return fmt.Errorf("%w: the Claude Code turn ended before it echoed the message %s", worker.ErrDeliveryUnconfirmed, id)
+	}
+}
+
+// writeSentNow writes the message and registers it as waiting for its echo,
+// which closes replayed.
+func (s *controlStream) writeSentNow(ctx context.Context, text string) (id string, replayed <-chan struct{}, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.turnEnded || s.context.Err() != nil {
-		return worker.ErrNoRunningTurn
+		return "", nil, worker.ErrNoRunningTurn
 	}
 
-	id := newSessionID()
+	id = newSessionID()
 	if err := s.writeBefore(ctx, map[string]any{
 		"type": "user", "uuid": id, "parent_tool_use_id": nil, "client_composed": true,
 		"message": map[string]string{"role": "user", "content": text},
 	}); err != nil {
-		return err
+		return "", nil, err
 	}
 	if s.sentNow == nil {
-		s.sentNow = make(map[string]bool)
+		s.sentNow = make(map[string]chan struct{})
 	}
-	s.sentNow[id] = true
-	return nil
+	echo := make(chan struct{})
+	s.sentNow[id] = echo
+	return id, echo, nil
 }
 
 // sentNowReplayed records that Claude Code took the message with this uuid.
 func (s *controlStream) sentNowReplayed(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.sentNow, id)
+	if echo, ok := s.sentNow[id]; ok {
+		close(echo)
+		delete(s.sentNow, id)
+	}
 }
 
 // endTurn ends the turn at a result, unless a message sent now has not been

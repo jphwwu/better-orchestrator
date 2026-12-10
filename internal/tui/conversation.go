@@ -58,54 +58,75 @@ func (m *model) editDraft(key tea.KeyMsg) tea.Cmd {
 }
 
 // interruptDraft sends the selected worker's draft with delivery interrupt: the
-// running request stops and the message starts at once. It does nothing while
-// a send is pending or the worker closes. While a cancellation is pending it
-// says why it does nothing: the worker is stopping anyway, and Enter sends the
-// message after the cancellation.
+// running request stops and the message starts at once. For a working worker
+// whose runtime ends its session on a stop it sends nothing and says why. An
+// idle worker takes the message as a normal send.
 func (m *model) interruptDraft() tea.Cmd {
-	if len(m.data.Workers) == 0 {
+	worker, ok := m.draftToSend()
+	if !ok {
+		return nil
+	}
+	if m.busyWorker(worker) && worker.InterruptUnavailable != "" {
+		m.attentionNotice = "Interrupt & send is unavailable: " + worker.InterruptUnavailable + " · " + m.otherDeliveries(worker, core.DeliveryInterrupt)
 		return nil
 	}
 
-	workerID := m.data.Workers[m.selected].ID
-	draft := m.drafts[workerID]
-	if draft.pending || m.closingWorkers[workerID] || strings.TrimSpace(string(draft.text)) == "" {
-		return nil
-	}
-	if _, cancelPending := m.cancellations[workerID]; cancelPending {
-		m.attentionNotice = "The worker is being canceled · Enter sends the message after that"
-		return nil
-	}
-
-	return m.sendDraft(workerID, core.DeliveryInterrupt)
+	return m.sendDraft(worker.ID, core.DeliveryInterrupt)
 }
 
 // sendNowDraft sends the selected worker's draft with delivery now: the
-// message goes into the running turn, which goes on. For a worker whose
-// runtime cannot take a message mid-turn it sends nothing and says why, and
-// so it does while a cancellation is pending. An idle worker takes the
-// message as a normal send.
+// message goes into the running turn, which goes on. For a working worker
+// whose runtime cannot take a message mid-turn it sends nothing and says
+// why. An idle worker takes the message as a normal send.
 func (m *model) sendNowDraft() tea.Cmd {
-	if len(m.data.Workers) == 0 {
+	worker, ok := m.draftToSend()
+	if !ok {
 		return nil
+	}
+	if m.busyWorker(worker) && worker.SendNowUnavailable != "" {
+		m.attentionNotice = "Send now is unavailable: this runtime cannot take a message mid-turn (" + worker.SendNowUnavailable + ") · " +
+			m.otherDeliveries(worker, core.DeliveryNow)
+		return nil
+	}
+
+	return m.sendDraft(worker.ID, core.DeliveryNow)
+}
+
+// draftToSend returns the selected worker whose draft a delivery key sends.
+// It reports false when there is nothing to send: no worker, an empty draft,
+// a send in flight or a closing worker. While a cancellation is pending it
+// also says why: the worker is stopping anyway, and Enter sends the message
+// after the cancellation.
+func (m *model) draftToSend() (core.Worker, bool) {
+	if len(m.data.Workers) == 0 {
+		return core.Worker{}, false
 	}
 
 	worker := m.data.Workers[m.selected]
 	draft := m.drafts[worker.ID]
 	if draft.pending || m.closingWorkers[worker.ID] || strings.TrimSpace(string(draft.text)) == "" {
-		return nil
+		return core.Worker{}, false
 	}
 	if _, cancelPending := m.cancellations[worker.ID]; cancelPending {
 		m.attentionNotice = "The worker is being canceled · Enter sends the message after that"
-		return nil
-	}
-	if m.busyWorker(worker) && worker.SendNowUnavailable != "" {
-		m.attentionNotice = "Send now is unavailable: this runtime cannot take a message mid-turn (" + worker.SendNowUnavailable + ") · " +
-			m.keys.alt("I") + " interrupts and sends · Enter queues"
-		return nil
+		return core.Worker{}, false
 	}
 
-	return m.sendDraft(worker.ID, core.DeliveryNow)
+	return worker, true
+}
+
+// otherDeliveries names the keys that send the draft in a way other than
+// refused that the worker's runtime takes. Enter queues it always.
+func (m model) otherDeliveries(worker core.Worker, refused core.DeliveryMode) string {
+	var keys []string
+	if refused != core.DeliveryInterrupt && worker.InterruptUnavailable == "" {
+		keys = append(keys, m.keys.alt("I")+" interrupts and sends")
+	}
+	if refused != core.DeliveryNow && worker.SendNowUnavailable == "" {
+		keys = append(keys, m.keys.alt("N")+" sends now")
+	}
+
+	return strings.Join(append(keys, "Enter queues"), " · ")
 }
 
 func (draft *draft) editText(key tea.KeyMsg) {
@@ -206,7 +227,10 @@ func (m model) composer(width int) string {
 	if len(draft.text) == 0 && !draft.pending {
 		hint := "Message this worker · Enter to send"
 		if m.workerHasCancelableWork(workerID) {
-			hint += " · " + m.keys.spelledCtrl("K") + " cancels this worker · " + m.keys.alt("I") + " interrupts and sends"
+			hint += " · " + m.keys.spelledCtrl("K") + " cancels this worker"
+			if m.data.Workers[m.selected].InterruptUnavailable == "" {
+				hint += " · " + m.keys.alt("I") + " interrupts and sends"
+			}
 		}
 		text = s.cursor.Render(" ") + s.muted.Render(hint)
 	}

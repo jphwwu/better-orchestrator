@@ -78,21 +78,23 @@ func (f *sendNowTurn) emit(lines ...string) {
 	}
 }
 
-// sendNow sends text once the turn takes messages and returns the uuid
-// Claude Code received it with.
-func (f *sendNowTurn) sendNow(text string) string {
+// sendNow sends text within ctx once the turn takes messages. It returns
+// the uuid Claude Code received it with and the outcome of the send, which
+// comes once Claude Code confirms the message or ctx ends.
+func (f *sendNowTurn) sendNow(ctx context.Context, text string) (string, <-chan error) {
 	f.t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		err := f.steering.Send(f.t.Context(), text)
-		if err == nil {
-			break
+	sent := make(chan error, 1)
+	go func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			err := f.steering.Send(ctx, text)
+			if !errors.Is(err, worker.ErrNoRunningTurn) || time.Now().After(deadline) {
+				sent <- err
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		if !errors.Is(err, worker.ErrNoRunningTurn) || time.Now().After(deadline) {
-			f.t.Fatalf("send now = %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	}()
 
 	for {
 		select {
@@ -103,11 +105,35 @@ func (f *sendNowTurn) sendNow(text string) string {
 				if id == "" || value["client_composed"] != true {
 					f.t.Fatalf("message sent now = %v, want a uuid and client_composed", value)
 				}
-				return id
+				return id, sent
 			}
+		case err := <-sent:
+			f.t.Fatalf("send now = %v before the message reached Claude Code's input", err)
 		case <-time.After(5 * time.Second):
 			f.t.Fatal("the message did not reach Claude Code's input")
 		}
+	}
+}
+
+// confirmed returns the outcome of a send, which must come soon.
+func confirmed(t *testing.T, sent <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-sent:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("the send did not return")
+		return nil
+	}
+}
+
+// unconfirmed checks that a send has not returned yet.
+func unconfirmed(t *testing.T, sent <-chan error) {
+	t.Helper()
+	select {
+	case err := <-sent:
+		t.Fatalf("send now returned %v before Claude Code confirmed the message", err)
+	case <-time.After(200 * time.Millisecond):
 	}
 }
 
@@ -147,9 +173,14 @@ func resultLine(text string) string {
 
 func TestClaudeCodeMessageSentNowJoinsTheRunningTurn(t *testing.T) {
 	f := startSendNowTurn(t)
-	id := f.sendNow("Use the second approach.")
+	id, sent := f.sendNow(t.Context(), "Use the second approach.")
+	unconfirmed(t, sent)
 
-	f.emit(replayLine(id, "Use the second approach."), resultLine("Done with the second approach."))
+	f.emit(replayLine(id, "Use the second approach."))
+	if err := confirmed(t, sent); err != nil {
+		t.Fatalf("send now after Claude Code's echo = %v", err)
+	}
+	f.emit(resultLine("Done with the second approach."))
 
 	if err := f.finished(); err != nil || f.turn.result.Text != "Done with the second approach." {
 		t.Fatalf("turn = %v, result %q", err, f.turn.result.Text)
@@ -163,14 +194,39 @@ func TestClaudeCodeMessageSentNowJoinsTheRunningTurn(t *testing.T) {
 // process, and that turn's result is the request's.
 func TestClaudeCodeMessageSentAsTheTurnEndsGetsAnotherTurn(t *testing.T) {
 	f := startSendNowTurn(t)
-	id := f.sendNow("One more thing.")
+	id, sent := f.sendNow(t.Context(), "One more thing.")
 
 	f.emit(resultLine("First answer."))
 	f.running()
+	unconfirmed(t, sent)
 	f.emit(sendNowInit, replayLine(id, "One more thing."), resultLine("Answered the message too."))
+	if err := confirmed(t, sent); err != nil {
+		t.Fatalf("send now = %v", err)
+	}
 
 	if err := f.finished(); err != nil || f.turn.result.Text != "Answered the message too." || !f.turn.result.Seen {
 		t.Fatalf("turn = %v, result %+v", err, f.turn.result)
+	}
+}
+
+// The bytes leaving for Claude Code's input are no confirmation: without
+// Claude Code's echo by the deadline the outcome is unknown, and the turn
+// stays open for the message, which Claude Code may still take.
+func TestClaudeCodeMessageSentNowWithoutAnEchoHasAnUnknownOutcome(t *testing.T) {
+	f := startSendNowTurn(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+
+	id, sent := f.sendNow(ctx, "Use the second approach.")
+
+	if err := confirmed(t, sent); !errors.Is(err, worker.ErrDeliveryUnconfirmed) {
+		t.Fatalf("send now without an echo = %v, want ErrDeliveryUnconfirmed", err)
+	}
+	f.emit(resultLine("First answer."))
+	f.running()
+	f.emit(sendNowInit, replayLine(id, "Use the second approach."), resultLine("Answered it late."))
+	if err := f.finished(); err != nil || f.turn.result.Text != "Answered it late." {
+		t.Fatalf("turn = %v, result %q", err, f.turn.result.Text)
 	}
 }
 

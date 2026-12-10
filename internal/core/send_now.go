@@ -23,8 +23,16 @@ var ErrSendNowRefused = errors.New("send now refused")
 var ErrSendNowUnknown = errors.New("send now outcome unknown")
 
 // sendNowUnsupported is the refusal for a worker whose runtime session cannot
-// take a message while a turn runs (docs/send-now.md).
-const sendNowUnsupported = "this runtime cannot take a message mid-turn; use interrupt & send or queue it"
+// take a message while a turn runs (docs/send-now.md), with the reason. It
+// names interrupt only where the runtime takes one: interruptUnavailable is
+// why it does not, or "".
+func sendNowUnsupported(reason, interruptUnavailable string) string {
+	alternatives := "use interrupt & send or queue it"
+	if interruptUnavailable != "" {
+		alternatives = "queue it"
+	}
+	return "this runtime cannot take a message mid-turn (" + reason + "); " + alternatives
+}
 
 // sentNowKind is the kind of the step that records a message sent into the
 // running turn.
@@ -78,7 +86,7 @@ func (s *Service) planNowLocked(run *workerRun, caller WorkerOwner, sender Sende
 		return deliveryPlan{}, refuseSendNow("the running request is being stopped; send the message with the default delivery (queue)")
 	}
 	if reason := run.active.steering.Unavailable(); reason != "" {
-		return deliveryPlan{}, refuseSendNow(sendNowUnsupported + " (" + reason + ")")
+		return deliveryPlan{}, refuseSendNow(sendNowUnsupported(reason, s.stopEndsSession(run.worker)))
 	}
 
 	return deliveryPlan{into: run.active}, nil
@@ -126,18 +134,23 @@ func (s *Service) sendNowLocked(run *workerRun, target *requestRun, input Submit
 	if errors.Is(err, worker.ErrNoRunningTurn) {
 		reason := "the running request has no turn that takes messages now: it has not started its turn yet, or it ended it and finishes; " +
 			"send the message with the default delivery (queue), or try again"
-		if detail := err.Error(); detail != worker.ErrNoRunningTurn.Error() {
-			reason += " (" + detail + ")"
+		var noTurn *worker.NoRunningTurnError
+		if errors.As(err, &noTurn) {
+			reason += " (" + noTurn.Reason + ")"
 		}
 		return Receipt{}, refuseSendNow(reason)
 	}
-	if err != nil && timedOut {
-		return Receipt{}, fmt.Errorf("%w: the runtime did not answer within %s, so the message may or may not have reached the running turn; "+
+	if err != nil && (timedOut || errors.Is(err, worker.ErrDeliveryUnconfirmed)) {
+		why := fmt.Sprintf("the runtime did not answer within %s", sendNowTimeout)
+		if !timedOut {
+			why = err.Error()
+		}
+		return Receipt{}, fmt.Errorf("%w: %s, so the message may or may not have reached the running turn; "+
 			"check request_status of %s (sent_now and its steps) and the worker's reply before you send it again",
-			ErrSendNowUnknown, sendNowTimeout, target.request.RequestID)
+			ErrSendNowUnknown, why, target.request.RequestID)
 	}
 	if err != nil {
-		return Receipt{}, fmt.Errorf("%w: the runtime did not take the message: %v", ErrSendNowRefused, err)
+		return Receipt{}, fmt.Errorf("%w: the runtime did not take the message: %w", ErrSendNowRefused, err)
 	}
 
 	now := time.Now().UTC()
@@ -178,24 +191,35 @@ func (s *Service) awaitSendNow(request *requestRun) {
 	}
 }
 
-// sentNowOf returns the messages sent now that belong to a run of request:
-// those it carried from an earlier run, then its own.
-func sentNowOf(request Request) []SentNowMessage {
-	return append(slices.Clone(request.CarriedSentNow), request.SentNow...)
+// carriedSentNowHeading introduces the messages sent now into the requests a
+// task stopped with delivery interrupt. They are older than the task, so the
+// task wins where they differ.
+const carriedSentNowHeading = "These messages were sent into the request this task stopped, before this task; it may not have read them all. " +
+	"This task came after them and overrides them where they differ:"
+
+// repeatedSentNowHeading introduces the messages sent now into the failed
+// run that a retry repeats.
+const repeatedSentNowHeading = "These messages were sent into the earlier run of this task, which failed, in this order. Follow them as later instructions:"
+
+// restartedSentNowHeading introduces the messages sent now into the run that
+// a restart on another model repeats, and into the runs that one repeated.
+const restartedSentNowHeading = "While earlier runs of this task worked, these messages were sent into them, in this order. Follow them as later instructions:"
+
+// runSentNowNotes is what the runtime gets after the task of request about
+// the messages sent now into other runs: those of the requests it stopped,
+// which came before the task, then those of the failed run it repeats, which
+// came after it.
+func runSentNowNotes(request Request) string {
+	return sentNowNote(request.CarriedSentNow, carriedSentNowHeading) + sentNowNote(request.RepeatedSentNow, repeatedSentNowHeading)
 }
 
-// restartedSentNowHeading introduces the messages sent now into a run that
-// a restart on another model repeats.
-const restartedSentNowHeading = "While the earlier run of this task worked, these messages were sent into it, in this order. Follow them as later instructions:"
-
-// carriedSentNowNote is what the runtime gets after the task of request
-// about messages sent now into the run it repeats or stopped.
-func carriedSentNowNote(request Request) string {
-	heading := "These messages were sent into the earlier run of this task, which failed, in this order. Follow them as later instructions:"
-	if request.RetryOf == "" {
-		heading = "These messages were sent into the request this message stopped; it may not have read them all. They came before this message:"
-	}
-	return sentNowNote(request.CarriedSentNow, heading)
+// sentNowNotes is what a restart of request gives the new worker after the
+// task: the messages of the requests it stopped, which came before it, then
+// under laterHeading those sent into the runs it repeats and into its own
+// run, which came after it.
+func sentNowNotes(request Request, laterHeading string) string {
+	later := append(slices.Clone(request.RepeatedSentNow), request.SentNow...)
+	return sentNowNote(request.CarriedSentNow, carriedSentNowHeading) + sentNowNote(later, laterHeading)
 }
 
 // sentNowNote lists messages sent now under heading, or is empty.

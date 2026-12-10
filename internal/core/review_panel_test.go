@@ -31,6 +31,7 @@ func TestReviewFollowsWriterInstructionsInOrder(t *testing.T) {
 
 	next := s.newRequest(run.worker, "Use a folded section.", Coordinator, submission{}, ReviewerOptions{})
 	defer next.cancel()
+	next.request.StartedAt = time.Now()
 	run.worker.RequestIDs = append(run.worker.RequestIDs, next.request.RequestID)
 	s.requests[next.request.RequestID] = next
 	s.questionObserver(run, next).Pending("second", []worker.QuestionPrompt{{ID: "open", Question: "Expanded initially?"}}, respond, nil)

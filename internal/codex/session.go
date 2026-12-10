@@ -63,10 +63,9 @@ type Session struct {
 	// steerID numbers steering messages, which decisions from the TUI
 	// can send outside the reading goroutine.
 	steerID atomic.Int64
-	// steerAnswers wait for Codex's answers to messages sent into the
-	// running turn (sendNow), by request ID.
-	steerMu      sync.Mutex
-	steerAnswers map[string]chan *rpcError
+	// sentNow waits for Codex's answers to messages sent into the running
+	// turn (sendNow).
+	sentNow worker.PendingCalls[*rpcError]
 	// Steering is worker.Request.Steering: Run attaches sendNow to it while
 	// a turn runs.
 	Steering *worker.Steering
@@ -196,6 +195,7 @@ func openAppServer(ctx context.Context, binary, repository string, observePlanLi
 	session := &Session{
 		context: ctx, process: process, input: input.(*os.File),
 		incoming: make(chan incomingMessage, 16), closing: make(chan struct{}), readDone: make(chan struct{}),
+		sentNow:           worker.PendingCalls[*rpcError]{Prefix: "send-now-"},
 		observePlanLimits: observePlanLimits,
 	}
 	go session.read(scanner)
