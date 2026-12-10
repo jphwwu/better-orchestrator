@@ -160,7 +160,7 @@ func nativeCredentialQuery(ctx context.Context, database, query string, result a
 	command.Env = []string{"PATH=/usr/bin:/bin"}
 	output, err := command.Output()
 	if err != nil {
-		return errors.New("could not read OpenCode credential metadata from SQLite; verify the native profile with OpenCode 2.4")
+		return errors.New("could not read OpenCode credential metadata from SQLite; verify the native profile with OpenCode 2.4 or 2.5")
 	}
 
 	if len(bytes.TrimSpace(output)) != 0 && json.Unmarshal(output, result) != nil {
