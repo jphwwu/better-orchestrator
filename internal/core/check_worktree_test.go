@@ -141,9 +141,9 @@ func TestEditDuringTheCheckIsReportedAsAChangedWorktree(t *testing.T) {
 	}
 }
 
-// A writer that changed nothing gets no correction for a failing check: the
-// same check would fail again.
-func TestFailedCheckOfAWriterThatChangedNothingStopsAsUnchangedCode(t *testing.T) {
+// The base may fail the check already: a writer that changed nothing on its
+// first request still gets the failure as a correction.
+func TestFailedCheckOfAFirstRequestThatChangedNothingStillGoesBackToTheWriter(t *testing.T) {
 	script := &checkScript{answers: []sandbox.CommandRun{failedRun(1, "boom")}}
 	f := startWithCheck(t, []string{"make build"}, reviewerWith(2), script)
 	f.writer.reply <- "Nothing to change."
@@ -152,8 +152,34 @@ func TestFailedCheckOfAWriterThatChangedNothingStopsAsUnchangedCode(t *testing.T
 	if status.Check == nil || status.Check.Status != checkFailed {
 		t.Fatalf("check = %+v", status.Check)
 	}
-	if status.Correction == nil || status.Correction.StopReason != "unchanged code" {
+	if status.Correction == nil || status.Correction.StopReason != "" || status.Correction.Round != 1 {
 		t.Fatalf("correction = %+v", status.Correction)
+	}
+	if fix := f.turn(f.writer); !strings.Contains(fix.Task, "The check failed: make build, exit 1") {
+		t.Fatalf("correction task:\n%s", fix.Task)
+	}
+	f.noTurn(f.reviewer)
+}
+
+// A correction round that changed nothing would fail the same check again:
+// the loop stops, and the outcome still says the check failed and the review
+// did not run.
+func TestFailedCheckOfACorrectionThatChangedNothingStopsAsUnchangedCode(t *testing.T) {
+	script := &checkScript{answers: []sandbox.CommandRun{failedRun(1, "boom"), failedRun(1, "boom")}}
+	f := startWithCheck(t, []string{"make build"}, reviewerWith(2), script)
+	f.writer.reply <- "Nothing to change."
+	original := f.wait(f.receipt.RequestID)
+
+	f.turn(f.writer)
+	f.writer.reply <- "Still nothing."
+	f.wait(original.Correction.Rounds[1].WriterRequestID)
+
+	root := f.wait(f.receipt.RequestID)
+	if root.Correction == nil || root.Correction.StopReason != "unchanged code" || root.Correction.Round != 1 {
+		t.Fatalf("correction = %+v", root.Correction)
+	}
+	if want := "stopped: unchanged code; the check failed, the review did not run"; root.CoordinatorResult(false).ReviewOutcome != want {
+		t.Fatalf("review_outcome = %q, want %q", root.CoordinatorResult(false).ReviewOutcome, want)
 	}
 	f.noTurn(f.writer)
 	f.noTurn(f.reviewer)

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -115,7 +116,7 @@ func (c *CheckRun) withoutPassedOutput() *CheckRun {
 		return nil
 	}
 	for i := range c.Commands {
-		if !c.Commands[i].failed() {
+		if !c.Commands[i].Failed() {
 			c.Commands[i].Output = ""
 		}
 	}
@@ -140,22 +141,43 @@ func (c *CheckRun) withShortOutput(limit int) *CheckRun {
 	return c
 }
 
-// blocksReview reports that the check did not pass, so no review starts.
-func (c *CheckRun) blocksReview() bool {
-	return c != nil && (c.Status == checkFailed || c.Status == checkError || c.Status == checkSkipped)
+// notRun reports that the service could not run the check, or did not run
+// it, for a reason the writer cannot fix.
+func (c *CheckRun) notRun() bool {
+	return c != nil && (c.Status == checkError || c.Status == checkSkipped)
 }
 
-// stopReason is the stop reason of a correction loop whose request has this
-// check.
-func (c *CheckRun) stopReason() string {
+// blocksReview reports that the check did not pass, so no review starts.
+func (c *CheckRun) blocksReview() bool {
+	return c.notRun() || (c != nil && c.Status == checkFailed)
+}
+
+// blockText names a check that blocks the review in the places that say so.
+type blockText struct {
+	// stopReason is the stop reason of a correction loop whose request has
+	// this check.
+	stopReason string
+	// label starts the one-line description of the check.
+	label string
+	// note says what became of the check when another reason stopped the loop.
+	note string
+}
+
+func (c *CheckRun) blockText() blockText {
 	switch c.Status {
 	case checkError:
-		return correctionCheckError
+		return blockText{correctionCheckError, "Check could not run", "the check could not run"}
 	case checkSkipped:
-		return correctionCheckSkipped
+		return blockText{correctionCheckSkipped, "Check skipped", "the check was skipped"}
 	}
-	return correctionCheckFailed
+	return blockText{correctionCheckFailed, "Check failed", "the check failed"}
 }
+
+func (c *CheckRun) stopReason() string { return c.blockText().stopReason }
+
+// stoppedNote says why the review did not run, for a loop that stopped for
+// another reason after the check did not pass.
+func (c *CheckRun) stoppedNote() string { return c.blockText().note }
 
 func isCheckStopReason(reason string) bool {
 	switch reason {
@@ -165,10 +187,14 @@ func isCheckStopReason(reason string) bool {
 	return false
 }
 
-// changedText names the paths the check changed.
+// ChangedSummary names the paths the check changed.
+func (c *CheckRun) ChangedSummary() string {
+	return "the check changed the worktree: " + strings.Join(c.ChangedPaths, ", ")
+}
+
+// changedText is ChangedSummary with what the writer must do about it.
 func (c *CheckRun) changedText() string {
-	return "the check changed the worktree: " + strings.Join(c.ChangedPaths, ", ") +
-		"; build output must be ignored by Git, and a check must not rewrite files"
+	return c.ChangedSummary() + "; build output must be ignored by Git, and a check must not rewrite files"
 }
 
 // failure is the command that did not pass, or nil.
@@ -177,21 +203,32 @@ func (c *CheckRun) failure() *CheckCommandResult {
 		return nil
 	}
 	for i := range c.Commands {
-		if c.Commands[i].failed() {
+		if c.Commands[i].Failed() {
 			return &c.Commands[i]
 		}
 	}
 	return nil
 }
 
-func (r CheckCommandResult) failed() bool { return r.TimedOut || r.ExitCode != 0 }
+// Failed reports that the command did not pass: it timed out or exited with
+// a status other than zero.
+func (r CheckCommandResult) Failed() bool { return r.TimedOut || r.ExitCode != 0 }
 
-// summary names the failure: the command, and why it did not pass.
-func (r CheckCommandResult) summary(limit time.Duration) string {
+// Outcome says how the command ended, such as "exit 1".
+func (r CheckCommandResult) Outcome() string {
 	if r.TimedOut {
+		return fmt.Sprintf("timed out (exit %d)", r.ExitCode)
+	}
+	return fmt.Sprintf("exit %d", r.ExitCode)
+}
+
+// summary names the command and how it ended. A limit above zero is the time
+// limit a timed out command hit.
+func (r CheckCommandResult) summary(limit time.Duration) string {
+	if r.TimedOut && limit > 0 {
 		return fmt.Sprintf("%s, timed out after %s (exit %d)", r.Command, limit, r.ExitCode)
 	}
-	return fmt.Sprintf("%s, exit %d", r.Command, r.ExitCode)
+	return r.Command + ", " + r.Outcome()
 }
 
 // Describe is one line for a request that shows its check.
@@ -199,19 +236,14 @@ func (c *CheckRun) Describe() string {
 	switch {
 	case c == nil:
 		return ""
-	case c.Status == checkError:
-		return "Check could not run: " + c.Error
-	case c.Status == checkSkipped:
-		return "Check skipped: " + c.Error
+	case c.notRun():
+		return c.blockText().label + ": " + c.Error
 	case c.Status == checkFailed:
 		if failure := c.failure(); failure != nil {
-			if failure.TimedOut {
-				return fmt.Sprintf("Check failed: %s, timed out (exit %d)", failure.Command, failure.ExitCode)
-			}
-			return fmt.Sprintf("Check failed: %s, exit %d", failure.Command, failure.ExitCode)
+			return c.blockText().label + ": " + failure.summary(0)
 		}
 		if len(c.ChangedPaths) > 0 {
-			return "Check failed: " + c.changedText()
+			return c.blockText().label + ": " + c.changedText()
 		}
 	}
 	return fmt.Sprintf("Check %s", c.Status)
@@ -308,11 +340,16 @@ func (s *Service) checkDecisionLocked(run *workerRun, request *requestRun, runEr
 	w := run.worker
 	switch {
 	case len(w.CheckCommands) == 0 || w.Role != writing || w.ReviewOf != "":
+		return checkDecision{}
 	case request.request.Check != nil:
 		// It ran already: a second capture of the same request.
+		return checkDecision{}
 	case runError != nil || request.isCanceled():
+		return checkDecision{}
 	case w.Worktree == nil || w.WorktreeRemoved || w.Closed || w.WorktreeHandedTo != "" || s.removing[w.Worktree.Path]:
+		return checkDecision{}
 	case request.restart != nil || run.restarting != nil:
+		return checkDecision{}
 	case s.context.Err() != nil:
 		return checkDecision{interrupted: true}
 	case s.correctionHoldPendingLocked(run):
@@ -320,7 +357,11 @@ func (s *Service) checkDecisionLocked(run *workerRun, request *requestRun, runEr
 	default:
 		return checkDecision{run: true}
 	}
-	return checkDecision{}
+}
+
+// checkLimitLocked is the time limit of each check command.
+func (s *Service) checkLimitLocked() time.Duration {
+	return cmp.Or(s.checkTimeout, DefaultCheckTimeout)
 }
 
 // correctionHoldPendingLocked reports that a correction of one of the
@@ -372,7 +413,7 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 	}
 	w := run.worker
 	commands := slices.Clone(w.CheckCommands)
-	limit := cmpDuration(s.checkTimeout, DefaultCheckTimeout)
+	limit := s.checkLimitLocked()
 	check := request.request.Check
 	s.mu.Unlock()
 
@@ -393,41 +434,7 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 	dirs.StateDirectories = descriptor.StateDirectories
 
 	before := readWorktreeState(ctx, w)
-	interrupted := false
-	for i, command := range commands {
-		s.mu.Lock()
-		run.worker.LatestActivity = OneLineActivity(fmt.Sprintf("Running check %d of %d: %s", i+1, len(commands), command), MaxListedActivity)
-		s.mu.Unlock()
-
-		host := dirs.Command(command, w.Worktree.Path)
-		host.Timeout, host.OutputLimit = limit, CheckOutputLimit
-		started := time.Now()
-		output, err := s.runCheckCommand(ctx, host)
-		result := checkResult(command, output, time.Since(started))
-
-		s.mu.Lock()
-		switch {
-		case request.isCanceled():
-			check.Status = canceled
-		case s.context.Err() != nil:
-			// The check stays running: the service is stopping, and
-			// recovery marks it interrupted with its request.
-			interrupted = true
-		case err != nil:
-			check.Status, check.Error = checkError, fmt.Sprintf("%s: %v", command, err)
-		default:
-			check.Commands = append(check.Commands, result)
-			if result.failed() {
-				check.Status = checkFailed
-			}
-		}
-		done := interrupted || check.Status != checkRunning
-		s.mu.Unlock()
-		if done {
-			break
-		}
-	}
-	if interrupted {
+	if s.runCheckCommands(ctx, run, request, check, dirs, w.Worktree.Path, commands, limit) {
 		return checkOutcome{interrupted: true}
 	}
 
@@ -458,6 +465,46 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 		return checkOutcome{}
 	}
 	return checkOutcome{revision: &revision}
+}
+
+// runCheckCommands runs the commands one after the other in the host sandbox
+// and records each result on check, until one does not pass, the request is
+// canceled or the service stops. It reports that the service stopped.
+func (s *Service) runCheckCommands(ctx context.Context, run *workerRun, request *requestRun, check *CheckRun, dirs sandbox.HostDirs, worktree string, commands []string, limit time.Duration) (interrupted bool) {
+	for i, command := range commands {
+		s.mu.Lock()
+		run.worker.LatestActivity = OneLineActivity(fmt.Sprintf("Running check %d of %d: %s", i+1, len(commands), command), MaxListedActivity)
+		s.mu.Unlock()
+
+		host := dirs.Command(command, worktree)
+		host.Timeout, host.OutputLimit = limit, CheckOutputLimit
+		started := time.Now()
+		output, err := s.runCheckCommand(ctx, host)
+		result := checkResult(command, output, time.Since(started))
+
+		s.mu.Lock()
+		switch {
+		case request.isCanceled():
+			check.Status = canceled
+		case s.context.Err() != nil:
+			// The check stays running: the service is stopping, and
+			// recovery marks it interrupted with its request.
+			interrupted = true
+		case err != nil:
+			check.Status, check.Error = checkError, fmt.Sprintf("%s: %v", command, err)
+		default:
+			check.Commands = append(check.Commands, result)
+			if result.Failed() {
+				check.Status = checkFailed
+			}
+		}
+		done := interrupted || check.Status != checkRunning
+		s.mu.Unlock()
+		if done {
+			break
+		}
+	}
+	return interrupted
 }
 
 func (s *Service) finishCheck(check *CheckRun, status, reason string) {
@@ -578,13 +625,6 @@ func (w worktreeState) changedPaths(after worktreeState) []string {
 	return paths
 }
 
-func cmpDuration(value, fallback time.Duration) time.Duration {
-	if value <= 0 {
-		return fallback
-	}
-	return value
-}
-
 // checkResult records a command's run: stdout, then stderr after a marker as
 // the writer's own commands report them, cut to its last lines.
 func checkResult(command string, run sandbox.CommandRun, duration time.Duration) CheckCommandResult {
@@ -645,10 +685,12 @@ func (s *Service) failedCheckLocked(run *workerRun, request *requestRun, root *r
 	switch {
 	case s.context.Err() != nil:
 		reason = interrupted
-	case check.Status == checkError || check.Status == checkSkipped:
+	case check.notRun():
 		reason = check.stopReason()
-	case request.request.Revision.sameCapture(request.request.FinishedRevision):
-		// The writer changed nothing, so the same check would fail again.
+	case request.request.CorrectionRootID != "" && request.request.Revision.sameCapture(request.request.FinishedRevision):
+		// A correction that changed nothing would fail the same check again.
+		// The first request of the writer is different: its base may fail
+		// the check already, and the writer has not seen the failure yet.
 		reason = "unchanged code"
 	case run.worker.Closed || run.worker.WorktreeRemoved || run.worker.Worktree == nil || s.removing[run.worker.Worktree.Path]:
 		reason = "writer unavailable"
@@ -664,7 +706,7 @@ func (s *Service) failedCheckLocked(run *workerRun, request *requestRun, root *r
 		return
 	}
 
-	limit := cmpDuration(s.checkTimeout, DefaultCheckTimeout)
+	limit := s.checkLimitLocked()
 	original, _ := s.reviewTaskLocked(run.worker, request.request)
 	task := "Correct the failed check for the original task. The check ran after your last reply, in this worktree, in the host sandbox (no network). " +
 		"Fix the cause, run the failed command again, and reply when it passes. " +

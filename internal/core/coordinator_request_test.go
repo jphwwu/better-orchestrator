@@ -28,6 +28,8 @@ func TestCoordinatorResultReviewOutcome(t *testing.T) {
 		reviewer   ReviewerOptions
 		review     *Review
 		correction *CorrectionLoop
+		check      *CheckRun
+		loopEnd    *LoopEnd
 		rootID     string
 		want       string
 	}{
@@ -67,6 +69,24 @@ func TestCoordinatorResultReviewOutcome(t *testing.T) {
 			Verification: &FindingVerification{Status: "pending"},
 		}},
 		{name: "correction in progress", review: &Review{Status: "findings"}, correction: &CorrectionLoop{Round: 1}},
+		{name: "later round ends incomplete with findings", review: &Review{Status: "findings"}, correction: &CorrectionLoop{Round: 1, StopReason: "incomplete review"},
+			loopEnd: &LoopEnd{Review: &Review{Status: "incomplete", Reason: "Missing test fixture", Findings: []ReviewFinding{{Message: "Return 42."}}}},
+			want:    "incomplete with findings: not verified, not corrected (Missing test fixture)"},
+		{name: "later round ends incomplete without findings", review: &Review{Status: "incomplete", Reason: "Stale", Findings: []ReviewFinding{{Message: "Old."}}},
+			correction: &CorrectionLoop{Round: 1, StopReason: "incomplete review"}, loopEnd: &LoopEnd{Review: &Review{Status: "incomplete"}},
+			want: "stopped: incomplete review"},
+		{name: "check failed on the first request", check: &CheckRun{Status: "failed"}, correction: &CorrectionLoop{StopReason: "check failed"},
+			want: "stopped: check failed, the review did not run"},
+		{name: "unchanged code after a failed check", check: &CheckRun{Status: "failed"}, correction: &CorrectionLoop{StopReason: "unchanged code"},
+			want: "stopped: unchanged code; the check failed, the review did not run"},
+		{name: "writer unavailable after a failed check in a later round", review: &Review{Status: "findings"},
+			correction: &CorrectionLoop{Round: 1, StopReason: "writer unavailable", Rounds: []CorrectionRound{{ReviewerRequestID: "reviewer"}, {}}},
+			loopEnd:    &LoopEnd{Check: &CheckRun{Status: "failed"}},
+			want:       "stopped: writer unavailable; the check failed, the review of the latest change did not run"},
+		{name: "interrupted after a failed check", check: &CheckRun{Status: "failed"}, correction: &CorrectionLoop{StopReason: "interrupted"},
+			want: "stopped: interrupted; the check failed, the review did not run"},
+		{name: "ownership changed after a check that passed", check: &CheckRun{Status: "passed"}, correction: &CorrectionLoop{StopReason: "ownership changed"},
+			want: "stopped: ownership changed"},
 		{name: "reviewer", review: &Review{WriterRequestID: "original", Status: "clean"}},
 		{name: "correction request", rootID: "original", correction: &CorrectionLoop{Round: 1, StopReason: "clean"}},
 	}
@@ -75,7 +95,7 @@ func TestCoordinatorResultReviewOutcome(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			status := RequestStatus{Request: Request{
 				Receipt: Receipt{RequestID: "requested"}, Status: tt.status, Reviewer: tt.reviewer, Review: tt.review,
-				Correction: tt.correction, CorrectionRootID: tt.rootID,
+				Correction: tt.correction, CorrectionRootID: tt.rootID, Check: tt.check, LoopEnd: tt.loopEnd,
 			}}
 
 			data, err := json.Marshal(status.CoordinatorResult(false))

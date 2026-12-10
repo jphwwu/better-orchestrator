@@ -148,9 +148,13 @@ type Request struct {
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
 	// Check is the outcome of the worker's check commands, run after the
 	// request's turn and before any review (check.go).
-	Check            *CheckRun       `json:"check,omitempty"`
-	Reviewer         ReviewerOptions `json:"reviewer,omitzero"`
-	Review           *Review         `json:"review,omitempty"`
+	Check    *CheckRun       `json:"check,omitempty"`
+	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
+	Review   *Review         `json:"review,omitempty"`
+	// LoopEnd is what ended a correction loop after its first round. It is
+	// set on the root request's status only and never stored: each later
+	// round's check and panel sit on that round's correction request.
+	LoopEnd          *LoopEnd        `json:"loop_end,omitempty"`
 	ReviewHistory    []Review        `json:"review_history,omitempty"`
 	Correction       *CorrectionLoop `json:"correction,omitempty"`
 	CorrectionRootID string          `json:"correction_root_id,omitempty"`
@@ -1049,6 +1053,7 @@ func (r Request) snapshot() Request {
 	r.IgnoredProfileFields = slices.Clone(r.IgnoredProfileFields)
 	r.ToolGroups, _, _ = r.outcomes()
 	r.Review = r.Review.snapshot()
+	r.LoopEnd = r.LoopEnd.snapshot()
 	r.Check = r.Check.snapshot()
 	r.ReviewHistory = snapshotReviews(r.ReviewHistory)
 	return r
@@ -1432,8 +1437,8 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 	root := s.activeCorrectionLocked(request.request)
 	// A check that did not pass keeps the review from starting; inside a
 	// correction loop the writer gets the failure instead.
-	checkFailed := request.request.Status == completed && request.request.Check.blocksReview()
-	reviewing := request.request.Status == completed && !checkFailed && shouldReviewChanges(request.request.Reviewer, root, evidence.snapshot)
+	checkBlocked := request.request.Status == completed && request.request.Check.blocksReview()
+	reviewing := request.request.Status == completed && !checkBlocked && shouldReviewChanges(request.request.Reviewer, root, evidence.snapshot)
 	if reviewing {
 		reviewers = s.preparePanelLocked(run.worker, request, request.request.Reviewer, evidence.snapshot)
 	}
@@ -1462,7 +1467,7 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 		}
 	}
 
-	if checkFailed && request.request.Status == completed && root != nil {
+	if checkBlocked && request.request.Status == completed && root != nil {
 		s.failedCheckLocked(run, request, root)
 	} else if root != nil && !reviewing && run.worker.ReviewOf == "" {
 		reason := request.request.Status
