@@ -17,7 +17,7 @@ func summaryOf(t *testing.T, definitions map[string]map[string]json.RawMessage, 
 }
 
 func TestWriterAsksCopilotGPTForReasoningSummary(t *testing.T) {
-	for _, model := range []string{"gpt-5.5", "gpt-5.2-codex", "gpt-6", "o3"} {
+	for _, model := range []string{"gpt-5.5", "gpt-5.2-codex", "gpt-6", "gpt-6.2", "o3", "o4-mini"} {
 		scoped := withReasoningSummary(nil, modelSelection{ProviderID: "github-copilot", Model: model})
 		if got := summaryOf(t, scoped, "github-copilot", model); got != "auto" {
 			t.Errorf("%s: reasoningSummary = %q, want auto", model, got)
@@ -26,9 +26,11 @@ func TestWriterAsksCopilotGPTForReasoningSummary(t *testing.T) {
 }
 
 func TestWriterAsksOpenAIGPTForReasoningSummary(t *testing.T) {
-	scoped := withReasoningSummary(nil, modelSelection{ProviderID: "openai", Model: "gpt-5.5"})
-	if got := summaryOf(t, scoped, "openai", "gpt-5.5"); got != "auto" {
-		t.Fatalf("reasoningSummary = %q, want auto", got)
+	for _, model := range []string{"gpt-5.5", "gpt-5-mini", "gpt-6.2", "o4-mini"} {
+		scoped := withReasoningSummary(nil, modelSelection{ProviderID: "openai", Model: model})
+		if got := summaryOf(t, scoped, "openai", model); got != "auto" {
+			t.Errorf("%s: reasoningSummary = %q, want auto", model, got)
+		}
 	}
 }
 
@@ -36,6 +38,7 @@ func TestWriterLeavesOtherModelsAlone(t *testing.T) {
 	for _, selection := range []modelSelection{
 		{ProviderID: "github-copilot", Model: "claude-sonnet-5"},
 		{ProviderID: "github-copilot", Model: "gpt-4.1"},
+		{ProviderID: "github-copilot", Model: "gpt-5-mini"},
 		{ProviderID: "github-copilot", Model: "gpt-5-chat-latest"},
 		{ProviderID: "github-copilot", Model: "gemini-3-pro"},
 		{ProviderID: "github-copilot"},
@@ -48,32 +51,39 @@ func TestWriterLeavesOtherModelsAlone(t *testing.T) {
 	}
 }
 
-func TestWriterKeepsAUsersReasoningSummary(t *testing.T) {
-	for name, raw := range map[string]string{
-		"model":    `{"models":{"gpt-5.5":{"settings":{"reasoningSummary":"detailed"}}}}`,
-		"provider": `{"settings":{"reasoningSummary":"detailed"},"models":{"gpt-5.5":{}}}`,
-	} {
-		var definition map[string]json.RawMessage
-		_ = json.Unmarshal([]byte(raw), &definition)
-		definitions := map[string]map[string]json.RawMessage{"github-copilot": definition}
+func copilotDefinitions(t *testing.T, raw string) map[string]map[string]json.RawMessage {
+	t.Helper()
 
-		scoped := withReasoningSummary(definitions, modelSelection{ProviderID: "github-copilot", Model: "gpt-5.5"})
+	var definition map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &definition); err != nil {
+		t.Fatal(err)
+	}
 
-		var settings map[string]json.RawMessage
-		if name == "model" {
-			settings = nil
-			if got := summaryOf(t, scoped, "github-copilot", "gpt-5.5"); got != "detailed" {
-				t.Errorf("%s: model reasoningSummary = %q, want detailed", name, got)
-			}
-		} else {
-			_ = json.Unmarshal(scoped["github-copilot"]["settings"], &settings)
-			if stringSetting(settings["reasoningSummary"]) != "detailed" {
-				t.Errorf("%s: provider reasoningSummary changed", name)
-			}
-			if got := summaryOf(t, scoped, "github-copilot", "gpt-5.5"); got != "" {
-				t.Errorf("%s: model got reasoningSummary %q next to the user's provider setting", name, got)
-			}
-		}
+	return map[string]map[string]json.RawMessage{"github-copilot": definition}
+}
+
+func TestWriterKeepsAModelLevelReasoningSummary(t *testing.T) {
+	definitions := copilotDefinitions(t, `{"models":{"gpt-5.5":{"settings":{"reasoningSummary":"detailed"}}}}`)
+
+	scoped := withReasoningSummary(definitions, modelSelection{ProviderID: "github-copilot", Model: "gpt-5.5"})
+
+	if got := summaryOf(t, scoped, "github-copilot", "gpt-5.5"); got != "detailed" {
+		t.Errorf("model reasoningSummary = %q, want detailed", got)
+	}
+}
+
+func TestWriterKeepsAProviderLevelReasoningSummary(t *testing.T) {
+	definitions := copilotDefinitions(t, `{"settings":{"reasoningSummary":"detailed"},"models":{"gpt-5.5":{}}}`)
+
+	scoped := withReasoningSummary(definitions, modelSelection{ProviderID: "github-copilot", Model: "gpt-5.5"})
+
+	var settings map[string]json.RawMessage
+	_ = json.Unmarshal(scoped["github-copilot"]["settings"], &settings)
+	if stringSetting(settings["reasoningSummary"]) != "detailed" {
+		t.Error("provider reasoningSummary changed")
+	}
+	if got := summaryOf(t, scoped, "github-copilot", "gpt-5.5"); got != "" {
+		t.Errorf("model got reasoningSummary %q next to the user's provider setting", got)
 	}
 }
 

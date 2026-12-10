@@ -21,7 +21,14 @@ var summaryProviders = map[string]bool{"github-copilot": true, "openai": true}
 // reason.
 var reasoningGPT = regexp.MustCompile(`^(?:gpt-(\d+)|o\d)`)
 
-func reasoningModel(id string) bool {
+func reasoningModel(provider, id string) bool {
+	// OpenCode routes GPT-5 mini on GitHub Copilot to Chat Completions when
+	// Copilot's model list does not say otherwise; there the API returns no
+	// summary and nothing is set. OpenAI serves it over Responses.
+	if provider == "github-copilot" && id == "gpt-5-mini" {
+		return false
+	}
+
 	match := reasoningGPT.FindStringSubmatch(id)
 	if match == nil {
 		return false
@@ -61,42 +68,54 @@ func withReasoningSummary(
 	if name := stringSetting(model["modelID"]); name != "" {
 		target = name
 	}
-	if !reasoningModel(target) || hasReasoningSummary(current["settings"]) || hasReasoningSummary(model["settings"]) {
+	if !reasoningModel(canonical, target) || hasReasoningSummary(current["settings"]) || hasReasoningSummary(model["settings"]) {
 		return definitions
 	}
 
-	var settings map[string]json.RawMessage
-	_ = json.Unmarshal(model["settings"], &settings)
-	if settings == nil {
-		settings = make(map[string]json.RawMessage)
-	}
+	settings := cloneObject(model["settings"])
 	settings["reasoningSummary"] = json.RawMessage(`"auto"`)
 
-	scopedModel := maps.Clone(model)
-	if scopedModel == nil {
-		scopedModel = make(map[string]json.RawMessage)
-	}
-	scopedModel["settings"], _ = json.Marshal(settings)
+	return withModelSettings(definitions, selection, settings)
+}
 
-	scopedModels := maps.Clone(models)
-	if scopedModels == nil {
-		scopedModels = make(map[string]map[string]json.RawMessage)
+// withModelSettings returns the definitions with the settings of the selected
+// model replaced, cloning every level it changes.
+func withModelSettings(
+	definitions map[string]map[string]json.RawMessage, selection modelSelection, settings map[string]json.RawMessage,
+) map[string]map[string]json.RawMessage {
+	provider := selection.ProviderID
+	var models map[string]map[string]json.RawMessage
+	_ = json.Unmarshal(definitions[provider]["models"], &models)
+	if models == nil {
+		models = make(map[string]map[string]json.RawMessage)
 	}
-	scopedModels[selection.Model] = scopedModel
 
-	scopedProvider := maps.Clone(current)
-	if scopedProvider == nil {
-		scopedProvider = make(map[string]json.RawMessage)
+	model := maps.Clone(models[selection.Model])
+	if model == nil {
+		model = make(map[string]json.RawMessage)
 	}
-	scopedProvider["models"], _ = json.Marshal(scopedModels)
+	model["settings"], _ = json.Marshal(settings)
+	models[selection.Model] = model
 
-	result := maps.Clone(definitions)
-	if result == nil {
-		result = make(map[string]map[string]json.RawMessage)
-	}
+	scopedProvider := make(map[string]json.RawMessage)
+	maps.Copy(scopedProvider, definitions[provider])
+	scopedProvider["models"], _ = json.Marshal(models)
+
+	result := make(map[string]map[string]json.RawMessage)
+	maps.Copy(result, definitions)
 	result[provider] = scopedProvider
 
 	return result
+}
+
+func cloneObject(raw json.RawMessage) map[string]json.RawMessage {
+	var object map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &object)
+	if object == nil {
+		object = make(map[string]json.RawMessage)
+	}
+
+	return object
 }
 
 func hasReasoningSummary(settings json.RawMessage) bool {
