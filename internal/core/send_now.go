@@ -97,8 +97,12 @@ func (s *Service) sendNowLocked(run *workerRun, target *requestRun, input Submit
 	s.mu.Lock()
 
 	if errors.Is(err, worker.ErrNoRunningTurn) {
-		return Receipt{}, refuseSendNow("the running request has no turn that takes messages now: it has not started its turn yet, or it ended it and finishes; " +
-			"send the message with the default delivery (queue), or try again")
+		reason := "the running request has no turn that takes messages now: it has not started its turn yet, or it ended it and finishes; " +
+			"send the message with the default delivery (queue), or try again"
+		if detail := err.Error(); detail != worker.ErrNoRunningTurn.Error() {
+			reason += " (" + detail + ")"
+		}
+		return Receipt{}, refuseSendNow(reason)
 	}
 	if err != nil {
 		return Receipt{}, fmt.Errorf("%w: the runtime did not take the message: %v", ErrSendNowRefused, err)

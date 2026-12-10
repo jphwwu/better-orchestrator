@@ -132,6 +132,10 @@ func TestMCPWorkerProfileTools(t *testing.T) {
 	if coordinator.submitted.Delivery != core.DeliveryInterrupt {
 		t.Fatalf("submit_request delivery = %q, want interrupt", coordinator.submitted.Delivery)
 	}
+	_ = callProfileTool[core.Receipt](t, session, "submit_request", map[string]any{"worker_id": "writer", "task": "Also do this.", "delivery": "now"})
+	if coordinator.submitted.Delivery != core.DeliveryNow {
+		t.Fatalf("submit_request delivery = %q, want now", coordinator.submitted.Delivery)
+	}
 	_ = callProfileTool[core.Receipt](t, session, "submit_request", map[string]any{"worker_id": "writer", "task": "Implement.", "profile": profile.Name})
 	_ = callProfileTool[core.Receipt](t, session, "review_request", map[string]any{"request_id": "writer-request", "profile": profile.Name})
 	if coordinator.submitted.Profile != profile.Name || coordinator.review.Profile != profile.Name {

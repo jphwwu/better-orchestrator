@@ -666,10 +666,17 @@ func submitFlags(input *core.SubmitInput) *flag.FlagSet {
 	})
 	flags.StringVar(&input.SubmissionID, "submission-id", "", "reuse this unique ID to recover the receipt when retrying")
 	// One flag per delivery mode other than the default; each sets the mode.
-	flags.BoolFunc("interrupt", "stop the worker's running request and start this message at once", func(string) error {
-		input.Delivery = core.DeliveryInterrupt
-		return nil
-	})
+	delivery := func(mode core.DeliveryMode) func(string) error {
+		return func(string) error {
+			if input.Delivery != "" && input.Delivery != mode {
+				return errors.New("--interrupt and --now exclude each other")
+			}
+			input.Delivery = mode
+			return nil
+		}
+	}
+	flags.BoolFunc("interrupt", "stop the worker's running request and start this message at once", delivery(core.DeliveryInterrupt))
+	flags.BoolFunc("now", "send this message into the worker's running turn, which goes on", delivery(core.DeliveryNow))
 	return flags
 }
 
