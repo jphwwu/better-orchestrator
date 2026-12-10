@@ -63,6 +63,13 @@ type Session struct {
 	// hostDirs are what a writing worker's commands in the host sandbox
 	// get besides the worktree (ADR 0009).
 	hostDirs sandbox.HostDirs
+	// shellTool returns the results of commands Better Orchestrator runs
+	// instead of OpenCode as the tool calls' own results; nil when this
+	// OpenCode cannot call it (shell_tool.go).
+	shellTool *shellTool
+	// shellToolNote tells a worker with a shell, once, that this OpenCode
+	// gets the results of those commands in a follow-up message.
+	shellToolNote string
 
 	temporaryDirectory string
 	cleanup            func()
@@ -126,6 +133,14 @@ func Open(ctx, startup context.Context, policy WorkerPolicy, model, effort strin
 	session, launch, err := launchSandboxed(ctx, startup, policy, model, effort)
 	if err != nil {
 		return nil, err
+	}
+	if launch.shellTool {
+		if session.shellTool, err = startShellTool(); err != nil {
+			log.Printf("OpenCode worker in %s: could not start the shell tool: %v", policy.Checkout, err)
+		}
+	}
+	if policy.hasShell() && session.shellTool == nil {
+		session.shellToolNote = shellToolMissingNote
 	}
 
 	if err := session.initialize(startup, policy, launch.model, effort, options.Resume, record); err != nil {
@@ -217,7 +232,7 @@ func (s *Session) createSession(ctx context.Context, policy WorkerPolicy, record
 		SessionID string `json:"sessionId"`
 		sessionConfig
 	}
-	if err := s.call(create, "session/new", policy.newSessionParams(), &created, nil); err != nil {
+	if err := s.call(create, "session/new", s.offerShellTool(policy.newSessionParams()), &created, nil); err != nil {
 		return sessionConfig{}, err
 	}
 	if created.SessionID == "" {
@@ -269,7 +284,7 @@ func (s *Session) resumeSession(ctx context.Context, policy WorkerPolicy, id str
 	}
 
 	var resumed sessionConfig
-	params := policy.newSessionParams()
+	params := s.offerShellTool(policy.newSessionParams())
 	params["sessionId"] = id
 	if err := s.call(ctx, "session/resume", params, &resumed, nil); err != nil {
 		if ctx.Err() != nil {
@@ -366,6 +381,10 @@ func (s *Session) initialize(ctx context.Context, policy WorkerPolicy, model, ef
 		options = selected
 	}
 
+	if s.shellTool != nil {
+		s.shellTool.setSession(s.sessionID)
+	}
+
 	confirmed, err := s.selectSettings(ctx, options, model, effort)
 	if err != nil {
 		return err
@@ -414,6 +433,9 @@ func (s *Session) handshake(ctx context.Context) error {
 			SessionCapabilities struct {
 				Resume *struct{} `json:"resume"`
 			} `json:"sessionCapabilities"`
+			MCPCapabilities struct {
+				HTTP bool `json:"http"`
+			} `json:"mcpCapabilities"`
 		} `json:"agentCapabilities"`
 	}
 	params := object{
@@ -432,6 +454,10 @@ func (s *Session) handshake(ctx context.Context) error {
 
 	s.canResume = initialized.AgentCapabilities.SessionCapabilities.Resume != nil
 	s.canSteer = initialized.Meta.Steering.Supported
+	if s.shellTool != nil && !initialized.AgentCapabilities.MCPCapabilities.HTTP {
+		s.shellTool.Close()
+		s.shellTool, s.shellToolNote = nil, shellToolMissingNote
+	}
 	return nil
 }
 
@@ -545,12 +571,17 @@ func (s *Session) Run(
 		observeTool(runtime.ToolUpdate{Activity: s.resumeNote})
 	}
 	s.resumeNote = ""
+	if s.shellToolNote != "" && observeTool != nil {
+		observeTool(runtime.ToolUpdate{Activity: s.shellToolNote})
+	}
+	s.shellToolNote = ""
 	task = s.prompt(task)
 
 	turn := turnUpdates{
 		tool: observeTool, reply: observeReply, id: strconv.Itoa(s.nextID + 1),
 		thinking: s.ObserveThinking, usage: turnUsage{observe: s.ObserveUsage},
 		approvals: s.Approvals, questions: s.Questions, shellCalls: make(map[string]approvalCall[shellInput]), fetchCalls: make(map[string]approvalCall[fetchInput]), callbackIDs: make(map[string]bool),
+		checkout: s.checkout,
 	}
 	var result struct {
 		StopReason string       `json:"stopReason"`
@@ -770,6 +801,8 @@ func (s *Session) WaitForWork(work <-chan struct{}) bool {
 			if !ok || s.handle(s.context, event, nil) != nil {
 				return false
 			}
+		case call := <-s.shellToolCalls():
+			s.runShellTool(s.context, nil, call)
 		}
 	}
 }
@@ -790,6 +823,9 @@ func (s *Session) Reusable() bool {
 func (s *Session) StopBackgroundTerminals() error {
 	s.stop.Do(func() {
 		s.retired.Store(true)
+		// Pending calls of the shell tool fail at once; OpenCode does not
+		// wait for them while it shuts down.
+		s.shellTool.Close()
 		close(s.closing)
 		_ = s.input.Close()
 
@@ -900,6 +936,8 @@ func (s *Session) call(ctx context.Context, method string, params object, result
 			if err := s.finishHostRun(outcome, turn); err != nil {
 				return err
 			}
+		case call := <-s.shellToolCalls():
+			s.runShellTool(ctx, turn, call)
 		case <-turn.usageUpdates():
 			turn.usage.publishContext()
 		}

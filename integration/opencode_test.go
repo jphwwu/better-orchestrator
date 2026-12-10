@@ -994,6 +994,10 @@ func serveOpenCodeFixture(option string) error {
 			fmt.Println("opencode v2.3.0")
 			return nil
 		}
+		if os.Getenv("BO_TEST_OPENCODE_SHELL_TOOL") == "1" {
+			fmt.Println("opencode v2.5.1")
+			return nil
+		}
 		fmt.Println("opencode v2.4.1")
 		return nil
 	}
@@ -1025,6 +1029,7 @@ func serveOpenCodeFixture(option string) error {
 	// The fixture runs in its sandbox state directory; release files land in the checkout.
 	checkout := ""
 	record := func(entry string) { recorded = append(recorded, entry) }
+	var servers []fixtureMCPServer
 	for {
 		var request struct {
 			ID     json.RawMessage
@@ -1034,8 +1039,9 @@ func serveOpenCodeFixture(option string) error {
 				Value                 string
 				ConfigID              string `json:"configId"`
 				Cwd                   string
-				SessionID             string          `json:"sessionId"`
-				AdditionalDirectories json.RawMessage `json:"additionalDirectories"`
+				SessionID             string             `json:"sessionId"`
+				AdditionalDirectories json.RawMessage    `json:"additionalDirectories"`
+				MCPServers            []fixtureMCPServer `json:"mcpServers"`
 			}
 		}
 		if err := decoder.Decode(&request); errors.Is(err, io.EOF) {
@@ -1051,6 +1057,9 @@ func serveOpenCodeFixture(option string) error {
 			if os.Getenv("BO_TEST_OPENCODE_RESUME") != "" {
 				capabilities["sessionCapabilities"] = packet{"resume": packet{}}
 			}
+			// Like OpenCode 2.5. A writing worker's scoped environment has
+			// no BO_TEST_ variables; only `--version` sees them.
+			capabilities["mcpCapabilities"] = packet{"http": true, "sse": false}
 			response["result"] = packet{"protocolVersion": 1, "agentCapabilities": capabilities}
 		case "session/resume":
 			// The fixture's own sessions die with its process, like a private
@@ -1070,6 +1079,7 @@ func serveOpenCodeFixture(option string) error {
 			response["result"] = packet{"configOptions": config()}
 		case "session/new":
 			checkout = request.Params.Cwd
+			servers = request.Params.MCPServers
 			if os.Getenv("BO_TEST_OPENCODE_VERIFY_SANDBOX") == "1" {
 				if request.Params.Cwd == "" || len(request.Params.AdditionalDirectories) != 0 {
 					return errors.New("the ACP session must open on the checkout without directory grants")
@@ -1141,6 +1151,13 @@ func serveOpenCodeFixture(option string) error {
 					if err := step(); err != nil {
 						return err
 					}
+				}
+				response["result"] = packet{"stopReason": "end_turn"}
+				break
+			}
+			if reply, handled := fixtureShellToolPrompt(text, session, servers); handled {
+				if err := update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": reply}}); err != nil {
+					return err
 				}
 				response["result"] = packet{"stopReason": "end_turn"}
 				break

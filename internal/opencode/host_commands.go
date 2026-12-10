@@ -55,14 +55,7 @@ func (s *Session) runInHostSandbox(ctx context.Context, turn *turnUpdates, reque
 	if turn.hostDone == nil {
 		turn.hostDone = make(chan hostOutcome)
 	}
-	execute := func(ctx context.Context) (sandbox.CommandRun, error) {
-		return sandbox.RunDependencyCacheCommand(ctx, request.input.Command, request.input.directory(), *s.readOnlyScope)
-	}
-	if !request.readOnly {
-		command := s.hostDirs.Command(request.input.Command, s.shellScope.Checkout)
-		command.Dir, command.OutputLimit = request.input.directory(), hostOutputLimit
-		execute = func(ctx context.Context) (sandbox.CommandRun, error) { return sandbox.RunCommand(ctx, command) }
-	}
+	execute := s.hostExecution(request.input, request.readOnly)
 	done := turn.hostDone
 	turn.hostRuns.Go(ctx, request.callbackID, func(ctx context.Context, finish func() bool) {
 		run, err := execute(ctx)
@@ -71,6 +64,19 @@ func (s *Session) runInHostSandbox(ctx context.Context, turn *turnUpdates, reque
 		case <-ctx.Done():
 		}
 	})
+}
+
+// hostExecution runs a command once in the host sandbox: a writer's in its
+// own, a read-only worker's dependency cache command in the read-only one.
+func (s *Session) hostExecution(input shellInput, readOnly bool) func(context.Context) (sandbox.CommandRun, error) {
+	if readOnly {
+		return func(ctx context.Context) (sandbox.CommandRun, error) {
+			return sandbox.RunDependencyCacheCommand(ctx, input.Command, input.directory(), *s.readOnlyScope)
+		}
+	}
+	command := s.hostDirs.Command(input.Command, s.shellScope.Checkout)
+	command.Dir, command.OutputLimit = input.directory(), hostOutputLimit
+	return func(ctx context.Context) (sandbox.CommandRun, error) { return sandbox.RunCommand(ctx, command) }
 }
 
 // finishHostRun answers the permission request of a finished run. A run

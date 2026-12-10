@@ -35,6 +35,17 @@ type turnUpdates struct {
 	// the event loop (host_commands.go).
 	hostRuns sandbox.HostRuns
 	hostDone chan hostOutcome
+	// shellToolRuns counts the runs of the shell tool (shell_tool.go), and
+	// deniedRuns, guarded by reportMu, are its runs Seatbelt denied
+	// something in, by command and directory.
+	shellToolRuns int
+	deniedRuns    map[string]deniedRun
+	// shellToolOutcomes, guarded by reportMu, wait for the tool call they
+	// belong to (bindShellToolOutcome).
+	shellToolOutcomes []shellToolOutcome
+	// checkout is the worktree a call of the shell tool runs in when it
+	// names no directory.
+	checkout string
 	// reportMu guards toolReports and hostResults, which approval callbacks
 	// change from other goroutines. toolReports are the results of commands
 	// Better Orchestrator ran instead of OpenCode, for the follow-up prompt;
@@ -117,6 +128,14 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 		// observers run for every update and ignore untracked tools.
 		turn.observeFetch(update)
 		exitCode := turn.observeShell(update)
+		var toolShell shellInput
+		isShellTool := update.Title == shellToolName || update.Name == shellToolName
+		if isShellTool {
+			_ = json.Unmarshal(update.RawInput, &toolShell)
+			if update.Status == "completed" || update.Status == "failed" {
+				turn.bindShellToolOutcome(update.ID, toolShell)
+			}
+		}
 		status, output := toolStatus(update.Status), toolContent(update.Content)
 		if result, ok := turn.hostResult(update.ID); ok && (update.Status == "completed" || update.Status == "failed") {
 			// OpenCode shows the call as declined; the command ran in the
@@ -140,6 +159,15 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 				_ = json.Unmarshal(update.RawInput, &shell)
 				call = shell.Command
 			}
+		}
+		if isShellTool && toolShell.Command != "" {
+			// A call of Better Orchestrator's shell tool shows as the
+			// command it ran (shell_tool.go).
+			kind, call, shell = "exec", toolShell.Command, toolShell
+			if shell.Workdir == "" {
+				shell.Workdir = turn.checkout
+			}
+			activity = "Running " + call
 		}
 		if update.Type == "tool_call" && kind == "" {
 			kind = "tool"

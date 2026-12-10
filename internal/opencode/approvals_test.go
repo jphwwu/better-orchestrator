@@ -68,6 +68,7 @@ func newACPFixture(t *testing.T) *acpFixture {
 		shellCalls:  make(map[string]approvalCall[shellInput]),
 		fetchCalls:  make(map[string]approvalCall[fetchInput]),
 		callbackIDs: make(map[string]bool),
+		checkout:    checkout,
 	}
 
 	return f

@@ -60,6 +60,12 @@ func (p WorkerPolicy) writing() bool {
 	return p.SourceCheckout != ""
 }
 
+// hasShell reports whether the worker runs shell commands at all: a writer,
+// or a read-only worker with dependency caches to look into.
+func (p WorkerPolicy) hasShell() bool {
+	return p.writing() || len(p.DependencyCaches) != 0
+}
+
 // commits reports whether the broker has verified worktree metadata.
 func (p WorkerPolicy) commits() bool {
 	return p.writing() && p.Git.Validate() == nil
@@ -76,6 +82,9 @@ type workerLaunch struct {
 	// hostDirs are a writing worker's host sandbox directories (ADR 0009),
 	// which OpenCode's profile cannot write.
 	hostDirs sandbox.HostDirs
+	// shellTool reports that this OpenCode release calls Better
+	// Orchestrator's shell tool and the worker has a shell (shell_tool.go).
+	shellTool bool
 }
 
 func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, effort string) (workerLaunch, error) {
@@ -149,7 +158,8 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 		processes = &marker
 	}
 
-	if err := verifyVersion(startup, process); err != nil {
+	shellTool, err := verifyVersion(startup, process)
+	if err != nil {
 		cleanup()
 		return workerLaunch{}, err
 	}
@@ -165,7 +175,7 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 
 	return workerLaunch{
 		process: process, directory: directory, cleanup: cleanup, model: model, provider: provider, processes: processes,
-		hostDirs: hostDirs,
+		hostDirs: hostDirs, shellTool: shellTool && policy.hasShell(),
 	}, nil
 }
 
@@ -388,6 +398,14 @@ func applyWorkerConfig(policy WorkerPolicy, config map[string]json.RawMessage) m
 		policies = append(policies, restriction{"tool.use", "edit:*", "deny"}, restriction{"tool.use", "shell:*", "deny"})
 	}
 
+	if policy.hasShell() {
+		// Better Orchestrator's shell tool, the one MCP server a worker
+		// may use, returns its results as the tool calls' own results
+		// (shell_tool.go). OpenCode applies the last matching policy.
+		permissions = append(permissions, restriction{shellToolName, "*", "allow"})
+		policies = append(policies, restriction{"mcp.use", shellToolServer, "allow"})
+	}
+
 	charter := descriptor.Charter(policy.Checkout)
 	if !policy.writing() && len(policy.DependencyCaches) != 0 {
 		charter += sandbox.ReadOnlyCacheCommandsInstructions
@@ -475,17 +493,19 @@ func nonPublicWebFetchDenials() []restriction {
 	return denials
 }
 
-func verifyVersion(ctx context.Context, process *exec.Cmd) error {
+// verifyVersion checks the OpenCode release and reports whether it calls
+// the shell tool (callsShellTool).
+func verifyVersion(ctx context.Context, process *exec.Cmd) (bool, error) {
 	args := append([]string{}, process.Args[1:len(process.Args)-1]...)
 	command := exec.CommandContext(ctx, process.Path, append(args, "--version")...)
 	command.Dir, command.Env = process.Dir, process.Env
 
 	output, err := command.Output()
 	if err != nil {
-		return errors.New("could not verify OpenCode in its worker sandbox; check the installation and macOS sandbox support")
+		return false, errors.New("could not verify OpenCode in its worker sandbox; check the installation and macOS sandbox support")
 	}
 
-	return supportedVersion(string(output))
+	return callsShellTool(string(output)), supportedVersion(string(output))
 }
 
 // supportedVersion accepts the OpenCode releases whose configuration policy,
@@ -505,6 +525,15 @@ func supportedVersion(output string) error {
 	}
 
 	return errors.New("incompatible OpenCode version; install OpenCode 2.4.1 or later, up to a 2.5 patch, to run an OpenCode worker")
+}
+
+// callsShellTool reports whether an OpenCode release returns the results of
+// Better Orchestrator's shell tool as the calls' own results: checked with
+// 2.5.1 (ADR 0012). OpenCode 2.4 keeps the follow-up prompt.
+func callsShellTool(output string) bool {
+	patch, found := strings.CutPrefix(strings.TrimPrefix(strings.TrimSpace(output), "opencode v"), "2.5.")
+	number, err := strconv.Atoi(patch)
+	return found && err == nil && number >= 0
 }
 
 // newSessionParams are the ACP parameters that open or resume a session on the

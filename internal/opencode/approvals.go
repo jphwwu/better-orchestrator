@@ -140,10 +140,15 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 		case sandbox.Read:
 			return answer(allow)
 		case sandbox.HostSandbox:
-			s.runInHostSandbox(ctx, turn, hostRequest{
+			request := hostRequest{
 				toolID: tool.ID, callbackID: callbackID, input: input, operation: operation,
 				answer: answer, allow: allow, deny: deny,
-			})
+			}
+			if denied, found := turn.takeDeniedRun(input); found {
+				// The shell tool already ran it and sent the model here.
+				return s.finishHostRun(hostOutcome{hostRequest: request, run: denied.run, err: denied.err, finish: func() bool { return true }}, turn)
+			}
+			s.runInHostSandbox(ctx, turn, request)
 			return nil
 		case sandbox.Commit:
 			report, result := sandbox.RunGitWithResult(ctx, input.Command, s.shellScope.Checkout, s.git)
