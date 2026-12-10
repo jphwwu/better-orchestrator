@@ -32,6 +32,12 @@ func TestConversationLabelThroughCLIAndMCPAcrossARestart(t *testing.T) {
 	// Without the option, as an older CLI, the label stays.
 	second := cliJSON[testReceipt](mine, "start", "--repo", h.repo, "--task", independent)
 
+	// A start that a crash interrupts fails by design, so the crash waits
+	// until every worker has left startup; the list leaves out starting ones.
+	pollUntil(t, func() bool {
+		labels := listedLabels(t, h)
+		return labels[first.WorkerID] != "" && labels[second.WorkerID] != "" && labels[foreign.WorkerID] != ""
+	})
 	h.crash()
 	h.startService()
 
