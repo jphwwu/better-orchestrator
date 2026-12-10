@@ -214,7 +214,7 @@ func (s *Service) restartStart(input RestartInput, by restarter) (StartInput, er
 	start := StartInput{
 		Name: w.Name, Kind: w.Kind, RunLabel: w.RunLabel, Repository: w.Repository, Task: task,
 		Runtime: w.Runtime.orDefault(), Model: w.Model, Role: w.Role, AskApprovals: w.AskApprovals,
-		Commit: w.Commit, ReadPaths: slices.Clone(w.ReadPaths), Reviewer: request.request.Reviewer,
+		Commit: w.Commit, ReadPaths: slices.Clone(w.ReadPaths), CheckCommands: slices.Clone(w.CheckCommands), Reviewer: request.request.Reviewer,
 		NoReview: !request.request.Reviewer.requested(), StallAfterSeconds: w.StallAfterSeconds,
 		WorkerOwner: w.WorkerOwner, restartOf: request.request.RequestID,
 		profileName: w.Profile, commitConvention: w.CommitConvention,

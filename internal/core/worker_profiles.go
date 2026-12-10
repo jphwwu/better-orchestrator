@@ -44,6 +44,8 @@ type WorkerProfile struct {
 	CommitConvention string `json:"commit_convention,omitempty"`
 	// ReadPaths are checked when a worker starts with the profile.
 	ReadPaths []string `json:"read_paths,omitempty"`
+	// CheckCommands are the check of the profile's writing workers.
+	CheckCommands []string `json:"check_commands,omitempty"`
 	// StallAfterSeconds is the stall limit of the profile's workers; a
 	// profile without it saves no field.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
@@ -65,6 +67,9 @@ type WorkerProfileInput struct {
 
 	// ReadPaths replaces the saved list when set; an empty list clears it.
 	ReadPaths *[]string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; replaces the saved list, an empty list clears it. Checked when a worker starts. Codex workers gain nothing: their sandbox already reads every file"`
+
+	// CheckCommands replaces the saved list when set; an empty list clears it.
+	CheckCommands *[]string `json:"check_commands,omitempty" jsonschema:"Shell commands the service runs in the host sandbox after each request of a writing worker completes and before any review; replaces the saved list, an empty list clears it. A start with check_commands replaces the profile's list. At most 8 commands"`
 
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Stall limit of the profile's workers in seconds: how long the runtime may stay silent before the request is shown as stalled; 0 turns stalls off, -1 removes the setting"`
 
@@ -340,6 +345,16 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 			profile.ReadPaths = nil
 		}
 	}
+	if input.CheckCommands != nil {
+		checks, err := normalizeCheckCommands(*input.CheckCommands)
+		if err != nil {
+			return WorkerProfile{}, fmt.Errorf("worker profile %q: %w", profile.Name, err)
+		}
+		profile.CheckCommands = checks
+		if len(checks) == 0 {
+			profile.CheckCommands = nil
+		}
+	}
 
 	profile.Reviewer = input.Reviewer.withDefaults(profile.Reviewer)
 	if input.NoReview {
@@ -398,6 +413,12 @@ func (profile WorkerProfile) validate() error {
 	}
 	if profile.Role == readOnly && profile.CommitConvention != "" {
 		return fmt.Errorf("worker profile %q: commit_convention applies only to writing workers; remove it or set the role to writing", profile.Name)
+	}
+	if _, err := normalizeCheckCommands(profile.CheckCommands); err != nil {
+		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
+	}
+	if profile.Role == readOnly && len(profile.CheckCommands) > 0 {
+		return fmt.Errorf("worker profile %q: check commands apply only to writing workers; remove them or set the role to writing", profile.Name)
 	}
 	if err := profile.Reviewer.validate(writing); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)

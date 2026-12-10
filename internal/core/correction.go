@@ -297,6 +297,12 @@ func (s *Service) startCorrectionLocked(root *requestRun, writer *workerRun, rev
 	}
 	task := "Correct the following independent review findings for the original task. Rerun relevant tests. " +
 		"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\nOriginal task:\n" + originalTask + "\n\nFindings:\n" + string(findings)
+	return s.dispatchCorrectionLocked(root, writer, task)
+}
+
+// dispatchCorrectionLocked sends task to the writer as the next round of the
+// loop, after a review's findings or a failed check.
+func (s *Service) dispatchCorrectionLocked(root *requestRun, writer *workerRun, task string) error {
 	request := s.newRequest(writer.worker, task, Coordinator, submission{}, ReviewerOptions{})
 	request.request.CorrectionRootID = root.request.RequestID
 	request.request.Reviewer = root.request.Reviewer
@@ -306,7 +312,7 @@ func (s *Service) startCorrectionLocked(root *requestRun, writer *workerRun, rev
 	loop := root.request.Correction
 	loop.Rounds = append(loop.Rounds, CorrectionRound{WriterRequestID: request.request.RequestID})
 	loop.Round++
-	err = s.persistCorrectionLocked(root)
+	err := s.persistCorrectionLocked(root)
 	if err == nil {
 		_, err = s.acceptLocked(writer, writer.worker, request)
 	}

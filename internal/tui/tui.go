@@ -1372,6 +1372,10 @@ func (m model) historyLines(width int) historyView {
 			view.add(target, m.messageLines(request.Reply, width, replyStyle, roots, raw)...)
 		}
 
+		for _, line := range checkLines(request.Check) {
+			view.add(lineTarget{}, wrapStyled(clean(line), width, s.text)...)
+		}
+
 		for _, review := range m.conversationReviewPanels(request) {
 			for _, line := range m.reviewPanelLines(review) {
 				view.add(lineTarget{}, wrapStyled(clean(line), width, s.text)...)

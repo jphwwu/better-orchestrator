@@ -30,6 +30,8 @@ type WorkerStartOptions struct {
 
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
 
+	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands run in the host sandbox after each request completes and before any review; overrides a profile's check commands, an empty list starts without them"`
+
 	// commitConvention is the profile's, resolved by withProfile; it is not a
 	// start option.
 	commitConvention string
@@ -63,6 +65,8 @@ type WorkerStartPreview struct {
 	// StallAfterSeconds is the worker's own stall limit; without it the
 	// service's applies.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
+	// CheckCommands are the check commands the worker would start with.
+	CheckCommands []string `json:"check_commands,omitempty"`
 	codex.ModelSettings
 	// ModelCheck is "at start" for an OpenCode worker with a model or effort:
 	// the preview opens no runtime, so OpenCode checks them when the worker
@@ -108,7 +112,7 @@ func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
 		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
-		ReadPaths: input.ReadPaths, StallAfterSeconds: input.StallAfterSeconds,
+		ReadPaths: input.ReadPaths, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
 	}
 }
 
@@ -179,6 +183,9 @@ func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStart
 			options.Commit = profile.Commit
 		}
 		options.commitConvention = collapseWhitespace(profile.CommitConvention)
+		if options.CheckCommands == nil {
+			options.CheckCommands = profile.CheckCommands
+		}
 	}
 	if options.ReadPaths == nil {
 		options.ReadPaths = profile.ReadPaths
@@ -242,6 +249,13 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 	if err := options.Reviewer.validate(role); err != nil {
 		return WorkerStartPreview{}, err
 	}
+	checks, err := normalizeCheckCommands(options.CheckCommands)
+	if err != nil {
+		return WorkerStartPreview{}, err
+	}
+	if len(checks) > 0 && role != writing {
+		return WorkerStartPreview{}, errors.New("check applies only to writing workers; a read-only worker never runs a check")
+	}
 	if options.StallAfterSeconds != nil {
 		if err := ValidateStallSeconds(*options.StallAfterSeconds); err != nil {
 			return WorkerStartPreview{}, err
@@ -260,6 +274,7 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 		NoQuestions:  options.NoQuestions != nil && *options.NoQuestions,
 
 		StallAfterSeconds: options.StallAfterSeconds,
+		CheckCommands:     checks,
 	}
 	if role == writing {
 		preview.Commit = options.Commit

@@ -1,0 +1,676 @@
+package core
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+)
+
+// A check is a list of shell commands, set on a writing worker with
+// --check, that the service runs itself in the host sandbox after each of
+// the worker's requests completes and before any review starts. A failed
+// check goes back to the writer as a correction within the correction
+// rounds; the review starts only after a passing check.
+const (
+	// DefaultCheckTimeout is the time limit of each check command. A
+	// command that runs longer ends as failed and timed out.
+	DefaultCheckTimeout = 10 * time.Minute
+	// CheckOutputLimit is the most output of one command the service keeps
+	// (stdout and stderr together). The command is not stopped for it; the
+	// output ends with a notice, and the exit code still decides.
+	CheckOutputLimit = 4 << 20
+	// CheckTailLines and CheckTailBytes limit the output a request records
+	// and a correction quotes: the last lines, at most that many bytes.
+	CheckTailLines = 40
+	CheckTailBytes = 8 << 10
+
+	// MaxCheckCommands and MaxCheckCommandBytes limit a worker's list.
+	MaxCheckCommands     = 8
+	MaxCheckCommandBytes = 2048
+
+	checkRunning = "running"
+	checkPassed  = "passed"
+	checkFailed  = "failed"
+	// checkError means the service could not run a command, for a reason
+	// the writer cannot fix.
+	checkError = "error"
+	// checkSkipped means the service did not run the check, because the
+	// worktree must stay untouched meanwhile; the request is not reviewed.
+	checkSkipped = "skipped"
+
+	// Stop reasons of a correction loop whose latest check did not pass.
+	correctionCheckFailed  = "check failed"
+	correctionCheckError   = "check could not run"
+	correctionCheckSkipped = "check skipped"
+	// correctionCheckWorktree stops a loop whose writer, after a failed
+	// check, found the worktree changed by something else than itself.
+	correctionCheckWorktree = "worktree changed after the failed check"
+
+	// maxChangedPaths limits the paths a check names as changed.
+	maxChangedPaths = 20
+
+	// checkDirectoriesParent holds the host sandbox directories of a check,
+	// where the writer's own host sandbox directories are.
+	checkDirectoriesParent = "/private/tmp"
+)
+
+// CheckRun is the outcome of a request's check: each command that ran, in
+// order. A check stops at its first command that does not pass.
+type CheckRun struct {
+	// Status is running, passed, failed, error, skipped, canceled or
+	// interrupted.
+	Status   string               `json:"status"`
+	Commands []CheckCommandResult `json:"commands,omitempty"`
+	// Error says why the service could not run the check (status error) or
+	// did not run it (status skipped).
+	Error string `json:"error,omitempty"`
+	// ChangedPaths are the worktree paths the commands changed: a check
+	// must not rewrite files, and its build output must be ignored by Git.
+	// A directory of new files appears as the directory. The check failed.
+	ChangedPaths []string `json:"changed_paths,omitempty"`
+}
+
+// CheckCommandResult is one command of a check.
+type CheckCommandResult struct {
+	Command    string `json:"command"`
+	ExitCode   int    `json:"exit_code"`
+	DurationMS int64  `json:"duration_ms"`
+	// TimedOut says the service ended the command at its time limit.
+	TimedOut bool `json:"timed_out,omitempty"`
+	// Output is the last lines of stdout and stderr, at most CheckTailBytes.
+	Output          string `json:"output,omitempty"`
+	OutputTruncated bool   `json:"output_truncated,omitempty"`
+	// Denials are the operations the host sandbox refused and reported.
+	Denials []string `json:"denials,omitempty"`
+}
+
+func (c *CheckRun) snapshot() *CheckRun {
+	if c == nil {
+		return nil
+	}
+	copy := *c
+	copy.Commands = slices.Clone(c.Commands)
+	copy.ChangedPaths = slices.Clone(c.ChangedPaths)
+	for i := range copy.Commands {
+		copy.Commands[i].Denials = slices.Clone(copy.Commands[i].Denials)
+	}
+	return &copy
+}
+
+// withoutPassedOutput drops the output of the commands that passed, which
+// nobody needs, when a status has to stay small.
+func (c *CheckRun) withoutPassedOutput() *CheckRun {
+	c = c.snapshot()
+	if c == nil {
+		return nil
+	}
+	for i := range c.Commands {
+		if !c.Commands[i].failed() {
+			c.Commands[i].Output = ""
+		}
+	}
+	return c
+}
+
+// withShortOutput keeps only the last limit bytes of each command's output.
+func (c *CheckRun) withShortOutput(limit int) *CheckRun {
+	c = c.snapshot()
+	if c == nil {
+		return nil
+	}
+	for i := range c.Commands {
+		if output := c.Commands[i].Output; len(output) > limit {
+			output = output[len(output)-limit:]
+			for len(output) > 0 && !utf8.RuneStart(output[0]) {
+				output = output[1:]
+			}
+			c.Commands[i].Output = "[earlier output omitted]\n" + output
+		}
+	}
+	return c
+}
+
+// blocksReview reports that the check did not pass, so no review starts.
+func (c *CheckRun) blocksReview() bool {
+	return c != nil && (c.Status == checkFailed || c.Status == checkError || c.Status == checkSkipped)
+}
+
+// stopReason is the stop reason of a correction loop whose request has this
+// check.
+func (c *CheckRun) stopReason() string {
+	switch c.Status {
+	case checkError:
+		return correctionCheckError
+	case checkSkipped:
+		return correctionCheckSkipped
+	}
+	return correctionCheckFailed
+}
+
+func isCheckStopReason(reason string) bool {
+	switch reason {
+	case correctionCheckFailed, correctionCheckError, correctionCheckSkipped, correctionCheckWorktree:
+		return true
+	}
+	return false
+}
+
+// changedText names the paths the check changed.
+func (c *CheckRun) changedText() string {
+	return "the check changed the worktree: " + strings.Join(c.ChangedPaths, ", ") +
+		"; build output must be ignored by Git, and a check must not rewrite files"
+}
+
+// failure is the command that did not pass, or nil.
+func (c *CheckRun) failure() *CheckCommandResult {
+	if c == nil {
+		return nil
+	}
+	for i := range c.Commands {
+		if c.Commands[i].failed() {
+			return &c.Commands[i]
+		}
+	}
+	return nil
+}
+
+func (r CheckCommandResult) failed() bool { return r.TimedOut || r.ExitCode != 0 }
+
+// summary names the failure: the command, and why it did not pass.
+func (r CheckCommandResult) summary(limit time.Duration) string {
+	if r.TimedOut {
+		return fmt.Sprintf("%s, timed out after %s (exit %d)", r.Command, limit, r.ExitCode)
+	}
+	return fmt.Sprintf("%s, exit %d", r.Command, r.ExitCode)
+}
+
+// Describe is one line for a request that shows its check.
+func (c *CheckRun) Describe() string {
+	switch {
+	case c == nil:
+		return ""
+	case c.Status == checkError:
+		return "Check could not run: " + c.Error
+	case c.Status == checkSkipped:
+		return "Check skipped: " + c.Error
+	case c.Status == checkFailed:
+		if failure := c.failure(); failure != nil {
+			if failure.TimedOut {
+				return fmt.Sprintf("Check failed: %s, timed out (exit %d)", failure.Command, failure.ExitCode)
+			}
+			return fmt.Sprintf("Check failed: %s, exit %d", failure.Command, failure.ExitCode)
+		}
+		if len(c.ChangedPaths) > 0 {
+			return "Check failed: " + c.changedText()
+		}
+	}
+	return fmt.Sprintf("Check %s", c.Status)
+}
+
+// ReplyNotice is what wait --reply appends to a reply when the check did not
+// pass, so a reader of the reply alone sees it.
+func (c *CheckRun) ReplyNotice() string {
+	if !c.blocksReview() {
+		return ""
+	}
+	notice := "\n\n[" + c.Describe()
+	if failure := c.failure(); failure != nil && failure.Output != "" {
+		notice += "\n" + failure.Output
+	}
+	return notice + "\n]"
+}
+
+// correctionText is the failure as the writer gets it.
+func (c *CheckRun) correctionText(limit time.Duration) string {
+	failure := c.failure()
+	if failure == nil {
+		if len(c.ChangedPaths) > 0 {
+			return "The check failed: " + c.changedText() + ". If you edited the worktree while the check ran, those edits are among the paths."
+		}
+		return "The check failed."
+	}
+	text := "The check failed: " + failure.summary(limit) + "."
+	if failure.Output != "" {
+		text += "\n\nLast lines of its output:\n" + failure.Output
+	}
+	if len(failure.Denials) > 0 {
+		text += "\n\nThe host sandbox refused: " + strings.Join(failure.Denials, "; ") + "."
+	}
+	if len(c.ChangedPaths) > 0 {
+		text += "\n\nAlso, " + c.changedText() + "."
+	}
+	return text
+}
+
+// SetCheckTimeout changes the time limit of each check command. Zero or less
+// restores DefaultCheckTimeout.
+func (s *Service) SetCheckTimeout(limit time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 {
+		limit = DefaultCheckTimeout
+	}
+	s.checkTimeout = limit
+}
+
+// normalizeCheckCommands trims the commands and refuses an unusable list.
+func normalizeCheckCommands(commands []string) ([]string, error) {
+	if len(commands) > MaxCheckCommands {
+		return nil, fmt.Errorf("a check takes at most %d commands", MaxCheckCommands)
+	}
+	var result []string
+	if commands != nil {
+		result = make([]string, 0, len(commands))
+	}
+	for _, command := range commands {
+		command = strings.TrimSpace(command)
+		switch {
+		case command == "":
+			return nil, errors.New("a check command must not be empty")
+		case len(command) > MaxCheckCommandBytes:
+			return nil, fmt.Errorf("a check command takes at most %d bytes", MaxCheckCommandBytes)
+		case strings.ContainsRune(command, 0):
+			return nil, errors.New("a check command must not contain a NUL byte")
+		}
+		result = append(result, command)
+	}
+	return result, nil
+}
+
+// checkDecision says what happens to a request's check.
+type checkDecision struct {
+	run bool
+	// skipped is the reason a check that is due is not run; the request is
+	// not reviewed then.
+	skipped string
+	// interrupted says the service is stopping: the request stays unfinished.
+	interrupted bool
+}
+
+// checkDecisionLocked decides whether the request's check runs now. A check
+// runs only for a completed turn of a writing worker that still owns its
+// worktree: never for a canceled or failed request, or a restarted one (its
+// worktree goes to the new worker), or a worker being closed or removed. It
+// is skipped, with a reason, while a correction hold is pending, because the
+// worktree must stay untouched then. When the service is stopping, the
+// request stays unfinished and recovery marks it interrupted.
+func (s *Service) checkDecisionLocked(run *workerRun, request *requestRun, runError error) checkDecision {
+	w := run.worker
+	switch {
+	case len(w.CheckCommands) == 0 || w.Role != writing || w.ReviewOf != "":
+	case request.request.Check != nil:
+		// It ran already: a second capture of the same request.
+	case runError != nil || request.isCanceled():
+	case w.Worktree == nil || w.WorktreeRemoved || w.Closed || w.WorktreeHandedTo != "" || s.removing[w.Worktree.Path]:
+	case request.restart != nil || run.restarting != nil:
+	case s.context.Err() != nil:
+		return checkDecision{interrupted: true}
+	case s.correctionHoldPendingLocked(run):
+		return checkDecision{skipped: "a correction of this worker waits for dismissals and the worktree stays untouched until it starts, so the request was not reviewed on unchecked code"}
+	default:
+		return checkDecision{run: true}
+	}
+	return checkDecision{}
+}
+
+// correctionHoldPendingLocked reports that a correction of one of the
+// worker's requests waits for dismissals. The check stays out of the
+// worktree meanwhile.
+func (s *Service) correctionHoldPendingLocked(run *workerRun) bool {
+	for _, id := range run.worker.RequestIDs {
+		if request := s.requests[id]; request != nil {
+			if loop := request.request.Correction; loop != nil && loop.StopReason == "" && !loop.StartsAt.IsZero() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// checkOutcome is what runChecks leaves for the capture of the request's
+// finished state.
+type checkOutcome struct {
+	// interrupted: the service stopped; the request must not finish.
+	interrupted bool
+	// revision, when set, is the finished revision of the request: the one
+	// taken before the check, or after it when the check changed the
+	// worktree.
+	revision *RequestRevision
+}
+
+// runChecks runs the worker's check after a request's turn, before the
+// request's final revision is captured. It records the outcome on the request
+// and holds the request open meanwhile. It runs commands in the host sandbox
+// like the writer's own, one after the other, and stops at the first that
+// does not pass. A check never commits and must not change the worktree: the
+// revision, and the files Git sees, are read before and after, and a check
+// that changed them fails and names the paths. Build output belongs in files
+// Git ignores.
+func (s *Service) runChecks(run *workerRun, request *requestRun, runError error) checkOutcome {
+	s.mu.Lock()
+	decision := s.checkDecisionLocked(run, request, runError)
+	switch {
+	case decision.skipped != "":
+		request.request.Check = &CheckRun{Status: checkSkipped, Error: decision.skipped}
+	case decision.run:
+		request.request.Check = &CheckRun{Status: checkRunning}
+		stopSilenceWatchLocked(run, request)
+	}
+	if !decision.run {
+		s.mu.Unlock()
+		return checkOutcome{interrupted: decision.interrupted}
+	}
+	w := run.worker
+	commands := slices.Clone(w.CheckCommands)
+	limit := cmpDuration(s.checkTimeout, DefaultCheckTimeout)
+	check := request.request.Check
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(s.context)
+	defer cancel()
+	stop := context.AfterFunc(request.cancelContext, cancel)
+	defer stop()
+
+	descriptor := s.workerDescriptor(w)
+	dirs, err := sandbox.NewHostDirs(checkDirectoriesParent, sandbox.RuntimeDirectoryPrefix+"check-")
+	if err != nil {
+		s.finishCheck(check, checkError, err.Error())
+		return checkOutcome{}
+	}
+	defer dirs.Remove()
+	dirs.CommonGitDir = descriptor.CommonGitDir
+	dirs.ReadPaths = descriptor.ReadDirectories
+	dirs.StateDirectories = descriptor.StateDirectories
+
+	before := readWorktreeState(ctx, w)
+	interrupted := false
+	for i, command := range commands {
+		s.mu.Lock()
+		run.worker.LatestActivity = OneLineActivity(fmt.Sprintf("Running check %d of %d: %s", i+1, len(commands), command), MaxListedActivity)
+		s.mu.Unlock()
+
+		host := dirs.Command(command, w.Worktree.Path)
+		host.Timeout, host.OutputLimit = limit, CheckOutputLimit
+		started := time.Now()
+		output, err := s.runCheckCommand(ctx, host)
+		result := checkResult(command, output, time.Since(started))
+
+		s.mu.Lock()
+		switch {
+		case request.isCanceled():
+			check.Status = canceled
+		case s.context.Err() != nil:
+			// The check stays running: the service is stopping, and
+			// recovery marks it interrupted with its request.
+			interrupted = true
+		case err != nil:
+			check.Status, check.Error = checkError, fmt.Sprintf("%s: %v", command, err)
+		default:
+			check.Commands = append(check.Commands, result)
+			if result.failed() {
+				check.Status = checkFailed
+			}
+		}
+		done := interrupted || check.Status != checkRunning
+		s.mu.Unlock()
+		if done {
+			break
+		}
+	}
+	if interrupted {
+		return checkOutcome{interrupted: true}
+	}
+
+	s.mu.Lock()
+	status := check.Status
+	s.mu.Unlock()
+	if status != checkRunning && status != checkFailed {
+		return checkOutcome{}
+	}
+
+	// Compare the worktree with its state before the check.
+	revision := before.revision
+	after := readWorktreeState(ctx, w)
+	var changed []string
+	if before.comparable() && after.comparable() && !before.revision.sameCapture(after.revision) {
+		changed = before.changedPaths(after)
+		revision = after.revision
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(changed) > 0 {
+		check.ChangedPaths, check.Status = changed, checkFailed
+	} else if check.Status == checkRunning {
+		check.Status = checkPassed
+	}
+	if !before.comparable() {
+		return checkOutcome{}
+	}
+	return checkOutcome{revision: &revision}
+}
+
+func (s *Service) finishCheck(check *CheckRun, status, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	check.Status, check.Error = status, reason
+}
+
+// worktreeState is a worktree's revision and, for each path Git reports, a
+// digest of its entry and contents.
+type worktreeState struct {
+	revision RequestRevision
+	entries  map[string]string
+}
+
+func (w worktreeState) comparable() bool { return w.revision.canMatch() && w.entries != nil }
+
+// readWorktreeState reads the state of the worker's worktree; the result is
+// not comparable when it cannot be read.
+func readWorktreeState(ctx context.Context, w Worker) worktreeState {
+	if w.Worktree == nil {
+		return worktreeState{}
+	}
+	state := worktreeState{revision: worktreeRevision(ctx, w.Worktree, w.ID)}
+	if !state.revision.canMatch() {
+		return state
+	}
+	entries, err := worktreeEntries(ctx, w.Worktree.Path)
+	if err != nil {
+		return worktreeState{}
+	}
+	state.entries = entries
+	return state
+}
+
+// worktreeEntries maps each path Git lists as changed or untracked (not
+// ignored) to a digest of its status record and file contents.
+func worktreeEntries(ctx context.Context, checkout string) (map[string]string, error) {
+	env, err := reviewGitEnvironment(ctx, checkout)
+	if err != nil {
+		return nil, err
+	}
+	env = append(env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(checkout))
+	status, err := reviewGit(ctx, checkout, env, "status", "--porcelain=v2", "-z", "--no-renames",
+		"--ignore-submodules=dirty", "--untracked-files=all")
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(checkout)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	entries := map[string]string{}
+	for _, record := range splitGitRecords(status, "\x00") {
+		if strings.HasPrefix(record, "# ") {
+			continue
+		}
+		path := record
+		if rest, ok := strings.CutPrefix(record, "? "); ok {
+			path = rest
+		} else {
+			fieldCount := 9
+			if strings.HasPrefix(record, "u ") {
+				fieldCount = 11
+			}
+			fields := strings.SplitN(record, " ", fieldCount)
+			if len(fields) != fieldCount {
+				return nil, errors.New("unexpected Git status entry")
+			}
+			path = fields[fieldCount-1]
+		}
+		digest := sha256.New()
+		if err := hashRevisionEntry(ctx, root, digest, record); err != nil {
+			return nil, err
+		}
+		entries[path] = hex.EncodeToString(digest.Sum(nil))
+	}
+	return entries, nil
+}
+
+// changedPaths names what differs between two states, new untracked files
+// collapsed to their top directory, at most maxChangedPaths of them. When the
+// entries are equal, the revision still differs: HEAD or the index changed.
+func (w worktreeState) changedPaths(after worktreeState) []string {
+	seen := map[string]bool{}
+	var paths []string
+	add := func(path string, isNew bool) {
+		if first, _, nested := strings.Cut(path, "/"); isNew && nested {
+			path = first + "/"
+		}
+		if !seen[path] {
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	for path, digest := range after.entries {
+		if previous, ok := w.entries[path]; !ok {
+			add(path, true)
+		} else if previous != digest {
+			add(path, false)
+		}
+	}
+	for path := range w.entries {
+		if _, ok := after.entries[path]; !ok {
+			add(path, false)
+		}
+	}
+	slices.Sort(paths)
+	if len(paths) == 0 {
+		return []string{"HEAD or the index"}
+	}
+	if len(paths) > maxChangedPaths {
+		more := len(paths) - maxChangedPaths
+		paths = append(paths[:maxChangedPaths], fmt.Sprintf("and %d more", more))
+	}
+	return paths
+}
+
+func cmpDuration(value, fallback time.Duration) time.Duration {
+	if value <= 0 {
+		return fallback
+	}
+	return value
+}
+
+// checkResult records a command's run: stdout, then stderr after a marker as
+// the writer's own commands report them, cut to its last lines.
+func checkResult(command string, run sandbox.CommandRun, duration time.Duration) CheckCommandResult {
+	output := run.Stdout
+	if run.Stderr != "" {
+		if output != "" && !strings.HasSuffix(output, "\n") {
+			output += "\n"
+		}
+		output += "[stderr]\n" + run.Stderr
+	}
+	return CheckCommandResult{
+		Command: command, ExitCode: sandbox.ExitStatus(run.ExitCode), DurationMS: duration.Milliseconds(),
+		TimedOut: run.TimedOut, Output: outputTail(output), OutputTruncated: run.Truncated, Denials: run.DenialLines(),
+	}
+}
+
+// outputTail keeps the last CheckTailLines lines and at most CheckTailBytes
+// bytes of text, with a first line that says when it cut something.
+func outputTail(text string) string {
+	text = strings.TrimRight(text, "\r\n ")
+	lines := strings.Split(text, "\n")
+	cut := false
+	if len(lines) > CheckTailLines {
+		lines, cut = lines[len(lines)-CheckTailLines:], true
+	}
+	text = strings.Join(lines, "\n")
+	if len(text) > CheckTailBytes {
+		text, cut = text[len(text)-CheckTailBytes:], true
+		for len(text) > 0 && !utf8.RuneStart(text[0]) {
+			text = text[1:]
+		}
+	}
+	if cut {
+		return "[earlier output omitted]\n" + text
+	}
+	return text
+}
+
+// runCheckCommand runs one command; tests replace the sandbox.
+func (s *Service) runCheckCommand(ctx context.Context, command sandbox.HostCommand) (sandbox.CommandRun, error) {
+	s.mu.Lock()
+	run := s.checkRunner
+	s.mu.Unlock()
+	if run == nil {
+		run = sandbox.RunCommand
+	}
+	return run(ctx, command)
+}
+
+// failedCheckLocked is called with a completed request whose check did not
+// pass, after its record is saved. Inside a correction loop it sends the
+// failure back to the writer as the next round, unless the loop must stop.
+// The review of the request did not run and does not start.
+func (s *Service) failedCheckLocked(run *workerRun, request *requestRun, root *requestRun) {
+	loop := root.request.Correction
+	check := request.request.Check
+	var reason string
+	switch {
+	case s.context.Err() != nil:
+		reason = interrupted
+	case check.Status == checkError || check.Status == checkSkipped:
+		reason = check.stopReason()
+	case request.request.Revision.sameCapture(request.request.FinishedRevision):
+		// The writer changed nothing, so the same check would fail again.
+		reason = "unchanged code"
+	case run.worker.Closed || run.worker.WorktreeRemoved || run.worker.Worktree == nil || s.removing[run.worker.Worktree.Path]:
+		reason = "writer unavailable"
+	case run.worker.OwnerID != root.correctionOwner:
+		reason = "ownership changed"
+	case run.worker.LatestRequestID != request.request.RequestID || run.active != nil || len(run.queue) > 0:
+		reason = "intervening request"
+	case loop.Round >= int(loop.Limit):
+		reason = correctionCheckFailed
+	}
+	if reason != "" {
+		s.stopCorrectionLocked(root, reason)
+		return
+	}
+
+	limit := cmpDuration(s.checkTimeout, DefaultCheckTimeout)
+	original, _ := s.reviewTaskLocked(run.worker, request.request)
+	task := "Correct the failed check for the original task. The check ran after your last reply, in this worktree, in the host sandbox (no network). " +
+		"Fix the cause, run the failed command again, and reply when it passes. " +
+		"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\n" +
+		check.correctionText(limit) + "\n\nOriginal task:\n" + original
+	if err := s.dispatchCorrectionLocked(root, run, task); err != nil {
+		s.stopCorrectionLocked(root, "correction failed: "+err.Error())
+	}
+}

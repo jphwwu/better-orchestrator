@@ -93,6 +93,10 @@ func (m model) workerDetailLines(width int) []string {
 		lines = append(lines, statusLines("Read path "+oneLine(path), width, s.muted)...)
 	}
 
+	for _, command := range worker.CheckCommands {
+		lines = append(lines, statusLines("Check "+oneLine(command), width, s.muted)...)
+	}
+
 	if elapsed, running := m.requestElapsed(worker); running {
 		lines = append(lines, statusLines("Elapsed "+formatElapsed(elapsed), width, s.muted)...)
 	}
