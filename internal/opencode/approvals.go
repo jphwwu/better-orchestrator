@@ -100,6 +100,7 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 			}
 			turn.addToolReport(fmt.Sprintf("%s\nTool: %q\nOperation: %q", runtime.ApprovalsDisabled, tool.Name, target))
 			turn.refuse(tool.ID, runtime.ApprovalsDisabled)
+			turn.denied(tool.ID, target, denialDeclined)
 		}
 		return answer(deny)
 	}
@@ -156,12 +157,15 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 		case sandbox.Commit:
 			report, result := sandbox.RunGitWithResult(ctx, input.Command, s.shellScope.Checkout, s.git)
 			turn.addHostResult(tool.ID, report, hostResult{output: result.Output, exit: result.ExitCode})
+			turn.denied(tool.ID, input.Command, denialGitBroker)
 		case sandbox.DenyCommit:
 			turn.addToolReport(sandbox.DeclinedGit(input.Command))
 			turn.refuse(tool.ID, sandbox.GitWriteDeclinedReason)
+			turn.denied(tool.ID, input.Command, denialDeclined)
 		case sandbox.RefuseCommit:
 			turn.addToolReport(sandbox.CommitRefusal())
 			turn.refuse(tool.ID, sandbox.CommitRefusedReason)
+			turn.denied(tool.ID, input.Command, denialRefused)
 		}
 		return answer(deny)
 	}
@@ -182,6 +186,7 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 			return answer(allow)
 		}
 
+		turn.denied(tool.ID, input.Command, denialDeclined)
 		return answer(deny)
 	})
 	return nil
@@ -494,6 +499,7 @@ func (s *Session) readOnlyShell(ctx context.Context, turn *turnUpdates, tool too
 	if err != nil {
 		turn.addToolReport(fmt.Sprintf("Better Orchestrator refused the command without asking: %v\nCommand: %q", err, input.Command))
 		turn.refuse(tool.ID, err.Error())
+		turn.denied(tool.ID, input.Command, denialRefused)
 		return answer(deny)
 	}
 

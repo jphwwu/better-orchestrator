@@ -53,6 +53,9 @@ type turnUpdates struct {
 	reportMu    sync.Mutex
 	toolReports []string
 	hostResults map[string]hostResult
+	// denials are the calls of the current batch that Better Orchestrator
+	// answered with a denial, in order, guarded by reportMu (interrupted.go).
+	denials []batchDenial
 
 	// retrying is set while OpenCode retries a failed model request.
 	retrying bool
@@ -97,6 +100,10 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 	if update.Type == "agent_message_chunk" || update.Type == "tool_call" {
 		turn.finishThought()
 	}
+	if update.Type == "agent_message_chunk" || update.Type == "agent_thought_chunk" {
+		// The model speaks again: the batch is over.
+		turn.endBatch()
+	}
 	if update.Type == "session_info_update" {
 		turn.observeRetry(update.Meta)
 		return
@@ -137,6 +144,9 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 			}
 		}
 		status, output := toolStatus(update.Status), toolContent(update.Content)
+		if (status == "failed" || status == "completed") && output != nil {
+			output = turn.explainInterruption(update.ID, output)
+		}
 		if result, ok := turn.hostResult(update.ID); ok && (update.Status == "completed" || update.Status == "failed") {
 			// OpenCode shows the call as declined; the command ran in the
 			// host sandbox, and this is its result.
