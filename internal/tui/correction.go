@@ -42,6 +42,10 @@ func (m model) reviewPanelLines(review *core.Review) []string {
 		lines = append(lines, review.Reason)
 	}
 
+	if review.NotVerified != "" {
+		lines = append(lines, review.NotVerified)
+	}
+
 	if verification := review.Verification; verification != nil {
 		status := "Finding verification · " + verification.Status
 		if verification.RequestID != "" {

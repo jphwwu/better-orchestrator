@@ -194,6 +194,7 @@ func (s *Service) launchPanelLocked(writer Worker, parent *requestRun, runs []*w
 		parent.request.Review.summarize()
 		if parent.request.Review.Status != reviewPending {
 			parent.verificationSnapshot = nil
+			parent.request.Review.noteNotVerified(parent.request.Review.Verification != nil)
 			parent.request.Review.Verification = nil
 		}
 		if err := s.persist(writer, parent.request); err != nil {
@@ -244,13 +245,15 @@ func (s *Service) updateReviewedRequestLocked(parent *requestRun, child Request)
 	}
 	panel.Reviewers[index] = child.Review.Reviewers[0]
 	panel.summarize()
-	if panel.Status != reviewPending && panel.Verification != nil {
+	if panel.Status != reviewPending {
+		verifies := panel.Verification != nil
 		// Findings that are all dismissed have nothing left to verify.
-		if panel.Status == reviewFindings && len(panel.correctableFindings()) > 0 {
+		if verifies && panel.Status == reviewFindings && len(panel.correctableFindings()) > 0 {
 			return s.startVerificationLocked(writer.worker, parent, s.correctionRootLocked(child))
 		}
 		parent.verificationSnapshot = nil
 		panel.Verification = nil
+		panel.noteNotVerified(verifies)
 	}
 	return s.persist(writer.worker, parent.request)
 }

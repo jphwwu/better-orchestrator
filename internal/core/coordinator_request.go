@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -152,6 +153,8 @@ func (r Request) reviewOutcome() string {
 		switch {
 		case loop.StopReason == "":
 			return ""
+		case loop.StopReason == "incomplete review" && r.Review.incompleteWithFindings():
+			return r.Review.incompleteWithFindingsOutcome()
 		case loop.StopReason != reviewClean && loop.StopReason != correctionNoConfirmedFindings:
 			return "stopped: " + loop.StopReason
 		case loop.Round == 0:
@@ -170,6 +173,8 @@ func (r Request) reviewOutcome() string {
 	switch {
 	case r.Review.Status == reviewClean, r.Review.Status == cleanAfterVerification:
 		return "clean"
+	case r.Review.incompleteWithFindings():
+		return r.Review.incompleteWithFindingsOutcome()
 	case r.Review.Status == reviewIncomplete, r.Review.Status == reviewFindings && r.Review.allFindingsRefuted():
 		return "stopped: incomplete review"
 	case r.Review.Status == reviewFindings:
@@ -177,6 +182,14 @@ func (r Request) reviewOutcome() string {
 	default:
 		return ""
 	}
+}
+
+func (r *Review) incompleteWithFindings() bool {
+	return r != nil && r.Status == reviewIncomplete && len(r.Findings) > 0
+}
+
+func (r *Review) incompleteWithFindingsOutcome() string {
+	return "incomplete with findings: not verified, not corrected (" + cmp.Or(r.Reason, r.CaptureError) + ")"
 }
 
 func (r *Review) withoutReviewerFindings() *Review {

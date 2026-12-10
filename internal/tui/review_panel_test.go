@@ -229,3 +229,30 @@ func TestKeyHelpCanFoldRefutedFindings(t *testing.T) {
 	expanded := click(m, x, y)
 	find(t, expanded, "Refuted example")
 }
+
+func TestReviewPanelSaysWhyFindingsWereNotVerified(t *testing.T) {
+	m := testModel(120, 45)
+	request := m.data.Requests["r2"]
+	finding := core.ReviewFinding{ReviewerRequestID: "first", File: "main.go", Line: 27, Message: "Handle the error"}
+	request.Review = &core.Review{
+		WriterRequestID: "r2", Status: "incomplete", Revision: core.RequestRevision{Head: "reviewed-head"},
+		Reason:      "Missing test fixture",
+		NotVerified: "not verified: the review is incomplete (Missing test fixture)",
+		Reviewers: []core.ReviewerResult{
+			{RequestID: "first", Runtime: core.RuntimeCodex, Focus: "tests", Status: "incomplete", Reason: "Missing test fixture",
+				Findings: []core.ReviewFinding{finding}},
+		},
+		Findings: []core.ReviewFinding{finding},
+	}
+	m.data.Requests["r2"] = request
+
+	const want = `Independent review · incomplete
+Reviewed revision reviewed-head
+Writer r2
+Reviewer 1 · codex · default · tests · incomplete
+Missing test fixture
+not verified: the review is incomplete (Missing test fixture)
+Reviewer 1 · main.go:27 Handle the error`
+	assertReviewScreen(t, m, want)
+	assertReviewScreen(t, shortcut(m, tea.KeyF10), want)
+}
