@@ -74,7 +74,8 @@ func TestSendNowReachesTheRunningClaudeCodeTurn(t *testing.T) {
 
 // An OpenCode whose ACP handshake does not offer steering (the fixture
 // answers like OpenCode 2.4) cannot take a message mid-turn: send now is
-// refused over MCP, and nothing changes.
+// refused over MCP, and nothing changes. OpenCode refuses an interrupt too,
+// so the refusal names only the queue.
 func TestSendNowIsRefusedForAnOpenCodeWithoutSteering(t *testing.T) {
 	h := newOpenCodeFixture(t)
 	session := connectSession(h, "OpenCode send now")
@@ -85,7 +86,7 @@ func TestSendNowIsRefusedForAnOpenCodeWithoutSteering(t *testing.T) {
 
 	expectMCPRequestError(h, session, "submit_request", map[string]any{
 		"worker_id": active.WorkerID, "task": sendNowMessage, "delivery": "now",
-	}, "this runtime cannot take a message mid-turn; use interrupt & send or queue it")
+	}, "OpenCode 2.5 does); queue it")
 	if status := mcpJSON[core.RequestStatus](h, session, "request_status", map[string]any{"request_id": active.RequestID}); status.Status != "working" || len(status.SentNow) != 0 {
 		t.Fatalf("a refused message changed the request: %+v", status)
 	}
@@ -106,7 +107,7 @@ func TestSendNowIsRefusedForAClaudeCodeWorkerThatCannotTakeIt(t *testing.T) {
 	pollUntil(t, func() bool { return calls.Load() >= 1 })
 
 	output, err := h.command("submit", "--worker", first.WorkerID, "--task", sendNowMessage, "--now").CombinedOutput()
-	if err == nil || !strings.Contains(string(output), "this runtime cannot take a message mid-turn; use interrupt & send or queue it") {
+	if err == nil || !strings.Contains(string(output), "nothing can reach its running turn); use interrupt & send or queue it") {
 		t.Fatalf("send now = %q, %v; want the refusal", output, err)
 	}
 	workers := cliJSON[core.WorkerList](h, "list")
