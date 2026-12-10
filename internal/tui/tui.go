@@ -805,9 +805,13 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.trigger("help")
 	}
 	// Ctrl+U, which terminals send for Command+Backspace, deletes the start
-	// of a typed message and scrolls only while the message is empty.
-	if msg.Type == tea.KeyCtrlU && m.hasSelectedWorker() && len(m.drafts[m.data.Workers[m.selected].ID].text) > 0 {
-		return m, m.editDraft(msg)
+	// of a message being typed; otherwise, and while the worker details are
+	// open, it scrolls.
+	if msg.Type == tea.KeyCtrlU && !m.detailOpen() && m.hasSelectedWorker() {
+		workerID := m.data.Workers[m.selected].ID
+		if draft := m.drafts[workerID]; len(draft.text) > 0 && !draft.pending && !m.closingWorkers[workerID] {
+			return m, m.editDraft(msg)
+		}
 	}
 	if action, ok := mainKeyActions[key]; ok && (m.focusedSection != nil || (key != "left" && key != "right")) {
 		return m.trigger(action)

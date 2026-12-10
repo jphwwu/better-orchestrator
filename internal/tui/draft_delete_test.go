@@ -41,16 +41,29 @@ func TestCommandBackspaceDeletesEverythingBeforeTheCursor(t *testing.T) {
 	}
 }
 
-// With an empty draft, Ctrl+U still scrolls the conversation.
+// With an empty draft, Ctrl+U still scrolls the conversation, as PgUp does;
+// while the worker details are open it scrolls them, not the draft.
 func TestCtrlUScrollsWhileTheDraftIsEmpty(t *testing.T) {
-	m := testModel(160, 30)
-	before := m.offset
-
-	m, _ = keyOf(m, deleteLineKey)
-	if m.offset == before && m.drafts["w1"].text == nil && mainKeyActions["pgup"] != "pgup" {
-		t.Fatal("Ctrl+U did nothing")
+	m := testModel(160, 10)
+	paged, _ := keyOf(m, tea.KeyMsg{Type: tea.KeyPgUp})
+	if paged.offset == 0 {
+		t.Fatal("the fixture does not scroll; make the terminal shorter")
 	}
-	if len(m.drafts["w1"].text) != 0 {
-		t.Fatalf("draft = %q", string(m.drafts["w1"].text))
+
+	scrolled, _ := keyOf(m, deleteLineKey)
+	if scrolled.offset != paged.offset {
+		t.Fatalf("Ctrl+U scrolled to %d, PgUp to %d", scrolled.offset, paged.offset)
+	}
+
+	m = typeText(m, "keep this")
+	m, _ = keyOf(m, ctrlDetailsKey)
+	if !m.detailOpen() {
+		t.Fatal("the details did not open")
+	}
+	m, _ = keyOf(m, deleteLineKey)
+	if got := string(m.drafts["w1"].text); got != "keep this" {
+		t.Fatalf("Ctrl+U with the details open edited the draft: %q", got)
 	}
 }
+
+var ctrlDetailsKey = tea.KeyMsg{Type: tea.KeyCtrlE}
