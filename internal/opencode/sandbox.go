@@ -85,7 +85,7 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 	}
 	binary, err := exec.LookPath(binary)
 	if err != nil {
-		return workerLaunch{}, errors.New("Install OpenCode 2.4 or set BETTER_ORCHESTRATOR_OPENCODE to its executable")
+		return workerLaunch{}, errors.New("Install OpenCode 2.4 or 2.5 or set BETTER_ORCHESTRATOR_OPENCODE to its executable")
 	}
 
 	if runtime.GOOS != "darwin" {
