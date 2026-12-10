@@ -97,7 +97,7 @@ func (s *Session) finishHostRun(outcome hostOutcome, turn *turnUpdates) error {
 		// OpenCode holds a different command than the one that ran: neither
 		// its result nor an approval may appear under the new input.
 		turn.addToolReport(changedHostRunReport(outcome.input.Command))
-		turn.denied(outcome.toolID, outcome.input.Command, denialDeclined)
+		turn.denied(outcome.toolID, outcome.input.Command, denialDeclined, "OpenCode held a different command than the one that ran in the host sandbox")
 		return outcome.answer(outcome.deny)
 	}
 	if call.closed {
@@ -112,11 +112,12 @@ func (s *Session) finishHostRun(outcome hostOutcome, turn *turnUpdates) error {
 			// call, which still ends the other calls of its step.
 			turn.addToolReport(reusedHostRunReport(outcome.input.Command))
 			turn.refuse(outcome.toolID, "declined; the earlier result of better_orchestrator_shell stands")
-			turn.denied(outcome.toolID, outcome.input.Command, denialDeclined)
+			turn.denied(outcome.toolID, outcome.input.Command, denialDeclined, "its earlier result from better_orchestrator_shell stands")
 			return outcome.answer(outcome.deny)
 		}
 		turn.addHostResult(outcome.toolID, followUp, hostResult{output: report, exit: code})
-		turn.denied(outcome.toolID, outcome.input.Command, denialHostSandbox)
+		turn.denied(outcome.toolID, outcome.input.Command, denialHostSandbox,
+			"it ran in the host sandbox instead of OpenCode, and its result went to the model")
 		return outcome.answer(outcome.deny)
 	}
 	if !sandbox.HostDenied(outcome.run, outcome.err) || turn.approvals == nil || outcome.readOnly {

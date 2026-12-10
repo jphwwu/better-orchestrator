@@ -464,7 +464,13 @@ Reading a finished request counts as delivery, like status and wait.`,
 The default JSON includes summaries of steps and prior review rounds and the
 first 500 characters of the task ("task_truncated": true when it was longer).
 Use the request ID from its receipt. Reading a finished result counts as
-delivery for its owning conversation.`,
+delivery for its owning conversation.
+
+A canceled or failed writer request shows wip_commit, the commit "WIP: <worker
+name> (canceled)" or "(failed)" that saved its partial changes, or wip_message
+with the reason there is none (--commit never, a merge in progress, a process
+of the worker that could not be confirmed ended). A failed request's error
+names the denied operation when OpenCode stopped after one.`,
 		options: `Output
   --tool-groups  Include full tool groups with output and complete review
                  history in the JSON result.

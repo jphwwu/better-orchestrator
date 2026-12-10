@@ -659,7 +659,7 @@ func (s *Session) Run(
 	case "refusal":
 		return reply, errors.New("OpenCode refused the request")
 	case "cancelled":
-		return reply, errors.New("OpenCode stopped the request after cancellation or a denied operation")
+		return reply, turn.stopError()
 	case "max_tokens", "max_turn_requests":
 		return reply, errors.New("OpenCode reached its turn limit; send a follow-up to continue")
 	default:

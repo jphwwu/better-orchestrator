@@ -81,6 +81,13 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 		return answer("")
 	}
 	if decodeErr != nil || turn == nil || request.SessionID != s.sessionID {
+		if turn != nil {
+			reason := "its permission request is for another session"
+			if decodeErr != nil {
+				reason = "its permission request could not be read: " + decodeErr.Error()
+			}
+			turn.deniedTool(request.ToolCall, request.ToolCall.Title, denialRefused, reason)
+		}
 		return answer(deny)
 	}
 	answer = turn.trackPermission(string(event.ID), answer)
@@ -95,17 +102,21 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 	tool := request.ToolCall
 	// decline answers a step that only an approval could have allowed and
 	// tells the model why; protocol anomalies are denied without a report.
+	// Every denial records its reason, so the error of a stopped turn names it.
 	decline := func() error {
-		if turn.approvals == nil {
-			target := tool.Title
-			if tool.Name == "webfetch" {
-				if input, ok := tool.fetchOperation(); ok {
-					target = input.URL
-				}
+		target := tool.Title
+		if tool.Name == "webfetch" {
+			if input, ok := tool.fetchOperation(); ok {
+				target = input.URL
 			}
+		}
+		if turn.approvals == nil {
 			turn.addToolReport(fmt.Sprintf("%s\nTool: %q\nOperation: %q", runtime.ApprovalsDisabled, tool.Name, target))
 			turn.refuse(tool.ID, runtime.ApprovalsDisabled)
-			turn.denied(tool.ID, target, denialDeclined)
+			turn.deniedTool(tool, target, denialDeclined, runtime.ApprovalsDisabled)
+		} else {
+			turn.deniedTool(tool, target, denialRefused,
+				"it is outside what OpenCode allows itself, and Better Orchestrator offers no approval for it")
 		}
 		return answer(deny)
 	}
@@ -113,6 +124,7 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 		if tool.Name == "shell" && s.readOnlyScope != nil {
 			return s.readOnlyShell(ctx, turn, tool, callbackID, allow, deny, answer)
 		}
+		turn.deniedTool(tool, tool.Title, denialRefused, "this worker is read-only and has no such tool")
 		return answer(deny)
 	}
 	if tool.Name == "webfetch" {
@@ -128,9 +140,8 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 	}
 	call, found := turn.shellCalls[tool.ID]
 	input, valid := tool.shellOperation()
-	if !valid || tool.Status != "pending" ||
-		!found || call.closed || call.callbackID != "" || call.automatic || call.input != input ||
-		allow == "" || deny == "" {
+	if reason := mismatchReason(valid, tool, call, found, input, allow, deny, "command"); reason != "" {
+		turn.denied(tool.ID, tool.Title, denialRefused, reason)
 		return answer(deny)
 	}
 
@@ -162,20 +173,22 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 		case sandbox.Commit:
 			report, result := sandbox.RunGitWithResult(ctx, input.Command, s.shellScope.Checkout, s.git)
 			turn.addHostResult(tool.ID, report, hostResult{output: result.Output, exit: result.ExitCode})
-			turn.denied(tool.ID, input.Command, denialGitBroker)
+			turn.denied(tool.ID, input.Command, denialGitBroker, "it ran in the Git broker instead of OpenCode, and its result went to the model")
 		case sandbox.DenyCommit:
 			turn.addToolReport(sandbox.DeclinedGit(input.Command))
 			turn.refuse(tool.ID, sandbox.GitWriteDeclinedReason)
-			turn.denied(tool.ID, input.Command, denialDeclined)
+			turn.denied(tool.ID, input.Command, denialDeclined, sandbox.GitWriteDeclinedReason)
 		case sandbox.RefuseCommit:
 			turn.addToolReport(sandbox.CommitRefusal())
 			turn.refuse(tool.ID, sandbox.CommitRefusedReason)
-			turn.denied(tool.ID, input.Command, denialRefused)
+			turn.denied(tool.ID, input.Command, denialRefused, sandbox.CommitRefusedReason)
 		}
 		return answer(deny)
 	}
 
 	if !validDirectory {
+		turn.denied(tool.ID, input.Command, denialRefused,
+			fmt.Sprintf("its directory %q is not inside the worktree", input.directory()))
 		return answer(deny)
 	}
 	if turn.approvals == nil {
@@ -191,7 +204,7 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 			return answer(allow)
 		}
 
-		turn.denied(tool.ID, input.Command, denialDeclined)
+		turn.denied(tool.ID, input.Command, denialDeclined, "the user declined it")
 		return answer(deny)
 	})
 	return nil
@@ -276,8 +289,8 @@ func requestFetchPermission(
 ) error {
 	call, found := turn.fetchCalls[tool.ID]
 	input, valid := tool.fetchOperation()
-	if !valid || tool.Status != "pending" || !found || call.closed || call.callbackID != "" || call.input != input ||
-		allow == "" || deny == "" {
+	if reason := mismatchReason(valid, tool, call, found, input, allow, deny, "web fetch"); reason != "" {
+		turn.deniedTool(tool, tool.Title, denialRefused, reason)
 		return answer(deny)
 	}
 
@@ -298,6 +311,7 @@ func requestFetchPermission(
 			return answer(allow)
 		}
 
+		turn.deniedTool(tool, input.URL, denialDeclined, "the user declined it")
 		return answer(deny)
 	})
 	return nil
@@ -496,8 +510,8 @@ func (s *Session) readOnlyShell(ctx context.Context, turn *turnUpdates, tool too
 	answer func(string) error) error {
 	call, found := turn.shellCalls[tool.ID]
 	input, valid := tool.shellOperation()
-	if !valid || tool.Status != "pending" || !found || call.closed || call.callbackID != "" || call.automatic ||
-		call.input != input || allow == "" || deny == "" {
+	if reason := mismatchReason(valid, tool, call, found, input, allow, deny, "command"); reason != "" {
+		turn.denied(tool.ID, tool.Title, denialRefused, reason)
 		return answer(deny)
 	}
 	_, _, err := sandbox.DependencyCacheCommand(input.Command, input.directory(), *s.readOnlyScope)
@@ -507,7 +521,7 @@ func (s *Session) readOnlyShell(ctx context.Context, turn *turnUpdates, tool too
 	if err != nil {
 		turn.addToolReport(fmt.Sprintf("Better Orchestrator refused the command without asking: %v\nCommand: %q", err, input.Command))
 		turn.refuse(tool.ID, err.Error())
-		turn.denied(tool.ID, input.Command, denialRefused)
+		turn.denied(tool.ID, input.Command, denialRefused, err.Error())
 		return answer(deny)
 	}
 

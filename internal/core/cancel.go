@@ -198,6 +198,9 @@ func (s *Service) cancelActiveLocked(run *workerRun, source CancelSource) error 
 
 func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker.Session, reply string, err error) bool {
 	if session.Reusable() && !request.isCanceled() {
+		// A failed request saves its partial changes before the finish
+		// reads the worktree, as a cancel does.
+		s.saveFailedWIP(run, request, err)
 		revision := s.captureFinish(run, request, err)
 		if revision.interrupted {
 			s.leaveInterrupted(run, request)
@@ -240,6 +243,7 @@ func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker
 	// The runtime has stopped and its background work is gone, so the
 	// worktree no longer changes.
 	s.saveCanceledWIP(run, request)
+	s.saveFailedWIP(run, request, err)
 	revision := s.captureFinish(run, request, err)
 	s.mu.Lock()
 	defer s.mu.Unlock()

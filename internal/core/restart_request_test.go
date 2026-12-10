@@ -133,6 +133,9 @@ func TestRestartHandsTheWorktreeWithItsPartialWorkToANewWorker(t *testing.T) {
 	if head := gitFixture(t, second.checkout, "rev-parse", "HEAD"); head != result.WIPCommit {
 		t.Fatalf("HEAD = %s, want the WIP commit %s", head, result.WIPCommit)
 	}
+	if subject := gitFixture(t, second.checkout, "log", "-1", "--format=%s"); !strings.HasSuffix(subject, " (restarted)") {
+		t.Fatalf("WIP commit message = %q, want it to name the restart", subject)
+	}
 
 	old, err := f.service.Status(f.receipt.RequestID)
 	if err != nil || old.Status != canceled || old.RestartedAs == nil || old.RestartedAs.RequestID != result.RequestID ||
