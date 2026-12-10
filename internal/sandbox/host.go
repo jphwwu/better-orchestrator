@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -50,6 +51,13 @@ type HostCommand struct {
 	// StateDirectories are the service's state directories, which no
 	// dependency cache may lead into (DependencyCaches).
 	StateDirectories []string
+	// EnvFile, if set, is the worker's env file as ResolveEnvFile returned
+	// it. RunCommand reads it for this command, sets its variables, masks
+	// their values in the output and keeps the file itself unreadable.
+	EnvFile string
+	// LocalhostPorts are the TCP ports on localhost the command may
+	// connect to; the network stays closed otherwise.
+	LocalhostPorts []int
 
 	// Timeout and OutputLimit replace HostTimeout and HostOutputLimit if
 	// they are positive. The limit counts stdout and stderr together.
@@ -89,6 +97,9 @@ type CommandRun struct {
 	// DenialsIncomplete says that the system log did not confirm that it
 	// delivered every report in time.
 	DenialsIncomplete bool
+
+	// LocalhostPorts are the localhost ports the command could reach.
+	LocalhostPorts []int
 }
 
 // RunCommand runs command in the host sandbox: without network, Unix
@@ -119,7 +130,45 @@ func RunCommand(ctx context.Context, command HostCommand) (CommandRun, error) {
 	if err != nil {
 		return CommandRun{}, err
 	}
-	return runInHostProfile(ctx, command, paths, hostProfile)
+	if err := paths.addEnvFile(command.EnvFile); err != nil {
+		return CommandRun{}, err
+	}
+	if paths.ports, err = checkedPorts(command.LocalhostPorts); err != nil {
+		return CommandRun{}, err
+	}
+	run, err := runInHostProfile(ctx, command, paths, hostProfile)
+	run.LocalhostPorts = paths.ports
+	return run, err
+}
+
+// addEnvFile reads the env file for one run: its variables join the
+// environment, and its values the masker.
+func (p *hostPaths) addEnvFile(path string) error {
+	if path == "" {
+		return nil
+	}
+	contents, err := LoadEnvFile(path, EnvFileRules{StateDirectories: p.state, Refused: []RefusedDirectory{
+		{Path: p.worktree, Reason: "it is inside the worker's worktree, which the worker can write"},
+		{Path: p.temp, Reason: "it is in the worker's private temporary directory, which the worker can write"},
+		{Path: p.cache, Reason: "it is in the worker's private cache directory, which the worker can write"},
+	}})
+	if err != nil {
+		return err
+	}
+	p.envFile = path
+	p.env = append(p.env, contents.Variables...)
+	p.masker = contents.Masker()
+	return nil
+}
+
+// checkedPorts refuses a port outside 1 to 65535.
+func checkedPorts(ports []int) ([]int, error) {
+	for _, port := range ports {
+		if port < 1 || port > 65535 {
+			return nil, fmt.Errorf("localhost port %d is outside 1 to 65535", port)
+		}
+	}
+	return slices.Clone(ports), nil
 }
 
 // runInHostProfile runs command with the profile build returns for paths.
@@ -208,8 +257,11 @@ func runSandboxed(ctx context.Context, command HostCommand, paths hostPaths, pro
 	}
 	budget := &outputBudget{left: limit, limit: limit, full: make(chan struct{})}
 	var stdout, stderr strings.Builder
-	outputs, err := attachOutput(process,
-		budget.writer(&stdout, command.Stdout), budget.writer(&stderr, command.Stderr))
+	// The values of the env file are masked before the output is kept or
+	// passed on, also when a value is split across two writes.
+	maskedStdout := paths.masker.Writer(budget.writer(&stdout, command.Stdout))
+	maskedStderr := paths.masker.Writer(budget.writer(&stderr, command.Stderr))
+	outputs, err := attachOutput(process, maskedStdout, maskedStderr)
 	if err != nil {
 		return CommandRun{}, err
 	}
@@ -255,6 +307,8 @@ func runSandboxed(ctx context.Context, command HostCommand, paths hostPaths, pro
 		leftErr = fmt.Errorf("end the host sandbox's processes: %w", endErr)
 	}
 	outputs.wait(2 * time.Second)
+	maskedStdout.Flush()
+	maskedStderr.Flush()
 
 	run.Stdout, run.Stderr, run.Truncated = stdout.String(), stderr.String(), budget.truncated
 	var exit *exec.ExitError

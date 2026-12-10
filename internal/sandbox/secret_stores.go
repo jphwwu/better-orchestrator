@@ -232,6 +232,9 @@ type WorkerReads struct {
 	// ReadOnly marks a read-only worker, whose profile also denies the
 	// build credentials (buildCredentials).
 	ReadOnly bool
+	// DeniedFiles are further files the worker may not read, such as a
+	// writer's env file, which only the service's own commands use.
+	DeniedFiles []string
 }
 
 // buildCredentials are the files next to the dependency caches that hold
@@ -268,6 +271,19 @@ func WorkerSecretRules(reads WorkerReads) (string, error) {
 			}
 		}
 		stores = list.stores
+	}
+	for _, file := range reads.DeniedFiles {
+		if file == "" {
+			continue
+		}
+		canonical, err := canonicalPath(file)
+		if err != nil {
+			return "", fmt.Errorf("resolve the denied file %s: %w", file, err)
+		}
+		if !ExpressiblePath(canonical) {
+			return "", fmt.Errorf("the denied file %s contains characters the sandbox rules cannot express", canonical)
+		}
+		stores = append(stores, SecretStore{Path: canonical, File: true})
 	}
 	return SecretStoreRules(stores, reads.Readable)
 }

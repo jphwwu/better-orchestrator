@@ -3,6 +3,8 @@
 package claudecode
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,6 +44,38 @@ func TestProfilesDenyEverySecretStoreButTheKeychains(t *testing.T) {
 			fixture.AssertBuildCredentials(t, profile+secrets, writing)
 		})
 	}
+}
+
+// A writer's env file stays unreadable in Claude Code's profile, also when
+// it lies in a read directory: only commands the service runs get its
+// variables.
+func TestWritingProfileDeniesTheEnvFile(t *testing.T) {
+	fixture := sandboxtest.NewSecretStoreFixture(t)
+	config := t.TempDir()
+	projects := filepath.Join(config, "projects")
+	directory := t.TempDir()
+	envFile := filepath.Join(fixture.Snapshot, "db.env")
+	if err := os.WriteFile(envFile, []byte("DB_PASSWORD=env-file-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	descriptor := worker.Descriptor{
+		Role: worker.Writing, Repository: t.TempDir(), CommonGitDir: t.TempDir(), ReadDirectories: []string{fixture.Snapshot},
+		StateDirectories: []string{fixture.State}, EnvFile: envFile,
+	}
+	profile, err := writingSandbox(fixture.Own, directory, config, projects, descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets, err := secretStoreRules(fixture.Own, directory, descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := exec.Command("/usr/bin/sandbox-exec", "-p", profile+secrets, "/bin/cat", envFile).CombinedOutput()
+	if err == nil || strings.Contains(string(output), "env-file-secret") {
+		t.Fatalf("the env file is readable: %s", output)
+	}
+	fixture.AssertSecretStoresDenied(t, profile+secrets, true)
 }
 
 // Neither the service's environment nor the env block of the user's

@@ -194,6 +194,13 @@ type Descriptor struct {
 	// apart from the worker's own checkout and read directories.
 	StateDirectories []string
 
+	// EnvFile is a writer's env file and LocalhostPorts its localhost
+	// ports (sandbox.HostCommand). Only commands the service runs itself
+	// get them: host sandbox runs and the check. The OpenCode and Claude
+	// Code profiles deny reading the env file.
+	EnvFile        string
+	LocalhostPorts []int
+
 	// ResumeSessionID is the stored session the worker owned before a
 	// service restart, set only for the first open after the restart. A
 	// backend that can continue it does so, and otherwise opens a fresh

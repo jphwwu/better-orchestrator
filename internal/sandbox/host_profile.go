@@ -34,6 +34,12 @@ type hostPaths struct {
 	// state are the service's state directories; a dependency cache that
 	// leads into one stays unreadable (dependencyCaches).
 	state []string
+	// envFile is the env file the run read, which stays unreadable for the
+	// command; masker hides its values in the output.
+	envFile string
+	masker  *Masker
+	// ports are the localhost TCP ports the command may connect to.
+	ports []int
 }
 
 // resolveHostPaths checks that the caller's directories exist, that the
@@ -414,7 +420,7 @@ func hostProfile(paths hostPaths, tag string) (string, error) {
 	profile := `(version 1)
 (allow default)
 (deny network*)
-(deny file-read-data file-read-xattr)
+` + localhostRules(paths.ports) + `(deny file-read-data file-read-xattr)
 (allow file-read-data file-read-xattr ` + strings.Join(hostReadAllowlist(paths), " ") + `)
 (deny file-read-data file-read-xattr (subpath "/usr/local/var") (subpath "/usr/local/etc"))
 (deny file-write*)
@@ -433,6 +439,11 @@ func hostProfile(paths hostPaths, tag string) (string, error) {
 (deny file-test-existence (regex #"` + usersTemporaryDirectory + `/"))
 ` + git + `(deny file-write* (regex #"^` + regexPath(paths.worktree) + `/[.][gG][iI][tT](/|$)"))
 ` + EscapeRules() + jvmAttachRules(paths.temp)
+	if paths.envFile != "" {
+		// After every rule that allows reading, also a read path that holds it.
+		profile += `(deny file-read-data file-read-xattr (literal ` + quote(paths.envFile) + `))
+`
+	}
 
 	// The quiet rules come last, so they decide. xcrun falls back to
 	// /private/tmp for its lookup cache (xcrun_db, xcrun_db-<suffix> in older
@@ -453,6 +464,20 @@ func hostProfile(paths hostPaths, tag string) (string, error) {
 (deny mach-lookup ` + filters("global-name", hostQuietServices...) + ` (with no-report))
 `
 	return tagDenials(profile, tag), nil
+}
+
+// localhostRules let a command connect over TCP to localhost on each port.
+// Seatbelt's localhost covers 127.0.0.1, ::1 and the Mac's own interface
+// addresses, not the rest of 127.0.0.0/8 (measured on macOS 27); it cannot
+// express loopback alone. Name resolution of localhost needs no
+// mDNSResponder, whose socket stays closed (EscapeRules).
+func localhostRules(ports []int) string {
+	var rules strings.Builder
+	for _, port := range ports {
+		rules.WriteString(`(allow network-outbound (remote tcp "localhost:` + strconv.Itoa(port) + `"))
+`)
+	}
+	return rules.String()
 }
 
 // filters writes one SBPL filter of kind for each value.

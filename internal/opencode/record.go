@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -53,7 +54,7 @@ func (s *Session) KeepRecord(ctx context.Context, directory, name string) (worke
 	var output, failure limitedBuffer
 	output.limit, failure.limit = maxExportBytes, 4<<10
 	command.Stdout, command.Stderr = &output, &failure
-	secrets := environmentSecrets(s.process.Env)
+	secrets := append(environmentSecrets(s.process.Env), s.envFileSecrets()...)
 
 	err := command.Run()
 	switch {
@@ -179,6 +180,20 @@ func environmentSecrets(environment []string) []string {
 		}
 	}
 	return secrets
+}
+
+// envFileSecrets are the values a writer's env file holds now that the
+// host sandbox masks (sandbox.MinMaskedLength). A file that cannot be read
+// adds none; the masked output never showed them to the model.
+func (s *Session) envFileSecrets() []string {
+	if s.hostDirs.EnvFile == "" {
+		return nil
+	}
+	contents, err := sandbox.LoadEnvFile(s.hostDirs.EnvFile, sandbox.EnvFileRules{StateDirectories: s.hostDirs.StateDirectories})
+	if err != nil {
+		return nil
+	}
+	return contents.Masker().Values()
 }
 
 // redact replaces every occurrence of a secret, also in its JSON-escaped form.

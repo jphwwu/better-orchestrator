@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -28,9 +29,9 @@ func HostReport(run CommandRun, err error) (string, int) {
 	if err != nil && code == 0 {
 		code = 1
 	}
-	fmt.Fprintf(&report, "[Better Orchestrator ran this command in its host sandbox: no network, no iOS Simulator, "+
+	fmt.Fprintf(&report, "[Better Orchestrator ran this command in its host sandbox: %s, no iOS Simulator, "+
 		"reads limited to the worktree, the shared Git directory, system and toolchain files and the Go and SwiftPM caches; "+
-		"exit code %d.", code)
+		"exit code %d.", NetworkDescription(run.LocalhostPorts), code)
 	if run.TimedOut {
 		report.WriteString(" It ended the command at the host sandbox's timeout.")
 	}
@@ -47,6 +48,23 @@ func HostReport(run CommandRun, err error) (string, int) {
 	}
 	report.WriteString("]\n")
 	return report.String(), code
+}
+
+// NetworkDescription says what network a host sandbox run has: none, or TCP
+// to localhost on the worker's ports.
+func NetworkDescription(ports []int) string {
+	if len(ports) == 0 {
+		return "no network"
+	}
+	names := make([]string, 0, len(ports))
+	for _, port := range ports {
+		names = append(names, strconv.Itoa(port))
+	}
+	word := "port"
+	if len(ports) > 1 {
+		word = "ports"
+	}
+	return "no network but TCP to localhost on " + word + " " + strings.Join(names, ", ")
 }
 
 // ExitStatus is the status a shell can exit with for code: 0 to 255.
@@ -81,7 +99,9 @@ const nestedSandboxFailure = "sandbox-exec: sandbox_apply: Operation not permitt
 // without one is delivered as it is.
 func HostDenied(run CommandRun, err error) bool {
 	if err != nil {
-		return true
+		// The runtime's own sandbox gets no env file, so running the
+		// command there instead would not help.
+		return !IsEnvFileError(err)
 	}
 	return run.ExitCode != 0 && (len(run.Denials) > 0 || run.DenialsOmitted > 0 || run.DenialsIncomplete)
 }

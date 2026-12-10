@@ -32,6 +32,30 @@ func TestProfilesDenyEverySecretStore(t *testing.T) {
 	}
 }
 
+// A writer's env file stays unreadable in OpenCode's profile, also when it
+// lies in a read directory: only commands the service runs get its
+// variables.
+func TestWritingProfileDeniesTheEnvFile(t *testing.T) {
+	fixture := sandboxtest.NewSecretStoreFixture(t)
+	envFile := filepath.Join(fixture.Snapshot, "db.env")
+	if err := os.WriteFile(envFile, []byte("DB_PASSWORD=env-file-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	policy := WorkerPolicy{
+		Checkout: fixture.Own, SourceCheckout: t.TempDir(), CommonGitDir: t.TempDir(), ReadDirectories: []string{fixture.Snapshot},
+		StateDirectories: []string{fixture.State}, EnvFile: envFile,
+	}
+	process, err := commandInSandbox(t.Context(), "/usr/bin/true", t.TempDir(), policy, loginFiles{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := exec.Command("/usr/bin/sandbox-exec", "-p", process.Args[2], "/bin/cat", envFile).CombinedOutput()
+	if err == nil || strings.Contains(string(output), "env-file-secret") {
+		t.Fatalf("the env file is readable: %s", output)
+	}
+}
+
 // A writer reads its Git directories even where they lie in the state
 // directory, which the profile otherwise denies.
 func TestWritingProfileReadsItsGitDirectoriesInTheState(t *testing.T) {

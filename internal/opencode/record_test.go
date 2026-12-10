@@ -145,3 +145,31 @@ func TestKeepRecordRedactsTheWorkersEnvironmentSecrets(t *testing.T) {
 		t.Fatalf("export = %s", content)
 	}
 }
+
+// The values of a writer's env file of at least 8 characters never reach
+// the file either.
+func TestKeepRecordRedactsTheEnvFileValues(t *testing.T) {
+	const secret = "env-file-database-password"
+	t.Setenv("HOME", t.TempDir())
+	envFile, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	envFile = filepath.Join(envFile, "db.env")
+	if err := os.WriteFile(envFile, []byte("DB_PASSWORD="+secret+"\nDB_PORT=5432\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newRecordFixture(t, `printf '{"messages":[{"parts":[{"text":"password %s port 5432"}]}]}' "$ECHOED"`+"\n",
+		"ECHOED="+secret)
+	f.session.hostDirs.EnvFile = envFile
+
+	record, err := f.session.KeepRecord(t.Context(), f.out, "request-1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	content, _ := os.ReadFile(record.Path)
+	if strings.Contains(string(content), secret) || !strings.Contains(string(content), "password [redacted] port 5432") {
+		t.Fatalf("export = %s", content)
+	}
+}

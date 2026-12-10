@@ -175,6 +175,7 @@ func (l *launcher) prepareWriting(config, projects string, descriptor worker.Des
 	l.hostDirs.CommonGitDir = descriptor.CommonGitDir
 	l.hostDirs.ReadPaths = descriptor.ReadDirectories
 	l.hostDirs.StateDirectories = descriptor.StateDirectories
+	l.hostDirs.EnvFile, l.hostDirs.LocalhostPorts = descriptor.EnvFile, descriptor.LocalhostPorts
 
 	// The Git broker requires verified worktree metadata.
 	var gitErr error
@@ -234,6 +235,7 @@ func secretStoreRules(checkout, directory string, descriptor worker.Descriptor) 
 		Readable:         append([]string{checkout, directory, descriptor.CommonGitDir, descriptor.GitDir}, descriptor.ReadDirectories...),
 		Keychains:        sandbox.ReadKeychains,
 		ReadOnly:         descriptor.Role != worker.Writing,
+		DeniedFiles:      []string{descriptor.EnvFile},
 	})
 }
 

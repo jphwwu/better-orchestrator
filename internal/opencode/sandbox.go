@@ -36,9 +36,14 @@ type WorkerPolicy struct {
 	// profile denies reading apart from the checkout and ReadDirectories
 	// (sandbox.SecretStores).
 	StateDirectories []string
-	SourceCheckout   string
-	CommonGitDir     string
-	AskApprovals     bool
+	// EnvFile and LocalhostPorts are a writer's env file and localhost
+	// ports, for its commands in the host sandbox; the profile denies
+	// reading the env file.
+	EnvFile        string
+	LocalhostPorts []int
+	SourceCheckout string
+	CommonGitDir   string
+	AskApprovals   bool
 	// Commit is the writer's commit option (worker.CommitAuto or
 	// worker.CommitNever) and CommitConvention the profile's convention for a
 	// writer that commits; both reach the charter.
@@ -134,6 +139,7 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 		hostDirs.CommonGitDir = policy.CommonGitDir
 		hostDirs.ReadPaths = policy.ReadDirectories
 		hostDirs.StateDirectories = policy.StateDirectories
+		hostDirs.EnvFile, hostDirs.LocalhostPorts = policy.EnvFile, policy.LocalhostPorts
 		cleanup, err = guardRuntimeDirectory(directory, hostDirs.Root)
 		if err != nil {
 			_ = os.RemoveAll(directory)
@@ -309,8 +315,9 @@ func secretStoreRules(policy WorkerPolicy, runtimeDirectory string) (string, err
 		StateDirectories: policy.StateDirectories,
 		Readable: append([]string{policy.Checkout, runtimeDirectory, policy.CommonGitDir, policy.Git.GitDir},
 			policy.ReadDirectories...),
-		Keychains: sandbox.DenyKeychains,
-		ReadOnly:  !policy.writing(),
+		Keychains:   sandbox.DenyKeychains,
+		ReadOnly:    !policy.writing(),
+		DeniedFiles: []string{policy.EnvFile},
 	})
 }
 

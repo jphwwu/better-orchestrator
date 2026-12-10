@@ -26,6 +26,10 @@ type HostDirs struct {
 	// StateDirectories are the service's state directories, which no
 	// dependency cache the host sandbox reads may lead into.
 	StateDirectories []string
+	// EnvFile and LocalhostPorts are the worker's env file and localhost
+	// ports for its commands in the host sandbox (HostCommand).
+	EnvFile        string
+	LocalhostPorts []int
 }
 
 // RuntimeDirectoryPrefix starts the name of every directory the runtimes
@@ -83,6 +87,7 @@ func (d HostDirs) Command(command, worktree string) HostCommand {
 	return HostCommand{
 		Command: command, Worktree: worktree, TempDir: d.Temp, CacheDir: d.Cache, CommonGitDir: d.CommonGitDir,
 		ReadPaths: slices.Clone(d.ReadPaths), StateDirectories: slices.Clone(d.StateDirectories),
+		EnvFile: d.EnvFile, LocalhostPorts: slices.Clone(d.LocalhostPorts),
 	}
 }
 
