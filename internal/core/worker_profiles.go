@@ -457,11 +457,8 @@ func (profile WorkerProfile) validate() error {
 	if _, err := normalizeLocalhostPorts(profile.AllowLocalhost); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
 	}
-	if profile.Role == readOnly && (profile.EnvFile != "" || len(profile.AllowLocalhost) > 0) {
-		return fmt.Errorf("worker profile %q: env_file and allow_localhost apply only to writing workers; remove them or set the role to writing", profile.Name)
-	}
-	if profile.SimulatorTests && (profile.Role == readOnly || profile.Runtime.orDefault() != RuntimeCodex) {
-		return fmt.Errorf("worker profile %q: %w", profile.Name, errSimulatorTestsOutsideCodexWriters)
+	if err := checkWriterOnlyOptions(profile.Role != readOnly, profile.Runtime, profile.EnvFile, profile.AllowLocalhost, profile.SimulatorTests); err != nil {
+		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
 	}
 	if err := profile.Reviewer.validate(writing); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)

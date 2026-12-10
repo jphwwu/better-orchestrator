@@ -282,15 +282,17 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 	if len(checks) > 0 && role != writing {
 		return WorkerStartPreview{}, errors.New("check applies only to writing workers; a read-only worker never runs a check")
 	}
-	if options.SimulatorTests != nil && *options.SimulatorTests && (role != writing || options.Runtime.orDefault() != RuntimeCodex) {
-		return WorkerStartPreview{}, errSimulatorTestsOutsideCodexWriters
-	}
 	ports, err := normalizeLocalhostPorts(options.AllowLocalhost)
 	if err != nil {
 		return WorkerStartPreview{}, err
 	}
-	if (len(ports) > 0 || options.EnvFile != nil && *options.EnvFile != "") && role != writing {
-		return WorkerStartPreview{}, errors.New("env_file and allow_localhost apply only to writing workers; a read-only worker runs no command of the service that could use them")
+	envFile := ""
+	if options.EnvFile != nil {
+		envFile = *options.EnvFile
+	}
+	simulatorTests := options.SimulatorTests != nil && *options.SimulatorTests
+	if err := checkWriterOnlyOptions(role == writing, options.Runtime, envFile, ports, simulatorTests); err != nil {
+		return WorkerStartPreview{}, err
 	}
 	if options.StallAfterSeconds != nil {
 		if err := ValidateStallSeconds(*options.StallAfterSeconds); err != nil {

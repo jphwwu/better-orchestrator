@@ -136,10 +136,7 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 			_ = os.RemoveAll(directory)
 			return workerLaunch{}, err
 		}
-		hostDirs.CommonGitDir = policy.CommonGitDir
-		hostDirs.ReadPaths = policy.ReadDirectories
-		hostDirs.StateDirectories = policy.StateDirectories
-		hostDirs.EnvFile, hostDirs.LocalhostPorts = policy.EnvFile, policy.LocalhostPorts
+		hostDirs.HostAccess = policy.hostAccess()
 		cleanup, err = guardRuntimeDirectory(directory, hostDirs.Root)
 		if err != nil {
 			_ = os.RemoveAll(directory)
@@ -625,4 +622,13 @@ func withoutEnvSecretsEnvironment(environment []string) []string {
 	}
 
 	return append(result, "OPENCODE_FLAGS="+withoutEnvSecretsFlag(inherited))
+}
+
+// hostAccess is what the writer's commands in the host sandbox may use
+// outside the worktree.
+func (p WorkerPolicy) hostAccess() sandbox.HostAccess {
+	return sandbox.HostAccess{
+		CommonGitDir: p.CommonGitDir, ReadPaths: p.ReadDirectories, StateDirectories: p.StateDirectories,
+		EnvFile: p.EnvFile, LocalhostPorts: p.LocalhostPorts,
+	}
 }

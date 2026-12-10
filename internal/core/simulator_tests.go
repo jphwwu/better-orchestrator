@@ -18,6 +18,22 @@ import (
 var errSimulatorTestsOutsideCodexWriters = errors.New("simulator_tests applies only to Codex writing workers: " +
 	"Claude Code and OpenCode reach the simulator through their own sandbox with an approval, and a read-only worker runs no tests")
 
+var errTestDatabaseOutsideWriters = errors.New("env_file and allow_localhost apply only to writing workers; " +
+	"a read-only worker runs no command of the service that could use them")
+
+// checkWriterOnlyOptions refuses, for a start and a profile alike, the
+// options only a writer can use (env file, localhost ports) and the one
+// only a Codex writer can use (simulator tests).
+func checkWriterOnlyOptions(writer bool, runtime Runtime, envFile string, ports []int, simulatorTests bool) error {
+	if !writer && (envFile != "" || len(ports) > 0) {
+		return errTestDatabaseOutsideWriters
+	}
+	if simulatorTests && (!writer || runtime.orDefault() != RuntimeCodex) {
+		return errSimulatorTestsOutsideCodexWriters
+	}
+	return nil
+}
+
 // committedSimulatorTests reads the list of a worker started with the
 // option from its base commit. A worktree rebuilt after a crash has no
 // recorded base commit and gets an empty list, as for trusted commands; a

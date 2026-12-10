@@ -147,17 +147,18 @@ func (s *Session) simulatorTest(ctx context.Context, scope sandbox.Scope, run si
 		return fmt.Sprintf("Better Orchestrator could not run `%s`: %v.", command, err), 1
 	}
 	defer dirs.Remove()
-	dirs.CommonGitDir, dirs.ReadPaths, dirs.StateDirectories = s.host.CommonGitDir, s.host.ReadPaths, s.host.StateDirectories
+	dirs.HostAccess = s.host
 
 	result, err := run.run(ctx, dirs.Command(command, scope.Checkout))
 	return sandbox.SimulatorTestReport(result, err)
 }
 
-// simulatorHostDirs is what a simulator test's host sandbox reads besides
-// the worktree. The worker's test database stays out: a Codex writer's
-// database tests run in the service's check (ticket 03), and the simulator
-// profile has no network (ticket 02).
-func simulatorHostDirs(descriptor worker.Descriptor) sandbox.HostDirs {
-	return sandbox.HostDirs{CommonGitDir: descriptor.CommonGitDir, ReadPaths: descriptor.ReadDirectories,
-		StateDirectories: descriptor.StateDirectories}
+// simulatorHostAccess is what a simulator test's host sandbox may use
+// besides the worktree. The worker's test database stays out: a Codex
+// writer's database tests run in the service's check (ticket 03), and the
+// simulator profile has no network (ticket 02).
+func simulatorHostAccess(descriptor worker.Descriptor) sandbox.HostAccess {
+	access := descriptor.HostAccess()
+	access.EnvFile, access.LocalhostPorts = "", nil
+	return access
 }

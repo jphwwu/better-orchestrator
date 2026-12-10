@@ -172,10 +172,7 @@ func (l *launcher) prepareWriting(config, projects string, descriptor worker.Des
 	if l.hostDirs, l.reports, err = newHostDirectories(hostDirectoriesParent); err != nil {
 		return err
 	}
-	l.hostDirs.CommonGitDir = descriptor.CommonGitDir
-	l.hostDirs.ReadPaths = descriptor.ReadDirectories
-	l.hostDirs.StateDirectories = descriptor.StateDirectories
-	l.hostDirs.EnvFile, l.hostDirs.LocalhostPorts = descriptor.EnvFile, descriptor.LocalhostPorts
+	l.hostDirs.HostAccess = descriptor.HostAccess()
 
 	// The Git broker requires verified worktree metadata.
 	var gitErr error

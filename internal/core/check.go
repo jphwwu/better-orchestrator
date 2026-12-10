@@ -429,10 +429,7 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 		return checkOutcome{}
 	}
 	defer dirs.Remove()
-	dirs.CommonGitDir = descriptor.CommonGitDir
-	dirs.ReadPaths = descriptor.ReadDirectories
-	dirs.StateDirectories = descriptor.StateDirectories
-	dirs.EnvFile, dirs.LocalhostPorts = descriptor.EnvFile, descriptor.LocalhostPorts
+	dirs.HostAccess = descriptor.HostAccess()
 
 	before := readWorktreeState(ctx, w)
 	if s.runCheckCommands(ctx, run, request, check, dirs, w.Worktree.Path, commands, limit) {

@@ -40,7 +40,7 @@ func normalizeLocalhostPorts(ports []int) ([]int, error) {
 	}
 	normalized := []int{}
 	for _, port := range ports {
-		if port < 1 || port > 65535 {
+		if !sandbox.ValidLocalhostPort(port) {
 			return nil, fmt.Errorf("allow_localhost port %d is outside 1 to 65535", port)
 		}
 		if !slices.Contains(normalized, port) {

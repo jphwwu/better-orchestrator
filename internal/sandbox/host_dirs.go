@@ -17,6 +17,12 @@ import (
 type HostDirs struct {
 	Root        string
 	Temp, Cache PrivateDir
+	HostAccess
+}
+
+// HostAccess is what a worker's commands in the host sandbox may use
+// outside the worktree and the private directories.
+type HostAccess struct {
 	// CommonGitDir is the repository's shared Git directory, readable but
 	// not writable in the host sandbox. It may be empty.
 	CommonGitDir string

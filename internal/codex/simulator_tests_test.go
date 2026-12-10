@@ -168,7 +168,7 @@ func TestSimulatorTestToolRunsWithoutTheTestDatabase(t *testing.T) {
 		ran = command
 		return sandbox.CommandRun{}, nil
 	})
-	session.host = simulatorHostDirs(worker.Descriptor{Role: worker.Writing, EnvFile: "/db/test.env", LocalhostPorts: []int{5432}})
+	session.host = simulatorHostAccess(worker.Descriptor{Role: worker.Writing, EnvFile: "/db/test.env", LocalhostPorts: []int{5432}})
 
 	answer(t, simulatorTestCall(t, session, listedTest))
 

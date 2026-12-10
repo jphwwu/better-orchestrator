@@ -406,3 +406,13 @@ func (r *Registry) Lookup(runtime Runtime) (Backend, error) {
 
 	return backend, nil
 }
+
+// HostAccess is what the worker's commands in the host sandbox may use
+// outside the worktree: the shared Git directory, the read and state
+// directories, and a writer's env file and localhost ports.
+func (d Descriptor) HostAccess() sandbox.HostAccess {
+	return sandbox.HostAccess{
+		CommonGitDir: d.CommonGitDir, ReadPaths: d.ReadDirectories, StateDirectories: d.StateDirectories,
+		EnvFile: d.EnvFile, LocalhostPorts: d.LocalhostPorts,
+	}
+}

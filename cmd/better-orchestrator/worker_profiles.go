@@ -12,6 +12,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -90,7 +91,7 @@ func databaseFlags(flags *flag.FlagSet, usage string, envFile func() *string, po
 			return nil
 		}
 		port, err := strconv.Atoi(value)
-		if err != nil || port < 1 || port > 65535 {
+		if err != nil || !sandbox.ValidLocalhostPort(port) {
 			return fmt.Errorf("--allow-localhost takes a port from 1 to 65535, not %q", value)
 		}
 		*list = append(*list, port)

@@ -173,10 +173,15 @@ func (p *hostPaths) addEnvFile(path string) error {
 	return nil
 }
 
+// ValidLocalhostPort reports whether port is a TCP port, 1 to 65535.
+func ValidLocalhostPort(port int) bool {
+	return port >= 1 && port <= 65535
+}
+
 // checkedPorts refuses a port outside 1 to 65535.
 func checkedPorts(ports []int) ([]int, error) {
 	for _, port := range ports {
-		if port < 1 || port > 65535 {
+		if !ValidLocalhostPort(port) {
 			return nil, fmt.Errorf("localhost port %d is outside 1 to 65535", port)
 		}
 	}
