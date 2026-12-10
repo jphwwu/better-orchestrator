@@ -68,7 +68,7 @@ func startRestartFixture(t *testing.T, role string) *restartFixture {
 	return startRestartFixtureWith(t, role, restartBackend{runs: make(chan restartRun, 4)})
 }
 
-func startRestartFixtureWith(t *testing.T, role string, backend restartBackend) *restartFixture {
+func startRestartFixtureWith(t *testing.T, role string, backend restartBackend, options ...func(*StartInput)) *restartFixture {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	ctx, cancel := context.WithCancel(t.Context())
@@ -87,8 +87,12 @@ func startRestartFixtureWith(t *testing.T, role string, backend restartBackend) 
 	gitFixture(t, repository, "config", "user.name", "Fixture")
 	gitFixture(t, repository, "config", "user.email", "fixture@example.invalid")
 	f := &restartFixture{service: service, runs: backend.runs}
-	f.receipt, err = service.Start(StartInput{Repository: repository, Runtime: RuntimeOpenCode, Model: "provider/old", Role: role,
-		Task: "Build the feature.", WorkerOwner: WorkerOwner{OwnerID: restartOwner}})
+	input := StartInput{Repository: repository, Runtime: RuntimeOpenCode, Model: "provider/old", Role: role,
+		Task: "Build the feature.", WorkerOwner: WorkerOwner{OwnerID: restartOwner}}
+	for _, option := range options {
+		option(&input)
+	}
+	f.receipt, err = service.Start(input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +172,24 @@ func TestRestartHandsTheWorktreeWithItsPartialWorkToANewWorker(t *testing.T) {
 	again, err := f.restart("provider/other")
 	if !errors.Is(err, ErrRestartRefused) || !strings.Contains(err.Error(), "already restarted as "+result.WorkerID) {
 		t.Fatalf("second restart = %+v, %v", again, err)
+	}
+}
+
+// The new worker keeps the restarted writer's env file and ports.
+func TestRestartCopiesTheEnvFileAndPorts(t *testing.T) {
+	envFile := databaseEnvFile(t)
+	f := startRestartFixtureWith(t, writing, restartBackend{runs: make(chan restartRun, 4)}, func(input *StartInput) {
+		input.EnvFile, input.AllowLocalhost = &envFile, []int{5432}
+	})
+
+	result, err := f.restart("provider/new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.nextRun(t)
+	fresh, err := f.service.Status(result.RequestID)
+	if err != nil || fresh.EnvFile != envFile || len(fresh.AllowLocalhost) != 1 || fresh.AllowLocalhost[0] != 5432 {
+		t.Fatalf("new worker = env file %q, ports %v, %v", fresh.EnvFile, fresh.AllowLocalhost, err)
 	}
 }
 

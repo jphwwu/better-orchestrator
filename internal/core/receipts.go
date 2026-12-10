@@ -30,6 +30,10 @@ type submission struct {
 	ReadPaths []string     `json:"read_paths,omitempty"`
 	// CheckCommands are the start's check commands, when it set any.
 	CheckCommands []string `json:"check_commands,omitempty"`
+	// EnvFile and AllowLocalhost are the start's, as given: the path, never
+	// the file's values.
+	EnvFile        *string `json:"env_file,omitempty"`
+	AllowLocalhost []int   `json:"allow_localhost,omitempty"`
 	// StallAfterSeconds is the start's stall limit, when it set one.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
 	WorkerIdentity

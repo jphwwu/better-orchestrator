@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
 // workerDetailLines are the numbers behind the conversation header, and the
@@ -95,6 +96,12 @@ func (m model) workerDetailLines(width int) []string {
 
 	for _, command := range worker.CheckCommands {
 		lines = append(lines, statusLines("Check "+oneLine(command), width, s.muted)...)
+	}
+	if worker.EnvFile != "" {
+		lines = append(lines, statusLines("Env file "+oneLine(worker.EnvFile), width, s.muted)...)
+	}
+	if len(worker.AllowLocalhost) > 0 {
+		lines = append(lines, statusLines(sandbox.NetworkDescription(worker.AllowLocalhost), width, s.muted)...)
 	}
 
 	if elapsed, running := m.requestElapsed(worker); running {

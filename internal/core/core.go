@@ -55,7 +55,11 @@ type StartInput struct {
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write, for example specs and tickets in another repository. Each must exist and resolves to a directory without symbolic links at start. Refused: the home directory, its parents and /, dot directories directly under the home directory and everything in them, ~/Library/Keychains, the service state, the workers' runtime directories, directories that contain the repository and directories with a symbolic link leading out of them. Overrides a profile's read paths; an empty list starts without them. Codex workers gain nothing: their sandbox already reads every file"`
 	// CheckCommands are the worker's check (check.go).
 	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands the service runs itself, in order, in the worker's worktree in the host sandbox (no network, writes only the worktree and private directories) after each request of the worker completes and before any review starts, for example mvn -q test-compile. A command that exits non-zero or runs longer than the time limit (10 minutes, BETTER_ORCHESTRATOR_CHECK_TIMEOUT) fails the check: with correction_rounds left the failure goes back to the same writer as a correction and the review starts only after a passing check, otherwise the request ends with the failed check and review_outcome says the review did not run. At most 8 commands. Overrides a profile's check commands; an empty list starts without them. The result is the request's check"`
-	SubmissionID  string   `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
+	// EnvFile and AllowLocalhost give a writer's service-run commands a test
+	// database (env_file.go).
+	EnvFile        *string `json:"env_file,omitempty" jsonschema:"Writing workers only: absolute path of an env file (KEY=VALUE per line, # comments, no export, quotes or expansion, at most 64 KiB) whose variables the service sets for the commands it runs itself: the check and, for Claude Code and OpenCode, the host sandbox runs; it reads the file at each command and records only the path. Values of 8 or more characters are masked in their output. Refused: the home directory, anything below a dot entry of it, the secret stores, the service state, the worktrees, files not owned by you or writable by group or other, and keys such as PATH, DYLD_*, GIT_*, *_OPTIONS, *_OPTS, MAVEN_ARGS and those the host sandbox sets. Commands in a runtime's own sandbox and Codex's own commands get none; Codex workers can read the file. Overrides a profile's env file; an empty string starts without it"`
+	AllowLocalhost []int   `json:"allow_localhost,omitzero" jsonschema:"Writing workers only: TCP ports on localhost (1 to 65535) the commands the service runs itself may connect to, for example 5432 for a test database: the check and, for Claude Code and OpenCode, the host sandbox runs. The network stays closed otherwise; Seatbelt's localhost also covers the Mac's own interface addresses on these ports. Overrides a profile's ports; an empty list starts without them"`
+	SubmissionID   string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 	// StallAfterSeconds is the worker's stall limit (stall.go).
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
 
@@ -237,6 +241,8 @@ type RequestWorkerStatus struct {
 	DiffBase        *DiffBase    `json:"diff_base,omitempty"`
 	ReadPaths       []string     `json:"read_paths,omitempty"`
 	CheckCommands   []string     `json:"check_commands,omitempty"`
+	EnvFile         string       `json:"env_file,omitempty"`
+	AllowLocalhost  []int        `json:"allow_localhost,omitempty"`
 	WorkerClosed    bool         `json:"worker_closed,omitempty"`
 	Usage           *WorkerUsage `json:"usage,omitempty"`
 	// CanRetry reports that the request failed and can run again: the worker
@@ -308,6 +314,11 @@ type Worker struct {
 	// CheckCommands are the commands the service runs after each request of
 	// the worker completes (check_commands).
 	CheckCommands []string `json:"check_commands,omitempty"`
+	// EnvFile is a writer's resolved env file and AllowLocalhost its
+	// localhost ports, for the commands the service runs itself; the record
+	// holds the path, never the values.
+	EnvFile        string `json:"env_file,omitempty"`
+	AllowLocalhost []int  `json:"allow_localhost,omitempty"`
 	// WorktreeHandedTo names the worker a restart handed this worker's
 	// worktree and branch to; the worktree is no longer this worker's.
 	WorktreeHandedTo string `json:"worktree_handed_to,omitempty"`
@@ -646,7 +657,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
 		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, ReadPaths: input.ReadPaths,
 		Reviewer: input.Reviewer, NoReview: input.NoReview, NoQuestions: input.NoQuestions, StallAfterSeconds: input.StallAfterSeconds,
-		CheckCommands:  input.CheckCommands,
+		CheckCommands: input.CheckCommands, EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
 	// An empty commit option and auto are the same start, so a retry that
 	// only differs there replays instead of being rejected.
@@ -696,6 +707,9 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		if err == nil {
 			launch.ReadPaths, err = s.resolveReadPaths(input.ReadPaths, input.Repository)
 		}
+		if err == nil {
+			launch.EnvFile, err = s.resolveEnvFile(input.EnvFile)
+		}
 	}
 	if err != nil {
 		return Receipt{}, err
@@ -736,6 +750,8 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 			DiffBase:       launch.DiffBase,
 			ReadPaths:      launch.ReadPaths,
 			CheckCommands:  slices.Clone(launch.CheckCommands),
+			EnvFile:        launch.EnvFile,
+			AllowLocalhost: slices.Clone(launch.AllowLocalhost),
 
 			StallAfterSeconds: launch.StallAfterSeconds,
 		},
@@ -1235,6 +1251,7 @@ func (w Worker) snapshot() Worker {
 	w.DiffBase = w.DiffBase.clone()
 	w.ReadPaths = slices.Clone(w.ReadPaths)
 	w.CheckCommands = slices.Clone(w.CheckCommands)
+	w.AllowLocalhost = slices.Clone(w.AllowLocalhost)
 	w.AccountQuota = w.accountQuotaSnapshot(time.Now())
 	if w.Runtime == RuntimeOpenCode && w.BillingMode == "" {
 		w.BillingMode = worker.BillingUnknown
@@ -1353,6 +1370,8 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 		DiffBase:        status.DiffBase,
 		ReadPaths:       status.ReadPaths,
 		CheckCommands:   status.CheckCommands,
+		EnvFile:         status.EnvFile,
+		AllowLocalhost:  status.AllowLocalhost,
 		WorkerClosed:    status.Closed,
 		Usage:           status.Usage,
 		CanRetry:        worker.retryable(run.request),

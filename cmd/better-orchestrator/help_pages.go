@@ -162,6 +162,33 @@ request IDs for follow-ups and results.`,
                      --check replaces them, --no-check starts without them.
                      Not allowed for read-only workers.
   --no-check         Start without the profile's check commands.
+  --env-file PATH    Writing workers only. An env file for a test database:
+                     KEY=VALUE per line, # comments, no export, no quotes or
+                     expansion, no multi-line value, at most 64 KiB. The
+                     service reads it at each command it runs itself (the
+                     check; for Claude Code and OpenCode also the host
+                     sandbox runs) and sets its variables there; records keep
+                     only the path. Values of 8 or more characters are masked
+                     in the output (best effort; shorter values stay
+                     visible). Refused, naming the rule: the home directory,
+                     anything below a dot entry of it (~/.config, ~/.zshrc),
+                     the secret stores and files linked into them, the
+                     service state and the worktrees, files not owned by you
+                     or writable by group or other, and keys such as PATH,
+                     DYLD_*, LD_*, GIT_*, *_OPTIONS, *_OPTS, MAVEN_ARGS,
+                     CLASSPATH and every variable the host sandbox sets.
+                     Claude Code and OpenCode workers cannot read the file;
+                     Codex workers can. Commands in a runtime's own sandbox
+                     and Codex's own commands get no variables. Defaults to
+                     the profile's; --env-file "" starts without it.
+  --allow-localhost PORT
+                     Writing workers only. TCP port on localhost (1 to 65535)
+                     the same commands may connect to, for example 5432.
+                     Repeat for more. The network stays closed otherwise.
+                     Seatbelt's localhost also covers the Mac's own interface
+                     addresses on these ports; an open port can be a way out
+                     (a local proxy, a Docker API over TCP). Defaults to the
+                     profile's; --allow-localhost "" starts without them.
   --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
                      runtime or codex.
   --model NAME       Exact model name. Use provider/model for OpenCode.
@@ -284,6 +311,13 @@ requests. Use show or start --preview to see the review block.`,
                      one. A start with --check replaces it, --no-check starts
                      without it. Not allowed with the read-only role.
   --no-check         Clear the saved check commands.
+  --env-file PATH    Env file of the profile's writing workers (see start
+                     --env-file); an empty string clears it. The path rules
+                     apply when a worker starts.
+  --allow-localhost PORT
+                     Localhost port of the profile's writing workers (see
+                     start --allow-localhost). Repeat for more; the list
+                     replaces the saved one, an empty string clears it.
   --no-questions     Set the default for new workers using this profile.
                      Use --no-questions=false to clear it.
   --stall-after DURATION

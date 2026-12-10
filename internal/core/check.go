@@ -432,6 +432,7 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 	dirs.CommonGitDir = descriptor.CommonGitDir
 	dirs.ReadPaths = descriptor.ReadDirectories
 	dirs.StateDirectories = descriptor.StateDirectories
+	dirs.EnvFile, dirs.LocalhostPorts = descriptor.EnvFile, descriptor.LocalhostPorts
 
 	before := readWorktreeState(ctx, w)
 	if s.runCheckCommands(ctx, run, request, check, dirs, w.Worktree.Path, commands, limit) {
@@ -726,7 +727,8 @@ func (s *Service) failedCheckLocked(run *workerRun, request *requestRun, root *r
 
 	limit := s.checkLimitLocked()
 	original, _ := s.reviewTaskLocked(run.worker, request.request)
-	task := "Correct the failed check for the original task. The check ran after your last reply, in this worktree, in the host sandbox (no network). " +
+	task := "Correct the failed check for the original task. The check ran after your last reply, in this worktree, in the host sandbox (" +
+		sandbox.NetworkDescription(run.worker.AllowLocalhost) + "). " +
 		"Fix the cause, run the failed command again, and reply when it passes. " +
 		fmt.Sprintf(correctionCommitNote, "the failed check") +
 		"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\n" +

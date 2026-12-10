@@ -97,6 +97,13 @@ func startWithCheck(t *testing.T, checks []string, reviewer ReviewerOptions, scr
 // directory elsewhere.
 func startWithCheckIn(t *testing.T, stateDir, repository string, checks []string, reviewer ReviewerOptions, script *checkScript, prepare ...func(*Service)) *checkFixture {
 	t.Helper()
+	return startCheckFixture(t, stateDir, StartInput{Repository: repository, CheckCommands: checks, Reviewer: reviewer}, script, prepare...)
+}
+
+// startCheckFixture starts a writer with input, which names the repository
+// and the check; the task and owner are the fixture's.
+func startCheckFixture(t *testing.T, stateDir string, input StartInput, script *checkScript, prepare ...func(*Service)) *checkFixture {
+	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
 	s, err := NewService(ctx, stateDir, "", "")
 	if err != nil {
@@ -114,8 +121,9 @@ func startWithCheckIn(t *testing.T, stateDir, repository string, checks []string
 	f := &checkFixture{T: t, Service: s, writer: reviewRuntime(), reviewer: reviewRuntime(), script: script, stop: stop, stateDir: stateDir}
 	s.backends.Register(worker.Codex, f.writer)
 	s.backends.Register(worker.OpenCode, f.reviewer)
-	f.receipt, err = s.Start(StartInput{Repository: repository, Role: writing, Task: "Implement the answer",
-		CheckCommands: checks, Reviewer: reviewer, WorkerOwner: WorkerOwner{OwnerID: "owner", OwnerLabel: "Check project"}})
+	input.Role, input.Task = writing, "Implement the answer"
+	input.WorkerOwner = WorkerOwner{OwnerID: "owner", OwnerLabel: "Check project"}
+	f.receipt, err = s.Start(input)
 	if err != nil {
 		t.Fatal(err)
 	}

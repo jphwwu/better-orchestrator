@@ -46,6 +46,10 @@ type WorkerProfile struct {
 	ReadPaths []string `json:"read_paths,omitempty"`
 	// CheckCommands are the check of the profile's writing workers.
 	CheckCommands []string `json:"check_commands,omitempty"`
+	// EnvFile and AllowLocalhost are the env file and localhost ports of
+	// the profile's writing workers; the env file is checked at start.
+	EnvFile        string `json:"env_file,omitempty"`
+	AllowLocalhost []int  `json:"allow_localhost,omitempty"`
 	// StallAfterSeconds is the stall limit of the profile's workers; a
 	// profile without it saves no field.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
@@ -70,6 +74,11 @@ type WorkerProfileInput struct {
 
 	// CheckCommands replaces the saved list when set; an empty list clears it.
 	CheckCommands *[]string `json:"check_commands,omitempty" jsonschema:"Shell commands the service runs in the host sandbox after each request of a writing worker completes and before any review; replaces the saved list, an empty list clears it. A start with check_commands replaces the profile's list. At most 8 commands"`
+
+	// EnvFile and AllowLocalhost replace the saved value when set; an empty
+	// value clears it.
+	EnvFile        *string `json:"env_file,omitempty" jsonschema:"Absolute path of an env file for the commands the service runs itself for a writing worker (check, host sandbox runs); replaces the saved path, an empty string clears it. Checked when a worker starts"`
+	AllowLocalhost *[]int  `json:"allow_localhost,omitempty" jsonschema:"TCP ports on localhost (1 to 65535) the commands the service runs itself for a writing worker may connect to; replaces the saved list, an empty list clears it"`
 
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Stall limit of the profile's workers in seconds: how long the runtime may stay silent before the request is shown as stalled; 0 turns stalls off, -1 removes the setting"`
 
@@ -357,6 +366,16 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 			profile.CheckCommands = nil
 		}
 	}
+	if input.EnvFile != nil {
+		profile.EnvFile = *input.EnvFile
+	}
+	if input.AllowLocalhost != nil {
+		ports, err := normalizeLocalhostPorts(*input.AllowLocalhost)
+		if err != nil {
+			return WorkerProfile{}, fmt.Errorf("worker profile %q: %w", profile.Name, err)
+		}
+		profile.AllowLocalhost = ports
+	}
 
 	profile.Reviewer = input.Reviewer.withDefaults(profile.Reviewer)
 	if input.NoReview {
@@ -421,6 +440,15 @@ func (profile WorkerProfile) validate() error {
 	}
 	if profile.Role == readOnly && len(profile.CheckCommands) > 0 {
 		return fmt.Errorf("worker profile %q: check commands apply only to writing workers; remove them or set the role to writing", profile.Name)
+	}
+	if profile.EnvFile != "" && !filepath.IsAbs(profile.EnvFile) {
+		return fmt.Errorf("worker profile %q: env file %q must be an absolute path", profile.Name, profile.EnvFile)
+	}
+	if _, err := normalizeLocalhostPorts(profile.AllowLocalhost); err != nil {
+		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
+	}
+	if profile.Role == readOnly && (profile.EnvFile != "" || len(profile.AllowLocalhost) > 0) {
+		return fmt.Errorf("worker profile %q: env_file and allow_localhost apply only to writing workers; remove them or set the role to writing", profile.Name)
 	}
 	if err := profile.Reviewer.validate(writing); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)

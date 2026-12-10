@@ -250,6 +250,14 @@ The separate sandbox in which Better Orchestrator runs a writing OpenCode or Cla
 
 The MCP tool `shell` of the server `better_orchestrator` (the model sees `better_orchestrator_shell`) that Better Orchestrator offers an OpenCode 2.5 worker with a shell. Its call runs the command the way OpenCode's own shell permission requests are routed, in the **Host sandbox** or through the **Git broker**, and returns the result with the real exit code as the call's own result, so the other calls of the step keep running. A command that needs an approval does not run; the result sends the model to OpenCode's own shell. A call of a canceled request, or one that arrived before the running request started, runs nothing. [ADR 0012](docs/adr/0012-opencode-shell-tool.md)
 
+**Env file**
+
+A file of `KEY=VALUE` lines (`--env-file`, MCP env_file, a profile field) whose variables the service sets for the commands it runs itself for a writing **worker**: its **Check**, and for OpenCode and Claude Code its **Host sandbox** runs. The service checks the path at start, keeps only the path and reads the file again at each command; values of 8 or more characters are masked in what those commands print. Commands in a runtime's own sandbox and Codex's own commands get none. Decided on December 10, 2026. [Give a writer a test database](docs/coordinating-agent.md#give-a-writer-a-test-database)
+
+**Localhost port**
+
+A TCP port on localhost (`--allow-localhost`, MCP allow_localhost, a profile field) that the commands the service runs itself for a writing **worker** may connect to, for example 5432 for a test database. The **Host sandbox** otherwise keeps the network closed; Seatbelt's localhost also covers the Mac's own interface addresses on the port. Decided on December 10, 2026. [Give a writer a test database](docs/coordinating-agent.md#give-a-writer-a-test-database)
+
 **Host sandbox denial**
 
 An approval a writing worker with approvals enabled can open after a failed run in the **Host sandbox**. It applies when Seatbelt reported a denial, could not confirm that it reported every denial, or the runner failed. It shows the command, the denied hosts, paths or services and the exit code, and asks whether the runtime may run the command once more in its own sandbox, with the network (Allow once, or Allow for this worker where the command is grantable). Deny gives the worker the first run's result. In code `runtime.HostSandboxDenialKind`, built by `runtime.HostSandboxDenial`. [Routing and results for Claude Code](docs/worktree-commands.md#routing-and-results-for-claude-code)

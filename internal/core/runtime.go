@@ -100,6 +100,7 @@ func (s *Service) describeWorker(w Worker, readDirectories []string) worker.Desc
 	}
 	if w.Role == writing {
 		descriptor.Commit, descriptor.CommitConvention = w.Commit, w.CommitConvention
+		descriptor.EnvFile, descriptor.LocalhostPorts = w.EnvFile, slices.Clone(w.AllowLocalhost)
 	}
 	if w.Worktree != nil {
 		descriptor.BaseCommit = w.Worktree.BaseCommit

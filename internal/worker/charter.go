@@ -30,9 +30,26 @@ You are working in the dedicated Git worktree %q.
 
 %s Never rebase or cherry-pick, never push to a remote, never remove the worktree or runtime files, and never rewrite Git history. Shared Git metadata outside your worktree stays untouched.
 
-You are on the Git branch %q. %s Never create, rename or switch to another branch (no git switch, git checkout -b, or git branch <name>), even when your task or the repository's AGENTS.md asks for a differently named branch: the coordinating agent handles branches.%s
+You are on the Git branch %q. %s Never create, rename or switch to another branch (no git switch, git checkout -b, or git branch <name>), even when your task or the repository's AGENTS.md asks for a differently named branch: the coordinating agent handles branches.%s%s
 
-Finish each reply with a short summary of the changes you made and what remains open.`, checkout, d.mergeRule(), d.Branch, d.commitRule(), d.commitConventionRule())
+Finish each reply with a short summary of the changes you made and what remains open.`, checkout, d.mergeRule(), d.Branch, d.commitRule(), d.commitConventionRule(), d.databaseRule())
+}
+
+// databaseRule tells a writer with an env file or localhost ports where a
+// test database is reachable: only in the commands Better Orchestrator runs
+// itself. A Codex worker's own commands never reach it.
+func (d Descriptor) databaseRule() string {
+	if d.EnvFile == "" && len(d.LocalhostPorts) == 0 {
+		return ""
+	}
+	if d.Runtime == Codex {
+		return "\n\nA test database is set up for this worker, but your own commands have no database: they get neither its variables nor its localhost ports. " +
+			"Better Orchestrator's check runs after your reply with both and runs the database tests. Do not start a database or a container yourself; " +
+			"name the database tests you could not run in your reply."
+	}
+	return "\n\nA test database is set up for this worker. Commands Better Orchestrator runs in its host sandbox, and its check after your reply, get the variables of its env file " +
+		"and TCP to localhost on the database's ports; a command that runs in your runtime's own sandbox after an approval gets neither. " +
+		"You cannot read the env file itself. Do not start a database or a container yourself."
 }
 
 func (d Descriptor) mergeRule() string {

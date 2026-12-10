@@ -32,6 +32,9 @@ type WorkerStartOptions struct {
 
 	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands run in the host sandbox after each request completes and before any review; overrides a profile's check commands, an empty list starts without them"`
 
+	EnvFile        *string `json:"env_file,omitempty" jsonschema:"Writing workers only: absolute path of an env file for the commands the service runs itself; overrides a profile's env file, an empty string starts without it. The preview shows it resolved, or names the path and the rule that refuses it"`
+	AllowLocalhost []int   `json:"allow_localhost,omitzero" jsonschema:"Writing workers only: TCP ports on localhost (1 to 65535) the commands the service runs itself may connect to; overrides a profile's ports, an empty list starts without them"`
+
 	// commitConvention is the profile's, resolved by withProfile; it is not a
 	// start option.
 	commitConvention string
@@ -67,6 +70,10 @@ type WorkerStartPreview struct {
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
 	// CheckCommands are the check commands the worker would start with.
 	CheckCommands []string `json:"check_commands,omitempty"`
+	// EnvFile is the resolved env file and AllowLocalhost the localhost
+	// ports the worker would start with.
+	EnvFile        string `json:"env_file,omitempty"`
+	AllowLocalhost []int  `json:"allow_localhost,omitempty"`
 	codex.ModelSettings
 	// ModelCheck is "at start" for an OpenCode worker with a model or effort:
 	// the preview opens no runtime, so OpenCode checks them when the worker
@@ -113,6 +120,7 @@ func (input StartInput) Options() WorkerStartOptions {
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
 		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
 		ReadPaths: input.ReadPaths, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
+		EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost,
 	}
 }
 
@@ -153,6 +161,9 @@ func (s *Service) previewWorkerStart(options WorkerStartOptions, resolveBase boo
 	if err == nil && resolveBase {
 		preview.ReadPaths, err = s.resolveReadPaths(options.ReadPaths, options.Repository)
 	}
+	if err == nil && resolveBase {
+		preview.EnvFile, err = s.resolveEnvFile(options.EnvFile)
+	}
 	if err != nil && options.Profile != "" {
 		return WorkerStartPreview{}, fmt.Errorf("start with worker profile %q: %w; adjust the start options or edit the profile", options.Profile, err)
 	}
@@ -185,6 +196,13 @@ func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStart
 		options.commitConvention = collapseWhitespace(profile.CommitConvention)
 		if options.CheckCommands == nil {
 			options.CheckCommands = profile.CheckCommands
+		}
+		if options.EnvFile == nil && profile.EnvFile != "" {
+			envFile := profile.EnvFile
+			options.EnvFile = &envFile
+		}
+		if options.AllowLocalhost == nil {
+			options.AllowLocalhost = profile.AllowLocalhost
 		}
 	}
 	if options.ReadPaths == nil {
@@ -256,6 +274,13 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 	if len(checks) > 0 && role != writing {
 		return WorkerStartPreview{}, errors.New("check applies only to writing workers; a read-only worker never runs a check")
 	}
+	ports, err := normalizeLocalhostPorts(options.AllowLocalhost)
+	if err != nil {
+		return WorkerStartPreview{}, err
+	}
+	if (len(ports) > 0 || options.EnvFile != nil && *options.EnvFile != "") && role != writing {
+		return WorkerStartPreview{}, errors.New("env_file and allow_localhost apply only to writing workers; a read-only worker runs no command of the service that could use them")
+	}
 	if options.StallAfterSeconds != nil {
 		if err := ValidateStallSeconds(*options.StallAfterSeconds); err != nil {
 			return WorkerStartPreview{}, err
@@ -275,6 +300,7 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 
 		StallAfterSeconds: options.StallAfterSeconds,
 		CheckCommands:     checks,
+		AllowLocalhost:    ports,
 	}
 	if role == writing {
 		preview.Commit = options.Commit

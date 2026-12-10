@@ -30,6 +30,23 @@ func TestWritingWorkerCharterIdentifiesItsCheckoutAndPreservesBranchRules(t *tes
 	}
 }
 
+// A Codex writer learns that its own commands have no database and that the
+// check runs the database tests; the other runtimes learn where it is
+// reachable. A writer without one hears nothing about it.
+func TestWritingCharterSaysWhereTheTestDatabaseIsReachable(t *testing.T) {
+	codex := Descriptor{Runtime: Codex, Role: Writing, EnvFile: "/work/db.env", LocalhostPorts: []int{5432}}.Charter("/worktree")
+	if !strings.Contains(codex, "your own commands have no database") || !strings.Contains(codex, "check runs after your reply") {
+		t.Errorf("Codex charter:\n%s", codex)
+	}
+	claude := Descriptor{Runtime: ClaudeCode, Role: Writing, LocalhostPorts: []int{5432}}.Charter("/worktree")
+	if !strings.Contains(claude, "host sandbox, and its check after your reply") || !strings.Contains(claude, "runtime's own sandbox after an approval gets neither") {
+		t.Errorf("Claude Code charter:\n%s", claude)
+	}
+	if plain := (Descriptor{Runtime: Codex, Role: Writing}).Charter("/worktree"); strings.Contains(plain, "database") {
+		t.Errorf("a writer without a database hears of one:\n%s", plain)
+	}
+}
+
 func TestWorkerCharterExplainsWhatToReportWhenApprovalsAreDisabled(t *testing.T) {
 	const instruction = "report the blocked step in your reply"
 	for _, worker := range []Descriptor{

@@ -228,6 +228,29 @@ A writing worker can have a check: shell commands that the service itself runs a
 
 Run the commands you give as checks once yourself in an empty worktree first if you are unsure they work offline in the host sandbox: a check that always fails keeps every writer from reaching its review.
 
+## Give a writer a test database
+
+A writer whose tests need a database you run yourself, such as a PostgreSQL in a container on port 5432, gets it through two start options: `--env-file PATH` names a file of `KEY=VALUE` lines with the connection data, and `--allow-localhost PORT` (repeatable) opens TCP to localhost on that port. MCP `start_worker` and `preview_worker_start` take env_file and allow_localhost. Both are for writing workers only; a start with the read-only role is refused, and so is a port outside 1 to 65535. Without them the network stays closed as before.
+
+```sh
+cat > ~/work/shop-test.env <<'EOF'
+# test database of the shop, started with podman
+DB_URL=jdbc:postgresql://localhost:5432/shop_test
+DB_USER=shop
+DB_PASSWORD=local-test-password
+EOF
+chmod 600 ~/work/shop-test.env
+better-orchestrator start --repo . --role writing --task "Implement the order export" \
+  --check "mvn -q verify" --env-file ~/work/shop-test.env --allow-localhost 5432 \
+  --reviewer-runtime codex --correction-rounds 1
+```
+
+- **Who gets it.** Only the commands the service runs itself: the check (every runtime), and for Claude Code and OpenCode the commands it runs in the host sandbox. A command that runs in a runtime's own sandbox, after Allow once or as a command Claude Code runs without asking, gets neither the variables nor the port; Codex's own commands never do, and Codex keeps network_access off. So for a Codex writer the database tests run in the check: a failing database test goes back to the writer as a correction round whose task names the open ports, and the review starts only after the check passed. The review task names the check commands and that they passed on the reviewed revision; reviewers have no database themselves.
+- **The file.** One `KEY=VALUE` per line, `#` comments and blank lines; no `export`, quotes or `$` expansion, no multi-line values, at most 64 KiB. The service reads it again for each command, so an edit applies to the next command, and records only its path. Refused at start, with the rule named: the home directory itself, anything below a dot entry of it (`~/.config/...`, `~/.zshrc`, `~/.ssh/...`), the secret stores and a link into one, the service's state directory and the worktrees, the workers' runtime directories, a file not owned by you or writable by group or other, and keys that change how programs or the sandbox run: `PATH`, `HOME`, `DYLD_*`, `LD_*`, `GIT_*`, `*_OPTIONS` (`JAVA_TOOL_OPTIONS`), `*_OPTS` (`MAVEN_OPTS`), `MAVEN_ARGS`, `CLASSPATH`, `TMPDIR` and every variable the host sandbox sets. A file replaced by a symbolic link after the start is refused at the next command; a file that is missing or unreadable then fails the command with a message that names the path, never the content, and gives the check status error without a correction round.
+- **Masking.** Values of 8 or more characters are replaced by `[masked]` in the output of those commands, also when a value is split across two writes, before the output reaches the model, the records, the steps, the reply or service.log. Shorter values stay visible. Masking is best effort: a command that prints a value encoded or in pieces gets around it.
+- **Profiles and restarts.** `profile save` and `profile edit` take `--env-file` and `--allow-localhost` (an empty value clears them); MCP `save_worker_profile` and `edit_worker_profile` take env_file and allow_localhost. A start's own values replace the profile's, and `--env-file ""` or an empty list starts without them. `preview_worker_start`, `inspect_worker_profile`, `status`, `list` and the TUI's worker detail show the path and the ports. A restart copies both. A repeated start with the same submission ID and the same file and ports returns the first receipt; another file or port is a new submission. A service older than these options refuses them with the hint to update it.
+- **Limits.** An open port is a way out of the sandbox for whatever listens on it: a local proxy, a Docker or Podman API over TCP or a browser's debugging port would give the commands more than a database. Seatbelt's localhost also covers the Mac's own interface addresses on that port. Claude Code and OpenCode workers cannot read the env file in either sandbox; a Codex worker can, because Codex reads every file. Start the database yourself; workers are told not to start one.
+
 ## Review and corrections
 
 Request an independent read-only review on start, submit or an idle finished writing request using `--reviewer-runtime` or `--reviewer` (MCP reviewer). A panel accepts up to three `--reviewer` entries with runtime and optional model, effort and focus; MCP uses reviewer.reviewers. Focus may be general, correctness, tests or security. Each reviewer sees the same captured changes. Incomplete capture or reviewer failure prevents a clean verdict; inspect reviewer request IDs and wait for each. With a complete capture, findings from any reviewer produce a findings verdict. An incomplete capture preserves the reported findings for inspection.

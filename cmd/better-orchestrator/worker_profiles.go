@@ -59,6 +59,45 @@ func checkFlags(flags *flag.FlagSet, usage string, list func() *[]string) {
 	})
 }
 
+const envFileUsage = "writing worker only: env file (KEY=VALUE lines) whose variables the commands the service runs itself get " +
+	"(the check, and Claude Code's and OpenCode's host sandbox runs), read at each command, values of 8 or more characters masked in their output"
+
+const allowLocalhostUsage = "writing worker only: TCP port on localhost (1 to 65535) the commands the service runs itself may connect to, " +
+	"for example 5432 for a test database (repeatable); the network stays closed otherwise"
+
+// databaseFlags adds --env-file and the repeatable --allow-localhost. The
+// env file becomes absolute against the command's working directory; an
+// empty value of either makes it explicit and empty, so it overrides or
+// clears a profile's.
+func databaseFlags(flags *flag.FlagSet, usage string, envFile func() *string, ports func() *[]int) {
+	flags.Func("env-file", envFileUsage+usage, func(value string) error {
+		if value != "" {
+			path, err := filepath.Abs(value)
+			if err != nil {
+				return err
+			}
+			value = path
+		}
+		*envFile() = value
+		return nil
+	})
+	flags.Func("allow-localhost", allowLocalhostUsage+usage, func(value string) error {
+		list := ports()
+		if *list == nil {
+			*list = []int{}
+		}
+		if value == "" {
+			return nil
+		}
+		port, err := strconv.Atoi(value)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("--allow-localhost takes a port from 1 to 65535, not %q", value)
+		}
+		*list = append(*list, port)
+		return nil
+	})
+}
+
 // readPathFlag adds the repeatable --read-path option. Each value becomes
 // absolute against the command's working directory, which the service does
 // not share. An empty value adds nothing but makes the list explicit, so an
@@ -118,6 +157,12 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	})
 	readPathFlag(flags, "; an empty string starts without the profile's read paths", func() *[]string { return &input.ReadPaths })
 	checkFlags(flags, "; --check replaces the profile's checks, --no-check starts without them", func() *[]string { return &input.CheckCommands })
+	databaseFlags(flags, "; overrides the profile's, an empty string starts without it", func() *string {
+		if input.EnvFile == nil {
+			input.EnvFile = new(string)
+		}
+		return input.EnvFile
+	}, func() *[]int { return &input.AllowLocalhost })
 	flags.StringVar(&input.Role, "role", "", "worker role: read-only (default) or writing")
 	flags.BoolVar(&input.AskApprovals, "ask-approvals", false, "let a writing worker ask for approvals")
 	noQuestionsFlag(flags, &input.NoQuestions)
@@ -294,6 +339,17 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 			input.CheckCommands = &[]string{}
 		}
 		return input.CheckCommands
+	})
+	databaseFlags(flags, "; replaces the saved value, an empty string clears it", func() *string {
+		if input.EnvFile == nil {
+			input.EnvFile = new(string)
+		}
+		return input.EnvFile
+	}, func() *[]int {
+		if input.AllowLocalhost == nil {
+			input.AllowLocalhost = &[]int{}
+		}
+		return input.AllowLocalhost
 	})
 	return flags
 }
