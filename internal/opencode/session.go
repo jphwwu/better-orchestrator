@@ -76,14 +76,17 @@ type Session struct {
 	// canSteer is whether OpenCode offered ACP steering in its handshake;
 	// steerAnswers wait for the answers to messages sent into the running
 	// prompt, by request ID.
-	canSteer      bool
-	steerID       atomic.Int64
-	steerMu       sync.Mutex
-	steerAnswers  map[string]chan message
-	resumed       bool
-	resumeNote    string
-	keptSessionID string
-	private       bool
+	canSteer bool
+	steerID  atomic.Int64
+	// injectedUnseen is set when OpenCode took a message sent now and no
+	// session update followed yet (continueForSentNow).
+	injectedUnseen atomic.Bool
+	steerMu        sync.Mutex
+	steerAnswers   map[string]chan message
+	resumed        bool
+	resumeNote     string
+	keptSessionID  string
+	private        bool
 	// readOnlyScope is a read-only worker's scope for the commands it may
 	// run in the dependency caches (sandbox.DependencyCacheCommand), or nil.
 	readOnlyScope    *sandbox.Scope
@@ -575,7 +578,16 @@ func (s *Session) Run(
 		}
 		reports := turn.takeToolReports()
 		if len(reports) == 0 {
-			break
+			if !s.continueForSentNow(result.StopReason) {
+				break
+			}
+			// The message sent now waits in OpenCode's session; this prompt
+			// runs it, and its answer is the request's reply.
+			params["prompt"] = []object{{"type": "text", "text": continueWithSentNow}}
+			turn.text.Reset()
+			turn.id = strconv.Itoa(s.nextID + 1)
+			result.StopReason = ""
+			continue
 		}
 		switch result.StopReason {
 		case "cancelled", "end_turn", "stop_sequence":
@@ -822,6 +834,9 @@ func (s *Session) read(output io.Reader) {
 		}
 		if s.takeSteerAnswer(event) {
 			continue
+		}
+		if event.Method == "session/update" {
+			s.injectedUnseen.Store(false)
 		}
 
 		select {

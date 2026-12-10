@@ -101,6 +101,30 @@ func (s *Session) takeSteerAnswer(event message) bool {
 		return false
 	}
 
+	var result struct {
+		Outcome string `json:"outcome"`
+	}
+	if event.Error == nil && json.Unmarshal(event.Result, &result) == nil && result.Outcome == "injected" {
+		s.injectedUnseen.Store(true)
+	}
 	answer <- event
 	return true
+}
+
+// continueWithSentNow is the prompt that runs a message sent now that
+// OpenCode took after its turn had stopped working.
+const continueWithSentNow = "Continue with the message sent during your turn."
+
+// continueForSentNow reports whether a prompt that ended with stopReason
+// left a message sent now unread. OpenCode checks for a running turn and
+// only then queues the message without resuming the session, so a turn that
+// ends in between keeps it queued: the message was injected, and OpenCode
+// sent no update after that answer before the prompt returned.
+func (s *Session) continueForSentNow(stopReason string) bool {
+	switch stopReason {
+	case "end_turn", "stop_sequence":
+		return s.injectedUnseen.Swap(false)
+	default:
+		return false
+	}
 }
