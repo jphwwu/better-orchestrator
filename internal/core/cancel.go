@@ -187,6 +187,10 @@ func (s *Service) cancelActiveLocked(run *workerRun, source CancelSource) error 
 func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker.Session, reply string, err error) bool {
 	if session.Reusable() && !request.isCanceled() {
 		revision := s.captureFinish(run, request, err)
+		if revision.interrupted {
+			s.leaveInterrupted(run, request)
+			return true
+		}
 		s.mu.Lock()
 		if !request.isCanceled() && session.Reusable() {
 			s.completeLocked(run, request, reply, err, revision)

@@ -40,13 +40,22 @@ type finishEvidence struct {
 	reviewCheckout RequestRevision
 	revision       RequestRevision
 	snapshot       *reviewSnapshot
+	// interrupted: the service stopped during the request's check, so the
+	// request must stay unfinished for recovery.
+	interrupted bool
 }
 
 func (s *Service) captureFinish(run *workerRun, request *requestRun, runError error) finishEvidence {
-	// The check comes first: whatever it writes into the worktree is part of
-	// the revision and the snapshot that follow.
-	s.runChecks(run, request, runError)
+	// The check comes first. A check that left the worktree as it was gives
+	// the revision from before it, so what changed meanwhile still shows.
+	checked := s.runChecks(run, request, runError)
+	if checked.interrupted {
+		return finishEvidence{interrupted: true}
+	}
 	result := finishEvidence{revision: s.finishedRevision(run)}
+	if checked.revision != nil {
+		result.revision = *checked.revision
+	}
 	s.mu.Lock()
 	w, start, options := run.worker, request.request.Revision, request.request.Reviewer
 	correction := request.request.CorrectionRootID != ""

@@ -1347,18 +1347,37 @@ func (s *Service) nextRequest(run *workerRun) (*requestRun, bool) {
 
 func (s *Service) complete(run *workerRun, request *requestRun, reply string, runError error) {
 	revision := s.captureFinish(run, request, runError)
+	if revision.interrupted {
+		s.leaveInterrupted(run, request)
+		return
+	}
 	s.mu.Lock()
-	checked := request.request.Check != nil
+	checked := request.request.Check != nil && request.isCanceled()
 	s.mu.Unlock()
 	if checked {
 		// A cancel during the check ended its commands, so the worktree is
-		// quiet and the request's WIP commit, which the cancel asked for, can
-		// be made now.
+		// quiet and the request's WIP commit, which the cancel asked for, is
+		// made now, before the finished revision is read, as a cancel
+		// without a check does.
 		s.saveCanceledWIP(run, request)
+		revision.revision = s.finishedRevision(run)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.completeLocked(run, request, reply, runError, revision)
+}
+
+// leaveInterrupted keeps a request whose check a service stop cut short in
+// progress, with the check still running, as the stop of its runtime does.
+// Recovery marks both interrupted after the restart.
+func (s *Service) leaveInterrupted(run *workerRun, request *requestRun) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if request.progressTimer != nil {
+		request.progressTimer.Stop()
+	}
+	stopSilenceWatchLocked(run, request)
+	s.persistProgress(run, request)
 }
 
 func (s *Service) completeLocked(run *workerRun, request *requestRun, reply string, runError error, evidence finishEvidence) {

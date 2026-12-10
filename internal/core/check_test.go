@@ -26,6 +26,8 @@ type checkScript struct {
 	calls   []sandbox.HostCommand
 	block   chan struct{}
 	entered chan struct{}
+	// effect runs at the start of a call, as a command that writes files would.
+	effect func(call int, command sandbox.HostCommand)
 }
 
 func (c *checkScript) run(ctx context.Context, command sandbox.HostCommand) (sandbox.CommandRun, error) {
@@ -40,9 +42,12 @@ func (c *checkScript) run(ctx context.Context, command sandbox.HostCommand) (san
 	if index < len(c.errs) {
 		err = c.errs[index]
 	}
-	block, entered := c.block, c.entered
+	block, entered, effect := c.block, c.entered, c.effect
 	c.mu.Unlock()
 
+	if effect != nil {
+		effect(index, command)
+	}
 	if entered != nil {
 		entered <- struct{}{}
 	}
@@ -73,6 +78,8 @@ type checkFixture struct {
 	script           *checkScript
 	receipt          Receipt
 	checkout         string
+	stop             context.CancelFunc
+	stateDir         string
 }
 
 // startWithCheck starts a writer with check commands and the given reviewer
@@ -85,7 +92,7 @@ func startWithCheck(t *testing.T, checks []string, reviewer ReviewerOptions, scr
 // startWithCheckIn keeps the service state in stateDir. The real host sandbox
 // hides the user's temporary directory, so a test that runs it needs a state
 // directory elsewhere.
-func startWithCheckIn(t *testing.T, stateDir, repository string, checks []string, reviewer ReviewerOptions, script *checkScript) *checkFixture {
+func startWithCheckIn(t *testing.T, stateDir, repository string, checks []string, reviewer ReviewerOptions, script *checkScript, prepare ...func(*Service)) *checkFixture {
 	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
 	s, err := NewService(ctx, stateDir, "", "")
@@ -98,7 +105,10 @@ func startWithCheckIn(t *testing.T, stateDir, repository string, checks []string
 		script = &checkScript{}
 	}
 	s.checkRunner = script.run
-	f := &checkFixture{T: t, Service: s, writer: reviewRuntime(), reviewer: reviewRuntime(), script: script}
+	for _, prepare := range prepare {
+		prepare(s)
+	}
+	f := &checkFixture{T: t, Service: s, writer: reviewRuntime(), reviewer: reviewRuntime(), script: script, stop: stop, stateDir: stateDir}
 	s.backends.Register(worker.Codex, f.writer)
 	s.backends.Register(worker.OpenCode, f.reviewer)
 	f.receipt, err = s.Start(StartInput{Repository: repository, Role: writing, Task: "Implement the answer",
@@ -341,6 +351,15 @@ func TestCancelDuringTheCheckEndsItAndTheRequest(t *testing.T) {
 	if status.Status != canceled || status.Check == nil || status.Check.Status != canceled {
 		t.Fatalf("status = %q, check = %+v", status.Status, status.Check)
 	}
+	// The WIP commit comes before the finished revision is read.
+	head, err := gitOutput(t.Context(), f.checkout, "rev-parse", "HEAD")
+	f.mu.Lock()
+	finished := f.requests[f.receipt.RequestID].request.FinishedRevision
+	wip := f.requests[f.receipt.RequestID].request.WIPCommit
+	f.mu.Unlock()
+	if err != nil || wip == "" || finished.Head != strings.TrimSpace(head) {
+		t.Fatalf("finished revision head %q, HEAD %q, WIP commit %q, %v", finished.Head, head, wip, err)
+	}
 	f.noTurn(f.reviewer)
 }
 
@@ -432,28 +451,28 @@ func TestNoCheckRunsWhileACorrectionHoldIsPendingOrAfterAHandOver(t *testing.T) 
 	}
 	request := f.requests[f.receipt.RequestID]
 	request.request.Check = nil
-	if f.checkDueLocked(run, request, nil) != true {
+	if f.checkDecisionLocked(run, request, nil).run != true {
 		t.Fatal("the check should be due for a plain finished request")
 	}
 
 	loop := request.request.Correction
 	loop.StartsAt = time.Now().Add(time.Minute)
-	if f.checkDueLocked(run, request, nil) {
-		t.Fatal("a check is due while a correction hold is pending")
+	if decision := f.checkDecisionLocked(run, request, nil); decision.run || decision.skipped == "" {
+		t.Fatalf("decision during a correction hold = %+v, want a skipped check with a reason", decision)
 	}
 	loop.StartsAt = time.Time{}
 
 	request.restart = &requestRestart{pending: true}
-	if f.checkDueLocked(run, request, nil) {
+	if decision := f.checkDecisionLocked(run, request, nil); decision.run {
 		t.Fatal("a check is due for a request a restart is handing over")
 	}
 	request.restart = nil
 	run.worker.WorktreeHandedTo = "worker_new"
-	if f.checkDueLocked(run, request, nil) {
+	if decision := f.checkDecisionLocked(run, request, nil); decision.run {
 		t.Fatal("a check is due after the worktree was handed to another worker")
 	}
 	run.worker.WorktreeHandedTo = ""
-	if f.checkDueLocked(run, request, errors.New("runtime failed")) {
+	if f.checkDecisionLocked(run, request, errors.New("runtime failed")).run {
 		t.Fatal("a check is due for a failed request")
 	}
 }

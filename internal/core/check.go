@@ -2,8 +2,12 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -40,10 +44,20 @@ const (
 	// checkError means the service could not run a command, for a reason
 	// the writer cannot fix.
 	checkError = "error"
+	// checkSkipped means the service did not run the check, because the
+	// worktree must stay untouched meanwhile; the request is not reviewed.
+	checkSkipped = "skipped"
 
 	// Stop reasons of a correction loop whose latest check did not pass.
-	correctionCheckFailed = "check failed"
-	correctionCheckError  = "check could not run"
+	correctionCheckFailed  = "check failed"
+	correctionCheckError   = "check could not run"
+	correctionCheckSkipped = "check skipped"
+	// correctionCheckWorktree stops a loop whose writer, after a failed
+	// check, found the worktree changed by something else than itself.
+	correctionCheckWorktree = "worktree changed after the failed check"
+
+	// maxChangedPaths limits the paths a check names as changed.
+	maxChangedPaths = 20
 
 	// checkDirectoriesParent holds the host sandbox directories of a check,
 	// where the writer's own host sandbox directories are.
@@ -53,11 +67,17 @@ const (
 // CheckRun is the outcome of a request's check: each command that ran, in
 // order. A check stops at its first command that does not pass.
 type CheckRun struct {
-	// Status is running, passed, failed, error, canceled or interrupted.
+	// Status is running, passed, failed, error, skipped, canceled or
+	// interrupted.
 	Status   string               `json:"status"`
 	Commands []CheckCommandResult `json:"commands,omitempty"`
-	// Error says why the service could not run the check (status error).
+	// Error says why the service could not run the check (status error) or
+	// did not run it (status skipped).
 	Error string `json:"error,omitempty"`
+	// ChangedPaths are the worktree paths the commands changed: a check
+	// must not rewrite files, and its build output must be ignored by Git.
+	// A directory of new files appears as the directory. The check failed.
+	ChangedPaths []string `json:"changed_paths,omitempty"`
 }
 
 // CheckCommandResult is one command of a check.
@@ -80,6 +100,7 @@ func (c *CheckRun) snapshot() *CheckRun {
 	}
 	copy := *c
 	copy.Commands = slices.Clone(c.Commands)
+	copy.ChangedPaths = slices.Clone(c.ChangedPaths)
 	for i := range copy.Commands {
 		copy.Commands[i].Denials = slices.Clone(copy.Commands[i].Denials)
 	}
@@ -121,7 +142,33 @@ func (c *CheckRun) withShortOutput(limit int) *CheckRun {
 
 // blocksReview reports that the check did not pass, so no review starts.
 func (c *CheckRun) blocksReview() bool {
-	return c != nil && (c.Status == checkFailed || c.Status == checkError)
+	return c != nil && (c.Status == checkFailed || c.Status == checkError || c.Status == checkSkipped)
+}
+
+// stopReason is the stop reason of a correction loop whose request has this
+// check.
+func (c *CheckRun) stopReason() string {
+	switch c.Status {
+	case checkError:
+		return correctionCheckError
+	case checkSkipped:
+		return correctionCheckSkipped
+	}
+	return correctionCheckFailed
+}
+
+func isCheckStopReason(reason string) bool {
+	switch reason {
+	case correctionCheckFailed, correctionCheckError, correctionCheckSkipped, correctionCheckWorktree:
+		return true
+	}
+	return false
+}
+
+// changedText names the paths the check changed.
+func (c *CheckRun) changedText() string {
+	return "the check changed the worktree: " + strings.Join(c.ChangedPaths, ", ") +
+		"; build output must be ignored by Git, and a check must not rewrite files"
 }
 
 // failure is the command that did not pass, or nil.
@@ -154,12 +201,17 @@ func (c *CheckRun) Describe() string {
 		return ""
 	case c.Status == checkError:
 		return "Check could not run: " + c.Error
+	case c.Status == checkSkipped:
+		return "Check skipped: " + c.Error
 	case c.Status == checkFailed:
 		if failure := c.failure(); failure != nil {
 			if failure.TimedOut {
 				return fmt.Sprintf("Check failed: %s, timed out (exit %d)", failure.Command, failure.ExitCode)
 			}
 			return fmt.Sprintf("Check failed: %s, exit %d", failure.Command, failure.ExitCode)
+		}
+		if len(c.ChangedPaths) > 0 {
+			return "Check failed: " + c.changedText()
 		}
 	}
 	return fmt.Sprintf("Check %s", c.Status)
@@ -182,6 +234,9 @@ func (c *CheckRun) ReplyNotice() string {
 func (c *CheckRun) correctionText(limit time.Duration) string {
 	failure := c.failure()
 	if failure == nil {
+		if len(c.ChangedPaths) > 0 {
+			return "The check failed: " + c.changedText() + ". If you edited the worktree while the check ran, those edits are among the paths."
+		}
 		return "The check failed."
 	}
 	text := "The check failed: " + failure.summary(limit) + "."
@@ -190,6 +245,9 @@ func (c *CheckRun) correctionText(limit time.Duration) string {
 	}
 	if len(failure.Denials) > 0 {
 		text += "\n\nThe host sandbox refused: " + strings.Join(failure.Denials, "; ") + "."
+	}
+	if len(c.ChangedPaths) > 0 {
+		text += "\n\nAlso, " + c.changedText() + "."
 	}
 	return text
 }
@@ -229,29 +287,40 @@ func normalizeCheckCommands(commands []string) ([]string, error) {
 	return result, nil
 }
 
-// checkDueLocked reports whether the request's check runs now. A check runs
-// only for a completed turn of a writing worker that still owns its worktree:
-// never for a canceled or failed request, a restarted one (its worktree goes
-// to the new worker), a worker being closed or removed, or while a
-// correction hold is pending.
-func (s *Service) checkDueLocked(run *workerRun, request *requestRun, runError error) bool {
+// checkDecision says what happens to a request's check.
+type checkDecision struct {
+	run bool
+	// skipped is the reason a check that is due is not run; the request is
+	// not reviewed then.
+	skipped string
+	// interrupted says the service is stopping: the request stays unfinished.
+	interrupted bool
+}
+
+// checkDecisionLocked decides whether the request's check runs now. A check
+// runs only for a completed turn of a writing worker that still owns its
+// worktree: never for a canceled or failed request, or a restarted one (its
+// worktree goes to the new worker), or a worker being closed or removed. It
+// is skipped, with a reason, while a correction hold is pending, because the
+// worktree must stay untouched then. When the service is stopping, the
+// request stays unfinished and recovery marks it interrupted.
+func (s *Service) checkDecisionLocked(run *workerRun, request *requestRun, runError error) checkDecision {
 	w := run.worker
 	switch {
 	case len(w.CheckCommands) == 0 || w.Role != writing || w.ReviewOf != "":
-		return false
 	case request.request.Check != nil:
 		// It ran already: a second capture of the same request.
-		return false
-	case runError != nil || request.isCanceled() || s.context.Err() != nil:
-		return false
+	case runError != nil || request.isCanceled():
 	case w.Worktree == nil || w.WorktreeRemoved || w.Closed || w.WorktreeHandedTo != "" || s.removing[w.Worktree.Path]:
-		return false
 	case request.restart != nil || run.restarting != nil:
-		return false
+	case s.context.Err() != nil:
+		return checkDecision{interrupted: true}
 	case s.correctionHoldPendingLocked(run):
-		return false
+		return checkDecision{skipped: "a correction of this worker waits for dismissals and the worktree stays untouched until it starts, so the request was not reviewed on unchecked code"}
+	default:
+		return checkDecision{run: true}
 	}
-	return true
+	return checkDecision{}
 }
 
 // correctionHoldPendingLocked reports that a correction of one of the
@@ -268,25 +337,43 @@ func (s *Service) correctionHoldPendingLocked(run *workerRun) bool {
 	return false
 }
 
+// checkOutcome is what runChecks leaves for the capture of the request's
+// finished state.
+type checkOutcome struct {
+	// interrupted: the service stopped; the request must not finish.
+	interrupted bool
+	// revision, when set, is the finished revision of the request: the one
+	// taken before the check, or after it when the check changed the
+	// worktree.
+	revision *RequestRevision
+}
+
 // runChecks runs the worker's check after a request's turn, before the
-// request's final revision is captured, so the review and the revision match
-// the worktree the check left. It records the outcome on the request and
-// holds the request open meanwhile. It runs commands in the host sandbox like
-// the writer's own, one after the other, and stops at the first that does not
-// pass. A check never commits and changes the worktree only as its commands
-// do: build output belongs in ignored files.
-func (s *Service) runChecks(run *workerRun, request *requestRun, runError error) {
+// request's final revision is captured. It records the outcome on the request
+// and holds the request open meanwhile. It runs commands in the host sandbox
+// like the writer's own, one after the other, and stops at the first that
+// does not pass. A check never commits and must not change the worktree: the
+// revision, and the files Git sees, are read before and after, and a check
+// that changed them fails and names the paths. Build output belongs in files
+// Git ignores.
+func (s *Service) runChecks(run *workerRun, request *requestRun, runError error) checkOutcome {
 	s.mu.Lock()
-	if !s.checkDueLocked(run, request, runError) {
+	decision := s.checkDecisionLocked(run, request, runError)
+	switch {
+	case decision.skipped != "":
+		request.request.Check = &CheckRun{Status: checkSkipped, Error: decision.skipped}
+	case decision.run:
+		request.request.Check = &CheckRun{Status: checkRunning}
+		stopSilenceWatchLocked(run, request)
+	}
+	if !decision.run {
 		s.mu.Unlock()
-		return
+		return checkOutcome{interrupted: decision.interrupted}
 	}
 	w := run.worker
 	commands := slices.Clone(w.CheckCommands)
 	limit := cmpDuration(s.checkTimeout, DefaultCheckTimeout)
-	check := &CheckRun{Status: checkRunning}
-	request.request.Check = check
-	stopSilenceWatchLocked(run, request)
+	check := request.request.Check
 	s.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(s.context)
@@ -298,13 +385,15 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 	dirs, err := sandbox.NewHostDirs(checkDirectoriesParent, sandbox.RuntimeDirectoryPrefix+"check-")
 	if err != nil {
 		s.finishCheck(check, checkError, err.Error())
-		return
+		return checkOutcome{}
 	}
 	defer dirs.Remove()
 	dirs.CommonGitDir = descriptor.CommonGitDir
 	dirs.ReadPaths = descriptor.ReadDirectories
 	dirs.StateDirectories = descriptor.StateDirectories
 
+	before := readWorktreeState(ctx, w)
+	interrupted := false
 	for i, command := range commands {
 		s.mu.Lock()
 		run.worker.LatestActivity = OneLineActivity(fmt.Sprintf("Running check %d of %d: %s", i+1, len(commands), command), MaxListedActivity)
@@ -318,8 +407,12 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 
 		s.mu.Lock()
 		switch {
-		case ctx.Err() != nil:
+		case request.isCanceled():
 			check.Status = canceled
+		case s.context.Err() != nil:
+			// The check stays running: the service is stopping, and
+			// recovery marks it interrupted with its request.
+			interrupted = true
 		case err != nil:
 			check.Status, check.Error = checkError, fmt.Sprintf("%s: %v", command, err)
 		default:
@@ -328,20 +421,161 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 				check.Status = checkFailed
 			}
 		}
-		done := check.Status != checkRunning
+		done := interrupted || check.Status != checkRunning
 		s.mu.Unlock()
 		if done {
-			return
+			break
 		}
 	}
+	if interrupted {
+		return checkOutcome{interrupted: true}
+	}
 
-	s.finishCheck(check, checkPassed, "")
+	s.mu.Lock()
+	status := check.Status
+	s.mu.Unlock()
+	if status != checkRunning && status != checkFailed {
+		return checkOutcome{}
+	}
+
+	// Compare the worktree with its state before the check.
+	revision := before.revision
+	after := readWorktreeState(ctx, w)
+	var changed []string
+	if before.comparable() && after.comparable() && !before.revision.sameCapture(after.revision) {
+		changed = before.changedPaths(after)
+		revision = after.revision
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(changed) > 0 {
+		check.ChangedPaths, check.Status = changed, checkFailed
+	} else if check.Status == checkRunning {
+		check.Status = checkPassed
+	}
+	if !before.comparable() {
+		return checkOutcome{}
+	}
+	return checkOutcome{revision: &revision}
 }
 
 func (s *Service) finishCheck(check *CheckRun, status, reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	check.Status, check.Error = status, reason
+}
+
+// worktreeState is a worktree's revision and, for each path Git reports, a
+// digest of its entry and contents.
+type worktreeState struct {
+	revision RequestRevision
+	entries  map[string]string
+}
+
+func (w worktreeState) comparable() bool { return w.revision.canMatch() && w.entries != nil }
+
+// readWorktreeState reads the state of the worker's worktree; the result is
+// not comparable when it cannot be read.
+func readWorktreeState(ctx context.Context, w Worker) worktreeState {
+	if w.Worktree == nil {
+		return worktreeState{}
+	}
+	state := worktreeState{revision: worktreeRevision(ctx, w.Worktree, w.ID)}
+	if !state.revision.canMatch() {
+		return state
+	}
+	entries, err := worktreeEntries(ctx, w.Worktree.Path)
+	if err != nil {
+		return worktreeState{}
+	}
+	state.entries = entries
+	return state
+}
+
+// worktreeEntries maps each path Git lists as changed or untracked (not
+// ignored) to a digest of its status record and file contents.
+func worktreeEntries(ctx context.Context, checkout string) (map[string]string, error) {
+	env, err := reviewGitEnvironment(ctx, checkout)
+	if err != nil {
+		return nil, err
+	}
+	env = append(env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(checkout))
+	status, err := reviewGit(ctx, checkout, env, "status", "--porcelain=v2", "-z", "--no-renames",
+		"--ignore-submodules=dirty", "--untracked-files=all")
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(checkout)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	entries := map[string]string{}
+	for _, record := range splitGitRecords(status, "\x00") {
+		if strings.HasPrefix(record, "# ") {
+			continue
+		}
+		path := record
+		if rest, ok := strings.CutPrefix(record, "? "); ok {
+			path = rest
+		} else {
+			fieldCount := 9
+			if strings.HasPrefix(record, "u ") {
+				fieldCount = 11
+			}
+			fields := strings.SplitN(record, " ", fieldCount)
+			if len(fields) != fieldCount {
+				return nil, errors.New("unexpected Git status entry")
+			}
+			path = fields[fieldCount-1]
+		}
+		digest := sha256.New()
+		if err := hashRevisionEntry(ctx, root, digest, record); err != nil {
+			return nil, err
+		}
+		entries[path] = hex.EncodeToString(digest.Sum(nil))
+	}
+	return entries, nil
+}
+
+// changedPaths names what differs between two states, new untracked files
+// collapsed to their top directory, at most maxChangedPaths of them. When the
+// entries are equal, the revision still differs: HEAD or the index changed.
+func (w worktreeState) changedPaths(after worktreeState) []string {
+	seen := map[string]bool{}
+	var paths []string
+	add := func(path string, isNew bool) {
+		if first, _, nested := strings.Cut(path, "/"); isNew && nested {
+			path = first + "/"
+		}
+		if !seen[path] {
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	for path, digest := range after.entries {
+		if previous, ok := w.entries[path]; !ok {
+			add(path, true)
+		} else if previous != digest {
+			add(path, false)
+		}
+	}
+	for path := range w.entries {
+		if _, ok := after.entries[path]; !ok {
+			add(path, false)
+		}
+	}
+	slices.Sort(paths)
+	if len(paths) == 0 {
+		return []string{"HEAD or the index"}
+	}
+	if len(paths) > maxChangedPaths {
+		more := len(paths) - maxChangedPaths
+		paths = append(paths[:maxChangedPaths], fmt.Sprintf("and %d more", more))
+	}
+	return paths
 }
 
 func cmpDuration(value, fallback time.Duration) time.Duration {
@@ -411,8 +645,11 @@ func (s *Service) failedCheckLocked(run *workerRun, request *requestRun, root *r
 	switch {
 	case s.context.Err() != nil:
 		reason = interrupted
-	case check.Status == checkError:
-		reason = correctionCheckError
+	case check.Status == checkError || check.Status == checkSkipped:
+		reason = check.stopReason()
+	case request.request.Revision.sameCapture(request.request.FinishedRevision):
+		// The writer changed nothing, so the same check would fail again.
+		reason = "unchanged code"
 	case run.worker.Closed || run.worker.WorktreeRemoved || run.worker.Worktree == nil || s.removing[run.worker.Worktree.Path]:
 		reason = "writer unavailable"
 	case run.worker.OwnerID != root.correctionOwner:

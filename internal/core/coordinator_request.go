@@ -159,7 +159,7 @@ func (r Request) reviewOutcome() string {
 			return ""
 		case loop.StopReason == "incomplete review" && r.Review.incompleteWithFindings():
 			return r.Review.incompleteWithFindingsOutcome()
-		case loop.StopReason == correctionCheckFailed || loop.StopReason == correctionCheckError:
+		case isCheckStopReason(loop.StopReason):
 			reviewed := slices.ContainsFunc(loop.Rounds, func(round CorrectionRound) bool { return round.ReviewerRequestID != "" })
 			return checkStopOutcome(loop.StopReason, reviewed)
 		case loop.StopReason != reviewClean && loop.StopReason != correctionNoConfirmedFindings:
@@ -175,11 +175,7 @@ func (r Request) reviewOutcome() string {
 
 	if r.Review == nil {
 		if r.Reviewer.requested() && r.Check.blocksReview() {
-			reason := correctionCheckFailed
-			if r.Check.Status == checkError {
-				reason = correctionCheckError
-			}
-			return checkStopOutcome(reason, false)
+			return checkStopOutcome(r.Check.stopReason(), false)
 		}
 		return "no review"
 	}
