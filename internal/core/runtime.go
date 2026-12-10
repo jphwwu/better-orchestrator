@@ -277,6 +277,7 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 		Verify:        change.verify,
 		Approvals:     s.approvalObserver(run, request),
 		Questions:     s.questionObserver(run, request),
+		Steering:      request.steering,
 		ObservePrompt: func() { s.watchModelSilence(run, request) },
 		ObserveEvent:  func() { s.noteModelEvent(run, request) },
 		ObserveTool: func(update runtime.ToolUpdate) {

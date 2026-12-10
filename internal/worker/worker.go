@@ -235,6 +235,9 @@ type Request struct {
 
 	Approvals *runtime.ApprovalObserver
 	Questions *QuestionObserver
+	// Steering takes messages into the running turn (delivery now); it may
+	// be nil.
+	Steering *Steering
 
 	// RetireSessions contains owned sessions superseded by a replacement.
 	// RecordSession persists the new session and any outstanding removals.

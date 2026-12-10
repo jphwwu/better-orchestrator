@@ -109,6 +109,9 @@ type Receipt struct {
 	// InterruptedRequestID names the running request this message stopped
 	// when it was sent with delivery interrupt.
 	InterruptedRequestID string `json:"interrupted_request_id,omitempty"`
+	// SentIntoRunningRequest reports that the message went into the running
+	// turn of RequestID (delivery now) instead of becoming a request.
+	SentIntoRunningRequest bool `json:"sent_into_running_request,omitempty"`
 	// Request exposes its recorded reviewer settings and live correction loop.
 	Reviewer   *ReviewerOptions   `json:"reviewer,omitempty"`
 	Correction *ReceiptCorrection `json:"correction,omitempty"`
@@ -148,6 +151,10 @@ type Request struct {
 	// InterruptedBy names the request whose delivery interrupt stopped this
 	// one. The request ends canceled; canceled_by.action says interrupt.
 	InterruptedBy string `json:"interrupted_by,omitempty"`
+
+	// SentNow are the messages that went into this request's running turn
+	// (delivery now), in the order the runtime took them.
+	SentNow []SentNowMessage `json:"sent_now,omitempty"`
 
 	// RestartedAs names the worker and request a restart started in place of
 	// this canceled request; RestartOf names the request this one restarted.
@@ -249,11 +256,15 @@ type Worker struct {
 	// and Snapshot, while the worker belongs to an active correction loop that
 	// will send it another request, also during a correction hold when the
 	// worker itself is ready.
-	InCorrectionLoop bool      `json:"in_correction_loop,omitempty"`
-	LatestRequestID  string    `json:"latest_request_id"`
-	RequestIDs       []string  `json:"request_ids,omitempty"`
-	Worktree         *Worktree `json:"worktree,omitempty"`
-	WorktreeRemoved  bool      `json:"worktree_removed,omitempty"`
+	InCorrectionLoop bool `json:"in_correction_loop,omitempty"`
+	// SendNowUnavailable is set only on the copies returned by List,
+	// ListWorkers and Snapshot: why the runtime session of the worker's
+	// running request cannot take a message mid-turn (delivery now).
+	SendNowUnavailable string    `json:"send_now_unavailable,omitempty"`
+	LatestRequestID    string    `json:"latest_request_id"`
+	RequestIDs         []string  `json:"request_ids,omitempty"`
+	Worktree           *Worktree `json:"worktree,omitempty"`
+	WorktreeRemoved    bool      `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
 	DiffBase *DiffBase `json:"diff_base,omitempty"`
@@ -365,7 +376,10 @@ type requestRun struct {
 	wipBlocked   string
 	// front marks a message that was queued ahead of the others by its
 	// delivery mode; a later one of the same kind goes behind it.
-	front         bool
+	front bool
+	// steering takes messages into the request's running turn (delivery
+	// now) while the backend attaches it.
+	steering      *worker.Steering
 	progressTimer *time.Timer
 	// grants are the command classes the user allowed for this worker during
 	// this request (Allow for this worker); they end with the request.
@@ -405,15 +419,18 @@ type requestRun struct {
 }
 
 type Service struct {
-	context          context.Context
-	binary           string
-	stateDir         string
-	backends         *worker.Registry
-	mu               sync.Mutex
-	workers          []*workerRun
-	failedStarts     map[string]Worker
-	requests         map[string]*requestRun
-	submissions      map[string]*requestRun
+	context      context.Context
+	binary       string
+	stateDir     string
+	backends     *worker.Registry
+	mu           sync.Mutex
+	workers      []*workerRun
+	failedStarts map[string]Worker
+	requests     map[string]*requestRun
+	submissions  map[string]*requestRun
+	// sendingNow are the submission IDs of messages that are being handed
+	// to a running turn (delivery now) outside the service lock.
+	sendingNow       map[string]bool
 	startingFrom     map[string]int
 	removing         map[string]bool
 	active           sync.WaitGroup
@@ -475,6 +492,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 		failedStarts:     make(map[string]Worker),
 		requests:         make(map[string]*requestRun),
 		submissions:      make(map[string]*requestRun),
+		sendingNow:       make(map[string]bool),
 		startingFrom:     make(map[string]int),
 		removing:         make(map[string]bool),
 		pendingApprovals: make(map[string]pendingApproval),
@@ -818,6 +836,9 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	if err != nil {
 		return Receipt{}, err
 	}
+	if plan.into != nil {
+		return s.sendNowLocked(run, plan.into, input, sender)
+	}
 
 	var undo func()
 	if prepare != nil {
@@ -1081,6 +1102,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 		worker := run.worker.snapshot()
 		if run.active != nil {
 			worker.Stalled = s.stallLocked(run, run.active)
+			worker.SendNowUnavailable = run.active.steering.Unavailable()
 		}
 		worker.InCorrectionLoop = !worker.Closed && s.inCorrectionLoopLocked(run)
 		if worker.Closed {
