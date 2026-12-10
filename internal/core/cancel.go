@@ -19,6 +19,11 @@ type CancelOptions struct {
 type CancelResult struct {
 	WorkerID   string   `json:"worker_id"`
 	RequestIDs []string `json:"canceled_request_ids"`
+	// Requests names each of those requests with its kind, the request it
+	// belongs to and who started it, in the same order.
+	Requests []CanceledRequest `json:"canceled_requests"`
+	// StoppedCorrection names the correction chain the cancel stopped.
+	StoppedCorrection *StoppedCorrection `json:"stopped_correction,omitempty"`
 	// WIPCommit is the WIP commit that saved the writer's partial changes.
 	// WIPMessage says why there is none when the changes could not be
 	// committed, or that the commit is still to come.
@@ -126,11 +131,14 @@ func (s *Service) addWIPOutcome(result *CancelResult, request *requestRun) {
 // cancelLocked stops the worker's work. saveWIP asks for the active request's
 // partial changes to be committed once its runtime stopped (saveWIP in wip.go).
 func (s *Service) cancelLocked(run *workerRun, source CancelSource, saveWIP bool) (CancelResult, error) {
-	result := CancelResult{WorkerID: run.worker.ID, RequestIDs: []string{}}
+	result := CancelResult{WorkerID: run.worker.ID, RequestIDs: []string{}, Requests: []CanceledRequest{}}
 	var persistenceError error
 	if latest := s.requests[run.worker.LatestRequestID]; latest != nil && !latest.request.Review.verifies(latest.request.RequestID) {
 		if root := s.activeCorrectionLocked(latest.request); root != nil {
 			persistenceError = s.stopCorrectionLocked(root, canceled)
+			result.StoppedCorrection = &StoppedCorrection{
+				RootRequestID: root.request.RequestID, Round: root.request.Correction.Round, RootStatus: root.request.Status,
+			}
 		}
 	}
 
@@ -141,6 +149,7 @@ func (s *Service) cancelLocked(run *workerRun, source CancelSource, saveWIP bool
 		}
 		persistenceError = errors.Join(persistenceError, s.cancelActiveLocked(run, source))
 		result.RequestIDs = append(result.RequestIDs, request.request.RequestID)
+		result.Requests = append(result.Requests, s.canceledRequestLocked(request.request))
 	} else if len(run.queue) > 0 {
 		run.worker.Status = ready
 		run.worker.LatestActivity = "Queued requests canceled"
@@ -155,6 +164,7 @@ func (s *Service) cancelLocked(run *workerRun, source CancelSource, saveWIP bool
 
 		s.finishRequestLocked(request)
 		result.RequestIDs = append(result.RequestIDs, request.request.RequestID)
+		result.Requests = append(result.Requests, s.canceledRequestLocked(request.request))
 	}
 
 	run.queue = nil

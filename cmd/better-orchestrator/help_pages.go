@@ -633,6 +633,13 @@ cancel the writer. Use the review or verification worker's own ID to stop its
 active request. The canceled request keeps its partial reply and records who
 canceled it.
 
+The answer lists canceled_request_ids and, beside it, canceled_requests: each
+request it stopped, active or queued, with its kind (task, follow_up, review,
+verifier, correction_round), belongs_to (the reviewed request or the root of a
+correction chain) and started_by (coordinating agent, user or service). When a
+correction chain was stopped, stopped_correction names its root request and
+round; the root keeps its own status, so a completed task stays completed.
+
 Once the runtime has stopped, a writer's remaining changes (tracked and
 untracked files, not ignored ones) become one commit "WIP: <worker name>
 (canceled)" on its branch, made through the Git broker. The answer's wip_commit

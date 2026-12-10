@@ -92,8 +92,13 @@ func TestCancelSelectedWorkerAndInspectPartialWorkFromTUI(t *testing.T) {
 type cancelReceipt struct {
 	WorkerID string   `json:"worker_id"`
 	Requests []string `json:"canceled_request_ids"`
-	WIP      string   `json:"wip_commit"`
-	Message  string   `json:"wip_message"`
+	Named    []struct {
+		RequestID string `json:"request_id"`
+		Kind      string `json:"kind"`
+		StartedBy string `json:"started_by"`
+	} `json:"canceled_requests"`
+	WIP     string `json:"wip_commit"`
+	Message string `json:"wip_message"`
 }
 
 func TestCancelWriterWIPAcrossCLIAndMCP(t *testing.T) {
@@ -139,6 +144,11 @@ func TestCancelWriterWIPAcrossCLIAndMCP(t *testing.T) {
 				}
 			} else if head != base || result.WIP != "" || status.WIP != "" || gitInCheckout(h, tree.Path, "status", "--porcelain") != "?? wip.txt" {
 				t.Fatalf("cancel = %+v, status WIP = %q, HEAD = %s (base %s), want uncommitted changes", result, status.WIP, head, base)
+			}
+			// The older field stays; the new one names the same request.
+			if len(result.Named) != 1 || result.Named[0].RequestID != first.RequestID || result.Named[0].Kind != "task" ||
+				result.Named[0].StartedBy != "coordinating agent" || !slices.Equal(result.Requests, []string{first.RequestID}) {
+				t.Fatalf("cancel answer = %+v, want canceled_request_ids and canceled_requests naming the task", result)
 			}
 		})
 	}
