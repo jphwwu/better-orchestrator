@@ -252,7 +252,7 @@ The state of an active request whose runtime has sent no event for the silence t
 
 **Stalled request**
 
-A working request whose model silence has lasted longer than its stall limit (10 minutes by default; set per start, profile or with `BETTER_ORCHESTRATOR_STALL_LIMIT`, `0` turns it off). Stalled is a field next to the status, not a status: the request stays working, and the service never fails or restarts it. A pending question or approval and a running command never stall a request. Each stall episode ends with the next runtime event and reaches a conversation's waits once. _Avoid_: hung request, timeout.
+A working request whose model silence has lasted longer than its stall limit (10 minutes by default; set per start, profile or with `BETTER_ORCHESTRATOR_STALL_LIMIT`, `0` turns it off). Stalled is a field next to the status, not a status: the request stays working, and the service never fails or restarts it. A pending question or approval and a running command never stall a request. Each stall episode ends with the next runtime event and reaches a conversation's waits once, without a receiver confirmation (a documented exception, see `docs/coordinating-agent.md`); a wait on several requests lists the other stalled ones in also_stalled. A stalled request reads `stalled` as its state word in the TUI and in `ps`. _Avoid_: hung request, timeout.
 
 **Rate-limited request** _(agreed December 10, 2026, not built yet)_
 

@@ -63,6 +63,9 @@ func stateWord(worker core.Worker, state workerState) string {
 			return worker.Status
 		}
 	case stateWorking:
+		if worker.Stalled != nil {
+			return "stalled"
+		}
 		if status := oneLine(worker.Status); status != "" {
 			return status
 		}

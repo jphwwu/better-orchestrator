@@ -29,6 +29,24 @@ func TestWaitAcceptsRequestReplyAndAny(t *testing.T) {
 	}
 }
 
+func TestStatusAndWaitAcceptFullForTheWholeTask(t *testing.T) {
+	flags, toolGroups, full := statusFlags()
+	if err := flags.Parse([]string{"--full"}); err != nil || *toolGroups || !*full {
+		t.Errorf("status --full parsed with tool groups %t, full %t, error %v", *toolGroups, *full, err)
+	}
+
+	for _, args := range [][]string{{"R1", "--full"}, {"--any", "--full"}} {
+		_, options, err := parseWaitArgs(args)
+		if err != nil || !options.fullTask {
+			t.Errorf("wait %v parsed as %+v, error %v", args, options, err)
+		}
+	}
+
+	if _, _, err := parseWaitArgs([]string{"R1", "--reply", "--full"}); err == nil {
+		t.Error("wait --reply --full was accepted; --reply prints no task")
+	}
+}
+
 func TestWaitStallOverridesTheLimitForOneWait(t *testing.T) {
 	for text, want := range map[string]time.Duration{"90s": 90 * time.Second, "0": 0} {
 		requestIDs, options, err := parseWaitArgs([]string{"R1", "R2", "--stall", text})

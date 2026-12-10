@@ -43,6 +43,11 @@ func TestRequestStatusAndWaitKeepLargeToolOutputOutOfDefaultJSON(t *testing.T) {
 			compact := cliJSON[fields](h, command, request.RequestID)
 			full := cliJSON[fields](h, command, request.RequestID, "--tool-groups")
 			assertStatusFields(t, request, compact, full)
+			whole := cliJSON[fields](h, command, request.RequestID, "--full")
+			assertStatusField(t, whole["task"], request.Task)
+			if _, ok := whole["task_truncated"]; ok {
+				t.Fatal("--full still reports task_truncated")
+			}
 		})
 	}
 	for _, server := range []struct {
@@ -59,6 +64,11 @@ func TestRequestStatusAndWaitKeepLargeToolOutputOutOfDefaultJSON(t *testing.T) {
 				input["include_tool_groups"] = true
 				full := server.call(tool, input)
 				assertStatusFields(t, request, compact, full)
+				whole := server.call(tool, map[string]any{"request_id": request.RequestID, "include_task": true})
+				assertStatusField(t, whole["task"], request.Task)
+				if _, ok := whole["task_truncated"]; ok {
+					t.Fatal("include_task still reports task_truncated")
+				}
 			})
 		}
 	}
@@ -130,7 +140,9 @@ func assertStatusFields(t *testing.T, request core.Request, compact, full map[st
 	assertStatusField(t, compact["review_outcome"], "stopped: round limit reached")
 	assertStatusField(t, full["review_outcome"], "stopped: round limit reached")
 
-	assertStatusField(t, compact["task"], request.Task)
+	assertStatusField(t, compact["task"], string([]rune(request.Task)[:core.TaskExcerptLength]))
+	assertStatusField(t, compact["task_truncated"], true)
+	assertStatusField(t, full["task"], string([]rune(request.Task)[:core.TaskExcerptLength]))
 	assertStatusField(t, compact["reply"], request.Reply)
 	assertStatusField(t, compact["status"], request.Status)
 	assertStatusField(t, compact["model"], "fixture-model")

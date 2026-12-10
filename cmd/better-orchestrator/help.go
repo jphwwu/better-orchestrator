@@ -150,7 +150,7 @@ func commandFlagSet(command string) *flag.FlagSet {
 	case "answer":
 		return answerFlags(new(core.AnswerQuestionInput))
 	case "status":
-		flags, _ := statusFlags()
+		flags, _, _ := statusFlags()
 		return flags
 	case "changes":
 		flags, _ := changesFlags()
