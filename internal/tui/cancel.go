@@ -149,7 +149,7 @@ func (m *model) finishCancellation(msg canceledMessage) tea.Cmd {
 	}
 
 	if pending.sendAfter {
-		return m.sendDraft(msg.workerID)
+		return m.sendDraft(msg.workerID, "")
 	}
 
 	if msg.requestCount == 0 && len(m.data.Workers) > 0 && m.data.Workers[m.selected].ID == msg.workerID {

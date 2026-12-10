@@ -1,6 +1,9 @@
 package tui
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // footerKeyLimit is how many state keys the first footer row shows.
 const footerKeyLimit = 4
@@ -146,6 +149,11 @@ func (m model) footerCandidates() []button {
 	}
 	if m.busyWorker(worker) {
 		buttons = append(buttons, m.cancelButton())
+		// A click path for a key that needs Option as Meta on a Mac; it
+		// shows only while there is a message to send.
+		if strings.TrimSpace(string(m.drafts[worker.ID].text)) != "" {
+			buttons = append(buttons, button{key: m.keys.alt("I"), label: "interrupt & send", action: "interrupt-send", compact: m.isNarrow()})
+		}
 	}
 
 	if m.settingsError != nil {

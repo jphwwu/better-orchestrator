@@ -19,9 +19,10 @@ func (s *Service) SetWorkerFinishedNotifier(notify func(WorkerFinished)) {
 // announceFinishedLocked reports a request that ended in this running service,
 // once. A request whose conversation a TUI shows stays silent. Recovery marks
 // the requests a restart cut short as interrupted without announcing them, and
-// a start that never produced a worker does not announce either.
+// a start that never produced a worker does not announce either, and neither
+// does a request that a new message interrupted: its worker goes on.
 func (s *Service) announceFinishedLocked(worker Worker, request Request) {
-	if worker.ReviewOf != "" || s.notifyFinished == nil || s.conversationViews[worker.ID] > 0 {
+	if worker.ReviewOf != "" || s.notifyFinished == nil || s.conversationViews[worker.ID] > 0 || request.InterruptedBy != "" {
 		return
 	}
 

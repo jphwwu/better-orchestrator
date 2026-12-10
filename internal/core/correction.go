@@ -344,7 +344,7 @@ func (s *Service) dispatchCorrectionLocked(root *requestRun, writer *workerRun, 
 	loop.Round++
 	err := s.persistCorrectionLocked(root)
 	if err == nil {
-		_, err = s.acceptLocked(writer, writer.worker, request)
+		_, err = s.acceptLocked(writer, writer.worker, request, deliveryPlan{})
 	}
 	if err != nil {
 		request.cancel()

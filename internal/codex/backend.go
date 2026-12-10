@@ -22,6 +22,12 @@ type Backend struct {
 	readPlanLimits sync.Once
 }
 
+// StopEndsSession reports that stopping a turn keeps the Codex session: the
+// turn is interrupted over the App Server and the thread, with everything the
+// worker said and did, stays open for the next request. A stop the App Server
+// does not answer in time retires the session and the worker opens a new one.
+func (b *Backend) StopEndsSession(worker.Descriptor) string { return "" }
+
 // PreparesAtStart reports that Codex opens its session with the first
 // request, where per-request model changes can shape the thread.
 func (b *Backend) PreparesAtStart() bool { return false }

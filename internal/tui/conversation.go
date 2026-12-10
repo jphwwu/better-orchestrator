@@ -49,12 +49,35 @@ func (m *model) editDraft(key tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 
-		return m.sendDraft(workerID)
+		return m.sendDraft(workerID, "")
 	default:
 		draft.editText(key)
 		m.drafts[workerID] = draft
 		return nil
 	}
+}
+
+// interruptDraft sends the selected worker's draft with delivery interrupt: the
+// running request stops and the message starts at once. It does nothing while
+// a send is pending or the worker closes. While a cancellation is pending it
+// says why it does nothing: the worker is stopping anyway, and Enter sends the
+// message after the cancellation.
+func (m *model) interruptDraft() tea.Cmd {
+	if len(m.data.Workers) == 0 {
+		return nil
+	}
+
+	workerID := m.data.Workers[m.selected].ID
+	draft := m.drafts[workerID]
+	if draft.pending || m.closingWorkers[workerID] || strings.TrimSpace(string(draft.text)) == "" {
+		return nil
+	}
+	if _, cancelPending := m.cancellations[workerID]; cancelPending {
+		m.attentionNotice = "The worker is being canceled · Enter sends the message after that"
+		return nil
+	}
+
+	return m.sendDraft(workerID, core.DeliveryInterrupt)
 }
 
 func (draft *draft) editText(key tea.KeyMsg) {
@@ -97,7 +120,9 @@ func (draft *draft) editText(key tea.KeyMsg) {
 	}
 }
 
-func (m *model) sendDraft(workerID string) tea.Cmd {
+// sendDraft sends the worker's draft; delivery is the mode of the message,
+// empty for the default queue.
+func (m *model) sendDraft(workerID string, delivery core.DeliveryMode) tea.Cmd {
 	draft := m.drafts[workerID]
 	text := string(draft.text)
 	if strings.TrimSpace(text) == "" {
@@ -118,16 +143,21 @@ func (m *model) sendDraft(workerID string) tea.Cmd {
 		m.followGroup = false
 	}
 
-	return m.submit(workerID, text)
+	return m.submit(workerID, text, delivery)
 }
 
-func (m model) submit(workerID, text string) tea.Cmd {
+// messageInput is what the TUI submits for a typed message.
+func messageInput(workerID, text string, delivery core.DeliveryMode) core.SubmitInput {
+	return core.SubmitInput{WorkerID: workerID, Task: text, Delivery: delivery}
+}
+
+func (m model) submit(workerID, text string, delivery core.DeliveryMode) tea.Cmd {
 	return func() tea.Msg {
 		const requestTimeout = 5 * time.Second
 		ctx, cancel := context.WithTimeout(m.ctx, requestTimeout)
 		defer cancel()
 
-		_, err := m.client.Submit(ctx, core.SubmitInput{WorkerID: workerID, Task: text})
+		_, err := m.client.Submit(ctx, messageInput(workerID, text, delivery))
 		return submittedMessage{workerID: workerID, err: err}
 	}
 }
@@ -148,7 +178,7 @@ func (m model) composer(width int) string {
 	if len(draft.text) == 0 && !draft.pending {
 		hint := "Message this worker · Enter to send"
 		if m.workerHasCancelableWork(workerID) {
-			hint += " · " + m.keys.spelledCtrl("K") + " cancels this worker"
+			hint += " · " + m.keys.spelledCtrl("K") + " cancels this worker · " + m.keys.alt("I") + " interrupts and sends"
 		}
 		text = s.cursor.Render(" ") + s.muted.Render(hint)
 	}

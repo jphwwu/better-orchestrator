@@ -17,6 +17,14 @@ const sessionDeleteCallTimeout = 10 * time.Second
 // Backend implements the OpenCode runtime behind the worker boundary.
 type Backend struct{}
 
+// StopEndsSession reports that a stopped turn ends the OpenCode session: the
+// cancel ends the OpenCode process, and the worker's next request opens a new
+// session that gets excerpts of the conversation (see
+// TestCancelRetiresSessionWithBlockedPrompt).
+func (b Backend) StopEndsSession(worker.Descriptor) string {
+	return "OpenCode ends its session when a turn is stopped, so the new message would not continue it"
+}
+
 // PreparesAtStart reports that OpenCode opens its sandboxed session when the
 // worker starts, before the request loop runs.
 func (b Backend) PreparesAtStart() bool { return true }

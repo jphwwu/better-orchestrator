@@ -253,7 +253,10 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 	if ctx.Err() != nil && !finished {
 		if req.Cancel.Err() != nil {
 			// The sender canceled the request.
-			if s.role == worker.Writing && (s.resume || turn.startedModel) {
+			// Both roles resume the same way: every turn is a process of its
+			// own with --session-id (the first) or --resume. The session
+			// exists once the model produced a message, or earlier.
+			if s.resume || turn.startedModel {
 				s.markPrompted()
 				s.retired = false
 			}

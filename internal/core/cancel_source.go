@@ -88,6 +88,10 @@ func (r Request) CancelSummary() string {
 		return ""
 	}
 
+	if source.Action == interruptAction {
+		return r.interruptSummary(source)
+	}
+
 	switch source.Source {
 	case CancelFromTUI:
 		if source.Action == closeAction {
@@ -111,6 +115,25 @@ func (r Request) CancelSummary() string {
 	default:
 		return "canceled by an unknown source"
 	}
+}
+
+// interruptSummary describes a request that a message with delivery interrupt
+// stopped: who sent the message, and which request it started.
+func (r Request) interruptSummary(source *CancelSource) string {
+	summary := "interrupted by a new message"
+	switch source.Source {
+	case CancelFromTUI:
+		summary += " from the TUI"
+	case CancelFromCoordinator:
+		summary += " from the coordinating agent"
+		if source.OwnerLabel != "" {
+			summary += " " + source.OwnerLabel
+		}
+	}
+	if r.InterruptedBy != "" {
+		summary += " (request " + r.InterruptedBy + ")"
+	}
+	return summary
 }
 
 // WIPSummary names the WIP commit that saved the partial changes of a canceled

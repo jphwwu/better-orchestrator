@@ -371,7 +371,7 @@ func runWait(ctx context.Context, args []string) error {
 func replyFromStatus(request core.CoordinatorRequest) local.WaitReplyResult {
 	return local.WaitReplyResult{Status: request.Status, Reply: request.Reply, Error: request.Error,
 		Incomplete: request.Incomplete, CanceledBy: request.CanceledBy,
-		WIPCommit: request.WIPCommit, WIPMessage: request.WIPMessage}
+		WIPCommit: request.WIPCommit, WIPMessage: request.WIPMessage, InterruptedBy: request.InterruptedBy}
 }
 
 // incompleteReplyMarker ends the partial reply of a canceled or interrupted
@@ -404,7 +404,7 @@ func printReply(stdout io.Writer, result local.WaitReplyResult) error {
 		return err
 	}
 	status := "request " + result.Status
-	if summary := (core.Request{Status: result.Status, CanceledBy: result.CanceledBy}).CancelSummary(); summary != "" {
+	if summary := (core.Request{Status: result.Status, CanceledBy: result.CanceledBy, InterruptedBy: result.InterruptedBy}).CancelSummary(); summary != "" {
 		status += " (" + summary + ")"
 	}
 	status += "; its reply is incomplete"
@@ -665,6 +665,11 @@ func submitFlags(input *core.SubmitInput) *flag.FlagSet {
 		return nil
 	})
 	flags.StringVar(&input.SubmissionID, "submission-id", "", "reuse this unique ID to recover the receipt when retrying")
+	// One flag per delivery mode other than the default; each sets the mode.
+	flags.BoolFunc("interrupt", "stop the worker's running request and start this message at once", func(string) error {
+		input.Delivery = core.DeliveryInterrupt
+		return nil
+	})
 	return flags
 }
 

@@ -125,6 +125,14 @@ func TestMCPWorkerProfileTools(t *testing.T) {
 		t.Fatalf("start_worker diff_base = %q, base = %q", coordinator.started.DiffBase, coordinator.started.Base)
 	}
 	_ = callProfileTool[core.Receipt](t, session, "submit_request", map[string]any{"worker_id": "writer", "task": "Implement.", "profile": profile.Name})
+	if coordinator.submitted.Delivery != "" {
+		t.Fatalf("a submit without delivery arrived with %q", coordinator.submitted.Delivery)
+	}
+	_ = callProfileTool[core.Receipt](t, session, "submit_request", map[string]any{"worker_id": "writer", "task": "Stop and do this.", "delivery": "interrupt"})
+	if coordinator.submitted.Delivery != core.DeliveryInterrupt {
+		t.Fatalf("submit_request delivery = %q, want interrupt", coordinator.submitted.Delivery)
+	}
+	_ = callProfileTool[core.Receipt](t, session, "submit_request", map[string]any{"worker_id": "writer", "task": "Implement.", "profile": profile.Name})
 	_ = callProfileTool[core.Receipt](t, session, "review_request", map[string]any{"request_id": "writer-request", "profile": profile.Name})
 	if coordinator.submitted.Profile != profile.Name || coordinator.review.Profile != profile.Name {
 		t.Fatalf("profile arguments = %q for submit, %q for review", coordinator.submitted.Profile, coordinator.review.Profile)

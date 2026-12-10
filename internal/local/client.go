@@ -214,6 +214,8 @@ type WaitReplyResult struct {
 	// WIPCommit and WIPMessage are as in core.CoordinatorRequest.
 	WIPCommit  string `json:"wip_commit,omitempty"`
 	WIPMessage string `json:"wip_message,omitempty"`
+	// InterruptedBy is as in core.CoordinatorRequest.
+	InterruptedBy string `json:"interrupted_by,omitempty"`
 }
 
 func (c *Client) WaitReply(ctx context.Context, requestID string) (WaitReplyResult, error) {
@@ -413,7 +415,7 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 		if err := decoder.Decode(&problem); err != nil {
 			return result, httpResponseError{status: response.StatusCode}
 		}
-		if c.actor == coordinator && response.StatusCode == http.StatusBadRequest && newerFieldRefused(problem.Error) {
+		if response.StatusCode == http.StatusBadRequest && newerFieldRefused(problem.Error) {
 			return result, errors.New(updateSharedServiceHint)
 		}
 
@@ -426,7 +428,9 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 }
 
 // newerFields are request fields an older shared service refuses as unknown.
-var newerFields = []string{"no_questions", "stall_after_seconds", "check_commands"}
+// A newer value of a field an older service knows (a delivery mode it lacks)
+// is refused by the value check, with a message naming the value.
+var newerFields = []string{"no_questions", "stall_after_seconds", "check_commands", "delivery"}
 
 // newerFieldRefused reports a refusal of a field this build knows and an
 // older service does not.

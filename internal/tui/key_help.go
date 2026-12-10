@@ -81,6 +81,7 @@ func helpGroups() []helpGroup {
 		}},
 		{"Conversation", []helpEntry{
 			{keys: []string{"enter"}, label: "Send the message", action: "send"},
+			bound("Interrupt and send: stop the running request and start the message at once", "alt+i"),
 			bound("Scroll", "ctrl+u", "ctrl+d"),
 			bound("Scroll a page", "pgup", "pgdown"),
 			bound("Details of the worker", "ctrl+e"),

@@ -496,7 +496,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			coordinator := result.CoordinatorResult(false)
 			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply + coordinator.Check.ReplyNotice(), Error: diagnostic,
 				Incomplete: coordinator.Incomplete, CanceledBy: coordinator.CanceledBy,
-				WIPCommit: coordinator.WIPCommit, WIPMessage: coordinator.WIPMessage}, err)
+				WIPCommit: coordinator.WIPCommit, WIPMessage: coordinator.WIPMessage, InterruptedBy: coordinator.InterruptedBy}, err)
 			return
 		}
 

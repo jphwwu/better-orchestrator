@@ -1,0 +1,86 @@
+package core
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// ErrInterruptRefused marks a message with delivery interrupt that the
+// service does not send that way. Its message names the reason. Nothing
+// changed: the running request keeps running and no request was recorded.
+var ErrInterruptRefused = errors.New("interrupt refused")
+
+// interruptAction is the cancel action of a request that a message with
+// delivery interrupt stopped.
+const interruptAction = "interrupt"
+
+// planDeliveryLocked decides, before anything changes, what the message's
+// delivery mode does to the worker, or refuses it.
+func (s *Service) planDeliveryLocked(run *workerRun, input SubmitInput, sender Sender) (deliveryPlan, error) {
+	switch input.Delivery {
+	case DeliveryInterrupt:
+		return s.planInterruptLocked(run, input.WorkerOwner, sender)
+	default:
+		return deliveryPlan{}, nil
+	}
+}
+
+// planInterruptLocked plans a message that interrupts the running request.
+// The message goes ahead of the queued ones either way. An idle worker has
+// nothing to stop and takes it as a normal submit, as does a worker whose
+// running request is already being canceled: the message starts when that
+// stop is done. Only a stop is refused, for these reasons:
+//   - the worker belongs to another conversation, or to one the caller cannot
+//     name (the rule of cancel; the user may interrupt any worker),
+//   - the runtime ends its session when a turn is stopped, so the message
+//     would not continue it.
+//
+// A restart hand-over was refused before this (no worker takes a request
+// while its request is being handed over).
+func (s *Service) planInterruptLocked(run *workerRun, caller WorkerOwner, sender Sender) (deliveryPlan, error) {
+	plan := deliveryPlan{front: true}
+	if run.active == nil || run.active.isCanceled() {
+		return plan, nil
+	}
+
+	source := CancelSource{Source: CancelFromTUI, Action: interruptAction}
+	if sender == Coordinator {
+		caller = caller.normalized()
+		switch {
+		case run.worker.OwnerID == "" || run.worker.OwnerID == caller.OwnerID:
+		case caller.OwnerID == "":
+			return deliveryPlan{}, refuseInterrupt("worker belongs to a conversation; interrupt it from that conversation or in the TUI")
+		default:
+			return deliveryPlan{}, refuseInterrupt("worker belongs to another conversation")
+		}
+		source = CancelSource{Source: CancelFromCoordinator, Action: interruptAction, OwnerID: caller.OwnerID, OwnerLabel: caller.OwnerLabel}
+	}
+	if reason := s.stopEndsSession(run.worker); reason != "" {
+		return deliveryPlan{}, refuseInterrupt(reason + "; send the message with the default delivery (queue), or cancel the request first")
+	}
+
+	plan.stop, plan.target = &source, run.active
+	return plan, nil
+}
+
+func refuseInterrupt(reason string) error {
+	return fmt.Errorf("%w: %s", ErrInterruptRefused, reason)
+}
+
+// stopEndsSession returns why stopping a turn of the worker ends its runtime
+// session, or "" when the session stays for the next request. A backend that
+// does not say is taken not to keep it.
+func (s *Service) stopEndsSession(w Worker) string {
+	backend, err := s.backendFor(w.Runtime)
+	if err != nil {
+		return err.Error()
+	}
+	reporter, ok := backend.(worker.SessionAfterStop)
+	if !ok {
+		return w.Runtime.Label() + " does not say that it keeps its session when a turn is stopped"
+	}
+
+	return reporter.StopEndsSession(worker.Descriptor{Runtime: worker.Runtime(w.Runtime.orDefault()), Role: worker.Role(w.Role)})
+}
