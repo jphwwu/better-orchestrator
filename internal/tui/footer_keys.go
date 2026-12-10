@@ -154,8 +154,7 @@ func (m model) footerCandidates() []button {
 		// A click path for a key that needs Option as Meta on a Mac; it
 		// shows only while there is a message to send.
 		if strings.TrimSpace(string(m.drafts[worker.ID].text)) != "" {
-			buttons = append(buttons, button{key: m.keys.alt("I"), label: "interrupt & send", action: "interrupt-send", compact: m.isNarrow()},
-				m.sendNowButton(worker))
+			buttons = append(buttons, m.interruptButton(worker), m.sendNowButton(worker))
 		}
 	}
 
@@ -202,6 +201,18 @@ func (m model) anythingNeedsAttention() bool {
 	}
 
 	return false
+}
+
+// interruptButton offers Interrupt & send for a working worker with a
+// message to send. For a worker whose runtime ends its session on a stop it
+// is shown disabled, without a key; a click says why and names the
+// alternatives.
+func (m model) interruptButton(worker core.Worker) button {
+	if worker.InterruptUnavailable != "" {
+		return button{label: "interrupt & send unavailable", action: "interrupt-send", style: m.theme().muted, compact: m.isNarrow()}
+	}
+
+	return button{key: m.keys.alt("I"), label: "interrupt & send", action: "interrupt-send", compact: m.isNarrow()}
 }
 
 // sendNowButton offers Send now for a working worker with a message to send.
