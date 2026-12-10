@@ -243,6 +243,7 @@ type Review struct {
 	Status             string               `json:"status"`
 	CaptureError       string               `json:"capture_error,omitempty"`
 	Reason             string               `json:"reason,omitempty"`
+	NotVerified        string               `json:"not_verified,omitempty"`
 	BinaryFilesNotRead []ReviewBinaryFile   `json:"binary_files_not_read,omitempty"`
 	Findings           []ReviewFinding      `json:"findings,omitempty"`
 	Dismissals         []FindingDismissal   `json:"dismissals,omitempty"`
@@ -295,6 +296,23 @@ func (r *Review) MatchRevision(current RequestRevision) string {
 	return current.match(r.Revision)
 }
 
+// noteNotVerified records why findings that exist were not sent to a verifier.
+// It is called where a panel settles without starting one.
+func (r *Review) noteNotVerified(verificationRequested bool) {
+	r.NotVerified = ""
+	if len(r.Findings) == 0 {
+		return
+	}
+	switch {
+	case !verificationRequested:
+		r.NotVerified = "not verified: verification is off"
+	case r.Status == reviewIncomplete:
+		r.NotVerified = "not verified: the review is incomplete (" + cmp.Or(r.Reason, r.CaptureError) + ")"
+	default:
+		r.NotVerified = "not verified: every finding is dismissed"
+	}
+}
+
 func (r *Review) hasVerdict() bool {
 	return r != nil && (r.Status == reviewClean || r.Status == reviewFindings || r.Status == cleanAfterVerification)
 }
@@ -320,6 +338,9 @@ func (r Review) Report() string {
 	}
 	if r.CaptureError != "" {
 		lines = append(lines, r.CaptureError)
+	}
+	if r.NotVerified != "" {
+		lines = append(lines, r.NotVerified)
 	}
 	for _, file := range r.BinaryFilesNotRead {
 		lines = append(lines, file.Report())

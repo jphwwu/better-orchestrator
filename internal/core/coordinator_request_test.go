@@ -56,6 +56,10 @@ func TestCoordinatorResultReviewOutcome(t *testing.T) {
 		{name: "incomplete panel with every finding refuted", review: incompletePanel, want: "stopped: incomplete review"},
 		{name: "incomplete panel with every finding refuted stops corrections", review: incompletePanel,
 			correction: &CorrectionLoop{StopReason: "incomplete review"}, want: "stopped: incomplete review"},
+		{name: "incomplete review with findings", review: &Review{Status: "incomplete", Reason: "Missing test fixture", Findings: []ReviewFinding{{Message: "Return 42."}}},
+			want: "incomplete with findings: not verified, not corrected (Missing test fixture)"},
+		{name: "incomplete review with findings stops corrections", review: &Review{Status: "incomplete", Reason: "Missing test fixture", Findings: []ReviewFinding{{Message: "Return 42."}}},
+			correction: &CorrectionLoop{StopReason: "incomplete review"}, want: "incomplete with findings: not verified, not corrected (Missing test fixture)"},
 		{name: "canceled before review started", correction: &CorrectionLoop{StopReason: "canceled"}, want: "stopped: canceled"},
 		{name: "pending review", review: &Review{Status: "pending"}},
 		{name: "pending verification", status: "completed", review: &Review{
