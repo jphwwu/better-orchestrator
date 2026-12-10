@@ -79,7 +79,7 @@ func (s *Service) reconcileConversationLabelsLocked() error {
 // and records it.
 func (s *Service) relabelConversationLocked(owner WorkerOwner) error {
 	for _, run := range s.workers {
-		if run.worker.OwnerID != owner.OwnerID || run.worker.WorkerOwner == owner {
+		if run.worker.OwnerID != owner.OwnerID || run.worker.WorkerOwner == owner || s.setAside[run.worker.ID] {
 			continue
 		}
 

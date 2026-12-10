@@ -9,7 +9,8 @@
 # Exit codes: 0 the service runs the current build (or none runs; the next
 # command starts it), 1 an error (including a service that runs another
 # executable than this checkout's bin/better-orchestrator, which is never
-# stopped), 2 workers are busy and nothing was restarted.
+# stopped, and a new build that cannot restore the history, which is never
+# installed), 2 workers are busy and nothing was restarted.
 #
 # A worker can still start between the last check and the restart; the
 # restart then interrupts it like any other service restart.
@@ -58,6 +59,17 @@ fi
 echo "== Build $(git -C "$root" log --oneline -1)"
 trap 'rm -f "$new_bin"' EXIT
 (cd "$root" && go build -o "$new_bin" ./cmd/better-orchestrator)
+
+# The new build reads the history the way its service start would, before
+# anything replaces the binary or stops the service. The check takes no lock
+# and writes nothing. It fails when a start would fail or would close a worker
+# the running service holds open, and names the workers and record files.
+echo "== Check that the new build restores the history"
+if ! BETTER_ORCHESTRATOR_STATE_DIR="$state" "$new_bin" serve --check-history; then
+	echo "Not restarted; the new build cannot restore the history in $state. The installed binary and the running service stay as they are." >&2
+	exit 1
+fi
+
 # An unchanged build keeps the old file and its time, so a service started
 # after it counts as current. The rename leaves a replaced file to the
 # processes that still run it.

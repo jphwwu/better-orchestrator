@@ -319,7 +319,9 @@ type WorkerList struct {
 }
 
 type Snapshot struct {
-	AutoClosed       []string           `json:"auto_closed,omitempty"`
+	AutoClosed []string `json:"auto_closed,omitempty"`
+	// HistoryProblems is what the service could not restore at its start.
+	HistoryProblems  []HistoryProblem   `json:"history_problems,omitempty"`
 	Workers          []Worker           `json:"workers"`
 	Requests         map[string]Request `json:"requests"`
 	PlanLimits       *PlanLimits        `json:"plan_limits,omitempty"`
@@ -463,6 +465,15 @@ type Service struct {
 	cleanupKey       string
 	autoClosed       []string
 
+	// historyProblems is what the restore could not restore; setAside holds
+	// the IDs of the workers it loaded closed for that, whose records
+	// nothing changes (history_problems.go).
+	historyProblems []HistoryProblem
+	setAside        map[string]bool
+	// historyCheck marks the read-only probe of CheckHistory: it records
+	// nothing and acts on no checkout.
+	historyCheck bool
+
 	notifyAttention   func(WorkerAttention)
 	notifyFinished    func(WorkerFinished)
 	conversationViews map[string]int
@@ -506,6 +517,43 @@ type Service struct {
 }
 
 func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string) (*Service, error) {
+	s := newService(ctx, stateDir, codexBinary, providerQuotaPath)
+	if err := s.restore(); err != nil {
+		return nil, err
+	}
+	s.removeStaleDiffSnapshots()
+	s.retryLeftoverCleanup()
+
+	return s, nil
+}
+
+// CheckHistory reads stateDir the way a service start restores it and
+// returns what the start would not restore. An error means the start would
+// fail. It takes no lock, writes nothing and acts on no checkout, so it can
+// run beside the service that owns stateDir.
+func CheckHistory(stateDir string) ([]HistoryProblem, error) {
+	s := newService(context.Background(), stateDir, "", "")
+	s.historyCheck = true
+	if err := s.restore(); err != nil {
+		return nil, err
+	}
+	return s.historyProblems, nil
+}
+
+// restore loads the recorded history into a new service.
+func (s *Service) restore() error {
+	if err := s.restoreHistory(); err != nil {
+		return fmt.Errorf("restore history: %w", err)
+	}
+	// A worker whose removal record cannot be read is set aside too.
+	_ = s.restoreWorktreeRemovals(func(run *workerRun, err error) error {
+		s.setWorkerAside(run, err)
+		return nil
+	})
+	return nil
+}
+
+func newService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string) *Service {
 	s := &Service{
 		context: ctx, stateDir: stateDir, binary: codexBinary, providerQuotaPath: providerQuotaPath, cleanupKey: rand.Text(),
 		failedStarts:     make(map[string]Worker),
@@ -530,16 +578,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 		context.AfterFunc(ctx, func() { timer.Stop() })
 	}
 	s.backends = newBackends(s)
-	if err := s.restoreHistory(); err != nil {
-		return nil, fmt.Errorf("restore history: %w", err)
-	}
-	if err := s.restoreWorktreeRemovals(); err != nil {
-		return nil, fmt.Errorf("restore worktree removals: %w", err)
-	}
-	s.removeStaleDiffSnapshots()
-	s.retryLeftoverCleanup()
-
-	return s, nil
+	return s
 }
 
 // Start admits a worker request before provisioning its backend so a runtime
@@ -1091,8 +1130,9 @@ func (s *Service) Snapshot() Snapshot {
 	defer s.mu.Unlock()
 
 	data := Snapshot{
-		AutoClosed: slices.Clone(s.autoClosed),
-		Workers:    s.workerSnapshotsLocked(), Requests: make(map[string]Request),
+		AutoClosed:      slices.Clone(s.autoClosed),
+		HistoryProblems: cloneHistoryProblems(s.historyProblems),
+		Workers:         s.workerSnapshotsLocked(), Requests: make(map[string]Request),
 		PlanLimits: s.planLimits, ClaudePlanLimits: s.claudePlanLimits,
 	}
 	for _, worker := range data.Workers {
@@ -1631,6 +1671,9 @@ func finishedRequestActivity(status string) string {
 }
 
 func (s *Service) persist(worker Worker, request Request) error {
+	if s.setAside[worker.ID] || s.setAside[request.WorkerID] {
+		return fmt.Errorf("worker %s was not restored; its records stay unchanged", request.WorkerID)
+	}
 	// The sequence identifies the conversation order without duplicating its ID list across records.
 	worker.RequestIDs = nil
 	worker.Usage = nil
@@ -1646,6 +1689,9 @@ func (s *Service) persist(worker Worker, request Request) error {
 }
 
 func (s *Service) writeState(filename string, record any) error {
+	if s.historyCheck {
+		return nil
+	}
 	file, err := os.CreateTemp(s.stateDir, ".state-*")
 	if err != nil {
 		return err

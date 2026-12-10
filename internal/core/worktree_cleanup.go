@@ -112,7 +112,7 @@ func (c *ArchivedCleanup) load(ctx context.Context) (*Service, error) {
 	if filepath.Base(worker.ID) != worker.ID || filepath.Dir(worker.Worktree.Path) != filepath.Join(stateDir, "worktrees") {
 		return nil, errors.New("archived worktree is outside its recorded session")
 	}
-	if err := history.restoreWorktreeRemovals(); err != nil {
+	if err := history.restoreWorktreeRemovals(func(_ *workerRun, err error) error { return err }); err != nil {
 		return nil, err
 	}
 
@@ -327,6 +327,9 @@ func (s *Service) cleanupCandidate(workerID string) (cleanupReview, error) {
 	run, err := s.workerLocked(workerID)
 	if err != nil {
 		return cleanupReview{}, err
+	}
+	if s.setAside[workerID] {
+		return cleanupReview{}, fmt.Errorf("worker %s was not restored; its worktree stays as it is", workerID)
 	}
 
 	return cleanupReview{run: run, worker: run.worker, blocked: s.cleanupBlockerLocked(run, nil)}, nil

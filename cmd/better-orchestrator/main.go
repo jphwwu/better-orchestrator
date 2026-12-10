@@ -57,6 +57,9 @@ func run(ctx context.Context, args []string) error {
 
 	command, args := args[0], args[1:]
 	if command == "serve" {
+		if len(args) == 1 && args[0] == checkHistoryOption {
+			return runHistoryCheck(ctx, os.Stdout)
+		}
 		if len(args) != 0 {
 			return commandUsageError(command)
 		}

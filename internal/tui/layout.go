@@ -77,6 +77,11 @@ func (m model) headerStatusLines() []string {
 	width := max(1, m.width)
 
 	var notices []string
+	if text := historyProblemsNotice(m.data.HistoryProblems); text != "" {
+		notice := s.bar.Inherit(s.failure).Render(" " + ansi.Truncate(text, max(1, width-2), "…"))
+		notices = append(notices, s.renderBar(nil, width, notice))
+	}
+
 	if m.approvalError != "" {
 		notice := s.bar.Inherit(s.failure).Render(" " + ansi.Truncate(m.approvalError, max(1, width-2), "…"))
 		notices = append(notices, s.renderBar(nil, width, notice))

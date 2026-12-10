@@ -237,7 +237,8 @@ func (s *Service) removeStaleDiffSnapshots() {
 		if commits, err := os.Lstat(filepath.Join(path, "commits.txt")); err != nil || !commits.Mode().IsRegular() {
 			continue
 		}
-		if slices.ContainsFunc(s.workers, func(run *workerRun) bool { return run.worker.ID == id && !run.worker.Closed }) {
+		// A worker set aside keeps its snapshot like an open one.
+		if s.setAside[id] || slices.ContainsFunc(s.workers, func(run *workerRun) bool { return run.worker.ID == id && !run.worker.Closed }) {
 			continue
 		}
 

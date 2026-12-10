@@ -13,11 +13,20 @@ type worktreeRemoval struct {
 	Removed  bool     `json:"removed"`
 }
 
-func (s *Service) restoreWorktreeRemovals() error {
+// restoreWorktreeRemovals marks the workers whose worktree removal was
+// recorded. A removal record that cannot be read goes to unreadable; the
+// restore stops when it returns an error.
+func (s *Service) restoreWorktreeRemovals(unreadable func(*workerRun, error) error) error {
 	for _, run := range s.workers {
+		if s.setAside[run.worker.ID] {
+			continue
+		}
 		removed, err := s.readWorktreeRemoval(run.worker)
 		if err != nil {
-			return err
+			if err := unreadable(run, err); err != nil {
+				return err
+			}
+			continue
 		}
 
 		if removed {

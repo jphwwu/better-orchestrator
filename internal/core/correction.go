@@ -380,14 +380,24 @@ func correctionCodeDigest(ctx context.Context, root *os.Root, w Worker, untracke
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-func (s *Service) interruptCorrectionLoops() error {
+func correctionRoundsError(loop *CorrectionLoop, requestID string) error {
+	if loop.Round < 0 || loop.Round != len(loop.Rounds)-1 || loop.Round > int(loop.Limit) || loop.Limit <= 0 {
+		return fmt.Errorf("invalid correction rounds on %s", requestID)
+	}
+	return nil
+}
+
+// interruptCorrectionLoops ends the correction loops the service stopped
+// during. A worker whose loop cannot be ended is set aside.
+func (s *Service) interruptCorrectionLoops() {
 	for _, root := range s.requests {
 		loop := root.request.Correction
-		if loop == nil {
+		if loop == nil || s.setAside[root.request.WorkerID] {
 			continue
 		}
-		if loop.Round < 0 || loop.Round != len(loop.Rounds)-1 || loop.Round > int(loop.Limit) || loop.Limit <= 0 {
-			return fmt.Errorf("invalid correction rounds on %s", root.request.RequestID)
+		if err := correctionRoundsError(loop, root.request.RequestID); err != nil {
+			s.setWorkerIDAside(root.request.WorkerID, err)
+			continue
 		}
 		if loop.StopReason != "" {
 			continue
@@ -404,8 +414,7 @@ func (s *Service) interruptCorrectionLoops() error {
 		}
 		loop.StopReason, loop.StartsAt = interrupted, time.Time{}
 		if err := s.persistCorrectionLocked(root); err != nil {
-			return err
+			log.Printf("record the interrupted correction loop of %s: %v", root.request.RequestID, err)
 		}
 	}
-	return nil
 }
