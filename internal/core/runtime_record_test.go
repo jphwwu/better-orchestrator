@@ -244,6 +244,55 @@ func TestClosingTheWorkerKeepsItsRuntimeRecord(t *testing.T) {
 	}
 }
 
+// An export that turns seven days old while the service runs goes within
+// the hour, without a restart and without a new record.
+func TestRuntimeRecordsGoByAgeWhileTheServiceRuns(t *testing.T) {
+	s := newService(t.Context(), t.TempDir(), "", "")
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	scheduled := make(chan time.Duration, 1)
+	var next func()
+	s.afterFunc = func(delay time.Duration, run func()) {
+		next = run
+		scheduled <- delay
+	}
+	waitForPruning := func() {
+		t.Helper()
+		select {
+		case delay := <-scheduled:
+			if delay > time.Hour {
+				t.Fatalf("the next pruning is %s away, want at most an hour", delay)
+			}
+		default:
+			t.Fatal("no pruning is scheduled")
+		}
+	}
+	if err := os.MkdirAll(s.runtimeRecordsPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	export := filepath.Join(s.runtimeRecordsPath(), "request.json")
+	if err := os.WriteFile(export, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	written := now.Add(-6*24*time.Hour - 23*time.Hour)
+	if err := os.Chtimes(export, written, written); err != nil {
+		t.Fatal(err)
+	}
+
+	s.startRuntimeRecordPruning()
+	waitForPruning()
+	if _, err := os.Stat(export); err != nil {
+		t.Fatalf("an export younger than seven days went: %v", err)
+	}
+
+	now = now.Add(2 * time.Hour)
+	next()
+	waitForPruning()
+	if _, err := os.Stat(export); !os.IsNotExist(err) {
+		t.Fatalf("an export older than seven days stays while the service runs: %v", err)
+	}
+}
+
 func TestRuntimeRecordsGoByAgeThenBySizeOldestFirst(t *testing.T) {
 	directory := t.TempDir()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)

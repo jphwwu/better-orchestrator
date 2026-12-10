@@ -544,7 +544,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	}
 	s.removeStaleDiffSnapshots()
 	s.retryLeftoverCleanup()
-	s.pruneRuntimeRecordsAtStart()
+	s.startRuntimeRecordPruning()
 
 	return s, nil
 }

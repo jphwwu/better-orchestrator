@@ -124,7 +124,7 @@ func (profile WorkerProfile) ignoredFollowUpFields(worker Worker) []string {
 func (s *Service) SetWorkerProfilesDirectory(dir string) {
 	s.workerProfilesDirectory = dir
 	// A private session's records live in this root, not in its own directory.
-	s.pruneRuntimeRecordsAtStart()
+	s.pruneRuntimeRecordsNow()
 }
 
 func (s *Service) ListWorkerProfiles() (WorkerProfileList, error) {

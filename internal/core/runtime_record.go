@@ -58,7 +58,7 @@ func (s *Service) keepRuntimeRecord(run *workerRun, request *requestRun, session
 	s.mu.Lock()
 	request.request.RuntimeRecord = &record
 	s.mu.Unlock()
-	pruneRuntimeRecords(s.runtimeRecordsPath(), s.now(), runtimeRecordMaxAge, runtimeRecordMaxBytes)
+	s.pruneRuntimeRecordsNow()
 }
 
 // pruneRuntimeRecords removes the exports older than maxAge and then, while
@@ -100,9 +100,27 @@ func pruneRuntimeRecords(directory string, now time.Time, maxAge time.Duration, 
 	}
 }
 
-// pruneRuntimeRecordsAtStart applies the limits when a service starts, so
-// a record nobody made room for stays no longer than its age.
-func (s *Service) pruneRuntimeRecordsAtStart() {
+// runtimeRecordPruneInterval is how often a running service applies the
+// limits, so an export stays at most this long past its age.
+const runtimeRecordPruneInterval = time.Hour
+
+// startRuntimeRecordPruning applies the limits when a service starts and
+// then every runtimeRecordPruneInterval until it stops, so a record nobody
+// made room for stays no longer than its age, also while the service runs.
+func (s *Service) startRuntimeRecordPruning() {
+	if s.historyCheck {
+		return
+	}
+	s.pruneRuntimeRecordsNow()
+	s.afterFunc(runtimeRecordPruneInterval, func() {
+		if s.context.Err() == nil {
+			s.startRuntimeRecordPruning()
+		}
+	})
+}
+
+// pruneRuntimeRecordsNow applies the limits once.
+func (s *Service) pruneRuntimeRecordsNow() {
 	if s.historyCheck || strings.TrimSpace(s.workerProfilesDirectory) == "" {
 		return
 	}
