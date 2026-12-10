@@ -233,3 +233,24 @@ func replaySentNowLocked(request *requestRun, input submission, task string, sen
 
 	return Receipt{}, false, nil
 }
+
+// noteSendNowSupport records, as the request is taken, why its worker's
+// session cannot take a message mid-turn when the backend knows it before
+// its Run starts. The TUI then shows Send now disabled, and a refusal names
+// the runtime's reason, from the start of the request.
+func (s *Service) noteSendNowSupport(request *requestRun, w Worker, session worker.Session) {
+	backend, err := s.backendFor(w.Runtime)
+	if err != nil {
+		return
+	}
+	support, ok := backend.(worker.SendNowSupport)
+	if !ok {
+		return
+	}
+
+	descriptor := s.describeWorker(w, nil)
+	descriptor.StateDirectories = s.stateDirectories()
+	if reason := support.SendNowUnavailable(session, descriptor); reason != "" {
+		request.steering.Unsupported(reason)
+	}
+}

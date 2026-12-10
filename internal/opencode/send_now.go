@@ -128,3 +128,13 @@ func (s *Session) continueForSentNow(stopReason string) bool {
 		return false
 	}
 }
+
+// SendNowUnavailable says before a turn runs that the worker's open session
+// is of an OpenCode that does not offer steering. Before the session is
+// open the version is not known yet.
+func (Backend) SendNowUnavailable(session worker.Session, _ worker.Descriptor) string {
+	if open, ok := session.(*Session); ok && !open.canSteer {
+		return noSteering
+	}
+	return ""
+}

@@ -1384,6 +1384,7 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 		}
 
 		afterRequestTaken(run, request)
+		s.noteSendNowSupport(request, worker, session)
 		if request.isCanceled() {
 			// No turn runs, so the runtime has nothing left to stop.
 			s.saveCanceledWIP(run, request)

@@ -145,3 +145,14 @@ func TestOpenCodeRunsAMessageSentNowThatTheEndingPromptMissed(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenCodeSaysBeforeTheTurnWhetherItsSessionSteers(t *testing.T) {
+	if reason := (Backend{}).SendNowUnavailable(&Session{}, worker.Descriptor{}); reason != noSteering {
+		t.Fatalf("session without steering = %q", reason)
+	}
+	for _, session := range []worker.Session{nil, &Session{canSteer: true}} {
+		if reason := (Backend{}).SendNowUnavailable(session, worker.Descriptor{}); reason != "" {
+			t.Fatalf("session %v = %q", session, reason)
+		}
+	}
+}

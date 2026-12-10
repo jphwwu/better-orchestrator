@@ -402,3 +402,40 @@ func TestRestartCarriesTheMessagesSentNow(t *testing.T) {
 		t.Fatalf("restarted task = %q, want the task and both messages in order", start.Task)
 	}
 }
+
+// supportBackend knows before its Run starts that its sessions cannot take a
+// message mid-turn.
+type supportBackend struct {
+	nowBackend
+	reason string
+}
+
+func (b supportBackend) SendNowUnavailable(worker.Session, worker.Descriptor) string { return b.reason }
+
+// A backend that knows before the turn that it cannot take a message says
+// so from the start of the request: the worker shows it and the refusal
+// names the reason.
+func TestSendNowIsUnavailableFromTheStartOfTheRequest(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx, stop := context.WithCancel(t.Context())
+	service, err := NewService(ctx, t.TempDir(), "", "")
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stop(); service.WaitForShutdown() })
+	inner := nowBackend{interruptBackend: newInterruptBackend(t, ""), steered: make(chan string, 8)}
+	service.backends.Register(worker.Codex, supportBackend{nowBackend: inner, reason: "this version cannot"})
+	f := &interruptFixture{T: t, Service: service, backend: inner.interruptBackend, owner: WorkerOwner{OwnerID: "owner", OwnerLabel: "Send now project"}}
+	if f.receipt, err = service.Start(StartInput{Repository: initStartupTestRepository(t), Role: writing, WorkerOwner: f.owner, Task: "First task"}); err != nil {
+		t.Fatal(err)
+	}
+	f.run()
+
+	if reason := f.Snapshot().Workers[0].SendNowUnavailable; reason != "this version cannot" {
+		t.Fatalf("send_now_unavailable = %q", reason)
+	}
+	if _, err := f.submitNow("Now please.", ""); !errors.Is(err, ErrSendNowRefused) || !strings.Contains(err.Error(), "this version cannot") {
+		t.Fatalf("send now = %v, want the runtime's reason", err)
+	}
+}

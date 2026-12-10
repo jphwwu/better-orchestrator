@@ -136,3 +136,40 @@ func TestSendNowRefusesWorkersOfAnotherConversation(t *testing.T) {
 		})
 	}
 }
+
+// Codex reads a message it took while the turn's last model call was already
+// under way: the turn does not end with it unread but calls the model again,
+// and that answer is the request's reply.
+func TestSendNowJustBeforeTheCodexTurnEndsIsRead(t *testing.T) {
+	var calls atomic.Int32
+	answering, sent := make(chan struct{}), make(chan struct{})
+	h := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		messages, err := modelUserMessages(r)
+		if err != nil || len(messages) == 0 {
+			http.Error(w, "expected an active request", http.StatusBadRequest)
+			return
+		}
+		switch {
+		case calls.Add(1) == 1:
+			close(answering)
+			<-sent
+			conversationReply(w, "first", "The answer without the message.")
+		case slices.Contains(messages, sendNowMessage):
+			conversationReply(w, "with-message", sendNowReply)
+		default:
+			conversationReply(w, "without-message", "The message sent now did not reach this turn.")
+		}
+	}))
+	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", sendNowTask)
+	<-answering
+
+	receipt := cliJSON[sendNowReceipt](h, "submit", "--worker", first.WorkerID, "--task", sendNowMessage, "--now")
+	close(sent)
+	if !receipt.SentIntoRunningRequest {
+		t.Fatalf("receipt = %+v", receipt)
+	}
+	result := cliJSON[sentNowRequest](h, "wait", first.RequestID)
+	if result.Status != "completed" || result.Reply != sendNowReply || calls.Load() != 2 {
+		t.Fatalf("request = %+v after %d model calls, want Codex to read the message in another call", result.testRequest, calls.Load())
+	}
+}

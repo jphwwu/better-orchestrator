@@ -212,3 +212,13 @@ func TestClaudeCodeMessageSentNowGivesUpAtTheDeadline(t *testing.T) {
 		t.Fatalf("send now waited %s past a 100ms deadline", waited)
 	}
 }
+
+func TestClaudeCodeSaysBeforeTheTurnWhichWorkersCannotTakeMessages(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if reason := (Backend{}).SendNowUnavailable(nil, worker.Descriptor{Role: worker.ReadOnly}); reason != plainTextTask {
+		t.Fatalf("read-only worker without dependency caches = %q", reason)
+	}
+	if reason := (Backend{}).SendNowUnavailable(nil, worker.Descriptor{Role: worker.Writing}); reason != "" {
+		t.Fatalf("writing worker = %q", reason)
+	}
+}

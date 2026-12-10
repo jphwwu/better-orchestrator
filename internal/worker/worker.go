@@ -280,6 +280,17 @@ type Backend interface {
 	Run(session Session, req Request) (Session, string, error)
 }
 
+// SendNowSupport is implemented by a backend that can say before a turn
+// runs whether a worker's session can take a message mid-turn.
+type SendNowSupport interface {
+	// SendNowUnavailable returns why the described worker's session cannot
+	// take a message while a turn runs (delivery now), or "" when it can or
+	// the backend cannot tell yet. session is the worker's open session, or
+	// nil. The backend's Run says the same through Request.Steering once it
+	// runs; this answer covers the time before.
+	SendNowUnavailable(session Session, d Descriptor) string
+}
+
 // SessionAfterStop is implemented by a backend that says whether the session
 // of a worker survives the stop of a request's turn, as a cancel or an
 // interrupt makes it. A session that survives continues with the worker's

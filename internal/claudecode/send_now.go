@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -92,4 +93,14 @@ func (s *controlStream) writeBefore(ctx context.Context, value any) error {
 	}
 
 	return nil
+}
+
+// SendNowUnavailable says before a turn runs that a read-only worker
+// without dependency caches gets its task as plain text and cannot take a
+// message mid-turn (refuseSendNow says the same once the session runs).
+func (Backend) SendNowUnavailable(_ worker.Session, d worker.Descriptor) string {
+	if d.Role != worker.Writing && len(sandbox.DependencyCaches(d.StateDirectories)) == 0 {
+		return plainTextTask
+	}
+	return ""
 }
