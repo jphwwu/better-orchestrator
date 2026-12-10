@@ -254,6 +254,18 @@ The state of an active request whose runtime has sent no event for the silence t
 
 A working request whose model silence has lasted longer than its stall limit (10 minutes by default; set per start, profile or with `BETTER_ORCHESTRATOR_STALL_LIMIT`, `0` turns it off). Stalled is a field next to the status, not a status: the request stays working, and the service never fails or restarts it. A pending question or approval and a running command never stall a request. Each stall episode ends with the next runtime event and reaches a conversation's waits once. _Avoid_: hung request, timeout.
 
+**Rate-limited request** _(agreed December 10, 2026, not built yet)_
+
+A working request whose provider refused further model calls until a reset time it named. It is a state of its own ("rate limited until 14:05"), not a **stalled request**, and wakes a conversation's waits like a stall. The runtime never switches the model on its own because of it. _Avoid_: stall, provider hang.
+
+**Quiescent run** _(agreed December 10, 2026, not built yet)_
+
+A **run label** in which nothing works any more: no running request, review, verifier or correction round, no correction hold and no queued follow-up. `wait --run LABEL --until-quiescent` returns once the run is quiescent, or at once on a worker question, a stall, a rate limit or a failure.
+
+**Heavy command** _(agreed December 10, 2026, not built yet)_
+
+A worker command that loads the machine for minutes: simulator commands, `xcodebuild` and **check** commands. The service runs at most a set number of them at a time across all workers (2 by default, a setting); a further one waits for a free slot, its worker shows the wait, and the wait never counts as model silence.
+
 **Restart (of a running request)**
 
 Canceling a working or stalled request and handing its worktree, branch and partial work (as a WIP commit) to a new worker on another model, which continues the original task. The old request ends canceled with restarted_as; the new one carries restart_of. Different from the retry or model change of a failed request, which reruns it in the same worker.
