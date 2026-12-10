@@ -32,6 +32,14 @@ type Stall struct {
 	LimitSeconds int `json:"limit_seconds"`
 }
 
+// StalledRequest names a stalled request that a wait on several reports next
+// to its main result.
+type StalledRequest struct {
+	RequestID string `json:"request_id"`
+	WorkerID  string `json:"worker_id"`
+	Stall
+}
+
 // ErrStallLimit refuses a stall limit outside 0 to one day.
 var ErrStallLimit = errors.New("stall limit must be between 0 (off) and 86400 seconds")
 
@@ -91,6 +99,9 @@ type WaitOptions struct {
 	// Stall overrides the requests' stall limit for this wait; zero waits
 	// without stall returns. Nil keeps each worker's limit.
 	Stall *time.Duration
+	// IgnoreQuestions keeps a pending question from ending the wait, as
+	// wait --reply does: it waits for the reply or a stall.
+	IgnoreQuestions bool
 }
 
 // waitStallLocked returns the stall a wait reports for the request: its
@@ -132,6 +143,36 @@ func (request *requestRun) returnStallLocked(owner string) {
 	request.stallReturned[owner] = request.quietEpisode
 }
 
+// alsoStalledLocked lists the waited requests other than main that are
+// stalled now, for a wait that returns main. Each counts as returned for this
+// stall episode, like the main result, so the next wait does not return it
+// again. Without stalls in the wait's options it lists nothing.
+func (s *Service) alsoStalledLocked(main *requestRun, requests []*requestRun, seen map[*requestRun]int, owner string, private bool, options WaitOptions) []StalledRequest {
+	if !options.Stalls {
+		return nil
+	}
+
+	var stalled []StalledRequest
+	listed := map[*requestRun]bool{main: true}
+	for _, request := range requests {
+		if listed[request] {
+			continue
+		}
+		listed[request] = true
+		run, err := s.workerLocked(request.request.WorkerID)
+		if err != nil || !(private || run.worker.OwnerID == "" || run.worker.OwnerID == owner) {
+			continue
+		}
+
+		if stall, _ := s.waitStallLocked(run, request, seen[request], options); stall != nil {
+			request.returnStallLocked(owner)
+			stalled = append(stalled, StalledRequest{RequestID: request.request.RequestID, WorkerID: request.request.WorkerID, Stall: *stall})
+		}
+	}
+
+	return stalled
+}
+
 // WaitRequests waits for the first of the requests to finish, to ask the
 // conversation a question, or, with options.Stalls, to stall. Each stall
 // episode reaches a conversation once: every wait that blocks when the
@@ -165,7 +206,11 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 			// A restart that is handing the request over names its
 			// successor only once the new worker started.
 			if request.request.finished() && !request.restartPending() {
-				return s.statusLocked(request.request.RequestID, !private)
+				status, err := s.statusLocked(request.request.RequestID, !private)
+				if err == nil {
+					status.AlsoStalled = s.alsoStalledLocked(request, requests, seen, owner, private, options)
+				}
+				return status, err
 			}
 		}
 
@@ -175,8 +220,11 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 			if err != nil || !(private || run.worker.OwnerID == "" || run.worker.OwnerID == owner) {
 				continue
 			}
-			if status, found := s.questionWaitStatusLocked(run, request, owner); found {
-				return status, nil
+			if !options.IgnoreQuestions {
+				if status, found := s.questionWaitStatusLocked(run, request, owner); found {
+					status.AlsoStalled = s.alsoStalledLocked(request, requests, seen, owner, private, options)
+					return status, nil
+				}
 			}
 			if !options.Stalls {
 				continue
@@ -187,6 +235,7 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 				request.returnStallLocked(owner)
 				status := RequestStatus{Request: s.resultLocked(request.request), RequestWorkerStatus: s.requestWorkerStatusLocked(run, request)}
 				status.Stalled = stall
+				status.AlsoStalled = s.alsoStalledLocked(request, requests, seen, owner, private, options)
 				return status, nil
 			}
 			if due > 0 && (wake == 0 || due < wake) {

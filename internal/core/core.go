@@ -196,6 +196,9 @@ type RequestStatus struct {
 	Request
 	RequestWorkerStatus
 	AwaitingAnswer bool `json:"awaiting_answer,omitempty"`
+	// AlsoStalled lists the other requests of a wait on several that are
+	// stalled when the wait returns (stall.go).
+	AlsoStalled []StalledRequest `json:"also_stalled,omitempty"`
 }
 
 type RequestWorkerStatus struct {
@@ -259,6 +262,10 @@ type Worker struct {
 	// Stalled is set only on the copies returned by List, ListWorkers and
 	// Snapshot, while the worker's active request is stalled.
 	Stalled *Stall `json:"stalled,omitempty"`
+	// ModelSilence is set only on the copies returned by List, ListWorkers and
+	// Snapshot, while the worker's active request has been silent longer than
+	// the silence threshold, below its stall limit as well.
+	ModelSilence *ModelSilence `json:"model_silence,omitempty"`
 	// StallAfterSeconds is the worker's own stall limit (stall_after_seconds);
 	// without it the service's applies, and 0 turns stalls off.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
@@ -1129,6 +1136,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 		worker := run.worker.snapshot()
 		if run.active != nil {
 			worker.Stalled = s.stallLocked(run, run.active)
+			worker.ModelSilence = s.modelSilenceLocked(run, run.active)
 			worker.SendNowUnavailable = run.active.steering.Unavailable()
 			worker.InterruptUnavailable = s.stopEndsSession(run.worker)
 		}

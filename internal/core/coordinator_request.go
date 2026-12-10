@@ -68,6 +68,10 @@ type CoordinatorRequest struct {
 	// WaitTimedOut is true when a wait with a timeout ended before the request
 	// did; the rest of the result is the request's status at that moment.
 	WaitTimedOut bool `json:"wait_timed_out,omitempty"`
+	// AlsoStalled lists the other requests of a wait on several IDs that are
+	// stalled when the wait returns, each stall episode once. The main result
+	// stays the first event.
+	AlsoStalled []StalledRequest `json:"also_stalled,omitempty"`
 }
 
 type StepSummary struct {
@@ -129,6 +133,7 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		ReviewHistory:        make([]any, 0, len(r.ReviewHistory)),
 		Correction:           r.Correction,
 		CorrectionRootID:     r.CorrectionRootID,
+		AlsoStalled:          slices.Clone(s.AlsoStalled),
 	}
 	for i, question := range result.Questions {
 		result.Questions[i] = question.coordinatorView()

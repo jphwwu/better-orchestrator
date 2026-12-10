@@ -162,13 +162,18 @@ func workerRowFor(data core.Snapshot, worker core.Worker, now time.Time) workerR
 		repository = tui.OneLine(filepath.Base(worker.Repository))
 	}
 
+	state := summary.Glyph + " " + summary.Word
+	if summary.Silence != "" {
+		state += " · silent " + summary.Silence
+	}
+
 	return workerRow{
 		id:         orDash(shortWorkerID(worker.ID)),
 		name:       tui.OneLine(worker.DisplayName()),
 		runtime:    summary.Runtime,
 		model:      modelCell(summary.Model),
 		repository: orDash(repository),
-		state:      summary.Glyph + " " + summary.Word,
+		state:      state,
 		elapsed:    orDash(summary.Elapsed),
 		needs:      orDash(summary.Needs),
 		color:      summary.Color,

@@ -216,12 +216,22 @@ type WaitReplyResult struct {
 	WIPMessage string `json:"wip_message,omitempty"`
 	// InterruptedBy is as in core.CoordinatorRequest.
 	InterruptedBy string `json:"interrupted_by,omitempty"`
+	// Stalled is set when the wait returned because the request stalled; the
+	// status is working then. An older service never sets it.
+	Stalled *core.Stall `json:"stalled,omitempty"`
 }
 
-func (c *Client) WaitReply(ctx context.Context, requestID string) (WaitReplyResult, error) {
-	// Older daemons ignore reply_only. Request their original diagnostic as well.
-	path := "/wait/" + url.PathEscape(requestID) + "?reply_only=true&include_tool_groups=true"
-	return call[WaitReplyResult](ctx, c, http.MethodGet, path, nil)
+// WaitReply waits for the end of the request. A service that returns stalls
+// answers a stalled request earlier, with Stalled set; an older one keeps
+// waiting until the request ends.
+func (c *Client) WaitReply(ctx context.Context, requestID string, stall *time.Duration) (WaitReplyResult, error) {
+	// Older daemons ignore reply_only and stall_events. Request their original diagnostic as well.
+	query := url.Values{"reply_only": {"true"}, "include_tool_groups": {"true"}, "stall_events": {"true"}}
+	if stall != nil {
+		query.Set("stall", stall.String())
+	}
+
+	return call[WaitReplyResult](ctx, c, http.MethodGet, "/wait/"+url.PathEscape(requestID)+"?"+query.Encode(), nil)
 }
 
 func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool) ([]core.CoordinatorRequest, error) {

@@ -348,7 +348,7 @@ func runWait(ctx context.Context, args []string) error {
 	}
 	defer cancel()
 
-	result, err := client.WaitReply(waitCtx, requestID)
+	result, err := client.WaitReply(waitCtx, requestID, options.stall)
 	if err != nil {
 		if ctx.Err() != nil || !errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 			return err
@@ -365,7 +365,34 @@ func runWait(ctx context.Context, args []string) error {
 		result = replyFromStatus(request)
 	}
 
-	return printReply(os.Stdout, result)
+	return printReplyOrStall(os.Stdout, os.Stderr, requestID, result)
+}
+
+// printReplyOrStall prints the reply of a finished request, or for a request
+// that stalled one line on stderr and ends with the stall exit code.
+func printReplyOrStall(stdout, stderr io.Writer, requestID string, result local.WaitReplyResult) error {
+	if result.Stalled == nil || core.RequestFinished(result.Status) {
+		return printReply(stdout, result)
+	}
+
+	stall := result.Stalled
+	_, err := fmt.Fprintf(stderr, "request %s is stalled since %s: its runtime sent nothing for %s (limit %s). The worker keeps running: "+
+		"wait again, cancel it, send a follow-up or restart it with another model.\n",
+		requestID, stall.Since.Local().Format("15:04"), silenceLength(stall.Seconds), silenceLength(stall.LimitSeconds))
+	if err != nil {
+		return err
+	}
+
+	return errStalled
+}
+
+// silenceLength writes seconds as "45 s" below a minute and as whole minutes
+// after, like the interface does.
+func silenceLength(seconds int) string {
+	if seconds < 60 {
+		return fmt.Sprintf("%d s", seconds)
+	}
+	return fmt.Sprintf("%d min", seconds/60)
 }
 
 func replyFromStatus(request core.CoordinatorRequest) local.WaitReplyResult {
@@ -457,7 +484,7 @@ func parseWaitArgs(args []string) ([]string, waitOptions, error) {
 	}
 
 	if options.anyResult && (len(requestIDs) != 0 || options.replyOnly || options.stall != nil) || !options.anyResult && len(requestIDs) == 0 ||
-		options.replyOnly && (options.includeToolGroups || len(requestIDs) != 1 || options.stall != nil) ||
+		options.replyOnly && (options.includeToolGroups || len(requestIDs) != 1) ||
 		options.timeoutSeconds < 0 || options.timeoutSeconds > local.MaxWaitTimeoutSeconds ||
 		options.anyResult && options.timeoutSeconds != 0 {
 		return nil, waitOptions{}, commandUsageError("wait")
