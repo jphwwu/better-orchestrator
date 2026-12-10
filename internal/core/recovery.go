@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -22,18 +23,39 @@ const interrupted = "interrupted"
 // Only a state directory that cannot be read stops the restore. A record file
 // that cannot be read is skipped, and a worker whose records disagree is
 // loaded closed and left as it is; both are reported (history_problems.go).
+// A worker that a skipped record names is loaded closed too: without the
+// record its history would look complete when the record was its latest.
 func (s *Service) restoreHistory() error {
 	unreadable, err := s.readHistoryRecords()
 	if err != nil {
 		return err
 	}
+	broken := make(map[string][]unreadableRecord)
 	for _, record := range unreadable {
-		s.reportHistoryProblem(HistoryProblem{Files: []string{record.name}, Reason: record.err.Error()})
+		owners := 0
+		for _, id := range record.workerIDs {
+			if s.hasWorkerLocked(id) {
+				broken[id] = append(broken[id], record)
+				owners++
+			}
+		}
+		if owners == 0 {
+			s.reportHistoryProblem(HistoryProblem{Files: []string{record.name}, Reason: record.err.Error()})
+		}
 	}
 
 	for _, run := range s.workers {
+		if records := broken[run.worker.ID]; len(records) > 0 {
+			s.setWorkerAside(run, brokenRecordsError(records), brokenRecordNames(records)...)
+			continue
+		}
 		if err := s.restoreWorker(run); err != nil {
 			s.setWorkerAside(run, err)
+		}
+	}
+	for id, records := range broken {
+		if w, found := s.failedStarts[id]; found && !s.setAside[id] {
+			s.setFailedStartAside(w, brokenRecordsError(records), brokenRecordNames(records)...)
 		}
 	}
 
@@ -61,9 +83,97 @@ func (s *Service) readHistory() error {
 }
 
 // unreadableRecord is a request record file the history skipped.
+// workerIDs are the workers it names, as far as it can be read.
 type unreadableRecord struct {
-	name string
-	err  error
+	name      string
+	err       error
+	workerIDs []string
+}
+
+func brokenRecordsError(records []unreadableRecord) error {
+	reasons := make([]string, 0, len(records))
+	for _, record := range records {
+		reasons = append(reasons, fmt.Sprintf("record %s cannot be read: %v", record.name, record.err))
+	}
+	return errors.New(strings.Join(reasons, "; "))
+}
+
+func brokenRecordNames(records []unreadableRecord) []string {
+	names := make([]string, 0, len(records))
+	for _, record := range records {
+		names = append(names, record.name)
+	}
+	return names
+}
+
+func (s *Service) hasWorkerLocked(id string) bool {
+	if _, found := s.failedStarts[id]; found {
+		return true
+	}
+	return slices.ContainsFunc(s.workers, func(run *workerRun) bool { return run.worker.ID == id })
+}
+
+// recordWorkerIDs returns the workers a request record names: its worker's
+// ID and its request's worker ID. A record cut off or otherwise not valid
+// JSON is read up to where it breaks.
+func recordWorkerIDs(data []byte) []string {
+	var ids []string
+	add := func(id string) {
+		if id != "" && filepath.Base(id) == id && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+
+	// Each open object or array is a frame: name is the key it has in its
+	// parent object, key the key of the value being read in it.
+	type frame struct {
+		object    bool
+		name, key string
+		awaitsKey bool
+	}
+	var stack []frame
+	valueRead := func() {
+		if n := len(stack); n > 0 && stack[n-1].object {
+			stack[n-1].awaitsKey = true
+		}
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return ids
+		}
+		if delim, ok := token.(json.Delim); ok {
+			switch delim {
+			case '{', '[':
+				var name string
+				if n := len(stack); n > 0 && stack[n-1].object {
+					name = stack[n-1].key
+				}
+				stack = append(stack, frame{object: delim == '{', name: name, awaitsKey: true})
+			default:
+				stack = stack[:len(stack)-1]
+				valueRead()
+			}
+			continue
+		}
+		if len(stack) == 0 {
+			return ids
+		}
+
+		top := &stack[len(stack)-1]
+		text, isString := token.(string)
+		if top.object && top.awaitsKey {
+			top.key, top.awaitsKey = text, false
+			continue
+		}
+		if isString && len(stack) == 2 && stack[0].object && top.object &&
+			(top.name == "worker" && top.key == "id" || top.name == "request" && top.key == "worker_id") {
+			add(text)
+		}
+		valueRead()
+	}
 }
 
 // readHistoryRecords reads the request records of the state directory. It
@@ -82,8 +192,8 @@ func (s *Service) readHistoryRecords() ([]unreadableRecord, error) {
 			continue
 		}
 
-		if err := s.readHistoryRecord(workers, entry); err != nil {
-			unreadable = append(unreadable, unreadableRecord{name: name, err: err})
+		if workerIDs, err := s.readHistoryRecord(workers, entry); err != nil {
+			unreadable = append(unreadable, unreadableRecord{name: name, err: err, workerIDs: workerIDs})
 		}
 	}
 
@@ -98,23 +208,28 @@ func (s *Service) readHistoryRecords() ([]unreadableRecord, error) {
 	return unreadable, nil
 }
 
-func (s *Service) readHistoryRecord(workers map[string]*workerRun, entry os.DirEntry) error {
+// readHistoryRecord restores one request record. When it fails, it returns
+// the workers the record names, as far as it can be read.
+func (s *Service) readHistoryRecord(workers map[string]*workerRun, entry os.DirEntry) ([]string, error) {
 	if !entry.Type().IsRegular() {
-		return errors.New("not a regular history file")
+		return nil, errors.New("not a regular history file")
 	}
 
 	name := entry.Name()
 	data, err := os.ReadFile(filepath.Join(s.stateDir, name))
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	var record historyRecord
 	if err := json.Unmarshal(data, &record); err != nil {
-		return err
+		return recordWorkerIDs(data), err
 	}
 
-	return s.restoreRequest(workers, record, name)
+	if err := s.restoreRequest(workers, record, name); err != nil {
+		return recordWorkerIDs(data), err
+	}
+	return nil, nil
 }
 
 func (s *Service) restoreRequest(workers map[string]*workerRun, record historyRecord, name string) error {

@@ -54,13 +54,14 @@ func (s *Service) reportHistoryProblem(problem HistoryProblem) {
 
 // setWorkerAside loads a worker whose records disagree as closed. Nothing
 // records it again (persist refuses), no cleanup acts on its worktree, branch
-// or stored sessions, and no wait delivers its requests.
-func (s *Service) setWorkerAside(run *workerRun, reason error) {
+// or stored sessions, and no wait delivers its requests. skipped names
+// records of the worker that could not be read.
+func (s *Service) setWorkerAside(run *workerRun, reason error, skipped ...string) {
 	w := &run.worker
 	s.markSetAside(w.ID)
 	w.Closed = true
 	w.Status, w.LatestActivity = "closed", "Not restored: "+reason.Error()
-	files := make([]string, 0, len(w.RequestIDs))
+	files := slices.Clone(skipped)
 	for _, id := range w.RequestIDs {
 		files = append(files, id+".json")
 		if request := s.requests[id]; request != nil {
@@ -75,12 +76,14 @@ func (s *Service) setWorkerAside(run *workerRun, reason error) {
 
 // setFailedStartAside reports a start whose records disagree. It stays
 // a failed start with its checkout and record as they are.
-func (s *Service) setFailedStartAside(w Worker, reason error) {
+func (s *Service) setFailedStartAside(w Worker, reason error, skipped ...string) {
 	s.markSetAside(w.ID)
 	if request := s.requests[w.LatestRequestID]; request != nil {
 		request.request.delivered = true
 	}
-	s.reportHistoryProblem(HistoryProblem{WorkerID: w.ID, Files: []string{w.LatestRequestID + ".json"}, Reason: reason.Error()})
+	files := append(slices.Clone(skipped), w.LatestRequestID+".json")
+	slices.Sort(files)
+	s.reportHistoryProblem(HistoryProblem{WorkerID: w.ID, Files: files, Reason: reason.Error()})
 }
 
 func (s *Service) setWorkerIDAside(workerID string, reason error) {

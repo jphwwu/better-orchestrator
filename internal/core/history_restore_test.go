@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -178,6 +179,68 @@ func TestAWorkerWhoseRecordsDisagreeIsLoadedClosedAndTheOthersRestore(t *testing
 	}
 	if !branchExists(t, bad.Worktree.Path, bad.Worktree.Branch) {
 		t.Fatalf("the inconsistent worker lost its branch %s", bad.Worktree.Branch)
+	}
+}
+
+// A worker whose latest record cannot be read would otherwise load open
+// from its earlier records, as if the latest request never happened: it is
+// loaded closed with every record of its own named, and its files stay.
+func TestAWorkerWithABrokenLatestRecordIsLoadedClosed(t *testing.T) {
+	for name, breakRecord := range map[string]func(data []byte) []byte{
+		"cut off": func(data []byte) []byte { return data[:len(data)*2/3] },
+		"invalid sequence": func(data []byte) []byte {
+			var record map[string]any
+			if err := json.Unmarshal(data, &record); err != nil {
+				t.Fatal(err)
+			}
+			record["request"].(map[string]any)["sequence"] = -1
+			changed, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return changed
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, _ := newModelService(t)
+			good := finishedWriter(t, service, "Good task.")
+			first := finishedWriter(t, service, "First task.")
+			latest, err := service.Submit(SubmitInput{WorkerID: first.WorkerID, Task: "Second task."}, Coordinator)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.Wait(t.Context(), latest.RequestID); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(service.stateDir, latest.RequestID+".json")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			broken := breakRecord(data)
+			if err := os.WriteFile(path, broken, 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			restored := restartService(t, service.stateDir)
+
+			if status, err := restored.Status(good.RequestID); err != nil || status.WorkerClosed {
+				t.Fatalf("readable worker = closed %t, %v", status.WorkerClosed, err)
+			}
+			if status, err := restored.Status(first.RequestID); err != nil || !status.WorkerClosed {
+				t.Fatalf("worker with a broken latest record = closed %t, %v", status.WorkerClosed, err)
+			}
+			problems := restored.HistoryProblems()
+			wantFiles := []string{first.RequestID + ".json", latest.RequestID + ".json"}
+			slices.Sort(wantFiles)
+			if len(problems) != 1 || problems[0].WorkerID != first.WorkerID || !reflect.DeepEqual(problems[0].Files, wantFiles) ||
+				!strings.Contains(problems[0].Reason, latest.RequestID+".json") {
+				t.Fatalf("history problems = %+v", problems)
+			}
+			if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, broken) {
+				t.Fatalf("the broken record changed: %v", err)
+			}
+		})
 	}
 }
 
