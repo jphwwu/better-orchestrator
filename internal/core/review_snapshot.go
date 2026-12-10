@@ -82,22 +82,33 @@ func (s *Service) captureFinish(run *workerRun, request *requestRun, runError er
 // changesStartLocked is the revision the changes of a request are measured
 // from. For a request that interrupted others it is the start of the first
 // request it stopped in a row: the stopped requests left their partial
-// changes in the worktree, and nothing else reviews them. Without it a new
-// request that changes nothing would skip the review as unchanged. A stopped
-// request whose start was not recorded gives an empty revision, which never
-// matches, so the review runs.
+// changes in the worktree, and nothing else reviews them. The same holds for
+// a request that restarted another: the predecessor's work stands in the
+// worktree, as a WIP commit when the restart made one, and the new worker may
+// have nothing left to change. Without it a new request that changes nothing
+// would skip the review as unchanged. A stopped request whose start was not
+// recorded gives an empty revision, which never matches, so the review runs.
 func (s *Service) changesStartLocked(request *requestRun) RequestRevision {
 	start := request.request.Revision
-	for id := request.request.InterruptedRequestID; id != ""; {
+	for id := predecessorID(request.request); id != ""; {
 		stopped, ok := s.requests[id]
 		if !ok {
 			break
 		}
 		start = stopped.request.Revision
-		id = stopped.request.InterruptedRequestID
+		id = predecessorID(stopped.request)
 	}
 
 	return start
+}
+
+// predecessorID names the request whose partial work a request carries on:
+// the one its message interrupted or its restart replaced.
+func predecessorID(r Request) string {
+	if r.InterruptedRequestID != "" {
+		return r.InterruptedRequestID
+	}
+	return r.RestartOf
 }
 
 // Inspect outside the service mutex, including when the last reviewer failed at startup.

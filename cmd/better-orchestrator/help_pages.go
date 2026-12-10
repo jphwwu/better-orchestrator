@@ -607,8 +607,14 @@ an unowned worker, with another model. The command cancels the request, waits
 until the runtime stopped, saves a writer's partial changes as a WIP commit
 (as cancel does) and hands its worktree and branch to a new worker. The new
 worker runs the original task with a note that the partial work is in the
-worktree and should be continued, not redone; a read-only worker gets the same
-task without the note. It keeps the runtime unless --runtime is given, and the
+worktree and should be continued, not redone, and that it dissolves the WIP
+commit once with git reset --soft HEAD~1 and commits everything with a proper
+message; a read-only worker gets the same task without the note. The Git
+broker runs that one reset only while HEAD is the WIP commit the service
+recorded (never judged by its subject); every other reset is refused. The
+review of the new request covers everything since the base the old request
+started from, the WIP commit included, also when the new worker changes
+nothing. It keeps the runtime unless --runtime is given, and the
 role, read paths, check commands, commit option, review settings, --no-questions and stall
 limit. --effort without --model keeps the model.
 
@@ -650,7 +656,8 @@ Once the runtime has stopped, a writer's remaining changes (tracked and
 untracked files, not ignored ones) become one commit "WIP: <worker name>
 (canceled)" on its branch, made through the Git broker. The answer's wip_commit
 names it, and so does the request's status. git reset --soft HEAD~1 in the
-worktree drops the commit and keeps the changes. A writer started with
+worktree drops the commit and keeps the changes; a writer's Git broker runs
+that one reset while HEAD is this commit. A writer started with
 --commit never, a writer without changes and a read-only worker get no WIP
 commit. With a merge in progress nothing is committed, and wip_message says
 the merge was left in progress.`,

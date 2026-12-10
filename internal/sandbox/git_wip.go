@@ -69,6 +69,11 @@ func wipInterruption(ctxErr error, elapsed time.Duration) error {
 // the Git broker, so the commit has the same limits as a worker's own: the
 // assigned branch, no hooks, no network.
 //
+// The commit is recorded as the service's WIP commit of the branch, which is
+// what lets the worker dissolve it once with git reset --soft HEAD~1 (see
+// dissolveWIPCommit). When that record cannot be written, CommitWIP returns the
+// commit together with ErrWIPCommitUnrecorded.
+//
 // It never completes a merge, cherry-pick, revert, rebase or bisect: with one
 // in progress it returns an *InProgressError and changes nothing. A writer started with commit:
 // never gets a *CommitRefusedError. When it fails, the worktree and its index
@@ -99,6 +104,8 @@ func CommitWIP(ctx context.Context, checkout string, recorded GitMetadata, messa
 		return "", fmt.Errorf("git exited with code %d: %s", result.ExitCode, strings.TrimSpace(result.Output))
 	case broker.wipCommitted && broker.wipHeadErr != nil:
 		return "", fmt.Errorf("%w: %v", ErrWIPCommitUnnamed, broker.wipHeadErr)
+	case broker.wipRecordErr != nil:
+		return broker.wipCommit, fmt.Errorf("%w: %v", ErrWIPCommitUnrecorded, broker.wipRecordErr)
 	}
 	return broker.wipCommit, nil
 }
@@ -145,5 +152,8 @@ func (b *gitBroker) commitWorktreeAsWIP(step brokerStep) (int, error) {
 		return 0, nil
 	}
 	b.wipCommit = strings.TrimSpace(head)
+	// The record is what lets the worker dissolve the commit later. Without
+	// it the commit still stands, and the step reports that.
+	b.wipRecordErr = b.recordWIPCommit(b.wipCommit)
 	return 0, nil
 }

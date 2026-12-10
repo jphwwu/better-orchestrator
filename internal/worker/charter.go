@@ -79,7 +79,11 @@ func (d Descriptor) commitRule() string {
 	return "Commit your work there, unless your task tells you not to commit: the task decides. " +
 		"When it does, leave your changes in the worktree, staged or not, and the coordinating agent commits them. " +
 		"When you are committing, make small commits after each step that builds or passes its tests and follow your task's commit message convention. " +
-		"Prefer git commit -F <file in $TMPDIR> for multiline messages."
+		"Prefer git commit -F <file in $TMPDIR> for multiline messages. " +
+		"If the tip of your branch is a WIP commit that Better Orchestrator made when it stopped an earlier run (\"WIP: <worker name> (canceled)\", \"(failed)\" or \"(restarted)\"), " +
+		"you may dissolve it once: git reset --soft HEAD~1, as a command of its own, keeps its changes staged. " +
+		"That is the only reset the Git broker runs, and only while HEAD is that WIP commit. " +
+		"Then commit everything with a proper message; no WIP commit stays on your branch."
 }
 
 // commitConventionRule passes the profile's commit message convention to a

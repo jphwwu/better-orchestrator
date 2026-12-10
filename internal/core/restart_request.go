@@ -309,7 +309,9 @@ func restartNote(old Worker, result RestartResult) string {
 	switch {
 	case result.WIPCommit != "":
 		note += " Its uncommitted changes were saved as the WIP commit " + shortCommit(result.WIPCommit) +
-			" at the tip of the branch; build on it, or run git reset --soft HEAD~1 to keep the changes and drop the commit."
+			" at the tip of the branch. Dissolve it once with git reset --soft HEAD~1, as a command of its own: it drops the commit and keeps the changes staged. " +
+			"Then finish the work and commit everything with a proper message in your commit message convention, " +
+			"so that no WIP commit is left on the branch. The Git broker runs that reset only while HEAD is this WIP commit."
 	case result.WIPMessage != "":
 		note += " Saving its changes: " + strings.TrimSuffix(strings.Join(strings.Fields(result.WIPMessage), " "), ".") +
 			". Check git status and the branch's commits first."

@@ -71,6 +71,8 @@ func (s *Service) saveWIP(ctx context.Context, w Worker, why wipReason) wipOutco
 			"finish or abort it there"}
 	case errors.As(err, &refused):
 		return wipOutcome{}
+	case errors.Is(err, sandbox.ErrWIPCommitUnrecorded):
+		return wipOutcome{Commit: commit, Message: err.Error()}
 	case errors.Is(err, sandbox.ErrWIPCommitUnnamed):
 		return wipOutcome{Message: "the WIP commit was made, but Git could not name it; it is the tip of the worker's branch"}
 	case errors.Is(err, sandbox.ErrWIPTimeout), errors.Is(err, sandbox.ErrWIPInterrupted):

@@ -43,7 +43,7 @@ func (c *classifier) git(executable string, args []string) Verdict {
 
 	subcommand, args := args[0], args[1:]
 	switch {
-	case slices.Contains([]string{"add", "commit", "mv", "rm", "merge"}, subcommand):
+	case slices.Contains([]string{"add", "commit", "mv", "rm", "merge", "reset"}, subcommand):
 		if c.scope.Commits {
 			return Commit // Classify validates the complete broker command below.
 		}
@@ -330,6 +330,7 @@ const (
 	abortMerge
 	finishMerge
 	commitWIP
+	resetWIP
 )
 
 // A brokerStep holds validated Git argv and an optional worktree file
@@ -376,6 +377,13 @@ func brokerSteps(segments []segment, scope Scope) ([]brokerStep, bool) {
 			default:
 				return nil, false
 			}
+		case "reset":
+			// Whether HEAD is the service's WIP commit is known only when the
+			// step runs; here the line must be the one reset form.
+			if scope.NoCommit || !slices.Equal(args, []string{"reset", "--soft", "HEAD~1"}) {
+				return nil, false
+			}
+			step = brokerStep{kind: resetWIP, args: args}
 		case "commit":
 			if scope.MergeBase != "" && (len(args) == 1 || slices.Equal(args, []string{"commit", "--no-edit"})) {
 				step = brokerStep{kind: finishMerge}

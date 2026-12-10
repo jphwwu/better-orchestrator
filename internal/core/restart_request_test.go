@@ -171,6 +171,28 @@ func TestRestartHandsTheWorktreeWithItsPartialWorkToANewWorker(t *testing.T) {
 	}
 }
 
+func TestRestartTaskTellsTheSuccessorToDissolveTheWIPCommitAndCommitProperly(t *testing.T) {
+	f := startRestartFixture(t, writing)
+
+	result, err := f.restart("provider/new")
+	if err != nil || result.WIPCommit == "" {
+		t.Fatalf("restart = %+v, %v", result, err)
+	}
+
+	task := f.nextRun(t).task
+	for _, want := range []string{
+		"git reset --soft HEAD~1", "as a command of its own", "commit everything with a proper message",
+		"commit message convention", "no WIP commit",
+	} {
+		if !strings.Contains(task, want) {
+			t.Errorf("the restarted task lacks %q: %q", want, task)
+		}
+	}
+	if strings.Contains(task, "or run git reset") {
+		t.Errorf("the restarted task still offers the reset as an option: %q", task)
+	}
+}
+
 func TestRestartRefusesAForeignWorkerAndKeepsItRunning(t *testing.T) {
 	f := startRestartFixture(t, writing)
 

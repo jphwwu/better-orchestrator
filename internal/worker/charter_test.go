@@ -110,3 +110,22 @@ func TestCommitConventionReachesOnlyAWorkerThatCommits(t *testing.T) {
 		t.Errorf("a read-only charter carries the convention:\n%s", charter)
 	}
 }
+
+func TestWritingCharterAllowsDissolvingTheServicesWIPCommitOnly(t *testing.T) {
+	auto := Descriptor{Role: Writing, Repository: "/source", Branch: "better-orchestrator/worker_abc"}.Charter("/worktree")
+	for _, want := range []string{
+		"git reset --soft HEAD~1",
+		"WIP commit",
+		"the only reset",
+		"as a command of its own",
+	} {
+		if !strings.Contains(auto, want) {
+			t.Errorf("charter for commit: auto lacks %q:\n%s", want, auto)
+		}
+	}
+
+	never := Descriptor{Role: Writing, Repository: "/source", Branch: "better-orchestrator/worker_abc", Commit: CommitNever}.Charter("/worktree")
+	if strings.Contains(never, "reset --soft") {
+		t.Errorf("charter for commit: never offers a reset:\n%s", never)
+	}
+}

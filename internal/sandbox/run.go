@@ -39,6 +39,10 @@ type GitRun struct {
 const CommitGuidance = "The Git broker requires foreground commands at the worktree root on your assigned branch. " +
 	"Run git add <paths>, then use git commit -F <file in $TMPDIR> or git commit -m 'message'. During a merge conflict, edit the file, git add it, git commit; or git merge --abort."
 
+// ResetGuidance tells a runtime worker the one reset the Git broker runs.
+const ResetGuidance = "The only reset the broker runs is git reset --soft HEAD~1, as a command of its own, " +
+	"and only while HEAD is the WIP commit the service made on your branch: it drops that commit and keeps its changes staged."
+
 // The reasons the request history gives for a Git write the broker did not run.
 const (
 	GitWriteDeclinedReason = "The Git broker declined this Git write."
@@ -78,6 +82,9 @@ func gitGuidance(command string) string {
 		sub := gitSubcommand(part.words)
 		if sub == "mv" || sub == "rm" {
 			return "Use git " + sub + " [--] <paths inside the worktree>. " + CommitGuidance
+		}
+		if sub == "reset" {
+			return ResetGuidance + " " + CommitGuidance
 		}
 		if slices.Contains([]string{"merge", "rebase", "cherry-pick"}, sub) {
 			return "Only when the task requests it and commits are enabled, use git merge <base> with the base named in the worker charter, or git merge --abort for a pending merge. " + CommitGuidance
@@ -256,6 +263,9 @@ type gitBroker struct {
 	wipCommit    string
 	wipCommitted bool
 	wipHeadErr   error
+	// wipRecordErr is why the commit could not be recorded for the worker to
+	// dissolve (dissolveWIPCommit).
+	wipRecordErr error
 }
 
 // Only paths returned by Git with includes disabled may extend the profile.
@@ -384,6 +394,8 @@ func (b *gitBroker) execute(step brokerStep) (int, error) {
 		return b.commit(step)
 	case commitWIP:
 		return b.commitWorktreeAsWIP(step)
+	case resetWIP:
+		return b.dissolveWIPCommit()
 	default:
 		return 0, errors.New("unknown Git broker step")
 	}
