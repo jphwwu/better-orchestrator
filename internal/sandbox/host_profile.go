@@ -435,8 +435,9 @@ func hostProfile(paths hostPaths, tag string) (string, error) {
 ` + EscapeRules() + jvmAttachRules(paths.temp)
 
 	// The quiet rules come last, so they decide. xcrun falls back to
-	// /private/tmp for its lookup cache, which the user's own tools may read;
-	// it stays unwritable there too.
+	// /private/tmp for its lookup cache (xcrun_db, xcrun_db-<suffix> in older
+	// versions), which the user's own tools may read; it stays unreadable and
+	// unwritable there too, without a report.
 	profile += `(deny file-read-data file-read-xattr file-write* (subpath ` + quote(home("Library/Application Support/go/telemetry")) + `) (with no-report))
 (deny file-read-data file-read-xattr ` + filters("literal", ancestors...) + ` (with no-report))
 (deny file-read-data file-read-xattr ` + filters("literal", home("Library/Preferences/com.apple.dt.xcodebuild.plist"),
@@ -448,7 +449,7 @@ func hostProfile(paths hostPaths, tag string) (string, error) {
 (deny user-preference-read (preference-domain "com.apple.CoreSimulator") (with no-report))
 (deny job-creation (with no-report))
 (deny file-test-existence (regex #"` + usersTemporaryDirectory + `$") (with no-report))
-(deny file-read-data file-write* (regex #"^/private/tmp/xcrun_db-") (with no-report))
+(deny file-read-data file-write* (regex #"^/private/tmp/xcrun_db(-|$)") (with no-report))
 (deny mach-lookup ` + filters("global-name", hostQuietServices...) + ` (with no-report))
 `
 	return tagDenials(profile, tag), nil
