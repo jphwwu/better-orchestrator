@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox/sandboxtest"
@@ -66,6 +67,28 @@ func TestHostSandboxRunIsDeclinedAndReportedWithItsExitCode(t *testing.T) {
 	}
 	if result, ok := f.turn.hostResult("call-1"); !ok || result.exit != 3 {
 		t.Fatalf("the tool call's shown result = %+v, %v", result, ok)
+	}
+}
+
+// A cancel stops the command Better Orchestrator runs for the turn and
+// answers OpenCode's permission request for it as cancelled; the session
+// itself stays (TestCancelKeepsTheSessionForTheNextPrompt).
+func TestCancelStopsTheHostSandboxRunAndAnswersItCancelled(t *testing.T) {
+	f := newACPFixture(t)
+	f.withHostSandbox(t)
+	const command = "sleep 30"
+	f.ask(t, 4, "execute", "shell", command, shellInputFor(f, command))
+
+	started := time.Now()
+	f.session.endCanceledTurn(f.turn)
+	if took := time.Since(started); took > 5*time.Second {
+		t.Fatalf("the host sandbox command ran on for %s after the cancel", took)
+	}
+	if reply := f.reply(t); !strings.Contains(reply, `"id":4,"result":{"outcome":{"outcome":"cancelled"}}`) {
+		t.Fatalf("permission answer = %s, want cancelled", reply)
+	}
+	if reports := f.turn.takeToolReports(); len(reports) != 0 {
+		t.Fatalf("a stopped command left reports %q", reports)
 	}
 }
 

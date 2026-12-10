@@ -300,6 +300,10 @@ func (s *Session) runShellTool(ctx context.Context, turn *turnUpdates, call shel
 		call.answer(shellToolResult{text: "Better Orchestrator runs commands only while a request of this worker runs.", isError: true})
 		return
 	}
+	if turn.canceled {
+		call.answer(shellToolResult{text: "Better Orchestrator did not run the command: the request was canceled.", isError: true})
+		return
+	}
 	// refuse answers a call whose command did not run; reason, if any, is
 	// what the request history shows for it.
 	refuse := func(text, reason string) {

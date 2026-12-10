@@ -672,8 +672,8 @@ func TestTheBackendsSayWhetherAStopKeepsTheirSession(t *testing.T) {
 		{worker.Codex, worker.ReadOnly, true},
 		{worker.ClaudeCode, worker.Writing, true},
 		{worker.ClaudeCode, worker.ReadOnly, true},
-		{worker.OpenCode, worker.Writing, false},
-		{worker.OpenCode, worker.ReadOnly, false},
+		{worker.OpenCode, worker.Writing, true},
+		{worker.OpenCode, worker.ReadOnly, true},
 	} {
 		backend, err := backends.Lookup(test.runtime)
 		if err != nil {

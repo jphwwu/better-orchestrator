@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -167,6 +168,7 @@ func (s *Service) cancelActiveLocked(run *workerRun, source CancelSource) error 
 	if request.isCanceled() {
 		return nil
 	}
+	request.stalledAtCancel = request.stalled
 	request.cancel()
 	request.request.Status = canceling
 	for id, approval := range s.pendingApprovals {
@@ -203,11 +205,19 @@ func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker
 	// Keep this request active until the runtime has stopped background work.
 	var cleanupError error
 	if request.isCanceled() {
+		if request.stalledAtCancel {
+			// A stalled session may hold calls without output and carry
+			// the fault into the follow-up, which starts fresh instead.
+			session.Close()
+		}
 		cleanupError = session.StopBackgroundTerminals()
 	}
 	reusable := session.Reusable()
 	if !reusable {
 		session.Close()
+		if request.isCanceled() {
+			s.afterSessionEndedByCancel(run, request, session)
+		}
 	}
 
 	// A session that ends the worker's processes itself has done that
@@ -234,6 +244,31 @@ func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker
 	}
 	s.completeLocked(run, request, reply, err, revision)
 	return reusable
+}
+
+// afterSessionEndedByCancel decides how the worker's next session opens once
+// a cancel ended the session, which is closed by now. A runtime that ended
+// it itself turns interrupt & send off for the worker, and the next request
+// opens a new session as before. When the service ended the process (the
+// runtime did not answer the cancel in time, or its input was blocked), a
+// read-only worker resumes its stored session; a writer's private profile
+// went with its process, so it gets a new session with excerpts, as does
+// every worker after a cancel of a stalled request.
+func (s *Service) afterSessionEndedByCancel(run *workerRun, request *requestRun, session worker.Session) {
+	var ended string
+	if observer, ok := session.(worker.StopObserver); ok {
+		ended = observer.StopEndedSession()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case ended != "":
+		run.stopEndedSession = ended
+		log.Printf("worker %s: %s; interrupt & send is off for it", run.worker.ID, ended)
+	case !request.stalledAtCancel && run.worker.Role != writing:
+		run.resumeStoredSession = true
+	}
 }
 
 func (r *requestRun) isCanceled() bool {

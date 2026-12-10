@@ -124,7 +124,7 @@ How a message to a worker is sent: `queue` (the default) waits behind the worker
 
 **Interrupt and send**
 
-Sending a message with delivery mode `interrupt` (Ctrl+B in the TUI, `submit --interrupt`): the worker's running request stops and the message starts at once in the same worker and runtime session. A runtime that ends its session when a turn is stopped (OpenCode) refuses it, and the TUI shows it disabled. The request it stopped ends canceled, without a WIP commit, check or review.
+Sending a message with delivery mode `interrupt` (Ctrl+B in the TUI, `submit --interrupt`): the worker's running request stops and the message starts at once in the same worker and runtime session. A worker whose runtime ended its session at an earlier cancel refuses it, and the TUI shows it disabled; OpenCode keeps its session on a stop, like Codex and Claude Code. The request it stopped ends canceled, without a WIP commit, check or review.
 
 **Send now**
 
@@ -244,7 +244,7 @@ The session a runtime stores persistively under its own identity, such as an Ope
 
 **Session resume**
 
-Continuing a worker's recorded native session after a service restart, so the model keeps its full context and the first request carries no excerpts. Only the first session a recovered OpenCode read-only worker opens resumes; any other reopen starts a fresh session with excerpts. A session the runtime reports as not found is deleted afterwards; after any other failed resume it stays recorded, so a later restart can resume it.
+Continuing a worker's recorded native session after a service restart, so the model keeps its full context and the first request carries no excerpts. Only the first session a recovered OpenCode read-only worker opens resumes, and the session such a worker opens after a cancel whose OpenCode process Better Orchestrator had to end; any other reopen, a cancel of a stalled request included, starts a fresh session with excerpts. A session the runtime reports as not found is deleted afterwards; after any other failed resume it stays recorded, so a later restart can resume it.
 
 **Model silence**
 

@@ -369,10 +369,16 @@ type workerRun struct {
 	// reopenSession makes the next request open a fresh backend session, so a
 	// changed model takes effect; it also drops a pending resume.
 	reopenSession bool
-	// resumeStoredSession makes the first session a recovered worker opens
-	// after a service restart resume the stored session it owns. Every other
-	// reopen (a cancel, a lost session, a model change) starts fresh.
+	// resumeStoredSession makes the next session the worker opens resume the
+	// stored session it owns: the first one after a service restart, and the
+	// one after a cancel whose runtime process the service had to end
+	// (cancel.go). Every other reopen (a lost session, a model change, a
+	// cancel of a stalled request) starts fresh.
 	resumeStoredSession bool
+	// stopEndedSession says what showed, at a cancel, that the worker's
+	// runtime ends its session when a turn is stopped; interrupt & send is
+	// off for the worker from then on (stopEndsSession).
+	stopEndedSession string
 	// missingSince is when the finished-worker monitor first found the
 	// worker's checkout missing in a row of checks; zero while it is present.
 	missingSince time.Time
@@ -444,6 +450,9 @@ type requestRun struct {
 	stallReturned map[string]int
 	// restart is set once a restart of this request has begun (restart_request.go).
 	restart *requestRestart
+	// stalledAtCancel is set when the request was stalled as it was
+	// canceled: its session may carry the fault, so it ends (finishTurn).
+	stalledAtCancel bool
 }
 
 type Service struct {
@@ -1178,7 +1187,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 			worker.Stalled = s.stallLocked(run, run.active)
 			worker.ModelSilence = s.modelSilenceLocked(run, run.active)
 			worker.SendNowUnavailable = run.active.steering.Unavailable()
-			worker.InterruptUnavailable = s.stopEndsSession(run.worker)
+			worker.InterruptUnavailable = s.stopEndsSession(run)
 		}
 		worker.InCorrectionLoop = !worker.Closed && s.inCorrectionLoopLocked(run)
 		if worker.Closed {

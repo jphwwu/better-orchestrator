@@ -86,7 +86,7 @@ func (s *Service) planNowLocked(run *workerRun, caller WorkerOwner, sender Sende
 		return deliveryPlan{}, refuseSendNow("the running request is being stopped; send the message with the default delivery (queue)")
 	}
 	if reason := run.active.steering.Unavailable(); reason != "" {
-		return deliveryPlan{}, refuseSendNow(sendNowUnsupported(reason, s.stopEndsSession(run.worker)))
+		return deliveryPlan{}, refuseSendNow(sendNowUnsupported(reason, s.stopEndsSession(run)))
 	}
 
 	return deliveryPlan{into: run.active}, nil

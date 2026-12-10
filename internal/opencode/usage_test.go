@@ -85,6 +85,8 @@ func TestOpenCodeKeepsLiveContextOnCancellation(t *testing.T) {
 
 		prompt.cancel()
 		synctest.Wait()
+		prompt.send(t, `{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}`)
+		synctest.Wait()
 		requirePromptUsage(t, prompt.updates, 2, 9000, 0)
 	})
 }

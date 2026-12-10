@@ -171,33 +171,3 @@ func TestOpenCodeRecoveryRetiresASessionOpenCodeNoLongerHas(t *testing.T) {
 		t.Errorf("ownership = %+v, want only the fresh session", state)
 	}
 }
-
-func TestOpenCodeReopenAfterACancelDoesNotResume(t *testing.T) {
-	t.Setenv("BO_TEST_OPENCODE_ECHO", "1")
-	t.Setenv("BO_TEST_OPENCODE_RESUME", "known")
-	h := newOpenCodeFixture(t)
-	session := connectSession(h, "Native resume cancel")
-
-	active := mcpJSON[testReceipt](h, session, "start_worker", map[string]any{
-		"repository": h.repo, "runtime": "opencode", "task": "Wait for cancel.",
-	})
-	pollUntil(t, func() bool {
-		return mcpJSON[core.RequestStatus](h, session, "request_status", map[string]any{"request_id": active.RequestID}).Reply != ""
-	})
-	mcpJSON[core.CancelResult](h, session, "cancel_worker", map[string]any{"worker_id": active.WorkerID})
-	if outcome := mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": active.RequestID}); outcome.Status != "canceled" {
-		t.Fatalf("canceled request = %+v", outcome)
-	}
-
-	follow := mcpJSON[testReceipt](h, session, "submit_request", map[string]any{"worker_id": active.WorkerID, "task": "Continue."})
-	result := mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": follow.RequestID})
-	if result.Status != "completed" {
-		t.Fatalf("follow-up = %+v", result)
-	}
-	if strings.Contains(result.Reply, "resumed=") {
-		t.Errorf("only a service restart resumes the stored session: %q", result.Reply)
-	}
-	if !strings.Contains(result.Reply, "New request:") {
-		t.Errorf("the fresh session must carry excerpts as before: %q", result.Reply)
-	}
-}

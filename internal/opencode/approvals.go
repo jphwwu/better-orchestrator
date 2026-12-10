@@ -76,9 +76,14 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 		}
 		return s.send(ctx, message{ID: event.ID, Result: marshal(object{"outcome": outcome})})
 	}
+	if turn != nil && turn.canceled {
+		// The request was canceled: nothing runs and nobody is asked.
+		return answer("")
+	}
 	if decodeErr != nil || turn == nil || request.SessionID != s.sessionID {
 		return answer(deny)
 	}
+	answer = turn.trackPermission(string(event.ID), answer)
 
 	callbackID := string(event.ID)
 	if turn.callbackIDs[callbackID] {
@@ -465,13 +470,16 @@ func (s *Session) recordOwnProcesses() {
 
 // EndWorkerProcesses ends every process of a writing worker's sandbox that
 // started during the request, also one that left OpenCode's process tree.
-// OpenCode runs inside the same sandbox, so its own processes are kept.
+// OpenCode runs inside the same sandbox, so its own processes are kept: a
+// session kept after a cancel goes on with them. When a cancel had to end
+// OpenCode and could not confirm it, that is reported too, since OpenCode
+// could still change the worktree.
 func (s *Session) EndWorkerProcesses() error {
 	if s.processes == nil || s.ownProcesses == nil {
 		return nil
 	}
 	_, err := s.processes.EndProcesses(s.ownProcesses)
-	return err
+	return errors.Join(err, s.stopErr)
 }
 
 // readOnlyShell answers a read-only worker's shell command. A read-only

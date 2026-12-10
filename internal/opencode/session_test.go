@@ -22,7 +22,12 @@ func TestShutdownStopsChildAfterACPLeaderExitsGracefully(t *testing.T) {
 			session.Close()
 			return nil
 		}},
-		{"stop background terminals", (*Session).StopBackgroundTerminals},
+		// A kept session keeps its process (TestCancelKeepsTheSessionForTheNextPrompt);
+		// one that can no longer be reused ends it.
+		{"stop background terminals of a retired session", func(session *Session) error {
+			session.retired.Store(true)
+			return session.StopBackgroundTerminals()
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			childInput, probe, err := os.Pipe()

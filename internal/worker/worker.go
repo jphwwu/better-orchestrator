@@ -131,6 +131,15 @@ type ProcessEnder interface {
 	EndWorkerProcesses() error
 }
 
+// StopObserver is a session that can tell, after a stopped turn ended it,
+// whether its runtime ended the session or process itself.
+type StopObserver interface {
+	// StopEndedSession returns what showed that the runtime ended the
+	// session or its process after the stop, or "" when it kept them or
+	// the service ended the process.
+	StopEndedSession() string
+}
+
 // SessionDeleter is a live session whose backend keeps sessions in
 // persistent storage. DeleteStoredSessions deletes the given owned sessions
 // from that storage and returns the IDs it could not remove.

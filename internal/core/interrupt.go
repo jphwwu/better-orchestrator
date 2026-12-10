@@ -55,7 +55,7 @@ func (s *Service) planInterruptLocked(run *workerRun, caller WorkerOwner, sender
 		}
 		source = CancelSource{Source: CancelFromCoordinator, Action: interruptAction, OwnerID: caller.OwnerID, OwnerLabel: caller.OwnerLabel}
 	}
-	if reason := s.stopEndsSession(run.worker); reason != "" {
+	if reason := s.stopEndsSession(run); reason != "" {
 		return deliveryPlan{}, refuseInterrupt(reason + "; send the message with the default delivery (queue), or cancel the request first")
 	}
 
@@ -87,8 +87,13 @@ func refuseInterrupt(reason string) error {
 
 // stopEndsSession returns why stopping a turn of the worker ends its runtime
 // session, or "" when the session stays for the next request. A backend that
-// does not say is taken not to keep it.
-func (s *Service) stopEndsSession(w Worker) string {
+// does not say is taken not to keep it, and a worker whose runtime ended its
+// session at a cancel does not keep it either.
+func (s *Service) stopEndsSession(run *workerRun) string {
+	if run.stopEndedSession != "" {
+		return run.stopEndedSession
+	}
+	w := run.worker
 	backend, err := s.backendFor(w.Runtime)
 	if err != nil {
 		return err.Error()

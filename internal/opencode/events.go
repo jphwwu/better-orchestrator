@@ -64,6 +64,17 @@ type turnUpdates struct {
 	// of the session even if the turn fails afterwards. Retry notices and
 	// session-wide updates do not count.
 	answered bool
+
+	// canceled is set once the request was canceled while OpenCode still
+	// works on the prompt: the permission requests and shell tool calls
+	// that arrive until OpenCode answers the prompt run nothing
+	// (cancel.go).
+	canceled bool
+	// openPermissions, guarded by permissionMu, answer the permission
+	// requests OpenCode still waits for, by callback ID, so a cancel can
+	// answer them cancelled as ACP asks.
+	permissionMu    sync.Mutex
+	openPermissions map[string]func(string) error
 }
 
 type contentBlock struct {

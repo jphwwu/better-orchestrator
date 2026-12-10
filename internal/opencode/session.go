@@ -103,6 +103,12 @@ type Session struct {
 	history          string
 	nextID           int
 	retired          atomic.Bool
+	// openPrompt is the ID of the session/prompt call OpenCode has not
+	// answered yet, which a cancel waits for (cancel.go). stopEnded says
+	// what showed that OpenCode itself ended the session or its process
+	// after a cancel.
+	openPrompt []byte
+	stopEnded  string
 
 	// effort is the reasoning effort OpenCode confirmed over ACP when the
 	// session opened; empty when the model offers no effort variants.
@@ -629,12 +635,11 @@ func (s *Session) Run(
 		turn.id = strconv.Itoa(s.nextID + 1)
 		result.StopReason = ""
 	}
-	reply := turn.text.String()
 	if ctx.Err() != nil {
-		_ = s.send(s.context, message{Method: "session/cancel", Params: marshal(object{"sessionId": s.sessionID})})
-		s.retired.Store(true)
-		return reply, nil
+		s.endCanceledTurn(&turn)
+		return turn.text.String(), nil
 	}
+	reply := turn.text.String()
 	// ACP has no separate acceptance message: a prompt OpenCode answered or
 	// completed is in the session, so its instructions are not sent again.
 	if err == nil || turn.answered {
@@ -820,7 +825,23 @@ func (s *Session) Reusable() bool {
 	}
 }
 
+// StopBackgroundTerminals ends what a stopped turn left running. A canceled
+// turn of a kept session has nothing left: Run stopped its host sandbox
+// commands and waited for OpenCode's answer, so the process and the shell
+// tool stay for the next request. A session that is no longer reusable
+// ends its process.
 func (s *Session) StopBackgroundTerminals() error {
+	if s.Reusable() {
+		return nil
+	}
+
+	return s.terminate()
+}
+
+// terminate ends the OpenCode process, its process group and the shell
+// tool, and removes the runtime directory. It returns why it could not
+// confirm the end of the process group.
+func (s *Session) terminate() error {
 	s.stop.Do(func() {
 		s.retired.Store(true)
 		// Pending calls of the shell tool fail at once; OpenCode does not
@@ -839,7 +860,10 @@ func (s *Session) StopBackgroundTerminals() error {
 
 		// The unreaped leader reserves the process group ID until Wait.
 		if err := s.process.Cancel(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			s.stopErr = err
+			if s.stopErr == nil {
+				s.stopErr = fmt.Errorf("could not end the process group of OpenCode ACP (pid %d): %w", s.process.Process.Pid, err)
+				log.Printf("OpenCode session %s: %v", s.sessionID, s.stopErr)
+			}
 			_ = s.process.Process.Kill()
 		}
 
@@ -852,7 +876,7 @@ func (s *Session) StopBackgroundTerminals() error {
 }
 
 func (s *Session) Close() {
-	_ = s.StopBackgroundTerminals()
+	_ = s.terminate()
 }
 
 func (s *Session) read(output io.Reader) {
@@ -911,7 +935,21 @@ func (s *Session) call(ctx context.Context, method string, params object, result
 	if err := s.send(ctx, message{ID: id, Method: method, Params: marshal(params)}); err != nil {
 		return err
 	}
+	if method == "session/prompt" {
+		s.openPrompt = id
+	}
 
+	option, _ := params["configId"].(string)
+	return s.await(ctx, method, option, id, result, turn)
+}
+
+// errACPDisconnected reports that OpenCode's output ended.
+var errACPDisconnected = errors.New("OpenCode ACP disconnected; verify the installation or retry the request")
+
+// await handles OpenCode's messages until the answer to the call id
+// arrives. option is the config option a session/set_config_option call
+// sets.
+func (s *Session) await(ctx context.Context, method, option string, id []byte, result any, turn *turnUpdates) error {
 	for {
 		select {
 		case <-ctx.Done():
@@ -920,13 +958,15 @@ func (s *Session) call(ctx context.Context, method string, params object, result
 			return s.context.Err()
 		case event, ok := <-s.updates:
 			if !ok {
-				return errors.New("OpenCode ACP disconnected; verify the installation or retry the request")
+				return errACPDisconnected
 			}
 			if s.ObserveEvent != nil {
 				s.ObserveEvent()
 			}
 			if event.Method == "" && bytes.Equal(event.ID, id) {
-				option, _ := params["configId"].(string)
+				if bytes.Equal(id, s.openPrompt) {
+					s.openPrompt = nil
+				}
 				return decodeResult(method, option, event, result)
 			}
 			if err := s.handle(ctx, event, turn); err != nil {
@@ -990,7 +1030,7 @@ func (s *Session) handleElicitation(ctx context.Context, event message, turn *tu
 
 	decodeErr := json.Unmarshal(event.Params, &request)
 	if decodeErr != nil || request.Mode != "form" || request.SessionID != s.sessionID ||
-		turn == nil || turn.questions == nil {
+		turn == nil || turn.questions == nil || turn.canceled {
 		return answer("cancel", nil)
 	}
 

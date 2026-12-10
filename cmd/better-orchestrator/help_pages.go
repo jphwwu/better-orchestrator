@@ -316,9 +316,9 @@ request, as for any request. On an idle worker --interrupt is a normal submit: i
 starts at once, or after a stop that is already under way, behind any message
 that was sent with --interrupt before it.
 It is refused for a worker of another conversation (the user may interrupt any
-worker in the TUI), and for a runtime that ends its session when a turn is
-stopped (OpenCode): queue the message or
-cancel the request first.
+worker in the TUI), and for a worker whose runtime ended its session at an
+earlier cancel (an OpenCode that does not keep it, which interrupt_unavailable
+names): queue the message or cancel the request first.
 
 With --now the message goes into the running turn, which goes on: the runtime
 reads it at its next step, as "send now" in the Codex and Claude Code apps does.
@@ -331,10 +331,9 @@ conversation, while the running request is being stopped, while it has no turn
 that takes messages (before its turn starts, or during its check and review),
 and for a runtime that cannot take a message mid-turn (a Claude Code read-only
 worker without dependency caches, an OpenCode without ACP steering): use
---interrupt or queue the message (only queue for OpenCode, which refuses
---interrupt too). The message counts as sent once the runtime confirmed it;
-without that confirmation within 10 seconds the outcome is unknown, nothing
-is recorded, and status shows whether the turn took it.`,
+--interrupt or queue the message. The message counts as sent once the runtime
+confirmed it; without that confirmation within 10 seconds the outcome is
+unknown, nothing is recorded, and status shows whether the turn took it.`,
 		options: `Request
   --worker WORKER_ID
                      Alternative to the positional worker ID. Use the full ID

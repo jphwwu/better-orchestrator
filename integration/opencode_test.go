@@ -988,6 +988,18 @@ func newOpenCodeFixture(t *testing.T) *harness {
 	return newSessionFixture(t)
 }
 
+// Tasks of the OpenCode fixture for cancels. The fixture answers a cancel
+// of "Wait for cancel." and of silentUntilCancelTask, which sends nothing,
+// like OpenCode 2.4.6 does. It never answers a cancel of ignoreCancelTask,
+// and it exits on a cancel of exitOnCancelTask. recallTask replies with
+// the session, the process and the tasks the process received before.
+const (
+	ignoreCancelTask      = "Ignore the cancel."
+	exitOnCancelTask      = "Exit on the cancel."
+	silentUntilCancelTask = "Stay silent until the cancel."
+	recallTask            = "Recall the earlier prompts."
+)
+
 func serveOpenCodeFixture(option string) error {
 	if option == "--version" {
 		if os.Getenv("BO_TEST_INCOMPATIBLE_OPENCODE") == "1" {
@@ -1030,6 +1042,13 @@ func serveOpenCodeFixture(option string) error {
 	checkout := ""
 	record := func(entry string) { recorded = append(recorded, entry) }
 	var servers []fixtureMCPServer
+	// waiting is the prompt that runs until it is canceled, and
+	// waitingTask its task, which says what the fixture does with the
+	// cancel. prompts are the tasks this process received, so a follow-up
+	// shows whether it runs in the same process and session.
+	var waiting json.RawMessage
+	waitingTask := ""
+	prompts := []string{}
 	for {
 		var request struct {
 			ID     json.RawMessage
@@ -1052,6 +1071,17 @@ func serveOpenCodeFixture(option string) error {
 
 		response := packet{"jsonrpc": "2.0", "id": request.ID}
 		switch request.Method {
+		case "session/cancel":
+			// OpenCode 2.4.6 and 2.5.1 answer the canceled prompt with
+			// stopReason cancelled and keep the session.
+			switch {
+			case waiting == nil || waitingTask == ignoreCancelTask:
+				continue
+			case waitingTask == exitOnCancelTask:
+				return nil
+			}
+			response = packet{"jsonrpc": "2.0", "id": waiting, "result": packet{"stopReason": "cancelled"}}
+			waiting = nil
 		case "initialize":
 			capabilities := packet{}
 			if os.Getenv("BO_TEST_OPENCODE_RESUME") != "" {
@@ -1132,6 +1162,20 @@ func serveOpenCodeFixture(option string) error {
 				return encoder.Encode(packet{"jsonrpc": "2.0", "method": "session/update", "params": packet{"sessionId": session, "update": update}})
 			}
 			text := taskWithoutRevision(request.Params.Prompt[0].Text)
+			earlier := slices.Clone(prompts)
+			prompts = append(prompts, text)
+			if text == recallTask || strings.HasSuffix(text, "\n"+recallTask) {
+				reply := fmt.Sprintf("Recall in %s, process %d, excerpts %v; earlier prompts: %q",
+					session, os.Getpid(), strings.Contains(text, "New request:"), earlier)
+				if os.Getenv("BO_TEST_OPENCODE_ECHO") == "1" && len(recorded) != 0 {
+					reply += " [config: " + strings.Join(recorded, ", ") + "]"
+				}
+				if err := update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": reply}}); err != nil {
+					return err
+				}
+				response["result"] = packet{"stopReason": "end_turn"}
+				break
+			}
 			if text == thinkingTask {
 				tool := func(id, title string) error {
 					return update(packet{"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": "read", "status": "completed"})
@@ -1248,10 +1292,15 @@ func serveOpenCodeFixture(option string) error {
 				}}
 				break
 			}
-			if text == "Wait for cancel." {
+			if text == "Wait for cancel." || text == ignoreCancelTask || text == exitOnCancelTask {
 				if err := update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Working on the first request."}}); err != nil {
 					return err
 				}
+				waiting, waitingTask = request.ID, text
+				continue
+			}
+			if text == silentUntilCancelTask {
+				waiting, waitingTask = request.ID, text
 				continue
 			}
 			if err := update(packet{"sessionUpdate": "tool_call", "title": "Read README", "toolCallId": "read", "kind": "read", "status": "in_progress"}); err != nil {
