@@ -34,6 +34,9 @@ type hostOutcome struct {
 	hostRequest
 	run sandbox.CommandRun
 	err error
+	// reused marks the run of a shell tool call that the model already
+	// got as that call's result (shell_tool.go).
+	reused bool
 	// finish ends the run's tracking and reports whether its outcome
 	// still counts (sandbox.HostRuns.Go).
 	finish func() bool
@@ -103,6 +106,13 @@ func (s *Session) finishHostRun(outcome hostOutcome, turn *turnUpdates) error {
 	report, code := sandbox.HostReport(outcome.run, outcome.err)
 	followUp := hostRunReport(outcome.input.Command, report, code)
 	deliver := func() error {
+		if outcome.reused {
+			// The model has this result already. ACP can only decline the
+			// call, which still ends the other calls of its step.
+			turn.addToolReport(reusedHostRunReport(outcome.input.Command))
+			turn.refuse(outcome.toolID, "declined; the earlier result of better_orchestrator_shell stands")
+			return outcome.answer(outcome.deny)
+		}
 		turn.addHostResult(outcome.toolID, followUp, hostResult{output: report, exit: code})
 		return outcome.answer(outcome.deny)
 	}
@@ -134,6 +144,13 @@ func hostRunReport(command, report string, code int) string {
 	return fmt.Sprintf("Better Orchestrator ran the command in its host sandbox instead of OpenCode: exit code %d (%s). "+
 		"OpenCode shows the call as declined only because it did not run the command itself; do not run it again for that reason.\n"+
 		"Command: %q\nOutput:\n%s", code, outcome, command, report)
+}
+
+// reusedHostRunReport tells the model that the user declined running a
+// command again with the network, whose result it already has.
+func reusedHostRunReport(command string) string {
+	return fmt.Sprintf("The user declined running the command again in OpenCode's sandbox with the network; "+
+		"the earlier result of better_orchestrator_shell stands.\nCommand: %q", command)
 }
 
 // changedHostRunReport tells the model that its call changed while the

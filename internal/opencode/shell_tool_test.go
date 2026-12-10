@@ -380,6 +380,120 @@ func TestShellToolHostSandboxDenialLeadsToOpenCodesShell(t *testing.T) {
 	}
 }
 
+// deniedToolRun lets the shell tool run a command that Seatbelt denies a
+// read outside the worktree; each run appends a line to runs.log.
+func deniedToolRun(t *testing.T, f *acpFixture) string {
+	t.Helper()
+	outside := filepath.Join(sandboxtest.HostTempDir(t), "outside.txt")
+	if err := os.WriteFile(outside, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	command := "echo run >> runs.log; /bin/cat " + outside
+	if reply := f.callShellTool(t, map[string]any{"command": command}); !strings.Contains(reply.text(), "Seatbelt denied") {
+		t.Fatalf("reply = %q", reply.text())
+	}
+	return command
+}
+
+func toolRuns(t *testing.T, f *acpFixture) string {
+	t.Helper()
+	runs, _ := os.ReadFile(filepath.Join(f.checkout, "runs.log"))
+	return string(runs)
+}
+
+// Declining the host sandbox denial that opened from the shell tool's run
+// gives the model no second copy of that result: a single line says the
+// earlier result stands.
+func TestDecliningAReusedDenialDoesNotDeliverTheResultAgain(t *testing.T) {
+	f := newACPFixture(t)
+	f.withHostSandbox(t)
+	f.withShellTool(t)
+	var decide func(runtime.Decision) error
+	f.turn.approvals.Pending = func(_ string, operation runtime.Operation, decision func(runtime.Decision) error) {
+		f.operations, decide = append(f.operations, operation), decision
+	}
+	command := deniedToolRun(t, f)
+
+	f.ask(t, 4, "execute", "shell", command, shellInputFor(f, command))
+	if len(f.operations) != 1 || decide == nil {
+		t.Fatalf("operations = %+v", f.operations)
+	}
+	if err := decide(runtime.Deny); err != nil {
+		t.Fatal(err)
+	}
+	reports := f.turn.takeToolReports()
+	if len(reports) != 1 || !strings.Contains(reports[0], "earlier result") || strings.Contains(reports[0], "Seatbelt denied") {
+		t.Fatalf("reports = %q", reports)
+	}
+	if !strings.Contains(f.reply(t), `"optionId":"reject"`) {
+		t.Fatal("OpenCode's own run was not declined")
+	}
+}
+
+// The stored run serves only the next native permission request, and only
+// if no other call of the shell tool came between: otherwise the command
+// runs in the host sandbox again.
+func TestAReusedDenialServesOnlyTheNextRequest(t *testing.T) {
+	for name, between := range map[string]func(f *acpFixture){
+		"another tool call": func(f *acpFixture) {
+			f.callShellTool(t, map[string]any{"command": "true"})
+		},
+		"another native request": func(f *acpFixture) {
+			f.ask(t, 3, "execute", "shell", "true", shellInputFor(f, "true"))
+			f.finishHostRuns(t)
+			// The fixture's calls share one ID; the next request is a new call.
+			delete(f.turn.shellCalls, "call-1")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newACPFixture(t)
+			f.withHostSandbox(t)
+			f.withShellTool(t)
+			command := deniedToolRun(t, f)
+			between(f)
+
+			f.ask(t, 4, "execute", "shell", command, shellInputFor(f, command))
+			f.finishHostRuns(t)
+			if runs := toolRuns(t, f); runs != "run\nrun\n" {
+				t.Fatalf("runs = %q, want a second run", runs)
+			}
+		})
+	}
+}
+
+// A call that ended before the event loop took it runs nothing.
+func TestShellToolRunsNothingForACallThatAlreadyEnded(t *testing.T) {
+	f := newACPFixture(t)
+	f.withHostSandbox(t)
+	f.withShellTool(t)
+	marker := filepath.Join(f.checkout, "ran")
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	answered := make(chan shellToolResult, 1)
+	call := shellToolCall{ctx: ended, input: shellInput{Command: "touch " + marker}, answer: func(result shellToolResult) { answered <- result }}
+
+	f.session.runShellTool(t.Context(), f.turn, call)
+	f.turn.hostRuns.Wait()
+	if result := <-answered; !result.isError {
+		t.Fatalf("result = %+v", result)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the command ran: %v", err)
+	}
+}
+
+// Without host sandbox directories nothing runs through the tool, a read
+// included.
+func TestShellToolRefusesReadsWithoutTheHostSandbox(t *testing.T) {
+	f := newACPFixture(t)
+	f.withShellTool(t)
+	f.session.shellScope = &sandbox.Scope{Checkout: f.checkout, LookPath: exec.LookPath}
+	reply := f.callShellTool(t, map[string]any{"command": "ls"})
+	if !reply.result.IsError || strings.Contains(reply.text(), "ran this command") {
+		t.Fatalf("reply = %q", reply.text())
+	}
+}
+
 // OpenCode stopping to wait for a call (the call was interrupted, or
 // OpenCode exited) stops its command, and the session ending ends every
 // call: nothing keeps running and nothing hangs.

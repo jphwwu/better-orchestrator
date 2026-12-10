@@ -128,6 +128,7 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 		return answer(deny)
 	}
 
+	denied, reuse := turn.takeDeniedRun(input)
 	verdict, validDirectory := s.shellVerdict(input)
 	if verdict == sandbox.HostSandbox && s.hostDirs.Root == "" {
 		verdict = sandbox.Ask
@@ -144,9 +145,11 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 				toolID: tool.ID, callbackID: callbackID, input: input, operation: operation,
 				answer: answer, allow: allow, deny: deny,
 			}
-			if denied, found := turn.takeDeniedRun(input); found {
+			if reuse {
 				// The shell tool already ran it and sent the model here.
-				return s.finishHostRun(hostOutcome{hostRequest: request, run: denied.run, err: denied.err, finish: func() bool { return true }}, turn)
+				return s.finishHostRun(hostOutcome{
+					hostRequest: request, run: denied.run, err: denied.err, reused: true, finish: func() bool { return true },
+				}, turn)
 			}
 			s.runInHostSandbox(ctx, turn, request)
 			return nil

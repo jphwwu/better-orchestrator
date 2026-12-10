@@ -306,6 +306,9 @@ func (s *Session) runShellTool(ctx context.Context, turn *turnUpdates, call shel
 		turn.recordShellToolOutcome(call.input, shellToolOutcome{refusal: reason})
 		call.answer(shellToolResult{text: text, isError: true})
 	}
+	// Only the next native request may take a stored denial, and only
+	// if no other call of the tool came between (takeDeniedRun).
+	turn.forgetDeniedRun()
 	input := call.input
 	if input.Workdir == "" {
 		input.Workdir = s.checkout
@@ -329,14 +332,19 @@ func (s *Session) runShellTool(ctx context.Context, turn *turnUpdates, call shel
 	}
 
 	verdict, _ := s.shellVerdict(input)
-	if verdict == sandbox.HostSandbox && s.hostDirs.Root == "" {
+	if (verdict == sandbox.HostSandbox || verdict == sandbox.Read) && s.hostDirs.Root == "" {
+		// Nothing runs through the tool without the host sandbox.
 		verdict = sandbox.Ask
 	}
 	switch verdict {
 	case sandbox.Read, sandbox.HostSandbox:
 		s.runShellToolInHostSandbox(ctx, turn, call, input, false)
 	case sandbox.Commit:
-		result, err := sandbox.RunGit(ctx, input.Command, s.shellScope.Checkout, s.git)
+		// The broker stops when OpenCode stops waiting for the call too.
+		brokerCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		defer context.AfterFunc(call.ctx, stop)()
+		result, err := sandbox.RunGit(brokerCtx, input.Command, s.shellScope.Checkout, s.git)
 		report, code := sandbox.GitBrokerReport(input.Command, result, err)
 		turn.recordShellToolOutcome(call.input, shellToolOutcome{result: hostResult{output: report, exit: code}})
 		call.answer(shellToolResult{text: report})
@@ -359,12 +367,20 @@ func (s *Session) runShellTool(ctx context.Context, turn *turnUpdates, call shel
 // waiting or exited), the prompt's end and cancellation stop the command.
 func (s *Session) runShellToolInHostSandbox(ctx context.Context, turn *turnUpdates, call shellToolCall, input shellInput, readOnly bool) {
 	key := turn.nextShellToolRun()
-	stop := context.AfterFunc(call.ctx, func() { turn.hostRuns.Cancel(key) })
 	execute := s.hostExecution(input, readOnly)
 	turn.hostRuns.Go(ctx, key, func(ctx context.Context, finish func() bool) {
-		defer stop()
-		run, err := execute(ctx)
-		if !finish() {
+		// The run's own context ends with the call's, also with a call
+		// that ended before the run started.
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		defer context.AfterFunc(call.ctx, cancel)()
+		var run sandbox.CommandRun
+		var err error
+		if ctx.Err() == nil {
+			run, err = execute(ctx)
+		}
+		stopped := ctx.Err() != nil
+		if !finish() || stopped {
 			call.answer(shellToolResult{text: "Better Orchestrator stopped the command before it finished.", isError: true})
 			return
 		}
@@ -430,9 +446,15 @@ func (turn *turnUpdates) bindShellToolOutcome(toolID string, input shellInput) {
 // deniedRun is a run of the shell tool that Seatbelt denied something in,
 // kept for the host sandbox denial of OpenCode's own call of the command.
 type deniedRun struct {
+	key string
+	at  time.Time
 	run sandbox.CommandRun
 	err error
 }
+
+// deniedRunLifetime is how long a stored denial may open the host sandbox
+// denial; a later request for the command runs it again.
+const deniedRunLifetime = 2 * time.Minute
 
 func deniedRunKey(input shellInput) string {
 	return input.Command + "\x00" + filepath.Clean(input.directory())
@@ -441,20 +463,27 @@ func deniedRunKey(input shellInput) string {
 func (turn *turnUpdates) rememberDeniedRun(input shellInput, run sandbox.CommandRun, err error) {
 	turn.reportMu.Lock()
 	defer turn.reportMu.Unlock()
-	if turn.deniedRuns == nil {
-		turn.deniedRuns = make(map[string]deniedRun)
-	}
-	turn.deniedRuns[deniedRunKey(input)] = deniedRun{run, err}
+	turn.deniedRun = &deniedRun{key: deniedRunKey(input), at: time.Now(), run: run, err: err}
 }
 
-// takeDeniedRun returns and forgets the denied run of a command, so the
-// host sandbox denial opens from it once.
+func (turn *turnUpdates) forgetDeniedRun() {
+	turn.reportMu.Lock()
+	defer turn.reportMu.Unlock()
+	turn.deniedRun = nil
+}
+
+// takeDeniedRun forgets the stored denial and returns it when it belongs
+// to this command and is recent. Every native shell request takes it, so
+// only the next one can reuse it.
 func (turn *turnUpdates) takeDeniedRun(input shellInput) (deniedRun, bool) {
 	turn.reportMu.Lock()
 	defer turn.reportMu.Unlock()
-	denied, found := turn.deniedRuns[deniedRunKey(input)]
-	delete(turn.deniedRuns, deniedRunKey(input))
-	return denied, found
+	denied := turn.deniedRun
+	turn.deniedRun = nil
+	if denied == nil || denied.key != deniedRunKey(input) || time.Since(denied.at) > deniedRunLifetime {
+		return deniedRun{}, false
+	}
+	return *denied, true
 }
 
 // nextShellToolRun names a run of the shell tool among the turn's host

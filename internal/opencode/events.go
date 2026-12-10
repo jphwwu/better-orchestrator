@@ -36,10 +36,10 @@ type turnUpdates struct {
 	hostRuns sandbox.HostRuns
 	hostDone chan hostOutcome
 	// shellToolRuns counts the runs of the shell tool (shell_tool.go), and
-	// deniedRuns, guarded by reportMu, are its runs Seatbelt denied
-	// something in, by command and directory.
+	// deniedRun, guarded by reportMu, is its last run Seatbelt denied
+	// something in, until the next native shell request (takeDeniedRun).
 	shellToolRuns int
-	deniedRuns    map[string]deniedRun
+	deniedRun     *deniedRun
 	// shellToolOutcomes, guarded by reportMu, wait for the tool call they
 	// belong to (bindShellToolOutcome).
 	shellToolOutcomes []shellToolOutcome

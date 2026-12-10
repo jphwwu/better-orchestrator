@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -214,6 +216,7 @@ func TestInstalledOpenCodeGetsTheResultsOfCommandsItDidNotRunAsTheCallsOwn(t *te
 	if log := gitInCheckout(h, checkout, "log", "-1", "--format=%s"); log != "Add note" {
 		t.Errorf("the worker's branch ends with %q", log)
 	}
+	expectNoShellToolSecret(t, runtimeDirectory(t, final))
 }
 
 // A Git write the broker declines stays a refusal with its reason, and the
@@ -289,4 +292,67 @@ func TestInstalledOpenCodeGetsAReadOnlyCacheCommandsResultAsTheCallsOwn(t *testi
 	if !final.resultContains("list", strings.ToLower("com/example/Fixture.class")) || !final.resultContains("other", "refused") || reports != 0 {
 		t.Fatalf("results %+v, %d follow-up prompts", final.Messages, reports)
 	}
+	// A read-only worker's OpenCode database lives in its profile.
+	expectNoShellToolSecret(t, runtimeDirectory(t, final), os.Getenv("XDG_DATA_HOME"))
+}
+
+// runtimeDirectory is the worker's runtime directory, which OpenCode names
+// in the system prompt as the place for temporary files.
+func runtimeDirectory(t *testing.T, request openCodeModelRequest) string {
+	t.Helper()
+	for _, message := range request.Messages {
+		if found := regexp.MustCompile(`/private/[^ ]*/better-orchestrator-opencode-[0-9]+`).Find(message.Content); found != nil {
+			return string(found)
+		}
+	}
+	t.Fatalf("the system prompt names no runtime directory: %s", request.Messages[0].Content)
+	return ""
+}
+
+// shellToolSecret matches the shell tool's address and bearer token as
+// OpenCode would write them if it kept the MCP server's configuration.
+var shellToolSecret = regexp.MustCompile(`http://127\.0\.0\.1:[0-9]+/mcp|Bearer [A-Za-z0-9_-]{43}`)
+
+// expectNoShellToolSecret fails if a file below the directories holds the
+// shell tool's address or token. It first checks that it finds one in a
+// file written for the purpose.
+func expectNoShellToolSecret(t *testing.T, directories ...string) {
+	t.Helper()
+	control := t.TempDir()
+	if err := os.WriteFile(filepath.Join(control, "config.json"), []byte(`{"headers":{"Authorization":"Bearer `+strings.Repeat("a", 43)+`"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if found := shellToolSecretFiles(t, control); len(found) != 1 {
+		t.Fatalf("the scan missed a planted token: %v", found)
+	}
+	scanned := 0
+	for _, directory := range directories {
+		if found := shellToolSecretFiles(t, directory); len(found) != 0 {
+			t.Errorf("the shell tool's address or token is stored in %v", found)
+		}
+		scanned++
+	}
+	if scanned == 0 {
+		t.Fatal("no directory scanned")
+	}
+}
+
+func shellToolSecretFiles(t *testing.T, directory string) []string {
+	t.Helper()
+	var found []string
+	files := 0
+	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return nil
+		}
+		files++
+		if data, err := os.ReadFile(path); err == nil && shellToolSecret.Match(data) {
+			found = append(found, path)
+		}
+		return nil
+	})
+	if err != nil || files == 0 {
+		t.Fatalf("scan %s: %d files, %v", directory, files, err)
+	}
+	return found
 }
