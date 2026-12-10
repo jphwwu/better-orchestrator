@@ -445,6 +445,26 @@ func TestInterruptedRequestGetsNoCheckAndNoReviewBothRunAfterTheNewRequest(t *te
 	f.turn(f.reviewer)
 }
 
+// The stopped request's partial changes are reviewed with the new request,
+// also when the new request changes nothing ("explain what you did").
+func TestNewRequestThatChangesNothingStillGetsTheReviewOfThePartialChanges(t *testing.T) {
+	f := startWithCheck(t, nil, reviewerWith(0), &checkScript{})
+	f.edit("40")
+
+	interrupting, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Stop and explain what you did", Delivery: DeliveryInterrupt,
+		Reviewer: reviewerWith(0), WorkerOwner: WorkerOwner{OwnerID: "owner", OwnerLabel: "Check project"}}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.wait(f.receipt.RequestID)
+	f.turn(f.writer)
+	f.noTurn(f.reviewer)
+
+	f.writer.reply <- "I changed the answer file."
+	f.wait(interrupting.RequestID)
+	f.turn(f.reviewer)
+}
+
 func TestInterruptDuringACheckEndsTheCheckAndStartsTheMessage(t *testing.T) {
 	script := &checkScript{block: make(chan struct{}), entered: make(chan struct{}, 4)}
 	f := startWithCheck(t, []string{"mvn -q test-compile"}, ReviewerOptions{}, script)

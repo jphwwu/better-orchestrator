@@ -57,7 +57,7 @@ func (s *Service) captureFinish(run *workerRun, request *requestRun, runError er
 		result.revision = *checked.revision
 	}
 	s.mu.Lock()
-	w, start, options := run.worker, request.request.Revision, request.request.Reviewer
+	w, start, options := run.worker, s.changesStartLocked(request), request.request.Reviewer
 	correction := request.request.CorrectionRootID != ""
 	s.mu.Unlock()
 	if w.ReviewOf != "" {
@@ -77,6 +77,27 @@ func (s *Service) captureFinish(run *workerRun, request *requestRun, runError er
 		result.snapshot = snapshot
 	}
 	return result
+}
+
+// changesStartLocked is the revision the changes of a request are measured
+// from. For a request that interrupted others it is the start of the first
+// request it stopped in a row: the stopped requests left their partial
+// changes in the worktree, and nothing else reviews them. Without it a new
+// request that changes nothing would skip the review as unchanged. A stopped
+// request whose start was not recorded gives an empty revision, which never
+// matches, so the review runs.
+func (s *Service) changesStartLocked(request *requestRun) RequestRevision {
+	start := request.request.Revision
+	for id := request.request.InterruptedRequestID; id != ""; {
+		stopped, ok := s.requests[id]
+		if !ok {
+			break
+		}
+		start = stopped.request.Revision
+		id = stopped.request.InterruptedRequestID
+	}
+
+	return start
 }
 
 // Inspect outside the service mutex, including when the last reviewer failed at startup.
