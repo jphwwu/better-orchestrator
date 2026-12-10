@@ -281,6 +281,7 @@ func commandInSandbox(ctx context.Context, binary, directory string, policy Work
 		"OPENCODE_PRINT_LOGS=0",
 		"OPENCODE_CONFIG_CONTENT="+config,
 	)
+	process.Env = withoutEnvSecretsEnvironment(process.Env)
 	if policy.writing() {
 		process.Env = append(process.Env, sandbox.GitEnvironment()...)
 		process.Env = append(process.Env, sandbox.CacheEnvironment(base)...)
@@ -327,6 +328,14 @@ func workerConfig(policy WorkerPolicy) (string, error) {
 }
 
 func applyWorkerConfig(policy WorkerPolicy, config map[string]json.RawMessage) map[string]json.RawMessage {
+	// A writer's config is its only configuration document. A read-only
+	// worker also reads the user's files, and OpenCode takes the whole
+	// experimental block from the highest-priority document that has one, so
+	// a block added here would hide the user's other experimental settings.
+	// The environment turns env_secrets off for both (withoutEnvSecretsFlag).
+	if _, found := config["experimental"]; found || policy.writing() {
+		config["experimental"] = withoutEnvSecretsSetting(config["experimental"])
+	}
 	permissions := []restriction{{"*", "*", "deny"}}
 	for _, action := range []string{"read", "glob", "grep"} {
 		permissions = append(permissions, restriction{action, "*", "allow"})
@@ -523,4 +532,55 @@ func (p WorkerPolicy) additionalDirectories() []string {
 		}
 	}
 	return directories
+}
+
+// OpenCode 2.5 stores secrets in plain text in its database and injects them
+// into shell commands when the opt-in flag env_secrets is on. Workers never
+// use it: the flag is set in OPENCODE_FLAGS or as experimental.env_secrets,
+// and OPENCODE_FLAGS outranks every configuration document.
+const envSecretsFlag = "env_secrets"
+
+// withoutEnvSecretsSetting returns the experimental block with env_secrets
+// turned off and every other setting unchanged.
+func withoutEnvSecretsSetting(experimental json.RawMessage) json.RawMessage {
+	var settings map[string]json.RawMessage
+	_ = json.Unmarshal(experimental, &settings)
+	if settings == nil {
+		settings = make(map[string]json.RawMessage)
+	}
+
+	settings[envSecretsFlag] = json.RawMessage("false")
+	encoded, _ := json.Marshal(settings)
+	return encoded
+}
+
+// withoutEnvSecretsFlag returns the comma-separated OPENCODE_FLAGS list
+// without any env_secrets entry and with -env_secrets last, which turns the
+// flag off whatever a configuration document says.
+func withoutEnvSecretsFlag(inherited string) string {
+	var flags []string
+	for _, item := range strings.Split(inherited, ",") {
+		item = strings.TrimSpace(item)
+		if item != "" && strings.TrimPrefix(item, "-") != envSecretsFlag {
+			flags = append(flags, item)
+		}
+	}
+
+	return strings.Join(append(flags, "-"+envSecretsFlag), ",")
+}
+
+// withoutEnvSecretsEnvironment replaces the inherited OPENCODE_FLAGS with
+// withoutEnvSecretsFlag's list and keeps the other flags.
+func withoutEnvSecretsEnvironment(environment []string) []string {
+	inherited := ""
+	result := make([]string, 0, len(environment)+1)
+	for _, entry := range environment {
+		if value, found := strings.CutPrefix(entry, "OPENCODE_FLAGS="); found {
+			inherited = value
+			continue
+		}
+		result = append(result, entry)
+	}
+
+	return append(result, "OPENCODE_FLAGS="+withoutEnvSecretsFlag(inherited))
 }
