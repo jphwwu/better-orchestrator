@@ -695,6 +695,8 @@ var mainKeyActions = map[string]string{
 	"ctrl+q": "mouse",
 	"alt+up": "group-prev", "alt+down": "group-next", "alt+enter": "toggle-group",
 	"tab": "next-session", "shift+tab": "previous-session",
+	// Ctrl+J is a key of its own, apart from Enter.
+	"ctrl+j": "interrupt-send",
 }
 
 func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -891,7 +893,7 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 	if !m.hasSelectedWorker() {
 		switch action {
 		case "cancel", "review", "model-picker", "changes", "test-source",
-			"cleanup", "rename", "send", "group-prev", "group-next", "toggle-group", "toggle-raw", "details", "copy-reply", "dismiss-finding":
+			"cleanup", "rename", "send", "interrupt-send", "group-prev", "group-next", "toggle-group", "toggle-raw", "details", "copy-reply", "dismiss-finding":
 			return m, nil
 		case "oldest":
 			if _, ok := m.selectedClaudeSubagent(); ok {
@@ -976,6 +978,9 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 			cmd := m.editDraft(tea.KeyMsg{Type: tea.KeyEnter})
 			return m, cmd
 		}
+	case "interrupt-send":
+		cmd := m.interruptDraft()
+		return m, cmd
 	case "up":
 		m.moveListSelection(-1)
 	case "down":
