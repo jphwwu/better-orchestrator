@@ -37,5 +37,9 @@ func checkLines(check *core.CheckRun) []string {
 		}
 	}
 
+	if len(check.ChangedPaths) > 0 {
+		lines = append(lines, "✕ The check changed the worktree: "+strings.Join(check.ChangedPaths, ", "))
+	}
+
 	return lines
 }
