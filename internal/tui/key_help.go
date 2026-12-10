@@ -83,6 +83,7 @@ func helpGroups() []helpGroup {
 			{keys: []string{"enter"}, label: "Send the message", action: "send"},
 			bound("Interrupt and send: stop the running request and start the message at once", "ctrl+b", "alt+i"),
 			bound("Send now: the message goes into the running turn, which goes on", "ctrl+s", "alt+n"),
+			typed("Delete all text before the cursor; Option+Backspace deletes a word", "ctrl+u"),
 			bound("Scroll", "ctrl+u", "ctrl+d"),
 			bound("Scroll a page", "pgup", "pgdown"),
 			bound("Details of the worker", "ctrl+e"),

@@ -95,7 +95,7 @@ func TestOtherControlShortcutsFollowThePlatform(t *testing.T) {
 		"Fold or unfold a section", "Details of the worker", "Rendered or raw text", "Retry a failed request",
 		"Cancel the worker's work", "Decline a question"}
 
-	mac := platformModel(200, 80, "darwin")
+	mac := platformModel(200, 84, "darwin")
 	mac.openHelp()
 	text := strings.Join(screen(mac), "\n")
 	for index, key := range []string{"⌃C", "⌃U/⌃D", "⌃P/⌃N", "⌃O", "⌃G", "⌃E", "⌃T", "⌃R", "⌃K", "⌃X"} {
@@ -107,7 +107,7 @@ func TestOtherControlShortcutsFollowThePlatform(t *testing.T) {
 		t.Fatalf("macOS key help still shows caret or Ctrl+ notation:\n%s", text)
 	}
 
-	linux := platformModel(200, 80, "linux")
+	linux := platformModel(200, 84, "linux")
 	linux.openHelp()
 	text = strings.Join(screen(linux), "\n")
 	for index, key := range []string{"Ctrl+C", "Ctrl+U/D", "Ctrl+P/N", "Ctrl+O", "Ctrl+G", "Ctrl+E", "Ctrl+T", "Ctrl+R", "Ctrl+K", "Ctrl+X"} {

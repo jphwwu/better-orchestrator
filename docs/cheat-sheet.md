@@ -27,7 +27,8 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `Ctrl+E` | Show worker details. |
 | `Ctrl+L` | Toggle the Inbox. |
 | `Ctrl+F` | In the Inbox, list all workers or only those that need reading. |
-| `Ctrl+U` | Scroll up. |
+| `Ctrl+U` | Scroll up while the message is empty; with a typed message it deletes all text before the cursor (Command+Backspace sends it in most Mac terminals). |
+| `Alt+Backspace` | Delete the word before the cursor (Option+Backspace on a Mac). |
 | `Ctrl+D` | Scroll down. |
 | `Ctrl+O` | Expand or fold a step, thinking block, or request summary. |
 | `Ctrl+P` | Previous step, thinking block, or request summary. |

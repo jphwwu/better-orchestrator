@@ -148,6 +148,10 @@ func (draft *draft) editText(key tea.KeyMsg) {
 		draft.text = slices.Insert(draft.text, draft.cursor, typed...)
 		draft.cursor += len(typed)
 	case tea.KeyBackspace:
+		if key.Alt {
+			draft.deleteWordBeforeCursor()
+			return
+		}
 		if draft.cursor > 0 {
 			draft.text = slices.Delete(draft.text, draft.cursor-1, draft.cursor)
 			draft.cursor--
@@ -160,6 +164,10 @@ func (draft *draft) editText(key tea.KeyMsg) {
 		draft.cursor = max(0, draft.cursor-1)
 	case tea.KeyRight:
 		draft.cursor = min(len(draft.text), draft.cursor+1)
+	case tea.KeyCtrlU:
+		// Command+Backspace: terminals send it as the line kill of a shell.
+		draft.text = slices.Delete(draft.text, 0, draft.cursor)
+		draft.cursor = 0
 	case tea.KeyHome:
 		draft.cursor = 0
 	case tea.KeyEnd:
@@ -167,6 +175,21 @@ func (draft *draft) editText(key tea.KeyMsg) {
 	default:
 		return
 	}
+}
+
+// deleteWordBeforeCursor deletes the spaces before the cursor and the word
+// before them, as Option+Backspace does in a Mac text field.
+func (draft *draft) deleteWordBeforeCursor() {
+	start := draft.cursor
+	for start > 0 && unicode.IsSpace(draft.text[start-1]) {
+		start--
+	}
+	for start > 0 && !unicode.IsSpace(draft.text[start-1]) {
+		start--
+	}
+
+	draft.text = slices.Delete(draft.text, start, draft.cursor)
+	draft.cursor = start
 }
 
 // sendDraft sends the worker's draft; delivery is the mode of the message,
