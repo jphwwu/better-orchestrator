@@ -15,6 +15,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox/sandboxtest"
 )
 
 // cancelFixture is a scripted OpenCode whose first prompt runs until it is
@@ -270,5 +271,66 @@ func TestEndingTheWorkersProcessesKeepsTheKeptOpenCode(t *testing.T) {
 	}
 	if err := syscall.Kill(openCode.Process.Pid, 0); err != nil {
 		t.Fatalf("the kept OpenCode process was ended: %v", err)
+	}
+}
+
+// A call of the shell tool that OpenCode made in the canceled turn and that
+// still waits for the event loop when the cancel ends belongs to no later
+// request: the follow-up refuses it, and its command never runs.
+func TestShellToolCallOfACanceledTurnDoesNotRunInTheFollowUp(t *testing.T) {
+	f := newCancelFixture(t, "keep")
+	checkout := sandboxtest.HostTempDir(t)
+	hostDirs, err := sandbox.NewHostDirs(sandboxtest.HostTempDir(t), "better-orchestrator-opencode-host-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.session.checkout = checkout
+	f.session.hostDirs = hostDirs
+	f.session.shellScope = shellScope(WorkerPolicy{Checkout: checkout}, os.Environ(), t.TempDir(), hostDirs.Temp.Path(), hostDirs.Cache.Path())
+	tool, err := startShellTool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tool.Close)
+	tool.setSession(f.session.sessionID)
+	f.session.shellTool = tool
+
+	if _, err, _ := f.cancelFirstPrompt(t); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(checkout, "late")
+	answered := make(chan shellToolReply, 1)
+	go func() {
+		reply, err := postShellTool(t.Context(), tool, tool.token,
+			shellToolCallMessage(f.session.sessionID, map[string]any{"command": "touch " + marker}))
+		if err != nil {
+			t.Error(err)
+		}
+		answered <- reply
+	}()
+	// The call reached the tool but not the event loop: hand it back so it
+	// waits on the tool's channel when the follow-up starts.
+	var pending shellToolCall
+	select {
+	case pending = <-tool.calls:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the late call did not reach the tool")
+	}
+	go func() { tool.calls <- pending }()
+
+	second, err := f.session.Run(t.Context(), "Second request.", func(runtime.ToolUpdate) {}, func(string) {})
+	if err != nil || second != "Second." {
+		t.Fatalf("follow-up = %q, %v", second, err)
+	}
+	select {
+	case reply := <-answered:
+		if !reply.result.IsError || !strings.Contains(reply.text(), "earlier request") {
+			t.Fatalf("the late call got %+v %q, want a refusal naming the earlier request", reply.err, reply.text())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the follow-up did not answer the late call")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the canceled turn's command ran: %v", err)
 	}
 }

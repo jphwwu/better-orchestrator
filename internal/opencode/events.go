@@ -40,6 +40,9 @@ type turnUpdates struct {
 	// something in, until the next native shell request (takeDeniedRun).
 	shellToolRuns int
 	deniedRun     *deniedRun
+	// shellToolTurn is the request's number at the shell tool; only calls
+	// that arrived while it runs carry it (shellTool.beginTurn).
+	shellToolTurn uint64
 	// shellToolOutcomes, guarded by reportMu, wait for the tool call they
 	// belong to (bindShellToolOutcome).
 	shellToolOutcomes []shellToolOutcome

@@ -61,14 +61,20 @@ type shellTool struct {
 
 	mu        sync.Mutex
 	sessionID string
+	// turn counts the requests the session ran; a call carries the count
+	// at its arrival, so a call that arrived before a request started
+	// never runs in it (beginTurn).
+	turn uint64
 }
 
 // shellToolCall is one call of the tool on its way to the event loop. ctx
 // ends when OpenCode stops waiting for it: the call was interrupted, or
-// OpenCode exited. answer delivers the result exactly once.
+// OpenCode exited. turn is the request it arrived in (shellTool.turn).
+// answer delivers the result exactly once.
 type shellToolCall struct {
 	ctx    context.Context
 	input  shellInput
+	turn   uint64
 	answer func(shellToolResult)
 }
 
@@ -124,6 +130,26 @@ func (t *shellTool) session() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.sessionID
+}
+
+// beginTurn starts a request of the session and returns its number. Calls
+// that arrived earlier, also a call of a canceled request that still
+// waits for the event loop, carry a smaller one and are refused
+// (Session.runShellTool). A session without the tool returns 0.
+func (t *shellTool) beginTurn() uint64 {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.turn++
+	return t.turn
+}
+
+func (t *shellTool) currentTurn() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.turn
 }
 
 // mcpServer is the tool's entry in ACP's mcpServers.
@@ -242,6 +268,7 @@ func (t *shellTool) call(ctx context.Context, raw json.RawMessage) (shellToolRes
 	call := shellToolCall{
 		ctx:   ctx,
 		input: shellInput{Command: arguments.Command, Workdir: arguments.Workdir, Description: arguments.Description},
+		turn:  t.currentTurn(),
 		answer: func(result shellToolResult) {
 			once.Do(func() { answers <- result })
 		},
@@ -302,6 +329,12 @@ func (s *Session) runShellTool(ctx context.Context, turn *turnUpdates, call shel
 	}
 	if turn.canceled {
 		call.answer(shellToolResult{text: "Better Orchestrator did not run the command: the request was canceled.", isError: true})
+		return
+	}
+	if call.turn != turn.shellToolTurn {
+		// The call arrived before this request started: it belongs to an
+		// earlier one, a canceled one among them, and nothing of it runs.
+		call.answer(shellToolResult{text: "Better Orchestrator did not run the command: it belongs to an earlier request of this worker, which has ended.", isError: true})
 		return
 	}
 	// refuse answers a call whose command did not run; reason, if any, is

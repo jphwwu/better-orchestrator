@@ -593,7 +593,7 @@ func (s *Session) Run(
 		tool: observeTool, reply: observeReply, id: strconv.Itoa(s.nextID + 1),
 		thinking: s.ObserveThinking, usage: turnUsage{observe: s.ObserveUsage},
 		approvals: s.Approvals, questions: s.Questions, shellCalls: make(map[string]approvalCall[shellInput]), fetchCalls: make(map[string]approvalCall[fetchInput]), callbackIDs: make(map[string]bool),
-		checkout: s.checkout,
+		checkout: s.checkout, shellToolTurn: s.shellTool.beginTurn(),
 	}
 	var result struct {
 		StopReason string       `json:"stopReason"`
