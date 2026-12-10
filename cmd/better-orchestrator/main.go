@@ -248,7 +248,7 @@ func sharedClient(ctx context.Context) (*local.Client, error) {
 
 func runStatus(ctx context.Context, args []string) error {
 	requestID, flagArgs := splitRequestArgs(args)
-	flags, includeToolGroups := statusFlags()
+	flags, includeToolGroups, fullTask := statusFlags()
 	if err := flags.Parse(flagArgs); err != nil || flags.NArg() != 0 || requestID == "" {
 		return commandUsageError("status")
 	}
@@ -258,14 +258,16 @@ func runStatus(ctx context.Context, args []string) error {
 		return err
 	}
 
-	return printJSON(client.Status(ctx, requestID, *includeToolGroups))
+	request, err := client.Status(ctx, requestID, *includeToolGroups)
+	return printJSON(request.WithTaskLimit(*fullTask), err)
 }
 
-func statusFlags() (*flag.FlagSet, *bool) {
+func statusFlags() (*flag.FlagSet, *bool, *bool) {
 	flags := flag.NewFlagSet("status", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	includeToolGroups := flags.Bool("tool-groups", false, "include full tool groups and review history")
-	return flags, includeToolGroups
+	fullTask := flags.Bool("full", false, "include the whole task text")
+	return flags, includeToolGroups, fullTask
 }
 
 func runReply(ctx context.Context, args []string) error {
@@ -315,7 +317,7 @@ func runWait(ctx context.Context, args []string) error {
 
 		encoder := json.NewEncoder(os.Stdout)
 		for _, result := range results {
-			if err := encoder.Encode(result); err != nil {
+			if err := encoder.Encode(result.WithTaskLimit(options.fullTask)); err != nil {
 				return err
 			}
 		}
@@ -330,7 +332,7 @@ func runWait(ctx context.Context, args []string) error {
 	timeout := time.Duration(options.timeoutSeconds) * time.Second
 	if !options.replyOnly {
 		result, err := local.WaitForRequests(ctx, client, requestIDs, options.includeToolGroups, options.stall, timeout)
-		if err := printJSON(result, err); err != nil {
+		if err := printJSON(result.WithTaskLimit(options.fullTask), err); err != nil {
 			return err
 		}
 		// A wait that timed out did not return for the stall, so it is no error.
@@ -448,7 +450,9 @@ type waitOptions struct {
 	anyResult         bool
 	replyOnly         bool
 	includeToolGroups bool
-	timeoutSeconds    int
+	// fullTask returns the whole task text instead of its first characters.
+	fullTask       bool
+	timeoutSeconds int
 	// stall overrides the stall limit for this wait; nil keeps the workers'.
 	stall *time.Duration
 }
@@ -484,7 +488,7 @@ func parseWaitArgs(args []string) ([]string, waitOptions, error) {
 	}
 
 	if options.anyResult && (len(requestIDs) != 0 || options.replyOnly || options.stall != nil) || !options.anyResult && len(requestIDs) == 0 ||
-		options.replyOnly && (options.includeToolGroups || len(requestIDs) != 1) ||
+		options.replyOnly && (options.includeToolGroups || options.fullTask || len(requestIDs) != 1) ||
 		options.timeoutSeconds < 0 || options.timeoutSeconds > local.MaxWaitTimeoutSeconds ||
 		options.anyResult && options.timeoutSeconds != 0 {
 		return nil, waitOptions{}, commandUsageError("wait")
@@ -515,6 +519,7 @@ func waitFlags(options *waitOptions) *flag.FlagSet {
 	flags.BoolVar(&options.anyResult, "any", false, "wait for any undelivered results")
 	flags.BoolVar(&options.replyOnly, "reply", false, "print only the reply for one request")
 	flags.BoolVar(&options.includeToolGroups, "tool-groups", false, "include full tool groups and review history")
+	flags.BoolVar(&options.fullTask, "full", false, "include the whole task text")
 	flags.IntVar(&options.timeoutSeconds, "timeout", 0, "stop waiting after this many seconds")
 	flags.Var(stallFlag{&options.stall}, "stall", "return a request whose runtime stays silent this long; 0 waits without stall returns")
 	return flags

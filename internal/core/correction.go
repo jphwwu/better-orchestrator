@@ -16,6 +16,11 @@ import (
 
 const correctionNoConfirmedFindings = "no confirmed findings"
 
+// correctionCommitNote asks the writer for a commit of its own, so the log
+// does not show the first commit's message twice.
+const correctionCommitNote = "If you commit, make the commit of this correction its own commit: its message says that it fixes %s, " +
+	"follows your commit message convention (see your instructions; the ticket key is in the original task), and does not repeat the message of an earlier commit. "
+
 // DefaultCorrectionHold gives the coordinating agent time to dismiss findings
 // that a later instruction made obsolete before the writer receives them.
 const DefaultCorrectionHold = 60 * time.Second
@@ -326,6 +331,7 @@ func (s *Service) startCorrectionLocked(root *requestRun, writer *workerRun, rev
 		originalTask, _ = s.reviewTaskLocked(writer.worker, reviewed.request)
 	}
 	task := "Correct the following independent review findings for the original task. Rerun relevant tests. " +
+		fmt.Sprintf(correctionCommitNote, "review findings") +
 		"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\nOriginal task:\n" + originalTask + "\n\nFindings:\n" + string(findings)
 	return s.dispatchCorrectionLocked(root, writer, task)
 }

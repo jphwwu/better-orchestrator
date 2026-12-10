@@ -385,8 +385,8 @@ Use status to find prompt IDs and choices. Secret questions stay in the TUI.`,
 	},
 	"wait": {
 		summary: "Wait for a request or any undelivered results.",
-		usage: []string{"wait REQUEST_ID [REQUEST_ID ...] [--tool-groups] [--timeout SECONDS] [--stall DURATION]",
-			"wait REQUEST_ID --reply [--timeout SECONDS] [--stall DURATION]", "wait --any [--tool-groups]"},
+		usage: []string{"wait REQUEST_ID [REQUEST_ID ...] [--tool-groups] [--full] [--timeout SECONDS] [--stall DURATION]",
+			"wait REQUEST_ID --reply [--timeout SECONDS] [--stall DURATION]", "wait --any [--tool-groups] [--full]"},
 		description: `Wait for a shared-service request to finish, ask a question or stall. A JSON
 result with "awaiting_answer": true includes each new pending question once.
 A request whose runtime stays silent longer than its stall limit (10 minutes
@@ -404,7 +404,8 @@ main result, and the field is absent without other stalls.
 With --reply a stall prints nothing on stdout, one line on stderr (since when,
 the silence, the limit, what to do next) and exits with code 3; waiting again
 waits for the reply.
-The default JSON includes summaries of steps and prior review rounds.
+The default JSON includes summaries of steps and prior review rounds and the
+first 500 characters of the task ("task_truncated": true when it was longer).
 Reading a finished result counts as delivery for its owning conversation.
 With --timeout, a request that is still running when the time is up is not an
 error: the JSON is its current status with "wait_timed_out": true, and the
@@ -425,6 +426,7 @@ worker keeps running. Wait again later for the reply.`,
                  with code 3 and one line on stderr. Off by default.
   --tool-groups  Include full tool groups with output and complete review
                  history in the JSON result.
+  --full         Include the whole task text, not its first 500 characters.
   --any          Wait for any undelivered results or new questions from
                  workers of the current recognized conversation, or for any
                  of its requests to stall (each stall once, marked
@@ -458,15 +460,17 @@ Reading a finished request counts as delivery, like status and wait.`,
 	},
 	"status": {
 		summary: "Check a request without waiting.",
-		usage:   []string{"status REQUEST_ID [--tool-groups]"},
+		usage:   []string{"status REQUEST_ID [--tool-groups] [--full]"},
 		description: `Read a shared-service request's current state and available results as JSON.
-The default JSON includes summaries of steps and prior review rounds.
+The default JSON includes summaries of steps and prior review rounds and the
+first 500 characters of the task ("task_truncated": true when it was longer).
 Use the request ID from its receipt. Reading a finished result counts as
 delivery for its owning conversation.`,
 		options: `Output
   --tool-groups  Include full tool groups with output and complete review
-                 history in the JSON result.`,
-		examples: []string{"status REQUEST_ID", "status REQUEST_ID --tool-groups"},
+                 history in the JSON result.
+  --full         Include the whole task text, not its first 500 characters.`,
+		examples: []string{"status REQUEST_ID", "status REQUEST_ID --tool-groups", "status REQUEST_ID --full"},
 		guide:    coordinatingHelp,
 	},
 	"changes": {

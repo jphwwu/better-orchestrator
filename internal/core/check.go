@@ -710,6 +710,7 @@ func (s *Service) failedCheckLocked(run *workerRun, request *requestRun, root *r
 	original, _ := s.reviewTaskLocked(run.worker, request.request)
 	task := "Correct the failed check for the original task. The check ran after your last reply, in this worktree, in the host sandbox (no network). " +
 		"Fix the cause, run the failed command again, and reply when it passes. " +
+		fmt.Sprintf(correctionCommitNote, "the failed check") +
 		"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\n" +
 		check.correctionText(limit) + "\n\nOriginal task:\n" + original
 	if err := s.dispatchCorrectionLocked(root, run, task); err != nil {

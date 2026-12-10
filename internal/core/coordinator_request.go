@@ -13,19 +13,22 @@ import (
 // Snapshot continues to carry the complete request for the TUI.
 type CoordinatorRequest struct {
 	RequestWorkerStatus
-	WorkerID             string          `json:"worker_id"`
-	RequestID            string          `json:"request_id"`
-	IgnoredProfileFields []string        `json:"ignored_profile_fields,omitempty"`
-	Task                 string          `json:"task"`
-	Sender               Sender          `json:"sender"`
-	Sequence             int             `json:"sequence"`
-	Status               string          `json:"status"`
-	Revision             RequestRevision `json:"revision,omitzero"`
-	StartedAt            time.Time       `json:"started_at,omitzero"`
-	FinishedAt           time.Time       `json:"finished_at,omitzero"`
-	ResultRead           bool            `json:"result_read,omitempty"`
-	Reply                string          `json:"reply,omitempty"`
-	Error                string          `json:"error,omitempty"`
+	WorkerID             string   `json:"worker_id"`
+	RequestID            string   `json:"request_id"`
+	IgnoredProfileFields []string `json:"ignored_profile_fields,omitempty"`
+	Task                 string   `json:"task"`
+	// TaskTruncated is true when Task holds only its first TaskExcerptLength
+	// characters; the whole text comes with --full or include_task.
+	TaskTruncated bool            `json:"task_truncated,omitempty"`
+	Sender        Sender          `json:"sender"`
+	Sequence      int             `json:"sequence"`
+	Status        string          `json:"status"`
+	Revision      RequestRevision `json:"revision,omitzero"`
+	StartedAt     time.Time       `json:"started_at,omitzero"`
+	FinishedAt    time.Time       `json:"finished_at,omitzero"`
+	ResultRead    bool            `json:"result_read,omitempty"`
+	Reply         string          `json:"reply,omitempty"`
+	Error         string          `json:"error,omitempty"`
 	// Incomplete is set for a canceled or interrupted request: its reply is
 	// the partial text the worker wrote before it stopped.
 	Incomplete bool `json:"incomplete,omitempty"`
@@ -72,6 +75,24 @@ type CoordinatorRequest struct {
 	// stalled when the wait returns, each stall episode once. The main result
 	// stays the first event.
 	AlsoStalled []StalledRequest `json:"also_stalled,omitempty"`
+}
+
+// TaskExcerptLength is how many characters of the task status and wait
+// return unless the caller asks for the whole text.
+const TaskExcerptLength = 500
+
+// WithTaskLimit returns the request with its task cut to TaskExcerptLength
+// characters and TaskTruncated set, unless includeTask asks for the whole
+// text or the task is that short already.
+func (r CoordinatorRequest) WithTaskLimit(includeTask bool) CoordinatorRequest {
+	if includeTask {
+		return r
+	}
+	if characters := []rune(r.Task); len(characters) > TaskExcerptLength {
+		r.Task = string(characters[:TaskExcerptLength])
+		r.TaskTruncated = true
+	}
+	return r
 }
 
 type StepSummary struct {
