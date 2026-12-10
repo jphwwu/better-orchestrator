@@ -61,8 +61,16 @@ func startCancelFixtureWithOptions(t *testing.T, input StartInput) *cancelFixtur
 
 func startCancelFixtureWithSession(t *testing.T, input StartInput, session worker.Session) *cancelFixture {
 	t.Helper()
-	stateDir := t.TempDir()
 	backend := slowStopBackend{entered: make(chan struct{}), release: make(chan struct{}), session: session}
+	return startFixtureWithBackend(t, input, backend, backend.entered, backend.release)
+}
+
+// startFixtureWithBackend starts a worker whose only backend is the given one
+// and waits until its first request entered it. release lets the backend
+// finish.
+func startFixtureWithBackend(t *testing.T, input StartInput, backend worker.Backend, entered <-chan struct{}, release chan struct{}) *cancelFixture {
+	t.Helper()
+	stateDir := t.TempDir()
 	ctx, cancel := context.WithCancel(t.Context())
 	service, err := NewService(ctx, stateDir, "", "")
 	if err != nil {
@@ -70,7 +78,7 @@ func startCancelFixtureWithSession(t *testing.T, input StartInput, session worke
 		t.Fatal(err)
 	}
 	service.backends.Register(worker.Runtime(RuntimeOpenCode), backend)
-	f := &cancelFixture{t: t, service: service, stateDir: stateDir, shutdown: cancel, release: sync.OnceFunc(func() { close(backend.release) })}
+	f := &cancelFixture{t: t, service: service, stateDir: stateDir, shutdown: cancel, release: sync.OnceFunc(func() { close(release) })}
 	t.Cleanup(func() {
 		f.release()
 		cancel()
@@ -84,7 +92,7 @@ func startCancelFixtureWithSession(t *testing.T, input StartInput, session worke
 		t.Fatal(err)
 	}
 	select {
-	case <-backend.entered:
+	case <-entered:
 	case <-time.After(25 * time.Second):
 		status, err := service.Status(f.receipt.RequestID)
 		t.Fatalf("the request did not reach the backend: %s (%s), %v", status.Status, status.Error, err)

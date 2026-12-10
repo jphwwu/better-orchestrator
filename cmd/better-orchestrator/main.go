@@ -428,8 +428,15 @@ func printReply(stdout io.Writer, result local.WaitReplyResult) error {
 
 	incomplete := result.Incomplete || result.Status == "canceled" || result.Status == "interrupted"
 	if !incomplete || result.Reply == "" {
-		if message != "" {
+		// A failed writer's partial changes may be saved as a WIP commit.
+		note := (core.Request{WIPCommit: result.WIPCommit, WIPMessage: result.WIPMessage}).WIPSummary()
+		switch {
+		case message != "" && note != "":
+			return fmt.Errorf("request %s: %s; %s", result.Status, message, note)
+		case message != "":
 			return fmt.Errorf("request %s: %s", result.Status, message)
+		case note != "":
+			return fmt.Errorf("request %s without a reply; %s", result.Status, note)
 		}
 		return fmt.Errorf("request %s without a reply", result.Status)
 	}

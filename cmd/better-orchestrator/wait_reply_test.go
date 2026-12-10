@@ -66,6 +66,13 @@ func TestWaitReplyKeepsCompletedAndFailedRequestsAsBefore(t *testing.T) {
 	}
 
 	stdout.Reset()
+	err = printReply(&stdout, local.WaitReplyResult{Status: "failed", Error: "OpenCode stopped the request after a denied operation: x",
+		WIPCommit: "0123456789abcdef0123"})
+	if err == nil || !strings.Contains(err.Error(), "denied operation: x; WIP commit 0123456789ab saved the partial changes") {
+		t.Fatalf("failed writer with a WIP commit = %v, want the commit named", err)
+	}
+
+	stdout.Reset()
 	err = printReply(&stdout, local.WaitReplyResult{Status: "canceled"})
 	if err == nil || stdout.Len() != 0 || err.Error() != "request canceled without a reply" {
 		t.Fatalf("canceled without reply = stdout %q, error %v", stdout.String(), err)

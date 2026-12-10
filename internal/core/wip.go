@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // wipOutcome is what saveWIP did: the commit that holds the partial changes,
@@ -16,23 +17,33 @@ type wipOutcome struct {
 	Message string
 }
 
-// savesWIP reports whether a canceled worker's partial changes become a WIP
-// commit: a writer that may commit, with its worktree still there. A writer
-// started with commit: never keeps them uncommitted.
+// wipReason is why a WIP commit was made, as its subject names it.
+type wipReason string
+
+const (
+	wipCanceled  wipReason = "canceled"
+	wipFailed    wipReason = "failed"
+	wipRestarted wipReason = "restarted"
+)
+
+// savesWIP reports whether a stopped or failed worker's partial changes
+// become a WIP commit: a writer that may commit, with its worktree still
+// there. A writer started with commit: never keeps them uncommitted.
 func (w Worker) savesWIP() bool {
 	return w.Role == writing && !w.Commit.NoCommit() && w.Worktree != nil && !w.WorktreeRemoved && w.ReviewOf == ""
 }
 
-// wipSubject is the message of the WIP commit. The name is one line.
-func (w Worker) wipSubject() string {
-	return "WIP: " + strings.Join(strings.Fields(w.DisplayName()), " ") + " (canceled)"
+// wipSubject is the message of the WIP commit. The name is one line, and the
+// reason says why the commit was made.
+func (w Worker) wipSubject(why wipReason) string {
+	return "WIP: " + strings.Join(strings.Fields(w.DisplayName()), " ") + " (" + string(why) + ")"
 }
 
 // saveWIP commits everything a worker changed in its worktree, tracked and
 // untracked but not ignored, as one commit on its branch through the Git
 // broker. The caller has stopped the runtime first, so nothing writes to the
-// worktree meanwhile. It is the one WIP step: a cancel calls it today, and
-// ticket 01's restart will.
+// worktree meanwhile. It is the one WIP step: a cancel, a restart and a failed
+// request call it.
 //
 // It never loses work and never commits what must not be committed. It
 // commits nothing for a worker that must not commit, with a merge,
@@ -40,7 +51,7 @@ func (w Worker) wipSubject() string {
 // confuse it, so the answer says it was left in progress), or without
 // changes. When Git fails, the worktree stays as it
 // was and the outcome says why.
-func (s *Service) saveWIP(ctx context.Context, w Worker) wipOutcome {
+func (s *Service) saveWIP(ctx context.Context, w Worker, why wipReason) wipOutcome {
 	if !w.savesWIP() {
 		return wipOutcome{}
 	}
@@ -51,7 +62,7 @@ func (s *Service) saveWIP(ctx context.Context, w Worker) wipOutcome {
 		return wipFailure(err)
 	}
 
-	commit, err := sandbox.CommitWIP(ctx, tree.Path, metadata, w.wipSubject())
+	commit, err := sandbox.CommitWIP(ctx, tree.Path, metadata, w.wipSubject(why))
 	var refused *sandbox.CommitRefusedError
 	var inProgress *sandbox.InProgressError
 	switch {
@@ -86,6 +97,40 @@ func (s *Service) saveCanceledWIP(run *workerRun, request *requestRun) {
 		return
 	}
 	request.wipDone = true
+	why := wipCanceled
+	if source := request.request.CanceledBy; source != nil && source.Action == restartAction {
+		why = wipRestarted
+	}
+	s.mu.Unlock()
+
+	s.recordWIP(run, request, why)
+}
+
+// saveFailedWIP records the WIP commit of a request that failed, whatever
+// failed it: a denied operation, a provider error, a rejected model. It is
+// the cancel's rule for a request nobody canceled: a writer that may commit
+// saves its partial changes, and without changes there is no commit. The
+// runtime has ended its processes, as for a cancel; when that could not be
+// confirmed, blockWIP says so and nothing is committed.
+func (s *Service) saveFailedWIP(run *workerRun, request *requestRun, runError error) {
+	if runError == nil || errors.Is(runError, worker.ErrInterrupted) {
+		return
+	}
+
+	s.mu.Lock()
+	if request.wipDone || request.isCanceled() || !run.worker.savesWIP() {
+		s.mu.Unlock()
+		return
+	}
+	request.wipDone = true
+	s.mu.Unlock()
+
+	s.recordWIP(run, request, wipFailed)
+}
+
+// recordWIP makes the request's WIP commit, or records why there is none.
+func (s *Service) recordWIP(run *workerRun, request *requestRun, why wipReason) {
+	s.mu.Lock()
 	blocked := request.wipBlocked
 	snapshot := run.worker
 	s.mu.Unlock()
@@ -94,7 +139,7 @@ func (s *Service) saveCanceledWIP(run *workerRun, request *requestRun) {
 	if blocked != "" {
 		outcome = wipOutcome{Message: "no WIP commit was made: " + blocked + "; the changes stay uncommitted in the worktree"}
 	} else {
-		outcome = s.saveWIP(s.context, snapshot)
+		outcome = s.saveWIP(s.context, snapshot, why)
 	}
 
 	s.mu.Lock()

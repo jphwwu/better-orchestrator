@@ -149,7 +149,7 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			workers, err := coordinator.List(ctx, input.All)
 			return nil, workers, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "request_status", Description: "Check a request's state, model settings, and available reply. Pending questions include prompt IDs and options so you can use answer_question. Secret questions are TUI-only. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history. The task comes as its first 500 characters with task_truncated true when it was longer; set include_task to true for the whole text."},
+	mcp.AddTool(server, &mcp.Tool{Name: "request_status", Description: "Check a request's state, model settings, and available reply. Pending questions include prompt IDs and options so you can use answer_question. Secret questions are TUI-only. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history. The task comes as its first 500 characters with task_truncated true when it was longer; set include_task to true for the whole text. A canceled or failed writer request names the commit that saved its partial changes in wip_commit (\"WIP: <worker name> (canceled)\" or \"(failed)\"), or says in wip_message why there is none."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input requestInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
 			request, err := coordinator.Status(ctx, input.RequestID, input.IncludeToolGroups)
 			return nil, request.WithTaskLimit(input.IncludeTask), err

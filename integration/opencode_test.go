@@ -998,6 +998,11 @@ const (
 	exitOnCancelTask      = "Exit on the cancel."
 	silentUntilCancelTask = "Stay silent until the cancel."
 	recallTask            = "Recall the earlier prompts."
+	// deniedWriteTask writes a file and asks for a write outside the
+	// worktree, which is denied; the turn then stops. providerFailureAfterWorkTask
+	// writes the file and fails with a provider error.
+	deniedWriteTask              = "Write the app, then write outside the worktree."
+	providerFailureAfterWorkTask = "Write the app, then fail at the provider."
 )
 
 func serveOpenCodeFixture(option string) error {
@@ -1204,6 +1209,32 @@ func serveOpenCodeFixture(option string) error {
 					return err
 				}
 				response["result"] = packet{"stopReason": "end_turn"}
+				break
+			}
+			if text == deniedWriteTask || text == providerFailureAfterWorkTask {
+				// A writer that built most of an app before the turn ends.
+				if err := os.WriteFile(filepath.Join(checkout, "app.txt"), []byte("almost done"), 0600); err != nil {
+					return err
+				}
+				if text == providerFailureAfterWorkTask {
+					response["error"] = packet{"code": -32603, "message": "Insufficient balance for this provider"}
+					break
+				}
+				// OpenCode asks to write outside the worktree, Better
+				// Orchestrator denies it, and OpenCode stops the turn.
+				if err := encoder.Encode(packet{"jsonrpc": "2.0", "id": "denied-write", "method": "session/request_permission", "params": packet{
+					"sessionId": session,
+					"toolCall": packet{"toolCallId": "edit-1", "title": "Edit /etc/outside.txt", "name": "edit", "kind": "edit", "status": "pending",
+						"rawInput": packet{"filePath": "/etc/outside.txt"}},
+					"options": []packet{{"kind": "allow_once", "optionId": "allow"}, {"kind": "reject_once", "optionId": "reject"}},
+				}}); err != nil {
+					return err
+				}
+				var decision struct{ ID string }
+				if err := decoder.Decode(&decision); err != nil {
+					return err
+				}
+				response["result"] = packet{"stopReason": "cancelled"}
 				break
 			}
 			if text == "Permission probe." {

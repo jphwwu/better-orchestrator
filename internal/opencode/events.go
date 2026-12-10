@@ -56,6 +56,10 @@ type turnUpdates struct {
 	// denials are the calls of the current batch that Better Orchestrator
 	// answered with a denial, in order, guarded by reportMu (interrupted.go).
 	denials []batchDenial
+	// lastDenial and denialCount cover the whole turn, not one batch: they
+	// name the cause when OpenCode stops the turn (denialSummary).
+	lastDenial  *batchDenial
+	denialCount int
 
 	// retrying is set while OpenCode retries a failed model request.
 	retrying bool

@@ -183,6 +183,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 			err = nil
 		}
 		s.saveCanceledWIP(run, request)
+		s.saveFailedWIP(run, request, err)
 		s.complete(run, request, reply, err)
 		return nil
 	}

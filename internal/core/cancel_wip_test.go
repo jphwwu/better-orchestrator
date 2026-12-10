@@ -174,18 +174,18 @@ func TestSaveWIPIsOneStepForEveryCancelPath(t *testing.T) {
 	snapshot := f.service.Snapshot().Workers[0]
 	writeWIPFile(t, tree, "untracked.txt", "partial")
 
-	outcome := f.service.saveWIP(t.Context(), snapshot)
+	outcome := f.service.saveWIP(t.Context(), snapshot, wipCanceled)
 
 	if head := gitFixture(t, tree.Path, "rev-parse", "HEAD"); outcome.Commit != head || outcome.Message != "" {
 		t.Fatalf("saveWIP = %+v, want the new HEAD %s", outcome, head)
 	}
-	if again := f.service.saveWIP(t.Context(), snapshot); again != (wipOutcome{}) {
+	if again := f.service.saveWIP(t.Context(), snapshot, wipCanceled); again != (wipOutcome{}) {
 		t.Errorf("saveWIP on a clean worktree = %+v, want nothing", again)
 	}
 
 	snapshot.Commit = worker.CommitNever
 	writeWIPFile(t, tree, "other.txt", "partial")
-	if never := f.service.saveWIP(t.Context(), snapshot); never != (wipOutcome{}) || gitFixture(t, tree.Path, "status", "--porcelain") != "?? other.txt" {
+	if never := f.service.saveWIP(t.Context(), snapshot, wipCanceled); never != (wipOutcome{}) || gitFixture(t, tree.Path, "status", "--porcelain") != "?? other.txt" {
 		t.Errorf("saveWIP under commit never = %+v", never)
 	}
 }

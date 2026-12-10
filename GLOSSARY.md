@@ -144,7 +144,7 @@ Who stopped a canceled request: the user in the TUI, a coordinating agent (with 
 
 **WIP commit**
 
-The single commit "WIP: <worker name> (canceled)" that saves a canceled writer's remaining changes, tracked and untracked but not ignored, on the worker's branch. The service makes it through the Git broker after the runtime has stopped. A writer started with `--commit never`, a worktree without changes, a cancel with `--no-wip`, and a merge, cherry-pick, revert, rebase or bisect in progress get none. `git reset --soft HEAD~1` drops it and keeps the changes.
+The single commit "WIP: <worker name> (canceled)", "(failed)" or "(restarted)" that saves a canceled, failed or restarted writer's remaining changes, tracked and untracked but not ignored, on the worker's branch. The service makes it through the Git broker after the runtime has stopped. A writer started with `--commit never`, a worktree without changes, a cancel with `--no-wip`, a read-only worker, and a merge, cherry-pick, revert, rebase or bisect in progress get none. `git reset --soft HEAD~1` drops it and keeps the changes.
 
 **Request revision**
 
