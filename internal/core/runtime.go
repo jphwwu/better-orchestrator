@@ -267,7 +267,7 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 
 	tests := testObservations{}
 	return worker.Request{
-		Task:          request.request.Revision.task(snapshot.DiffBase.preamble() + request.request.Task + carriedSentNowNote(request.request)),
+		Task:          request.request.Revision.task(snapshot.DiffBase.preamble() + request.request.Task + runSentNowNotes(request.request)),
 		Service:       s.context,
 		Cancel:        request.cancelContext,
 		Descriptor:    descriptor,

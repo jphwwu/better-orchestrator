@@ -62,10 +62,12 @@ func (s *Service) newReviewWorker(writer Worker, writerRequestID string, options
 
 // reviewTaskLocked is the task a review of parent checks: the first task,
 // then every later follow-up and answered question up to parent, each marked
-// as overriding. later reports whether there is any such later instruction.
+// as overriding, in the order the requests ran. A message with delivery
+// interrupt runs ahead of requests queued before it and changes the worktree
+// before them. later reports whether there is any such later instruction.
 func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, later bool) {
 	const laterInstruction = "\n\nLater instruction (overrides earlier instructions):\n"
-	var text strings.Builder
+	var requests []Request
 	for _, id := range writer.RequestIDs {
 		run := s.requests[id]
 		if run == nil {
@@ -76,6 +78,13 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 		if id != parent.RequestID && request.StartedAt.IsZero() && !request.finished() {
 			continue
 		}
+		requests = append(requests, request)
+	}
+	slices.SortStableFunc(requests, func(a, b Request) int { return ranAt(a).Compare(ranAt(b)) })
+
+	var text strings.Builder
+	for _, request := range requests {
+		id := request.RequestID
 
 		// A retry repeats the failed request's task, which is already here.
 		if request.CorrectionRootID == "" && request.RetryOf == "" {
@@ -124,6 +133,19 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 		return parent.Task, false
 	}
 	return text.String(), later
+}
+
+// ranAt orders requests by the time they ran. A request recorded without a
+// start time counts from its finish; one with neither sorts last, keeping
+// the order of its sequence.
+func ranAt(request Request) time.Time {
+	if !request.StartedAt.IsZero() {
+		return request.StartedAt
+	}
+	if !request.FinishedAt.IsZero() {
+		return request.FinishedAt
+	}
+	return time.Unix(1<<62, 0)
 }
 
 func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, options ReviewerSpec, panel *Review, root *requestRun) *workerRun {

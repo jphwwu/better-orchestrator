@@ -183,7 +183,7 @@ func (s *Service) SubmitGitHubFeedback(ctx context.Context, input GitHubFeedback
 		return Receipt{}, errors.New("worker's PR linkage changed; inspect it again")
 	}
 
-	return s.submit(SubmitInput{WorkerID: worker.ID, WorkerOwner: input.WorkerOwner, Task: task}, Coordinator,
+	return s.submit(SubmitInput{WorkerID: worker.ID, WorkerOwner: input.WorkerOwner, Task: task}, Coordinator, nil,
 		func(run *workerRun) (func(), error) {
 			if run.worker.Worktree != worker.Worktree {
 				return nil, errors.New("worker worktree changed during feedback submission")

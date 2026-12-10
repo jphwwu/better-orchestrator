@@ -33,6 +33,15 @@ func (s *Service) failedRequestLocked(run *workerRun) (Request, error) {
 	return latest.request, nil
 }
 
+// retryOrigin is what a retry takes over from the failed request it runs
+// again: its ID, the messages sent now into the requests it stopped
+// (carried, before its task) and those sent into it and the runs it
+// repeated (repeated, after its task).
+type retryOrigin struct {
+	of                string
+	carried, repeated []SentNowMessage
+}
+
 // RetryFailedRequest submits the task of the worker's failed latest request
 // again, as a new request in the same worker and worktree.
 func (s *Service) RetryFailedRequest(workerID string) (Receipt, error) {
@@ -58,10 +67,10 @@ func (s *Service) retry(workerID string, change func(*workerRun) (undo func(), e
 	}
 
 	// The retry runs the same task again, with the messages sent now into
-	// the failed run (and into the run that one repeated).
-	input := SubmitInput{WorkerID: workerID, Task: failed.Task, retryOf: failedID,
-		carried: append(slices.Clone(failed.CarriedSentNow), failed.SentNow...)}
-	return s.submit(input, User, func(run *workerRun) (func(), error) {
+	// the requests it stopped before it and into the failed run after it.
+	origin := &retryOrigin{of: failedID, carried: failed.CarriedSentNow,
+		repeated: append(slices.Clone(failed.RepeatedSentNow), failed.SentNow...)}
+	return s.submit(SubmitInput{WorkerID: workerID, Task: failed.Task}, User, origin, func(run *workerRun) (func(), error) {
 		if run.worker.LatestRequestID != failedID {
 			return nil, errNoFailedRequest
 		}

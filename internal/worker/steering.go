@@ -10,6 +10,23 @@ import (
 // none: the turn has not started yet, or it has already ended.
 var ErrNoRunningTurn = errors.New("no running turn")
 
+// NoRunningTurnError is ErrNoRunningTurn with the runtime's own reason.
+type NoRunningTurnError struct {
+	Reason string
+}
+
+func (e *NoRunningTurnError) Error() string { return ErrNoRunningTurn.Error() + ": " + e.Reason }
+
+func (e *NoRunningTurnError) Is(target error) bool { return target == ErrNoRunningTurn }
+
+// NoRunningTurn returns ErrNoRunningTurn with the runtime's reason.
+func NoRunningTurn(reason string) error { return &NoRunningTurnError{Reason: reason} }
+
+// ErrDeliveryUnconfirmed reports that a message meant for the running turn
+// left for the runtime, but the runtime did not confirm that the turn took
+// it: it may or may not have.
+var ErrDeliveryUnconfirmed = errors.New("the runtime did not confirm the message")
+
 // Steering carries messages into a request's running turn (delivery now). The
 // core creates one for each request and hands it to the backend in
 // Request.Steering. While the turn can take a message, the backend attaches
