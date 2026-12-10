@@ -308,8 +308,10 @@ func scopedWritingConfig(
 		}
 	}
 
-	if len(definitions) != 0 {
-		config["providers"], _ = json.Marshal(definitions)
+	// Do not change definitions itself: the caller still derives the worker's
+	// environment from it.
+	if scoped := withReasoningSummary(definitions, selection); len(scoped) != 0 {
+		config["providers"], _ = json.Marshal(scoped)
 	}
 	if selection.Model != "" {
 		config["model"], _ = json.Marshal(selection)
