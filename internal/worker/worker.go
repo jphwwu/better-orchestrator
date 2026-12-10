@@ -326,6 +326,9 @@ func (r *Registry) Register(runtime Runtime, backend Backend) {
 }
 
 func (r *Registry) Lookup(runtime Runtime) (Backend, error) {
+	if r == nil {
+		return nil, fmt.Errorf("unsupported worker runtime %q", string(runtime))
+	}
 	backend, ok := r.backends[runtime]
 	if !ok {
 		return nil, fmt.Errorf("unsupported worker runtime %q", string(runtime))
