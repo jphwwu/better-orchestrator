@@ -274,7 +274,7 @@ func testOpenCodeBinary(t *testing.T) string {
 		var err error
 		binary, err = exec.LookPath("opencode")
 		if err != nil {
-			t.Skip("install OpenCode 2.4 or set BETTER_ORCHESTRATOR_TEST_OPENCODE")
+			t.Skip("install OpenCode 2.4 or 2.5 or set BETTER_ORCHESTRATOR_TEST_OPENCODE")
 		}
 	}
 

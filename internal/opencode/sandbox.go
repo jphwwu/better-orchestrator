@@ -85,7 +85,7 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 	}
 	binary, err := exec.LookPath(binary)
 	if err != nil {
-		return workerLaunch{}, errors.New("Install OpenCode 2.4 or set BETTER_ORCHESTRATOR_OPENCODE to its executable")
+		return workerLaunch{}, errors.New("Install OpenCode 2.4 or 2.5 or set BETTER_ORCHESTRATOR_OPENCODE to its executable")
 	}
 
 	if runtime.GOOS != "darwin" {
@@ -476,14 +476,26 @@ func verifyVersion(ctx context.Context, process *exec.Cmd) error {
 		return errors.New("could not verify OpenCode in its worker sandbox; check the installation and macOS sandbox support")
 	}
 
-	// The sandbox adapter depends on the 2.4 configuration policy and ACP APIs.
-	version := strings.TrimPrefix(strings.TrimSpace(string(output)), "opencode v")
-	patch, supported := strings.CutPrefix(version, "2.4.")
-	if number, err := strconv.Atoi(patch); !supported || err != nil || number < 1 {
-		return errors.New("incompatible OpenCode version; install OpenCode 2.4.1 or a later 2.4 patch to run an OpenCode worker")
+	return supportedVersion(string(output))
+}
+
+// supportedVersion accepts the OpenCode releases whose configuration policy,
+// tool schemas and ACP messages the sandbox adapter was checked against:
+// 2.4.1 and later 2.4 patches, and 2.5 (checked with 2.5.1).
+func supportedVersion(output string) error {
+	version := strings.TrimPrefix(strings.TrimSpace(output), "opencode v")
+	if patch, found := strings.CutPrefix(version, "2.4."); found {
+		if number, err := strconv.Atoi(patch); err == nil && number >= 1 {
+			return nil
+		}
+	}
+	if patch, found := strings.CutPrefix(version, "2.5."); found {
+		if number, err := strconv.Atoi(patch); err == nil && number >= 0 {
+			return nil
+		}
 	}
 
-	return nil
+	return errors.New("incompatible OpenCode version; install OpenCode 2.4.1 or later, up to a 2.5 patch, to run an OpenCode worker")
 }
 
 // newSessionParams are the ACP parameters that open or resume a session on the

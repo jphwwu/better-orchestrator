@@ -410,7 +410,7 @@ func (s *Session) handshake(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return fmt.Errorf("start OpenCode ACP: %w", ctx.Err())
 		}
-		return errors.New("OpenCode ACP version 1 could not start inside its worker sandbox; verify OpenCode 2.4 and its local configuration")
+		return errors.New("OpenCode ACP version 1 could not start inside its worker sandbox; verify OpenCode 2.4 or 2.5 and its local configuration")
 	}
 
 	s.canResume = initialized.AgentCapabilities.SessionCapabilities.Resume != nil
