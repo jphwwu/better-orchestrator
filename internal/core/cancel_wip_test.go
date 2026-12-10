@@ -239,6 +239,36 @@ func cancelWriterAndRelease(t *testing.T, f *cancelFixture, whileStopping func()
 	}
 }
 
+// A WIP commit the Git broker could not record cannot be dissolved later:
+// the answer, the status and a restarted worker's note say so instead of
+// offering the reset the broker would refuse.
+func TestCancelSaysAnUnrecordedWIPCommitCannotBeDissolved(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f, tree := cancelWriterFixture(t, worker.CommitAuto)
+	writeWIPFile(t, tree, "tracked.txt", "partial")
+	// A directory in the record's place makes the record fail.
+	if err := os.MkdirAll(filepath.Join(tree.GitDir, "better-orchestrator-wip-commit", "blocked"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	result, status := cancelWriterAndRelease(t, f, func() {})
+
+	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
+	for _, report := range []cancelWIPReport{result, status} {
+		if report.Commit != head || !strings.Contains(report.Message, "cannot dissolve it") {
+			t.Fatalf("cancel = %+v, status = %+v, HEAD = %s", result, status, head)
+		}
+	}
+	summary := Request{WIPCommit: result.Commit, WIPMessage: result.Message}.WIPSummary()
+	if strings.Contains(summary, "drops it") || !strings.Contains(summary, "cannot dissolve it") {
+		t.Fatalf("status line = %q", summary)
+	}
+	note := restartNote(Worker{Worktree: tree}, RestartResult{WIPCommit: result.Commit, WIPMessage: result.Message})
+	if strings.Contains(note, "Dissolve it once") || !strings.Contains(note, "cannot be dissolved") {
+		t.Fatalf("restart note = %q", note)
+	}
+}
+
 func TestWIPSummaryNamesTheCommitOrTheReason(t *testing.T) {
 	for _, tc := range []struct {
 		request Request

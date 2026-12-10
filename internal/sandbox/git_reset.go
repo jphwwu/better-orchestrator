@@ -17,8 +17,10 @@ import (
 const wipCommitFile = "better-orchestrator-wip-commit"
 
 // ErrWIPCommitUnrecorded means the WIP commit was made, but the broker could
-// not record it, so the worker cannot dissolve it.
-var ErrWIPCommitUnrecorded = errors.New("the WIP commit was made, but could not be recorded for the worker to dissolve; it is the tip of the branch")
+// not record it, so neither the worker's next request nor a restarted worker
+// can dissolve it: the broker runs the reset only for a recorded commit.
+var ErrWIPCommitUnrecorded = errors.New("the WIP commit was made, but the Git broker could not record it, so a later request or a restarted worker " +
+	"cannot dissolve it with git reset --soft HEAD~1; it stays the tip of the branch")
 
 // recordWIPCommit remembers the service's WIP commit, replacing the one of an
 // earlier cancel or failure: only the commit at the tip can be dissolved.

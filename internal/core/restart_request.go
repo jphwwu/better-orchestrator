@@ -307,6 +307,10 @@ func restartNote(old Worker, result RestartResult) string {
 	note := "\n\nThis task was restarted with another model. The previous worker's run was canceled; " +
 		"its partial work is in this worktree on branch " + old.Worktree.Branch + ". Continue it, do not redo it."
 	switch {
+	case result.WIPCommit != "" && result.WIPMessage != "":
+		note += " Its uncommitted changes were saved as the WIP commit " + shortCommit(result.WIPCommit) +
+			" at the tip of the branch, but the Git broker could not record it, so it cannot be dissolved: " +
+			"leave it in place, finish the work and commit on top of it with a proper message in your commit message convention."
 	case result.WIPCommit != "":
 		note += " Its uncommitted changes were saved as the WIP commit " + shortCommit(result.WIPCommit) +
 			" at the tip of the branch. Dissolve it once with git reset --soft HEAD~1, as a command of its own: it drops the commit and keeps the changes staged. " +

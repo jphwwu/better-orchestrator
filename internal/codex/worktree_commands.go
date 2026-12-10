@@ -18,11 +18,12 @@ const worktreeGitToolName = "worktree_git"
 func worktreeGitTool() map[string]any {
 	return map[string]any{
 		"type": "function", "name": worktreeGitToolName,
-		"description": "Stage, rename, remove or commit files on your assigned branch, or merge your assigned base when the task requests it.",
+		"description": "Stage, rename, remove or commit files on your assigned branch, or merge your assigned base when the task requests it. " +
+			"It also dissolves the WIP commit Better Orchestrator made when it stopped an earlier run: git reset --soft HEAD~1, once and only while HEAD is that commit, keeps its changes staged.",
 		"inputSchema": map[string]any{
 			"type": "object", "required": []string{"command"}, "additionalProperties": false,
 			"properties": map[string]any{"command": map[string]string{
-				"type": "string", "description": "A git add, mv, rm, commit or assigned-base merge command at the worktree root.",
+				"type": "string", "description": "A git add, mv, rm, commit or assigned-base merge command at the worktree root, or git reset --soft HEAD~1 for the service's WIP commit.",
 			}},
 		},
 	}

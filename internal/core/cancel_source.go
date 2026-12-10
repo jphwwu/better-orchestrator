@@ -138,9 +138,12 @@ func (r Request) interruptSummary(source *CancelSource) string {
 
 // WIPSummary names the WIP commit that saved the partial changes of a canceled
 // writer, or says why there is none, or returns "" when the cancel made no
-// WIP commit.
+// WIP commit. A commit with a message is one the Git broker could not
+// record, so the reset that would dissolve it is not offered.
 func (r Request) WIPSummary() string {
 	switch {
+	case r.WIPCommit != "" && r.WIPMessage != "":
+		return "WIP commit " + shortCommit(r.WIPCommit) + " saved the partial changes, but " + strings.Join(strings.Fields(r.WIPMessage), " ")
 	case r.WIPCommit != "":
 		return "WIP commit " + shortCommit(r.WIPCommit) + " saved the partial changes; git reset --soft HEAD~1 in the worktree drops it and keeps them"
 	case r.WIPMessage != "":
