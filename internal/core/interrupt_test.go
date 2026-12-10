@@ -668,7 +668,7 @@ func TestTheBackendsSayWhetherAStopKeepsTheirSession(t *testing.T) {
 		{worker.Codex, worker.Writing, true},
 		{worker.Codex, worker.ReadOnly, true},
 		{worker.ClaudeCode, worker.Writing, true},
-		{worker.ClaudeCode, worker.ReadOnly, false},
+		{worker.ClaudeCode, worker.ReadOnly, true},
 		{worker.OpenCode, worker.Writing, false},
 		{worker.OpenCode, worker.ReadOnly, false},
 	} {

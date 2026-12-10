@@ -59,8 +59,9 @@ func (m *model) editDraft(key tea.KeyMsg) tea.Cmd {
 
 // interruptDraft sends the selected worker's draft with delivery interrupt: the
 // running request stops and the message starts at once. It does nothing while
-// a send or a cancellation is pending: the worker is stopping anyway, and Enter
-// then queues the message to go out after the cancellation.
+// a send is pending or the worker closes. While a cancellation is pending it
+// says why it does nothing: the worker is stopping anyway, and Enter sends the
+// message after the cancellation.
 func (m *model) interruptDraft() tea.Cmd {
 	if len(m.data.Workers) == 0 {
 		return nil
@@ -68,8 +69,11 @@ func (m *model) interruptDraft() tea.Cmd {
 
 	workerID := m.data.Workers[m.selected].ID
 	draft := m.drafts[workerID]
-	_, cancelPending := m.cancellations[workerID]
-	if draft.pending || cancelPending || m.closingWorkers[workerID] {
+	if draft.pending || m.closingWorkers[workerID] || strings.TrimSpace(string(draft.text)) == "" {
+		return nil
+	}
+	if _, cancelPending := m.cancellations[workerID]; cancelPending {
+		m.attentionNotice = "The worker is being canceled · Enter sends the message after that"
 		return nil
 	}
 
@@ -174,7 +178,7 @@ func (m model) composer(width int) string {
 	if len(draft.text) == 0 && !draft.pending {
 		hint := "Message this worker · Enter to send"
 		if m.workerHasCancelableWork(workerID) {
-			hint += " · " + m.keys.spelledCtrl("K") + " cancels this worker · " + m.keys.spelledCtrl("J") + " interrupts and sends"
+			hint += " · " + m.keys.spelledCtrl("K") + " cancels this worker · " + m.keys.alt("I") + " interrupts and sends"
 		}
 		text = s.cursor.Render(" ") + s.muted.Render(hint)
 	}

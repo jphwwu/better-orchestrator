@@ -310,10 +310,12 @@ interrupted_by names the new request. The receipt names it in
 interrupted_request_id. No WIP commit is made: a writer's partial changes stay
 uncommitted in its worktree, and the same worker continues in the same runtime
 session. The stopped request gets no check and no review; both run after the new
-request, as for any request. On an idle worker --interrupt is a normal submit.
+request, as for any request. On an idle worker --interrupt is a normal submit: it
+starts at once, or after a stop that is already under way, behind any message
+that was sent with --interrupt before it.
 It is refused for a worker of another conversation (the user may interrupt any
 worker in the TUI), and for a runtime that ends its session when a turn is
-stopped (OpenCode, and a read-only Claude Code worker): queue the message or
+stopped (OpenCode): queue the message or
 cancel the request first.`,
 		options: `Request
   --worker WORKER_ID

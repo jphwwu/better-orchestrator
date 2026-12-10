@@ -137,7 +137,7 @@ Use it with `start --profile panel-review`, and preview it with `start --preview
 
 **Closing.** **F1** closes the selected worker, including a failed one. **Ctrl+X** (`⌃X` on a Mac) closes all failed workers and **Alt+X** (`⌥X`; the terminal must send Option as Meta) all finished workers of the selected section, or of the whole tab when the list is flat, after a confirmation that names the count. A worker that got new work after you opened the confirmation stays open.
 
-**Interrupt and send.** Enter sends a message to a working worker and queues it. **Ctrl+J** (`⌃J` on a Mac) stops the running request instead and starts the message at once, ahead of the queued ones; `submit WORKER_ID --task TEXT --interrupt` does the same from the CLI and MCP `submit_request` with delivery set to interrupt. No WIP commit is made: the worker, its session and a writer's partial changes stay as they are. See [Coordinate workers](docs/coordinating-agent.md).
+**Interrupt and send.** Enter sends a message to a working worker and queues it. **Alt+I** (`⌥I` on a Mac; the terminal must send Option as Meta) stops the running request instead and starts the message at once, ahead of the queued ones; `submit WORKER_ID --task TEXT --interrupt` does the same from the CLI and MCP `submit_request` with delivery set to interrupt. No WIP commit is made: the worker, its session and a writer's partial changes stay as they are. See [Coordinate workers](docs/coordinating-agent.md).
 
 **Archive.** A closed worker leaves the list but keeps its conversation. Press **Ctrl+Y** (or **F11**) to read it.
 
