@@ -59,6 +59,10 @@ func (s *Service) planInterruptLocked(run *workerRun, caller WorkerOwner, sender
 		return deliveryPlan{}, refuseInterrupt(reason + "; send the message with the default delivery (queue), or cancel the request first")
 	}
 
+	if run.active.sending != nil {
+		return deliveryPlan{}, refuseInterrupt("a message sent now is being handed to the running turn; interrupt again in a moment")
+	}
+
 	plan.stop, plan.target = &source, run.active
 	return plan, nil
 }

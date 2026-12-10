@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
@@ -21,15 +22,15 @@ func (run *workerRun) retryable(request Request) bool {
 		!worker.Closed && !worker.WorktreeRemoved && !worker.StartupFailed
 }
 
-// failedTaskLocked returns the task of the worker's latest request when that
-// request failed.
-func (s *Service) failedTaskLocked(run *workerRun) (string, error) {
+// failedRequestLocked returns the worker's latest request when that request
+// failed.
+func (s *Service) failedRequestLocked(run *workerRun) (Request, error) {
 	latest, found := s.requests[run.worker.LatestRequestID]
 	if !found || !run.retryable(latest.request) {
-		return "", errNoFailedRequest
+		return Request{}, errNoFailedRequest
 	}
 
-	return latest.request.Task, nil
+	return latest.request, nil
 }
 
 // RetryFailedRequest submits the task of the worker's failed latest request
@@ -49,14 +50,18 @@ func (s *Service) retry(workerID string, change func(*workerRun) (undo func(), e
 		return Receipt{}, err
 	}
 
-	task, err := s.failedTaskLocked(run)
+	failed, err := s.failedRequestLocked(run)
 	failedID := run.worker.LatestRequestID
 	s.mu.Unlock()
 	if err != nil {
 		return Receipt{}, err
 	}
 
-	return s.submit(SubmitInput{WorkerID: workerID, Task: task}, User, func(run *workerRun) (func(), error) {
+	// The retry runs the same task again, with the messages sent now into
+	// the failed run (and into the run that one repeated).
+	input := SubmitInput{WorkerID: workerID, Task: failed.Task, retryOf: failedID,
+		carried: append(slices.Clone(failed.CarriedSentNow), failed.SentNow...)}
+	return s.submit(input, User, func(run *workerRun) (func(), error) {
 		if run.worker.LatestRequestID != failedID {
 			return nil, errNoFailedRequest
 		}
@@ -80,7 +85,7 @@ func (s *Service) RestartWithModel(ctx context.Context, workerID string, setting
 		return Receipt{}, err
 	}
 
-	if _, err := s.failedTaskLocked(run); err != nil {
+	if _, err := s.failedRequestLocked(run); err != nil {
 		s.mu.Unlock()
 		return Receipt{}, err
 	}

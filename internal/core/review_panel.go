@@ -77,7 +77,8 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 			continue
 		}
 
-		if request.CorrectionRootID == "" {
+		// A retry repeats the failed request's task, which is already here.
+		if request.CorrectionRootID == "" && request.RetryOf == "" {
 			if text.Len() > 0 {
 				text.WriteString(laterInstruction)
 				later = true

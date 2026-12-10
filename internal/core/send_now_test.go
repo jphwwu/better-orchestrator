@@ -18,16 +18,22 @@ type nowBackend struct {
 	interruptBackend
 	unsupported string
 	steered     chan string
+	// deliver replaces the default delivery, which passes text to steered.
+	deliver func(ctx context.Context, text string) error
 }
 
 func (b nowBackend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
 	if b.unsupported != "" {
 		req.Steering.Unsupported(b.unsupported)
 	} else {
-		detach := req.Steering.Attach(func(_ context.Context, text string) error {
-			b.steered <- text
-			return nil
-		})
+		deliver := b.deliver
+		if deliver == nil {
+			deliver = func(_ context.Context, text string) error {
+				b.steered <- text
+				return nil
+			}
+		}
+		detach := req.Steering.Attach(deliver)
 		defer detach()
 	}
 	return b.interruptBackend.Run(session, req)
@@ -37,6 +43,13 @@ func (b nowBackend) Run(session worker.Session, req worker.Request) (worker.Sess
 // running turn, or says why it cannot, and waits until the first request runs.
 func startNowFixture(t *testing.T, unsupported string) (*interruptFixture, nowBackend) {
 	t.Helper()
+	return startNowFixtureWith(t, unsupported, nil)
+}
+
+// startNowFixtureWith is startNowFixture with the turn taking messages
+// through deliver.
+func startNowFixtureWith(t *testing.T, unsupported string, deliver func(context.Context, string) error) (*interruptFixture, nowBackend) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	ctx, stop := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
@@ -45,7 +58,7 @@ func startNowFixture(t *testing.T, unsupported string) (*interruptFixture, nowBa
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { stop(); service.WaitForShutdown() })
-	backend := nowBackend{interruptBackend: newInterruptBackend(t, ""), unsupported: unsupported, steered: make(chan string, 8)}
+	backend := nowBackend{interruptBackend: newInterruptBackend(t, ""), unsupported: unsupported, steered: make(chan string, 8), deliver: deliver}
 	service.backends.Register(worker.Codex, backend)
 	f := &interruptFixture{T: t, Service: service, backend: backend.interruptBackend, owner: WorkerOwner{OwnerID: "owner", OwnerLabel: "Send now project"}}
 	input := StartInput{Repository: initStartupTestRepository(t), Role: writing, WorkerOwner: f.owner, Task: "First task"}
@@ -191,5 +204,201 @@ func TestSendNowToAnIdleWorkerIsANormalSubmit(t *testing.T) {
 	}
 	if run := f.run(); !strings.Contains(run.request.Task, "Next task") {
 		t.Fatalf("the worker ran %q", run.request.Task)
+	}
+}
+
+// gatedDelivery takes messages into the turn only when the test releases
+// them: started reports each message as the runtime starts taking it.
+type gatedDelivery struct {
+	started chan string
+	release chan error
+}
+
+func newGatedDelivery() gatedDelivery {
+	return gatedDelivery{started: make(chan string, 8), release: make(chan error, 8)}
+}
+
+func (g gatedDelivery) deliver(ctx context.Context, text string) error {
+	g.started <- text
+	select {
+	case err := <-g.release:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (g gatedDelivery) awaitStart(t *testing.T) {
+	t.Helper()
+	select {
+	case <-g.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the message did not reach the runtime")
+	}
+}
+
+// A turn that ends while the runtime takes a message waits for it: the
+// request finishes with the message recorded, and its review task has it.
+func TestSendNowIsRecordedBeforeTheTurnEndsThatTookIt(t *testing.T) {
+	gate := newGatedDelivery()
+	f, _ := startNowFixtureWith(t, "", gate.deliver)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := f.submitNow("Also name the second approach.", "")
+		sent <- err
+	}()
+	gate.awaitStart(t)
+
+	f.backend.replies <- "Done"
+	select {
+	case <-f.requests[f.receipt.RequestID].done:
+		t.Fatal("the request finished while its turn took a message")
+	case <-time.After(300 * time.Millisecond):
+	}
+	gate.release <- nil
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+
+	done := f.wait(f.receipt.RequestID)
+	if done.Status != completed || len(done.SentNow) != 1 {
+		t.Fatalf("request = %+v, want it completed with the message", done.Request)
+	}
+	f.mu.Lock()
+	run, _ := f.workerLocked(f.receipt.WorkerID)
+	task, _ := f.reviewTaskLocked(run.worker, f.requests[f.receipt.RequestID].request)
+	f.mu.Unlock()
+	if !strings.Contains(task, "Also name the second approach.") {
+		t.Fatalf("review task = %q", task)
+	}
+}
+
+// Two messages sent now at once reach the turn one after the other and are
+// recorded in that order.
+func TestSendNowRecordsMessagesInTheOrderTheRuntimeTookThem(t *testing.T) {
+	gate := newGatedDelivery()
+	f, _ := startNowFixtureWith(t, "", gate.deliver)
+	sent := make(chan error, 2)
+	go func() { _, err := f.submitNow("First message.", ""); sent <- err }()
+	gate.awaitStart(t)
+	go func() { _, err := f.submitNow("Second message.", ""); sent <- err }()
+	select {
+	case text := <-gate.started:
+		t.Fatalf("%q reached the runtime while it took the first message", text)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	gate.release <- nil
+	gate.awaitStart(t)
+	gate.release <- nil
+	for range 2 {
+		if err := <-sent; err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := f.status(f.receipt.RequestID)
+	if len(status.SentNow) != 2 || status.SentNow[0].Text != "First message." || status.SentNow[1].Text != "Second message." {
+		t.Fatalf("sent_now = %+v", status.SentNow)
+	}
+}
+
+// A runtime that does not answer in time leaves the outcome unknown: the
+// caller is told to check before sending again, and nothing is recorded.
+func TestSendNowTimeoutReportsAnUnknownOutcome(t *testing.T) {
+	previous := sendNowTimeout
+	sendNowTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { sendNowTimeout = previous })
+	gate := newGatedDelivery()
+	f, _ := startNowFixtureWith(t, "", gate.deliver)
+
+	_, err := f.submitNow("Now please.", "")
+	if !errors.Is(err, ErrSendNowUnknown) || errors.Is(err, ErrSendNowRefused) || !strings.Contains(err.Error(), "request_status") {
+		t.Fatalf("send now = %v, want an unknown outcome that names request_status", err)
+	}
+	if status := f.status(f.receipt.RequestID); len(status.SentNow) != 0 {
+		t.Fatalf("an unconfirmed message was recorded: %+v", status.SentNow)
+	}
+}
+
+// An interrupt waits for no message sent now: while one is being handed to
+// the turn it is refused, and afterwards the interrupting request carries
+// the messages the stopped turn may not have read.
+func TestInterruptAfterSendNowCarriesItsMessages(t *testing.T) {
+	gate := newGatedDelivery()
+	f, _ := startNowFixtureWith(t, "", gate.deliver)
+	sent := make(chan error, 1)
+	go func() { _, err := f.submitNow("Use the second approach.", ""); sent <- err }()
+	gate.awaitStart(t)
+
+	_, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Stop and do this.", Delivery: DeliveryInterrupt, WorkerOwner: f.owner}, Coordinator)
+	if !errors.Is(err, ErrInterruptRefused) || !strings.Contains(err.Error(), "sent now") {
+		t.Fatalf("interrupt during send now = %v", err)
+	}
+	gate.release <- nil
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+
+	interrupting := f.submit("Stop and do this.", DeliveryInterrupt)
+	f.wait(f.receipt.RequestID)
+	next := f.run()
+	if interrupting.InterruptedRequestID != f.receipt.RequestID || !strings.Contains(next.request.Task, "Stop and do this.") ||
+		!strings.Contains(next.request.Task, "Use the second approach.") || !strings.Contains(next.request.Task, "may not have read") {
+		t.Fatalf("interrupting request got %q", next.request.Task)
+	}
+}
+
+// A retry of a failed request runs its task again with the messages sent
+// into it, and the review does not take the repeated task for a later
+// instruction.
+func TestRetryOfAFailedRequestCarriesItsMessagesSentNow(t *testing.T) {
+	f, backend := startNowFixture(t, "")
+	if _, err := f.submitNow("Use the second approach.", ""); err != nil {
+		t.Fatal(err)
+	}
+	<-backend.steered
+	f.backend.failures <- errors.New("the model failed")
+	if failedStatus := f.wait(f.receipt.RequestID); failedStatus.Status != failed {
+		t.Fatalf("request = %+v", failedStatus.Request)
+	}
+
+	retry, err := f.RetryFailedRequest(f.receipt.WorkerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rerun := f.run()
+	if !strings.Contains(rerun.request.Task, "First task") || !strings.Contains(rerun.request.Task, "Use the second approach.") {
+		t.Fatalf("retry got %q", rerun.request.Task)
+	}
+	f.backend.replies <- "Done"
+	f.wait(retry.RequestID)
+
+	f.mu.Lock()
+	run, _ := f.workerLocked(f.receipt.WorkerID)
+	task, _ := f.reviewTaskLocked(run.worker, f.requests[retry.RequestID].request)
+	f.mu.Unlock()
+	if strings.Count(task, "First task") != 1 || !strings.Contains(task, "Use the second approach.") {
+		t.Fatalf("review task = %q, want the task once and the message", task)
+	}
+}
+
+// A restart on another model gives the new worker the messages sent into
+// the canceled run.
+func TestRestartCarriesTheMessagesSentNow(t *testing.T) {
+	f, backend := startNowFixture(t, "")
+	for _, text := range []string{"First message.", "Second message."} {
+		if _, err := f.submitNow(text, ""); err != nil {
+			t.Fatal(err)
+		}
+		<-backend.steered
+	}
+
+	start, err := f.restartStart(RestartInput{RequestID: f.receipt.RequestID, Model: "other"}, restarter{actor: User})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := strings.Index(start.Task, "First message."), strings.Index(start.Task, "Second message.")
+	if !strings.HasPrefix(start.Task, "First task") || first < 0 || second < first {
+		t.Fatalf("restarted task = %q, want the task and both messages in order", start.Task)
 	}
 }

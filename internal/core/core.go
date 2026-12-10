@@ -90,6 +90,11 @@ type SubmitInput struct {
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Independent read-only review and optional correction rounds for this writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Send without the profile's review"`
+
+	// retryOf names the failed request a retry runs again; carried are the
+	// messages sent now into it (restart.go).
+	retryOf string
+	carried []SentNowMessage
 }
 
 type Sender string
@@ -155,6 +160,12 @@ type Request struct {
 	// SentNow are the messages that went into this request's running turn
 	// (delivery now), in the order the runtime took them.
 	SentNow []SentNowMessage `json:"sent_now,omitempty"`
+	// CarriedSentNow are the messages sent now into an earlier run that this
+	// request repeats (a retry) or stopped (an interrupt). The runtime gets
+	// them after the task, because that run may not have read them all.
+	CarriedSentNow []SentNowMessage `json:"carried_sent_now,omitempty"`
+	// RetryOf names the failed request this request runs again.
+	RetryOf string `json:"retry_of,omitempty"`
 
 	// RestartedAs names the worker and request a restart started in place of
 	// this canceled request; RestartOf names the request this one restarted.
@@ -379,7 +390,12 @@ type requestRun struct {
 	front bool
 	// steering takes messages into the request's running turn (delivery
 	// now) while the backend attaches it.
-	steering      *worker.Steering
+	steering *worker.Steering
+	// sending is open while a message sent now is being handed to the
+	// running turn and closed when it was recorded or refused. One message
+	// is handed over at a time, so they are recorded in the order the
+	// runtime took them, and the turn's end waits for it (awaitSendNow).
+	sending       chan struct{}
 	progressTimer *time.Timer
 	// grants are the command classes the user allowed for this worker during
 	// this request (Allow for this worker); they end with the request.
@@ -862,6 +878,7 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	request := s.newRequest(worker, input.Task, sender, submission, reviewer)
 	request.modelChange = applied
 	request.request.IgnoredProfileFields = profile.ignoredFollowUpFields(worker)
+	request.request.RetryOf, request.request.CarriedSentNow = input.retryOf, slices.Clone(input.carried)
 	receipt, err := s.acceptLocked(run, worker, request, plan)
 	if err != nil && undo != nil {
 		undo()
@@ -894,6 +911,7 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 	if plan.stop != nil && plan.target != nil && run.active == plan.target && !run.active.isCanceled() {
 		stopped = run.active
 		request.request.InterruptedRequestID = stopped.request.RequestID
+		request.request.CarriedSentNow = append(request.request.CarriedSentNow, stopped.request.SentNow...)
 	}
 	receipt := request.request.Receipt.withReview(request.request.Reviewer)
 	isIdle := run.active == nil && len(run.queue) == 0
