@@ -93,6 +93,25 @@ func stallLimit() time.Duration {
 	return limit
 }
 
+// checkTimeoutEnv sets the time limit of each check command of a writing
+// worker, as a duration such as 15m.
+const checkTimeoutEnv = "BETTER_ORCHESTRATOR_CHECK_TIMEOUT"
+
+func checkTimeout() time.Duration {
+	value := os.Getenv(checkTimeoutEnv)
+	if value == "" {
+		return core.DefaultCheckTimeout
+	}
+
+	limit, err := time.ParseDuration(value)
+	if err != nil || limit <= 0 || limit > 24*time.Hour {
+		log.Printf("Ignoring %s=%q: use a duration such as 15m, at most 24h", checkTimeoutEnv, value)
+		return core.DefaultCheckTimeout
+	}
+
+	return limit
+}
+
 type role string
 
 const (
@@ -204,6 +223,7 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 	service.SetWorkerProfilesDirectory(stateRoot)
 	service.SetSilenceThreshold(silenceThreshold())
 	service.SetStallLimit(stallLimit())
+	service.SetCheckTimeout(checkTimeout())
 	if os.Getenv(signInCheckOffEnv) == "" {
 		service.SetSignInCheck(signin.NewChecker().Check)
 	}
@@ -474,7 +494,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		if r.URL.Query().Get("reply_only") == "true" {
 			diagnostic, _, _ := strings.Cut(result.Error, "\n")
 			coordinator := result.CoordinatorResult(false)
-			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply, Error: diagnostic,
+			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply + coordinator.Check.ReplyNotice(), Error: diagnostic,
 				Incomplete: coordinator.Incomplete, CanceledBy: coordinator.CanceledBy,
 				WIPCommit: coordinator.WIPCommit, WIPMessage: coordinator.WIPMessage}, err)
 			return

@@ -302,6 +302,11 @@ func recoverOutcome(r *Request) (bool, error) {
 		}
 	}
 
+	if r.Check != nil && r.Check.Status == checkRunning {
+		r.Check.Status = interrupted
+		changed = true
+	}
+
 	for i := range r.Approvals {
 		a := &r.Approvals[i]
 		if a.State == "pending" {

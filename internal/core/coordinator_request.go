@@ -48,8 +48,11 @@ type CoordinatorRequest struct {
 
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
 	Reviewer         ReviewerOptions `json:"reviewer,omitzero"`
-	Review           *Review         `json:"review,omitempty"`
-	ReviewOutcome    string          `json:"review_outcome,omitempty" jsonschema:"Outcome on the root request after its review and any corrections finish."`
+	// Check is the outcome of the worker's check commands, which run before
+	// any review.
+	Check         *CheckRun `json:"check,omitempty"`
+	Review        *Review   `json:"review,omitempty"`
+	ReviewOutcome string    `json:"review_outcome,omitempty" jsonschema:"Outcome on the root request after its review and any corrections finish."`
 	// Each entry is a reviewRoundSummary by default or a Review in debug mode.
 	ReviewHistory    []any           `json:"review_history,omitempty" jsonschema:"Previous review rounds as summaries by default or complete reviews when include_tool_groups is true"`
 	Correction       *CorrectionLoop `json:"correction,omitempty"`
@@ -110,6 +113,7 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		AwaitingAnswer:       s.AwaitingAnswer,
 		FinishedRevision:     r.FinishedRevision,
 		Reviewer:             r.Reviewer,
+		Check:                r.Check,
 		Review:               r.Review,
 		ReviewOutcome:        r.reviewOutcome(),
 		ReviewHistory:        make([]any, 0, len(r.ReviewHistory)),
@@ -155,6 +159,9 @@ func (r Request) reviewOutcome() string {
 			return ""
 		case loop.StopReason == "incomplete review" && r.Review.incompleteWithFindings():
 			return r.Review.incompleteWithFindingsOutcome()
+		case loop.StopReason == correctionCheckFailed || loop.StopReason == correctionCheckError:
+			reviewed := slices.ContainsFunc(loop.Rounds, func(round CorrectionRound) bool { return round.ReviewerRequestID != "" })
+			return checkStopOutcome(loop.StopReason, reviewed)
 		case loop.StopReason != reviewClean && loop.StopReason != correctionNoConfirmedFindings:
 			return "stopped: " + loop.StopReason
 		case loop.Round == 0:
@@ -167,6 +174,13 @@ func (r Request) reviewOutcome() string {
 	}
 
 	if r.Review == nil {
+		if r.Reviewer.requested() && r.Check.blocksReview() {
+			reason := correctionCheckFailed
+			if r.Check.Status == checkError {
+				reason = correctionCheckError
+			}
+			return checkStopOutcome(reason, false)
+		}
 		return "no review"
 	}
 
@@ -182,6 +196,16 @@ func (r Request) reviewOutcome() string {
 	default:
 		return ""
 	}
+}
+
+// checkStopOutcome is the outcome of a request whose check did not pass, so
+// the review of its latest change did not run. reviewed says that an earlier
+// round of the loop was reviewed.
+func checkStopOutcome(reason string, reviewed bool) string {
+	if reviewed {
+		return "stopped: " + reason + ", the review of the latest change did not run"
+	}
+	return "stopped: " + reason + ", the review did not run"
 }
 
 func (r *Review) incompleteWithFindings() bool {
@@ -228,6 +252,7 @@ func (r *CoordinatorRequest) limitDetails() {
 	}
 
 	r.DetailsOmitted = true
+	r.Check = r.Check.withoutPassedOutput()
 	r.Approvals = nil
 	r.Questions = slices.DeleteFunc(slices.Clone(r.Questions), func(question Question) bool {
 		return question.State != "pending"
@@ -238,6 +263,10 @@ func (r *CoordinatorRequest) limitDetails() {
 			r.Correction.Rounds[i].TestReport = ""
 			r.Correction.Rounds[i].Test = nil
 		}
+	}
+
+	if r.metadataSize() >= metadataBudget {
+		r.Check = r.Check.withShortOutput(1024)
 	}
 
 	if r.metadataSize() >= metadataBudget {

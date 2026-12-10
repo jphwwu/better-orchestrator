@@ -52,7 +52,9 @@ type StartInput struct {
 	DiffBase     string            `json:"diff_base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a read-only worker reviews the checkout against: the service captures the diff to the checkout's HEAD, the uncommitted changes and the commit log as files the worker can read. Not for writing workers, which use base"`
 	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) lets the worker commit its work on its branch; never makes the Git broker refuse git commit, the worker leaves its changes in the worktree and you commit them. Put a ticket key a commit message needs into the task"`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write, for example specs and tickets in another repository. Each must exist and resolves to a directory without symbolic links at start. Refused: the home directory, its parents and /, dot directories directly under the home directory and everything in them, ~/Library/Keychains, the service state, the workers' runtime directories, directories that contain the repository and directories with a symbolic link leading out of them. Overrides a profile's read paths; an empty list starts without them. Codex workers gain nothing: their sandbox already reads every file"`
-	SubmissionID string            `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
+	// CheckCommands are the worker's check (check.go).
+	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands the service runs itself, in order, in the worker's worktree in the host sandbox (no network, writes only the worktree and private directories) after each request of the worker completes and before any review starts, for example mvn -q test-compile. A command that exits non-zero or runs longer than the time limit (10 minutes, BETTER_ORCHESTRATOR_CHECK_TIMEOUT) fails the check: with correction_rounds left the failure goes back to the same writer as a correction and the review starts only after a passing check, otherwise the request ends with the failed check and review_outcome says the review did not run. At most 8 commands. Overrides a profile's check commands; an empty list starts without them. The result is the request's check"`
+	SubmissionID  string   `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 	// StallAfterSeconds is the worker's stall limit (stall.go).
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
 
@@ -144,6 +146,9 @@ type Request struct {
 	RestartOf   string       `json:"restart_of,omitempty"`
 
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
+	// Check is the outcome of the worker's check commands, run after the
+	// request's turn and before any review (check.go).
+	Check            *CheckRun       `json:"check,omitempty"`
 	Reviewer         ReviewerOptions `json:"reviewer,omitzero"`
 	Review           *Review         `json:"review,omitempty"`
 	ReviewHistory    []Review        `json:"review_history,omitempty"`
@@ -189,6 +194,7 @@ type RequestWorkerStatus struct {
 	WorktreeRemoved bool         `json:"worktree_removed,omitempty"`
 	DiffBase        *DiffBase    `json:"diff_base,omitempty"`
 	ReadPaths       []string     `json:"read_paths,omitempty"`
+	CheckCommands   []string     `json:"check_commands,omitempty"`
 	WorkerClosed    bool         `json:"worker_closed,omitempty"`
 	Usage           *WorkerUsage `json:"usage,omitempty"`
 	// CanRetry reports that the request failed and can run again: the worker
@@ -241,6 +247,9 @@ type Worker struct {
 	// ReadPaths are the resolved directories outside the repository the
 	// worker may read (read_paths).
 	ReadPaths []string `json:"read_paths,omitempty"`
+	// CheckCommands are the commands the service runs after each request of
+	// the worker completes (check_commands).
+	CheckCommands []string `json:"check_commands,omitempty"`
 	// WorktreeHandedTo names the worker a restart handed this worker's
 	// worktree and branch to; the worktree is no longer this worker's.
 	WorktreeHandedTo string `json:"worktree_handed_to,omitempty"`
@@ -425,8 +434,12 @@ type Service struct {
 	// reviewed change carries later instructions. now and afterFunc are the
 	// clock of that hold, replaceable in tests.
 	correctionHold time.Duration
-	now            func() time.Time
-	afterFunc      func(time.Duration, func())
+	// checkTimeout is the time limit of each check command; checkRunner runs
+	// one, the host sandbox unless a test replaces it (check.go).
+	checkTimeout time.Duration
+	checkRunner  func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error)
+	now          func() time.Time
+	afterFunc    func(time.Duration, func())
 	// trustedCommandsFile records the repository lists the user confirmed.
 	trustedCommandsFile string
 
@@ -499,6 +512,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
 		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, ReadPaths: input.ReadPaths,
 		Reviewer: input.Reviewer, NoReview: input.NoReview, NoQuestions: input.NoQuestions, StallAfterSeconds: input.StallAfterSeconds,
+		CheckCommands:  input.CheckCommands,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
 	// An empty commit option and auto are the same start, so a retry that
 	// only differs there replays instead of being rejected.
@@ -587,6 +601,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 			WorkerIdentity: WorkerIdentity{Name: workerName(input.Name), Kind: launch.Kind, RunLabel: workerLabel(input.RunLabel)},
 			DiffBase:       launch.DiffBase,
 			ReadPaths:      launch.ReadPaths,
+			CheckCommands:  slices.Clone(launch.CheckCommands),
 
 			StallAfterSeconds: launch.StallAfterSeconds,
 		},
@@ -1021,6 +1036,7 @@ func (w Worker) snapshot() Worker {
 	w.Usage = w.Usage.snapshot()
 	w.DiffBase = w.DiffBase.clone()
 	w.ReadPaths = slices.Clone(w.ReadPaths)
+	w.CheckCommands = slices.Clone(w.CheckCommands)
 	w.AccountQuota = w.accountQuotaSnapshot(time.Now())
 	if w.Runtime == RuntimeOpenCode && w.BillingMode == "" {
 		w.BillingMode = worker.BillingUnknown
@@ -1033,6 +1049,7 @@ func (r Request) snapshot() Request {
 	r.IgnoredProfileFields = slices.Clone(r.IgnoredProfileFields)
 	r.ToolGroups, _, _ = r.outcomes()
 	r.Review = r.Review.snapshot()
+	r.Check = r.Check.snapshot()
 	r.ReviewHistory = snapshotReviews(r.ReviewHistory)
 	return r
 }
@@ -1136,6 +1153,7 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 		WorktreeRemoved: status.WorktreeRemoved,
 		DiffBase:        status.DiffBase,
 		ReadPaths:       status.ReadPaths,
+		CheckCommands:   status.CheckCommands,
 		WorkerClosed:    status.Closed,
 		Usage:           status.Usage,
 		CanRetry:        worker.retryable(run.request),
@@ -1330,6 +1348,15 @@ func (s *Service) nextRequest(run *workerRun) (*requestRun, bool) {
 func (s *Service) complete(run *workerRun, request *requestRun, reply string, runError error) {
 	revision := s.captureFinish(run, request, runError)
 	s.mu.Lock()
+	checked := request.request.Check != nil
+	s.mu.Unlock()
+	if checked {
+		// A cancel during the check ended its commands, so the worktree is
+		// quiet and the request's WIP commit, which the cancel asked for, can
+		// be made now.
+		s.saveCanceledWIP(run, request)
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.completeLocked(run, request, reply, runError, revision)
 }
@@ -1384,7 +1411,10 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 	}
 	var reviewers []*workerRun
 	root := s.activeCorrectionLocked(request.request)
-	reviewing := request.request.Status == completed && shouldReviewChanges(request.request.Reviewer, root, evidence.snapshot)
+	// A check that did not pass keeps the review from starting; inside a
+	// correction loop the writer gets the failure instead.
+	checkFailed := request.request.Status == completed && request.request.Check.blocksReview()
+	reviewing := request.request.Status == completed && !checkFailed && shouldReviewChanges(request.request.Reviewer, root, evidence.snapshot)
 	if reviewing {
 		reviewers = s.preparePanelLocked(run.worker, request, request.request.Reviewer, evidence.snapshot)
 	}
@@ -1413,7 +1443,9 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 		}
 	}
 
-	if root != nil && !reviewing && run.worker.ReviewOf == "" {
+	if checkFailed && request.request.Status == completed && root != nil {
+		s.failedCheckLocked(run, request, root)
+	} else if root != nil && !reviewing && run.worker.ReviewOf == "" {
 		reason := request.request.Status
 		if reason == completed {
 			reason = "unchanged code"

@@ -426,7 +426,7 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 }
 
 // newerFields are request fields an older shared service refuses as unknown.
-var newerFields = []string{"no_questions", "stall_after_seconds"}
+var newerFields = []string{"no_questions", "stall_after_seconds", "check_commands"}
 
 // newerFieldRefused reports a refusal of a field this build knows and an
 // older service does not.

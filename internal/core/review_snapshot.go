@@ -43,6 +43,9 @@ type finishEvidence struct {
 }
 
 func (s *Service) captureFinish(run *workerRun, request *requestRun, runError error) finishEvidence {
+	// The check comes first: whatever it writes into the worktree is part of
+	// the revision and the snapshot that follow.
+	s.runChecks(run, request, runError)
 	result := finishEvidence{revision: s.finishedRevision(run)}
 	s.mu.Lock()
 	w, start, options := run.worker, request.request.Revision, request.request.Reviewer
