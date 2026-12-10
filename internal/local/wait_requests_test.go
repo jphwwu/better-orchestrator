@@ -112,6 +112,25 @@ func TestStartWithAStallLimitOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
 	}
 }
 
+func TestSubmitWithADeliveryOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
+	for _, actor := range []role{coordinator, user} {
+		t.Run(string(actor), func(t *testing.T) {
+			t.Setenv(autostartEnv, "1")
+			client := clientForDirectory(t.TempDir(), actor)
+			client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
+				response := httptest.NewRecorder()
+				writeError(response, http.StatusBadRequest, errorString(`json: unknown field "delivery"`))
+				return response.Result(), nil
+			})
+
+			_, err := client.Submit(t.Context(), core.SubmitInput{WorkerID: "worker_1", Task: "x", Delivery: core.DeliveryInterrupt})
+			if err == nil || err.Error() != updateSharedServiceHint {
+				t.Fatalf("submit with a delivery on an older service = %v", err)
+			}
+		})
+	}
+}
+
 func TestWaitOnAnOlderServiceKeepsAnAnswerItDidNotReturnForTheNextWait(t *testing.T) {
 	t.Setenv(autostartEnv, "1")
 	client := clientForDirectory(t.TempDir(), coordinator)

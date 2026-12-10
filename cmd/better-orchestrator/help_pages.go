@@ -301,12 +301,27 @@ requests. Use show or start --preview to see the review block.`,
 		usage:   []string{"submit WORKER_ID --task TEXT [options]", "submit --worker WORKER_ID --task TEXT [options]"},
 		description: `Send a task to an existing worker and print its receipt as JSON. If the
 worker is busy, the request queues. Use the request ID to check progress or
-wait for the reply.`,
+wait for the reply.
+
+With --interrupt the message does not wait: the running request stops, and the
+message starts at once, ahead of the messages already queued, which stay queued.
+The stopped request ends canceled; its canceled_by action is interrupt, and its
+interrupted_by names the new request. The receipt names it in
+interrupted_request_id. No WIP commit is made: a writer's partial changes stay
+uncommitted in its worktree, and the same worker continues in the same runtime
+session. The stopped request gets no check and no review; both run after the new
+request, as for any request. On an idle worker --interrupt is a normal submit.
+It is refused for a worker of another conversation (the user may interrupt any
+worker in the TUI), and for a runtime that ends its session when a turn is
+stopped (OpenCode, and a read-only Claude Code worker): queue the message or
+cancel the request first.`,
 		options: `Request
   --worker WORKER_ID
                      Alternative to the positional worker ID. Use the full ID
                      from a receipt or list.
   --task TEXT        Required nonblank task or follow-up.
+  --interrupt        Stop the worker's running request and start this message
+                     at once. Off by default: the message queues.
   --profile NAME     Apply saved review settings to this request. A Codex
                      profile also supplies model and effort defaults to a
                      Codex worker. The receipt lists mismatched runtime,
