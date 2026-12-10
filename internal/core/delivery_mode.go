@@ -37,6 +37,9 @@ type deliveryPlan struct {
 	// stop, when set, stops the running request with this source before the
 	// message starts.
 	stop *CancelSource
+	// target is the request the stop is meant for. Acceptance stops it only
+	// if it still runs then.
+	target *requestRun
 }
 
 func (d DeliveryMode) validate() error {

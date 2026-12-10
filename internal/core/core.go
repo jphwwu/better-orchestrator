@@ -361,8 +361,11 @@ type requestRun struct {
 	// wip is set when the cancel asked for the request's partial changes to
 	// be committed; wipDone, once that was tried. wipBlocked is why it must
 	// not be tried: a process of the worker may still change the worktree.
-	wip, wipDone  bool
-	wipBlocked    string
+	wip, wipDone bool
+	wipBlocked   string
+	// front marks a message that was queued ahead of the others by its
+	// delivery mode; a later one of the same kind goes behind it.
+	front         bool
 	progressTimer *time.Timer
 	// grants are the command classes the user allowed for this worker during
 	// this request (Allow for this worker); they end with the request.
@@ -863,7 +866,11 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 	}
 
 	var stopped *requestRun
-	if plan.stop != nil && run.active != nil && !run.active.isCanceled() {
+	// Only the request the plan chose is stopped, and only while it still
+	// runs. If it finished meanwhile and a queued request started, that one
+	// is not the one the message was meant for: the message just goes to the
+	// front of the queue.
+	if plan.stop != nil && plan.target != nil && run.active == plan.target && !run.active.isCanceled() {
 		stopped = run.active
 		request.request.InterruptedRequestID = stopped.request.RequestID
 	}
@@ -877,7 +884,14 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 		request.request.Status = working
 		request.request.StartedAt = time.Now()
 	}
-	worker.LatestRequestID = receipt.RequestID
+	// A message ahead of queued ones is not the latest request: the last
+	// queued one is, because it ends the worker's work. Rules that ask
+	// whether a request is the latest (a correction loop, a restart, a
+	// finished worker) must see the end of the queue.
+	endsQueue := !plan.front || !slices.ContainsFunc(run.queue, func(queued *requestRun) bool { return !queued.front })
+	if endsQueue {
+		worker.LatestRequestID = receipt.RequestID
+	}
 	worker.RequestIDs = append(worker.RequestIDs, receipt.RequestID)
 	if err := s.persist(worker, request.request); err != nil {
 		request.cancel()
@@ -900,7 +914,9 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 			log.Printf("interrupt request %s: %v", stopped.request.RequestID, err)
 		}
 	}
-	if request.request.CorrectionRootID == "" && previous != nil {
+	// A message that goes ahead of the queue is not intervening in the loop
+	// of the last queued request: that one still runs after it.
+	if request.request.CorrectionRootID == "" && previous != nil && endsQueue {
 		if root := s.activeCorrectionLocked(previous.request); root != nil {
 			reason := "intervening request"
 			if ownerChanged {
@@ -924,7 +940,14 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 		default:
 		}
 	} else if plan.front {
-		run.queue = slices.Insert(run.queue, 0, request)
+		// Behind the messages that were put ahead before it, so that two
+		// interrupts run in the order they were sent.
+		request.front = true
+		ahead := slices.IndexFunc(run.queue, func(queued *requestRun) bool { return !queued.front })
+		if ahead < 0 {
+			ahead = len(run.queue)
+		}
+		run.queue = slices.Insert(run.queue, ahead, request)
 	} else {
 		run.queue = append(run.queue, request)
 	}

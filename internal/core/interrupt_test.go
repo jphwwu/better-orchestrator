@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -252,6 +253,108 @@ func TestQueuedMessageSeesTheMessageThatRanAheadOfItInItsConversation(t *testing
 	}
 	if strings.Contains(history, "Queued message") {
 		t.Fatalf("history of the queued message contains itself: %q", history)
+	}
+}
+
+func TestSecondInterruptWhileTheFirstIsStoppingRunsBehindTheFirst(t *testing.T) {
+	f := startInterruptFixture(t, "", StartInput{})
+	queued := f.submit("Queued message", "")
+	first := f.submit("First interrupt", DeliveryInterrupt)
+	second := f.submit("Second interrupt", DeliveryInterrupt)
+
+	if second.InterruptedRequestID != "" {
+		t.Fatalf("the second interrupt has nothing left to stop: %+v", second)
+	}
+	// The queued message ends the worker's work, so it stays the latest.
+	if latest := f.status(queued.RequestID); latest.RequestID != f.Snapshot().Workers[0].LatestRequestID {
+		t.Fatalf("latest request = %s, want the queued message %s", f.Snapshot().Workers[0].LatestRequestID, queued.RequestID)
+	}
+
+	var order []string
+	for _, id := range []string{first.RequestID, second.RequestID, queued.RequestID} {
+		run := f.run()
+		_, task, _ := strings.Cut(run.request.Task, "\n\n")
+		order = append(order, task)
+		f.backend.replies <- "Done"
+		f.wait(id)
+	}
+	if want := []string{"First interrupt", "Second interrupt", "Queued message"}; !slices.Equal(order, want) {
+		t.Fatalf("order = %q, want %q", order, want)
+	}
+}
+
+// The message is meant for the request that ran when it was accepted. If that
+// request is gone and a queued one has started, the message waits for it at
+// the front of the queue instead of stopping the wrong request.
+func TestInterruptDoesNotStopARequestThatStartedAfterItsTargetFinished(t *testing.T) {
+	f := startInterruptFixture(t, "", StartInput{})
+	f.submit("Queued message", "")
+
+	f.mu.Lock()
+	run, err := f.workerLocked(f.receipt.WorkerID)
+	if err != nil {
+		f.mu.Unlock()
+		t.Fatal(err)
+	}
+	plan, err := f.planDeliveryLocked(run, SubmitInput{Delivery: DeliveryInterrupt, WorkerOwner: f.owner}, Coordinator)
+	if err != nil || plan.target == nil {
+		f.mu.Unlock()
+		t.Fatalf("plan = %+v, %v", plan, err)
+	}
+	// The target finishes and the queued request starts, before acceptance.
+	next := run.queue[0]
+	run.active, run.queue = next, run.queue[1:]
+	request := f.newRequest(run.worker, "Message", Coordinator, submission{}, ReviewerOptions{})
+	receipt, err := f.acceptLocked(run, run.worker, request, plan)
+	canceled := next.isCanceled()
+	queued := len(run.queue) == 1 && run.queue[0] == request
+	f.mu.Unlock()
+
+	if err != nil || receipt.InterruptedRequestID != "" || canceled || !queued {
+		t.Fatalf("receipt = %+v, %v; the started request canceled = %v, message at the front of the queue = %v", receipt, err, canceled, queued)
+	}
+}
+
+// A queued request with a correction review must keep working after a
+// message was put ahead of it: it stays the latest request of its worker, so
+// its correction loop does not stop as an intervening request.
+func TestInterruptAheadOfAQueuedRequestLeavesItsCorrectionLoopRunning(t *testing.T) {
+	f := startCorrectionFixture(t, 1)
+	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.wait(f.original.Review.ReviewerRequestID)
+	submit := func(task string, delivery DeliveryMode, reviewer ReviewerOptions) Receipt {
+		receipt, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: task, Delivery: delivery, Reviewer: reviewer, WorkerOwner: f.input.WorkerOwner}, Coordinator)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return receipt
+	}
+
+	running := submit("Long task", "", ReviewerOptions{})
+	f.turn(f.writer)
+	queued := submit("Queued task with a review", "", reviewerWith(1))
+	interrupting := submit("Interrupting task", DeliveryInterrupt, ReviewerOptions{})
+	if latest := f.Snapshot().Workers[0].LatestRequestID; latest != queued.RequestID {
+		t.Fatalf("latest request = %s, want the queued request %s", latest, queued.RequestID)
+	}
+
+	f.wait(running.RequestID)
+	f.turn(f.writer)
+	f.writer.reply <- "Interrupting task done"
+	f.wait(interrupting.RequestID)
+	f.turn(f.writer)
+	f.edit("42")
+	f.writer.reply <- "Queued task done"
+	f.wait(queued.RequestID)
+	time.Sleep(time.Second)
+	f.turn(f.reviewer)
+	f.reviewer.reply <- actionableVerdict
+	status, _ := f.Status(queued.RequestID)
+	result := f.wait(status.Correction.Rounds[0].ReviewerRequestID)
+	// The loop is alive: it waits out the hold that follow-ups before the
+	// review cause, instead of having stopped as an intervening request.
+	if loop := result.Correction; loop == nil || loop.StopReason != "" || loop.StartsAt.IsZero() {
+		t.Fatalf("the correction loop of the queued request = %+v", loop)
 	}
 }
 
