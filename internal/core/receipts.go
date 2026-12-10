@@ -25,7 +25,9 @@ type submission struct {
 	Base         string            `json:"base,omitempty"`
 	DiffBase     string            `json:"diff_base,omitempty"`
 	Commit       worker.CommitMode `json:"commit,omitempty"`
-	ReadPaths    []string          `json:"read_paths,omitempty"`
+	// Delivery is the follow-up's delivery mode when it is not the default.
+	Delivery  DeliveryMode `json:"delivery,omitempty"`
+	ReadPaths []string     `json:"read_paths,omitempty"`
 	// CheckCommands are the start's check commands, when it set any.
 	CheckCommands []string `json:"check_commands,omitempty"`
 	// StallAfterSeconds is the start's stall limit, when it set one.

@@ -39,6 +39,10 @@ type CoordinatorRequest struct {
 	// RestartedAs and RestartOf link a restarted request and its successor.
 	RestartedAs *RestartLink `json:"restarted_as,omitempty"`
 	RestartOf   string       `json:"restart_of,omitempty"`
+	// InterruptedBy names the request whose message stopped this one;
+	// InterruptedRequestID names the request this one stopped.
+	InterruptedBy        string `json:"interrupted_by,omitempty"`
+	InterruptedRequestID string `json:"interrupted_request_id,omitempty"`
 
 	StepSummary    StepSummary `json:"step_summary"`
 	ToolGroups     []ToolGroup `json:"tool_groups,omitempty"`
@@ -107,6 +111,8 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		WIPMessage:           r.WIPMessage,
 		RestartedAs:          r.RestartedAs,
 		RestartOf:            r.RestartOf,
+		InterruptedBy:        r.InterruptedBy,
+		InterruptedRequestID: r.InterruptedRequestID,
 		StepSummary:          r.stepSummary(),
 		Approvals:            r.Approvals,
 		Questions:            slices.Clone(r.Questions),

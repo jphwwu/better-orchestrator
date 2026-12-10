@@ -82,6 +82,8 @@ type SubmitInput struct {
 	Model        *string `json:"model,omitempty" jsonschema:"Codex model to apply when this request starts; other runtimes accept only the worker's own model"`
 	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort supported by the selected model; other runtimes accept only the worker's own effort"`
 	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
+	// Delivery is when the message reaches a working worker (delivery_mode.go).
+	Delivery DeliveryMode `json:"delivery,omitempty" jsonschema:"When the message reaches a worker that is working: queue (default) waits for the running request to end; interrupt stops the running request without a WIP commit, starts this message at once ahead of queued ones, and keeps the worker and its session. An idle worker takes it as a normal submit. Refused for a worker of another conversation and for a runtime that cannot keep its session after a stopped turn"`
 
 	ConversationLabel string      `json:"conversation_label,omitempty" jsonschema:"Label of your conversation in the TUI, for all its workers, old and new, until you set it again. Name the topic of the work, not the directory. Without it the label stays as it is"`
 	WorkerOwner       WorkerOwner `json:"-"`
@@ -104,6 +106,9 @@ type Receipt struct {
 	Runtime   Runtime `json:"runtime"`
 
 	IgnoredProfileFields []string `json:"ignored_profile_fields,omitempty"`
+	// InterruptedRequestID names the running request this message stopped
+	// when it was sent with delivery interrupt.
+	InterruptedRequestID string `json:"interrupted_request_id,omitempty"`
 	// Request exposes its recorded reviewer settings and live correction loop.
 	Reviewer   *ReviewerOptions   `json:"reviewer,omitempty"`
 	Correction *ReceiptCorrection `json:"correction,omitempty"`
@@ -139,6 +144,10 @@ type Request struct {
 	// not to commit, or whose worktree had no changes.
 	WIPCommit  string `json:"wip_commit,omitempty"`
 	WIPMessage string `json:"wip_message,omitempty"`
+
+	// InterruptedBy names the request whose delivery interrupt stopped this
+	// one. The request ends canceled; canceled_by.action says interrupt.
+	InterruptedBy string `json:"interrupted_by,omitempty"`
 
 	// RestartedAs names the worker and request a restart started in place of
 	// this canceled request; RestartOf names the request this one restarted.
@@ -701,6 +710,9 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	if input.NoReview && (input.Reviewer.requested() || input.Reviewer.VerifyFindings != nil) {
 		return Receipt{}, errNoReviewWithReviewer
 	}
+	if err := input.Delivery.validate(); err != nil {
+		return Receipt{}, err
+	}
 
 	change, err := requestModelChange(input, sender)
 	if err != nil {
@@ -710,7 +722,7 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	submission := submission{ID: input.SubmissionID, Target: input.WorkerID, Profile: input.Profile,
+	submission := submission{ID: input.SubmissionID, Target: input.WorkerID, Profile: input.Profile, Delivery: input.Delivery.normalized(),
 		ModelSettings: change, Reviewer: input.Reviewer, NoReview: input.NoReview}
 	var profile WorkerProfile
 	var run *workerRun
@@ -799,6 +811,11 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 		return Receipt{}, errors.New("worker worktree is being removed")
 	}
 
+	plan, err := s.planDeliveryLocked(run, input, sender)
+	if err != nil {
+		return Receipt{}, err
+	}
+
 	var undo func()
 	if prepare != nil {
 		var err error
@@ -821,14 +838,18 @@ func (s *Service) submit(input SubmitInput, sender Sender, prepare func(*workerR
 	request := s.newRequest(worker, input.Task, sender, submission, reviewer)
 	request.modelChange = applied
 	request.request.IgnoredProfileFields = profile.ignoredFollowUpFields(worker)
-	receipt, err := s.acceptLocked(run, worker, request)
+	receipt, err := s.acceptLocked(run, worker, request, plan)
 	if err != nil && undo != nil {
 		undo()
 	}
 	return receipt, err
 }
 
-func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRun) (Receipt, error) {
+// acceptLocked records a request and hands it to the worker: it starts at
+// once on an idle worker and otherwise joins the queue, in the place the
+// plan gives it. A plan that stops the running request does so only once the
+// new request is recorded.
+func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRun, plan deliveryPlan) (Receipt, error) {
 	var sourceUse *os.File
 	if run.stopped == nil {
 		ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
@@ -841,6 +862,11 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 		}
 	}
 
+	var stopped *requestRun
+	if plan.stop != nil && run.active != nil && !run.active.isCanceled() {
+		stopped = run.active
+		request.request.InterruptedRequestID = stopped.request.RequestID
+	}
 	receipt := request.request.Receipt.withReview(request.request.Reviewer)
 	isIdle := run.active == nil && len(run.queue) == 0
 	if isIdle {
@@ -865,6 +891,15 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 	previous := s.requests[run.worker.LatestRequestID]
 	run.worker = worker
 	s.indexRequestLocked(request)
+	if stopped != nil {
+		// Before the correction loop below stops its round for the
+		// intervening request: the first source recorded is the one kept.
+		// No WIP commit: stopped.wip stays unset.
+		stopped.request.InterruptedBy = receipt.RequestID
+		if err := s.cancelActiveLocked(run, *plan.stop); err != nil {
+			log.Printf("interrupt request %s: %v", stopped.request.RequestID, err)
+		}
+	}
 	if request.request.CorrectionRootID == "" && previous != nil {
 		if root := s.activeCorrectionLocked(previous.request); root != nil {
 			reason := "intervening request"
@@ -888,6 +923,8 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 		case run.wake <- struct{}{}:
 		default:
 		}
+	} else if plan.front {
+		run.queue = slices.Insert(run.queue, 0, request)
 	} else {
 		run.queue = append(run.queue, request)
 	}

@@ -277,6 +277,19 @@ type Backend interface {
 	Run(session Session, req Request) (Session, string, error)
 }
 
+// SessionAfterStop is implemented by a backend that says whether the session
+// of a worker survives the stop of a request's turn, as a cancel or an
+// interrupt makes it. A session that survives continues with the worker's
+// next request; one that does not is replaced by a new session that gets
+// excerpts of the conversation. A backend without it is taken not to keep
+// its session.
+type SessionAfterStop interface {
+	// StopEndsSession returns why stopping a turn ends the described
+	// worker's session, or "" when the session stays open for the next
+	// request.
+	StopEndsSession(d Descriptor) string
+}
+
 // ModelValidator checks explicit settings against the runtime catalog without sending a prompt.
 // stateDirectories are the service's (Descriptor.StateDirectories); the
 // check runs in the worker sandbox, which denies reading them.

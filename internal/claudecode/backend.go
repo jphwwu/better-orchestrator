@@ -11,6 +11,17 @@ type Backend struct {
 	ObservePlanLimits func(PlanLimits)
 }
 
+// StopEndsSession reports whether a stopped turn ends the session. A writing
+// worker keeps it: the next request resumes the same Claude Code session. A
+// read-only worker retires it, and its next request opens a new session that
+// gets excerpts of the conversation.
+func (b Backend) StopEndsSession(d worker.Descriptor) string {
+	if d.Role != worker.Writing {
+		return "a read-only Claude Code worker ends its session when a turn is stopped, so the new message would not continue it"
+	}
+	return ""
+}
+
 // PreparesAtStart reports that Claude Code verifies its installation and
 // account when the worker starts, before the request loop runs.
 func (b Backend) PreparesAtStart() bool { return true }

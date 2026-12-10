@@ -1,0 +1,536 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// StopEndsSession lets the scripted runtimes of the review and check tests
+// take an interrupt: they keep their session as far as a test cares.
+func (scriptedReviewRuntime) StopEndsSession(worker.Descriptor) string { return "" }
+
+// keptSession is a session that survives every turn, like Codex's.
+type keptSession struct {
+	id     int
+	done   <-chan struct{}
+	closed atomic.Bool
+}
+
+func (s *keptSession) Close()                         { s.closed.Store(true) }
+func (s *keptSession) Reusable() bool                 { return !s.closed.Load() }
+func (s *keptSession) StopBackgroundTerminals() error { return nil }
+func (s *keptSession) WaitForWork(work <-chan struct{}) bool {
+	select {
+	case <-work:
+		return s.Reusable()
+	case <-s.done:
+		return false
+	}
+}
+
+// interruptBackend runs requests that finish when the test sends a reply or
+// when the request is canceled, and keeps one session for all of them.
+type interruptBackend struct {
+	// ends is what StopEndsSession answers; "" keeps the session.
+	ends string
+	runs chan interruptRun
+	// replies finish the running request normally.
+	replies chan string
+	opened  *atomic.Int32
+	done    <-chan struct{}
+}
+
+type interruptRun struct {
+	request worker.Request
+	session worker.Session
+}
+
+func newInterruptBackend(t *testing.T, ends string) interruptBackend {
+	return interruptBackend{ends: ends, runs: make(chan interruptRun, 8), replies: make(chan string, 8),
+		opened: new(atomic.Int32), done: t.Context().Done()}
+}
+
+func (interruptBackend) PreparesAtStart() bool { return false }
+
+func (interruptBackend) Open(context.Context, context.Context, worker.Descriptor, string, string) (worker.Session, worker.OpenInfo, error) {
+	return nil, worker.OpenInfo{}, errors.New("the fixture opens sessions inside Run")
+}
+
+func (b interruptBackend) StopEndsSession(worker.Descriptor) string { return b.ends }
+
+func (b interruptBackend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
+	if session == nil {
+		session = &keptSession{id: int(b.opened.Add(1)), done: b.done}
+	}
+	b.runs <- interruptRun{request: req, session: session}
+	select {
+	case reply := <-b.replies:
+		return session, reply, nil
+	case <-req.Cancel.Done():
+		return session, "Partial: " + req.Task, nil
+	case <-req.Service.Done():
+		return session, "", worker.ErrInterrupted
+	}
+}
+
+type interruptFixture struct {
+	*testing.T
+	*Service
+	backend  interruptBackend
+	receipt  Receipt
+	owner    WorkerOwner
+	checkout string
+}
+
+// startInterruptFixture starts a writer owned by a conversation, on a backend
+// that ends its session on a stop only when ends says so, and waits until the
+// first request runs.
+func startInterruptFixture(t *testing.T, ends string, input StartInput) *interruptFixture {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	ctx, stop := context.WithCancel(t.Context())
+	service, err := NewService(ctx, t.TempDir(), "", "")
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stop(); service.WaitForShutdown() })
+	backend := newInterruptBackend(t, ends)
+	service.backends.Register(worker.Codex, backend)
+	f := &interruptFixture{T: t, Service: service, backend: backend, owner: WorkerOwner{OwnerID: "owner", OwnerLabel: "Interrupt project"}}
+	input.Repository, input.Role, input.WorkerOwner = initStartupTestRepository(t), writing, f.owner
+	if input.Task == "" {
+		input.Task = "First task"
+	}
+	if f.receipt, err = service.Start(input); err != nil {
+		t.Fatal(err)
+	}
+	f.checkout = f.run().request.Checkout
+	return f
+}
+
+func (f *interruptFixture) run() interruptRun {
+	f.Helper()
+	select {
+	case run := <-f.backend.runs:
+		return run
+	case <-time.After(10 * time.Second):
+		f.Fatal("timed out waiting for a request to run")
+	}
+	return interruptRun{}
+}
+
+func (f *interruptFixture) noRun() {
+	f.Helper()
+	select {
+	case run := <-f.backend.runs:
+		f.Fatalf("unexpected run: %.80s", run.request.Task)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func (f *interruptFixture) wait(id string) RequestStatus {
+	f.Helper()
+	ctx, cancel := context.WithTimeout(f.Context(), 10*time.Second)
+	defer cancel()
+	status, err := f.WaitStatus(ctx, id, false)
+	if err != nil {
+		f.Fatal(err)
+	}
+	return status
+}
+
+func (f *interruptFixture) submit(task string, delivery DeliveryMode) Receipt {
+	f.Helper()
+	receipt, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: task, Delivery: delivery, WorkerOwner: f.owner}, Coordinator)
+	if err != nil {
+		f.Fatal(err)
+	}
+	return receipt
+}
+
+func (f *interruptFixture) status(id string) RequestStatus {
+	f.Helper()
+	status, err := f.Status(id)
+	if err != nil {
+		f.Fatal(err)
+	}
+	return status
+}
+
+func TestInterruptStopsTheRunningRequestAndStartsTheMessageAtOnce(t *testing.T) {
+	f := startInterruptFixture(t, "", StartInput{Commit: worker.CommitAuto})
+	tree := f.Snapshot().Workers[0].Worktree
+	gitFixture(t, tree.Path, "config", "--local", "user.name", "Fixture")
+	gitFixture(t, tree.Path, "config", "user.email", "fixture@example.invalid")
+	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
+	firstRun := f.receipt.RequestID
+	if err := os.WriteFile(filepath.Join(f.checkout, "partial.txt"), []byte("half done"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	queued := f.submit("Queued message", "")
+
+	interrupting := f.submit("Interrupting message", DeliveryInterrupt)
+
+	if interrupting.InterruptedRequestID != firstRun || interrupting.WorkerID != f.receipt.WorkerID {
+		t.Fatalf("receipt = %+v, want the interrupted request %s on the same worker", interrupting, firstRun)
+	}
+	second := f.run()
+	if !strings.Contains(second.request.Task, "Interrupting message") {
+		t.Fatalf("the next turn was %q, not the interrupting message", second.request.Task)
+	}
+	interrupted := f.status(firstRun)
+	if interrupted.Status != canceled || interrupted.InterruptedBy != interrupting.RequestID || !interrupted.Incomplete() {
+		t.Fatalf("interrupted request = %+v", interrupted)
+	}
+	source := interrupted.cancelSource()
+	if source == nil || source.Source != CancelFromCoordinator || source.Action != interruptAction || source.OwnerLabel != f.owner.OwnerLabel {
+		t.Fatalf("cancel source = %+v", source)
+	}
+	if got := interrupted.CancelSummary(); !strings.Contains(got, "interrupted by a new message") || !strings.Contains(got, interrupting.RequestID) {
+		t.Fatalf("summary = %q", got)
+	}
+	if interrupted.WIPCommit != "" || interrupted.WIPMessage != "" || gitFixture(t, tree.Path, "rev-parse", "HEAD") != head {
+		t.Fatalf("interrupt made a WIP commit: %+v", interrupted)
+	}
+	if got := gitFixture(t, tree.Path, "status", "--porcelain"); got != "?? partial.txt" {
+		t.Fatalf("the worktree lost the partial changes: %q", got)
+	}
+
+	// The queued message stays queued behind the new one, and the same worker
+	// continues in the same session.
+	if status := f.status(queued.RequestID); status.Status != "queued" {
+		t.Fatalf("queued message = %q, want queued while the interrupting message runs", status.Status)
+	}
+	f.backend.replies <- "Interrupting reply"
+	if status := f.wait(interrupting.RequestID); status.Status != completed || status.Reply != "Interrupting reply" {
+		t.Fatalf("interrupting request = %+v", status)
+	}
+	third := f.run()
+	if !strings.Contains(third.request.Task, "Queued message") {
+		t.Fatalf("after the interrupting request the worker ran %q", third.request.Task)
+	}
+	f.backend.replies <- "Queued reply"
+	if status := f.wait(queued.RequestID); status.Status != completed {
+		t.Fatalf("queued request = %+v", status)
+	}
+	if second.session != third.session || third.session.(*keptSession).closed.Load() || f.backend.opened.Load() != 1 {
+		t.Fatalf("the worker did not keep its session: %d opened", f.backend.opened.Load())
+	}
+}
+
+func TestInterruptOnAnIdleWorkerIsAnOrdinarySubmit(t *testing.T) {
+	f := startInterruptFixture(t, "", StartInput{})
+	f.backend.replies <- "Done"
+	f.wait(f.receipt.RequestID)
+
+	receipt := f.submit("Second task", DeliveryInterrupt)
+
+	if receipt.InterruptedRequestID != "" {
+		t.Fatalf("receipt names an interrupted request on an idle worker: %+v", receipt)
+	}
+	f.run()
+	f.backend.replies <- "Second"
+	if status := f.wait(receipt.RequestID); status.Status != completed {
+		t.Fatalf("second request = %+v", status)
+	}
+	if first := f.status(f.receipt.RequestID); first.Status != completed || first.InterruptedBy != "" {
+		t.Fatalf("first request = %+v", first)
+	}
+}
+
+func TestInterruptIsRefusedWhereTheRunningRequestMustNotBeStopped(t *testing.T) {
+	f := startInterruptFixture(t, "", StartInput{})
+	send := func(owner WorkerOwner, sender Sender) error {
+		_, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Interrupting message", Delivery: DeliveryInterrupt, WorkerOwner: owner}, sender)
+		return err
+	}
+	for _, test := range []struct {
+		name   string
+		owner  WorkerOwner
+		sender Sender
+		want   string
+	}{
+		{"another conversation", WorkerOwner{OwnerID: "other", OwnerLabel: "Other"}, Coordinator, "belongs to another conversation"},
+		{"no conversation", WorkerOwner{}, Coordinator, "belongs to a conversation"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := send(test.owner, test.sender)
+			if !errors.Is(err, ErrInterruptRefused) || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("interrupt = %v, want a refusal with %q", err, test.want)
+			}
+		})
+	}
+	if status := f.status(f.receipt.RequestID); status.Status != working || status.CanceledBy != nil {
+		t.Fatalf("a refused interrupt stopped the request: %+v", status)
+	}
+	if len(f.List().Workers[0].RequestIDs) != 1 {
+		t.Fatalf("a refused interrupt recorded a request: %v", f.List().Workers[0].RequestIDs)
+	}
+
+	t.Run("unknown delivery", func(t *testing.T) {
+		_, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Message", Delivery: "later", WorkerOwner: f.owner}, Coordinator)
+		if err == nil || !strings.Contains(err.Error(), `unknown delivery "later"`) {
+			t.Fatalf("unknown delivery = %v", err)
+		}
+	})
+
+	t.Run("the user may interrupt any worker", func(t *testing.T) {
+		receipt, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "From the TUI", Delivery: DeliveryInterrupt}, User)
+		if err != nil || receipt.InterruptedRequestID != f.receipt.RequestID {
+			t.Fatalf("interrupt by the user = %+v, %v", receipt, err)
+		}
+		if got := f.wait(f.receipt.RequestID).cancelSource(); got == nil || got.Source != CancelFromTUI || got.Action != interruptAction {
+			t.Fatalf("cancel source = %+v", got)
+		}
+	})
+}
+
+func TestInterruptIsRefusedForARuntimeThatEndsItsSessionOnAStop(t *testing.T) {
+	const reason = "this runtime ends its session when a turn is stopped"
+	f := startInterruptFixture(t, reason, StartInput{})
+
+	_, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Interrupting message", Delivery: DeliveryInterrupt, WorkerOwner: f.owner}, Coordinator)
+
+	if !errors.Is(err, ErrInterruptRefused) || !strings.Contains(err.Error(), reason) || !strings.Contains(err.Error(), "queue") {
+		t.Fatalf("interrupt = %v, want a refusal that names the reason and the queue", err)
+	}
+	if status := f.status(f.receipt.RequestID); status.Status != working || len(f.List().Workers[0].RequestIDs) != 1 {
+		t.Fatalf("a refused interrupt changed the worker: %+v", status)
+	}
+
+	// The same message queues as before, and an idle worker takes the mode
+	// like any submit.
+	f.noRun()
+	queued := f.submit("Queued instead", "")
+	f.backend.replies <- "Done"
+	f.wait(f.receipt.RequestID)
+	f.run()
+	f.backend.replies <- "Queued"
+	f.wait(queued.RequestID)
+	if _, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "On an idle worker", Delivery: DeliveryInterrupt, WorkerOwner: f.owner}, Coordinator); err != nil {
+		t.Fatalf("interrupt on an idle worker = %v", err)
+	}
+}
+
+func TestInterruptRetryReturnsTheOriginalReceiptWithoutInterruptingAgain(t *testing.T) {
+	f := startInterruptFixture(t, "", StartInput{})
+	input := SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Interrupting message", Delivery: DeliveryInterrupt, SubmissionID: "interrupt-once", WorkerOwner: f.owner}
+	first, err := f.Submit(input, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.run()
+
+	replay, err := f.Submit(input, Coordinator)
+	if err != nil || replay.RequestID != first.RequestID || replay.InterruptedRequestID != f.receipt.RequestID {
+		t.Fatalf("replay = %+v, %v; first = %+v", replay, err, first)
+	}
+	f.noRun()
+	if status := f.status(first.RequestID); status.Status != working {
+		t.Fatalf("the retry stopped the interrupting request: %+v", status)
+	}
+
+	input.Delivery = ""
+	if _, err := f.Submit(input, Coordinator); err == nil || !strings.Contains(err.Error(), "different submission") {
+		t.Fatalf("the same ID with another delivery = %v", err)
+	}
+}
+
+func TestInterruptDuringARestartHandOverIsRefused(t *testing.T) {
+	f := startInterruptFixture(t, "", StartInput{})
+	f.mu.Lock()
+	run, err := f.workerLocked(f.receipt.WorkerID)
+	if err != nil {
+		f.mu.Unlock()
+		t.Fatal(err)
+	}
+	run.restarting = run.active
+	f.mu.Unlock()
+
+	_, err = f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Interrupting message", Delivery: DeliveryInterrupt, WorkerOwner: f.owner}, Coordinator)
+
+	if err == nil || !strings.Contains(err.Error(), "being restarted") {
+		t.Fatalf("interrupt during a hand-over = %v", err)
+	}
+	if status := f.status(f.receipt.RequestID); status.Status != working {
+		t.Fatalf("a refused interrupt stopped the request: %+v", status)
+	}
+}
+
+func TestInterruptAfterACancelHasNothingLeftToInterrupt(t *testing.T) {
+	f := startInterruptFixture(t, "", StartInput{})
+
+	// A cancel clears the queue and stops the request; the message that
+	// follows starts when the stop is done, with nothing to interrupt.
+	if _, err := f.Cancel(f.receipt.WorkerID, CancelOptions{NoWIP: true}); err != nil {
+		t.Fatal(err)
+	}
+	receipt := f.submit("After the cancel", DeliveryInterrupt)
+	if receipt.InterruptedRequestID != "" {
+		t.Fatalf("a request that was canceled before is reported as interrupted: %+v", receipt)
+	}
+	f.run()
+	if source := f.wait(f.receipt.RequestID).cancelSource(); source == nil || source.Action != cancelAction {
+		t.Fatalf("the first request's cancel source = %+v", source)
+	}
+}
+
+func TestInterruptedRequestGetsNoCheckAndNoReviewBothRunAfterTheNewRequest(t *testing.T) {
+	script := &checkScript{}
+	f := startWithCheck(t, []string{"mvn -q test-compile"}, reviewerWith(0), script)
+	f.edit("40")
+
+	interrupting, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Take the other approach", Delivery: DeliveryInterrupt,
+		Reviewer: reviewerWith(0), WorkerOwner: WorkerOwner{OwnerID: "owner", OwnerLabel: "Check project"}}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	interrupted := f.wait(f.receipt.RequestID)
+	if interrupted.Status != canceled || interrupted.Check != nil || interrupted.Review != nil || interrupted.InterruptedBy != interrupting.RequestID {
+		t.Fatalf("interrupted request = %+v", interrupted)
+	}
+	f.turn(f.writer)
+	if commands := script.commands(); len(commands) != 0 {
+		t.Fatalf("the interrupted request was checked: %v", commands)
+	}
+	f.noTurn(f.reviewer)
+
+	f.edit("41")
+	f.writer.reply <- "Done the other way."
+	status := f.wait(interrupting.RequestID)
+	if status.Check == nil || status.Check.Status != checkPassed {
+		t.Fatalf("the new request's check = %+v", status.Check)
+	}
+	if commands := script.commands(); len(commands) != 1 {
+		t.Fatalf("checks after the new request: %v", commands)
+	}
+	f.turn(f.reviewer)
+}
+
+func TestInterruptDuringACheckEndsTheCheckAndStartsTheMessage(t *testing.T) {
+	script := &checkScript{block: make(chan struct{}), entered: make(chan struct{}, 4)}
+	f := startWithCheck(t, []string{"mvn -q test-compile"}, ReviewerOptions{}, script)
+	f.edit("40")
+	f.writer.reply <- "Done."
+	select {
+	case <-script.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the check did not start")
+	}
+
+	interrupting, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Stop checking, do this", Delivery: DeliveryInterrupt,
+		WorkerOwner: WorkerOwner{OwnerID: "owner", OwnerLabel: "Check project"}}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	interrupted := f.wait(f.receipt.RequestID)
+	if interrupted.Status != canceled || interrupted.InterruptedBy != interrupting.RequestID || interrupted.Reply != "Done." {
+		t.Fatalf("interrupted request = %+v", interrupted)
+	}
+	if got := interrupted.cancelSource(); got == nil || got.Action != interruptAction {
+		t.Fatalf("cancel source = %+v", got)
+	}
+	turn := f.turn(f.writer)
+	if !strings.Contains(turn.Task, "Stop checking, do this") {
+		t.Fatalf("the next turn was %q", turn.Task)
+	}
+}
+
+func TestInterruptDuringACorrectionRoundStopsTheLoopAndStartsTheMessage(t *testing.T) {
+	f := startCorrectionFixture(t, 2)
+	f.fix()
+	round := f.Snapshot().Workers[0].LatestRequestID
+
+	interrupting, err := f.Submit(SubmitInput{WorkerID: f.original.WorkerID, Task: "Do it differently", Delivery: DeliveryInterrupt,
+		WorkerOwner: f.input.WorkerOwner}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if interrupting.InterruptedRequestID != round {
+		t.Fatalf("receipt = %+v, want the correction round %s interrupted", interrupting, round)
+	}
+	stopped := f.wait(round)
+	if stopped.Status != canceled || stopped.InterruptedBy != interrupting.RequestID {
+		t.Fatalf("correction round = %+v", stopped)
+	}
+	if turn := f.turn(f.writer); !strings.Contains(turn.Task, "Do it differently") {
+		t.Fatalf("the next turn was %q", turn.Task)
+	}
+	root, err := f.Status(f.original.RequestID)
+	if err != nil || root.Correction == nil || root.Correction.StopReason != "intervening request" {
+		t.Fatalf("loop after the interrupt = %+v, %v", root.Correction, err)
+	}
+	f.writer.reply <- "Done differently."
+	f.wait(interrupting.RequestID)
+	if len(f.reviewer.started) != 0 {
+		t.Fatal("the new request was reviewed without asking for it")
+	}
+}
+
+func TestInterruptDuringACorrectionHoldStartsTheMessageAndEndsTheHold(t *testing.T) {
+	f, clock, verdict := startFollowUpCorrection(t)
+	clock.delay(t)
+	if verdict.Correction == nil || verdict.Correction.StartsAt.IsZero() {
+		t.Fatalf("no hold: %+v", verdict.Correction)
+	}
+
+	interrupting, err := f.Submit(SubmitInput{WorkerID: f.original.WorkerID, Task: "Skip the hold", Delivery: DeliveryInterrupt,
+		WorkerOwner: f.input.WorkerOwner}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if interrupting.InterruptedRequestID != "" {
+		t.Fatalf("an idle worker in a hold reports an interrupted request: %+v", interrupting)
+	}
+	if turn := f.turn(f.writer); !strings.Contains(turn.Task, "Skip the hold") {
+		t.Fatalf("the next turn was %q", turn.Task)
+	}
+	status, err := f.Status(f.original.RequestID)
+	if err != nil || status.Correction == nil || status.Correction.StopReason != "intervening request" {
+		t.Fatalf("the hold after the message = %+v, %v", status.Correction, err)
+	}
+	clock.fire(t)
+	f.requireNoWriterTurn()
+}
+
+func TestTheBackendsSayWhetherAStopKeepsTheirSession(t *testing.T) {
+	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
+	backends := defaultBackends(service)
+	for _, test := range []struct {
+		runtime worker.Runtime
+		role    worker.Role
+		keeps   bool
+	}{
+		{worker.Codex, worker.Writing, true},
+		{worker.Codex, worker.ReadOnly, true},
+		{worker.ClaudeCode, worker.Writing, true},
+		{worker.ClaudeCode, worker.ReadOnly, false},
+		{worker.OpenCode, worker.Writing, false},
+		{worker.OpenCode, worker.ReadOnly, false},
+	} {
+		backend, err := backends.Lookup(test.runtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reporter, ok := backend.(worker.SessionAfterStop)
+		if !ok {
+			t.Fatalf("the %s backend does not say whether a stop keeps its session", test.runtime)
+		}
+		if reason := reporter.StopEndsSession(worker.Descriptor{Runtime: test.runtime, Role: test.role}); (reason == "") != test.keeps {
+			t.Errorf("%s %s: stop ends the session = %q, keeps = %v", test.runtime, test.role, reason, test.keeps)
+		}
+	}
+}
