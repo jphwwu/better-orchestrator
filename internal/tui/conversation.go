@@ -120,10 +120,10 @@ func (m *model) draftToSend() (core.Worker, bool) {
 func (m model) otherDeliveries(worker core.Worker, refused core.DeliveryMode) string {
 	var keys []string
 	if refused != core.DeliveryInterrupt && worker.InterruptUnavailable == "" {
-		keys = append(keys, m.keys.alt("I")+" interrupts and sends")
+		keys = append(keys, m.keys.ctrl("B")+" interrupts and sends")
 	}
 	if refused != core.DeliveryNow && worker.SendNowUnavailable == "" {
-		keys = append(keys, m.keys.alt("N")+" sends now")
+		keys = append(keys, m.keys.ctrl("S")+" sends now")
 	}
 
 	return strings.Join(append(keys, "Enter queues"), " · ")
@@ -227,9 +227,13 @@ func (m model) composer(width int) string {
 	if len(draft.text) == 0 && !draft.pending {
 		hint := "Message this worker · Enter to send"
 		if m.workerHasCancelableWork(workerID) {
-			hint += " · " + m.keys.spelledCtrl("K") + " cancels this worker"
-			if m.data.Workers[m.selected].InterruptUnavailable == "" {
-				hint += " · " + m.keys.alt("I") + " interrupts and sends"
+			worker := m.data.Workers[m.selected]
+			hint = "Message this worker · Enter queues · " + m.keys.spelledCtrl("K") + " cancels this worker"
+			if worker.SendNowUnavailable == "" {
+				hint += " · " + m.keys.ctrl("S") + " sends now"
+			}
+			if worker.InterruptUnavailable == "" {
+				hint += " · " + m.keys.ctrl("B") + " interrupts and sends"
 			}
 		}
 		text = s.cursor.Render(" ") + s.muted.Render(hint)

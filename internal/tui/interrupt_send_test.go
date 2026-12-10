@@ -69,7 +69,7 @@ func TestInterruptAndSendTellsWhyItWaitsForAPendingCancellation(t *testing.T) {
 
 func TestComposerHintNamesInterruptAndSendWhileTheWorkerHasWork(t *testing.T) {
 	m := testModel(160, 30)
-	if hint := m.composer(150); !strings.Contains(hint, m.keys.alt("I")+" interrupts and sends") {
+	if hint := m.composer(150); !strings.Contains(hint, m.keys.ctrl("B")+" interrupts and sends") {
 		t.Fatalf("composer of a working worker = %q", hint)
 	}
 
@@ -98,7 +98,7 @@ func TestInterruptAndSendIsDisabledForAWorkerWhoseRuntimeRefusesIt(t *testing.T)
 	if cmd != nil || m.drafts["w1"].pending {
 		t.Fatal("Alt+I sent to a worker whose runtime refuses an interrupt")
 	}
-	if !strings.Contains(m.attentionNotice, "ends its session") || !strings.Contains(m.attentionNotice, m.keys.alt("N")) || !strings.Contains(m.attentionNotice, "Enter queues") {
+	if !strings.Contains(m.attentionNotice, "ends its session") || !strings.Contains(m.attentionNotice, m.keys.ctrl("S")) || !strings.Contains(m.attentionNotice, "Enter queues") {
 		t.Fatalf("notice = %q, want the reason, send now and the queue", m.attentionNotice)
 	}
 
@@ -107,7 +107,7 @@ func TestInterruptAndSendIsDisabledForAWorkerWhoseRuntimeRefusesIt(t *testing.T)
 	for _, key := range []tea.KeyMsg{interruptKey, sendNowKey} {
 		m.attentionNotice = ""
 		m, _ = keyOf(m, key)
-		if strings.Contains(m.attentionNotice, m.keys.alt("I")+" interrupts") || strings.Contains(m.attentionNotice, m.keys.alt("N")+" sends") ||
+		if strings.Contains(m.attentionNotice, m.keys.ctrl("B")+" interrupts") || strings.Contains(m.attentionNotice, m.keys.ctrl("S")+" sends") ||
 			!strings.Contains(m.attentionNotice, "Enter queues") {
 			t.Fatalf("notice after %s = %q, want only the queue", key, m.attentionNotice)
 		}

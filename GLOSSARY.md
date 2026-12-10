@@ -124,11 +124,11 @@ How a message to a worker is sent: `queue` (the default) waits behind the worker
 
 **Interrupt and send**
 
-Sending a message with delivery mode `interrupt` (Alt+I in the TUI, `submit --interrupt`): the worker's running request stops and the message starts at once in the same worker and runtime session. A runtime that ends its session when a turn is stopped (OpenCode) refuses it, and the TUI shows it disabled. The request it stopped ends canceled, without a WIP commit, check or review.
+Sending a message with delivery mode `interrupt` (Ctrl+B in the TUI, `submit --interrupt`): the worker's running request stops and the message starts at once in the same worker and runtime session. A runtime that ends its session when a turn is stopped (OpenCode) refuses it, and the TUI shows it disabled. The request it stopped ends canceled, without a WIP commit, check or review.
 
 **Send now**
 
-Sending a message with delivery mode `now` (Alt+N in the TUI, `submit --now`): the message goes into the turn the worker is running, which goes on. A runtime that cannot take a message mid-turn refuses it. The service records the message only once the runtime confirmed it; without that confirmation the outcome is unknown and nothing is recorded.
+Sending a message with delivery mode `now` (Ctrl+S in the TUI, `submit --now`): the message goes into the turn the worker is running, which goes on. A runtime that cannot take a message mid-turn refuses it. The service records the message only once the runtime confirmed it; without that confirmation the outcome is unknown and nothing is recorded.
 
 **Message sent now**
 

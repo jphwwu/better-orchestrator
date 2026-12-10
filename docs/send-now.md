@@ -4,7 +4,7 @@ Send now gives a working worker a message without stopping it. The message goes 
 
 - CLI: `submit WORKER_ID --task TEXT --now` (`--now` and `--interrupt` exclude each other)
 - MCP: `submit_request` with `delivery` set to `now`
-- TUI: **Send now** on Alt+N, and a footer button next to **interrupt & send** while a working worker has a draft
+- TUI: **Send now** on Ctrl+S (also Alt+N where the terminal sends Option as Meta), and a footer button next to **interrupt & send** while a working worker has a draft
 
 ## What each runtime offers
 
@@ -34,7 +34,7 @@ Researched on 2026-12-10 against the installed versions.
 - **No answer in time.** When the runtime does not confirm the message within 10 seconds, or the message left and the runtime ended before it confirmed it, the outcome is unknown: the call fails with "send now outcome unknown", nothing is recorded, and the message may still reach the turn. Claude Code keeps the turn open for a late echo. Check `request_status` (its `sent_now`, steps and reply) before sending it again.
 - **Late messages.** Codex takes a message steered while the turn's last model call runs into another model call of the same turn (checked with the fake model). Claude Code keeps its input open until it echoed every message, and runs another turn for one that came as the turn ended. OpenCode checks for a running turn and then queues the message without resuming the session; when it answered `injected` and sent no update before the prompt ended, Better Orchestrator sends another prompt in the same request ("Continue with the message sent during your turn."), whose answer is the request's reply.
 - **Retries.** A retry with the same submission ID returns the original receipt and sends nothing again.
-- **TUI.** For a worker whose runtime cannot take a message mid-turn, the footer shows **send now unavailable** without a key, and Alt+N says why and names the keys that still work: Alt+I where the runtime takes an interrupt, and Enter, which queues. In the same way the footer shows **interrupt & send unavailable** for a runtime that ends its session on a stop (OpenCode), Alt+I says why and names Alt+N where the runtime takes it and Enter, and the input's hint leaves Alt+I out. The service knows it from the moment the worker takes the request: from the role and dependency caches for Claude Code, and from the handshake of the open session for OpenCode.
+- **TUI.** For a worker whose runtime cannot take a message mid-turn, the footer shows **send now unavailable** without a key, and Ctrl+S says why and names the keys that still work: Ctrl+B where the runtime takes an interrupt, and Enter, which queues. In the same way the footer shows **interrupt & send unavailable** for a runtime that ends its session on a stop (OpenCode), Ctrl+B says why and names Ctrl+S where the runtime takes it and Enter, and the input's hint leaves Ctrl+B out. The service knows it from the moment the worker takes the request: from the role and dependency caches for Claude Code, and from the handshake of the open session for OpenCode.
 
 ## Limits
 

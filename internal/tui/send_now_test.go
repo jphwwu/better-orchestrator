@@ -52,7 +52,7 @@ func TestSendNowIsDisabledForAWorkerWhoseRuntimeCannotTakeIt(t *testing.T) {
 	if cmd != nil || m.drafts["w1"].pending {
 		t.Fatal("Alt+N sent to a worker whose runtime cannot take a message mid-turn")
 	}
-	if !strings.Contains(m.attentionNotice, "cannot take a message mid-turn") || !strings.Contains(m.attentionNotice, m.keys.alt("I")) {
+	if !strings.Contains(m.attentionNotice, "cannot take a message mid-turn") || !strings.Contains(m.attentionNotice, m.keys.ctrl("B")) {
 		t.Fatalf("notice = %q, want the reason and the alternatives", m.attentionNotice)
 	}
 }

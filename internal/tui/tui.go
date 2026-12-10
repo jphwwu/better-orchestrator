@@ -696,9 +696,11 @@ var mainKeyActions = map[string]string{
 	"alt+up": "group-prev", "alt+down": "group-next", "alt+enter": "toggle-group",
 	"tab": "next-session", "shift+tab": "previous-session",
 	// Interrupt & send is not on Ctrl+J: that is a bare line feed, which
-	// Shift+Enter mappings and pastes can produce.
-	"alt+i": "interrupt-send",
-	"alt+n": "send-now",
+	// Shift+Enter mappings and pastes can produce. A Mac terminal types a
+	// character for Option unless it sends Option as Meta, so both deliveries
+	// also have a Control key.
+	"ctrl+b": "interrupt-send", "alt+i": "interrupt-send",
+	"ctrl+s": "send-now", "alt+n": "send-now",
 }
 
 func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
