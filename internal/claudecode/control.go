@@ -56,10 +56,10 @@ type controlStream struct {
 	// reports are the display command's report files of this turn.
 	reports []string
 	closed  bool
-	// sentNow are the uuids of messages sent into the running turn that
-	// Claude Code has not echoed yet; turnEnded is set once the turn ended
-	// and takes no more (send_now.go).
-	sentNow   map[string]bool
+	// sentNow are the messages sent into the running turn that Claude Code
+	// has not echoed yet, by uuid; each channel closes with the echo.
+	// turnEnded is set once the turn ended and takes no more (send_now.go).
+	sentNow   map[string]chan struct{}
 	turnEnded bool
 }
 

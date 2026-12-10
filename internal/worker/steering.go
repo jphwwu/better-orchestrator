@@ -41,8 +41,10 @@ type Steering struct {
 
 // Attach makes deliver the way messages reach the running turn until the
 // returned detach runs. deliver hands text to the runtime and returns nil
-// once the runtime took it into the turn; it returns ErrNoRunningTurn when
-// the turn ended meanwhile. It may run on any goroutine, also after detach.
+// once the runtime confirmed that the turn took it; it returns
+// ErrNoRunningTurn when the turn ended meanwhile, and ErrDeliveryUnconfirmed
+// when the message left but no confirmation came. It may run on any
+// goroutine, also after detach.
 func (s *Steering) Attach(deliver func(ctx context.Context, text string) error) (detach func()) {
 	if s == nil {
 		return func() {}
