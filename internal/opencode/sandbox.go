@@ -333,7 +333,7 @@ func applyWorkerConfig(policy WorkerPolicy, config map[string]json.RawMessage) m
 	// experimental block from the highest-priority document that has one, so
 	// a block added here would hide the user's other experimental settings.
 	// The environment turns env_secrets off for both (withoutEnvSecretsFlag).
-	if _, found := config["experimental"]; found || policy.writing() {
+	if policy.writing() || isJSONObject(config["experimental"]) {
 		config["experimental"] = withoutEnvSecretsSetting(config["experimental"])
 	}
 	permissions := []restriction{{"*", "*", "deny"}}
@@ -542,6 +542,12 @@ const envSecretsFlag = "env_secrets"
 
 // withoutEnvSecretsSetting returns the experimental block with env_secrets
 // turned off and every other setting unchanged.
+func isJSONObject(raw json.RawMessage) bool {
+	var object map[string]json.RawMessage
+
+	return json.Unmarshal(raw, &object) == nil && object != nil
+}
+
 func withoutEnvSecretsSetting(experimental json.RawMessage) json.RawMessage {
 	var settings map[string]json.RawMessage
 	_ = json.Unmarshal(experimental, &settings)

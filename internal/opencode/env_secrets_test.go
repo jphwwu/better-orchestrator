@@ -71,6 +71,39 @@ func TestReadOnlyConfigTurnsOffEnvSecretsOnlyInAnInheritedExperimentalBlock(t *t
 	}
 }
 
+func TestReadOnlyConfigLeavesANonObjectExperimentalValueAlone(t *testing.T) {
+	for _, value := range []string{"null", "true", `"on"`, "[]"} {
+		t.Setenv("OPENCODE_CONFIG_CONTENT", `{"experimental":`+value+`}`)
+
+		encoded, err := workerConfig(WorkerPolicy{Checkout: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(encoded), &config); err != nil {
+			t.Fatal(err)
+		}
+		if string(config["experimental"]) != value {
+			t.Errorf("experimental %s: the read-only config rewrote it to %s", value, config["experimental"])
+		}
+	}
+}
+
+func TestWriterConfigReplacesANonObjectExperimentalValue(t *testing.T) {
+	for _, value := range []string{"null", "true", `"on"`, "[]"} {
+		config := map[string]json.RawMessage{"experimental": json.RawMessage(value)}
+		policy := WorkerPolicy{Checkout: filepath.Join(t.TempDir(), "worktrees", "worker"), SourceCheckout: t.TempDir(), CommonGitDir: t.TempDir()}
+
+		encoded, err := json.Marshal(applyWorkerConfig(policy, config))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if experimental := experimentalSettings(t, string(encoded)); experimental["env_secrets"] != false || len(experimental) != 1 {
+			t.Errorf("experimental %s: the writer's config has %v, want only env_secrets false", value, experimental)
+		}
+	}
+}
+
 func TestWorkersNeverSeeTheEnvSecretsFlag(t *testing.T) {
 	t.Setenv("OPENCODE_FLAGS", "env_secrets, todo,all")
 	policies := map[string]WorkerPolicy{
