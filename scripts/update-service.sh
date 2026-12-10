@@ -42,11 +42,6 @@ if [ $# -gt 1 ]; then
 	exit 1
 fi
 
-command -v jq >/dev/null || {
-	echo "jq is required to read the worker list." >&2
-	exit 1
-}
-
 # The shared service runs the main checkout's binary, so only that checkout,
 # on main, may rebuild it. A worktree would build a binary nobody runs.
 main_checkout=$(git -C "$root" worktree list --porcelain | sed -n '1s/^worktree //p')
@@ -138,13 +133,13 @@ if [ "$pid_file" -nt "$bin" ]; then
 	exit 0
 fi
 
-# Idle means every worker is ready, failed or closed. Any other status,
-# including one this script does not know, counts as busy, and so does a
-# worker list that cannot be read.
+# The new build names the busy workers with the rule update and doctor use:
+# a worker is idle when it is ready, failed or closed and belongs to no
+# active correction loop. A worker list that cannot be read counts as busy.
 busy_workers() {
 	local list
 	list=$("$bin" list) || return 1
-	jq -r '.workers[] | select(.status != "ready" and .status != "failed" and .status != "closed") | "  \(.name // .id): \(.status)"' <<<"$list"
+	"$bin" serve --busy-workers <<<"$list"
 }
 
 deadline=$((SECONDS + wait_limit_seconds))

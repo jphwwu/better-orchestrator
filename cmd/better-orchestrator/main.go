@@ -60,6 +60,9 @@ func run(ctx context.Context, args []string) error {
 		if len(args) == 1 && args[0] == checkHistoryOption {
 			return runHistoryCheck(ctx, os.Stdout)
 		}
+		if len(args) == 1 && args[0] == busyWorkersOption {
+			return runBusyWorkers(os.Stdin, os.Stdout)
+		}
 		if len(args) != 0 {
 			return commandUsageError(command)
 		}

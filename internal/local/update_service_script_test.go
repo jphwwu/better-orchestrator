@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeGoBuild is a go command whose build writes a candidate binary that
@@ -62,12 +63,17 @@ func scriptCheckout(t *testing.T) string {
 
 func runUpdateScript(t *testing.T, root, goDir string) (string, int) {
 	t.Helper()
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("the update script needs jq")
-	}
+	return runUpdateScriptOn(t, root, goDir, t.TempDir())
+}
+
+// runUpdateScriptOn runs the update script against the state directory
+// state, with env added to its environment.
+func runUpdateScriptOn(t *testing.T, root, goDir, state string, env ...string) (string, int) {
+	t.Helper()
 	command := exec.CommandContext(t.Context(), "bash", filepath.Join(root, "scripts", "update-service.sh"))
 	command.Env = append(os.Environ(), "PATH="+goDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"BETTER_ORCHESTRATOR_STATE_DIR="+t.TempDir())
+		"BETTER_ORCHESTRATOR_STATE_DIR="+state)
+	command.Env = append(command.Env, env...)
 	output, err := command.CombinedOutput()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -107,5 +113,55 @@ func TestUpdateScriptInstallsANewBuildThatRestoresTheHistory(t *testing.T) {
 	}
 	if installed, err := os.ReadFile(filepath.Join(root, "bin", "better-orchestrator")); err != nil || !strings.Contains(string(installed), "check-history") {
 		t.Fatalf("installed binary = %q, %v", installed, err)
+	}
+}
+
+// A worker that is ready but belongs to an active correction loop keeps the
+// script from restarting the service, as it keeps update from it: the script
+// asks the new build, which applies the same rule (local.BusyWorkers).
+func TestUpdateScriptCountsAWorkerInACorrectionLoopAsBusy(t *testing.T) {
+	root := scriptCheckout(t)
+	fake := filepath.Join(t.TempDir(), "fakeservice")
+	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", fake, "./testdata/fakeservice").CombinedOutput(); err != nil {
+		t.Fatalf("build the fake service: %v\n%s", err, output)
+	}
+	installed := filepath.Join(root, "bin", "better-orchestrator")
+	if output, err := exec.CommandContext(t.Context(), "cp", fake, installed).CombinedOutput(); err != nil {
+		t.Fatalf("install the fake service: %v\n%s", err, output)
+	}
+	goDir := t.TempDir()
+	build := "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\ncp '" + fake + "' \"$out\"\n"
+	if err := os.WriteFile(filepath.Join(goDir, "go"), []byte(build), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	service := exec.Command(installed, "serve")
+	if err := service.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = service.Wait(); close(exited) }()
+	t.Cleanup(func() { _ = service.Process.Kill(); <-exited })
+	state := t.TempDir()
+	pidFile := filepath.Join(state, "service.pid")
+	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(service.Process.Pid)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The service started before the build it would be restarted on.
+	started := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(pidFile, started, started); err != nil {
+		t.Fatal(err)
+	}
+
+	workers := `{"workers":[{"id":"worker_IDLE","status":"ready"},{"id":"worker_LOOP","name":"looping","status":"ready","in_correction_loop":true}]}`
+	output, code := runUpdateScriptOn(t, root, goDir, state, "FAKE_WORKERS="+workers)
+
+	if code != 2 || !strings.Contains(output, "looping: ready, in an active correction loop") || strings.Contains(output, "worker_IDLE") {
+		t.Fatalf("update script = exit %d:\n%s", code, output)
+	}
+	select {
+	case <-exited:
+		t.Fatal("the script stopped the service while a correction loop was active")
+	default:
 	}
 }
