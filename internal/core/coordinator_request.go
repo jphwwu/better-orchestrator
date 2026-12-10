@@ -157,8 +157,8 @@ func (r Request) reviewOutcome() string {
 		switch {
 		case loop.StopReason == "":
 			return ""
-		case loop.StopReason == "incomplete review" && r.Review.incompleteWithFindings():
-			return r.Review.incompleteWithFindingsOutcome()
+		case loop.StopReason == "incomplete review" && r.loopReview().incompleteWithFindings():
+			return r.loopReview().incompleteWithFindingsOutcome()
 		case isCheckStopReason(loop.StopReason):
 			reviewed := slices.ContainsFunc(loop.Rounds, func(round CorrectionRound) bool { return round.ReviewerRequestID != "" })
 			return checkStopOutcome(loop.StopReason, reviewed)
@@ -192,6 +192,16 @@ func (r Request) reviewOutcome() string {
 	default:
 		return ""
 	}
+}
+
+// loopReview is the review that ended the loop: the root's own panel after
+// the first round, the panel of the round's correction request after a later
+// one.
+func (r Request) loopReview() *Review {
+	if r.Correction != nil && r.Correction.Round > 0 {
+		return r.LoopReview
+	}
+	return r.Review
 }
 
 // checkStopOutcome is the outcome of a request whose check did not pass, so

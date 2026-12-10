@@ -108,7 +108,23 @@ func (s *Service) resultLocked(r Request) Request {
 		}
 	}
 	result.Correction = s.correctionResultLocked(r)
+	result.LoopReview = s.loopReviewLocked(r)
 	return result
+}
+
+// loopReviewLocked is the panel of the round that ended the loop of the root
+// request r, when that round is not the first. Its panel sits on the request
+// that carried the round, not on the root.
+func (s *Service) loopReviewLocked(r Request) *Review {
+	loop := r.Correction
+	if loop == nil || loop.StopReason == "" || loop.Round == 0 || loop.Round >= len(loop.Rounds) {
+		return nil
+	}
+	writer := s.requests[loop.Rounds[loop.Round].WriterRequestID]
+	if writer == nil {
+		return nil
+	}
+	return writer.request.Review.snapshot()
 }
 
 func (s *Service) correctionResultLocked(r Request) *CorrectionLoop {

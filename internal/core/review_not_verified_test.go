@@ -62,3 +62,27 @@ func TestPanelWithFindingsAndAnIncompleteReviewerStillVerifies(t *testing.T) {
 		t.Errorf("report does not name the incomplete reviewer and its reason:\n%s", report)
 	}
 }
+
+func TestIncompleteReviewWithFindingsInALaterRoundIsTheOutcomeOfTheRoot(t *testing.T) {
+	f := startCorrectionFixture(t, 2)
+	_, firstID := f.fix()
+	f.edit("first correction")
+	f.writer.reply <- "Test limitations: none"
+	first := f.wait(firstID)
+	f.turn(f.reviewer)
+	f.reviewer.reply <- incompleteWithFinding
+
+	result := f.wait(first.Review.ReviewerRequestID)
+	if loop := result.Correction; loop.Round != 1 || loop.StopReason != "incomplete review" {
+		t.Fatalf("loop = %+v", loop)
+	}
+
+	status, err := f.Status(f.original.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome := "incomplete with findings: not verified, not corrected (Missing test fixture)"
+	if got := status.CoordinatorResult(false).ReviewOutcome; got != wantOutcome {
+		t.Errorf("review_outcome = %q, want %q", got, wantOutcome)
+	}
+}

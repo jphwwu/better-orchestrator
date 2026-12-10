@@ -148,9 +148,13 @@ type Request struct {
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
 	// Check is the outcome of the worker's check commands, run after the
 	// request's turn and before any review (check.go).
-	Check            *CheckRun       `json:"check,omitempty"`
-	Reviewer         ReviewerOptions `json:"reviewer,omitzero"`
-	Review           *Review         `json:"review,omitempty"`
+	Check    *CheckRun       `json:"check,omitempty"`
+	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
+	Review   *Review         `json:"review,omitempty"`
+	// LoopReview is the review that ended a correction loop after its first
+	// round. It is set on the root request's status only and never stored:
+	// each later round's panel sits on that round's correction request.
+	LoopReview       *Review         `json:"loop_review,omitempty"`
 	ReviewHistory    []Review        `json:"review_history,omitempty"`
 	Correction       *CorrectionLoop `json:"correction,omitempty"`
 	CorrectionRootID string          `json:"correction_root_id,omitempty"`
@@ -1049,6 +1053,7 @@ func (r Request) snapshot() Request {
 	r.IgnoredProfileFields = slices.Clone(r.IgnoredProfileFields)
 	r.ToolGroups, _, _ = r.outcomes()
 	r.Review = r.Review.snapshot()
+	r.LoopReview = r.LoopReview.snapshot()
 	r.Check = r.Check.snapshot()
 	r.ReviewHistory = snapshotReviews(r.ReviewHistory)
 	return r
