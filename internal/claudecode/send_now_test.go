@@ -1,0 +1,184 @@
+package claudecode
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+const (
+	sendNowHandshake = `{"type":"control_response","response":{"request_id":"initialize","subtype":"success"}}`
+	sendNowInit      = `{"type":"system","subtype":"init","session_id":"session-1","permissionMode":"acceptEdits","tools":["Bash","Edit","Glob","Grep","Read","Write"],"mcp_servers":[]}`
+	sendNowChecked   = `{"type":"result","subtype":"success","session_id":"session-1","num_turns":0}`
+)
+
+// sendNowTurn runs readWritingTurn on a scripted Claude Code: lines go to
+// its output, and what it writes to Claude Code's input comes back on
+// written.
+type sendNowTurn struct {
+	t        *testing.T
+	output   *io.PipeWriter
+	written  chan map[string]any
+	steering *worker.Steering
+	turn     *turnUpdates
+	done     chan error
+	// inputClosed closes when the turn closed Claude Code's input, which
+	// ends a real Claude Code once it has no turn left to run.
+	inputClosed chan struct{}
+}
+
+func startSendNowTurn(t *testing.T) *sendNowTurn {
+	t.Helper()
+	stream, childInput, err := newControlStream(t.Context(), &exec.Cmd{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stream.close(); _ = childInput.Close() })
+
+	reader, writer := io.Pipe()
+	t.Cleanup(func() { _ = writer.Close() })
+	f := &sendNowTurn{t: t, output: writer, written: make(chan map[string]any, 16), steering: &worker.Steering{}, done: make(chan error, 1), inputClosed: make(chan struct{})}
+	f.turn = &turnUpdates{id: "session-1", tool: func(runtime.ToolUpdate) {}, reply: func(string) {}, steering: f.steering}
+	go func() {
+		defer close(f.inputClosed)
+		lines := bufio.NewScanner(childInput)
+		for lines.Scan() {
+			var value map[string]any
+			if json.Unmarshal(lines.Bytes(), &value) == nil {
+				f.written <- value
+			}
+		}
+	}()
+	session := Session{id: "session-1", role: worker.Writing}
+	go func() {
+		f.done <- session.readWritingTurn(bufio.NewScanner(reader), f.turn, stream, "test task", func() error { return nil })
+	}()
+
+	f.emit(sendNowHandshake, sendNowInit, sendNowChecked, sendNowInit)
+	return f
+}
+
+func (f *sendNowTurn) emit(lines ...string) {
+	f.t.Helper()
+	for _, line := range lines {
+		if _, err := fmt.Fprintln(f.output, line); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// sendNow sends text once the turn takes messages and returns the uuid
+// Claude Code received it with.
+func (f *sendNowTurn) sendNow(text string) string {
+	f.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := f.steering.Send(f.t.Context(), text)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, worker.ErrNoRunningTurn) || time.Now().After(deadline) {
+			f.t.Fatalf("send now = %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	for {
+		select {
+		case value := <-f.written:
+			message, _ := value["message"].(map[string]any)
+			if value["type"] == "user" && message["content"] == text {
+				id, _ := value["uuid"].(string)
+				if id == "" || value["client_composed"] != true {
+					f.t.Fatalf("message sent now = %v, want a uuid and client_composed", value)
+				}
+				return id
+			}
+		case <-time.After(5 * time.Second):
+			f.t.Fatal("the message did not reach Claude Code's input")
+		}
+	}
+}
+
+func (f *sendNowTurn) finished() error {
+	f.t.Helper()
+	select {
+	case <-f.inputClosed:
+	case <-time.After(5 * time.Second):
+		f.t.Fatal("the turn kept Claude Code's input open")
+	}
+	_ = f.output.Close()
+	select {
+	case err := <-f.done:
+		return err
+	case <-time.After(5 * time.Second):
+		f.t.Fatal("the turn did not end")
+		return nil
+	}
+}
+
+func (f *sendNowTurn) running() {
+	f.t.Helper()
+	select {
+	case <-f.inputClosed:
+		f.t.Fatal("the turn closed Claude Code's input while a message sent now waited for its turn")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func replayLine(id, text string) string {
+	return fmt.Sprintf(`{"type":"user","isReplay":true,"uuid":%q,"session_id":"session-1","message":{"role":"user","content":%q}}`, id, text)
+}
+
+func resultLine(text string) string {
+	return fmt.Sprintf(`{"type":"result","subtype":"success","is_error":false,"result":%q,"session_id":"session-1"}`, text)
+}
+
+func TestClaudeCodeMessageSentNowJoinsTheRunningTurn(t *testing.T) {
+	f := startSendNowTurn(t)
+	id := f.sendNow("Use the second approach.")
+
+	f.emit(replayLine(id, "Use the second approach."), resultLine("Done with the second approach."))
+
+	if err := f.finished(); err != nil || f.turn.result.Text != "Done with the second approach." {
+		t.Fatalf("turn = %v, result %q", err, f.turn.result.Text)
+	}
+	if err := f.steering.Send(t.Context(), "late"); !errors.Is(err, worker.ErrNoRunningTurn) {
+		t.Fatalf("send after the turn = %v, want ErrNoRunningTurn", err)
+	}
+}
+
+// A message that arrives as the turn ends gets a turn of its own in the same
+// process, and that turn's result is the request's.
+func TestClaudeCodeMessageSentAsTheTurnEndsGetsAnotherTurn(t *testing.T) {
+	f := startSendNowTurn(t)
+	id := f.sendNow("One more thing.")
+
+	f.emit(resultLine("First answer."))
+	f.running()
+	f.emit(sendNowInit, replayLine(id, "One more thing."), resultLine("Answered the message too."))
+
+	if err := f.finished(); err != nil || f.turn.result.Text != "Answered the message too." || !f.turn.result.Seen {
+		t.Fatalf("turn = %v, result %+v", err, f.turn.result)
+	}
+}
+
+func TestClaudeCodeSessionWithoutControlStreamCannotTakeMessages(t *testing.T) {
+	steering := &worker.Steering{}
+	session := &Session{role: worker.ReadOnly}
+	if session.controlled() {
+		t.Fatal("a read-only session without dependency caches uses the control stream")
+	}
+	session.refuseSendNow(worker.Request{Steering: steering})
+	if steering.Unavailable() != plainTextTask {
+		t.Fatalf("unavailable = %q", steering.Unavailable())
+	}
+}

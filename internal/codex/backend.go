@@ -86,6 +86,7 @@ func (b *Backend) Run(session worker.Session, req worker.Request) (worker.Sessio
 	native.Questions = req.Questions
 	native.ObserveEvent = req.ObserveEvent
 	native.ObserveThinking = req.ObserveThinking
+	native.Steering = req.Steering
 	req.PromptSent()
 	reply, err := native.Run(req.Cancel, req.Task, settings, req.Verify, req.ObserveTool, req.ObserveReply)
 	// A turn that completed stays completed even if the service stopped just after.
