@@ -338,7 +338,17 @@ func (s *Service) conversationBefore(run *workerRun, sequence int) string {
 
 	const recentRequests = 8
 	const recentGroups = 2
-	ids := run.worker.RequestIDs[max(0, sequence-1-recentRequests) : sequence-1]
+	// The requests that ran before this one: the earlier ones, and the later
+	// ones a message with delivery interrupt ran ahead of the queue. A queued
+	// request has not run.
+	var ids []string
+	for _, id := range run.worker.RequestIDs {
+		r := s.requests[id].request
+		if r.Sequence < sequence && r.Status != queued || r.Sequence > sequence && r.finished() && !r.StartedAt.IsZero() {
+			ids = append(ids, id)
+		}
+	}
+	ids = ids[max(0, len(ids)-recentRequests):]
 	var history strings.Builder
 	history.WriteString("Excerpts from this worker's prior conversation for reference. Only act on the new request. An interrupted operation may already have changed files.\n")
 	for _, id := range ids {

@@ -227,6 +227,34 @@ func TestInterruptStopsTheRunningRequestAndStartsTheMessageAtOnce(t *testing.T) 
 	}
 }
 
+func TestQueuedMessageSeesTheMessageThatRanAheadOfItInItsConversation(t *testing.T) {
+	f := startInterruptFixture(t, "", StartInput{})
+	queued := f.submit("Queued message", "")
+	later := f.submit("Interrupting message", DeliveryInterrupt)
+	f.run()
+
+	f.mu.Lock()
+	run, _ := f.workerLocked(f.receipt.WorkerID)
+	sequence := f.requests[queued.RequestID].request.Sequence
+	f.mu.Unlock()
+	whileRunningAhead := f.conversationBefore(run, sequence)
+	if strings.Contains(whileRunningAhead, "Queued message") || !strings.Contains(whileRunningAhead, "First task") {
+		t.Fatalf("history of the message that runs ahead = %q", whileRunningAhead)
+	}
+
+	f.backend.replies <- "Interrupting reply"
+	f.wait(later.RequestID)
+	f.run()
+	history := f.conversationBefore(run, sequence)
+	first, second := strings.Index(history, "First task"), strings.Index(history, "Interrupting message")
+	if first < 0 || second < first || !strings.Contains(history, "Interrupting reply") {
+		t.Fatalf("history of the queued message = %q, want the interrupting message after the first", history)
+	}
+	if strings.Contains(history, "Queued message") {
+		t.Fatalf("history of the queued message contains itself: %q", history)
+	}
+}
+
 func TestInterruptOnAnIdleWorkerIsAnOrdinarySubmit(t *testing.T) {
 	f := startInterruptFixture(t, "", StartInput{})
 	f.backend.replies <- "Done"
