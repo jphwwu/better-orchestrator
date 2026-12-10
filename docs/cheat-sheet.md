@@ -22,6 +22,7 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `F12` | Switch repository scope. |
 | `Ctrl+K` | Cancel current and queued work, after asking: Enter cancels, any other key keeps it. |
 | `Alt+I` | Interrupt and send: stop the running request and start the typed message at once, ahead of queued ones. Enter queues it instead. On a Mac the terminal must send Option as Meta. |
+| `Alt+N` | Send now: put the typed message into the running turn, which goes on. Shown disabled for a runtime that cannot take a message mid-turn. |
 | `Ctrl+R` | Retry a failed request; in the model picker of a working worker, restart its request now (after a confirmation). |
 | `Ctrl+E` | Show worker details. |
 | `Ctrl+L` | Toggle the Inbox. |

@@ -120,7 +120,7 @@ The handover of a finished request — completed, failed, a startup failure, can
 
 **Delivery mode**
 
-How a message to a worker is sent: `queue` (the default) waits behind the worker's running request; `interrupt` stops the running request and starts the message at once, ahead of the queued ones. The stopped request ends canceled with the cancel action `interrupt`, makes no WIP commit and keeps the worker and its runtime session; it gets no check and no review. Not to be confused with **Delivery**, the handover of a finished request.
+How a message to a worker is sent: `queue` (the default) waits behind the worker's running request; `interrupt` stops the running request and starts the message at once, ahead of the queued ones. The stopped request ends canceled with the cancel action `interrupt`, makes no WIP commit and keeps the worker and its runtime session; it gets no check and no review. `now` (**Send now**) puts the message into the running turn, which goes on; it records no request and becomes a step of the running one. Not to be confused with **Delivery**, the handover of a finished request.
 
 **Cancel source**
 
