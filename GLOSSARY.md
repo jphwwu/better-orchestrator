@@ -146,6 +146,10 @@ Who stopped a canceled request: the user in the TUI, a coordinating agent (with 
 
 The single commit "WIP: <worker name> (canceled)", "(failed)" or "(restarted)" that saves a canceled, failed or restarted writer's remaining changes, tracked and untracked but not ignored, on the worker's branch. The service makes it through the Git broker after the runtime has stopped. A writer started with `--commit never`, a worktree without changes, a cancel with `--no-wip`, a read-only worker, and a merge, cherry-pick, revert, rebase or bisect in progress get none. `git reset --soft HEAD~1` drops it and keeps the changes; the Git broker runs that one reset for a writer once, only while HEAD is exactly the commit the service recorded, never by its subject.
 
+**Dissolving the WIP commit**
+
+Dropping the service's **WIP commit** with `git reset --soft HEAD~1` as a command of its own, so its changes stay staged and the worker commits them with a proper message: a restarted worker is told to do so, and a writer's next request may. The Git broker runs it once, only while HEAD is the WIP commit it recorded. A WIP commit the broker could not record cannot be dissolved; `wip_message` says so, and a restarted worker commits on top of it.
+
 **Request revision**
 
 The state of the checkout a request starts from. The worker sees the commit at HEAD and, when the checkout has uncommitted changes, a hash of those changes. The request also records a tree ID for the checkout's content so a test or review can still match after the worker commits the same files.
@@ -185,6 +189,14 @@ A request whose OpenCode or Claude Code runtime could not start — a missing CL
 **Failed request**
 
 A request that ended with an error after its worker had started, for example because the model provider rejected the first prompt. The worker stays listed as `ready` and shows the first line of the error. The user can retry the request, restart it with another model, or close the worker; `status` reports the error and `can_retry`. A retry or restart submits the same task as a new request in the same worker and worktree. This differs from a **startup failure**, where the worker never appears.
+
+**History problem**
+
+A part of the recorded history that a service start did not restore: a record file that cannot be read, or a **set-aside worker**. The start goes on; `service.log`, `doctor` and the TUI header name the worker, the record files and the reason, and the files stay as they are, so a later, fixed build reads them normally. Only a state directory that cannot be read stops the start. `serve --check-history` reads the history the same way without starting a service. In code `core.HistoryProblem`.
+
+**Set-aside worker (loaded closed)**
+
+A worker whose records disagree, or that a record which cannot be read names, loaded closed at the service start instead of stopping the start. Nothing records it again, no cleanup acts on its worktree, branch or stored sessions, and its requests count as delivered; it shows as a **history problem**. Not to be confused with a worker closed by the user or the service.
 
 **Group**
 
@@ -233,6 +245,10 @@ A repository below a writing worker's worktree root that Git would discover: an 
 **Host sandbox**
 
 The separate sandbox in which Better Orchestrator runs a writing OpenCode or Claude Code worker's shell command itself, instead of the runtime. It has no network, reads only the worktree, the worker's private temporary and cache directories, the repository's shared Git directory, system and toolchain resources and the Go and SwiftPM caches (not the user's Git or Go configuration), writes only the worktree and those private directories, does not see the user's temporary directory, and cannot reach the iOS Simulator. A command runs there without an approval. If the run fails and Seatbelt reported a denial (or the denial log stayed incomplete, or the runner failed), a worker with approvals enabled can ask to run it again in the runtime's own profile through a **Host sandbox denial**. With approvals disabled, the original result reaches the model immediately. A successful run always keeps its result. Decided on December 2, 2026. OpenCode and Claude Code writing workers route their foreground commands through it (`sandbox.RouteRuntimeShell`); commands that visibly need the network or a simulator, and background commands require permission. Claude Code receives the result as the command's own tool result. OpenCode 2.5 receives it as the result of Better Orchestrator's own shell tool, OpenCode 2.4 and OpenCode's own shell as quoted tool output in a follow-up prompt ([ADR 0012](docs/adr/0012-opencode-shell-tool.md)). [ADR 0009](docs/adr/0009-network-boundary-for-worker-commands.md), [Host sandbox](docs/worktree-commands.md#host-sandbox)
+
+**OpenCode shell tool**
+
+The MCP tool `shell` of the server `better_orchestrator` (the model sees `better_orchestrator_shell`) that Better Orchestrator offers an OpenCode 2.5 worker with a shell. Its call runs the command the way OpenCode's own shell permission requests are routed, in the **Host sandbox** or through the **Git broker**, and returns the result with the real exit code as the call's own result, so the other calls of the step keep running. A command that needs an approval does not run; the result sends the model to OpenCode's own shell. A call of a canceled request, or one that arrived before the running request started, runs nothing. [ADR 0012](docs/adr/0012-opencode-shell-tool.md)
 
 **Host sandbox denial**
 

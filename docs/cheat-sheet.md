@@ -21,7 +21,7 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `Ctrl+Y` or `F11` | Open or close the archive of closed workers. `F11` shows the desktop on a Mac. |
 | `F12` | Switch repository scope. |
 | `Ctrl+K` | Cancel current and queued work, after asking: Enter cancels, any other key keeps it. |
-| `Ctrl+B` (or `Alt+I`) | Interrupt and send: stop the running request and start the typed message at once, ahead of queued ones. Enter queues it instead. Shown disabled for a runtime that ends its session on a stop (OpenCode). `Alt+I` needs Option as Meta on a Mac; `Ctrl+B` works in every terminal except inside tmux, whose default prefix it is. |
+| `Ctrl+B` (or `Alt+I`) | Interrupt and send: stop the running request and start the typed message at once, ahead of queued ones. Enter queues it instead. Shown disabled for a worker whose runtime ended its session at an earlier cancel. `Alt+I` needs Option as Meta on a Mac; `Ctrl+B` works in every terminal except inside tmux, whose default prefix it is. |
 | `Ctrl+S` (or `Alt+N`) | Send now: put the typed message into the running turn, which goes on. Shown disabled for a runtime that cannot take a message mid-turn. `Alt+N` needs Option as Meta on a Mac; `Ctrl+S` works in every terminal. |
 | `Ctrl+R` | Retry a failed request; in the model picker of a working worker, restart its request now (after a confirmation). |
 | `Ctrl+E` | Show worker details. |

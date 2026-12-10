@@ -8,6 +8,8 @@ When one process hands an event to another (the service streams worker attention
 
 **Documented exception: stalls.** A stall episode is returned to a conversation at most once per owner, without a confirmation from the receiver (`internal/core/stall.go`, `returnStallLocked`); a client that exits before it reads the stall loses it. A stall nobody read stays visible in `status`, `ps` and `list_workers` while it lasts. The exception ends when stalls join the receiver confirmation of the control centre (ticket 01). Do not copy it for other events.
 
+**Documented exception: set-aside workers.** The requests of a worker that a service start set aside (loaded closed because its records disagree or one of them cannot be read) are marked delivered without a receiver's confirmation (`internal/core/history_problems.go`, `setWorkerAside`), so no wait hands out a request the service did not restore. What they hold reaches the user through the history problems instead: `service.log`, `doctor` and the TUI header. Do not copy it for other events.
+
 ## Shortcuts keep the result
 
 A shortcut that skips work (a log older than a delay, an unchanged file, a cached count) returns what the full computation would. Test the case the shortcut would drop: a skip by age lost the tab of a subagent that was still running (ticket 06).
