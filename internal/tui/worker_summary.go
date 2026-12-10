@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
@@ -28,6 +29,10 @@ type WorkerSummary struct {
 	// Model is the worker's effective model. It is empty while the runtime's
 	// default applies.
 	Model string
+	// Silence is how long the worker's runtime has sent nothing, written "45 s"
+	// or "12 min". It is empty unless the silence is shown: the request is
+	// stalled, or silent longer than the silence threshold.
+	Silence string
 }
 
 // SummarizeWorker describes one worker of a session's snapshot at now. Its
@@ -52,8 +57,30 @@ func SummarizeWorker(data core.Snapshot, worker core.Worker, now time.Time) Work
 	if started, ok := activeRequestStart(data, worker); ok {
 		summary.Elapsed = formatElapsed(max(0, now.Sub(started)))
 	}
+	if state == stateWorking {
+		summary.Silence = silenceText(worker)
+	}
 
 	return summary
+}
+
+// silenceText is how long a working worker's runtime has been silent, as the
+// stall or the silence display reports it, or empty when neither is shown.
+func silenceText(worker core.Worker) string {
+	var seconds int
+	switch {
+	case worker.Stalled != nil:
+		seconds = worker.Stalled.Seconds
+	case worker.ModelSilence != nil:
+		seconds = worker.ModelSilence.Seconds
+	default:
+		return ""
+	}
+
+	if quiet := time.Duration(seconds) * time.Second; quiet >= time.Minute {
+		return fmt.Sprintf("%d min", int(quiet/time.Minute))
+	}
+	return fmt.Sprintf("%d s", seconds)
 }
 
 // ScopedWorkers returns the workers of data that a view scoped to scope shows

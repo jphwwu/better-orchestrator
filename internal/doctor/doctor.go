@@ -18,6 +18,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
+	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/signin"
 )
@@ -87,6 +88,12 @@ type Environment struct {
 	// CopilotSignedIn asks the Copilot CLI whether it is signed in; nil skips
 	// the question.
 	CopilotSignedIn func(ctx context.Context, binary string) error
+	// History reads the state directory the way a service start of this
+	// build would, without writing; nil skips the check.
+	History func(ctx context.Context) (local.HistoryReport, error)
+	// Workers lists the running service's open workers without starting a
+	// service; nil skips the check.
+	Workers func(ctx context.Context) (core.WorkerList, error)
 }
 
 // DefaultEnvironment reads the real machine. stateDir is the shared
@@ -106,6 +113,8 @@ func DefaultEnvironment(stateDir string) (Environment, error) {
 		Executable: executable, Build: buildinfo.Current(), Home: home, StateDir: stateDir, WorkDir: workDir,
 		Getenv: os.Getenv, LookPath: exec.LookPath, Run: signin.RunCommand, Process: lookupProcess,
 		CopilotSignedIn: copilotquota.SignedIn,
+		History:         func(ctx context.Context) (local.HistoryReport, error) { return local.CheckHistory(ctx, stateDir) },
+		Workers:         func(ctx context.Context) (core.WorkerList, error) { return local.RunningWorkers(ctx, stateDir) },
 	}, nil
 }
 
@@ -118,6 +127,10 @@ func Run(ctx context.Context, env Environment) Report {
 		checks = append(checks, *update)
 	}
 	checks = append(checks, checkService(ctx, env, own))
+	if busy := checkBusyWorkers(ctx, env); busy != nil {
+		checks = append(checks, *busy)
+	}
+	checks = append(checks, checkHistory(ctx, env)...)
 	for _, process := range local.RunningMCPBuilds(env.StateDir) {
 		checks = append(checks, Check{ID: "mcp-process-" + strconv.Itoa(process.PID), Status: Note,
 			Summary: fmt.Sprintf("MCP process: pid %d (%s)", process.PID, process.Build)})

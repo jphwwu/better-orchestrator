@@ -18,34 +18,64 @@ const interrupted = "interrupted"
 
 // Restore only committed records. A crash during atomic replacement can leave
 // a temporary state file beside the previous complete request.
+//
+// Only a state directory that cannot be read stops the restore. A record file
+// that cannot be read is skipped, and a worker whose records disagree is
+// loaded closed and left as it is; both are reported (history_problems.go).
 func (s *Service) restoreHistory() error {
-	if err := s.readHistory(); err != nil {
+	unreadable, err := s.readHistoryRecords()
+	if err != nil {
 		return err
+	}
+	for _, record := range unreadable {
+		s.reportHistoryProblem(HistoryProblem{Files: []string{record.name}, Reason: record.err.Error()})
 	}
 
 	for _, run := range s.workers {
 		if err := s.restoreWorker(run); err != nil {
-			return fmt.Errorf("worker %s: %w", run.worker.ID, err)
+			s.setWorkerAside(run, err)
 		}
 	}
 
-	if err := s.restoreReviews(); err != nil {
-		return err
-	}
+	s.restoreReviews()
 	if err := s.reconcileConversationLabelsLocked(); err != nil {
 		log.Printf("Reconcile conversation labels: %v", err)
 	}
-	return s.interruptCorrectionLoops()
+	s.interruptCorrectionLoops()
+	return nil
 }
 
+// readHistory reads every record for the archive and the archive cleanup,
+// which report unreadable records as errors.
 func (s *Service) readHistory() error {
-	entries, err := os.ReadDir(s.stateDir)
+	unreadable, err := s.readHistoryRecords()
 	if err != nil {
 		return err
 	}
 
+	historyErrors := make([]error, 0, len(unreadable))
+	for _, record := range unreadable {
+		historyErrors = append(historyErrors, fmt.Errorf("%s: %w", record.name, record.err))
+	}
+	return errors.Join(historyErrors...)
+}
+
+// unreadableRecord is a request record file the history skipped.
+type unreadableRecord struct {
+	name string
+	err  error
+}
+
+// readHistoryRecords reads the request records of the state directory. It
+// fails only when the directory cannot be read.
+func (s *Service) readHistoryRecords() ([]unreadableRecord, error) {
+	entries, err := os.ReadDir(s.stateDir)
+	if err != nil {
+		return nil, err
+	}
+
 	workers := make(map[string]*workerRun)
-	var historyErrors []error
+	var unreadable []unreadableRecord
 	for _, entry := range entries {
 		name := entry.Name()
 		if !strings.HasPrefix(name, "request_") || !strings.HasSuffix(name, ".json") {
@@ -53,7 +83,7 @@ func (s *Service) readHistory() error {
 		}
 
 		if err := s.readHistoryRecord(workers, entry); err != nil {
-			historyErrors = append(historyErrors, fmt.Errorf("%s: %w", name, err))
+			unreadable = append(unreadable, unreadableRecord{name: name, err: err})
 		}
 	}
 
@@ -65,7 +95,7 @@ func (s *Service) readHistory() error {
 			s.restoreLegacyReviewer(&r.ReviewHistory[i], r.Reviewer, workers)
 		}
 	}
-	return errors.Join(historyErrors...)
+	return unreadable, nil
 }
 
 func (s *Service) readHistoryRecord(workers map[string]*workerRun, entry os.DirEntry) error {
@@ -130,10 +160,9 @@ func (s *Service) restoreRequest(workers map[string]*workerRun, record historyRe
 		return nil
 	}
 
+	var setAside error
 	if worker.StartupPending {
-		if err := s.restoreInterruptedStart(&worker, &r); err != nil {
-			return err
-		}
+		setAside = s.restoreInterruptedStart(&worker, &r)
 	}
 	if worker.StartupFailed {
 		worker.LatestRequestID = r.RequestID
@@ -141,6 +170,9 @@ func (s *Service) restoreRequest(workers map[string]*workerRun, record historyRe
 		request := &requestRun{request: r, done: make(chan struct{})}
 		close(request.done)
 		s.indexRequestLocked(request)
+		if setAside != nil {
+			s.setFailedStartAside(worker, setAside)
+		}
 		return nil
 	}
 
@@ -183,11 +215,20 @@ func (w *Worker) keepNewerNativeSessions(other Worker) {
 	}
 }
 
+// restoreInterruptedStart records a start the service stopped during as a
+// failed start, and rolls back its checkout or gives an adopted worktree back.
+// A start whose records disagree is only marked failed: its checkout and its
+// record stay as they are, and the returned error says why. The history
+// check acts on no checkout either.
 func (s *Service) restoreInterruptedStart(worker *Worker, request *Request) error {
+	inconsistent := validateStartingWorker(*worker)
 	worker.StartupPending, worker.StartupFailed = false, true
 	worker.Status, worker.LatestActivity = interrupted, "Start interrupted"
 	request.Status, request.FinishedAt = interrupted, time.Now()
 	request.Error = "Startup was interrupted before the worker became available."
+	if inconsistent != nil || s.historyCheck {
+		return inconsistent
+	}
 
 	if worker.AdoptedFrom != "" && worker.Worktree != nil {
 		// A restart was handing this worktree over; it stays the old worker's.
@@ -223,9 +264,14 @@ func giveBackAdoptedWorktree(w *Worker) error {
 	return nil
 }
 
+// restoreWorker checks every record of the worker before it changes or
+// records anything, so a worker it refuses keeps its records as they are.
 func (s *Service) restoreWorker(run *workerRun) error {
 	worker := &run.worker
 	if err := s.validateWorkerHistory(worker); err != nil {
+		return err
+	}
+	if err := s.validateWorkerRequests(*worker); err != nil {
 		return err
 	}
 
@@ -261,7 +307,10 @@ func (s *Service) validateWorkerHistory(worker *Worker) error {
 	if worker.Role != readOnly && worker.Role != writing {
 		return fmt.Errorf("unknown role %q", worker.Role)
 	}
-	if (worker.Role == writing) != (worker.Worktree != nil) {
+	// A restart hands a writer's worktree to its new worker and keeps only
+	// that worker's ID (finishRestartLocked).
+	handedOver := worker.WorktreeHandedTo != "" && worker.Worktree == nil
+	if (worker.Role == writing) != (worker.Worktree != nil || handedOver) {
 		return errors.New("worker role and checkout disagree")
 	}
 
@@ -278,7 +327,65 @@ func (s *Service) validateWorkerHistory(worker *Worker) error {
 	return nil
 }
 
+// validateStartingWorker checks the record of a start the service stopped
+// during, before recovery rolls back its checkout or gives a worktree back.
+func validateStartingWorker(worker Worker) error {
+	switch {
+	case worker.Role != readOnly && worker.Role != writing:
+		return fmt.Errorf("unknown role %q", worker.Role)
+	case worker.Role == readOnly && (worker.Worktree != nil || worker.AdoptedFrom != ""):
+		return errors.New("worker role and checkout disagree")
+	}
+	return nil
+}
+
+// validateWorkerRequests checks what recovery would otherwise refuse halfway:
+// request statuses, correction rounds and review links.
+func (s *Service) validateWorkerRequests(worker Worker) error {
+	for _, id := range worker.RequestIDs {
+		r := s.requests[id].request
+		if err := checkRecoverableStatus(r); err != nil {
+			return err
+		}
+		if loop := r.Correction; loop != nil {
+			if err := correctionRoundsError(loop, r.RequestID); err != nil {
+				return err
+			}
+		}
+		for _, review := range append(slices.Clone(r.ReviewHistory), derefReview(r.Review)...) {
+			if review.WriterRequestID != r.RequestID {
+				continue
+			}
+			for _, member := range review.Reviewers {
+				if err := s.reviewerLinkError(r.RequestID, member); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func derefReview(review *Review) []Review {
+	if review == nil {
+		return nil
+	}
+	return []Review{*review}
+}
+
+func checkRecoverableStatus(r Request) error {
+	switch r.Status {
+	case queued, working, "awaiting approval", "awaiting answer", canceling, completed, failed, canceled, interrupted:
+		return nil
+	}
+	return fmt.Errorf("unknown status %q for request %s", r.Status, r.RequestID)
+}
+
 func recoverOutcome(r *Request) (bool, error) {
+	if err := checkRecoverableStatus(*r); err != nil {
+		return false, err
+	}
+
 	changed := false
 	switch r.Status {
 	case queued:
@@ -289,9 +396,6 @@ func recoverOutcome(r *Request) (bool, error) {
 		r.Error = "No final outcome was recorded. Inspect partial changes before retrying."
 		r.Status = interrupted
 		changed = true
-	case completed, failed, canceled, interrupted:
-	default:
-		return false, fmt.Errorf("unknown status %q for request %s", r.Status, r.RequestID)
 	}
 
 	for i := range r.ToolGroups {

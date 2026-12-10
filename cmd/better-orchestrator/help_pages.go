@@ -44,7 +44,9 @@ service when it is running. Use a session ID to open that session in the TUI.`,
 		summary: "Show workers across sessions as a table.",
 		usage:   []string{"ps [--repo PATH] [--mine] [--run LABEL]"},
 		description: `Show one row per worker from the shared service and running private sessions.
-The table includes each worker's state and what needs attention. This command
+The table includes each worker's state and what needs attention. A request
+that stalled reads "stalled", and a working request whose runtime was silent
+past the silence threshold (2 minutes) adds "· silent 2 min". This command
 reads the running sessions and can be used without starting the service.`,
 		options: `View
   --repo PATH    Show workers for a Git checkout and its worktrees. A scoped
@@ -383,8 +385,8 @@ Use status to find prompt IDs and choices. Secret questions stay in the TUI.`,
 	},
 	"wait": {
 		summary: "Wait for a request or any undelivered results.",
-		usage: []string{"wait REQUEST_ID [REQUEST_ID ...] [--tool-groups] [--timeout SECONDS] [--stall DURATION]",
-			"wait REQUEST_ID --reply [--timeout SECONDS]", "wait --any [--tool-groups]"},
+		usage: []string{"wait REQUEST_ID [REQUEST_ID ...] [--tool-groups] [--full] [--timeout SECONDS] [--stall DURATION]",
+			"wait REQUEST_ID --reply [--timeout SECONDS] [--stall DURATION]", "wait --any [--tool-groups] [--full]"},
 		description: `Wait for a shared-service request to finish, ask a question or stall. A JSON
 result with "awaiting_answer": true includes each new pending question once.
 A request whose runtime stays silent longer than its stall limit (10 minutes
@@ -392,9 +394,18 @@ unless the worker was started with another) returns once per stall with
 "status": "working" and a "stalled" object (since, seconds, limit_seconds),
 and the command exits with code 3. The worker keeps running: wait again,
 cancel it, send a follow-up or restart it with another model. Waiting again
-blocks until the request finishes or stalls anew. With several request IDs
-the first of them to finish, ask or stall is returned.
-The default JSON includes summaries of steps and prior review rounds.
+blocks until the request finishes or stalls anew. A stall reaches you once and
+is not confirmed: if the command ends before it reads the stall, the next wait
+blocks, and ps, status and list still show the stall while it lasts. With
+several request IDs the first of them to finish, ask or stall is returned, and
+"also_stalled" lists the other given requests that are stalled then (request_id,
+worker_id, since, seconds, limit_seconds); each counts as returned like the
+main result, and the field is absent without other stalls.
+With --reply a stall prints nothing on stdout, one line on stderr (since when,
+the silence, the limit, what to do next) and exits with code 3; waiting again
+waits for the reply.
+The default JSON includes summaries of steps and prior review rounds and the
+first 500 characters of the task ("task_truncated": true when it was longer).
 Reading a finished result counts as delivery for its owning conversation.
 With --timeout, a request that is still running when the time is up is not an
 error: the JSON is its current status with "wait_timed_out": true, and the
@@ -407,12 +418,15 @@ worker keeps running. Wait again later for the reply.`,
   --stall DURATION
                  Return a request once its runtime was silent for DURATION,
                  such as 5m, instead of its stall limit; 0 waits without
-                 stall returns. Against an older service the wait watches
-                 the request's model_silence instead and says so once.
+                 stall returns. Also works with --reply. Against an older
+                 service the wait watches the request's model_silence
+                 instead and says so once; --reply then waits for the end.
   --reply        Print the reply alone for one request. Fails if the request
-                 did not complete successfully with a reply. Off by default.
+                 did not complete successfully with a reply. A stall exits
+                 with code 3 and one line on stderr. Off by default.
   --tool-groups  Include full tool groups with output and complete review
                  history in the JSON result.
+  --full         Include the whole task text, not its first 500 characters.
   --any          Wait for any undelivered results or new questions from
                  workers of the current recognized conversation, or for any
                  of its requests to stall (each stall once, marked
@@ -446,15 +460,17 @@ Reading a finished request counts as delivery, like status and wait.`,
 	},
 	"status": {
 		summary: "Check a request without waiting.",
-		usage:   []string{"status REQUEST_ID [--tool-groups]"},
+		usage:   []string{"status REQUEST_ID [--tool-groups] [--full]"},
 		description: `Read a shared-service request's current state and available results as JSON.
-The default JSON includes summaries of steps and prior review rounds.
+The default JSON includes summaries of steps and prior review rounds and the
+first 500 characters of the task ("task_truncated": true when it was longer).
 Use the request ID from its receipt. Reading a finished result counts as
 delivery for its owning conversation.`,
 		options: `Output
   --tool-groups  Include full tool groups with output and complete review
-                 history in the JSON result.`,
-		examples: []string{"status REQUEST_ID", "status REQUEST_ID --tool-groups"},
+                 history in the JSON result.
+  --full         Include the whole task text, not its first 500 characters.`,
+		examples: []string{"status REQUEST_ID", "status REQUEST_ID --tool-groups", "status REQUEST_ID --full"},
 		guide:    coordinatingHelp,
 	},
 	"changes": {

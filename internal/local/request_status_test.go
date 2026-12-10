@@ -129,7 +129,7 @@ func TestWaitReplyPreservesTheFirstLineWhenFindingsExhaustTheMetadataBudget(t *t
 		handler.ServeHTTP(response, req)
 		return response.Result(), nil
 	})
-	reply, err := client.WaitReply(t.Context(), requestID)
+	reply, err := client.WaitReply(t.Context(), requestID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

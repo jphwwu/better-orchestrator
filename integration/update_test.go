@@ -116,7 +116,8 @@ func TestUpdateRestoresThePreviousServiceWhenCandidateCrashes(t *testing.T) {
 	}
 	oldPID, _ := servicePID(h)
 	oldBuild := cliJSON[buildinfo.Build](h, "version", "--json")
-	candidate := buildCrashingUpdateCandidate(t)
+	// The candidate passes the history check and fails only as a service.
+	candidate := buildUpdateCandidate(t, "Every record restores.", 0)
 	installer := writeUpdateInstaller(t, `cp `+shellPath(candidate)+` "$GOBIN/better-orchestrator"`)
 	h.env = append(h.env, "PATH="+installer+":"+os.Getenv("PATH"))
 
@@ -139,11 +140,44 @@ func TestUpdateRestoresThePreviousServiceWhenCandidateCrashes(t *testing.T) {
 	}
 }
 
-func buildCrashingUpdateCandidate(t *testing.T) string {
+func TestUpdateLeavesTheServiceAloneWhenTheCandidateCannotRestoreTheHistory(t *testing.T) {
+	h := newUpdateHarness(t)
+	original, err := os.Stat(h.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPID, _ := servicePID(h)
+	candidate := buildUpdateCandidate(t,
+		"Would close the running worker worker_OPEN: worker worker_OPEN loaded closed (records request_A.json): worker role and checkout disagree", 1)
+	installer := writeUpdateInstaller(t, `cp `+shellPath(candidate)+` "$GOBIN/better-orchestrator"`)
+	h.env = append(h.env, "PATH="+installer+":"+os.Getenv("PATH"))
+
+	output, err := h.command("update").CombinedOutput()
+
+	for _, want := range []string{"worker_OPEN", "request_A.json", "the running service stays as it is"} {
+		if err == nil || !strings.Contains(string(output), want) {
+			t.Fatalf("update with a candidate that cannot restore the history = %v, want %q\n%s", err, want, output)
+		}
+	}
+	if installed, err := os.Stat(h.binary); err != nil || !os.SameFile(original, installed) {
+		t.Fatalf("update replaced the installed executable: %v", err)
+	}
+	if _, err := os.Stat(h.binary + ".previous"); !os.IsNotExist(err) {
+		t.Fatalf("update saved a previous executable: %v", err)
+	}
+	if pid, _ := servicePID(h); pid != oldPID || !processAlive(pid) {
+		t.Fatalf("update changed the service: pid %d → %d", oldPID, pid)
+	}
+}
+
+// buildUpdateCandidate builds an executable that reports its build, answers
+// the history check with checkOutput and checkExit, and fails to start a
+// service.
+func buildUpdateCandidate(t *testing.T, checkOutput string, checkExit int) string {
 	t.Helper()
 	dir := t.TempDir()
 	module := "module github.com/jphwwu/better-orchestrator\n\ngo 1.25.0\n"
-	source := `package main
+	source := fmt.Sprintf(`package main
 import (
 	"encoding/json"
 	"fmt"
@@ -156,10 +190,14 @@ func main() {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"version": build.Main.Version})
 		return
 	}
+	if len(os.Args) == 3 && os.Args[1] == "serve" && os.Args[2] == "--check-history" {
+		fmt.Println(%q)
+		os.Exit(%d)
+	}
 	fmt.Fprintln(os.Stderr, "fixture service failed to start")
 	os.Exit(1)
 }
-`
+`, checkOutput, checkExit)
 	packageDir := filepath.Join(dir, "cmd", "better-orchestrator")
 	if err := os.MkdirAll(packageDir, 0700); err != nil {
 		t.Fatal(err)

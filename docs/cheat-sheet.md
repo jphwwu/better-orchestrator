@@ -68,7 +68,7 @@ The [command-line interface (CLI)](../GLOSSARY.md#roles) uses the shared service
 A [worker state](../GLOSSARY.md#roles) summarizes what needs your attention:
 
 - `◉` Needs you: a question or approval is pending (`awaiting approval`).
-- `●` Working: a request is queued, active, canceling or closing.
+- `●` Working: a request is queued, active, canceling or closing. A request whose runtime has been silent past its stall limit reads `stalled` here and in `ps`; `ps` adds `· silent 2 min` once the silence is shown.
 - `✕` Failed: the latest request failed.
 - `◐` Ready, unread: a reply is waiting to be read.
 - `○` Ready, read: no unread reply or higher-priority state.

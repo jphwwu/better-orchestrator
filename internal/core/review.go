@@ -630,18 +630,29 @@ func (r *Review) allFindingsRefuted() bool {
 	})
 }
 
-func (s *Service) restoreReviews() error {
+// restoreReviews finishes the reviews recovery interrupted. A writer whose
+// reviews cannot be restored is set aside like any inconsistent worker.
+func (s *Service) restoreReviews() {
 	for _, writer := range s.workers {
-		for _, id := range writer.worker.RequestIDs {
-			parent := &s.requests[id].request
-			for i := range parent.ReviewHistory {
-				if err := s.restoreReview(writer.worker, parent, &parent.ReviewHistory[i]); err != nil {
-					return err
-				}
-			}
-			if err := s.restoreReview(writer.worker, parent, parent.Review); err != nil {
+		if s.setAside[writer.worker.ID] {
+			continue
+		}
+		if err := s.restoreWriterReviews(writer.worker); err != nil {
+			s.setWorkerAside(writer, err)
+		}
+	}
+}
+
+func (s *Service) restoreWriterReviews(writer Worker) error {
+	for _, id := range writer.RequestIDs {
+		parent := &s.requests[id].request
+		for i := range parent.ReviewHistory {
+			if err := s.restoreReview(writer, parent, &parent.ReviewHistory[i]); err != nil {
 				return err
 			}
+		}
+		if err := s.restoreReview(writer, parent, parent.Review); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -688,6 +699,32 @@ func (s *Service) restoreLegacyReviewer(r *Review, options ReviewerOptions, work
 		Status: r.Status, Reason: cmp.Or(r.Reason, r.CaptureError), Findings: r.Findings}}
 }
 
+// reviewerLinkError checks the link between a writer's review member and the
+// reviewer's own request, without changing either.
+func (s *Service) reviewerLinkError(writerID string, member ReviewerResult) error {
+	child := s.requests[member.RequestID]
+	if child == nil {
+		return nil
+	}
+
+	r := child.request
+	if r.Review == nil || r.Review.WriterRequestID != writerID || r.Review.ReviewerRequestID != r.RequestID ||
+		r.Review.ReviewerWorkerID != r.WorkerID || member.WorkerID != r.WorkerID {
+		return fmt.Errorf("invalid independent review link for %s", writerID)
+	}
+	w := s.failedStarts[r.WorkerID]
+	if run, err := s.workerLocked(r.WorkerID); err == nil {
+		w = run.worker
+	}
+	if w.ReviewOf != writerID || w.Role != readOnly {
+		return fmt.Errorf("invalid reviewer for %s", writerID)
+	}
+	if len(r.Review.Reviewers) != 1 || r.Review.Reviewers[0].RequestID != r.RequestID || r.Review.Reviewers[0].WorkerID != r.WorkerID {
+		return fmt.Errorf("invalid reviewer entry for %s", r.RequestID)
+	}
+	return nil
+}
+
 func (s *Service) restoreReviewer(writerID string, member *ReviewerResult) error {
 	child := s.requests[member.RequestID]
 	if child == nil {
@@ -696,26 +733,25 @@ func (s *Service) restoreReviewer(writerID string, member *ReviewerResult) error
 		}
 		return nil
 	}
+	if err := s.reviewerLinkError(writerID, *member); err != nil {
+		return err
+	}
 
 	r := &child.request
-	if r.Review == nil || r.Review.WriterRequestID != writerID || r.Review.ReviewerRequestID != r.RequestID ||
-		r.Review.ReviewerWorkerID != r.WorkerID || member.WorkerID != r.WorkerID {
-		return fmt.Errorf("invalid independent review link for %s", writerID)
+	// A reviewer that was set aside keeps its records and its snapshot.
+	if s.setAside[r.WorkerID] {
+		return nil
 	}
 	w := s.failedStarts[r.WorkerID]
 	if run, err := s.workerLocked(r.WorkerID); err == nil {
 		run.worker.Closed = true
 		w = run.worker
 	}
-	if w.ReviewOf != writerID || w.Role != readOnly {
-		return fmt.Errorf("invalid reviewer for %s", writerID)
+	if !s.historyCheck {
+		s.removeReviewSnapshot(w)
 	}
-	s.removeReviewSnapshot(w)
 
 	before := r.Review.snapshot()
-	if len(r.Review.Reviewers) != 1 || r.Review.Reviewers[0].RequestID != r.RequestID || r.Review.Reviewers[0].WorkerID != r.WorkerID {
-		return fmt.Errorf("invalid reviewer entry for %s", r.RequestID)
-	}
 	if r.Review.Status == reviewPending {
 		r.Review = reviewOutcome(*r, nil)
 	}

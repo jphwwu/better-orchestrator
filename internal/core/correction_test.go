@@ -130,6 +130,9 @@ func TestCorrectionLoopLocalEndToEnd(t *testing.T) {
 	if fix.Checkout != f.checkout || fix.Descriptor.AskApprovals || !strings.Contains(fix.Task, "Return 42.") || !strings.Contains(fix.Task, "Rerun relevant tests") {
 		t.Fatalf("unexpected correction %s in %s", fix.Task, fix.Checkout)
 	}
+	if !strings.Contains(fix.Task, "its own commit") || !strings.Contains(fix.Task, "fixes review findings") || !strings.Contains(fix.Task, "commit message convention") {
+		t.Fatalf("the correction does not ask for a commit message of its own: %s", fix.Task)
+	}
 
 	// Duplicate notification while the fix is in flight must not queue work.
 	f.mu.Lock()

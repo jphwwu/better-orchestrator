@@ -67,6 +67,28 @@ printf '%s\n' '{"version":"v1","commit":"0123456789ab","date":"","dirty":false}'
 	}
 }
 
+func TestUpdateRunsTheCandidatesHistoryCheckOnTheStateDirectory(t *testing.T) {
+	state := t.TempDir()
+	candidate := filepath.Join(t.TempDir(), "better-orchestrator")
+	writeUpdateFixture(t, candidate, `#!/bin/sh
+[ "$1" = serve ] && [ "$2" = --check-history ] && [ "$BETTER_ORCHESTRATOR_STATE_DIR" = "`+state+`" ] || exit 2
+echo 'Not restored: record request_OLD.json skipped: unknown field'
+`)
+	if err := verifyCandidateHistory(t.Context(), candidate, state); err != nil {
+		t.Fatal(err)
+	}
+
+	writeUpdateFixture(t, candidate, `#!/bin/sh
+echo 'Would close the running worker worker_OPEN: worker worker_OPEN loaded closed (records request_A.json): worker role and checkout disagree'
+exit 1
+`)
+	err := verifyCandidateHistory(t.Context(), candidate, state)
+	if err == nil || !strings.Contains(err.Error(), "worker_OPEN") || !strings.Contains(err.Error(), "request_A.json") ||
+		!strings.Contains(err.Error(), "the running service stays as it is") {
+		t.Fatalf("failed history check = %v, want the workers and records named", err)
+	}
+}
+
 func TestUpdateDirectsCheckoutBuildsToTheMaintainerScript(t *testing.T) {
 	dir := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), "git", "init", "-q", dir)

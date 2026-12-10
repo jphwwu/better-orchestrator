@@ -486,7 +486,20 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	mux.HandleFunc("GET /wait/{requestID}", func(w http.ResponseWriter, r *http.Request) {
 		var result core.RequestStatus
 		var err error
-		if actor == coordinator && r.URL.Query().Get("question_events") == "true" {
+		if actor == coordinator && r.URL.Query().Get("stall_events") == "true" && r.URL.Query().Get("reply_only") == "true" {
+			// wait --reply: the end of the request, or its stall; questions
+			// do not end this wait.
+			options := core.WaitOptions{Stalls: true, IgnoreQuestions: true}
+			if value := r.URL.Query().Get("stall"); value != "" {
+				stall, err := time.ParseDuration(value)
+				if err != nil || stall < 0 || stall > core.MaxStallLimit {
+					writeError(w, http.StatusBadRequest, errors.New("stall must be a duration between 0 and 24h"))
+					return
+				}
+				options.Stall = &stall
+			}
+			result, err = service.WaitRequests(r.Context(), []string{r.PathValue("requestID")}, requestWorkerOwner(r).OwnerID, false, options)
+		} else if actor == coordinator && r.URL.Query().Get("question_events") == "true" {
 			result, err = service.WaitCoordinatorStatus(r.Context(), r.PathValue("requestID"), requestWorkerOwner(r).OwnerID, false)
 		} else {
 			result, err = service.WaitStatus(r.Context(), r.PathValue("requestID"), actor == coordinator)
@@ -496,7 +509,8 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			coordinator := result.CoordinatorResult(false)
 			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply + coordinator.Check.ReplyNotice(), Error: diagnostic,
 				Incomplete: coordinator.Incomplete, CanceledBy: coordinator.CanceledBy,
-				WIPCommit: coordinator.WIPCommit, WIPMessage: coordinator.WIPMessage, InterruptedBy: coordinator.InterruptedBy}, err)
+				WIPCommit: coordinator.WIPCommit, WIPMessage: coordinator.WIPMessage, InterruptedBy: coordinator.InterruptedBy,
+				Stalled: stalledReturn(result)}, err)
 			return
 		}
 
@@ -545,6 +559,15 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	}
 
 	return &http.Server{Handler: mux, ReadTimeout: 5 * time.Second}
+}
+
+// stalledReturn is the stall a wait --reply returned: the request is still
+// working and its stall is reported. A finished request has none.
+func stalledReturn(status core.RequestStatus) *core.Stall {
+	if core.RequestFinished(status.Status) {
+		return nil
+	}
+	return status.Stalled
 }
 
 func includeToolGroups(r *http.Request) bool {

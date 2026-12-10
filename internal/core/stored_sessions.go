@@ -199,21 +199,22 @@ func (s *Service) retireFailedStartCheckout(workerID string) {
 // can run again, so nothing else retires them. Open workers keep their
 // sessions for recovery.
 func (s *Service) retryLeftoverCleanup() {
+	// Workers set aside at the restore keep their sessions and checkouts.
 	var closed []*workerRun
 	for _, run := range s.workers {
-		if run.worker.Closed && len(run.worker.ownedSessions()) != 0 {
+		if run.worker.Closed && !s.setAside[run.worker.ID] && len(run.worker.ownedSessions()) != 0 {
 			closed = append(closed, run)
 		}
 	}
 	var failedStarts []string
 	for id, failedStart := range s.failedStarts {
-		if len(failedStart.ownedSessions()) != 0 {
+		if !s.setAside[id] && len(failedStart.ownedSessions()) != 0 {
 			failedStarts = append(failedStarts, id)
 		}
 	}
 	var leftoverCheckouts []string
 	for id, failedStart := range s.failedStarts {
-		if failedStart.Role == writing && !failedStart.WorktreeRemoved {
+		if !s.setAside[id] && failedStart.Role == writing && !failedStart.WorktreeRemoved {
 			leftoverCheckouts = append(leftoverCheckouts, id)
 		}
 	}

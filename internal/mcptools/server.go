@@ -18,12 +18,14 @@ import (
 type requestInput struct {
 	RequestID         string `json:"request_id" jsonschema:"ID of the request returned by the submission"`
 	IncludeToolGroups bool   `json:"include_tool_groups,omitempty" jsonschema:"Include full tool groups with output and complete review history. By default, return step and review history summaries."`
+	IncludeTask       bool   `json:"include_task,omitempty" jsonschema:"Return the whole task text. By default, return its first 500 characters and task_truncated true when it was longer."`
 }
 
 type waitInput struct {
 	RequestID         string   `json:"request_id,omitempty" jsonschema:"ID of the request returned by the submission"`
 	RequestIDs        []string `json:"request_ids,omitempty" jsonschema:"Wait for the first of these requests to finish, ask a question or stall, instead of request_id"`
 	IncludeToolGroups bool     `json:"include_tool_groups,omitempty" jsonschema:"Include full tool groups with output and complete review history. By default, return step and review history summaries."`
+	IncludeTask       bool     `json:"include_task,omitempty" jsonschema:"Return the whole task text. By default, return its first 500 characters and task_truncated true when it was longer."`
 	TimeoutSeconds    int      `json:"timeout_seconds,omitempty" jsonschema:"Stop waiting after this many seconds and return the compact status of the still running request with wait_timed_out true. The worker keeps running and a later wait returns its reply. Without it the wait lasts until the request finishes, asks a question or stalls."`
 	StallSeconds      *int     `json:"stall_seconds,omitempty" jsonschema:"Return a request once its runtime was silent this many seconds, instead of the worker's stall limit (10 minutes unless started with another); 0 waits without stall returns"`
 }
@@ -146,10 +148,10 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			workers, err := coordinator.List(ctx, input.All)
 			return nil, workers, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "request_status", Description: "Check a request's state, model settings, and available reply. Pending questions include prompt IDs and options so you can use answer_question. Secret questions are TUI-only. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history."},
+	mcp.AddTool(server, &mcp.Tool{Name: "request_status", Description: "Check a request's state, model settings, and available reply. Pending questions include prompt IDs and options so you can use answer_question. Secret questions are TUI-only. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history. The task comes as its first 500 characters with task_truncated true when it was longer; set include_task to true for the whole text."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input requestInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
 			request, err := coordinator.Status(ctx, input.RequestID, input.IncludeToolGroups)
-			return nil, request, err
+			return nil, request.WithTaskLimit(input.IncludeTask), err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "request_changes", Description: "Inspect current worktree changes and the applicability of the latest recorded test and independent review through a finished request. Does not read or deliver its reply."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
@@ -164,7 +166,7 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			receipt, err := coordinator.StartIndependentReview(ctx, input)
 			return nil, receipt, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request, or the first of request_ids, to finish, ask a question or stall. An awaiting_answer result includes each new pending question once. Use answer_question or ask the user to open the TUI for a secret question, then wait again. A request whose runtime stays silent longer than its stall limit returns once per stall with status working and a stalled object; the worker keeps running: wait again, cancel_worker, send a follow-up or restart_request with another model. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history. Set timeout_seconds to stop waiting early: the call then returns the request's compact status with wait_timed_out true, not an error, while the worker keeps running; wait again later for the reply."},
+	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request, or the first of request_ids, to finish, ask a question or stall. With several request_ids, also_stalled lists the other given requests that are stalled at that moment (request_id, worker_id, since, seconds, limit_seconds), each counted as returned like the main result; it is absent without other stalls. An awaiting_answer result includes each new pending question once. Use answer_question or ask the user to open the TUI for a secret question, then wait again. A request whose runtime stays silent longer than its stall limit returns once per stall with status working and a stalled object; the worker keeps running: wait again, cancel_worker, send a follow-up or restart_request with another model. A stall is returned once and not confirmed: if the caller never reads it, the next wait blocks, and list_workers and request_status still show the stall. Returns step and review history summaries by default. Set include_tool_groups to true for full tool output and review history. The task comes as its first 500 characters with task_truncated true when it was longer; set include_task to true for the whole text. Set timeout_seconds to stop waiting early: the call then returns the request's compact status with wait_timed_out true, not an error, while the worker keeps running; wait again later for the reply."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input waitInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
 			if input.TimeoutSeconds < 0 || input.TimeoutSeconds > local.MaxWaitTimeoutSeconds {
 				return nil, core.CoordinatorRequest{}, errors.New("timeout_seconds must be between 0 and 86400")
@@ -182,7 +184,7 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 				stall = &limit
 			}
 			request, err := local.WaitForRequests(ctx, coordinator, ids, input.IncludeToolGroups, stall, time.Duration(input.TimeoutSeconds)*time.Second)
-			return nil, request, err
+			return nil, request.WithTaskLimit(input.IncludeTask), err
 		})
 
 	mcp.AddTool(server, &mcp.Tool{Name: "restart_request", Description: "Restart a working or stalled request of your own worker with another model: cancel it, save the writer's partial changes as a WIP commit (as cancel_worker does), and hand its worktree and branch to a new worker that runs the original task with a note to continue the partial work, not redo it. The new worker keeps the runtime unless runtime is given, and copies role, read paths, check commands, base, commit option, review settings, no_questions and the stall limit; effort without model keeps the model. The old worker is closed into the archive; its request ends canceled with restarted_as naming the new worker and request, which carries restart_of. A model or effort the runtime refuses is refused before the cancel. A finished or failed request is refused: send a follow-up instead. The service never restarts on its own."},

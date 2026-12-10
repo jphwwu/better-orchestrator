@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
+	"github.com/jphwwu/better-orchestrator/internal/core"
 	"golang.org/x/sys/unix"
 )
 
@@ -74,6 +75,9 @@ func Update(ctx context.Context, wait bool, out io.Writer) error {
 		return err
 	}
 	if err := verifyUpdateCandidate(ctx, candidate, installed); err != nil {
+		return err
+	}
+	if err := verifyCandidateHistory(ctx, candidate, dir); err != nil {
 		return err
 	}
 
@@ -170,6 +174,26 @@ func verifyUpdateCandidate(ctx context.Context, candidate string, expected build
 	return nil
 }
 
+// historyCheckLimit bounds the candidate's read of the history.
+const historyCheckLimit = time.Minute
+
+// verifyCandidateHistory lets the candidate read the state directory the way
+// its service start would, before anything replaces the executable or stops
+// the service. The check takes no lock and writes nothing.
+func verifyCandidateHistory(ctx context.Context, candidate, dir string) error {
+	probe, cancel := context.WithTimeout(ctx, historyCheckLimit)
+	defer cancel()
+	command := exec.CommandContext(probe, candidate, "serve", "--check-history")
+	command.Env = append(os.Environ(), stateDirectoryEnv+"="+dir)
+	command.WaitDelay = time.Second
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("the installed build cannot restore the history in %s (%w); the running service stays as it is:\n%s",
+			dir, err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
 func activateInstalledBuild(dir, executable, candidate string, restart func() (ServiceIdentity, error), restore func() error) (ServiceIdentity, error) {
 	previous := executable + ".previous"
 	backup := candidate + ".previous"
@@ -238,20 +262,8 @@ func waitForIdleService(ctx context.Context, client *Client, servicePID func(con
 			return 0, fmt.Errorf("read shared workers before update: %w", err)
 		}
 		var busy []string
-		for _, worker := range workers.Workers {
-			name := worker.Name
-			if name == "" {
-				name = worker.ID
-			}
-			switch {
-			case worker.InCorrectionLoop:
-				// A restart would end the loop as interrupted, also during
-				// a correction hold while the worker itself is ready.
-				busy = append(busy, fmt.Sprintf("  %s: %s, in an active correction loop", name, worker.Status))
-			case worker.Status == "ready", worker.Status == "failed", worker.Status == "closed":
-			default:
-				busy = append(busy, fmt.Sprintf("  %s: %s", name, worker.Status))
-			}
+		for _, line := range BusyWorkers(workers) {
+			busy = append(busy, "  "+line)
 		}
 
 		if len(busy) == 0 {
@@ -270,6 +282,29 @@ func waitForIdleService(ctx context.Context, client *Client, servicePID func(con
 		case <-time.After(min(updateWorkerPoll, time.Until(deadline))):
 		}
 	}
+}
+
+// BusyWorkers names the workers a restart of the service would interrupt, one
+// line each. update refuses to restart while there are any; doctor lists
+// them.
+func BusyWorkers(workers core.WorkerList) []string {
+	var busy []string
+	for _, worker := range workers.Workers {
+		name := worker.Name
+		if name == "" {
+			name = worker.ID
+		}
+		switch {
+		case worker.InCorrectionLoop:
+			// A restart would end the loop as interrupted, also during
+			// a correction hold while the worker itself is ready.
+			busy = append(busy, fmt.Sprintf("%s: %s, in an active correction loop", name, worker.Status))
+		case worker.Status == "ready", worker.Status == "failed", worker.Status == "closed":
+		default:
+			busy = append(busy, fmt.Sprintf("%s: %s", name, worker.Status))
+		}
+	}
+	return busy
 }
 
 // updateServicePID reads the live coordinator socket's peer PID, independently
