@@ -2,11 +2,14 @@ package claudecode
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,5 +183,32 @@ func TestClaudeCodeSessionWithoutControlStreamCannotTakeMessages(t *testing.T) {
 	session.refuseSendNow(worker.Request{Steering: steering})
 	if steering.Unavailable() != plainTextTask {
 		t.Fatalf("unavailable = %q", steering.Unavailable())
+	}
+}
+
+// A Claude Code that stops reading its input does not hold a message sent
+// now past the caller's deadline.
+func TestClaudeCodeMessageSentNowGivesUpAtTheDeadline(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reader.Close(); writer.Close() })
+	stream := &controlStream{context: t.Context(), input: writer, encoder: json.NewEncoder(writer)}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := stream.sendNow(canceled, "Use the second approach."); !errors.Is(err, context.Canceled) {
+		t.Fatalf("send now with a canceled context = %v", err)
+	}
+
+	ctx, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	started := time.Now()
+	if err := stream.sendNow(ctx, strings.Repeat("x", 1<<20)); err == nil {
+		t.Fatal("a write nobody reads succeeded")
+	}
+	if waited := time.Since(started); waited > 700*time.Millisecond {
+		t.Fatalf("send now waited %s past a 100ms deadline", waited)
 	}
 }

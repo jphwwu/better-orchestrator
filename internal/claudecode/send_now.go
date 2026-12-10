@@ -1,6 +1,10 @@
 package claudecode
 
 import (
+	"context"
+	"fmt"
+	"time"
+
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -24,8 +28,14 @@ func (s *Session) refuseSendNow(req worker.Request) {
 // ends first, the message starts a new turn in the same process. The message
 // carries a uuid, and --replay-user-messages echoes it once Claude Code took
 // it (sentNowReplayed). Until then the turn's input stays open, so that a
-// message the first turn missed still gets its turn.
-func (s *controlStream) sendNow(text string) error {
+// message the first turn missed still gets its turn. The write gives up at
+// the deadline of ctx, and after a second at most, like every control write,
+// so a Claude Code that stops reading never holds the stream.
+func (s *controlStream) sendNow(ctx context.Context, text string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.turnEnded || s.context.Err() != nil {
@@ -33,7 +43,7 @@ func (s *controlStream) sendNow(text string) error {
 	}
 
 	id := newSessionID()
-	if err := s.write(map[string]any{
+	if err := s.writeBefore(ctx, map[string]any{
 		"type": "user", "uuid": id, "parent_tool_use_id": nil, "client_composed": true,
 		"message": map[string]string{"role": "user", "content": text},
 	}); err != nil {
@@ -67,4 +77,19 @@ func (s *controlStream) endTurn() bool {
 
 	s.close()
 	return true
+}
+
+// writeBefore is write with the deadline of ctx when that comes before the
+// usual second.
+func (s *controlStream) writeBefore(ctx context.Context, value any) error {
+	deadline := time.Now().Add(time.Second)
+	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
+		deadline = until
+	}
+	_ = s.input.SetWriteDeadline(deadline)
+	if err := s.encoder.Encode(value); err != nil {
+		return fmt.Errorf("write Claude Code control message: %w", err)
+	}
+
+	return nil
 }

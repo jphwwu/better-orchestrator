@@ -173,7 +173,7 @@ func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, inp
 				return err
 			}
 			prompted = true
-			detach := turn.steering.Attach(func(_ context.Context, text string) error { return input.sendNow(text) })
+			detach := turn.steering.Attach(input.sendNow)
 			defer detach()
 		case event.Type == "control_request":
 			if !turnVerified || turn.result.Seen || event.RequestID == "" || callbacks[event.RequestID] || event.Request.Subtype != "can_use_tool" {
@@ -634,12 +634,7 @@ func (s *controlStream) send(value any) error {
 }
 
 func (s *controlStream) write(value any) error {
-	_ = s.input.SetWriteDeadline(time.Now().Add(time.Second))
-	if err := s.encoder.Encode(value); err != nil {
-		return fmt.Errorf("write Claude Code control message: %w", err)
-	}
-
-	return nil
+	return s.writeBefore(context.Background(), value)
 }
 
 // close ends the host sandbox runs in progress, waits for them, and
