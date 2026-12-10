@@ -80,6 +80,34 @@ func (m *model) interruptDraft() tea.Cmd {
 	return m.sendDraft(workerID, core.DeliveryInterrupt)
 }
 
+// sendNowDraft sends the selected worker's draft with delivery now: the
+// message goes into the running turn, which goes on. For a worker whose
+// runtime cannot take a message mid-turn it sends nothing and says why, and
+// so it does while a cancellation is pending. An idle worker takes the
+// message as a normal send.
+func (m *model) sendNowDraft() tea.Cmd {
+	if len(m.data.Workers) == 0 {
+		return nil
+	}
+
+	worker := m.data.Workers[m.selected]
+	draft := m.drafts[worker.ID]
+	if draft.pending || m.closingWorkers[worker.ID] || strings.TrimSpace(string(draft.text)) == "" {
+		return nil
+	}
+	if _, cancelPending := m.cancellations[worker.ID]; cancelPending {
+		m.attentionNotice = "The worker is being canceled · Enter sends the message after that"
+		return nil
+	}
+	if m.busyWorker(worker) && worker.SendNowUnavailable != "" {
+		m.attentionNotice = "Send now is unavailable: this runtime cannot take a message mid-turn (" + worker.SendNowUnavailable + ") · " +
+			m.keys.alt("I") + " interrupts and sends · Enter queues"
+		return nil
+	}
+
+	return m.sendDraft(worker.ID, core.DeliveryNow)
+}
+
 func (draft *draft) editText(key tea.KeyMsg) {
 	switch key.Type {
 	case tea.KeyRunes, tea.KeySpace:
