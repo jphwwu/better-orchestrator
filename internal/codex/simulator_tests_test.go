@@ -140,7 +140,7 @@ func TestSimulatorTestToolRunsAListedTestInTheSimulatorSandboxWithASlot(t *testi
 	})
 	var slotFor string
 	released := false
-	session.HeavySlot = func(_ context.Context, command string) (func(), error) {
+	session.HeavySlotGate = func(_ context.Context, command string) (func(), error) {
 		slotFor = command
 		return func() { released = true }, nil
 	}
@@ -212,7 +212,7 @@ func TestSimulatorTestToolWaitsForTheSlotOutsideTheReadLoopUntilCanceled(t *test
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	session.turn.context = ctx
-	session.HeavySlot = func(ctx context.Context, _ string) (func(), error) {
+	session.HeavySlotGate = func(ctx context.Context, _ string) (func(), error) {
 		<-ctx.Done()
 		return func() {}, ctx.Err()
 	}

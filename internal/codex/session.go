@@ -94,11 +94,11 @@ type Session struct {
 	// offersSimulatorTests is set for a writer started with
 	// --simulator-tests: its thread offers the simulator test tool.
 	offersSimulatorTests bool
-	// SimulatorTests and HeavySlot are those of the running request
+	// SimulatorTests and HeavySlotGate are those of the running request
 	// (worker.Request): the repository's list from the base commit, and the
 	// slot a simulator test waits for.
 	SimulatorTests *worker.SimulatorTests
-	HeavySlot      worker.HeavySlot
+	HeavySlotGate  worker.HeavySlotGate
 	// host holds what a simulator test's host sandbox reads besides the
 	// worktree (simulatorHostAccess); runSimulatorTest runs
 	// the test, sandbox.RunSimulatorTest unless a test replaces it.

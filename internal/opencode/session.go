@@ -39,9 +39,9 @@ type Session struct {
 	// Steering is worker.Request.Steering: Run attaches sendNow to it while
 	// the prompt runs (send_now.go).
 	Steering *worker.Steering
-	// HeavySlot is worker.Request.HeavySlot: a heavy command's host sandbox
+	// HeavySlotGate is worker.Request.HeavySlotGate: a heavy command's host sandbox
 	// run waits for a slot of the machine-wide limit.
-	HeavySlot worker.HeavySlot
+	HeavySlotGate worker.HeavySlotGate
 
 	context context.Context
 	process *exec.Cmd

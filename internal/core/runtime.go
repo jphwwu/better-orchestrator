@@ -295,7 +295,7 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 		Steering:       request.steering,
 		ObservePrompt:  func() { s.watchModelSilence(run, request) },
 		ObserveEvent:   func() { s.noteModelEvent(run, request) },
-		HeavySlot:      s.heavySlot(run, request),
+		HeavySlotGate:  s.heavySlotGate(run, request),
 		SimulatorTests: simulatorTests,
 		ObserveTool: func(update runtime.ToolUpdate) {
 			if snapshot.Runtime.orDefault() == RuntimeCodex {

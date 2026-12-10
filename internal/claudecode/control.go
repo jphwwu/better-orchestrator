@@ -63,7 +63,7 @@ type controlStream struct {
 	turnEnded bool
 	// heavySlot holds a heavy command's host sandbox run until a slot of
 	// the machine-wide limit is free.
-	heavySlot worker.HeavySlot
+	heavySlot worker.HeavySlotGate
 }
 
 // pendingAnswer is what Claude Code receives once the user decides.

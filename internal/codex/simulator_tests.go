@@ -51,7 +51,7 @@ const simulatorTestSteer = "Your escalation request was declined without asking 
 // that was running when it came.
 type simulatorTestRun struct {
 	list *worker.SimulatorTests
-	slot worker.HeavySlot
+	slot worker.HeavySlotGate
 	run  func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error)
 }
 
@@ -81,7 +81,7 @@ func (s *Session) handleSimulatorTest(params json.RawMessage, respond func(any) 
 		return reply("The simulator test tool is unavailable for this call.", false)
 	}
 
-	run := simulatorTestRun{list: s.SimulatorTests, slot: s.HeavySlot, run: s.runSimulatorTest}
+	run := simulatorTestRun{list: s.SimulatorTests, slot: s.HeavySlotGate, run: s.runSimulatorTest}
 	if run.run == nil {
 		run.run = sandbox.RunSimulatorTest
 	}

@@ -78,13 +78,13 @@ func startSlotFixture(t *testing.T, rt Runtime, store *heavyslots.Store) *silenc
 	return f
 }
 
-func (f *silenceFixture) heavySlot() (*HeavySlot, *HeavySlot) {
+func (f *silenceFixture) heavySlotStatus() (*HeavySlotStatus, *HeavySlotStatus) {
 	f.t.Helper()
 	status, err := f.service.Status(f.receipt.RequestID)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	var listed *HeavySlot
+	var listed *HeavySlotStatus
 	for _, w := range f.service.ListWorkers(stallOwner, false).Workers {
 		if w.ID == f.receipt.WorkerID {
 			listed = w.HeavySlot
@@ -93,17 +93,17 @@ func (f *silenceFixture) heavySlot() (*HeavySlot, *HeavySlot) {
 	return status.HeavySlot, listed
 }
 
-func (f *silenceFixture) waitForHeavySlot(want HeavySlot) {
+func (f *silenceFixture) waitForHeavySlotStatus(want HeavySlotStatus) {
 	f.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		status, listed := f.heavySlot()
+		status, listed := f.heavySlotStatus()
 		if status != nil && *status == want && listed != nil && *listed == want {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	status, listed := f.heavySlot()
+	status, listed := f.heavySlotStatus()
 	f.t.Fatalf("heavy slot in status %+v and list %+v, want %+v", status, listed, want)
 }
 
@@ -115,7 +115,7 @@ type slotResult struct {
 func takeHeavySlot(ctx context.Context, req worker.Request, command string) <-chan slotResult {
 	done := make(chan slotResult, 1)
 	go func() {
-		release, err := req.WaitForHeavySlot(ctx, command)
+		release, err := req.HeavySlotGate.Wait(ctx, command)
 		done <- slotResult{release, err}
 	}()
 	return done
@@ -131,7 +131,7 @@ func TestHostRunWaitsForASlotVisiblyWithoutStallingOrWakingWait(t *testing.T) {
 		got = takeHeavySlot(req.Cancel, req, xcodebuildTest)
 	})
 
-	f.waitForHeavySlot(HeavySlot{Waiting: true, Running: 1, Limit: 1, Position: 1})
+	f.waitForHeavySlotStatus(HeavySlotStatus{Waiting: true, Running: 1, Limit: 1, Position: 1})
 	// The runtime's own updates of the waiting call keep the wait in view.
 	f.do(func(req worker.Request) {
 		req.ObserveTool(runtime.ToolUpdate{TurnID: "turn", ItemID: "call", Kind: "exec", Call: xcodebuildTest,
@@ -154,12 +154,12 @@ func TestHostRunWaitsForASlotVisiblyWithoutStallingOrWakingWait(t *testing.T) {
 	if result.err != nil {
 		t.Fatal(result.err)
 	}
-	f.waitForHeavySlot(HeavySlot{Running: 1, Limit: 1})
+	f.waitForHeavySlotStatus(HeavySlotStatus{Running: 1, Limit: 1})
 	if activity := f.activity(); activity != "Running xcodebuild test" {
 		t.Fatalf("activity once the command runs = %q", activity)
 	}
 	result.release()
-	if status, listed := f.heavySlot(); status != nil || listed != nil {
+	if status, listed := f.heavySlotStatus(); status != nil || listed != nil {
 		t.Fatalf("after the run: status %+v, list %+v", status, listed)
 	}
 }
@@ -169,7 +169,7 @@ func TestNonHeavyCommandNeverWaitsForASlot(t *testing.T) {
 	holdSlots(t, other, 1)
 	f := startSlotFixture(t, RuntimeOpenCode, store)
 	f.do(func(req worker.Request) {
-		release, err := req.WaitForHeavySlot(req.Cancel, "go test ./...")
+		release, err := req.HeavySlotGate.Wait(req.Cancel, "go test ./...")
 		if err != nil {
 			t.Error(err)
 		}
@@ -183,7 +183,7 @@ func TestCommandCanceledWhileWaitingNeverGetsASlot(t *testing.T) {
 	f := startSlotFixture(t, RuntimeOpenCode, store)
 	var got <-chan slotResult
 	f.do(func(req worker.Request) { got = takeHeavySlot(req.Cancel, req, xcodebuildTest) })
-	f.waitForHeavySlot(HeavySlot{Waiting: true, Running: 1, Limit: 1, Position: 1})
+	f.waitForHeavySlotStatus(HeavySlotStatus{Waiting: true, Running: 1, Limit: 1, Position: 1})
 
 	if _, err := f.service.Cancel(f.receipt.WorkerID, CancelOptions{}); err != nil {
 		t.Fatal(err)
@@ -234,7 +234,7 @@ func TestRuntimeRunCommandHoldsASlotFromTheAllowToItsResult(t *testing.T) {
 		t.Fatalf("the runtime got %v before a slot was free", decision)
 	case <-time.After(300 * time.Millisecond):
 	}
-	f.waitForHeavySlot(HeavySlot{Waiting: true, Running: 1, Limit: 1, Position: 1})
+	f.waitForHeavySlotStatus(HeavySlotStatus{Waiting: true, Running: 1, Limit: 1, Position: 1})
 
 	releaseOther()
 	if decision := <-decided; decision != runtime.AllowOnce {
@@ -276,7 +276,7 @@ func TestRuntimeRunCommandCanceledWhileWaitingNeverStarts(t *testing.T) {
 	f := startSlotFixture(t, RuntimeClaudeCode, store)
 	decided := pendingHeavyApproval(f)
 	f.allowPending()
-	f.waitForHeavySlot(HeavySlot{Waiting: true, Running: 1, Limit: 1, Position: 1})
+	f.waitForHeavySlotStatus(HeavySlotStatus{Waiting: true, Running: 1, Limit: 1, Position: 1})
 
 	if _, err := f.service.Cancel(f.receipt.WorkerID, CancelOptions{}); err != nil {
 		t.Fatal(err)
@@ -322,7 +322,7 @@ func TestCodexHeavyCommandIsCountedButNeverWaits(t *testing.T) {
 	if usage := other.Usage(); usage.Running != 3 {
 		t.Fatalf("running = %d, want 3", usage.Running)
 	}
-	f.waitForHeavySlot(HeavySlot{Running: 3, Limit: 2})
+	f.waitForHeavySlotStatus(HeavySlotStatus{Running: 3, Limit: 2})
 
 	f.do(codex("build", "completed"))
 	f.do(codex("test", "completed"))

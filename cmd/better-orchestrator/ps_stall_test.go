@@ -36,7 +36,7 @@ func TestWorkerTableShowsAStalledRequestAsStalledAndASilentOneWithItsSilence(t *
 func TestWorkerTableShowsAWaitForAHeavyCommandSlot(t *testing.T) {
 	data := psSnapshot()
 	data.Workers[1].Status = "working"
-	data.Workers[1].HeavySlot = &core.HeavySlot{Waiting: true, Running: 2, Limit: 2, Position: 1}
+	data.Workers[1].HeavySlot = &core.HeavySlotStatus{Waiting: true, Running: 2, Limit: 2, Position: 1}
 	data.Requests["r3"] = core.Request{Receipt: core.Receipt{WorkerID: data.Workers[1].ID, RequestID: "r3"}, Status: "working", StartedAt: psNow.Add(-5 * time.Minute)}
 	data.Workers[1].RequestIDs = []string{"r3"}
 	data.Workers[1].LatestRequestID = "r3"

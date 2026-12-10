@@ -85,7 +85,7 @@ func waitInSlotQueue(t *testing.T, h *harness, requestID string, held *heavyslot
 	})
 	started := time.Now()
 	status := cliJSON[core.RequestStatus](h, "status", requestID)
-	if *status.HeavySlot != (core.HeavySlot{Waiting: true, Running: 1, Limit: 1, Position: 1}) {
+	if *status.HeavySlot != (core.HeavySlotStatus{Waiting: true, Running: 1, Limit: 1, Position: 1}) {
 		t.Fatalf("heavy_slot = %+v", status.HeavySlot)
 	}
 	if out, _, err := cliOutput(h, "ps"); err != nil || !strings.Contains(out, "slot wait (1 running)") {

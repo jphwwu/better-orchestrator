@@ -265,10 +265,10 @@ type Request struct {
 	// be nil.
 	Steering *Steering
 
-	// HeavySlot waits for a slot of the machine-wide limit of heavy
+	// HeavySlotGate waits for a slot of the machine-wide limit of heavy
 	// commands before a backend runs a command itself in the host sandbox
-	// (WaitForHeavySlot); it may be nil.
-	HeavySlot HeavySlot
+	// (HeavySlotGate.Wait); it may be nil.
+	HeavySlotGate HeavySlotGate
 
 	// SimulatorTests is the repository's list of simulator tests from the
 	// worktree's base commit, for a worker started with --simulator-tests;
@@ -300,21 +300,16 @@ type Request struct {
 	ObserveUsage    func(UsageUpdate)
 }
 
-// HeavySlot takes a slot for command when it is heavy (xcodebuild, simctl)
+// HeavySlotGate takes a slot for command when it is heavy (xcodebuild, simctl)
 // and returns at once otherwise. It waits until a slot is free or ctx ends;
 // release frees the slot and is safe to call more than once.
-type HeavySlot func(ctx context.Context, command string) (release func(), err error)
+type HeavySlotGate func(ctx context.Context, command string) (release func(), err error)
 
-// WaitForHeavySlot takes a heavy-command slot for command, or nothing when
-// the request has no limit. Without an error the caller runs the command
+// Wait takes a heavy-command slot for command, or nothing when the request
+// has no limit (a nil gate). Without an error the caller runs the command
 // and calls release when it ended; with one, ctx ended and the command must
 // not run.
-func (r Request) WaitForHeavySlot(ctx context.Context, command string) (release func(), err error) {
-	return r.HeavySlot.Wait(ctx, command)
-}
-
-// Wait is WaitForHeavySlot for a backend that keeps only the HeavySlot.
-func (h HeavySlot) Wait(ctx context.Context, command string) (release func(), err error) {
+func (h HeavySlotGate) Wait(ctx context.Context, command string) (release func(), err error) {
 	if h == nil {
 		return func() {}, ctx.Err()
 	}
@@ -325,7 +320,7 @@ func (h HeavySlot) Wait(ctx context.Context, command string) (release func(), er
 // never counts toward the command's time limit, and frees the slot when the
 // run returns: sandbox.RunCommand has then ended the command's process
 // group. A wait that ctx ends runs nothing and returns a canceled run.
-func (h HeavySlot) Run(ctx context.Context, command sandbox.HostCommand, run func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error)) (sandbox.CommandRun, error) {
+func (h HeavySlotGate) Run(ctx context.Context, command sandbox.HostCommand, run func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error)) (sandbox.CommandRun, error) {
 	release, err := h.Wait(ctx, command.Command)
 	if err != nil {
 		return sandbox.CommandRun{Canceled: true}, nil

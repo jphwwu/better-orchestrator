@@ -268,7 +268,7 @@ func (m model) updateSettings(action string) (tea.Model, tea.Cmd) {
 	case "toggle-sounds":
 		dialog.sounds = !dialog.sounds
 	case "next-heavy-limit":
-		dialog.heavyLimit = dialog.heavyLimit%heavyslots.MaxLimit + 1
+		dialog.heavyLimit = nextHeavyLimit(dialog.heavyLimit)
 	case "save-settings":
 		threshold, err := strconv.Atoi(strings.TrimSpace(string(dialog.text)))
 		if err != nil || threshold < 0 || threshold > 100 {
@@ -445,4 +445,12 @@ func (m model) clickSettings(x, y int) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+// nextHeavyLimit is the limit after limit, from MaxLimit back to MinLimit.
+func nextHeavyLimit(limit int) int {
+	if limit < heavyslots.MinLimit || limit >= heavyslots.MaxLimit {
+		return heavyslots.MinLimit
+	}
+	return limit + 1
 }

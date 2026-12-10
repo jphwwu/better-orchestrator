@@ -13,11 +13,11 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-// HeavySlot is what a worker shows while one of its heavy commands waits for
+// HeavySlotStatus is what a worker shows while one of its heavy commands waits for
 // a slot of the machine-wide limit or runs with one: whether it waits, the
 // places in use across every service of the state root, the limit, and its
 // place in this service's queue while it waits.
-type HeavySlot struct {
+type HeavySlotStatus struct {
 	Waiting  bool `json:"waiting"`
 	Running  int  `json:"running"`
 	Limit    int  `json:"limit"`
@@ -85,9 +85,9 @@ func (s *Service) releaseHold(h *heavyHold) {
 	h.releaseLocked()
 }
 
-// heavySlot is the request's worker.HeavySlot: the host sandbox runs of
+// heavySlotGate is the request's worker.HeavySlotGate: the host sandbox runs of
 // Claude Code and OpenCode take a slot through it.
-func (s *Service) heavySlot(run *workerRun, request *requestRun) worker.HeavySlot {
+func (s *Service) heavySlotGate(run *workerRun, request *requestRun) worker.HeavySlotGate {
 	return func(ctx context.Context, command string) (func(), error) {
 		if !sandbox.HeavyCommand(command) {
 			return func() {}, ctx.Err()
@@ -146,13 +146,13 @@ func (s *Service) takeHeavySlot(ctx context.Context, run *workerRun, request *re
 	return &heavyHold{slot: slot, run: run}, nil
 }
 
-// heavySlotLocked is what the worker shows of its heavy commands, or nil.
-func (s *Service) heavySlotLocked(run *workerRun) *HeavySlot {
+// heavySlotStatusLocked is what the worker shows of its heavy commands, or nil.
+func (s *Service) heavySlotStatusLocked(run *workerRun) *HeavySlotStatus {
 	if s.heavySlots == nil || run.heavy.waiting == 0 && run.heavy.held == 0 {
 		return nil
 	}
 	usage := s.heavySlots.Usage()
-	shown := &HeavySlot{Waiting: run.heavy.waiting > 0, Running: usage.Running, Limit: usage.Limit}
+	shown := &HeavySlotStatus{Waiting: run.heavy.waiting > 0, Running: usage.Running, Limit: usage.Limit}
 	if shown.Waiting {
 		shown.Position = run.heavy.position
 	}
@@ -179,17 +179,29 @@ func (s *Service) allowAfterHeavySlot(run *workerRun, request *requestRun, opera
 				_ = respond(runtime.Deny)
 				return
 			}
-			if !s.keepRequestHold(request, "approval:"+operation.ItemID, hold) {
+			if !s.keepRequestHold(request, approvalHoldKey(operation.ItemID), hold) {
 				_ = respond(runtime.Deny)
 				return
 			}
 			if err := respond(decision); err != nil {
 				log.Printf("answer the approval of heavy command %q: %v", operation.Command, err)
-				s.releaseRequestHold(request, "approval:"+operation.ItemID)
+				s.releaseRequestHold(request, approvalHoldKey(operation.ItemID))
 			}
 		}()
 		return nil
 	}
+}
+
+// approvalHoldKey keys the hold of an allowed heavy command of Claude Code
+// or OpenCode, which ends with the approval's item.
+func approvalHoldKey(itemID string) string {
+	return "approval:" + itemID
+}
+
+// codexCommandHoldKey keys the marker place of a heavy command Codex runs
+// in its own sandbox, which ends with the turn's item.
+func codexCommandHoldKey(turnID, itemID string) string {
+	return "codex:" + turnID + "/" + itemID
 }
 
 // keepRequestHold records a hold that ends with an event of the request or
@@ -241,7 +253,7 @@ func (s *Service) countCodexCommand(run *workerRun, request *requestRun, update 
 	if update.ItemID == "" {
 		return
 	}
-	key := "codex:" + update.TurnID + "/" + update.ItemID
+	key := codexCommandHoldKey(update.TurnID, update.ItemID)
 
 	s.mu.Lock()
 	store := s.heavySlots

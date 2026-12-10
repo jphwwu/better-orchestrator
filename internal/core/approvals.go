@@ -124,7 +124,7 @@ func (s *Service) approvalObserver(worker *workerRun, request *requestRun) *runt
 		Completed: func(itemID, status string, exitCode *int) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			s.releaseRequestHoldLocked(request, "approval:"+itemID)
+			s.releaseRequestHoldLocked(request, approvalHoldKey(itemID))
 			match := -1
 			for i, entry := range request.request.Approvals {
 				if entry.ItemID != itemID {

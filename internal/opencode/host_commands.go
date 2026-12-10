@@ -80,7 +80,7 @@ func (s *Session) hostExecution(input shellInput, readOnly bool) func(context.Co
 	command := s.hostDirs.Command(input.Command, s.shellScope.Checkout)
 	command.Dir, command.OutputLimit = input.directory(), hostOutputLimit
 	// A heavy command waits for a slot of the machine-wide limit first.
-	heavy := s.HeavySlot
+	heavy := s.HeavySlotGate
 	return func(ctx context.Context) (sandbox.CommandRun, error) {
 		return heavy.Run(ctx, command, sandbox.RunCommand)
 	}

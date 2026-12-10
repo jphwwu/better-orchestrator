@@ -236,7 +236,7 @@ type RequestWorkerStatus struct {
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
 	// HeavySlot is set while a heavy command of the worker waits for a slot
 	// of the machine-wide limit or runs with one (heavy_slots.go).
-	HeavySlot *HeavySlot `json:"heavy_slot,omitempty"`
+	HeavySlot *HeavySlotStatus `json:"heavy_slot,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 	Worktree        *Worktree    `json:"worktree,omitempty"`
@@ -291,7 +291,7 @@ type Worker struct {
 	// HeavySlot is set only on the copies returned by List, ListWorkers and
 	// Snapshot, while a heavy command of the worker waits for a slot or
 	// runs with one (heavy_slots.go).
-	HeavySlot *HeavySlot `json:"heavy_slot,omitempty"`
+	HeavySlot *HeavySlotStatus `json:"heavy_slot,omitempty"`
 	// InCorrectionLoop is set only on the copies returned by List, ListWorkers
 	// and Snapshot, while the worker belongs to an active correction loop that
 	// will send it another request, also during a correction hold when the
@@ -1242,7 +1242,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 			worker.SendNowUnavailable = run.active.steering.Unavailable()
 			worker.InterruptUnavailable = s.stopEndsSession(run)
 		}
-		worker.HeavySlot = s.heavySlotLocked(run)
+		worker.HeavySlot = s.heavySlotStatusLocked(run)
 		worker.InCorrectionLoop = !worker.Closed && s.inCorrectionLoopLocked(run)
 		if worker.Closed {
 			worker.Status = "closing"
@@ -1389,7 +1389,7 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 		CanRetry:        worker.retryable(run.request),
 		ModelSilence:    s.modelSilenceLocked(worker, run),
 		Stalled:         s.stallLocked(worker, run),
-		HeavySlot:       s.heavySlotLocked(worker),
+		HeavySlot:       s.heavySlotStatusLocked(worker),
 
 		StallAfterSeconds: status.StallAfterSeconds,
 	}
