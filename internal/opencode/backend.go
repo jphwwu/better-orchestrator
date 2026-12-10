@@ -116,6 +116,9 @@ func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session
 	source.ObserveThinking = req.ObserveThinking
 	source.Steering = req.Steering
 	source.ObserveUsage = req.ObserveUsage
+	if req.WorkerID != "" {
+		source.logLabel = "worker " + req.WorkerID + ", request " + req.RequestID
+	}
 
 	req.PromptSent()
 	reply, err := source.Run(req.Cancel, req.Task, req.ObserveTool, req.ObserveReply)

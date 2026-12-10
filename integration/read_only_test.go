@@ -320,7 +320,11 @@ func (h *harness) startService() {
 	t := h.t
 	t.Helper()
 	service := h.command("serve")
-	logPath := filepath.Join(filepath.Dir(h.repo), "service.log")
+	// The log is where the real service's starter puts it, so diagnose finds it.
+	if err := os.MkdirAll(h.stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(h.stateDir, "service.log")
 	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)

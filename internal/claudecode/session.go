@@ -10,8 +10,10 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -392,4 +394,21 @@ func (s *Session) expectedPermissionMode() string {
 		return writingPermissionMode
 	}
 	return "plan"
+}
+
+// KeepRecord names the session's transcript, which Claude Code keeps in its
+// session storage (CLAUDE_CONFIG_DIR/projects) whatever the service does; the
+// service copies nothing. The transcript is found by its file name, the
+// session ID. A transcript that is not there is an error that says where it
+// was looked for.
+func (s *Session) KeepRecord(_ context.Context, _, _ string) (worker.RuntimeRecord, error) {
+	record := worker.RuntimeRecord{Kind: worker.RecordTranscript, At: time.Now()}
+	name := s.id + ".jsonl"
+	matches, _ := filepath.Glob(filepath.Join(s.launch.projects, "*", name))
+	if len(matches) == 0 {
+		return record, fmt.Errorf("Claude Code's transcript %s is not under %s", name, s.launch.projects)
+	}
+
+	record.Path = matches[0]
+	return record, nil
 }

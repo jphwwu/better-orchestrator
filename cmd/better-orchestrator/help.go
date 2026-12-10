@@ -34,7 +34,7 @@ var helpGroups = []struct {
 }{
 	{"Supervise", []string{"tui", "demo", "sessions", "ps"}},
 	{"Start and follow up", []string{"start", "models", "profile", "submit", "wait", "answer"}},
-	{"Inspect", []string{"list", "status", "reply", "changes", "github-pr"}},
+	{"Inspect", []string{"list", "status", "reply", "changes", "diagnose", "github-pr"}},
 	{"Review and corrections", []string{"review", "dismiss", "github-feedback"}},
 	{"Lifecycle", []string{"rename", "claim", "close", "cancel", "restart"}},
 	{"Service and MCP", []string{"serve", "mcp", "hook", "doctor", "version", "update"}},
@@ -103,7 +103,7 @@ func commandHelpRequested(command string, args []string) bool {
 			return len(args) == 3 && isHelpFlag(args[2])
 		}
 		args = args[2:]
-	case "answer", "changes", "review", "github-pr", "github-feedback", "cancel", "restart":
+	case "answer", "changes", "diagnose", "review", "github-pr", "github-feedback", "cancel", "restart":
 		args = args[1:]
 	case "dismiss":
 		if len(args) < 2 {

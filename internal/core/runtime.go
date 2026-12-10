@@ -131,6 +131,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 
 	req, change := s.backendRequest(run, request, checkout)
 	session, reply, err := backend.Run(session, req)
+	s.keepRuntimeRecord(run, request, session, err)
 	s.awaitSendNow(request)
 	if session != nil {
 		// Only the first session after a restart resumes the stored one.
@@ -267,6 +268,8 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 
 	tests := testObservations{}
 	return worker.Request{
+		WorkerID:      snapshot.ID,
+		RequestID:     request.request.RequestID,
 		Task:          request.request.Revision.task(snapshot.DiffBase.preamble() + request.request.Task + runSentNowNotes(request.request)),
 		Service:       s.context,
 		Cancel:        request.cancelContext,

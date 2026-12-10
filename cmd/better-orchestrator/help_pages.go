@@ -484,6 +484,24 @@ and shows how evidence matches the current worktree.`,
 		examples: []string{"changes REQUEST_ID", "changes REQUEST_ID --patch"},
 		guide:    coordinatingHelp,
 	},
+	"diagnose": {
+		summary: "Analyse a stalled, canceled or failed request.",
+		usage:   []string{"diagnose REQUEST_ID"},
+		description: `Analyse one request afterwards, for example a stall, with one command. The JSON
+result holds the request's timeline from the service's records (steps with kind,
+title, status and time, never their output; cancel, restart, stall), the lines
+the service logged for it, and the path of the runtime's own record of the
+conversation: an OpenCode session export, which the service keeps in
+runtime-records in its state directory when a request is canceled, restarted or
+fails and removes after 7 days or, oldest first, above 1 GB in all; or a Claude
+Code transcript. For Codex it says there is no runtime record.
+
+An export keeps no message text, tool input or output and no login, but it
+keeps provider error text and response bodies, and with them the HTTP status
+the service never sees. Read it before you share it.`,
+		examples: []string{"diagnose REQUEST_ID", "diagnose REQUEST_ID | jq .session_record"},
+		guide:    coordinatingHelp,
+	},
 	"github-pr": {
 		summary: "Inspect a writing worker's pull request.",
 		usage:   []string{"github-pr WORKER_ID [--pr PR] [--refresh]"},

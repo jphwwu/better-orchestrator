@@ -212,6 +212,13 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 		}
 	}()
 
+	if !coordinatorSocket {
+		// A private session logs to its MCP process's stderr. Keep the lines
+		// in its own directory too, where diagnose finds them; the shared
+		// service's output goes to service.log by its starter.
+		defer teeLogToFile(filepath.Join(dir, "service.log"))()
+	}
+
 	serviceContext, cancel := context.WithCancel(ctx)
 	defer cancel()
 	service, err := core.NewService(serviceContext, dir, codexBinary, filepath.Join(stateRoot, "opencode-quota.json"))
@@ -312,6 +319,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	registerAttention(mux, service, actor)
 	registerCleanup(mux, service, actor)
 	registerWorktreeChanges(mux, service, actor)
+	registerDiagnose(mux, service, actor)
 	registerGitHubPR(mux, service, actor)
 	registerModelSettings(mux, service, actor)
 	registerRestart(mux, service, actor)
