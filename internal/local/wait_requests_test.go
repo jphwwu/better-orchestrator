@@ -131,6 +131,40 @@ func TestSubmitWithADeliveryOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
 	}
 }
 
+// A service that knows delivery but not the mode now refuses the value, not
+// the field.
+func TestSubmitWithDeliveryNowOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
+	t.Setenv(autostartEnv, "1")
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
+		response := httptest.NewRecorder()
+		writeError(response, http.StatusBadRequest, errorString(`unknown delivery "now": use queue or interrupt`))
+		return response.Result(), nil
+	})
+
+	_, err := client.Submit(t.Context(), core.SubmitInput{WorkerID: "worker_1", Task: "x", Delivery: core.DeliveryNow})
+	if err == nil || err.Error() != updateSharedServiceHint {
+		t.Fatalf("submit with delivery now on an older service = %v", err)
+	}
+}
+
+// A delivery this build does not know either is the caller's mistake, not
+// an older service.
+func TestSubmitWithAnUnknownDeliveryIsNoUpdateHint(t *testing.T) {
+	t.Setenv(autostartEnv, "1")
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
+		response := httptest.NewRecorder()
+		writeError(response, http.StatusBadRequest, errorString(`unknown delivery "later": use queue, interrupt or now`))
+		return response.Result(), nil
+	})
+
+	_, err := client.Submit(t.Context(), core.SubmitInput{WorkerID: "worker_1", Task: "x", Delivery: "later"})
+	if err == nil || err.Error() == updateSharedServiceHint || !strings.Contains(err.Error(), "later") {
+		t.Fatalf("submit with an unknown delivery = %v", err)
+	}
+}
+
 func TestWaitOnAnOlderServiceKeepsAnAnswerItDidNotReturnForTheNextWait(t *testing.T) {
 	t.Setenv(autostartEnv, "1")
 	client := clientForDirectory(t.TempDir(), coordinator)
