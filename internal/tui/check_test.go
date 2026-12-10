@@ -15,7 +15,7 @@ func TestCheckLinesShowTheFailingCommandWithItsOutput(t *testing.T) {
 	}, ChangedPaths: []string{"target/"}}
 
 	text := strings.Join(checkLines(check), "\n")
-	for _, want := range []string{"Check · failed", "✓ go build ./... · exit 0", "✕ go vet ./... · exit 1", "undefined: content", "Denied · file-write /etc/x", "timed out (exit 137)", "The check changed the worktree: target/"} {
+	for _, want := range []string{"Check · failed", "✓ go build ./... · exit 0", "✕ go vet ./... · exit 1", "undefined: content", "Denied · file-write /etc/x", "timed out (exit 137)", "✕ the check changed the worktree: target/"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("check lines lack %q:\n%s", want, text)
 		}

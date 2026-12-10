@@ -82,14 +82,14 @@ func (s *Service) recordRequestRevision(run *workerRun, request *requestRun, che
 		// kept its review from starting: then its finished revision, taken
 		// before the check (after it, when the check changed the worktree),
 		// is the state the failure was reported for.
-		checkFailed := previous != nil && previous.request.Review == nil && previous.request.Check.blocksReview()
+		checkBlocked := previous != nil && previous.request.Review == nil && previous.request.Check.blocksReview()
 		verified := previous != nil && previous.request.Review.MatchRevision(revision) == "verified"
-		if checkFailed {
+		if checkBlocked {
 			verified = revision.match(previous.request.FinishedRevision) == "verified"
 		}
 		if !verified {
 			reason := "stale or unverified review"
-			if checkFailed {
+			if checkBlocked {
 				reason = correctionCheckWorktree
 			}
 			s.stopCorrectionLocked(root, reason)

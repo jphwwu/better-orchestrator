@@ -154,14 +154,18 @@ func (r Request) reviewOutcome() string {
 	}
 
 	if loop := r.Correction; loop != nil {
+		end := r.loopEnd()
+		reviewed := slices.ContainsFunc(loop.Rounds, func(round CorrectionRound) bool { return round.ReviewerRequestID != "" })
 		switch {
 		case loop.StopReason == "":
 			return ""
-		case loop.StopReason == "incomplete review" && r.loopReview().incompleteWithFindings():
-			return r.loopReview().incompleteWithFindingsOutcome()
+		case loop.StopReason == "incomplete review" && end.Review.incompleteWithFindings():
+			return end.Review.incompleteWithFindingsOutcome()
 		case isCheckStopReason(loop.StopReason):
-			reviewed := slices.ContainsFunc(loop.Rounds, func(round CorrectionRound) bool { return round.ReviewerRequestID != "" })
 			return checkStopOutcome(loop.StopReason, reviewed)
+		case end.Check.blocksReview():
+			// Any other stop that follows a failed check says so too.
+			return checkStopOutcome(loop.StopReason+"; "+end.Check.stoppedNote(), reviewed)
 		case loop.StopReason != reviewClean && loop.StopReason != correctionNoConfirmedFindings:
 			return "stopped: " + loop.StopReason
 		case loop.Round == 0:
@@ -194,14 +198,17 @@ func (r Request) reviewOutcome() string {
 	}
 }
 
-// loopReview is the review that ended the loop: the root's own panel after
-// the first round, the panel of the round's correction request after a later
-// one.
-func (r Request) loopReview() *Review {
+// loopEnd is the check and the review that ended the loop: the root's own
+// after the first round, those of the round's correction request after a
+// later one.
+func (r Request) loopEnd() LoopEnd {
 	if r.Correction != nil && r.Correction.Round > 0 {
-		return r.LoopReview
+		if r.LoopEnd == nil {
+			return LoopEnd{}
+		}
+		return *r.LoopEnd
 	}
-	return r.Review
+	return LoopEnd{Check: r.Check, Review: r.Review}
 }
 
 // checkStopOutcome is the outcome of a request whose check did not pass, so

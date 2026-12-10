@@ -108,14 +108,28 @@ func (s *Service) resultLocked(r Request) Request {
 		}
 	}
 	result.Correction = s.correctionResultLocked(r)
-	result.LoopReview = s.loopReviewLocked(r)
+	result.LoopEnd = s.loopEndLocked(r)
 	return result
 }
 
-// loopReviewLocked is the panel of the round that ended the loop of the root
-// request r, when that round is not the first. Its panel sits on the request
-// that carried the round, not on the root.
-func (s *Service) loopReviewLocked(r Request) *Review {
+// LoopEnd is the check and the review panel of the round that ended a
+// correction loop. For a round after the first they sit on the correction
+// request that carried the round, not on the root request.
+type LoopEnd struct {
+	Check  *CheckRun `json:"check,omitempty"`
+	Review *Review   `json:"review,omitempty"`
+}
+
+func (e *LoopEnd) snapshot() *LoopEnd {
+	if e == nil {
+		return nil
+	}
+	return &LoopEnd{Check: e.Check.snapshot(), Review: e.Review.snapshot()}
+}
+
+// loopEndLocked is the end of the stopped loop of the root request r, when
+// the loop ran past its first round.
+func (s *Service) loopEndLocked(r Request) *LoopEnd {
 	loop := r.Correction
 	if loop == nil || loop.StopReason == "" || loop.Round == 0 || loop.Round >= len(loop.Rounds) {
 		return nil
@@ -124,7 +138,7 @@ func (s *Service) loopReviewLocked(r Request) *Review {
 	if writer == nil {
 		return nil
 	}
-	return writer.request.Review.snapshot()
+	return (&LoopEnd{Check: writer.request.Check, Review: writer.request.Review}).snapshot()
 }
 
 func (s *Service) correctionResultLocked(r Request) *CorrectionLoop {

@@ -21,15 +21,13 @@ func checkLines(check *core.CheckRun) []string {
 	}
 	for _, command := range check.Commands {
 		duration := (time.Duration(command.DurationMS) * time.Millisecond).Round(100 * time.Millisecond)
-		glyph, result := "✓", fmt.Sprintf("exit %d", command.ExitCode)
-		if command.TimedOut {
-			glyph, result = "✕", fmt.Sprintf("timed out (exit %d)", command.ExitCode)
-		} else if command.ExitCode != 0 {
+		glyph := "✓"
+		if command.Failed() {
 			glyph = "✕"
 		}
 
-		lines = append(lines, fmt.Sprintf("%s %s · %s · %s", glyph, oneLine(command.Command), result, duration))
-		if glyph == "✕" {
+		lines = append(lines, fmt.Sprintf("%s %s · %s · %s", glyph, oneLine(command.Command), command.Outcome(), duration))
+		if command.Failed() {
 			lines = append(lines, strings.Split(command.Output, "\n")...)
 			for _, denial := range command.Denials {
 				lines = append(lines, "Denied · "+denial)
@@ -38,7 +36,7 @@ func checkLines(check *core.CheckRun) []string {
 	}
 
 	if len(check.ChangedPaths) > 0 {
-		lines = append(lines, "✕ The check changed the worktree: "+strings.Join(check.ChangedPaths, ", "))
+		lines = append(lines, "✕ "+check.ChangedSummary())
 	}
 
 	return lines

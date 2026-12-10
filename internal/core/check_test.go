@@ -3,8 +3,11 @@ package core
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -506,18 +509,26 @@ func TestInterruptedServiceRecordsARunningCheckAsInterrupted(t *testing.T) {
 	}
 }
 
-// The host sandbox itself, not a script: a check that writes outside its
-// worktree is refused and fails with the denial.
-func TestCheckRunsInTheHostSandbox(t *testing.T) {
-	outside := filepath.Join(sandboxtest.HostTempDir(t), "outside")
+// startWithHostSandboxCheck starts a writer whose check runs in the real host
+// sandbox, in an empty repository.
+func startWithHostSandboxCheck(t *testing.T, checks ...string) *checkFixture {
+	t.Helper()
 	repository := sandboxtest.HostTempDir(t)
 	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Initial checkout", "--allow-empty"}} {
 		if _, err := gitOutput(t.Context(), repository, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	f := startWithCheckIn(t, sandboxtest.HostTempDir(t), repository, []string{"echo built > built.txt", "echo escaped > " + outside}, reviewerWith(0), nil)
+	f := startWithCheckIn(t, sandboxtest.HostTempDir(t), repository, checks, reviewerWith(0), nil)
 	f.Service.checkRunner = nil
+	return f
+}
+
+// The host sandbox itself, not a script: a check that writes outside its
+// worktree is refused and fails with the denial.
+func TestCheckRunsInTheHostSandbox(t *testing.T) {
+	outside := filepath.Join(sandboxtest.HostTempDir(t), "outside")
+	f := startWithHostSandboxCheck(t, "echo built > built.txt", "echo escaped > "+outside)
 	f.writer.reply <- "Done."
 	status := f.wait(f.receipt.RequestID)
 
@@ -530,7 +541,50 @@ func TestCheckRunsInTheHostSandbox(t *testing.T) {
 	if _, err := os.Stat(outside); err == nil {
 		t.Fatal("the check wrote outside its worktree")
 	}
+	denials := status.Check.Commands[1].Denials
+	if !slices.ContainsFunc(denials, func(denial string) bool {
+		return strings.Contains(denial, "file-write") && strings.Contains(denial, "outside")
+	}) {
+		t.Fatalf("the refused write is not recorded as a denial: %q (output %q)", denials, status.Check.Commands[1].Output)
+	}
 	if data, err := os.ReadFile(filepath.Join(f.checkout, "built.txt")); err != nil || string(data) != "built\n" {
 		t.Fatalf("the check could not write the worktree: %q, %v", data, err)
+	}
+}
+
+// The host sandbox gives a check no network: a connection, even to a local
+// listener, is refused and recorded as a denial.
+func TestCheckCannotConnectToTheNetwork(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan struct{}, 1)
+	go func() {
+		if conn, err := listener.Accept(); err == nil {
+			conn.Close()
+			accepted <- struct{}{}
+		}
+	}()
+	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+
+	f := startWithHostSandboxCheck(t, "nc -z -w 2 127.0.0.1 "+port)
+	f.writer.reply <- "Done."
+	status := f.wait(f.receipt.RequestID)
+
+	if status.Check == nil || status.Check.Status != checkFailed || len(status.Check.Commands) != 1 || status.Check.Commands[0].ExitCode == 0 {
+		t.Fatalf("check = %+v", status.Check)
+	}
+	denials := status.Check.Commands[0].Denials
+	if !slices.ContainsFunc(denials, func(denial string) bool {
+		return strings.Contains(denial, "network-outbound") && strings.Contains(denial, ":"+port)
+	}) {
+		t.Fatalf("the refused connection is not recorded as a denial: %q (output %q)", denials, status.Check.Commands[0].Output)
+	}
+	select {
+	case <-accepted:
+		t.Error("the listener accepted a connection from the check")
+	default:
 	}
 }
