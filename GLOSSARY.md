@@ -122,6 +122,18 @@ The handover of a finished request — completed, failed, a startup failure, can
 
 How a message to a worker is sent: `queue` (the default) waits behind the worker's running request; `interrupt` stops the running request and starts the message at once, ahead of the queued ones. The stopped request ends canceled with the cancel action `interrupt`, makes no WIP commit and keeps the worker and its runtime session; it gets no check and no review. `now` (**Send now**) puts the message into the running turn, which goes on; it records no request and becomes a step of the running one. Not to be confused with **Delivery**, the handover of a finished request.
 
+**Interrupt and send**
+
+Sending a message with delivery mode `interrupt` (Alt+I in the TUI, `submit --interrupt`): the worker's running request stops and the message starts at once in the same worker and runtime session. A runtime that ends its session when a turn is stopped (OpenCode) refuses it, and the TUI shows it disabled. The request it stopped ends canceled, without a WIP commit, check or review.
+
+**Send now**
+
+Sending a message with delivery mode `now` (Alt+N in the TUI, `submit --now`): the message goes into the turn the worker is running, which goes on. A runtime that cannot take a message mid-turn refuses it. The service records the message only once the runtime confirmed it; without that confirmation the outcome is unknown and nothing is recorded.
+
+**Message sent now**
+
+A message that went into a request's running turn by **Send now**. It is a step of that request (kind “message sent now”, listed under `sent_now`), not a request of its own, and the request's review checks the work against it as a later instruction. **Carried messages** are the messages sent now into a request that an **Interrupt and send** stopped: the interrupting request gets them after its task, marked as older than it, so its own text overrides them. A retry or restart of a request repeats its messages sent now as later instructions and keeps carried messages before its task.
+
 **Cancel source**
 
 Who stopped a canceled request: the user in the TUI, a coordinating agent (with its conversation's label), or the service on its own (an intervening request, a review timeout, a writer canceled or failed before its reviewers started). A request stopped by a message with delivery mode interrupt records the sender of that message as its source, with the action `interrupt`. The service derives it from the connection the cancel arrived on, never from a field the client sends, and records it when it accepts the cancel. A request recorded before the source was kept shows it as unknown. A close that stops work records the closer as the source.
