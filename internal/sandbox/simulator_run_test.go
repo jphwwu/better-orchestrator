@@ -83,3 +83,35 @@ func TestRunSimulatorTestGivesCoreFoundationAPrivateHome(t *testing.T) {
 func TestSimulatorTestRulesKeepOtherProcessesArgumentsClosed(t *testing.T) {
 	sandboxtest.AssertArgumentsClosed(t, "(version 1)(allow default)"+EscapeRules()+simulatorTestRules(hostPaths{home: "/Users/nobody"}))
 }
+
+// The simulator rules allow reading CoreSimulator's home; an env file
+// there stays unreadable, because its deny comes after them.
+func TestRunSimulatorTestCannotReadAnEnvFileUnderCoreSimulator(t *testing.T) {
+	home := sandboxtest.HostTempDir(t)
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, "Library", "Developer", "CoreSimulator")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "db.env"), []byte("DB_PASSWORD=secret-db-password\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	envFile, err := ResolveEnvFile(filepath.Join(dir, "db.env"), EnvFileRules{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := hostCommand(t, "/bin/cat "+envFile)
+	command.EnvFile = envFile
+
+	run, err := RunSimulatorTest(context.Background(), command)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(run.Stdout, "DB_PASSWORD") || run.ExitCode == 0 {
+		t.Fatalf("the command read the env file: exit %d, stdout %q", run.ExitCode, run.Stdout)
+	}
+	if !hasDenial(run, "file-read-data", envFile) {
+		t.Errorf("denials %v lack the env file", run.Denials)
+	}
+}

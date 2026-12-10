@@ -122,7 +122,7 @@ func simulatorTestProfile(paths hostPaths, tag string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return profile + tagDenials(simulatorTestRules(paths), tag), nil
+	return profile + tagDenials(simulatorTestRules(paths)+envFileDenial(paths), tag), nil
 }
 
 // RunSimulatorTest runs a simulator test the service checked

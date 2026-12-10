@@ -32,7 +32,7 @@ Measured on December 10 and 11, 2026 on the owner's Mac (macOS 27.0.1, Xcode 27,
 ## Consequences
 
 - **The limit.** Processes that CoreSimulator starts in a simulator, the app and the test runner among them, run outside Seatbelt and can write anywhere the user can and reach the network. Worker code that a listed test runs can therefore leave the sandbox through the simulator, as with a granted or allowed test command for Claude Code and OpenCode (decision of December 1, 2026). The process information and the Instruments security service widen the profile only for processes the simulator already exposes this way. The list is the owner's decision per repository.
-- **Signals.** A listed test can send signals to the user's processes outside the sandbox, as xcodebuild needs for the test runner. It cannot read their arguments or environment.
+- **Signals.** A listed test can send signals to the user's processes outside the sandbox, as xcodebuild needs for the test runner. That includes the Better Orchestrator service and other workers' processes: a listed test can end them. It cannot read their arguments or environment.
 - **No escalation.** An escalation request for a simulator command is declined and the worker is steered to the tool, like the Git broker.
 - Copilot gets no simulator. OpenCode and Claude Code keep their paths (Allow once, command grants, trusted commands).
 

@@ -100,7 +100,7 @@ type Session struct {
 	SimulatorTests *worker.SimulatorTests
 	HeavySlot      worker.HeavySlot
 	// host holds what a simulator test's host sandbox reads besides the
-	// worktree, and the worker's env file and ports; runSimulatorTest runs
+	// worktree (simulatorHostDirs); runSimulatorTest runs
 	// the test, sandbox.RunSimulatorTest unless a test replaces it.
 	host             sandbox.HostDirs
 	runSimulatorTest func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error)
@@ -148,8 +148,7 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 	session.checkout, session.branch, session.git, session.private = checkout, git.Branch, git, private
 	session.askApprovals = policy == WorkspaceWrite && descriptor.AskApprovals
 	session.offersSimulatorTests = policy == WorkspaceWrite && descriptor.SimulatorTests
-	session.host = sandbox.HostDirs{CommonGitDir: descriptor.CommonGitDir, ReadPaths: descriptor.ReadDirectories,
-		StateDirectories: descriptor.StateDirectories, EnvFile: descriptor.EnvFile, LocalhostPorts: descriptor.LocalhostPorts}
+	session.host = simulatorHostDirs(descriptor)
 	session.environment, session.processes = environment, processes
 	err = session.initialize(startup)
 	if err == nil && replacement.Model != "" {

@@ -439,11 +439,8 @@ func hostProfile(paths hostPaths, tag string) (string, error) {
 (deny file-test-existence (regex #"` + usersTemporaryDirectory + `/"))
 ` + git + `(deny file-write* (regex #"^` + regexPath(paths.worktree) + `/[.][gG][iI][tT](/|$)"))
 ` + EscapeRules() + jvmAttachRules(paths.temp)
-	if paths.envFile != "" {
-		// After every rule that allows reading, also a read path that holds it.
-		profile += `(deny file-read-data file-read-xattr (literal ` + quote(paths.envFile) + `))
-`
-	}
+	// After every rule that allows reading, also a read path that holds it.
+	profile += envFileDenial(paths)
 
 	// The quiet rules come last, so they decide. xcrun falls back to
 	// /private/tmp for its lookup cache (xcrun_db, xcrun_db-<suffix> in older
@@ -529,4 +526,15 @@ func tagDenials(profile, tag string) string {
 	}
 	tagged.WriteString(profile[start:])
 	return tagged.String()
+}
+
+// envFileDenial keeps the run's env file unreadable. A profile appends it
+// after every rule that allows reading; a profile that widens the host
+// profile appends it again after its own rules.
+func envFileDenial(paths hostPaths) string {
+	if paths.envFile == "" {
+		return ""
+	}
+	return `(deny file-read-data file-read-xattr (literal ` + strconv.Quote(paths.envFile) + `))
+`
 }

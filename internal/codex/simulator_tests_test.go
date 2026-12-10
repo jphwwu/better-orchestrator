@@ -159,6 +159,24 @@ func TestSimulatorTestToolRunsAListedTestInTheSimulatorSandboxWithASlot(t *testi
 	}
 }
 
+// A writer's test database belongs to the service's check: a simulator run
+// gets neither the env file nor the localhost ports, like the worker's own
+// commands (ticket 03), and keeps the network closed (ticket 02).
+func TestSimulatorTestToolRunsWithoutTheTestDatabase(t *testing.T) {
+	var ran sandbox.HostCommand
+	session := simulatorSession(t, "xcodebuild test *", func(_ context.Context, command sandbox.HostCommand) (sandbox.CommandRun, error) {
+		ran = command
+		return sandbox.CommandRun{}, nil
+	})
+	session.host = simulatorHostDirs(worker.Descriptor{Role: worker.Writing, EnvFile: "/db/test.env", LocalhostPorts: []int{5432}})
+
+	answer(t, simulatorTestCall(t, session, listedTest))
+
+	if ran.Command != listedTest || ran.EnvFile != "" || len(ran.LocalhostPorts) != 0 {
+		t.Errorf("ran %q with env file %q and ports %v", ran.Command, ran.EnvFile, ran.LocalhostPorts)
+	}
+}
+
 func TestSimulatorTestToolRefusesWhatTheListDoesNotCoverNamingTheList(t *testing.T) {
 	session := simulatorSession(t, "xcodebuild test-without-building *", func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error) {
 		t.Error("a refused command ran")
