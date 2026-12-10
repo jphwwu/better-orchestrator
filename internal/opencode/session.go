@@ -866,11 +866,7 @@ func (s *Session) terminate() error {
 		}
 
 		// The unreaped leader reserves the process group ID until Wait.
-		if err := s.process.Cancel(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			if s.stopErr == nil {
-				s.stopErr = fmt.Errorf("could not end the process group of OpenCode ACP (pid %d): %w", s.process.Process.Pid, err)
-				log.Printf("OpenCode session %s: %v", s.sessionID, s.stopErr)
-			}
+		if !s.endProcessGroup() {
 			_ = s.process.Process.Kill()
 		}
 

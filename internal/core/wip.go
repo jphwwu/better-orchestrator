@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
-	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // wipOutcome is what saveWIP did: the commit that holds the partial changes,
@@ -115,7 +114,7 @@ func (s *Service) saveCanceledWIP(run *workerRun, request *requestRun) {
 // runtime has ended its processes, as for a cancel; when that could not be
 // confirmed, blockWIP says so and nothing is committed.
 func (s *Service) saveFailedWIP(run *workerRun, request *requestRun, runError error) {
-	if runError == nil || errors.Is(runError, worker.ErrInterrupted) {
+	if !requestFailed(runError) {
 		return
 	}
 

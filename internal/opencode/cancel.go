@@ -83,10 +83,7 @@ func (s *Session) endCanceledTurn(turn *turnUpdates) {
 // which also reports an end it could not confirm.
 func (s *Session) endProcess() {
 	_ = s.input.Close()
-	if err := s.process.Cancel(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		s.stopErr = fmt.Errorf("could not end the process group of OpenCode ACP (pid %d): %w", s.process.Process.Pid, err)
-		log.Printf("OpenCode session %s: %v", s.sessionID, s.stopErr)
-	}
+	s.endProcessGroup()
 
 	grace := time.NewTimer(time.Second)
 	defer grace.Stop()
@@ -94,6 +91,21 @@ func (s *Session) endProcess() {
 	case <-s.stopped:
 	case <-grace.C:
 	}
+}
+
+// endProcessGroup ends OpenCode's process group and reports whether it
+// ended or had ended already. When it could not, the first such failure
+// becomes what terminate returns, and the service log names it.
+func (s *Session) endProcessGroup() bool {
+	err := s.process.Cancel()
+	if err == nil || errors.Is(err, os.ErrProcessDone) {
+		return true
+	}
+	if s.stopErr == nil {
+		s.stopErr = fmt.Errorf("could not end the process group of OpenCode ACP (pid %d): %w", s.process.Process.Pid, err)
+		log.Printf("OpenCode session %s: %v", s.sessionID, s.stopErr)
+	}
+	return false
 }
 
 // StopEndedSession returns what showed that OpenCode itself ended the

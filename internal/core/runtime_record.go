@@ -1,7 +1,6 @@
 package core
 
 import (
-	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -40,8 +39,7 @@ func (s *Service) keepRuntimeRecord(run *workerRun, request *requestRun, session
 	if !ok || s.context.Err() != nil || s.historyCheck {
 		return
 	}
-	failure := runErr != nil && !errors.Is(runErr, worker.ErrInterrupted)
-	if !request.isCanceled() && !failure {
+	if !request.isCanceled() && !requestFailed(runErr) {
 		return
 	}
 

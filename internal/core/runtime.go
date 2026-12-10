@@ -75,6 +75,12 @@ func (s *Service) backendFor(runtime Runtime) (worker.Backend, error) {
 	return s.backends.Lookup(worker.Runtime(runtime.orDefault()))
 }
 
+// requestFailed reports whether a runtime's run of a request failed. A run
+// the service's shutdown interrupted did not: recovery continues it.
+func requestFailed(runErr error) bool {
+	return runErr != nil && !errors.Is(runErr, worker.ErrInterrupted)
+}
+
 // workerDescriptor describes a worker to its backend, with the directories
 // outside its checkout it may read. It checks the read paths on disk, so
 // call it without holding s.mu.

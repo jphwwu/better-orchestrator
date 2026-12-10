@@ -161,8 +161,8 @@ func (s *Service) alsoStalledLocked(main *requestRun, requests []*requestRun, se
 			continue
 		}
 		listed[request] = true
-		run, err := s.workerLocked(request.request.WorkerID)
-		if err != nil || !(private || run.worker.OwnerID == "" || run.worker.OwnerID == owner) {
+		run, visible := s.waitedWorkerLocked(request, owner, private)
+		if !visible {
 			continue
 		}
 
@@ -173,6 +173,17 @@ func (s *Service) alsoStalledLocked(main *requestRun, requests []*requestRun, se
 	}
 
 	return stalled
+}
+
+// waitedWorkerLocked returns the worker of a request a wait watches, and
+// whether the waiting conversation may see its stalls and questions: in a
+// private session, or when the worker is unowned or its own.
+func (s *Service) waitedWorkerLocked(request *requestRun, owner string, private bool) (*workerRun, bool) {
+	run, err := s.workerLocked(request.request.WorkerID)
+	if err != nil || !(private || run.worker.OwnerID == "" || run.worker.OwnerID == owner) {
+		return nil, false
+	}
+	return run, true
 }
 
 // WaitRequests waits for the first of the requests to finish, to ask the
@@ -218,8 +229,8 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 
 		var wake time.Duration
 		for _, request := range requests {
-			run, err := s.workerLocked(request.request.WorkerID)
-			if err != nil || !(private || run.worker.OwnerID == "" || run.worker.OwnerID == owner) {
+			run, visible := s.waitedWorkerLocked(request, owner, private)
+			if !visible {
 				continue
 			}
 			if !options.IgnoreQuestions {
