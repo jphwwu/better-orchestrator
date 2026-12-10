@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 )
 
@@ -74,6 +75,7 @@ func (s *Service) stallLimitLocked(run *workerRun) time.Duration {
 func (s *Service) markStalledLocked(run *workerRun, request *requestRun) {
 	request.stalled = true
 	request.stalledAt = time.Now()
+	log.Printf("request %s (worker %s) stalled: its runtime sent nothing for %s", request.request.RequestID, run.worker.ID, s.stallLimitLocked(run))
 	s.announceAttentionLocked(run.worker, AttentionStalled)
 	s.notifyDeliveryLocked()
 }

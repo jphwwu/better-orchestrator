@@ -141,6 +141,11 @@ type Request struct {
 	// service accepts the cancel.
 	CanceledBy *CancelSource `json:"canceled_by,omitempty"`
 
+	// RuntimeRecord points at the runtime's own record of the conversation,
+	// kept when the request was canceled, restarted or failed
+	// (runtime_record.go).
+	RuntimeRecord *worker.RuntimeRecord `json:"runtime_record,omitempty"`
+
 	// WIPCommit is the commit that saved a canceled writer's partial changes.
 	// WIPMessage says why the changes were not committed, when they were not.
 	// Both are empty for a request that was not canceled, whose writer was
@@ -539,6 +544,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	}
 	s.removeStaleDiffSnapshots()
 	s.retryLeftoverCleanup()
+	s.pruneRuntimeRecordsAtStart()
 
 	return s, nil
 }

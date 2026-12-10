@@ -30,6 +30,8 @@ type launcher struct {
 	settings  string
 	env       []string
 	role      worker.Role
+	// projects is Claude Code's session storage, where its transcripts are.
+	projects string
 	// scope decides which Bash commands of a writing worker run without an
 	// approval; nil for read-only workers.
 	scope *sandbox.Scope
@@ -116,7 +118,7 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 
 	launch := launcher{
 		binary: binary, checkout: checkout, directory: directory, profile: readOnlySandbox(checkout, directory, config, projects) + secrets,
-		settings: settings, env: env, role: descriptor.Role, dependencyCaches: caches,
+		settings: settings, env: env, role: descriptor.Role, dependencyCaches: caches, projects: projects,
 	}
 	if descriptor.Role != worker.Writing && len(caches) != 0 {
 		launch.readOnlyScope = &sandbox.Scope{

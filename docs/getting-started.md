@@ -97,3 +97,5 @@ Select the worker, press F1, and confirm with Enter. Press Ctrl+Y to find its sa
 Read the conversation and ask the coordinator for request status. On the shared service, `better-orchestrator list` shows worker records. `better-orchestrator ps` shows a table of workers from the shared service and running private sessions.
 
 The shared service log defaults to `~/.better-orchestrator/service.log`. History survives a service restart. An interrupted request may need to be retried. [Shared service reference](reference.md#use-the-cli-and-the-shared-service)
+
+To analyse a request that stalled, was canceled or failed, run `better-orchestrator diagnose REQUEST_ID`. It prints the request's timeline, the lines the service logged for it and where the runtime's own record is: for OpenCode a sanitized session export under `~/.better-orchestrator/runtime-records` (kept 7 days, 1 GB in all), for Claude Code its transcript. A private session writes its log to `sessions/ID/service.log` in the state directory, and the MCP tool `diagnose_request` works there; the command works against the shared service. [Details for coordinating agents](coordinating-agent.md#stalled-requests)

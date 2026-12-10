@@ -179,6 +179,7 @@ func (s *Service) cancelActiveLocked(run *workerRun, source CancelSource) error 
 		return nil
 	}
 	request.stalledAtCancel = request.stalled
+	log.Printf("request %s (worker %s) canceled by %s, stalled: %t", request.request.RequestID, run.worker.ID, source.Source, request.stalled)
 	request.cancel()
 	request.request.Status = canceling
 	for id, approval := range s.pendingApprovals {

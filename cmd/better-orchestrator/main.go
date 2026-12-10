@@ -118,6 +118,8 @@ func run(ctx context.Context, args []string) error {
 		return runStatus(ctx, args)
 	case "changes":
 		return runChanges(ctx, args)
+	case "diagnose":
+		return runDiagnose(ctx, args)
 	case "hook":
 		if len(args) != 1 || args[0] != "claude" {
 			return commandUsageError(command)

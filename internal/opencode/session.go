@@ -113,6 +113,12 @@ type Session struct {
 	// effort is the reasoning effort OpenCode confirmed over ACP when the
 	// session opened; empty when the model offers no effort variants.
 	effort string
+
+	// logLabel names the worker and request of the service log lines this
+	// session writes. resumeSentAt is when the adapter sent a resume after
+	// an interrupted turn, until the first event after it was logged.
+	logLabel     string
+	resumeSentAt time.Time
 }
 
 // OpenOptions are the inputs of one open beyond the worker policy and the
@@ -632,6 +638,7 @@ func (s *Session) Run(
 		}
 
 		params["prompt"] = []object{{"type": "text", "text": toolReportPrompt(reports)}}
+		s.logResumeSent(len(reports))
 		turn.id = strconv.Itoa(s.nextID + 1)
 		result.StopReason = ""
 	}
@@ -963,6 +970,7 @@ func (s *Session) await(ctx context.Context, method, option string, id []byte, r
 			if s.ObserveEvent != nil {
 				s.ObserveEvent()
 			}
+			s.logFirstEventAfterResume(event)
 			if event.Method == "" && bytes.Equal(event.ID, id) {
 				if bytes.Equal(id, s.openPrompt) {
 					s.openPrompt = nil

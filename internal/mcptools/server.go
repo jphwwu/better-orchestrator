@@ -52,6 +52,7 @@ type Coordinator interface {
 	List(ctx context.Context, all bool) (core.WorkerList, error)
 	Status(context.Context, string, bool) (core.CoordinatorRequest, error)
 	InspectRequestChanges(context.Context, string, bool) (core.RequestChanges, error)
+	Diagnose(context.Context, string) (core.Diagnosis, error)
 	StartIndependentReview(context.Context, core.ReviewRequestInput) (core.Receipt, error)
 	Wait(context.Context, string, bool) (core.CoordinatorRequest, error)
 	WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration) (core.CoordinatorRequest, error)
@@ -160,6 +161,13 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 		}) (*mcp.CallToolResult, core.RequestChanges, error) {
 			result, err := coordinator.InspectRequestChanges(ctx, input.RequestID, input.Patch)
 			return nil, result, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "diagnose_request", Description: "Analyse one request afterwards, for example a stall: its timeline from the service's records (steps with kind, title, status and time, never their output; events, outcomes, cancel, restart, stall), the lines the service logged for it, the path of the runtime's own session record (an OpenCode session export kept when the request was canceled, restarted or failed; a Claude Code transcript; for Codex it says there is none) and the runtime's log directory. The service never sees a provider's HTTP status; an OpenCode export holds it. Read-only; works in the shared service and in a private session. An unknown request ID is an error."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
+			RequestID string `json:"request_id" jsonschema:"ID of the request to analyse"`
+		}) (*mcp.CallToolResult, core.Diagnosis, error) {
+			diagnosis, err := coordinator.Diagnose(ctx, input.RequestID)
+			return nil, diagnosis, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "review_request", Description: "Start a new independent read-only review of an idle writer's current worktree for a finished request. Supply review settings or a profile with saved review settings. If the snapshot exceeds 8 MiB, record an incomplete review and return the writer's receipt."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input core.ReviewRequestInput) (*mcp.CallToolResult, core.Receipt, error) {
@@ -308,6 +316,10 @@ func (p InProcess) Cancel(_ context.Context, workerID string, options core.Cance
 
 func (p InProcess) InspectRequestChanges(ctx context.Context, requestID string, patch bool) (core.RequestChanges, error) {
 	return p.Service.InspectRequestChanges(ctx, requestID, patch)
+}
+
+func (p InProcess) Diagnose(_ context.Context, requestID string) (core.Diagnosis, error) {
+	return p.Service.Diagnose(requestID)
 }
 
 func (p InProcess) StartIndependentReview(ctx context.Context, input core.ReviewRequestInput) (core.Receipt, error) {

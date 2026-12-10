@@ -122,6 +122,10 @@ The handover of a finished request — completed, failed, a startup failure, can
 
 How a message to a worker is sent: `queue` (the default) waits behind the worker's running request; `interrupt` stops the running request and starts the message at once, ahead of the queued ones. The stopped request ends canceled with the cancel action `interrupt`, makes no WIP commit and keeps the worker and its runtime session; it gets no check and no review. `now` (**Send now**) puts the message into the running turn, which goes on; it records no request and becomes a step of the running one. Not to be confused with **Delivery**, the handover of a finished request.
 
+**Runtime record**
+
+The runtime's own account of a request's conversation, which the service keeps when the request is canceled, restarted or fails, so a stall can be analysed afterwards with `diagnose`: for OpenCode a sanitized session export in `runtime-records` of the root state directory (removed after 7 days, or oldest first above 1 GB in all; closing a worker removes none), for Claude Code the path of its transcript. Codex has none. Not to be confused with a request's record, the service's own file for it.
+
 **Interrupt and send**
 
 Sending a message with delivery mode `interrupt` (Ctrl+B in the TUI, `submit --interrupt`): the worker's running request stops and the message starts at once in the same worker and runtime session. A worker whose runtime ended its session at an earlier cancel refuses it, and the TUI shows it disabled; OpenCode keeps its session on a stop, like Codex and Claude Code. The request it stopped ends canceled, without a WIP commit, check or review.

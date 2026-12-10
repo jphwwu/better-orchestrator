@@ -226,7 +226,11 @@ type OpenInfo struct {
 
 // Request carries one turn's execution inputs.
 type Request struct {
-	Task string
+	// WorkerID and RequestID name the request in the service log lines a
+	// backend writes.
+	WorkerID  string
+	RequestID string
+	Task      string
 	// Service bounds the session lifetime; Cancel ends with this request.
 	Service context.Context
 	Cancel  context.Context
