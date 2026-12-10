@@ -454,6 +454,8 @@ func scopedWorkerEnvironment(process *exec.Cmd, config, database string, scope w
 		"OPENCODE_CONFIG_DIR="+filepath.Join(process.Dir, "config"),
 		"OPENCODE_CONFIG_CONTENT="+config,
 		"OPENCODE_DB="+database,
+		// The writer keeps none of the user's other flags, as before.
+		"OPENCODE_FLAGS="+withoutEnvSecretsFlag(""),
 	)
 }
 
