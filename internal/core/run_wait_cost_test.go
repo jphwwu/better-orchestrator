@@ -34,7 +34,7 @@ func TestACompactEntryCarriesTheCostSummaryOfItsRequest(t *testing.T) {
 	for _, entry := range bundle.Entries {
 		costs[entry.RequestID] = entry.Cost
 	}
-	if want := "measured: 1,200 in, 80 out · $0.4213 API-price equivalent (subscription)"; costs["request_writer"] != want {
+	if want := "tokens (measured): 1,200 in, 80 out · $0.4213 API-price equivalent (subscription)"; costs["request_writer"] != want {
 		t.Fatalf("writer entry cost = %q, want %q", costs["request_writer"], want)
 	}
 	if costs["request_silent"] != "not reported" {

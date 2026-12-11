@@ -548,7 +548,9 @@ under "reviews", or later as an entry with "update_of"), "woke_for"
 "quiescent", "more" (the rest comes with the next wait, without debounce)
 and, when the run is still working, "busy" naming each worker and why. Pass
 the ID with --ack as with wait --any. A return without entries has no bundle
-line and needs no ack. With --until-quiescent a timeout returns what finished
+line and needs no ack. Without --until-quiescent a quiescent run is no event:
+the wait blocks until one comes or --timeout ends. With --until-quiescent a
+timeout returns what finished
 so far with "woke_for": "timeout"; a confirmed stall or an unanswered
 question keeps the run busy until it ends.
 The default JSON includes summaries of steps and prior review rounds and the

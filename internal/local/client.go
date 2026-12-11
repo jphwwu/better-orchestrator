@@ -405,7 +405,17 @@ func call[Response any](ctx context.Context, c *Client, method, path string, bod
 
 	result, err := send()
 	var lost *transportError
-	if err == nil || !c.restartable || ctx.Err() != nil || !errors.As(err, &lost) {
+	if err == nil || ctx.Err() != nil || !errors.As(err, &lost) {
+		return result, err
+	}
+	if !lost.unreachable && !lost.notSent && confirmingWaitAny(path) {
+		// The service records a bundle before it returns it and remembers a
+		// confirmed ID, so the next wait with the same ack is safe, whether
+		// or not this client starts the service again.
+		return result, errors.New("service restarted; waiting again is safe: run wait --any again with the same --ack, " +
+			"and a bundle the service had issued comes back with the same ID, marked repeat")
+	}
+	if !c.restartable {
 		return result, err
 	}
 
@@ -430,6 +440,17 @@ func call[Response any](ctx context.Context, c *Client, method, path string, bod
 	}
 
 	return send()
+}
+
+// confirmingWaitAny reports whether path is a wait --any of a client that
+// confirms its bundles.
+func confirmingWaitAny(path string) bool {
+	route, query, found := strings.Cut(path, "?")
+	if route != "/deliveries/wait" || !found {
+		return false
+	}
+	values, err := url.ParseQuery(query)
+	return err == nil && values.Get("confirm") == "true"
 }
 
 type httpResponseError struct {

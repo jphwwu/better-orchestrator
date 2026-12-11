@@ -219,7 +219,9 @@ func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (de
 		switch {
 		case verdict.Wake != "":
 			woke = verdict.Wake
-		case wait.run && verdict.Quiet:
+		case wait.run && verdict.Quiet && (wait.untilQuiescent || !open):
+			// Without until_quiescent a quiescent run is no event: the wait
+			// blocks like wait --any, unless no open worker is left to end one.
 			woke = WokeForQuiescent
 		case wait.run && !deadline.IsZero() && !s.now().Before(deadline):
 			woke = WokeForTimeout

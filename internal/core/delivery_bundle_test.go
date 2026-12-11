@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -52,9 +54,7 @@ func (f *bundleFixture) restart() {
 	if err := service.restore(); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := service.restoreBundles(); err != nil {
-		f.t.Fatal(err)
-	}
+	service.restoreBundles()
 	f.Service = service
 }
 
@@ -221,6 +221,45 @@ func TestABundleSurvivesARestartBeforeItsAck(t *testing.T) {
 	requireBundle(t, f.wait(bundleOwner, first.ID), false, "request_3")
 }
 
+func TestACorruptConfirmedFileDoesNotStopTheServiceAndKeepsTheUnconfirmedBundles(t *testing.T) {
+	f := newBundleFixture(t, "request_1", "request_2")
+	first := f.wait(bundleOwner, "")
+	confirmed := filepath.Join(f.state, bundleDirectory, confirmedAcksFile)
+	if err := os.WriteFile(confirmed, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f.restart()
+	again := f.wait(bundleOwner, "")
+	if again.ID != first.ID || !again.Repeat {
+		t.Fatalf("after the restart bundle %q repeat %v, want %q again", again.ID, again.Repeat, first.ID)
+	}
+}
+
+func TestAnUnreadableOrForeignBundleFileIsSkippedAndDoesNotStopTheService(t *testing.T) {
+	f := newBundleFixture(t, "request_1")
+	first := f.wait(bundleOwner, "")
+	directory := filepath.Join(f.state, bundleDirectory)
+	// A file another mode than the service writes, and a directory where a
+	// bundle file should be.
+	if err := os.WriteFile(filepath.Join(directory, "bundle_loose.json"), []byte(`{"id":"bundle_loose","owner":"conversation-a"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(directory, "bundle_dir.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, confirmedAcksFile), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f.restart()
+	again := f.wait(bundleOwner, "")
+	requireBundle(t, again, true, "request_1")
+	if again.ID != first.ID {
+		t.Fatalf("after the restart bundle %q, want %q", again.ID, first.ID)
+	}
+}
+
 func TestARepeatedAckAfterARestartIsANoOp(t *testing.T) {
 	f := newBundleFixture(t, "request_1")
 	first := f.wait(bundleOwner, "")
@@ -276,6 +315,28 @@ func TestATakenOverWorkersUnconfirmedResultReachesTheNewOwner(t *testing.T) {
 	}
 }
 
+func TestAnAckOfThePreviousOwnerAfterATakeoverStillLeavesTheResultForTheNewOwner(t *testing.T) {
+	f := newBundleFixture(t, "request_1")
+	formerBundle := f.wait(bundleOwner, "")
+	f.mu.Lock()
+	f.workers[0].worker.OwnerID = otherOwner
+	f.mu.Unlock()
+
+	// The previous owner confirms its bundle before the new owner waits.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := f.WaitAnyBundle(ctx, bundleOwner, formerBundle.ID, 0); !errors.Is(err, ErrNoOwnedWorkers) {
+		t.Fatalf("former owner's ack = %v, want it applied and then no owned workers", err)
+	}
+
+	newOwners := f.wait(otherOwner, "")
+	requireBundle(t, newOwners, false, "request_1")
+	f.requireBlocks(otherOwner, newOwners.ID)
+	if !f.delivered("request_1") {
+		t.Fatal("the new owner's ack did not deliver the request")
+	}
+}
+
 func TestAWaitOfAClientThatDoesNotConfirmSkipsRequestsInAnUnconfirmedBundle(t *testing.T) {
 	f := newBundleFixture(t, "request_1")
 	f.wait(bundleOwner, "")
@@ -323,6 +384,35 @@ func TestAQuestionComesBackUntilItsAckAndNotAfter(t *testing.T) {
 	defer cancel()
 	if result, err := service.WaitAnyBundle(ctx, owner.OwnerID, bundle.ID, 0); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("wait --any after both acks = %+v, %v; want it to block", result, err)
+	}
+}
+
+func TestAnUnconfirmedSingleAckIsDroppedAfterTheRetention(t *testing.T) {
+	owner := WorkerOwner{OwnerID: bundleOwner}
+	service, run, request := questionService(t, owner)
+	clock := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	service.now = func() time.Time { return clock }
+	service.questionObserver(run, request).Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "Which branch?"}},
+		func(worker.QuestionAnswers) error { return nil }, nil)
+	options := WaitOptions{Confirm: true}
+	first, err := service.WaitRequests(t.Context(), []string{"request_one"}, owner.OwnerID, false, options)
+	if err != nil || first.AckID == "" {
+		t.Fatalf("single wait = %+v, %v; want an ack ID", first, err)
+	}
+
+	// The client never passes it back. A week later the next single wait
+	// drops it, so unconfirmed single acks do not pile up.
+	clock = clock.Add(confirmedAckRetention + time.Hour)
+	later, err := service.WaitRequests(t.Context(), []string{"request_one"}, owner.OwnerID, false, options)
+	if err != nil || later.AckID == "" || later.AckID == first.AckID {
+		t.Fatalf("single wait a week later = %+v, %v; want a new ack ID", later, err)
+	}
+	files, err := os.ReadDir(filepath.Join(service.stateDir, bundleDirectory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Name() != later.AckID+".json" {
+		t.Fatalf("bundle directory holds %v, want only %s", files, later.AckID)
 	}
 }
 

@@ -145,9 +145,11 @@ func (c CostRecord) summary() string {
 		return "not reported"
 	}
 
+	// The state describes the tokens only: a dollar figure is never measured,
+	// so it is its own part with its own label.
 	parts := []string{}
 	if c.Tokens != nil {
-		parts = append(parts, tokenSummary(*c.Tokens))
+		parts = append(parts, "tokens ("+string(c.State)+"): "+tokenSummary(*c.Tokens))
 	}
 	if c.APIPriceEquivalentUSD != nil {
 		text := dollars(*c.APIPriceEquivalentUSD) + " API-price equivalent"
@@ -160,7 +162,7 @@ func (c CostRecord) summary() string {
 		parts = append(parts, dollars(*c.RuntimeCostUSD)+" as OpenCode reports it, not measured")
 	}
 
-	return string(c.State) + ": " + strings.Join(parts, " · ")
+	return strings.Join(parts, " · ")
 }
 
 func billingLabel(billing string) string {

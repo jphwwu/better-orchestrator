@@ -47,7 +47,14 @@ type Session struct {
 	subscription bool
 	// costBase is total_cost_usd at the end of the latest request that got a
 	// result. Claude Code restores a resumed session's totals, so each
-	// result's total includes the requests before it.
+	// result's total includes the requests before it. Measured on December
+	// 11, 2026 with Claude Code 2.1.341 (--print, then --resume): the second
+	// result's usage was per process (output_tokens 4), but total_cost_usd
+	// (0.268438, then 0.3134111) and modelUsage were cumulative over the
+	// session. The base needs no persisting: it lives as long as the native
+	// session can be resumed. A Session opened again, after a service restart
+	// or a retired one, starts a new native session (newSessionID with
+	// --session-id and excerpts of the conversation), whose total starts at 0.
 	costBase float64
 	resume   bool
 	retired  bool

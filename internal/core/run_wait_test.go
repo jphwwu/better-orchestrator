@@ -398,7 +398,7 @@ func TestTwoWaitsOfOneOwnerOnARunNeverPutAResultInTwoBundles(t *testing.T) {
 	}
 	f.end("worker_2", completed)
 	next := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, Ack: one.BundleID}))
-	requireRunBundle(t, next, WokeForQuiescent, "request_2")
+	requireRunBundle(t, next, WokeForEvent, "request_2")
 }
 
 func TestTwoOwnersOfOneRunLabelSeeOnlyTheirOwnWorkers(t *testing.T) {
@@ -551,6 +551,28 @@ func TestARunLabelWithoutWorkersIsRefusedAfterTheAck(t *testing.T) {
 	}
 }
 
+func TestAWaitWithoutUntilQuiescentBlocksOnAnIdleOwnerLikeWaitAny(t *testing.T) {
+	f := newRunFixture(t)
+	f.addWorker("worker_1", bundleOwner, runLabel)
+
+	// Without run_label and until_quiescent it is the MCP form of wait --any:
+	// a quiescent run is no event.
+	waiting := f.waitRun(bundleOwner, RunWaitInput{})
+	f.requireWaiting(waiting)
+	f.finishNow("worker_1", "request_1")
+	requireRunBundle(t, f.returned(waiting), WokeForEvent, "request_1")
+}
+
+func TestAWaitWithoutUntilQuiescentEndsAtItsTimeoutWithNothingToReturn(t *testing.T) {
+	f := newRunFixture(t)
+	f.addWorker("worker_1", bundleOwner, runLabel)
+
+	waiting := f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, TimeoutSeconds: 30})
+	f.requireWaiting(waiting)
+	f.advance(30 * time.Second)
+	requireRunBundle(t, f.returned(waiting), WokeForTimeout)
+}
+
 func TestARunOfClosedWorkersIsQuiescent(t *testing.T) {
 	f := newRunFixture(t)
 	run := f.addWorker("worker_1", bundleOwner, runLabel)
@@ -573,7 +595,7 @@ func TestAPrivateSessionWaitsForAllItsWorkersUnderItsSessionID(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireRunBundle(t, bundle, WokeForQuiescent, "request_1")
-	if _, err := f.WaitRun(ctx, "session-1", true, RunWaitInput{Ack: bundle.BundleID}); err != nil {
+	if _, err := f.WaitRun(ctx, "session-1", true, RunWaitInput{UntilQuiescent: true, Ack: bundle.BundleID}); err != nil {
 		t.Fatalf("ack under the session ID = %v", err)
 	}
 	if !f.delivered("request_1") {

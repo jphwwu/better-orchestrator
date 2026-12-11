@@ -72,6 +72,22 @@ func TestRestartableClientTellsAWaitCutOffByTheServiceToWaitAgain(t *testing.T) 
 	}
 }
 
+func TestAConfirmingWaitAnyCutOffByTheServiceSaysThatWaitingAgainIsSafe(t *testing.T) {
+	for _, restartable := range []bool{true, false} {
+		client, sent := lostServiceClient(t, io.EOF)
+		// The CLI's client does not start the service on a loss.
+		client.restartable = restartable
+		client.workerOwner = core.WorkerOwner{OwnerID: "conversation"}
+
+		_, err := client.WaitAny(t.Context(), false, "bundle_previous", 0)
+
+		if sent.Load() != 1 || err == nil || !strings.Contains(err.Error(), "waiting again is safe") ||
+			!strings.Contains(err.Error(), "repeat") || strings.Contains(err.Error(), "check list_workers") {
+			t.Fatalf("restartable %v: wait --any sent %d times, error %v; want the advice to wait again with the same ack", restartable, sent.Load(), err)
+		}
+	}
+}
+
 func TestClientWithoutRestartKeepsTheOriginalMessage(t *testing.T) {
 	client, sent := lostServiceClient(t, io.EOF)
 	client.restartable = false

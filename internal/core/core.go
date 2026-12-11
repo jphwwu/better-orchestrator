@@ -624,9 +624,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	if err := s.restore(); err != nil {
 		return nil, err
 	}
-	if err := s.restoreBundles(); err != nil {
-		return nil, fmt.Errorf("restore delivery bundles: %w", err)
-	}
+	s.restoreBundles()
 	s.removeStaleDiffSnapshots()
 	s.retryLeftoverCleanup()
 	s.startRuntimeRecordPruning()

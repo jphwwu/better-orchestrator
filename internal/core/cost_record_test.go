@@ -76,11 +76,12 @@ func TestClaudeCodeCostIsLabeledAPIPriceEquivalentNextToTheBilling(t *testing.T)
 	if cost == nil || cost.State != CostMeasured || cost.APIPriceEquivalentUSD == nil || *cost.APIPriceEquivalentUSD != usd || cost.Billing != "subscription" {
 		t.Fatalf("cost = %+v, want the USD figure with the subscription billing", cost)
 	}
-	want := "measured: 1,200 in (900 cached), 80 out · $0.4213 API-price equivalent (subscription)"
+	// Only the tokens are measured; the dollar figure is its own labeled part.
+	want := "tokens (measured): 1,200 in (900 cached), 80 out · $0.4213 API-price equivalent (subscription)"
 	if cost.Summary != want {
 		t.Fatalf("summary = %q, want %q", cost.Summary, want)
 	}
-	if strings.Contains(cost.Summary, "measured cost") {
+	if strings.HasPrefix(cost.Summary, "measured") || strings.Contains(cost.Summary, "measured cost") {
 		t.Fatalf("summary %q shows the dollar amount as measured", cost.Summary)
 	}
 }
@@ -160,5 +161,14 @@ func TestRequestRecordOfAnOlderBuildLoadsAndShowsNotReported(t *testing.T) {
 	}
 	if cost := status.Cost; cost == nil || cost.State != CostNotReported || cost.Tokens != nil {
 		t.Fatalf("cost of a record without one = %+v, want not reported", cost)
+	}
+}
+
+func TestADollarFigureWithoutTokensIsNeverLabeledMeasured(t *testing.T) {
+	usd := 0.3
+	view := costView(&CostRecord{State: CostMeasured, Runtime: RuntimeClaudeCode, APIPriceEquivalentUSD: &usd, Billing: worker.BillingAPIKey})
+
+	if want := "$0.3000 API-price equivalent (API key)"; view.Summary != want {
+		t.Fatalf("summary = %q, want %q", view.Summary, want)
 	}
 }
