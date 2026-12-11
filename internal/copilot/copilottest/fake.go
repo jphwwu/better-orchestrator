@@ -90,6 +90,10 @@ const (
 	// PermissionAfterCancel asks for a permission after session/cancel and
 	// waits for its answer before it answers the canceled prompt.
 	PermissionAfterCancel = "permission-after-cancel"
+	// ElicitationAfterCancel sends an elicitation/create after
+	// session/cancel and waits for its answer before it answers the
+	// canceled prompt (the shape of the form is assumed).
+	ElicitationAfterCancel = "elicitation-after-cancel"
 	// IgnoreCancel never answers session/cancel.
 	IgnoreCancel = "ignore-cancel"
 	// ExitAfterCancel answers session/cancel and then exits.
@@ -693,6 +697,11 @@ func (s *server) cancelTurn(open []json.RawMessage) error {
 			return err
 		}
 	}
+	if scenario(ElicitationAfterCancel) {
+		if err := s.askForm(); err != nil {
+			return err
+		}
+	}
 	if err := s.event("assistant.idle", packet{"aborted": true}); err != nil {
 		return err
 	}
@@ -720,25 +729,50 @@ func (s *server) askPermission(toolCallID, command, executable string) error {
 	}}); err != nil {
 		return err
 	}
+	answer, err := s.awaitAnswer()
+	if err != nil {
+		return err
+	}
+	var outcome struct {
+		Outcome struct {
+			OptionID string `json:"optionId"`
+		} `json:"outcome"`
+	}
+	_ = json.Unmarshal(answer.Result, &outcome)
+	if outcome.Outcome.OptionID == "allow_once" {
+		return fmt.Errorf("the fake was allowed to run %s", command)
+	}
+	return nil
+}
+
+// askForm sends elicitation/create, a form that asks for a branch (assumed
+// shape), and waits for the answer, setting aside what else arrives
+// meanwhile. The answer is in the log.
+func (s *server) askForm() error {
+	s.nextID++
+	if err := s.send(packet{"id": s.nextID, "method": "elicitation/create", "params": packet{
+		"sessionId": s.sessionID, "message": "Which branch should I use?",
+		"requestedSchema": packet{"type": "object", "properties": packet{"branch": packet{"type": "string"}}},
+	}}); err != nil {
+		return err
+	}
+	_, err := s.awaitAnswer()
+	return err
+}
+
+// awaitAnswer returns the next answer to a request of the fake, setting
+// aside the requests that arrive before it.
+func (s *server) awaitAnswer() (incoming, error) {
 	for {
 		answer, err := s.next()
 		if err != nil {
-			return err
+			return incoming{}, err
 		}
 		if answer.Method != "" {
 			s.pending = append(s.pending, answer)
 			continue
 		}
-		var outcome struct {
-			Outcome struct {
-				OptionID string `json:"optionId"`
-			} `json:"outcome"`
-		}
-		_ = json.Unmarshal(answer.Result, &outcome)
-		if outcome.Outcome.OptionID == "allow_once" {
-			return fmt.Errorf("the fake was allowed to run %s", command)
-		}
-		return nil
+		return answer, nil
 	}
 }
 
