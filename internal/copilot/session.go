@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -59,6 +60,15 @@ type Session struct {
 	// prefix is the charter and the history excerpts that the first prompt
 	// of the session carries; it is dropped once a prompt was sent.
 	prefix string
+
+	// resumed is set when the session is the worker's stored one, restored
+	// with session/load. keptSessionID is the stored session a load that
+	// failed for another reason than "not found" left in place: it stays the
+	// worker's for a later restart. note says what the open did instead of
+	// what the request expected; the next request reports it once.
+	resumed       bool
+	keptSessionID string
+	note          string
 }
 
 // sessionConfig is the configOptions part of a session/new answer and of a
@@ -97,7 +107,8 @@ func (c sessionConfig) values(id string) []string {
 	return values
 }
 
-// newSession is the answer of session/new.
+// newSession is the answer of session/new, and of session/load without the
+// sessionId.
 type newSession struct {
 	SessionID string `json:"sessionId"`
 	Models    struct {
@@ -116,6 +127,9 @@ type openOptions struct {
 	// record persists the ownership of the session before anything else can
 	// fail; nil records nothing.
 	record func(string) error
+	// resume is the worker's stored session, which the open restores with
+	// session/load instead of creating one.
+	resume string
 }
 
 // open starts Copilot, creates the session and applies its settings. ctx
@@ -127,12 +141,20 @@ func open(ctx, startup context.Context, options openOptions) (*Session, error) {
 	if err := os.MkdirAll(options.home, 0o700); err != nil {
 		return nil, fmt.Errorf("create the Copilot CLI home: %w", err)
 	}
+	session := &Session{home: options.home, checkout: options.checkout, role: options.role}
+	// Two processes must not write one session: the load waits until the
+	// worker's previous process, which may have outlived a service, is gone.
+	if options.resume != "" && !previousProcessGone(startup, options.home) {
+		log.Printf("Copilot CLI home %s: the worker's previous process still runs; session %s is not loaded", options.home, options.resume)
+		session.keptSessionID, options.resume = options.resume, ""
+		session.note = "Copilot CLI could not restore its earlier session, because the worker's previous Copilot CLI process still ran; " +
+			"continuing in a new session with excerpts of the earlier requests."
+	}
 	conn, err := start(ctx, options.binary, options.checkout, options.home)
 	if err != nil {
 		return nil, err
 	}
-
-	session := &Session{conn: conn, home: options.home, checkout: options.checkout, role: options.role}
+	session.conn = conn
 	if err := session.initialize(startup, options); err != nil {
 		conn.kill()
 		return nil, err
@@ -168,6 +190,16 @@ func (s *Session) initialize(startup context.Context, options openOptions) error
 		return err
 	}
 
+	if options.resume != "" {
+		loaded, ok, err := s.load(startup, options.resume)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return s.applySettings(startup, loaded.sessionConfig, options.model, options.effort)
+		}
+	}
+
 	var created newSession
 	if err := s.conn.call(startup, "session/new", object{"cwd": s.checkout, "mcpServers": []any{}}, &created, s.ignore); err != nil {
 		return s.startupError("session/new", startup, err)
@@ -186,6 +218,43 @@ func (s *Session) initialize(startup context.Context, options openOptions) error
 	}
 
 	return s.applySettings(startup, created.sessionConfig, options.model, options.effort)
+}
+
+// load restores the worker's stored session with session/load. What Copilot
+// replays before its answer is the earlier conversation and enters no
+// request. A session Copilot reports as not found is gone; after any other
+// refusal it may still exist and stays the worker's (keptSessionID). Either
+// way the open continues with a new session; only a startup that ended or
+// a process that exited fails it.
+func (s *Session) load(startup context.Context, id string) (newSession, bool, error) {
+	var loaded newSession
+	err := s.conn.call(startup, "session/load", object{"sessionId": id, "cwd": s.checkout, "mcpServers": []any{}}, &loaded, s.ignore)
+	var refused *rpcError
+	switch {
+	case errors.As(err, &refused):
+		log.Printf("Copilot CLI could not load session %s: %v", id, err)
+		s.note = "Copilot CLI could not restore its earlier session (" + refused.Message + "); " +
+			"continuing in a new session with excerpts of the earlier requests."
+		if !storedSessionMissing(refused) {
+			s.keptSessionID = id
+		}
+		return newSession{}, false, nil
+	case err != nil:
+		return newSession{}, false, s.startupError("session/load", startup, err)
+	}
+
+	s.sessionID, s.resumed = id, true
+	for _, model := range loaded.Models.AvailableModels {
+		s.catalog = append(s.catalog, model.ModelID)
+	}
+	return loaded, true, nil
+}
+
+// storedSessionMissing tells a session Copilot no longer has from any other
+// load failure. Assumed until ticket 09 measures it: ACP reserves -32002
+// for a missing resource, and the message names the session as not found.
+func storedSessionMissing(failure *rpcError) bool {
+	return failure.Code == -32002 || strings.Contains(strings.ToLower(failure.Message), "not found")
 }
 
 // startupError names the step that failed or did not answer in time.

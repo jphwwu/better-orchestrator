@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -91,34 +92,64 @@ func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout,
 	}
 	session, err := open(ctx, startup, openOptions{
 		binary: path, home: d.RuntimeHome, checkout: checkout, model: d.Model, effort: d.Effort, role: d.Role, record: d.RecordSession,
+		resume: d.ResumeSessionID,
 	})
 	if err != nil {
 		return nil, worker.OpenInfo{}, err
 	}
-	session.prefix = sessionPrefix(d, checkout, history)
+	// A restored session has the charter and every earlier request, unless
+	// the worker ran requests in later sessions it never saw.
+	if !session.resumed || d.ResumeMissesRequests {
+		session.prefix = sessionPrefix(d, checkout, history)
+	}
 	return session, worker.OpenInfo{
 		Provider: "github-copilot", Model: session.model, VerifiedModel: session.model, EffectiveEffort: session.effort, SessionID: session.sessionID,
 	}, nil
 }
 
-// Run runs one request. A spent session is replaced by a new process and
-// session whose first prompt carries the history excerpts. Run returns the
+// Run runs one request. A spent session is replaced by a new process: it
+// restores the worker's stored session when the descriptor names one
+// (ResumeSessionID), otherwise it opens a new session whose first prompt
+// carries the history excerpts, and the request says so. Run returns the
 // session also after its process ended, so the service can keep its record.
 func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
 	if session == nil || !session.Reusable() {
+		var notes []string
 		if session != nil {
 			session.Close()
+			if ended, ok := session.(*Session); ok {
+				notes = append(notes, fmt.Sprintf("The worker's earlier Copilot CLI process ended (%s); this request runs in a new process.", ended.conn.exitReasonAfterExit()))
+			}
 		}
 		opened, info, err := worker.OpenDuringRequest(b, req)
 		if err != nil {
 			return nil, "", err
 		}
+		source := opened.(*Session)
 		if req.RecordSession != nil {
 			// Every session of the worker lives in its home, which goes as a
-			// whole, so only the newest needs to stay on record.
-			if err := req.RecordSession(info.SessionID, nil); err != nil {
+			// whole, so only one needs to stay on record: the stored session
+			// a failed load left in place, for a later restart, or this one.
+			current, abandoned := info.SessionID, []string(nil)
+			if kept := source.keptSessionID; kept != "" && kept != current {
+				current, abandoned = kept, []string{info.SessionID}
+			}
+			if err := req.RecordSession(current, abandoned); err != nil {
 				opened.Close()
 				return nil, "", worker.MarkInterrupted(req, err)
+			}
+		}
+		switch {
+		case source.resumed:
+			notes = append(notes, "Restored the worker's Copilot CLI session with session/load.")
+		case source.note != "":
+			notes = append(notes, source.note)
+		case session != nil:
+			notes = append(notes, "Continuing in a new Copilot CLI session with excerpts of the earlier requests.")
+		}
+		if req.ObserveTool != nil {
+			for _, note := range notes {
+				req.ObserveTool(runtime.ToolUpdate{Activity: note})
 			}
 		}
 		if req.ObserveAccess != nil {

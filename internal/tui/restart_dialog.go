@@ -8,11 +8,13 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
-// restartDialog asks for the provider/model an OpenCode worker restarts with.
-// Codex workers use the model picker instead, which knows their catalog.
+// restartDialog asks for the model a worker without a model picker restarts
+// with: an OpenCode provider/model or a bare Copilot CLI model ID. Codex
+// workers use the model picker instead, which knows their catalog.
 type restartDialog struct {
 	workerID string
 	task     string
@@ -33,7 +35,7 @@ type restartResult struct {
 func (m *model) openRestart(worker core.Worker, request core.Request) {
 	model := []rune(worker.ModelSettings.Model)
 	m.restart = &restartDialog{
-		workerID: worker.ID, task: oneLine(request.Task),
+		workerID: worker.ID, task: oneLine(request.Task), runtime: worker.Runtime,
 		draft: draft{text: model, cursor: len(model)},
 	}
 }
@@ -42,7 +44,7 @@ func (m *model) openRestart(worker core.Worker, request core.Request) {
 // for a runtime without a model catalog.
 func (m *model) openRunningRestart(worker core.Worker, request core.Request) {
 	m.openRestart(worker, request)
-	m.restart.running, m.restart.runtime = request.RequestID, worker.Runtime
+	m.restart.running = request.RequestID
 }
 
 func (m model) restartKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -91,8 +93,8 @@ func (m model) updateRestart(action string) (tea.Model, tea.Cmd) {
 		if dialog.running != "" {
 			return m.restartRunning(dialog, model)
 		}
-		if !strings.Contains(model, "/") {
-			dialog.err = errors.New("specify the model as provider/model")
+		if err := restartModelError(dialog.runtime, model); err != nil {
+			dialog.err = err
 			return m, nil
 		}
 
@@ -116,8 +118,8 @@ func (m model) restartRunning(dialog *restartDialog, model string) (tea.Model, t
 	case model == "":
 		dialog.err = errors.New("name the model to restart with")
 		return m, nil
-	case dialog.runtime == core.RuntimeOpenCode && !strings.Contains(model, "/"):
-		dialog.err = errors.New("specify the model as provider/model")
+	case restartModelError(dialog.runtime, model) != nil:
+		dialog.err = restartModelError(dialog.runtime, model)
 		return m, nil
 	case !dialog.confirm:
 		dialog.confirm, dialog.err = true, nil
@@ -126,6 +128,21 @@ func (m model) restartRunning(dialog *restartDialog, model string) (tea.Model, t
 
 	dialog.pending, dialog.err = true, nil
 	return m, m.sendRunningRestart(nil, dialog, core.RestartInput{RequestID: dialog.running, Model: model})
+}
+
+// restartModelError checks the form of the model a restart names: OpenCode
+// takes provider/model, Copilot CLI a bare model ID. Whether the runtime
+// has the model, the service checks.
+func restartModelError(runtime core.Runtime, model string) error {
+	switch {
+	case model == "":
+		return errors.New("name the model to restart with")
+	case runtime == core.RuntimeCopilot:
+		return copilot.ValidateModelName(model)
+	case runtime == core.RuntimeOpenCode && !strings.Contains(model, "/"):
+		return errors.New("specify the model as provider/model")
+	}
+	return nil
 }
 
 func (d restartDialog) title() string {
@@ -156,7 +173,11 @@ func (m model) restartLines(width int) []string {
 
 func (d restartDialog) lines(s *theme, width int) []string {
 	lines := wrapStyled("Reruns the failed task in the same worktree: "+d.task, width, s.muted)
-	lines = append(lines, s.muted.Render("Model as provider/model, for example opencode-go/glm-5.3"), d.inputText(s, width))
+	hint := "Model as provider/model, for example opencode-go/glm-5.3"
+	if d.runtime == core.RuntimeCopilot {
+		hint = "Model ID of the catalog, for example gpt-6.2-sol"
+	}
+	lines = append(lines, s.muted.Render(hint), d.inputText(s, width))
 	if d.err != nil {
 		lines = append(lines, wrapStyled(clean(d.err.Error()), width, s.failure)...)
 	}

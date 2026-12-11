@@ -63,6 +63,12 @@ type connection struct {
 	nextID  int
 	killed  atomic.Bool
 	endOnce sync.Once
+
+	// home is the worker's COPILOT_HOME, which notes the process group
+	// (processFile); lease keeps the guard that kills the group when the
+	// service dies (guardProcessGroup).
+	home  string
+	lease *os.File
 }
 
 // start runs Copilot in its own process group with home as COPILOT_HOME.
@@ -89,8 +95,16 @@ func start(ctx context.Context, binary, directory, home string) (*connection, er
 		_ = input.Close()
 		return nil, fmt.Errorf("could not start the Copilot CLI %s: %w", binary, err)
 	}
+	group := process.Process.Pid
+	lease, err := guardProcessGroup(group)
+	if err != nil {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		_ = process.Wait()
+		return nil, err
+	}
+	recordProcess(home, group)
 
-	c := &connection{process: process, input: input.(*os.File), messages: make(chan message, 64), exited: make(chan struct{})}
+	c := &connection{process: process, input: input.(*os.File), messages: make(chan message, 64), exited: make(chan struct{}), home: home, lease: lease}
 	go c.read(output)
 	return c, nil
 }
@@ -110,6 +124,11 @@ func (c *connection) read(output io.Reader) {
 			status = err.Error()
 		}
 		c.exitStatus.Store(status)
+		// Nothing of the group may outlive Copilot, then the guard can go.
+		group := c.process.Process.Pid
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		releaseGuard(c.lease)
+		forgetProcess(c.home, group)
 		close(c.exited)
 	}()
 	defer close(c.messages)

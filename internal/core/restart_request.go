@@ -126,6 +126,13 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 	if err == nil {
 		err = s.validateReviewModel(s.context, launch.Reviewer)
 	}
+	if err == nil {
+		effort := ""
+		if start.Effort != nil {
+			effort = *start.Effort
+		}
+		err = s.checkCopilotCatalog(s.context, start.Runtime, start.Model, effort)
+	}
 	if err != nil {
 		return RestartResult{}, fmt.Errorf("%w: %w; the request keeps running", ErrRestartRefused, err)
 	}

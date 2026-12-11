@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 var errNoFailedRequest = errors.New("the worker's latest request did not fail")
@@ -151,6 +154,9 @@ func (s *Service) restartReopeningWithModel(runtime Runtime, workerID string, se
 	if err := runtime.validateStart(input); err != nil {
 		return Receipt{}, err
 	}
+	if err := s.checkCopilotCatalog(s.context, runtime, settings.Model, settings.Effort); err != nil {
+		return Receipt{}, err
+	}
 
 	return s.retry(workerID, func(run *workerRun) (func(), error) {
 		if run.active != nil || len(run.queue) != 0 {
@@ -176,6 +182,40 @@ func (s *Service) restartReopeningWithModel(runtime Runtime, workerID string, se
 			}
 		}, nil
 	})
+}
+
+// checkCopilotCatalog refuses a Copilot CLI model, or effort, that the live
+// catalog does not offer, before a restart cancels or retries anything. A
+// Copilot worker checks its model only when its session opens, which for a
+// restart is too late to keep the earlier state. Other runtimes pass.
+func (s *Service) checkCopilotCatalog(ctx context.Context, runtime Runtime, model, effort string) error {
+	if runtime != RuntimeCopilot || model == "" {
+		return nil
+	}
+	backend, err := s.backendFor(runtime)
+	if err != nil {
+		return err
+	}
+	validator, ok := backend.(worker.ModelValidator)
+	if !ok {
+		return nil
+	}
+
+	// A fresh folder, as for a reviewer's model: Copilot needs a directory
+	// for its session and sees nothing of the repository.
+	dir, err := os.MkdirTemp(s.stateDir, ".restart-model-")
+	if err != nil {
+		return fmt.Errorf("create the model check directory: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	checkout, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("resolve the model check directory: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
+	defer cancel()
+	return validator.ValidateModel(ctx, checkout, s.stateDirectories(), worker.ModelSettings{Model: model, Effort: effort})
 }
 
 // takeSessionReopen reports whether a model change asks the worker to open its
