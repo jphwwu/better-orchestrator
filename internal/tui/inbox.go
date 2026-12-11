@@ -34,6 +34,9 @@ var inboxKeyActions = map[string]string{
 	// these while a section header is focused; with a worker selected they move
 	// the draft cursor.
 	"ctrl+g": "fold", "left": "section-fold", "right": "section-unfold",
+	// The message input is the main screen's, so its delivery keys are too.
+	"ctrl+b": "interrupt-send", "alt+i": "interrupt-send",
+	"ctrl+s": "send-now", "alt+n": "send-now",
 }
 
 // needsYouCard is a pending approval or worker question of the current
