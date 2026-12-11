@@ -264,6 +264,19 @@ func sumCosts(parts []costPart) CostSum {
 	return sum
 }
 
+// costLine is the one-line cost of a request for a compact view: the sum with
+// what rolls up into it, else its own record, else "not reported".
+func costLine(record *CostRecord, total *CostSum) string {
+	if total != nil && total.Summary != "" {
+		return total.Summary
+	}
+	if record != nil && record.Summary != "" {
+		return record.Summary
+	}
+
+	return "not reported"
+}
+
 // RunCostLine is the sum of a run's requests as ps and the TUI show it. A
 // snapshot of a service that predates request costs has no run sums: the line
 // then says "not reported", like a run whose requests reported nothing.

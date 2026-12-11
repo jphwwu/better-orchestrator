@@ -542,7 +542,7 @@ within the debounce (20 seconds by default) of the first come in one bundle.
 wait --run LABEL waits for one run of this conversation's workers and prints
 "bundle: ID" and then one JSON object: "entries" (one compact entry per
 request: status, a reply excerpt with "reply_truncated", check and review
-verdict, questions, stall; a reviewer's request inside its writer's entry
+verdict, questions, stall, a one-line "cost" summary; a reviewer's request inside its writer's entry
 under "reviews", or later as an entry with "update_of"), "woke_for"
 (question, stall, rate_limit, failure, event, quiescent, timeout or repeat),
 "quiescent", "more" (the rest comes with the next wait, without debounce)

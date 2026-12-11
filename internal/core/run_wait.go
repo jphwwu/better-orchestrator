@@ -100,6 +100,11 @@ type RunEntry struct {
 	AwaitingAnswer bool       `json:"awaiting_answer,omitempty"`
 	Questions      []Question `json:"questions,omitempty"`
 	Stalled        *Stall     `json:"stalled,omitempty"`
+	// Cost is the one-line cost summary of the request: its sum with the
+	// reviews, verifiers and correction rounds that roll up into it, else
+	// its own record. "not reported" when the runtime reported nothing;
+	// request_status has the record and the sum.
+	Cost string `json:"cost,omitempty"`
 }
 
 // RunReview is the compact verdict of a review or verification.
@@ -554,6 +559,7 @@ func compactEntry(status RequestStatus) RunEntry {
 		Status: result.Status, Error: diagnostic, Incomplete: result.Incomplete, ReviewOutcome: result.ReviewOutcome,
 		AwaitingAnswer: result.AwaitingAnswer, Questions: result.Questions, Stalled: result.Stalled}
 	entry.Reply, entry.ReplyTruncated = replyExcerpt(result.Reply, runReplyExcerpt)
+	entry.Cost = costLine(result.Cost, result.CostTotal)
 	if result.Check != nil {
 		entry.Check = result.Check.Status
 	}

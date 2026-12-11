@@ -32,7 +32,7 @@ func (input runWaitInput) input() core.RunWaitInput {
 	return wait
 }
 
-const runWaitDescription = "Wait for a run of your workers (run_label; without it all of your workers) and return a delivery bundle: its finished requests, questions and stalls you have not confirmed, as compact entries (status, reply excerpt with reply_truncated, check and review verdict, questions, stall). Use request_status for a whole reply. " +
+const runWaitDescription = "Wait for a run of your workers (run_label; without it all of your workers) and return a delivery bundle: its finished requests, questions and stalls you have not confirmed, as compact entries (status, reply excerpt with reply_truncated, check and review verdict, questions, stall, cost summary). Use request_status for a whole reply. " +
 	"With until_quiescent the wait returns once the run is quiescent (no running request, review, verifier or correction round, no correction hold, no queued follow-up); without it on any event of the run, held debounce_seconds (default 20) after the first finished request so close ones come together. " +
 	"A question, a stall, a rate limit or a failed request returns at once with what has gathered; woke_for says why the wait returned (question, stall, rate_limit, failure, event, quiescent, timeout, repeat). A canceled request or a failed check that starts a correction round does not wake it. " +
 	"Pass the bundle_id as ack on your next call to confirm the bundle; until then the next wait returns the same bundle with repeat true, also after a service restart. A return without entries (an already quiescent run, a timeout with nothing finished) has no bundle_id and needs no ack. " +
