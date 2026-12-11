@@ -43,6 +43,8 @@ type turn struct {
 	separate bool
 	// closing is the answer that ended the request.
 	closing promptAnswer
+	// turnEnded is set once a prompt of the request answered end_turn.
+	turnEnded bool
 
 	// mu guards the prompts of the request, which a message sent now adds
 	// from another goroutine.
@@ -213,6 +215,12 @@ func (t *turn) answered() bool {
 // last answer reports it. Every other answer ends a turn of its own and
 // reports its usage, final only for the last one of a completed request.
 // That a prompt's usage covers its own turn only is assumed.
+//
+// A last answer cancelled that the service did not ask for, after another
+// prompt answered end_turn, was folded into that turn: the request
+// completed, and the end_turn answer counted the usage already. That
+// Copilot may answer the folded prompt after the turn's end_turn is
+// assumed; ticket 09 measures the order.
 func (t *turn) takeAnswer(event message) bool {
 	if event.Method != "" || len(event.ID) == 0 {
 		return false
@@ -240,6 +248,9 @@ func (t *turn) takeAnswer(event message) bool {
 	}
 	t.answeredPrompt(id, answer)
 
+	if answer.err == nil && answer.StopReason == "end_turn" {
+		t.turnEnded = true
+	}
 	if !last {
 		if answer.StopReason == "end_turn" {
 			t.separate = true
@@ -248,6 +259,13 @@ func (t *turn) takeAnswer(event message) bool {
 		return true
 	}
 	t.closing = answer
+	if answer.err == nil && answer.StopReason == "cancelled" && !canceled && t.turnEnded {
+		t.closing.StopReason = "end_turn"
+		if t.sessionError == "" {
+			t.reportFinal()
+		}
+		return true
+	}
 	completed := answer.err == nil && !canceled && answer.StopReason == "end_turn" && t.sessionError == ""
 	t.reportUsage(answer.Usage, completed)
 	return true

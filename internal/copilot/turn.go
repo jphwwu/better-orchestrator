@@ -96,6 +96,14 @@ func (t *turn) reportUsage(usage *promptUsage, final bool) {
 	}
 }
 
+// reportFinal tells the request's cost record that the request completed
+// with the tokens reported so far.
+func (t *turn) reportFinal() {
+	if t.req.ObserveRequestUsage != nil {
+		t.req.ObserveRequestUsage(worker.RequestUsage{Final: true})
+	}
+}
+
 // handle maps one message of the turn. Every message counts as a sign of
 // life, subagent events (params.agentId) included.
 func (t *turn) handle(event message) {

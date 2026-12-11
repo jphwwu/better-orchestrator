@@ -68,6 +68,10 @@ const (
 	// turn and the answer to session/cancel; the rest, timings included,
 	// is assumed.
 
+	// EndTurnFirst ends a turn that took messages sent now with the last
+	// prompt's end_turn first and the earlier prompts' cancelled after it
+	// (the order is assumed either way; ticket 09 measures it).
+	EndTurnFirst = "end-turn-first"
 	// TakeLate answers the running prompt with end_turn before it takes a
 	// message sent now, which then runs as a turn of its own (the race the
 	// review of December 11, 2026 describes).
@@ -125,7 +129,9 @@ const (
 	WaitTask = "Wait for the cancel."
 	// FinishMessage ends a message sent now that finishes WaitTask's turn:
 	// the earlier prompts answer cancelled, the last end_turn, all with the
-	// same usage (measured for one message sent now).
+	// same usage (measured for one message sent now). That the cancelled
+	// answers come first is assumed: the source does not record the order,
+	// and EndTurnFirst reverses it.
 	FinishMessage = "Finish."
 )
 
@@ -636,16 +642,26 @@ func (s *server) takeMessage(request incoming, open *[]json.RawMessage) error {
 	return s.foldIn(ended)
 }
 
-// foldIn ends a turn that took messages sent now as measured: every prompt
-// but the last answers cancelled, the last end_turn, all with the same
-// usage.
+// foldIn ends a turn that took messages sent now: every prompt but the
+// last answers cancelled, the last end_turn, all with the same usage
+// (measured). The order of the answers is assumed: the cancelled ones come
+// first, or last with EndTurnFirst.
 func (s *server) foldIn(open []json.RawMessage) error {
-	for _, id := range open[:len(open)-1] {
+	earlier, last := open[:len(open)-1], open[len(open)-1]
+	if scenario(EndTurnFirst) {
+		if err := s.finish(last, "end_turn"); err != nil {
+			return err
+		}
+	}
+	for _, id := range earlier {
 		if err := s.answer(id, "cancelled"); err != nil {
 			return err
 		}
 	}
-	return s.finish(open[len(open)-1], "end_turn")
+	if scenario(EndTurnFirst) {
+		return nil
+	}
+	return s.finish(last, "end_turn")
 }
 
 // cancelTurn answers session/cancel: assistant.idle with aborted, then every

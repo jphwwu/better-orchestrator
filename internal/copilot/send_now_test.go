@@ -48,30 +48,48 @@ func (f *fixture) sentNowPrompts() []string {
 	return prompts[1:]
 }
 
+// The order of the two answers is assumed: either may come first.
 func TestSendNowFoldsIntoTheRunningTurnAsOneRequestWithOneReplyAndTokensOnce(t *testing.T) {
-	f := newFixture(t)
-	session, d := f.openWorker(t)
-	var seen observed
-	steering := &worker.Steering{}
+	for _, tt := range []struct {
+		name     string
+		scenario []string
+		answers  []string
+	}{
+		{"cancelled first", nil, []string{"cancelled", "end_turn"}},
+		{"end_turn first", []string{copilottest.EndTurnFirst}, []string{"end_turn", "cancelled"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, tt.scenario...)
+			session, d := f.openWorker(t)
+			var seen observed
+			steering := &worker.Steering{}
 
-	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, steering)
-	if err := send(t, steering, "Also check the docs. "+copilottest.FinishMessage, 5*time.Second); err != nil {
-		t.Fatalf("send now = %v", err)
-	}
-	run.wait(t, 5*time.Second)
+			run := seen.startRunning(t, f, session, d, copilottest.WaitTask, steering)
+			if err := send(t, steering, "Also check the docs. "+copilottest.FinishMessage, 5*time.Second); err != nil {
+				t.Fatalf("send now = %v", err)
+			}
+			run.wait(t, 5*time.Second)
 
-	if run.err != nil || !strings.Contains(run.reply, "Waiting.") || !strings.Contains(run.reply, "Also: Also check the docs.") {
-		t.Fatalf("request = %q, %v; want one reply that covers both", run.reply, run.err)
-	}
-	if answers := f.answers(); !slices.Equal(answers, []string{"cancelled", "end_turn"}) {
-		t.Fatalf("the fake answered %v, want the measured cancelled and end_turn", answers)
-	}
-	want := worker.TokenCounts{TotalTokens: 29700, InputTokens: 29200, CachedInputTokens: 28000, OutputTokens: 500, ReasoningOutputTokens: 200}
-	if len(seen.usage) != 1 || !seen.usage[0].Final || seen.usage[0].Tokens != want {
-		t.Fatalf("usage = %+v, want the tokens once, final", seen.usage)
-	}
-	if !run.session.Reusable() {
-		t.Error("the request ended its process")
+			if run.err != nil || !strings.Contains(run.reply, "Waiting.") || !strings.Contains(run.reply, "Also: Also check the docs.") {
+				t.Fatalf("request = %q, %v; want one reply that covers both", run.reply, run.err)
+			}
+			if answers := f.answers(); !slices.Equal(answers, tt.answers) {
+				t.Fatalf("the fake answered %v, want %v", answers, tt.answers)
+			}
+			want := worker.TokenCounts{TotalTokens: 29700, InputTokens: 29200, CachedInputTokens: 28000, OutputTokens: 500, ReasoningOutputTokens: 200}
+			var counted worker.TokenCounts
+			final := false
+			for _, usage := range seen.usage {
+				counted = counted.Add(usage.Tokens)
+				final = final || usage.Final
+			}
+			if counted != want || !final {
+				t.Fatalf("usage = %+v, want the tokens once, final", seen.usage)
+			}
+			if !run.session.Reusable() {
+				t.Error("the request ended its process")
+			}
+		})
 	}
 }
 
