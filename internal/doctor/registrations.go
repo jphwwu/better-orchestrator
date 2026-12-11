@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 )
 
 const serverName = "better-orchestrator"
@@ -21,16 +23,68 @@ type registration struct {
 	disabled bool
 }
 
-func checkRegistrations(env Environment, own string) []Check {
-	claude := claudeRegistrations(env)
-	codex := codexRegistrations(env)
-	anyRegistered := len(claude)+len(codex) > 0
+// copilotLimits is said on every Copilot CLI line: it is no recognized
+// conversation, so it gets no owned workers and no delivery bundles.
+const copilotLimits = "Copilot CLI cannot own workers or use wait --any, because it is not a recognized conversation"
+
+// registrations holds what each client's config says about this server.
+type registrations struct {
+	claude, codex, copilot []registration
+	// copilotUnreadable is set when mcp-config.json exists but cannot be read.
+	copilotUnreadable bool
+}
+
+func readRegistrations(env Environment) registrations {
+	copilot, unreadable := copilotRegistrations(env)
+
+	return registrations{claude: claudeRegistrations(env), codex: codexRegistrations(env), copilot: copilot, copilotUnreadable: unreadable}
+}
+
+// harnesses names the registered clients by buildinfo harness ID.
+func (r registrations) harnesses() []string {
+	var ids []string
+	if len(r.claude) > 0 {
+		ids = append(ids, buildinfo.HarnessClaudeCode)
+	}
+	if len(r.codex) > 0 {
+		ids = append(ids, buildinfo.HarnessCodex)
+	}
+	if len(r.copilot) > 0 {
+		ids = append(ids, buildinfo.HarnessCopilot)
+	}
+
+	return ids
+}
+
+// RegisteredHarnesses names the clients that have a registration of this
+// server, as buildinfo harness IDs. It only reads.
+func RegisteredHarnesses(env Environment) []string {
+	return readRegistrations(env).harnesses()
+}
+
+func checkRegistrations(env Environment, own string, found registrations) []Check {
+	anyRegistered := len(found.harnesses()) > 0
 
 	var checks []Check
-	checks = append(checks, registrationChecks(env, own, "Claude Code", claude, anyRegistered, claudeFix)...)
-	checks = append(checks, registrationChecks(env, own, "Codex", codex, anyRegistered, codexFix)...)
+	checks = append(checks, registrationChecks(env, own, "Claude Code", found.claude, anyRegistered, claudeFix, "")...)
+	checks = append(checks, registrationChecks(env, own, "Codex", found.codex, anyRegistered, codexFix, "")...)
+	if found.copilotUnreadable {
+		checks = append(checks, Check{ID: "copilot-cli-mcp", Status: Note, Fix: copilotFix(own, nil),
+			Summary: "Copilot CLI MCP registration: mcp-config.json cannot be read; " + copilotLimits})
+	} else {
+		checks = append(checks, registrationChecks(env, own, "Copilot CLI", found.copilot, anyRegistered, copilotFix, copilotLimits)...)
+	}
 
 	return checks
+}
+
+func copilotFix(own string, found *registration) string {
+	add := "copilot mcp add " + serverName + " -- " + shellQuote(own) + " mcp --shared"
+	if found == nil {
+		return add
+	}
+
+	return "copilot mcp remove " + serverName + " && " + add
 }
 
 // claudeFix returns the commands that replace a broken registration, or add a
@@ -57,28 +111,38 @@ func codexFix(own string, found *registration) string {
 
 func registrationChecks(
 	env Environment, own, client string, found []registration, anyRegistered bool,
-	fix func(string, *registration) string,
+	fix func(string, *registration) string, limits string,
 ) []Check {
+	// A client with limits cannot coordinate alone, so a missing or broken
+	// registration of it is a note, never a failure.
+	optional := limits != ""
+	suffix := ""
+	if optional {
+		suffix = "; " + limits
+	}
 	id := strings.ToLower(strings.ReplaceAll(client, " ", "-")) + "-mcp"
 	if len(found) == 0 {
 		status := Note
-		if !anyRegistered {
+		if !anyRegistered && !optional {
 			// A coordinating agent needs one registration; with none, say so.
 			status = Fail
 		}
 
-		return []Check{{ID: id, Status: status, Summary: client + " MCP registration: none found", Fix: fix(own, nil)}}
+		return []Check{{ID: id, Status: status, Summary: client + " MCP registration: none found" + suffix, Fix: fix(own, nil)}}
 	}
 
 	var checks []Check
 	for _, entry := range found {
-		check := Check{ID: id + "-" + entry.scope, Status: OK, Summary: fmt.Sprintf("%s MCP registration (%s): %s mcp --shared", client, entry.where, entry.command)}
+		check := Check{ID: id + "-" + entry.scope, Status: OK, Summary: fmt.Sprintf("%s MCP registration (%s): %s mcp --shared", client, entry.where, entry.command) + suffix}
 		if entry.disabled {
 			check.Status = Note
-			check.Summary = fmt.Sprintf("%s MCP registration (%s): disabled (enabled = false)", client, entry.where)
+			check.Summary = fmt.Sprintf("%s MCP registration (%s): disabled (enabled = false)", client, entry.where) + suffix
 		} else if problem := entry.problem(env, own); problem != "" {
 			check.Status = Fail
-			check.Summary = fmt.Sprintf("%s MCP registration (%s): %s", client, entry.where, problem)
+			if optional {
+				check.Status = Note
+			}
+			check.Summary = fmt.Sprintf("%s MCP registration (%s): %s", client, entry.where, problem) + suffix
 			check.Fix = fix(own, &entry)
 		}
 		checks = append(checks, check)
@@ -163,6 +227,34 @@ func claudeRegistrations(env Environment) []registration {
 	}
 
 	return found
+}
+
+// copilotRegistrations reads only the better-orchestrator entry of Copilot
+// CLI's mcp-config.json. The other entries may hold tokens, so they are never
+// kept, and a file that cannot be parsed is reported without its content.
+func copilotRegistrations(env Environment) (found []registration, unreadable bool) {
+	path := filepath.Join(env.Home, ".copilot", "mcp-config.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, !os.IsNotExist(err)
+	}
+
+	var config struct {
+		Servers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if json.Unmarshal(data, &config) != nil {
+		return nil, true
+	}
+	raw, ok := config.Servers[serverName]
+	if !ok {
+		return nil, false
+	}
+	var server claudeServer
+	if json.Unmarshal(raw, &server) != nil {
+		return nil, true
+	}
+
+	return []registration{server.registration(path, "user")}, false
 }
 
 func readJSON(path string, into any) bool {

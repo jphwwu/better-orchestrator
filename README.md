@@ -57,7 +57,7 @@ claude mcp add --scope user better-orchestrator -- "$BO_BIN" mcp --shared
 codex mcp add better-orchestrator -- "$BO_BIN" mcp --shared
 ```
 
-Then check the setup with `better-orchestrator doctor`. To refresh an existing registration, use **/mcp → Reconnect** in Claude Code or restart the session in other clients. `doctor` prints one line per check (the binary, the shared service, the MCP registrations of Claude Code and Codex, the installed runtimes) and, for a problem, the command that fixes it. It only reads; it changes nothing. See the [reference](docs/reference.md#check-the-setup-with-doctor).
+Then check the setup with `better-orchestrator doctor`. To refresh an existing registration, use **/mcp → Reconnect** in Claude Code or restart the session in other clients ([per client](docs/coordinating-agent.md#your-client)). `doctor` prints one line per check (the binary, the shared service, the MCP registrations of Claude Code and Codex, the installed runtimes) and, for a problem, the command that fixes it. It only reads; it changes nothing. See the [reference](docs/reference.md#check-the-setup-with-doctor).
 
 For a private service per conversation, see the [private session setup](docs/reference.md#give-each-conversation-its-own-workers).
 

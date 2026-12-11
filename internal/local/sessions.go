@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"crypto/rand"
+	debugbuild "debug/buildinfo"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
@@ -277,6 +279,28 @@ func writeServiceExecutable(dir string) error {
 	}
 
 	return os.WriteFile(ServiceExecutablePath(dir), []byte(executable+"\n"), 0600)
+}
+
+// InstalledBuild reads the build of the binary file this process started from,
+// which an update may have replaced since. It is nil when the file cannot be
+// read as a Go binary.
+func InstalledBuild() *buildinfo.Build {
+	executable, err := resolvedExecutable()
+	if err != nil {
+		return nil
+	}
+
+	return installedBuildOf(executable)
+}
+
+func installedBuildOf(path string) *buildinfo.Build {
+	info, err := debugbuild.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	build := buildinfo.From(info)
+
+	return &build
 }
 
 func resolvedExecutable() (string, error) {

@@ -24,7 +24,7 @@ func TestSessionInfoReportsBuildsAndReconnectsOnlyWhenTheyDiffer(t *testing.T) {
 		hint       string
 	}{
 		{"same", current, &current, nil, ""},
-		{"newer service", current, &newer, nil, "reconnect this session (/mcp → Reconnect) to load the new tools"},
+		{"newer service for an unknown client", current, &newer, nil, "restart the session to load the new tools"},
 		{"older service", current, &older, nil, "the MCP process is newer than the service; run better-orchestrator update"},
 		{"unknown service commit", current, &unknown, nil, ""},
 		{"unknown MCP commit", unknown, &newer, nil, ""},

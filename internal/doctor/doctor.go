@@ -55,6 +55,8 @@ type Check struct {
 type Report struct {
 	OK     bool    `json:"ok"`
 	Checks []Check `json:"checks"`
+	// Reconnect says how each registered client loads new MCP tools.
+	Reconnect string `json:"reconnect,omitempty"`
 }
 
 // Process describes a running process.
@@ -135,11 +137,12 @@ func Run(ctx context.Context, env Environment) Report {
 		checks = append(checks, Check{ID: "mcp-process-" + strconv.Itoa(process.PID), Status: Note,
 			Summary: fmt.Sprintf("MCP process: pid %d (%s)", process.PID, process.Build)})
 	}
-	checks = append(checks, checkRegistrations(env, own)...)
+	found := readRegistrations(env)
+	checks = append(checks, checkRegistrations(env, own, found)...)
 	checks = append(checks, checkRuntimes(ctx, env)...)
 	checks = append(checks, checkCopilot(ctx, env))
 
-	report := Report{OK: true, Checks: checks}
+	report := Report{OK: true, Checks: checks, Reconnect: buildinfo.HarnessHints(found.harnesses())}
 	for _, check := range checks {
 		if check.Status == Fail {
 			report.OK = false
@@ -189,10 +192,14 @@ func (r Report) Write(out io.Writer) {
 			fmt.Fprintf(out, "    fix: %s\n", check.Fix)
 		}
 	}
+	reconnect := r.Reconnect
+	if reconnect == "" {
+		reconnect = buildinfo.HarnessHints(nil)
+	}
 	if r.OK {
-		fmt.Fprintln(out, "Everything needed is in place. After an MCP change, "+buildinfo.ReconnectHint+".")
+		fmt.Fprintln(out, "Everything needed is in place. After an MCP change, to load the new tools: "+reconnect)
 	} else {
-		fmt.Fprintln(out, "Something needed is missing. Run the fix commands above. After an MCP change, "+buildinfo.ReconnectHint+".")
+		fmt.Fprintln(out, "Something needed is missing. Run the fix commands above. After an MCP change, to load the new tools: "+reconnect)
 	}
 }
 

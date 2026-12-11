@@ -699,7 +699,7 @@ func runMCP(ctx context.Context, args []string) error {
 		describe := func(context.Context) mcptools.SessionInfo {
 			info := session.Info()
 			build := buildinfo.Current()
-			return mcptools.SessionInfo{SessionInfo: info, TUICommand: info.TUICommand(), ServiceBuild: &build,
+			return mcptools.SessionInfo{SessionInfo: info, TUICommand: info.TUICommand(), ServiceBuild: &build, InstalledBuild: local.InstalledBuild(),
 				Isolation: "Private session: only this MCP connection can start and address its workers. The user supervises them in the TUI."}
 		}
 		return mcptools.Serve(ctx, mcptools.InProcess{Service: service, ConversationLabel: session.Info().Label, SessionID: session.Info().ID}, describe, session.SetClient)

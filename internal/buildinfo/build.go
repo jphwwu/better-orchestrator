@@ -9,10 +9,9 @@ import (
 )
 
 const (
-	Repository    = "https://github.com/jphwwu/better-orchestrator.git"
-	MainRef       = "refs/heads/main"
-	InstallMain   = "github.com/jphwwu/better-orchestrator/cmd/better-orchestrator@main"
-	ReconnectHint = "reconnect this session (/mcp → Reconnect) to load the new tools"
+	Repository  = "https://github.com/jphwwu/better-orchestrator.git"
+	MainRef     = "refs/heads/main"
+	InstallMain = "github.com/jphwwu/better-orchestrator/cmd/better-orchestrator@main"
 )
 
 type Build struct {

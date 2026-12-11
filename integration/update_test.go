@@ -72,12 +72,15 @@ func TestUpdateWithFakeInstallerRefusesBusyWorkersThenWaitsAndRestarts(t *testin
 	for _, want := range []string{
 		"Old build: " + oldBuild.String(),
 		"New build: " + newBuild.String(),
-		"/mcp → Reconnect",
+		"In Claude Code, reconnect this session (/mcp → Reconnect). In Copilot CLI, restart the session. In any other client, restart the session.",
 		fmt.Sprintf("pid %d", newPID),
 	} {
 		if !strings.Contains(string(result.output), want) {
 			t.Errorf("update output missing %q:\n%s", want, result.output)
 		}
+	}
+	if strings.Contains(string(result.output), "In Codex") || strings.Contains(string(result.output), "SECRET") {
+		t.Errorf("update output names an unregistered harness or a token:\n%s", result.output)
 	}
 	info := mcpJSON[mcpBuildResult](h, mcp, "session_info", struct{}{})
 	if info.ServiceBuild == nil || *info.ServiceBuild != newBuild || info.MCPBuild != oldBuild || info.ReconnectHint != "" {
@@ -233,6 +236,22 @@ func newUpdateHarness(t *testing.T) *harness {
 	if err := os.WriteFile(h.binary, data, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// A temporary HOME with a Claude Code and a Copilot CLI registration, so
+	// the update names those two and never reads the real configuration.
+	home := t.TempDir()
+	for name, content := range map[string]string{
+		".claude.json":             `{"mcpServers":{"better-orchestrator":{"command":"/x/better-orchestrator","args":["mcp","--shared"]}}}`,
+		".copilot/mcp-config.json": `{"mcpServers":{"other":{"command":"x","env":{"TOKEN":"SECRET-OTHER"}},"better-orchestrator":{"command":"/x/better-orchestrator","args":["mcp","--shared"]}}}`,
+	} {
+		path := filepath.Join(home, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.env = append(h.env, "HOME="+home, "CLAUDE_CONFIG_DIR=", "CODEX_HOME=")
 	h.startService()
 	stopStartedService(h)
 	return h

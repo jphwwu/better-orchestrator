@@ -5,6 +5,7 @@ import (
 	"flag"
 	"io"
 
+	"github.com/jphwwu/better-orchestrator/internal/doctor"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
@@ -23,5 +24,14 @@ func runUpdate(ctx context.Context, args []string, out io.Writer) error {
 		return commandUsageError("update")
 	}
 
-	return local.Update(ctx, *wait, out)
+	// Only the registrations are read, so a missing state directory or home
+	// cannot stop the update: it then names the restart for every client.
+	var harnesses []string
+	if stateDir, err := local.StateDirectory(); err == nil {
+		if env, err := doctor.DefaultEnvironment(stateDir); err == nil {
+			harnesses = doctor.RegisteredHarnesses(env)
+		}
+	}
+
+	return local.Update(ctx, *wait, out, harnesses)
 }

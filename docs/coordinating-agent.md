@@ -44,7 +44,35 @@ Each row names a CLI command and its MCP equivalent, if available. The command i
 
 For a Go installation, run `better-orchestrator version --json` to identify the CLI build and `better-orchestrator update` to install main with `GOPROXY=direct go install`. The update runs the candidate’s version command before replacing the executable. Then the candidate reads the state directory the way its service start would (the hidden `serve --check-history`; it takes no lock, writes nothing and acts on no checkout). If a start of the candidate would fail, or would close a worker the running service holds open, the update stops before it replaces the executable or stops the service, and names the workers and record files; `scripts/update-service.sh` runs the same check on its new build before it installs it. A service start never stops on one worker: a worker whose records disagree is loaded closed and a record file that cannot be read is skipped, both with their files left unchanged for a fixed build. A worker that a skipped record names, as far as the record can be read, is loaded closed too, because its history would otherwise look complete without that request. `service.log`, `doctor` and the TUI header name them with the reason; only a state directory that cannot be read stops the start. `doctor` runs the same history check with its own build and lists the workers that are busy by the rule the update uses, or says a restart is safe. It keeps the previous executable at the same path with a .previous suffix, and restores the previous executable and service if the restart fails. If the running service already reports the installed build, the update skips the restart and reconnect advice. If any shared worker is busy, the update lists the busy workers across all conversations and exits with status 2. A ready writer whose correction loop waits for its next round, as during a correction hold, counts as busy and is listed as in an active correction loop, because a restart would end the loop as interrupted. `list` and `list_workers` mark such a worker with in_correction_loop. `scripts/update-service.sh` applies the same rule: it hands the worker list to its new build (the hidden `serve --busy-workers`). Run `better-orchestrator update --wait` to wait up to two hours. The last worker check is immediately before the restart. Avoid submitting new shared work while the restart is in progress. After a successful update, follow the printed reconnect instruction for each running MCP session. Wait for any private session's workers to finish before reconnecting it. Maintainers who build from a checkout use `scripts/update-service.sh`.
 
-The `session_info` tool reports mcp_build and service_build. The service build is available when the service reports it. When the service build is newer, follow reconnect_hint. In Claude Code, use **/mcp → Reconnect** to load the new tools. If the MCP build date is newer, or the service predates build reporting, update the service first. For this comparison, builds with an unknown commit (such as some development builds and go run builds) compare equal. In clients without that option, restart the session. A private session hosts its service inside the MCP process, so both builds match. Run `doctor --offline` to see the builds of registered running MCP processes.
+The `session_info` tool reports mcp_build and service_build. The service build is available when the service reports it. When the service build is newer, follow reconnect_hint. It names the step of the client that is asking, taken from the client name the client sends when it connects (client in the answer): in Claude Code **/mcp → Reconnect**, in every other client, including one that is not known, restarting the session. If the MCP build date is newer, or the service predates build reporting, update the service first. For this comparison, builds with an unknown commit (such as some development builds and go run builds) compare equal. A private session hosts its service inside the MCP process, so both builds match; instead it compares its running build with the binary file on disk and gives the reconnect_hint when an update replaced the file. Run `doctor --offline` to see the builds of registered running MCP processes. `update` and `doctor` end with the step of every client that has a registration of this server.
+
+## Your client
+
+The same tools work in every client; registration, reloading and waiting differ. After a `better-orchestrator update`, the first reconnect or restart loads the new MCP code; the text for your client in reconnect_hint and in the output of `update` and `doctor` therefore appears from the second update on.
+
+**Claude Code** (client name claude-code, measured with 2.1.341)
+- Register: `claude mcp add --scope user better-orchestrator -- /path/to/better-orchestrator mcp`, or with `mcp --shared` for the shared service.
+- Reconnect after an update: **/mcp → Reconnect**.
+- Waiting: the conversation is recognized, so it owns its workers. With the shared service, run `wait --any` in a background shell to be woken by a result; `wait_for_run` (CLI `wait --run`) works there too. A private session is not reachable by CLI wait: call `wait_for_run`, which blocks the conversation until it returns.
+
+**Codex** (client name codex-mcp-client, measured with 0.176.0-alpha.10)
+- Register: `codex mcp add better-orchestrator -- /path/to/better-orchestrator mcp --shared`.
+- Reconnect after an update: Codex has no reconnect command (its /mcp only lists the tools), so restart the session.
+- Waiting: Codex threads are recognized conversations, so a thread owns its workers. A wake-up from a background `wait --any` depends on the client; the reliable way is a blocking `wait_for_run` with a timeout (timeout_seconds) shorter than the client's own tool-call limit, called again after each return. The limit itself is not measured.
+
+**Copilot CLI** (version 1.0.124; its client name is not measured)
+- Register: `copilot mcp add better-orchestrator -- /path/to/better-orchestrator mcp --shared`. `doctor` reads only the better-orchestrator entry of `~/.copilot/mcp-config.json` and never shows the other entries.
+- Reconnect after an update: restart the session.
+- Waiting: Copilot CLI is not a recognized conversation. It cannot own workers and cannot use `wait --any` (the shared service refuses a caller without a conversation ID for run waits), so start workers from the CLI or another client and read their results with `wait_for_reply` for a given request, with a timeout.
+
+**A second opinion from another model family.** Save a read-only reviewer profile once, on a runtime other than your own, and start it per change with `--diff-base`, because profiles do not store it:
+
+```bash
+better-orchestrator profile save second-opinion --runtime codex --role read-only --kind reviewer
+better-orchestrator start --profile second-opinion --repo /path/to/repo --diff-base origin/main --task "Review what changed since origin/main."
+```
+
+Read the answer with `wait REQUEST_ID --reply`. See [Review a change without a writer](#review-a-change-without-a-writer).
 
 ## Know the runtimes before you start
 

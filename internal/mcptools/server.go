@@ -77,6 +77,10 @@ type SessionInfo struct {
 	MCPBuild      buildinfo.Build  `json:"mcp_build"`
 	ServiceBuild  *buildinfo.Build `json:"service_build,omitempty"`
 	ReconnectHint string           `json:"reconnect_hint,omitempty"`
+	// InstalledBuild is the build of the binary on disk, which only a private
+	// session reads: its service runs in the MCP process, so the two builds
+	// match, and an update changes only the file.
+	InstalledBuild *buildinfo.Build `json:"-"`
 }
 
 // WithServiceBuild describes the live shared service when it answers.
@@ -124,17 +128,25 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 	addWorkerProfileTools(server, coordinator)
 	addGitHubPRTools(server, coordinator)
 	addRunWaitTool(server, coordinator)
-	mcp.AddTool(server, &mcp.Tool{Name: "session_info", Description: "Describe this orchestrator session, its MCP and service builds, and the command that opens its supervision terminal for the user."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, SessionInfo, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "session_info", Description: "Describe this orchestrator session, its MCP and service builds, the client that is connected, the reconnect step of that client when an update is waiting, and the command that opens its supervision terminal for the user."},
+		func(ctx context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, SessionInfo, error) {
 			result := info(ctx)
 			result.MCPBuild = build
+			if params := request.Session.InitializeParams(); params != nil && params.ClientInfo != nil && params.ClientInfo.Name != "" {
+				result.Client = params.ClientInfo.Name
+			}
 			if service := result.ServiceBuild; service != nil && service.Commit != "" && build.Commit != "" && *service != build {
-				result.ReconnectHint = buildinfo.ReconnectHint
+				result.ReconnectHint = buildinfo.ReconnectHint(result.Client)
 				mcpDate, mcpErr := time.Parse(time.RFC3339, build.Date)
 				serviceDate, serviceErr := time.Parse(time.RFC3339, service.Date)
 				if mcpErr == nil && serviceErr == nil && mcpDate.After(serviceDate) {
 					result.ReconnectHint = "the MCP process is newer than the service; run better-orchestrator update"
 				}
+			}
+			// A private session's service is this process, so only the binary
+			// on disk can have moved on.
+			if installed := result.InstalledBuild; installed != nil && installed.Commit != "" && build.Commit != "" && *installed != build {
+				result.ReconnectHint = buildinfo.ReconnectHint(result.Client)
 			}
 			return nil, result, nil
 		})

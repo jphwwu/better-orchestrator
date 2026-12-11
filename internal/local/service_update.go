@@ -30,8 +30,10 @@ const (
 var ErrUpdateBusy = errors.New("shared service has busy workers")
 
 // Update stages a Go install and switches the shared service to the installed
-// executable only after checking that every shared worker is idle.
-func Update(ctx context.Context, wait bool, out io.Writer) error {
+// executable only after checking that every shared worker is idle. harnesses
+// are the buildinfo IDs of the clients with a registration; the update tells
+// each how to load the new tools.
+func Update(ctx context.Context, wait bool, out io.Writer, harnesses []string) error {
 	dir, err := StateDirectory()
 	if err != nil {
 		return err
@@ -138,8 +140,7 @@ func Update(ctx context.Context, wait bool, out io.Writer) error {
 		return nil
 	}
 
-	fmt.Fprintf(out, "Shared service is running (pid %d). In Claude Code, %s. In other clients, restart the session.\n",
-		identity.PID, buildinfo.ReconnectHint)
+	fmt.Fprintf(out, "Shared service is running (pid %d). To load the new tools: %s\n", identity.PID, buildinfo.HarnessHints(harnesses))
 	return nil
 }
 

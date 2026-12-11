@@ -541,7 +541,7 @@ func TestMissingCopilotCLIOrSignInIsANoteWithTheFix(t *testing.T) {
 }
 
 func TestReportWriteMarksEveryStatus(t *testing.T) {
-	report := Report{Checks: []Check{
+	report := Report{Reconnect: "In Claude Code, reconnect this session (/mcp → Reconnect).", Checks: []Check{
 		{Status: OK, Summary: "good"},
 		{Status: Fail, Summary: "bad", Fix: "do it"},
 		{Status: Note, Summary: "meh"},
