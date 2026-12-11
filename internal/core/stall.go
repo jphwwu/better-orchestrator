@@ -300,9 +300,7 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 			stall, due := s.waitStallLocked(run, request, stallSeenLocked(request, seen, owner, options), options)
 			if stall != nil {
 				request.returnStallLocked(owner, options)
-				status := RequestStatus{Request: s.resultLocked(request.request), RequestWorkerStatus: s.requestWorkerStatusLocked(run, request)}
-				status.Stalled = stall
-				return returned(request, status, nil)
+				return returned(request, s.stallStatusLocked(run, request, stall), nil)
 			}
 			if due > 0 && (wake == 0 || due < wake) {
 				wake = due
@@ -332,15 +330,20 @@ func (s *Service) stalledWaitAnyLocked(owner string, seen map[*requestRun]int) (
 		stall, due := s.waitStallLocked(run, request, before, WaitOptions{Stalls: true})
 		if stall != nil {
 			request.returnStallLocked(owner, WaitOptions{})
-			status := RequestStatus{Request: s.resultLocked(request.request), RequestWorkerStatus: s.requestWorkerStatusLocked(run, request)}
-			status.Stalled = stall
-			results = append(results, status)
+			results = append(results, s.stallStatusLocked(run, request, stall))
 		} else if due > 0 && (wake == 0 || due < wake) {
 			wake = due
 		}
 	}
 
 	return results, wake
+}
+
+// stallStatusLocked is the status a wait returns for a stalled request.
+func (s *Service) stallStatusLocked(run *workerRun, request *requestRun, stall *Stall) RequestStatus {
+	status := RequestStatus{Request: s.resultLocked(request.request), RequestWorkerStatus: s.requestWorkerStatusLocked(run, request)}
+	status.Stalled = stall
+	return status
 }
 
 // waitForDeliveryChangeOrLocked waits like waitForDeliveryChangeLocked, and

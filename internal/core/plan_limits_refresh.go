@@ -18,10 +18,10 @@ type planLimitsRefresher interface {
 }
 
 // StartPlanLimitRefresh re-reads the Codex plan limits every interval (zero
-// turns the re-read off), but
-// only on a Codex session that is open anyway: without one no process starts
-// and the last values show with their age. Claude limits have no read; they
-// arrive only from running Claude Code workers.
+// turns the re-read off), but only on a Codex session that is open anyway:
+// without one no process starts and the last values show with their age.
+// Claude limits have no read; they arrive only from running Claude Code
+// workers.
 func (s *Service) StartPlanLimitRefresh(interval time.Duration) {
 	s.planLimitsRefresh = interval
 	if interval <= 0 {

@@ -147,12 +147,7 @@ func parsePlanLimits(content []byte) planLimitsDocument {
 
 // mergeCodex keeps the snapshot with the later read time.
 func (d *planLimitsDocument) mergeCodex(snapshot *storedCodex) {
-	if snapshot == nil || snapshot.ReadAt.IsZero() {
-		return
-	}
-	if d.Codex == nil || !snapshot.ReadAt.Before(d.Codex.ReadAt) {
-		d.Codex = snapshot
-	}
+	d.Codex = laterSnapshot(d.Codex, snapshot)
 }
 
 // mergeClaude keeps, per window, the one with the later read time.
@@ -171,14 +166,30 @@ func (d *planLimitsDocument) mergeClaude(windows map[string]storedWindow) {
 	}
 }
 
+// mergeCopilot keeps the snapshot with the later read time.
 func (d *planLimitsDocument) mergeCopilot(snapshot *storedCopilot) {
-	if snapshot == nil || snapshot.ReadAt.IsZero() {
-		return
-	}
-	if d.Copilot == nil || !snapshot.ReadAt.Before(d.Copilot.ReadAt) {
-		d.Copilot = snapshot
-	}
+	d.Copilot = laterSnapshot(d.Copilot, snapshot)
 }
+
+// laterSnapshot returns the snapshot with the later read time. One without a
+// read time never replaces current; of two read at the same time, snapshot
+// wins.
+func laterSnapshot[S any, P interface {
+	*S
+	readAt() time.Time
+}](current, snapshot P) P {
+	if snapshot == nil || snapshot.readAt().IsZero() {
+		return current
+	}
+	if current == nil || !snapshot.readAt().Before(current.readAt()) {
+		return snapshot
+	}
+	return current
+}
+
+func (s *storedCodex) readAt() time.Time { return s.ReadAt }
+
+func (s *storedCopilot) readAt() time.Time { return s.ReadAt }
 
 // merge folds other into d, newest read first.
 func (d *planLimitsDocument) merge(other planLimitsDocument) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,9 +49,9 @@ type cachedVersion struct {
 // runtimes lists the runtimes in the order the tools report them.
 var runtimes = []Runtime{RuntimeCodex, RuntimeOpenCode, RuntimeClaudeCode}
 
-// stateless backends describe without a service, for the validators that
-// run before any service state exists (a worker profile, a start preview).
-// Describe reads nothing from them.
+// describers are stateless backends that describe without a service, for the
+// validators that run before any service state exists (a worker profile, a
+// start preview). Describe reads nothing from them.
 var describers = map[Runtime]worker.Describer{
 	RuntimeCodex:      &codex.Backend{},
 	RuntimeOpenCode:   opencode.Backend{},
@@ -144,12 +145,7 @@ func (s *Service) RuntimeCapabilities(ctx context.Context, input RuntimeCapabili
 }
 
 func knownRuntime(runtime Runtime) bool {
-	for _, known := range runtimes {
-		if runtime == known {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(runtimes, runtime)
 }
 
 func (s *Service) describeRuntime(ctx context.Context, runtime Runtime, roles []string) RuntimeCapabilities {
@@ -182,14 +178,14 @@ func (s *Service) runtimeVersion(ctx context.Context, runtime Runtime) (version,
 	if read == nil {
 		return "", "the service reads no runtime versions"
 	}
-	if found && s.now().Sub(cached.at) < versionCacheTime {
+	if found && s.currentTime().Sub(cached.at) < versionCacheTime {
 		return cached.result()
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, versionReadTimeout)
 	defer cancel()
 	output, err := read(ctx, runtime)
-	cached = cachedVersion{version: strings.TrimSpace(output), err: err, at: s.now()}
+	cached = cachedVersion{version: strings.TrimSpace(output), err: err, at: s.currentTime()}
 	if ctx.Err() == nil {
 		s.versionsMu.Lock()
 		if s.versions == nil {

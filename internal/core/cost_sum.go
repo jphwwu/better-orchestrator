@@ -58,17 +58,14 @@ func (c *CostSum) clone() *CostSum {
 		return nil
 	}
 
-	copy := *c
-	copy.Units = slices.Clone(c.Units)
-	for i := range copy.Units {
-		if tokens := copy.Units[i].Tokens; tokens != nil {
-			own := *tokens
-			copy.Units[i].Tokens = &own
-		}
-		copy.Units[i].USD = cloneFloat(copy.Units[i].USD)
+	clone := *c
+	clone.Units = slices.Clone(c.Units)
+	for i := range clone.Units {
+		clone.Units[i].Tokens = clonePtr(clone.Units[i].Tokens)
+		clone.Units[i].USD = clonePtr(clone.Units[i].USD)
 	}
-	copy.Includes = slices.Clone(c.Includes)
-	return &copy
+	clone.Includes = slices.Clone(c.Includes)
+	return &clone
 }
 
 // costPart is one request that a sum counts.
@@ -153,16 +150,16 @@ func (s *Service) costTotalLocked(requestID string) *CostSum {
 	return &sum
 }
 
-// isCostRootLocked reports whether a request counts on its own in a run sum:
-// not a reviewer, a verifier or a correction round, which roll up into the
-// request they belong to.
-func isCostRoot(worker *workerRun, run *requestRun) bool {
+// isCostRoot reports whether a request counts on its own in a run sum: not a
+// reviewer, a verifier or a correction round, which roll up into the request
+// they belong to.
+func isCostRoot(owner *workerRun, run *requestRun) bool {
 	request := run.request
 	if request.CorrectionRootID != "" || (request.Review != nil && request.Review.WriterRequestID != request.RequestID) {
 		return false
 	}
 
-	return worker.worker.ReviewOf == ""
+	return owner.worker.ReviewOf == ""
 }
 
 // runCostsLocked sums every run label's root requests, each with its reviews
@@ -171,15 +168,15 @@ func (s *Service) runCostsLocked() map[string]CostSum {
 	byRun := make(map[string][]costPart)
 	roots := make(map[string]int)
 	counted := make(map[string]bool)
-	for _, worker := range s.workers {
-		label := worker.worker.RunLabel
-		if label == "" || worker.worker.ReviewOf != "" {
+	for _, owner := range s.workers {
+		label := owner.worker.RunLabel
+		if label == "" || owner.worker.ReviewOf != "" {
 			continue
 		}
 
-		for _, id := range worker.worker.RequestIDs {
+		for _, id := range owner.worker.RequestIDs {
 			run := s.requests[id]
-			if run == nil || !isCostRoot(worker, run) {
+			if run == nil || !isCostRoot(owner, run) {
 				continue
 			}
 

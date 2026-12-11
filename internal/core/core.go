@@ -685,7 +685,7 @@ func newService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	s.planLimitsRefresh = DefaultPlanLimitsRefresh
 	// The cache reads the clock of the service, so a test that sets one sees
 	// the same time everywhere.
-	s.copilotQuota.now = func() time.Time { return s.now() }
+	s.copilotQuota.now = func() time.Time { return s.currentTime() }
 	s.copilotQuota.saved = func(snapshot *storedCopilot) {
 		s.persistPlanLimits(func(doc *planLimitsDocument) { doc.mergeCopilot(snapshot) })
 	}

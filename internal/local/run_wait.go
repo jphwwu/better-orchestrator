@@ -39,11 +39,6 @@ func registerRunWait(mux *http.ServeMux, service *core.Service, actor role) {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
-		if err := input.Validate(); err != nil {
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-
 		bundle, err := service.WaitRun(r.Context(), r.Header.Get(workerOwnerHeader), false, input)
 		writeRequest(w, bundle, err)
 	})
@@ -68,9 +63,6 @@ func debounceQuery(r *http.Request) (time.Duration, error) {
 func (c *Client) WaitRun(ctx context.Context, input core.RunWaitInput) (core.RunBundle, error) {
 	if c.workerOwner.OwnerID == "" {
 		return core.RunBundle{}, core.ErrNoConversation
-	}
-	if err := input.Validate(); err != nil {
-		return core.RunBundle{}, err
 	}
 	if err := c.EnsureSharedService(ctx); err != nil {
 		return core.RunBundle{}, err

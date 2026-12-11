@@ -33,6 +33,9 @@ var (
 	// ErrNoSessionWorkers refuses a private session's wait before it started
 	// any worker.
 	ErrNoSessionWorkers = errors.New("this session has no workers")
+	// ErrRunWaitInput refuses a wait for a run whose debounce or timeout is
+	// out of range.
+	ErrRunWaitInput = errors.New("invalid wait for a run")
 )
 
 // RunWaitInput is a wait for a run as clients send it. Without RunLabel it
@@ -46,13 +49,14 @@ type RunWaitInput struct {
 	Ack             string `json:"ack,omitempty"`
 }
 
-// Validate checks the debounce and the timeout.
-func (input RunWaitInput) Validate() error {
+// validate checks the debounce and the timeout. WaitRun calls it, the one
+// boundary every client's wait passes.
+func (input RunWaitInput) validate() error {
 	if input.DebounceSeconds < 0 || input.DebounceSeconds > MaxRunDebounceSeconds {
-		return fmt.Errorf("debounce_seconds must be between 0 and %d", MaxRunDebounceSeconds)
+		return fmt.Errorf("%w: debounce_seconds must be between 0 and %d", ErrRunWaitInput, MaxRunDebounceSeconds)
 	}
 	if input.TimeoutSeconds < 0 || input.TimeoutSeconds > MaxRunWaitTimeoutSeconds {
-		return fmt.Errorf("timeout_seconds must be between 0 and %d", MaxRunWaitTimeoutSeconds)
+		return fmt.Errorf("%w: timeout_seconds must be between 0 and %d", ErrRunWaitInput, MaxRunWaitTimeoutSeconds)
 	}
 	return nil
 }
@@ -162,7 +166,7 @@ type bundleUnit struct {
 // without until_quiescent on any event after the debounce. A private
 // session's owner is its session ID and the wait covers all of its workers.
 func (s *Service) WaitRun(ctx context.Context, owner string, private bool, input RunWaitInput) (RunBundle, error) {
-	if err := input.Validate(); err != nil {
+	if err := input.validate(); err != nil {
 		return RunBundle{}, err
 	}
 	if owner == "" && !private {
@@ -193,7 +197,7 @@ func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (de
 	}
 	var deadline time.Time
 	if wait.timeout > 0 {
-		deadline = s.now().Add(wait.timeout)
+		deadline = s.currentTime().Add(wait.timeout)
 		s.afterFunc(wait.timeout, s.notifyDelivery)
 	}
 
@@ -207,7 +211,8 @@ func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (de
 				quiescent: bundle.Quiescent, wokeFor: WokeForRepeat}, nil
 		}
 
-		units, stallDue, open, any := s.collectUnitsLocked(wait.scope)
+		found := s.collectUnitsLocked(wait.scope)
+		units := found.units
 		var verdict runVerdict
 		if wait.run {
 			verdict = quiescence(s.runStateLocked(wait.scope, units))
@@ -219,43 +224,43 @@ func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (de
 		switch {
 		case verdict.Wake != "":
 			woke = verdict.Wake
-		case wait.run && verdict.Quiet && (wait.untilQuiescent || !open):
+		case wait.run && verdict.Quiet && (wait.untilQuiescent || !found.open):
 			// Without until_quiescent a quiescent run is no event: the wait
 			// blocks like wait --any, unless no open worker is left to end one.
 			woke = WokeForQuiescent
-		case wait.run && !deadline.IsZero() && !s.now().Before(deadline):
+		case wait.run && !deadline.IsZero() && !s.currentTime().Before(deadline):
 			woke = WokeForTimeout
 		case len(units) != 0 && !wait.untilQuiescent:
 			due := s.debounceEndLocked(units, wait.debounce)
-			if !s.now().Before(due) {
+			if !s.currentTime().Before(due) {
 				woke = WokeForEvent
 			} else if !due.Equal(debounceScheduled) {
 				debounceScheduled = due
-				s.afterFunc(due.Sub(s.now()), s.notifyDelivery)
+				s.afterFunc(due.Sub(s.currentTime()), s.notifyDelivery)
 			}
 		}
 
-		if err := s.refusalLocked(wait, len(units) != 0, open, any); err != nil {
+		if err := refusal(wait, found); err != nil {
 			return deliveryReturn{}, err
 		}
 		if woke != "" {
 			return s.issueDeliveryLocked(wait, units, woke, verdict)
 		}
 
-		s.waitForDeliveryChangeOrLocked(ctx, stallDue)
+		s.waitForDeliveryChangeOrLocked(ctx, found.stallDue)
 	}
 }
 
-// refusalLocked refuses a wait that covers no worker: a wait for any reply
-// with nothing to return and no open worker, a wait for a run label no
-// worker of the caller has (closed ones count).
-func (s *Service) refusalLocked(wait deliveryWait, entries, open, any bool) error {
+// refusal refuses a wait that covers no worker: a wait for any reply with
+// nothing to return and no open worker, a wait for a run label no worker of
+// the caller has (closed ones count).
+func refusal(wait deliveryWait, found collectedUnits) error {
 	switch {
 	case !wait.run:
-		if !entries && !open {
+		if len(found.units) == 0 && !found.open {
 			return ErrNoOwnedWorkers
 		}
-	case any:
+	case found.covered:
 	case wait.scope.label != "":
 		return fmt.Errorf("%w: %s", ErrNoRunWorkers, wait.scope.label)
 	case wait.scope.private:
@@ -390,34 +395,43 @@ func (s *Service) runLabelLocked(w Worker) string {
 	return w.RunLabel
 }
 
+// collectedUnits is what a wait finds in its scope.
+type collectedUnits struct {
+	// units are the entries of a new bundle.
+	units []bundleUnit
+	// stallDue is when a stall can be due next; zero when none can.
+	stallDue time.Duration
+	// open says the scope has an open worker, covered that it has any
+	// worker, closed workers and failed starts included.
+	open, covered bool
+}
+
 // collectUnitsLocked gathers what a new bundle of the scope holds: the
 // finished, undelivered requests of its workers, their pending questions
 // and their stalls that the owner has not confirmed and no unconfirmed
-// bundle of the owner holds. It also returns when a stall can be due next,
-// whether the scope has an open worker and whether it has any worker.
-func (s *Service) collectUnitsLocked(scope runScope) (units []bundleUnit, stallDue time.Duration, open, any bool) {
+// bundle of the owner holds.
+func (s *Service) collectUnitsLocked(scope runScope) collectedUnits {
 	owner := scope.owner
 	in := func(w Worker) bool { return s.inRunScopeLocked(w, scope) }
-	pending, open, any := s.pendingDeliveriesInLocked(in)
+	var found collectedUnits
+	var pending []pendingDelivery
+	pending, found.open, found.covered = s.pendingDeliveriesInLocked(in)
 	pending = slices.DeleteFunc(pending, func(delivery pendingDelivery) bool {
 		return s.inUnconfirmedBundleLocked(owner, func(e ackEntries) bool { return e.hasResult(delivery.request.RequestID) })
 	})
 	sortDeliveries(pending)
-	units = resultUnits(pending, s.deliveryStatusLocked)
+	units := resultUnits(pending, s.deliveryStatusLocked)
 
 	for _, run := range s.workers {
 		if run.active == nil || !in(run.worker) {
 			continue
 		}
-		status, found := s.questionStatusLocked(run, run.active, func(id string, pending pendingQuestion) bool {
+		status, asking := s.questionStatusLocked(run, run.active, func(id string, pending pendingQuestion) bool {
 			return !pending.confirmedBy[owner] && !s.inUnconfirmedBundleLocked(owner, func(e ackEntries) bool { return e.hasQuestion(id) })
 		})
-		if found {
-			unit := bundleUnit{key: "question:" + status.RequestID, kind: WokeForQuestion, statuses: []RequestStatus{status}}
-			for _, question := range status.Questions {
-				unit.entries.Questions = append(unit.entries.Questions, question.ID)
-			}
-			units = append(units, unit)
+		if asking {
+			units = append(units, bundleUnit{key: "question:" + status.RequestID, kind: WokeForQuestion, statuses: []RequestStatus{status},
+				entries: ackEntries{Questions: questionIDs(status.Questions)}})
 		}
 	}
 
@@ -430,16 +444,15 @@ func (s *Service) collectUnitsLocked(scope runScope) (units []bundleUnit, stallD
 		episode := request.quietEpisode
 		switch {
 		case stall != nil && !s.inUnconfirmedBundleLocked(owner, func(e ackEntries) bool { return e.hasStall(request.request.RequestID, episode) }):
-			status := RequestStatus{Request: s.resultLocked(request.request), RequestWorkerStatus: s.requestWorkerStatusLocked(run, request)}
-			status.Stalled = stall
 			units = append(units, bundleUnit{key: fmt.Sprintf("stall:%s:%d", request.request.RequestID, episode), kind: WokeForStall,
-				statuses: []RequestStatus{status}, entries: ackEntries{Stalls: []stallEntry{{request.request.RequestID, episode}}}})
-		case stall == nil && due > 0 && (stallDue == 0 || due < stallDue):
-			stallDue = due
+				statuses: []RequestStatus{s.stallStatusLocked(run, request, stall)}, entries: ackEntries{Stalls: []stallEntry{{request.request.RequestID, episode}}}})
+		case stall == nil && due > 0 && (found.stallDue == 0 || due < found.stallDue):
+			found.stallDue = due
 		}
 	}
 
-	return units, stallDue, open, any
+	found.units = units
+	return found
 }
 
 // resultUnits makes one unit per finished request. A reviewer's or

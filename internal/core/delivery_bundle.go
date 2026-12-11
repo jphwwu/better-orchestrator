@@ -4,12 +4,9 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -22,16 +19,6 @@ var ErrUnknownAck = errors.New("this conversation was never given that ack ID; n
 // confirmedAckRetention is how long a confirmed ID is remembered, so that
 // passing it again is a no-op and not a refusal.
 const confirmedAckRetention = 7 * 24 * time.Hour
-
-// bundleDirectory holds the unconfirmed delivery bundles and the confirmed
-// IDs, inside the service's state directory. A private service's state
-// directory is its session's, so its bundles stay with its session ID.
-const bundleDirectory = "delivery-bundles"
-
-const confirmedAcksFile = "confirmed.json"
-
-// bundleFileLimit bounds what a service start reads of one bundle file.
-const bundleFileLimit = 64 << 20
 
 // DeliveryBundle is what a wait for any reply returns to a client that
 // confirms (glossary: Delivery bundle): the finished requests, questions and
@@ -174,7 +161,7 @@ func (s *Service) issueAckLocked(owner, scope string, single bool, entries ackEn
 // passed back within the retention of confirmed IDs, so they do not pile up.
 // A client that passes one later is refused, as for a confirmed ID that old.
 func (s *Service) pruneSingleAcksLocked() {
-	cutoff := s.now().Add(-confirmedAckRetention)
+	cutoff := s.currentTime().Add(-confirmedAckRetention)
 	for id, bundle := range s.bundles {
 		if !bundle.Single || !bundle.CreatedAt.Before(cutoff) {
 			continue
@@ -190,7 +177,7 @@ func (s *Service) pruneSingleAcksLocked() {
 // file before anything is returned under it.
 func (s *Service) recordAckLocked(bundle *deliveryBundle) (*deliveryBundle, error) {
 	s.bundleSequence++
-	bundle.ID, bundle.Sequence, bundle.CreatedAt = newAckID(bundle.Single), s.bundleSequence, s.now().UTC()
+	bundle.ID, bundle.Sequence, bundle.CreatedAt = newAckID(bundle.Single), s.bundleSequence, s.currentTime().UTC()
 	// A single wait's ack ID only makes a later ack of it a no-op after a
 	// restart, so it is written without waiting for the disk.
 	if err := s.writeBundleFile(bundle.ID+".json", bundle, !bundle.Single); err != nil {
@@ -210,6 +197,14 @@ func newAckID(single bool) string {
 		prefix = "ack_"
 	}
 	return prefix + strings.ToLower(rand.Text()[:12])
+}
+
+func questionIDs(questions []Question) []string {
+	var ids []string
+	for _, question := range questions {
+		ids = append(ids, question.ID)
+	}
+	return ids
 }
 
 func sameEntries(a, b ackEntries) bool {
@@ -267,7 +262,7 @@ func (s *Service) confirmBundleLocked(bundle *deliveryBundle) error {
 	if s.confirmedAcks == nil {
 		s.confirmedAcks = make(map[string]confirmedAck)
 	}
-	s.confirmedAcks[bundle.ID] = confirmedAck{Owner: bundle.Owner, At: s.now().UTC()}
+	s.confirmedAcks[bundle.ID] = confirmedAck{Owner: bundle.Owner, At: s.currentTime().UTC()}
 	if err := s.writeConfirmedAcksLocked(); err != nil {
 		delete(s.confirmedAcks, bundle.ID)
 		return fmt.Errorf("record confirmation of %s: %w", bundle.ID, err)
@@ -297,9 +292,7 @@ func (s *Service) requestWorkerLocked(request Request) Worker {
 func (s *Service) singleAckLocked(owner string, status *RequestStatus, mainEpisode int) error {
 	var entries ackEntries
 	if status.AwaitingAnswer {
-		for _, question := range status.Questions {
-			entries.Questions = append(entries.Questions, question.ID)
-		}
+		entries.Questions = questionIDs(status.Questions)
 	}
 	if status.Stalled != nil && !status.finished() {
 		entries.Stalls = append(entries.Stalls, stallEntry{status.RequestID, mainEpisode})
@@ -319,139 +312,6 @@ func (s *Service) singleAckLocked(owner string, status *RequestStatus, mainEpiso
 	}
 	status.AckID = ack.ID
 	return nil
-}
-
-func (s *Service) bundleDirectoryPath() string {
-	return filepath.Join(s.stateDir, bundleDirectory)
-}
-
-// writeBundleFile replaces the file atomically; with sync it waits until the
-// content is on the disk.
-func (s *Service) writeBundleFile(name string, value any, sync bool) error {
-	if s.historyCheck {
-		return nil
-	}
-	directory := s.bundleDirectoryPath()
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(directory, ".bundle-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	defer file.Close()
-
-	if err := json.NewEncoder(file).Encode(value); err != nil {
-		return err
-	}
-	if sync {
-		if err := file.Sync(); err != nil {
-			return err
-		}
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), filepath.Join(directory, name))
-}
-
-func (s *Service) removeBundleFile(id string) error {
-	if s.historyCheck {
-		return nil
-	}
-	err := os.Remove(filepath.Join(s.bundleDirectoryPath(), id+".json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
-// writeConfirmedAcksLocked records the confirmed IDs younger than the
-// retention.
-func (s *Service) writeConfirmedAcksLocked() error {
-	s.pruneConfirmedAcksLocked()
-	return s.writeBundleFile(confirmedAcksFile, s.confirmedAcks, true)
-}
-
-func (s *Service) pruneConfirmedAcksLocked() {
-	cutoff := s.now().Add(-confirmedAckRetention)
-	for id, confirmed := range s.confirmedAcks {
-		if confirmed.At.Before(cutoff) {
-			delete(s.confirmedAcks, id)
-		}
-	}
-}
-
-// restoreBundles loads the bundles a previous run of the service issued and
-// nobody confirmed. Their requests stay out of new bundles of their owners
-// until the ack. The ack ID of a single wait is confirmed now: the questions
-// and stalls it covered ended with the previous run, so passing it later is
-// a no-op. A file it cannot read, or one with another mode or owner than the
-// service writes, is skipped with a note in the log: the service still starts.
-// A request of a skipped bundle goes into a new bundle, and an ID of a
-// skipped confirmed file is refused when it comes back as an ack.
-func (s *Service) restoreBundles() {
-	directory := s.bundleDirectoryPath()
-	s.confirmedAcks = make(map[string]confirmedAck)
-	s.bundles = make(map[string]*deliveryBundle)
-	changed := false
-	data, err := readPrivateFile(filepath.Join(directory, confirmedAcksFile), bundleFileLimit)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		log.Printf("skip %s, the confirmed ack IDs: %v", confirmedAcksFile, err)
-		changed = true
-	default:
-		if err := json.Unmarshal(data, &s.confirmedAcks); err != nil {
-			log.Printf("skip %s, the confirmed ack IDs: %v", confirmedAcksFile, err)
-			s.confirmedAcks = make(map[string]confirmedAck)
-			changed = true
-		}
-	}
-
-	entries, err := os.ReadDir(directory)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("skip the delivery bundles in %s: %v", directory, err)
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if name == confirmedAcksFile || !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
-			continue
-		}
-		var bundle deliveryBundle
-		data, err := readPrivateFile(filepath.Join(directory, name), bundleFileLimit)
-		if err == nil {
-			err = json.Unmarshal(data, &bundle)
-		}
-		if err == nil && bundle.ID+".json" != name {
-			err = errors.New("its ID does not match the file name")
-		}
-		if err != nil {
-			log.Printf("skip delivery bundle %s: %v", name, err)
-			continue
-		}
-		s.bundleSequence = max(s.bundleSequence, bundle.Sequence)
-		if _, confirmed := s.confirmedAcks[bundle.ID]; confirmed || bundle.Single {
-			if !confirmed {
-				s.confirmedAcks[bundle.ID] = confirmedAck{Owner: bundle.Owner, At: bundle.CreatedAt}
-				changed = true
-			}
-			if err := s.removeBundleFile(bundle.ID); err != nil {
-				log.Printf("remove confirmed delivery bundle %s: %v", bundle.ID, err)
-			}
-			continue
-		}
-		s.bundles[bundle.ID] = &bundle
-	}
-
-	before := len(s.confirmedAcks)
-	s.pruneConfirmedAcksLocked()
-	if changed || before != len(s.confirmedAcks) {
-		if err := s.writeConfirmedAcksLocked(); err != nil {
-			log.Printf("record the confirmed ack IDs: %v", err)
-		}
-	}
 }
 
 func sortDeliveries(pending []pendingDelivery) {

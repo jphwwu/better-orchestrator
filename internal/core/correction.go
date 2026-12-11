@@ -293,7 +293,7 @@ func (s *Service) holdCorrectionLocked(root *requestRun, writer *workerRun, revi
 		return false
 	}
 
-	loop.StartsAt = s.now().Add(s.correctionHold)
+	loop.StartsAt = s.currentTime().Add(s.correctionHold)
 	if err := s.persistCorrectionLocked(root); err != nil {
 		s.stopCorrectionLocked(root, "could not record the correction hold: "+err.Error())
 		return true

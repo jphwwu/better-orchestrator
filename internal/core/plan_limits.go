@@ -73,7 +73,16 @@ func storedCodexSnapshot(limits PlanLimits) *storedCodex {
 	return &storedCodex{ReadAt: limits.ReceivedAt.UTC(), PlanType: limits.PlanType, Primary: window(limits.Primary), Secondary: window(limits.Secondary)}
 }
 
+// ptr returns a pointer to a copy of value.
 func ptr[T any](value T) *T { return &value }
+
+// clonePtr returns a pointer to a copy of what value points to, or nil.
+func clonePtr[T any](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	return ptr(*value)
+}
 
 func fillRateLimitWindow(window, fallback *codex.RateLimitWindow) *codex.RateLimitWindow {
 	if window == nil || fallback == nil {

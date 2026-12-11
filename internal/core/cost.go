@@ -59,23 +59,11 @@ func (c *CostRecord) clone() *CostRecord {
 		return nil
 	}
 
-	copy := *c
-	if c.Tokens != nil {
-		tokens := *c.Tokens
-		copy.Tokens = &tokens
-	}
-	copy.APIPriceEquivalentUSD = cloneFloat(c.APIPriceEquivalentUSD)
-	copy.RuntimeCostUSD = cloneFloat(c.RuntimeCostUSD)
-	return &copy
-}
-
-func cloneFloat(value *float64) *float64 {
-	if value == nil {
-		return nil
-	}
-
-	copy := *value
-	return &copy
+	clone := *c
+	clone.Tokens = clonePtr(c.Tokens)
+	clone.APIPriceEquivalentUSD = clonePtr(c.APIPriceEquivalentUSD)
+	clone.RuntimeCostUSD = clonePtr(c.RuntimeCostUSD)
+	return &clone
 }
 
 func addFloat(total *float64, increase *float64) *float64 {
@@ -159,7 +147,7 @@ func (c CostRecord) summary() string {
 		parts = append(parts, text)
 	}
 	if c.RuntimeCostUSD != nil {
-		parts = append(parts, dollars(*c.RuntimeCostUSD)+" as OpenCode reports it, not measured")
+		parts = append(parts, dollars(*c.RuntimeCostUSD)+" as the runtime reports it, not measured")
 	}
 
 	return strings.Join(parts, " · ")

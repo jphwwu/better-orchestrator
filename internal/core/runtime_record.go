@@ -45,7 +45,7 @@ func (s *Service) keepRuntimeRecord(run *workerRun, request *requestRun, session
 
 	id := request.request.RequestID
 	record, err := keeper.KeepRecord(s.context, s.runtimeRecordsPath(), id+".json")
-	record.At = s.now().UTC()
+	record.At = s.currentTime().UTC()
 	if err != nil {
 		record.Path, record.Error = "", err.Error()
 		log.Printf("request %s (worker %s): no runtime record: %v", id, run.worker.ID, err)
@@ -122,5 +122,5 @@ func (s *Service) pruneRuntimeRecordsNow() {
 	if s.historyCheck || strings.TrimSpace(s.workerProfilesDirectory) == "" {
 		return
 	}
-	pruneRuntimeRecords(s.runtimeRecordsPath(), s.now(), runtimeRecordMaxAge, runtimeRecordMaxBytes)
+	pruneRuntimeRecords(s.runtimeRecordsPath(), s.currentTime(), runtimeRecordMaxAge, runtimeRecordMaxBytes)
 }

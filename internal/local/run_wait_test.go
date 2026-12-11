@@ -107,3 +107,13 @@ func TestANewClientsRunWaitNamesTheUpdateAgainstAnOlderService(t *testing.T) {
 		t.Fatalf("run wait against an older service = %v, want the update named", err)
 	}
 }
+
+func TestARunWaitWithADebounceOutOfRangeIsABadRequest(t *testing.T) {
+	handler := runService(t)
+
+	response := postRunWait(t, handler, "conversation", `{"run_label":"run-a","debounce_seconds":100000}`)
+
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "debounce_seconds must be between 0 and") {
+		t.Fatalf("answer = %d %s, want a bad request naming the range", response.Code, response.Body)
+	}
+}

@@ -231,7 +231,7 @@ func (s *Service) listRuntimeModels(ctx context.Context, runtime Runtime) Runtim
 	entry := s.models.entry(runtime)
 	entry.fetch.Lock()
 	defer entry.fetch.Unlock()
-	if entry.filled && s.now().Sub(entry.at) < cacheTime {
+	if entry.filled && s.currentTime().Sub(entry.at) < cacheTime {
 		at := entry.at
 		result.Models, result.Cached, result.AsOf = entry.models, true, &at
 		return result
@@ -242,7 +242,7 @@ func (s *Service) listRuntimeModels(ctx context.Context, runtime Runtime) Runtim
 	models, err := source.Fetch(fetchContext)
 	switch {
 	case err == nil:
-		at := s.now()
+		at := s.currentTime()
 		entry.models, entry.at, entry.filled = models, at, true
 		result.Models, result.AsOf = models, &at
 	case errors.Is(fetchContext.Err(), context.DeadlineExceeded) && ctx.Err() == nil:

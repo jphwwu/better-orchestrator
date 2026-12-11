@@ -8,6 +8,8 @@ When one process hands an event to another (the service streams worker attention
 
 **Documented exception: set-aside workers.** The requests of a worker that a service start set aside (loaded closed because its records disagree or one of them cannot be read) are marked delivered without a receiver's confirmation (`internal/core/history_problems.go`, `setWorkerAside`), so no wait hands out a request the service did not restore. What they hold reaches the user through the history problems instead: `service.log`, `doctor` and the TUI header. Do not copy it for other events.
 
+**Documented exception: clients that cannot confirm.** A client built before delivery bundles sends no `confirm` on its waits, so it cannot pass an ack back. For it the service keeps the old behavior: `wait --any` marks finished requests delivered on send (`deliverLocked`), and a stall episode or a question counts as confirmed for its owner once a wait returned it (`returnStallLocked`, `questionWaitStatusLocked` in `internal/core`). A wait it loses loses those events. The exception ends when no such client is left: then the service may refuse waits without `confirm`, and these paths go. Every new client confirms; do not add a path that delivers on send.
+
 ## Shortcuts keep the result
 
 A shortcut that skips work (a log older than a delay, an unchanged file, a cached count) returns what the full computation would. Test the case the shortcut would drop: a skip by age lost the tab of a subagent that was still running (ticket 06).

@@ -88,7 +88,7 @@ func (s *Service) Diagnose(requestID string) (Diagnosis, error) {
 		RequestID: request.RequestID, WorkerID: request.WorkerID, Runtime: status.Runtime.orDefault(), Status: request.Status,
 		Timeline: diagnosisTimeline(status), ServiceLog: filepath.Join(s.stateDir, "service.log"),
 	}
-	diagnosis.LogLines, diagnosis.LogNote = diagnosisLogLines(diagnosis.ServiceLog, request, s.now())
+	diagnosis.LogLines, diagnosis.LogNote = diagnosisLogLines(diagnosis.ServiceLog, request, s.currentTime())
 	diagnosis.SessionRecord, diagnosis.RuntimeLog = sessionRecordView(diagnosis.Runtime, request)
 	if diagnosis.Runtime == RuntimeOpenCode {
 		diagnosis.Notes = append(diagnosis.Notes, "The service never sees the HTTP status of a provider call. An OpenCode export holds it "+

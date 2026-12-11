@@ -655,7 +655,7 @@ func writeRequest(w http.ResponseWriter, request any, err error) {
 		panic(http.ErrAbortHandler)
 	case errors.Is(err, core.ErrRequestNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, core.ErrNoConversation), errors.Is(err, core.ErrUnknownAck):
+	case errors.Is(err, core.ErrNoConversation), errors.Is(err, core.ErrUnknownAck), errors.Is(err, core.ErrRunWaitInput):
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, core.ErrNoOwnedWorkers), errors.Is(err, core.ErrNoRunWorkers), errors.Is(err, core.ErrNoSessionWorkers):
 		writeError(w, http.StatusConflict, err)
