@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"slices"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -62,28 +63,38 @@ func (t *turn) sendNow(ctx context.Context, text string) error {
 	return fmt.Errorf("%w: %s", worker.ErrDeliveryUnconfirmed, why)
 }
 
-// writeSentNow writes the prompt of a message sent now and registers it as
-// open, under the lock that also decides when the request ends, so no
-// prompt goes out after its last answer.
+// writeSentNow registers the prompt of a message sent now as open, under the
+// lock that also decides when the request ends, so no prompt goes out after
+// its last answer, and then writes it outside the lock: a write into a full
+// input must not stop run from reading Copilot's output. A write that fails
+// ends the process (sendWithin), and with it the request; Copilot reads
+// whole lines only, so it took nothing.
 func (t *turn) writeSentNow(ctx context.Context, text string) (*sentNow, error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	switch {
 	case t.canceled:
+		t.mu.Unlock()
 		return nil, worker.NoRunningTurn("the request is being canceled")
 	case t.ended || len(t.open) == 0:
+		t.mu.Unlock()
 		return nil, worker.NoRunningTurn("Copilot CLI answered every prompt of the request")
 	case !t.session.conn.running():
+		t.mu.Unlock()
 		return nil, worker.NoRunningTurn("the Copilot CLI process ended")
 	}
-
-	id, err := t.session.conn.requestWithin(ctx, "session/prompt", t.promptParams(text))
-	if err != nil {
-		return nil, fmt.Errorf("send the message to the Copilot CLI: %w", err)
-	}
+	id := t.session.conn.newID()
 	message := &sentNow{text: text, id: string(id), done: make(chan struct{})}
 	t.open[message.id] = true
 	t.sentNow = append(t.sentNow, message)
+	t.mu.Unlock()
+
+	if err := t.session.conn.requestAs(ctx, id, "session/prompt", t.promptParams(text)); err != nil {
+		t.mu.Lock()
+		delete(t.open, message.id)
+		t.sentNow = slices.DeleteFunc(t.sentNow, func(waiting *sentNow) bool { return waiting == message })
+		t.mu.Unlock()
+		return nil, fmt.Errorf("send the message to the Copilot CLI: %w", err)
+	}
 	return message, nil
 }
 

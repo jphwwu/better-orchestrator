@@ -229,16 +229,25 @@ func (c *connection) request(method string, params any) (json.RawMessage, error)
 
 // requestWithin sends a call within ctx (sendWithin) and returns its ID.
 func (c *connection) requestWithin(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	c.sendMu.Lock()
-	c.nextID++
-	id := json.RawMessage(strconv.Itoa(c.nextID))
-	c.sendMu.Unlock()
+	id := c.newID()
+	return id, c.requestAs(ctx, id, method, params)
+}
 
+// newID is the ID of the next call.
+func (c *connection) newID() json.RawMessage {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	c.nextID++
+	return json.RawMessage(strconv.Itoa(c.nextID))
+}
+
+// requestAs sends a call with an ID from newID, within ctx (sendWithin).
+func (c *connection) requestAs(ctx context.Context, id json.RawMessage, method string, params any) error {
 	data, err := json.Marshal(params)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return id, c.sendWithin(ctx, message{ID: id, Method: method, Params: data})
+	return c.sendWithin(ctx, message{ID: id, Method: method, Params: data})
 }
 
 // answer replies to a request Copilot sent.
