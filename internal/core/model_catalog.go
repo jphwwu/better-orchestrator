@@ -145,6 +145,7 @@ func (s *Service) modelSourceOf(runtime Runtime) (modelSource, bool) {
 			Note:  "the list names provider/model only; better-orchestrator models --runtime opencode --check PROVIDER/MODEL shows the effort variants of one",
 		}, true
 	case RuntimeCopilot:
+		// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
 		if !copilot.Enabled() {
 			return modelSource{}, false
 		}

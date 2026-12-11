@@ -34,6 +34,7 @@ func defaultBackends(s *Service) *worker.Registry {
 	backends.Register(worker.Codex, &codex.Backend{Binary: s.binary, ObservePlanLimits: s.recordPlanLimits})
 	backends.Register(worker.OpenCode, opencode.Backend{})
 	backends.Register(worker.ClaudeCode, claudecode.Backend{ObservePlanLimits: s.recordClaudePlanLimits})
+	// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
 	if copilot.Enabled() {
 		backends.Register(worker.Runtime(RuntimeCopilot), s.copilotBackend())
 	}

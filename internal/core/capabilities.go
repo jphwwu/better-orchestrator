@@ -51,6 +51,7 @@ type cachedVersion struct {
 // joins them only while its switch is open (copilot.Enabled).
 func runtimes() []Runtime {
 	listed := []Runtime{RuntimeCodex, RuntimeOpenCode, RuntimeClaudeCode}
+	// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
 	if copilot.Enabled() {
 		listed = append(listed, RuntimeCopilot)
 	}
@@ -70,6 +71,7 @@ func describerFor(runtime Runtime) (worker.Describer, bool) {
 	case RuntimeClaudeCode:
 		return claudecode.Backend{}, true
 	case RuntimeCopilot:
+		// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
 		if copilot.Enabled() {
 			return copilot.Backend{}, true
 		}

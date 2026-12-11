@@ -161,6 +161,7 @@ func Runtimes() []Runtime {
 			signedIn: openCodeSignedIn,
 		},
 	}
+	// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
 	if copilot.Enabled() {
 		runtimes = append(runtimes, Runtime{
 			ID: "copilot", Name: "Copilot CLI", EnvVar: copilotquota.BinaryEnv, DefaultBinary: "copilot",

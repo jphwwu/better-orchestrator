@@ -73,6 +73,7 @@ func (r Runtime) validateStart(input StartInput) error {
 
 		return nil
 	case RuntimeCopilot:
+		// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
 		if !copilot.Enabled() {
 			return unsupportedRuntime(r)
 		}
