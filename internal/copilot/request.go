@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -81,13 +82,11 @@ func (s *Session) run(req worker.Request) (string, error) {
 	text := s.prompt(req.Task)
 	s.prefix = ""
 	req.PromptSent()
+	id := s.conn.newID()
 	t.mu.Lock()
-	id, err := s.conn.requestWithin(req.Cancel, "session/prompt", t.promptParams(text))
-	if err == nil {
-		t.firstText, t.open[string(id)] = text, true
-	}
+	t.firstText, t.open[string(id)] = text, true
 	t.mu.Unlock()
-	if err != nil {
+	if err := s.conn.requestAs(req.Cancel, id, "session/prompt", t.promptParams(text), nil); err != nil {
 		if req.Cancel.Err() != nil {
 			// The canceled prompt could not be written: Copilot stopped
 			// reading, and its process is ended.
@@ -99,7 +98,7 @@ func (s *Session) run(req worker.Request) (string, error) {
 	detach := req.Steering.Attach(t.sendNow)
 	defer detach()
 
-	err = t.await()
+	err := t.await()
 	reply := t.reply()
 	switch {
 	case req.Cancel.Err() != nil:
@@ -142,7 +141,9 @@ func (t *turn) await() error {
 		select {
 		case <-canceled:
 			canceled = nil
-			t.cancel()
+			if t.cancel() {
+				return nil
+			}
 			timer := time.NewTimer(cancelAnswerLimit)
 			defer timer.Stop()
 			limit = timer.C
@@ -163,18 +164,28 @@ func (t *turn) await() error {
 	}
 }
 
-// cancel sends session/cancel. No prompt goes out afterwards; the open ones
-// end once Copilot answered them. A write that fails ends the process,
-// whose closed output then ends the wait.
-func (t *turn) cancel() {
+// cancel sends session/cancel and reports whether no prompt is left open.
+// No prompt goes out afterwards: a message sent now whose prompt is not
+// written yet is dropped (writeSentNow), and the open ones end once Copilot
+// answered them. A write that fails ends the process, whose closed output
+// then ends the wait.
+func (t *turn) cancel() bool {
 	t.mu.Lock()
 	t.canceled, t.ended = true, true
+	t.sentNow = slices.DeleteFunc(t.sentNow, func(message *sentNow) bool {
+		if !message.written {
+			delete(t.open, message.id)
+		}
+		return !message.written
+	})
+	answered := len(t.open) == 0
 	t.mu.Unlock()
 
 	params, _ := json.Marshal(object{"sessionId": t.session.sessionID})
 	if err := t.session.conn.send(message{Method: "session/cancel", Params: params}); err != nil {
 		log.Printf("Copilot CLI session %s: could not send session/cancel: %v", t.session.sessionID, err)
 	}
+	return answered
 }
 
 // isCanceled reports whether session/cancel went out.

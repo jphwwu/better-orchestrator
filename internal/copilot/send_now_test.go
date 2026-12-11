@@ -222,3 +222,46 @@ func TestCancelWhileAMessageSentNowIsOpenEndsBothPromptsOnce(t *testing.T) {
 		t.Fatalf("send now after the cancel = %v", err)
 	}
 }
+
+// waitForMethod polls the fake's log until it received method.
+func (f *fixture) waitForMethod(t *testing.T, method string, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for !slices.Contains(f.methods(), method) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the fake received no %s within %s: %v", method, within, f.methods())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestCancelBetweenRegisteringAndWritingAMessageSentNowWritesNoPromptAfterTheCancel(t *testing.T) {
+	f := newFixture(t)
+	session, d := f.openWorker(t)
+	var seen observed
+	steering := &worker.Steering{}
+
+	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, steering)
+	// The cancel goes out after the message was registered as open and
+	// before its prompt is written.
+	beforeSentNowWrite = func() {
+		run.cancel()
+		f.waitForMethod(t, "session/cancel", 3*time.Second)
+	}
+	t.Cleanup(func() { beforeSentNowWrite = nil })
+
+	err := send(t, steering, "Raced addition.", 5*time.Second)
+	run.wait(t, 3*time.Second)
+
+	if !errors.Is(err, worker.ErrNoRunningTurn) {
+		t.Fatalf("send now during the cancel = %v, want no running turn", err)
+	}
+	methods := f.methods()
+	canceled := slices.Index(methods, "session/cancel")
+	if slices.Contains(methods[canceled:], "session/prompt") {
+		t.Fatalf("a session/prompt went out after session/cancel: %v", methods)
+	}
+	if run.err != nil || !run.session.Reusable() {
+		t.Fatalf("canceled request = %v, reusable %v", run.err, run.session.Reusable())
+	}
+}
