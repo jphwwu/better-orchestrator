@@ -84,6 +84,10 @@ type deliveryBundle struct {
 	CreatedAt time.Time `json:"created_at"`
 	ackEntries
 	Content []RequestStatus `json:"content,omitempty"`
+	// More and Quiescent are what a wait for a run said with the bundle:
+	// entries beyond the byte budget were left out, the run was quiescent.
+	More      bool `json:"more,omitempty"`
+	Quiescent bool `json:"quiescent,omitempty"`
 }
 
 // covers reports whether a wait of scope may re-send the bundle: a wait over
@@ -102,45 +106,18 @@ type confirmedAck struct {
 // received: it applies ack, returns the oldest unconfirmed bundle of the
 // owner again, or else waits for new finished requests, questions and
 // stalls and returns them as a new bundle. Nothing in a bundle counts as
-// delivered until its ID comes back as an ack.
-func (s *Service) WaitAnyBundle(ctx context.Context, owner, ack string) (DeliveryBundle, error) {
-	return s.waitBundle(ctx, owner, "", ack)
-}
-
-func (s *Service) waitBundle(ctx context.Context, owner, scope, ack string) (DeliveryBundle, error) {
+// delivered until its ID comes back as an ack. A positive debounce holds
+// finished requests until debounce after the first of them ended, so close
+// ones come together; a question, stall or failure returns at once.
+func (s *Service) WaitAnyBundle(ctx context.Context, owner, ack string, debounce time.Duration) (DeliveryBundle, error) {
 	if owner == "" {
 		return DeliveryBundle{}, ErrNoConversation
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// The ack comes first, so a final ack is applied even when the wait is
-	// then refused because the conversation owns no workers any more.
-	if err := s.confirmAckLocked(owner, ack); err != nil {
-		return DeliveryBundle{}, err
-	}
-	for {
-		if err := s.waitContextError(ctx); err != nil {
-			return DeliveryBundle{}, err
-		}
-		if bundle := s.unconfirmedBundleLocked(owner, scope); bundle != nil {
-			return DeliveryBundle{ID: bundle.ID, Repeat: true, Statuses: slices.Clone(bundle.Content)}, nil
-		}
-
-		statuses, entries, wake, ownsWorker := s.collectBundleLocked(owner)
-		if !entries.empty() {
-			bundle, err := s.issueAckLocked(owner, scope, false, entries, statuses)
-			if err != nil {
-				return DeliveryBundle{}, err
-			}
-			return DeliveryBundle{ID: bundle.ID, Statuses: statuses}, nil
-		}
-		if !ownsWorker {
-			return DeliveryBundle{}, ErrNoOwnedWorkers
-		}
-
-		s.waitForDeliveryChangeOrLocked(ctx, wake)
-	}
+	returned, err := s.waitDeliveryLocked(ctx, deliveryWait{scope: runScope{owner: owner}, debounce: debounce, ack: ack})
+	return DeliveryBundle{ID: returned.id, Repeat: returned.repeat, Statuses: returned.statuses}, err
 }
 
 // unconfirmedBundleLocked returns the oldest unconfirmed bundle of the owner
@@ -167,57 +144,11 @@ func (s *Service) inUnconfirmedBundleLocked(owner string, match func(ackEntries)
 	return false
 }
 
-// collectBundleLocked gathers what a new bundle of the owner holds: its
-// finished, undelivered requests, its pending questions and its stalls that
-// the owner has not confirmed and no unconfirmed bundle of the owner holds.
-func (s *Service) collectBundleLocked(owner string) ([]RequestStatus, ackEntries, time.Duration, bool) {
-	var statuses []RequestStatus
-	var entries ackEntries
-	pending, ownsWorker := s.pendingDeliveriesLocked(owner)
-	pending = slices.DeleteFunc(pending, func(delivery pendingDelivery) bool {
-		return s.inUnconfirmedBundleLocked(owner, func(e ackEntries) bool { return e.hasResult(delivery.request.RequestID) })
-	})
-	sortDeliveries(pending)
-	for _, delivery := range pending {
-		statuses = append(statuses, s.deliveryStatusLocked(delivery))
-		entries.Results = append(entries.Results, delivery.request.RequestID)
-	}
-
-	for _, run := range s.workers {
-		if run.worker.OwnerID != owner || run.active == nil {
-			continue
-		}
-		status, found := s.questionStatusLocked(run, run.active, func(id string, pending pendingQuestion) bool {
-			return !pending.confirmedBy[owner] && !s.inUnconfirmedBundleLocked(owner, func(e ackEntries) bool { return e.hasQuestion(id) })
-		})
-		if found {
-			statuses = append(statuses, status)
-			for _, question := range status.Questions {
-				entries.Questions = append(entries.Questions, question.ID)
-			}
-		}
-	}
-
-	var wake time.Duration
-	for _, run := range s.workers {
-		request := run.active
-		if run.worker.OwnerID != owner || request == nil {
-			continue
-		}
-		stall, due := s.waitStallLocked(run, request, request.stallConfirmed[owner], WaitOptions{Stalls: true})
-		episode := request.quietEpisode
-		switch {
-		case stall != nil && !s.inUnconfirmedBundleLocked(owner, func(e ackEntries) bool { return e.hasStall(request.request.RequestID, episode) }):
-			status := RequestStatus{Request: s.resultLocked(request.request), RequestWorkerStatus: s.requestWorkerStatusLocked(run, request)}
-			status.Stalled = stall
-			statuses = append(statuses, status)
-			entries.Stalls = append(entries.Stalls, stallEntry{request.request.RequestID, episode})
-		case stall == nil && due > 0 && (wake == 0 || due < wake):
-			wake = due
-		}
-	}
-
-	return statuses, entries, wake, ownsWorker
+// issueBundleLocked records a new bundle of the owner before anything is
+// returned under it, with whether entries beyond the byte budget were left
+// out and whether its run was quiescent.
+func (s *Service) issueBundleLocked(owner, scope string, entries ackEntries, content []RequestStatus, more, quiescent bool) (*deliveryBundle, error) {
+	return s.recordAckLocked(&deliveryBundle{Owner: owner, Scope: scope, ackEntries: entries, Content: content, More: more, Quiescent: quiescent})
 }
 
 // issueAckLocked records a new ack ID for the owner before anything is
@@ -232,11 +163,14 @@ func (s *Service) issueAckLocked(owner, scope string, single bool, entries ackEn
 		}
 	}
 
+	return s.recordAckLocked(&deliveryBundle{Owner: owner, Scope: scope, Single: single, ackEntries: entries, Content: content})
+}
+
+// recordAckLocked gives the bundle its ID, sequence and time and writes its
+// file before anything is returned under it.
+func (s *Service) recordAckLocked(bundle *deliveryBundle) (*deliveryBundle, error) {
 	s.bundleSequence++
-	bundle := &deliveryBundle{
-		ID: newAckID(single), Owner: owner, Scope: scope, Single: single, Sequence: s.bundleSequence,
-		CreatedAt: s.now().UTC(), ackEntries: entries, Content: content,
-	}
+	bundle.ID, bundle.Sequence, bundle.CreatedAt = newAckID(bundle.Single), s.bundleSequence, s.now().UTC()
 	if err := s.writeBundleFile(bundle.ID+".json", bundle); err != nil {
 		return nil, fmt.Errorf("record delivery bundle: %w", err)
 	}

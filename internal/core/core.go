@@ -522,9 +522,12 @@ type Service struct {
 	deliveryChanged  chan struct{}
 	// bundles are the issued, unconfirmed ack IDs by ID; confirmedAcks the
 	// confirmed ones of the last seven days (delivery_bundle.go).
-	bundles          map[string]*deliveryBundle
-	confirmedAcks    map[string]confirmedAck
-	bundleSequence   int64
+	bundles        map[string]*deliveryBundle
+	confirmedAcks  map[string]confirmedAck
+	bundleSequence int64
+	// bundleLeftovers are the entries a run bundle left out for its byte
+	// budget; the next wait returns them without debounce (run_wait.go).
+	bundleLeftovers  map[string]bool
 	planLimits       *PlanLimits
 	claudePlanLimits *ClaudePlanLimits
 	readPlanLimits   sync.Once

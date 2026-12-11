@@ -501,7 +501,8 @@ Use status to find prompt IDs and choices. Secret questions stay in the TUI.`,
 	"wait": {
 		summary: "Wait for a request or any undelivered results.",
 		usage: []string{"wait REQUEST_ID [REQUEST_ID ...] [--tool-groups] [--full] [--timeout SECONDS] [--stall DURATION] [--ack ID]",
-			"wait REQUEST_ID --reply [--timeout SECONDS] [--stall DURATION] [--ack ID]", "wait --any [--tool-groups] [--full] [--ack ID]"},
+			"wait REQUEST_ID --reply [--timeout SECONDS] [--stall DURATION] [--ack ID]", "wait --any [--tool-groups] [--full] [--debounce SECONDS] [--ack ID]",
+			"wait --run LABEL [--until-quiescent] [--timeout SECONDS] [--debounce SECONDS] [--ack ID]"},
 		description: `Wait for a shared-service request to finish, ask a question or stall. A JSON
 result with "awaiting_answer": true includes the pending questions you have
 not confirmed. A request whose runtime stays silent longer than its stall
@@ -529,7 +530,21 @@ it confirms the bundle and then waits for the next one. Until you do, every
 wait --any returns the same bundle again with the same content; nothing
 confirms it but the ack. A read-only worker is archived as finished only once
 its bundle is confirmed. An older service prints no bundle line, delivers the
-results on send and says on stderr to update it.
+results on send and says on stderr to update it. Finished requests that end
+within the debounce (20 seconds by default) of the first come in one bundle.
+
+wait --run LABEL waits for one run of this conversation's workers and prints
+"bundle: ID" and then one JSON object: "entries" (one compact entry per
+request: status, a reply excerpt with "reply_truncated", check and review
+verdict, questions, stall; a reviewer's request inside its writer's entry
+under "reviews", or later as an entry with "update_of"), "woke_for"
+(question, stall, rate_limit, failure, event, quiescent, timeout or repeat),
+"quiescent", "more" (the rest comes with the next wait, without debounce)
+and, when the run is still working, "busy" naming each worker and why. Pass
+the ID with --ack as with wait --any. A return without entries has no bundle
+line and needs no ack. With --until-quiescent a timeout returns what finished
+so far with "woke_for": "timeout"; a confirmed stall or an unanswered
+question keeps the run busy until it ends.
 The default JSON includes summaries of steps and prior review rounds and the
 first 500 characters of the task ("task_truncated": true when it was longer).
 Reading a finished result counts as delivery for its owning conversation.
@@ -559,8 +574,28 @@ worker keeps running. Wait again later for the reply.`,
                  for the named IDs.
   --ack ID       Confirm the bundle or wait result with this ID first, then
                  wait. An ID this conversation confirmed before is a no-op;
-                 one it was never given is refused and confirms nothing.`,
-		examples: []string{"wait REQUEST_ID OTHER_ID --stall 5m", "wait REQUEST_ID --reply", "wait --any --ack bundle_7kq2mzx4wd3n"},
+                 one it was never given is refused and confirms nothing.
+  --debounce SECONDS
+                 With --any or --run, hold finished requests SECONDS after
+                 the first of them ended, so close ones come in one bundle.
+                 Default 20; 0 returns on the first. Questions, stalls, rate
+                 limits and failures are never held. An older service
+                 ignores it.
+
+Run
+  --run LABEL    Wait for the workers of this conversation with the run
+                 label LABEL, with their reviewers and verifiers, and print
+                 the run's delivery bundle as one JSON object of compact
+                 entries. A label with no worker of this conversation is
+                 refused. Against an older service the command says to
+                 update the service.
+  --until-quiescent
+                 With --run, return only once the run is quiescent: no
+                 running request, review, verifier or correction round, no
+                 correction hold and no queued follow-up. A question, stall,
+                 rate limit or failure still returns at once. --timeout
+                 defaults to 1800 here; 0 waits without a limit.`,
+		examples: []string{"wait REQUEST_ID OTHER_ID --stall 5m", "wait --any --ack bundle_7kq2mzx4wd3n", "wait --run nightly --until-quiescent --ack bundle_7kq2mzx4wd3n"},
 		guide:    coordinatingHelp,
 	},
 	"list": {

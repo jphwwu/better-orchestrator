@@ -1,0 +1,56 @@
+package mcptools
+
+import (
+	"context"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type runWaitInput struct {
+	RunLabel        string `json:"run_label,omitempty" jsonschema:"Run label of the workers to wait for. Without it the wait covers all of your workers, like wait --any."`
+	UntilQuiescent  bool   `json:"until_quiescent,omitempty" jsonschema:"Return only once the run is quiescent: no running request, review, verifier or correction round, no correction hold and no queued follow-up. A question, stall, rate limit or failure still returns at once."`
+	DebounceSeconds *int   `json:"debounce_seconds,omitempty" jsonschema:"Hold finished requests this many seconds after the first of them ended, so close ones come in one return (default 20; 0 returns on the first). Questions, stalls, rate limits and failures are never held."`
+	TimeoutSeconds  *int   `json:"timeout_seconds,omitempty" jsonschema:"Stop waiting after this many seconds and return what finished so far with woke_for timeout and busy naming what keeps the run working (default 1800 with until_quiescent, otherwise none; 0 waits without a limit). Set one: a run held only by a confirmed stall or an unanswered question would wait until that request ends."`
+	Ack             string `json:"ack,omitempty" jsonschema:"The bundle_id of the previous wait's result, to confirm it before this wait begins. Without it the same bundle comes back with repeat true."`
+}
+
+// input is the wait as the service takes it, with this build's defaults.
+func (input runWaitInput) input() core.RunWaitInput {
+	wait := core.RunWaitInput{RunLabel: input.RunLabel, UntilQuiescent: input.UntilQuiescent, Ack: input.Ack,
+		DebounceSeconds: local.DefaultDebounceSeconds}
+	if input.DebounceSeconds != nil {
+		wait.DebounceSeconds = *input.DebounceSeconds
+	}
+	switch {
+	case input.TimeoutSeconds != nil:
+		wait.TimeoutSeconds = *input.TimeoutSeconds
+	case input.UntilQuiescent:
+		wait.TimeoutSeconds = local.DefaultRunWaitTimeoutSeconds
+	}
+	return wait
+}
+
+const runWaitDescription = "Wait for a run of your workers (run_label; without it all of your workers) and return a delivery bundle: its finished requests, questions and stalls you have not confirmed, as compact entries (status, reply excerpt with reply_truncated, check and review verdict, questions, stall). Use request_status for a whole reply. " +
+	"With until_quiescent the wait returns once the run is quiescent (no running request, review, verifier or correction round, no correction hold, no queued follow-up); without it on any event of the run, held debounce_seconds (default 20) after the first finished request so close ones come together. " +
+	"A question, a stall, a rate limit or a failed request returns at once with what has gathered; woke_for says why the wait returned (question, stall, rate_limit, failure, event, quiescent, timeout, repeat). A canceled request or a failed check that starts a correction round does not wake it. " +
+	"Pass the bundle_id as ack on your next call to confirm the bundle; until then the next wait returns the same bundle with repeat true, also after a service restart. A return without entries (an already quiescent run, a timeout with nothing finished) has no bundle_id and needs no ack. " +
+	"A reviewer's or verifier's request is listed in its writer's entry (reviews), or, when it ends after the writer's entry went out, as an update entry with update_of naming the writer's request. A bundle stays under a byte budget: more true says the rest comes with the next wait, without debounce. " +
+	"timeout_seconds (default 1800 with until_quiescent) returns what finished so far with woke_for timeout and busy naming what keeps the run working; a confirmed but unanswered question, a confirmed stall or a pending approval keeps the run busy. " +
+	"A run label with no worker of yours is refused. Reviewers and verifiers belong to their writer's run; other conversations' and unowned workers are ignored. The call blocks this conversation until it returns. In the shared service the conversation needs its ID (CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID); against an older service the call says to update the service."
+
+func addRunWaitTool(server *mcp.Server, coordinator Coordinator) {
+	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_run", Description: runWaitDescription},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input runWaitInput) (*mcp.CallToolResult, core.RunBundle, error) {
+			bundle, err := coordinator.WaitRun(ctx, input.input())
+			return nil, bundle, err
+		})
+}
+
+// WaitRun waits for a run of the session's workers. The session's service
+// has one coordinating agent: its bundles and confirmations go under the
+// session's ID and the wait covers all of the session's workers.
+func (p InProcess) WaitRun(ctx context.Context, input core.RunWaitInput) (core.RunBundle, error) {
+	return p.Service.WaitRun(ctx, p.SessionID, true, input)
+}

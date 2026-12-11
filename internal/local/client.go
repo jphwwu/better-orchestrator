@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -250,9 +251,11 @@ const olderBundleNotice = "the shared service runs an older build without delive
 	"with no bundle ID to confirm. Update the service: better-orchestrator update"
 
 // WaitAny waits for the conversation's next delivery bundle, after
-// confirming the bundle or wait whose ID ack names. An older service answers
-// without a bundle ID and has delivered the results on send.
-func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool, ack string) (WaitAnyResult, error) {
+// confirming the bundle or wait whose ID ack names. A positive debounce holds
+// finished requests that close together for one return. An older service
+// answers without a bundle ID, has delivered the results on send and ignores
+// the debounce.
+func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool, ack string, debounce time.Duration) (WaitAnyResult, error) {
 	if c.workerOwner.OwnerID == "" {
 		return WaitAnyResult{}, core.ErrNoConversation
 	}
@@ -265,6 +268,9 @@ func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool, ack string
 	query := url.Values{"question_events": {"true"}, "stall_events": {"true"}}
 	if includeToolGroups {
 		query.Set("include_tool_groups", "true")
+	}
+	if debounce > 0 {
+		query.Set("debounce_seconds", strconv.Itoa(int(debounce/time.Second)))
 	}
 	confirmQuery(query, ack)
 	raw, err := call[json.RawMessage](ctx, c, http.MethodPost, "/deliveries/wait?"+query.Encode(), nil)
@@ -410,6 +416,8 @@ func call[Response any](ctx context.Context, c *Client, method, path string, bod
 		// The service stopped under a running wait. Starting it now would not
 		// give this wait its result, so the agent waits again.
 		return result, errors.New("service restarted; call wait_for_reply again")
+	case !lost.unreachable && path == runWaitPath:
+		return result, errors.New("service restarted; call wait_for_run again")
 	case !lost.unreachable && method != http.MethodGet:
 		// The service may have run the call before it stopped. Bring it back
 		// for the check the message asks for, but do not send the call again.

@@ -112,18 +112,14 @@ func TestDeliveryGivesTwoWaitsOfOneConversationTheSameBundleAndNoResultTwice(t *
 	requireDeliveryWaitBlocked(t, second)
 	cliJSON[cancelReceipt](owner, "cancel", question.WorkerID)
 
-	var sent deliveryOutput
-	var remaining <-chan deliveryOutput
-	select {
-	case sent = <-first:
-		remaining = second
-	case sent = <-second:
-		remaining = first
+	// One wait gets the new bundle; the other, which wakes with it, gets the
+	// same unconfirmed bundle marked repeat. Either may print first.
+	sent, repeated := <-first, <-second
+	if strings.Contains(string(sent.output), `"repeat":true`) {
+		sent, repeated = repeated, sent
 	}
 	requireDelivery(t, sent.requests(t), question, "canceled")
 
-	// The other wait gets the same unconfirmed bundle when it wakes next.
-	repeated := <-remaining
 	if repeated.bundle(t) != sent.bundle(t) || !strings.Contains(string(repeated.output), `"repeat":true`) {
 		t.Fatalf("second wait = %s, want bundle %s again", repeated.output, sent.bundle(t))
 	}
@@ -407,7 +403,7 @@ func startDeliveryWait(h *harness) <-chan deliveryOutput {
 // deliveryCommand is the conversation's wait --any, which confirms the last
 // bundle the conversation read.
 func deliveryCommand(ctx context.Context, h *harness) *exec.Cmd {
-	args := []string{"wait", "--any"}
+	args := waitAnyArgs(h)
 	if ack := h.nextAck(); ack != "" {
 		args = append(args, "--ack", ack)
 	}

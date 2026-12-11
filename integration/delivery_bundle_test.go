@@ -76,7 +76,7 @@ func waitAny(h *harness, args ...string) deliveryOutput {
 	h.t.Helper()
 	ctx, cancel := context.WithTimeout(h.context, 15*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, h.binary, append([]string{"wait", "--any"}, args...)...)
+	command := exec.CommandContext(ctx, h.binary, waitAnyArgs(h, args...)...)
 	command.Env = h.env
 	output, err := command.CombinedOutput()
 	return deliveryOutput{output: output, err: err}
@@ -87,7 +87,7 @@ func waitAny(h *harness, args ...string) deliveryOutput {
 func startWaitAny(h *harness, args ...string) <-chan deliveryOutput {
 	ctx, cancel := context.WithTimeout(h.context, 15*time.Second)
 	h.t.Cleanup(cancel)
-	command := exec.CommandContext(ctx, h.binary, append([]string{"wait", "--any"}, args...)...)
+	command := exec.CommandContext(ctx, h.binary, waitAnyArgs(h, args...)...)
 	command.Env = h.env
 	outcome := make(chan deliveryOutput, 1)
 	go func() {

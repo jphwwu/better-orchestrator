@@ -60,6 +60,7 @@ type Coordinator interface {
 	StartIndependentReview(context.Context, core.ReviewRequestInput) (core.Receipt, error)
 	Wait(context.Context, string, bool) (core.CoordinatorRequest, error)
 	WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration, ack string) (core.CoordinatorRequest, error)
+	WaitRun(context.Context, core.RunWaitInput) (core.RunBundle, error)
 	Restart(context.Context, core.RestartInput) (core.RestartResult, error)
 	CloseOwnedWorker(context.Context, string) (core.CloseResult, error)
 	Cancel(context.Context, string, core.CancelOptions) (core.CancelResult, error)
@@ -122,6 +123,7 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 	server := mcp.NewServer(&mcp.Implementation{Name: "better-orchestrator", Version: build.String()}, options)
 	addWorkerProfileTools(server, coordinator)
 	addGitHubPRTools(server, coordinator)
+	addRunWaitTool(server, coordinator)
 	mcp.AddTool(server, &mcp.Tool{Name: "session_info", Description: "Describe this orchestrator session, its MCP and service builds, and the command that opens its supervision terminal for the user."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, SessionInfo, error) {
 			result := info(ctx)
@@ -274,6 +276,8 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 type InProcess struct {
 	Service           *core.Service
 	ConversationLabel string
+	// SessionID owns the session's delivery bundles and confirmations.
+	SessionID string
 }
 
 func (p InProcess) Start(_ context.Context, input core.StartInput) (core.Receipt, error) {
@@ -298,16 +302,16 @@ func (p InProcess) Status(_ context.Context, requestID string, includeToolGroups
 }
 
 func (p InProcess) Wait(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
-	status, err := p.Service.WaitCoordinatorStatus(ctx, requestID, "", true)
+	status, err := p.Service.WaitCoordinatorStatus(ctx, requestID, p.SessionID, true)
 	return status.CoordinatorResult(includeToolGroups), err
 }
 
 // WaitFirst returns stalls and confirms with acks: a private session's MCP
 // process is always this build. The session's service has one coordinating
-// agent, so its confirmations, kept in the session's state directory, need
-// no owner.
+// agent: its confirmations, kept in the session's state directory, go under
+// the session's ID, as its run waits' do.
 func (p InProcess) WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration, ack string) (core.CoordinatorRequest, error) {
-	status, err := p.Service.WaitRequests(ctx, requestIDs, "", true, core.WaitOptions{Stalls: true, Stall: stall, Confirm: true, Ack: ack})
+	status, err := p.Service.WaitRequests(ctx, requestIDs, p.SessionID, true, core.WaitOptions{Stalls: true, Stall: stall, Confirm: true, Ack: ack})
 	return status.CoordinatorResult(includeToolGroups), err
 }
 

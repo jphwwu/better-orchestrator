@@ -172,13 +172,22 @@ type pendingDelivery struct {
 }
 
 func (s *Service) pendingDeliveriesLocked(owner string) ([]pendingDelivery, bool) {
+	pending, open, _ := s.pendingDeliveriesInLocked(func(w Worker) bool { return w.OwnerID == owner })
+	return pending, open
+}
+
+// pendingDeliveriesInLocked returns the finished, undelivered requests of
+// the workers in, and whether one of them is open and whether there is any,
+// closed workers and failed starts included.
+func (s *Service) pendingDeliveriesInLocked(in func(Worker) bool) ([]pendingDelivery, bool, bool) {
 	var pending []pendingDelivery
-	var ownsWorker bool
+	var ownsWorker, any bool
 	for _, run := range s.workers {
-		if run.worker.OwnerID != owner {
+		if !in(run.worker) {
 			continue
 		}
 
+		any = true
 		ownsWorker = ownsWorker || !run.worker.Closed || run.active != nil
 		for _, id := range run.worker.RequestIDs {
 			queued := s.requests[id]
@@ -189,17 +198,18 @@ func (s *Service) pendingDeliveriesLocked(owner string) ([]pendingDelivery, bool
 		}
 	}
 	for _, worker := range s.failedStarts {
-		if worker.OwnerID != owner {
+		if !in(worker) {
 			continue
 		}
 
+		any = true
 		request := &s.requests[worker.LatestRequestID].request
 		if !request.delivered {
 			pending = append(pending, pendingDelivery{&worker, request})
 		}
 	}
 
-	return pending, ownsWorker
+	return pending, ownsWorker, any
 }
 
 // deliverLocked delivers on send, for a client that does not confirm.

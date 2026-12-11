@@ -294,9 +294,9 @@ A working request whose model silence has lasted longer than its stall limit (10
 
 A working request whose provider refused further model calls until a reset time it named. It is a state of its own ("rate limited until 14:05"), not a **stalled request**, and wakes a conversation's waits like a stall. The runtime never switches the model on its own because of it. _Avoid_: stall, provider hang.
 
-**Quiescent run** _(agreed December 10, 2026, not built yet)_
+**Quiescent run** _(agreed December 10, 2026, built December 11, 2026)_
 
-A **run label** in which nothing works any more: no running request, review, verifier or correction round, no correction hold and no queued follow-up. `wait --run LABEL --until-quiescent` returns once the run is quiescent, or at once on a worker question, a stall, a rate limit or a failure.
+A **run label** in which nothing works any more: no running request, review, verifier or correction round, no correction hold and no queued follow-up. `wait --run LABEL --until-quiescent` returns once the run is quiescent, or at once on a worker question, a stall, a rate limit or a failure. A confirmed but unanswered question, a confirmed stall or a pending approval keeps the run busy; MCP `wait_for_run` does the same with until_quiescent.
 
 **API-price equivalent** _(agreed December 11, 2026, not built yet)_
 
