@@ -329,13 +329,23 @@ func runWait(ctx context.Context, args []string) error {
 		return err
 	}
 
+	debounce := time.Duration(options.debounceSeconds) * time.Second
 	if options.anyResult {
-		bundle, err := client.WaitAny(ctx, options.includeToolGroups, options.ack)
+		bundle, err := client.WaitAny(ctx, options.includeToolGroups, options.ack, debounce)
 		if err != nil {
 			return err
 		}
 
 		return printBundle(os.Stdout, bundle, options.fullTask)
+	}
+	if options.runLabel != "" {
+		bundle, err := client.WaitRun(ctx, core.RunWaitInput{RunLabel: options.runLabel, UntilQuiescent: options.untilQuiescent,
+			DebounceSeconds: options.debounceSeconds, TimeoutSeconds: options.timeoutSeconds, Ack: options.ack})
+		if err != nil {
+			return err
+		}
+
+		return printRunBundle(os.Stdout, bundle)
 	}
 
 	if err := client.EnsureSharedService(ctx); err != nil {
@@ -408,6 +418,18 @@ func printBundle(stdout io.Writer, bundle local.WaitAnyResult, fullTask bool) er
 		}
 	}
 	return nil
+}
+
+// printRunBundle prints a wait for a run: the bundle ID on the first line,
+// as wait --any does, then the bundle as one JSON object. A return without
+// entries has no ID line.
+func printRunBundle(stdout io.Writer, bundle core.RunBundle) error {
+	if bundle.BundleID != "" {
+		if _, err := fmt.Fprintf(stdout, "bundle: %s\n", bundle.BundleID); err != nil {
+			return err
+		}
+	}
+	return json.NewEncoder(stdout).Encode(bundle)
 }
 
 // printReplyOrStall prints the reply of a finished request, or for a request
@@ -509,6 +531,13 @@ type waitOptions struct {
 	stall *time.Duration
 	// ack confirms the bundle or wait whose ID a previous wait printed.
 	ack string
+	// runLabel names the run a wait --run waits for; untilQuiescent makes
+	// it wait until the run is quiescent.
+	runLabel       string
+	untilQuiescent bool
+	// debounceSeconds holds finished requests of wait --any and wait --run
+	// for one return; this build sends local.DefaultDebounceSeconds.
+	debounceSeconds int
 }
 
 // stallFlag is the --stall duration of a wait; set only when given.
@@ -536,16 +565,35 @@ func parseWaitArgs(args []string) ([]string, waitOptions, error) {
 		requestIDs, args = append(requestIDs, args[0]), args[1:]
 	}
 	var options waitOptions
+	options.debounceSeconds = -1
 	flags := waitFlags(&options)
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
 		return nil, waitOptions{}, commandUsageError("wait")
 	}
+	given := make(map[string]bool)
+	flags.Visit(func(flag *flag.Flag) { given[flag.Name] = true })
+	run := given["run"]
 
-	if options.anyResult && (len(requestIDs) != 0 || options.replyOnly || options.stall != nil) || !options.anyResult && len(requestIDs) == 0 ||
+	if options.anyResult && (len(requestIDs) != 0 || options.replyOnly || options.stall != nil) ||
+		!options.anyResult && !run && len(requestIDs) == 0 ||
 		options.replyOnly && (options.includeToolGroups || options.fullTask || len(requestIDs) != 1) ||
 		options.timeoutSeconds < 0 || options.timeoutSeconds > local.MaxWaitTimeoutSeconds ||
-		options.anyResult && options.timeoutSeconds != 0 {
+		options.anyResult && options.timeoutSeconds != 0 ||
+		run && (options.runLabel == "" || options.anyResult || len(requestIDs) != 0 || options.replyOnly || options.stall != nil ||
+			options.includeToolGroups || options.fullTask) ||
+		options.untilQuiescent && !run ||
+		given["debounce"] && (!options.anyResult && !run || options.debounceSeconds < 0 || options.debounceSeconds > core.MaxRunDebounceSeconds) {
 		return nil, waitOptions{}, commandUsageError("wait")
+	}
+
+	switch {
+	case !options.anyResult && !run:
+		options.debounceSeconds = 0
+	case !given["debounce"]:
+		options.debounceSeconds = local.DefaultDebounceSeconds
+	}
+	if options.untilQuiescent && !given["timeout"] {
+		options.timeoutSeconds = local.DefaultRunWaitTimeoutSeconds
 	}
 
 	return requestIDs, options, nil
@@ -577,6 +625,9 @@ func waitFlags(options *waitOptions) *flag.FlagSet {
 	flags.IntVar(&options.timeoutSeconds, "timeout", 0, "stop waiting after this many seconds")
 	flags.Var(stallFlag{&options.stall}, "stall", "return a request whose runtime stays silent this long; 0 waits without stall returns")
 	flags.StringVar(&options.ack, "ack", "", "confirm the bundle or wait with this ID before waiting")
+	flags.StringVar(&options.runLabel, "run", "", "wait for the workers with this run label")
+	flags.BoolVar(&options.untilQuiescent, "until-quiescent", false, "with --run, return once the run is quiescent")
+	flags.IntVar(&options.debounceSeconds, "debounce", options.debounceSeconds, "hold finished requests this many seconds after the first for one return")
 	return flags
 }
 
@@ -651,7 +702,7 @@ func runMCP(ctx context.Context, args []string) error {
 			return mcptools.SessionInfo{SessionInfo: info, TUICommand: info.TUICommand(), ServiceBuild: &build,
 				Isolation: "Private session: only this MCP connection can start and address its workers. The user supervises them in the TUI."}
 		}
-		return mcptools.Serve(ctx, mcptools.InProcess{Service: service, ConversationLabel: session.Info().Label}, describe, session.SetClient)
+		return mcptools.Serve(ctx, mcptools.InProcess{Service: service, ConversationLabel: session.Info().Label, SessionID: session.Info().ID}, describe, session.SetClient)
 	})
 }
 

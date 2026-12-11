@@ -1,0 +1,583 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// RunBundleBudget bounds the JSON of the entries of one bundle a wait for a
+// run returns, so an MCP client takes the whole answer. Entries beyond it
+// stay for the next bundle.
+const RunBundleBudget = 16000
+
+// runReplyExcerpt is the length in characters of the reply a run bundle's
+// entry carries; request_status has the whole text.
+const runReplyExcerpt = 2000
+
+// MaxRunDebounceSeconds bounds the debounce of a wait.
+const MaxRunDebounceSeconds = 600
+
+// MaxRunWaitTimeoutSeconds bounds the timeout of a wait for a run: one day.
+const MaxRunWaitTimeoutSeconds = 86400
+
+var (
+	// ErrNoRunWorkers refuses a wait for a run label that no worker of the
+	// conversation has, closed workers included.
+	ErrNoRunWorkers = errors.New("no worker of this conversation has the run label")
+	// ErrNoSessionWorkers refuses a private session's wait before it started
+	// any worker.
+	ErrNoSessionWorkers = errors.New("this session has no workers")
+)
+
+// RunWaitInput is a wait for a run as clients send it. Without RunLabel it
+// covers all of the caller's workers. The service's default debounce is 0,
+// so a client that sends none does not wait for it.
+type RunWaitInput struct {
+	RunLabel        string `json:"run_label,omitempty"`
+	UntilQuiescent  bool   `json:"until_quiescent,omitempty"`
+	DebounceSeconds int    `json:"debounce_seconds,omitempty"`
+	TimeoutSeconds  int    `json:"timeout_seconds,omitempty"`
+	Ack             string `json:"ack,omitempty"`
+}
+
+// Validate checks the debounce and the timeout.
+func (input RunWaitInput) Validate() error {
+	if input.DebounceSeconds < 0 || input.DebounceSeconds > MaxRunDebounceSeconds {
+		return fmt.Errorf("debounce_seconds must be between 0 and %d", MaxRunDebounceSeconds)
+	}
+	if input.TimeoutSeconds < 0 || input.TimeoutSeconds > MaxRunWaitTimeoutSeconds {
+		return fmt.Errorf("timeout_seconds must be between 0 and %d", MaxRunWaitTimeoutSeconds)
+	}
+	return nil
+}
+
+// RunBundle is what a wait for a run returns: a delivery bundle of compact
+// entries. A return without entries has no bundle ID and needs no ack.
+type RunBundle struct {
+	BundleID string `json:"bundle_id,omitempty"`
+	// Repeat marks a bundle sent before; its entries are those of the first
+	// send.
+	Repeat bool `json:"repeat,omitempty"`
+	// More says that entries beyond the byte budget wait for the next call.
+	More bool `json:"more,omitempty"`
+	// Quiescent says the run was quiescent when the bundle was made.
+	Quiescent bool       `json:"quiescent"`
+	WokeFor   string     `json:"woke_for"`
+	RunLabel  string     `json:"run_label,omitempty"`
+	Entries   []RunEntry `json:"entries"`
+	// Busy names what kept the run working, when it was not quiescent.
+	Busy []RunBusy `json:"busy,omitempty"`
+}
+
+// RunEntry is the compact form of a finished request, a question or a stall
+// in a run bundle; request_status has everything else. A reviewer's or
+// verifier's request is listed in its writer's entry (Reviews), or, when it
+// ends after the writer's entry went out, as an update entry of its own
+// (UpdateOf names the writer's request).
+type RunEntry struct {
+	RequestID  string `json:"request_id"`
+	WorkerID   string `json:"worker_id"`
+	WorkerName string `json:"worker_name,omitempty"`
+	RunLabel   string `json:"run_label,omitempty"`
+	// UpdateOf and Kind (review or verification) mark an update entry.
+	UpdateOf       string     `json:"update_of,omitempty"`
+	Kind           string     `json:"kind,omitempty"`
+	Status         string     `json:"status"`
+	Reply          string     `json:"reply,omitempty"`
+	ReplyTruncated bool       `json:"reply_truncated,omitempty"`
+	Error          string     `json:"error,omitempty"`
+	Incomplete     bool       `json:"incomplete,omitempty"`
+	Check          string     `json:"check,omitempty"`
+	Review         *RunReview `json:"review,omitempty"`
+	ReviewOutcome  string     `json:"review_outcome,omitempty"`
+	Reviews        []string   `json:"reviews,omitempty"`
+	AwaitingAnswer bool       `json:"awaiting_answer,omitempty"`
+	Questions      []Question `json:"questions,omitempty"`
+	Stalled        *Stall     `json:"stalled,omitempty"`
+}
+
+// RunReview is the compact verdict of a review or verification.
+type RunReview struct {
+	Status   string `json:"status"`
+	Findings int    `json:"findings,omitempty"`
+}
+
+// runScope selects the workers a wait covers: the owner's (in a private
+// session all of the session's), with the run label or with any.
+type runScope struct {
+	owner   string
+	private bool
+	label   string
+}
+
+// deliveryWait is one wait for any reply or for a run.
+type deliveryWait struct {
+	scope runScope
+	// run marks a wait for a run: it returns when the run is quiescent and
+	// its entries are compact and bounded by the byte budget.
+	run            bool
+	untilQuiescent bool
+	debounce       time.Duration
+	timeout        time.Duration
+	ack            string
+}
+
+// deliveryReturn is what a wait returns before its form for the client.
+type deliveryReturn struct {
+	id        string
+	repeat    bool
+	statuses  []RequestStatus
+	more      bool
+	quiescent bool
+	wokeFor   string
+	busy      []RunBusy
+}
+
+// bundleUnit is one entry of a bundle: a finished request with the reviewer
+// and verifier requests folded into it, a question or a stall.
+type bundleUnit struct {
+	key      string
+	kind     string
+	statuses []RequestStatus
+	entries  ackEntries
+	// finishedAt is when a finished request ended; it starts the debounce.
+	finishedAt time.Time
+}
+
+// WaitRun waits for a run (glossary: Quiescent run). It applies the ack,
+// returns an unconfirmed bundle the run covers again, and otherwise returns
+// the run's new finished requests, questions and stalls once the run is
+// quiescent, at once on a question, stall, rate limit or failure, and
+// without until_quiescent on any event after the debounce. A private
+// session's owner is its session ID and the wait covers all of its workers.
+func (s *Service) WaitRun(ctx context.Context, owner string, private bool, input RunWaitInput) (RunBundle, error) {
+	if err := input.Validate(); err != nil {
+		return RunBundle{}, err
+	}
+	if owner == "" && !private {
+		return RunBundle{}, ErrNoConversation
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	returned, err := s.waitDeliveryLocked(ctx, deliveryWait{
+		scope: runScope{owner: owner, private: private, label: input.RunLabel}, run: true, untilQuiescent: input.UntilQuiescent,
+		debounce: time.Duration(input.DebounceSeconds) * time.Second, timeout: time.Duration(input.TimeoutSeconds) * time.Second, ack: input.Ack,
+	})
+	if err != nil {
+		return RunBundle{}, err
+	}
+
+	return RunBundle{BundleID: returned.id, Repeat: returned.repeat, More: returned.more, Quiescent: returned.quiescent,
+		WokeFor: returned.wokeFor, RunLabel: input.RunLabel, Entries: compactEntries(returned.statuses), Busy: returned.busy}, nil
+}
+
+// waitDeliveryLocked is the order of every wait for any reply or for a run:
+// apply the ack, return an unconfirmed bundle in scope, collect new entries,
+// and only then refuse a wait that covers no worker.
+func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (deliveryReturn, error) {
+	owner := wait.scope.owner
+	if err := s.confirmAckLocked(owner, wait.ack); err != nil {
+		return deliveryReturn{}, err
+	}
+	var deadline time.Time
+	if wait.timeout > 0 {
+		deadline = s.now().Add(wait.timeout)
+		s.afterFunc(wait.timeout, s.notifyDelivery)
+	}
+
+	var debounceScheduled time.Time
+	for {
+		if err := s.waitContextError(ctx); err != nil {
+			return deliveryReturn{}, err
+		}
+		if bundle := s.unconfirmedBundleLocked(owner, wait.scope.label); bundle != nil {
+			return deliveryReturn{id: bundle.ID, repeat: true, statuses: slices.Clone(bundle.Content), more: bundle.More,
+				quiescent: bundle.Quiescent, wokeFor: WokeForRepeat}, nil
+		}
+
+		units, stallDue, open, any := s.collectUnitsLocked(wait.scope)
+		var verdict runVerdict
+		if wait.run {
+			verdict = quiescence(s.runStateLocked(wait.scope, units))
+		} else {
+			verdict.Wake = quiescence(runState{Events: unitKinds(units)}).Wake
+		}
+
+		var woke string
+		switch {
+		case verdict.Wake != "":
+			woke = verdict.Wake
+		case wait.run && verdict.Quiet:
+			woke = WokeForQuiescent
+		case wait.run && !deadline.IsZero() && !s.now().Before(deadline):
+			woke = WokeForTimeout
+		case len(units) != 0 && !wait.untilQuiescent:
+			due := s.debounceEndLocked(units, wait.debounce)
+			if !s.now().Before(due) {
+				woke = WokeForEvent
+			} else if !due.Equal(debounceScheduled) {
+				debounceScheduled = due
+				s.afterFunc(due.Sub(s.now()), s.notifyDelivery)
+			}
+		}
+
+		if err := s.refusalLocked(wait, len(units) != 0, open, any); err != nil {
+			return deliveryReturn{}, err
+		}
+		if woke != "" {
+			return s.issueDeliveryLocked(wait, units, woke, verdict)
+		}
+
+		s.waitForDeliveryChangeOrLocked(ctx, stallDue)
+	}
+}
+
+// refusalLocked refuses a wait that covers no worker: a wait for any reply
+// with nothing to return and no open worker, a wait for a run label no
+// worker of the caller has (closed ones count).
+func (s *Service) refusalLocked(wait deliveryWait, entries, open, any bool) error {
+	switch {
+	case !wait.run:
+		if !entries && !open {
+			return ErrNoOwnedWorkers
+		}
+	case any:
+	case wait.scope.label != "":
+		return fmt.Errorf("%w: %s", ErrNoRunWorkers, wait.scope.label)
+	case wait.scope.private:
+		return ErrNoSessionWorkers
+	default:
+		return ErrNoOwnedWorkers
+	}
+	return nil
+}
+
+// notifyDelivery wakes the waits, for a timer of a debounce or a timeout.
+func (s *Service) notifyDelivery() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.notifyDeliveryLocked()
+}
+
+// debounceEndLocked is when a return of finished requests is due: the
+// debounce after the first of them ended. A leftover of the byte budget and
+// a request without an end time are due at once.
+func (s *Service) debounceEndLocked(units []bundleUnit, debounce time.Duration) time.Time {
+	if debounce <= 0 {
+		return time.Time{}
+	}
+	var first time.Time
+	for _, unit := range units {
+		if s.bundleLeftovers[unit.key] || unit.finishedAt.IsZero() {
+			return time.Time{}
+		}
+		if first.IsZero() || unit.finishedAt.Before(first) {
+			first = unit.finishedAt
+		}
+	}
+	return first.Add(debounce)
+}
+
+func unitKinds(units []bundleUnit) []string {
+	kinds := make([]string, 0, len(units))
+	for _, unit := range units {
+		kinds = append(kinds, unit.kind)
+	}
+	return kinds
+}
+
+// issueDeliveryLocked returns the units as a new bundle. A wait for a run
+// takes the most urgent units first, up to the byte budget; the others stay
+// for the next wait, which returns them without debounce. A return without
+// entries gets no ID and is not recorded.
+func (s *Service) issueDeliveryLocked(wait deliveryWait, units []bundleUnit, woke string, verdict runVerdict) (deliveryReturn, error) {
+	returned := deliveryReturn{wokeFor: woke}
+	if wait.run {
+		returned.quiescent = verdict.Quiet
+		if !verdict.Quiet {
+			returned.busy = verdict.Busy
+		}
+		slices.SortStableFunc(units, func(a, b bundleUnit) int { return urgency(a.kind) - urgency(b.kind) })
+		var leftover []bundleUnit
+		units, leftover = withinBudget(units)
+		returned.more = len(leftover) != 0
+		if s.bundleLeftovers == nil {
+			s.bundleLeftovers = make(map[string]bool)
+		}
+		for _, unit := range leftover {
+			s.bundleLeftovers[unit.key] = true
+		}
+	}
+
+	var entries ackEntries
+	for _, unit := range units {
+		returned.statuses = append(returned.statuses, unit.statuses...)
+		entries.Results = append(entries.Results, unit.entries.Results...)
+		entries.Questions = append(entries.Questions, unit.entries.Questions...)
+		entries.Stalls = append(entries.Stalls, unit.entries.Stalls...)
+		delete(s.bundleLeftovers, unit.key)
+	}
+	if entries.empty() {
+		return returned, nil
+	}
+
+	bundle, err := s.issueBundleLocked(wait.scope.owner, wait.scope.label, entries, returned.statuses, returned.more, returned.quiescent)
+	if err != nil {
+		return deliveryReturn{}, err
+	}
+	returned.id = bundle.ID
+	return returned, nil
+}
+
+// urgency orders the units of a run bundle: what woke the wait first.
+func urgency(kind string) int {
+	if index := slices.Index(wakeNow, kind); index >= 0 {
+		return index
+	}
+	return len(wakeNow)
+}
+
+// withinBudget splits the units into those whose compact entries fit the
+// byte budget and the rest. The first unit always goes, so a bundle never
+// stays empty because of one large entry.
+func withinBudget(units []bundleUnit) ([]bundleUnit, []bundleUnit) {
+	size := 0
+	for i, unit := range units {
+		for _, entry := range compactEntries(unit.statuses) {
+			data, _ := json.Marshal(entry)
+			size += len(data)
+		}
+		if i > 0 && size > RunBundleBudget {
+			return units[:i], units[i:]
+		}
+	}
+	return units, nil
+}
+
+// inRunScopeLocked reports whether a wait of scope covers the worker. A
+// reviewer or verifier belongs to its writer's run.
+func (s *Service) inRunScopeLocked(w Worker, scope runScope) bool {
+	if !scope.private && w.OwnerID != scope.owner {
+		return false
+	}
+	return scope.label == "" || s.runLabelLocked(w) == scope.label
+}
+
+// runLabelLocked is the run a worker belongs to: its own label, or for a
+// reviewer or verifier the current label of its writer.
+func (s *Service) runLabelLocked(w Worker) string {
+	if w.ReviewOf != "" {
+		if reviewed := s.requests[w.ReviewOf]; reviewed != nil {
+			if writer, err := s.workerLocked(reviewed.request.WorkerID); err == nil {
+				return writer.worker.RunLabel
+			}
+		}
+	}
+	return w.RunLabel
+}
+
+// collectUnitsLocked gathers what a new bundle of the scope holds: the
+// finished, undelivered requests of its workers, their pending questions
+// and their stalls that the owner has not confirmed and no unconfirmed
+// bundle of the owner holds. It also returns when a stall can be due next,
+// whether the scope has an open worker and whether it has any worker.
+func (s *Service) collectUnitsLocked(scope runScope) (units []bundleUnit, stallDue time.Duration, open, any bool) {
+	owner := scope.owner
+	in := func(w Worker) bool { return s.inRunScopeLocked(w, scope) }
+	pending, open, any := s.pendingDeliveriesInLocked(in)
+	pending = slices.DeleteFunc(pending, func(delivery pendingDelivery) bool {
+		return s.inUnconfirmedBundleLocked(owner, func(e ackEntries) bool { return e.hasResult(delivery.request.RequestID) })
+	})
+	sortDeliveries(pending)
+	units = resultUnits(pending, s.deliveryStatusLocked)
+
+	for _, run := range s.workers {
+		if run.active == nil || !in(run.worker) {
+			continue
+		}
+		status, found := s.questionStatusLocked(run, run.active, func(id string, pending pendingQuestion) bool {
+			return !pending.confirmedBy[owner] && !s.inUnconfirmedBundleLocked(owner, func(e ackEntries) bool { return e.hasQuestion(id) })
+		})
+		if found {
+			unit := bundleUnit{key: "question:" + status.RequestID, kind: WokeForQuestion, statuses: []RequestStatus{status}}
+			for _, question := range status.Questions {
+				unit.entries.Questions = append(unit.entries.Questions, question.ID)
+			}
+			units = append(units, unit)
+		}
+	}
+
+	for _, run := range s.workers {
+		request := run.active
+		if request == nil || !in(run.worker) {
+			continue
+		}
+		stall, due := s.waitStallLocked(run, request, request.stallConfirmed[owner], WaitOptions{Stalls: true})
+		episode := request.quietEpisode
+		switch {
+		case stall != nil && !s.inUnconfirmedBundleLocked(owner, func(e ackEntries) bool { return e.hasStall(request.request.RequestID, episode) }):
+			status := RequestStatus{Request: s.resultLocked(request.request), RequestWorkerStatus: s.requestWorkerStatusLocked(run, request)}
+			status.Stalled = stall
+			units = append(units, bundleUnit{key: fmt.Sprintf("stall:%s:%d", request.request.RequestID, episode), kind: WokeForStall,
+				statuses: []RequestStatus{status}, entries: ackEntries{Stalls: []stallEntry{{request.request.RequestID, episode}}}})
+		case stall == nil && due > 0 && (stallDue == 0 || due < stallDue):
+			stallDue = due
+		}
+	}
+
+	return units, stallDue, open, any
+}
+
+// resultUnits makes one unit per finished request. A reviewer's or
+// verifier's request goes into its writer's unit when the writer's request
+// is among them, and is a unit of its own (an update) otherwise.
+func resultUnits(pending []pendingDelivery, status func(pendingDelivery) RequestStatus) []bundleUnit {
+	var units []bundleUnit
+	writers := make(map[string]int)
+	var reviews []RequestStatus
+	for _, delivery := range pending {
+		result := status(delivery)
+		if reviewedRequestID(result.Request) != "" {
+			reviews = append(reviews, result)
+			continue
+		}
+		writers[result.RequestID] = len(units)
+		units = append(units, resultUnit(result))
+	}
+	for _, review := range reviews {
+		if index, found := writers[reviewedRequestID(review.Request)]; found {
+			unit := &units[index]
+			unit.statuses = append(unit.statuses, review)
+			unit.entries.Results = append(unit.entries.Results, review.RequestID)
+			continue
+		}
+		units = append(units, resultUnit(review))
+	}
+	return units
+}
+
+func resultUnit(status RequestStatus) bundleUnit {
+	kind := runEventFinished
+	// A failed reviewer or verifier is an incomplete review, which wakes
+	// nothing; a failed check is no failed request.
+	if status.Status == failed && reviewedRequestID(status.Request) == "" {
+		kind = WokeForFailure
+	}
+	return bundleUnit{key: "result:" + status.RequestID, kind: kind, statuses: []RequestStatus{status},
+		entries: ackEntries{Results: []string{status.RequestID}}, finishedAt: status.FinishedAt}
+}
+
+// reviewedRequestID names the writer's request a reviewer's or verifier's
+// request reviews; it is empty for every other request.
+func reviewedRequestID(r Request) string {
+	if r.Review == nil || r.Review.WriterRequestID == r.RequestID {
+		return ""
+	}
+	return r.Review.WriterRequestID
+}
+
+// runStateLocked reads the scope's workers and new units for the
+// quiescence function.
+func (s *Service) runStateLocked(scope runScope, units []bundleUnit) runState {
+	asking := make(map[*requestRun]bool)
+	for _, pending := range s.pendingQuestions {
+		asking[pending.request] = true
+	}
+	approving := make(map[*requestRun]bool)
+	for _, pending := range s.pendingApprovals {
+		approving[pending.request] = true
+	}
+
+	state := runState{Events: unitKinds(units)}
+	for _, run := range s.workers {
+		if !s.inRunScopeLocked(run.worker, scope) {
+			continue
+		}
+		worker := runWorkerState{WorkerID: run.worker.ID, WorkerName: run.worker.DisplayName(), Closed: run.worker.Closed,
+			Working: run.active != nil || run.worker.StartupPending || run.restarting != nil, Queued: len(run.queue) != 0,
+			Correction: s.inCorrectionLoopLocked(run), ReviewPending: s.reviewPendingLocked(run)}
+		// Nothing reports a rate-limited request yet: copilot-runtime 07
+		// sets RateLimited and its wake from the request's rate limit.
+		if request := run.active; request != nil {
+			worker.RequestID = request.request.RequestID
+			worker.Question, worker.Approval = asking[request], approving[request]
+			worker.Stalled = s.stallLocked(run, request) != nil
+		}
+		state.Workers = append(state.Workers, worker)
+	}
+	return state
+}
+
+// reviewPendingLocked reports that the review or verification of the
+// worker's latest request has not ended.
+func (s *Service) reviewPendingLocked(run *workerRun) bool {
+	latest := s.requests[run.worker.LatestRequestID]
+	if latest == nil || latest.request.Review == nil || run.worker.ReviewOf != "" {
+		return false
+	}
+	review := latest.request.Review
+	return review.Status == reviewPending || review.Verification != nil && review.Verification.Status == reviewPending
+}
+
+// compactEntries is the compact form of a bundle's content: one entry per
+// finished request, question or stall, with each reviewer's and verifier's
+// request inside its writer's entry when that is in the bundle too.
+func compactEntries(statuses []RequestStatus) []RunEntry {
+	entries := []RunEntry{}
+	writers := make(map[string]int)
+	for _, status := range statuses {
+		if writer := reviewedRequestID(status.Request); writer != "" && status.finished() {
+			if index, found := writers[writer]; found {
+				entries[index].Reviews = append(entries[index].Reviews, status.RequestID)
+				continue
+			}
+		}
+		if status.finished() && reviewedRequestID(status.Request) == "" {
+			writers[status.RequestID] = len(entries)
+		}
+		entries = append(entries, compactEntry(status))
+	}
+	return entries
+}
+
+func compactEntry(status RequestStatus) RunEntry {
+	result := status.CoordinatorResult(false)
+	diagnostic, _, _ := strings.Cut(result.Error, "\n")
+	entry := RunEntry{RequestID: result.RequestID, WorkerID: result.WorkerID, WorkerName: result.Name, RunLabel: result.RunLabel,
+		Status: result.Status, Error: diagnostic, Incomplete: result.Incomplete, ReviewOutcome: result.ReviewOutcome,
+		AwaitingAnswer: result.AwaitingAnswer, Questions: result.Questions, Stalled: result.Stalled}
+	entry.Reply, entry.ReplyTruncated = replyExcerpt(result.Reply, runReplyExcerpt)
+	if result.Check != nil {
+		entry.Check = result.Check.Status
+	}
+
+	review := status.Review
+	if writer := reviewedRequestID(status.Request); writer != "" {
+		entry.UpdateOf, entry.Kind = writer, "review"
+		if review.verifies(status.RequestID) {
+			entry.Kind = "verification"
+			entry.Review = &RunReview{Status: review.Verification.Status}
+			return entry
+		}
+	}
+	if review != nil {
+		entry.Review = &RunReview{Status: review.Status, Findings: len(review.Findings)}
+	}
+	return entry
+}
+
+// replyExcerpt returns the first limit characters of text, and whether it cut.
+func replyExcerpt(text string, limit int) (string, bool) {
+	if utf8.RuneCountInString(text) <= limit {
+		return text, false
+	}
+	runes := []rune(text)
+	return string(runes[:limit]), true
+}

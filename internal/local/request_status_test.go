@@ -38,7 +38,7 @@ func TestClientProjectsLegacyResponsesWithoutRepeatingDelivery(t *testing.T) {
 			return client.Wait(ctx, request.RequestID, detail)
 		}},
 		{"/deliveries/wait", []core.Request{request}, func(client *Client, ctx context.Context, detail bool) (core.CoordinatorRequest, error) {
-			bundle, err := client.WaitAny(ctx, detail, "")
+			bundle, err := client.WaitAny(ctx, detail, "", 0)
 			if err != nil {
 				return core.CoordinatorRequest{}, err
 			}

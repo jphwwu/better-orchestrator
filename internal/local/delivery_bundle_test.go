@@ -99,7 +99,7 @@ func TestANewClientNamesTheUpdateWhenAnOlderServiceDeliversWithoutABundle(t *tes
 	OlderServiceNotice = func(message string) { notice = message }
 	t.Cleanup(func() { OlderServiceNotice = previous })
 
-	bundle, err := client.WaitAny(t.Context(), false, "")
+	bundle, err := client.WaitAny(t.Context(), false, "", 20*time.Second)
 	if err != nil || bundle.BundleID != "" || len(bundle.Results) != 1 || !strings.Contains(notice, "better-orchestrator update") {
 		t.Fatalf("wait against an older service = %+v, %v, notice %q", bundle, err, notice)
 	}

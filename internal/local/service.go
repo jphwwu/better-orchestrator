@@ -337,6 +337,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	registerGitHubPR(mux, service, actor)
 	registerModelSettings(mux, service, actor)
 	registerRestart(mux, service, actor)
+	registerRunWait(mux, service, actor)
 	mux.HandleFunc("POST /workers", func(w http.ResponseWriter, r *http.Request) {
 		if actor != coordinator {
 			writeError(w, http.StatusForbidden, errors.New("only the coordinating agent can start workers"))
@@ -568,7 +569,12 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	if actor == coordinator {
 		mux.HandleFunc("POST /deliveries/wait", func(w http.ResponseWriter, r *http.Request) {
 			if confirms(r) {
-				bundle, err := service.WaitAnyBundle(r.Context(), r.Header.Get(workerOwnerHeader), r.URL.Query().Get("ack"))
+				debounce, err := debounceQuery(r)
+				if err != nil {
+					writeError(w, http.StatusBadRequest, err)
+					return
+				}
+				bundle, err := service.WaitAnyBundle(r.Context(), r.Header.Get(workerOwnerHeader), r.URL.Query().Get("ack"), debounce)
 				writeRequest(w, bundleResponse(bundle, includeToolGroups(r)), err)
 				return
 			}
@@ -651,7 +657,7 @@ func writeRequest(w http.ResponseWriter, request any, err error) {
 		writeError(w, http.StatusNotFound, err)
 	case errors.Is(err, core.ErrNoConversation), errors.Is(err, core.ErrUnknownAck):
 		writeError(w, http.StatusBadRequest, err)
-	case errors.Is(err, core.ErrNoOwnedWorkers):
+	case errors.Is(err, core.ErrNoOwnedWorkers), errors.Is(err, core.ErrNoRunWorkers), errors.Is(err, core.ErrNoSessionWorkers):
 		writeError(w, http.StatusConflict, err)
 	case err != nil:
 		writeError(w, http.StatusServiceUnavailable, err)

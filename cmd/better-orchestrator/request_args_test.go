@@ -17,7 +17,12 @@ func TestWaitAcceptsRequestReplyAndAny(t *testing.T) {
 		options    waitOptions
 	}{
 		{[]string{"REQ", "--reply"}, []string{"REQ"}, waitOptions{replyOnly: true}},
-		{[]string{"--any"}, nil, waitOptions{anyResult: true}},
+		{[]string{"--any"}, nil, waitOptions{anyResult: true, debounceSeconds: 20}},
+		{[]string{"--any", "--debounce", "0"}, nil, waitOptions{anyResult: true}},
+		{[]string{"--run", "run-a"}, nil, waitOptions{runLabel: "run-a", debounceSeconds: 20}},
+		{[]string{"--run", "run-a", "--until-quiescent"}, nil, waitOptions{runLabel: "run-a", untilQuiescent: true, debounceSeconds: 20, timeoutSeconds: 1800}},
+		{[]string{"--run", "run-a", "--until-quiescent", "--timeout", "0", "--ack", "B1"}, nil, waitOptions{runLabel: "run-a", untilQuiescent: true, debounceSeconds: 20, ack: "B1"}},
+		{[]string{"--run", "run-a", "--timeout", "60", "--debounce", "5"}, nil, waitOptions{runLabel: "run-a", debounceSeconds: 5, timeoutSeconds: 60}},
 		{[]string{"R1", "R2"}, []string{"R1", "R2"}, waitOptions{}},
 	} {
 		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
@@ -87,6 +92,16 @@ func TestWaitAndChangesRejectInvalidArgumentsWithOneUsageLine(t *testing.T) {
 		{"wait", "R1", "--timeout", "-1"},
 		{"wait", "R1", "--timeout", "9223372036"},
 		{"wait", "--any", "--timeout", "5"},
+		{"wait", "--until-quiescent"},
+		{"wait", "--any", "--until-quiescent"},
+		{"wait", "--run", "run-a", "R1"},
+		{"wait", "--run", "run-a", "--any"},
+		{"wait", "--run", "run-a", "--reply"},
+		{"wait", "--run", "run-a", "--stall", "5m"},
+		{"wait", "--run", "run-a", "--tool-groups"},
+		{"wait", "--run", ""},
+		{"wait", "--run", "run-a", "--debounce", "-1"},
+		{"wait", "R1", "--debounce", "5"},
 		{"changes", "R1", "--patch", "extra"},
 		{"changes", "R1", "--bogus"},
 	} {
