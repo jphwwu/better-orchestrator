@@ -243,6 +243,9 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 		service.SetSignInCheck(signin.NewChecker().Check)
 	}
 	service.SetVersionReader(runtimeVersionReader(codexBinary))
+	// Every service of the state root shares what it reads of the plan limits.
+	service.SetPlanLimitsFile(filepath.Join(stateRoot, core.PlanLimitsFileName))
+	service.StartPlanLimitRefresh(planLimitsRefresh())
 	service.SetCopilotQuotaSource(func(ctx context.Context) (copilotquota.Quota, error) {
 		return copilotquota.Fetch(ctx, copilotquota.Binary())
 	})
@@ -330,6 +333,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	registerWorktreeChanges(mux, service, actor)
 	registerDiagnose(mux, service, actor)
 	registerCapabilities(mux, service, actor)
+	registerAccountQuotas(mux, service, actor)
 	registerGitHubPR(mux, service, actor)
 	registerModelSettings(mux, service, actor)
 	registerRestart(mux, service, actor)

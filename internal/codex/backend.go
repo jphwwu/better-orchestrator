@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,6 +21,45 @@ type Backend struct {
 	ObservePlanLimits func(PlanLimits, bool)
 
 	readPlanLimits sync.Once
+
+	limitsMu      sync.Mutex
+	limitSessions []planLimitSession
+}
+
+// planLimitSession is an App Server session that can be asked for the
+// account's plan limits.
+type planLimitSession interface {
+	Reusable() bool
+	RefreshPlanLimits() error
+}
+
+func (b *Backend) track(session planLimitSession) {
+	b.limitsMu.Lock()
+	defer b.limitsMu.Unlock()
+	b.dropClosedSessions()
+	b.limitSessions = append(b.limitSessions, session)
+}
+
+func (b *Backend) dropClosedSessions() {
+	b.limitSessions = slices.DeleteFunc(b.limitSessions, func(s planLimitSession) bool { return !s.Reusable() })
+}
+
+// RefreshPlanLimits asks one open session for the account's plan limits again
+// and reports whether there was one. It starts no App Server: with no session
+// open the last values stay.
+func (b *Backend) RefreshPlanLimits() bool {
+	b.limitsMu.Lock()
+	b.dropClosedSessions()
+	var open planLimitSession
+	if len(b.limitSessions) > 0 {
+		open = b.limitSessions[0]
+	}
+	b.limitsMu.Unlock()
+	if open == nil {
+		return false
+	}
+
+	return open.RefreshPlanLimits() == nil
 }
 
 // StopEndsSession reports that stopping a turn keeps the Codex session: the
@@ -140,6 +180,7 @@ func (b *Backend) openSession(req worker.Request, settings, replacement ModelSet
 		session.SetUsageObserver(req.ObserveUsage)
 	}
 	b.readPlanLimits.Do(session.RequestPlanLimits)
+	b.track(session)
 	return session, nil
 }
 

@@ -320,6 +320,36 @@ update the service.`,
 		},
 		guide: coordinatingHelp,
 	},
+	"quotas": {
+		summary: "Show how much of each plan is left.",
+		usage:   []string{"quotas"},
+		description: `Print, as JSON, the plan limits of every account the runtimes use, before a
+long run: Codex and Claude plan windows with the used share, the reset time and
+the time each was read; the Copilot quota with used, entitled and remaining,
+labeled with the snapshot key it came from (premium_interactions or chat) and
+the unit the Copilot CLI names (unverified for paid plans: only the Free plan
+was recorded); and the optional local reporter file opencode-quota.json. A
+source with nothing to show is no-data and says why; old values are stale and
+show their read time.
+
+Codex limits are re-read every 5 minutes only while a Codex session is open;
+Claude limits arrive only from running Claude Code workers and are stale after
+3 hours. Without them the last values show with their age, and the command
+starts no codex or claude process. The services of one state root write what
+they read to plan-limits.json there, so every service shows the same values and
+they survive a restart. The Copilot CLI runs only when its last read is older
+than 5 minutes.
+
+The answer is the MCP tool account_quotas. Privacy: it names the plan type and
+usage of every account to whichever model coordinates; the Copilot login name
+is never shown. The service starts if it is not running. Against an older
+service the command says to update the service.`,
+		examples: []string{
+			"quotas",
+			"quotas | jq '.sources[] | {source, status, reason}'",
+		},
+		guide: coordinatingHelp,
+	},
 	"profile": {
 		summary: "Manage saved worker settings.",
 		usage:   []string{"profile list | show NAME | remove NAME", "profile save NAME [options]", "profile edit NAME [options]"},

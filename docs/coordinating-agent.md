@@ -21,6 +21,7 @@ Each row names a CLI command and its MCP equivalent, if available. The command i
 | `start` | `start_worker` starts; `preview_worker_start` resolves settings without starting. |
 | `models` | `list_models` lists the models of each runtime with the source of the list. `--runtime opencode` lists OpenCode's models directly and `--check MODEL` checks one over ACP; `--runtime codex` and `--runtime claude-code` ask the shared service, the same answer as `list_models`. See Know the runtimes before you start. |
 | `capabilities` | `runtime_capabilities` says what each runtime offers each role, before a start. `--runtime` and `--role` narrow it. See Know the runtimes before you start. |
+| `quotas` | `account_quotas` shows how much of each plan is left: Codex, Claude and Copilot limits and the optional OpenCode reporter, each value with the time it was read. See Check the plans before a long run. |
 | `profile` | `list_worker_profiles`, `inspect_worker_profile`, `save_worker_profile`, `edit_worker_profile`, `remove_worker_profile` manage profiles. |
 | `submit` | `submit_request` sends a follow-up. `submit WORKER_ID --task TEXT` takes the worker ID positionally; `--no-review` (MCP no_review) sends it without the profile's review; `--interrupt` (MCP delivery set to interrupt) stops the worker's running request and starts the message at once; see Interrupt and send. `--now` (MCP delivery set to now) puts the message into the running turn, which goes on; see Send now. |
 | `list` | `list` and `list_workers` show the calling conversation's workers by default in the shared service. Use `list --all` or MCP all: true for every worker. Private sessions and callers without a recognized conversation see every worker of their service. |
@@ -63,6 +64,21 @@ The start validators (a start or profile with simulator_tests, env_file or allow
 - **Claude Code:** no catalog. catalog is false, the note says it accepts the aliases and model IDs Claude Code accepts, default_model is the default from its settings (empty when the settings name none), and efforts are not supported by this backend.
 
 Lists are cached for 5 minutes (cached true with as_of), so a second call within that time starts no process. A runtime that is not signed in is listed with the reason and no models; one that does not answer within 20 seconds is listed with the timeout as the reason, and the next call asks again.
+
+## Check the plans before a long run
+
+`account_quotas` (CLI `quotas`) says how much of each plan is left, so you can plan a long run before it starts. It answers from the service, in a private session and in the shared service alike; against an older shared service the call fails with "update the service". It starts no Codex or Claude process. It lists one source per account, each with a status, and every value carries the time it was read (read_at and age_seconds):
+
+- **codex:** the plan type and the primary and secondary windows, each with used_percent, duration_minutes and resets_at. Codex limits are read when a Codex session opens and pushed while it runs; a service also asks an open Codex session again every 5 minutes (`BETTER_ORCHESTRATOR_PLAN_LIMITS_REFRESH`, `0` turns it off). With no Codex session open nothing is read and no codex process starts: the last values show as stale with their age.
+- **claude-code:** the five_hour and seven_day windows with used_percent where Claude Code reports it, status and resets_at. They arrive only from running Claude Code workers. A window read more than 3 hours ago, or whose reset time has passed, is stale with its read time. Without any, the source says "no data: no Claude Code worker has run".
+- **copilot:** used, entitled, remaining and remaining_percent, with the snapshot_key they came from (premium_interactions or chat), the unit the Copilot CLI names (it calls the counts requests; token_based_billing says what the snapshot reports) and resets_at. The choice of premium_interactions for paid plans is unverified, because only the Copilot Free plan was recorded, and the counts and remaining_percent can differ; read the numbers with that in mind. The Copilot CLI runs at most once in 5 minutes: a second call within that time, in any service of the state root, starts no copilot process. The Copilot login name is never shown.
+- **opencode-reporter:** the windows of the optional local reporter `opencode-quota.json` (see the reference), with provider and billing_mode and no connection ID.
+
+A status is available, stale (the last values show with their read time, but nothing reads them now or a window has reset) or no-data, and reason says why. notes lists what the service ignored, for example a broken plan-limits file.
+
+Every service of one state root writes what it reads to the file plan-limits.json there, newest read first per source (per window for Claude), so a private session shows what the shared service read and the last values show after a restart until new ones arrive. A file written by an older or a newer build, or a broken one, is read without failing: fields it does not know are ignored, a broken file is ignored with a note and replaced by the next write.
+
+**Privacy.** The answer hands the plan type and usage of every account (Codex, Claude, Copilot) to whichever model coordinates, for example the Claude plan usage to a Codex coordinator. That is low risk under one OS account, but know it before you let a model you do not trust call it.
 
 ## Start and follow up
 

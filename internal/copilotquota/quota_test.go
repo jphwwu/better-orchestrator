@@ -261,3 +261,23 @@ func TestSignedInReadsTheCurrentAccount(t *testing.T) {
 		t.Error("SignedIn = nil, want not signed in")
 	}
 }
+
+func TestParseKeepsUsedEntitledAndTheSnapshotKeyItCameFrom(t *testing.T) {
+	quota, err := Parse(recordedResult(t))
+
+	if err != nil || quota.SnapshotKey != "chat" || quota.Unit != "requests" || quota.Entitled != 200 || quota.Used != 0 || quota.Remaining != 200 ||
+		quota.TokenBasedBilling == nil || !*quota.TokenBasedBilling {
+		t.Fatalf("Parse = %+v, %v", quota, err)
+	}
+}
+
+func TestParseNamesPremiumInteractionsAsTheSnapshotKeyAndNeverRemainsNegative(t *testing.T) {
+	result := `{"quotaSnapshots":{"premium_interactions":{
+		"entitlementRequests":300,"usedRequests":310.5,"remainingPercentage":-3,"hasQuota":true}}}`
+
+	quota, err := Parse([]byte(result))
+
+	if err != nil || quota.SnapshotKey != "premium_interactions" || quota.Used != 310.5 || quota.Entitled != 300 || quota.Remaining != 0 || quota.RemainingPercent != 0 {
+		t.Fatalf("Parse = %+v, %v", quota, err)
+	}
+}

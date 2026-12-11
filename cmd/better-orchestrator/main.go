@@ -109,6 +109,12 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		return runCapabilities(ctx, args, os.Stdout, client)
+	case "quotas":
+		client, err := sharedClient(ctx)
+		if err != nil {
+			return err
+		}
+		return runQuotas(ctx, args, os.Stdout, client)
 	case "doctor":
 		// doctor only reads, so it must not reach the coordinator client below,
 		// which starts the shared service.

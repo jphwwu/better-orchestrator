@@ -134,9 +134,16 @@ func respondToPlanLimitRead(enc *json.Encoder, id json.RawMessage) error {
 			return err
 		}
 
+		// Every read of an account shows more used: 30, 40, 50 percent.
+		content, err := os.ReadFile(mode)
+		if err != nil {
+			return err
+		}
+		reads := strings.Count(string(content), "\n")
+
 		return enc.Encode(packet{"id": id, "result": packet{"rateLimits": packet{
 			"planType": "plus",
-			"primary":  packet{"usedPercent": 30, "windowDurationMins": 300, "resetsAt": time.Now().Add(2 * time.Hour).Unix()},
+			"primary":  packet{"usedPercent": 20 + 10*reads, "windowDurationMins": 300, "resetsAt": time.Now().Add(2 * time.Hour).Unix()},
 		}}})
 	}
 }
