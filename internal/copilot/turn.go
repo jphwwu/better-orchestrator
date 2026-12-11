@@ -2,7 +2,6 @@ package copilot
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -48,21 +47,6 @@ func (u promptUsage) counts() worker.TokenCounts {
 	}
 }
 
-// turn maps what Copilot streams during one prompt onto the request.
-type turn struct {
-	session *Session
-	req     worker.Request
-	id      string
-
-	text strings.Builder
-	// refused names the operations refused during the turn, for the reply.
-	refused []string
-	// sessionError is the message of a session.error event.
-	sessionError string
-	// model is the model Copilot reported for the last model call.
-	model string
-}
-
 // prompt is the text of a request's prompt: the first prompt of a session
 // carries the charter and the history excerpts in front of the task.
 func (s *Session) prompt(task string) string {
@@ -83,50 +67,6 @@ func sessionPrefix(d worker.Descriptor, checkout, history string) string {
 		return charter
 	}
 	return charter + "\n\n" + strings.TrimRight(history, "\n")
-}
-
-// run sends the request's prompt and maps the turn until Copilot answers,
-// the request is canceled or the process ends. A cancel ends the process at
-// once; ticket 05 keeps the session instead.
-func (s *Session) run(req worker.Request) (string, error) {
-	t := &turn{session: s, req: req, id: req.RequestID}
-	params := object{"sessionId": s.sessionID, "prompt": []object{{"type": "text", "text": s.prompt(req.Task)}}}
-	s.prefix = ""
-
-	var answer struct {
-		StopReason string       `json:"stopReason"`
-		Usage      *promptUsage `json:"usage"`
-	}
-	req.PromptSent()
-	err := s.conn.call(req.Cancel, "session/prompt", params, &answer, t.handle)
-	canceled := req.Cancel.Err() != nil
-	if canceled {
-		s.conn.kill()
-	}
-	t.reportUsage(answer.Usage, err == nil && !canceled && answer.StopReason == "end_turn" && t.sessionError == "")
-
-	reply := t.reply()
-	switch {
-	case canceled:
-		return reply, nil
-	case errors.Is(err, errDisconnected):
-		return reply, fmt.Errorf("the Copilot CLI process ended during the request (%s); the next request starts a new process", s.conn.exitReasonAfterExit())
-	case err != nil:
-		return reply, fmt.Errorf("the Copilot CLI failed the prompt: %w", err)
-	case t.sessionError != "":
-		return reply, fmt.Errorf("the Copilot CLI reported an error: %s", t.sessionError)
-	}
-
-	switch answer.StopReason {
-	case "end_turn":
-		return reply, nil
-	case "refusal":
-		return reply, errors.New("the Copilot CLI refused the request")
-	case "max_tokens", "max_turn_requests":
-		return reply, errors.New("the Copilot CLI reached its turn limit; send a follow-up to continue")
-	default:
-		return reply, fmt.Errorf("the Copilot CLI ended the request with stop reason %q", answer.StopReason)
-	}
 }
 
 // reply is the streamed text, followed by the operations the service
@@ -168,7 +108,20 @@ func (t *turn) handle(event message) {
 	case sessionEventMethod:
 		t.sessionEvent(event.Params)
 	case "session/request_permission":
+		if t.isCanceled() {
+			// ACP asks the client to answer what a canceled prompt still
+			// asks as cancelled; nothing runs.
+			_ = t.session.conn.answer(event.ID, object{"outcome": object{"outcome": "cancelled"}})
+			return
+		}
 		t.refusePermission(event)
+	case "elicitation/create":
+		if t.isCanceled() {
+			_ = t.session.conn.answer(event.ID, object{"action": "cancel"})
+			return
+		}
+		// Better Orchestrator does not offer Copilot's forms yet (ticket 06).
+		_ = t.session.conn.refuse(event.ID, -32601, "unsupported client operation")
 	default:
 		if len(event.ID) != 0 && event.Method != "" {
 			_ = t.session.conn.refuse(event.ID, -32601, "unsupported client operation")
@@ -208,6 +161,10 @@ func (t *turn) update(raw json.RawMessage) {
 			Text string `json:"text"`
 		}
 		if decode(update.Content, &block) && block.Type == "text" {
+			if t.separate && t.text.Len() != 0 {
+				t.text.WriteString("\n\n")
+			}
+			t.separate = false
 			t.text.WriteString(block.Text)
 			if t.req.ObserveReply != nil {
 				t.req.ObserveReply(t.text.String())
@@ -286,7 +243,8 @@ func toolText(raw json.RawMessage) string {
 }
 
 // sessionEvent reads the Copilot events the turn needs: an error fails the
-// request, and a model call names the model Copilot took (for auto).
+// request, a model call names the model Copilot took (for auto), and a
+// user.message confirms a message sent now.
 func (t *turn) sessionEvent(raw json.RawMessage) {
 	var event struct {
 		SessionID string `json:"sessionId"`
@@ -294,6 +252,9 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 		Data      struct {
 			Message string `json:"message"`
 			Model   string `json:"model"`
+			// Content is the text of a user.message (assumed: the source
+			// records the event, not its fields; ticket 09 checks it).
+			Content string `json:"content"`
 		} `json:"data"`
 	}
 	if !decode(raw, &event) || event.SessionID != t.session.sessionID {
@@ -305,6 +266,8 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 		if t.sessionError == "" {
 			t.sessionError = "the session reported an error without a message"
 		}
+	case "user.message":
+		t.userMessage(event.Data.Content)
 	case "model.call_start":
 		if model := event.Data.Model; model != "" && model != t.model {
 			t.model = model

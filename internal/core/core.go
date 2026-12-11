@@ -470,8 +470,12 @@ type requestRun struct {
 	// running turn and closed when it was recorded or refused. One message
 	// is handed over at a time, so they are recorded in the order the
 	// runtime took them, and the turn's end waits for it (awaitSendNow).
-	sending       chan struct{}
-	progressTimer *time.Timer
+	sending chan struct{}
+	// unconfirmedNow are the messages sent now that the runtime has not
+	// confirmed: the one being handed over, and those whose Send now
+	// reported the outcome unknown. A late confirmation records them.
+	unconfirmedNow []*SentNowMessage
+	progressTimer  *time.Timer
 	// grants are the command classes the user allowed for this worker during
 	// this request (Allow for this worker); they end with the request.
 	grants []sandbox.Pattern

@@ -1,0 +1,224 @@
+package copilot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// send hands text to the running turn as the core does, within its
+// deadline.
+func send(t *testing.T, steering *worker.Steering, text string, within time.Duration) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), within)
+	defer cancel()
+	return steering.Send(ctx, text)
+}
+
+// answers are the stop reasons the fake answered prompts with, in order.
+func (f *fixture) answers() []string {
+	f.t.Helper()
+	var reasons []string
+	for _, line := range f.rawEntries() {
+		var entry struct {
+			Answered   json.RawMessage `json:"answered"`
+			StopReason string          `json:"stop_reason"`
+		}
+		if json.Unmarshal(line, &entry) == nil && entry.Answered != nil {
+			reasons = append(reasons, entry.StopReason)
+		}
+	}
+	return reasons
+}
+
+// userMessages are the texts of the messages sent now the fake received.
+func (f *fixture) sentNowPrompts() []string {
+	prompts := f.prompts()
+	if len(prompts) == 0 {
+		return nil
+	}
+	return prompts[1:]
+}
+
+func TestSendNowFoldsIntoTheRunningTurnAsOneRequestWithOneReplyAndTokensOnce(t *testing.T) {
+	f := newFixture(t)
+	session, d := f.openWorker(t)
+	var seen observed
+	steering := &worker.Steering{}
+
+	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, steering)
+	if err := send(t, steering, "Also check the docs. "+copilottest.FinishMessage, 5*time.Second); err != nil {
+		t.Fatalf("send now = %v", err)
+	}
+	run.wait(t, 5*time.Second)
+
+	if run.err != nil || !strings.Contains(run.reply, "Waiting.") || !strings.Contains(run.reply, "Also: Also check the docs.") {
+		t.Fatalf("request = %q, %v; want one reply that covers both", run.reply, run.err)
+	}
+	if answers := f.answers(); !slices.Equal(answers, []string{"cancelled", "end_turn"}) {
+		t.Fatalf("the fake answered %v, want the measured cancelled and end_turn", answers)
+	}
+	want := worker.TokenCounts{TotalTokens: 29700, InputTokens: 29200, CachedInputTokens: 28000, OutputTokens: 500, ReasoningOutputTokens: 200}
+	if len(seen.usage) != 1 || !seen.usage[0].Final || seen.usage[0].Tokens != want {
+		t.Fatalf("usage = %+v, want the tokens once, final", seen.usage)
+	}
+	if !run.session.Reusable() {
+		t.Error("the request ended its process")
+	}
+}
+
+func TestTwoMessagesSentNowArriveInOrderEachConfirmedByItsOwnUserMessage(t *testing.T) {
+	f := newFixture(t)
+	session, d := f.openWorker(t)
+	var seen observed
+	steering := &worker.Steering{}
+
+	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, steering)
+	for _, text := range []string{"First addition.", "Second addition. " + copilottest.FinishMessage} {
+		if err := send(t, steering, text, 5*time.Second); err != nil {
+			t.Fatalf("send now %q = %v", text, err)
+		}
+	}
+	run.wait(t, 5*time.Second)
+
+	if prompts := f.sentNowPrompts(); !slices.Equal(prompts, []string{"First addition.", "Second addition. " + copilottest.FinishMessage}) {
+		t.Fatalf("messages sent now = %q, want each once, in order", prompts)
+	}
+	first, second := strings.Index(run.reply, "Also: First addition."), strings.Index(run.reply, "Also: Second addition.")
+	if run.err != nil || first < 0 || second < first {
+		t.Fatalf("reply = %q, %v", run.reply, run.err)
+	}
+}
+
+func TestMessageCopilotTakesAfterTheTurnEndedRunsInTheSameRequestAndItsReplyFollows(t *testing.T) {
+	f := newFixture(t, copilottest.TakeLate)
+	session, d := f.openWorker(t)
+	var seen observed
+	steering := &worker.Steering{}
+
+	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, steering)
+	if err := send(t, steering, "Second question.", 5*time.Second); err != nil {
+		t.Fatalf("send now = %v", err)
+	}
+	run.wait(t, 5*time.Second)
+
+	if run.err != nil || !strings.HasPrefix(run.reply, "Waiting. First turn done.") || !strings.HasSuffix(run.reply, "\n\nAnswer: Second question.") {
+		t.Fatalf("request = %q, %v; want both replies in order", run.reply, run.err)
+	}
+	if answers := f.answers(); !slices.Equal(answers, []string{"end_turn", "end_turn"}) {
+		t.Fatalf("answers = %v", answers)
+	}
+	if len(seen.usage) != 2 || seen.usage[0].Final || !seen.usage[1].Final {
+		t.Fatalf("usage = %+v, want each turn's tokens once, the last final", seen.usage)
+	}
+
+	// Once Copilot answered every prompt, nothing reaches the request.
+	if err := send(t, steering, "Too late.", time.Second); !errors.Is(err, worker.ErrNoRunningTurn) {
+		t.Fatalf("send now after the request = %v, want no running turn", err)
+	}
+	if prompts := f.sentNowPrompts(); len(prompts) != 1 {
+		t.Fatalf("prompts after the request = %q, want none written", prompts)
+	}
+}
+
+func TestMessageWithoutUserMessageInTimeIsUnknownAndConfirmedLateOnceBeforeTheRequestEnds(t *testing.T) {
+	f := newFixture(t, copilottest.LateUserMessage)
+	session, d := f.openWorker(t)
+	var seen observed
+	steering := &worker.Steering{}
+	var mu sync.Mutex
+	var late []string
+	steering.OnLateConfirmation(func(text string) { mu.Lock(); late = append(late, text); mu.Unlock() })
+
+	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, steering)
+	text := "Late addition. " + copilottest.FinishMessage
+	if err := send(t, steering, text, 200*time.Millisecond); !errors.Is(err, worker.ErrDeliveryUnconfirmed) {
+		t.Fatalf("send now = %v, want an unconfirmed message", err)
+	}
+	mu.Lock()
+	early := len(late)
+	mu.Unlock()
+	if early != 0 {
+		t.Fatalf("confirmed late before the user.message: %q", late)
+	}
+	run.wait(t, 5*time.Second)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(late, []string{text}) {
+		t.Fatalf("late confirmations = %q, want the message once", late)
+	}
+	if prompts := f.sentNowPrompts(); len(prompts) != 1 {
+		t.Fatalf("messages sent = %q, want it sent once", prompts)
+	}
+	if run.err != nil {
+		t.Fatalf("request = %v", run.err)
+	}
+}
+
+func TestProcessThatExitsAfterAMessageSentNowFailsTheRequest(t *testing.T) {
+	for _, tt := range []struct {
+		scenario string
+		// confirmed says whether its user.message arrived first.
+		confirmed bool
+	}{{copilottest.ExitOnMessage, false}, {copilottest.ExitAfterMessage, true}} {
+		t.Run(tt.scenario, func(t *testing.T) {
+			f := newFixture(t, tt.scenario)
+			session, d := f.openWorker(t)
+			var seen observed
+			steering := &worker.Steering{}
+
+			run := seen.startRunning(t, f, session, d, copilottest.WaitTask, steering)
+			began := time.Now()
+			err := send(t, steering, "Also this.", 10*time.Second)
+			if tt.confirmed && err != nil || !tt.confirmed && !errors.Is(err, worker.ErrDeliveryUnconfirmed) {
+				t.Fatalf("send now = %v", err)
+			}
+			if elapsed := time.Since(began); elapsed > 3*time.Second {
+				t.Errorf("send now waited %s for a process that had ended", elapsed)
+			}
+			run.wait(t, 5*time.Second)
+			if run.err == nil || !strings.Contains(run.err.Error(), "ended during the request") {
+				t.Fatalf("request = %v, want a failure saying the process ended", run.err)
+			}
+			if prompts := f.sentNowPrompts(); len(prompts) != 1 {
+				t.Fatalf("messages sent = %q, want it sent once", prompts)
+			}
+		})
+	}
+}
+
+func TestCancelWhileAMessageSentNowIsOpenEndsBothPromptsOnce(t *testing.T) {
+	f := newFixture(t)
+	session, d := f.openWorker(t)
+	var seen observed
+	steering := &worker.Steering{}
+
+	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, steering)
+	if err := send(t, steering, "Pending addition.", 5*time.Second); err != nil {
+		t.Fatalf("send now = %v", err)
+	}
+	run.cancel()
+	run.wait(t, 3*time.Second)
+
+	if run.err != nil || !run.session.Reusable() {
+		t.Fatalf("canceled request = %v, reusable %v", run.err, run.session.Reusable())
+	}
+	if answers := f.answers(); !slices.Equal(answers, []string{"cancelled", "cancelled"}) {
+		t.Fatalf("answers = %v, want both prompts canceled", answers)
+	}
+	if len(seen.usage) != 1 || seen.usage[0].Final {
+		t.Fatalf("usage = %+v, want the tokens once, partial", seen.usage)
+	}
+	if err := send(t, steering, "After the cancel.", time.Second); !errors.Is(err, worker.ErrNoRunningTurn) {
+		t.Fatalf("send now after the cancel = %v", err)
+	}
+}

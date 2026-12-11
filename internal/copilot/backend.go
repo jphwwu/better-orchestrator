@@ -14,10 +14,9 @@ import (
 // is registered only while the switch is open (Enabled).
 type Backend struct{}
 
-// noKeptSession is why a stopped turn ends a Copilot worker's session until
-// ticket 05 keeps it.
-const noKeptSession = "Better Orchestrator ends the Copilot CLI process when a turn is stopped; " +
-	"the next request starts a new process with excerpts of the conversation"
+// noWriters is why a Copilot CLI writer offers nothing that needs a running
+// turn: writers come with ticket 04.
+const noWriters = "Copilot CLI writing workers come with ticket 04 of the Copilot runtime"
 
 // ValidateModelName accepts a Copilot model ID such as gpt-6.2-sol or auto:
 // a bare ID, no provider prefix. Whether the catalog has it is checked when
@@ -32,13 +31,19 @@ func ValidateModelName(model string) error {
 	return nil
 }
 
-// Describe says what a Copilot CLI worker offers. Tickets 05, 06 and 08
-// change the values they build.
+// Describe says what a Copilot CLI worker offers. Tickets 06 and 08 change
+// the values they build; ticket 04 those of writers.
 func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabilities {
+	keeps := worker.Yes("Copilot CLI answers session/cancel and takes the next prompt in the same session; " +
+		"a cancel it does not answer in time ends the process, and the next request loads the session again")
+	sendNow := worker.Yes("a message goes into the running turn as a further session/prompt, confirmed by its user.message")
+	if role == worker.Writing {
+		keeps, sendNow = worker.No(noWriters), worker.No(noWriters)
+	}
 	return worker.Capabilities{
-		SendNow:            worker.No(noKeptSession + ", so a message cannot join the running turn"),
-		InterruptAndSend:   worker.No(noKeptSession),
-		CancelKeepsSession: worker.No(noKeptSession),
+		SendNow:            sendNow,
+		InterruptAndSend:   keeps,
+		CancelKeepsSession: keeps,
 		Questions:          worker.No("Copilot CLI workers cannot ask questions yet: Better Orchestrator does not offer Copilot's forms"),
 		Approvals:          worker.AskApprovals(role),
 		SimulatorTests:     worker.SimulatorTestsOfCodexWriters(false, role),
@@ -49,12 +54,16 @@ func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabi
 	}
 }
 
-// StopEndsSession says that a stopped turn ends the Copilot process.
+// StopEndsSession reports that a stopped turn keeps a read-only worker's
+// Copilot session: Copilot answers session/cancel with stopReason cancelled
+// and takes the next prompt (measured). Only a cancel it does not answer in
+// time, a blocked input or a stalled request end the process.
 func (b Backend) StopEndsSession(d worker.Descriptor) string {
 	return b.Describe("", d.Role, worker.Host{}).CancelKeepsSession.Refusal()
 }
 
-// SendNowUnavailable says why a Copilot worker takes no message mid-turn.
+// SendNowUnavailable says that only Copilot CLI writers, which come with
+// ticket 04, take no message mid-turn.
 func (b Backend) SendNowUnavailable(_ worker.Session, d worker.Descriptor) string {
 	return b.Describe("", d.Role, worker.Host{}).SendNow.Refusal()
 }
@@ -74,7 +83,7 @@ func (Backend) PreparesAtStart() bool { return true }
 // Open starts the worker's Copilot process and session.
 func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
 	if d.Role == worker.Writing {
-		return nil, worker.OpenInfo{}, errors.New("Copilot CLI writing workers come with ticket 04 of the Copilot runtime")
+		return nil, worker.OpenInfo{}, errors.New(noWriters)
 	}
 	path, err := binary()
 	if err != nil {
@@ -96,9 +105,6 @@ func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout,
 // session whose first prompt carries the history excerpts. Run returns the
 // session also after its process ended, so the service can keep its record.
 func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
-	if req.Steering != nil {
-		req.Steering.Unsupported(b.SendNowUnavailable(session, req.Descriptor))
-	}
 	if session == nil || !session.Reusable() {
 		if session != nil {
 			session.Close()

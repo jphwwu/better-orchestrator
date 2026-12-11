@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +54,9 @@ type SentNowMessage struct {
 	// SubmissionID is the coordinating agent's submission ID, so that a
 	// retry returns the receipt instead of sending the message again.
 	SubmissionID string `json:"submission_id,omitempty"`
+	// ConfirmedLate marks a message the runtime confirmed only after Send
+	// now had reported its outcome unknown.
+	ConfirmedLate bool `json:"confirmed_late,omitempty"`
 }
 
 // newSteering is a request's way into its running turn.
@@ -123,13 +127,22 @@ func (s *Service) sendNowLocked(run *workerRun, target *requestRun, input Submit
 		target.sending = nil
 		close(sending)
 	}()
+	// Until the runtime decides, the message waits for a late confirmation
+	// too: a runtime that gives up on it can still report it later.
+	message := &SentNowMessage{Text: input.Task, Sender: sender, SentAt: time.Now().UTC(), SubmissionID: input.SubmissionID}
+	target.unconfirmedNow = append(target.unconfirmedNow, message)
 	steering := target.steering
+	steering.OnLateConfirmation(func(text string) { s.confirmSentNowLate(run, target, text) })
 	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(s.context, sendNowTimeout)
 	err := steering.Send(ctx, input.Task)
 	timedOut := ctx.Err() != nil && s.context.Err() == nil
 	cancel()
 	s.mu.Lock()
+	unknown := err != nil && (timedOut || errors.Is(err, worker.ErrDeliveryUnconfirmed))
+	if !unknown {
+		target.dropUnconfirmed(message)
+	}
 
 	if errors.Is(err, worker.ErrNoRunningTurn) {
 		reason := "the running request has no turn that takes messages now: it has not started its turn yet, or it ended it and finishes; " +
@@ -140,40 +153,78 @@ func (s *Service) sendNowLocked(run *workerRun, target *requestRun, input Submit
 		}
 		return Receipt{}, refuseSendNow(reason)
 	}
-	if err != nil && (timedOut || errors.Is(err, worker.ErrDeliveryUnconfirmed)) {
+	if unknown {
 		why := fmt.Sprintf("the runtime did not answer within %s", sendNowTimeout)
 		if !timedOut {
 			why = err.Error()
 		}
 		return Receipt{}, fmt.Errorf("%w: %s, so the message may or may not have reached the running turn; "+
-			"check request_status of %s (sent_now and its steps) and the worker's reply before you send it again",
+			"check request_status of %s (sent_now and its steps) and the worker's reply before you send it again. "+
+			"If the runtime confirms it later, while the request runs, it appears there once, marked confirmed_late",
 			ErrSendNowUnknown, why, target.request.RequestID)
 	}
 	if err != nil {
 		return Receipt{}, fmt.Errorf("%w: the runtime did not take the message: %w", ErrSendNowRefused, err)
 	}
 
-	now := time.Now().UTC()
-	request := &target.request
-	request.SentNow = append(request.SentNow, SentNowMessage{Text: input.Task, Sender: sender, SentAt: now, SubmissionID: input.SubmissionID})
-	request.ToolGroups = append(request.ToolGroups, ToolGroup{
-		ItemID: "sent-now-" + strconv.Itoa(len(request.SentNow)), Kind: sentNowKind, Call: input.Task,
-		Output: "Sent by the " + string(sender) + " into the running turn", Status: completed, StartedAt: now,
-	})
-	if run.active == target && !target.isCanceled() {
-		run.worker.LatestActivity = "Took a message sent now"
-	}
+	s.recordSentNowLocked(run, target, *message, "Sent by the "+string(sender)+" into the running turn")
 	if sender == Coordinator && input.WorkerOwner.OwnerID != "" && run.worker.OwnerID == "" {
 		if owner, err := s.adoptOwnerLocked(input.WorkerOwner, input.ConversationLabel); err == nil {
 			run.worker.WorkerOwner = owner
 		}
 	}
-	if input.SubmissionID != "" {
-		s.submissions[input.SubmissionID] = target
+	return target.sentNowReceipt(), nil
+}
+
+// recordSentNowLocked records a message the runtime took as a step of the
+// running request, with output for the step.
+func (s *Service) recordSentNowLocked(run *workerRun, target *requestRun, message SentNowMessage, output string) {
+	request := &target.request
+	request.SentNow = append(request.SentNow, message)
+	request.ToolGroups = append(request.ToolGroups, ToolGroup{
+		ItemID: "sent-now-" + strconv.Itoa(len(request.SentNow)), Kind: sentNowKind, Call: message.Text,
+		Output: output, Status: completed, StartedAt: time.Now().UTC(),
+	})
+	if run.active == target && !target.isCanceled() {
+		run.worker.LatestActivity = "Took a message sent now"
+	}
+	if message.SubmissionID != "" {
+		s.submissions[message.SubmissionID] = target
 	}
 	s.persistProgress(run, target)
+}
 
-	return target.sentNowReceipt(), nil
+// confirmSentNowLate records a message whose Send now reported the outcome
+// unknown once the runtime confirmed it after all (Steering.ConfirmLate).
+// It is recorded once, and only while the request runs, so it is part of the
+// request before its reply is delivered. A confirmation of a message that is
+// not waiting, or that comes after the request ended, records nothing.
+func (s *Service) confirmSentNowLate(run *workerRun, target *requestRun, text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-target.done:
+		log.Printf("request %s: the runtime confirmed a message sent now after the request ended; it is not recorded", target.request.RequestID)
+		return
+	default:
+	}
+	for _, message := range target.unconfirmedNow {
+		if message.Text != text {
+			continue
+		}
+		target.dropUnconfirmed(message)
+		late := *message
+		late.ConfirmedLate = true
+		s.recordSentNowLocked(run, target, late, "Sent by the "+string(late.Sender)+
+			" into the running turn; the runtime confirmed it late, after Send now had reported the outcome unknown")
+		return
+	}
+	log.Printf("request %s: the runtime confirmed a message sent now that is not waiting for a confirmation", target.request.RequestID)
+}
+
+// dropUnconfirmed removes a message from those waiting for a confirmation.
+func (r *requestRun) dropUnconfirmed(message *SentNowMessage) {
+	r.unconfirmedNow = slices.DeleteFunc(r.unconfirmedNow, func(waiting *SentNowMessage) bool { return waiting == message })
 }
 
 // awaitSendNow returns once no message sent now is being handed to the turn

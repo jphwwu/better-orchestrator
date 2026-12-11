@@ -301,64 +301,6 @@ func TestCompletedRequestReportsTheTokensAsFinal(t *testing.T) {
 	}
 }
 
-// A cancel ends the process at once; the request reports no final tokens,
-// and the next request runs in a new process with excerpts.
-func TestCancelEndsTheProcessWithinASecondAndTheNextRequestStartsANewOne(t *testing.T) {
-	f := newFixture(t)
-	d := f.descriptor("gpt-6.2-sol")
-	session, _, err := f.open(d, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid := f.starts()[0].PID
-
-	cancelRequest, cancel := context.WithCancel(t.Context())
-	var seen observed
-	request := seen.request(f, d, copilottest.WaitTask, cancelRequest)
-	replied := make(chan struct{})
-	request.ObserveReply = func(string) {
-		select {
-		case <-replied:
-		default:
-			close(replied)
-		}
-	}
-	done := make(chan error, 1)
-	var spent worker.Session
-	go func() {
-		var err error
-		spent, _, err = Backend{}.Run(session, request)
-		done <- err
-	}()
-	<-replied
-	canceledAt := time.Now()
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("canceled request = %v", err)
-	}
-	waitGone(t, pid, time.Second)
-	if elapsed := time.Since(canceledAt); elapsed > time.Second {
-		t.Fatalf("the cancel took %s", elapsed)
-	}
-	if spent.Reusable() || slices.ContainsFunc(seen.usage, func(usage worker.RequestUsage) bool { return usage.Final }) {
-		t.Fatalf("after the cancel: reusable %v, usage %+v", spent.Reusable(), seen.usage)
-	}
-
-	next := seen.request(f, d, "Continue.", t.Context())
-	next.History = "Earlier requests: one was canceled."
-	reopened, reply, err := Backend{}.Run(spent, next)
-	if err != nil || !strings.Contains(reply, "Answer: Continue.") {
-		t.Fatalf("next request = %q, %v", reply, err)
-	}
-	defer reopened.Close()
-	if starts := f.starts(); len(starts) != 2 {
-		t.Fatalf("starts = %d", len(starts))
-	}
-	if prompts := f.prompts(); !strings.Contains(prompts[len(prompts)-1], "one was canceled") {
-		t.Errorf("no excerpts after the cancel: %q", prompts[len(prompts)-1])
-	}
-}
-
 func TestReleaseOtherThanThePinIsRefusedAtOpenNamingBoth(t *testing.T) {
 	for _, release := range []string{"1.0.122-1", "1.0.125-0"} {
 		f := newFixture(t)
@@ -419,8 +361,17 @@ func TestDescribeGivesEveryCapabilityAnAnswerForBothRoles(t *testing.T) {
 				t.Errorf("%s %s = %+v", role, name, capability)
 			}
 		}
-		if capabilities.SendNow.Support != worker.Unsupported || capabilities.InterruptAndSend.Support != worker.Unsupported {
-			t.Errorf("%s: Send now and interrupt & send must be refused until ticket 05: %+v", role, capabilities)
+		want := worker.Supported
+		if role == worker.Writing {
+			// Copilot CLI writers come with ticket 04.
+			want = worker.Unsupported
+		}
+		for name, capability := range map[string]worker.Capability{
+			"send now": capabilities.SendNow, "interrupt and send": capabilities.InterruptAndSend, "cancel keeps session": capabilities.CancelKeepsSession,
+		} {
+			if capability.Support != want {
+				t.Errorf("%s %s = %+v, want %s", role, name, capability, want)
+			}
 		}
 	}
 }

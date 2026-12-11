@@ -115,6 +115,20 @@ func (f *fixture) entries() []logEntry {
 	return entries
 }
 
+// rawEntries are the lines of the fake's log.
+func (f *fixture) rawEntries() [][]byte {
+	f.t.Helper()
+	data, err := os.ReadFile(f.log)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var lines [][]byte
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		lines = append(lines, []byte(line))
+	}
+	return lines
+}
+
 // starts are the fake processes that started.
 func (f *fixture) starts() []logEntry {
 	return slices.DeleteFunc(f.entries(), func(entry logEntry) bool { return entry.Args == nil })

@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -61,6 +62,49 @@ const (
 	// does on the owner's Mac (assumed: the same error as for an unknown
 	// model).
 	RefuseEveryModel = "refuse-every-model"
+
+	// The scenarios below shape WaitTask's turn and session/load. Measured
+	// are only the folding of a second session/prompt into the running
+	// turn and the answer to session/cancel; the rest, timings included,
+	// is assumed.
+
+	// TakeLate answers the running prompt with end_turn before it takes a
+	// message sent now, which then runs as a turn of its own (the race the
+	// review of December 11, 2026 describes).
+	TakeLate = "take-late"
+	// LateUserMessage reports a message sent now as user.message only
+	// after LateUserMessageDelay.
+	LateUserMessage = "late-user-message"
+	// ExitOnMessage exits when a message sent now arrives, before its
+	// user.message; ExitAfterMessage exits right after its user.message.
+	ExitOnMessage    = "exit-on-message"
+	ExitAfterMessage = "exit-after-message"
+	// SlowCancel answers session/cancel only after CancelDelay and sends a
+	// late tool update of the canceled turn first.
+	SlowCancel = "slow-cancel"
+	// PermissionAfterCancel asks for a permission after session/cancel and
+	// waits for its answer before it answers the canceled prompt.
+	PermissionAfterCancel = "permission-after-cancel"
+	// IgnoreCancel never answers session/cancel.
+	IgnoreCancel = "ignore-cancel"
+	// ExitAfterCancel answers session/cancel and then exits.
+	ExitAfterCancel = "exit-after-cancel"
+	// StopReading stops reading standard input once the agent mode is set,
+	// so the next large message fills the pipe.
+	StopReading = "stop-reading"
+	// IgnoreEOF keeps the process running when its standard input ends.
+	IgnoreEOF = "ignore-eof"
+	// LoadNotFound answers session/load as for a session Copilot does not
+	// have, and LoadFails with another error (both shapes assumed: ticket
+	// 09 checks them).
+	LoadNotFound = "load-not-found"
+	LoadFails    = "load-fails"
+)
+
+// Timings of the assumed scenarios.
+const (
+	LateUserMessageDelay = time.Second
+	CancelDelay          = 300 * time.Millisecond
 )
 
 // Tasks the fake reacts to; a prompt ends with the task.
@@ -73,9 +117,25 @@ const (
 	SessionErrorTask = "Fail with a session error."
 	// ExitTask makes the process exit in the middle of the turn.
 	ExitTask = "Exit in the middle."
-	// WaitTask streams a chunk and then waits until it is killed.
+	// WaitTask streams a chunk and then holds the turn: it takes messages
+	// sent now (a second session/prompt, folded into the turn as measured)
+	// until one ends with FinishMessage, and answers session/cancel as
+	// measured: the open prompts end with stopReason cancelled and the
+	// process stays.
 	WaitTask = "Wait for the cancel."
+	// FinishMessage ends a message sent now that finishes WaitTask's turn:
+	// the earlier prompts answer cancelled, the last end_turn, all with the
+	// same usage (measured for one message sent now).
+	FinishMessage = "Finish."
 )
+
+// ReplayedText is what the fake replays before it answers session/load
+// (assumed: Copilot replays the loaded conversation as notifications).
+const ReplayedText = "Replayed: the earlier answer."
+
+// PIDsFile is the file in COPILOT_HOME where every fake process appends its
+// PID, so session/load can report which earlier ones still run.
+const PIDsFile = "fake-pids"
 
 // ReportedAutoModel is the model the fake names in model.call_start when the
 // session runs on auto (assumed: auto reports the model it took in
@@ -116,7 +176,14 @@ func RunIfRequested() {
 		fmt.Println("GitHub Copilot CLI " + release(VersionVariable) + ".")
 	case "--acp":
 		logStart()
-		if err := serveACP(os.Stdin, os.Stdout); err != nil && err != io.EOF {
+		notePID()
+		err := serveACP(os.Stdin, os.Stdout)
+		if err == io.EOF && scenario(IgnoreEOF) {
+			for {
+				time.Sleep(time.Hour)
+			}
+		}
+		if err != nil && err != io.EOF {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -165,6 +232,35 @@ func logStart() {
 	appendLog(map[string]any{"args": os.Args[1:], "home": os.Getenv("COPILOT_HOME"), "pid": os.Getpid()})
 }
 
+// notePID appends this process's PID to PIDsFile in its home.
+func notePID() {
+	home := os.Getenv("COPILOT_HOME")
+	if home == "" {
+		return
+	}
+	_ = os.MkdirAll(home, 0o700)
+	file, err := os.OpenFile(filepath.Join(home, PIDsFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	_, _ = fmt.Fprintln(file, os.Getpid())
+}
+
+// earlierRunning returns the PIDs of earlier fake processes of the home that
+// still run.
+func earlierRunning() []int {
+	data, _ := os.ReadFile(filepath.Join(os.Getenv("COPILOT_HOME"), PIDsFile))
+	running := []int{}
+	for _, line := range strings.Fields(string(data)) {
+		pid, err := strconv.Atoi(line)
+		if err == nil && pid != os.Getpid() && syscall.Kill(pid, 0) == nil {
+			running = append(running, pid)
+		}
+	}
+	return running
+}
+
 type packet = map[string]any
 
 type incoming struct {
@@ -177,20 +273,26 @@ type incoming struct {
 // server is one fake ACP process.
 type server struct {
 	out       *json.Encoder
-	in        *json.Decoder
 	sessionID string
 	config    map[string]string
 	nextID    int
 	// pending holds requests that arrived while the fake waited for an
 	// answer of its own.
 	pending []incoming
+	// inbox carries what the reader took from standard input; readErr is
+	// why it closed. The reader logs every message as it arrives, so the
+	// log shows when the client wrote it.
+	inbox   chan incoming
+	readErr error
 }
 
 func serveACP(input io.Reader, output io.Writer) error {
 	s := &server{
-		out: json.NewEncoder(output), in: json.NewDecoder(bufio.NewReader(input)),
+		out:    json.NewEncoder(output),
 		config: map[string]string{"model": "gpt-6.2-sol", "reasoning_effort": "xhigh", "allow_all": "off", "mode": modePrefix + "#agent", "contextTier": "default"},
+		inbox:  make(chan incoming, 64),
 	}
+	go s.read(json.NewDecoder(bufio.NewReader(input)))
 	if path := os.Getenv(ChildVariable); path != "" {
 		child := exec.Command("sleep", "120")
 		if child.Start() == nil {
@@ -208,17 +310,40 @@ func serveACP(input io.Reader, output io.Writer) error {
 	}
 }
 
+// read takes messages from standard input until it ends.
+func (s *server) read(in *json.Decoder) {
+	for {
+		var request incoming
+		if err := in.Decode(&request); err != nil {
+			s.readErr = err
+			close(s.inbox)
+			return
+		}
+		appendLog(request)
+		s.inbox <- request
+		if scenario(StopReading) && request.Method == "session/set_config_option" && strings.Contains(string(request.Params), `"mode"`) {
+			select {}
+		}
+	}
+}
+
+// receive returns the next message: one set aside first, then the next
+// from standard input.
 func (s *server) receive() (incoming, error) {
 	if len(s.pending) != 0 {
 		request := s.pending[0]
 		s.pending = s.pending[1:]
 		return request, nil
 	}
-	var request incoming
-	if err := s.in.Decode(&request); err != nil {
-		return incoming{}, err
+	return s.next()
+}
+
+// next returns the next message from standard input.
+func (s *server) next() (incoming, error) {
+	request, ok := <-s.inbox
+	if !ok {
+		return incoming{}, s.readErr
 	}
-	appendLog(request)
 	return request, nil
 }
 
@@ -295,6 +420,8 @@ func (s *server) handle(request incoming) error {
 			return err
 		}
 		return s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Run /login again to use Connectors"}})
+	case "session/load":
+		return s.load(request)
 	case "session/set_config_option":
 		return s.setOption(request)
 	case "session/prompt":
@@ -404,13 +531,7 @@ func (s *server) prompt(request incoming) error {
 		if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Waiting."}}); err != nil {
 			return err
 		}
-		// Copilot would answer session/cancel; this fake does nothing until
-		// it is killed, so only a kill ends the turn.
-		for {
-			if _, err := s.receive(); err != nil {
-				return err
-			}
-		}
+		return s.hold(request.ID)
 	}
 
 	if err := s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "tool-1", "title": "git status", "kind": "execute", "status": "pending",
@@ -431,27 +552,158 @@ func (s *server) prompt(request incoming) error {
 	return s.finish(request.ID, "end_turn")
 }
 
-// runTests asks to run go test and ends the turn after a refusal as Copilot
-// does (measured: "Info: Operation cancelled by user", end_turn).
-func (s *server) runTests(promptID json.RawMessage) error {
-	if err := s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "tool-test", "title": "go test ./...", "kind": "execute", "status": "pending",
-		"rawInput": packet{"command": "go test ./...", "commands": []string{"go"}}}); err != nil {
+// promptText is the text of a session/prompt.
+func promptText(request incoming) string {
+	var params struct {
+		Prompt []struct {
+			Text string `json:"text"`
+		} `json:"prompt"`
+	}
+	_ = json.Unmarshal(request.Params, &params)
+	if len(params.Prompt) == 0 {
+		return ""
+	}
+	return params.Prompt[0].Text
+}
+
+// hold keeps WaitTask's turn open: it takes messages sent now until one
+// finishes the turn, and answers session/cancel.
+func (s *server) hold(first json.RawMessage) error {
+	open := []json.RawMessage{first}
+	for {
+		request, err := s.receive()
+		if err != nil {
+			return err
+		}
+		switch request.Method {
+		case "session/cancel":
+			return s.cancelTurn(open)
+		case "session/prompt":
+			if err := s.takeMessage(request, &open); err != nil || len(open) == 0 {
+				return err
+			}
+		default:
+			if len(request.ID) != 0 && request.Method != "" {
+				if err := s.send(packet{"id": request.ID, "error": packet{"code": -32601, "message": "Method not found"}}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+}
+
+// takeMessage takes a message sent now into the held turn. It empties open
+// when the turn ended.
+func (s *server) takeMessage(request incoming, open *[]json.RawMessage) error {
+	text := promptText(request)
+	if scenario(ExitOnMessage) {
+		os.Exit(4)
+	}
+	if scenario(TakeLate) {
+		// The running turn ends before Copilot reads the message, which
+		// starts a turn of its own.
+		if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": " First turn done."}}); err != nil {
+			return err
+		}
+		for _, id := range *open {
+			if err := s.finish(id, "end_turn"); err != nil {
+				return err
+			}
+		}
+		*open = nil
+		return s.prompt(request)
+	}
+	if scenario(LateUserMessage) {
+		time.Sleep(LateUserMessageDelay)
+	}
+	// Measured: the message shows as a second user.message (its text in
+	// data.content is assumed).
+	if err := s.event("user.message", packet{"content": text}); err != nil {
 		return err
 	}
+	if scenario(ExitAfterMessage) {
+		os.Exit(4)
+	}
+	if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": " Also: " + text}}); err != nil {
+		return err
+	}
+	*open = append(*open, request.ID)
+	if !strings.HasSuffix(text, FinishMessage) {
+		return nil
+	}
+	ended := *open
+	*open = nil
+	return s.foldIn(ended)
+}
+
+// foldIn ends a turn that took messages sent now as measured: every prompt
+// but the last answers cancelled, the last end_turn, all with the same
+// usage.
+func (s *server) foldIn(open []json.RawMessage) error {
+	for _, id := range open[:len(open)-1] {
+		if err := s.answer(id, "cancelled"); err != nil {
+			return err
+		}
+	}
+	return s.finish(open[len(open)-1], "end_turn")
+}
+
+// cancelTurn answers session/cancel: assistant.idle with aborted, then every
+// open prompt with stopReason cancelled (measured).
+func (s *server) cancelTurn(open []json.RawMessage) error {
+	if scenario(IgnoreCancel) {
+		for {
+			if _, err := s.receive(); err != nil {
+				return err
+			}
+		}
+	}
+	if scenario(SlowCancel) {
+		time.Sleep(CancelDelay)
+		if err := s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "late-tool", "title": "late step", "kind": "read", "status": "pending"}); err != nil {
+			return err
+		}
+		if err := s.update(packet{"sessionUpdate": "tool_call_update", "toolCallId": "late-tool", "status": "completed"}); err != nil {
+			return err
+		}
+	}
+	if scenario(PermissionAfterCancel) {
+		if err := s.askPermission("tool-after-cancel", "rm -rf build", "rm"); err != nil {
+			return err
+		}
+	}
+	if err := s.event("assistant.idle", packet{"aborted": true}); err != nil {
+		return err
+	}
+	for _, id := range open {
+		if err := s.answer(id, "cancelled"); err != nil {
+			return err
+		}
+	}
+	if scenario(ExitAfterCancel) {
+		time.Sleep(100 * time.Millisecond)
+		os.Exit(0)
+	}
+	return nil
+}
+
+// askPermission sends session/request_permission for a command and waits
+// for the answer, setting aside what else arrives meanwhile. The answer is
+// in the log. An answer that allows the command fails the fake.
+func (s *server) askPermission(toolCallID, command, executable string) error {
 	s.nextID++
 	if err := s.send(packet{"id": s.nextID, "method": "session/request_permission", "params": packet{
 		"sessionId": s.sessionID,
-		"toolCall":  packet{"toolCallId": "tool-test", "title": "go test ./...", "kind": "execute", "rawInput": packet{"command": "go test ./...", "commands": []string{"go"}}},
+		"toolCall":  packet{"toolCallId": toolCallID, "title": command, "kind": "execute", "rawInput": packet{"command": command, "commands": []string{executable}}},
 		"options":   []packet{{"optionId": "allow_once", "kind": "allow_once", "name": "Allow once"}, {"optionId": "reject_once", "kind": "reject_once", "name": "Deny"}},
 	}}); err != nil {
 		return err
 	}
 	for {
-		var answer incoming
-		if err := s.in.Decode(&answer); err != nil {
+		answer, err := s.next()
+		if err != nil {
 			return err
 		}
-		appendLog(answer)
 		if answer.Method != "" {
 			s.pending = append(s.pending, answer)
 			continue
@@ -463,9 +715,58 @@ func (s *server) runTests(promptID json.RawMessage) error {
 		}
 		_ = json.Unmarshal(answer.Result, &outcome)
 		if outcome.Outcome.OptionID == "allow_once" {
-			return fmt.Errorf("the fake was allowed to run go test")
+			return fmt.Errorf("the fake was allowed to run %s", command)
 		}
-		break
+		return nil
+	}
+}
+
+// load answers session/load: it replays a reply and a step of the loaded
+// conversation before the answer (assumed shape), and logs which earlier
+// fake processes of the home still run ({"load":<id>,"running":[...]}).
+func (s *server) load(request incoming) error {
+	var params struct {
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(request.Params, &params)
+	appendLog(packet{"load": params.SessionID, "running": earlierRunning()})
+	switch {
+	case scenario(LoadNotFound):
+		return s.send(packet{"id": request.ID, "error": packet{"code": -32002, "message": "Session not found: " + params.SessionID}})
+	case scenario(LoadFails):
+		return s.send(packet{"id": request.ID, "error": packet{"code": -32603, "message": "Internal error: the session store is busy"}})
+	}
+
+	s.sessionID = params.SessionID
+	s.writeHome("loaded")
+	for _, update := range []packet{
+		{"sessionUpdate": "user_message_chunk", "content": packet{"type": "text", "text": "Earlier task"}},
+		{"sessionUpdate": "tool_call", "toolCallId": "replayed-tool", "title": "replayed step", "kind": "read", "status": "completed"},
+		{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": ReplayedText}},
+	} {
+		if err := s.update(update); err != nil {
+			return err
+		}
+	}
+	if err := s.event("user.message", packet{"content": "Earlier task"}); err != nil {
+		return err
+	}
+	available := []packet{}
+	for _, model := range Models {
+		available = append(available, packet{"modelId": model, "name": model, "_meta": packet{"copilotUsage": "1x"}})
+	}
+	return s.result(request.ID, packet{"models": packet{"availableModels": available}, "configOptions": s.configOptions()})
+}
+
+// runTests asks to run go test and ends the turn after a refusal as Copilot
+// does (measured: "Info: Operation cancelled by user", end_turn).
+func (s *server) runTests(promptID json.RawMessage) error {
+	if err := s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "tool-test", "title": "go test ./...", "kind": "execute", "status": "pending",
+		"rawInput": packet{"command": "go test ./...", "commands": []string{"go"}}}); err != nil {
+		return err
+	}
+	if err := s.askPermission("tool-test", "go test ./...", "go"); err != nil {
+		return err
 	}
 	if err := s.update(packet{"sessionUpdate": "tool_call_update", "toolCallId": "tool-test", "status": "failed"}); err != nil {
 		return err
@@ -489,6 +790,13 @@ func (s *server) finish(id json.RawMessage, stopReason string) error {
 			return err
 		}
 	}
+	return s.answer(id, stopReason)
+}
+
+// answer answers a prompt with its stop reason and the usage, and logs the
+// answer ({"answered":<id>,"stop_reason":...}).
+func (s *server) answer(id json.RawMessage, stopReason string) error {
+	appendLog(packet{"answered": id, "stop_reason": stopReason})
 	return s.result(id, packet{"stopReason": stopReason, "usage": Usage})
 }
 

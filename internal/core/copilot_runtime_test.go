@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,24 +172,7 @@ func TestCopilotReviewerWithAnUnknownModelIsRefusedAtStart(t *testing.T) {
 	}
 }
 
-func TestCopilotWorkerRefusesInterruptAndSendNowWithTheReason(t *testing.T) {
-	f := newCopilotFixture(t)
-	receipt := f.start(t, "gpt-6.2-sol", copilottest.WaitTask)
-	waitForReply(t, f.service, receipt.RequestID)
-
-	for _, delivery := range []DeliveryMode{DeliveryInterrupt, DeliveryNow} {
-		_, err := f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Also this.", Delivery: delivery}, Coordinator)
-		if err == nil || !strings.Contains(err.Error(), "ends the Copilot CLI process when a turn is stopped") {
-			t.Errorf("%s = %v, want a refusal with the reason", delivery, err)
-		}
-	}
-	if _, err := f.service.Cancel(receipt.WorkerID, CancelOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	f.wait(t, receipt.RequestID)
-}
-
-func TestCanceledCopilotRequestEndsItsProcessAndTheNextRunsInANewOneWithExcerpts(t *testing.T) {
+func TestCanceledCopilotRequestKeepsTheSessionAndTheNextRunsInItWithoutExcerpts(t *testing.T) {
 	f := newCopilotFixture(t)
 	receipt := f.start(t, "gpt-6.2-sol", copilottest.WaitTask)
 	waitForReply(t, f.service, receipt.RequestID)
@@ -212,11 +196,172 @@ func TestCanceledCopilotRequestEndsItsProcessAndTheNextRunsInANewOneWithExcerpts
 	if status := f.wait(t, next.RequestID); status.Status != "completed" {
 		t.Fatalf("next request = %s %q", status.Status, status.Error)
 	}
+	if starts := f.starts(t); starts != 1 {
+		t.Fatalf("%d Copilot processes, want the session kept after the cancel", starts)
+	}
+	if prompt := lastCopilotPrompt(t, f.log); strings.Contains(prompt, copilottest.WaitTask) || !strings.HasSuffix(prompt, "Continue.") {
+		t.Errorf("the kept session got excerpts again:\n%s", prompt)
+	}
+}
+
+// A stalled session may carry its fault into the follow-up: the cancel ends
+// it, and the next request starts a fresh session with excerpts.
+func TestCancelOfAStalledCopilotRequestStartsTheNextInAFreshSessionWithExcerpts(t *testing.T) {
+	f := newCopilotFixture(t)
+	f.service.SetStallLimit(100 * time.Millisecond)
+	receipt := f.start(t, "gpt-6.2-sol", copilottest.WaitTask)
+	deadline := time.Now().Add(10 * time.Second)
+	for status, _ := f.service.Status(receipt.RequestID); status.Stalled == nil; status, _ = f.service.Status(receipt.RequestID) {
+		if time.Now().After(deadline) {
+			t.Fatal("the request did not stall")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := f.service.Cancel(receipt.WorkerID, CancelOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	f.wait(t, receipt.RequestID)
+
+	next, err := f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Continue."}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := f.wait(t, next.RequestID); status.Status != "completed" {
+		t.Fatalf("next request = %s %q", status.Status, status.Error)
+	}
 	if starts := f.starts(t); starts != 2 {
-		t.Fatalf("%d Copilot processes, want a new one after the cancel", starts)
+		t.Fatalf("%d Copilot processes, want a fresh one after the stalled cancel", starts)
 	}
 	if prompt := lastCopilotPrompt(t, f.log); !strings.Contains(prompt, copilottest.WaitTask) || !strings.HasSuffix(prompt, "Continue.") {
-		t.Errorf("the new process got no excerpts of the canceled request:\n%s", prompt)
+		t.Errorf("the fresh session got no excerpts of the canceled request:\n%s", prompt)
+	}
+}
+
+// fakeLogLines are the lines of the fake's log.
+func fakeLogLines(t *testing.T, log string) []string {
+	t.Helper()
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+// indexOf is the first line at or after from that contains every part, or -1.
+func indexOf(lines []string, from int, parts ...string) int {
+	for index := max(from, 0); index < len(lines); index++ {
+		matches := true
+		for _, part := range parts {
+			matches = matches && strings.Contains(lines[index], part)
+		}
+		if matches {
+			return index
+		}
+	}
+	return -1
+}
+
+// Interrupt & send on a Copilot worker: what Copilot still sends for the
+// canceled turn lands in the canceled request, and the message goes out
+// only after Copilot answered the canceled prompt.
+func TestInterruptAndSendKeepsLateStepsInTheCanceledCopilotRequestAndWaitsForItsAnswer(t *testing.T) {
+	f := newCopilotFixture(t, copilottest.SlowCancel)
+	receipt := f.start(t, "gpt-6.2-sol", copilottest.WaitTask)
+	waitForReply(t, f.service, receipt.RequestID)
+
+	next, err := f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Do this instead.", Delivery: DeliveryInterrupt}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := f.wait(t, receipt.RequestID)
+	followUp := f.wait(t, next.RequestID)
+	if stopped.Status != canceled || followUp.Status != "completed" {
+		t.Fatalf("requests = %s, %s %q", stopped.Status, followUp.Status, followUp.Error)
+	}
+	hasLateTool := func(status RequestStatus) bool {
+		return slices.ContainsFunc(status.ToolGroups, func(group ToolGroup) bool { return group.ItemID == "late-tool" })
+	}
+	if !hasLateTool(stopped) || hasLateTool(followUp) {
+		t.Fatalf("late step in canceled %v, in follow-up %v; want it only in the canceled request", hasLateTool(stopped), hasLateTool(followUp))
+	}
+
+	lines := fakeLogLines(t, f.log)
+	answered := indexOf(lines, 0, `"stop_reason":"cancelled"`)
+	prompt := indexOf(lines, 0, `"session/prompt"`, "Do this instead.")
+	if answered < 0 || prompt < answered {
+		t.Fatalf("the follow-up prompt (line %d) went out before the canceled prompt's answer (line %d)", prompt, answered)
+	}
+	if starts := f.starts(t); starts != 1 {
+		t.Fatalf("%d Copilot processes, want the session kept", starts)
+	}
+}
+
+func TestCopilotSendNowJoinsTheRunningRequestWithOneReplyAndItsTokensOnce(t *testing.T) {
+	f := newCopilotFixture(t)
+	owner := WorkerOwner{OwnerID: "owner", OwnerLabel: "Copilot project"}
+	receipt, err := f.service.Start(StartInput{Repository: f.repo, Runtime: RuntimeCopilot, Model: "gpt-6.2-sol", Task: copilottest.WaitTask, WorkerOwner: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForReply(t, f.service, receipt.RequestID)
+
+	_, err = f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Not yours.", Delivery: DeliveryNow,
+		WorkerOwner: WorkerOwner{OwnerID: "other", OwnerLabel: "Other"}}, Coordinator)
+	if !errors.Is(err, ErrSendNowRefused) || !strings.Contains(err.Error(), "another conversation") {
+		t.Fatalf("send now of another conversation = %v, want a refusal", err)
+	}
+	for _, text := range []string{"Also check the docs.", "And the tests. " + copilottest.FinishMessage} {
+		sent, err := f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: text, Delivery: DeliveryNow, WorkerOwner: owner}, Coordinator)
+		if err != nil || sent.RequestID != receipt.RequestID || !sent.SentIntoRunningRequest {
+			t.Fatalf("send now %q = %+v, %v", text, sent, err)
+		}
+	}
+
+	status := f.wait(t, receipt.RequestID)
+	if status.Status != "completed" || len(status.SentNow) != 2 || status.SentNow[0].Text != "Also check the docs." {
+		t.Fatalf("request = %s %q, sent_now %+v", status.Status, status.Error, status.SentNow)
+	}
+	first, second := strings.Index(status.Reply, "Also: Also check the docs."), strings.Index(status.Reply, "Also: And the tests.")
+	if !strings.Contains(status.Reply, "Waiting.") || first < 0 || second < first {
+		t.Fatalf("reply = %q, want one reply that covers all three in order", status.Reply)
+	}
+	if status.Cost == nil || status.Cost.State != CostMeasured || status.Cost.Tokens == nil || status.Cost.Tokens.TotalTokens != 29700 {
+		t.Fatalf("cost = %+v, want the tokens of the closing answer once", status.Cost)
+	}
+	if starts := f.starts(t); starts != 1 {
+		t.Fatalf("%d Copilot processes", starts)
+	}
+}
+
+// A message Copilot takes after the first prompt answered end_turn runs in
+// the same request; the next queued request starts only after its answer.
+func TestCopilotQueuedRequestStartsOnlyAfterTheAnswerToAMessageSentNow(t *testing.T) {
+	f := newCopilotFixture(t, copilottest.TakeLate)
+	receipt := f.start(t, "gpt-6.2-sol", copilottest.WaitTask)
+	waitForReply(t, f.service, receipt.RequestID)
+
+	if _, err := f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Second question.", Delivery: DeliveryNow}, Coordinator); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Third question."}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := f.wait(t, receipt.RequestID)
+	next := f.wait(t, queued.RequestID)
+	if first.Status != "completed" || !strings.HasSuffix(first.Reply, "Answer: Second question.") {
+		t.Fatalf("first request = %s %q", first.Status, first.Reply)
+	}
+	if next.Status != "completed" || strings.Contains(next.Reply, "Second question") || strings.Contains(next.Reply, "First turn done") {
+		t.Fatalf("queued request = %s %q, want none of the first request's events", next.Status, next.Reply)
+	}
+
+	lines := fakeLogLines(t, f.log)
+	firstAnswer := indexOf(lines, 0, `"answered"`)
+	secondAnswer := indexOf(lines, firstAnswer+1, `"answered"`)
+	prompt := indexOf(lines, 0, `"session/prompt"`, "Third question.")
+	if firstAnswer < 0 || secondAnswer < 0 || prompt < secondAnswer {
+		t.Fatalf("the queued prompt (line %d) went out before the answer to the message sent now (line %d)", prompt, secondAnswer)
 	}
 }
 

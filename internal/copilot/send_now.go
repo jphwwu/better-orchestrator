@@ -1,0 +1,149 @@
+package copilot
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// sentNow is a message sent now into the running request: a further
+// session/prompt, which Copilot folds into the running turn (measured) or,
+// when that turn has just ended, runs as a turn of its own in the same
+// request. Its receipt is the user.message with its text.
+type sentNow struct {
+	text string
+	id   string
+	// done closes once the message is decided: taken (err nil) or refused.
+	done chan struct{}
+	err  error
+	// decided is set once done closed; gaveUp once the delivery returned
+	// without a decision, so a user.message after that is a late
+	// confirmation.
+	decided bool
+	gaveUp  bool
+}
+
+// sendNow hands text to the running request as a further session/prompt and
+// returns once Copilot reported its user.message. It refuses without
+// writing once no prompt of the request is open or the request is canceled.
+// The prompt's answer is not awaited here: run correlates it, and the
+// request ends only after Copilot answered every prompt it wrote.
+//
+// Without the user.message by the deadline of ctx, or when the process or
+// the request ends first, the message may or may not have been taken: it
+// returns worker.ErrDeliveryUnconfirmed, and a user.message that still
+// arrives is reported with Steering.ConfirmLate.
+func (t *turn) sendNow(ctx context.Context, text string) error {
+	message, err := t.writeSentNow(ctx, text)
+	if err != nil {
+		return err
+	}
+
+	var why string
+	select {
+	case <-message.done:
+		return message.err
+	case <-ctx.Done():
+		why = "Copilot CLI reported no user.message for it in time"
+	case <-t.finished:
+		why = "the request ended before Copilot CLI reported a user.message for it"
+	case <-t.session.conn.exited:
+		why = "the Copilot CLI process ended before it reported a user.message for it"
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if message.decided {
+		return message.err
+	}
+	message.gaveUp = true
+	return fmt.Errorf("%w: %s", worker.ErrDeliveryUnconfirmed, why)
+}
+
+// writeSentNow writes the prompt of a message sent now and registers it as
+// open, under the lock that also decides when the request ends, so no
+// prompt goes out after its last answer.
+func (t *turn) writeSentNow(ctx context.Context, text string) (*sentNow, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch {
+	case t.canceled:
+		return nil, worker.NoRunningTurn("the request is being canceled")
+	case t.ended || len(t.open) == 0:
+		return nil, worker.NoRunningTurn("Copilot CLI answered every prompt of the request")
+	case !t.session.conn.running():
+		return nil, worker.NoRunningTurn("the Copilot CLI process ended")
+	}
+
+	id, err := t.session.conn.requestWithin(ctx, "session/prompt", t.promptParams(text))
+	if err != nil {
+		return nil, fmt.Errorf("send the message to the Copilot CLI: %w", err)
+	}
+	message := &sentNow{text: text, id: string(id), done: make(chan struct{})}
+	t.open[message.id] = true
+	t.sentNow = append(t.sentNow, message)
+	return message, nil
+}
+
+// userMessage takes a user.message: the first one with the request's own
+// text is its prompt's, every other one confirms the oldest message sent now
+// with its text. A message whose delivery gave up already is confirmed late.
+func (t *turn) userMessage(text string) {
+	t.mu.Lock()
+	if !t.firstSeen && text == t.firstText {
+		t.firstSeen = true
+		t.mu.Unlock()
+		return
+	}
+	var late *sentNow
+	for index, message := range t.sentNow {
+		if message.text != text {
+			continue
+		}
+		t.sentNow = append(t.sentNow[:index:index], t.sentNow[index+1:]...)
+		if message.gaveUp {
+			late = message
+		} else {
+			message.decide(nil)
+		}
+		break
+	}
+	t.mu.Unlock()
+
+	if late != nil {
+		t.req.Steering.ConfirmLate(late.text)
+	}
+}
+
+// answeredPrompt decides a message sent now whose prompt Copilot refused
+// with an error before it reported a user.message.
+func (t *turn) answeredPrompt(id string, answer promptAnswer) {
+	if answer.err == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for index, message := range t.sentNow {
+		if message.id != id {
+			continue
+		}
+		t.sentNow = append(t.sentNow[:index:index], t.sentNow[index+1:]...)
+		if !message.gaveUp {
+			message.decide(fmt.Errorf("the Copilot CLI refused the message: %w", answer.err))
+		} else {
+			log.Printf("Copilot CLI session %s: refused a message sent now whose outcome was reported unknown: %v", t.session.sessionID, answer.err)
+		}
+		return
+	}
+}
+
+// decide closes done with err; the caller holds the turn's lock.
+func (m *sentNow) decide(err error) {
+	if m.decided {
+		return
+	}
+	m.decided, m.err = true, err
+	close(m.done)
+}

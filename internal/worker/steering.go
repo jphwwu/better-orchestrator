@@ -32,11 +32,45 @@ var ErrDeliveryUnconfirmed = errors.New("the runtime did not confirm the message
 // Request.Steering. While the turn can take a message, the backend attaches
 // its delivery; a backend whose session never can says why with Unsupported.
 // A nil Steering takes no messages and reports nothing.
+//
+// A runtime can confirm a message after Send gave up on it. The backend then
+// reports it with ConfirmLate, and the core records the message once, marked
+// confirmed late, as long as the request runs (OnLateConfirmation).
 type Steering struct {
 	mu          sync.Mutex
 	deliver     func(ctx context.Context, text string) error
 	attachments int
 	unsupported string
+	confirmLate func(text string)
+}
+
+// OnLateConfirmation makes confirm what receives the messages the runtime
+// confirms after Send gave up on them.
+func (s *Steering) OnLateConfirmation(confirm func(text string)) {
+	if s == nil {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.confirmLate = confirm
+}
+
+// ConfirmLate reports that the running turn took text after the delivery
+// that Send ran for it returned ErrDeliveryUnconfirmed or gave up at the
+// deadline. A backend reports each such message at most once, before its
+// Run returns.
+func (s *Steering) ConfirmLate(text string) {
+	if s == nil {
+		return
+	}
+
+	s.mu.Lock()
+	confirm := s.confirmLate
+	s.mu.Unlock()
+	if confirm != nil {
+		confirm(text)
+	}
 }
 
 // Attach makes deliver the way messages reach the running turn until the

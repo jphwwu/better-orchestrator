@@ -162,6 +162,13 @@ func (c *connection) kill() {
 // such as one into a full pipe, ends the process: a partial line would
 // corrupt the stream.
 func (c *connection) send(event message) error {
+	return c.sendWithin(context.Background(), event)
+}
+
+// sendWithin is send that also gives up, and ends the process, when ctx
+// ends while the write is blocked: a canceled request does not wait for a
+// Copilot that stopped reading.
+func (c *connection) sendWithin(ctx context.Context, event message) error {
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
 	if c.killed.Load() {
@@ -174,7 +181,22 @@ func (c *connection) send(event message) error {
 		return err
 	}
 	_ = c.input.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	if _, err := c.input.Write(append(data, '\n')); err != nil {
+	var writing sync.Mutex
+	active := true
+	stop := context.AfterFunc(ctx, func() {
+		writing.Lock()
+		defer writing.Unlock()
+		if active {
+			_ = c.input.SetWriteDeadline(time.Now())
+		}
+	})
+	_, err = c.input.Write(append(data, '\n'))
+	writing.Lock()
+	active = false
+	writing.Unlock()
+	stop()
+	if err != nil {
+		c.killed.Store(true)
 		go c.kill()
 		return fmt.Errorf("could not write to the Copilot CLI: %w", err)
 	}
@@ -183,6 +205,11 @@ func (c *connection) send(event message) error {
 
 // request sends a call and returns its ID.
 func (c *connection) request(method string, params any) (json.RawMessage, error) {
+	return c.requestWithin(context.Background(), method, params)
+}
+
+// requestWithin sends a call within ctx (sendWithin) and returns its ID.
+func (c *connection) requestWithin(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	c.sendMu.Lock()
 	c.nextID++
 	id := json.RawMessage(strconv.Itoa(c.nextID))
@@ -192,7 +219,7 @@ func (c *connection) request(method string, params any) (json.RawMessage, error)
 	if err != nil {
 		return nil, err
 	}
-	return id, c.send(message{ID: id, Method: method, Params: data})
+	return id, c.sendWithin(ctx, message{ID: id, Method: method, Params: data})
 }
 
 // answer replies to a request Copilot sent.

@@ -1,0 +1,243 @@
+package copilot
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// cancelAnswerLimit bounds how long a canceled request waits for Copilot to
+// answer its open prompts after session/cancel. Copilot answered within
+// about 1.5 s (measured); OpenCode has the same limit. A Copilot that does
+// not answer in time is ended. Tests shorten it.
+var cancelAnswerLimit = 5 * time.Second
+
+// turn maps what Copilot streams during one request onto it. A request
+// writes one prompt, and one more for every message sent now; it ends once
+// Copilot answered all of them. Copilot's notifications carry no prompt or
+// turn ID, so everything that arrives until then belongs to the request,
+// also after a cancel.
+type turn struct {
+	session *Session
+	req     worker.Request
+	id      string
+
+	// Only the goroutine of run uses these.
+	text strings.Builder
+	// refused names the operations refused during the turn, for the reply.
+	refused []string
+	// sessionError is the message of a session.error event.
+	sessionError string
+	// model is the model Copilot reported for the last model call.
+	model string
+	// separate starts the text that follows on a new paragraph: a prompt
+	// of the request answered end_turn while another one is still open,
+	// whose turn follows.
+	separate bool
+	// closing is the answer that ended the request.
+	closing promptAnswer
+
+	// mu guards the prompts of the request, which a message sent now adds
+	// from another goroutine.
+	mu sync.Mutex
+	// firstText is the text of the request's own prompt, and firstSeen
+	// whether its user.message arrived.
+	firstText string
+	firstSeen bool
+	// open are the IDs of the prompts Copilot has not answered yet.
+	open map[string]bool
+	// ended is set once no further prompt may go out: every prompt is
+	// answered, or the request is canceled.
+	ended bool
+	// canceled is set once session/cancel went out.
+	canceled bool
+	// sentNow are the messages sent now that wait for their user.message.
+	sentNow []*sentNow
+	// finished closes when run returns.
+	finished chan struct{}
+}
+
+// promptAnswer is Copilot's answer to a session/prompt.
+type promptAnswer struct {
+	StopReason string       `json:"stopReason"`
+	Usage      *promptUsage `json:"usage"`
+	// err is the error Copilot answered with instead.
+	err error
+}
+
+// run sends the request's prompt and maps the turn until Copilot answered
+// every prompt of the request, or the process ends. A cancel sends
+// session/cancel and keeps the process (cancel).
+func (s *Session) run(req worker.Request) (string, error) {
+	t := &turn{session: s, req: req, id: req.RequestID, open: map[string]bool{}, finished: make(chan struct{})}
+	defer close(t.finished)
+
+	text := s.prompt(req.Task)
+	s.prefix = ""
+	req.PromptSent()
+	t.mu.Lock()
+	id, err := s.conn.requestWithin(req.Cancel, "session/prompt", t.promptParams(text))
+	if err == nil {
+		t.firstText, t.open[string(id)] = text, true
+	}
+	t.mu.Unlock()
+	if err != nil {
+		if req.Cancel.Err() != nil {
+			// The canceled prompt could not be written: Copilot stopped
+			// reading, and its process is ended.
+			s.conn.kill()
+			return "", nil
+		}
+		return "", fmt.Errorf("the Copilot CLI did not take the prompt: %w", err)
+	}
+	detach := req.Steering.Attach(t.sendNow)
+	defer detach()
+
+	err = t.await()
+	reply := t.reply()
+	switch {
+	case req.Cancel.Err() != nil:
+		return reply, nil
+	case errors.Is(err, errDisconnected):
+		return reply, fmt.Errorf("the Copilot CLI process ended during the request (%s); the next request starts a new process", s.conn.exitReasonAfterExit())
+	case err != nil:
+		return reply, err
+	case t.closing.err != nil:
+		return reply, fmt.Errorf("the Copilot CLI failed the prompt: %w", t.closing.err)
+	case t.sessionError != "":
+		return reply, fmt.Errorf("the Copilot CLI reported an error: %s", t.sessionError)
+	}
+
+	switch t.closing.StopReason {
+	case "end_turn":
+		return reply, nil
+	case "refusal":
+		return reply, errors.New("the Copilot CLI refused the request")
+	case "max_tokens", "max_turn_requests":
+		return reply, errors.New("the Copilot CLI reached its turn limit; send a follow-up to continue")
+	default:
+		return reply, fmt.Errorf("the Copilot CLI ended the request with stop reason %q", t.closing.StopReason)
+	}
+}
+
+// promptParams are the params of a session/prompt with text.
+func (t *turn) promptParams(text string) object {
+	return object{"sessionId": t.session.sessionID, "prompt": []object{{"type": "text", "text": text}}}
+}
+
+// await maps what Copilot sends until it answered every prompt of the
+// request. A cancel sends session/cancel and waits up to cancelAnswerLimit
+// for the answers; then it ends the process.
+func (t *turn) await() error {
+	conn := t.session.conn
+	canceled := t.req.Cancel.Done()
+	var limit <-chan time.Time
+	for {
+		select {
+		case <-canceled:
+			canceled = nil
+			t.cancel()
+			timer := time.NewTimer(cancelAnswerLimit)
+			defer timer.Stop()
+			limit = timer.C
+		case <-limit:
+			log.Printf("Copilot CLI session %s: no answer to session/cancel within %s; ending its process", t.session.sessionID, cancelAnswerLimit)
+			conn.kill()
+			return nil
+		case event, ok := <-conn.messages:
+			if !ok {
+				return errDisconnected
+			}
+			if !t.takeAnswer(event) {
+				t.handle(event)
+			} else if t.answered() {
+				return nil
+			}
+		}
+	}
+}
+
+// cancel sends session/cancel. No prompt goes out afterwards; the open ones
+// end once Copilot answered them. A write that fails ends the process,
+// whose closed output then ends the wait.
+func (t *turn) cancel() {
+	t.mu.Lock()
+	t.canceled, t.ended = true, true
+	t.mu.Unlock()
+
+	params, _ := json.Marshal(object{"sessionId": t.session.sessionID})
+	if err := t.session.conn.send(message{Method: "session/cancel", Params: params}); err != nil {
+		log.Printf("Copilot CLI session %s: could not send session/cancel: %v", t.session.sessionID, err)
+	}
+}
+
+// isCanceled reports whether session/cancel went out.
+func (t *turn) isCanceled() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.canceled
+}
+
+// answered reports whether Copilot answered every prompt of the request.
+func (t *turn) answered() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.open) == 0
+}
+
+// takeAnswer takes Copilot's answer to a prompt of the request and reports
+// whether event was one. Once the last open prompt is answered, no further
+// prompt goes out.
+//
+// The usage of an answer counts once. A prompt that answers cancelled while
+// another prompt of the request is still open reports none: either it was
+// folded into a later prompt's turn, whose answer carries the same usage
+// (measured for a message sent now), or the request was canceled and its
+// last answer reports it. Every other answer ends a turn of its own and
+// reports its usage, final only for the last one of a completed request.
+// That a prompt's usage covers its own turn only is assumed.
+func (t *turn) takeAnswer(event message) bool {
+	if event.Method != "" || len(event.ID) == 0 {
+		return false
+	}
+	t.mu.Lock()
+	id := string(event.ID)
+	if !t.open[id] {
+		t.mu.Unlock()
+		return false
+	}
+	delete(t.open, id)
+	last := len(t.open) == 0
+	if last {
+		t.ended = true
+	}
+	canceled := t.canceled
+	t.mu.Unlock()
+
+	var answer promptAnswer
+	switch {
+	case event.Error != nil:
+		answer.err = event.Error
+	case !decode(event.Result, &answer):
+		answer.err = errors.New("an unreadable answer")
+	}
+	t.answeredPrompt(id, answer)
+
+	if !last {
+		if answer.StopReason == "end_turn" {
+			t.separate = true
+			t.reportUsage(answer.Usage, false)
+		}
+		return true
+	}
+	t.closing = answer
+	completed := answer.err == nil && !canceled && answer.StopReason == "end_turn" && t.sessionError == ""
+	t.reportUsage(answer.Usage, completed)
+	return true
+}
