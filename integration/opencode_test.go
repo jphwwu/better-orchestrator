@@ -1734,10 +1734,25 @@ func editHistorySection(t *testing.T, path, section string, edit func(map[string
 
 // waitUntilEnded waits for a request to end. wait_for_reply also returns once
 // when the worker asks a question, so it waits again while the request works.
+// waitUntilEnded waits past the request's questions and stalls: each wait
+// passes the ack_id of the one before, as a coordinating agent does, so a
+// returned question or stall is confirmed and not returned again.
 func waitUntilEnded(h *harness, session *mcp.ClientSession, requestID string) core.Request {
-	result := mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": requestID})
-	for attempt := 0; result.Status == "working" && attempt < 3; attempt++ {
-		result = mcpJSON[core.Request](h, session, "wait_for_reply", map[string]any{"request_id": requestID})
+	type waited struct {
+		core.Request
+		AckID string `json:"ack_id"`
 	}
-	return result
+	wait := func(ack string) waited {
+		arguments := map[string]any{"request_id": requestID}
+		if ack != "" {
+			arguments["ack"] = ack
+		}
+		return mcpJSON[waited](h, session, "wait_for_reply", arguments)
+	}
+
+	result := wait("")
+	for attempt := 0; result.Status == "working" && attempt < 3; attempt++ {
+		result = wait(result.AckID)
+	}
+	return result.Request
 }

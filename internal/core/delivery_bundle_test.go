@@ -387,6 +387,28 @@ func TestAQuestionComesBackUntilItsAckAndNotAfter(t *testing.T) {
 	}
 }
 
+func TestAnExpiredQuestionNoLongerWakesASingleWaitThatNeverAckedIt(t *testing.T) {
+	owner := WorkerOwner{OwnerID: bundleOwner}
+	service, run, request := questionService(t, owner)
+	service.now = time.Now
+	observer := service.questionObserver(run, request)
+	observer.Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "Which branch?"}},
+		func(worker.QuestionAnswers) error { return nil }, nil)
+	options := WaitOptions{Confirm: true}
+	first, err := service.WaitRequests(t.Context(), []string{"request_one"}, owner.OwnerID, false, options)
+	if err != nil || !first.AwaitingAnswer {
+		t.Fatalf("single wait = %+v, %v; want the question", first, err)
+	}
+
+	// The runtime withdraws the form, as an ACP disconnect does.
+	observer.Resolved("server")
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if status, err := service.WaitRequests(ctx, []string{"request_one"}, owner.OwnerID, false, options); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("wait after the question expired = %+v, %v; want it to block until the request ends", status, err)
+	}
+}
+
 func TestAnUnconfirmedSingleAckIsDroppedAfterTheRetention(t *testing.T) {
 	owner := WorkerOwner{OwnerID: bundleOwner}
 	service, run, request := questionService(t, owner)
