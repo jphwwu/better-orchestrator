@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 )
 
 // processFile in a worker's home names the process group of its running
@@ -79,7 +81,7 @@ func recordedProcess(path string) (int, bool) {
 // previousProcessGone waits until the process group recorded in home has
 // no process left, at most previousProcessLimit or until ctx ends, and
 // reports whether it is gone. A group that never ran or exited counts as
-// gone.
+// gone, also while its exited leader waits to be reaped.
 func previousProcessGone(ctx context.Context, home string) bool {
 	group, ok := recordedProcess(filepath.Join(home, processFile))
 	if !ok {
@@ -90,7 +92,7 @@ func previousProcessGone(ctx context.Context, home string) bool {
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if errors.Is(syscall.Kill(-group, 0), syscall.ESRCH) {
+		if processgroup.Gone(group) {
 			return true
 		}
 		select {
