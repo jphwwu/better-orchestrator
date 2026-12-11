@@ -206,6 +206,12 @@ type Descriptor struct {
 	// service runs the repository's listed simulator tests (ADR 0013).
 	SimulatorTests bool
 
+	// RuntimeHome is the directory the service keeps for the worker's
+	// runtime state across its processes, for a runtime that keeps one
+	// there (Copilot CLI's COPILOT_HOME). It goes with the worker's stored
+	// sessions (SessionDeleter, SessionStore).
+	RuntimeHome string
+
 	// ResumeSessionID is the stored session the worker owned before a
 	// service restart, set only for the first open after the restart. A
 	// backend that can continue it does so, and otherwise opens a fresh

@@ -254,7 +254,7 @@ func workerModelSummary(worker core.Worker, width int) string {
 func shortModelSettings(worker core.Worker) string {
 	model := effectiveWorkerModel(worker)
 	effort := effectiveWorkerEffort(worker)
-	if (worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode) && effort == "" {
+	if (worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode || worker.Runtime == core.RuntimeCopilot) && effort == "" {
 		return modelSettingLabel(model)
 	}
 	if model == "" && effort == "" {

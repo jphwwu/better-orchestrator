@@ -1,0 +1,202 @@
+package copilot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// Backend implements the Copilot CLI runtime behind the worker boundary. It
+// is registered only while the switch is open (Enabled).
+type Backend struct{}
+
+// noKeptSession is why a stopped turn ends a Copilot worker's session until
+// ticket 05 keeps it.
+const noKeptSession = "Better Orchestrator ends the Copilot CLI process when a turn is stopped; " +
+	"the next request starts a new process with excerpts of the conversation"
+
+// ValidateModelName accepts a Copilot model ID such as gpt-6.2-sol or auto:
+// a bare ID, no provider prefix. Whether the catalog has it is checked when
+// the session opens.
+func ValidateModelName(model string) error {
+	switch {
+	case strings.TrimSpace(model) != model || strings.ContainsAny(model, " \t\r\n"):
+		return errors.New("enter the Copilot model ID without whitespace, for example gpt-6.2-sol")
+	case strings.Contains(model, "/"):
+		return fmt.Errorf("Copilot CLI takes a bare model ID such as gpt-6.2-sol, not %q; a provider/model belongs to OpenCode", model)
+	}
+	return nil
+}
+
+// Describe says what a Copilot CLI worker offers. Tickets 05, 06 and 08
+// change the values they build.
+func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabilities {
+	return worker.Capabilities{
+		SendNow:            worker.No(noKeptSession + ", so a message cannot join the running turn"),
+		InterruptAndSend:   worker.No(noKeptSession),
+		CancelKeepsSession: worker.No(noKeptSession),
+		Questions:          worker.No("Copilot CLI workers cannot ask questions yet: Better Orchestrator does not offer Copilot's forms"),
+		Approvals:          worker.AskApprovals(role),
+		SimulatorTests:     worker.SimulatorTestsOfCodexWriters(false, role),
+		TestDatabase:       worker.TestDatabase(role),
+		Network:            worker.No("a read-only Copilot CLI worker is refused every command that asks for a permission"),
+		MCPServers:         worker.NoStartOptionFor("MCP servers", "Copilot CLI workers start with --disable-builtin-mcps and an empty home"),
+		Skills:             worker.NoStartOptionFor("skills", "Copilot CLI workers start with an empty home, which holds no skills"),
+	}
+}
+
+// StopEndsSession says that a stopped turn ends the Copilot process.
+func (b Backend) StopEndsSession(d worker.Descriptor) string {
+	return b.Describe("", d.Role, worker.Host{}).CancelKeepsSession.Refusal()
+}
+
+// SendNowUnavailable says why a Copilot worker takes no message mid-turn.
+func (b Backend) SendNowUnavailable(_ worker.Session, d worker.Descriptor) string {
+	return b.Describe("", d.Role, worker.Host{}).SendNow.Refusal()
+}
+
+// Access says how a Copilot CLI worker is billed: in GitHub AI Credits of
+// the account the CLI is signed in with. The credits of a request come with
+// ticket 07.
+func (s *Session) Access() worker.Access { return worker.Access{BillingMode: worker.BillingCopilot} }
+
+// AccessForPrompt is Access: the account cannot change during a session.
+func (s *Session) AccessForPrompt(context.Context) worker.Access { return s.Access() }
+
+// PreparesAtStart reports that the session opens when the worker starts, so
+// an unknown model or a refused setting fails the start.
+func (Backend) PreparesAtStart() bool { return true }
+
+// Open starts the worker's Copilot process and session.
+func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
+	if d.Role == worker.Writing {
+		return nil, worker.OpenInfo{}, errors.New("Copilot CLI writing workers come with ticket 04 of the Copilot runtime")
+	}
+	path, err := binary()
+	if err != nil {
+		return nil, worker.OpenInfo{}, err
+	}
+	session, err := open(ctx, startup, openOptions{
+		binary: path, home: d.RuntimeHome, checkout: checkout, model: d.Model, effort: d.Effort, role: d.Role, record: d.RecordSession,
+	})
+	if err != nil {
+		return nil, worker.OpenInfo{}, err
+	}
+	session.prefix = sessionPrefix(d, checkout, history)
+	return session, worker.OpenInfo{
+		Provider: "github-copilot", Model: session.model, VerifiedModel: session.model, EffectiveEffort: session.effort, SessionID: session.sessionID,
+	}, nil
+}
+
+// Run runs one request. A spent session is replaced by a new process and
+// session whose first prompt carries the history excerpts. Run returns the
+// session also after its process ended, so the service can keep its record.
+func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
+	if req.Steering != nil {
+		req.Steering.Unsupported(b.SendNowUnavailable(session, req.Descriptor))
+	}
+	if session == nil || !session.Reusable() {
+		if session != nil {
+			session.Close()
+		}
+		opened, info, err := worker.OpenDuringRequest(b, req)
+		if err != nil {
+			return nil, "", err
+		}
+		if req.RecordSession != nil {
+			// Every session of the worker lives in its home, which goes as a
+			// whole, so only the newest needs to stay on record.
+			if err := req.RecordSession(info.SessionID, nil); err != nil {
+				opened.Close()
+				return nil, "", worker.MarkInterrupted(req, err)
+			}
+		}
+		if req.ObserveAccess != nil {
+			req.ObserveAccess(info.Provider, info.Model, opened.(*Session).Access())
+		} else if req.ObserveProvider != nil {
+			req.ObserveProvider(info.Provider, info.Model)
+		}
+		session = opened
+	}
+
+	source, ok := session.(*Session)
+	if !ok {
+		return nil, "", worker.ForeignSessionError("Copilot CLI")
+	}
+	if req.ObserveUsage != nil && source.model != "" {
+		req.ObserveUsage(worker.UsageUpdate{
+			RequestedModel: req.Descriptor.Model, EffectiveModel: source.model, EffectiveEffort: source.effort, VerifiedModel: source.model,
+		})
+	}
+
+	reply, err := source.run(req)
+	return source, reply, worker.MarkInterrupted(req, err)
+}
+
+// DeleteStoredSessions removes a worker's home without a live session: it
+// holds every session the worker owns. Starting Copilot is not needed.
+func (Backend) DeleteStoredSessions(_ context.Context, d worker.Descriptor, _ string, ids []string) []string {
+	return removeHome(d.RuntimeHome, ids)
+}
+
+// ValidateModel checks settings against the live catalog of a throwaway
+// session in a fresh home, without a prompt: initialize, session/new and the
+// config options cost nothing.
+func (Backend) ValidateModel(ctx context.Context, checkout string, _ []string, settings worker.ModelSettings) error {
+	session, err := throwawaySession(ctx, checkout, settings)
+	if err != nil {
+		return err
+	}
+	session.close()
+	return nil
+}
+
+// Models lists the live catalog of a throwaway session.
+func Models(ctx context.Context) ([]string, error) {
+	directory, err := os.MkdirTemp("", "better-orchestrator-copilot-models-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(directory)
+
+	session, err := throwawaySession(ctx, directory, worker.ModelSettings{})
+	if err != nil {
+		return nil, err
+	}
+	defer session.close()
+	return session.session.catalog, nil
+}
+
+// throwaway is a session in a temporary home that close removes.
+type throwaway struct {
+	session *Session
+	home    string
+}
+
+func (t throwaway) close() {
+	t.session.Close()
+	_ = os.RemoveAll(t.home)
+}
+
+func throwawaySession(ctx context.Context, checkout string, settings worker.ModelSettings) (throwaway, error) {
+	path, err := binary()
+	if err != nil {
+		return throwaway{}, err
+	}
+	home, err := os.MkdirTemp("", "better-orchestrator-copilot-home-")
+	if err != nil {
+		return throwaway{}, err
+	}
+	session, err := open(ctx, ctx, openOptions{
+		binary: path, home: home, checkout: checkout, model: settings.Model, effort: settings.Effort, role: worker.ReadOnly,
+	})
+	if err != nil {
+		_ = os.RemoveAll(home)
+		return throwaway{}, err
+	}
+	return throwaway{session: session, home: home}, nil
+}

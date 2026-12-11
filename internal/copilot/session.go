@@ -1,0 +1,371 @@
+package copilot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
+	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// subscribedEvents are the Copilot session events initialize asks for: the
+// ones measured on December 10, 2026, plus user.message, which ticket 05
+// counts as the receipt of a message sent now.
+var subscribedEvents = []string{
+	"assistant.turn_start", "assistant.idle", "session.idle",
+	"model.call_start", "model.call_finished", "session.error",
+	"session.usage_checkpoint", "tool.execution_start", "tool.execution_complete",
+	"session.warning", "user.message",
+}
+
+// The config options a session sets before its first prompt.
+const (
+	modelOption    = "model"
+	effortOption   = "reasoning_effort"
+	allowAllOption = "allow_all"
+	modeOption     = "mode"
+	// allowAllOff makes Copilot ask for every write and every command it
+	// does not consider read-only.
+	allowAllOff = "off"
+	// agentModeSuffix ends the value of the agent mode; plan and autopilot
+	// are the others.
+	agentModeSuffix = "#agent"
+)
+
+// AutoModel lets Copilot pick the model of each request; the model it took
+// shows in model.call_start.
+const AutoModel = "auto"
+
+// Session is one worker's Copilot process and ACP session.
+type Session struct {
+	conn      *connection
+	sessionID string
+	home      string
+	checkout  string
+	role      worker.Role
+
+	// model and effort are what the session confirmed; catalog is its model
+	// list.
+	model   string
+	effort  string
+	catalog []string
+
+	// prefix is the charter and the history excerpts that the first prompt
+	// of the session carries; it is dropped once a prompt was sent.
+	prefix string
+}
+
+// sessionConfig is the configOptions part of a session/new answer and of a
+// set_config_option answer.
+type sessionConfig struct {
+	ConfigOptions []configOption `json:"configOptions"`
+}
+
+type configOption struct {
+	ID           string `json:"id"`
+	CurrentValue string `json:"currentValue"`
+	Options      []struct {
+		Value string `json:"value"`
+	} `json:"options"`
+}
+
+func (c sessionConfig) current(id string) string {
+	for _, option := range c.ConfigOptions {
+		if option.ID == id {
+			return option.CurrentValue
+		}
+	}
+	return ""
+}
+
+func (c sessionConfig) values(id string) []string {
+	var values []string
+	for _, option := range c.ConfigOptions {
+		if option.ID != id {
+			continue
+		}
+		for _, value := range option.Options {
+			values = append(values, value.Value)
+		}
+	}
+	return values
+}
+
+// newSession is the answer of session/new.
+type newSession struct {
+	SessionID string `json:"sessionId"`
+	Models    struct {
+		AvailableModels []struct {
+			ModelID string `json:"modelId"`
+		} `json:"availableModels"`
+	} `json:"models"`
+	sessionConfig
+}
+
+// openOptions are the inputs of one open.
+type openOptions struct {
+	binary, home, checkout string
+	model, effort          string
+	role                   worker.Role
+	// record persists the ownership of the session before anything else can
+	// fail; nil records nothing.
+	record func(string) error
+}
+
+// open starts Copilot, creates the session and applies its settings. ctx
+// bounds the process's life and startup the handshake.
+func open(ctx, startup context.Context, options openOptions) (*Session, error) {
+	if options.home == "" {
+		return nil, errors.New("the Copilot CLI worker has no home directory of its own")
+	}
+	if err := os.MkdirAll(options.home, 0o700); err != nil {
+		return nil, fmt.Errorf("create the Copilot CLI home: %w", err)
+	}
+	conn, err := start(ctx, options.binary, options.checkout, options.home)
+	if err != nil {
+		return nil, err
+	}
+
+	session := &Session{conn: conn, home: options.home, checkout: options.checkout, role: options.role}
+	if err := session.initialize(startup, options); err != nil {
+		conn.kill()
+		return nil, err
+	}
+	return session, nil
+}
+
+// initialize runs the handshake: initialize, session/new and the config
+// options. Each step fails the open with a message when Copilot does not
+// answer before startup ends.
+func (s *Session) initialize(startup context.Context, options openOptions) error {
+	var initialized struct {
+		ProtocolVersion int `json:"protocolVersion"`
+		AgentInfo       struct {
+			Version string `json:"version"`
+		} `json:"agentInfo"`
+	}
+	params := object{
+		"protocolVersion": 1,
+		"clientInfo":      object{"name": "better-orchestrator", "version": buildinfo.Current().Version},
+		"clientCapabilities": object{
+			"fs": object{"readTextFile": false, "writeTextFile": false}, "terminal": false,
+			"_meta": object{"github.com/copilot": object{"interactive": false, "events": subscribedEvents}},
+		},
+	}
+	if err := s.conn.call(startup, "initialize", params, &initialized, s.ignore); err != nil {
+		return s.startupError("initialize", startup, err)
+	}
+	if initialized.ProtocolVersion != 1 {
+		return fmt.Errorf("the Copilot CLI speaks ACP version %d, not 1", initialized.ProtocolVersion)
+	}
+	if err := checkRelease("initialize", initialized.AgentInfo.Version); err != nil {
+		return err
+	}
+
+	var created newSession
+	if err := s.conn.call(startup, "session/new", object{"cwd": s.checkout, "mcpServers": []any{}}, &created, s.ignore); err != nil {
+		return s.startupError("session/new", startup, err)
+	}
+	if created.SessionID == "" {
+		return errors.New("the Copilot CLI created no ACP session")
+	}
+	s.sessionID = created.SessionID
+	if options.record != nil {
+		if err := options.record(s.sessionID); err != nil {
+			return fmt.Errorf("record the Copilot CLI session: %w", err)
+		}
+	}
+	for _, model := range created.Models.AvailableModels {
+		s.catalog = append(s.catalog, model.ModelID)
+	}
+
+	return s.applySettings(startup, created.sessionConfig, options.model, options.effort)
+}
+
+// startupError names the step that failed or did not answer in time.
+func (s *Session) startupError(step string, startup context.Context, err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || startup.Err() != nil && errors.Is(err, startup.Err()):
+		return fmt.Errorf("the Copilot CLI did not answer %s in time; check that it is installed, signed in and needs no keychain dialog", step)
+	case errors.Is(err, errDisconnected):
+		return fmt.Errorf("the Copilot CLI ended before it answered %s (%s); check that it is installed and signed in", step, s.conn.exitReasonAfterExit())
+	default:
+		return fmt.Errorf("the Copilot CLI refused %s: %w", step, err)
+	}
+}
+
+// exitReasonAfterExit waits briefly for the process to be reaped and says how
+// it ended.
+func (c *connection) exitReasonAfterExit() string {
+	<-c.exited
+	return c.exitReason()
+}
+
+// applySettings sets model, effort, allow_all off and the agent mode, and
+// checks them in the configuration Copilot returns. A model outside the
+// session's catalog is refused with the catalog. Without a requested model
+// the session's own model is set explicitly, so a saved default never
+// decides silently.
+func (s *Session) applySettings(ctx context.Context, config sessionConfig, model, effort string) error {
+	if model == "" {
+		model = config.current(modelOption)
+	}
+	if model == "" {
+		model = AutoModel
+	}
+	if len(s.catalog) != 0 && !slices.Contains(s.catalog, model) {
+		return s.unknownModel(model)
+	}
+
+	confirmed, err := s.setOption(ctx, modelOption, model)
+	if err != nil {
+		var refused *rpcError
+		if errors.As(err, &refused) {
+			return fmt.Errorf("the Copilot CLI refused model %q: %s; its catalog: %s", model, refused.Message, strings.Join(s.catalog, ", "))
+		}
+		return err
+	}
+	if effort != "" {
+		offered := confirmed.values(effortOption)
+		if !slices.Contains(offered, effort) {
+			return fmt.Errorf("unsupported reasoning effort %q for Copilot model %s; choose one of: %s", effort, model, strings.Join(offered, ", "))
+		}
+		if confirmed, err = s.setOption(ctx, effortOption, effort); err != nil {
+			return err
+		}
+	}
+	if confirmed, err = s.setOption(ctx, allowAllOption, allowAllOff); err != nil {
+		return err
+	}
+	mode := ""
+	for _, value := range confirmed.values(modeOption) {
+		if strings.HasSuffix(value, agentModeSuffix) {
+			mode = value
+		}
+	}
+	if mode == "" {
+		return errors.New("the Copilot CLI offers no agent mode for the session")
+	}
+	if confirmed, err = s.setOption(ctx, modeOption, mode); err != nil {
+		return err
+	}
+
+	switch {
+	case confirmed.current(modelOption) != model:
+		return fmt.Errorf("the Copilot CLI reports model %q instead of %q", confirmed.current(modelOption), model)
+	case effort != "" && confirmed.current(effortOption) != effort:
+		return fmt.Errorf("the Copilot CLI reports reasoning effort %q instead of %q", confirmed.current(effortOption), effort)
+	case confirmed.current(allowAllOption) != allowAllOff:
+		return fmt.Errorf("the Copilot CLI reports allow_all %q; a worker runs only with allow_all off", confirmed.current(allowAllOption))
+	case !strings.HasSuffix(confirmed.current(modeOption), agentModeSuffix):
+		return fmt.Errorf("the Copilot CLI reports mode %q; a worker runs only in the agent mode", confirmed.current(modeOption))
+	}
+	s.model, s.effort = model, confirmed.current(effortOption)
+	return nil
+}
+
+// unknownModel refuses a model the session's catalog does not have.
+func (s *Session) unknownModel(model string) error {
+	return fmt.Errorf("the Copilot CLI has no model %q; its catalog: %s", model, strings.Join(s.catalog, ", "))
+}
+
+// setOption sets one config option and returns the configuration Copilot
+// reports afterwards.
+func (s *Session) setOption(ctx context.Context, id, value string) (sessionConfig, error) {
+	var confirmed sessionConfig
+	params := object{"sessionId": s.sessionID, "configId": id, "value": value}
+	if err := s.conn.call(ctx, "session/set_config_option", params, &confirmed, s.ignore); err != nil {
+		var refused *rpcError
+		if errors.As(err, &refused) {
+			return sessionConfig{}, err
+		}
+		return sessionConfig{}, s.startupError("set_config_option "+id, ctx, err)
+	}
+	return confirmed, nil
+}
+
+// ignore handles a message outside a turn: notifications such as the slash
+// commands or a skill warning before the first prompt are dropped, and a
+// request is refused.
+func (s *Session) ignore(event message) {
+	if event.Method != "" && len(event.ID) != 0 {
+		_ = s.conn.refuse(event.ID, -32601, "unsupported client operation")
+	}
+}
+
+// ID is the Copilot session ID, the stored session the worker owns.
+func (s *Session) ID() string { return s.sessionID }
+
+// Model is the model the session confirmed.
+func (s *Session) Model() string { return s.model }
+
+// Reusable reports whether the process still runs.
+func (s *Session) Reusable() bool { return s.conn.running() }
+
+// WaitForWork drops what Copilot sends between requests until work comes.
+func (s *Session) WaitForWork(wake <-chan struct{}) bool {
+	for {
+		select {
+		case <-wake:
+			return s.Reusable()
+		case event, ok := <-s.conn.messages:
+			if !ok {
+				return false
+			}
+			s.ignore(event)
+		}
+	}
+}
+
+// StopBackgroundTerminals ends a process that a stopped turn left spent.
+// Copilot waits for its background shells before it answers a prompt, so a
+// running process has none left.
+func (s *Session) StopBackgroundTerminals() error {
+	if !s.Reusable() {
+		s.conn.kill()
+	}
+	return nil
+}
+
+// Close ends the process group. The home stays for the worker's next
+// session and its records; DeleteStoredSessions removes it.
+func (s *Session) Close() { s.conn.kill() }
+
+// DeleteStoredSessions removes the worker's home, which holds every session
+// the worker owns; nothing remains when it is gone.
+func (s *Session) DeleteStoredSessions(_ context.Context, ids []string) []string {
+	s.conn.kill()
+	return removeHome(s.home, ids)
+}
+
+// removeHome deletes a worker's Copilot home and returns the IDs that stay
+// owned: all of them when the home could not be removed.
+func removeHome(home string, ids []string) []string {
+	if home == "" {
+		return ids
+	}
+	if err := os.RemoveAll(home); err != nil {
+		return ids
+	}
+	return nil
+}
+
+// binary is the Copilot CLI every part of the runtime runs.
+func binary() (string, error) {
+	path, err := copilotquota.Binary()
+	if err != nil {
+		return "", fmt.Errorf("the Copilot CLI is not installed or not found (set %s if it lives elsewhere): %w", copilotquota.BinaryEnv, err)
+	}
+	return path, nil
+}
+
+// decode reads params into value and reports whether it worked.
+func decode(raw json.RawMessage, value any) bool {
+	return json.Unmarshal(raw, value) == nil
+}

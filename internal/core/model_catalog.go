@@ -10,6 +10,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/claudecode"
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
 )
 
@@ -143,9 +144,31 @@ func (s *Service) modelSourceOf(runtime Runtime) (modelSource, bool) {
 			Fetch: s.fetchOpenCodeModels,
 			Note:  "the list names provider/model only; better-orchestrator models --runtime opencode --check PROVIDER/MODEL shows the effort variants of one",
 		}, true
+	case RuntimeCopilot:
+		if !copilot.Enabled() {
+			return modelSource{}, false
+		}
+		return modelSource{
+			Name:  "copilot --acp, the catalog of a session/new in an empty home (no prompt)",
+			Fetch: fetchCopilotModels,
+			Note:  "start a worker with --model ID, a bare model ID such as gpt-6.2-sol, or auto to let Copilot pick per request",
+		}, true
 	default:
 		return modelSource{}, false
 	}
+}
+
+func fetchCopilotModels(ctx context.Context) ([]CatalogModel, error) {
+	names, err := copilot.Models(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	models := make([]CatalogModel, 0, len(names))
+	for _, name := range names {
+		models = append(models, CatalogModel{Model: name})
+	}
+	return models, nil
 }
 
 func (s *Service) fetchCodexModels(ctx context.Context) ([]CatalogModel, error) {
@@ -189,7 +212,7 @@ func (s *Service) fetchOpenCodeModels(ctx context.Context) ([]CatalogModel, erro
 // ListModels lists the models of each runtime with the source of the list. A
 // runtime that is not signed in is listed with the reason and no list.
 func (s *Service) ListModels(ctx context.Context, input ModelCatalogInput) (ModelCatalogReport, error) {
-	selected := runtimes
+	selected := runtimes()
 	if input.Runtime != "" {
 		if !knownRuntime(input.Runtime) {
 			return ModelCatalogReport{}, fmt.Errorf("unknown runtime %q: use codex, opencode or claude-code", input.Runtime)

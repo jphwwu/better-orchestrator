@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -20,6 +22,9 @@ const (
 	RuntimeCodex      Runtime = "codex"
 	RuntimeOpenCode   Runtime = "opencode"
 	RuntimeClaudeCode Runtime = "claude-code"
+	// RuntimeCopilot is GitHub's Copilot CLI over ACP. It is offered only
+	// while copilot.Enabled, which no build of main is (internal/copilot).
+	RuntimeCopilot Runtime = "copilot"
 )
 
 func (r Runtime) orDefault() Runtime {
@@ -38,6 +43,8 @@ func (r Runtime) Label() string {
 		return "OpenCode"
 	case RuntimeClaudeCode:
 		return "Claude Code"
+	case RuntimeCopilot:
+		return "Copilot CLI"
 	default:
 		return string(r)
 	}
@@ -64,9 +71,42 @@ func (r Runtime) validateStart(input StartInput) error {
 		}
 
 		return nil
+	case RuntimeCopilot:
+		if !copilot.Enabled() {
+			return unsupportedRuntime(r)
+		}
+		if input.Effort != nil && strings.TrimSpace(*input.Effort) == "" {
+			return errors.New("reasoning effort must not be empty")
+		}
+		if input.Model != "" {
+			return copilot.ValidateModelName(input.Model)
+		}
+
+		return nil
 	default:
-		return fmt.Errorf("unsupported worker runtime %q", r)
+		return unsupportedRuntime(r)
 	}
+}
+
+// unsupportedRuntime refuses a runtime this build does not offer.
+func unsupportedRuntime(r Runtime) error {
+	return fmt.Errorf("unsupported worker runtime %q", r)
+}
+
+// errCopilotWriter refuses a Copilot writer: it would run without the Git
+// broker and Copilot's sandbox, which tickets 03 and 04 of the Copilot
+// runtime build.
+var errCopilotWriter = errors.New("Copilot CLI workers are read-only for now: writing workers come with ticket 04 of the Copilot runtime " +
+	"(Git rules and sandbox); start a read-only worker or use another runtime")
+
+// copilotHomes is the directory below the state directory that holds the
+// COPILOT_HOME of every Copilot CLI worker.
+const copilotHomes = "copilot-home"
+
+// copilotHome is the COPILOT_HOME of a Copilot CLI worker, which the service
+// owns: it goes with the worker's stored sessions.
+func (s *Service) copilotHome(workerID string) string {
+	return filepath.Join(s.stateDir, copilotHomes, workerID)
 }
 
 // backendFor resolves the backend for a runtime, treating an omitted value
@@ -117,6 +157,9 @@ func (s *Service) describeWorker(w Worker, readDirectories []string) worker.Desc
 		descriptor.CommonGitDir = w.Worktree.CommonDir
 		descriptor.GitDir = w.Worktree.GitDir
 		descriptor.Branch = w.Worktree.Branch
+	}
+	if descriptor.Runtime == worker.Runtime(RuntimeCopilot) {
+		descriptor.RuntimeHome = s.copilotHome(w.ID)
 	}
 	descriptor.ReadDirectories = readDirectories
 	descriptor.StateDirectories = s.stateDirectories()

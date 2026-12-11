@@ -26,7 +26,7 @@ type QuotaWindow struct {
 }
 
 func (w Worker) accountQuotaSnapshot(now time.Time) *AccountQuota {
-	if w.Runtime != RuntimeOpenCode {
+	if w.Runtime != RuntimeOpenCode && w.Runtime != RuntimeCopilot {
 		return nil
 	}
 

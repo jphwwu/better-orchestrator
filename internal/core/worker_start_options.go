@@ -260,6 +260,12 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 	if role != readOnly && role != writing {
 		return WorkerStartPreview{}, fmt.Errorf("unsupported worker role %q: use read-only or writing", role)
 	}
+	if options.Runtime == RuntimeCopilot && role == writing {
+		if err := RuntimeCopilot.validateStart(StartInput{}); err != nil {
+			return WorkerStartPreview{}, err
+		}
+		return WorkerStartPreview{}, errCopilotWriter
+	}
 	if options.Base != "" && role != writing {
 		return WorkerStartPreview{}, errors.New("base applies only to writing workers; a read-only worker reviews a change with diff_base")
 	}

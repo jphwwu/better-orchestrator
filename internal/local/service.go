@@ -247,7 +247,11 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 	service.SetPlanLimitsFile(filepath.Join(stateRoot, core.PlanLimitsFileName))
 	service.StartPlanLimitRefresh(planLimitsRefresh())
 	service.SetCopilotQuotaSource(func(ctx context.Context) (copilotquota.Quota, error) {
-		return copilotquota.Fetch(ctx, copilotquota.Binary())
+		binary, err := copilotquota.Binary()
+		if err != nil {
+			return copilotquota.Quota{}, err
+		}
+		return copilotquota.Fetch(ctx, binary)
 	})
 	service.StartFinishedWorkerMonitor(finishedWorkerDelay)
 	label := sanitizeLabel(sessionLabel)

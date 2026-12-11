@@ -1,0 +1,538 @@
+// Package copilottest is a fake Copilot CLI for tests: an ACP server that
+// replays the messages measured with Copilot CLI 1.0.124-3 on December 10,
+// 2026 (work-day-feedback-2026-12-10/sources/copilot-runtime.md), and the
+// headless sign-in question of internal/copilotquota. A test binary becomes
+// the fake when its TestMain calls RunIfRequested and the test points
+// BETTER_ORCHESTRATOR_COPILOT at the test binary with the environment of
+// Environment. It never runs, reads or writes a real Copilot CLI or
+// ~/.copilot: everything it writes goes into the COPILOT_HOME it was given.
+//
+// Fixtures marked "assumed" below have no measured transcript; ticket 09
+// checks them against the real CLI.
+package copilottest
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Variables of the fake. The test sets them; the backend passes its own
+// environment on to Copilot, so the fake sees them.
+const (
+	// EnableVariable makes a test binary act as the fake (RunIfRequested).
+	EnableVariable = "BO_FAKE_COPILOT"
+	// LogVariable names a file the fake appends one JSON line to per
+	// message it receives, and one line with its arguments and home per
+	// start ({"args":[...],"home":"..."}).
+	LogVariable = "BO_FAKE_COPILOT_LOG"
+	// ScenarioVariable holds comma-separated scenario flags (the
+	// constants below).
+	ScenarioVariable = "BO_FAKE_COPILOT_SCENARIO"
+	// VersionVariable replaces the release copilot --version prints, and
+	// AgentVersionVariable the one initialize reports.
+	VersionVariable      = "BO_FAKE_COPILOT_VERSION"
+	AgentVersionVariable = "BO_FAKE_COPILOT_AGENT_VERSION"
+	// ChildVariable names a file the fake writes the PID of a child process
+	// into, which it starts in its own process group and leaves running.
+	ChildVariable = "BO_FAKE_COPILOT_CHILD"
+)
+
+// Scenario flags.
+const (
+	// SilentInitialize, SilentSessionNew and SilentConfig never answer
+	// that step.
+	SilentInitialize = "silent-initialize"
+	SilentSessionNew = "silent-session-new"
+	SilentConfig     = "silent-config"
+	// AllowAllOn answers set_config_option allow_all with allow_all on.
+	AllowAllOn = "allow-all-on"
+	// NotSignedIn answers the headless sign-in question with no account
+	// (assumed shape: authInfo null).
+	NotSignedIn = "not-signed-in"
+	// RefuseEveryModel refuses every model in set_config_option, as Copilot
+	// does on the owner's Mac (assumed: the same error as for an unknown
+	// model).
+	RefuseEveryModel = "refuse-every-model"
+)
+
+// Tasks the fake reacts to; a prompt ends with the task.
+const (
+	// RunTestsTask asks for permission to run `go test ./...` (measured
+	// shape of session/request_permission).
+	RunTestsTask = "Run the tests."
+	// SessionErrorTask ends the turn with end_turn after a session.error
+	// event (measured, "configOptions" trap).
+	SessionErrorTask = "Fail with a session error."
+	// ExitTask makes the process exit in the middle of the turn.
+	ExitTask = "Exit in the middle."
+	// WaitTask streams a chunk and then waits until it is killed.
+	WaitTask = "Wait for the cancel."
+)
+
+// ReportedAutoModel is the model the fake names in model.call_start when the
+// session runs on auto (assumed: auto reports the model it took in
+// model.call_start data.model).
+const ReportedAutoModel = "claude-sonnet-5.5"
+
+// Models is the catalog session/new listed on December 10, 2026.
+var Models = []string{
+	"claude-sonnet-5.5", "claude-opus-5.5", "claude-haiku-5.5", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
+	"gpt-5.3-codex", "mai-code-2", "mai-code-2-flash", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "auto",
+}
+
+// Usage is the usage every prompt answer of the fake reports.
+var Usage = map[string]int64{
+	"inputTokens": 1200, "outputTokens": 300, "totalTokens": 29700, "thoughtTokens": 200, "cachedReadTokens": 28000, "cachedWriteTokens": 0,
+}
+
+// Environment is what a test sets to run binary (normally os.Executable())
+// as the fake Copilot CLI.
+func Environment(binary string) map[string]string {
+	return map[string]string{"BETTER_ORCHESTRATOR_COPILOT": binary, EnableVariable: "1"}
+}
+
+// Pin is the release the fake reports unless a test changes it.
+const Pin = "1.0.124-3"
+
+// agentMode is the measured mode value's form: …/session-modes#agent.
+const modePrefix = "https://agentclientprotocol.com/protocol/session-modes"
+
+// RunIfRequested makes the process the fake and exits when EnableVariable is
+// set and the arguments are Copilot's; otherwise it returns.
+func RunIfRequested() {
+	if os.Getenv(EnableVariable) != "1" || len(os.Args) < 2 {
+		return
+	}
+	switch os.Args[1] {
+	case "--version":
+		fmt.Println("GitHub Copilot CLI " + release(VersionVariable) + ".")
+	case "--acp":
+		logStart()
+		if err := serveACP(os.Stdin, os.Stdout); err != nil && err != io.EOF {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "--headless":
+		logStart()
+		if err := serveHeadless(os.Stdin, os.Stdout); err != nil && err != io.EOF {
+			os.Exit(1)
+		}
+	default:
+		return
+	}
+	os.Exit(0)
+}
+
+func release(variable string) string {
+	if value := os.Getenv(variable); value != "" {
+		return value
+	}
+	return Pin
+}
+
+func scenario(flag string) bool {
+	for _, value := range strings.Split(os.Getenv(ScenarioVariable), ",") {
+		if strings.TrimSpace(value) == flag {
+			return true
+		}
+	}
+	return false
+}
+
+func appendLog(entry any) {
+	path := os.Getenv(LogVariable)
+	if path == "" {
+		return
+	}
+	data, _ := json.Marshal(entry)
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	_, _ = file.Write(append(data, '\n'))
+}
+
+func logStart() {
+	appendLog(map[string]any{"args": os.Args[1:], "home": os.Getenv("COPILOT_HOME"), "pid": os.Getpid()})
+}
+
+type packet = map[string]any
+
+type incoming struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+	Result json.RawMessage `json:"result"`
+}
+
+// server is one fake ACP process.
+type server struct {
+	out       *json.Encoder
+	in        *json.Decoder
+	sessionID string
+	config    map[string]string
+	nextID    int
+	// pending holds requests that arrived while the fake waited for an
+	// answer of its own.
+	pending []incoming
+}
+
+func serveACP(input io.Reader, output io.Writer) error {
+	s := &server{
+		out: json.NewEncoder(output), in: json.NewDecoder(bufio.NewReader(input)),
+		config: map[string]string{"model": "gpt-6.2-sol", "reasoning_effort": "xhigh", "allow_all": "off", "mode": modePrefix + "#agent", "contextTier": "default"},
+	}
+	if path := os.Getenv(ChildVariable); path != "" {
+		child := exec.Command("sleep", "120")
+		if child.Start() == nil {
+			_ = os.WriteFile(path, []byte(strconv.Itoa(child.Process.Pid)), 0o600)
+		}
+	}
+	for {
+		request, err := s.receive()
+		if err != nil {
+			return err
+		}
+		if err := s.handle(request); err != nil {
+			return err
+		}
+	}
+}
+
+func (s *server) receive() (incoming, error) {
+	if len(s.pending) != 0 {
+		request := s.pending[0]
+		s.pending = s.pending[1:]
+		return request, nil
+	}
+	var request incoming
+	if err := s.in.Decode(&request); err != nil {
+		return incoming{}, err
+	}
+	appendLog(request)
+	return request, nil
+}
+
+func (s *server) send(value packet) error {
+	value["jsonrpc"] = "2.0"
+	return s.out.Encode(value)
+}
+
+func (s *server) result(id json.RawMessage, result any) error {
+	return s.send(packet{"id": id, "result": result})
+}
+
+func (s *server) update(update packet) error {
+	return s.send(packet{"method": "session/update", "params": packet{"sessionId": s.sessionID, "update": update}})
+}
+
+func (s *server) event(kind string, data packet) error {
+	return s.send(packet{"method": "github.com/copilot/sessionEvent", "params": packet{
+		"sessionId": s.sessionID, "type": kind, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "data": data,
+	}})
+}
+
+func (s *server) configOptions() []packet {
+	efforts := []packet{}
+	for _, value := range []string{"low", "medium", "high", "xhigh", "max"} {
+		efforts = append(efforts, packet{"value": value, "name": value})
+	}
+	models := []packet{}
+	for _, model := range Models {
+		models = append(models, packet{"value": model, "name": model})
+	}
+	modes := []packet{}
+	for _, mode := range []string{"agent", "plan", "autopilot"} {
+		modes = append(modes, packet{"value": modePrefix + "#" + mode, "name": mode})
+	}
+	return []packet{
+		{"id": "model", "category": "model", "currentValue": s.config["model"], "options": models},
+		{"id": "reasoning_effort", "category": "thought_level", "currentValue": s.config["reasoning_effort"], "options": efforts},
+		{"id": "contextTier", "currentValue": s.config["contextTier"], "options": []packet{{"value": "default"}, {"value": "long_context"}}},
+		{"id": "allow_all", "category": "permissions", "currentValue": s.config["allow_all"], "options": []packet{{"value": "off"}, {"value": "auto"}, {"value": "on"}}},
+		{"id": "mode", "category": "mode", "currentValue": s.config["mode"], "options": modes},
+	}
+}
+
+func (s *server) handle(request incoming) error {
+	switch request.Method {
+	case "initialize":
+		if scenario(SilentInitialize) {
+			return nil
+		}
+		return s.result(request.ID, packet{
+			"protocolVersion": 1,
+			"agentCapabilities": packet{"loadSession": true, "mcpCapabilities": packet{"http": true, "sse": true},
+				"promptCapabilities": packet{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": packet{"close": packet{}, "list": packet{}}},
+			"agentInfo":   packet{"name": "Copilot", "version": release(AgentVersionVariable)},
+			"authMethods": []packet{{"id": "copilot-login", "name": "Log in with Copilot CLI", "description": "Run `copilot login` in the terminal"}},
+		})
+	case "session/new":
+		if scenario(SilentSessionNew) {
+			return nil
+		}
+		s.sessionID = fmt.Sprintf("fake-session-%d", os.Getpid())
+		s.writeHome("created")
+		available := []packet{}
+		for _, model := range Models {
+			available = append(available, packet{"modelId": model, "name": model, "_meta": packet{"copilotUsage": "1x"}})
+		}
+		if err := s.result(request.ID, packet{"sessionId": s.sessionID, "models": packet{"availableModels": available}, "configOptions": s.configOptions()}); err != nil {
+			return err
+		}
+		// Measured: a warning chunk and the slash commands arrive before the
+		// first prompt.
+		if err := s.update(packet{"sessionUpdate": "available_commands_update", "availableCommands": []packet{}}); err != nil {
+			return err
+		}
+		return s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Run /login again to use Connectors"}})
+	case "session/set_config_option":
+		return s.setOption(request)
+	case "session/prompt":
+		return s.prompt(request)
+	default:
+		if len(request.ID) != 0 && request.Method != "" {
+			return s.send(packet{"id": request.ID, "error": packet{"code": -32601, "message": "Method not found"}})
+		}
+		return nil
+	}
+}
+
+func (s *server) setOption(request incoming) error {
+	if scenario(SilentConfig) {
+		return nil
+	}
+	var params struct {
+		ConfigID string `json:"configId"`
+		Value    string `json:"value"`
+	}
+	_ = json.Unmarshal(request.Params, &params)
+	if params.ConfigID == "model" {
+		known := false
+		for _, model := range Models {
+			known = known || model == params.Value
+		}
+		if !known || scenario(RefuseEveryModel) {
+			return s.send(packet{"id": request.ID, "error": packet{
+				"code": -32602, "message": fmt.Sprintf("Invalid modelId '%s': not one of this session's models.", params.Value),
+			}})
+		}
+	}
+	s.config[params.ConfigID] = params.Value
+	if params.ConfigID == "allow_all" && scenario(AllowAllOn) {
+		s.config["allow_all"] = "on"
+	}
+	if err := s.result(request.ID, packet{"configOptions": s.configOptions()}); err != nil {
+		return err
+	}
+	return s.update(packet{"sessionUpdate": "config_option_update", "configOptions": s.configOptions()})
+}
+
+// writeHome writes the session state Copilot keeps in its home (assumed
+// layout: session-state/<session>/events.jsonl), next to a configuration
+// and a token-like file that a record must never copy.
+func (s *server) writeHome(event string) {
+	home := os.Getenv("COPILOT_HOME")
+	if home == "" {
+		return
+	}
+	state := filepath.Join(home, "session-state", s.sessionID)
+	_ = os.MkdirAll(state, 0o700)
+	file, err := os.OpenFile(filepath.Join(state, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err == nil {
+		data, _ := json.Marshal(packet{"type": event, "model": s.config["model"]})
+		_, _ = file.Write(append(data, '\n'))
+		_ = file.Close()
+	}
+	_ = os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"model":"gpt-6.2-sol"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(state, "auth-token.json"), []byte(`{"token":"fake-token-never-copied"}`), 0o600)
+}
+
+func (s *server) prompt(request incoming) error {
+	var params struct {
+		Prompt []struct {
+			Text string `json:"text"`
+		} `json:"prompt"`
+	}
+	_ = json.Unmarshal(request.Params, &params)
+	text := ""
+	if len(params.Prompt) != 0 {
+		text = params.Prompt[0].Text
+	}
+	task := strings.TrimSpace(text[strings.LastIndex(text, "\n")+1:])
+	s.writeHome("prompt: " + task)
+
+	model := s.config["model"]
+	if model == "auto" {
+		model = ReportedAutoModel
+	}
+	steps := []func() error{
+		func() error { return s.event("user.message", packet{"content": text}) },
+		func() error { return s.event("assistant.turn_start", packet{"turnId": "0"}) },
+		func() error { return s.event("model.call_start", packet{"model": model}) },
+	}
+	for _, step := range steps {
+		if err := step(); err != nil {
+			return err
+		}
+	}
+
+	switch task {
+	case RunTestsTask:
+		return s.runTests(request.ID)
+	case SessionErrorTask:
+		if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Error: Execution failed: Model \"gpt-5.6-sol\" is not available."}}); err != nil {
+			return err
+		}
+		if err := s.event("session.error", packet{"errorType": "query", "message": "Execution failed: Model \"gpt-5.6-sol\" is not available."}); err != nil {
+			return err
+		}
+		return s.finish(request.ID, "end_turn")
+	case ExitTask:
+		_ = s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Starting."}})
+		os.Exit(3)
+	case WaitTask:
+		if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Waiting."}}); err != nil {
+			return err
+		}
+		// Copilot would answer session/cancel; this fake does nothing until
+		// it is killed, so only a kill ends the turn.
+		for {
+			if _, err := s.receive(); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "tool-1", "title": "git status", "kind": "execute", "status": "pending",
+		"rawInput": packet{"command": "git status", "commands": []string{"git"}}}); err != nil {
+		return err
+	}
+	if err := s.update(packet{"sessionUpdate": "tool_call_update", "toolCallId": "tool-1", "status": "completed",
+		"content":   []packet{{"type": "content", "content": packet{"type": "text", "text": "nothing to commit"}}},
+		"rawOutput": packet{"contents": []packet{{"type": "shell_exit", "exitCode": 0, "outputPreview": "nothing to commit"}}}}); err != nil {
+		return err
+	}
+	if err := s.update(packet{"sessionUpdate": "usage_update", "used": 31000, "size": 200000}); err != nil {
+		return err
+	}
+	if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Answer: " + task}}); err != nil {
+		return err
+	}
+	return s.finish(request.ID, "end_turn")
+}
+
+// runTests asks to run go test and ends the turn after a refusal as Copilot
+// does (measured: "Info: Operation cancelled by user", end_turn).
+func (s *server) runTests(promptID json.RawMessage) error {
+	if err := s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "tool-test", "title": "go test ./...", "kind": "execute", "status": "pending",
+		"rawInput": packet{"command": "go test ./...", "commands": []string{"go"}}}); err != nil {
+		return err
+	}
+	s.nextID++
+	if err := s.send(packet{"id": s.nextID, "method": "session/request_permission", "params": packet{
+		"sessionId": s.sessionID,
+		"toolCall":  packet{"toolCallId": "tool-test", "title": "go test ./...", "kind": "execute", "rawInput": packet{"command": "go test ./...", "commands": []string{"go"}}},
+		"options":   []packet{{"optionId": "allow_once", "kind": "allow_once", "name": "Allow once"}, {"optionId": "reject_once", "kind": "reject_once", "name": "Deny"}},
+	}}); err != nil {
+		return err
+	}
+	for {
+		var answer incoming
+		if err := s.in.Decode(&answer); err != nil {
+			return err
+		}
+		appendLog(answer)
+		if answer.Method != "" {
+			s.pending = append(s.pending, answer)
+			continue
+		}
+		var outcome struct {
+			Outcome struct {
+				OptionID string `json:"optionId"`
+			} `json:"outcome"`
+		}
+		_ = json.Unmarshal(answer.Result, &outcome)
+		if outcome.Outcome.OptionID == "allow_once" {
+			return fmt.Errorf("the fake was allowed to run go test")
+		}
+		break
+	}
+	if err := s.update(packet{"sessionUpdate": "tool_call_update", "toolCallId": "tool-test", "status": "failed"}); err != nil {
+		return err
+	}
+	if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Info: Operation cancelled by user"}}); err != nil {
+		return err
+	}
+	return s.finish(promptID, "end_turn")
+}
+
+func (s *server) finish(id json.RawMessage, stopReason string) error {
+	for _, event := range []string{"model.call_finished", "session.usage_checkpoint", "assistant.idle", "session.idle"} {
+		data := packet{}
+		switch event {
+		case "model.call_finished":
+			data = packet{"dispatchDurationMs": 1200, "outcome": "success"}
+		case "session.usage_checkpoint":
+			data = packet{"totalNanoAiu": 8200000000, "totalPremiumRequests": 1}
+		}
+		if err := s.event(event, data); err != nil {
+			return err
+		}
+	}
+	return s.result(id, packet{"stopReason": stopReason, "usage": Usage})
+}
+
+// serveHeadless answers the sign-in question of internal/copilotquota over
+// LSP framing: connect, then account.getCurrentAuth (assumed shapes, as in
+// copilotquota's own tests).
+func serveHeadless(input io.Reader, output io.Writer) error {
+	reader := bufio.NewReader(input)
+	for {
+		length := -1
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return err
+			}
+			line = strings.TrimSpace(line)
+			if line == "" {
+				break
+			}
+			if name, value, ok := strings.Cut(line, ":"); ok && strings.EqualFold(name, "Content-Length") {
+				length, _ = strconv.Atoi(strings.TrimSpace(value))
+			}
+		}
+		body := make([]byte, length)
+		if _, err := io.ReadFull(reader, body); err != nil {
+			return err
+		}
+		var request incoming
+		_ = json.Unmarshal(body, &request)
+		appendLog(request)
+		result := packet{}
+		switch request.Method {
+		case "connect":
+			result = packet{"protocolVersion": 1}
+		case "account.getCurrentAuth":
+			if scenario(NotSignedIn) {
+				result = packet{"authInfo": nil}
+			} else {
+				result = packet{"authInfo": packet{"login": "fixture-user"}}
+			}
+		}
+		data, _ := json.Marshal(packet{"jsonrpc": "2.0", "id": request.ID, "result": result})
+		if _, err := fmt.Fprintf(output, "Content-Length: %d\r\n\r\n%s", len(data), data); err != nil {
+			return err
+		}
+	}
+}

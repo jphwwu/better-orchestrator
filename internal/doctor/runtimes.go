@@ -7,6 +7,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/signin"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // runtimeState is what doctor found for one runtime.
@@ -54,7 +55,7 @@ func checkRuntimes(ctx context.Context, env Environment) []Check {
 }
 
 func checkRuntime(ctx context.Context, env Environment, p signin.Runtime) (Check, runtimeState) {
-	probeEnv := signin.Environment{Getenv: env.Getenv, LookPath: env.LookPath, Run: env.Run}
+	probeEnv := signin.Environment{Getenv: env.Getenv, LookPath: env.LookPath, Run: env.Run, CopilotSignedIn: env.CopilotSignedIn}
 	path, err := p.Binary(probeEnv)
 	if err != nil {
 		return Check{ID: p.ID, Status: Note, Summary: p.Name + ": not found (optional; set " + p.EnvVar + " if it lives elsewhere)", Fix: "install: " + p.Install}, missing
@@ -69,6 +70,12 @@ func checkRuntime(ctx context.Context, env Environment, p signin.Runtime) (Check
 		detail = "sign-in check failed: " + detail
 	}
 	check := Check{ID: p.ID, Status: OK, Summary: fmt.Sprintf("%s: %s (%s), %s", p.Name, path, version, detail)}
+	if err := p.CheckRelease(ctx, probeEnv, path); err != nil {
+		// A worker of this runtime does not start until the pinned release
+		// is installed.
+		check.Status, check.Summary = Note, fmt.Sprintf("%s: %s, %v", p.Name, path, err)
+		return check, signedOut
+	}
 	if state != signin.SignedIn {
 		check.Status = Note
 		// A probe that could not run says nothing about the login, so logging
@@ -79,6 +86,10 @@ func checkRuntime(ctx context.Context, env Environment, p signin.Runtime) (Check
 
 		return check, signedOut
 	}
+	if p.ID == "copilot" {
+		// doctor starts no ACP session, so it cannot see a keychain dialog.
+		check.Summary += fmt.Sprintf("; a start that waits for a keychain dialog fails after the start limit of %s", worker.StartupTimeout)
+	}
 
 	return check, ready
 }
@@ -88,7 +99,12 @@ func checkRuntime(ctx context.Context, env Environment, p signin.Runtime) (Check
 // Orchestrator uses the CLI's own sign-in, so a missing CLI or sign-in only
 // leaves the quota out; it is a note, never a failure.
 func checkCopilot(ctx context.Context, env Environment) Check {
-	path, err := env.LookPath(copilotquota.Binary())
+	if _, runtime := signin.Lookup("copilot"); runtime {
+		// The Copilot CLI is a worker runtime then, and checkRuntimes
+		// reported it.
+		return Check{}
+	}
+	path, err := env.LookPath(copilotquota.BinaryName(env.Getenv))
 	if err != nil {
 		return Check{
 			ID: "copilot", Status: Note, Fix: "install: https://docs.github.com/copilot/how-tos/copilot-cli",

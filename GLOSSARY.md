@@ -24,6 +24,10 @@ The local coding agent that executes a worker’s requests, selected at start. S
 
 The service that hosts the model a runtime uses, such as OpenAI or GitHub Copilot. A runtime can use several providers, and a provider is not a runtime: a worker that uses a GitHub Copilot model through OpenCode runs on the `opencode` runtime, not on the Copilot agent.
 
+**Copilot CLI (runtime `copilot`)** _(agreed December 10, 2026, not available yet)_
+
+The worker runtime that runs GitHub's Copilot CLI itself (`copilot --acp`), as opposed to a GitHub Copilot model used through OpenCode. "GitHub Copilot" stays the name of the **model provider**. _Avoid_: Copilot agent, Copilot runtime for the provider.
+
 **Worker owner**
 
 In the shared service, the conversation that receives the worker's finished requests. Better Orchestrator recognizes a Codex thread or a Claude Code session by its hashed ID. The recognized conversation that started the worker or last sent it a request owns it. Sending a request from another recognized conversation transfers the worker and its undelivered results. Requests from the TUI or an unidentified caller preserve the current owner. The label of the owner's section is the directory name unless the coordinating agent set a **conversation label** (`start --conversation-label`, MCP conversation_label) or the user renamed the conversation with F7 on its header; an explicit label applies to all the conversation's workers, old and new, and a caller that sends only a directory name never replaces it. An idle worker without an owner can be explicitly linked to the calling conversation with `claim` without starting a request.

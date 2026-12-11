@@ -105,8 +105,8 @@ func (s *Service) RestartWithModel(ctx context.Context, workerID string, setting
 	switch runtime {
 	case RuntimeCodex:
 		return s.restartCodexWithModel(ctx, workerID, settings)
-	case RuntimeOpenCode:
-		return s.restartOpenCodeWithModel(workerID, settings)
+	case RuntimeOpenCode, RuntimeCopilot:
+		return s.restartReopeningWithModel(runtime, workerID, settings)
 	default:
 		return Receipt{}, fmt.Errorf("the model cannot be changed for %s", runtime.Label())
 	}
@@ -133,8 +133,14 @@ func (s *Service) restartCodexWithModel(ctx context.Context, workerID string, se
 	return receipt, err
 }
 
-func (s *Service) restartOpenCodeWithModel(workerID string, settings codex.ModelSettings) (Receipt, error) {
+// restartReopeningWithModel retries a failed request of an OpenCode or
+// Copilot CLI worker on another model, which the worker's next session opens
+// with.
+func (s *Service) restartReopeningWithModel(runtime Runtime, workerID string, settings codex.ModelSettings) (Receipt, error) {
 	if strings.TrimSpace(settings.Model) == "" {
+		if runtime == RuntimeCopilot {
+			return Receipt{}, errors.New("specify a Copilot model ID such as gpt-6.2-sol")
+		}
 		return Receipt{}, errors.New("specify an OpenCode model as provider/model")
 	}
 
@@ -142,7 +148,7 @@ func (s *Service) restartOpenCodeWithModel(workerID string, settings codex.Model
 	if settings.Effort != "" {
 		input.Effort = &settings.Effort
 	}
-	if err := RuntimeOpenCode.validateStart(input); err != nil {
+	if err := runtime.validateStart(input); err != nil {
 		return Receipt{}, err
 	}
 

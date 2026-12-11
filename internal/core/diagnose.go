@@ -94,6 +94,11 @@ func (s *Service) Diagnose(requestID string) (Diagnosis, error) {
 		diagnosis.Notes = append(diagnosis.Notes, "The service never sees the HTTP status of a provider call. An OpenCode export holds it "+
 			"in the error fields (error.status) of the messages that failed, and the runtime log directory is where OpenCode logs.")
 	}
+	if diagnosis.Runtime == RuntimeCopilot {
+		diagnosis.Notes = append(diagnosis.Notes, "A Copilot CLI record is a copy of the session state in the worker's COPILOT_HOME, "+
+			"taken from an allow list: no configuration, no settings and no file named like a token. It is not sanitized: "+
+			"it holds the session's prompts and tool output.")
+	}
 
 	return diagnosis, nil
 }

@@ -21,7 +21,7 @@ import (
 // reasons of the runtime's description, which runtime_capabilities shows.
 func checkWriterOnlyOptions(writer bool, runtime Runtime, envFile string, ports []int, simulatorTests bool) error {
 	// An unknown runtime is refused where the start names its runtime.
-	describer, ok := describers[runtime.orDefault()]
+	describer, ok := describerFor(runtime.orDefault())
 	if !ok {
 		return nil
 	}

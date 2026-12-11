@@ -223,6 +223,12 @@ var suiteHome = os.Getenv("HOME")
 
 func newHarness(t *testing.T, handler http.Handler) *harness {
 	t.Helper()
+	return newHarnessOf(t, handler, suiteBinary)
+}
+
+// newHarnessOf is newHarness on another build of the CLI.
+func newHarnessOf(t *testing.T, handler http.Handler, binary string) *harness {
+	t.Helper()
 
 	codex := harnessCodexBinary(t)
 	// Scenarios can start two installed runtimes and drive multiple turns.
@@ -269,7 +275,7 @@ supports_websockets = false
 
 	stateDir := filepath.Join(root, "state")
 	test := &harness{
-		t: t, context: ctx, binary: suiteBinary, repo: repo, stateDir: stateDir, acks: &sync.Map{},
+		t: t, context: ctx, binary: binary, repo: repo, stateDir: stateDir, acks: &sync.Map{},
 		env: append(os.Environ(),
 			"BETTER_ORCHESTRATOR_STATE_DIR="+stateDir,
 			"BETTER_ORCHESTRATOR_CODEX="+codex,

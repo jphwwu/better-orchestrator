@@ -50,7 +50,7 @@ func (m model) workerDetailLines(width int) []string {
 		settings += "\n" + reasoning
 	}
 
-	if worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode {
+	if worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode || worker.Runtime == core.RuntimeCopilot {
 		settings = worker.Runtime.Label()
 		if worker.Provider != "" {
 			settings += " · " + oneLine(worker.Provider)
@@ -73,7 +73,7 @@ func (m model) workerDetailLines(width int) []string {
 
 		lines = append(statusLines(profile, width, s.muted), lines...)
 	}
-	if worker.Runtime == core.RuntimeOpenCode {
+	if worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeCopilot {
 		billing := "Billing unknown"
 		switch worker.BillingMode {
 		case opencode.BillingChatGPT:

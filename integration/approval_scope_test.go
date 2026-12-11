@@ -11,12 +11,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 )
 
 // Run a scripted App Server only in the process the harness invokes with
 // "app-server". It sends callbacks that a model cannot deterministically
 // produce, including a managed network request covering several operations.
 func TestMain(m *testing.M) {
+	// The fake Copilot CLI of the Copilot runtime tests; it acts only when a
+	// test asked for it (copilottest.EnableVariable).
+	copilottest.RunIfRequested()
 	if len(os.Args) > 2 && os.Args[1] == "--standalone" {
 		if err := serveOpenCodeMetadataFixture(os.Args[2]); err != nil {
 			os.Exit(1)

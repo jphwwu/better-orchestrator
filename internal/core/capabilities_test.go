@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox/sandboxtest"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -47,15 +49,22 @@ func capabilitiesOf(t *testing.T, service *Service, runtime Runtime, role string
 
 // For every runtime and role, what the start validators refuse, what the
 // unavailability flags of list_workers say and what runtime_capabilities
-// reports are one answer: all of them read the backend's description.
+// reports are one answer: all of them read the backend's description. The
+// Copilot runtime, behind its switch, is part of the table.
 func TestStartValidatorsAndWorkerFlagsAgreeWithRuntimeCapabilities(t *testing.T) {
-	versions := map[Runtime]string{RuntimeCodex: "codex-cli 0.9.0", RuntimeOpenCode: "2.5.1", RuntimeClaudeCode: "2.1.340 (Claude Code)"}
+	copilot.EnableForTest(t)
+	versions := map[Runtime]string{
+		RuntimeCodex: "codex-cli 0.9.0", RuntimeOpenCode: "2.5.1", RuntimeClaudeCode: "2.1.340 (Claude Code)", RuntimeCopilot: "1.0.124-3",
+	}
+	if !slices.Contains(runtimes(), RuntimeCopilot) {
+		t.Fatal("the table does not cover the Copilot runtime")
+	}
 	for _, withCaches := range []bool{false, true} {
 		service := capabilityService(t, versions)
 		if withCaches {
 			sandboxtest.NewDependencyCaches(t, os.Getenv("HOME"))
 		}
-		for _, runtime := range runtimes {
+		for _, runtime := range runtimes() {
 			for _, role := range []string{readOnly, writing} {
 				t.Run(fmt.Sprintf("%s %s caches %v", runtime, role, withCaches), func(t *testing.T) {
 					capabilities := capabilitiesOf(t, service, runtime, role)
@@ -164,7 +173,7 @@ func TestRuntimeCapabilitiesStartNoRuntimeSession(t *testing.T) {
 	service := capabilityService(t, nil)
 	var reads atomic.Int32
 	service.SetVersionReader(func(context.Context, Runtime) (string, error) { reads.Add(1); return "2.5.1", nil })
-	for _, runtime := range runtimes {
+	for _, runtime := range runtimes() {
 		service.backends.Register(worker.Runtime(runtime), &sessionForbiddenBackend{t: t, Backend: realDescriber(t, service, runtime)})
 	}
 

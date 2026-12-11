@@ -11,6 +11,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/claudecode"
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -46,16 +47,34 @@ type cachedVersion struct {
 	at      time.Time
 }
 
-// runtimes lists the runtimes in the order the tools report them.
-var runtimes = []Runtime{RuntimeCodex, RuntimeOpenCode, RuntimeClaudeCode}
+// runtimes lists the runtimes in the order the tools report them. Copilot
+// joins them only while its switch is open (copilot.Enabled).
+func runtimes() []Runtime {
+	listed := []Runtime{RuntimeCodex, RuntimeOpenCode, RuntimeClaudeCode}
+	if copilot.Enabled() {
+		listed = append(listed, RuntimeCopilot)
+	}
+	return listed
+}
 
-// describers are stateless backends that describe without a service, for the
-// validators that run before any service state exists (a worker profile, a
-// start preview). Describe reads nothing from them.
-var describers = map[Runtime]worker.Describer{
-	RuntimeCodex:      &codex.Backend{},
-	RuntimeOpenCode:   opencode.Backend{},
-	RuntimeClaudeCode: claudecode.Backend{},
+// describerFor returns a stateless backend that describes without a
+// service, for the validators that run before any service state exists (a
+// worker profile, a start preview). Describe reads nothing from it. Copilot
+// has one only while its switch is open.
+func describerFor(runtime Runtime) (worker.Describer, bool) {
+	switch runtime {
+	case RuntimeCodex:
+		return &codex.Backend{}, true
+	case RuntimeOpenCode:
+		return opencode.Backend{}, true
+	case RuntimeClaudeCode:
+		return claudecode.Backend{}, true
+	case RuntimeCopilot:
+		if copilot.Enabled() {
+			return copilot.Backend{}, true
+		}
+	}
+	return nil, false
 }
 
 // describerOf finds the description of runtime, the registered backend's
@@ -119,7 +138,7 @@ type SignIn struct {
 // backends' descriptions. It starts no runtime session: the version comes
 // from --version, the sign-in from the start's own check.
 func (s *Service) RuntimeCapabilities(ctx context.Context, input RuntimeCapabilitiesInput) (RuntimeCapabilityReport, error) {
-	selected := runtimes
+	selected := runtimes()
 	if input.Runtime != "" {
 		if !knownRuntime(input.Runtime) {
 			return RuntimeCapabilityReport{}, fmt.Errorf("unknown runtime %q: use codex, opencode or claude-code", input.Runtime)
@@ -145,7 +164,7 @@ func (s *Service) RuntimeCapabilities(ctx context.Context, input RuntimeCapabili
 }
 
 func knownRuntime(runtime Runtime) bool {
-	return slices.Contains(runtimes, runtime)
+	return slices.Contains(runtimes(), runtime)
 }
 
 func (s *Service) describeRuntime(ctx context.Context, runtime Runtime, roles []string) RuntimeCapabilities {

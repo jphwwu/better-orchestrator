@@ -17,6 +17,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/claudecode"
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/githubpr"
 	"github.com/jphwwu/better-orchestrator/internal/heavyslots"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
@@ -33,6 +34,9 @@ func defaultBackends(s *Service) *worker.Registry {
 	backends.Register(worker.Codex, &codex.Backend{Binary: s.binary, ObservePlanLimits: s.recordPlanLimits})
 	backends.Register(worker.OpenCode, opencode.Backend{})
 	backends.Register(worker.ClaudeCode, claudecode.Backend{ObservePlanLimits: s.recordClaudePlanLimits})
+	if copilot.Enabled() {
+		backends.Register(worker.Runtime(RuntimeCopilot), copilot.Backend{})
+	}
 	return backends
 }
 

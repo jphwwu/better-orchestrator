@@ -1,0 +1,246 @@
+package copilot
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+// Arguments starts Copilot CLI as an ACP agent. --no-auto-update keeps the
+// binary at the pin while a worker runs; --disable-builtin-mcps starts no MCP
+// server, not even the built-in GitHub one. No --allow-all, --allow-all-tools
+// or --yolo is ever passed: every permission request reaches the service.
+var Arguments = []string{"--acp", "--no-auto-update", "--disable-builtin-mcps"}
+
+// homeVariable is the environment variable of Copilot's state directory.
+const homeVariable = "COPILOT_HOME"
+
+// message is one JSON-RPC 2.0 message in either direction.
+type message struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *rpcError) Error() string { return e.Message + " (ACP code " + strconv.Itoa(e.Code) + ")" }
+
+type object map[string]any
+
+// errDisconnected reports that Copilot's output ended: the process exited.
+var errDisconnected = errors.New("the Copilot CLI process ended")
+
+// connection is one copilot --acp process and its JSON-RPC stream.
+type connection struct {
+	process  *exec.Cmd
+	input    *os.File
+	messages chan message
+	// exited closes when Copilot's output ended; exitStatus says how the
+	// process ended, once Wait returned.
+	exited     chan struct{}
+	exitStatus atomic.Value
+
+	sendMu  sync.Mutex
+	nextID  int
+	killed  atomic.Bool
+	endOnce sync.Once
+}
+
+// start runs Copilot in its own process group with home as COPILOT_HOME.
+// ctx bounds the process's whole life, not only its start.
+func start(ctx context.Context, binary, directory, home string) (*connection, error) {
+	process := exec.CommandContext(ctx, binary, Arguments...)
+	process.Dir = directory
+	process.Env = append(withoutVariable(os.Environ(), homeVariable), homeVariable+"="+home)
+	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	process.Cancel = func() error { return syscall.Kill(-process.Process.Pid, syscall.SIGKILL) }
+	process.WaitDelay = time.Second
+	process.Stderr = io.Discard
+
+	input, err := process.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	output, err := process.StdoutPipe()
+	if err != nil {
+		_ = input.Close()
+		return nil, err
+	}
+	if err := process.Start(); err != nil {
+		_ = input.Close()
+		return nil, fmt.Errorf("could not start the Copilot CLI %s: %w", binary, err)
+	}
+
+	c := &connection{process: process, input: input.(*os.File), messages: make(chan message, 64), exited: make(chan struct{})}
+	go c.read(output)
+	return c, nil
+}
+
+// withoutVariable drops every entry of name from an environment.
+func withoutVariable(environment []string, name string) []string {
+	return slices.DeleteFunc(slices.Clone(environment), func(entry string) bool {
+		return strings.HasPrefix(entry, name+"=")
+	})
+}
+
+func (c *connection) read(output io.Reader) {
+	defer func() {
+		err := c.process.Wait()
+		status := "exited"
+		if err != nil {
+			status = err.Error()
+		}
+		c.exitStatus.Store(status)
+		close(c.exited)
+	}()
+	defer close(c.messages)
+
+	const maxMessageSize = 16 << 20
+	scanner := bufio.NewScanner(output)
+	scanner.Buffer(make([]byte, 64<<10), maxMessageSize)
+	for scanner.Scan() {
+		var event message
+		if json.Unmarshal(scanner.Bytes(), &event) != nil || event.JSONRPC != "2.0" {
+			continue
+		}
+		c.messages <- event
+	}
+}
+
+// running reports whether the process still runs.
+func (c *connection) running() bool {
+	select {
+	case <-c.exited:
+		return false
+	default:
+		return !c.killed.Load()
+	}
+}
+
+// exitReason says how the process ended, after exited closed.
+func (c *connection) exitReason() string {
+	if status, ok := c.exitStatus.Load().(string); ok {
+		return status
+	}
+	return "exited"
+}
+
+// kill ends Copilot's whole process group at once and waits until its output
+// is closed.
+func (c *connection) kill() {
+	c.endOnce.Do(func() {
+		c.killed.Store(true)
+		_ = c.input.Close()
+		_ = syscall.Kill(-c.process.Process.Pid, syscall.SIGKILL)
+	})
+	// Drain what is still buffered so the reader can finish.
+	for range c.messages {
+	}
+	<-c.exited
+}
+
+// send writes one message. A write that cannot finish within two seconds,
+// such as one into a full pipe, ends the process: a partial line would
+// corrupt the stream.
+func (c *connection) send(event message) error {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.killed.Load() {
+		return errDisconnected
+	}
+
+	event.JSONRPC = "2.0"
+	data, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	_ = c.input.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if _, err := c.input.Write(append(data, '\n')); err != nil {
+		go c.kill()
+		return fmt.Errorf("could not write to the Copilot CLI: %w", err)
+	}
+	return nil
+}
+
+// request sends a call and returns its ID.
+func (c *connection) request(method string, params any) (json.RawMessage, error) {
+	c.sendMu.Lock()
+	c.nextID++
+	id := json.RawMessage(strconv.Itoa(c.nextID))
+	c.sendMu.Unlock()
+
+	data, err := json.Marshal(params)
+	if err != nil {
+		return nil, err
+	}
+	return id, c.send(message{ID: id, Method: method, Params: data})
+}
+
+// answer replies to a request Copilot sent.
+func (c *connection) answer(id json.RawMessage, result any) error {
+	data, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	return c.send(message{ID: id, Result: data})
+}
+
+// refuse replies to a request Copilot sent with an error.
+func (c *connection) refuse(id json.RawMessage, code int, text string) error {
+	return c.send(message{ID: id, Error: &rpcError{Code: code, Message: text}})
+}
+
+// call sends a request and waits for its answer, handing every other message
+// to handle, which may be nil. It gives up when ctx ends or the process ends.
+func (c *connection) call(ctx context.Context, method string, params, result any, handle func(message)) error {
+	id, err := c.request(method, params)
+	if err != nil {
+		return err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case event, ok := <-c.messages:
+			if !ok {
+				return errDisconnected
+			}
+			if event.Method == "" && string(event.ID) == string(id) {
+				if event.Error != nil {
+					return event.Error
+				}
+				if result == nil {
+					return nil
+				}
+				if err := json.Unmarshal(event.Result, result); err != nil {
+					return fmt.Errorf("the Copilot CLI answered %s with an unreadable result: %w", method, err)
+				}
+				return nil
+			}
+			if handle != nil {
+				handle(event)
+			} else if event.Method != "" && len(event.ID) != 0 {
+				_ = c.refuse(event.ID, -32601, "unsupported client operation")
+			}
+		}
+	}
+}

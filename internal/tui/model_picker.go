@@ -51,8 +51,9 @@ func (m *model) openModelPicker() tea.Cmd {
 
 	worker := m.data.Workers[m.selected]
 	request, restart := m.failedRequest(worker)
-	if restart && worker.Runtime == core.RuntimeOpenCode {
-		// OpenCode has no catalog to pick from, so the user types provider/model.
+	if restart && (worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeCopilot) {
+		// OpenCode has no catalog to pick from, so the user types provider/model;
+		// a Copilot CLI user types a model ID of the catalog list_models shows.
 		m.openRestart(worker, request)
 		return nil
 	}

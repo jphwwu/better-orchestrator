@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
+	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
 )
 
@@ -50,6 +52,9 @@ type Environment struct {
 	// returns an *opencode.NotConnectedError only when the provider is
 	// certainly missing. Nil means opencode.CheckProvider.
 	OpenCodeProvider func(ctx context.Context, binary, provider string) error
+	// CopilotSignedIn asks the Copilot CLI whether it is signed in. Nil means
+	// copilotquota.SignedIn.
+	CopilotSignedIn func(ctx context.Context, binary string) error
 }
 
 // DefaultEnvironment reads the real machine.
@@ -117,9 +122,10 @@ type Runtime struct {
 	signedIn func(ctx context.Context, env Environment, binary, provider string) (State, string)
 }
 
-// Runtimes lists the runtimes in the order doctor reports them.
+// Runtimes lists the runtimes in the order doctor reports them. The Copilot
+// CLI is one only while its switch is open (copilot.Enabled).
 func Runtimes() []Runtime {
-	return []Runtime{
+	runtimes := []Runtime{
 		{
 			ID: "codex", Name: "Codex", EnvVar: "BETTER_ORCHESTRATOR_CODEX", DefaultBinary: "codex",
 			Install: "npm install -g @openai/codex", Login: "codex login",
@@ -155,6 +161,45 @@ func Runtimes() []Runtime {
 			signedIn: openCodeSignedIn,
 		},
 	}
+	if copilot.Enabled() {
+		runtimes = append(runtimes, Runtime{
+			ID: "copilot", Name: "Copilot CLI", EnvVar: copilotquota.BinaryEnv, DefaultBinary: "copilot",
+			Install: "https://docs.github.com/copilot/how-tos/copilot-cli", Login: "copilot login",
+			signedIn: copilotSignedIn,
+		})
+	}
+	return runtimes
+}
+
+// copilotSignedIn asks the Copilot CLI for its account, the question the
+// quota asks too. It runs the CLI and reads no credential itself.
+func copilotSignedIn(ctx context.Context, env Environment, binary, _ string) (State, string) {
+	check := env.CopilotSignedIn
+	if check == nil {
+		check = copilotquota.SignedIn
+	}
+	err := check(ctx, binary)
+	switch {
+	case err == nil:
+		return SignedIn, "signed in"
+	case errors.Is(err, copilotquota.ErrNotSignedIn):
+		return SignedOut, "not signed in"
+	default:
+		return Failed, err.Error()
+	}
+}
+
+// CheckRelease runs a runtime's --version and refuses a release its backend
+// is not built for. Only the Copilot CLI has a pinned release.
+func (r Runtime) CheckRelease(ctx context.Context, env Environment, path string) error {
+	if r.ID != "copilot" {
+		return nil
+	}
+	output, err := env.Run(ctx, nil, path, "--version")
+	if err != nil {
+		return &CouldNotCheckError{err: fmt.Errorf("could not read the %s release: %v", r.Name, err)}
+	}
+	return copilot.CheckVersion(output)
 }
 
 // Lookup finds a runtime by its ID.
@@ -268,6 +313,10 @@ func (r Runtime) Check(ctx context.Context, env Environment, provider string) er
 	path, err := r.Binary(env)
 	if err != nil {
 		return fmt.Errorf("%s is not installed or not found (set %s if it lives elsewhere); install: %s", r.Name, r.EnvVar, r.Install)
+	}
+
+	if err := r.CheckRelease(ctx, env, path); err != nil {
+		return err
 	}
 
 	if r.ID == "opencode" && provider == "" {

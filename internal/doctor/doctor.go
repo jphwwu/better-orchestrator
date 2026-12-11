@@ -140,7 +140,9 @@ func Run(ctx context.Context, env Environment) Report {
 	found := readRegistrations(env)
 	checks = append(checks, checkRegistrations(env, own, found)...)
 	checks = append(checks, checkRuntimes(ctx, env)...)
-	checks = append(checks, checkCopilot(ctx, env))
+	if check := checkCopilot(ctx, env); check.ID != "" {
+		checks = append(checks, check)
+	}
 
 	report := Report{OK: true, Checks: checks, Reconnect: buildinfo.HarnessHints(found.harnesses())}
 	for _, check := range checks {

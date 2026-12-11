@@ -14,12 +14,33 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"time"
 )
 
-// Binary is the Copilot CLI to run, found on PATH.
-func Binary() string {
+// BinaryEnv names a Copilot CLI to run instead of copilot on PATH.
+const BinaryEnv = "BETTER_ORCHESTRATOR_COPILOT"
+
+// BinaryName is the Copilot CLI to look up: the one BinaryEnv names, else
+// copilot. The quota, the sign-in check, doctor and the Copilot runtime all
+// resolve it this way, so they run one executable with one keychain identity.
+func BinaryName(getenv func(string) string) string {
+	if configured := getenv(BinaryEnv); configured != "" {
+		return configured
+	}
 	return "copilot"
+}
+
+// Binary is the absolute path of the Copilot CLI BinaryName names, looked up
+// on PATH.
+func Binary() (string, error) {
+	path, err := exec.LookPath(BinaryName(os.Getenv))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(path)
 }
 
 // ErrNone says the CLI answered but reported no AI credits for the user.
@@ -64,6 +85,9 @@ func Fetch(ctx context.Context, binary string) (Quota, error) {
 	return Parse(result)
 }
 
+// ErrNotSignedIn is SignedIn's answer when the CLI has no account.
+var ErrNotSignedIn = errors.New("not signed in")
+
 // SignedIn reports whether the CLI is signed in, by asking it for the current
 // account. It runs the CLI like Fetch and reads no credential itself.
 func SignedIn(ctx context.Context, binary string) error {
@@ -76,7 +100,7 @@ func SignedIn(ctx context.Context, binary string) error {
 		AuthInfo json.RawMessage `json:"authInfo"`
 	}
 	if json.Unmarshal(result, &auth) != nil || len(auth.AuthInfo) == 0 || string(auth.AuthInfo) == "null" {
-		return errors.New("not signed in")
+		return ErrNotSignedIn
 	}
 
 	return nil

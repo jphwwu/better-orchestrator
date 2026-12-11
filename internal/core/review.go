@@ -164,7 +164,12 @@ func (options ReviewerOptions) needsModelLookup() bool {
 }
 
 func (options ReviewerSpec) needsModelLookup() bool {
-	return options.Runtime == RuntimeOpenCode && (options.Model != "" || options.Effort != "")
+	switch options.Runtime {
+	case RuntimeOpenCode, RuntimeCopilot:
+		return options.Model != "" || options.Effort != ""
+	default:
+		return false
+	}
 }
 
 func (s *Service) validateReviewModel(ctx context.Context, options ReviewerOptions) error {

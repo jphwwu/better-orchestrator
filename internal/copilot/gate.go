@@ -1,0 +1,50 @@
+package copilot
+
+import (
+	"sync/atomic"
+	"testing"
+)
+
+// The switch that keeps the runtime out of every build of main until the
+// sandbox of ticket 03 and the Git rules of ticket 04 hold (decision B-1 (a)
+// of December 11, 2026). It is closed in a normal build: no environment
+// variable, flag or configuration opens it, so no build of main ever starts a
+// real copilot process. Two hooks open it, both for tests only:
+//
+//   - openForTests, which EnableForTest sets from a test binary's _test.go
+//     files and which refuses outside a test binary;
+//   - testGate, an unexported string that only the integration suite's
+//     TestMain sets, when it builds its own copy of the CLI with
+//     -ldflags "-X <this package>.testGate=open".
+//
+// Ticket 09 removes the switch once the runtime passed its acceptance on the
+// work Mac.
+var (
+	openForTests atomic.Int32
+	testGate     string
+)
+
+// gateOpenValue is the value of testGate that opens the switch.
+const gateOpenValue = "open"
+
+// Enabled reports whether the Copilot runtime may be offered and started.
+func Enabled() bool {
+	return openForTests.Load() > 0 || testGate == gateOpenValue
+}
+
+// TestCleanup is the part of testing.TB that EnableForTest needs.
+type TestCleanup interface {
+	Helper()
+	Cleanup(func())
+}
+
+// EnableForTest opens the switch until the test ends. It panics outside a
+// test binary, so no build of main can call it to open the switch.
+func EnableForTest(t TestCleanup) {
+	if !testing.Testing() {
+		panic("copilot: the Copilot runtime can only be enabled in tests")
+	}
+	t.Helper()
+	openForTests.Add(1)
+	t.Cleanup(func() { openForTests.Add(-1) })
+}
