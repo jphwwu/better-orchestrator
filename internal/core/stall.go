@@ -104,6 +104,14 @@ type WaitOptions struct {
 	// IgnoreQuestions keeps a pending question from ending the wait, as
 	// wait --reply does: it waits for the reply or a stall.
 	IgnoreQuestions bool
+	// Confirm is set by a client that confirms what it received: a stall or
+	// question it gets comes back on its owner's next wait until an ack
+	// with the returned AckID confirms it. Without Confirm each is returned
+	// once per owner, and that return counts as confirmed.
+	Confirm bool
+	// Ack confirms what an earlier wait or bundle of the owner returned
+	// under this ID, before the wait begins.
+	Ack string
 }
 
 // waitStallLocked returns the stall a wait reports for the request: its
@@ -137,18 +145,42 @@ func (s *Service) waitStallLocked(run *workerRun, request *requestRun, seen int,
 }
 
 // returnStallLocked records that the request's current stall episode reached
-// the conversation. It marks nothing delivered and leaves the result unread.
-func (request *requestRun) returnStallLocked(owner string) {
-	if request.stallReturned == nil {
-		request.stallReturned = make(map[string]int)
+// a conversation whose client does not confirm: that return counts as
+// confirmed. It marks nothing delivered and leaves the result unread. A
+// confirming client's return records nothing; its ack confirms the episode.
+func (request *requestRun) returnStallLocked(owner string, options WaitOptions) {
+	if !options.Confirm {
+		request.confirmStallLocked(owner, request.quietEpisode)
 	}
-	request.stallReturned[owner] = request.quietEpisode
+}
+
+// confirmStallLocked records that the conversation confirmed the stall
+// episode, so no wait returns it to that conversation again.
+func (request *requestRun) confirmStallLocked(owner string, episode int) {
+	if request.stallConfirmed == nil {
+		request.stallConfirmed = make(map[string]int)
+	}
+	if confirmed, found := request.stallConfirmed[owner]; !found || episode > confirmed {
+		request.stallConfirmed[owner] = episode
+	}
+}
+
+// stallSeenLocked is the stall episode a wait treats as returned already:
+// for a client that does not confirm, the one confirmed when the wait began
+// (seen), so every wait that blocks when the request stalls returns it; for
+// a confirming client, the one confirmed now.
+func stallSeenLocked(request *requestRun, seen map[*requestRun]int, owner string, options WaitOptions) int {
+	if options.Confirm {
+		return request.stallConfirmed[owner]
+	}
+	return seen[request]
 }
 
 // alsoStalledLocked lists the waited requests other than main that are
 // stalled now, for a wait that returns main. Each counts as returned for this
 // stall episode, like the main result, so the next wait does not return it
-// again. Without stalls in the wait's options it lists nothing.
+// again (for a confirming client: once the return's ack confirms it).
+// Without stalls in the wait's options it lists nothing.
 func (s *Service) alsoStalledLocked(main *requestRun, requests []*requestRun, seen map[*requestRun]int, owner string, private bool, options WaitOptions) []StalledRequest {
 	if !options.Stalls {
 		return nil
@@ -166,13 +198,23 @@ func (s *Service) alsoStalledLocked(main *requestRun, requests []*requestRun, se
 			continue
 		}
 
-		if stall, _ := s.waitStallLocked(run, request, seen[request], options); stall != nil {
-			request.returnStallLocked(owner)
+		if stall, _ := s.waitStallLocked(run, request, stallSeenLocked(request, seen, owner, options), options); stall != nil {
+			request.returnStallLocked(owner, options)
 			stalled = append(stalled, StalledRequest{RequestID: request.request.RequestID, WorkerID: request.request.WorkerID, Stall: *stall})
 		}
 	}
 
 	return stalled
+}
+
+// waitQuestionsLocked returns the request's pending questions a wait gives
+// the owner: those the owner has not confirmed. A client that does not
+// confirm gets each once.
+func (s *Service) waitQuestionsLocked(run *workerRun, request *requestRun, owner string, options WaitOptions) (RequestStatus, bool) {
+	if !options.Confirm {
+		return s.questionWaitStatusLocked(run, request, owner)
+	}
+	return s.questionStatusLocked(run, request, func(_ string, pending pendingQuestion) bool { return !pending.confirmedBy[owner] })
 }
 
 // waitedWorkerLocked returns the worker of a request a wait watches, and
@@ -187,11 +229,14 @@ func (s *Service) waitedWorkerLocked(request *requestRun, owner string, private 
 }
 
 // WaitRequests waits for the first of the requests to finish, to ask the
-// conversation a question, or, with options.Stalls, to stall. Each stall
-// episode reaches a conversation once: every wait that blocks when the
-// request stalls returns it, and a wait that begins after that blocks until
-// the request finishes, recovers and stalls again. A private session's
-// coordinating agent owns every worker.
+// conversation a question, or, with options.Stalls, to stall. A finished
+// request is delivered on read. For a client that does not confirm, each
+// stall episode and question reaches a conversation once: every wait that
+// blocks when the request stalls returns it, and a wait that begins after
+// that blocks until the request finishes, recovers and stalls again. With
+// options.Confirm a returned stall or question carries an ack ID and comes
+// back on the owner's next wait until a wait passes that ID as its ack. A
+// private session's coordinating agent owns every worker.
 func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner string, private bool, options WaitOptions) (RequestStatus, error) {
 	if len(requestIDs) == 0 {
 		return RequestStatus{}, errors.New("name at least one request to wait for")
@@ -199,6 +244,9 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.confirmAckLocked(owner, options.Ack); err != nil {
+		return RequestStatus{}, err
+	}
 
 	requests := make([]*requestRun, 0, len(requestIDs))
 	seen := make(map[*requestRun]int, len(requestIDs))
@@ -208,7 +256,17 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 			return RequestStatus{}, fmt.Errorf("%w: %s", ErrRequestNotFound, id)
 		}
 		requests = append(requests, request)
-		seen[request] = request.stallReturned[owner]
+		seen[request] = request.stallConfirmed[owner]
+	}
+	returned := func(main *requestRun, status RequestStatus, err error) (RequestStatus, error) {
+		if err != nil {
+			return status, err
+		}
+		status.AlsoStalled = s.alsoStalledLocked(main, requests, seen, owner, private, options)
+		if options.Confirm {
+			err = s.singleAckLocked(owner, &status, main.quietEpisode)
+		}
+		return status, err
 	}
 
 	for {
@@ -220,10 +278,7 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 			// successor only once the new worker started.
 			if request.request.finished() && !request.restartPending() {
 				status, err := s.statusLocked(request.request.RequestID, !private)
-				if err == nil {
-					status.AlsoStalled = s.alsoStalledLocked(request, requests, seen, owner, private, options)
-				}
-				return status, err
+				return returned(request, status, err)
 			}
 		}
 
@@ -234,22 +289,20 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 				continue
 			}
 			if !options.IgnoreQuestions {
-				if status, found := s.questionWaitStatusLocked(run, request, owner); found {
-					status.AlsoStalled = s.alsoStalledLocked(request, requests, seen, owner, private, options)
-					return status, nil
+				if status, found := s.waitQuestionsLocked(run, request, owner, options); found {
+					return returned(request, status, nil)
 				}
 			}
 			if !options.Stalls {
 				continue
 			}
 
-			stall, due := s.waitStallLocked(run, request, seen[request], options)
+			stall, due := s.waitStallLocked(run, request, stallSeenLocked(request, seen, owner, options), options)
 			if stall != nil {
-				request.returnStallLocked(owner)
+				request.returnStallLocked(owner, options)
 				status := RequestStatus{Request: s.resultLocked(request.request), RequestWorkerStatus: s.requestWorkerStatusLocked(run, request)}
 				status.Stalled = stall
-				status.AlsoStalled = s.alsoStalledLocked(request, requests, seen, owner, private, options)
-				return status, nil
+				return returned(request, status, nil)
 			}
 			if due > 0 && (wake == 0 || due < wake) {
 				wake = due
@@ -272,13 +325,13 @@ func (s *Service) stalledWaitAnyLocked(owner string, seen map[*requestRun]int) (
 		}
 		before, known := seen[request]
 		if !known {
-			before = request.stallReturned[owner]
+			before = request.stallConfirmed[owner]
 			seen[request] = before
 		}
 
 		stall, due := s.waitStallLocked(run, request, before, WaitOptions{Stalls: true})
 		if stall != nil {
-			request.returnStallLocked(owner)
+			request.returnStallLocked(owner, WaitOptions{})
 			status := RequestStatus{Request: s.resultLocked(request.request), RequestWorkerStatus: s.requestWorkerStatusLocked(run, request)}
 			status.Stalled = stall
 			results = append(results, status)

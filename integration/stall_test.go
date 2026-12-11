@@ -27,7 +27,7 @@ func stalledWait(t *testing.T, h *harness, args ...string) core.CoordinatorReque
 	return status
 }
 
-func TestCodexWorkerWhoseProviderStaysSilentIsStalledOncePerConversation(t *testing.T) {
+func TestCodexWorkerWhoseProviderStaysSilentIsStalledUntilTheConversationConfirmsIt(t *testing.T) {
 	// The silence display is off: the stall runs on its own clock.
 	t.Setenv("BETTER_ORCHESTRATOR_SILENCE_THRESHOLD", "0")
 	t.Setenv("BETTER_ORCHESTRATOR_STALL_LIMIT", "2s")
@@ -50,10 +50,17 @@ func TestCodexWorkerWhoseProviderStaysSilentIsStalledOncePerConversation(t *test
 		t.Fatalf("status of a stalled request has no stall: %+v", status)
 	}
 
-	// The same stall reaches the conversation once: the next wait blocks.
-	again := cliJSON[core.CoordinatorRequest](harness, "wait", receipt.RequestID, "--timeout", "1")
-	if !again.WaitTimedOut || again.Stalled == nil {
-		t.Fatalf("second wait during the same stall = timed out %v, stall %+v", again.WaitTimedOut, again.Stalled)
+	// Without the ack the next wait returns the same stall again.
+	if stalled.AckID == "" {
+		t.Fatalf("stalled wait has no ack_id: %+v", stalled)
+	}
+	if again := stalledWait(t, harness, "wait", receipt.RequestID); again.AckID != stalled.AckID {
+		t.Fatalf("second wait = ack %q, want the stall again under %q", again.AckID, stalled.AckID)
+	}
+	// With it the next wait blocks.
+	confirmed := cliJSON[core.CoordinatorRequest](harness, "wait", receipt.RequestID, "--timeout", "1", "--ack", stalled.AckID)
+	if !confirmed.WaitTimedOut || confirmed.Stalled == nil {
+		t.Fatalf("wait with the ack during the same stall = timed out %v, stall %+v", confirmed.WaitTimedOut, confirmed.Stalled)
 	}
 
 	release()

@@ -61,15 +61,21 @@ func TestWaitReplyReturnsWhenTheRequestStallsAndWaitsAgainAfterwards(t *testing.
 	if time.Since(started) > 30*time.Second {
 		t.Fatalf("wait --reply returned after %v, want within the stall limit", time.Since(started))
 	}
+	_, ack, _ := strings.Cut(stderr, "--ack ")
+	ack, _, _ = strings.Cut(ack, " ")
 	if strings.Count(strings.TrimSpace(stderr), "\n") != 0 || !strings.Contains(stderr, receipt.RequestID) || !strings.Contains(stderr, "stalled") ||
-		!strings.Contains(stderr, "limit 2 s") || !strings.Contains(stderr, "wait again") {
-		t.Fatalf("stall message = %q, want one line with request, stall, limit and next steps", stderr)
+		!strings.Contains(stderr, "limit 2 s") || !strings.Contains(stderr, "wait again") || !strings.HasPrefix(ack, "ack_") {
+		t.Fatalf("stall message = %q, want one line with request, stall, limit, next steps and the ack ID", stderr)
 	}
 
-	// The same stall is not returned again: a later wait --reply waits.
-	_, stderr, err = cliOutput(h, "wait", receipt.RequestID, "--reply", "--timeout", "1")
+	// Without the ack the next wait --reply returns the stall again.
+	if _, again, err := cliOutput(h, "wait", receipt.RequestID, "--reply"); exitCode(err) != 3 || !strings.Contains(again, "--ack "+ack) {
+		t.Fatalf("wait --reply without the ack = exit %d (%v), stderr %q; want the same stall", exitCode(err), err, again)
+	}
+	// With it a later wait --reply waits.
+	_, stderr, err = cliOutput(h, "wait", receipt.RequestID, "--reply", "--timeout", "1", "--ack", ack)
 	if exitCode(err) != 1 || !strings.Contains(stderr, "still running") {
-		t.Fatalf("second wait --reply = exit %d (%v), stderr %q; want it to wait and time out", exitCode(err), err, stderr)
+		t.Fatalf("wait --reply with the ack = exit %d (%v), stderr %q; want it to wait and time out", exitCode(err), err, stderr)
 	}
 	// The stall stays visible for whoever did not read it.
 	if cliJSON[core.CoordinatorRequest](h, "status", receipt.RequestID).Stalled == nil {
@@ -95,7 +101,7 @@ func TestWaitReplyWithItsOwnStallLimitReturnsAfterThatSilence(t *testing.T) {
 	}
 }
 
-func TestWaitOnTwoStalledRequestsReturnsTheFirstAndListsTheOtherOnce(t *testing.T) {
+func TestWaitOnTwoStalledRequestsReturnsTheFirstAndListsTheOtherUnderOneAck(t *testing.T) {
 	t.Setenv("BETTER_ORCHESTRATOR_SILENCE_THRESHOLD", "0")
 	t.Setenv("BETTER_ORCHESTRATOR_STALL_LIMIT", "2s")
 	h, _ := heldModel(t)
@@ -114,8 +120,8 @@ func TestWaitOnTwoStalledRequestsReturnsTheFirstAndListsTheOtherOnce(t *testing.
 		t.Fatalf("also_stalled = %+v, want the second request", result.AlsoStalled)
 	}
 
-	// Both episodes counted as returned.
-	again := cliJSON[core.CoordinatorRequest](h, "wait", first.RequestID, second.RequestID, "--timeout", "1")
+	// The ack confirms both episodes.
+	again := cliJSON[core.CoordinatorRequest](h, "wait", first.RequestID, second.RequestID, "--timeout", "1", "--ack", result.AckID)
 	if !again.WaitTimedOut || len(again.AlsoStalled) != 0 {
 		t.Fatalf("next wait = timed out %v, also_stalled %+v; want it to block", again.WaitTimedOut, again.AlsoStalled)
 	}

@@ -1,7 +1,6 @@
 package core
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -64,7 +63,7 @@ func (s *Service) waitAnyStatus(ctx context.Context, owner string, includeQuesti
 	if includeStalls {
 		for _, run := range s.workers {
 			if run.worker.OwnerID == owner && run.active != nil {
-				seen[run.active] = run.active.stallReturned[owner]
+				seen[run.active] = run.active.stallConfirmed[owner]
 			}
 		}
 	}
@@ -74,6 +73,11 @@ func (s *Service) waitAnyStatus(ctx context.Context, owner string, includeQuesti
 		}
 
 		pending, ownsWorker := s.pendingDeliveriesLocked(owner)
+		// A request in a confirming client's unconfirmed bundle reaches the
+		// owner through that bundle.
+		pending = slices.DeleteFunc(pending, func(delivery pendingDelivery) bool {
+			return s.inUnconfirmedBundleLocked(owner, func(e ackEntries) bool { return e.hasResult(delivery.request.RequestID) })
+		})
 		var results []RequestStatus
 		if len(pending) != 0 {
 			var err error
@@ -109,11 +113,23 @@ func (s *Service) waitAnyStatus(ctx context.Context, owner string, includeQuesti
 	}
 }
 
+// questionWaitStatusLocked returns the request's pending questions that the
+// owner has not confirmed and confirms them: the return to a client that does
+// not confirm counts as confirmed for that owner.
 func (s *Service) questionWaitStatusLocked(run *workerRun, request *requestRun, owner string) (RequestStatus, bool) {
+	status, found := s.questionStatusLocked(run, request, func(_ string, pending pendingQuestion) bool { return !pending.confirmedBy[owner] })
+	for _, question := range status.Questions {
+		s.pendingQuestions[question.ID].confirmedBy[owner] = true
+	}
+	return status, found
+}
+
+// questionStatusLocked returns the request's pending questions that include
+// selects, as a wait returns them, without confirming them.
+func (s *Service) questionStatusLocked(run *workerRun, request *requestRun, include func(string, pendingQuestion) bool) (RequestStatus, bool) {
 	var questions []Question
 	for _, question := range request.request.Questions {
-		if pending, exists := s.pendingQuestions[question.ID]; exists && !pending.returnedTo[owner] {
-			pending.returnedTo[owner] = true
+		if pending, exists := s.pendingQuestions[question.ID]; exists && include(question.ID, pending) {
 			questions = append(questions, question)
 		}
 	}
@@ -186,13 +202,9 @@ func (s *Service) pendingDeliveriesLocked(owner string) ([]pendingDelivery, bool
 	return pending, ownsWorker
 }
 
+// deliverLocked delivers on send, for a client that does not confirm.
 func (s *Service) deliverLocked(pending []pendingDelivery) ([]RequestStatus, error) {
-	slices.SortFunc(pending, func(a, b pendingDelivery) int {
-		if workers := cmp.Compare(a.worker.ID, b.worker.ID); workers != 0 {
-			return workers
-		}
-		return cmp.Compare(a.request.Sequence, b.request.Sequence)
-	})
+	sortDeliveries(pending)
 
 	results := make([]RequestStatus, 0, len(pending))
 	for _, delivery := range pending {
@@ -204,18 +216,21 @@ func (s *Service) deliverLocked(pending []pendingDelivery) ([]RequestStatus, err
 			return nil, err
 		}
 
-		status := RequestStatus{
-			Request: s.resultLocked(*delivery.request),
-		}
-		if worker, err := s.workerLocked(delivery.worker.ID); err == nil {
-			status.RequestWorkerStatus = s.requestWorkerStatusLocked(worker, s.requests[delivery.request.RequestID])
-		} else {
-			status.RequestWorkerStatus = delivery.worker.failedStartStatus()
-		}
-
-		results = append(results, status)
+		results = append(results, s.deliveryStatusLocked(delivery))
 	}
 	return results, nil
+}
+
+func (s *Service) deliveryStatusLocked(delivery pendingDelivery) RequestStatus {
+	status := RequestStatus{
+		Request: s.resultLocked(*delivery.request),
+	}
+	if worker, err := s.workerLocked(delivery.worker.ID); err == nil {
+		status.RequestWorkerStatus = s.requestWorkerStatusLocked(worker, s.requests[delivery.request.RequestID])
+	} else {
+		status.RequestWorkerStatus = delivery.worker.failedStartStatus()
+	}
+	return status
 }
 
 func (s *Service) recordDeliveryLocked(worker Worker, request *Request) error {

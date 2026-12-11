@@ -431,25 +431,36 @@ Use status to find prompt IDs and choices. Secret questions stay in the TUI.`,
 	},
 	"wait": {
 		summary: "Wait for a request or any undelivered results.",
-		usage: []string{"wait REQUEST_ID [REQUEST_ID ...] [--tool-groups] [--full] [--timeout SECONDS] [--stall DURATION]",
-			"wait REQUEST_ID --reply [--timeout SECONDS] [--stall DURATION]", "wait --any [--tool-groups] [--full]"},
+		usage: []string{"wait REQUEST_ID [REQUEST_ID ...] [--tool-groups] [--full] [--timeout SECONDS] [--stall DURATION] [--ack ID]",
+			"wait REQUEST_ID --reply [--timeout SECONDS] [--stall DURATION] [--ack ID]", "wait --any [--tool-groups] [--full] [--ack ID]"},
 		description: `Wait for a shared-service request to finish, ask a question or stall. A JSON
-result with "awaiting_answer": true includes each new pending question once.
-A request whose runtime stays silent longer than its stall limit (10 minutes
-unless the worker was started with another) returns once per stall with
+result with "awaiting_answer": true includes the pending questions you have
+not confirmed. A request whose runtime stays silent longer than its stall
+limit (10 minutes unless the worker was started with another) returns with
 "status": "working" and a "stalled" object (since, seconds, limit_seconds),
 and the command exits with code 3. The worker keeps running: wait again,
-cancel it, send a follow-up or restart it with another model. Waiting again
-blocks until the request finishes or stalls anew. A stall reaches you once and
-is not confirmed: if the command ends before it reads the stall, the next wait
-blocks, and ps, status and list still show the stall while it lasts. With
-several request IDs the first of them to finish, ask or stall is returned, and
-"also_stalled" lists the other given requests that are stalled then (request_id,
-worker_id, since, seconds, limit_seconds); each counts as returned like the
-main result, and the field is absent without other stalls.
+cancel it, send a follow-up or restart it with another model. A result that
+carries a question or a stall has an "ack_id": pass it with --ack on your next
+wait to confirm it. Until then every wait returns that question or stall
+again; after the ack an unanswered question or the same stall is not returned
+again, and the wait blocks until the request finishes, asks, or stalls anew.
+With several request IDs the first of them to finish, ask or stall is
+returned, and "also_stalled" lists the other given requests that are stalled
+then (request_id, worker_id, since, seconds, limit_seconds); the ack_id covers
+them too, and the field is absent without other stalls.
 With --reply a stall prints nothing on stdout, one line on stderr (since when,
-the silence, the limit, what to do next) and exits with code 3; waiting again
-waits for the reply.
+the silence, the limit, what to do next and the --ack ID) and exits with code
+3.
+
+wait --any returns a delivery bundle: the conversation's finished requests,
+questions and stalls not yet confirmed. The first line is "bundle: ID", then
+one JSON object per result, each with "bundle_id" and, when the bundle was
+sent before, "repeat": true. Pass the ID with --ack on your next wait --any:
+it confirms the bundle and then waits for the next one. Until you do, every
+wait --any returns the same bundle again with the same content; nothing
+confirms it but the ack. A read-only worker is archived as finished only once
+its bundle is confirmed. An older service prints no bundle line, delivers the
+results on send and says on stderr to update it.
 The default JSON includes summaries of steps and prior review rounds and the
 first 500 characters of the task ("task_truncated": true when it was longer).
 Reading a finished result counts as delivery for its owning conversation.
@@ -473,12 +484,14 @@ worker keeps running. Wait again later for the reply.`,
   --tool-groups  Include full tool groups with output and complete review
                  history in the JSON result.
   --full         Include the whole task text, not its first 500 characters.
-  --any          Wait for any undelivered results or new questions from
-                 workers of the current recognized conversation, or for any
-                 of its requests to stall (each stall once, marked
-                 "stalled"). Print all available results as one JSON object
-                 per line. By default, wait for the named IDs.`,
-		examples: []string{"wait REQUEST_ID OTHER_ID --stall 5m", "wait REQUEST_ID --reply", "wait --any"},
+  --any          Wait for a delivery bundle of the current recognized
+                 conversation: undelivered results, unconfirmed questions and
+                 stalls (marked "stalled") of its workers. By default, wait
+                 for the named IDs.
+  --ack ID       Confirm the bundle or wait result with this ID first, then
+                 wait. An ID this conversation confirmed before is a no-op;
+                 one it was never given is refused and confirms nothing.`,
+		examples: []string{"wait REQUEST_ID OTHER_ID --stall 5m", "wait REQUEST_ID --reply", "wait --any --ack bundle_7kq2mzx4wd3n"},
 		guide:    coordinatingHelp,
 	},
 	"list": {

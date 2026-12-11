@@ -173,7 +173,8 @@ func TestWaitAnyDeliversRecoveredCodexRequestOnlyToItsThread(t *testing.T) {
 			handler.ServeHTTP(response, request)
 			return response.Result(), nil
 		})
-		return client.WaitAny(ctx, false)
+		bundle, err := client.WaitAny(ctx, false, "")
+		return bundle.Results, err
 	}
 
 	if _, err := wait(rawID, ""); err == nil || !strings.Contains(err.Error(), "owns no workers") {
@@ -238,7 +239,8 @@ func TestWaitAnyReturnsStoredRoleAndApprovalSettingsForFailedStarts(t *testing.T
 		return response.Result(), nil
 	})
 
-	results, err := client.WaitAny(t.Context(), false)
+	bundle, err := client.WaitAny(t.Context(), false, "")
+	results := bundle.Results
 	if err != nil {
 		t.Fatal(err)
 	}

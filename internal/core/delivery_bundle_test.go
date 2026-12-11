@@ -1,0 +1,415 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+const (
+	bundleOwner = "conversation-a"
+	otherOwner  = "conversation-b"
+)
+
+// bundleFixture is a service restored from records of finished requests,
+// with a clock the test sets.
+type bundleFixture struct {
+	t     *testing.T
+	state string
+	clock time.Time
+	*Service
+}
+
+// newBundleFixture records a read-only worker of bundleOwner with finished,
+// undelivered requests and starts a service on those records.
+func newBundleFixture(t *testing.T, finished ...string) *bundleFixture {
+	t.Helper()
+	f := &bundleFixture{t: t, state: t.TempDir(), clock: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)}
+	records := Service{stateDir: f.state}
+	worker := Worker{ID: "worker_a", Role: readOnly, Repository: t.TempDir(), WorkerOwner: WorkerOwner{OwnerID: bundleOwner}}
+	for i, id := range finished {
+		request := Request{Receipt: Receipt{WorkerID: worker.ID, RequestID: id}, Sequence: i + 1, Sender: Coordinator, Status: completed, Reply: "Reply of " + id}
+		if err := records.persist(worker, request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.restart()
+	return f
+}
+
+// restart starts a new service on the state directory, as a service
+// restart does.
+func (f *bundleFixture) restart() {
+	f.t.Helper()
+	service := newService(f.t.Context(), f.state, "", "")
+	service.now = func() time.Time { return f.clock }
+	if err := service.restore(); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := service.restoreBundles(); err != nil {
+		f.t.Fatal(err)
+	}
+	f.Service = service
+}
+
+// finish adds a finished, undelivered request to the worker, as if it had
+// just ended.
+func (f *bundleFixture) finish(workerID, requestID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	run, err := f.workerLocked(workerID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	request := Request{Receipt: Receipt{WorkerID: workerID, RequestID: requestID}, Sequence: len(run.worker.RequestIDs) + 1, Sender: Coordinator,
+		Status: completed, Reply: "Reply of " + requestID}
+	f.requests[requestID] = &requestRun{request: request, done: make(chan struct{})}
+	run.worker.RequestIDs = append(run.worker.RequestIDs, requestID)
+	f.notifyDeliveryLocked()
+}
+
+func (f *bundleFixture) wait(owner, ack string) DeliveryBundle {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.t.Context(), 5*time.Second)
+	defer cancel()
+	bundle, err := f.WaitAnyBundle(ctx, owner, ack)
+	if err != nil {
+		f.t.Fatalf("wait --any --ack %q: %v", ack, err)
+	}
+	return bundle
+}
+
+// requireBlocks checks that the wait finds nothing to return.
+func (f *bundleFixture) requireBlocks(owner, ack string) {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if bundle, err := f.WaitAnyBundle(ctx, owner, ack); !errors.Is(err, context.DeadlineExceeded) {
+		f.t.Fatalf("wait --any --ack %q = %+v, %v; want it to block", ack, bundle, err)
+	}
+}
+
+func (f *bundleFixture) delivered(requestID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests[requestID].request.delivered
+}
+
+func requestIDs(bundle DeliveryBundle) []string {
+	var ids []string
+	for _, status := range bundle.Statuses {
+		ids = append(ids, status.RequestID)
+	}
+	return ids
+}
+
+func requireBundle(t *testing.T, bundle DeliveryBundle, repeat bool, ids ...string) {
+	t.Helper()
+	if bundle.ID == "" || bundle.Repeat != repeat || !slices.Equal(requestIDs(bundle), ids) {
+		t.Fatalf("bundle %q repeat %v with %v, want repeat %v with %v", bundle.ID, bundle.Repeat, requestIDs(bundle), repeat, ids)
+	}
+}
+
+func bundleContent(t *testing.T, bundle DeliveryBundle) string {
+	t.Helper()
+	var results []CoordinatorRequest
+	for _, status := range bundle.Statuses {
+		results = append(results, status.CoordinatorResult(false))
+	}
+	data, err := json.Marshal(results)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestFinishedRequestsComeInOneBundleThatOnlyItsAckConfirms(t *testing.T) {
+	f := newBundleFixture(t, "request_1", "request_2", "request_3")
+
+	first := f.wait(bundleOwner, "")
+	requireBundle(t, first, false, "request_1", "request_2", "request_3")
+	if f.delivered("request_1") {
+		t.Fatal("sending the bundle marked its request delivered")
+	}
+
+	// A wait without the ID confirms nothing, also long after.
+	f.clock = f.clock.Add(30 * 24 * time.Hour)
+	again := f.wait(bundleOwner, "")
+	requireBundle(t, again, true, "request_1", "request_2", "request_3")
+	if again.ID != first.ID || bundleContent(t, again) != bundleContent(t, first) {
+		t.Fatalf("repeat %q differs from the first send %q", again.ID, first.ID)
+	}
+
+	f.requireBlocks(bundleOwner, first.ID)
+	for _, id := range []string{"request_1", "request_2", "request_3"} {
+		if !f.delivered(id) {
+			t.Fatalf("%s is not delivered after the ack", id)
+		}
+	}
+	// The same ack again is a no-op.
+	f.requireBlocks(bundleOwner, first.ID)
+}
+
+func TestARequestThatFinishesAfterTheSendComesInANewBundle(t *testing.T) {
+	f := newBundleFixture(t, "request_1")
+	first := f.wait(bundleOwner, "")
+	f.finish("worker_a", "request_2")
+
+	requireBundle(t, f.wait(bundleOwner, ""), true, "request_1")
+	next := f.wait(bundleOwner, first.ID)
+	requireBundle(t, next, false, "request_2")
+	if next.ID == first.ID {
+		t.Fatal("the new bundle reused the confirmed ID")
+	}
+}
+
+func TestTwoWaitsOfOneOwnerGetTheSameBundleAndNoResultTwice(t *testing.T) {
+	f := newBundleFixture(t, "request_1")
+	var group sync.WaitGroup
+	bundles := make([]DeliveryBundle, 2)
+	for i := range bundles {
+		group.Go(func() { bundles[i] = f.wait(bundleOwner, "") })
+	}
+	group.Wait()
+	if bundles[0].ID != bundles[1].ID || bundles[0].Repeat == bundles[1].Repeat {
+		t.Fatalf("two waits got %q (repeat %v) and %q (repeat %v), want one bundle sent once and repeated once",
+			bundles[0].ID, bundles[0].Repeat, bundles[1].ID, bundles[1].Repeat)
+	}
+
+	f.finish("worker_a", "request_2")
+	requireBundle(t, f.wait(bundleOwner, bundles[0].ID), false, "request_2")
+}
+
+func TestAnAckOfAnotherOwnersBundleIsRefusedAndConfirmsNothing(t *testing.T) {
+	f := newBundleFixture(t, "request_1")
+	first := f.wait(bundleOwner, "")
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := f.WaitAnyBundle(ctx, otherOwner, first.ID); !errors.Is(err, ErrUnknownAck) {
+		t.Fatalf("ack of another owner's bundle = %v, want it refused", err)
+	}
+	if _, err := f.WaitAnyBundle(ctx, bundleOwner, "bundle_neverissued"); !errors.Is(err, ErrUnknownAck) {
+		t.Fatalf("ack of an ID never issued = %v, want it refused", err)
+	}
+	if f.delivered("request_1") {
+		t.Fatal("a refused ack confirmed the bundle")
+	}
+	requireBundle(t, f.wait(bundleOwner, ""), true, "request_1")
+}
+
+func TestABundleSurvivesARestartBeforeItsAck(t *testing.T) {
+	f := newBundleFixture(t, "request_1", "request_2")
+	first := f.wait(bundleOwner, "")
+
+	// The service stops after it recorded the bundle, whether or not the
+	// answer reached the client.
+	f.restart()
+	again := f.wait(bundleOwner, "")
+	requireBundle(t, again, true, "request_1", "request_2")
+	if again.ID != first.ID || bundleContent(t, again) != bundleContent(t, first) {
+		t.Fatalf("after the restart bundle %q = %s, want %q = %s", again.ID, bundleContent(t, again), first.ID, bundleContent(t, first))
+	}
+
+	f.finish("worker_a", "request_3")
+	requireBundle(t, f.wait(bundleOwner, first.ID), false, "request_3")
+}
+
+func TestARepeatedAckAfterARestartIsANoOp(t *testing.T) {
+	f := newBundleFixture(t, "request_1")
+	first := f.wait(bundleOwner, "")
+	f.requireBlocks(bundleOwner, first.ID)
+
+	f.restart()
+	f.clock = f.clock.Add(6 * 24 * time.Hour)
+	f.requireBlocks(bundleOwner, first.ID)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := f.WaitAnyBundle(ctx, otherOwner, first.ID); !errors.Is(err, ErrUnknownAck) {
+		t.Fatalf("another owner's ack of a confirmed ID = %v, want it refused", err)
+	}
+}
+
+func TestTheLastAckIsAppliedBeforeTheOwnerIsToldItOwnsNoWorkers(t *testing.T) {
+	f := newBundleFixture(t, "request_1")
+	first := f.wait(bundleOwner, "")
+	f.mu.Lock()
+	f.workers[0].worker.Closed = true
+	f.mu.Unlock()
+
+	// The unconfirmed bundle still comes before the refusal.
+	requireBundle(t, f.wait(bundleOwner, ""), true, "request_1")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := f.WaitAnyBundle(ctx, bundleOwner, first.ID); !errors.Is(err, ErrNoOwnedWorkers) {
+		t.Fatalf("final wait = %v, want no owned workers", err)
+	}
+	if !f.delivered("request_1") {
+		t.Fatal("the refused wait did not apply its ack")
+	}
+}
+
+func TestATakenOverWorkersUnconfirmedResultReachesTheNewOwner(t *testing.T) {
+	f := newBundleFixture(t, "request_1")
+	formerBundle := f.wait(bundleOwner, "")
+
+	// Conversation B sends the worker a follow-up and so takes it over.
+	f.mu.Lock()
+	f.workers[0].worker.OwnerID = otherOwner
+	f.mu.Unlock()
+	f.finish("worker_a", "request_2")
+
+	requireBundle(t, f.wait(otherOwner, ""), false, "request_1", "request_2")
+	// The previous owner's bundle stays as it was and can still be acked.
+	requireBundle(t, f.wait(bundleOwner, ""), true, "request_1")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := f.WaitAnyBundle(ctx, bundleOwner, formerBundle.ID); !errors.Is(err, ErrNoOwnedWorkers) {
+		t.Fatalf("former owner's ack = %v, want it applied and then no owned workers", err)
+	}
+}
+
+func TestAWaitOfAClientThatDoesNotConfirmSkipsRequestsInAnUnconfirmedBundle(t *testing.T) {
+	f := newBundleFixture(t, "request_1")
+	f.wait(bundleOwner, "")
+	f.finish("worker_a", "request_2")
+
+	results, err := f.WaitAnyStatus(t.Context(), bundleOwner)
+	if err != nil || len(results) != 1 || results[0].RequestID != "request_2" {
+		t.Fatalf("older wait --any = %+v, %v; want only request_2", results, err)
+	}
+	if !f.delivered("request_2") {
+		t.Fatal("an older client's wait did not deliver on send")
+	}
+}
+
+func TestAQuestionComesBackUntilItsAckAndNotAfter(t *testing.T) {
+	owner := WorkerOwner{OwnerID: bundleOwner}
+	service, run, request := questionService(t, owner)
+	service.now = time.Now
+	service.questionObserver(run, request).Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "Which branch?"}},
+		func(worker.QuestionAnswers) error { return nil }, nil)
+
+	// A single wait returns it with an ack ID, again and again until the ack.
+	options := WaitOptions{Confirm: true}
+	first, err := service.WaitRequests(t.Context(), []string{"request_one"}, owner.OwnerID, false, options)
+	if err != nil || !first.AwaitingAnswer || first.AckID == "" {
+		t.Fatalf("single wait = %+v, %v; want the question with an ack ID", first, err)
+	}
+	again, err := service.WaitRequests(t.Context(), []string{"request_one"}, owner.OwnerID, false, options)
+	if err != nil || !again.AwaitingAnswer || again.AckID != first.AckID {
+		t.Fatalf("next single wait = %+v, %v; want the same question and ack ID", again, err)
+	}
+	// A bundle carries it too while it is unconfirmed.
+	bundle, err := service.WaitAnyBundle(t.Context(), owner.OwnerID, "")
+	if err != nil || len(bundle.Statuses) != 1 || !bundle.Statuses[0].AwaitingAnswer {
+		t.Fatalf("bundle = %+v, %v; want the question", bundle, err)
+	}
+
+	// The single wait's ack confirms it for bundles as well.
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if status, err := service.WaitRequests(ctx, []string{"request_one"}, owner.OwnerID, false, WaitOptions{Confirm: true, Ack: first.AckID}); err == nil {
+		t.Fatalf("wait after the ack returned %+v", status)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if result, err := service.WaitAnyBundle(ctx, owner.OwnerID, bundle.ID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("wait --any after both acks = %+v, %v; want it to block", result, err)
+	}
+}
+
+func TestAQuestionInAnUnconfirmedBundleComesBackWithTheBundle(t *testing.T) {
+	owner := WorkerOwner{OwnerID: bundleOwner}
+	service, run, request := questionService(t, owner)
+	service.now = time.Now
+	service.questionObserver(run, request).Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "Which branch?"}},
+		func(worker.QuestionAnswers) error { return nil }, nil)
+
+	first, err := service.WaitAnyBundle(t.Context(), owner.OwnerID, "")
+	if err != nil || len(first.Statuses) != 1 || !first.Statuses[0].AwaitingAnswer {
+		t.Fatalf("bundle = %+v, %v; want the question", first, err)
+	}
+	// The receiver exits before the ack: the next wait returns it again.
+	again, err := service.WaitAnyBundle(t.Context(), owner.OwnerID, "")
+	if err != nil || again.ID != first.ID || !again.Repeat {
+		t.Fatalf("next wait = %+v, %v; want the same bundle again", again, err)
+	}
+
+	// After the ack the unanswered question is not returned again.
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if bundle, err := service.WaitAnyBundle(ctx, owner.OwnerID, first.ID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("wait after the ack = %+v, %v; want it to block", bundle, err)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if status, err := service.WaitRequests(ctx, []string{"request_one"}, owner.OwnerID, false, WaitOptions{Confirm: true}); err == nil {
+		t.Fatalf("single wait after the bundle's ack = %+v", status)
+	}
+}
+
+func TestAStallComesBackOnTheNextSingleWaitUntilItsAck(t *testing.T) {
+	f := startStallFixture(t, stallLimit, 0)
+	f.do(func(req worker.Request) { req.PromptSent() })
+	wait := func(ctx context.Context, ack string) (RequestStatus, error) {
+		return f.service.WaitRequests(ctx, []string{f.receipt.RequestID}, stallOwner, false, WaitOptions{Stalls: true, Confirm: true, Ack: ack})
+	}
+
+	first, err := wait(t.Context(), "")
+	if err != nil || first.Stalled == nil || first.AckID == "" {
+		t.Fatalf("wait = %+v, %v; want the stall with an ack ID", first.Stalled, err)
+	}
+	again, err := wait(t.Context(), "")
+	if err != nil || again.Stalled == nil || again.AckID != first.AckID {
+		t.Fatalf("next wait without the ack = %+v (%q), %v; want the same stall", again.Stalled, again.AckID, err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 4*stallLimit)
+	defer cancel()
+	if status, err := wait(ctx, first.AckID); err == nil {
+		t.Fatalf("wait with the ack returned %+v", status.Stalled)
+	}
+	// The ack confirmed the episode for the owner's bundles too.
+	ctx, cancel = context.WithTimeout(t.Context(), 4*stallLimit)
+	defer cancel()
+	if bundle, err := f.service.WaitAnyBundle(ctx, stallOwner, ""); err == nil {
+		t.Fatalf("wait --any returned the confirmed stall: %+v", bundle)
+	}
+
+	// A new episode is returned again.
+	f.do(func(req worker.Request) { req.ObserveEvent() })
+	next, err := wait(t.Context(), "")
+	if err != nil || next.Stalled == nil || next.AckID == first.AckID {
+		t.Fatalf("wait after a new silence = %+v (%q), %v", next.Stalled, next.AckID, err)
+	}
+	f.end()
+}
+
+func TestAStallInABundleComesBackUntilTheBundlesAck(t *testing.T) {
+	f := startStallFixture(t, stallLimit, 0)
+	f.do(func(req worker.Request) { req.PromptSent() })
+
+	first, err := f.service.WaitAnyBundle(t.Context(), stallOwner, "")
+	if err != nil || len(first.Statuses) != 1 || first.Statuses[0].Stalled == nil {
+		t.Fatalf("wait --any = %+v, %v; want the stall", first, err)
+	}
+	again, err := f.service.WaitAnyBundle(t.Context(), stallOwner, "")
+	if err != nil || again.ID != first.ID || !again.Repeat {
+		t.Fatalf("next wait --any = %+v, %v; want the bundle again", again, err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 4*stallLimit)
+	defer cancel()
+	if bundle, err := f.service.WaitAnyBundle(ctx, stallOwner, first.ID); err == nil {
+		t.Fatalf("wait --any after the ack returned %+v", bundle)
+	}
+	f.end()
+}

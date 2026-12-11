@@ -219,45 +219,93 @@ type WaitReplyResult struct {
 	// Stalled is set when the wait returned because the request stalled; the
 	// status is working then. An older service never sets it.
 	Stalled *core.Stall `json:"stalled,omitempty"`
+	// AckID confirms the returned stall when the next wait passes it as its
+	// ack; until then the stall comes back. An older service never sets it.
+	AckID string `json:"ack_id,omitempty"`
 }
 
 // WaitReply waits for the end of the request. A service that returns stalls
 // answers a stalled request earlier, with Stalled set; an older one keeps
-// waiting until the request ends.
-func (c *Client) WaitReply(ctx context.Context, requestID string, stall *time.Duration) (WaitReplyResult, error) {
+// waiting until the request ends. ack confirms what an earlier wait returned.
+func (c *Client) WaitReply(ctx context.Context, requestID string, stall *time.Duration, ack string) (WaitReplyResult, error) {
 	// Older daemons ignore reply_only and stall_events. Request their original diagnostic as well.
 	query := url.Values{"reply_only": {"true"}, "include_tool_groups": {"true"}, "stall_events": {"true"}}
 	if stall != nil {
 		query.Set("stall", stall.String())
 	}
+	confirmQuery(query, ack)
 
 	return call[WaitReplyResult](ctx, c, http.MethodGet, "/wait/"+url.PathEscape(requestID)+"?"+query.Encode(), nil)
 }
 
-func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool) ([]core.CoordinatorRequest, error) {
+// WaitAnyResult is one delivery bundle. BundleID is empty when an older
+// service delivered the results on send instead.
+type WaitAnyResult struct {
+	BundleID string
+	Repeat   bool
+	Results  []core.CoordinatorRequest
+}
+
+const olderBundleNotice = "the shared service runs an older build without delivery bundles: it delivered these results on send, " +
+	"with no bundle ID to confirm. Update the service: better-orchestrator update"
+
+// WaitAny waits for the conversation's next delivery bundle, after
+// confirming the bundle or wait whose ID ack names. An older service answers
+// without a bundle ID and has delivered the results on send.
+func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool, ack string) (WaitAnyResult, error) {
 	if c.workerOwner.OwnerID == "" {
-		return nil, core.ErrNoConversation
+		return WaitAnyResult{}, core.ErrNoConversation
 	}
 	if err := c.EnsureSharedService(ctx); err != nil {
-		return nil, err
+		return WaitAnyResult{}, err
 	}
 
-	// An older service ignores stall_events and returns no stalls.
-	raw, err := call[[]json.RawMessage](ctx, c, http.MethodPost, "/deliveries/wait"+waitEventsQuery(includeToolGroups)+"&stall_events=true", nil)
+	// An older service ignores stall_events, confirm and ack: it returns no
+	// stalls and a bare list.
+	query := url.Values{"question_events": {"true"}, "stall_events": {"true"}}
+	if includeToolGroups {
+		query.Set("include_tool_groups", "true")
+	}
+	confirmQuery(query, ack)
+	raw, err := call[json.RawMessage](ctx, c, http.MethodPost, "/deliveries/wait?"+query.Encode(), nil)
 	if err != nil {
-		return nil, err
+		return WaitAnyResult{}, err
 	}
 
-	results := make([]core.CoordinatorRequest, 0, len(raw))
-	for _, response := range raw {
-		result, err := decodeRequestResult(response, includeToolGroups)
+	var bundle struct {
+		BundleID string            `json:"bundle_id"`
+		Repeat   bool              `json:"repeat"`
+		Results  []json.RawMessage `json:"results"`
+	}
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) != 0 && trimmed[0] == '[' {
+		OlderServiceNotice(olderBundleNotice)
+		err = json.Unmarshal(raw, &bundle.Results)
+	} else {
+		err = json.Unmarshal(raw, &bundle)
+	}
+	if err != nil {
+		return WaitAnyResult{}, err
+	}
+
+	result := WaitAnyResult{BundleID: bundle.BundleID, Repeat: bundle.Repeat, Results: make([]core.CoordinatorRequest, 0, len(bundle.Results))}
+	for _, response := range bundle.Results {
+		request, err := decodeRequestResult(response, includeToolGroups)
 		if err != nil {
-			return nil, err
+			return WaitAnyResult{}, err
 		}
-		results = append(results, result)
+		result.Results = append(result.Results, request)
 	}
 
-	return results, nil
+	return result, nil
+}
+
+// confirmQuery declares that this client confirms what a wait returns and
+// passes the ack, if any. An older service ignores both.
+func confirmQuery(query url.Values, ack string) {
+	query.Set("confirm", "true")
+	if ack != "" {
+		query.Set("ack", ack)
+	}
 }
 
 func decodeRequestResult(raw json.RawMessage, includeToolGroups bool) (core.CoordinatorRequest, error) {

@@ -212,6 +212,10 @@ type RequestStatus struct {
 	// AlsoStalled lists the other requests of a wait on several that are
 	// stalled when the wait returns (stall.go).
 	AlsoStalled []StalledRequest `json:"also_stalled,omitempty"`
+	// AckID confirms, passed as the ack of a later wait, the questions and
+	// stalls a confirming client's single wait returned
+	// (delivery_bundle.go).
+	AckID string `json:"ack_id,omitempty"`
 }
 
 type RequestWorkerStatus struct {
@@ -474,13 +478,14 @@ type requestRun struct {
 	// watching is set from the prompt until the request stops running.
 	// quietEpisode counts the restarts of its silence clock; stalled is set
 	// while the current silence passed the stall limit, since stalledAt.
-	// stallReturned records, per conversation, the episode a wait last
-	// returned as stalled (stall.go).
-	watching      bool
-	quietEpisode  int
-	stalled       bool
-	stalledAt     time.Time
-	stallReturned map[string]int
+	// stallConfirmed records, per conversation, the last episode it
+	// confirmed: by an ack, or by a return to a client that does not
+	// confirm (stall.go).
+	watching       bool
+	quietEpisode   int
+	stalled        bool
+	stalledAt      time.Time
+	stallConfirmed map[string]int
 	// restart is set once a restart of this request has begun (restart_request.go).
 	restart *requestRestart
 	// stalledAtCancel is set when the request was stalled as it was
@@ -515,6 +520,11 @@ type Service struct {
 	pendingQuestions map[string]pendingQuestion
 	approvalSequence uint64
 	deliveryChanged  chan struct{}
+	// bundles are the issued, unconfirmed ack IDs by ID; confirmedAcks the
+	// confirmed ones of the last seven days (delivery_bundle.go).
+	bundles          map[string]*deliveryBundle
+	confirmedAcks    map[string]confirmedAck
+	bundleSequence   int64
 	planLimits       *PlanLimits
 	claudePlanLimits *ClaudePlanLimits
 	readPlanLimits   sync.Once
@@ -579,6 +589,9 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	s := newService(ctx, stateDir, codexBinary, providerQuotaPath)
 	if err := s.restore(); err != nil {
 		return nil, err
+	}
+	if err := s.restoreBundles(); err != nil {
+		return nil, fmt.Errorf("restore delivery bundles: %w", err)
 	}
 	s.removeStaleDiffSnapshots()
 	s.retryLeftoverCleanup()

@@ -45,7 +45,7 @@ func TestWaitForSeveralRequestsOnAnOlderServiceWaitsOnEach(t *testing.T) {
 	client := clientForDirectory(t.TempDir(), coordinator)
 	client.http.Transport = olderService(t, 0)
 
-	result, err := WaitForRequests(t.Context(), client, []string{"request_1", "request_2"}, false, nil, 0)
+	result, err := WaitForRequests(t.Context(), client, []string{"request_1", "request_2"}, false, nil, 0, "")
 	if err != nil || result.RequestID != "request_2" || result.Status != "completed" {
 		t.Fatalf("wait = %+v, %v; want the request that finished", result, err)
 	}
@@ -65,12 +65,12 @@ func TestWaitStallOnAnOlderServiceWatchesTheSilenceAndSaysSoOnce(t *testing.T) {
 	client.http.Transport = olderService(t, 300)
 
 	stall := 50 * time.Millisecond
-	result, err := WaitForRequests(t.Context(), client, []string{"request_1"}, false, &stall, 0)
+	result, err := WaitForRequests(t.Context(), client, []string{"request_1"}, false, &stall, 0, "")
 	if err != nil || result.Stalled == nil || result.Stalled.Seconds != 300 || result.Status != "working" {
 		t.Fatalf("wait --stall = %+v, %v", result.Stalled, err)
 	}
 	// The same silence reaches this process once; the next wait blocks.
-	again, err := WaitForRequests(t.Context(), client, []string{"request_1"}, false, &stall, 300*time.Millisecond)
+	again, err := WaitForRequests(t.Context(), client, []string{"request_1"}, false, &stall, 300*time.Millisecond, "")
 	if err != nil || !again.WaitTimedOut {
 		t.Fatalf("second wait during the same silence = timed out %v, stall %+v, %v", again.WaitTimedOut, again.Stalled, err)
 	}
@@ -202,7 +202,7 @@ func TestWaitOnAnOlderServiceKeepsAnAnswerItDidNotReturnForTheNextWait(t *testin
 	returned := map[string]bool{}
 	for range ids {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		result, err := WaitForRequests(ctx, client, ids, false, nil, 0)
+		result, err := WaitForRequests(ctx, client, ids, false, nil, 0, "")
 		cancel()
 		if err != nil {
 			t.Fatalf("wait after %v = %v; an answer the older service gave was lost", returned, err)

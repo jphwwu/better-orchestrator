@@ -49,6 +49,9 @@ func TestWorkerListShowsTheSilenceOfAWorkingRequestBelowItsStallLimit(t *testing
 // runtime, which the fixture drives with a backend of its own.
 func (f *silenceFixture) secondStallWorker() *silenceFixture {
 	f.t.Helper()
+	// The first worker's start looks its backend up in the registry; it is
+	// done once its request reaches the backend.
+	f.do(func(worker.Request) {})
 	backend := silenceBackend{script: make(chan func(worker.Request))}
 	f.service.backends.Register(worker.Runtime(RuntimeOpenCode), backend)
 	second := &silenceFixture{t: f.t, service: f.service, script: backend.script}

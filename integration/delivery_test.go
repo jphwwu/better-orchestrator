@@ -91,7 +91,7 @@ func TestDeliveryRoutesSharedMCPStartsAndSubmissionsToTheCallingConversation(t *
 	requireDelivery(t, waitForDelivery(other), followUp, "completed")
 }
 
-func TestDeliveryWakesOnlyOneWaitForEachFinishedRequest(t *testing.T) {
+func TestDeliveryGivesTwoWaitsOfOneConversationTheSameBundleAndNoResultTwice(t *testing.T) {
 	h := newSessionFixture(t)
 	owner := inClaudeConversation(h, deliveryOwnerSession)
 	question := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", pendingQuestionTask)
@@ -100,28 +100,36 @@ func TestDeliveryWakesOnlyOneWaitForEachFinishedRequest(t *testing.T) {
 		return len(status.Questions) == 1 && status.Questions[0].State == "pending"
 	})
 
-	if event := cliJSON[core.CoordinatorRequest](owner, "wait", question.RequestID); !event.AwaitingAnswer {
-		t.Fatalf("first wait did not return the question: %+v", event)
+	event := cliJSON[core.CoordinatorRequest](owner, "wait", question.RequestID)
+	if !event.AwaitingAnswer || event.AckID == "" {
+		t.Fatalf("first wait did not return the question with an ack ID: %+v", event)
 	}
+	// The single wait's ack ID also confirms the question for wait --any.
+	owner.readAck(event.AckID)
 
 	first, second := startDeliveryWait(owner), startDeliveryWait(owner)
 	requireDeliveryWaitBlocked(t, first)
 	requireDeliveryWaitBlocked(t, second)
 	cliJSON[cancelReceipt](owner, "cancel", question.WorkerID)
 
+	var sent deliveryOutput
 	var remaining <-chan deliveryOutput
 	select {
-	case result := <-first:
-		requireDelivery(t, result.requests(t), question, "canceled")
+	case sent = <-first:
 		remaining = second
-	case result := <-second:
-		requireDelivery(t, result.requests(t), question, "canceled")
+	case sent = <-second:
 		remaining = first
 	}
-	requireDeliveryWaitBlocked(t, remaining)
+	requireDelivery(t, sent.requests(t), question, "canceled")
 
+	// The other wait gets the same unconfirmed bundle when it wakes next.
+	repeated := <-remaining
+	if repeated.bundle(t) != sent.bundle(t) || !strings.Contains(string(repeated.output), `"repeat":true`) {
+		t.Fatalf("second wait = %s, want bundle %s again", repeated.output, sent.bundle(t))
+	}
+	requireDelivery(t, repeated.requests(t), question, "canceled")
 	next := cliJSON[testReceipt](owner, "submit", "--worker", question.WorkerID, "--task", independent)
-	requireDelivery(t, (<-remaining).requests(t), next, "completed")
+	requireDelivery(t, waitForDelivery(owner), next, "completed")
 }
 
 func TestDeliveryWaitsThroughApprovalUntilTheRequestFinishes(t *testing.T) {
@@ -277,6 +285,7 @@ func TestDeliveryKeepsTheNewWorkerOwnerForTUIRequestsAndLeavesTheResultUnread(t 
 		return cliJSON[core.RequestStatus](owner, "status", started.RequestID).ResultRead
 	})
 
+	// The status read above delivered the first result.
 	takeover := cliJSON[testReceipt](owner, "submit", "--worker", started.WorkerID, "--task", independent)
 	requireDelivery(t, waitForDelivery(owner), takeover, "completed")
 	terminal.expect(h.context, t, "Independent session still available.")
@@ -308,9 +317,54 @@ func waitForDelivery(h *harness) []testRequest {
 	return (<-startDeliveryWait(h)).requests(h.t)
 }
 
+// conversation names the conversation a harness copy calls from.
+func (h *harness) conversation() string {
+	var claude, codex string
+	for _, variable := range h.env {
+		if value, found := strings.CutPrefix(variable, "CLAUDE_CODE_SESSION_ID="); found {
+			claude = value
+		}
+		if value, found := strings.CutPrefix(variable, "CODEX_THREAD_ID="); found {
+			codex = value
+		}
+	}
+	return "claude:" + claude + " codex:" + codex
+}
+
+// nextAck is the ID the conversation's next wait passes as --ack.
+func (h *harness) nextAck() string {
+	if h.acks == nil {
+		return ""
+	}
+	ack, _ := h.acks.Load(h.conversation())
+	id, _ := ack.(string)
+	return id
+}
+
+// readAck records the ID a wait of the conversation returned, so that its
+// next wait confirms it.
+func (h *harness) readAck(id string) {
+	if id != "" && h.acks != nil {
+		h.acks.Store(h.conversation(), id)
+	}
+}
+
 type deliveryOutput struct {
 	output []byte
 	err    error
+	// read records the bundle ID once the output was read.
+	read func(string)
+}
+
+// bundle returns the ID on the first line of a wait --any.
+func (result deliveryOutput) bundle(t *testing.T) string {
+	t.Helper()
+	first, _, _ := strings.Cut(string(result.output), "\n")
+	id, found := strings.CutPrefix(first, "bundle: ")
+	if result.err != nil || !found || id == "" {
+		t.Fatalf("wait --any printed no bundle line: %v\n%s", result.err, result.output)
+	}
+	return id
 }
 
 func (result deliveryOutput) requests(t *testing.T) []testRequest {
@@ -319,8 +373,13 @@ func (result deliveryOutput) requests(t *testing.T) []testRequest {
 		t.Fatalf("wait --any: %v\n%s", result.err, result.output)
 	}
 
+	id := result.bundle(t)
+	if result.read != nil {
+		result.read(id)
+	}
+	_, lines, _ := strings.Cut(strings.TrimSuffix(string(result.output), "\n"), "\n")
 	var results []testRequest
-	for line := range strings.SplitSeq(strings.TrimSuffix(string(result.output), "\n"), "\n") {
+	for line := range strings.SplitSeq(lines, "\n") {
 		var request testRequest
 		if err := json.Unmarshal([]byte(line), &request); err != nil {
 			t.Fatalf("decode delivery line %q: %v", line, err)
@@ -340,13 +399,19 @@ func startDeliveryWait(h *harness) <-chan deliveryOutput {
 	go func() {
 		defer cancel()
 		output, err := command.CombinedOutput()
-		outcome <- deliveryOutput{output, err}
+		outcome <- deliveryOutput{output, err, h.readAck}
 	}()
 	return outcome
 }
 
+// deliveryCommand is the conversation's wait --any, which confirms the last
+// bundle the conversation read.
 func deliveryCommand(ctx context.Context, h *harness) *exec.Cmd {
-	command := exec.CommandContext(ctx, h.binary, "wait", "--any")
+	args := []string{"wait", "--any"}
+	if ack := h.nextAck(); ack != "" {
+		args = append(args, "--ack", ack)
+	}
+	command := exec.CommandContext(ctx, h.binary, args...)
 	command.Env = h.env
 	return command
 }

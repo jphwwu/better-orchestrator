@@ -505,7 +505,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		if actor == coordinator && r.URL.Query().Get("stall_events") == "true" && r.URL.Query().Get("reply_only") == "true" {
 			// wait --reply: the end of the request, or its stall; questions
 			// do not end this wait.
-			options := core.WaitOptions{Stalls: true, IgnoreQuestions: true}
+			options := confirmOptions(r, core.WaitOptions{Stalls: true, IgnoreQuestions: true})
 			if value := r.URL.Query().Get("stall"); value != "" {
 				stall, err := time.ParseDuration(value)
 				if err != nil || stall < 0 || stall > core.MaxStallLimit {
@@ -515,6 +515,9 @@ func serverFor(service *core.Service, actor role) *http.Server {
 				options.Stall = &stall
 			}
 			result, err = service.WaitRequests(r.Context(), []string{r.PathValue("requestID")}, requestWorkerOwner(r).OwnerID, false, options)
+		} else if actor == coordinator && r.URL.Query().Get("question_events") == "true" && confirms(r) {
+			result, err = service.WaitRequests(r.Context(), []string{r.PathValue("requestID")}, requestWorkerOwner(r).OwnerID, false,
+				confirmOptions(r, core.WaitOptions{}))
 		} else if actor == coordinator && r.URL.Query().Get("question_events") == "true" {
 			result, err = service.WaitCoordinatorStatus(r.Context(), r.PathValue("requestID"), requestWorkerOwner(r).OwnerID, false)
 		} else {
@@ -526,14 +529,14 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply + coordinator.Check.ReplyNotice(), Error: diagnostic,
 				Incomplete: coordinator.Incomplete, CanceledBy: coordinator.CanceledBy,
 				WIPCommit: coordinator.WIPCommit, WIPMessage: coordinator.WIPMessage, InterruptedBy: coordinator.InterruptedBy,
-				Stalled: stalledReturn(result)}, err)
+				Stalled: stalledReturn(result), AckID: result.AckID}, err)
 			return
 		}
 
 		writeRequest(w, result.CoordinatorResult(includeToolGroups(r)), err)
 	})
 	mux.HandleFunc("GET /waits", func(w http.ResponseWriter, r *http.Request) {
-		options := core.WaitOptions{Stalls: true}
+		options := confirmOptions(r, core.WaitOptions{Stalls: true})
 		if value := r.URL.Query().Get("stall"); value != "" {
 			stall, err := time.ParseDuration(value)
 			if err != nil || stall < 0 || stall > core.MaxStallLimit {
@@ -558,6 +561,13 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	})
 	if actor == coordinator {
 		mux.HandleFunc("POST /deliveries/wait", func(w http.ResponseWriter, r *http.Request) {
+			if confirms(r) {
+				bundle, err := service.WaitAnyBundle(r.Context(), r.Header.Get(workerOwnerHeader), r.URL.Query().Get("ack"))
+				writeRequest(w, bundleResponse(bundle, includeToolGroups(r)), err)
+				return
+			}
+			// A client that does not confirm gets everything delivered on
+			// send, as before delivery bundles.
 			wait := service.WaitAnyStatus
 			switch {
 			case r.URL.Query().Get("stall_events") == "true":
@@ -575,6 +585,39 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	}
 
 	return &http.Server{Handler: mux, ReadTimeout: 5 * time.Second}
+}
+
+// confirms reports whether the client confirms what a wait returns: it
+// passes the IDs it received back as acks (delivery bundles). A client that
+// predates them sends no confirm and keeps delivery on send.
+func confirms(r *http.Request) bool {
+	return r.URL.Query().Get("confirm") == "true"
+}
+
+// confirmOptions adds the client's confirmation and ack to a wait's options.
+func confirmOptions(r *http.Request, options core.WaitOptions) core.WaitOptions {
+	options.Confirm = confirms(r)
+	if options.Confirm {
+		options.Ack = r.URL.Query().Get("ack")
+	}
+	return options
+}
+
+// BundleResponse is the answer of a wait for any reply to a client that
+// confirms: one delivery bundle. An older service answers with the bare list
+// of results instead.
+type BundleResponse struct {
+	BundleID string                    `json:"bundle_id"`
+	Repeat   bool                      `json:"repeat,omitempty"`
+	Results  []core.CoordinatorRequest `json:"results"`
+}
+
+func bundleResponse(bundle core.DeliveryBundle, includeToolGroups bool) BundleResponse {
+	response := BundleResponse{BundleID: bundle.ID, Repeat: bundle.Repeat, Results: make([]core.CoordinatorRequest, 0, len(bundle.Statuses))}
+	for _, status := range bundle.Statuses {
+		response.Results = append(response.Results, status.CoordinatorResult(includeToolGroups))
+	}
+	return response
 }
 
 // stalledReturn is the stall a wait --reply returned: the request is still
@@ -600,7 +643,7 @@ func writeRequest(w http.ResponseWriter, request any, err error) {
 		panic(http.ErrAbortHandler)
 	case errors.Is(err, core.ErrRequestNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, core.ErrNoConversation):
+	case errors.Is(err, core.ErrNoConversation), errors.Is(err, core.ErrUnknownAck):
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, core.ErrNoOwnedWorkers):
 		writeError(w, http.StatusConflict, err)

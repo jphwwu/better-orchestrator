@@ -40,3 +40,11 @@ Both MCP modes use the launch environment. A private MCP server with a recognize
 ## Follow-up on December 9, 2026
 
 A wait can also return when a worker asks a structured question. The CLI and MCP return each pending question once per conversation without delivering the request. The private MCP session receives these events through `wait_for_reply`. The user and the coordinating agent can answer on the same request, and the service records the first answer and its source. In the shared service the coordinating agent can answer questions from its own or unowned workers. The TUI decides approvals, handles secret questions, and lets the user decline questions.
+
+## Follow-up on December 11, 2026
+
+A delivery is confirmed by its receiver (control centre, ticket 01). Decision 3, "delivered once", gave a request to the wait that received it: a wait killed before it printed lost the request, and so did a stall or a question, which reached a conversation once without a confirmation. Now `wait --any` returns a delivery bundle: the finished requests, questions and stalls not yet confirmed, under one random bundle ID. Only the receiver confirms it, by passing the ID back on its next call (`wait --any --ack ID`); until then every wait returns the same bundle again, marked repeat. A request counts as delivered when its bundle is confirmed, not when it is sent. The service keeps unconfirmed bundles in its state directory and the confirmed IDs for 7 days, so a restart, a resumed private session or a repeated ack changes nothing. Two waits of one conversation may both get the same bundle; no result is in two bundles of one owner.
+
+Single waits (`wait REQUEST_ID`, `wait_for_reply`) and `status` still deliver a finished request on read. A question or stall they return carries an ack ID and comes back until it is confirmed; the confirmation per question and per stall episode is shared with bundles.
+
+The sequence cursor rejected above stays rejected: a bundle ID needs the agent to pass back only the last ID it received, not a position in a stream. Clients without bundles keep decision 3: the service delivers on send for them, and a new client against an older service works as before and names the update.

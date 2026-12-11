@@ -75,6 +75,10 @@ type CoordinatorRequest struct {
 	// stalled when the wait returns, each stall episode once. The main result
 	// stays the first event.
 	AlsoStalled []StalledRequest `json:"also_stalled,omitempty"`
+	// AckID is set when the wait returned a stall or question: pass it as
+	// the ack of the next wait to confirm what this return carried. Until
+	// then the next wait returns them again. An older service never sets it.
+	AckID string `json:"ack_id,omitempty"`
 }
 
 // TaskExcerptLength is how many characters of the task status and wait
@@ -155,6 +159,7 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		Correction:           r.Correction,
 		CorrectionRootID:     r.CorrectionRootID,
 		AlsoStalled:          slices.Clone(s.AlsoStalled),
+		AckID:                s.AckID,
 	}
 	for i, question := range result.Questions {
 		result.Questions[i] = question.coordinatorView()

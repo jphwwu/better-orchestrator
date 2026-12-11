@@ -20,9 +20,10 @@ func TestDeliveryTransfersUndeliveredHistoryToTheNewWorkerOwner(t *testing.T) {
 	h.crash()
 	h.startService()
 
+	// The former owner never confirmed its bundle of the first result.
 	results := waitForDelivery(newOwner)
-	if len(results) != 2 || results[0].testReceipt != undelivered || results[1].testReceipt != takeover {
-		t.Fatalf("new owner received %+v, want %s and %s", results, undelivered.RequestID, takeover.RequestID)
+	if len(results) != 3 || results[0].testReceipt != started || results[1].testReceipt != undelivered || results[2].testReceipt != takeover {
+		t.Fatalf("new owner received %+v, want %s, %s and %s", results, started.RequestID, undelivered.RequestID, takeover.RequestID)
 	}
 	requireNoOwnedWorkers(t, <-startDeliveryWait(formerOwner))
 }

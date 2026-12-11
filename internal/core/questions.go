@@ -124,9 +124,12 @@ type pendingQuestion struct {
 	index   int
 	respond func(worker.QuestionAnswers) error
 	decline func() error
-	// A waiter sees an outstanding question at most once per conversation.
-	// This state disappears when the runtime's callback is retired.
-	returnedTo map[string]bool
+	// confirmedBy holds the conversations that confirmed the question: by
+	// the ack of a wait that returned it, or by its return to a client that
+	// does not confirm. A confirmed question is not returned to that
+	// conversation again. This state disappears when the runtime's callback
+	// is retired.
+	confirmedBy map[string]bool
 }
 
 func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.QuestionObserver {
@@ -144,7 +147,7 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 			ids[serverID] = question.ID
 			index := len(request.request.Questions)
 			request.request.Questions = append(slices.Clone(request.request.Questions), question)
-			pending := pendingQuestion{worker: run, request: request, index: index, respond: respond, decline: decline, returnedTo: make(map[string]bool)}
+			pending := pendingQuestion{worker: run, request: request, index: index, respond: respond, decline: decline, confirmedBy: make(map[string]bool)}
 			s.pendingQuestions[question.ID] = pending
 			s.updateBlockingStatus(run)
 

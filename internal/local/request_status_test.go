@@ -38,11 +38,11 @@ func TestClientProjectsLegacyResponsesWithoutRepeatingDelivery(t *testing.T) {
 			return client.Wait(ctx, request.RequestID, detail)
 		}},
 		{"/deliveries/wait", []core.Request{request}, func(client *Client, ctx context.Context, detail bool) (core.CoordinatorRequest, error) {
-			results, err := client.WaitAny(ctx, detail)
+			bundle, err := client.WaitAny(ctx, detail, "")
 			if err != nil {
 				return core.CoordinatorRequest{}, err
 			}
-			return results[0], nil
+			return bundle.Results[0], nil
 		}},
 	} {
 		t.Run(test.path, func(t *testing.T) {
@@ -129,7 +129,7 @@ func TestWaitReplyPreservesTheFirstLineWhenFindingsExhaustTheMetadataBudget(t *t
 		handler.ServeHTTP(response, req)
 		return response.Result(), nil
 	})
-	reply, err := client.WaitReply(t.Context(), requestID, nil)
+	reply, err := client.WaitReply(t.Context(), requestID, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -206,6 +207,9 @@ type harness struct {
 	repo     string
 	stateDir string
 	service  *exec.Cmd
+	// acks holds, per conversation, the ID that its next wait --any passes
+	// as --ack: the last bundle it read, as a coordinating agent does.
+	acks *sync.Map
 }
 
 // harnessLifetime bounds a harness: its service and every command it runs.
@@ -265,7 +269,7 @@ supports_websockets = false
 
 	stateDir := filepath.Join(root, "state")
 	test := &harness{
-		t: t, context: ctx, binary: suiteBinary, repo: repo, stateDir: stateDir,
+		t: t, context: ctx, binary: suiteBinary, repo: repo, stateDir: stateDir, acks: &sync.Map{},
 		env: append(os.Environ(),
 			"BETTER_ORCHESTRATOR_STATE_DIR="+stateDir,
 			"BETTER_ORCHESTRATOR_CODEX="+codex,

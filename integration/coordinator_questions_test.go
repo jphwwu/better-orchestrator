@@ -28,7 +28,7 @@ func TestCoordinatorAnswersWorkerQuestionOverCLI(t *testing.T) {
 		t.Fatalf("foreign answer = %q, %v", output, err)
 	}
 
-	secondWait := cliJSON[core.CoordinatorRequest](owner, "wait", first.RequestID, "--timeout", "1")
+	secondWait := cliJSON[core.CoordinatorRequest](owner, "wait", first.RequestID, "--timeout", "1", "--ack", question.AckID)
 	if !secondWait.WaitTimedOut || secondWait.AwaitingAnswer {
 		t.Fatalf("question woke wait again: %+v", secondWait)
 	}

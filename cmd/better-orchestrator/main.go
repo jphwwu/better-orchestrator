@@ -318,19 +318,12 @@ func runWait(ctx context.Context, args []string) error {
 	}
 
 	if options.anyResult {
-		results, err := client.WaitAny(ctx, options.includeToolGroups)
+		bundle, err := client.WaitAny(ctx, options.includeToolGroups, options.ack)
 		if err != nil {
 			return err
 		}
 
-		encoder := json.NewEncoder(os.Stdout)
-		for _, result := range results {
-			if err := encoder.Encode(result.WithTaskLimit(options.fullTask)); err != nil {
-				return err
-			}
-		}
-
-		return nil
+		return printBundle(os.Stdout, bundle, options.fullTask)
 	}
 
 	if err := client.EnsureSharedService(ctx); err != nil {
@@ -339,7 +332,7 @@ func runWait(ctx context.Context, args []string) error {
 
 	timeout := time.Duration(options.timeoutSeconds) * time.Second
 	if !options.replyOnly {
-		result, err := local.WaitForRequests(ctx, client, requestIDs, options.includeToolGroups, options.stall, timeout)
+		result, err := local.WaitForRequests(ctx, client, requestIDs, options.includeToolGroups, options.stall, timeout, options.ack)
 		if err := printJSON(result.WithTaskLimit(options.fullTask), err); err != nil {
 			return err
 		}
@@ -358,7 +351,7 @@ func runWait(ctx context.Context, args []string) error {
 	}
 	defer cancel()
 
-	result, err := client.WaitReply(waitCtx, requestID, options.stall)
+	result, err := client.WaitReply(waitCtx, requestID, options.stall, options.ack)
 	if err != nil {
 		if ctx.Err() != nil || !errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 			return err
@@ -378,17 +371,49 @@ func runWait(ctx context.Context, args []string) error {
 	return printReplyOrStall(os.Stdout, os.Stderr, requestID, result)
 }
 
+// bundledRequest is one line of wait --any: a result with the bundle it
+// came in.
+type bundledRequest struct {
+	core.CoordinatorRequest
+	BundleID string `json:"bundle_id,omitempty"`
+	Repeat   bool   `json:"repeat,omitempty"`
+}
+
+// printBundle prints a delivery bundle: its ID on the first line, then each
+// result as a JSON line that names the bundle too. Results an older service
+// delivered on send come without the ID line.
+func printBundle(stdout io.Writer, bundle local.WaitAnyResult, fullTask bool) error {
+	if bundle.BundleID != "" {
+		if _, err := fmt.Fprintf(stdout, "bundle: %s\n", bundle.BundleID); err != nil {
+			return err
+		}
+	}
+	encoder := json.NewEncoder(stdout)
+	for _, result := range bundle.Results {
+		line := bundledRequest{CoordinatorRequest: result.WithTaskLimit(fullTask), BundleID: bundle.BundleID, Repeat: bundle.Repeat}
+		if err := encoder.Encode(line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // printReplyOrStall prints the reply of a finished request, or for a request
-// that stalled one line on stderr and ends with the stall exit code.
+// that stalled one line on stderr, with the ack ID that confirms the stall,
+// and ends with the stall exit code.
 func printReplyOrStall(stdout, stderr io.Writer, requestID string, result local.WaitReplyResult) error {
 	if result.Stalled == nil || core.RequestFinished(result.Status) {
 		return printReply(stdout, result)
 	}
 
 	stall := result.Stalled
+	ack := ""
+	if result.AckID != "" {
+		ack = " Pass --ack " + result.AckID + " on the next wait to confirm this stall; until then the next wait returns it again."
+	}
 	_, err := fmt.Fprintf(stderr, "request %s is stalled since %s: its runtime sent nothing for %s (limit %s). The worker keeps running: "+
-		"wait again, cancel it, send a follow-up or restart it with another model.\n",
-		requestID, stall.Since.Local().Format("15:04"), silenceLength(stall.Seconds), silenceLength(stall.LimitSeconds))
+		"wait again, cancel it, send a follow-up or restart it with another model.%s\n",
+		requestID, stall.Since.Local().Format("15:04"), silenceLength(stall.Seconds), silenceLength(stall.LimitSeconds), ack)
 	if err != nil {
 		return err
 	}
@@ -470,6 +495,8 @@ type waitOptions struct {
 	timeoutSeconds int
 	// stall overrides the stall limit for this wait; nil keeps the workers'.
 	stall *time.Duration
+	// ack confirms the bundle or wait whose ID a previous wait printed.
+	ack string
 }
 
 // stallFlag is the --stall duration of a wait; set only when given.
@@ -537,6 +564,7 @@ func waitFlags(options *waitOptions) *flag.FlagSet {
 	flags.BoolVar(&options.fullTask, "full", false, "include the whole task text")
 	flags.IntVar(&options.timeoutSeconds, "timeout", 0, "stop waiting after this many seconds")
 	flags.Var(stallFlag{&options.stall}, "stall", "return a request whose runtime stays silent this long; 0 waits without stall returns")
+	flags.StringVar(&options.ack, "ack", "", "confirm the bundle or wait with this ID before waiting")
 	return flags
 }
 

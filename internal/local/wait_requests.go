@@ -16,7 +16,7 @@ import (
 // EventWaiter waits for the first of several requests to finish, ask a
 // question or stall.
 type EventWaiter interface {
-	WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration) (core.CoordinatorRequest, error)
+	WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration, ack string) (core.CoordinatorRequest, error)
 	Status(context.Context, string, bool) (core.CoordinatorRequest, error)
 }
 
@@ -25,8 +25,8 @@ var ErrStallLimit = errors.New("the stall limit of a wait must be between 0 (no 
 
 // WaitForRequests waits like WaitFirst. A positive timeout that expires first
 // returns the first request's status with WaitTimedOut set, as
-// WaitWithTimeout does.
-func WaitForRequests(ctx context.Context, waiter EventWaiter, requestIDs []string, includeToolGroups bool, stall *time.Duration, timeout time.Duration) (core.CoordinatorRequest, error) {
+// WaitWithTimeout does; the ack was applied all the same.
+func WaitForRequests(ctx context.Context, waiter EventWaiter, requestIDs []string, includeToolGroups bool, stall *time.Duration, timeout time.Duration, ack string) (core.CoordinatorRequest, error) {
 	if len(requestIDs) == 0 {
 		return core.CoordinatorRequest{}, errors.New("name at least one request to wait for")
 	}
@@ -34,12 +34,12 @@ func WaitForRequests(ctx context.Context, waiter EventWaiter, requestIDs []strin
 		return core.CoordinatorRequest{}, ErrStallLimit
 	}
 	if timeout <= 0 {
-		return waiter.WaitFirst(ctx, requestIDs, includeToolGroups, stall)
+		return waiter.WaitFirst(ctx, requestIDs, includeToolGroups, stall, ack)
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	result, err := waiter.WaitFirst(waitCtx, requestIDs, includeToolGroups, stall)
+	result, err := waiter.WaitFirst(waitCtx, requestIDs, includeToolGroups, stall, ack)
 	if err == nil || ctx.Err() != nil || !errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 		return result, err
 	}
@@ -62,9 +62,11 @@ const olderStallNotice = "the shared service runs an older build without stall r
 
 // WaitFirst waits for the first of the requests to finish, ask a question or
 // stall: its runtime silent for longer than stall, or the worker's stall limit
-// when stall is nil; a zero stall returns no stalls. A service that predates
-// stalls is waited on request by request instead (waitFirstOnOlderService).
-func (c *Client) WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration) (core.CoordinatorRequest, error) {
+// when stall is nil; a zero stall returns no stalls. A returned stall or
+// question carries an ack ID and comes back until a wait passes it as ack. A
+// service that predates stalls is waited on request by request instead
+// (waitFirstOnOlderService).
+func (c *Client) WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration, ack string) (core.CoordinatorRequest, error) {
 	query := url.Values{"ids": {strings.Join(requestIDs, ",")}}
 	if includeToolGroups {
 		query.Set("include_tool_groups", "true")
@@ -72,6 +74,7 @@ func (c *Client) WaitFirst(ctx context.Context, requestIDs []string, includeTool
 	if stall != nil {
 		query.Set("stall", stall.String())
 	}
+	confirmQuery(query, ack)
 
 	raw, err := call[json.RawMessage](ctx, c, http.MethodGet, "/waits?"+query.Encode(), nil)
 	var response httpResponseError
