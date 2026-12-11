@@ -37,7 +37,11 @@ func (m model) sectionHeading(section workerSection, width int) string {
 	}
 
 	labelWidth := max(0, width-lipgloss.Width(fold+counts)-1)
-	label := ansi.Truncate(oneLine(section.label), labelWidth, "…")
+	text := oneLine(section.label)
+	if section.detail != "" {
+		text += " · " + oneLine(section.detail)
+	}
+	label := ansi.Truncate(text, labelWidth, "…")
 	if section.key.mode == local.GroupByConversation {
 		label = conversationLabel(section.key.value, section.label, labelWidth)
 	}

@@ -33,3 +33,38 @@ type UsageUpdate struct {
 	EffectiveEffort string
 	VerifiedModel   string
 }
+
+// RequestUsage is what a runtime reported about the usage of one request.
+// A backend sends it to Request.ObserveRequestUsage, which the core adds to
+// the request's cost record: every report is an increase, so a backend that
+// sees several turns of one request, or a late count, sends each part once.
+type RequestUsage struct {
+	// Tokens are the tokens of this report; HasTokens says the runtime
+	// reported any, so a report of nothing never reads as 0 tokens used.
+	Tokens    TokenCounts
+	HasTokens bool
+	// APIPriceUSD is the increase of the API-price equivalent Claude Code
+	// computes from its tokens at API list prices; nil when not reported.
+	APIPriceUSD *float64
+	// RuntimeCostUSD is the increase of the cost figure the runtime itself
+	// reports (OpenCode's usage_update); nil when not reported.
+	RuntimeCostUSD *float64
+	// Billing is how the worker is billed, as the runtime reported it
+	// (BillingSubscription, BillingAPIKey or BillingOther); empty when unknown.
+	Billing string
+	// Final says the runtime closed the request with its totals: the turn
+	// completed (Codex), the result event arrived (Claude Code), the prompt
+	// answered with its usage (OpenCode). Without it the counts are partial.
+	Final bool
+}
+
+// How a Claude Code worker is billed, from apiKeySource in system/init.
+const (
+	// BillingSubscription: no API key, signed in with a claude.ai account.
+	BillingSubscription = "subscription"
+	// BillingAPIKey: an API key, from the environment, a helper or a login.
+	BillingAPIKey = "api_key"
+	// BillingOther: no API key and no claude.ai login, for example a cloud
+	// provider or a bearer token.
+	BillingOther = "other"
+)

@@ -66,7 +66,7 @@ func runPS(ctx context.Context, args []string, out io.Writer, now func() time.Ti
 	}
 
 	filter.runLabel = strings.Join(strings.Fields(filter.runLabel), " ")
-	rows, running, hidden, err := workerRows(ctx, scope, *filter, now())
+	rows, runs, running, hidden, err := workerRows(ctx, scope, *filter, now())
 	if err != nil {
 		return err
 	}
@@ -82,6 +82,9 @@ func runPS(ctx context.Context, args []string, out io.Writer, now func() time.Ti
 		fmt.Fprintln(out, "No workers are running.")
 	default:
 		renderWorkerTable(out, rows, isTerminal(out))
+		for _, run := range runs {
+			fmt.Fprintf(out, "run %s: %s\n", run.label, run.cost)
+		}
 	}
 	if hidden > 0 {
 		noun := "workers"
@@ -114,16 +117,22 @@ func psFlags() (*flag.FlagSet, *string, *psFilter) {
 	return flags, repository, filter
 }
 
+// runCost is the footer of one run label under the table: the sum of the
+// run's requests.
+type runCost struct{ label, cost string }
+
 // workerRows reads every running session's snapshot and returns one row per
-// worker the view shows, whether a service answered at all, and how many idle
-// workers of earlier runs the scope left out.
-func workerRows(ctx context.Context, scope *local.RepositoryScope, filter psFilter, now time.Time) ([]workerRow, bool, int, error) {
+// worker the view shows, the sum of each run label among them, whether a
+// service answered at all, and how many idle workers of earlier runs the scope
+// left out.
+func workerRows(ctx context.Context, scope *local.RepositoryScope, filter psFilter, now time.Time) ([]workerRow, []runCost, bool, int, error) {
 	sessions, err := local.Sessions()
 	if err != nil {
-		return nil, false, 0, err
+		return nil, nil, false, 0, err
 	}
 
 	var rows []workerRow
+	var runs []runCost
 	running, hidden := false, 0
 	for _, session := range sessions {
 		snapshot, err := sessionSnapshot(ctx, session)
@@ -138,12 +147,17 @@ func workerRows(ctx context.Context, scope *local.RepositoryScope, filter psFilt
 		filtered.Workers = slices.DeleteFunc(slices.Clone(snapshot.Workers), func(worker core.Worker) bool { return !filter.keeps(worker) })
 		workers, leftOut := tui.ScopedWorkers(filtered, scope, now)
 		hidden += leftOut
+		seen := map[string]bool{}
 		for _, worker := range workers {
 			rows = append(rows, workerRowFor(snapshot, worker, now))
+			if label := worker.RunLabel; label != "" && !seen[label] {
+				seen[label] = true
+				runs = append(runs, runCost{label: tui.OneLine(label), cost: snapshot.RunCostLine(label)})
+			}
 		}
 	}
 
-	return rows, running, hidden, nil
+	return rows, runs, running, hidden, nil
 }
 
 // sessionSnapshot reads one session's snapshot through its TUI socket.

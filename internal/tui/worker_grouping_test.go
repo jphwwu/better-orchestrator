@@ -284,6 +284,32 @@ func TestPrivateCodexTabsKeepTheirThreadSuffix(t *testing.T) {
 	}
 }
 
+func TestRunSectionHeadingShowsTheRunSumOrSaysNotReported(t *testing.T) {
+	m := testModel(120, 24)
+	m.settings = &local.TUISettings{WorkerGrouping: local.GroupByRun}
+	m.data.Workers[0].RunLabel, m.data.Workers[1].RunLabel = "Release audit", "Earlier run"
+	m.data.RunCosts = map[string]core.CostSum{"Release audit": {Summary: "codex 3,000 in, 300 out tokens"}}
+
+	headings := map[string]string{}
+	for _, section := range m.workerSections() {
+		headings[section.key.value] = ansi.Strip(m.sectionHeading(section, 120))
+	}
+
+	if !strings.Contains(headings["Release audit"], "Release audit · codex 3,000 in, 300 out tokens") {
+		t.Errorf("heading of the run with a sum = %q", headings["Release audit"])
+	}
+	if !strings.Contains(headings["Earlier run"], "Earlier run · not reported") {
+		t.Errorf("heading of the run an older service sends no sum for = %q", headings["Earlier run"])
+	}
+
+	m.settings = &local.TUISettings{WorkerGrouping: local.GroupByState}
+	for _, section := range m.workerSections() {
+		if heading := ansi.Strip(m.sectionHeading(section, 120)); strings.Contains(heading, "tokens") {
+			t.Errorf("a state heading shows a run sum: %q", heading)
+		}
+	}
+}
+
 func TestSectionHeaderCountsUseTheGlyphsOfTheirCards(t *testing.T) {
 	m := testModel(120, 24)
 	m.settings = &local.TUISettings{WorkerGrouping: local.GroupByRun}

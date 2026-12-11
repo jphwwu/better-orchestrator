@@ -45,8 +45,12 @@ type Session struct {
 
 	provider     string
 	subscription bool
-	resume       bool
-	retired      bool
+	// costBase is total_cost_usd at the end of the latest request that got a
+	// result. Claude Code restores a resumed session's totals, so each
+	// result's total includes the requests before it.
+	costBase float64
+	resume   bool
+	retired  bool
 }
 
 func Open(ctx, startup context.Context, descriptor worker.Descriptor, checkout, history string) (*Session, error) {
@@ -235,6 +239,8 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 	if input != nil {
 		turn.steering = req.Steering
 	}
+	// The usage counts for the request however it ended, also a canceled one.
+	defer s.reportUsage(req, &turn)
 	scanner := bufio.NewScanner(output)
 	var readError error
 	if input != nil {
@@ -298,6 +304,19 @@ func newSessionID() string {
 	id[6] = id[6]&0x0f | 0x40
 	id[8] = id[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+}
+
+// reportUsage tells the request what Claude Code reported about its usage:
+// the totals of its result event, or the completed messages of a request that
+// was stopped before one.
+func (s *Session) reportUsage(req worker.Request, turn *turnUpdates) {
+	usage, reported := turn.usage.report(s.costBase, s.subscription)
+	if turn.usage.seenResult && turn.usage.totalCost != nil {
+		s.costBase = *turn.usage.totalCost
+	}
+	if reported && req.ObserveRequestUsage != nil {
+		req.ObserveRequestUsage(usage)
+	}
 }
 
 func (s *Session) markPrompted() {

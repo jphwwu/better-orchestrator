@@ -36,6 +36,13 @@ type Session struct {
 	// ObserveUsage receives live context use and final prompt totals when
 	// OpenCode reports them.
 	ObserveUsage func(worker.UsageUpdate)
+	// ObserveRequestUsage is worker.Request.ObserveRequestUsage.
+	ObserveRequestUsage func(worker.RequestUsage)
+	// costBase is the session's cumulative cost at the end of the request
+	// before, which OpenCode's usage_update counts from; costBaseKnown is
+	// false for a resumed session until a request has learned it.
+	costBase      float64
+	costBaseKnown bool
 	// Steering is worker.Request.Steering: Run attaches sendNow to it while
 	// the prompt runs (send_now.go).
 	Steering *worker.Steering
@@ -255,6 +262,7 @@ func (s *Session) createSession(ctx context.Context, policy WorkerPolicy, record
 	}
 
 	s.sessionID = created.SessionID
+	s.costBase, s.costBaseKnown = 0, true
 	if record != nil {
 		if err := record(s.sessionID); err != nil {
 			return sessionConfig{}, fmt.Errorf("record OpenCode session ownership: %w", err)
@@ -609,9 +617,15 @@ func (s *Session) Run(
 	// the worker request.
 	defer turn.endHostRuns()
 	defer s.offerSendNow()()
-	// The usage counts on every outcome, a canceled or failed one too.
-	defer turn.usage.finish()
 	var err error
+	// The usage counts on every outcome, a canceled or failed one too.
+	defer func() {
+		turn.usage.finish()
+		final := err == nil && ctx.Err() == nil && result.StopReason != "cancelled"
+		if usage, reported := s.requestUsage(&turn.usage, final); reported && s.ObserveRequestUsage != nil {
+			s.ObserveRequestUsage(usage)
+		}
+	}()
 	for {
 		err = s.call(ctx, "session/prompt", params, &result, &turn)
 		turn.usage.addPrompt(result.Usage)

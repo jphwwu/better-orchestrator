@@ -338,8 +338,9 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 			run.setOpenCodeAccess(provider, model, access, s.providerQuotaPath)
 			s.refreshCopilotQuota(run)
 		},
-		ObserveUsage:   func(update worker.UsageUpdate) { s.recordWorkerUsage(run, update) },
-		RetireSessions: retire,
-		RecordSession:  recordSession,
+		ObserveUsage:        func(update worker.UsageUpdate) { s.recordWorkerUsage(run, update) },
+		ObserveRequestUsage: func(usage worker.RequestUsage) { s.recordRequestUsage(run, request, usage) },
+		RetireSessions:      retire,
+		RecordSession:       recordSession,
 	}, change
 }

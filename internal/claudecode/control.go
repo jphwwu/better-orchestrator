@@ -159,6 +159,7 @@ func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, inp
 			}
 
 			verified = true
+			turn.usage.apiKeySource = event.APIKeySource
 			turnVerified = prompted
 			if turnVerified {
 				timer.Stop()

@@ -191,6 +191,28 @@ After an OpenCode worker's session opens, `usage.verified_model` and `usage.effe
 
 Provider-supplied thinking appears as collapsible blocks in the user's TUI history. OpenCode thinking before and after a tool call appears in separate blocks. The TUI places Claude Code thinking in the assistant message's original order, including when Claude Code sends the completed blocks in separate events. An open block shows **Thinking** until text arrives. An empty finished block shows **Thinking (hidden by the provider)**. CLI `status` and `wait` and MCP `request_status` and `wait_for_reply` omit these blocks. OpenAI GPT models show a reasoning summary only when OpenCode requests it: a writing OpenCode worker on GitHub Copilot or OpenAI requests it for its model unless the user's OpenCode configuration sets `reasoningSummary`; a read-only worker needs that setting in the user's configuration or an effort. Details: [opencode-reasoning-summary.md](opencode-reasoning-summary.md).
 
+### Tokens and cost per request
+
+Every request carries its own cost record in cost, in status, wait, list_workers (as latest_request_cost, the record of the worker's latest request) and the TUI. It is stored with the request and survives a restart of the service. usage is something else: the worker's session total over all its requests, which stays as it is. Use cost to see what one request used, and usage to see what the worker used so far.
+
+The record says how much of the request's usage the runtime reported, in state:
+
+- measured: the runtime closed the request with its totals. The tokens are the provider's own counts.
+- partial: counts arrived, but the request ended (canceled, failed, interrupted) or still runs without the runtime's final totals. The counts are a lower bound.
+- not_reported: the runtime reported nothing for the request. It is never shown as 0 tokens. A request stored by a build before this record, or served by an older service, shows the same.
+
+tokens holds input (including the cached part, as Codex counts it), cached input and output as the runtime reports them for this request alone. A count that arrives after the request ended, which Codex sends late, is added to the request it belongs to. Codex names the turn in every token update, so the update goes to that turn's request, also after an interrupt or after a message sent with delivery now. An App Server that sends no turn ID gets the order of turn start and end: the running turn, else the one that ended last.
+
+Dollar figures are labeled for what they are:
+
+- Claude Code reports a total_cost_usd. It is shown as api_price_equivalent_usd, the API-price equivalent: the tokens at the API list prices, next to billing (subscription or api_key, from the apiKeySource that Claude Code reports at the start). It is never shown as measured cost and is not a bill: with a subscription nothing is charged per request. Claude Code's total is cumulative for the session, so the request shows the difference to the end of the request before.
+- OpenCode reports a cost in its usage updates, in its own computation. It is shown as runtime_cost_usd, OpenCode's figure, not measured. A resumed OpenCode session starts with an unknown earlier cost, so its first request has tokens and no cost.
+- Codex reports no dollar figure.
+
+Reviews, verifiers and correction rounds roll up into the request they belong to: cost_total on that request is the sum of the request and them, with includes listing which requests were added, and the summary saying so. Each review or correction round also has its own record. A restarted request is its own request and does not roll up into the one it replaced. A sum lists each unit separately: tokens of Codex and tokens of Claude Code are not added to each other, and a dollar figure is not added to a token count. A sum is marked incomplete (with how many parts were partial or not reported) when any part did not report final counts, because it is then a lower bound.
+
+ps prints one line under its table for each run label of the workers it lists: the run sum, which counts each root request with its reviews and correction rounds once. The TUI shows the same sum in the heading of a run group. Against a service older than this record the line says not reported. The cost is not split by plan limit: account_quotas shows the plan windows, and no share of a limit is assigned to a request.
+
 ## Review a change without a writer
 
 Two ways reach an independent read-only look at a change; pick by where the change lives.

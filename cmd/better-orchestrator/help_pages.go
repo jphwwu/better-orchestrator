@@ -47,7 +47,13 @@ service when it is running. Use a session ID to open that session in the TUI.`,
 The table includes each worker's state and what needs attention. A request
 that stalled reads "stalled", and a working request whose runtime was silent
 past the silence threshold (2 minutes) adds "· silent 2 min". This command
-reads the running sessions and can be used without starting the service.`,
+reads the running sessions and can be used without starting the service.
+
+Under the table, one line "run LABEL: ..." gives the run sum of tokens and
+cost for each run label of the listed workers: each root request with its
+reviews and correction rounds, counted once. It reads "not reported" when
+the service reports no cost, and "(incomplete ...)" when a part did not
+report final counts.`,
 		options: `View
   --repo PATH    Show workers for a Git checkout and its worktrees. A scoped
                  view hides idle workers from earlier runs. Defaults to
@@ -599,7 +605,15 @@ A canceled or failed writer request shows wip_commit, the commit "WIP: <worker
 name> (canceled)" or "(failed)" that saved its partial changes, or wip_message
 with the reason there is none (--commit never, a merge in progress, a process
 of the worker that could not be confirmed ended). A failed request's error
-names the denied operation when OpenCode stopped after one.`,
+names the denied operation when OpenCode stopped after one.
+
+cost is the request's own tokens and cost record, with state measured,
+partial or not_reported (never 0). A Claude Code request shows its
+total_cost_usd as api_price_equivalent_usd next to billing (subscription or
+api_key): the tokens at API list prices, not a bill. OpenCode's own figure is
+runtime_cost_usd, not measured. cost_total sums the request with its reviews,
+verifiers and correction rounds. usage stays the worker's total over all its
+requests.`,
 		options: `Output
   --tool-groups  Include full tool groups with output and complete review
                  history in the JSON result.

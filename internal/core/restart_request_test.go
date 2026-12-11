@@ -24,6 +24,8 @@ type restartBackend struct {
 	// hold, when set, keeps a canceled turn from ending until it closes, so
 	// a test can act while the restart hands the request over.
 	hold chan struct{}
+	// usage, when set, reports a turn's usage as soon as the turn starts.
+	usage func(worker.Request)
 }
 
 func (restartBackend) PreparesAtStart() bool { return false }
@@ -34,6 +36,9 @@ func (restartBackend) Open(context.Context, context.Context, worker.Descriptor, 
 
 func (b restartBackend) Run(_ worker.Session, req worker.Request) (worker.Session, string, error) {
 	req.PromptSent()
+	if b.usage != nil {
+		b.usage(req)
+	}
 	b.runs <- restartRun{task: req.Task, checkout: req.Checkout}
 	if strings.Contains(req.Task, "restarted with another model") {
 		return shutdownSession{}, "Continued.", nil

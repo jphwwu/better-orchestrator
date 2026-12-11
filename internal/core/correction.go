@@ -106,6 +106,7 @@ func (s *Service) activeCorrectionLocked(r Request) *requestRun {
 func (s *Service) resultLocked(r Request) Request {
 	result := r.snapshot()
 	result.thinking = nil
+	result.Cost, result.CostTotal = costView(r.Cost), s.costTotalLocked(r.RequestID)
 	if r.Review != nil && r.RequestID != r.Review.WriterRequestID {
 		result.Review = s.reviewPanelLocked(r).snapshot()
 		if r.finished() {

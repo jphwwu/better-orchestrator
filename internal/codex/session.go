@@ -107,6 +107,10 @@ type Session struct {
 
 	usageObserver func(UsageUpdate)
 	usage         threadUsage
+	// ObserveRequestUsage is worker.Request.ObserveRequestUsage of the
+	// request Run serves: it receives the token counts of that request's
+	// turn, also those that arrive after Run returned.
+	ObserveRequestUsage func(worker.RequestUsage)
 
 	observePlanLimits func(PlanLimits, bool)
 }
@@ -336,6 +340,10 @@ func (s *Session) Run(ctx context.Context, task string, settings ModelSettings, 
 	if s.environment != nil {
 		s.ownProcesses, _ = sandbox.Descendants(s.process.Process.Pid)
 	}
+	// Token counts that arrive after the turn ended still belong to this
+	// request; its usage turn stays attributable by turn ID.
+	requestUsage := s.beginRequestUsage(s.ObserveRequestUsage)
+	defer func() { s.endRequestUsage(requestUsage, result.status == "completed") }()
 	defer func() {
 		s.turn = nil
 		if s.environment != nil {
@@ -386,6 +394,7 @@ func (s *Session) Run(ctx context.Context, task string, settings ModelSettings, 
 		return result.reply, errors.New("Codex returned an unexpected turn ID")
 	}
 	result.turnID = started.Turn.ID
+	s.bindUsageTurn(requestUsage, started.Turn.ID)
 	turnID := result.turnID
 	detach := s.Steering.Attach(func(ctx context.Context, text string) error { return s.sendNow(ctx, turnID, text) })
 	defer detach()

@@ -298,6 +298,12 @@ type Request struct {
 	ObserveProvider func(provider, model string)
 	ObserveAccess   func(provider, model string, access Access)
 	ObserveUsage    func(UsageUpdate)
+	// ObserveRequestUsage reports the usage of this request alone, as
+	// increases (RequestUsage). Unlike ObserveUsage, which feeds the worker's
+	// session total, a count reported after the request ended still reaches
+	// this request; a backend that can see late counts must keep the callback
+	// until they have arrived.
+	ObserveRequestUsage func(RequestUsage)
 }
 
 // HeavySlotGate takes a slot for command when it is heavy (xcodebuild, simctl)
