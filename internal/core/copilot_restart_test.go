@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -54,6 +55,26 @@ func TestRestartRequestOfACopilotWorkerTakesABareModelIDAndRefusesAnUnknownOne(t
 		t.Fatal(err)
 	}
 	f.wait(t, result.RequestID)
+}
+
+// The caller's context bounds the check of the new model: a caller that
+// gave up gets no restart.
+func TestFailedCopilotRequestRestartIsRefusedOnceTheCallerGaveUp(t *testing.T) {
+	f := newCopilotFixture(t)
+	receipt := f.start(t, "gpt-6.2-sol", copilottest.ExitTask)
+	if status := f.wait(t, receipt.RequestID); status.Status != "failed" {
+		t.Fatalf("request = %s", status.Status)
+	}
+	starts := f.starts(t)
+
+	gaveUp, cancel := context.WithCancel(t.Context())
+	cancel()
+	if retried, err := f.service.RestartWithModel(gaveUp, receipt.WorkerID, codex.ModelSettings{Model: "claude-opus-5.5"}); err == nil {
+		t.Fatalf("restart after the caller gave up = %+v, want a refusal", retried)
+	}
+	if after := f.starts(t); after != starts {
+		t.Fatalf("%d Copilot processes started after the caller gave up", after-starts)
+	}
 }
 
 func TestFailedCopilotRequestRestartsOnABareModelIDAndRefusesAnUnknownOne(t *testing.T) {
