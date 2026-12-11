@@ -31,8 +31,9 @@ const (
 	// EnableVariable makes a test binary act as the fake (RunIfRequested).
 	EnableVariable = "BO_FAKE_COPILOT"
 	// LogVariable names a file the fake appends one JSON line to per
-	// message it receives, and one line with its arguments and home per
-	// start ({"args":[...],"home":"..."}).
+	// message it receives, and one line with its arguments, home and the
+	// home's settings.json per start
+	// ({"args":[...],"home":"...","settings":"..."}).
 	LogVariable = "BO_FAKE_COPILOT_LOG"
 	// ScenarioVariable holds comma-separated scenario flags (the
 	// constants below).
@@ -234,8 +235,12 @@ func appendLog(entry any) {
 	_, _ = file.Write(append(data, '\n'))
 }
 
+// logStart logs the arguments, the home and the settings.json the home
+// holds when the process starts.
 func logStart() {
-	appendLog(map[string]any{"args": os.Args[1:], "home": os.Getenv("COPILOT_HOME"), "pid": os.Getpid()})
+	home := os.Getenv("COPILOT_HOME")
+	settings, _ := os.ReadFile(filepath.Join(home, "settings.json"))
+	appendLog(map[string]any{"args": os.Args[1:], "home": home, "pid": os.Getpid(), "settings": string(settings)})
 }
 
 // notePID appends this process's PID to PIDsFile in its home.

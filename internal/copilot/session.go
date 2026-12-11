@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -141,6 +142,9 @@ func open(ctx, startup context.Context, options openOptions) (*Session, error) {
 	if err := os.MkdirAll(options.home, 0o700); err != nil {
 		return nil, fmt.Errorf("create the Copilot CLI home: %w", err)
 	}
+	if err := keepModelOnRateLimits(options.home); err != nil {
+		return nil, err
+	}
 	session := &Session{home: options.home, checkout: options.checkout, role: options.role}
 	// Two processes must not write one session: the load waits until the
 	// worker's previous process, which may have outlived a service, is gone.
@@ -160,6 +164,44 @@ func open(ctx, startup context.Context, options openOptions) (*Session, error) {
 		return nil, err
 	}
 	return session, nil
+}
+
+// settingsFile holds Copilot's settings in its home (the name is measured,
+// with the sandbox policy).
+const settingsFile = "settings.json"
+
+// continueOnAutoMode lets Copilot switch to the auto model when it hits a
+// rate limit. A worker keeps the model it was started with, so it is always
+// off. That it is a boolean at the top of settingsFile is assumed; ticket 09
+// checks it against the real CLI.
+const continueOnAutoMode = "continueOnAutoMode"
+
+// keepModelOnRateLimits turns continueOnAutoMode off in the settings of
+// home before Copilot starts, keeping the other settings. A settings file
+// that cannot be read as an object is replaced.
+func keepModelOnRateLimits(home string) error {
+	path := filepath.Join(home, settingsFile)
+	settings := map[string]any{}
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if json.Unmarshal(data, &settings) != nil || settings == nil {
+			log.Printf("Copilot CLI home %s: replacing the unreadable %s", home, settingsFile)
+			settings = map[string]any{}
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("read the Copilot CLI settings: %w", err)
+	}
+
+	settings[continueOnAutoMode] = false
+	data, err = json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode the Copilot CLI settings: %w", err)
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		return fmt.Errorf("write the Copilot CLI settings: %w", err)
+	}
+	return nil
 }
 
 // initialize runs the handshake: initialize, session/new and the config

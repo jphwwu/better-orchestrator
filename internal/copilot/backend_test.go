@@ -20,6 +20,34 @@ import (
 
 func processExists(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
+// The key and its place at the top of settings.json are assumed: the
+// source names the setting and the file, not its shape. Ticket 09 checks
+// them against the real CLI.
+func TestWorkerStartsWithContinueOnAutoModeOffAndKeepsTheOtherSettings(t *testing.T) {
+	f := newFixture(t)
+	if err := os.MkdirAll(f.home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.home, "settings.json"), []byte(`{"continueOnAutoMode":true,"theme":"dark"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	session, _, err := f.open(f.descriptor(AutoModel), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Close()
+
+	starts := f.starts()
+	var settings map[string]any
+	if len(starts) != 1 || json.Unmarshal([]byte(starts[0].Settings), &settings) != nil {
+		t.Fatalf("starts = %+v, want one with a settings.json", starts)
+	}
+	if off, ok := settings["continueOnAutoMode"].(bool); !ok || off || settings["theme"] != "dark" {
+		t.Fatalf("settings at start = %v, want continueOnAutoMode false and the theme kept", settings)
+	}
+}
+
 func TestReadOnlyWorkerStartsAnswersTakesAFollowUpAndClosesItsHome(t *testing.T) {
 	f := newFixture(t)
 	d := f.descriptor("gpt-6.2-sol")

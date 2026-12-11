@@ -87,12 +87,14 @@ func (o *observed) request(f *fixture, d worker.Descriptor, task string, cancel 
 
 // logEntry is one line of the fake's log: a start or a received message.
 type logEntry struct {
-	Args   []string        `json:"args"`
-	Home   string          `json:"home"`
-	PID    int             `json:"pid"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params"`
-	Result json.RawMessage `json:"result"`
+	Args []string `json:"args"`
+	Home string   `json:"home"`
+	PID  int      `json:"pid"`
+	// Settings is the home's settings.json when the process started.
+	Settings string          `json:"settings"`
+	Method   string          `json:"method"`
+	Params   json.RawMessage `json:"params"`
+	Result   json.RawMessage `json:"result"`
 }
 
 func (f *fixture) entries() []logEntry {
