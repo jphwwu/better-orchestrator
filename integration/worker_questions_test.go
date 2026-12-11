@@ -20,7 +20,7 @@ func TestCodexQuestionContinuesTheWaitingRequest(t *testing.T) {
 	var received atomic.Int32
 	model := func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
-			Tools []struct{ Name string }
+			Tools []modelTool
 			Input []struct {
 				Type   string
 				CallID string `json:"call_id"`
@@ -46,14 +46,16 @@ func TestCodexQuestionContinuesTheWaitingRequest(t *testing.T) {
 			return
 		}
 
-		for _, tool := range payload.Tools {
-			if tool.Name == "request_user_input" {
-				writeResponse(w, "ask-question", map[string]any{
-					"type": "function_call", "id": "item-question", "call_id": "publish-question", "name": tool.Name,
-					"arguments": `{"questions":[{"id":"format","header":"Output","question":"Which output should I prepare?","options":[{"label":"Plain text","description":"Use plain text."},{"label":"Markdown","description":"Include formatting."}]}]}`,
-				})
-				return
+		if namespace, found := findModelTool(payload.Tools, "request_user_input"); found {
+			call := map[string]any{
+				"type": "function_call", "id": "item-question", "call_id": "publish-question", "name": "request_user_input",
+				"arguments": `{"questions":[{"id":"format","header":"Output","question":"Which output should I prepare?","options":[{"label":"Plain text","description":"Use plain text."},{"label":"Markdown","description":"Include formatting."}]}]}`,
 			}
+			if namespace != "" {
+				call["namespace"] = namespace
+			}
+			writeResponse(w, "ask-question", call)
+			return
 		}
 
 		conversationReply(w, "missing-tool", "The normal worker turn did not expose request_user_input.")
@@ -103,12 +105,40 @@ func TestPendingCodexQuestionExpires(t *testing.T) {
 				t.Fatalf("first wait did not return the pending question: %+v", question)
 			}
 
+			// The second wait confirms the question with the first wait's ack,
+			// as a coordinating agent does: a wait without it gets the still
+			// unconfirmed question back until the worker's end expires it.
 			stop.end(h, receipt)
-			result := cliJSON[core.CoordinatorRequest](h, "wait", receipt.RequestID)
+			result := cliJSON[core.CoordinatorRequest](h, "wait", receipt.RequestID, "--ack", question.AckID)
 			if result.AwaitingAnswer || result.Status != stop.want || len(result.Questions) != 1 ||
 				result.Questions[0].State != "expired" || result.Questions[0].ID != question.Questions[0].ID {
 				t.Fatalf("request after worker stops = %+v", result)
 			}
 		})
 	}
+}
+
+// modelTool is a tool Codex offers the model: a function, or a namespace that
+// groups functions.
+type modelTool struct {
+	Name  string
+	Tools []modelTool
+}
+
+// findModelTool finds a function the model may call and the namespace it lies
+// in. Codex 0.176 offers request_user_input as a top-level function; 0.177
+// puts it into the namespace message_user, and the model's call then names
+// that namespace.
+func findModelTool(tools []modelTool, name string) (namespace string, found bool) {
+	for _, tool := range tools {
+		if tool.Name == name && len(tool.Tools) == 0 {
+			return "", true
+		}
+		for _, inner := range tool.Tools {
+			if inner.Name == name {
+				return tool.Name, true
+			}
+		}
+	}
+	return "", false
 }
