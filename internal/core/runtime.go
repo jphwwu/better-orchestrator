@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -102,6 +103,24 @@ var errCopilotWriter = errors.New("Copilot CLI workers are read-only for now: wr
 // copilotHomes is the directory below the state directory that holds the
 // COPILOT_HOME of every Copilot CLI worker.
 const copilotHomes = "copilot-home"
+
+// copilotScratch is the directory below the state directory that holds
+// the throwaway sessions of Copilot's model list and model check. A start
+// of the service removes what a crash left there.
+const copilotScratch = "copilot-scratch"
+
+// copilotBackend is the Copilot CLI backend of the service.
+func (s *Service) copilotBackend() copilot.Backend {
+	return copilot.Backend{Scratch: filepath.Join(s.stateDir, copilotScratch)}
+}
+
+// removeCopilotScratch removes the throwaway Copilot sessions a crashed
+// service left behind.
+func (s *Service) removeCopilotScratch() {
+	if err := os.RemoveAll(filepath.Join(s.stateDir, copilotScratch)); err != nil {
+		log.Printf("remove leftover throwaway Copilot CLI sessions: %v", err)
+	}
+}
 
 // copilotHome is the COPILOT_HOME of a Copilot CLI worker, which the service
 // owns: it goes with the worker's stored sessions.

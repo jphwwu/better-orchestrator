@@ -161,6 +161,92 @@ func TestCopilotWorkerWithAnUnknownModelIsRefusedAtStartWithTheCatalog(t *testin
 	}
 }
 
+// The model list and the model check of a reviewer run Copilot in a
+// throwaway home and checkout below the state directory, which go after use;
+// what a crashed service left there goes with the next start.
+func TestCopilotThrowawaySessionsLiveBelowTheStateDirectoryAndGoAfterUse(t *testing.T) {
+	copilot.EnableForTest(t)
+	f := &copilotFixture{stateDir: t.TempDir(), log: filepath.Join(t.TempDir(), "fake.log")}
+	setFakeCopilot(t, f.log)
+	f.repo = initStartupTestRepository(t)
+	scratch := filepath.Join(f.stateDir, "copilot-scratch")
+	leftover := filepath.Join(scratch, "home-of-a-crashed-service")
+	if err := os.MkdirAll(leftover, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.service = f.open(t)
+	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the leftover of a crashed service is still there: %v", err)
+	}
+
+	report, err := f.service.ListModels(t.Context(), ModelCatalogInput{Runtime: RuntimeCopilot})
+	if err != nil || len(report.Runtimes) != 1 || len(report.Runtimes[0].Models) == 0 {
+		t.Fatalf("list_models = %+v, %v", report, err)
+	}
+	if _, err := f.service.PreviewWorkerStart(WorkerStartOptions{
+		Repository: f.repo, Role: writing, Runtime: RuntimeCodex, Reviewer: ReviewerOptions{Runtime: RuntimeCopilot, Model: "gpt-6.2-sol"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.Start(StartInput{
+		Repository: f.repo, Role: writing, Runtime: RuntimeCodex, Task: "Edit.",
+		Reviewer: ReviewerOptions{Runtime: RuntimeCopilot, Model: "gpt-9-imaginary"},
+	}); err == nil {
+		t.Fatal("a Copilot reviewer on an unknown model was accepted")
+	}
+
+	homes, directories := 0, 0
+	for _, line := range readLines(t, f.log) {
+		var entry struct {
+			Args   []string `json:"args"`
+			Home   string   `json:"home"`
+			Method string   `json:"method"`
+			Params struct {
+				Cwd string `json:"cwd"`
+			} `json:"params"`
+		}
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			continue
+		}
+		if len(entry.Args) != 0 && entry.Args[0] == "--acp" {
+			homes++
+			if !strings.HasPrefix(entry.Home, scratch+string(filepath.Separator)) {
+				t.Errorf("COPILOT_HOME %s is not below %s", entry.Home, scratch)
+			}
+		}
+		if entry.Method == "session/new" {
+			directories++
+			if !strings.HasPrefix(entry.Params.Cwd, f.stateDir) && !strings.HasPrefix(entry.Params.Cwd, mustEvalSymlinks(t, f.stateDir)) {
+				t.Errorf("the throwaway session's directory %s is not below the state directory %s", entry.Params.Cwd, f.stateDir)
+			}
+		}
+	}
+	if homes < 2 || directories < 2 {
+		t.Fatalf("%d Copilot starts and %d sessions, want the model list and the model check", homes, directories)
+	}
+	if left, err := os.ReadDir(scratch); err != nil || len(left) != 0 {
+		t.Fatalf("throwaway sessions left behind in %s: %v, %v", scratch, left, err)
+	}
+}
+
+func readLines(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func mustEvalSymlinks(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
 func TestCopilotReviewerWithAnUnknownModelIsRefusedAtStart(t *testing.T) {
 	f := newCopilotFixture(t)
 	_, err := f.service.Start(StartInput{

@@ -150,7 +150,7 @@ func (s *Service) modelSourceOf(runtime Runtime) (modelSource, bool) {
 		}
 		return modelSource{
 			Name:  "copilot --acp, the catalog of a session/new in an empty home (no prompt)",
-			Fetch: fetchCopilotModels,
+			Fetch: s.fetchCopilotModels,
 			Note:  "start a worker with --model ID, a bare model ID such as gpt-6.2-sol, or auto to let Copilot pick per request",
 		}, true
 	default:
@@ -158,8 +158,8 @@ func (s *Service) modelSourceOf(runtime Runtime) (modelSource, bool) {
 	}
 }
 
-func fetchCopilotModels(ctx context.Context) ([]CatalogModel, error) {
-	names, err := copilot.Models(ctx)
+func (s *Service) fetchCopilotModels(ctx context.Context) ([]CatalogModel, error) {
+	names, err := s.copilotBackend().Models(ctx)
 	if err != nil {
 		return nil, err
 	}

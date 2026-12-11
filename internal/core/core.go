@@ -35,7 +35,7 @@ func defaultBackends(s *Service) *worker.Registry {
 	backends.Register(worker.OpenCode, opencode.Backend{})
 	backends.Register(worker.ClaudeCode, claudecode.Backend{ObservePlanLimits: s.recordClaudePlanLimits})
 	if copilot.Enabled() {
-		backends.Register(worker.Runtime(RuntimeCopilot), copilot.Backend{})
+		backends.Register(worker.Runtime(RuntimeCopilot), s.copilotBackend())
 	}
 	return backends
 }
@@ -634,6 +634,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	}
 	s.restoreBundles()
 	s.removeStaleDiffSnapshots()
+	s.removeCopilotScratch()
 	s.retryLeftoverCleanup()
 	s.startRuntimeRecordPruning()
 
