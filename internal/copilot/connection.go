@@ -84,12 +84,12 @@ func start(ctx context.Context, binary, directory, home string) (*connection, er
 
 	input, err := process.StdinPipe()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("connect to the input of the Copilot CLI: %w", err)
 	}
 	output, err := process.StdoutPipe()
 	if err != nil {
 		_ = input.Close()
-		return nil, err
+		return nil, fmt.Errorf("connect to the output of the Copilot CLI: %w", err)
 	}
 	if err := process.Start(); err != nil {
 		_ = input.Close()

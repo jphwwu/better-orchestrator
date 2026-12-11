@@ -2,13 +2,11 @@ package copilot
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/processgroup"
@@ -30,22 +28,10 @@ var previousProcessLimit = 10 * time.Second
 // EOF when the service dies. Writing a line to the returned lease and
 // closing it lets the guard exit without a kill.
 func guardProcessGroup(group int) (*os.File, error) {
-	reader, lease, err := os.Pipe()
+	lease, _, err := processgroup.Guard(`IFS= read -r done || kill -KILL -- "-$1"`, "copilot-guard", strconv.Itoa(group))
 	if err != nil {
-		return nil, errors.New("could not create the Copilot CLI process guard")
+		return nil, fmt.Errorf("could not start the Copilot CLI process guard: %w", err)
 	}
-
-	guard := exec.Command("/bin/sh", "-c", `IFS= read -r done || kill -KILL -- "-$1"`, "copilot-guard", strconv.Itoa(group))
-	guard.Stdin = reader
-	guard.Env = []string{"PATH=/usr/bin:/bin"}
-	guard.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := guard.Start(); err != nil {
-		_ = reader.Close()
-		_ = lease.Close()
-		return nil, errors.New("could not start the Copilot CLI process guard")
-	}
-	_ = reader.Close()
-	go func() { _ = guard.Wait() }()
 	return lease, nil
 }
 
