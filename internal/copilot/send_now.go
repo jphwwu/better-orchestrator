@@ -2,6 +2,7 @@ package copilot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -24,6 +25,9 @@ type sentNow struct {
 	// confirmation.
 	decided bool
 	gaveUp  bool
+	// written is set right before its prompt is written; a cancel drops a
+	// message that is not written yet.
+	written bool
 }
 
 // sendNow hands text to the running request as a further session/prompt and
@@ -63,18 +67,27 @@ func (t *turn) sendNow(ctx context.Context, text string) error {
 	return fmt.Errorf("%w: %s", worker.ErrDeliveryUnconfirmed, why)
 }
 
+// beforeSentNowWrite runs between the registration of a message sent now
+// and the write of its prompt; tests set it to cancel in that window.
+var beforeSentNowWrite func()
+
 // writeSentNow registers the prompt of a message sent now as open, under the
 // lock that also decides when the request ends, so no prompt goes out after
 // its last answer, and then writes it outside the lock: a write into a full
-// input must not stop run from reading Copilot's output. A write that fails
-// ends the process (sendWithin), and with it the request; Copilot reads
-// whole lines only, so it took nothing.
+// input must not stop run from reading Copilot's output. Right before the
+// write, under the connection's send lock, it checks the cancel again
+// (written), so its prompt goes out before a session/cancel or not at all.
+// A write that fails ends the process (sendWithin), and with it the
+// request; Copilot reads whole lines only, so it took nothing.
+//
+// The turn's lock is taken inside the send lock, never the other way round.
 func (t *turn) writeSentNow(ctx context.Context, text string) (*sentNow, error) {
+	id := t.session.conn.newID()
 	t.mu.Lock()
 	switch {
 	case t.canceled:
 		t.mu.Unlock()
-		return nil, worker.NoRunningTurn("the request is being canceled")
+		return nil, errCanceling
 	case t.ended || len(t.open) == 0:
 		t.mu.Unlock()
 		return nil, worker.NoRunningTurn("Copilot CLI answered every prompt of the request")
@@ -82,20 +95,42 @@ func (t *turn) writeSentNow(ctx context.Context, text string) (*sentNow, error) 
 		t.mu.Unlock()
 		return nil, worker.NoRunningTurn("the Copilot CLI process ended")
 	}
-	id := t.session.conn.newID()
 	message := &sentNow{text: text, id: string(id), done: make(chan struct{})}
 	t.open[message.id] = true
 	t.sentNow = append(t.sentNow, message)
 	t.mu.Unlock()
 
-	if err := t.session.conn.requestAs(ctx, id, "session/prompt", t.promptParams(text)); err != nil {
+	if beforeSentNowWrite != nil {
+		beforeSentNowWrite()
+	}
+	err := t.session.conn.requestAs(ctx, id, "session/prompt", t.promptParams(text), func() error { return t.written(message) })
+	if err != nil {
 		t.mu.Lock()
 		delete(t.open, message.id)
 		t.sentNow = slices.DeleteFunc(t.sentNow, func(waiting *sentNow) bool { return waiting == message })
 		t.mu.Unlock()
+		if errors.Is(err, errCanceling) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("send the message to the Copilot CLI: %w", err)
 	}
 	return message, nil
+}
+
+// errCanceling refuses a message sent now once session/cancel went out.
+var errCanceling = worker.NoRunningTurn("the request is being canceled")
+
+// written marks message as written, unless session/cancel went out since
+// it was registered: cancel dropped it then, and it must not follow the
+// cancel.
+func (t *turn) written(message *sentNow) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.canceled {
+		return errCanceling
+	}
+	message.written = true
+	return nil
 }
 
 // userMessage takes a user.message: the first one with the request's own

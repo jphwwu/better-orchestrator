@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -347,7 +348,7 @@ func storedSessionMissing(failure *rpcError) bool {
 func startProcess(ctx context.Context, process *exec.Cmd, directory string) (*Session, error) {
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	process.Cancel = sync.OnceValue(func() error {
-		return killProcessGroup(process.Process.Pid)
+		return processgroup.Kill(process.Process.Pid)
 	})
 
 	input, err := process.StdinPipe()

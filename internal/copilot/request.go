@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,8 @@ type turn struct {
 	separate bool
 	// closing is the answer that ended the request.
 	closing promptAnswer
+	// turnEnded is set once a prompt of the request answered end_turn.
+	turnEnded bool
 
 	// mu guards the prompts of the request, which a message sent now adds
 	// from another goroutine.
@@ -81,13 +84,11 @@ func (s *Session) run(req worker.Request) (string, error) {
 	text := s.prompt(req.Task)
 	s.prefix = ""
 	req.PromptSent()
+	id := s.conn.newID()
 	t.mu.Lock()
-	id, err := s.conn.requestWithin(req.Cancel, "session/prompt", t.promptParams(text))
-	if err == nil {
-		t.firstText, t.open[string(id)] = text, true
-	}
+	t.firstText, t.open[string(id)] = text, true
 	t.mu.Unlock()
-	if err != nil {
+	if err := s.conn.requestAs(req.Cancel, id, "session/prompt", t.promptParams(text), nil); err != nil {
 		if req.Cancel.Err() != nil {
 			// The canceled prompt could not be written: Copilot stopped
 			// reading, and its process is ended.
@@ -99,7 +100,7 @@ func (s *Session) run(req worker.Request) (string, error) {
 	detach := req.Steering.Attach(t.sendNow)
 	defer detach()
 
-	err = t.await()
+	err := t.await()
 	reply := t.reply()
 	switch {
 	case req.Cancel.Err() != nil:
@@ -142,7 +143,9 @@ func (t *turn) await() error {
 		select {
 		case <-canceled:
 			canceled = nil
-			t.cancel()
+			if t.cancel() {
+				return nil
+			}
 			timer := time.NewTimer(cancelAnswerLimit)
 			defer timer.Stop()
 			limit = timer.C
@@ -163,18 +166,28 @@ func (t *turn) await() error {
 	}
 }
 
-// cancel sends session/cancel. No prompt goes out afterwards; the open ones
-// end once Copilot answered them. A write that fails ends the process,
-// whose closed output then ends the wait.
-func (t *turn) cancel() {
+// cancel sends session/cancel and reports whether no prompt is left open.
+// No prompt goes out afterwards: a message sent now whose prompt is not
+// written yet is dropped (writeSentNow), and the open ones end once Copilot
+// answered them. A write that fails ends the process, whose closed output
+// then ends the wait.
+func (t *turn) cancel() bool {
 	t.mu.Lock()
 	t.canceled, t.ended = true, true
+	t.sentNow = slices.DeleteFunc(t.sentNow, func(message *sentNow) bool {
+		if !message.written {
+			delete(t.open, message.id)
+		}
+		return !message.written
+	})
+	answered := len(t.open) == 0
 	t.mu.Unlock()
 
 	params, _ := json.Marshal(object{"sessionId": t.session.sessionID})
 	if err := t.session.conn.send(message{Method: "session/cancel", Params: params}); err != nil {
 		log.Printf("Copilot CLI session %s: could not send session/cancel: %v", t.session.sessionID, err)
 	}
+	return answered
 }
 
 // isCanceled reports whether session/cancel went out.
@@ -202,6 +215,12 @@ func (t *turn) answered() bool {
 // last answer reports it. Every other answer ends a turn of its own and
 // reports its usage, final only for the last one of a completed request.
 // That a prompt's usage covers its own turn only is assumed.
+//
+// A last answer cancelled that the service did not ask for, after another
+// prompt answered end_turn, was folded into that turn: the request
+// completed, and the end_turn answer counted the usage already. That
+// Copilot may answer the folded prompt after the turn's end_turn is
+// assumed; ticket 09 measures the order.
 func (t *turn) takeAnswer(event message) bool {
 	if event.Method != "" || len(event.ID) == 0 {
 		return false
@@ -229,6 +248,9 @@ func (t *turn) takeAnswer(event message) bool {
 	}
 	t.answeredPrompt(id, answer)
 
+	if answer.err == nil && answer.StopReason == "end_turn" {
+		t.turnEnded = true
+	}
 	if !last {
 		if answer.StopReason == "end_turn" {
 			t.separate = true
@@ -237,6 +259,13 @@ func (t *turn) takeAnswer(event message) bool {
 		return true
 	}
 	t.closing = answer
+	if answer.err == nil && answer.StopReason == "cancelled" && !canceled && t.turnEnded {
+		t.closing.StopReason = "end_turn"
+		if t.sessionError == "" {
+			t.reportFinal()
+		}
+		return true
+	}
 	completed := answer.err == nil && !canceled && answer.StopReason == "end_turn" && t.sessionError == ""
 	t.reportUsage(answer.Usage, completed)
 	return true

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -72,6 +73,7 @@ func (r Runtime) validateStart(input StartInput) error {
 
 		return nil
 	case RuntimeCopilot:
+		// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
 		if !copilot.Enabled() {
 			return unsupportedRuntime(r)
 		}
@@ -93,20 +95,32 @@ func unsupportedRuntime(r Runtime) error {
 	return fmt.Errorf("unsupported worker runtime %q", r)
 }
 
-// errCopilotWriter refuses a Copilot writer: it would run without the Git
-// broker and Copilot's sandbox, which tickets 03 and 04 of the Copilot
-// runtime build.
-var errCopilotWriter = errors.New("Copilot CLI workers are read-only for now: writing workers come with ticket 04 of the Copilot runtime " +
-	"(Git rules and sandbox); start a read-only worker or use another runtime")
+// copilotHomesDirectory is the directory below the state directory that
+// holds the COPILOT_HOME of every Copilot CLI worker.
+const copilotHomesDirectory = "copilot-home"
 
-// copilotHomes is the directory below the state directory that holds the
-// COPILOT_HOME of every Copilot CLI worker.
-const copilotHomes = "copilot-home"
+// copilotScratch is the directory below the state directory that holds
+// the throwaway sessions of Copilot's model list and model check. A start
+// of the service removes what a crash left there.
+const copilotScratch = "copilot-scratch"
+
+// copilotBackend is the Copilot CLI backend of the service.
+func (s *Service) copilotBackend() copilot.Backend {
+	return copilot.Backend{Scratch: filepath.Join(s.stateDir, copilotScratch)}
+}
+
+// removeCopilotScratch removes the throwaway Copilot sessions a crashed
+// service left behind.
+func (s *Service) removeCopilotScratch() {
+	if err := os.RemoveAll(filepath.Join(s.stateDir, copilotScratch)); err != nil {
+		log.Printf("remove leftover throwaway Copilot CLI sessions: %v", err)
+	}
+}
 
 // copilotHome is the COPILOT_HOME of a Copilot CLI worker, which the service
 // owns: it goes with the worker's stored sessions.
 func (s *Service) copilotHome(workerID string) string {
-	return filepath.Join(s.stateDir, copilotHomes, workerID)
+	return filepath.Join(s.stateDir, copilotHomesDirectory, workerID)
 }
 
 // backendFor resolves the backend for a runtime, treating an omitted value

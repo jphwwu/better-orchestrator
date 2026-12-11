@@ -1,4 +1,4 @@
-package opencode
+package processgroup
 
 import "golang.org/x/sys/unix"
 
@@ -6,8 +6,8 @@ import "golang.org/x/sys/unix"
 // be reaped.
 const zombieState = 5
 
-// groupHasLiveMember reports whether a process of the group has not exited.
-func groupHasLiveMember(pgid int) (bool, error) {
+// HasLiveMember reports whether a process of the group has not exited.
+func HasLiveMember(pgid int) (bool, error) {
 	members, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", pgid)
 	if err != nil {
 		return false, err

@@ -198,6 +198,29 @@ func TestPermissionRequestAfterTheCancelIsAnsweredCancelledAndRunsNothing(t *tes
 	}
 }
 
+func TestFormAfterTheCancelIsAnsweredCancel(t *testing.T) {
+	f := newFixture(t, copilottest.ElicitationAfterCancel)
+	session, d := f.openWorker(t)
+	var seen observed
+
+	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, nil)
+	run.cancel()
+	run.wait(t, 3*time.Second)
+	if run.err != nil || !run.session.Reusable() {
+		t.Fatalf("canceled request = %v, reusable %v", run.err, run.session.Reusable())
+	}
+
+	var answers []string
+	for _, entry := range f.entries() {
+		if entry.Method == "" && entry.Result != nil {
+			answers = append(answers, string(entry.Result))
+		}
+	}
+	if len(answers) != 1 || answers[0] != `{"action":"cancel"}` {
+		t.Fatalf("answers to the form = %q, want one cancel", answers)
+	}
+}
+
 func TestLateUpdateOfTheCanceledTurnBelongsToTheCanceledRequest(t *testing.T) {
 	f := newFixture(t, copilottest.SlowCancel)
 	session, d := f.openWorker(t)

@@ -51,6 +51,7 @@ type cachedVersion struct {
 // joins them only while its switch is open (copilot.Enabled).
 func runtimes() []Runtime {
 	listed := []Runtime{RuntimeCodex, RuntimeOpenCode, RuntimeClaudeCode}
+	// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
 	if copilot.Enabled() {
 		listed = append(listed, RuntimeCopilot)
 	}
@@ -70,6 +71,7 @@ func describerFor(runtime Runtime) (worker.Describer, bool) {
 	case RuntimeClaudeCode:
 		return claudecode.Backend{}, true
 	case RuntimeCopilot:
+		// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
 		if copilot.Enabled() {
 			return copilot.Backend{}, true
 		}
@@ -141,7 +143,7 @@ func (s *Service) RuntimeCapabilities(ctx context.Context, input RuntimeCapabili
 	selected := runtimes()
 	if input.Runtime != "" {
 		if !knownRuntime(input.Runtime) {
-			return RuntimeCapabilityReport{}, fmt.Errorf("unknown runtime %q: use codex, opencode or claude-code", input.Runtime)
+			return RuntimeCapabilityReport{}, unknownRuntime(input.Runtime)
 		}
 		selected = []Runtime{input.Runtime}
 	}
@@ -165,6 +167,18 @@ func (s *Service) RuntimeCapabilities(ctx context.Context, input RuntimeCapabili
 
 func knownRuntime(runtime Runtime) bool {
 	return slices.Contains(runtimes(), runtime)
+}
+
+// unknownRuntime refuses a runtime that runtimes does not list, naming the
+// ones it lists.
+func unknownRuntime(runtime Runtime) error {
+	listed := runtimes()
+	names := make([]string, len(listed))
+	for index, known := range listed {
+		names[index] = string(known)
+	}
+	choices := strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+	return fmt.Errorf("unknown runtime %q: use %s", runtime, choices)
 }
 
 func (s *Service) describeRuntime(ctx context.Context, runtime Runtime, roles []string) RuntimeCapabilities {

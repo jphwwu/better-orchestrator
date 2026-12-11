@@ -31,8 +31,9 @@ const (
 	// EnableVariable makes a test binary act as the fake (RunIfRequested).
 	EnableVariable = "BO_FAKE_COPILOT"
 	// LogVariable names a file the fake appends one JSON line to per
-	// message it receives, and one line with its arguments and home per
-	// start ({"args":[...],"home":"..."}).
+	// message it receives, and one line with its arguments, home and the
+	// home's settings.json per start
+	// ({"args":[...],"home":"...","settings":"..."}).
 	LogVariable = "BO_FAKE_COPILOT_LOG"
 	// ScenarioVariable holds comma-separated scenario flags (the
 	// constants below).
@@ -68,6 +69,10 @@ const (
 	// turn and the answer to session/cancel; the rest, timings included,
 	// is assumed.
 
+	// EndTurnFirst ends a turn that took messages sent now with the last
+	// prompt's end_turn first and the earlier prompts' cancelled after it
+	// (the order is assumed either way; ticket 09 measures it).
+	EndTurnFirst = "end-turn-first"
 	// TakeLate answers the running prompt with end_turn before it takes a
 	// message sent now, which then runs as a turn of its own (the race the
 	// review of December 11, 2026 describes).
@@ -85,6 +90,10 @@ const (
 	// PermissionAfterCancel asks for a permission after session/cancel and
 	// waits for its answer before it answers the canceled prompt.
 	PermissionAfterCancel = "permission-after-cancel"
+	// ElicitationAfterCancel sends an elicitation/create after
+	// session/cancel and waits for its answer before it answers the
+	// canceled prompt (the shape of the form is assumed).
+	ElicitationAfterCancel = "elicitation-after-cancel"
 	// IgnoreCancel never answers session/cancel.
 	IgnoreCancel = "ignore-cancel"
 	// ExitAfterCancel answers session/cancel and then exits.
@@ -125,7 +134,9 @@ const (
 	WaitTask = "Wait for the cancel."
 	// FinishMessage ends a message sent now that finishes WaitTask's turn:
 	// the earlier prompts answer cancelled, the last end_turn, all with the
-	// same usage (measured for one message sent now).
+	// same usage (measured for one message sent now). That the cancelled
+	// answers come first is assumed: the source does not record the order,
+	// and EndTurnFirst reverses it.
 	FinishMessage = "Finish."
 )
 
@@ -228,8 +239,12 @@ func appendLog(entry any) {
 	_, _ = file.Write(append(data, '\n'))
 }
 
+// logStart logs the arguments, the home and the settings.json the home
+// holds when the process starts.
 func logStart() {
-	appendLog(map[string]any{"args": os.Args[1:], "home": os.Getenv("COPILOT_HOME"), "pid": os.Getpid()})
+	home := os.Getenv("COPILOT_HOME")
+	settings, _ := os.ReadFile(filepath.Join(home, "settings.json"))
+	appendLog(map[string]any{"args": os.Args[1:], "home": home, "pid": os.Getpid(), "settings": string(settings)})
 }
 
 // notePID appends this process's PID to PIDsFile in its home.
@@ -636,16 +651,26 @@ func (s *server) takeMessage(request incoming, open *[]json.RawMessage) error {
 	return s.foldIn(ended)
 }
 
-// foldIn ends a turn that took messages sent now as measured: every prompt
-// but the last answers cancelled, the last end_turn, all with the same
-// usage.
+// foldIn ends a turn that took messages sent now: every prompt but the
+// last answers cancelled, the last end_turn, all with the same usage
+// (measured). The order of the answers is assumed: the cancelled ones come
+// first, or last with EndTurnFirst.
 func (s *server) foldIn(open []json.RawMessage) error {
-	for _, id := range open[:len(open)-1] {
+	earlier, last := open[:len(open)-1], open[len(open)-1]
+	if scenario(EndTurnFirst) {
+		if err := s.finish(last, "end_turn"); err != nil {
+			return err
+		}
+	}
+	for _, id := range earlier {
 		if err := s.answer(id, "cancelled"); err != nil {
 			return err
 		}
 	}
-	return s.finish(open[len(open)-1], "end_turn")
+	if scenario(EndTurnFirst) {
+		return nil
+	}
+	return s.finish(last, "end_turn")
 }
 
 // cancelTurn answers session/cancel: assistant.idle with aborted, then every
@@ -669,6 +694,11 @@ func (s *server) cancelTurn(open []json.RawMessage) error {
 	}
 	if scenario(PermissionAfterCancel) {
 		if err := s.askPermission("tool-after-cancel", "rm -rf build", "rm"); err != nil {
+			return err
+		}
+	}
+	if scenario(ElicitationAfterCancel) {
+		if err := s.askForm(); err != nil {
 			return err
 		}
 	}
@@ -699,25 +729,50 @@ func (s *server) askPermission(toolCallID, command, executable string) error {
 	}}); err != nil {
 		return err
 	}
+	answer, err := s.awaitAnswer()
+	if err != nil {
+		return err
+	}
+	var outcome struct {
+		Outcome struct {
+			OptionID string `json:"optionId"`
+		} `json:"outcome"`
+	}
+	_ = json.Unmarshal(answer.Result, &outcome)
+	if outcome.Outcome.OptionID == "allow_once" {
+		return fmt.Errorf("the fake was allowed to run %s", command)
+	}
+	return nil
+}
+
+// askForm sends elicitation/create, a form that asks for a branch (assumed
+// shape), and waits for the answer, setting aside what else arrives
+// meanwhile. The answer is in the log.
+func (s *server) askForm() error {
+	s.nextID++
+	if err := s.send(packet{"id": s.nextID, "method": "elicitation/create", "params": packet{
+		"sessionId": s.sessionID, "message": "Which branch should I use?",
+		"requestedSchema": packet{"type": "object", "properties": packet{"branch": packet{"type": "string"}}},
+	}}); err != nil {
+		return err
+	}
+	_, err := s.awaitAnswer()
+	return err
+}
+
+// awaitAnswer returns the next answer to a request of the fake, setting
+// aside the requests that arrive before it.
+func (s *server) awaitAnswer() (incoming, error) {
 	for {
 		answer, err := s.next()
 		if err != nil {
-			return err
+			return incoming{}, err
 		}
 		if answer.Method != "" {
 			s.pending = append(s.pending, answer)
 			continue
 		}
-		var outcome struct {
-			Outcome struct {
-				OptionID string `json:"optionId"`
-			} `json:"outcome"`
-		}
-		_ = json.Unmarshal(answer.Result, &outcome)
-		if outcome.Outcome.OptionID == "allow_once" {
-			return fmt.Errorf("the fake was allowed to run %s", command)
-		}
-		return nil
+		return answer, nil
 	}
 }
 

@@ -84,12 +84,12 @@ func start(ctx context.Context, binary, directory, home string) (*connection, er
 
 	input, err := process.StdinPipe()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("connect to the input of the Copilot CLI: %w", err)
 	}
 	output, err := process.StdoutPipe()
 	if err != nil {
 		_ = input.Close()
-		return nil, err
+		return nil, fmt.Errorf("connect to the output of the Copilot CLI: %w", err)
 	}
 	if err := process.Start(); err != nil {
 		_ = input.Close()
@@ -181,17 +181,24 @@ func (c *connection) kill() {
 // such as one into a full pipe, ends the process: a partial line would
 // corrupt the stream.
 func (c *connection) send(event message) error {
-	return c.sendWithin(context.Background(), event)
+	return c.sendWithin(context.Background(), event, nil)
 }
 
 // sendWithin is send that also gives up, and ends the process, when ctx
 // ends while the write is blocked: a canceled request does not wait for a
-// Copilot that stopped reading.
-func (c *connection) sendWithin(ctx context.Context, event message) error {
+// Copilot that stopped reading. guard, when not nil, runs under the send
+// lock right before the write, so no other message can go out between the
+// two; its error refuses the message without writing anything.
+func (c *connection) sendWithin(ctx context.Context, event message, guard func() error) error {
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
 	if c.killed.Load() {
 		return errDisconnected
+	}
+	if guard != nil {
+		if err := guard(); err != nil {
+			return err
+		}
 	}
 
 	event.JSONRPC = "2.0"
@@ -230,7 +237,7 @@ func (c *connection) request(method string, params any) (json.RawMessage, error)
 // requestWithin sends a call within ctx (sendWithin) and returns its ID.
 func (c *connection) requestWithin(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	id := c.newID()
-	return id, c.requestAs(ctx, id, method, params)
+	return id, c.requestAs(ctx, id, method, params, nil)
 }
 
 // newID is the ID of the next call.
@@ -241,13 +248,14 @@ func (c *connection) newID() json.RawMessage {
 	return json.RawMessage(strconv.Itoa(c.nextID))
 }
 
-// requestAs sends a call with an ID from newID, within ctx (sendWithin).
-func (c *connection) requestAs(ctx context.Context, id json.RawMessage, method string, params any) error {
+// requestAs sends a call with an ID from newID, within ctx and after guard
+// (sendWithin).
+func (c *connection) requestAs(ctx context.Context, id json.RawMessage, method string, params any, guard func() error) error {
 	data, err := json.Marshal(params)
 	if err != nil {
 		return err
 	}
-	return c.sendWithin(ctx, message{ID: id, Method: method, Params: data})
+	return c.sendWithin(ctx, message{ID: id, Method: method, Params: data}, guard)
 }
 
 // answer replies to a request Copilot sent.

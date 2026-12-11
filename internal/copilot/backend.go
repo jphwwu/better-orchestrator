@@ -13,11 +13,22 @@ import (
 
 // Backend implements the Copilot CLI runtime behind the worker boundary. It
 // is registered only while the switch is open (Enabled).
-type Backend struct{}
+type Backend struct {
+	// Scratch holds the home and checkout of the throwaway sessions of the
+	// model list and the model check, each removed after use. The service
+	// puts it below its state directory and empties it when it starts, so
+	// nothing a crash left stays.
+	Scratch string
+}
 
 // noWriters is why a Copilot CLI writer offers nothing that needs a running
 // turn: writers come with ticket 04.
-const noWriters = "Copilot CLI writing workers come with ticket 04 of the Copilot runtime"
+const noWriters = "Copilot CLI writing workers come with ticket 04 of the Copilot runtime (Git rules and sandbox)"
+
+// ErrWriters refuses a Copilot CLI writer: it would run without the Git
+// broker and Copilot's sandbox, which tickets 03 and 04 of the Copilot
+// runtime build. The start checks of the service refuse with it too.
+var ErrWriters = errors.New(noWriters + "; start a read-only worker or use another runtime")
 
 // ValidateModelName accepts a Copilot model ID such as gpt-6.2-sol or auto:
 // a bare ID, no provider prefix. Whether the catalog has it is checked when
@@ -84,7 +95,7 @@ func (Backend) PreparesAtStart() bool { return true }
 // Open starts the worker's Copilot process and session.
 func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
 	if d.Role == worker.Writing {
-		return nil, worker.OpenInfo{}, errors.New(noWriters)
+		return nil, worker.OpenInfo{}, ErrWriters
 	}
 	path, err := binary()
 	if err != nil {
@@ -183,8 +194,8 @@ func (Backend) DeleteStoredSessions(_ context.Context, d worker.Descriptor, _ st
 // ValidateModel checks settings against the live catalog of a throwaway
 // session in a fresh home, without a prompt: initialize, session/new and the
 // config options cost nothing.
-func (Backend) ValidateModel(ctx context.Context, checkout string, _ []string, settings worker.ModelSettings) error {
-	session, err := throwawaySession(ctx, checkout, settings)
+func (b Backend) ValidateModel(ctx context.Context, checkout string, _ []string, settings worker.ModelSettings) error {
+	session, err := b.throwawaySession(ctx, checkout, settings)
 	if err != nil {
 		return err
 	}
@@ -193,19 +204,34 @@ func (Backend) ValidateModel(ctx context.Context, checkout string, _ []string, s
 }
 
 // Models lists the live catalog of a throwaway session.
-func Models(ctx context.Context) ([]string, error) {
-	directory, err := os.MkdirTemp("", "better-orchestrator-copilot-models-")
+func (b Backend) Models(ctx context.Context) ([]string, error) {
+	directory, err := b.scratchDirectory("checkout-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(directory)
 
-	session, err := throwawaySession(ctx, directory, worker.ModelSettings{})
+	session, err := b.throwawaySession(ctx, directory, worker.ModelSettings{})
 	if err != nil {
 		return nil, err
 	}
 	defer session.close()
 	return session.session.catalog, nil
+}
+
+// scratchDirectory creates a directory below Scratch.
+func (b Backend) scratchDirectory(prefix string) (string, error) {
+	if b.Scratch == "" {
+		return "", errors.New("the Copilot CLI backend has no directory for throwaway sessions")
+	}
+	if err := os.MkdirAll(b.Scratch, 0o700); err != nil {
+		return "", fmt.Errorf("create the directory for throwaway Copilot CLI sessions: %w", err)
+	}
+	directory, err := os.MkdirTemp(b.Scratch, prefix)
+	if err != nil {
+		return "", fmt.Errorf("create a throwaway Copilot CLI directory: %w", err)
+	}
+	return directory, nil
 }
 
 // throwaway is a session in a temporary home that close removes.
@@ -219,12 +245,12 @@ func (t throwaway) close() {
 	_ = os.RemoveAll(t.home)
 }
 
-func throwawaySession(ctx context.Context, checkout string, settings worker.ModelSettings) (throwaway, error) {
+func (b Backend) throwawaySession(ctx context.Context, checkout string, settings worker.ModelSettings) (throwaway, error) {
 	path, err := binary()
 	if err != nil {
 		return throwaway{}, err
 	}
-	home, err := os.MkdirTemp("", "better-orchestrator-copilot-home-")
+	home, err := b.scratchDirectory("home-")
 	if err != nil {
 		return throwaway{}, err
 	}

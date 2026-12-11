@@ -15,10 +15,13 @@ import (
 //     files and which refuses outside a test binary;
 //   - testGate, an unexported string that only the integration suite's
 //     TestMain sets, when it builds its own copy of the CLI with
-//     -ldflags "-X <this package>.testGate=open".
+//     -ldflags "-X <this package>.testGate=open". It is the one way to open
+//     the switch in a separately built CLI, and only a deliberate build with
+//     that linker flag does.
 //
-// Ticket 09 removes the switch once the runtime passed its acceptance on the
-// work Mac.
+// Ticket 09 removes the switch, both hooks and every check of Enabled (each
+// marked "removed by copilot-runtime 09") once the runtime passed its
+// acceptance on the work Mac.
 var (
 	openForTests atomic.Int32
 	testGate     string

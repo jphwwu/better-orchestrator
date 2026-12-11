@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -264,7 +265,7 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 		if err := RuntimeCopilot.validateStart(StartInput{}); err != nil {
 			return WorkerStartPreview{}, err
 		}
-		return WorkerStartPreview{}, errCopilotWriter
+		return WorkerStartPreview{}, copilot.ErrWriters
 	}
 	if options.Base != "" && role != writing {
 		return WorkerStartPreview{}, errors.New("base applies only to writing workers; a read-only worker reviews a change with diff_base")

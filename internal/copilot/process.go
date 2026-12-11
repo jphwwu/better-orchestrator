@@ -2,14 +2,14 @@ package copilot
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 )
 
 // processFile in a worker's home names the process group of its running
@@ -28,22 +28,10 @@ var previousProcessLimit = 10 * time.Second
 // EOF when the service dies. Writing a line to the returned lease and
 // closing it lets the guard exit without a kill.
 func guardProcessGroup(group int) (*os.File, error) {
-	reader, lease, err := os.Pipe()
+	lease, _, err := processgroup.Guard(`IFS= read -r done || kill -KILL -- "-$1"`, "copilot-guard", strconv.Itoa(group))
 	if err != nil {
-		return nil, errors.New("could not create the Copilot CLI process guard")
+		return nil, fmt.Errorf("could not start the Copilot CLI process guard: %w", err)
 	}
-
-	guard := exec.Command("/bin/sh", "-c", `IFS= read -r done || kill -KILL -- "-$1"`, "copilot-guard", strconv.Itoa(group))
-	guard.Stdin = reader
-	guard.Env = []string{"PATH=/usr/bin:/bin"}
-	guard.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := guard.Start(); err != nil {
-		_ = reader.Close()
-		_ = lease.Close()
-		return nil, errors.New("could not start the Copilot CLI process guard")
-	}
-	_ = reader.Close()
-	go func() { _ = guard.Wait() }()
 	return lease, nil
 }
 
@@ -79,7 +67,7 @@ func recordedProcess(path string) (int, bool) {
 // previousProcessGone waits until the process group recorded in home has
 // no process left, at most previousProcessLimit or until ctx ends, and
 // reports whether it is gone. A group that never ran or exited counts as
-// gone.
+// gone, also while its exited leader waits to be reaped.
 func previousProcessGone(ctx context.Context, home string) bool {
 	group, ok := recordedProcess(filepath.Join(home, processFile))
 	if !ok {
@@ -90,7 +78,7 @@ func previousProcessGone(ctx context.Context, home string) bool {
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if errors.Is(syscall.Kill(-group, 0), syscall.ESRCH) {
+		if processgroup.Gone(group) {
 			return true
 		}
 		select {
