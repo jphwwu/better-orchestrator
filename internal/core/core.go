@@ -573,6 +573,16 @@ type Service struct {
 	// signInCheck refuses a start whose runtime is not signed in; nil skips
 	// the check.
 	signInCheck SignInCheck
+
+	// versionReader reads a runtime's --version for runtime_capabilities;
+	// versions caches what it read. versionsMu guards both, apart from mu,
+	// because a read runs a program.
+	versionsMu    sync.Mutex
+	versionReader VersionReader
+	versions      map[Runtime]cachedVersion
+
+	// models holds what list_models fetches and caches (model_catalog.go).
+	models modelCatalogs
 }
 
 func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string) (*Service, error) {

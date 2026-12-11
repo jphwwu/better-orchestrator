@@ -84,6 +84,19 @@ func RunCommand(ctx context.Context, env []string, name string, args ...string) 
 	return string(output), err
 }
 
+// CouldNotCheckError is the refusal of a probe that could not run, as
+// opposed to one that ran and found the user signed out. Nothing is known
+// about the sign-in then; the start still refuses.
+type CouldNotCheckError struct{ err error }
+
+func (e *CouldNotCheckError) Error() string { return e.err.Error() }
+
+func (e *CouldNotCheckError) Unwrap() error { return e.err }
+
+// SignInUnknown marks the error for callers that tell it from a signed-out
+// answer without importing this package.
+func (e *CouldNotCheckError) SignInUnknown() bool { return true }
+
 // State is what a probe found.
 type State int
 
@@ -218,6 +231,29 @@ func (r Runtime) Binary(env Environment) (string, error) {
 	return env.LookPath(binary)
 }
 
+// Version runs the runtime's program with --version and returns what it
+// prints, which is all runtime_capabilities reads of an installation: no
+// session starts. binary overrides the program (Codex has its own setting);
+// empty means the one Binary finds. The program is not run in a sandbox,
+// like the sign-in probes.
+func (r Runtime) Version(ctx context.Context, env Environment, binary string) (string, error) {
+	path := binary
+	if path == "" {
+		var err error
+		if path, err = r.Binary(env); err != nil {
+			return "", fmt.Errorf("%s is not installed or not found (set %s if it lives elsewhere)", r.Name, r.EnvVar)
+		}
+	} else if resolved, err := env.LookPath(path); err == nil {
+		path = resolved
+	}
+
+	output, err := env.Run(ctx, nil, path, "--version")
+	if err != nil {
+		return "", fmt.Errorf("%s --version: %w", r.Name, err)
+	}
+	return strings.TrimSpace(output), nil
+}
+
 // SignedIn asks the program at path whether the user is signed in. For OpenCode
 // a non-empty provider asks about that provider; otherwise any provider counts.
 // The detail is a short phrase for a report.
@@ -250,7 +286,7 @@ func (r Runtime) Check(ctx context.Context, env Environment, provider string) er
 
 		return fmt.Errorf("%s is not signed in (%s); sign in with: %s", r.Name, detail, r.Login)
 	case Failed:
-		return fmt.Errorf("could not check the %s sign-in: %s; run doctor to see the state of the runtimes", r.Name, detail)
+		return &CouldNotCheckError{err: fmt.Errorf("could not check the %s sign-in: %s; run doctor to see the state of the runtimes", r.Name, detail)}
 	default:
 		return nil
 	}
@@ -313,7 +349,7 @@ func (c *Checker) Check(ctx context.Context, runtimeID, provider string) error {
 	case <-run.done:
 		return run.err
 	case <-ctx.Done():
-		return fmt.Errorf("could not check the %s sign-in: %w", runtime.Name, ctx.Err())
+		return &CouldNotCheckError{err: fmt.Errorf("could not check the %s sign-in: %w", runtime.Name, ctx.Err())}
 	}
 }
 

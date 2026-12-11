@@ -26,7 +26,15 @@ type Backend struct {
 // turn is interrupted over the App Server and the thread, with everything the
 // worker said and did, stays open for the next request. A stop the App Server
 // does not answer in time retires the session and the worker opens a new one.
-func (b *Backend) StopEndsSession(worker.Descriptor) string { return "" }
+func (b *Backend) StopEndsSession(d worker.Descriptor) string {
+	return b.Describe("", d.Role, worker.Host{}).CancelKeepsSession.Refusal()
+}
+
+// SendNowUnavailable says why a message cannot reach a running turn of the
+// described worker before the turn runs, which the description holds.
+func (b *Backend) SendNowUnavailable(_ worker.Session, d worker.Descriptor) string {
+	return b.Describe("", d.Role, worker.Host{}).SendNow.Refusal()
+}
 
 // PreparesAtStart reports that Codex opens its session with the first
 // request, where per-request model changes can shape the thread.

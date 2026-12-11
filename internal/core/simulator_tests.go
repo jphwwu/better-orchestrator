@@ -15,21 +15,31 @@ import (
 // before the request can change it; it needs no confirmation in the TUI
 // (docs/decisions.md, Q10).
 
-var errSimulatorTestsOutsideCodexWriters = errors.New("simulator_tests applies only to Codex writing workers: " +
-	"Claude Code and OpenCode reach the simulator through their own sandbox with an approval, and a read-only worker runs no tests")
-
-var errTestDatabaseOutsideWriters = errors.New("env_file and allow_localhost apply only to writing workers; " +
-	"a read-only worker runs no command of the service that could use them")
-
 // checkWriterOnlyOptions refuses, for a start and a profile alike, the
 // options only a writer can use (env file, localhost ports) and the one
-// only a Codex writer can use (simulator tests).
+// only a Codex writer can use (simulator tests). The refusals are the
+// reasons of the runtime's description, which runtime_capabilities shows.
 func checkWriterOnlyOptions(writer bool, runtime Runtime, envFile string, ports []int, simulatorTests bool) error {
-	if !writer && (envFile != "" || len(ports) > 0) {
-		return errTestDatabaseOutsideWriters
+	// An unknown runtime is refused where the start names its runtime.
+	describer, ok := describers[runtime.orDefault()]
+	if !ok {
+		return nil
 	}
-	if simulatorTests && (!writer || runtime.orDefault() != RuntimeCodex) {
-		return errSimulatorTestsOutsideCodexWriters
+
+	role := worker.ReadOnly
+	if writer {
+		role = worker.Writing
+	}
+	capabilities := describer.Describe("", role, worker.Host{})
+	if envFile != "" || len(ports) > 0 {
+		if reason := capabilities.TestDatabase.Refusal(); reason != "" {
+			return errors.New(reason)
+		}
+	}
+	if simulatorTests {
+		if reason := capabilities.SimulatorTests.Refusal(); reason != "" {
+			return errors.New(reason)
+		}
 	}
 	return nil
 }

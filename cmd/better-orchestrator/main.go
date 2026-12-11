@@ -103,6 +103,12 @@ func run(ctx context.Context, args []string) error {
 	case "models":
 		// models talks to OpenCode itself, so like ps it starts no service.
 		return runModels(ctx, args, os.Stdout, openCodeCatalog{})
+	case "capabilities":
+		client, err := sharedClient(ctx)
+		if err != nil {
+			return err
+		}
+		return runCapabilities(ctx, args, os.Stdout, client)
 	case "doctor":
 		// doctor only reads, so it must not reach the coordinator client below,
 		// which starts the shared service.

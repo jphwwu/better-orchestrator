@@ -242,6 +242,7 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 	if os.Getenv(signInCheckOffEnv) == "" {
 		service.SetSignInCheck(signin.NewChecker().Check)
 	}
+	service.SetVersionReader(runtimeVersionReader(codexBinary))
 	service.SetCopilotQuotaSource(func(ctx context.Context) (copilotquota.Quota, error) {
 		return copilotquota.Fetch(ctx, copilotquota.Binary())
 	})
@@ -328,6 +329,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	registerCleanup(mux, service, actor)
 	registerWorktreeChanges(mux, service, actor)
 	registerDiagnose(mux, service, actor)
+	registerCapabilities(mux, service, actor)
 	registerGitHubPR(mux, service, actor)
 	registerModelSettings(mux, service, actor)
 	registerRestart(mux, service, actor)

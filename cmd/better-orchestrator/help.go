@@ -33,7 +33,7 @@ var helpGroups = []struct {
 	commands []string
 }{
 	{"Supervise", []string{"tui", "demo", "sessions", "ps"}},
-	{"Start and follow up", []string{"start", "models", "profile", "submit", "wait", "answer"}},
+	{"Start and follow up", []string{"start", "models", "capabilities", "profile", "submit", "wait", "answer"}},
 	{"Inspect", []string{"list", "status", "reply", "changes", "diagnose", "github-pr"}},
 	{"Review and corrections", []string{"review", "dismiss", "github-feedback"}},
 	{"Lifecycle", []string{"rename", "claim", "close", "cancel", "restart"}},
@@ -141,6 +141,8 @@ func commandFlagSet(command string) *flag.FlagSet {
 		return flags
 	case "models":
 		return modelsFlags(new(modelsOptions))
+	case "capabilities":
+		return capabilitiesFlags(new(capabilitiesOptions))
 	case "profile":
 		return profileFlags("edit", new(core.WorkerProfileInput))
 	case "submit":

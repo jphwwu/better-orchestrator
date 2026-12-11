@@ -23,7 +23,9 @@ type Backend struct{}
 // not answer in time, a blocked input or a stalled request end the process;
 // an OpenCode that ends the session itself is noticed at the first cancel
 // (worker.StopObserver).
-func (b Backend) StopEndsSession(worker.Descriptor) string { return "" }
+func (b Backend) StopEndsSession(d worker.Descriptor) string {
+	return b.Describe("", d.Role, worker.Host{}).CancelKeepsSession.Refusal()
+}
 
 // PreparesAtStart reports that OpenCode opens its sandboxed session when the
 // worker starts, before the request loop runs.

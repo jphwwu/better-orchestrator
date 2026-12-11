@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
 )
 
@@ -18,6 +19,16 @@ type fakeCatalog struct {
 	checked  string
 	info     opencode.ModelInfo
 	err      error
+
+	// service is what the shared service lists; asked is the runtime it was
+	// asked about.
+	service core.RuntimeModels
+	asked   string
+}
+
+func (c *fakeCatalog) Listed(_ context.Context, runtime string) (core.RuntimeModels, error) {
+	c.asked = runtime
+	return c.service, c.err
 }
 
 func (c *fakeCatalog) List(_ context.Context, provider string) ([]string, error) {
@@ -113,12 +124,68 @@ func TestModelsRejectsUnusableArguments(t *testing.T) {
 		{"--provider", "openai"},
 		{"--runtime", "opencode", "extra"},
 		{"--runtime", "opencode", "--check", "a/b", "--provider", "a"},
-		{"--runtime", "codex"},
+		{"--runtime", "copilot"},
+		{"--runtime", "codex", "--check", "gpt-x"},
+		{"--runtime", "claude-code", "--provider", "anthropic"},
 		{"--nonsense"},
 	} {
 		catalog := &fakeCatalog{}
-		if out, err := runModelsCommand(t, catalog, args...); err == nil || out != "" || catalog.checked != "" || catalog.listed != nil {
+		if out, err := runModelsCommand(t, catalog, args...); err == nil || out != "" || catalog.checked != "" || catalog.listed != nil || catalog.asked != "" {
 			t.Errorf("%v: output %q, error %v", args, out, err)
 		}
+	}
+}
+
+// Codex and Claude Code answer from the shared service, the source of the MCP
+// tool list_models.
+func TestModelsListsCodexModelsFromTheServiceWithTheirSource(t *testing.T) {
+	catalog := &fakeCatalog{service: core.RuntimeModels{
+		Runtime: core.RuntimeCodex, Source: "codex app-server, method model/list", Catalog: true,
+		Models: []core.CatalogModel{{Model: "gpt-x", Default: true, DefaultEffort: "medium", Efforts: []string{"low", "medium"}}, {Model: "gpt-y"}},
+	}}
+
+	out, err := runModelsCommand(t, catalog, "--runtime", "codex")
+
+	want := "Source: codex app-server, method model/list\ngpt-x (default; default effort medium; efforts low, medium)\ngpt-y\n"
+	if err != nil || out != want || catalog.asked != "codex" || catalog.checked != "" || catalog.listed != nil {
+		t.Fatalf("output = %q, asked %q, error %v", out, catalog.asked, err)
+	}
+
+	asJSON, err := runModelsCommand(t, catalog, "--runtime", "codex", "--json")
+	if err != nil || !strings.Contains(asJSON, `"source":"codex app-server, method model/list"`) || !strings.Contains(asJSON, `"model":"gpt-x"`) {
+		t.Fatalf("JSON output = %q, error %v", asJSON, err)
+	}
+}
+
+func TestModelsSaysClaudeCodeHasNoCatalog(t *testing.T) {
+	catalog := &fakeCatalog{service: core.RuntimeModels{
+		Runtime: core.RuntimeClaudeCode, Source: "none: Claude Code has no model catalog", DefaultModel: "opus",
+		Note: "no catalog: accepts the aliases and model IDs Claude Code accepts; default from settings; efforts not supported by this backend",
+	}}
+
+	out, err := runModelsCommand(t, catalog, "--runtime", "claude-code")
+
+	for _, want := range []string{"Default model: opus", "no catalog: accepts the aliases and model IDs Claude Code accepts"} {
+		if err != nil || !strings.Contains(out, want) {
+			t.Fatalf("output = %q, error %v, want %q", out, err, want)
+		}
+	}
+}
+
+// A runtime that is not signed in, or does not answer, is a failed command
+// that carries the reason.
+func TestModelsReportsAUnavailableCatalogAsAnError(t *testing.T) {
+	for _, service := range []core.RuntimeModels{
+		{Runtime: core.RuntimeCodex, Source: "none: Codex is not signed in", Reason: "Codex is not signed in; sign in with: codex login"},
+		{Runtime: core.RuntimeCodex, Source: "codex app-server", Catalog: true, Reason: "Codex did not answer within 20s"},
+	} {
+		out, err := runModelsCommand(t, &fakeCatalog{service: service}, "--runtime", "codex")
+		if err == nil || !strings.Contains(err.Error(), service.Reason) || out != "" {
+			t.Errorf("%s: output %q, error %v", service.Reason, out, err)
+		}
+	}
+
+	if _, err := runModelsCommand(t, &fakeCatalog{err: errors.New("update the service")}, "--runtime", "codex"); err == nil || err.Error() != "update the service" {
+		t.Errorf("an error of the service = %v", err)
 	}
 }
