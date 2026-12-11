@@ -1,6 +1,7 @@
 # Triage labels
 
-Use these values on the ticket’s `Status:` line.
+Use these values as labels on the ticket's GitHub issue (archived Markdown tickets carry them on their `Status:`
+line). A resolved ticket is a closed issue; `resolved` only appears in the archive.
 
 | Label | Meaning |
 |---|---|
