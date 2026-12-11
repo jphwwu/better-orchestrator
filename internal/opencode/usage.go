@@ -50,6 +50,45 @@ type turnUsage struct {
 	hasContext  bool
 	contextUsed int64
 	contextSize int64
+
+	// cost is the latest cumulative cost of the session in USD, as OpenCode
+	// reports it with a usage_update.
+	cost    float64
+	hasCost bool
+}
+
+// openCodeCost is the cost field of a usage_update.
+type openCodeCost struct {
+	Amount   float64 `json:"amount"`
+	Currency string  `json:"currency"`
+}
+
+// recordCost keeps OpenCode's cumulative session cost. Only USD counts: a
+// figure in another unit is not converted.
+func (u *turnUsage) recordCost(cost *openCodeCost) {
+	if cost == nil || cost.Currency != "USD" || cost.Amount < 0 {
+		return
+	}
+
+	u.cost, u.hasCost = cost.Amount, true
+}
+
+// requestUsage is what the request reports about its usage: the prompts'
+// tokens and, when the session's earlier cost is known, OpenCode's cost for
+// this request. final says OpenCode answered every prompt of the request.
+func (s *Session) requestUsage(u *turnUsage, final bool) (worker.RequestUsage, bool) {
+	usage := worker.RequestUsage{Tokens: u.tokens, HasTokens: u.hasTotals, Final: u.hasTotals && final}
+	if u.hasCost {
+		// A resumed session starts with an unknown earlier cost: the first
+		// request only learns the base, the next ones count from it.
+		if s.costBaseKnown && u.cost >= s.costBase {
+			cost := u.cost - s.costBase
+			usage.RuntimeCostUSD = &cost
+		}
+		s.costBase, s.costBaseKnown = u.cost, true
+	}
+
+	return usage, usage.HasTokens || usage.RuntimeCostUSD != nil
 }
 
 func (u *turnUsage) recordContext(used, size int64) {

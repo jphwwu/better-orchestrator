@@ -127,6 +127,7 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 		return
 	}
 	if update.Type == "usage_update" {
+		turn.usage.recordCost(update.Cost)
 		turn.usage.recordContext(update.Used, update.Size)
 		return
 	}
@@ -297,8 +298,9 @@ type toolCall struct {
 	RawInput  json.RawMessage `json:"rawInput"`
 	RawOutput json.RawMessage `json:"rawOutput"`
 	// Used and Size belong to a usage_update.
-	Used int64 `json:"used"`
-	Size int64 `json:"size"`
+	Used int64         `json:"used"`
+	Size int64         `json:"size"`
+	Cost *openCodeCost `json:"cost"`
 }
 
 func toolStatus(status string) string {

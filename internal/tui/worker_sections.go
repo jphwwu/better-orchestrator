@@ -17,8 +17,10 @@ type workerSectionKey struct {
 }
 
 type workerSection struct {
-	key     workerSectionKey
-	label   string
+	key   workerSectionKey
+	label string
+	// detail follows the label in the heading: a run's cost sum.
+	detail  string
 	workers []sectionWorker
 	start   time.Time
 	working int
@@ -192,6 +194,8 @@ func (m model) workerSections() []workerSection {
 		case local.GroupByRun:
 			if section.key.value == "" {
 				section.label = "No run label"
+			} else {
+				section.detail = m.data.RunCostLine(section.key.value)
 			}
 		}
 

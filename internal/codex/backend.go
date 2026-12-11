@@ -135,6 +135,7 @@ func (b *Backend) Run(session worker.Session, req worker.Request) (worker.Sessio
 	native.ObserveEvent = req.ObserveEvent
 	native.ObserveThinking = req.ObserveThinking
 	native.Steering = req.Steering
+	native.ObserveRequestUsage = req.ObserveRequestUsage
 	native.SimulatorTests, native.HeavySlotGate = req.SimulatorTests, req.HeavySlotGate
 	req.PromptSent()
 	reply, err := native.Run(req.Cancel, req.Task, settings, req.Verify, req.ObserveTool, req.ObserveReply)

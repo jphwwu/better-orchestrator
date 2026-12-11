@@ -145,6 +145,13 @@ type Request struct {
 	Error      string          `json:"error,omitempty"`
 	ToolGroups []ToolGroup     `json:"tool_groups,omitempty"`
 
+	// Cost is what this request alone cost, as its runtime reported it
+	// (cost.go). A request of an older build has none; outputs show it as
+	// not reported. The sum with the reviews and correction rounds that
+	// belong to the request is CostTotal, which is never stored.
+	Cost      *CostRecord `json:"cost,omitempty"`
+	CostTotal *CostSum    `json:"cost_total,omitempty"`
+
 	// CanceledBy says who stopped the request; it is recorded when the
 	// service accepts the cancel.
 	CanceledBy *CancelSource `json:"canceled_by,omitempty"`
@@ -308,11 +315,16 @@ type Worker struct {
 	// InterruptUnavailable is set only on the copies returned by List,
 	// ListWorkers and Snapshot while the worker works: why its runtime does
 	// not take a message with delivery interrupt (a stop ends its session).
-	InterruptUnavailable string    `json:"interrupt_unavailable,omitempty"`
-	LatestRequestID      string    `json:"latest_request_id"`
-	RequestIDs           []string  `json:"request_ids,omitempty"`
-	Worktree             *Worktree `json:"worktree,omitempty"`
-	WorktreeRemoved      bool      `json:"worktree_removed,omitempty"`
+	InterruptUnavailable string `json:"interrupt_unavailable,omitempty"`
+	// LatestRequestCost is the cost record of the latest request, set only
+	// on the copies returned by List, ListWorkers and Snapshot. The worker's
+	// usage stays the session total; request_status adds the sum with a
+	// request's reviews and correction rounds.
+	LatestRequestCost *CostRecord `json:"latest_request_cost,omitempty"`
+	LatestRequestID   string      `json:"latest_request_id"`
+	RequestIDs        []string    `json:"request_ids,omitempty"`
+	Worktree          *Worktree   `json:"worktree,omitempty"`
+	WorktreeRemoved   bool        `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
 	DiffBase *DiffBase `json:"diff_base,omitempty"`
@@ -368,6 +380,10 @@ type Snapshot struct {
 	Requests         map[string]Request `json:"requests"`
 	PlanLimits       *PlanLimits        `json:"plan_limits,omitempty"`
 	ClaudePlanLimits *ClaudePlanLimits  `json:"claude_plan_limits,omitempty"`
+	// RunCosts sums the cost of each run label's requests, a request with
+	// its reviews and correction rounds counted once (cost_sum.go). A
+	// service of an older build sends none.
+	RunCosts map[string]CostSum `json:"run_costs,omitempty"`
 
 	Thinking map[string][]ThinkingBlock `json:"thinking,omitempty"`
 }
@@ -1241,6 +1257,7 @@ func (s *Service) Snapshot() Snapshot {
 		HistoryProblems: cloneHistoryProblems(s.historyProblems),
 		Workers:         s.workerSnapshotsLocked(), Requests: make(map[string]Request),
 		PlanLimits: s.planLimits, ClaudePlanLimits: s.claudePlanLimits,
+		RunCosts: s.runCostsLocked(),
 	}
 	for _, worker := range data.Workers {
 		for _, id := range worker.RequestIDs {
@@ -1255,6 +1272,7 @@ func (s *Service) Snapshot() Snapshot {
 			if r.Correction != nil {
 				r.Correction = s.correctionResultLocked(r)
 			}
+			r.Cost, r.CostTotal = costView(r.Cost), s.costTotalLocked(id)
 			data.Requests[id] = r
 		}
 	}
@@ -1281,6 +1299,9 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 			worker.InterruptUnavailable = s.stopEndsSession(run)
 		}
 		worker.HeavySlot = s.heavySlotStatusLocked(run)
+		if latest := s.requests[worker.LatestRequestID]; latest != nil {
+			worker.LatestRequestCost = costView(latest.request.Cost)
+		}
 		worker.InCorrectionLoop = !worker.Closed && s.inCorrectionLoopLocked(run)
 		if worker.Closed {
 			worker.Status = "closing"
@@ -1316,6 +1337,8 @@ func (r Request) snapshot() Request {
 	r.LoopEnd = r.LoopEnd.snapshot()
 	r.Check = r.Check.snapshot()
 	r.ReviewHistory = snapshotReviews(r.ReviewHistory)
+	r.Cost = r.Cost.clone()
+	r.CostTotal = r.CostTotal.clone()
 	return r
 }
 

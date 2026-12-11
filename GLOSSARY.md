@@ -298,9 +298,25 @@ A working request whose provider refused further model calls until a reset time 
 
 A **run label** in which nothing works any more: no running request, review, verifier or correction round, no correction hold and no queued follow-up. `wait --run LABEL --until-quiescent` returns once the run is quiescent, or at once on a worker question, a stall, a rate limit or a failure. A confirmed but unanswered question, a confirmed stall or a pending approval keeps the run busy; MCP `wait_for_run` does the same with until_quiescent.
 
-**API-price equivalent** _(agreed December 11, 2026, not built yet)_
+**API-price equivalent** _(built December 11, 2026)_
 
-The dollar amount Claude Code reports for a request (`total_cost_usd`), computed by Claude Code from the tokens at API list prices. It is shown with that label next to how the worker is billed (subscription or API key), never as a measured bill: on a subscription nothing is billed per request. _Avoid_: cost, measured cost.
+The dollar amount Claude Code reports for a request (`total_cost_usd`, as `api_price_equivalent_usd`), computed by Claude Code from the tokens at API list prices. It is shown with that label next to how the worker is billed (subscription or API key), never as a measured bill: on a subscription nothing is billed per request. Claude Code's total is cumulative for the session, so a request shows the difference to the end of the request before. OpenCode's own dollar figure is shown as the runtime's figure (`runtime_cost_usd`), not measured. _Avoid_: cost, measured cost.
+
+**Cost record** _(built December 11, 2026)_
+
+What one request used, as its runtime reported it: tokens (input including the cached part, cached input, output), where the runtime gives one a dollar figure labeled as an **API-price equivalent** or as the runtime's own, and a state. It is stored with the request, shown in `cost` of `status`, `wait` and `list_workers` (`latest_request_cost`), and survives a restart. A request's **cost total** adds its reviews, verifiers and correction rounds; a **run** sum adds the root requests of a run label, each review and correction round once, listing each unit (runtime and kind) separately and marked incomplete when a part was partial or not reported. A worker's `usage` stays the session total over all its requests. No share of a plan limit (**Account quota**) is assigned to a request. _Avoid_: usage (the worker's total), bill.
+
+**Measured** _(built December 11, 2026)_
+
+The state of a **cost record** whose runtime closed the request with its final totals: the tokens are the provider's own counts. A dollar figure is never measured, only labeled.
+
+**Partial** _(built December 11, 2026)_
+
+The state of a **cost record** that holds counts but not the runtime's final totals, because the request was canceled, failed or interrupted, or still runs. The counts are a lower bound; a later count for the request's turn (Codex sends them late, with the turn ID) is added and a final one makes it measured.
+
+**Not reported** _(built December 11, 2026)_
+
+The state of a **cost record** when the runtime reported nothing for the request, and of a request stored by an older build or served by an older service. Never shown as 0.
 
 **Account quota** _(built December 11, 2026)_
 

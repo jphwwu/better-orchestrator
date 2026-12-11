@@ -479,6 +479,38 @@ func TestPSFiltersByConversationAndRun(t *testing.T) {
 	}
 }
 
+func TestPSPrintsTheRunSumUnderTheTableForEachRunLabel(t *testing.T) {
+	root := psStateDirectory(t)
+	startPSSession(t, root, local.SharedSessionID, core.Snapshot{
+		Workers: []core.Worker{
+			{WorkerIdentity: core.WorkerIdentity{Name: "writer", RunLabel: "Release audit"}},
+			{WorkerIdentity: core.WorkerIdentity{Name: "second", RunLabel: "Release audit"}},
+			{WorkerIdentity: core.WorkerIdentity{Name: "older service", RunLabel: "Earlier run"}},
+			{WorkerIdentity: core.WorkerIdentity{Name: "no label"}},
+		},
+		RunCosts: map[string]core.CostSum{
+			"Release audit": {Summary: "codex 3,000 in, 300 out tokens (incomplete: 1 not reported of 3)", Requests: 2},
+		},
+	})
+
+	var output bytes.Buffer
+	if err := runPS(t.Context(), nil, &output, psClock); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		"run Release audit: codex 3,000 in, 300 out tokens (incomplete: 1 not reported of 3)",
+		"run Earlier run: not reported",
+	} {
+		if !strings.Contains(output.String(), want+"\n") {
+			t.Errorf("ps output lacks %q:\n%s", want, output.String())
+		}
+	}
+	if strings.Count(output.String(), "\nrun ") != 2 {
+		t.Errorf("want one line per run label, none for a worker without one:\n%s", output.String())
+	}
+}
+
 func TestPSSaysWhenTheFilterMatchesNothing(t *testing.T) {
 	root := psStateDirectory(t)
 	startPSSession(t, root, local.SharedSessionID, core.Snapshot{Workers: []core.Worker{

@@ -120,6 +120,7 @@ func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session
 	source.Steering = req.Steering
 	source.HeavySlotGate = req.HeavySlotGate
 	source.ObserveUsage = req.ObserveUsage
+	source.ObserveRequestUsage = req.ObserveRequestUsage
 	if req.WorkerID != "" {
 		source.logLabel = "worker " + req.WorkerID + ", request " + req.RequestID
 	}

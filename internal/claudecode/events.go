@@ -29,6 +29,13 @@ type streamEvent struct {
 	IsError        bool   `json:"is_error"`
 	APIErrorStatus int    `json:"api_error_status"`
 
+	// APIKeySource is set on system/init: where the session's API key came
+	// from, or "none". Usage and TotalCostUSD belong to a result event: the
+	// turn's tokens and Claude Code's running total at API list prices.
+	APIKeySource string       `json:"apiKeySource"`
+	Usage        *claudeUsage `json:"usage"`
+	TotalCostUSD *float64     `json:"total_cost_usd"`
+
 	// api_retry events announce Claude Code's own retry of a model request.
 	Attempt     int  `json:"attempt"`
 	MaxRetries  int  `json:"max_retries"`
@@ -58,6 +65,8 @@ type turnUpdates struct {
 	reply func(string)
 
 	thinking thinkingStream
+	// usage collects the request's token counts and cost figure.
+	usage requestUsage
 	// observeEvent is worker.Request.ObserveEvent, called for every stream event.
 	observeEvent      func()
 	observePlanLimits func(PlanLimits)
@@ -112,6 +121,10 @@ func (t *turnUpdates) observe(event streamEvent) {
 	}
 
 	switch event.Type {
+	case "system":
+		if event.Subtype == "init" {
+			t.usage.apiKeySource = event.APIKeySource
+		}
 	case "rate_limit_event":
 		if t.observePlanLimits != nil {
 			if limits := readPlanLimits(event.RateLimitInfo); len(limits) > 0 {
@@ -126,6 +139,7 @@ func (t *turnUpdates) observe(event streamEvent) {
 	case "user":
 		t.observeMessage(event.Message)
 	case "result":
+		t.usage.observeResult(event)
 		t.result.Seen = true
 		t.result.Text = event.ResultText
 		t.result.Failed = event.IsError || event.Subtype != "success"
@@ -196,10 +210,12 @@ func (t *turnUpdates) observeMessage(data json.RawMessage) {
 	var message struct {
 		ID      string
 		Content []contentBlock
+		Usage   *claudeUsage
 	}
 	if err := json.Unmarshal(data, &message); err != nil {
 		return
 	}
+	t.usage.observeMessage(message.ID, message.Usage)
 
 	// A completed message can reveal a thinking block whose later blocks
 	// already streamed. Place it before the next recorded item in the message.

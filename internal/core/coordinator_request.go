@@ -50,6 +50,15 @@ type CoordinatorRequest struct {
 	// (delivery now).
 	SentNow []SentNowMessage `json:"sent_now,omitempty"`
 
+	// Cost is what this request alone cost as its runtime reported it:
+	// tokens, and for Claude Code the dollar figure labeled API-price
+	// equivalent next to the billing. State is measured, partial or
+	// not_reported; a request whose runtime reported nothing never shows 0.
+	// CostTotal adds the request's reviews, verifiers and correction rounds,
+	// each unit apart, and says incomplete when a part reported nothing.
+	Cost      *CostRecord `json:"cost,omitempty"`
+	CostTotal *CostSum    `json:"cost_total,omitempty"`
+
 	StepSummary    StepSummary `json:"step_summary"`
 	ToolGroups     []ToolGroup `json:"tool_groups,omitempty"`
 	Approvals      []Approval  `json:"approvals,omitempty"`
@@ -146,6 +155,8 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		InterruptedBy:        r.InterruptedBy,
 		InterruptedRequestID: r.InterruptedRequestID,
 		SentNow:              slices.Clone(r.SentNow),
+		Cost:                 r.Cost,
+		CostTotal:            r.CostTotal,
 		StepSummary:          r.stepSummary(),
 		Approvals:            r.Approvals,
 		Questions:            slices.Clone(r.Questions),
