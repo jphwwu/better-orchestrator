@@ -118,6 +118,10 @@ A task or question addressed to a worker. When the coordinating agent submits on
 
 The handover of a finished request — completed, failed, a startup failure, canceled, or interrupted by a service restart — to the coordinating agent that owns its worker. Each finished request is delivered once: the next wait for any reply returns every request still undelivered, and a request the coordinating agent has already read through `wait` or `status` counts as delivered. A request that finishes while no one waits stays undelivered until the next wait, also across a service restart, and a request that finishes while its worker has no owner goes to the conversation that takes the worker over. Requests that finished before delivery existed count as delivered. Delivery is separate from the user's read state in the TUI. Pending worker questions can wake one wait per conversation, independent of delivery. The user decides approvals in the TUI.
 
+**Delivery bundle** _(agreed December 11, 2026, not built yet)_
+
+What one wait for any reply, or one wait for a run, returns: the finished requests, questions and stalls not yet confirmed, under one bundle ID. Only the receiver confirms a bundle, by passing its ID on its next call (`wait --any --ack ID`, MCP field `ack`); a later wait without the ID confirms nothing. An unconfirmed bundle is returned again with the same ID and content, marked `repeat`, so a coordinating agent that already handled it can skip it. Results that finish later go into a new bundle.
+
 **Delivery mode**
 
 How a message to a worker is sent: `queue` (the default) waits behind the worker's running request; `interrupt` stops the running request and starts the message at once, ahead of the queued ones. The stopped request ends canceled with the cancel action `interrupt`, makes no WIP commit and keeps the worker and its runtime session; it gets no check and no review. `now` (**Send now**) puts the message into the running turn, which goes on; it records no request and becomes a step of the running one. Not to be confused with **Delivery**, the handover of a finished request.
@@ -293,6 +297,14 @@ A working request whose provider refused further model calls until a reset time 
 **Quiescent run** _(agreed December 10, 2026, not built yet)_
 
 A **run label** in which nothing works any more: no running request, review, verifier or correction round, no correction hold and no queued follow-up. `wait --run LABEL --until-quiescent` returns once the run is quiescent, or at once on a worker question, a stall, a rate limit or a failure.
+
+**API-price equivalent** _(agreed December 11, 2026, not built yet)_
+
+The dollar amount Claude Code reports for a request (`total_cost_usd`), computed by Claude Code from the tokens at API list prices. It is shown with that label next to how the worker is billed (subscription or API key), never as a measured bill: on a subscription nothing is billed per request. _Avoid_: cost, measured cost.
+
+**Account quota** _(agreed December 11, 2026, not built yet)_
+
+A plan limit of an account a runtime uses (Codex, Claude, Copilot), as `account_quotas` lists it: the limit, how much is used, the reset time and when it was read. Every service writes what it reads to one file in the state root, so the shared service and every session service show the same values. Codex and Claude limits are read only while a worker of that runtime runs; otherwise the last values show with their age. _Avoid_: credits (Copilot's own unit), usage (the tokens of a request).
 
 **Heavy command** _(built December 10, 2026)_
 
