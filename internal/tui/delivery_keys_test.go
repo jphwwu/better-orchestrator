@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"bytes"
+	"io"
 	"strings"
 	"testing"
 
@@ -62,5 +64,48 @@ func TestComposerHintOfAWorkingWorkerNamesEveryWayToSend(t *testing.T) {
 	m.selectWorker(1)
 	if hint := m.composer(190); !strings.Contains(hint, "Enter to send") || strings.Contains(hint, "sends now") {
 		t.Fatalf("composer of an idle worker = %q", hint)
+	}
+}
+
+// The Inbox has the same message input as the main screen, and its hint names
+// the same keys, so they have to send from there too.
+func TestSendNowAndInterruptSendFromTheInbox(t *testing.T) {
+	for _, key := range []tea.KeyMsg{ctrlSendNowKey, ctrlInterruptKey, sendNowKey, interruptKey} {
+		m := testModel(160, 30)
+		m.inboxOpen = true
+		m = typeText(m, "also check the tests")
+		m, cmd := keyOf(m, key)
+		if cmd == nil || !m.drafts["w1"].pending {
+			t.Errorf("%s did not send the draft from the Inbox", key)
+		}
+	}
+}
+
+type keyRecorder struct{ keys *[]string }
+
+func (r keyRecorder) Init() tea.Cmd { return nil }
+func (r keyRecorder) View() string  { return "" }
+
+func (r keyRecorder) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if key, ok := msg.(tea.KeyMsg); ok {
+		*r.keys = append(*r.keys, key.String())
+		return r, tea.Quit
+	}
+	return r, nil
+}
+
+// A terminal sends Ctrl+S as 0x13 and Ctrl+B as 0x02. The other tests start
+// from a KeyMsg, so this one covers the step from those bytes to the action.
+func TestControlBytesOfTheTerminalReachSendNowAndInterrupt(t *testing.T) {
+	for input, action := range map[byte]string{0x13: "send-now", 0x02: "interrupt-send"} {
+		var keys []string
+		program := tea.NewProgram(keyRecorder{keys: &keys},
+			tea.WithInput(bytes.NewReader([]byte{input})), tea.WithOutput(io.Discard), tea.WithoutSignalHandler())
+		if _, err := program.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if len(keys) != 1 || mainKeyActions[keys[0]] != action {
+			t.Fatalf("byte %#02x read as %q, want the key of %s", input, keys, action)
+		}
 	}
 }
