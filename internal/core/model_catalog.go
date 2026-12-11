@@ -215,7 +215,7 @@ func (s *Service) ListModels(ctx context.Context, input ModelCatalogInput) (Mode
 	selected := runtimes()
 	if input.Runtime != "" {
 		if !knownRuntime(input.Runtime) {
-			return ModelCatalogReport{}, fmt.Errorf("unknown runtime %q: use codex, opencode or claude-code", input.Runtime)
+			return ModelCatalogReport{}, unknownRuntime(input.Runtime)
 		}
 		selected = []Runtime{input.Runtime}
 	}

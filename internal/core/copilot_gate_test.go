@@ -62,6 +62,29 @@ func TestCopilotRuntimeIsRefusedEverywhereWhileTheSwitchIsClosed(t *testing.T) {
 	}
 }
 
+// An unknown runtime is refused with the runtimes this build offers, Copilot
+// among them only while its switch is open.
+func TestUnknownRuntimeIsRefusedWithTheRuntimesTheBuildOffers(t *testing.T) {
+	service := capabilityService(t, nil)
+	refusals := func() []error {
+		_, capabilitiesErr := service.RuntimeCapabilities(t.Context(), RuntimeCapabilitiesInput{Runtime: "gemini"})
+		_, modelsErr := service.ListModels(t.Context(), ModelCatalogInput{Runtime: "gemini"})
+		return []error{capabilitiesErr, modelsErr}
+	}
+
+	for _, err := range refusals() {
+		if err == nil || !strings.HasSuffix(err.Error(), "use codex, opencode or claude-code") {
+			t.Errorf("closed switch: unknown runtime = %v", err)
+		}
+	}
+	copilot.EnableForTest(t)
+	for _, err := range refusals() {
+		if err == nil || !strings.HasSuffix(err.Error(), "use codex, opencode, claude-code or copilot") {
+			t.Errorf("open switch: unknown runtime = %v", err)
+		}
+	}
+}
+
 // With the switch open, a read-only Copilot worker passes the start checks
 // and a writer is refused until ticket 04 brings the Git rules.
 func TestCopilotWriterIsRefusedNamingTicket04(t *testing.T) {
