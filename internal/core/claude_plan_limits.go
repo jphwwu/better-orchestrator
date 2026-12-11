@@ -32,10 +32,17 @@ func (s *Service) recordClaudePlanLimits(incoming claudecode.PlanLimits) {
 		return
 	}
 
+	stored := s.updateClaudePlanLimits(incoming)
+	s.persistPlanLimits(func(doc *planLimitsDocument) { doc.mergeClaude(stored) })
+}
+
+// updateClaudePlanLimits records the windows a worker reported and returns
+// them to share with the other services.
+func (s *Service) updateClaudePlanLimits(incoming claudecode.PlanLimits) map[string]storedWindow {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	now := time.Now()
+	now := s.currentTime()
 	windows := make(map[claudecode.RateLimitType]ClaudePlanLimitWindow)
 	if previous := s.claudePlanLimits; previous != nil {
 		maps.Copy(windows, previous.Windows)
@@ -56,4 +63,26 @@ func (s *Service) recordClaudePlanLimits(incoming claudecode.PlanLimits) {
 	}
 
 	s.claudePlanLimits = &ClaudePlanLimits{Windows: windows, ReceivedAt: now}
+
+	stored := make(map[string]storedWindow, len(incoming))
+	for kind := range incoming {
+		stored[string(kind)] = storedClaudeWindow(windows[kind])
+	}
+
+	return stored
+}
+
+func storedClaudeWindow(w ClaudePlanLimitWindow) storedWindow {
+	stored := storedWindow{Status: string(w.Status), ReadAt: w.ReceivedAt.UTC()}
+	if !w.UtilizationExpiresAt.IsZero() {
+		stored.UtilizationExpiresAt = w.UtilizationExpiresAt.UTC()
+	}
+	if w.Utilization != nil {
+		stored.UsedPercent = ptr(*w.Utilization * 100)
+	}
+	if w.ResetsAt > 0 {
+		stored.ResetsAt = time.Unix(w.ResetsAt, 0).UTC()
+	}
+
+	return stored
 }

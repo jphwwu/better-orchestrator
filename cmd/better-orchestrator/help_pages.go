@@ -243,8 +243,9 @@ Launch
 		review:        true,
 	},
 	"models": {
-		summary: "List OpenCode models or check one over ACP.",
-		usage:   []string{"models --runtime opencode [--provider NAME] [--json]", "models --runtime opencode --check PROVIDER/MODEL [--json]"},
+		summary: "List the models of a runtime or check one over ACP.",
+		usage: []string{"models --runtime opencode [--provider NAME] [--json]", "models --runtime opencode --check PROVIDER/MODEL [--json]",
+			"models --runtime codex|claude-code [--json]"},
 		description: `List the models OpenCode offers, one provider/model name per line, or check
 one model the way an OpenCode worker's start does. The list comes from
 opencode models, run in the read-only worker sandbox with the credentials a
@@ -256,10 +257,19 @@ and deletes the session. It sends no prompt, so it costs no provider request.
 A model OpenCode rejects is an error with exit status 1 that carries
 OpenCode's message. A model that passes can still be refused by its provider
 at the first prompt; the worker then fails with "the provider rejected model".
-The command talks to OpenCode directly and starts no service. Only the
-opencode runtime has a list here; Codex models are in the TUI model picker.`,
+The opencode forms talk to OpenCode directly and start no service.
+
+For --runtime codex or claude-code the shared service answers, from the same
+source as the MCP tool list_models, and starts if it is not running. Codex
+lists its models with their efforts and default effort from its App Server
+(model/list). Claude Code has no catalog: the output says it accepts the
+aliases and model IDs Claude Code accepts, gives the default model from its
+settings, and says that efforts are not supported by this backend. A runtime
+that is not signed in, or does not answer within 20 seconds, is an error with
+the reason. The service caches a list for 5 minutes. Against an older service
+the command says to update the service.`,
 		options: `Runtime
-  --runtime RUNTIME  Required. Only opencode is supported.
+  --runtime RUNTIME  Required: opencode, codex or claude-code.
 
 List
   --provider NAME    Keep only the models of this provider, such as
@@ -272,12 +282,71 @@ Check
 
 Output
   --json             Print one JSON object: models for a list, or model,
-                     efforts and default_effort for a check. By default,
-                     print plain text.`,
+                     efforts and default_effort for a check. For codex and
+                     claude-code, the service's answer for the runtime. By
+                     default, print plain text.`,
 		examples: []string{
 			"models --runtime opencode --provider github-copilot",
 			"models --runtime opencode --check github-copilot/gpt-5.6-luna",
-			"models --runtime opencode --json | jq -r '.models[]'",
+			"models --runtime codex",
+		},
+		guide: coordinatingHelp,
+	},
+	"capabilities": {
+		summary: "Show what each runtime offers each role.",
+		usage:   []string{"capabilities [--runtime RUNTIME] [--role ROLE]"},
+		description: `Print, as JSON, what each runtime (codex, opencode, claude-code) offers each
+role (read-only, writing) before you start a worker: Send now, Interrupt & send,
+a cancel that keeps the session, questions, approvals, simulator tests, a test
+database, network, MCP servers and skills. Each is supported, unsupported or
+unknown, with a reason where it is not a plain yes. unknown with "known after
+the first request" is a value only an open session knows. The output also
+carries the installed version of each runtime and whether it is signed in.
+
+The shared service answers, from the same description the start validators and
+the send_now_unavailable and interrupt_unavailable flags of list use, so they
+agree with it. The answer is the MCP tool runtime_capabilities. The version
+comes from the runtime's --version; no runtime session starts. The service
+starts if it is not running. Against an older service the command says to
+update the service.`,
+		options: `Filters
+  --runtime RUNTIME  Describe only codex, opencode or claude-code. By default
+                     all three.
+  --role ROLE        Describe only read-only or writing. By default both.`,
+		examples: []string{
+			"capabilities",
+			"capabilities --runtime opencode --role writing",
+			"capabilities | jq '.runtimes[] | {runtime, signed_in}'",
+		},
+		guide: coordinatingHelp,
+	},
+	"quotas": {
+		summary: "Show how much of each plan is left.",
+		usage:   []string{"quotas"},
+		description: `Print, as JSON, the plan limits of every account the runtimes use, before a
+long run: Codex and Claude plan windows with the used share, the reset time and
+the time each was read; the Copilot quota with used, entitled and remaining,
+labeled with the snapshot key it came from (premium_interactions or chat) and
+the unit the Copilot CLI names (unverified for paid plans: only the Free plan
+was recorded); and the optional local reporter file opencode-quota.json. A
+source with nothing to show is no-data and says why; old values are stale and
+show their read time.
+
+Codex limits are re-read every 5 minutes only while a Codex session is open;
+Claude limits arrive only from running Claude Code workers and are stale after
+3 hours. Without them the last values show with their age, and the command
+starts no codex or claude process. The services of one state root write what
+they read to plan-limits.json there, so every service shows the same values and
+they survive a restart. The Copilot CLI runs only when its last read is older
+than 5 minutes.
+
+The answer is the MCP tool account_quotas. Privacy: it names the plan type and
+usage of every account to whichever model coordinates; the Copilot login name
+is never shown. The service starts if it is not running. Against an older
+service the command says to update the service.`,
+		examples: []string{
+			"quotas",
+			"quotas | jq '.sources[] | {source, status, reason}'",
 		},
 		guide: coordinatingHelp,
 	},

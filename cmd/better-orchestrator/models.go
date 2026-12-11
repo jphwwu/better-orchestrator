@@ -8,15 +8,19 @@ import (
 	"io"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
 )
 
 // modelCatalog is where `models` gets its answers: OpenCode's own model list
-// and its ACP check of one model.
+// and its ACP check of one model, and the shared service's list for the
+// runtimes it lists (the MCP tool list_models).
 type modelCatalog interface {
 	List(ctx context.Context, provider string) ([]string, error)
 	Check(ctx context.Context, model string) (opencode.ModelInfo, error)
+	// Listed asks the shared service for one runtime's models.
+	Listed(ctx context.Context, runtime string) (core.RuntimeModels, error)
 }
 
 type openCodeCatalog struct{}
@@ -39,6 +43,24 @@ func (openCodeCatalog) Check(ctx context.Context, model string) (opencode.ModelI
 	return opencode.CheckModel(ctx, model, []string{state})
 }
 
+// Listed asks the shared service, which caches the list and names its source:
+// the same answer as the MCP tool list_models.
+func (openCodeCatalog) Listed(ctx context.Context, runtime string) (core.RuntimeModels, error) {
+	client, err := sharedClient(ctx)
+	if err != nil {
+		return core.RuntimeModels{}, err
+	}
+
+	report, err := client.ListModels(ctx, core.ModelCatalogInput{Runtime: core.Runtime(runtime)})
+	if err != nil {
+		return core.RuntimeModels{}, err
+	}
+	if len(report.Runtimes) != 1 {
+		return core.RuntimeModels{}, fmt.Errorf("the service listed %d runtimes for %s", len(report.Runtimes), runtime)
+	}
+	return report.Runtimes[0], nil
+}
+
 type modelsOptions struct {
 	runtime  string
 	provider string
@@ -49,7 +71,7 @@ type modelsOptions struct {
 func modelsFlags(options *modelsOptions) *flag.FlagSet {
 	flags := flag.NewFlagSet("models", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	flags.StringVar(&options.runtime, "runtime", "", "runtime whose models to show; only opencode lists models")
+	flags.StringVar(&options.runtime, "runtime", "", "runtime whose models to show: opencode, codex or claude-code")
 	flags.StringVar(&options.provider, "provider", "", "list only the models of this provider")
 	flags.StringVar(&options.check, "check", "", "check this provider/model over ACP and show its effort variants")
 	flags.BoolVar(&options.asJSON, "json", false, "print JSON")
@@ -58,7 +80,8 @@ func modelsFlags(options *modelsOptions) *flag.FlagSet {
 
 // runModels lists the models OpenCode offers or checks one of them. It talks
 // to OpenCode directly in the read-only sandbox, so it needs no service and
-// starts none.
+// starts none. The models of Codex and Claude Code come from the shared
+// service, the source of the MCP tool list_models.
 func runModels(ctx context.Context, args []string, out io.Writer, catalog modelCatalog) error {
 	var options modelsOptions
 	flags := modelsFlags(&options)
@@ -68,8 +91,15 @@ func runModels(ctx context.Context, args []string, out io.Writer, catalog modelC
 	if flags.NArg() != 0 || options.runtime == "" || options.check != "" && options.provider != "" {
 		return commandUsageError("models")
 	}
-	if options.runtime != "opencode" {
-		return fmt.Errorf("models lists models for --runtime opencode only, not %q", options.runtime)
+	switch options.runtime {
+	case "opencode":
+	case "codex", "claude-code":
+		if options.check != "" || options.provider != "" {
+			return fmt.Errorf("--check and --provider apply to --runtime opencode only, not %q", options.runtime)
+		}
+		return listServiceModels(ctx, out, catalog, options)
+	default:
+		return fmt.Errorf("models lists models for --runtime opencode, codex or claude-code, not %q", options.runtime)
 	}
 
 	if options.check != "" {
@@ -94,6 +124,55 @@ func runModels(ctx context.Context, args []string, out io.Writer, catalog modelC
 	}
 
 	return nil
+}
+
+// listServiceModels prints what the shared service lists for a runtime. A
+// runtime with a catalog that is not signed in, or that did not answer, is the
+// command's error with the reason, so scripts see a failed exit status.
+func listServiceModels(ctx context.Context, out io.Writer, catalog modelCatalog, options modelsOptions) error {
+	models, err := catalog.Listed(ctx, options.runtime)
+	if err != nil {
+		return err
+	}
+	// A reason with nothing to list is a failure; Claude Code's note about its
+	// own settings is not.
+	if models.Reason != "" && len(models.Models) == 0 && (models.Catalog || models.Note == "") {
+		return fmt.Errorf("%s: %s", models.Source, models.Reason)
+	}
+	if options.asJSON {
+		return json.NewEncoder(out).Encode(models)
+	}
+
+	lines := []string{"Source: " + models.Source}
+	if models.DefaultModel != "" {
+		lines = append(lines, "Default model: "+models.DefaultModel)
+	}
+	if models.Reason != "" {
+		lines = append(lines, "Note: "+models.Reason)
+	}
+	if models.Note != "" {
+		lines = append(lines, "Note: "+models.Note)
+	}
+	for _, model := range models.Models {
+		line := model.Model
+		var details []string
+		if model.Default {
+			details = append(details, "default")
+		}
+		if model.DefaultEffort != "" {
+			details = append(details, "default effort "+model.DefaultEffort)
+		}
+		if len(model.Efforts) != 0 {
+			details = append(details, "efforts "+strings.Join(model.Efforts, ", "))
+		}
+		if len(details) != 0 {
+			line += " (" + strings.Join(details, "; ") + ")"
+		}
+		lines = append(lines, line)
+	}
+
+	_, err = fmt.Fprintln(out, strings.Join(lines, "\n"))
+	return err
 }
 
 type modelList struct {

@@ -54,6 +54,9 @@ type Coordinator interface {
 	Status(context.Context, string, bool) (core.CoordinatorRequest, error)
 	InspectRequestChanges(context.Context, string, bool) (core.RequestChanges, error)
 	Diagnose(context.Context, string) (core.Diagnosis, error)
+	RuntimeCapabilities(context.Context, core.RuntimeCapabilitiesInput) (core.RuntimeCapabilityReport, error)
+	ListModels(context.Context, core.ModelCatalogInput) (core.ModelCatalogReport, error)
+	AccountQuotas(context.Context) (core.AccountQuotaReport, error)
 	StartIndependentReview(context.Context, core.ReviewRequestInput) (core.Receipt, error)
 	Wait(context.Context, string, bool) (core.CoordinatorRequest, error)
 	WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration, ack string) (core.CoordinatorRequest, error)
@@ -169,6 +172,21 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 		}) (*mcp.CallToolResult, core.Diagnosis, error) {
 			diagnosis, err := coordinator.Diagnose(ctx, input.RequestID)
 			return nil, diagnosis, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "runtime_capabilities", Description: "Say what each runtime (codex, opencode, claude-code) offers each role (read-only, writing) before you plan a start, so you learn it from this answer and not from a refusal. Per runtime and role it lists send_now (delivery now), interrupt_and_send, cancel_keeps_session, questions, approvals (needs ask_approvals), simulator_tests, test_database (env_file and allow_localhost), network, mcp_servers and skills; each is supported, unsupported or unknown, with a reason where it is not a plain yes. unknown with \"known after the first request\" is a value only an open session knows. It also gives the installed version (from --version; capabilities that depend on it, as Send now of OpenCode does, show the value for that version) and signed_in (signed-in, not-signed-in or unknown, with the reason). The start validators and the send_now_unavailable and interrupt_unavailable of list_workers read the same description, so they agree with this answer. It starts no runtime session. Pass runtime or role to narrow the answer. The service answers it: against an older service the call says to update the service."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input core.RuntimeCapabilitiesInput) (*mcp.CallToolResult, core.RuntimeCapabilityReport, error) {
+			report, err := coordinator.RuntimeCapabilities(ctx, input)
+			return nil, report, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "list_models", Description: "List the models a worker of each runtime can start with, and where each list comes from (source). Codex: its App Server's model/list, with the efforts and default effort of each model. OpenCode: opencode models in the read-only worker sandbox, provider/model names only. Claude Code has no catalog: catalog is false, the note says it accepts the aliases and model IDs Claude Code accepts, and default_model is the default from its settings; efforts are not supported by this backend. A runtime that is not signed in, or does not answer within 20 seconds, is listed with its reason and no models. Lists are cached for 5 minutes (cached true, as_of); a second call within that time starts no process. Pass runtime to list one. The service answers it: against an older service the call says to update the service."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input core.ModelCatalogInput) (*mcp.CallToolResult, core.ModelCatalogReport, error) {
+			report, err := coordinator.ListModels(ctx, input)
+			return nil, report, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "account_quotas", Description: "Show how much of each plan is left before a long run. Lists one source per account: codex and claude-code (plan windows with used_percent, resets_at and read_at), copilot (used, entitled, remaining and remaining_percent, with the snapshot_key premium_interactions or chat the numbers come from and the unit the Copilot CLI names; unverified for paid plans, because only the Free plan was recorded) and opencode-reporter (the optional local reporter file opencode-quota.json). Every value carries the time it was read (read_at, age_seconds). A source with nothing to show is no-data with the reason; values that are old or whose window has reset are stale with their read time. Codex limits are re-read every 5 minutes only while a Codex session is open, and Claude limits arrive only from running Claude Code workers (stale after 3 hours): otherwise the last values show with their age, and no codex or claude process starts. The services of one state root write what they read to plan-limits.json there, so a private session shows what the shared service read and the values survive a restart. The Copilot CLI runs only when its last read is older than 5 minutes. Privacy: the answer hands the plan type and usage of every account (Codex, Claude, Copilot) to whichever model coordinates, for example the Claude plan usage to a Codex coordinator; the Copilot login name is never shown. The service answers it: against an older service the call says to update the service."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, core.AccountQuotaReport, error) {
+			report, err := coordinator.AccountQuotas(ctx)
+			return nil, report, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "review_request", Description: "Start a new independent read-only review of an idle writer's current worktree for a finished request. Supply review settings or a profile with saved review settings. If the snapshot exceeds 8 MiB, record an incomplete review and return the writer's receipt."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input core.ReviewRequestInput) (*mcp.CallToolResult, core.Receipt, error) {
@@ -323,6 +341,18 @@ func (p InProcess) InspectRequestChanges(ctx context.Context, requestID string, 
 
 func (p InProcess) Diagnose(_ context.Context, requestID string) (core.Diagnosis, error) {
 	return p.Service.Diagnose(requestID)
+}
+
+func (p InProcess) RuntimeCapabilities(ctx context.Context, input core.RuntimeCapabilitiesInput) (core.RuntimeCapabilityReport, error) {
+	return p.Service.RuntimeCapabilities(ctx, input)
+}
+
+func (p InProcess) ListModels(ctx context.Context, input core.ModelCatalogInput) (core.ModelCatalogReport, error) {
+	return p.Service.ListModels(ctx, input)
+}
+
+func (p InProcess) AccountQuotas(ctx context.Context) (core.AccountQuotaReport, error) {
+	return p.Service.AccountQuotas(ctx)
 }
 
 func (p InProcess) StartIndependentReview(ctx context.Context, input core.ReviewRequestInput) (core.Receipt, error) {

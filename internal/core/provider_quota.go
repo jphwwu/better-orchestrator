@@ -2,14 +2,10 @@ package core
 
 import (
 	"encoding/json"
-	"io"
-	"os"
 	"slices"
-	"syscall"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
-	"golang.org/x/sys/unix"
 )
 
 type AccountQuota struct {
@@ -136,21 +132,9 @@ func (report quotaReport) lookup(provider string, access worker.Access) (*Accoun
 }
 
 func privateQuotaReport(path string) []byte {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil
-	}
-
-	file := os.NewFile(uintptr(fd), path)
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return nil
-	}
-
 	const maximumSize = 256 << 10
-	content, err := io.ReadAll(io.LimitReader(file, maximumSize+1))
-	if err != nil || len(content) > maximumSize {
+	content, err := readPrivateFile(path, maximumSize)
+	if err != nil {
 		return nil
 	}
 

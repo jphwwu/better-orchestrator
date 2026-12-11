@@ -12,15 +12,23 @@ type PlanLimits struct {
 }
 
 func (s *Service) recordPlanLimits(incoming codex.PlanLimits, read bool) {
+	if stored := s.updatePlanLimits(incoming, read); stored != nil {
+		s.persistPlanLimits(func(doc *planLimitsDocument) { doc.mergeCodex(stored) })
+	}
+}
+
+// updatePlanLimits records what Codex reported and returns the snapshot to
+// share with the other services, or nil when nothing changed.
+func (s *Service) updatePlanLimits(incoming codex.PlanLimits, read bool) *storedCodex {
 	hasWindows := incoming.HasWindows()
 	if read && !hasWindows {
-		return
+		return nil
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	limits := PlanLimits{PlanLimits: incoming, ReceivedAt: time.Now()}
+	limits := PlanLimits{PlanLimits: incoming, ReceivedAt: s.currentTime()}
 	if previous := s.planLimits; hasWindows && previous != nil {
 		fallback := previous.PlanLimits
 
@@ -28,7 +36,7 @@ func (s *Service) recordPlanLimits(incoming codex.PlanLimits, read bool) {
 		// Keep the live snapshot's window presence, percentages and timestamp.
 		if read {
 			if !previous.HasWindows() {
-				return
+				return nil
 			}
 
 			limits = *previous
@@ -44,7 +52,28 @@ func (s *Service) recordPlanLimits(incoming codex.PlanLimits, read bool) {
 	}
 
 	s.planLimits = &limits
+
+	return storedCodexSnapshot(limits)
 }
+
+func storedCodexSnapshot(limits PlanLimits) *storedCodex {
+	window := func(w *codex.RateLimitWindow) *storedWindow {
+		if w == nil {
+			return nil
+		}
+
+		stored := &storedWindow{UsedPercent: ptr(float64(w.UsedPercent)), DurationMinutes: w.DurationMins}
+		if w.ResetsAt > 0 {
+			stored.ResetsAt = time.Unix(w.ResetsAt, 0).UTC()
+		}
+
+		return stored
+	}
+
+	return &storedCodex{ReadAt: limits.ReceivedAt.UTC(), PlanType: limits.PlanType, Primary: window(limits.Primary), Secondary: window(limits.Secondary)}
+}
+
+func ptr[T any](value T) *T { return &value }
 
 func fillRateLimitWindow(window, fallback *codex.RateLimitWindow) *codex.RateLimitWindow {
 	if window == nil || fallback == nil {

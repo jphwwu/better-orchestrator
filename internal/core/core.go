@@ -528,8 +528,13 @@ type Service struct {
 	planLimits       *PlanLimits
 	claudePlanLimits *ClaudePlanLimits
 	readPlanLimits   sync.Once
-	cleanupKey       string
-	autoClosed       []string
+	// planLimitsFile is the file of the state root that every service writes
+	// what it reads to (plan_limits_file.go); planLimitsRefresh is how often
+	// an open Codex session is asked again (plan_limits_refresh.go).
+	planLimitsFile    *planLimitsFile
+	planLimitsRefresh time.Duration
+	cleanupKey        string
+	autoClosed        []string
 
 	// historyProblems is what the restore could not restore; setAside holds
 	// the IDs of the workers it loaded closed for that, whose records
@@ -583,6 +588,16 @@ type Service struct {
 	// signInCheck refuses a start whose runtime is not signed in; nil skips
 	// the check.
 	signInCheck SignInCheck
+
+	// versionReader reads a runtime's --version for runtime_capabilities;
+	// versions caches what it read. versionsMu guards both, apart from mu,
+	// because a read runs a program.
+	versionsMu    sync.Mutex
+	versionReader VersionReader
+	versions      map[Runtime]cachedVersion
+
+	// models holds what list_models fetches and caches (model_catalog.go).
+	models modelCatalogs
 }
 
 func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string) (*Service, error) {
@@ -649,6 +664,13 @@ func newService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 		timer := time.AfterFunc(delay, run)
 		// A stopped service leaves the hold to recovery, which records interrupted.
 		context.AfterFunc(ctx, func() { timer.Stop() })
+	}
+	s.planLimitsRefresh = DefaultPlanLimitsRefresh
+	// The cache reads the clock of the service, so a test that sets one sees
+	// the same time everywhere.
+	s.copilotQuota.now = func() time.Time { return s.now() }
+	s.copilotQuota.saved = func(snapshot *storedCopilot) {
+		s.persistPlanLimits(func(doc *planLimitsDocument) { doc.mergeCopilot(snapshot) })
 	}
 	s.backends = newBackends(s)
 	return s

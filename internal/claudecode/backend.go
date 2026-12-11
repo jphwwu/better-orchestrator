@@ -16,7 +16,9 @@ type Backend struct {
 // resumes the same session. The one exception is a stop before the model
 // produced its first message, when no session exists yet: the next request
 // then opens a new one that gets excerpts of the conversation.
-func (b Backend) StopEndsSession(worker.Descriptor) string { return "" }
+func (b Backend) StopEndsSession(d worker.Descriptor) string {
+	return b.Describe("", d.Role, worker.Host{StateDirectories: d.StateDirectories}).CancelKeepsSession.Refusal()
+}
 
 // PreparesAtStart reports that Claude Code verifies its installation and
 // account when the worker starts, before the request loop runs.

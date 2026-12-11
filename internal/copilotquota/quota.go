@@ -33,7 +33,25 @@ type Quota struct {
 	RemainingPercent float64
 	// ResetsAt is when the allowance renews; zero when the CLI gave no date.
 	ResetsAt time.Time
+
+	// SnapshotKey is the quotaSnapshots entry the numbers come from:
+	// premium_interactions or chat.
+	SnapshotKey string
+	// Unit is what the CLI calls the counts: its fields are named
+	// entitlementRequests and usedRequests.
+	Unit string
+	// Entitled and Used are the counts as the CLI gave them, Remaining the
+	// difference, never below zero. With the token-based billing of the
+	// recorded Free plan the counts and RemainingPercent can disagree (0 of 200
+	// used, 99.9 % left): none of them is derived from another here.
+	Entitled, Used, Remaining float64
+	// TokenBasedBilling is the snapshot's own tokenBasedBilling; nil when it
+	// did not say.
+	TokenBasedBilling *bool
 }
+
+// Unit is the unit the CLI names for the counts of a snapshot.
+const Unit = "requests"
 
 // Fetch asks the Copilot CLI for the remaining AI credits. It returns ErrNone
 // when the CLI reports none for this user.
@@ -73,7 +91,8 @@ type snapshot struct {
 	ResetDate              *time.Time `json:"resetDate"`
 	// HasQuota is false for a quota the plan does not include; the CLI sends it
 	// next to the documented fields.
-	HasQuota *bool `json:"hasQuota"`
+	HasQuota          *bool `json:"hasQuota"`
+	TokenBasedBilling *bool `json:"tokenBasedBilling"`
 }
 
 // included reports whether the plan includes this quota.
@@ -99,20 +118,27 @@ func Parse(result []byte) (Quota, error) {
 		return Quota{}, fmt.Errorf("read quota: %w", err)
 	}
 
-	entry, found := answer.QuotaSnapshots["premium_interactions"]
+	key := "premium_interactions"
+	entry, found := answer.QuotaSnapshots[key]
 	if !found || !entry.included() {
-		entry, found = answer.QuotaSnapshots["chat"]
+		key = "chat"
+		entry, found = answer.QuotaSnapshots[key]
 		if !found || !entry.included() {
 			return Quota{}, ErrNone
 		}
 	}
 
 	if entry.IsUnlimitedEntitlement || entry.EntitlementRequests == -1 {
-		return Quota{Unlimited: true}, nil
+		return Quota{Unlimited: true, SnapshotKey: key, Unit: Unit, TokenBasedBilling: entry.TokenBasedBilling}, nil
 	}
 
 	// Usage past the allowance (overage) reports a negative share: 0 % left.
-	quota := Quota{RemainingPercent: min(max(entry.RemainingPercentage, 0), 100)}
+	quota := Quota{
+		RemainingPercent: min(max(entry.RemainingPercentage, 0), 100),
+		SnapshotKey:      key, Unit: Unit, TokenBasedBilling: entry.TokenBasedBilling,
+		Entitled: entry.EntitlementRequests, Used: entry.UsedRequests,
+		Remaining: max(entry.EntitlementRequests-entry.UsedRequests, 0),
+	}
 	if entry.ResetDate != nil {
 		quota.ResetsAt = *entry.ResetDate
 	}

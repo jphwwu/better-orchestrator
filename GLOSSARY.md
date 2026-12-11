@@ -302,9 +302,9 @@ A **run label** in which nothing works any more: no running request, review, ver
 
 The dollar amount Claude Code reports for a request (`total_cost_usd`), computed by Claude Code from the tokens at API list prices. It is shown with that label next to how the worker is billed (subscription or API key), never as a measured bill: on a subscription nothing is billed per request. _Avoid_: cost, measured cost.
 
-**Account quota** _(agreed December 11, 2026, not built yet)_
+**Account quota** _(built December 11, 2026)_
 
-A plan limit of an account a runtime uses (Codex, Claude, Copilot), as `account_quotas` lists it: the limit, how much is used, the reset time and when it was read. Every service writes what it reads to one file in the state root, so the shared service and every session service show the same values. Codex and Claude limits are read only while a worker of that runtime runs; otherwise the last values show with their age. _Avoid_: credits (Copilot's own unit), usage (the tokens of a request).
+A plan limit of an account a runtime uses (Codex, Claude, Copilot), as `account_quotas` lists it: the limit, how much is used, the reset time and when it was read. Every service writes what it reads to `plan-limits.json` in the state root, so the shared service and every session service show the same values. Codex limits are read only while a Codex session is open (every 5 minutes), Claude limits only from running Claude Code workers; otherwise the last values show with their age. Copilot shows used, entitled and remaining with the snapshot key and unit the Copilot CLI named, and never its login name. _Avoid_: credits (Copilot's own unit), usage (the tokens of a request).
 
 **Heavy command** _(built December 10, 2026)_
 

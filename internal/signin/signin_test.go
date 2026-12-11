@@ -84,14 +84,17 @@ func TestCheckRefusesWhenSignedOutWithTheDoctorsFix(t *testing.T) {
 	env := fake.environment()
 
 	for _, test := range []struct{ runtime, provider, wantDetail, wantFix string }{
-		{"codex", "", "not signed in", "codex login"},
-		{"claude-code", "", "not signed in", "claude auth login"},
+		{"codex", "", "not signed in", "codex login"}, {"claude-code", "", "not signed in", "claude auth login"},
 		{"opencode", "openai", "not connected", "opencode auth login"},
 	} {
 		runtime, _ := Lookup(test.runtime)
 		err := runtime.Check(t.Context(), env, test.provider)
 		if err == nil || !strings.Contains(err.Error(), test.wantDetail) || !strings.Contains(err.Error(), test.wantFix) {
 			t.Errorf("%s: got %v, want the detail %q and the fix %q", test.runtime, err, test.wantDetail, test.wantFix)
+		}
+		var unknown interface{ SignInUnknown() bool }
+		if errors.As(err, &unknown) {
+			t.Errorf("%s: a signed-out answer is reported as unknown", test.runtime)
 		}
 	}
 }
@@ -119,11 +122,41 @@ func TestCheckSaysWhenTheProbeCannotRunInsteadOfNotSignedIn(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "timed out") || strings.Contains(err.Error(), "not signed in") {
 		t.Errorf("timeout: got %v, want its own message", err)
 	}
+	// A probe that could not run knows nothing, which callers tell from a
+	// signed-out answer without importing this package.
+	var unknown interface{ SignInUnknown() bool }
+	if !errors.As(err, &unknown) || !unknown.SignInUnknown() {
+		t.Errorf("timeout: %T does not say that the sign-in is unknown", err)
+	}
 
 	claude, _ := Lookup("claude-code")
 	err = claude.Check(t.Context(), env, "")
 	if err == nil || !strings.Contains(err.Error(), "not installed") || strings.Contains(err.Error(), "not signed in") {
 		t.Errorf("missing binary: got %v, want its own message", err)
+	}
+}
+
+func TestVersionRunsTheProgramWithVersionAndNothingElse(t *testing.T) {
+	fake := signedInRuntimes()
+	fake.outputs["opencode --version"] = fakeAnswer{output: "2.5.1\n"}
+	fake.outputs["claude --version"] = fakeAnswer{err: errors.New("exit status 1")}
+	fake.installed["codex"] = false
+	env := fake.environment()
+
+	opencode, _ := Lookup("opencode")
+	if version, err := opencode.Version(t.Context(), env, ""); err != nil || version != "2.5.1" {
+		t.Errorf("opencode version = %q, %v", version, err)
+	}
+	claude, _ := Lookup("claude-code")
+	if _, err := claude.Version(t.Context(), env, ""); err == nil {
+		t.Error("a failing --version was taken for a version")
+	}
+	codex, _ := Lookup("codex")
+	if _, err := codex.Version(t.Context(), env, ""); err == nil || !strings.Contains(err.Error(), "not installed") {
+		t.Errorf("a missing program: %v", err)
+	}
+	if calls := fake.calls; calls != 2 {
+		t.Errorf("%d programs ran for three versions, want 2 (none for the missing one)", calls)
 	}
 }
 
