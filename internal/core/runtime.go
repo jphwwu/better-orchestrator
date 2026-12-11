@@ -94,15 +94,9 @@ func unsupportedRuntime(r Runtime) error {
 	return fmt.Errorf("unsupported worker runtime %q", r)
 }
 
-// errCopilotWriter refuses a Copilot writer: it would run without the Git
-// broker and Copilot's sandbox, which tickets 03 and 04 of the Copilot
-// runtime build.
-var errCopilotWriter = errors.New("Copilot CLI workers are read-only for now: writing workers come with ticket 04 of the Copilot runtime " +
-	"(Git rules and sandbox); start a read-only worker or use another runtime")
-
-// copilotHomes is the directory below the state directory that holds the
-// COPILOT_HOME of every Copilot CLI worker.
-const copilotHomes = "copilot-home"
+// copilotHomesDirectory is the directory below the state directory that
+// holds the COPILOT_HOME of every Copilot CLI worker.
+const copilotHomesDirectory = "copilot-home"
 
 // copilotScratch is the directory below the state directory that holds
 // the throwaway sessions of Copilot's model list and model check. A start
@@ -125,7 +119,7 @@ func (s *Service) removeCopilotScratch() {
 // copilotHome is the COPILOT_HOME of a Copilot CLI worker, which the service
 // owns: it goes with the worker's stored sessions.
 func (s *Service) copilotHome(workerID string) string {
-	return filepath.Join(s.stateDir, copilotHomes, workerID)
+	return filepath.Join(s.stateDir, copilotHomesDirectory, workerID)
 }
 
 // backendFor resolves the backend for a runtime, treating an omitted value

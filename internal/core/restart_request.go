@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // RestartInput names a running request and the model its new worker runs on.
@@ -127,11 +129,11 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 		err = s.validateReviewModel(s.context, launch.Reviewer)
 	}
 	if err == nil {
-		effort := ""
+		settings := worker.ModelSettings{Model: start.Model}
 		if start.Effort != nil {
-			effort = *start.Effort
+			settings.Effort = *start.Effort
 		}
-		err = s.checkCopilotCatalog(s.context, start.Runtime, start.Model, effort)
+		err = s.checkCopilotCatalog(s.context, start.Runtime, settings)
 	}
 	if err != nil {
 		return RestartResult{}, fmt.Errorf("%w: %w; the request keeps running", ErrRestartRefused, err)

@@ -154,7 +154,7 @@ func (s *Service) restartReopeningWithModel(ctx context.Context, runtime Runtime
 	if err := runtime.validateStart(input); err != nil {
 		return Receipt{}, err
 	}
-	if err := s.checkCopilotCatalog(ctx, runtime, settings.Model, settings.Effort); err != nil {
+	if err := s.checkCopilotCatalog(ctx, runtime, settings); err != nil {
 		return Receipt{}, err
 	}
 
@@ -188,8 +188,8 @@ func (s *Service) restartReopeningWithModel(ctx context.Context, runtime Runtime
 // catalog does not offer, before a restart cancels or retries anything. A
 // Copilot worker checks its model only when its session opens, which for a
 // restart is too late to keep the earlier state. Other runtimes pass.
-func (s *Service) checkCopilotCatalog(ctx context.Context, runtime Runtime, model, effort string) error {
-	if runtime != RuntimeCopilot || model == "" {
+func (s *Service) checkCopilotCatalog(ctx context.Context, runtime Runtime, settings worker.ModelSettings) error {
+	if runtime != RuntimeCopilot || settings.Model == "" {
 		return nil
 	}
 	backend, err := s.backendFor(runtime)
@@ -215,7 +215,7 @@ func (s *Service) checkCopilotCatalog(ctx context.Context, runtime Runtime, mode
 
 	ctx, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
 	defer cancel()
-	return validator.ValidateModel(ctx, checkout, s.stateDirectories(), worker.ModelSettings{Model: model, Effort: effort})
+	return validator.ValidateModel(ctx, checkout, s.stateDirectories(), settings)
 }
 
 // takeSessionReopen reports whether a model change asks the worker to open its
