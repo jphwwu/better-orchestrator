@@ -17,6 +17,20 @@
 // when it builds its own CLI. Do not add an environment variable or a flag
 // for it, and do not document the runtime for users before ticket 09.
 //
+// # Cancel, Send now and restart
+//
+// A read-only worker keeps its session across a cancel: the request sends
+// session/cancel and waits up to cancelAnswerLimit for Copilot to answer its
+// open prompts (request.go); everything until then belongs to the canceled
+// request, since Copilot's notifications carry no turn ID. Send now writes a
+// further session/prompt into the running request and counts it as taken by
+// the user.message with its text (send_now.go); the request ends only once
+// Copilot answered every prompt it wrote. After a service restart, or a
+// cancel Copilot did not answer, the next open restores the stored session
+// with session/load, once the worker's previous process is gone. A guard on
+// a pipe of the service ends the process group when the service dies
+// (process.go).
+//
 // # Home and records
 //
 // Every worker runs with its own COPILOT_HOME, Descriptor.RuntimeHome, which
