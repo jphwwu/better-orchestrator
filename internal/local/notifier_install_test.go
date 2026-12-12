@@ -353,8 +353,8 @@ func TestLauncherWithoutTheExecBitIsRepaired(t *testing.T) {
 // The recorded hash keeps a change to the app's source from shipping without a
 // new build version: services rebuild the installed app only for a higher one.
 func TestNotifierBuildVersionCoversItsSource(t *testing.T) {
-	const recordedVersion = 1
-	const recordedHash = "4302357dc43d8c82c6695c90e521c96e87230fc95b0c3410adf83fcaf6007dd0"
+	const recordedVersion = 2
+	const recordedHash = "0b822a7792e72142ba67404e20b3a2a723db97ea3f2cf21d57ec90d951a71fd8"
 
 	version, err := embeddedBuildVersion()
 	if err != nil {

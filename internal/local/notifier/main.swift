@@ -228,6 +228,12 @@ func describe(_ setting: UNNotificationSetting) -> String {
     }
 }
 
+// The notification service refuses an app that Launch Services does not know,
+// without asking the user. The system registers a new app only a moment after
+// it appears, and the service starts this executable right after the build, so
+// the app registers itself first. A failure shows as the refusal that follows.
+_ = LSRegisterURL(Bundle.main.bundleURL as CFURL, true)
+
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 
