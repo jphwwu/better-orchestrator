@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -196,10 +197,11 @@ func TestRecoveryOrdersWorkerRecordsIndependentlyOfFilenames(t *testing.T) {
 				write := func(id, owner, name, model, latest, status string, sequence, revision int) {
 					w := Worker{ID: owner, Role: readOnly, LatestRequestID: latest}
 					w.Name, w.Model = name, model
-					r := Request{Receipt: Receipt{WorkerID: owner, RequestID: id}, Sender: Coordinator, Sequence: sequence, Status: status}
+					r := Request{Receipt: Receipt{WorkerID: owner, RequestID: id}, Sender: Coordinator, Sequence: sequence, Status: status,
+						StartedAt: time.Date(2026, 12, 12, 12, sequence, 0, 0, time.UTC)}
 					record := map[string]any{"worker": w, "request": r}
 					if revision != 0 {
-						record["worker_revision"] = revision
+						record["worker_revision"], record["worker_requests"] = revision, 3
 					}
 					writeArchiveFixture(t, filepath.Join(dir, id+".json"), record)
 				}
@@ -241,5 +243,69 @@ func TestRecoveryOrdersWorkerRecordsIndependentlyOfFilenames(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// storedOwner reads the conversation of the only worker, which List omits.
+func storedOwner(service *Service) string {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	return service.workers[0].worker.OwnerID
+}
+
+// The build before worker_revision writes records without it, also next to
+// records that have it after a downgrade.
+func TestRecoveryReadsRecordsOfTheBuildBeforeWorkerRevisions(t *testing.T) {
+	started := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	type saved struct {
+		id, owner, model, latest string
+		revision, requests       int
+		started                  bool
+	}
+	for _, test := range []struct {
+		name                         string
+		records                      []saved
+		wantLatest, wantOwner, model string
+	}{
+		{"requests added after a downgrade", []saved{
+			{id: "request_a", owner: "first", model: initialModel, latest: "request_a", revision: 7, requests: 1, started: true},
+			{id: "request_b", owner: "second", model: queuedModel, latest: "request_b", started: true},
+		}, "request_b", "second", queuedModel},
+		{"interrupt adopted the worker while the last request was queued", []saved{
+			{id: "request_a", model: initialModel, latest: "request_a", started: true},
+			{id: "request_b", model: initialModel, latest: "request_b"},
+			{id: "request_c", owner: "second", model: initialModel, latest: "request_b", started: true},
+		}, "request_b", "second", initialModel},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for i, r := range test.records {
+				w := Worker{ID: "worker", Role: readOnly, LatestRequestID: r.latest}
+				w.Model = r.model
+				request := Request{Receipt: Receipt{WorkerID: "worker", RequestID: r.id}, Sender: Coordinator, Sequence: i + 1, Status: completed}
+				if r.started {
+					request.StartedAt = started.Add(time.Duration(i) * time.Minute)
+				} else {
+					request.Status = queued
+				}
+				record := map[string]any{"worker": w, "request": request}
+				if r.owner != "" {
+					record["worker_owner"] = r.owner
+				}
+				if r.revision != 0 {
+					record["worker_revision"], record["worker_requests"] = r.revision, r.requests
+				}
+				writeArchiveFixture(t, filepath.Join(dir, r.id+".json"), record)
+			}
+			// The second restart reads what the first one recorded.
+			for range 2 {
+				service := restartService(t, dir)
+				got := onlyWorker(t, service)
+				if owner := storedOwner(service); got.LatestRequestID != test.wantLatest || owner != test.wantOwner || got.Model != test.model {
+					t.Errorf("latest = %s, owner = %q, model = %s; want %s, %q, %s",
+						got.LatestRequestID, owner, got.Model, test.wantLatest, test.wantOwner, test.model)
+				}
+			}
+		})
 	}
 }

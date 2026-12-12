@@ -301,11 +301,14 @@ func (s *Service) restoreRequest(histories map[string]*workerHistory, record his
 
 	history := histories[worker.ID]
 	if history == nil {
-		history = &workerHistory{run: &workerRun{wake: make(chan struct{}, 1), resumeStoredSession: true}}
+		history = &workerHistory{run: &workerRun{wake: make(chan struct{}, 1), resumeStoredSession: true}, saves: make(map[string]workerSave)}
 		histories[worker.ID] = history
 		s.workers = append(s.workers, history.run)
 	}
-	history.add(worker, r.RequestID, r.Sequence, record.WorkerRevision)
+	history.add(r.RequestID, workerSave{
+		worker: worker, sequence: r.Sequence, started: !r.StartedAt.IsZero(),
+		revision: record.WorkerRevision, requests: record.WorkerRequests,
+	})
 
 	request := &requestRun{request: r, done: make(chan struct{})}
 	close(request.done)
@@ -314,52 +317,56 @@ func (s *Service) restoreRequest(histories map[string]*workerHistory, record his
 	return nil
 }
 
-// workerHistory keeps the newest save separately from the highest request
-// sequence. An interrupt can have that sequence and still run before the
-// worker's latest request.
-type workerHistory struct {
-	run             *workerRun
-	highestID       string
-	highestSequence int
-	newest          *Worker
-	revision        uint64
-	newestSequence  int
-	legacy          map[string]*Worker
+// workerSave is the worker as one of its request records holds it.
+type workerSave struct {
+	worker   Worker
+	sequence int
+	started  bool
+	revision uint64
+	requests int
 }
 
-func (h *workerHistory) add(worker Worker, id string, sequence int, revision uint64) {
+// workerHistory collects the saves of one worker by request ID until all its
+// records are read. An interrupt can have the highest sequence and still run
+// before the worker's latest request.
+type workerHistory struct {
+	run             *workerRun
+	saves           map[string]workerSave
+	newest, highest string
+}
+
+func (h *workerHistory) add(id string, save workerSave) {
 	h.run.worker.RequestIDs = append(h.run.worker.RequestIDs, id)
-	h.run.worker.keepClosureAndSessions(worker)
-	if sequence > h.highestSequence {
-		h.highestSequence, h.highestID = sequence, id
+	h.run.worker.keepClosureAndSessions(save.worker)
+	h.saves[id] = save
+	if h.newest == "" || save.revision > h.saves[h.newest].revision {
+		h.newest = id
 	}
-	if revision > h.revision || revision == h.revision && sequence > h.newestSequence {
-		h.newest, h.revision, h.newestSequence = &worker, revision, sequence
-	}
-	if h.revision == 0 {
-		if h.legacy == nil {
-			h.legacy = make(map[string]*Worker)
-		}
-		h.legacy[id] = &worker
-	} else {
-		h.legacy = nil
+	if h.highest == "" || save.sequence > h.saves[h.highest].sequence {
+		h.highest = id
 	}
 }
 
 func (h *workerHistory) restore() {
-	latest := h.newest.LatestRequestID
-	if !slices.Contains(h.run.worker.RequestIDs, latest) {
-		latest = h.highestID
+	save, highest := h.saves[h.newest], h.saves[h.highest]
+	if save.revision == 0 || save.requests < highest.sequence {
+		// A build without revisions wrote the newest requests. The highest
+		// sequence names the request that ends the queue. Once that one
+		// started, its record is newer than the interrupt's ahead of it.
+		save = highest
+		if last, ok := h.saves[highest.worker.LatestRequestID]; ok && last.started {
+			save = last
+		}
 	}
-	// Before revisions, the highest sequence tells us which request ended
-	// the queue. Its own record carried model changes and renames.
-	w := h.newest
-	if h.revision == 0 {
-		w = h.legacy[latest]
+
+	latest := save.worker.LatestRequestID
+	if _, ok := h.saves[latest]; !ok {
+		latest = h.highest
 	}
+	w := save.worker
 	w.LatestRequestID, w.RequestIDs = latest, h.run.worker.RequestIDs
 	w.keepClosureAndSessions(h.run.worker)
-	h.run.worker = *w
+	h.run.worker, h.saves = w, nil
 }
 
 func (w *Worker) keepClosureAndSessions(other Worker) {

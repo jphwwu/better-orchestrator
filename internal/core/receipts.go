@@ -49,6 +49,10 @@ type submission struct {
 type historyRecord struct {
 	// WorkerRevision orders saves of the worker across all its request files.
 	WorkerRevision uint64 `json:"worker_revision,omitempty"`
+	// WorkerRequests is the highest request sequence the worker had at this
+	// save. A build without these fields can add requests after a downgrade,
+	// and then this save is out of date.
+	WorkerRequests int `json:"worker_requests,omitempty"`
 
 	FinishedSince time.Time   `json:"finished_since,omitzero"`
 	Worker        Worker      `json:"worker"`

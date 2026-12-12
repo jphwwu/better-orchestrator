@@ -174,3 +174,28 @@ func TestClosingCopilotWaitsForExitCleanup(t *testing.T) {
 		t.Errorf("process record after Close: %v, want removed", err)
 	}
 }
+
+// Without its output the process can serve no request. It must not stay
+// behind when nobody closes the session, as for an idle worker.
+func TestCopilotThatOnlyClosedItsOutputIsEnded(t *testing.T) {
+	previous := exitGrace
+	exitGrace = 50 * time.Millisecond
+	t.Cleanup(func() { exitGrace = previous })
+	f := newFixture(t, copilottest.CloseOutputAfterCancel)
+	session, d := f.openWorker(t)
+	var seen observed
+	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, nil)
+	run.cancel()
+	run.wait(t, 3*time.Second)
+
+	conn := session.(*Session).conn
+	select {
+	case <-conn.exited:
+	case <-time.After(5 * time.Second):
+		session.Close()
+		t.Fatal("the process still runs after it closed its output")
+	}
+	if session.Reusable() || !processgroup.Gone(conn.process.Process.Pid) {
+		t.Error("the process group survived")
+	}
+}

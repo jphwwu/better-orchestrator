@@ -124,12 +124,20 @@ func withoutVariable(environment []string, name string) []string {
 	})
 }
 
+// exitGrace is how long a process may go on after its output ended, so that
+// one that is exiting keeps its own exit status.
+var exitGrace = 2 * time.Second
+
 // afterProcessWait lets tests hold cleanup open after Wait closed the input.
 var afterProcessWait = func() {}
 
 func (c *connection) read(output io.Reader, afterWait func()) {
 	defer func() {
+		// Without output the process is of no use, so one that only closed
+		// its output and lives on is ended too.
+		linger := time.AfterFunc(exitGrace, c.endProcessGroup)
 		err := c.process.Wait()
+		linger.Stop()
 		afterWait()
 		status := "exited"
 		if err != nil {

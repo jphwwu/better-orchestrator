@@ -63,6 +63,10 @@ type SentNowMessage struct {
 type pendingSentNow struct {
 	SentNowMessage
 	id uint64
+	// owner and label are the sending conversation's, which takes over a
+	// worker without one once the runtime confirmed the message.
+	owner WorkerOwner
+	label string
 }
 
 // newSteering is a request's way into its running turn.
@@ -151,6 +155,7 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 	message := &pendingSentNow{
 		SentNowMessage: SentNowMessage{Text: input.Task, Sender: sender, SentAt: time.Now().UTC(), SubmissionID: input.SubmissionID},
 		id:             target.nextSentNowID,
+		owner:          input.WorkerOwner, label: input.ConversationLabel,
 	}
 	target.unconfirmedNow = append(target.unconfirmedNow, message)
 	steering := target.steering
@@ -196,20 +201,22 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 		return Receipt{}, fmt.Errorf("%w: the runtime did not take the message: %w", ErrSendNowRefused, err)
 	}
 
-	s.recordSentNowLocked(run, target, message.SentNowMessage, "Sent by the "+string(sender)+" into the running turn")
-	if sender == Coordinator && input.WorkerOwner.OwnerID != "" && run.worker.OwnerID == "" {
-		if owner, err := s.adoptOwnerLocked(input.WorkerOwner, input.ConversationLabel); err == nil {
-			run.worker.WorkerOwner = owner
-		}
-	}
+	s.recordSentNowLocked(run, target, message, "Sent by the "+string(sender)+" into the running turn")
 	return target.sentNowReceipt(), nil
 }
 
 // recordSentNowLocked records a message the runtime took as a step of the
-// running request, with output for the step.
-func (s *Service) recordSentNowLocked(run *workerRun, target *requestRun, message SentNowMessage, output string) {
+// running request, with output for the step, and gives a worker without a
+// conversation to the one that sent it.
+func (s *Service) recordSentNowLocked(run *workerRun, target *requestRun, message *pendingSentNow, output string) {
+	if message.Sender == Coordinator && message.owner.OwnerID != "" && run.worker.OwnerID == "" {
+		if owner, err := s.adoptOwnerLocked(message.owner, message.label); err == nil {
+			run.worker.WorkerOwner = owner
+		}
+	}
+
 	request := &target.request
-	request.SentNow = append(request.SentNow, message)
+	request.SentNow = append(request.SentNow, message.SentNowMessage)
 	request.ToolGroups = append(request.ToolGroups, ToolGroup{
 		ItemID: "sent-now-" + strconv.Itoa(len(request.SentNow)), Kind: sentNowKind, Call: message.Text,
 		Output: output, Status: completed, StartedAt: time.Now().UTC(),
@@ -248,9 +255,8 @@ func (s *Service) confirmSentNowLate(run *workerRun, target *requestRun, confirm
 			continue
 		}
 		target.dropUnconfirmed(message)
-		late := message.SentNowMessage
-		late.ConfirmedLate = true
-		s.recordSentNowLocked(run, target, late, "Sent by the "+string(late.Sender)+
+		message.ConfirmedLate = true
+		s.recordSentNowLocked(run, target, message, "Sent by the "+string(message.Sender)+
 			" into the running turn; the runtime confirmed it late, after Send now had reported the outcome unknown")
 		return
 	}

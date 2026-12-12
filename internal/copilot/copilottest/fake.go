@@ -98,6 +98,9 @@ const (
 	IgnoreCancel = "ignore-cancel"
 	// ExitAfterCancel answers session/cancel and then exits.
 	ExitAfterCancel = "exit-after-cancel"
+	// CloseOutputAfterCancel answers session/cancel, then closes its
+	// standard output and keeps running.
+	CloseOutputAfterCancel = "close-output-after-cancel"
 	// StopReading stops reading standard input once the agent mode is set,
 	// so the next large message fills the pipe.
 	StopReading = "stop-reading"
@@ -713,6 +716,13 @@ func (s *server) cancelTurn(open []json.RawMessage) error {
 	if scenario(ExitAfterCancel) {
 		time.Sleep(100 * time.Millisecond)
 		os.Exit(0)
+	}
+	if scenario(CloseOutputAfterCancel) {
+		time.Sleep(100 * time.Millisecond)
+		_ = os.Stdout.Close()
+		for {
+			time.Sleep(time.Hour)
+		}
 	}
 	return nil
 }

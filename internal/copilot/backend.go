@@ -179,10 +179,9 @@ func (b Backend) replaceSession(session worker.Session, req worker.Request) (*Se
 	case session != nil:
 		notes = append(notes, "Continuing in a new Copilot CLI session with excerpts of the earlier requests.")
 	}
-	if req.ObserveTool != nil {
-		for _, note := range notes {
-			req.ObserveTool(runtime.ToolUpdate{Activity: note})
-		}
+	if req.ObserveTool != nil && len(notes) != 0 {
+		// One update: each activity replaces the one before it.
+		req.ObserveTool(runtime.ToolUpdate{Activity: strings.Join(notes, " ")})
 	}
 	if req.ObserveAccess != nil {
 		req.ObserveAccess(info.Provider, info.Model, source.Access())

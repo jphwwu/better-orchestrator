@@ -53,14 +53,16 @@ func (s *controlStream) sendNow(ctx context.Context, message worker.SteeringMess
 		return err
 	}
 
-	why := errTurnEndedBeforeEcho
+	var why error
 	select {
 	case <-pending.replayed:
 		return nil
 	case <-ctx.Done():
 		why = fmt.Errorf("Claude Code did not echo the message: %w", ctx.Err())
 	case <-s.context.Done():
+		why = errTurnEndedBeforeEcho
 	case <-s.readDone:
+		why = errTurnEndedBeforeEcho
 	}
 
 	s.mu.Lock()
@@ -77,8 +79,8 @@ func (s *controlStream) sendNow(ctx context.Context, message worker.SteeringMess
 
 var errTurnEndedBeforeEcho = errors.New("the Claude Code turn ended before it echoed the message")
 
-// writeSentNow writes the message and registers it as waiting for its echo,
-// which closes replayed.
+// writeSentNow writes the message and returns it registered as waiting for
+// its echo (sentNowReplayed).
 func (s *controlStream) writeSentNow(ctx context.Context, message worker.SteeringMessage) (*pendingSendNow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

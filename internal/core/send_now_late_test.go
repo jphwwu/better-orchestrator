@@ -296,3 +296,31 @@ func TestLateSendNowConfirmsTheIdentifiedSubmissionWhenTextsMatch(t *testing.T) 
 		})
 	}
 }
+
+func TestLateSendNowAdoptsAWorkerWithoutAConversation(t *testing.T) {
+	var message worker.SteeringMessage
+	f, _ := startNowFixtureWithBackend(t, "", nowBackend{
+		interruptBackend: newInterruptBackend(t, ""),
+		deliverMessage: func(_ context.Context, sent worker.SteeringMessage) error {
+			message = sent
+			return worker.ErrDeliveryUnconfirmed
+		},
+	})
+	f.mu.Lock()
+	f.workers[0].worker.WorkerOwner = WorkerOwner{}
+	steering := f.workers[0].active.steering
+	f.mu.Unlock()
+
+	if _, err := f.submitNow("Change direction", "late"); !errors.Is(err, ErrSendNowUnknown) {
+		t.Fatalf("submit = %v, want unknown outcome", err)
+	}
+	if owner := storedOwner(f.Service); owner != "" {
+		t.Fatalf("owner = %q before the confirmation", owner)
+	}
+	steering.ConfirmLate(message)
+	if owner := storedOwner(f.Service); owner != f.owner.OwnerID {
+		t.Errorf("owner = %q after the late confirmation, want %q", owner, f.owner.OwnerID)
+	}
+	f.backend.replies <- "Done."
+	f.wait(f.receipt.RequestID)
+}

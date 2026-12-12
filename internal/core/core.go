@@ -1924,6 +1924,7 @@ func (s *Service) persist(worker Worker, request Request) error {
 		return fmt.Errorf("worker %s was not restored; its records stay unchanged", request.WorkerID)
 	}
 	// The sequence identifies the conversation order without duplicating its ID list across records.
+	requests := max(len(worker.RequestIDs), request.Sequence)
 	worker.RequestIDs = nil
 	worker.Usage = nil
 
@@ -1934,8 +1935,8 @@ func (s *Service) persist(worker Worker, request Request) error {
 	// request writes the current worker, independently of request sequence.
 	s.workerRevision++
 	record := historyRecord{
-		WorkerRevision: s.workerRevision,
-		Worker:         worker, Request: request, Submission: request.submission, Delivered: &request.delivered,
+		WorkerRevision: s.workerRevision, WorkerRequests: requests,
+		Worker: worker, Request: request, Submission: request.submission, Delivered: &request.delivered,
 		FinishedSince: request.finishedSince, Thinking: request.thinking, recordedWorkerOwner: recordedWorkerOwner(owner),
 	}
 	return s.writeState(request.RequestID+".json", record)
