@@ -632,6 +632,17 @@ type Service struct {
 }
 
 func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string) (*Service, error) {
+	// Workers can open long before gh runs. Keep the same absolute config
+	// paths in the service environment for both consumers.
+	config, err := sandbox.GitHubConfigEnv()
+	if err != nil {
+		return nil, err
+	}
+	for name, path := range config {
+		if err := os.Setenv(name, path); err != nil {
+			return nil, fmt.Errorf("set %s for the service: %w", name, err)
+		}
+	}
 	s := newService(ctx, stateDir, codexBinary, providerQuotaPath)
 	if err := s.restore(); err != nil {
 		return nil, err

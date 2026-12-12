@@ -1,9 +1,31 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
+
+func TestServiceFixesRelativeGitHubConfigPathsAtStartup(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_CONFIG_DIR", "custom")
+	t.Setenv("XDG_CONFIG_HOME", "xdg")
+	if _, err := NewService(t.Context(), t.TempDir(), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	for name, dir := range map[string]string{"GH_CONFIG_DIR": "custom", "XDG_CONFIG_HOME": "xdg"} {
+		if got, want := os.Getenv(name), filepath.Join(cwd, dir); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
 
 func TestGitHubReadProfileIsScopedAtStart(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
