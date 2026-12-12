@@ -122,11 +122,11 @@ func failureOutput(output string) (reason string, likelySandbox bool) {
 
 // Match the positions and separators that tools use for diagnostics.
 var errorLine = regexp.MustCompile(
-	`(?i:(?:^|: |[0-9]:)(?:fatal(?: error)?|error|panic)(?:\[[^\]]+\]|[ \t]+TS[0-9]+)?:)` +
+	`(?i:(?:^(?:::)?|: |[0-9]:)(?:fatal(?: error)?|error|panic)(?:\[[^\]]+\]|[ \t]+TS[0-9]+)?:)` +
 		`|(?i:^(?:fatal|error|panic)(?:[ \t]|$))` +
 		`|^(?:---[ \t]+)?FAIL(?:ED)?(?:[: \t]|$)` +
 		`|^npm ERR!(?:[ \t]|$)` +
-		`|(?i:(?:^|: |[0-9]:)(?:no such file or directory|command not found|assertion failed)(?:[: .]|$))` +
+		`|(?i:(?:^(?:::)?|: |[0-9]:)(?:no such file or directory|command not found|assertion failed)(?:[: .]|$))` +
 		`|^(?:[[:word:]]+\.)*(?:[A-Z][[:word:]]*(?:Error|Exception)|Error|Exception|KeyboardInterrupt|SystemExit)(?::|$)` +
 		`|^.+\.go:[0-9]+:[0-9]+: ?(?:undefined:|cannot |syntax error:)`)
 

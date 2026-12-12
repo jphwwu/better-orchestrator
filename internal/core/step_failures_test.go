@@ -47,6 +47,8 @@ func TestCoordinatorChoosesFailedStepReason(t *testing.T) {
 			exitCode: &exit, reason: "no error message recognized (exit code 1)"},
 		{name: "Rust path before the error", output: "src/lib.rs:3:use std::error::Error;\nfatal: bad revision 'x'",
 			exitCode: &exit, reason: "fatal: bad revision 'x'"},
+		{name: "GitHub Actions", output: "building\n::error::Build failed",
+			exitCode: &exit, reason: "::error::Build failed"},
 		{name: "Go test", output: "ok  example.com/other\n--- FAIL: TestBuild (0.01s)\nFAIL\texample.com/build\t0.01s",
 			exitCode: &exit, reason: "--- FAIL: TestBuild (0.01s)"},
 		{name: "unmarked FAIL", output: "starting tests\nFAIL: TestBuild\nsummary",
