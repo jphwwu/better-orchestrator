@@ -1,14 +1,16 @@
 # Your first worker
 
-Try the TUI without any agent: `better-orchestrator demo`.
+You talk to one AI agent, the [coordinating agent](../GLOSSARY.md#roles), in Claude Code or Codex. It hands tasks to other agents on your Mac, the [workers](../GLOSSARY.md#roles). You watch them in a terminal screen, the TUI (terminal user interface). To see that screen first, with invented workers and without any agent, run `better-orchestrator demo`.
 
-## 1. Install and start the service
+## 1. Install
 
-[Install Better Orchestrator](../README.md#install), and register the MCP server with Claude Code or Codex. The shared service starts by itself on first use. This tour uses it so your agent and the CLI can see the same worker.
+[Install Better Orchestrator](../README.md#install) and register it with Claude Code or Codex, as described there. The registration uses MCP (Model Context Protocol), the way your agent calls other tools. You don't start anything else: a background service, the shared service, starts by itself on first use.
+
+Run `better-orchestrator doctor` to check the setup. The last line should say "Everything needed is in place." A line with ✗ names a problem and the command that fixes it; lines with · are only notes.
 
 ## 2. Start a worker
 
-Give your [coordinating agent](../GLOSSARY.md#roles) the absolute path to a disposable Git repository with an initial commit and a README. For example, send this prompt, substituting your repository path for `~/src/acme-api`.
+Give your coordinating agent the absolute path to a disposable Git repository with an initial commit and a README. For example, send this prompt, substituting your repository path for `~/src/acme-api`.
 
 > Use Better Orchestrator to start a Codex writing worker in `~/src/acme-api`. Ask it to add a Quick Start section to README.md, ask me which example command to show, and commit its changes. Give me the command to watch it.
 
@@ -22,6 +24,8 @@ To start the worker from the command line, run the following in the shell where 
 ```
 
 The receipt includes a `worker_id` for the worker and a `request_id` for this task.
+
+**What a Codex worker can reach.** It changes files only in its worktree, but it can read every file that you can read, also outside the repository. It also gets the MCP servers from your Codex configuration and can use their tools. Give it only tasks and repositories you trust. [Known limits](worktree-commands.md)
 
 ## 3. Watch
 
@@ -49,44 +53,21 @@ Press F10 to see the branch, file changes, and recorded tests and review evidenc
 
 ## 6. Review and merge
 
-### Independent review
+Let a second, independent worker check the changes before you merge them. Ask your agent:
 
-Separate read-only workers review a snapshot of the writer's changes against the original task. Ask the coordinator to request a review, or choose one of these shared-service commands and substitute the finished writer request ID.
+> Let a Codex worker review these changes.
+
+Or run the command yourself with the `request_id` of the finished task:
 
 ```sh
 "$BO_BIN" review REQUEST_ID --reviewer-runtime codex
-"$BO_BIN" review REQUEST_ID --reviewer codex,effort=high,focus=tests --reviewer claude-code,focus=correctness
 ```
 
-For a panel, repeat `--reviewer RUNTIME[,model=NAME][,effort=LEVEL][,focus=FOCUS]` for up to three reviewers. A focus tells a reviewer where to look first. Choose `general` (the default), `correctness`, `tests`, or `security`.
+The reviewer only reads; it cannot change your code. Its verdict appears in the writer's conversation and under F10: **clean**, or a list of findings. Look at the test results as well, because a clean review does not mean that the tests passed. If there are findings, ask your agent to have the writer fix them.
 
-Find the verdict and findings in the writer's TUI conversation, in F10, or under `review` in `status REQUEST_ID`. A clean verdict requires a complete capture and a clean result from every reviewer. Check the test results separately, even when the review is clean.
+When you are happy with the changes, ask your agent to merge them. To merge by hand, run `git merge WORKER_BRANCH` in your own checkout, with the branch name shown in F10.
 
-### Finding verification
-
-Add `--verify-findings` to let a separate read-only verifier try to refute each finding against the same snapshot before corrections. Optionally select its runtime and effort with a flag such as `--verifier codex,effort=high`. Successful verification forwards only confirmed findings for correction.
-
-### Correction rounds
-
-The first review is round zero. In each correction round, the original writer addresses findings from the previous review, then a fresh review checks the updated changes. Use `--correction-rounds N` on `start`, `submit`, or `review`, or set `reviewer.correction_rounds` in MCP. Save the reviewer and limit in a worker profile to reuse them with `start --profile implementer-reviewed`. For later requests, choose the profile again with `submit --profile` or `review --profile`. [Worker profile examples](worker-profiles.md#cli)
-
-```sh
-"$BO_BIN" start --runtime codex --role writing --repo "$HOME/src/acme-api" \
-  --task "Add a Quick Start section to README.md and commit your changes." \
-  --reviewer-runtime codex --reviewer-effort high --correction-rounds 3
-```
-
-The positive integer sets a maximum. The service has no fixed upper cap, so `--correction-rounds 100` allows up to 100 rounds and stops sooner when a review is clean or another stop reason applies. Every round costs tokens.
-
-Follow `correction.rounds` and `correction.stop_reason` in `status REQUEST_ID`, or use the writer's TUI conversation and F10. The loop can stop for any of these reasons.
-
-- `clean`, `no confirmed findings`, `round limit reached`, or `unchanged code`.
-- `incomplete review`, `stale or unverified review`, `intervening request`, `ownership changed`, `writer unavailable`, or `worker not found`.
-- `failed`, `canceled`, `interrupted` (including a service restart), or an error starting with `review failed:`, `correction failed:`, or `could not record verdict:`.
-
-To stop future rounds, select and cancel the original writer in the TUI or run `"$BO_BIN" cancel WRITER_WORKER_ID`. Cancel each active reviewer separately to stop its current review. [Review and correction details](reference.md#bounded-correction-rounds)
-
-After checking the changes, tests, and review, ask the coordinator to merge. To merge by hand, run `git merge WORKER_BRANCH` in your target checkout using the branch name shown in F10.
+Later you can use several reviewers at once, have findings [double-checked](reference.md#finding-verification), or let the writer [fix them automatically](reference.md#bounded-correction-rounds).
 
 ## 7. Close
 
@@ -94,8 +75,8 @@ Select the worker, press F1, and confirm with Enter. Press Ctrl+Y to find its sa
 
 ## If work is stuck
 
-Read the conversation and ask the coordinator for request status. On the shared service, `better-orchestrator list` shows worker records. `better-orchestrator ps` shows a table of workers from the shared service and running private sessions.
+1. Select the worker and read the end of its conversation. `◉` means that it is waiting for you: press F4.
+2. Ask your agent what the request is doing, or run `better-orchestrator ps` for a table of all workers.
+3. If a request failed or stopped, run `better-orchestrator diagnose REQUEST_ID`. It shows what happened and when. You can then ask your agent to retry the request.
 
-The shared service log defaults to `~/.better-orchestrator/service.log`. History survives a service restart. An interrupted request may need to be retried. [Shared service reference](reference.md#use-the-cli-and-the-shared-service)
-
-To analyse a request that stalled, was canceled or failed, run `better-orchestrator diagnose REQUEST_ID`. It prints the request's timeline, the lines the service logged for it and where the runtime's own record is: for OpenCode a sanitized session export under `~/.better-orchestrator/runtime-records` (kept 7 days, 1 GB in all), for Claude Code its transcript. A private session writes its log to `sessions/ID/service.log` in the state directory, and the MCP tool `diagnose_request` works there; the command works against the shared service. [Details for coordinating agents](coordinating-agent.md#stalled-requests)
+Your history survives a restart of the service. [More about stalled requests](coordinating-agent.md#stalled-requests)

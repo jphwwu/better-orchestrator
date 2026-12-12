@@ -2,6 +2,8 @@
 
 A [worker](../GLOSSARY.md#roles) is a local coding agent given a task by a [coordinating agent](../GLOSSARY.md#roles), the agent you talk to. Better Orchestrator connects them and lets you supervise their conversation.
 
+Three abbreviations in the diagram: the CLI (command-line interface) is the set of commands you type, the TUI (terminal user interface) is the screen you watch, and MCP (Model Context Protocol) is how an agent calls tools. Programs on your Mac talk to each other over standard input and output (stdio).
+
 ![The TUI groups local workers by conversation and shows the selected worker's task and output](images/watch.png)
 
 ```text
