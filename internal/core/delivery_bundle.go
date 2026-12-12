@@ -76,6 +76,8 @@ type deliveryBundle struct {
 	Content []RequestStatus `json:"content,omitempty"`
 	// More says the wait left out entries beyond the byte budget.
 	More bool `json:"more,omitempty"`
+	// Brief records which budget was used when the bundle was issued.
+	Brief bool `json:"brief,omitempty"`
 }
 
 // covers reports whether a wait of scope may re-send the bundle: a wait over
@@ -133,10 +135,10 @@ func (s *Service) inUnconfirmedBundleLocked(owner string, match func(ackEntries)
 }
 
 // issueBundleLocked records a new bundle of the owner before anything is
-// returned under it, with whether entries beyond the byte budget were left
-// out.
-func (s *Service) issueBundleLocked(owner, scope string, entries ackEntries, content []RequestStatus, more bool) (*deliveryBundle, error) {
-	return s.recordAckLocked(&deliveryBundle{Owner: owner, Scope: scope, ackEntries: entries, Content: content, More: more})
+// returned under it, with the budget used and whether it left entries out.
+func (s *Service) issueBundleLocked(wait deliveryWait, entries ackEntries, returned deliveryReturn) (*deliveryBundle, error) {
+	return s.recordAckLocked(&deliveryBundle{Owner: wait.scope.owner, Scope: wait.scope.label, ackEntries: entries,
+		Content: returned.statuses, More: returned.more, Brief: wait.brief})
 }
 
 // issueAckLocked records a new ack ID for the owner before anything is

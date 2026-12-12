@@ -47,7 +47,7 @@ type RunWaitInput struct {
 	DebounceSeconds int    `json:"debounce_seconds,omitempty"`
 	TimeoutSeconds  int    `json:"timeout_seconds,omitempty"`
 	Ack             string `json:"ack,omitempty"`
-	// Brief includes the step counts the client needs for one-line output.
+	// Brief budgets for one-line output and includes the step counts it needs.
 	Brief bool `json:"brief,omitempty"`
 }
 
@@ -136,6 +136,7 @@ type deliveryWait struct {
 	// run marks a wait for a run: it returns when the run is quiescent and
 	// its entries are compact and bounded by the byte budget.
 	run            bool
+	brief          bool
 	untilQuiescent bool
 	debounce       time.Duration
 	timeout        time.Duration
@@ -146,6 +147,7 @@ type deliveryWait struct {
 type deliveryReturn struct {
 	id        string
 	repeat    bool
+	brief     bool
 	statuses  []RequestStatus
 	more      bool
 	quiescent bool
@@ -181,15 +183,19 @@ func (s *Service) WaitRun(ctx context.Context, owner string, private bool, input
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	returned, err := s.waitDeliveryLocked(ctx, deliveryWait{
-		scope: runScope{owner: owner, private: private, label: input.RunLabel}, run: true, untilQuiescent: input.UntilQuiescent,
+		scope: runScope{owner: owner, private: private, label: input.RunLabel}, run: true, brief: input.Brief, untilQuiescent: input.UntilQuiescent,
 		debounce: time.Duration(input.DebounceSeconds) * time.Second, timeout: time.Duration(input.TimeoutSeconds) * time.Second, ack: input.Ack,
 	})
 	if err != nil {
 		return RunBundle{}, err
 	}
 
+	entries := compactEntries(returned.statuses, input.Brief || returned.brief)
+	if !input.Brief && returned.brief {
+		fitFullRepeat(entries)
+	}
 	return RunBundle{BundleID: returned.id, Repeat: returned.repeat, More: returned.more, Quiescent: returned.quiescent,
-		WokeFor: returned.wokeFor, RunLabel: input.RunLabel, Entries: compactEntries(returned.statuses, input.Brief), Busy: returned.busy}, nil
+		WokeFor: returned.wokeFor, RunLabel: input.RunLabel, Entries: entries, Busy: returned.busy}, nil
 }
 
 // waitDeliveryLocked is the order of every wait for any reply or for a run:
@@ -212,7 +218,7 @@ func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (de
 			return deliveryReturn{}, err
 		}
 		if bundle := s.unconfirmedBundleLocked(owner, wait.scope.label); bundle != nil {
-			returned := deliveryReturn{id: bundle.ID, repeat: true, statuses: slices.Clone(bundle.Content), more: bundle.More, wokeFor: WokeForRepeat}
+			returned := deliveryReturn{id: bundle.ID, repeat: true, brief: bundle.Brief, statuses: slices.Clone(bundle.Content), more: bundle.More, wokeFor: WokeForRepeat}
 			if wait.run {
 				verdict := quiescence(s.runStateLocked(wait.scope, nil))
 				returned.quiescent, returned.busy = verdict.Quiet, verdict.Busy
@@ -327,7 +333,7 @@ func (s *Service) issueDeliveryLocked(wait deliveryWait, units []bundleUnit, wok
 		}
 		slices.SortStableFunc(units, func(a, b bundleUnit) int { return urgency(a.kind) - urgency(b.kind) })
 		var leftover []bundleUnit
-		units, leftover = withinBudget(units)
+		units, leftover = withinBudget(units, wait.brief)
 		returned.more = len(leftover) != 0
 		if s.bundleLeftovers == nil {
 			s.bundleLeftovers = make(map[string]bool)
@@ -349,7 +355,7 @@ func (s *Service) issueDeliveryLocked(wait deliveryWait, units []bundleUnit, wok
 		return returned, nil
 	}
 
-	bundle, err := s.issueBundleLocked(wait.scope.owner, wait.scope.label, entries, returned.statuses, returned.more)
+	bundle, err := s.issueBundleLocked(wait, entries, returned)
 	if err != nil {
 		return deliveryReturn{}, err
 	}
@@ -365,21 +371,63 @@ func urgency(kind string) int {
 	return len(wakeNow)
 }
 
-// withinBudget splits the units into those whose compact entries fit the
-// byte budget and the rest. The first unit always goes, so a bundle never
-// stays empty because of one large entry.
-func withinBudget(units []bundleUnit) ([]bundleUnit, []bundleUnit) {
-	size := 0
+// withinBudget splits the units at the byte budget. Brief waits budget both
+// the rendered lines and the entries with optional details removed, so a
+// full repeat is possible. The first unit always goes.
+func withinBudget(units []bundleUnit, brief bool) ([]bundleUnit, []bundleUnit) {
+	size, lineSize := 0, 0
 	for i, unit := range units {
-		for _, entry := range compactEntries(unit.statuses, false) {
-			data, _ := json.Marshal(entry)
-			size += len(data)
+		for _, entry := range compactEntries(unit.statuses, brief) {
+			if brief {
+				lineSize += runJSONSize(entry.briefLine())
+				entry = omitRunFailures(omitRunReply(entry))
+			}
+			size += runJSONSize(entry)
 		}
-		if i > 0 && size > RunBundleBudget {
+		if i > 0 && (size > RunBundleBudget || lineSize > RunBundleBudget) {
 			return units[:i], units[i:]
 		}
 	}
 	return units, nil
+}
+
+func runJSONSize(value any) int {
+	data, _ := json.Marshal(value)
+	return len(data)
+}
+
+// fitFullRepeat trims the response entries from the end, preserving the
+// bundle's membership and order. Only reply excerpts and failure details
+// can be removed, so a single oversized unit may still exceed the budget.
+func fitFullRepeat(entries []RunEntry) {
+	size := 0
+	for _, entry := range entries {
+		size += runJSONSize(entry)
+	}
+	for _, omit := range []func(RunEntry) RunEntry{omitRunReply, omitRunFailures} {
+		for i := len(entries) - 1; i >= 0 && size > RunBundleBudget; i-- {
+			trimmed := omit(entries[i])
+			size += runJSONSize(trimmed) - runJSONSize(entries[i])
+			entries[i] = trimmed
+		}
+	}
+}
+
+func omitRunReply(entry RunEntry) RunEntry {
+	if entry.Reply != "" {
+		entry.Reply, entry.ReplyTruncated = "", true
+	}
+	return entry
+}
+
+func omitRunFailures(entry RunEntry) RunEntry {
+	if entry.StepSummary != nil && len(entry.StepSummary.Failures) != 0 {
+		summary := *entry.StepSummary
+		summary.FailuresOmitted += len(summary.Failures)
+		summary.Failures = nil
+		entry.StepSummary = &summary
+	}
+	return entry
 }
 
 // inRunScopeLocked reports whether a wait of scope covers the worker. A
