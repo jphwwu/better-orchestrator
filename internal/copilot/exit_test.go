@@ -4,7 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -13,24 +13,27 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
-
 	"github.com/jphwwu/better-orchestrator/internal/processgroup"
-	workerruntime "github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // holdExit pauses the reader after Wait closed stdin and before it releases
 // the guard or removes the process record.
-func holdExit(t *testing.T) (reaped <-chan struct{}, release func()) {
+func holdExit(t *testing.T) (arm func(), reaped <-chan struct{}, release func()) {
 	t.Helper()
-	reached, resume := make(chan struct{}), make(chan struct{})
+	armed, reached, resume := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	t.Cleanup(func() { afterProcessWait = func() {} })
 	afterProcessWait = func() {
-		once.Do(func() { close(reached) })
-		<-resume
+		select {
+		case <-armed:
+			once.Do(func() { close(reached) })
+			<-resume
+		default:
+		}
 	}
-	return reached, sync.OnceFunc(func() { close(resume) })
+	return func() { close(armed) }, reached, sync.OnceFunc(func() { close(resume) })
 }
 
 func endBeforeCleanup(t *testing.T, conn *connection, reaped <-chan struct{}) {
@@ -48,15 +51,16 @@ func endBeforeCleanup(t *testing.T, conn *connection, reaped <-chan struct{}) {
 func TestRequestReplacesCopilotWhileExitCleanupIsPending(t *testing.T) {
 	for _, name := range []string{"before checking reuse", "after checking reuse"} {
 		t.Run(name, func(t *testing.T) {
-			reaped, release := holdExit(t)
+			arm, reaped, release := holdExit(t)
+			defer release()
 			f := newFixture(t)
 			session, d := f.openWorker(t)
-			defer release()
 			var earlier observed
 			if _, _, err := (Backend{}).Run(session, earlier.request(f, d, "Earlier task", t.Context())); err != nil {
 				t.Fatal(err)
 			}
 			conn := session.(*Session).conn
+			arm()
 
 			var next observed
 			req := next.request(f, d, "Next task.", t.Context())
@@ -99,7 +103,7 @@ func TestRequestReplacesCopilotWhileExitCleanupIsPending(t *testing.T) {
 			if len(f.starts()) != 2 {
 				t.Fatalf("%d processes, want a replacement", len(f.starts()))
 			}
-			if !slices.ContainsFunc(next.tools, func(update workerruntime.ToolUpdate) bool {
+			if !slices.ContainsFunc(next.tools, func(update runtime.ToolUpdate) bool {
 				return strings.Contains(update.Activity, "process ended")
 			}) {
 				t.Fatalf("no process replacement note: %+v", next.tools)
@@ -121,12 +125,13 @@ func waitForCloseToStart(t *testing.T, conn *connection) {
 		if time.Now().After(deadline) {
 			t.Fatal("the connection did not start closing")
 		}
-		runtime.Gosched()
+		goruntime.Gosched()
 	}
 }
 
 func TestClosingCopilotWaitsForExitCleanup(t *testing.T) {
-	reaped, release := holdExit(t)
+	arm, reaped, release := holdExit(t)
+	defer release()
 	f := newFixture(t)
 	child := filepath.Join(t.TempDir(), "child")
 	t.Setenv(copilottest.ChildVariable, child)
@@ -134,8 +139,8 @@ func TestClosingCopilotWaitsForExitCleanup(t *testing.T) {
 	if _, err := os.Stat(child); err != nil {
 		t.Fatalf("the fake did not start a child: %v", err)
 	}
-	defer release()
 	conn := session.(*Session).conn
+	arm()
 	endBeforeCleanup(t, conn, reaped)
 	reusable := session.Reusable()
 	done := make(chan struct{})
