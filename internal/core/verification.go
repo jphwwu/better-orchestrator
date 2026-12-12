@@ -101,12 +101,14 @@ func (s *Service) restoreVerification(panel *Review) error {
 	s.removeReviewSnapshot(w)
 	if r.Review.Verification.Status == reviewPending {
 		r.Review.verificationIncomplete("Finding verification was interrupted.")
-		w.Closed = true
-		if run != nil {
-			run.worker.Closed = true
-		}
+		s.closeRecoveredWorker(&w)
 		if err := s.persist(w, *r); err != nil {
 			return err
+		}
+		if run != nil {
+			run.worker = w
+		} else {
+			s.failedStarts[w.ID] = w
 		}
 	}
 	dismissals := panel.Dismissals

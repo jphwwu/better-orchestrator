@@ -9,6 +9,7 @@ import (
 	"strings"
 )
 
+// readTaskFile fills task from --task-file, preserving the file or stdin text.
 func readTaskFile(flags *flag.FlagSet, task *string) error {
 	var file *flag.Flag
 	var hasTask bool

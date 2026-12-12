@@ -17,7 +17,7 @@ func (s *Service) ListClosedWorkers(ownerID string, all bool, label string) Work
 	var matches []*workerRun
 	for _, run := range s.workers {
 		w := run.worker
-		if s.isClosedWorker(run) && (all || ownerID == "" || w.OwnerID == ownerID) &&
+		if s.isClosedWorkerLocked(run) && (all || ownerID == "" || w.OwnerID == ownerID) &&
 			(label == "" || w.RunLabel == label) {
 			matches = append(matches, run)
 		}
@@ -49,7 +49,7 @@ func (s *Service) ListClosedWorkers(ownerID string, all bool, label string) Work
 	return list
 }
 
-func (s *Service) isClosedWorker(run *workerRun) bool {
+func (s *Service) isClosedWorkerLocked(run *workerRun) bool {
 	return run.worker.Closed && run.hasStopped() && !s.setAside[run.worker.ID]
 }
 
@@ -59,7 +59,7 @@ func (s *Service) closedWorkersForRunLocked(label string) []Worker {
 	var workers []Worker
 	for _, run := range s.workers {
 		w := run.worker
-		if w.RunLabel != label || !s.isClosedWorker(run) {
+		if w.RunLabel != label || !s.isClosedWorkerLocked(run) {
 			continue
 		}
 		repository := w

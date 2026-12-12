@@ -53,6 +53,23 @@ func TestRunSubmitQueuesAndAddressesOnlyItsConversationWorkers(t *testing.T) {
 	}
 }
 
+func TestRunSubmitNormalizesTheLabelForTargetsAndSubmissionIDs(t *testing.T) {
+	f := newRunFixture(t)
+	run := addRunSubmitWorker(f, "worker_1", bundleOwner, "Release audit")
+	input := runFollowUpInput()
+	input.SubmissionID = "retry-normalized-label"
+	input.RunLabel = " \x1b[31mRelease\x1b[0m\taudit\n"
+	first, err := f.SubmitRun(t.Context(), input, false)
+	if err != nil || first.RunLabel != "Release audit" || len(first.Entries) != 1 || first.Entries[0].Receipt == nil {
+		t.Fatalf("submit with an unnormalized label = %+v, %v", first, err)
+	}
+	input.RunLabel = "Release audit"
+	retry, err := f.SubmitRun(t.Context(), input, false)
+	if err != nil || !reflect.DeepEqual(retry, first) || len(run.worker.RequestIDs) != 1 {
+		t.Fatalf("submit with the normalized label = %+v, %v, want original result %+v", retry, err, first)
+	}
+}
+
 func TestRunSubmitReportsClosedWorkersAndContinuesPastARefusal(t *testing.T) {
 	f := newRunFixture(t)
 	addRunSubmitWorker(f, "refusing", bundleOwner, runLabel).worker.WorktreeRemoved = true

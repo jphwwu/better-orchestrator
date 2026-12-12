@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -106,5 +107,54 @@ func TestWaitForRunSendsTheDefaultsOfThisBuild(t *testing.T) {
 		if got := test.input.input(); got != test.want {
 			t.Errorf("%s: %+v, want %+v", test.name, got, test.want)
 		}
+	}
+}
+
+func TestRunWaitAndRestartToolDescriptionsExplainTheirOptions(t *testing.T) {
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	server, err := newServer(&runSubmitCoordinator{}, nil, nil).Connect(t.Context(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	client, err := mcp.NewClient(&mcp.Implementation{Name: "description-fixture", Version: "1"}, nil).Connect(t.Context(), clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	result, err := client.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, tool := range result.Tools {
+		switch tool.Name {
+		case "wait_for_run":
+			checked++
+			data, err := json.Marshal(tool.InputSchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var schema struct {
+				Properties map[string]struct{ Description string }
+			}
+			if err := json.Unmarshal(data, &schema); err != nil {
+				t.Fatal(err)
+			}
+			desc := schema.Properties["until_quiescent"].Description
+			for _, term := range []string{"running request", "review", "verifier", "correction round", "correction hold", "queued follow-up"} {
+				if !strings.Contains(desc, term) {
+					t.Errorf("until_quiescent description lacks %q: %s", term, desc)
+				}
+			}
+		case "restart_request":
+			checked++
+			if !strings.HasPrefix(tool.Description, "Restart a working or stalled request") || !strings.Contains(tool.Description, "Prefer a Codex family") {
+				t.Errorf("restart_request description should start with the action and explain families: %s", tool.Description)
+			}
+		}
+	}
+	if checked != 2 {
+		t.Fatalf("found %d of the wait_for_run and restart_request tools", checked)
 	}
 }

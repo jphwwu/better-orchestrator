@@ -512,4 +512,12 @@ func TestIndependentReviewRecoveryRetiresInterruptedSnapshot(t *testing.T) {
 	if len(s.List().Workers) != 1 || len(s.requests) != 2 {
 		t.Fatal("restart reopened or duplicated the reviewer")
 	}
+	closed := s.ListClosedWorkers("", true, "").Workers
+	if len(closed) != 1 || closed[0].ID != reviewer.ID || closed[0].ClosedAt.IsZero() {
+		t.Fatalf("closed list = %+v, want the recovered reviewer with a close time", closed)
+	}
+	again := restartService(t, dir).ListClosedWorkers("", true, "").Workers
+	if len(again) != 1 || !again[0].ClosedAt.Equal(closed[0].ClosedAt) {
+		t.Fatalf("closed list after another restart = %+v, want the original close time %s", again, closed[0].ClosedAt)
+	}
 }

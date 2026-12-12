@@ -99,7 +99,11 @@ func (r psReport) print(out io.Writer, scope *local.RepositoryScope, filter psFi
 			noun = "worker"
 		}
 		label := strings.ReplaceAll(tui.OneLine(filter.runLabel), "'", "'\\''")
-		fmt.Fprintf(out, "%d closed %s with this label; list --closed --run '%s'\n", r.closed, noun, label)
+		list := "list --closed"
+		if !filter.mine {
+			list += " --all"
+		}
+		fmt.Fprintf(out, "%d closed %s with this label; %s --run '%s'\n", r.closed, noun, list, label)
 	}
 	if r.hidden > 0 {
 		noun := "workers"
@@ -134,6 +138,7 @@ func psFlags() (*flag.FlagSet, *string, *psFilter) {
 // run's requests.
 type runCost struct{ label, cost string }
 
+// psReport holds table rows, run costs and counts from the selected sessions.
 type psReport struct {
 	rows    []workerRow
 	runs    []runCost

@@ -776,8 +776,9 @@ func (s *Service) restoreReviewer(writerID string, member *ReviewerResult) error
 		return nil
 	}
 	w := s.failedStarts[r.WorkerID]
+	closed := false
 	if run, err := s.workerLocked(r.WorkerID); err == nil {
-		run.worker.Closed = true
+		closed = s.closeRecoveredWorker(&run.worker)
 		w = run.worker
 	}
 	if !s.historyCheck {
@@ -789,7 +790,7 @@ func (s *Service) restoreReviewer(writerID string, member *ReviewerResult) error
 		r.Review = reviewOutcome(*r, nil)
 	}
 	*member = r.Review.Reviewers[0]
-	if reflect.DeepEqual(before, r.Review) {
+	if !closed && reflect.DeepEqual(before, r.Review) {
 		return nil
 	}
 	return s.persist(w, *r)

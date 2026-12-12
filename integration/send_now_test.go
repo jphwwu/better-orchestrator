@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	sendNowTask    = "Run the long check and then report."
-	sendNowMessage = "Also name the second approach in your report."
-	sendNowReply   = "Report with the second approach."
+	sendNowTask            = "Run the long check and then report."
+	sendNowMessage         = "Also name the second approach in your report."
+	sendNowReply           = "Report with the second approach."
+	sendNowUnconfirmedTask = "Withhold the Send now acknowledgement."
 )
 
 type sendNowReceipt struct {
@@ -96,6 +97,34 @@ func TestSendNowReachesTheRunningCodexTurn(t *testing.T) {
 				t.Fatalf("workers = %+v, want one request", workers)
 			}
 		})
+	}
+}
+
+func TestCLISubmitRunKeepsAnUnknownSendNowIDAfterTheTurnEnds(t *testing.T) {
+	h := inClaudeConversation(newSessionFixture(t), deliveryOwnerSession)
+	const label = "Release audit"
+	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--run", label, "--task", sendNowUnconfirmedTask)
+	pollUntil(t, func() bool {
+		return cliJSON[testRequest](h, "status", first.RequestID).Reply == partialReply
+	})
+	args := []string{"submit", "--run", label, "--task", independent, "--submission-id", "unconfirmed"}
+	requireUnknown := func(extra ...string) {
+		t.Helper()
+		out, stderr, err := cliOutput(h, append(slices.Clone(args), extra...)...)
+		if err == nil || !strings.Contains(out, core.ErrSendNowUnknown.Error()) || !strings.Contains(out, "new submission ID") {
+			t.Fatalf("run submit = %s, stderr = %s, error = %v, want unknown outcome", out, stderr, err)
+		}
+	}
+	requireUnknown("--now")
+	cliJSON[core.CancelResult](h, "cancel", first.WorkerID)
+	if ended := cliJSON[testRequest](h, "wait", first.RequestID); ended.Status != "canceled" {
+		t.Fatalf("held turn ended with %s, want canceled", ended.Status)
+	}
+	requireUnknown("--now")
+	requireUnknown()
+	workers := cliJSON[core.WorkerList](h, "list")
+	if len(workers.Workers) != 1 || !slices.Equal(workers.Workers[0].RequestIDs, []string{first.RequestID}) {
+		t.Fatalf("retries changed the worker's requests: %+v", workers)
 	}
 }
 

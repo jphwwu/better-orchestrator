@@ -221,6 +221,27 @@ func TestAQuiescentRunReturnsItsFinishedRequestsInOneBundleUntilTheAck(t *testin
 	}
 }
 
+func TestRunWaitNormalizesTheLabelForDeliveryAndRepeats(t *testing.T) {
+	f := newRunFixture(t)
+	f.addWorker("worker_1", bundleOwner, "Release audit")
+	f.addWorker("worker_2", bundleOwner, "Other run")
+	f.finishNow("worker_1", "request_1")
+	f.finishNow("worker_2", "request_2")
+	input := RunWaitInput{RunLabel: " \x1b[31mRelease\x1b[0m\taudit\n", UntilQuiescent: true}
+
+	first := f.returned(f.waitRun(bundleOwner, input))
+	requireRunBundle(t, first, WokeForQuiescent, "request_1")
+	if first.RunLabel != "Release audit" {
+		t.Fatalf("run label = %q, want Release audit", first.RunLabel)
+	}
+	input.RunLabel = "Release audit"
+	requireSameRunBundle(t, first, f.returned(f.waitRun(bundleOwner, input)))
+	input.RunLabel = "\x1b[31m \t\x1b[0m"
+	if _, err := f.WaitRun(t.Context(), bundleOwner, false, input); !errors.Is(err, ErrRunWaitInput) {
+		t.Fatalf("wait with a label that normalizes to empty = %v, want an invalid label", err)
+	}
+}
+
 func TestARunWaitWithoutTheAckReturnsTheSameBundleAgain(t *testing.T) {
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
@@ -616,18 +637,28 @@ func TestRunWaitBudgetsStoredToolOutputAndReplaysAfterRestart(t *testing.T) {
 	runBundleStorageBudget = 4500
 	t.Cleanup(func() { runBundleStorageBudget = previous })
 	for _, test := range []struct {
-		name  string
-		brief bool
+		name          string
+		brief         bool
+		oversizeFirst bool
 	}{
 		{name: "full"},
 		{name: "brief", brief: true},
+		{name: "brief with an oversized first unit", brief: true, oversizeFirst: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newRunFixture(t)
-			f.addWorker("worker_1", bundleOwner, runLabel)
-			for _, id := range []string{"request_a", "request_b", "request_c"} {
+			worker := f.addWorker("worker_1", bundleOwner, runLabel)
+			for i, id := range []string{"request_a", "request_b", "request_c"} {
 				f.finishNow("worker_1", id)
-				f.requests[id].request.ToolGroups = []ToolGroup{{Kind: "exec", Status: completed, Output: strings.Repeat("<", 500)}}
+				size := 500
+				if i == 0 && test.oversizeFirst {
+					size = 1000
+				}
+				request := &f.requests[id].request
+				request.ToolGroups = []ToolGroup{{Kind: "exec", Status: completed, Output: strings.Repeat("<", size)}}
+				if err := f.persist(worker.worker, *request); err != nil {
+					t.Fatal(err)
+				}
 			}
 			input := RunWaitInput{RunLabel: runLabel, UntilQuiescent: true, Brief: test.brief}
 			first := f.returned(f.waitRun(bundleOwner, input))
@@ -640,6 +671,18 @@ func TestRunWaitBudgetsStoredToolOutputAndReplaysAfterRestart(t *testing.T) {
 			requireSameRunBundle(t, first, repeat)
 			if !repeat.More {
 				t.Fatal("the stored bundle lost its more flag")
+			}
+			input.Ack = repeat.BundleID
+			second := f.returned(f.waitRun(bundleOwner, input))
+			requireRunBundle(t, second, WokeForQuiescent, "request_b")
+			if !second.More {
+				t.Fatal("the second bundle should leave a result for the next wait")
+			}
+			input.Ack = second.BundleID
+			last := f.returned(f.waitRun(bundleOwner, input))
+			requireRunBundle(t, last, WokeForQuiescent, "request_c")
+			if last.More {
+				t.Fatal("the last bundle should have no further results")
 			}
 		})
 	}

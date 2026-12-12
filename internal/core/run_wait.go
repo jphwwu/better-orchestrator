@@ -183,6 +183,11 @@ func (s *Service) WaitRun(ctx context.Context, owner string, private bool, input
 	if owner == "" && !private {
 		return RunBundle{}, ErrNoConversation
 	}
+	label := workerLabel(input.RunLabel)
+	if input.RunLabel != "" && label == "" {
+		return RunBundle{}, fmt.Errorf("%w: run_label must have visible text", ErrRunWaitInput)
+	}
+	input.RunLabel = label
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

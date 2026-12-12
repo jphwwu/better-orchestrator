@@ -82,6 +82,40 @@ func assertReportedModel(t *testing.T, value any, expected string) {
 	}
 }
 
+func TestQueuedFollowUpReceiptNamesOnlyTheModelItSelects(t *testing.T) {
+	f := newRunFixture(t)
+	run := addRunSubmitWorker(f, "worker_1", bundleOwner, runLabel)
+	run.worker.Model = "gpt-6.2-sol"
+	f.work(run.worker.ID, "request_running")
+	useCodexCatalog(f.Service, func(context.Context) ([]CatalogModel, error) {
+		return []CatalogModel{{Model: "gpt-6.2-astra"}}, nil
+	})
+	profile, err := f.SaveWorkerProfile(WorkerProfileInput{Name: "selected-model", Model: profilePointer("astra")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		task, profile, want string
+		model               *string
+	}{
+		{task: "Select a model", model: profilePointer("astra"), want: "gpt-6.2-astra"},
+		{task: "Inherit the model that will be current"},
+		{task: "Select a model through a profile", profile: profile.Name, want: "gpt-6.2-astra"},
+	} {
+		input := SubmitInput{WorkerID: run.worker.ID, Task: test.task, SubmissionID: test.task, Profile: test.profile, Model: test.model}
+		receipt, err := f.Submit(input, Coordinator)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertReportedModel(t, receipt, test.want)
+		replayed, err := f.Submit(input, Coordinator)
+		if err != nil || replayed.RequestID != receipt.RequestID {
+			t.Fatalf("replayed submit = %+v, %v; want %s", replayed, err, receipt.RequestID)
+		}
+		assertReportedModel(t, replayed, test.want)
+	}
+}
+
 func TestCodexModelFamilyRefusalsPrecedeAdmission(t *testing.T) {
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	service.backends.Register(worker.Codex, &recordingBackend{})

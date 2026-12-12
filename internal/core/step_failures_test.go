@@ -27,6 +27,20 @@ func TestCoordinatorChoosesFailedStepReason(t *testing.T) {
 	}{
 		{name: "file names", output: "fonts/Geist-Variable.woff2\nsrc/error.go\nfatal_test.go\nerror.go\nFAIL.txt",
 			exitCode: &exit, reason: "no error message recognized (exit code 1)"},
+		{name: "case matters for fail and exception names", output: "fail\nFail: x\nparse_error\nfatal: bad revision",
+			exitCode: &exit, reason: "fatal: bad revision"},
+		{name: "indented search hit", output: "src/config.go:42:    error: nil,\nfatal: bad revision",
+			exitCode: &exit, reason: "fatal: bad revision"},
+		{name: "compiler with no space after location", output: "main.c:12:5:error: expected expression",
+			exitCode: &exit, reason: "main.c:12:5:error: expected expression"},
+		{name: "pytest", output: "starting tests\nFAILED tests/x.py::t\nsummary",
+			exitCode: &exit, reason: "FAILED tests/x.py::t"},
+		{name: "TypeScript", output: "building\nerror TS2304: Cannot find name 'value'.",
+			exitCode: &exit, reason: "error TS2304: Cannot find name 'value'."},
+		{name: "TypeScript with a location", output: "main.ts(1,1): error TS2304: Cannot find name 'value'.",
+			exitCode: &exit, reason: "main.ts(1,1): error TS2304: Cannot find name 'value'."},
+		{name: "npm", output: "installing\nnpm ERR! unable to resolve dependency tree",
+			exitCode: &exit, reason: "npm ERR! unable to resolve dependency tree"},
 		{name: "search hits", output: "src/error.go:42:var fatal = false\nnotes.txt:12:some error, FAIL or panic",
 			exitCode: &exit, reason: "no error message recognized (exit code 1)"},
 		{name: "Go test", output: "ok  example.com/other\n--- FAIL: TestBuild (0.01s)\nFAIL\texample.com/build\t0.01s",
@@ -128,7 +142,7 @@ func TestCoordinatorShowsLikelySandboxFailureEvidence(t *testing.T) {
 	if test.Likely || test.Reason != "assertion failed" {
 		t.Errorf("test failure = %+v", test)
 	}
-	if tool.Command != "docs/search" || tool.Error != "no error message recognized" || tool.Reason != "no error message recognized" || tool.Likely {
+	if tool.Command != "docs/search" || tool.Error != "index unavailable" || tool.Reason != "index unavailable" || tool.Likely {
 		t.Errorf("tool failure = %+v", tool)
 	}
 	if missing.Likely {

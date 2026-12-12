@@ -1134,11 +1134,7 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 	}
 	request := s.newRequest(worker, input.Task, sender, submission, reviewer)
 	request.modelChange = applied
-	if applied.Model != "" {
-		request.request.Receipt.Model = applied.Model
-	} else if applied == (codex.ModelSettings{}) && worker.PendingModelSettings != nil {
-		request.request.Receipt.Model = worker.PendingModelSettings.Model
-	}
+	request.request.Receipt.Model = applied.Model
 	request.request.IgnoredProfileFields = profile.ignoredFollowUpFields(worker)
 	if retry != nil {
 		request.request.RetryOf = retry.of

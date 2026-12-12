@@ -80,6 +80,30 @@ func TestCLISubmitRunCountsClosedWorkersAndSucceedsForAMixedRun(t *testing.T) {
 	}
 }
 
+func TestCLISubmitAndWaitNormalizeRunLabels(t *testing.T) {
+	h := inClaudeConversation(newSessionFixture(t), deliveryOwnerSession)
+	const label = "Release audit"
+	const variant = " \x1b[31mRelease\x1b[0m\taudit\n"
+	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--run", label, "--task", independent)
+	args := []string{"submit", "--task", independent, "--submission-id", "normalize", "--run"}
+	submitted := cliJSON[core.RunSubmitResult](h, append(args, variant)...)
+	if submitted.RunLabel != label || len(submitted.Entries) != 1 || submitted.Entries[0].Receipt == nil {
+		t.Fatalf("submit with an unnormalized label = %+v, want a receipt for %s", submitted, first.WorkerID)
+	}
+	if repeat := cliJSON[core.RunSubmitResult](h, append(args, label)...); !reflect.DeepEqual(repeat, submitted) {
+		t.Fatalf("submit with the normalized label = %+v, want the earlier receipt %+v", repeat, submitted)
+	}
+
+	out, err := waitRun(h, variant, "--until-quiescent")
+	if err != nil {
+		t.Fatalf("wait with an unnormalized label: %v: %s", err, out)
+	}
+	_, bundle := runBundle(t, out)
+	if bundle.RunLabel != label || len(bundle.Entries) != 2 || bundle.BundleID == "" {
+		t.Fatalf("wait with an unnormalized label = %+v, want two entries for %q", bundle, label)
+	}
+}
+
 func TestCLIAndMCPSubmitRunReplayAReceiptAfterTheWorkerCloses(t *testing.T) {
 	h := inClaudeConversation(newSessionFixture(t), deliveryOwnerSession)
 	const label = "Release audit"

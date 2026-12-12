@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
 func TestFollowUpChangesWorkerModelInTheSameConversation(t *testing.T) {
@@ -58,6 +60,56 @@ func expectWorkerTurnSettings(h *harness, receipt testReceipt, want string) {
 	result := cliJSON[testRequest](h, "wait", receipt.RequestID)
 	if result.Status != "completed" || result.Reply != want {
 		h.t.Fatalf("turn result = %+v, want reply %q", result, want)
+	}
+}
+
+func TestQueuedFollowUpReceiptOmitsTheModelItInheritsAtExecution(t *testing.T) {
+	active, release := make(chan struct{}, 1), make(chan struct{})
+	h := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		messages, err := modelUserMessages(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if len(messages) != 0 && messages[len(messages)-1] == "Hold this turn for the queue." {
+			select {
+			case active <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		conversationReply(w, "settings", "Done.")
+	}))
+	worker := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", "Hold this turn for the queue.", "--model", "gpt-6.2-sol")
+	select {
+	case <-active:
+	case <-h.context.Done():
+		t.Fatal("worker did not start the active turn")
+	}
+
+	type receiptWithModel struct {
+		testReceipt
+		Model string `json:"model"`
+	}
+	change := cliJSON[receiptWithModel](h, "submit", worker.WorkerID, "--task", "Switch models.", "--model", "gpt-6.2-astra")
+	inherit := cliJSON[receiptWithModel](h, "submit", worker.WorkerID, "--task", "Inherit that model.")
+	if change.Model != "gpt-6.2-astra" || inherit.Model != "" {
+		t.Errorf("queued receipt models = %q and %q, want gpt-6.2-astra and an omitted model", change.Model, inherit.Model)
+	}
+	close(release)
+	if ended := cliJSON[testRequest](h, "wait", inherit.RequestID); ended.Status != "completed" {
+		t.Fatalf("queued request did not complete: %+v", ended)
+	}
+	if status := cliJSON[modelSettings](h, "status", inherit.RequestID); status.Model != change.Model {
+		t.Errorf("status model = %q, want %q", status.Model, change.Model)
+	}
+	workers := cliJSON[core.WorkerList](h, "list").Workers
+	if len(workers) != 1 || workers[0].Model != change.Model {
+		t.Errorf("list did not report the model the request ran on: %+v", workers)
 	}
 }
 

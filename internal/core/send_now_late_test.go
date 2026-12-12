@@ -42,6 +42,9 @@ func TestSendNowThatTheRuntimeConfirmsLateIsRecordedOnceBeforeTheReply(t *testin
 	if status := f.status(f.receipt.RequestID); len(status.SentNow) != 0 {
 		t.Fatalf("recorded before the runtime confirmed it: %+v", status.SentNow)
 	}
+	if _, err := f.submitNow("Late please.", "now-late"); !errors.Is(err, ErrSendNowUnknown) {
+		t.Fatalf("retry before the late confirmation = %v, want unknown outcome", err)
+	}
 
 	steering := f.lateSteering(f.receipt.RequestID)
 	steering.ConfirmLate("A message nobody sent.")
@@ -136,8 +139,11 @@ func TestUnknownSendNowSubmissionIDBlocksRetries(t *testing.T) {
 
 			submitUnknown()
 			submitUnknown()
+			input.Delivery = DeliveryQueue
+			submitUnknown()
 			f.backend.replies <- "Done"
 			f.wait(f.receipt.RequestID)
+			input.Delivery = DeliveryNow
 			submitUnknown()
 			input.Delivery = DeliveryInterrupt
 			submitUnknown()

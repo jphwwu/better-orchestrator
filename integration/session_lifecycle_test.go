@@ -248,6 +248,11 @@ func serveSessionFixture() error {
 			if err := respond(packet{}); err != nil {
 				return err
 			}
+		case "turn/steer":
+			if unconfirmedModelTurn == "" {
+				return fmt.Errorf("unexpected steer outside a held turn")
+			}
+			// Leave the steering message unconfirmed in the held turn.
 		case "turn/interrupt":
 			if unconfirmedModelTurn == "" {
 				continue
@@ -458,12 +463,15 @@ func serveSessionFixture() error {
 				if task == canceledUsageTask {
 					continue
 				}
-			case disconnectTask, missingAckTask:
+			case disconnectTask, missingAckTask, sendNowUnconfirmedTask:
 				if err := emit("item/agentMessage/delta", packet{"itemId": "partial", "delta": partialReply}); err != nil {
 					return err
 				}
 				if task == disconnectTask {
 					return nil
+				}
+				if task == sendNowUnconfirmedTask {
+					unconfirmedModelTurn = turnID
 				}
 				continue
 			case independent, planLimitUpdateTask, planLimitSingleWindowTask, planLimitClearTask:

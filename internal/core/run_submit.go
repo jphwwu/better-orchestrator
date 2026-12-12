@@ -59,10 +59,11 @@ type RunSubmitEntry struct {
 // SubmitRun uses the caller's ownership from the shared service connection.
 // In a private service every worker already belongs to that session.
 func (s *Service) SubmitRun(ctx context.Context, input SubmitInput, private bool) (RunSubmitResult, error) {
+	input.RunLabel = workerLabel(input.RunLabel)
 	switch {
 	case input.WorkerID != "":
 		return RunSubmitResult{}, errors.New("worker_id and run_label exclude each other")
-	case strings.TrimSpace(input.RunLabel) == "":
+	case input.RunLabel == "":
 		return RunSubmitResult{}, errors.New("run_label is required")
 	case !private && input.WorkerOwner.OwnerID == "":
 		return RunSubmitResult{}, errors.New("submitting to a run requires a conversation ID (CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID)")
