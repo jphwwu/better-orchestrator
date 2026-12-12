@@ -174,7 +174,7 @@ func commandFlagSet(command string) *flag.FlagSet {
 	case "rename":
 		return renameFlags(new(core.RenameInput))
 	case "list":
-		return listFlags(new(bool))
+		return listFlags(new(bool), new(bool), new(string))
 	case "mcp":
 		flags, _, _, _ := mcpFlags()
 		return flags

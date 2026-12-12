@@ -181,8 +181,34 @@ func (c *Client) List(ctx context.Context, all bool) (core.WorkerList, error) {
 	return core.CompactWorkerList(list), err
 }
 
+// ListClosedWorkers returns the closed workers visible to this conversation.
+func (c *Client) ListClosedWorkers(ctx context.Context, all bool, label string) (core.WorkerList, error) {
+	query := url.Values{}
+	if all {
+		query.Set("all", "true")
+	}
+	if label != "" {
+		query.Set("run", label)
+	}
+	list, err := call[core.WorkerList](ctx, c, http.MethodGet, "/workers/closed?"+query.Encode(), nil)
+	var response httpResponseError
+	if errors.As(err, &response) && response.status == http.StatusNotFound {
+		return list, errors.New(updateSharedServiceHint)
+	}
+	return list, err
+}
+
 func (c *Client) Snapshot(ctx context.Context) (core.Snapshot, error) {
 	return call[core.Snapshot](ctx, c, http.MethodGet, "/snapshot", nil)
+}
+
+// SnapshotForRun includes closed workers of label in the TUI snapshot.
+func (c *Client) SnapshotForRun(ctx context.Context, label string) (core.Snapshot, error) {
+	if label == "" {
+		return c.Snapshot(ctx)
+	}
+	query := url.Values{"run": {label}}
+	return call[core.Snapshot](ctx, c, http.MethodGet, "/snapshot?"+query.Encode(), nil)
 }
 
 func (c *Client) Status(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {

@@ -169,13 +169,20 @@ func run(ctx context.Context, args []string) error {
 
 		return printJSON(client.Submit(ctx, input))
 	case "list":
-		var all bool
-		flags := listFlags(&all)
+		var all, closed bool
+		var label string
+		flags := listFlags(&all, &closed, &label)
 		if err := flags.Parse(args); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 {
 			return commandUsageError(command)
+		}
+		if closed {
+			return printJSON(client.ListClosedWorkers(ctx, all, label))
+		}
+		if label != "" {
+			return errors.New("--run requires --closed")
 		}
 		return printJSON(client.List(ctx, all))
 	case "rename":
@@ -839,10 +846,12 @@ func submitFlags(input *core.SubmitInput) *flag.FlagSet {
 	return flags
 }
 
-func listFlags(all *bool) *flag.FlagSet {
+func listFlags(all, closed *bool, label *string) *flag.FlagSet {
 	flags := flag.NewFlagSet("list", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.BoolVar(all, "all", false, "list the workers of every conversation")
+	flags.BoolVar(closed, "closed", false, "list closed workers, newest first")
+	flags.StringVar(label, "run", "", "with --closed, show only the workers of this run label")
 	return flags
 }
 

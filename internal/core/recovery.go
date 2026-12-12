@@ -303,6 +303,7 @@ func (s *Service) restoreRequest(workers map[string]*workerRun, record historyRe
 	closed := run.worker.Closed || worker.Closed
 	closeReason := cmp.Or(run.worker.CloseReason, worker.CloseReason)
 	closedBy := cmp.Or(run.worker.ClosedBy, worker.ClosedBy)
+	closedAt := cmp.Or(run.worker.ClosedAt, worker.ClosedAt)
 	latest := s.requests[run.worker.LatestRequestID]
 	if latest == nil || latest.request.Sequence < r.Sequence {
 		worker.keepNewerNativeSessions(run.worker)
@@ -314,6 +315,7 @@ func (s *Service) restoreRequest(workers map[string]*workerRun, record historyRe
 
 	run.worker.RequestIDs = ids
 	run.worker.Closed, run.worker.ClosedBy, run.worker.CloseReason = closed, closedBy, closeReason
+	run.worker.ClosedAt = closedAt
 
 	request := &requestRun{request: r, done: make(chan struct{})}
 	close(request.done)
