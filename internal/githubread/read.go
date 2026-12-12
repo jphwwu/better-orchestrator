@@ -38,10 +38,14 @@ func granted(repositories []string, name string) bool {
 }
 
 type input struct {
-	Operation  string `json:"operation"`
-	Repository string `json:"repository"`
-	After      string `json:"after,omitempty"`
-	Number     int    `json:"number,omitempty"`
+	Operation    string   `json:"operation"`
+	Repository   string   `json:"repository"`
+	After        string   `json:"after,omitempty"`
+	Number       int      `json:"number,omitempty"`
+	State        string   `json:"state,omitempty"`
+	Labels       []string `json:"labels,omitempty"`
+	ProjectID    string   `json:"project_id,omitempty"`
+	ProjectAfter string   `json:"project_after,omitempty"`
 }
 
 // Read checks the worker grant before selecting and running a service-owned query.
@@ -71,7 +75,7 @@ func Read(ctx context.Context, repositories []string, raw json.RawMessage, worke
 	if err != nil {
 		return "", err
 	}
-	return repositoryResult(output, request.Repository, repositories, config)
+	return request.repositoryResult(output, repositories, config)
 }
 
 func runGH(ctx context.Context, payload []byte, workerDirectories []string, config map[string]string) ([]byte, error) {
@@ -120,7 +124,7 @@ func runGH(ctx context.Context, payload []byte, workerDirectories []string, conf
 	return output.buffer.Bytes(), nil
 }
 
-func repositoryResult(output []byte, requested string, repositories []string, config map[string]string) (string, error) {
+func (r input) repositoryResult(output []byte, repositories []string, config map[string]string) (string, error) {
 	var response struct {
 		Data   struct{ Repository map[string]any }
 		Errors []json.RawMessage
@@ -129,14 +133,14 @@ func repositoryResult(output []byte, requested string, repositories []string, co
 		return "", errors.New("GitHub did not return the requested data")
 	}
 	canonical, _ := response.Data.Repository["nameWithOwner"].(string)
-	if !strings.EqualFold(canonical, requested) {
+	if !strings.EqualFold(canonical, r.Repository) {
 		return "", errors.New("GitHub did not confirm the requested repository name")
 	}
 	for _, key := range []string{"issue", "pullRequest", "issueOrPullRequest"} {
 		if item, ok := response.Data.Repository[key].(map[string]any); ok {
 			repo, _ := item["repository"].(map[string]any)
 			name, _ := repo["nameWithOwner"].(string)
-			if !strings.EqualFold(name, requested) {
+			if !strings.EqualFold(name, r.Repository) {
 				return "", errors.New("GitHub did not confirm the requested item's repository")
 			}
 		}
@@ -144,6 +148,9 @@ func repositoryResult(output []byte, requested string, repositories []string, co
 	delete(response.Data.Repository, "nameWithOwner")
 	for _, field := range []string{"subIssues", "blockedBy", "blocking"} {
 		filterRelated(response.Data.Repository, field, repositories)
+	}
+	if err := r.filterProjects(response.Data.Repository); err != nil {
+		return "", err
 	}
 	data, err := json.Marshal(response.Data.Repository)
 	if err != nil {

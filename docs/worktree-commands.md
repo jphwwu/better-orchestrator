@@ -19,9 +19,11 @@ The coordinator grants repositories with `--github-read OWNER/REPO` or the profi
 
 | Operation | Result |
 | --- | --- |
-| `issue_list`, `pr_list` | One page of issues or pull requests in the repository |
+| `issue_list`, `pr_list` | One page of issues or pull requests in the repository. Optional filters are `labels` (an array of names) and `state` (`open`, `closed`, `all`, or `merged` for pull requests). Omit state for all states. |
 | `issue_view`, `pr_view` | The numbered issue or pull request, including its body and a page of comments |
 | `sub_issues`, `blocked_by`, `blocking` | One page of the numbered issue's sub-issues, prerequisites or dependent issues in granted repositories |
+| `project_list` | One page of Projects (v2) linked to the requested repository. Each edge has a node with id, number, title, URL and project_after. |
+| `project_item_list` | Copy the node's id to project_id and its project_after to project_after. Returns a page of that project's issues and pull requests belonging to the requested repository, with number, title, state, URL and the Status field. If the project moved, refresh project_list. Continue a filtered page, even an empty one, while hasNextPage is true. |
 | `project_items` | Project item IDs, project names, URLs and status for the numbered issue or pull request |
 
 For example, `{"operation":"issue_view","repository":"acme/tickets","number":29}` reads issue 29. Follow a connection's `pageInfo.endCursor` with `after` while `hasNextPage` is true. Each query requests up to 50 entries, has a 30-second timeout and accepts up to 4 MiB of output.
