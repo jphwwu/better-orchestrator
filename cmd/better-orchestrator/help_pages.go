@@ -133,13 +133,15 @@ request IDs for follow-ups and results.`,
                      /System/Volumes, the service's state directory, the
                      temporary directories with the workers' runtime
                      directories, directories that contain the repository,
-                     and directories with a link that leads out of them.
+                     and directories with dangling links or links to
+                     refused targets. Links to external files and
+                     directories in allowed locations are checked at
+                     start and whenever the runtime opens.
                      Defaults to the profile's read paths; --read-path ""
-                     starts without them. OpenCode follows links by name: a
-                     link added to a read path after start, or one inside
-                     the repository, opens its target, except in the secret
-                     stores. OpenCode and Claude Code never read ~/.ssh,
-                     ~/.aws, ~/.gnupg, ~/.config/gh, ~/.docker, ~/.kube,
+                     starts without them. OpenCode can read through a link
+                     in a read path. Claude Code needs read permission on
+                     its resolved target. OpenCode and Claude Code never
+                     read ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.docker, ~/.kube,
                      ~/.netrc, ~/.git-credentials, ~/Library/Keychains
                      (Claude Code signs in through it) or the other
                      workers' worktrees and state, also through a link.

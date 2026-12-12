@@ -12,26 +12,30 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-// readPathsHome makes a fake home directory with the directories the
-// refusal rules name, so the tests never touch the user's own. It lies in
-// /tmp, not in the temporary directory, so that a parent of the temporary
-// directory is not also a parent of the home directory.
+// readPathsHome keeps the protected directories and the workers' temporary
+// directories in separate trees, independent of the host's layout.
 func readPathsHome(t *testing.T) string {
 	t.Helper()
-	created, err := os.MkdirTemp("/tmp", "read-paths-home-")
+	created, err := os.MkdirTemp("", "read-paths-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(created) })
-	home, err := filepath.EvalSymlinks(created)
+	root, err := filepath.EvalSymlinks(created)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{".ssh", ".config/gh", "Library/Keychains", "projects/spec"} {
+	home := filepath.Join(root, "home")
+	for _, dir := range []string{".ssh", ".aws", ".config/gh", "Library/Keychains", "projects/spec"} {
 		if err := os.MkdirAll(filepath.Join(home, dir), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
+	temporary := filepath.Join(root, "workers", "tmp")
+	if err := os.MkdirAll(temporary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", temporary)
 	t.Setenv("HOME", home)
 	return home
 }
@@ -113,11 +117,69 @@ func TestReadPathsRefuseEachProtectedClassNamingTheRule(t *testing.T) {
 	}
 }
 
-// OpenCode checks a path by its name, so a link inside a read path would
-// let it read wherever the link leads.
-func TestReadPathsRefuseALinkThatLeadsOutOfThem(t *testing.T) {
+func TestReadPathsAcceptLinksToAllowedExternalFilesAndDirectories(t *testing.T) {
+	home := readPathsHome(t)
+	spec := filepath.Join(home, "projects", "spec")
+	tools := filepath.Join(home, "toolchain")
+	if err := os.Mkdir(tools, 0700); err != nil {
+		t.Fatal(err)
+	}
+	python := filepath.Join(tools, "python")
+	if err := os.WriteFile(python, []byte("python"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"bin": tools, "python": python} {
+		if err := os.Symlink(target, filepath.Join(spec, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
+	preview, err := service.PreviewWorkerStart(WorkerStartOptions{ReadPaths: []string{spec}})
+	if err != nil || !slices.Equal(preview.ReadPaths, []string{spec}) {
+		t.Fatalf("preview read paths = %q, %v; want only %q", preview.ReadPaths, err, spec)
+	}
+}
+
+func TestReadPathsCheckLinksInsideLinkedDirectories(t *testing.T) {
 	home := readPathsHome(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
+	spec := filepath.Join(home, "projects", "spec")
+	docs := filepath.Join(home, "docs")
+	if err := os.Mkdir(docs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(docs, filepath.Join(spec, "docs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(spec, filepath.Join(docs, "spec")); err != nil {
+		t.Fatal(err)
+	}
+	options := WorkerStartOptions{ReadPaths: []string{spec}}
+	if _, err := service.PreviewWorkerStart(options); err != nil {
+		t.Fatalf("allowed directories that link to each other were refused: %v", err)
+	}
+	link := filepath.Join(docs, "keys")
+	if err := os.Symlink(filepath.Join(home, ".ssh"), link); err != nil {
+		t.Fatal(err)
+	}
+	_, err := service.PreviewWorkerStart(options)
+	if err == nil || !strings.Contains(err.Error(), link) || !strings.Contains(err.Error(), "dot directory ~/.ssh") {
+		t.Fatalf("error = %v, want the nested link and the .ssh rule", err)
+	}
+}
+
+func TestReadPathsRefuseLinksNamingTheLinkAndRule(t *testing.T) {
+	home := readPathsHome(t)
+	state := t.TempDir()
+	service := newStartupTestService(t, state, startupTestBackend{})
+	worktree := filepath.Join(state, "worktrees", "other-worker")
+	runtimeHome := filepath.Join(os.TempDir(), "better-orchestrator-claude-worker", "home")
+	repo := filepath.Join(home, "repo")
+	for _, directory := range []string{worktree, runtimeHome, repo} {
+		if err := os.MkdirAll(directory, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	spec := filepath.Join(home, "projects", "spec")
 	if err := os.MkdirAll(filepath.Join(spec, "notes", "deep"), 0700); err != nil {
 		t.Fatal(err)
@@ -130,17 +192,22 @@ func TestReadPathsRefuseALinkThatLeadsOutOfThem(t *testing.T) {
 		t.Fatalf("a link inside the read path was refused: %v", err)
 	}
 
-	for name, target := range map[string]string{
-		"out":    filepath.Join(home, ".ssh"),
-		"broken": filepath.Join(home, "nowhere"),
+	for name, tc := range map[string]struct{ target, rule string }{
+		"ssh":        {filepath.Join(home, ".ssh"), "dot directory ~/.ssh"},
+		"aws":        {filepath.Join(home, ".aws"), "dot directory ~/.aws"},
+		"worktree":   {worktree, "writing workers' worktrees"},
+		"state":      {state, "service's state directory"},
+		"runtime":    {runtimeHome, "worker's runtime directory"},
+		"repository": {repo, "contains the worker's repository"},
+		"broken":     {filepath.Join(home, "nowhere"), "does not resolve"},
 	} {
 		link := filepath.Join(spec, "notes", "deep", name)
-		if err := os.Symlink(target, link); err != nil {
+		if err := os.Symlink(tc.target, link); err != nil {
 			t.Fatal(err)
 		}
-		_, err := service.resolveReadPaths([]string{spec}, "")
-		if err == nil || !strings.Contains(err.Error(), link) || !strings.Contains(err.Error(), "link") {
-			t.Errorf("%s: error = %v, want the link named", name, err)
+		_, err := service.resolveReadPaths([]string{spec}, repo)
+		if err == nil || !strings.Contains(err.Error(), link) || !strings.Contains(err.Error(), tc.rule) {
+			t.Errorf("%s: error = %v, want the link and rule %q", name, err, tc.rule)
 		}
 		if err := os.Remove(link); err != nil {
 			t.Fatal(err)
@@ -155,8 +222,7 @@ func TestPreviewAndStartShowTheResolvedReadPaths(t *testing.T) {
 	if err := os.Symlink(spec, link); err != nil {
 		t.Fatal(err)
 	}
-	backend := &readPathsBackend{opened: make(chan worker.Descriptor, 1), release: make(chan struct{})}
-	defer close(backend.release)
+	backend := &readPathsBackend{opened: make(chan worker.Descriptor, 1)}
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	service.backends.Register(worker.OpenCode, backend)
 	repo := initStartupTestRepository(t)
@@ -288,8 +354,12 @@ func TestReadPathsNameASubdirectoryWhenTheLinkCheckCannotFinish(t *testing.T) {
 	home := readPathsHome(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	spec := filepath.Join(home, "projects", "spec")
-	locked := filepath.Join(spec, "locked")
+	locked := filepath.Join(home, "locked")
 	if err := os.Mkdir(locked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(spec, "external-docs")
+	if err := os.Symlink(locked, link); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(locked, 0); err != nil {
@@ -298,23 +368,56 @@ func TestReadPathsNameASubdirectoryWhenTheLinkCheckCannotFinish(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(locked, 0700) })
 
 	_, err := service.resolveReadPaths([]string{spec}, "")
-	if err == nil || !strings.Contains(err.Error(), locked) || !strings.Contains(err.Error(), "name a subdirectory") {
-		t.Fatalf("error = %v, want the unreadable directory and the workaround", err)
+	if err == nil || !strings.Contains(err.Error(), link) || !strings.Contains(err.Error(), locked) || !strings.Contains(err.Error(), "name a subdirectory") {
+		t.Fatalf("error = %v, want the link, the unreadable directory and the workaround", err)
 	}
 }
 
-func TestOpeningAWorkerDropsAReadPathThatGainedALinkOutOfIt(t *testing.T) {
+func TestReadPathIsDroppedAtRuntimeOpenAfterALinkChangesToASecretStore(t *testing.T) {
 	home := readPathsHome(t)
 	spec := filepath.Join(home, "projects", "spec")
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 
-	// A git pull in the read path brought in a committed link.
-	if err := os.Symlink(filepath.Join(home, ".ssh"), filepath.Join(spec, "keys")); err != nil {
+	docs := filepath.Join(home, "docs")
+	if err := os.Mkdir(docs, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if got := service.readDirectories(Worker{ReadPaths: []string{spec}}); len(got) != 0 {
-		t.Fatalf("read directories = %q, want the read path left out", got)
+	link := filepath.Join(spec, "linked")
+	if err := os.Symlink(docs, link); err != nil {
+		t.Fatal(err)
 	}
+	backend := &readPathsBackend{opened: make(chan worker.Descriptor, 1)}
+	service.backends.Register(worker.OpenCode, backend)
+	receipt, err := service.Start(StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, ReadPaths: []string{spec}, Task: "Read the spec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkOpen := func(requestID string, want []string) {
+		t.Helper()
+		if result, err := service.Wait(t.Context(), requestID); err != nil || result.Status != completed {
+			t.Fatalf("request = %+v, %v", result, err)
+		}
+		select {
+		case d := <-backend.opened:
+			if !slices.Equal(d.ReadDirectories, want) {
+				t.Fatalf("runtime opened with %q, want %q", d.ReadDirectories, want)
+			}
+		default:
+			t.Fatal("request completed without opening the runtime")
+		}
+	}
+	checkOpen(receipt.RequestID, []string{spec})
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".ssh"), link); err != nil {
+		t.Fatal(err)
+	}
+	followUp, err := service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Read again"}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkOpen(followUp.RequestID, nil)
 }
 
 func TestOpeningAWorkerDropsAReadPathThatNoLongerResolvesToItself(t *testing.T) {
@@ -373,21 +476,24 @@ func TestProfilesCarryReadPaths(t *testing.T) {
 	}
 }
 
-// readPathsBackend records the descriptor a worker opens with and fails the
-// start once released.
+// readPathsBackend records each runtime open and ends the session after
+// each request, so a follow-up opens the runtime again.
 type readPathsBackend struct {
-	opened  chan worker.Descriptor
-	release chan struct{}
+	opened chan worker.Descriptor
 }
 
 func (*readPathsBackend) PreparesAtStart() bool { return true }
 
-func (b *readPathsBackend) Open(_ context.Context, _ context.Context, d worker.Descriptor, _, _ string) (worker.Session, worker.OpenInfo, error) {
+func (b *readPathsBackend) Open(ctx context.Context, _ context.Context, d worker.Descriptor, _, _ string) (worker.Session, worker.OpenInfo, error) {
 	b.opened <- d
-	<-b.release
-	return nil, worker.OpenInfo{}, errors.New("descriptor recorded")
+	return &modelSession{ctx: ctx}, worker.OpenInfo{}, nil
 }
 
-func (*readPathsBackend) Run(worker.Session, worker.Request) (worker.Session, string, error) {
-	return nil, "", errors.New("the descriptor fixture must not run a request")
+func (b *readPathsBackend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
+	if session == nil {
+		if _, _, err := worker.OpenDuringRequest(b, req); err != nil {
+			return nil, "", err
+		}
+	}
+	return nil, "done", nil
 }

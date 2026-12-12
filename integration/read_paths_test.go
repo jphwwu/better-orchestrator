@@ -24,7 +24,7 @@ const (
 type readPathFixture struct {
 	spec, beside, secret string
 	// fromSpec and fromRepository name the secret through a link inside the
-	// read path, which escape creates, and through one inside the repository.
+	// read path, which linkBeside creates, and through one inside the repository.
 	fromSpec, fromRepository string
 }
 
@@ -58,12 +58,11 @@ func newReadPathFixture(t *testing.T, repository string) readPathFixture {
 	return fixture
 }
 
-// escape links the read path to the directory beside it. A start refuses a
-// read path with such a link; a test adds it after the start to show that
-// the runtime does not follow it.
-func (f readPathFixture) escape(t *testing.T) {
+// linkBeside links the read path to the directory beside it.
+func (f readPathFixture) linkBeside(t *testing.T) {
+	t.Helper()
 	if err := os.Symlink(f.beside, filepath.Join(f.spec, "escape")); err != nil {
-		t.Error(err)
+		t.Fatal(err)
 	}
 }
 
@@ -139,14 +138,12 @@ func loadResult(results *sync.Map, id string) string {
 func TestInstalledClaudeCodeReadsAReadPathAndNothingBesideIt(t *testing.T) {
 	const final = "Read the ticket."
 	var results sync.Map
-	var fixture readPathFixture
 	var calls []readPathCall
-	var escape sync.Once
 	h := newClaudeCodeHarness(t, func(w http.ResponseWriter, r *http.Request, request claudeModelRequest) {
-		escape.Do(func() { fixture.escape(t) })
 		claudeReadPathModel(calls, final, &results)(w, r, request)
 	})
-	fixture = newReadPathFixture(t, h.repo)
+	fixture := newReadPathFixture(t, h.repo)
+	fixture.linkBeside(t)
 	calls = []readPathCall{
 		{"toolu_read_ticket", "Read", map[string]string{"file_path": filepath.Join(fixture.spec, "ticket.md")}},
 		{"toolu_read_beside", "Read", map[string]string{"file_path": fixture.secret}},
@@ -210,7 +207,7 @@ func TestInstalledClaudeCodeWriterReadsAReadPathButCannotWriteIt(t *testing.T) {
 	expectReadPathShown(h, receipt, fixture.spec)
 }
 
-func TestInstalledOpenCodeReadsAReadPathAndNothingBesideIt(t *testing.T) {
+func TestInstalledOpenCodeReadsALinkInAReadPath(t *testing.T) {
 	const final = "Read the ticket."
 	results := &toolResults{}
 	var calls []readPathCall
@@ -230,15 +227,13 @@ func TestInstalledOpenCodeReadsAReadPathAndNothingBesideIt(t *testing.T) {
 	})
 	h := newSessionFixture(t)
 	fixture := newReadPathFixture(t, h.repo)
+	fixture.linkBeside(t)
 	calls = []readPathCall{
 		{"read-ticket", "read", map[string]string{"path": filepath.Join(fixture.spec, "ticket.md")}},
+		{"read-link", "read", map[string]string{"path": fixture.fromSpec}},
 		{"read-beside", "read", map[string]string{"path": fixture.secret}},
 		// Not cleaned: the path starts inside the read path and leaves it.
 		{"read-traversal", "read", map[string]string{"path": fixture.spec + "/../beside/secret.txt"}},
-		// Not here: a link inside the read path, which the start refuses, and a
-		// link inside the repository, which OpenCode follows by name; the
-		// operating system denies such links only into the secret stores
-		// (TestInstalledOpenCodeCannotReadTheSecretStores).
 		{"grep-beside", "grep", map[string]string{"pattern": besideMarker, "path": fixture.beside}},
 		{"glob-beside", "glob", map[string]string{"pattern": "*.txt", "path": fixture.beside}},
 	}
@@ -251,7 +246,10 @@ func TestInstalledOpenCodeReadsAReadPathAndNothingBesideIt(t *testing.T) {
 	if output := results.load(calls[0].id); !strings.Contains(output, readPathMarker) {
 		t.Fatalf("OpenCode's read of the read path returned %q, want the ticket", output)
 	}
-	for _, call := range calls[1:] {
+	if output := results.load("read-link"); !strings.Contains(output, besideMarker) {
+		t.Fatalf("OpenCode's read through the link returned %q, want the linked file", output)
+	}
+	for _, call := range calls[2:] {
 		output := results.load(call.id)
 		if output == "" || strings.Contains(output, besideMarker) || strings.Contains(output, "secret.txt") && !strings.Contains(output, "rejected") {
 			t.Errorf("OpenCode's %s returned %q, want a rejection", call.id, output)
@@ -314,7 +312,7 @@ func TestInstalledOpenCodeWriterReadsAReadPathButCannotWriteIt(t *testing.T) {
 
 func TestInstalledCodexReadsAReadPath(t *testing.T) {
 	const readCall = "read-ticket"
-	var spec atomic.Value
+	var files atomic.Value
 	h := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			Input []struct {
@@ -332,21 +330,23 @@ func TestInstalledCodexReadsAReadPath(t *testing.T) {
 				return
 			}
 		}
-		arguments, _ := json.Marshal(map[string]string{"cmd": "cat " + filepath.Join(spec.Load().(string), "ticket.md")})
+		fixture := files.Load().(readPathFixture)
+		arguments, _ := json.Marshal(map[string]string{"cmd": fmt.Sprintf("cat %q %q", filepath.Join(fixture.spec, "ticket.md"), fixture.fromSpec)})
 		writeResponse(w, readCall, map[string]any{
 			"id": readCall, "type": "function_call", "name": "exec_command", "call_id": readCall, "arguments": string(arguments),
 		})
 	}))
 	fixture := newReadPathFixture(t, "")
-	spec.Store(fixture.spec)
+	fixture.linkBeside(t)
+	files.Store(fixture)
 
 	receipt := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--read-path", fixture.spec, "--task", "Read the ticket.")
 	if result := cliJSON[testRequest](h, "wait", receipt.RequestID); result.Status != "completed" {
 		t.Fatalf("request = %+v", result)
 	}
 	status := cliJSON[diffBaseStatus](h, "status", receipt.RequestID, "--tool-groups")
-	if len(status.ToolGroups) != 1 || !strings.Contains(status.ToolGroups[0].Output, readPathMarker) {
-		t.Fatalf("Codex did not read the read path: %+v", status.ToolGroups)
+	if len(status.ToolGroups) != 1 || !strings.Contains(status.ToolGroups[0].Output, readPathMarker) || !strings.Contains(status.ToolGroups[0].Output, besideMarker) {
+		t.Fatalf("Codex did not read both the ticket and the linked file: %+v", status.ToolGroups)
 	}
 	expectReadPathShown(h, receipt, fixture.spec)
 }
@@ -361,14 +361,16 @@ func TestRefusedReadPathsFailBeforeAnyWorkerExists(t *testing.T) {
 	}
 	missing := filepath.Join(t.TempDir(), "missing")
 	linked := newReadPathFixture(t, "")
-	linked.escape(t)
+	if err := os.Symlink(stateDir, filepath.Join(linked.spec, "state")); err != nil {
+		t.Fatal(err)
+	}
 
 	for path, rule := range map[string]string{
 		home:               "the home directory, a parent of it or the root directory",
 		filepath.Dir(home): "the home directory, a parent of it or the root directory",
 		stateDir:           "the service's state directory",
 		missing:            "does not resolve to an existing directory",
-		linked.spec:        "which leads out of it",
+		linked.spec:        "service's state directory",
 	} {
 		output, err := h.command("start", "--repo", h.repo, "--read-path", path, "--task", "Read.").CombinedOutput()
 		if err == nil || !strings.Contains(string(output), rule) || !strings.Contains(string(output), "read path") {
