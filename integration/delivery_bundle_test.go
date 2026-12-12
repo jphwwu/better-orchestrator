@@ -31,28 +31,7 @@ var olderBuild struct {
 func olderBinary(t *testing.T) string {
 	t.Helper()
 	olderBuild.once.Do(func() {
-		directory := filepath.Dir(suiteBinary)
-		source := filepath.Join(directory, "older-source")
-		archive := filepath.Join(directory, "older-source.tar")
-		if olderBuild.err = os.MkdirAll(source, 0o700); olderBuild.err != nil {
-			return
-		}
-		if output, err := exec.Command("git", "-C", "..", "archive", "--format=tar", "-o", archive, olderBuildCommit).CombinedOutput(); err != nil {
-			olderBuild.err = fmt.Errorf("git archive %s: %v\n%s", olderBuildCommit, err, output)
-			return
-		}
-		if output, err := exec.Command("tar", "-x", "-f", archive, "-C", source).CombinedOutput(); err != nil {
-			olderBuild.err = fmt.Errorf("unpack the older source: %v\n%s", err, output)
-			return
-		}
-		path := filepath.Join(directory, "better-orchestrator-older")
-		build := exec.Command("go", "build", "-o", path, "./cmd/better-orchestrator")
-		build.Dir = source
-		if output, err := build.CombinedOutput(); err != nil {
-			olderBuild.err = fmt.Errorf("build the older CLI: %v\n%s", err, output)
-			return
-		}
-		olderBuild.path = path
+		olderBuild.path, olderBuild.err = buildDeliveryRevision("older", olderBuildCommit)
 	})
 	if olderBuild.err != nil {
 		if strings.Contains(olderBuild.err.Error(), "git archive") {
@@ -61,6 +40,28 @@ func olderBinary(t *testing.T) string {
 		t.Fatal(olderBuild.err)
 	}
 	return olderBuild.path
+}
+
+func buildDeliveryRevision(name, revision string) (string, error) {
+	directory := filepath.Dir(suiteBinary)
+	source := filepath.Join(directory, name+"-source")
+	archive := source + ".tar"
+	if err := os.MkdirAll(source, 0o700); err != nil {
+		return "", err
+	}
+	if output, err := exec.Command("git", "-C", "..", "archive", "--format=tar", "-o", archive, revision).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("git archive %s: %v\n%s", revision, err, output)
+	}
+	if output, err := exec.Command("tar", "-x", "-f", archive, "-C", source).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("unpack %s: %v\n%s", revision, err, output)
+	}
+	path := filepath.Join(directory, "better-orchestrator-"+name)
+	build := exec.Command("go", "build", "-o", path, "./cmd/better-orchestrator")
+	build.Dir = source
+	if output, err := build.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build %s: %v\n%s", revision, err, output)
+	}
+	return path, nil
 }
 
 // withBinary is the harness with another CLI build, for example an older one.

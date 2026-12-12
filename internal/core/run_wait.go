@@ -72,12 +72,12 @@ type RunBundle struct {
 	Repeat bool `json:"repeat,omitempty"`
 	// More says that entries beyond the byte budget wait for the next call.
 	More bool `json:"more,omitempty"`
-	// Quiescent says the run was quiescent when the bundle was made.
+	// Quiescent says the calling wait's scope has no busy workers at return.
 	Quiescent bool       `json:"quiescent"`
 	WokeFor   string     `json:"woke_for"`
 	RunLabel  string     `json:"run_label,omitempty"`
 	Entries   []RunEntry `json:"entries"`
-	// Busy names what kept the run working, when it was not quiescent.
+	// Busy names the workers that keep the calling wait's scope busy at return.
 	Busy []RunBusy `json:"busy,omitempty"`
 }
 
@@ -212,8 +212,12 @@ func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (de
 			return deliveryReturn{}, err
 		}
 		if bundle := s.unconfirmedBundleLocked(owner, wait.scope.label); bundle != nil {
-			return deliveryReturn{id: bundle.ID, repeat: true, statuses: slices.Clone(bundle.Content), more: bundle.More,
-				quiescent: bundle.Quiescent, wokeFor: WokeForRepeat}, nil
+			returned := deliveryReturn{id: bundle.ID, repeat: true, statuses: slices.Clone(bundle.Content), more: bundle.More, wokeFor: WokeForRepeat}
+			if wait.run {
+				verdict := quiescence(s.runStateLocked(wait.scope, nil))
+				returned.quiescent, returned.busy = verdict.Quiet, verdict.Busy
+			}
+			return returned, nil
 		}
 
 		found := s.collectUnitsLocked(wait.scope)
@@ -345,7 +349,7 @@ func (s *Service) issueDeliveryLocked(wait deliveryWait, units []bundleUnit, wok
 		return returned, nil
 	}
 
-	bundle, err := s.issueBundleLocked(wait.scope.owner, wait.scope.label, entries, returned.statuses, returned.more, returned.quiescent)
+	bundle, err := s.issueBundleLocked(wait.scope.owner, wait.scope.label, entries, returned.statuses, returned.more)
 	if err != nil {
 		return deliveryReturn{}, err
 	}
@@ -533,7 +537,10 @@ func (s *Service) runStateLocked(scope runScope, units []bundleUnit) runState {
 		if request := run.active; request != nil {
 			worker.RequestID = request.request.RequestID
 			worker.Question, worker.Approval = asking[request], approving[request]
-			worker.Stalled = s.stallLocked(run, request) != nil
+			// Check live silence even when a wait detects it before the
+			// stall timer, or the owner already confirmed the episode.
+			stall, _ := s.waitStallLocked(run, request, 0, WaitOptions{})
+			worker.Stalled = stall != nil
 		}
 		state.Workers = append(state.Workers, worker)
 	}
