@@ -178,7 +178,7 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 		// A late confirmation can already have recorded the receipt while
 		// the service lock was released for Send.
 		if id := input.SubmissionID; id != "" && s.submissions[id] == nil {
-			s.unknownNow[id] = outcome
+			s.unknownNow[id] = unknownSendNow{workerID: run.worker.ID, task: input.Task, sender: sender, outcome: outcome}
 		}
 		return Receipt{}, outcome
 	}
@@ -311,6 +311,24 @@ func sentNowNote(messages []SentNowMessage, heading string) string {
 // turn: it names the request the message joined.
 func (r *requestRun) sentNowReceipt() Receipt {
 	return Receipt{WorkerID: r.request.WorkerID, RequestID: r.request.RequestID, Runtime: r.request.Runtime, SentIntoRunningRequest: true}
+}
+
+// unknownSendNow is a message sent now under a submission ID that may or may
+// not have reached the running turn.
+type unknownSendNow struct {
+	workerID string
+	task     string
+	sender   Sender
+	outcome  error
+}
+
+// replay answers a retry of the message with its unknown outcome, whatever
+// delivery mode the retry names, because any of them could send it twice.
+func (u unknownSendNow) replay(input submission, task string, sender Sender) (Receipt, bool, error) {
+	if input.Target != u.workerID || task != u.task || sender != u.sender {
+		return Receipt{}, true, errors.New("submission ID is already associated with a different submission")
+	}
+	return Receipt{}, true, u.outcome
 }
 
 // replaySentNowLocked returns the receipt of a message with the submission

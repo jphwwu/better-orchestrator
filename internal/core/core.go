@@ -560,7 +560,7 @@ type Service struct {
 	sendingNow map[string]bool
 	// unknownNow holds unconfirmed Send now outcomes until a late
 	// confirmation arrives or the service restarts.
-	unknownNow       map[string]error
+	unknownNow       map[string]unknownSendNow
 	startingFrom     map[string]int
 	removing         map[string]bool
 	active           sync.WaitGroup
@@ -709,7 +709,7 @@ func newService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 		requests:         make(map[string]*requestRun),
 		submissions:      make(map[string]*requestRun),
 		sendingNow:       make(map[string]bool),
-		unknownNow:       make(map[string]error),
+		unknownNow:       make(map[string]unknownSendNow),
 		startingFrom:     make(map[string]int),
 		removing:         make(map[string]bool),
 		pendingApprovals: make(map[string]pendingApproval),

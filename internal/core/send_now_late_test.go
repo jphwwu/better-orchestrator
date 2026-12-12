@@ -148,6 +148,13 @@ func TestUnknownSendNowSubmissionIDBlocksRetries(t *testing.T) {
 			input.Delivery = DeliveryInterrupt
 			submitUnknown()
 
+			other := SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Another task", SubmissionID: input.SubmissionID, WorkerOwner: f.owner}
+			if !test.run {
+				if _, err := f.Submit(other, Coordinator); err == nil || errors.Is(err, ErrSendNowUnknown) {
+					t.Errorf("another task under the same ID = %v, want a refusal that does not claim it was sent", err)
+				}
+			}
+
 			if len(sent) != 1 {
 				t.Errorf("runtime received %d messages, want one", len(sent))
 			}

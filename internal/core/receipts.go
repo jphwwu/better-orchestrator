@@ -71,8 +71,8 @@ type recordedWorkerOwner struct {
 func (s *Service) replayLocked(input submission, task string, sender Sender) (Receipt, bool, error) {
 	run := s.submissions[input.ID]
 	if run == nil {
-		if err := s.unknownNow[input.ID]; err != nil {
-			return Receipt{}, true, err
+		if unknown, ok := s.unknownNow[input.ID]; ok {
+			return unknown.replay(input, task, sender)
 		}
 		if s.sendingNow[input.ID] {
 			return Receipt{}, true, errors.New("a message with this submission ID is being sent; retry to get its receipt")
