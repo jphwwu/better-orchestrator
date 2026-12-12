@@ -93,10 +93,10 @@ func TestClosedWorkersAreScopedToTheCallerThroughCLIAndMCP(t *testing.T) {
 
 	session := connectSession(mine, "Caller", "--shared")
 	requireWorkers(t, "list_workers closed", mcpJSON[core.WorkerList](h, session, "list_workers",
-		map[string]any{"closed": true, "run": "Run"}), first.WorkerID)
+		map[string]any{"closed": true, "run_label": "Run"}), first.WorkerID)
 	requireWorkers(t, "list_workers closed and all", mcpJSON[core.WorkerList](h, session, "list_workers",
 		map[string]any{"closed": true, "all": true}), second.WorkerID, first.WorkerID)
 	requireWorkers(t, "list_workers closed with a different label", mcpJSON[core.WorkerList](h, session, "list_workers",
-		map[string]any{"closed": true, "run": "Different run"}))
+		map[string]any{"closed": true, "run_label": "Different run"}))
 	requireWorkers(t, "ordinary list_workers", mcpJSON[core.WorkerList](h, session, "list_workers", struct{}{}))
 }

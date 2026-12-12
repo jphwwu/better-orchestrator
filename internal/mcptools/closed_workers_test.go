@@ -41,7 +41,7 @@ func TestMCPListWorkersPassesClosedFiltersAndReturnsOmittedCount(t *testing.T) {
 	defer client.Close()
 
 	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{
-		Name: "list_workers", Arguments: map[string]any{"closed": true, "all": true, "run": "Release audit"},
+		Name: "list_workers", Arguments: map[string]any{"closed": true, "all": true, "run_label": "Release audit"},
 	})
 	if err != nil || result.IsError || coordinator.calls != 1 || !coordinator.all || coordinator.run != "Release audit" {
 		t.Fatalf("list_workers = %+v, %v; closed calls = %d, all = %t, run = %q", result, err, coordinator.calls, coordinator.all, coordinator.run)

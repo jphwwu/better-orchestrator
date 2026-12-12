@@ -163,16 +163,16 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "list_workers", Description: "List orchestrator workers, their model settings, their current activity, a summary of any pending question, and the label of the conversation that owns each. In the shared service the list holds only this conversation's workers; set all to list every worker of the service. latest_request_cost is the cost record of the worker's latest request (see request_status); usage stays the worker's session total. Set closed to find the newest 50 closed workers instead, with their run labels, request IDs, latest request status, and recorded close times. omitted counts additional matches."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
-			All    bool   `json:"all,omitempty" jsonschema:"List the workers of every conversation of the shared service. By default, list only this conversation's workers."`
-			Closed bool   `json:"closed,omitempty" jsonschema:"List closed workers, newest first."`
-			Run    string `json:"run,omitempty" jsonschema:"With closed, list only workers with this run label."`
+			All      bool   `json:"all,omitempty" jsonschema:"List the workers of every conversation of the shared service. By default, list only this conversation's workers."`
+			Closed   bool   `json:"closed,omitempty" jsonschema:"List closed workers, newest first."`
+			RunLabel string `json:"run_label,omitempty" jsonschema:"With closed, list only workers with this run label."`
 		}) (*mcp.CallToolResult, core.WorkerList, error) {
 			if input.Closed {
-				workers, err := coordinator.ListClosedWorkers(ctx, input.All, input.Run)
+				workers, err := coordinator.ListClosedWorkers(ctx, input.All, input.RunLabel)
 				return nil, workers, err
 			}
-			if input.Run != "" {
-				return nil, core.WorkerList{}, errors.New("run requires closed")
+			if input.RunLabel != "" {
+				return nil, core.WorkerList{}, errors.New("run_label requires closed")
 			}
 			workers, err := coordinator.List(ctx, input.All)
 			return nil, workers, err
