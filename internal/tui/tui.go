@@ -301,8 +301,8 @@ func (m model) discover() tea.Msg {
 
 // claudeSessions reads the hook logs with the auto-close delay the TUI shows,
 // off while the TUI has no preferences. While auto-close is off, a session
-// without a service still leaves a day after its last event, so the lifetime is returned for
-// withClaudeSubagents.
+// without a service still leaves a day after its last event, so the lifetime is
+// returned for withClaudeSubagents.
 func (m model) claudeSessions(now time.Time) ([]local.ClaudeSubagentSession, time.Duration) {
 	var delay time.Duration
 	if m.settings != nil {

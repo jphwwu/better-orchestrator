@@ -444,7 +444,13 @@ func (m model) addWorkerTable(view *inboxView, layout []inboxLine, width, height
 	if selected >= 0 {
 		start = min(max(0, selected-room+1), len(layout)-room)
 	}
-	for _, line := range layout[start : start+room] {
+	shown := slices.Clone(layout[start : start+room])
+	// A scrolled table ends with the selected row. When it starts amid the
+	// subagents of a conversation, their heading takes the place of the first.
+	if first := shown[0]; room > 1 && start > 0 && first.heading == "" && first.item.selection.kind == subagentRow {
+		shown[0] = inboxLine{heading: subagentHeading(m.claudeSubagents()[first.item.index])}
+	}
+	for _, line := range shown {
 		switch {
 		case line.heading != "":
 			view.add(fit(s.bold.Render(line.heading), width))

@@ -38,8 +38,8 @@ func TestClaudeHooksReachTheTerminalWithoutAServiceAndJoinTheMatchingSession(t *
 		"agent_type": "Explore", "hook_event_name": "SubagentStart",
 	}
 	runTerminalClaudeHook(h, event)
-	terminal.expect(ctx, t, "Claude · checkout")
-	terminal.expect(ctx, t, "Claude subagents")
+	terminal.expect(ctx, t, "shared")
+	terminal.expect(ctx, t, "Subagents · checkout")
 	terminal.expect(ctx, t, "Type · Explore")
 	if sessions := listedSessions(h); len(sessions) != 0 {
 		t.Fatalf("the hook started a service: %+v", sessions)
@@ -62,7 +62,7 @@ func TestClaudeHooksReachTheTerminalWithoutAServiceAndJoinTheMatchingSession(t *
 	if err := session.Close(); err != nil {
 		t.Fatal(err)
 	}
-	terminal.expectAfter(ctx, t, offset, "Claude · checkout")
+	terminal.expectAfter(ctx, t, offset, "shared")
 }
 
 func runTerminalClaudeHook(h *harness, event map[string]any) {

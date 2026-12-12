@@ -2,6 +2,7 @@ package tui
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/local"
@@ -18,7 +19,7 @@ const (
 
 // withClaudeSubagents adds the Claude sessions to the tabs: the subagents of a
 // private session to its tab, all others to the shared tab, which stands in
-// without a service while none runs. A positive lifetime leaves out a session
+// as the last tab, without a service, while none runs. A positive lifetime leaves out a session
 // of the shared tab once its last event is older; the TUI passes it while
 // auto-close is off.
 func withClaudeSubagents(tabs []sessionTab, sessions []local.ClaudeSubagentSession, now time.Time, lifetime time.Duration) []sessionTab {
@@ -47,8 +48,8 @@ func withClaudeSubagents(tabs []sessionTab, sessions []local.ClaudeSubagentSessi
 	index := slices.IndexFunc(tabs, func(tab sessionTab) bool { return tab.info.ID == local.SharedSessionID })
 	if index < 0 {
 		info := local.SessionInfo{ID: local.SharedSessionID, Label: local.SharedSessionID, Shared: true}
-		tabs = slices.Insert(tabs, 0, sessionTab{info: info})
-		index = 0
+		index = len(tabs)
+		tabs = append(tabs, sessionTab{info: info})
 	}
 
 	distinguishConversations(shared)
@@ -68,13 +69,14 @@ func distinguishConversations(sessions []local.ClaudeSubagentSession) {
 	}
 
 	for _, session := range sessions {
-		if count[session.Subagents[0].Conversation] < 2 {
+		if session.ClaudeID == "" || count[session.Subagents[0].Conversation] < 2 {
 			continue
 		}
 
 		id := []rune(session.ClaudeID)
 		for index := range session.Subagents {
-			session.Subagents[index].Conversation += " · " + string(id[:min(len(id), claudeIDLabelRunes)])
+			agent := &session.Subagents[index]
+			agent.Conversation = strings.TrimPrefix(agent.Conversation+" · "+string(id[:min(len(id), claudeIDLabelRunes)]), " · ")
 		}
 	}
 }

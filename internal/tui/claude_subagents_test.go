@@ -130,6 +130,10 @@ func TestClaudeSubagentsJoinTheRunningSharedService(t *testing.T) {
 		{ID: "second", LastEvent: now, Subagents: []local.ClaudeSubagent{{ID: "b"}}},
 	}
 
+	if alone := withClaudeSubagents(slices.Clone(tabs[1:]), sessions, now, 0); len(alone) != 2 || alone[0].info.ID != "private" {
+		t.Fatalf("the stand-in took the place of the private session: %+v", alone)
+	}
+
 	tabs = withClaudeSubagents(tabs, sessions, now, 0)
 	if len(tabs) != 2 || len(tabs[0].subagents) != 2 || tabs[0].client != client {
 		t.Fatalf("the shared tab has not both conversations: %+v", tabs)
@@ -173,6 +177,19 @@ func TestTheSelectedSubagentStaysInViewBelowItsHeading(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestAScrolledInboxTableKeepsTheHeadingOfItsSubagents(t *testing.T) {
+	m := testModel(120, 24)
+	m.inboxOpen = true
+	for index := range 20 {
+		m.sessions[0].subagents = append(m.sessions[0].subagents, local.ClaudeSubagent{
+			ID: fmt.Sprintf("agent-%d", index), Type: fmt.Sprintf("Type %d.", index), ConversationID: "a", Conversation: "Retro",
+		})
+	}
+
+	m.selectClaudeSubagent("agent-15")
+	assertOrder(t, m, "Subagents · Retro", "Type 15.")
 }
 
 func TestFooterOffersNoCloseForAClaudeSubagent(t *testing.T) {

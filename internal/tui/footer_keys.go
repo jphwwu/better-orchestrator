@@ -37,9 +37,8 @@ func (m model) prefsButton() button {
 var secondRowActions = []string{"close-worker", "worker-layout", "attention", "inbox", "fold-section", "help"}
 
 // mainKeys is the fixed second row of the main screen's and the Inbox's
-// footer, always in this order; F1 is left out on a
-// Claude subagent. Every other key still works; the key help
-// lists them.
+// footer, always in this order; F1 is left out on a Claude subagent. Every
+// other key still works; the key help lists them.
 func (m model) mainKeys() []button {
 	closeLabel := "close"
 	if !m.hasSelectedWorker() {
