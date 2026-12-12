@@ -1,0 +1,190 @@
+package core
+
+import (
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestBriefRunWaitIncludesNineWorkersWithLongRepliesAndFailures(t *testing.T) {
+	f := newRunFixture(t)
+	ids := addBriefRunResults(f, 9, strings.Repeat("界", 2200), "make test")
+	bundle := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, UntilQuiescent: true, Brief: true}))
+	requireRunBundle(t, bundle, WokeForQuiescent, ids...)
+	if bundle.More {
+		t.Fatal("brief bundle has more results after the nine workers")
+	}
+	for _, entry := range bundle.Entries {
+		if entry.StepSummary == nil || len(entry.StepSummary.Failures) != 3 {
+			t.Fatalf("entry %s = %+v, want three failures in the service response", entry.RequestID, entry.StepSummary)
+		}
+	}
+}
+
+func addBriefRunResults(f *runFixture, count int, reply, command string) []string {
+	var ids []string
+	for i := range count {
+		workerID, requestID := fmt.Sprintf("worker_%03d", i), fmt.Sprintf("request_%03d", i)
+		f.addWorker(workerID, bundleOwner, runLabel)
+		f.finishNow(workerID, requestID)
+		f.mu.Lock()
+		request := &f.requests[requestID].request
+		request.Reply = reply
+		for range 3 {
+			request.ToolGroups = append(request.ToolGroups, ToolGroup{
+				Kind: "exec", Call: command, Status: failed, Output: "error: " + command,
+			})
+		}
+		f.mu.Unlock()
+		ids = append(ids, requestID)
+	}
+	return ids
+}
+
+func TestBriefRunLineLimitsUnicodeFieldsAndKeepsMarkers(t *testing.T) {
+	long := strings.Repeat("界", 201)
+	short := strings.Repeat("界", 199) + "…"
+	bundle := RunBundle{Entries: []RunEntry{{
+		WorkerName: long + "\nsecond line", RequestID: "req", Status: "failed",
+		Error: long + "\nsecond line", Reply: long + "\nsecond line", AwaitingAnswer: true,
+		Stalled: &Stall{Seconds: 30}, Check: "failed", Review: &RunReview{Status: "findings"}, Incomplete: true,
+	}}}
+	want := short + " req failed | steps: unavailable | cost: not reported | question pending | stalled (30s silent) | check: failed | review: findings | incomplete | error: " + short + " | " + short
+	if got := bundle.BriefLines()[0]; got != want {
+		t.Fatalf("brief line = %q, want %q", got, want)
+	}
+}
+
+func TestBriefRunFullRepeatFitsWithoutChangingStoredEntries(t *testing.T) {
+	for _, test := range []struct {
+		name, command string
+		omitFailures  bool
+	}{
+		{name: "reply excerpts alone", command: "make test"},
+		{name: "failure details too", command: strings.Repeat("<", 300), omitFailures: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newRunFixture(t)
+			ids := addBriefRunResults(f, 9, strings.Repeat("界", 2200), test.command)
+			input := RunWaitInput{RunLabel: runLabel, UntilQuiescent: true, Brief: true}
+			first := f.returned(f.waitRun(bundleOwner, input))
+			requireRunBundle(t, first, WokeForQuiescent, ids...)
+
+			f.restartRun()
+			input.Brief = false
+			full := f.returned(f.waitRun(bundleOwner, input))
+			requireRunBundle(t, full, WokeForRepeat, ids...)
+			if full.BundleID != first.BundleID || !full.Repeat || full.More {
+				t.Fatalf("full repeat = %s, repeat %t, more %t, want %s repeated without more",
+					full.BundleID, full.Repeat, full.More, first.BundleID)
+			}
+			size := 0
+			sawShorterReply, sawOmittedFailures := false, false
+			for i, entry := range full.Entries {
+				size += len(mustJSON(t, entry))
+				if entry.Reply != first.Entries[i].Reply && entry.ReplyTruncated {
+					sawShorterReply = true
+				}
+				if entry.StepSummary == nil || entry.StepSummary.Failed != 3 || entry.StepSummary.OrdinaryFailures != 3 ||
+					len(entry.StepSummary.Failures)+entry.StepSummary.FailuresOmitted != 3 {
+					t.Fatalf("entry %s lost failure counts: %+v", entry.RequestID, entry.StepSummary)
+				}
+				sawOmittedFailures = sawOmittedFailures || entry.StepSummary.FailuresOmitted > 0
+				if test.omitFailures && entry.Reply != "" {
+					t.Errorf("entry %s still carries a reply although failure details had to be omitted", entry.RequestID)
+				}
+			}
+			if size > RunBundleBudget || !sawShorterReply || sawOmittedFailures != test.omitFailures {
+				t.Errorf("full repeat: %d bytes, reply shortened %t, failures omitted %t (want %t)",
+					size, sawShorterReply, sawOmittedFailures, test.omitFailures)
+			}
+
+			input.Brief = true
+			brief := f.returned(f.waitRun(bundleOwner, input))
+			requireSameRunBundle(t, first, brief)
+			if !slices.Equal(first.BriefLines(), brief.BriefLines()) {
+				t.Fatal("the full repeat changed the stored brief lines")
+			}
+		})
+	}
+}
+
+func TestBriefRunWaitReturnsRemainingLinesAfterAck(t *testing.T) {
+	f := newRunFixture(t)
+	ids := addBriefRunResults(f, 16, strings.Repeat("<", 2200), "make test")
+	input := RunWaitInput{RunLabel: runLabel, UntilQuiescent: true, Brief: true}
+	first := f.returned(f.waitRun(bundleOwner, input))
+	if !first.More || len(first.Entries) < 10 {
+		t.Fatalf("first brief bundle = %v, more %t, want at least ten entries with leftovers", entryIDs(first), first.More)
+	}
+	input.Ack = first.BundleID
+	next := f.returned(f.waitRun(bundleOwner, input))
+	if next.More || len(next.Entries) == 0 || !slices.Equal(append(entryIDs(first), entryIDs(next)...), ids) {
+		t.Fatalf("bundles returned %v, then %v, more %t, want %v", entryIDs(first), entryIDs(next), next.More, ids)
+	}
+	size := 0
+	for _, line := range first.BriefLines() {
+		size += len(mustJSON(t, line))
+	}
+	if size > RunBundleBudget || size+len(mustJSON(t, next.BriefLines()[0])) <= RunBundleBudget {
+		t.Fatalf("first bundle takes %d bytes and should fill the budget of %d", size, RunBundleBudget)
+	}
+}
+
+func TestBriefRunWaitLetsOneOversizedFullEntryThrough(t *testing.T) {
+	f := newRunFixture(t)
+	ids := addBriefRunResults(f, 2, "short reply", "make test")
+	f.workers[0].worker.Name = strings.Repeat("a", RunBundleBudget)
+	input := RunWaitInput{RunLabel: runLabel, UntilQuiescent: true, Brief: true}
+	first := f.returned(f.waitRun(bundleOwner, input))
+	requireRunBundle(t, first, WokeForQuiescent, ids[0])
+	if !first.More {
+		t.Fatal("an oversized full entry should go alone")
+	}
+	input.Ack = first.BundleID
+	requireRunBundle(t, f.returned(f.waitRun(bundleOwner, input)), WokeForQuiescent, ids[1])
+}
+
+func TestFullRunWaitStillSplitsAndRepeatsWithSameEntriesInBrief(t *testing.T) {
+	f := newRunFixture(t)
+	ids := addBriefRunResults(f, 9, strings.Repeat("界", 2200), "make test")
+	input := RunWaitInput{RunLabel: runLabel, UntilQuiescent: true}
+	full := f.returned(f.waitRun(bundleOwner, input))
+	requireRunBundle(t, full, WokeForQuiescent, ids[:2]...)
+	if !full.More {
+		t.Fatal("full wait must leave more results")
+	}
+
+	input.Brief = true
+	brief := f.returned(f.waitRun(bundleOwner, input))
+	requireSameRunBundle(t, full, brief)
+}
+
+func TestBriefRunAckConfirmsQuestionButWorkerStaysBusy(t *testing.T) {
+	f := newRunFixture(t)
+	f.addWorker("questioner", bundleOwner, runLabel)
+	f.ask(f.work("questioner", "request_question"))
+	input := RunWaitInput{RunLabel: runLabel, UntilQuiescent: true, Brief: true}
+	first := f.returned(f.waitRun(bundleOwner, input))
+	requireRunBundle(t, first, WokeForQuestion, "request_question")
+	if !strings.Contains(first.BriefLines()[0], "question pending") {
+		t.Fatal("missing question marker in brief line")
+	}
+
+	input.Brief = false
+	full := f.returned(f.waitRun(bundleOwner, input))
+	if full.BundleID != first.BundleID || !reflect.DeepEqual(full.Entries[0].Questions, first.Entries[0].Questions) {
+		t.Fatal("full repeat lost the question")
+	}
+
+	input.Brief, input.Ack, input.TimeoutSeconds = true, first.BundleID, 30
+	waiting := f.waitRun(bundleOwner, input)
+	f.requireWaiting(waiting)
+	f.advance(30 * time.Second)
+	next := f.returned(waiting)
+	requireRunBundle(t, next, WokeForTimeout)
+	requireRunBusy(t, next, RunBusy{WorkerID: "questioner", WorkerName: "questioner", RequestID: "request_question", Reasons: []string{"question"}})
+}

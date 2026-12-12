@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // BriefLines renders one line per entry in the order the bundle presents them.
@@ -16,7 +17,7 @@ func (bundle RunBundle) BriefLines() []string {
 }
 
 func (entry RunEntry) briefLine() string {
-	name := cmp.Or(firstRunLine(entry.WorkerName), entry.WorkerID)
+	name := cmp.Or(shortRunLine(entry.WorkerName), entry.WorkerID)
 	fields := []string{fmt.Sprintf("%s %s %s", name, entry.RequestID, entry.Status)}
 	if steps := entry.StepSummary; steps != nil {
 		fields = append(fields, fmt.Sprintf("steps: %d (%d failed, %d denied)", steps.Steps, steps.Failed, steps.Denied))
@@ -46,12 +47,22 @@ func (entry RunEntry) briefLine() string {
 		fields = append(fields, "incomplete")
 	}
 	if entry.Error != "" {
-		fields = append(fields, "error: "+firstRunLine(entry.Error))
+		fields = append(fields, "error: "+shortRunLine(entry.Error))
 	}
-	if reply := firstRunLine(entry.Reply); reply != "" {
+	if reply := shortRunLine(entry.Reply); reply != "" {
 		fields = append(fields, reply)
 	}
 	return strings.Join(fields, " | ")
+}
+
+func shortRunLine(text string) string {
+	line := firstRunLine(text)
+	const limit = 200
+	if utf8.RuneCountInString(line) > limit {
+		excerpt, _ := replyExcerpt(line, limit-1)
+		return excerpt + "…"
+	}
+	return line
 }
 
 func firstRunLine(text string) string {

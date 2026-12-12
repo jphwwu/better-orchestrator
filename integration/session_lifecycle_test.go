@@ -287,8 +287,12 @@ func serveSessionFixture() error {
 			}
 
 			switch task {
-			case stepFailuresTask:
-				for i := range stepFailureCount {
+			case stepFailuresTask, briefRunLongReplyTask:
+				count, reply := stepFailureCount, "Result ready."
+				if task == briefRunLongReplyTask {
+					count, reply = 3, strings.Repeat("界", 2200)
+				}
+				for i := range count {
 					command, output, exit := stepFailureFixture(i)
 					if err := emit("item/completed", packet{"item": packet{
 						"id": fmt.Sprintf("failed-%d", i), "type": "commandExecution", "command": command,
@@ -297,7 +301,7 @@ func serveSessionFixture() error {
 						return err
 					}
 				}
-				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": "Result ready."}}); err != nil {
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": reply}}); err != nil {
 					return err
 				}
 			case githubReadTask:

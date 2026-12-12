@@ -2,12 +2,88 @@ package integration
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
+
+const briefRunLongReplyTask = "Return a long reply after three failed steps"
+
+func TestRunWaitBriefIncludesNineWorkersAcrossCLIAndMCP(t *testing.T) {
+	h := newSessionFixture(t)
+	owner := inClaudeConversation(h, deliveryOwnerSession)
+	const run = "nine-workers"
+	wantLines := make([]string, 0, 9)
+	for i := range 9 {
+		name := fmt.Sprintf("Worker %d", i+1)
+		worker := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--run", run, "--name", name, "--task", briefRunLongReplyTask)
+		wantLines = append(wantLines, name+" "+worker.RequestID+" completed | steps: 3 (3 failed, 0 denied) | cost: not reported | "+
+			strings.Repeat("界", 199)+"…")
+	}
+
+	stdout, stderr, err := cliOutput(owner, "wait", "--run", run, "--brief", "--until-quiescent", "--debounce", "0")
+	if err != nil {
+		t.Fatalf("CLI brief wait: %v\n%s", err, stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 11 || !strings.HasPrefix(lines[0], "bundle: ") ||
+		lines[1] != "woke_for: quiescent | more: false | repeat: false | busy: []" {
+		t.Fatalf("CLI brief wait = %d lines, want the bundle, metadata and nine workers\n%s", len(lines), stdout)
+	}
+	id := strings.TrimPrefix(lines[0], "bundle: ")
+	if !slices.Equal(slices.Sorted(slices.Values(lines[2:])), slices.Sorted(slices.Values(wantLines))) {
+		t.Fatal("CLI brief wait did not include all nine workers with their shortened replies and failure counts")
+	}
+
+	session := connectMCP(owner)
+	input := map[string]any{"run_label": run, "brief": true, "until_quiescent": true, "debounce_seconds": 0}
+	type briefBundle struct {
+		BundleID string   `json:"bundle_id"`
+		More     bool     `json:"more"`
+		Repeat   bool     `json:"repeat"`
+		Entries  []string `json:"entries"`
+	}
+	requireBrief := func() {
+		result := mcpJSON[briefBundle](owner, session, "wait_for_run", input)
+		if result.BundleID != id || !result.Repeat || result.More || !slices.Equal(result.Entries, lines[2:]) {
+			t.Fatalf("MCP brief repeat = %s, repeat %t, more %t, %d lines, want the original CLI bundle and lines",
+				result.BundleID, result.Repeat, result.More, len(result.Entries))
+		}
+	}
+	requireBrief()
+	delete(input, "brief")
+	full := mcpJSON[core.RunBundle](owner, session, "wait_for_run", input)
+	if full.BundleID != id || !full.Repeat || full.More || len(full.Entries) != 9 {
+		t.Fatalf("MCP full repeat = %s, repeat %t, more %t, %d entries", full.BundleID, full.Repeat, full.More, len(full.Entries))
+	}
+	size := 0
+	for i, entry := range full.Entries {
+		if !strings.HasPrefix(lines[i+2], entry.WorkerName+" "+entry.RequestID+" ") ||
+			entry.StepSummary == nil || entry.StepSummary.Failed != 3 {
+			t.Fatalf("MCP full entry %s does not match the CLI line or its failure count", entry.RequestID)
+		}
+		data, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size += len(data)
+	}
+	if size > core.RunBundleBudget {
+		t.Fatalf("MCP full repeat entries take %d bytes", size)
+	}
+	input["brief"] = true
+	requireBrief()
+
+	h.crash()
+	h.startService()
+	session = connectMCP(owner)
+	requireBrief()
+}
 
 func TestRunWaitBriefPrintsOneLinePerRequestAndCanBeAcknowledged(t *testing.T) {
 	h := newSessionFixture(t)
