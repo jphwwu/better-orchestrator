@@ -50,6 +50,7 @@ type Coordinator interface {
 	githubPROperations
 	Start(context.Context, core.StartInput) (core.Receipt, error)
 	Submit(context.Context, core.SubmitInput) (core.Receipt, error)
+	SubmitRun(context.Context, core.SubmitInput) (core.RunSubmitResult, error)
 	List(ctx context.Context, all bool) (core.WorkerList, error)
 	Status(context.Context, string, bool) (core.CoordinatorRequest, error)
 	InspectRequestChanges(context.Context, string, bool) (core.RequestChanges, error)
@@ -155,11 +156,7 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			receipt, err := coordinator.Start(ctx, input)
 			return nil, receipt, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "submit_request", Description: "Submit a task or follow-up to an existing worker. Apply a profile's independent review and Codex model defaults by naming it on this request. A message to a working worker queues by default. Set delivery to interrupt to stop the running request and start the message at once, ahead of queued messages: the stopped request ends canceled (canceled_by action interrupt, interrupted_by names the new request, the receipt names it in interrupted_request_id), makes no WIP commit, keeps the writer's partial changes in its worktree and the worker and its session, and gets no check and no review; those run after the new request. An idle worker takes interrupt as a normal submit. It is refused for a worker of another conversation and for a worker whose runtime ended its session at an earlier cancel (interrupt_unavailable names what was observed). Set delivery to now to send the message into the running turn, which goes on: no request is recorded, the receipt names the running request with sent_into_running_request, and that request's steps, sent_now and review include the message. An idle worker takes now as a normal submit. Now is refused, with nothing sent, for a worker of another conversation, while the running request is being stopped or has no turn that takes messages, and for a runtime that cannot take a message mid-turn (a Claude Code read-only worker without dependency caches, an OpenCode without ACP steering); then interrupt or queue the message. list_workers shows send_now_unavailable and interrupt_unavailable with the reasons."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, input core.SubmitInput) (*mcp.CallToolResult, core.Receipt, error) {
-			receipt, err := coordinator.Submit(ctx, input)
-			return nil, receipt, err
-		})
+	addSubmitTool(server, coordinator)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_workers", Description: "List orchestrator workers, their model settings, their current activity, a summary of any pending question, and the label of the conversation that owns each. In the shared service the list holds only this conversation's workers; set all to list every worker of the service. latest_request_cost is the cost record of the worker's latest request (see request_status); usage stays the worker's session total."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
 			All bool `json:"all,omitempty" jsonschema:"List the workers of every conversation of the shared service. By default, list only this conversation's workers."`
@@ -298,6 +295,10 @@ func (p InProcess) Start(_ context.Context, input core.StartInput) (core.Receipt
 
 func (p InProcess) Submit(_ context.Context, input core.SubmitInput) (core.Receipt, error) {
 	return p.Service.Submit(input, core.Coordinator)
+}
+
+func (p InProcess) SubmitRun(ctx context.Context, input core.SubmitInput) (core.RunSubmitResult, error) {
+	return p.Service.SubmitRun(ctx, input, true)
 }
 
 func (p InProcess) RenameWorker(_ context.Context, input core.RenameInput) (core.WorkerIdentity, error) {

@@ -90,7 +90,8 @@ type StartInput struct {
 }
 
 type SubmitInput struct {
-	WorkerID     string  `json:"worker_id" jsonschema:"ID of the worker receiving the request"`
+	WorkerID     string  `json:"worker_id,omitempty" jsonschema:"ID of a single worker receiving the request. Excludes run_label."`
+	RunLabel     string  `json:"run_label,omitempty" jsonschema:"Send to each worker of your conversation with this run label. Excludes worker_id."`
 	Profile      string  `json:"profile,omitempty" jsonschema:"Apply a user-local profile's review and Codex model defaults to this request"`
 	Task         string  `json:"task" jsonschema:"Task or follow-up for the worker"`
 	Model        *string `json:"model,omitempty" jsonschema:"Codex model to apply when this request starts; other runtimes accept only the worker's own model"`
@@ -915,6 +916,9 @@ func (s *Service) removeWorkerLocked(run *workerRun) {
 }
 
 func (s *Service) Submit(input SubmitInput, sender Sender) (Receipt, error) {
+	if input.RunLabel != "" {
+		return Receipt{}, errors.New("run_label requires a run submission")
+	}
 	return s.submit(input, sender, nil, nil)
 }
 
@@ -925,6 +929,10 @@ func (s *Service) Submit(input SubmitInput, sender Sender) (Receipt, error) {
 // A retry names the failed request it repeats in retry (restart.go); it is
 // not part of SubmitInput, which callers fill from JSON.
 func (s *Service) submit(input SubmitInput, sender Sender, retry *retryOrigin, prepare func(*workerRun) (undo func(), err error)) (Receipt, error) {
+	return s.submitScoped(s.context, input, sender, retry, prepare, nil)
+}
+
+func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Sender, retry *retryOrigin, prepare func(*workerRun) (undo func(), err error), scope *runScope) (Receipt, error) {
 	if strings.TrimSpace(input.Task) == "" {
 		return Receipt{}, errors.New("task is required")
 	}
@@ -956,11 +964,25 @@ func (s *Service) submit(input SubmitInput, sender Sender, retry *retryOrigin, p
 	reviewer := input.Reviewer
 	modelChecked := false
 	for {
-		if err := s.context.Err(); err != nil {
+		if err := s.waitContextError(ctx); err != nil {
 			return Receipt{}, err
+		}
+		// Ownership can change after the run was selected, including
+		// while this submission waits for startup or checks a profile.
+		if scope != nil {
+			run, err = s.workerLocked(input.WorkerID)
+			if err != nil {
+				return Receipt{}, err
+			}
+			if !scope.includesSubmitWorker(run.worker) {
+				return Receipt{}, errors.New("worker no longer belongs to this run of your conversation")
+			}
 		}
 		if receipt, found, err := s.replayLocked(submission, input.Task, sender); found {
 			return receipt, err
+		}
+		if scope != nil && run.worker.Closed {
+			return Receipt{}, errors.New("worker was closed")
 		}
 		if input.Profile != "" && profile.Name == "" {
 			s.mu.Unlock()
@@ -975,14 +997,17 @@ func (s *Service) submit(input SubmitInput, sender Sender, retry *retryOrigin, p
 			continue
 		}
 
-		run, err = s.workerLocked(input.WorkerID)
-		if err != nil {
-			return Receipt{}, err
+		if scope == nil {
+			run, err = s.workerLocked(input.WorkerID)
+			if err != nil {
+				return Receipt{}, err
+			}
 		}
 		if run.worker.StartupPending {
 			s.mu.Unlock()
 			select {
 			case <-run.startupDone:
+			case <-ctx.Done():
 			case <-s.context.Done():
 			}
 			s.mu.Lock()
@@ -1003,7 +1028,7 @@ func (s *Service) submit(input SubmitInput, sender Sender, retry *retryOrigin, p
 		}
 
 		s.mu.Unlock()
-		err = s.validateReviewModel(s.context, reviewer)
+		err = s.validateReviewModel(ctx, reviewer)
 		s.mu.Lock()
 		if err != nil {
 			return Receipt{}, err

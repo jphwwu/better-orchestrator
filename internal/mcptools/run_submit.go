@@ -1,0 +1,31 @@
+package mcptools
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const submitDescription = "Submit a task or follow-up with worker_id for a single worker, or run_label for the workers of your conversation with that label. A run returns an entry with each worker's receipt or refusal, counts closed workers, and refuses a run with no open workers. Reviewers and verifiers are excluded. Reuse submission_id to recover receipts after an interrupted call. " +
+	"Apply a profile's independent review and Codex model defaults by naming it on this request. A message to a working worker queues by default. Set delivery to interrupt to stop the running request and start the message at once, ahead of queued messages: the stopped request ends canceled (canceled_by action interrupt, interrupted_by names the new request, the receipt names it in interrupted_request_id), makes no WIP commit, keeps the writer's partial changes in its worktree and the worker and its session, and gets no check and no review; those run after the new request. An idle worker takes interrupt as a normal submit. It is refused for a worker of another conversation and for a worker whose runtime ended its session at an earlier cancel (interrupt_unavailable names what was observed). " +
+	"Set delivery to now to send the message into the running turn, which goes on: no request is recorded, the receipt names the running request with sent_into_running_request, and that request's steps, sent_now and review include the message. An idle worker takes now as a normal submit. Now is refused, with nothing sent, for a worker of another conversation, while the running request is being stopped or has no turn that takes messages, and for a runtime that cannot take a message mid-turn (a Claude Code read-only worker without dependency caches, an OpenCode without ACP steering); then interrupt or queue the message. list_workers shows send_now_unavailable and interrupt_unavailable with the reasons."
+
+func addSubmitTool(server *mcp.Server, coordinator Coordinator) {
+	mcp.AddTool(server, &mcp.Tool{Name: "submit_request", Description: submitDescription},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input core.SubmitInput) (*mcp.CallToolResult, any, error) {
+			switch {
+			case input.RunLabel != "" && input.WorkerID != "":
+				return nil, nil, errors.New("worker_id and run_label exclude each other")
+			case input.RunLabel != "":
+				result, err := coordinator.SubmitRun(ctx, input)
+				return &mcp.CallToolResult{IsError: result.Error != ""}, result, err
+			case input.WorkerID == "":
+				return nil, nil, errors.New("worker_id or run_label is required")
+			default:
+				receipt, err := coordinator.Submit(ctx, input)
+				return nil, receipt, err
+			}
+		})
+}

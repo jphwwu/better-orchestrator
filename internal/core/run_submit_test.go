@@ -1,0 +1,184 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRunSubmitQueuesAndAddressesOnlyItsConversationWorkers(t *testing.T) {
+	f := newRunFixture(t)
+	var workers []string
+	for i := range 9 {
+		id := fmt.Sprintf("worker_%d", i)
+		addRunSubmitWorker(f, id, bundleOwner, runLabel)
+		workers = append(workers, id)
+	}
+	busy := workers[0]
+	f.work(busy, "running_request")
+	addRunSubmitWorker(f, "foreign", otherOwner, runLabel)
+	addRunSubmitWorker(f, "unowned", "", runLabel)
+	addRunSubmitWorker(f, "other_run", bundleOwner, "run-b")
+	addRunSubmitWorker(f, "reviewer", bundleOwner, runLabel).worker.ReviewOf = "running_request"
+	verifier := addRunSubmitWorker(f, "verifier", bundleOwner, runLabel)
+	verifier.worker.ReviewOf = "running_request"
+	verifier.worker.Kind = "verifier"
+
+	result, err := f.SubmitRun(t.Context(), runFollowUpInput(), false)
+	if err != nil || len(result.Entries) != len(workers) || result.Error != "" {
+		t.Fatalf("run submit = %+v, %v, want nine receipts", result, err)
+	}
+	for _, entry := range result.Entries {
+		if !slices.Contains(workers, entry.WorkerID) || entry.Receipt == nil || entry.Receipt.WorkerID != entry.WorkerID {
+			t.Fatalf("unexpected entry: %+v", entry)
+		}
+		status, err := f.Status(entry.Receipt.RequestID)
+		if err != nil || status.Task != runFollowUpInput().Task {
+			t.Fatalf("submitted request = %+v, %v", status, err)
+		}
+		if entry.WorkerID == busy && status.Status != queued {
+			t.Fatalf("busy worker request is %s, want queued", status.Status)
+		}
+		workers = slices.DeleteFunc(workers, func(id string) bool { return id == entry.WorkerID })
+	}
+	for _, w := range f.List().Workers {
+		if slices.Contains([]string{"foreign", "unowned", "other_run", "reviewer", "verifier"}, w.ID) && len(w.RequestIDs) != 0 {
+			t.Fatalf("worker %s got a follow-up: %v", w.ID, w.RequestIDs)
+		}
+	}
+}
+
+func TestRunSubmitReportsClosedWorkersAndContinuesPastARefusal(t *testing.T) {
+	f := newRunFixture(t)
+	addRunSubmitWorker(f, "refusing", bundleOwner, runLabel).worker.WorktreeRemoved = true
+	addRunSubmitWorker(f, "closed", bundleOwner, runLabel).worker.Closed = true
+	addRunSubmitWorker(f, "accepting", bundleOwner, runLabel)
+
+	result, err := f.SubmitRun(t.Context(), runFollowUpInput(), false)
+	if err != nil || len(result.Entries) != 3 || result.ClosedWorkers != 1 {
+		t.Fatalf("run submit = %+v, %v, want three entries including one closed worker", result, err)
+	}
+	entries := make(map[string]RunSubmitEntry)
+	for _, entry := range result.Entries {
+		entries[entry.WorkerID] = entry
+	}
+	for id, reason := range map[string]string{"refusing": "worktree was removed", "closed": "worker was closed"} {
+		if entry := entries[id]; !strings.Contains(entry.Error, reason) || entry.Receipt != nil {
+			t.Fatalf("entry for %s = %+v, want refusal %q", id, entry, reason)
+		}
+	}
+	if entry := entries["accepting"]; entry.Receipt == nil || entry.Error != "" {
+		t.Fatalf("accepting worker did not get a receipt: %+v", entry)
+	}
+}
+
+func TestRunSubmitRefusesARunWithNoOpenWorkerAndCountsClosedWorkers(t *testing.T) {
+	f := newRunFixture(t)
+	addRunSubmitWorker(f, "closed1", bundleOwner, runLabel).worker.Closed = true
+	addRunSubmitWorker(f, "closed2", bundleOwner, runLabel).worker.Closed = true
+	addRunSubmitWorker(f, "foreign", otherOwner, runLabel)
+
+	input := runFollowUpInput()
+	for _, test := range []struct {
+		label  string
+		closed int
+	}{
+		{runLabel, 2},
+		{"missing", 0},
+	} {
+		input.RunLabel = test.label
+		result, err := f.SubmitRun(t.Context(), input, false)
+		if err != nil || result.ClosedWorkers != test.closed || len(result.Entries) != test.closed ||
+			!strings.Contains(result.Error, fmt.Sprintf("%d closed", test.closed)) || !strings.Contains(result.Error, "no open worker") {
+			t.Fatalf("run submit %q = %+v, %v, want no open worker and %d closed", test.label, result, err, test.closed)
+		}
+	}
+}
+
+func TestRunSubmitRetriesAfterACanceledPartialSubmissionAndServiceRestart(t *testing.T) {
+	f := newRunFixture(t)
+	first := addRunSubmitWorker(f, "first", bundleOwner, runLabel)
+	blocked := addRunSubmitWorker(f, "next", bundleOwner, runLabel)
+	for _, run := range []*workerRun{first, blocked} {
+		id := "request_start_" + run.worker.ID
+		f.finishNow(run.worker.ID, id)
+		if err := f.persist(run.worker, f.requests[id].request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blocked.worker.StartupPending = true
+	blocked.startupDone = make(chan struct{})
+	input := runFollowUpInput()
+	input.SubmissionID = "retry-run"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() {
+		_, err := f.SubmitRun(ctx, input, false)
+		stopped <- err
+	}()
+
+	var accepted string
+	deadline := time.After(5 * time.Second)
+	for accepted == "" {
+		for _, w := range f.List().Workers {
+			if w.ID == "first" && len(w.RequestIDs) == 2 {
+				accepted = w.LatestRequestID
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatal("the first worker did not accept the follow-up")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case err := <-stopped:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("interrupted run submit returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the interrupted submit kept waiting for the second worker")
+	}
+
+	f.restartRun()
+	for _, worker := range f.workers {
+		worker.stopped = make(chan struct{})
+	}
+	result, err := f.SubmitRun(t.Context(), input, false)
+	if err != nil || len(result.Entries) != 2 || result.Error != "" {
+		t.Fatalf("retry = %+v, %v, want two receipts", result, err)
+	}
+	for _, entry := range result.Entries {
+		if entry.Receipt == nil || (entry.WorkerID == "first" && entry.Receipt.RequestID != accepted) {
+			t.Fatalf("retry entry for %s = %+v, first accepted request was %s", entry.WorkerID, entry, accepted)
+		}
+	}
+	again, err := f.SubmitRun(t.Context(), input, false)
+	if err != nil || !reflect.DeepEqual(again, result) {
+		t.Fatalf("replayed run = %+v, %v, want %+v", again, err, result)
+	}
+	for _, worker := range f.List().Workers {
+		if len(worker.RequestIDs) != 2 {
+			t.Fatalf("worker %s has requests %v, want its initial task and one follow-up", worker.ID, worker.RequestIDs)
+		}
+	}
+}
+
+func addRunSubmitWorker(f *runFixture, id, owner, label string) *workerRun {
+	f.t.Helper()
+	run := f.addWorker(id, owner, label)
+	// Drive the workers' states through the fixture instead of launching a runtime.
+	run.stopped = make(chan struct{})
+	return run
+}
+
+func runFollowUpInput() SubmitInput {
+	return SubmitInput{RunLabel: runLabel, Task: "Follow up with each worker.", WorkerOwner: WorkerOwner{OwnerID: bundleOwner}}
+}
