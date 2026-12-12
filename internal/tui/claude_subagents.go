@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -9,68 +8,112 @@ import (
 )
 
 const (
-	// nativeSessionLifetime is how long a Claude tab stays after its last
-	// event while auto-close is off.
+	// nativeSessionLifetime is how long the subagents of a Claude session
+	// without a service stay after its last event while auto-close is off.
 	nativeSessionLifetime = 24 * time.Hour
 	// staleSubagentAfter is how long a running subagent may stay silent before its state is unknown.
 	staleSubagentAfter = 2 * time.Hour
 	claudeIDLabelRunes = 8
 )
 
-// withClaudeSubagents adds the Claude sessions to the tabs: their subagents to
-// the tab of the service with the same ID, else a tab of their own. A positive
-// lifetime drops a tab of its own once its last event is older; the TUI passes
-// it while auto-close is off.
+// withClaudeSubagents adds the Claude sessions to the tabs: the subagents of a
+// private session to its tab, all others to the shared tab, which stands in
+// without a service while none runs. A positive lifetime leaves out a session
+// of the shared tab once its last event is older; the TUI passes it while
+// auto-close is off.
 func withClaudeSubagents(tabs []sessionTab, sessions []local.ClaudeSubagentSession, now time.Time, lifetime time.Duration) []sessionTab {
-	// nativeTab is a tab added here for a Claude session without a service.
-	type nativeTab struct {
-		index    int
-		claudeID string
-	}
-	var added []nativeTab
+	var shared []local.ClaudeSubagentSession
 	for _, session := range sessions {
 		if index := slices.IndexFunc(tabs, func(tab sessionTab) bool { return tab.info.ID == session.ID }); index >= 0 {
 			tabs[index].subagents = session.Subagents
-			tabs[index].nativeDirectory = session.Directory
 			continue
 		}
 
-		// While auto-close is off the hook logs keep every session, so a tab
-		// of its own leaves once its last event is older than the lifetime. A
-		// subagent still without a stop by then no longer runs.
+		// While auto-close is off the hook logs keep every session, so it
+		// leaves once its last event is older than the lifetime. A subagent
+		// still without a stop by then no longer runs.
 		if lifetime > 0 && now.Sub(session.LastEvent) > lifetime {
 			continue
 		}
 
-		label := "Claude"
-		if session.Title != "" {
-			label += " · " + session.Title
-		} else if session.Directory != "" {
-			label += " · " + filepath.Base(session.Directory)
+		if len(session.Subagents) > 0 {
+			shared = append(shared, session)
 		}
-
-		tabs = append(tabs, sessionTab{
-			info:      local.SessionInfo{ID: session.ID, Label: label},
-			subagents: session.Subagents, nativeDirectory: session.Directory,
-		})
-		added = append(added, nativeTab{index: len(tabs) - 1, claudeID: session.ClaudeID})
+	}
+	if len(shared) == 0 {
+		return tabs
 	}
 
-	// Native tabs from one checkout share a label, so tell them apart by the Claude session ID.
-	labelCount := make(map[string]int)
-	for _, tab := range added {
-		labelCount[tabs[tab.index].info.Label]++
+	index := slices.IndexFunc(tabs, func(tab sessionTab) bool { return tab.info.ID == local.SharedSessionID })
+	if index < 0 {
+		info := local.SessionInfo{ID: local.SharedSessionID, Label: local.SharedSessionID, Shared: true}
+		tabs = slices.Insert(tabs, 0, sessionTab{info: info})
+		index = 0
 	}
-	for _, tab := range added {
-		if labelCount[tabs[tab.index].info.Label] < 2 {
-			continue
-		}
 
-		id := []rune(tab.claudeID)
-		tabs[tab.index].info.Label += " · " + string(id[:min(len(id), claudeIDLabelRunes)])
+	distinguishConversations(shared)
+	for _, session := range shared {
+		tabs[index].subagents = append(tabs[index].subagents, session.Subagents...)
 	}
 
 	return tabs
+}
+
+// distinguishConversations adds the start of the Claude session ID to names
+// that several sessions share, such as sessions without a title in one checkout.
+func distinguishConversations(sessions []local.ClaudeSubagentSession) {
+	count := make(map[string]int)
+	for _, session := range sessions {
+		count[session.Subagents[0].Conversation]++
+	}
+
+	for _, session := range sessions {
+		if count[session.Subagents[0].Conversation] < 2 {
+			continue
+		}
+
+		id := []rune(session.ClaudeID)
+		for index := range session.Subagents {
+			session.Subagents[index].Conversation += " · " + string(id[:min(len(id), claudeIDLabelRunes)])
+		}
+	}
+}
+
+// subagentHeading precedes the subagents of one conversation in both lists. It
+// is short, so that the narrow list keeps room for the conversation's name.
+func subagentHeading(agent local.ClaudeSubagent) string {
+	if name := oneLine(agent.Conversation); name != "" {
+		return "Subagents · " + name
+	}
+
+	return "Claude subagents"
+}
+
+// subagentHeadings counts the conversations of the tab's subagents.
+func (m model) subagentHeadings() int {
+	count, previous := 0, ""
+	for index, agent := range m.claudeSubagents() {
+		if index == 0 || agent.ConversationID != previous {
+			count++
+		}
+		previous = agent.ConversationID
+	}
+
+	return count
+}
+
+// startsConversation reports whether the item at index is the first subagent
+// of its conversation in items, which a heading precedes.
+func (m model) startsConversation(items []workerListItem, index int) bool {
+	if items[index].selection.kind != subagentRow {
+		return false
+	}
+	if index == 0 || items[index-1].selection.kind != subagentRow {
+		return true
+	}
+
+	agents := m.claudeSubagents()
+	return agents[items[index].index].ConversationID != agents[items[index-1].index].ConversationID
 }
 
 func (m model) claudeSubagents() []local.ClaudeSubagent {

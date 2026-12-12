@@ -21,7 +21,8 @@ const (
 	discoveryInterval = time.Second
 )
 
-// sessionTab shows a running orchestrator service, native subagents, or both.
+// sessionTab shows a running orchestrator service with the native subagents
+// that belong to it. The shared tab shows subagents without a service too.
 type sessionTab struct {
 	info       local.SessionInfo
 	client     *local.Client
@@ -31,8 +32,6 @@ type sessionTab struct {
 	planLimits *core.PlanLimits
 	data       core.Snapshot
 	subagents  []local.ClaudeSubagent
-	// nativeDirectory is the working directory the Claude session reported.
-	nativeDirectory string
 	// raw is the unscoped snapshot when a repository scope narrowed data.
 	raw *core.Snapshot
 	// hidden counts the idle workers of earlier runs that the scope left out.
@@ -301,8 +300,8 @@ func (m model) discover() tea.Msg {
 }
 
 // claudeSessions reads the hook logs with the auto-close delay the TUI shows,
-// off while the TUI has no preferences. While auto-close is off, a Claude tab
-// still leaves a day after its last event, so the lifetime is returned for
+// off while the TUI has no preferences. While auto-close is off, a session
+// without a service still leaves a day after its last event, so the lifetime is returned for
 // withClaudeSubagents.
 func (m model) claudeSessions(now time.Time) ([]local.ClaudeSubagentSession, time.Duration) {
 	var delay time.Duration

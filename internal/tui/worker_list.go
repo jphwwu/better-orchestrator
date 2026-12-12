@@ -183,9 +183,11 @@ func (m *model) selectClaudeSubagent(id string) {
 
 type workerListEntry struct {
 	workerListItem
-	row, rows    int
-	nativeHeader bool
-	selected     bool
+	row, rows int
+	// heading precedes the first subagent of a conversation, and the first
+	// shown row when it is a subagent.
+	heading  bool
+	selected bool
 }
 
 func (m model) workerListEntries(g geometry) []workerListEntry {
@@ -210,26 +212,36 @@ func (m model) workerListEntries(g geometry) []workerListEntry {
 		}
 	}
 
+	headed := func(index, first int) bool {
+		return headingRows > 0 && items[index].selection.kind == subagentRow && (index == first || m.startsConversation(items, index))
+	}
+
 	first := 0
 	if selected := slices.IndexFunc(items, func(item workerListItem) bool { return item.selection == selection }); selected >= 0 {
-		first = selected
-		used := itemRows(items[first])
-		if items[first].selection.kind == subagentRow {
-			used += headingRows
+		rowsFrom := func(first int) int {
+			used := 0
+			for index := first; index <= selected; index++ {
+				used += itemRows(items[index])
+				if headed(index, first) {
+					used += headingRows
+				}
+			}
+
+			return used
 		}
-		for first > 0 && used+itemRows(items[first-1]) <= available {
+		first = selected
+		for first > 0 && rowsFrom(first-1) <= available {
 			first--
-			used += itemRows(items[first])
 		}
 	}
 
 	var entries []workerListEntry
 	row := 0
-	nativeHeader := false
-	for _, item := range items[first:] {
+	for index := first; index < len(items); index++ {
+		item := items[index]
 		rows := itemRows(item)
-		header := item.selection.kind == subagentRow && !nativeHeader && headingRows > 0
-		if header {
+		heading := headed(index, first)
+		if heading {
 			row += headingRows
 		}
 		if row+rows > available && len(entries) > 0 {
@@ -237,8 +249,7 @@ func (m model) workerListEntries(g geometry) []workerListEntry {
 		}
 
 		entries = append(entries, workerListEntry{workerListItem: item, row: row, rows: rows,
-			nativeHeader: header, selected: item.selection == selection})
-		nativeHeader = nativeHeader || header
+			heading: heading, selected: item.selection == selection})
 		row += rows
 	}
 

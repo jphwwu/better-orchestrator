@@ -2,10 +2,8 @@ package tui
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
 )
 
 const (
@@ -16,11 +14,6 @@ const (
 	baseTabLabel = 6
 	// tabPadding is the two cells of padding and the one of space around a tab.
 	tabPadding = 3
-
-	// claudeTabPrefix starts the label of a Claude tab, and claudeTabMark stands
-	// for it when the tab is too narrow for the whole label.
-	claudeTabPrefix = "Claude · "
-	claudeTabMark   = "◇"
 )
 
 // headerBrands are the brands from the full one to the shortest.
@@ -30,11 +23,6 @@ var headerBrands = []string{brand, " ◆ BO ", " ◆ "}
 type tabSize struct {
 	// natural is the label width the tab wants.
 	natural int
-	// floor is the least label width the tab keeps when the room is scarce:
-	// a Claude tab its mark and one character of the title, any other one cell.
-	floor int
-	// claude marks a Claude tab, which gets the room first when it is selected.
-	claude bool
 	// markers is the width of the tab's markers, which never give way.
 	markers int
 }
@@ -46,11 +34,6 @@ func (t tabSize) need(label int) int { return label + t.markers + tabPadding }
 type headerLayout struct {
 	brand string
 	tabs  []placed
-}
-
-// claudeTabTitle is the part of a Claude tab's label after its prefix.
-func claudeTabTitle(label string) (string, bool) {
-	return strings.CutPrefix(oneLine(label), claudeTabPrefix)
 }
 
 func (m model) headerTabs() []placed {
@@ -68,8 +51,7 @@ func (m model) headerLayout() headerLayout {
 	offset := lipgloss.Width(headerBrand) + 1
 	room := m.tabRoom(headerBrand, fixed)
 
-	selected := slices.IndexFunc(m.sessions, func(tab sessionTab) bool { return tab.info.ID == m.current })
-	widths := allocateTabLabels(sizes, room, selected)
+	widths := allocateTabLabels(sizes, room)
 
 	var buttons []button
 	for index, tab := range m.sessions {
@@ -77,7 +59,7 @@ func (m model) headerLayout() headerLayout {
 		if tab.info.ID == m.current {
 			style = s.selectedTab
 		}
-		buttons = append(buttons, button{label: tabLabel(tab, widths[index]) + markers[index], action: "session:" + tab.info.ID, style: style})
+		buttons = append(buttons, button{label: conversationLabel(tab.info.ID, tab.info.Label, widths[index]) + markers[index], action: "session:" + tab.info.ID, style: style})
 	}
 
 	buttons = append(buttons, fixed...)
@@ -111,9 +93,7 @@ func (m model) tabRoom(headerBrand string, fixed []button) int {
 	return room
 }
 
-// tabSizes are the sizes of the session tabs and their markers. The selected
-// tab wants its whole label (a non-Claude one up to maxTabLabel); the others
-// stop at maxTabLabel.
+// tabSizes are the sizes of the session tabs and their markers.
 func (m model) tabSizes() ([]tabSize, []string) {
 	sizes := make([]tabSize, len(m.sessions))
 	markers := make([]string, len(m.sessions))
@@ -123,18 +103,8 @@ func (m model) tabSizes() ([]tabSize, []string) {
 		markers[index] = workerCountMarker(stateNeedsYou, needs) + workerCountMarker(stateWorking, busy) +
 			counts.marker(failureAttention, "✕") + counts.marker(replyAttention, "•")
 
-		full := lipgloss.Width(oneLine(tab.info.Label))
-		_, claude := claudeTabTitle(tab.info.Label)
-		natural := min(maxTabLabel, full)
-		if tab.info.ID == m.current && claude {
-			natural = full
-		}
-
-		floor := 1
-		if claude {
-			floor = 2
-		}
-		sizes[index] = tabSize{natural: natural, floor: min(floor, natural), claude: claude, markers: lipgloss.Width(markers[index])}
+		natural := min(maxTabLabel, lipgloss.Width(oneLine(tab.info.Label)))
+		sizes[index] = tabSize{natural: natural, markers: lipgloss.Width(markers[index])}
 	}
 
 	return sizes, markers
@@ -162,32 +132,12 @@ func (m model) chooseBrand(sizes []tabSize, fixed []button) string {
 	return candidates[len(candidates)-1]
 }
 
-// tabLabel is the label of a tab within width cells. A Claude tab keeps its
-// prefix as long as the whole label fits; else it drops the prefix for the mark
-// and shortens the title, so that the part that tells Claude tabs apart is the
-// last to go.
-func tabLabel(tab sessionTab, width int) string {
-	title, claude := claudeTabTitle(tab.info.Label)
-	if !claude || lipgloss.Width(oneLine(tab.info.Label)) <= width {
-		return conversationLabel(tab.info.ID, tab.info.Label, width)
-	}
-
-	// The ellipsis has no room at the base width; the title is cut there.
-	tail := "…"
-	if width <= baseTabLabel+1 {
-		tail = ""
-	}
-
-	return claudeTabMark + ansi.Truncate(title, max(0, width-1), tail)
-}
-
 // allocateTabLabels shares room between the session tabs and returns the label
 // width of each. Every tab first gets its label up to baseTabLabel cells; when
 // even that does not fit, the widest give up room one cell at a time down to
-// their floor, so that every tab stays in the header with its markers. The room
-// left goes to the selected tab (an index, or -1) up to its natural width, then
-// to the others, one cell each in turn.
-func allocateTabLabels(tabs []tabSize, room, selected int) []int {
+// one cell, so that every tab stays in the header with its markers. The room
+// left goes to the tabs with the shortest labels first.
+func allocateTabLabels(tabs []tabSize, room int) []int {
 	widths := make([]int, len(tabs))
 	total := 0
 	for index, tab := range tabs {
@@ -198,7 +148,7 @@ func allocateTabLabels(tabs []tabSize, room, selected int) []int {
 	for total > room {
 		widest := -1
 		for index, tab := range tabs {
-			if widths[index] > tab.floor && (widest < 0 || widths[index] > widths[widest]) {
+			if widths[index] > min(1, tab.natural) && (widest < 0 || widths[index] > widths[widest]) {
 				widest = index
 			}
 		}
@@ -211,12 +161,6 @@ func allocateTabLabels(tabs []tabSize, room, selected int) []int {
 	}
 
 	room -= total
-	if selected >= 0 && selected < len(tabs) && tabs[selected].claude {
-		grow := min(room, tabs[selected].natural-widths[selected])
-		widths[selected] += max(0, grow)
-		room -= max(0, grow)
-	}
-
 	// The shortest labels become whole first.
 	order := make([]int, len(tabs))
 	for index := range order {

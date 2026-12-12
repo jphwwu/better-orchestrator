@@ -209,18 +209,16 @@ func TestScopeKeepsClaudeSubagentsOfTheRepository(t *testing.T) {
 	m := scopedModel(t)
 	alpha := m.scope.CommonDir
 	alphaCheckout := filepath.Dir(alpha)
-	m.allTabs = append(m.allTabs,
-		sessionTab{info: local.SessionInfo{ID: "native-alpha", Label: "Claude · alpha"}, nativeDirectory: alphaCheckout,
-			subagents: []local.ClaudeSubagent{{ID: "agent-alpha", Type: "Explore"}}},
-		sessionTab{info: local.SessionInfo{ID: "native-elsewhere", Label: "Claude · elsewhere"}, nativeDirectory: t.TempDir(),
-			subagents: []local.ClaudeSubagent{{ID: "agent-elsewhere", Type: "Plan"}}})
+	m.allTabs[0].subagents = []local.ClaudeSubagent{
+		{ID: "agent-alpha", Type: "Explore", Directory: alphaCheckout},
+		{ID: "agent-elsewhere", Type: "Plan", Directory: t.TempDir()},
+	}
 	m = discoverScoped(t, m)
 
-	var ids []string
-	for _, tab := range m.sessions {
-		ids = append(ids, tab.info.ID)
+	if agents := m.claudeSubagents(); len(agents) != 1 || agents[0].ID != "agent-alpha" {
+		t.Fatalf("subagents = %+v, want only the one in alpha", agents)
 	}
-	if !slices.Contains(ids, "native-alpha") || slices.Contains(ids, "native-elsewhere") {
-		t.Fatalf("tabs = %v, want the Claude session in alpha and not the one elsewhere", ids)
+	if len(m.allTabs[0].subagents) != 2 {
+		t.Fatal("the scope changed the unscoped tab")
 	}
 }

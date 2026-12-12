@@ -393,21 +393,20 @@ func (m model) tableTitle(width int) string {
 }
 
 // inboxLine is one line of the table below its headings: the row of an item,
-// or the heading that precedes the Claude subagents, which belongs to no item.
+// or the heading that precedes the Claude subagents of a conversation, which
+// belongs to no item.
 type inboxLine struct {
 	item    workerListItem
-	heading bool
+	heading string
 }
 
-// inboxLayout turns the items into the table's lines. The subagents get a
-// heading of their own, as in the main list.
+// inboxLayout turns the items into the table's lines. The subagents of
+// each conversation get a heading, as in the main list.
 func (m model) inboxLayout(items []workerListItem) []inboxLine {
 	lines := make([]inboxLine, 0, len(items)+1)
-	headed := false
-	for _, item := range items {
-		if item.selection.kind == subagentRow && !headed {
-			lines = append(lines, inboxLine{heading: true})
-			headed = true
+	for index, item := range items {
+		if m.startsConversation(items, index) {
+			lines = append(lines, inboxLine{heading: subagentHeading(m.claudeSubagents()[item.index])})
 		}
 
 		lines = append(lines, inboxLine{item: item})
@@ -439,7 +438,7 @@ func (m model) addWorkerTable(view *inboxView, layout []inboxLine, width, height
 	view.add(fit(s.muted.Render(strings.Repeat(" ", tableMarker)+strings.Join(headings, strings.Repeat(" ", tableGap))), width))
 
 	selection := m.currentListSelection()
-	selected := slices.IndexFunc(layout, func(line inboxLine) bool { return !line.heading && line.item.selection == selection })
+	selected := slices.IndexFunc(layout, func(line inboxLine) bool { return line.heading == "" && line.item.selection == selection })
 	room := min(max(1, height-2), len(layout))
 	start := 0
 	if selected >= 0 {
@@ -447,8 +446,8 @@ func (m model) addWorkerTable(view *inboxView, layout []inboxLine, width, height
 	}
 	for _, line := range layout[start : start+room] {
 		switch {
-		case line.heading:
-			view.add(fit(s.bold.Render("Claude subagents"), width))
+		case line.heading != "":
+			view.add(fit(s.bold.Render(line.heading), width))
 		case line.item.selection.kind == sectionRow:
 			view.rows[len(view.lines)] = line.item
 			view.add(fit(m.sectionHeading(*line.item.section, width), width))

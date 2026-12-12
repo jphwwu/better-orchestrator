@@ -35,7 +35,7 @@ func TestClaudeSubagentAppearsBelowWorkersAndIsReadOnly(t *testing.T) {
 		}
 
 		_, workerY := find(t, m, "api")
-		_, headingY := find(t, m, "Claude subagents")
+		_, headingY := find(t, m, "Subagents · checkout")
 		x, rowY := find(t, m, "Explore")
 		if workerY >= headingY || headingY >= rowY {
 			t.Fatalf("sidebar order is worker=%d, heading=%d, subagent=%d", workerY, headingY, rowY)
@@ -91,41 +91,103 @@ func TestClaudeSubagentSelectionUsesTheRowKindAndID(t *testing.T) {
 	find(t, m, "▌ agent-39")
 }
 
-func TestNativeOnlyClaudeSessionsInTheSameCheckoutStaySeparate(t *testing.T) {
+func TestClaudeSessionsWithoutAServiceShareTheSharedTab(t *testing.T) {
 	useClaudeHookState(t)
-	writeClaudeEvent(t, "claude-a", "SubagentStart", "Explore Alpha", nil)
-	writeClaudeEvent(t, "claude-b", "SubagentStart", "Explore Beta", nil)
+	writeClaudeEvent(t, "claude-a", "SubagentStart", "Alpha", map[string]any{"agent_id": "agent-a"})
+	writeClaudeEvent(t, "claude-b", "SubagentStart", "Beta", map[string]any{"agent_id": "agent-b"})
 
-	m := testModel(120, 30)
-	m = discoverClaudeTabs(t, m)
-	if len(m.sessions) != 2 || m.sessions[0].info.ID == m.sessions[1].info.ID {
-		t.Fatalf("want two distinct tabs, got %+v", m.sessions)
+	m := discoverClaudeTabs(t, testModel(120, 30))
+	if len(m.sessions) != 1 || m.sessions[0].info.ID != local.SharedSessionID || m.sessions[0].client != nil || len(m.claudeSubagents()) != 2 {
+		t.Fatalf("want one shared tab with both subagents, got %+v", m.sessions)
 	}
-	for _, tab := range m.sessions {
-		if tab.client != nil || !strings.HasPrefix(tab.info.Label, "Claude · checkout") || len(tab.subagents) != 1 {
-			t.Fatalf("unexpected native-only tab: %+v", tab)
+
+	for _, inbox := range []bool{false, true} {
+		m.inboxOpen = inbox
+		// Both conversations ran in the same checkout, so their IDs tell them apart.
+		for _, id := range []string{"claude-a", "claude-b"} {
+			if yOf(m, "Subagents · checkout · "+id) < 0 {
+				t.Errorf("inbox %v: no heading for %s:\n%s", inbox, id, strings.Join(screen(m), "\n"))
+			}
 		}
 	}
 
-	agent, ok := m.selectedClaudeSubagent()
-	if !ok {
-		t.Fatal("native-only tab did not select its first subagent")
-	}
-	find(t, m, "Type · "+agent.Type)
-	next, _ := m.key(tea.KeyMsg{Type: tea.KeyTab})
-	m = next.(model)
-	other, ok := m.selectedClaudeSubagent()
-	if !ok || agent.ID != other.ID || agent.Type == other.Type {
-		t.Fatalf("subagents crossed sessions: first %+v, second %+v", agent, other)
-	}
-	find(t, m, "Type · "+other.Type)
-	if rendered := strings.Join(screen(m), "\n"); strings.Contains(rendered, agent.Type) {
-		t.Fatalf("screen contains the other session's agent:\n%s", rendered)
-	}
-
-	next, _ = m.key(tea.KeyMsg{Type: tea.KeyF3})
+	next, _ := m.key(tea.KeyMsg{Type: tea.KeyF3})
 	if next.(model).attentionNotice != "No items need attention" {
 		t.Fatal("Attention included native subagents")
+	}
+}
+
+func TestClaudeSubagentsJoinTheRunningSharedService(t *testing.T) {
+	now := time.Now()
+	client := &local.Client{}
+	tabs := []sessionTab{
+		{info: local.SessionInfo{ID: local.SharedSessionID, Label: "shared", Shared: true}, client: client},
+		{info: local.SessionInfo{ID: "private", Label: "api"}, client: client},
+	}
+	sessions := []local.ClaudeSubagentSession{
+		{ID: "private", LastEvent: now, Subagents: []local.ClaudeSubagent{{ID: "own"}}},
+		{ID: "first", LastEvent: now, Subagents: []local.ClaudeSubagent{{ID: "a"}}},
+		{ID: "second", LastEvent: now, Subagents: []local.ClaudeSubagent{{ID: "b"}}},
+	}
+
+	tabs = withClaudeSubagents(tabs, sessions, now, 0)
+	if len(tabs) != 2 || len(tabs[0].subagents) != 2 || tabs[0].client != client {
+		t.Fatalf("the shared tab has not both conversations: %+v", tabs)
+	}
+	if len(tabs[1].subagents) != 1 || tabs[1].subagents[0].ID != "own" {
+		t.Fatalf("the private session lost its own subagent: %+v", tabs[1])
+	}
+}
+
+func TestEveryConversationOfSubagentsHasItsHeading(t *testing.T) {
+	for _, width := range []int{120, 60} {
+		m := testModel(width, 40)
+		m.data.Workers = m.data.Workers[:1]
+		m.sessions[0].subagents = []local.ClaudeSubagent{
+			{ID: "a1", Type: "Alpha one", ConversationID: "a", Conversation: "Retro"},
+			{ID: "a2", Type: "Alpha two", ConversationID: "a", Conversation: "Retro"},
+			{ID: "b1", Type: "Beta one", ConversationID: "b", Conversation: "Planner"},
+		}
+
+		assertOrder(t, m, "Subagents · Retro", "Alpha one", "Alpha two", "Subagents · Planner", "Beta one")
+		m.inboxOpen = true
+		assertOrder(t, m, "Subagents · Retro", "Alpha one", "Alpha two", "Subagents · Planner", "Beta one")
+	}
+}
+
+func TestTheSelectedSubagentStaysInViewBelowItsHeading(t *testing.T) {
+	for _, height := range []int{12, 16, 20, 30} {
+		m := testModel(120, height)
+		for index := range 20 {
+			m.sessions[0].subagents = append(m.sessions[0].subagents, local.ClaudeSubagent{
+				ID: fmt.Sprintf("agent-%d", index), Type: fmt.Sprintf("Type %d.", index),
+				ConversationID: fmt.Sprintf("c%d", index/2), Conversation: fmt.Sprintf("Talk %d.", index/2),
+			})
+		}
+
+		for index := range 20 {
+			m.selectClaudeSubagent(fmt.Sprintf("agent-%d", index))
+			heading, row := yOf(m, fmt.Sprintf("Subagents · Talk %d.", index/2)), yOf(m, fmt.Sprintf("▌ Type %d.", index))
+			if heading < 0 || row <= heading {
+				t.Fatalf("height %d: agent %d is on row %d, its heading on row %d:\n%s", height, index, row, heading, strings.Join(screen(m), "\n"))
+			}
+		}
+	}
+}
+
+func TestFooterOffersNoCloseForAClaudeSubagent(t *testing.T) {
+	m := testModel(120, 30)
+	m.sessions[0].subagents = []local.ClaudeSubagent{{ID: "agent", Type: "Explore"}}
+	offersClose := func() bool {
+		return slices.ContainsFunc(m.mainKeys(), func(b button) bool { return b.action == "close-worker" })
+	}
+	if !offersClose() {
+		t.Fatal("the footer lost F1 for a worker")
+	}
+
+	m.selectClaudeSubagent("agent")
+	if offersClose() {
+		t.Fatal("the footer offers to close a subagent that only Claude Code controls")
 	}
 }
 
@@ -177,31 +239,39 @@ func TestServiceTabKeepsSubagentsFromAnOlderLog(t *testing.T) {
 	}
 }
 
-func TestClaudeTabsLeaveADayAfterTheirLastEventWhenAutoCloseIsOff(t *testing.T) {
+func TestConversationsLeaveADayAfterTheirLastEventWhenAutoCloseIsOff(t *testing.T) {
 	now := time.Now()
-	finished := local.ClaudeSubagent{ID: "finished", StartedAt: now.Add(-50 * time.Hour), FinishedAt: now.Add(-49 * time.Hour)}
+	session := func(id string, age time.Duration, finished bool) local.ClaudeSubagentSession {
+		agent := local.ClaudeSubagent{ID: id, StartedAt: now.Add(-age)}
+		if finished {
+			agent.FinishedAt = now.Add(-age)
+		}
+		return local.ClaudeSubagentSession{ID: id, LastEvent: now.Add(-age), Subagents: []local.ClaudeSubagent{agent}}
+	}
 	sessions := []local.ClaudeSubagentSession{
-		{ID: "yesterday", Directory: "/src/yesterday", LastEvent: now.Add(-25 * time.Hour), Subagents: []local.ClaudeSubagent{finished}},
-		{ID: "today", Directory: "/src/today", LastEvent: now.Add(-time.Hour), Subagents: []local.ClaudeSubagent{finished}},
-		{ID: "abandoned", Directory: "/src/abandoned", LastEvent: now.Add(-72 * time.Hour),
-			Subagents: []local.ClaudeSubagent{{ID: "lost", StartedAt: now.Add(-72 * time.Hour)}}},
+		session("yesterday", 25*time.Hour, true), session("today", time.Hour, true), session("abandoned", 72*time.Hour, false),
 	}
 
-	var ids []string
-	for _, tab := range withClaudeSubagents(nil, slices.Clone(sessions), now, nativeSessionLifetime) {
-		ids = append(ids, tab.info.ID)
+	listed := func(lifetime time.Duration) []string {
+		var ids []string
+		for _, tab := range withClaudeSubagents(nil, slices.Clone(sessions), now, lifetime) {
+			for _, agent := range tab.subagents {
+				ids = append(ids, agent.ID)
+			}
+		}
+		return ids
 	}
-	if want := []string{"today"}; !slices.Equal(ids, want) {
-		t.Fatalf("with auto-close off tabs = %q, want %q", ids, want)
+	if got, want := listed(nativeSessionLifetime), []string{"today"}; !slices.Equal(got, want) {
+		t.Fatalf("with auto-close off subagents = %q, want %q", got, want)
 	}
 
 	// With auto-close on, the hook logs already applied the delay.
-	if tabs := withClaudeSubagents(nil, slices.Clone(sessions), now, 0); len(tabs) != 3 {
-		t.Fatalf("without a lifetime every session keeps its tab: %+v", tabs)
+	if got := listed(0); len(got) != 3 {
+		t.Fatalf("without a lifetime every conversation stays: %q", got)
 	}
 }
 
-func TestNativeClaudeTabIsNamedAfterItsConversation(t *testing.T) {
+func TestSubagentsAreHeadedByTheTitleOfTheirConversation(t *testing.T) {
 	useClaudeHookState(t)
 	transcript := filepath.Join(t.TempDir(), "conversation.jsonl")
 	lines := `{"type":"custom-title","customTitle":"Old name"}` + "\n" +
@@ -209,21 +279,21 @@ func TestNativeClaudeTabIsNamedAfterItsConversation(t *testing.T) {
 	if err := os.WriteFile(transcript, []byte(lines), 0600); err != nil {
 		t.Fatal(err)
 	}
-	writeClaudeEvent(t, "claude-a", "SubagentStart", "Explore", map[string]any{"transcript_path": transcript})
-	writeClaudeEvent(t, "claude-b", "SubagentStart", "Explore", nil)
+	writeClaudeEvent(t, "claude-a", "SubagentStart", "Explore", map[string]any{"transcript_path": transcript, "agent_id": "a"})
+	writeClaudeEvent(t, "claude-b", "SubagentStart", "Explore", map[string]any{"agent_id": "b"})
 
 	m := discoverClaudeTabs(t, testModel(120, 30))
-	var labels []string
-	for _, tab := range m.sessions {
-		labels = append(labels, tab.info.Label)
+	var names []string
+	for _, agent := range m.claudeSubagents() {
+		names = append(names, agent.Conversation)
 	}
-	slices.Sort(labels)
-	if want := []string{"Claude · App-Weiterentwicklung überdenken", "Claude · checkout"}; !slices.Equal(labels, want) {
-		t.Fatalf("labels = %q, want %q", labels, want)
+	slices.Sort(names)
+	if want := []string{"App-Weiterentwicklung überdenken", "checkout"}; !slices.Equal(names, want) {
+		t.Fatalf("conversations = %q, want %q", names, want)
 	}
 }
 
-func TestAutoCloseDelayHidesOldClaudeTabsInTheModel(t *testing.T) {
+func TestAutoCloseDelayHidesOldClaudeSubagentsInTheModel(t *testing.T) {
 	useClaudeHookState(t)
 	writeClaudeEvent(t, "claude-a", "SubagentStart", "Explore", nil)
 	writeClaudeEvent(t, "claude-a", "SubagentStop", "Explore", nil)
@@ -315,22 +385,6 @@ func discoverClaudeTabs(t *testing.T, m model) model {
 
 	updated, _ := m.Update(message)
 	return updated.(model)
-}
-
-func TestNativeClaudeTabsFromTheSameCheckoutHaveDistinctLabels(t *testing.T) {
-	useClaudeHookState(t)
-	writeClaudeEvent(t, "claude-a", "SubagentStart", "Explore Alpha", nil)
-	writeClaudeEvent(t, "claude-b", "SubagentStart", "Explore Beta", nil)
-
-	m := discoverClaudeTabs(t, testModel(120, 30))
-	if len(m.sessions) != 2 || m.sessions[0].info.Label == m.sessions[1].info.Label {
-		t.Fatalf("labels are not distinct: %+v", m.sessions)
-	}
-	for _, want := range []string{"claude-a", "claude-b"} {
-		if !slices.ContainsFunc(m.sessions, func(tab sessionTab) bool { return strings.Contains(tab.info.Label, want) }) {
-			t.Errorf("no label shows the Claude session ID %q: %+v", want, m.sessions)
-		}
-	}
 }
 
 func TestStaleRunningSubagentShowsUnknown(t *testing.T) {

@@ -50,7 +50,7 @@ func (m model) geometry() geometry {
 		}
 
 		if agents := len(m.claudeSubagents()); agents > 0 {
-			contentRows += 1 + agents*nativeEntryRows
+			contentRows += m.subagentHeadings() + agents*nativeEntryRows
 			limit = max(limit, min(2+1+nativeEntryRows, body.h-3))
 		}
 

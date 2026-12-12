@@ -37,7 +37,8 @@ func (m model) prefsButton() button {
 var secondRowActions = []string{"close-worker", "worker-layout", "attention", "inbox", "fold-section", "help"}
 
 // mainKeys is the fixed second row of the main screen's and the Inbox's
-// footer, always in this order. Every other key still works; the key help
+// footer, always in this order; F1 is left out on a
+// Claude subagent. Every other key still works; the key help
 // lists them.
 func (m model) mainKeys() []button {
 	closeLabel := "close"
@@ -53,7 +54,7 @@ func (m model) mainKeys() []button {
 		inboxLabel = "main"
 	}
 
-	return []button{
+	keys := []button{
 		{key: "F1", label: closeLabel, action: "close-worker"},
 		{key: "F2", label: "view", action: "worker-layout"},
 		{key: "F3", label: "attention", action: "attention"},
@@ -61,6 +62,12 @@ func (m model) mainKeys() []button {
 		{key: m.keys.ctrl("G"), label: "fold", action: "fold-section"},
 		{key: "?", label: "all keys", action: "help"},
 	}
+	// Only Claude Code controls its subagents, so F1 does nothing on one.
+	if _, selected := m.selectedClaudeSubagent(); selected {
+		return keys[1:]
+	}
+
+	return keys
 }
 
 // mainKeysPlaced lays out the second row. It uses the widest form that fits:

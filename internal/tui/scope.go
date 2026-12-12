@@ -93,8 +93,10 @@ func (m model) scopeTabs(tabs []sessionTab) []sessionTab {
 		raw := tab.data
 		tab.raw = &raw
 		tab.data, tab.hidden = m.scopeSnapshot(raw)
-		native := len(tab.subagents) > 0 && m.scope.ContainsDirectory(tab.nativeDirectory)
-		if len(tab.data.Workers) == 0 && !native && tab.info.ID != m.requested {
+		tab.subagents = slices.DeleteFunc(slices.Clone(tab.subagents), func(agent local.ClaudeSubagent) bool {
+			return !m.scope.ContainsDirectory(agent.Directory)
+		})
+		if len(tab.data.Workers) == 0 && len(tab.subagents) == 0 && tab.info.ID != m.requested {
 			continue
 		}
 

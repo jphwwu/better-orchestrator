@@ -31,8 +31,8 @@ func (m model) workerList(width int, g geometry) []string {
 			lines = append(lines, m.sectionHeading(*entry.section, width))
 			continue
 		case subagentRow:
-			if entry.nativeHeader {
-				lines = append(lines, s.bold.Render("Claude subagents"))
+			if entry.heading {
+				lines = append(lines, fit(s.bold.Render(subagentHeading(agents[entry.index])), width))
 			}
 
 			lines = append(lines, s.claudeSubagentEntry(agents[entry.index], width, entry.rows, entry.selected)...)

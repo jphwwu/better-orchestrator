@@ -212,6 +212,12 @@ type ClaudeSubagent struct {
 	Lost           bool
 	LastMessage    string
 	TranscriptPath string
+	// ConversationID, Conversation and Directory name the session the subagent
+	// belongs to: its derived ID, its title or else the name of its directory,
+	// and that directory.
+	ConversationID string
+	Conversation   string
+	Directory      string
 }
 
 // ClaudeSubagentSession holds observations for one Claude session.
@@ -223,7 +229,7 @@ type ClaudeSubagentSession struct {
 	LastEvent time.Time
 	// TranscriptPath is the conversation's transcript, empty when no hook reported it.
 	TranscriptPath string
-	// Title names the conversation for its tab: the transcript's last custom
+	// Title names the conversation in the TUI: the transcript's last custom
 	// title, else its first prompt cut to a few words, else empty. It is
 	// cleaned of control and format characters.
 	Title     string
@@ -285,10 +291,24 @@ func ClaudeSubagentSessionsAt(now time.Time, delay time.Duration) ([]ClaudeSubag
 		}
 
 		session.Title = claudeConversationTitle(session.TranscriptPath)
+		session.nameConversation()
 		sessions = append(sessions, session)
 	}
 
 	return sessions, nil
+}
+
+// nameConversation tells every subagent which conversation it belongs to.
+func (session *ClaudeSubagentSession) nameConversation() {
+	name := session.Title
+	if name == "" && session.Directory != "" {
+		name = filepath.Base(session.Directory)
+	}
+
+	for index := range session.Subagents {
+		agent := &session.Subagents[index]
+		agent.ConversationID, agent.Conversation, agent.Directory = session.ID, name, session.Directory
+	}
 }
 
 // expire drops the subagents that ended longer than delay ago. It reports

@@ -381,8 +381,8 @@ func (m model) inboxTop(width, height int) inboxView {
 }
 
 // inboxTableHeight is the height of the worker table: its title, its
-// headings and its lines (section headers, workers, the heading of the
-// subagents and the subagents, lines in all), at most about a third of the
+// headings and its lines (section headers, workers, the headings of
+// the subagents and the subagents, lines in all), at most about a third of the
 // body.
 func (m model) inboxTableHeight(height, lines int) int {
 	if lines == 0 {
