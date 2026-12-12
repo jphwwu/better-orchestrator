@@ -30,14 +30,16 @@ func (s *Service) resolveReadPaths(paths []string, repository string) ([]string,
 	var resolved []string
 	for _, path := range paths {
 		directory, err := rules.resolve(path)
-		if err == nil {
-			err = rules.checkLinks(directory)
-		}
 		if err != nil {
 			return nil, err
 		}
 		if !slices.Contains(resolved, directory) {
 			resolved = append(resolved, directory)
+		}
+	}
+	for _, directory := range resolved {
+		if err := rules.checkLinks(directory, resolved); err != nil {
+			return nil, err
 		}
 	}
 	return resolved, nil
@@ -75,15 +77,20 @@ func (s *Service) checkedReadDirectories(w Worker) ([]string, error) {
 	}
 
 	var refusals error
+	var named []string
 	for _, path := range w.ReadPaths {
 		resolved, err := rules.resolve(path)
 		if err == nil && resolved != path {
 			err = fmt.Errorf("read path %q now resolves to %q", path, resolved)
 		}
-		if err == nil {
-			err = rules.checkLinks(path)
-		}
 		if err != nil {
+			refusals = errors.Join(refusals, err)
+			continue
+		}
+		named = append(named, path)
+	}
+	for _, path := range named {
+		if err := rules.checkLinks(path, named); err != nil {
 			refusals = errors.Join(refusals, err)
 			continue
 		}
@@ -189,7 +196,7 @@ func (rules readPathRules) resolve(path string) (string, error) {
 const maxReadPathEntries = 100_000
 
 // checkLinks validates what OpenCode can reach when it opens a link by name.
-func (rules readPathRules) checkLinks(directory string) error {
+func (rules readPathRules) checkLinks(directory string, readPaths []string) error {
 	// Walk each reachable directory once, including when links point back to
 	// an ancestor or two directories link to each other.
 	type linkedDirectory struct{ target, link string }
@@ -221,6 +228,10 @@ func (rules readPathRules) checkLinks(directory string) error {
 		}
 		if rule := rules.refusal(target); rule != "" {
 			return fmt.Errorf("link %q resolves to %q: %s", path, target, rule)
+		}
+		candidate := newCandidate(target)
+		if candidate.within(rules.home) && !slices.ContainsFunc(readPaths, candidate.hasAncestor) {
+			return fmt.Errorf("link %q resolves to %q under the home directory, outside the worker's named read paths", path, target)
 		}
 		info, err := os.Stat(target)
 		if err != nil {
@@ -335,6 +346,12 @@ func (c readPathCandidate) within(target string) bool {
 	if withinIgnoringCase(target, c.path) {
 		return true
 	}
+	return c.hasAncestor(target)
+}
+
+// Grant access by file identity so different case works on a case-insensitive
+// volume and never grants a second directory on a case-sensitive one.
+func (c readPathCandidate) hasAncestor(target string) bool {
 	info, err := os.Stat(target)
 	if err != nil {
 		return false

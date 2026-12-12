@@ -120,7 +120,7 @@ func TestReadPathsRefuseEachProtectedClassNamingTheRule(t *testing.T) {
 func TestReadPathsAcceptLinksToAllowedExternalFilesAndDirectories(t *testing.T) {
 	home := readPathsHome(t)
 	spec := filepath.Join(home, "projects", "spec")
-	tools := filepath.Join(home, "toolchain")
+	tools := filepath.Join(filepath.Dir(home), "toolchain")
 	if err := os.Mkdir(tools, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,10 @@ func TestReadPathsCheckLinksInsideLinkedDirectories(t *testing.T) {
 	if err := os.Symlink(spec, filepath.Join(docs, "spec")); err != nil {
 		t.Fatal(err)
 	}
-	options := WorkerStartOptions{ReadPaths: []string{spec}}
+	if _, err := service.resolveReadPaths([]string{spec}, ""); err == nil || !strings.Contains(err.Error(), filepath.Join(spec, "docs")) || !strings.Contains(err.Error(), "named read path") {
+		t.Fatalf("ungranted home link: %v", err)
+	}
+	options := WorkerStartOptions{ReadPaths: []string{spec, docs}}
 	if _, err := service.PreviewWorkerStart(options); err != nil {
 		t.Fatalf("allowed directories that link to each other were refused: %v", err)
 	}
@@ -165,6 +168,29 @@ func TestReadPathsCheckLinksInsideLinkedDirectories(t *testing.T) {
 	_, err := service.PreviewWorkerStart(options)
 	if err == nil || !strings.Contains(err.Error(), link) || !strings.Contains(err.Error(), "dot directory ~/.ssh") {
 		t.Fatalf("error = %v, want the nested link and the .ssh rule", err)
+	}
+}
+
+func TestReadPathsCheckTheIdentityOfADifferentlySpelledGrant(t *testing.T) {
+	home := readPathsHome(t)
+	spec := filepath.Join(home, "projects", "spec")
+	named := filepath.Join(home, "Docs")
+	alias := filepath.Join(home, "docs")
+	if err := os.Mkdir(named, 0700); err != nil {
+		t.Fatal(err)
+	}
+	err := os.Mkdir(alias, 0700)
+	sameDirectory := os.IsExist(err)
+	if err != nil && !sameDirectory {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(alias, filepath.Join(spec, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
+	_, err = service.resolveReadPaths([]string{spec, named}, "")
+	if (err == nil) != sameDirectory {
+		t.Fatalf("grant and target are the same directory: %t, error: %v", sameDirectory, err)
 	}
 }
 
@@ -354,7 +380,7 @@ func TestReadPathsNameASubdirectoryWhenTheLinkCheckCannotFinish(t *testing.T) {
 	home := readPathsHome(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	spec := filepath.Join(home, "projects", "spec")
-	locked := filepath.Join(home, "locked")
+	locked := filepath.Join(filepath.Dir(home), "locked")
 	if err := os.Mkdir(locked, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -373,12 +399,12 @@ func TestReadPathsNameASubdirectoryWhenTheLinkCheckCannotFinish(t *testing.T) {
 	}
 }
 
-func TestReadPathIsDroppedAtRuntimeOpenAfterALinkChangesToASecretStore(t *testing.T) {
+func TestReadPathIsDroppedAtRuntimeOpenAfterALinkChangesToAnUngrantedHomeDirectory(t *testing.T) {
 	home := readPathsHome(t)
 	spec := filepath.Join(home, "projects", "spec")
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 
-	docs := filepath.Join(home, "docs")
+	docs := filepath.Join(filepath.Dir(home), "docs")
 	if err := os.Mkdir(docs, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +436,7 @@ func TestReadPathIsDroppedAtRuntimeOpenAfterALinkChangesToASecretStore(t *testin
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(home, ".ssh"), link); err != nil {
+	if err := os.Symlink(filepath.Join(home, "projects"), link); err != nil {
 		t.Fatal(err)
 	}
 	followUp, err := service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Read again"}, Coordinator)

@@ -134,9 +134,10 @@ request IDs for follow-ups and results.`,
                      temporary directories with the workers' runtime
                      directories, directories that contain the repository,
                      and directories with dangling links or links to
-                     refused targets. Links to external files and
-                     directories in allowed locations are checked at
-                     start and whenever the runtime opens.
+                     refused targets. An external target must resolve
+                     outside home or into another read path named for
+                     the worker, and must pass the same location rules.
+                     Checked at start and whenever the runtime opens.
                      Defaults to the profile's read paths; --read-path ""
                      starts without them. OpenCode can read through a link
                      in a read path. Claude Code needs read permission on

@@ -101,7 +101,7 @@ OpenCode and Claude Code allow outbound provider connections. The classifier the
 
 ### Links in a read path
 
-A virtual environment in a `--read-path` directory may link to a Python executable installed by Homebrew. At start and whenever the runtime opens, the service checks the resolved target against the read-path rules. It also checks links inside external directories. Only the requested directories are granted to the runtime. [Read-path rules](coordinating-agent.md#let-a-worker-read-outside-its-repository)
+A virtual environment in a `--read-path` directory may link to a Python executable installed by Homebrew. At start and whenever the runtime opens, the service checks the resolved target against the read-path rules. For every runtime, an external target under the user's home directory must be in another read path named for this worker. Targets outside home still have to pass the location rules. The check follows link chains to their final targets and checks links inside external directories. Only the requested directories are granted to the runtime. [Read-path rules](coordinating-agent.md#let-a-worker-read-outside-its-repository)
 
 | Runtime | Reading through an allowed external link |
 |---|---|

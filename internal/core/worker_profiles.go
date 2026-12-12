@@ -76,7 +76,7 @@ type WorkerProfileInput struct {
 
 	GitHubRead *[]string `json:"github_read,omitempty" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	// ReadPaths replaces the saved list when set; an empty list clears it.
-	ReadPaths *[]string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; replaces the saved list, an empty list clears it. Checked when a worker starts. Codex workers gain nothing: their sandbox already reads every file"`
+	ReadPaths *[]string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; replaces the saved list, an empty list clears it. External links must resolve outside home or into another named read path and pass the location rules when a worker starts. Codex workers gain nothing: their sandbox already reads every file"`
 
 	// CheckCommands replaces the saved list when set; an empty list clears it.
 	CheckCommands *[]string `json:"check_commands,omitempty" jsonschema:"Shell commands the service runs in the host sandbox after each request of a writing worker completes and before any review; replaces the saved list, an empty list clears it. A start with check_commands replaces the profile's list. At most 8 commands"`

@@ -283,7 +283,7 @@ At start, and in the preview, the service resolves each path to an absolute dire
 - is under `/System/Volumes`, where firmlinks give directories such as `/Users` a second name;
 - overlaps the service's state directory, which also holds the writing workers' worktrees, or contains the temporary directory or a worker's runtime directory;
 - contains the worker's repository;
-- contains a dangling link or a link to an external target that fails the location rules above. An external target may be a regular file, such as a Homebrew Python executable, or a directory. The service also checks links inside linked directories. If a directory is unreadable or the scan exceeds 100,000 entries in total, the error asks for a subdirectory.
+- contains a dangling link or a link to an external target that fails the location rules above. An external target under home must also be inside another read path named for this worker. Outside home, the location rules above still apply. The target may be a regular file, such as a Homebrew Python executable, or a directory. The service also checks links inside linked directories. If a directory is unreadable or the scan exceeds 100,000 entries in total, the error asks for a subdirectory.
 
 The comparisons ignore case and also compare file identities, so a second name of a refused directory is refused too. Preview, `status`, `list`, MCP `request_status` and the TUI header and worker details show the resolved paths. Each time the worker's runtime opens, the service repeats the checks. If a read path now resolves elsewhere or a link now points to a refused target, the service omits that read path and logs the reason.
 
