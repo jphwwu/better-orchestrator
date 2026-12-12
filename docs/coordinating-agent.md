@@ -67,6 +67,8 @@ The same tools work in every client; registration, reloading and waiting differ.
 - Reconnect after an update: restart the session.
 - Waiting: Copilot CLI is not a recognized conversation. It cannot own workers and cannot use `wait --any` (the shared service refuses a caller without a conversation ID for run waits), so start workers from the CLI or another client and read their results with `wait_for_reply` for a given request, with a timeout.
 
+When a Copilot CLI worker's process exits between requests, the next request starts a new process and reports the exit in its activity. The first prompt in the new session carries excerpts of earlier requests. If Copilot may have received a prompt and exits before answering it, the request reports a failure. The coordinating agent can read that result and decide whether to send a follow-up.
+
 **A second opinion from another model family.** Save a read-only reviewer profile once, on a runtime other than your own, and start it per change with `--diff-base`, because profiles do not store it:
 
 ```bash

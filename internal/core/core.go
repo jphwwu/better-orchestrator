@@ -1656,11 +1656,16 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 			return
 		}
 
+		// Copilot's backend uses the spent session to report why it
+		// started a new process for the next request.
+		_, copilotSession := session.(*copilot.Session)
 		if request == nil {
-			if session != nil {
+			if session != nil && (!copilotSession || session.Reusable()) {
 				if !session.WaitForWork(run.wake) {
 					session.Close()
-					session = nil
+					if !copilotSession {
+						session = nil
+					}
 				}
 				continue
 			}
@@ -1706,7 +1711,7 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 		}
 
 		reopen := s.takeSessionReopen(run)
-		if session != nil && (reopen || !session.Reusable()) {
+		if session != nil && (reopen || (!copilotSession && !session.Reusable())) {
 			session.Close()
 			session = nil
 		}

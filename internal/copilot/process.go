@@ -27,12 +27,12 @@ var previousProcessLimit = 10 * time.Second
 // service alone holds the write end of the guard's input, which reaches
 // EOF when the service dies. Writing a line to the returned lease and
 // closing it lets the guard exit without a kill.
-func guardProcessGroup(group int) (*os.File, error) {
-	lease, _, err := processgroup.Guard(`IFS= read -r done || kill -KILL -- "-$1"`, "copilot-guard", strconv.Itoa(group))
+func guardProcessGroup(group int) (*os.File, <-chan struct{}, error) {
+	lease, exited, err := processgroup.Guard(`IFS= read -r done || kill -KILL -- "-$1"`, "copilot-guard", strconv.Itoa(group))
 	if err != nil {
-		return nil, fmt.Errorf("could not start the Copilot CLI process guard: %w", err)
+		return nil, nil, fmt.Errorf("could not start the Copilot CLI process guard: %w", err)
 	}
-	return lease, nil
+	return lease, exited, nil
 }
 
 // releaseGuard lets the guard exit without a kill.

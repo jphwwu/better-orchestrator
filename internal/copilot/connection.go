@@ -49,15 +49,19 @@ type object map[string]any
 // errDisconnected reports that Copilot's output ended: the process exited.
 var errDisconnected = errors.New("the Copilot CLI process ended")
 
+// errUnsent marks a disconnected write that handed no bytes to Copilot.
+var errUnsent = fmt.Errorf("%w before a message was written", errDisconnected)
+
 // connection is one copilot --acp process and its JSON-RPC stream.
 type connection struct {
 	process  *exec.Cmd
 	input    *os.File
 	messages chan message
-	// exited closes when Copilot's output ended; exitStatus says how the
-	// process ended, once Wait returned.
-	exited     chan struct{}
-	exitStatus atomic.Value
+	// outputEnded makes the connection unavailable before Wait closes
+	// stdin. exited closes after process cleanup is complete.
+	outputEnded atomic.Bool
+	exited      chan struct{}
+	exitStatus  atomic.Value
 
 	sendMu  sync.Mutex
 	nextID  int
@@ -67,8 +71,9 @@ type connection struct {
 	// home is the worker's COPILOT_HOME, which notes the process group
 	// (processFile); lease keeps the guard that kills the group when the
 	// service dies (guardProcessGroup).
-	home  string
-	lease *os.File
+	home        string
+	lease       *os.File
+	guardExited <-chan struct{}
 }
 
 // start runs Copilot in its own process group with home as COPILOT_HOME.
@@ -96,7 +101,7 @@ func start(ctx context.Context, binary, directory, home string) (*connection, er
 		return nil, fmt.Errorf("could not start the Copilot CLI %s: %w", binary, err)
 	}
 	group := process.Process.Pid
-	lease, err := guardProcessGroup(group)
+	lease, guardExited, err := guardProcessGroup(group)
 	if err != nil {
 		_ = syscall.Kill(-group, syscall.SIGKILL)
 		_ = process.Wait()
@@ -104,8 +109,11 @@ func start(ctx context.Context, binary, directory, home string) (*connection, er
 	}
 	recordProcess(home, group)
 
-	c := &connection{process: process, input: input.(*os.File), messages: make(chan message, 64), exited: make(chan struct{}), home: home, lease: lease}
-	go c.read(output)
+	c := &connection{
+		process: process, input: input.(*os.File), messages: make(chan message, 64), exited: make(chan struct{}),
+		home: home, lease: lease, guardExited: guardExited,
+	}
+	go c.read(output, afterProcessWait)
 	return c, nil
 }
 
@@ -116,9 +124,13 @@ func withoutVariable(environment []string, name string) []string {
 	})
 }
 
-func (c *connection) read(output io.Reader) {
+// afterProcessWait lets tests hold cleanup open after Wait closed the input.
+var afterProcessWait = func() {}
+
+func (c *connection) read(output io.Reader, afterWait func()) {
 	defer func() {
 		err := c.process.Wait()
+		afterWait()
 		status := "exited"
 		if err != nil {
 			status = err.Error()
@@ -126,12 +138,12 @@ func (c *connection) read(output io.Reader) {
 		c.exitStatus.Store(status)
 		// Nothing of the group may outlive Copilot, then the guard can go.
 		group := c.process.Process.Pid
-		_ = syscall.Kill(-group, syscall.SIGKILL)
+		c.endProcessGroup()
 		releaseGuard(c.lease)
+		<-c.guardExited
 		forgetProcess(c.home, group)
 		close(c.exited)
 	}()
-	defer close(c.messages)
 
 	const maxMessageSize = 16 << 20
 	scanner := bufio.NewScanner(output)
@@ -143,16 +155,13 @@ func (c *connection) read(output io.Reader) {
 		}
 		c.messages <- event
 	}
+	c.outputEnded.Store(true)
+	close(c.messages)
 }
 
-// running reports whether the process still runs.
+// running reports whether the connection can still take requests.
 func (c *connection) running() bool {
-	select {
-	case <-c.exited:
-		return false
-	default:
-		return !c.killed.Load()
-	}
+	return !c.outputEnded.Load() && !c.killed.Load()
 }
 
 // exitReason says how the process ended, after exited closed.
@@ -163,18 +172,21 @@ func (c *connection) exitReason() string {
 	return "exited"
 }
 
-// kill ends Copilot's whole process group at once and waits until its output
-// is closed.
+// kill ends Copilot's whole process group at once and waits for cleanup.
 func (c *connection) kill() {
+	c.endProcessGroup()
+	// Drain what is still buffered so the reader can finish.
+	for range c.messages {
+	}
+	<-c.exited
+}
+
+func (c *connection) endProcessGroup() {
 	c.endOnce.Do(func() {
 		c.killed.Store(true)
 		_ = c.input.Close()
 		_ = syscall.Kill(-c.process.Process.Pid, syscall.SIGKILL)
 	})
-	// Drain what is still buffered so the reader can finish.
-	for range c.messages {
-	}
-	<-c.exited
 }
 
 // send writes one message. A write that cannot finish within two seconds,
@@ -192,8 +204,8 @@ func (c *connection) send(event message) error {
 func (c *connection) sendWithin(ctx context.Context, event message, guard func() error) error {
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	if c.killed.Load() {
-		return errDisconnected
+	if !c.running() {
+		return errUnsent
 	}
 	if guard != nil {
 		if err := guard(); err != nil {
@@ -216,7 +228,7 @@ func (c *connection) sendWithin(ctx context.Context, event message, guard func()
 			_ = c.input.SetWriteDeadline(time.Now())
 		}
 	})
-	_, err = c.input.Write(append(data, '\n'))
+	written, err := c.input.Write(append(data, '\n'))
 	writing.Lock()
 	active = false
 	writing.Unlock()
@@ -224,6 +236,9 @@ func (c *connection) sendWithin(ctx context.Context, event message, guard func()
 	if err != nil {
 		c.killed.Store(true)
 		go c.kill()
+		if written == 0 && (errors.Is(err, os.ErrClosed) || errors.Is(err, syscall.EPIPE)) {
+			return fmt.Errorf("%w: %w", errUnsent, err)
+		}
 		return fmt.Errorf("could not write to the Copilot CLI: %w", err)
 	}
 	return nil

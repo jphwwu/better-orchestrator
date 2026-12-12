@@ -78,6 +78,12 @@ type promptAnswer struct {
 // every prompt of the request, or the process ends. A cancel sends
 // session/cancel and keeps the process (cancel).
 func (s *Session) run(req worker.Request) (string, error) {
+	if req.ObserveUsage != nil && s.model != "" {
+		req.ObserveUsage(worker.UsageUpdate{
+			RequestedModel: req.Descriptor.Model, EffectiveModel: s.model, EffectiveEffort: s.effort, VerifiedModel: s.model,
+		})
+	}
+
 	t := &turn{session: s, req: req, id: req.RequestID, open: map[string]bool{}, finished: make(chan struct{})}
 	defer close(t.finished)
 
