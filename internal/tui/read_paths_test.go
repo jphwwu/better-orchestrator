@@ -16,7 +16,7 @@ func TestHeaderCountsTheReadPathsAndTheDetailNamesThem(t *testing.T) {
 		t.Errorf("wide header = %q, want the read paths counted", header)
 	}
 	// The count goes first when room runs out, before the elapsed time.
-	if header := ansi.Strip(m.conversationHeader(worker, 52)); strings.Contains(header, "reads") || !strings.Contains(header, "0:41") {
+	if header := ansi.Strip(m.conversationHeader(worker, 56)); strings.Contains(header, "reads") || !strings.Contains(header, "0:41") {
 		t.Errorf("narrow header = %q, want the count dropped before the time", header)
 	}
 

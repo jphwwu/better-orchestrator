@@ -39,9 +39,9 @@ func TestConversationHeaderIsOneLineAtFiftyEightyAndOneFifty(t *testing.T) {
 		width int
 		want  string
 	}{
-		{150, "api · writing · astra medium · ! ▓▓▓▓▓░ 84% · 0:41"},
-		{80, "api · writing · astra medium · ! ▓▓▓▓▓░ 84%"},
-		{50, "api · writing · astra medium · ! ▓▓▓▓▓░ 84%"},
+		{150, "api · writing · astra 6.2 medium · ! ▓▓▓▓▓░ 84% · 0:41"},
+		{80, "api · writing · astra 6.2 medium · ! ▓▓▓▓▓░ 84%"},
+		{50, "api · astra 6.2 medium · ! ▓▓▓▓▓░ 84%"},
 	} {
 		m := headerTestModel(t, tc.width)
 		row := headerRow(m)
@@ -74,7 +74,7 @@ func TestConversationHeaderDropsPartsInAFixedOrderAndKeepsTheMeterLast(t *testin
 	worker := m.data.Workers[0]
 
 	var previous []string
-	order := []string{"0:41", "writing", "medium", "astra", "▓▓▓▓▓░"}
+	order := []string{"0:41", "writing", "medium", "6.2", "astra", "▓▓▓▓▓░"}
 	for room := 80; room >= 12; room-- {
 		header := ansi.Strip(m.conversationHeader(worker, room))
 		if got := lipgloss.Width(header); got > room {
@@ -247,7 +247,7 @@ func TestWorkerHeaderStaysVisibleWhenConversationScrolls(t *testing.T) {
 		m.data.Requests["r2"] = request
 
 		want := headerRow(m)
-		if !strings.Contains(want, "api · writing · astra medium · ! ▓▓▓▓▓░ 84%") {
+		if !strings.Contains(want, "astra 6.2 medium · ! ▓▓▓▓▓░ 84%") {
 			t.Fatalf("%d columns: header is %q", width, want)
 		}
 		for _, key := range []tea.KeyType{tea.KeyPgUp, tea.KeyPgUp, tea.KeyPgDown} {

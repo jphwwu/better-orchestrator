@@ -187,13 +187,48 @@ func TestWorkerModelSettingsAreVisibleInCLIAndMCPAndTUI(t *testing.T) {
 	}
 
 	terminal := openTerminal(h)
-	terminal.expect(h.context, t, "sol · medium")
+	terminal.expect(h.context, t, "sol 6.2 · medium")
 	terminal.typeKeys(t, "\x05") // Ctrl+E opens the details behind the one-line header.
 	terminal.expect(h.context, t, "Model gpt-6.2-sol · Reasoning medium")
 	terminal.expect(h.context, t, "mock-model")
 	terminal.typeKeys(t, "\x1b[B")
 	terminal.typeKeys(t, "\x05")
 	terminal.expect(h.context, t, "Model mock-model · Reasoning")
+}
+
+func TestTUIShowsDistinctCodexModelVersions(t *testing.T) {
+	h := newSessionFixture(t)
+	for _, version := range []string{"6.2", "6.3"} {
+		worker := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", independent,
+			"--name", "Worker "+version, "--model", "gpt-"+version+"-astra", "--effort", "medium")
+		if result := cliJSON[testRequest](h, "wait", worker.RequestID); result.Status != "completed" {
+			t.Fatalf("worker on %s did not complete: %+v", version, result)
+		}
+	}
+
+	const rows, columns = 30, 150
+	terminal := openTerminalAt(h, rows, columns)
+	screen := terminal.expectScreen(t, rows, columns, "the worker view", screenHas("Worker 6.2", "Worker 6.3"))
+	if strings.Contains(screen, "WORKERS ·") {
+		terminal.typeKeys(t, "\x0c")
+	}
+	terminal.expectScreen(t, rows, columns, "both versions in the grouped list",
+		screenHas("Codex · astra 6.2 · medium", "Codex · astra 6.3 · medium"))
+	terminal.typeKeys(t, "\x0c")
+	terminal.expectScreen(t, rows, columns, "both versions in the MODEL column", func(screen string) bool {
+		if !strings.Contains(screen, "MODEL") {
+			return false
+		}
+		var older, newer bool
+		for _, line := range strings.Split(screen, "\n") {
+			if strings.Contains(line, "╭") {
+				continue
+			}
+			older = older || strings.Contains(line, "Worker 6.2") && strings.Contains(line, "astra 6.2 · medium")
+			newer = newer || strings.Contains(line, "Worker 6.3") && strings.Contains(line, "astra 6.3 · medium")
+		}
+		return older && newer
+	})
 }
 
 func expectMCPStartError(h *harness, session *mcp.ClientSession, arguments any, message string) {

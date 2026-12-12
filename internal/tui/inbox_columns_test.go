@@ -142,7 +142,7 @@ func TestWidthsKeepExactlyTheColumnsThatFitAndDropBranchAndContextFirst(t *testi
 	// At 100 columns the state words are whole; MODEL gives its room first and
 	// keeps at least its model name.
 	m := mixedModel(100)
-	for _, want := range []string{"ready, read", "working", "claude-opus-4-7", "openai/gpt-5.1", "sol · medium"} {
+	for _, want := range []string{"ready, read", "working", "claude-opus-4-7", "openai/gpt-5.1", "sol 6.2 · medium"} {
 		find(t, m, want)
 	}
 }
@@ -294,7 +294,7 @@ func TestSettingsDialogSaysWhyContextIsHiddenAndHintsTheKeysInTheLocalNotation(t
 
 func TestCardShowsModelEffortAndContextLikeTheTable(t *testing.T) {
 	m := mixedModel(150)
-	if card := workerModelSummary(m.data.Workers[0], 40); card != "sol · medium · 43%" {
+	if card := workerModelSummary(m.data.Workers[0], 40); card != "sol 6.2 · medium · 43%" {
 		t.Fatalf("card = %q, want model, effort and context", card)
 	}
 }

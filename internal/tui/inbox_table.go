@@ -33,6 +33,7 @@ type tableColumn struct {
 	dropOrder int
 	cells     []string
 	style     func(row int, text string) string
+	shorten   func(row, width int) string
 	width     int
 }
 
@@ -48,7 +49,9 @@ func (c tableColumn) natural() int {
 func (c tableColumn) cell(row int) string {
 	text := c.cells[row]
 	if lipgloss.Width(text) > c.width {
-		if c.fromFront {
+		if c.shorten != nil {
+			text = c.shorten(row, c.width)
+		} else if c.fromFront {
 			text = ansi.TruncateLeft(text, lipgloss.Width(text)-max(0, c.width-1), "…")
 		} else {
 			text = ansi.Truncate(text, c.width, "…")
@@ -173,7 +176,9 @@ func (m model) workerColumns() []tableColumn {
 				})
 		},
 		"model": func() tableColumn {
-			return column(tableColumn{title: "MODEL", least: 12, yields: 3, dropOrder: 5}, func(worker core.Worker, _ cardInfo) string { return shortModelSettings(worker) }, muted)
+			c := tableColumn{title: "MODEL", least: 12, yields: 3, dropOrder: 5}
+			c.shorten = func(row, width int) string { return fitModelSettings(workers[row], width) }
+			return column(c, func(worker core.Worker, _ cardInfo) string { return shortModelSettings(worker) }, muted)
 		},
 		"role": func() tableColumn {
 			return column(tableColumn{title: "ROLE", least: 10, yields: 2, dropOrder: 4}, func(worker core.Worker, _ cardInfo) string { return orDash(workerRoleCell(worker)) }, muted)

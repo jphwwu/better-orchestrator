@@ -185,7 +185,7 @@ func TestGroupedRowsUseThemeColorsAndFillBothSelectedLines(t *testing.T) {
 	if !strings.HasPrefix(ansi.Strip(rows[0]), "▌ ● Profile working •") || !strings.Contains(rows[0], "38;2;120;221;234") {
 		t.Fatalf("selected title = %q", rows[0])
 	}
-	if !strings.Contains(ansi.Strip(rows[1]), "implementer · astra · 84% · Running go test") {
+	if !strings.Contains(ansi.Strip(rows[1]), "implementer · astra 6.2 · 84% · Running go test") {
 		t.Fatalf("detail = %q", ansi.Strip(rows[1]))
 	}
 

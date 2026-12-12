@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -173,7 +174,11 @@ func (s *theme) workerEntry(worker core.Worker, info cardInfo, width int, select
 	if !narrow && info.branch != "" {
 		// Next to a branch the row is short, so the model comes before the
 		// activity, and the approval mode is left to the card.
-		parts := append([]string{runtime, oneLine(worker.Kind)}, strings.Split(workerModelSummary(worker, width/2), partSeparator)...)
+		name, effort := workerModelSettings(worker)
+		parts := append(textParts(runtime, oneLine(worker.Kind)), name, rowPart{text: effort})
+		if worker.Usage != nil && worker.Usage.ContextPercent != nil {
+			parts = append(parts, rowPart{text: contextPercentLabel(*worker.Usage.ContextPercent)})
+		}
 		second := marker + s.branchThen(info, width-lipgloss.Width(marker), parts, activity, lipgloss.NewStyle(), s.muted)
 		return []string{fit(title, width), fit(second, width)}
 	}
@@ -185,8 +190,8 @@ func (s *theme) workerEntry(worker core.Worker, info cardInfo, width int, select
 			runtime += " · " + approval
 		}
 	}
-	summary := workerModelSummary(worker, width/2)
 	detailWidth := max(0, width-lipgloss.Width(marker+runtime)-3)
+	summary := workerModelSummary(worker, min(width/2, detailWidth))
 	reserveSummary := effectiveWorkerModel(worker) != "" || (worker.Usage != nil && worker.Usage.ContextPercent != nil)
 	if reserveSummary {
 		detailWidth = max(0, detailWidth-lipgloss.Width(summary)-3)
@@ -238,42 +243,77 @@ func workerApprovalSummary(worker core.Worker) string {
 
 func workerModelSummary(worker core.Worker, width int) string {
 	if worker.Usage == nil || worker.Usage.ContextPercent == nil {
-		return ansi.Truncate(shortModelSettings(worker), width, "…")
+		return fitModelSettings(worker, width)
 	}
 
 	percent := contextPercentLabel(*worker.Usage.ContextPercent)
 	// The same model and effort as the table's MODEL column, then the context.
-	model := ansi.Truncate(shortModelSettings(worker), width-lipgloss.Width(percent)-3, "…")
+	model := fitModelSettings(worker, width-lipgloss.Width(percent)-3)
 	if model == "" {
-		return percent
+		return ansi.Truncate(percent, width, "…")
 	}
 
 	return model + partSeparator + percent
 }
 
 func shortModelSettings(worker core.Worker) string {
-	model := effectiveWorkerModel(worker)
-	effort := effectiveWorkerEffort(worker)
-	if (worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode || worker.Runtime == core.RuntimeCopilot) && effort == "" {
-		return modelSettingLabel(model)
-	}
-	if model == "" && effort == "" {
-		return defaultModelSetting
-	}
-
-	return shortModelName(model) + " · " + modelSettingLabel(effort)
+	name, effort := workerModelSettings(worker)
+	return modelSettingsText(name.text, effort)
 }
 
-func shortModelName(model string) string {
-	name := modelSettingLabel(model)
-	if model, found := strings.CutPrefix(name, "gpt-"); found {
-		name = model
-		if _, variant, found := strings.Cut(model, "-"); found {
-			name = variant
+func fitModelSettings(worker core.Worker, width int) string {
+	name, effort := workerModelSettings(worker)
+	label := name.textWithin(width)
+	if name.withoutVersion != "" {
+		// Keep the full label when the separator would take all remaining room.
+		if left := width - lipgloss.Width(label); left >= 0 && left <= lipgloss.Width(partSeparator) {
+			return label
 		}
 	}
+	return ansi.Truncate(modelSettingsText(label, effort), width, "…")
+}
 
-	return name
+func modelSettingsText(name, effort string) string {
+	if effort == "" {
+		return name
+	}
+	return name + partSeparator + effort
+}
+
+func workerModelSettings(worker core.Worker) (name rowPart, effort string) {
+	model := effectiveWorkerModel(worker)
+	effort = effectiveWorkerEffort(worker)
+	if (worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode || worker.Runtime == core.RuntimeCopilot) && effort == "" {
+		return rowPart{text: modelSettingLabel(model)}, ""
+	}
+	if model == "" && effort == "" {
+		return rowPart{text: defaultModelSetting}, ""
+	}
+
+	return shortModelName(worker), modelSettingLabel(effort)
+}
+
+var modelVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*$`)
+
+func shortModelName(worker core.Worker) rowPart {
+	name := modelSettingLabel(effectiveWorkerModel(worker))
+	gptName, found := strings.CutPrefix(name, "gpt-")
+	if !found {
+		return rowPart{text: name}
+	}
+
+	version, family, hasFamily := strings.Cut(gptName, "-")
+	if !hasFamily {
+		return rowPart{text: gptName}
+	}
+
+	if worker.Runtime != "" && worker.Runtime != core.RuntimeCodex {
+		return rowPart{text: family}
+	}
+	if family != "" && modelVersion.MatchString(version) {
+		return rowPart{text: family + " " + version, withoutVersion: family}
+	}
+	return rowPart{text: gptName}
 }
 
 func workerActivity(worker core.Worker) string {

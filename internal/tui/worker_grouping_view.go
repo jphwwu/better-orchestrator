@@ -166,7 +166,7 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 // groupedWorkerParts is the second row of a grouped entry in parts: what names
 // the worker's kind, model and context usage, and its latest activity, which
 // gives way first when the row is short.
-func (m model) groupedWorkerParts(worker core.Worker, width int) (parts []string, activity string) {
+func (m model) groupedWorkerParts(worker core.Worker, width int) (parts []rowPart, activity string) {
 	activity = workerActivity(worker)
 	if m.workerGrouping() == local.GroupByState {
 		owner := core.NormalizeOwnerLabel(worker.OwnerID, worker.OwnerLabel)
@@ -174,11 +174,11 @@ func (m model) groupedWorkerParts(worker core.Worker, width int) (parts []string
 			owner = "No conversation"
 		}
 
-		parts = append(parts, conversationLabel(worker.OwnerID, owner, max(8, width/3)))
+		parts = append(parts, rowPart{text: conversationLabel(worker.OwnerID, owner, max(8, width/3))})
 	}
 
 	if strings.HasPrefix(activity, "✕ ") {
-		parts = append(parts, activity)
+		parts = append(parts, rowPart{text: activity})
 		activity = ""
 	}
 
@@ -188,17 +188,17 @@ func (m model) groupedWorkerParts(worker core.Worker, width int) (parts []string
 	}
 
 	if kind != "" {
-		parts = append(parts, ansi.Truncate(kind, max(9, width/3), "…"))
+		parts = append(parts, rowPart{text: ansi.Truncate(kind, max(9, width/3), "…")})
 	}
 
 	if model := effectiveWorkerModel(worker); model != "" {
-		parts = append(parts, shortModelName(model))
+		parts = append(parts, shortModelName(worker))
 	}
 
 	if worker.Usage != nil && worker.Usage.ContextPercent != nil {
-		parts = append(parts, contextPercentLabel(*worker.Usage.ContextPercent))
+		parts = append(parts, rowPart{text: contextPercentLabel(*worker.Usage.ContextPercent)})
 	} else if effort := effectiveWorkerEffort(worker); effort != "" {
-		parts = append(parts, oneLine(effort))
+		parts = append(parts, rowPart{text: oneLine(effort)})
 	}
 
 	return parts, activity
