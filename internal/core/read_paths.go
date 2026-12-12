@@ -15,7 +15,7 @@ import (
 // resolveReadPaths resolves the read_paths of a worker start to absolute
 // directories without symbolic links, in order and without duplicates. It
 // fails on the first path that does not resolve to a directory, that a
-// refusal rule covers or that contains a link leading out of it; the error
+// refusal rule covers or whose links fail the same location rules; the error
 // names the path and the rule. repository is the worker's repository, or ""
 // when a preview names none.
 func (s *Service) resolveReadPaths(paths []string, repository string) ([]string, error) {
@@ -31,7 +31,7 @@ func (s *Service) resolveReadPaths(paths []string, repository string) ([]string,
 	for _, path := range paths {
 		directory, err := rules.resolve(path)
 		if err == nil {
-			err = linksStayInside(directory)
+			err = rules.checkLinks(directory)
 		}
 		if err != nil {
 			return nil, err
@@ -46,7 +46,7 @@ func (s *Service) resolveReadPaths(paths []string, repository string) ([]string,
 // readDirectories are the directories outside the checkout a worker's
 // runtime grants it read access to: the diff snapshot of a worker started
 // with diff_base, and each read path that still resolves to itself, passes
-// the refusal rules and has no link leading out of it. A read path that
+// the refusal rules and contains only links to permitted targets. A read path that
 // changed after the worker started, for example by a link a git pull
 // brought in, is left out and logged.
 func (s *Service) readDirectories(w Worker) []string {
@@ -81,7 +81,7 @@ func (s *Service) checkedReadDirectories(w Worker) ([]string, error) {
 			err = fmt.Errorf("read path %q now resolves to %q", path, resolved)
 		}
 		if err == nil {
-			err = linksStayInside(path)
+			err = rules.checkLinks(path)
 		}
 		if err != nil {
 			refusals = errors.Join(refusals, err)
@@ -178,8 +178,6 @@ func (rules readPathRules) resolve(path string) (string, error) {
 		return "", fmt.Errorf("%s: %w", named, err)
 	case !info.IsDir():
 		return "", fmt.Errorf("%s is not a directory", named)
-	case !sandbox.ExpressiblePath(resolved):
-		return "", fmt.Errorf("%s contains characters the sandbox rules cannot express", named)
 	}
 	if rule := rules.refusal(resolved); rule != "" {
 		return "", fmt.Errorf("%s is refused: %s", named, rule)
@@ -187,37 +185,65 @@ func (rules readPathRules) resolve(path string) (string, error) {
 	return resolved, nil
 }
 
-// maxReadPathEntries bounds the entries linksStayInside looks at.
+// maxReadPathEntries bounds the entries checked for one read path.
 const maxReadPathEntries = 100_000
 
-// linksStayInside fails if a symbolic link in the read path leads out of it
-// or does not resolve. OpenCode checks a path by its name and reads through
-// a link wherever it leads (checked with OpenCode 2.4.6), so a link inside a
-// read path would open every file it points to. No worker can create a link
-// there, because the read path is not writable in any worker sandbox, but
-// the user or a git pull can. The check therefore runs at start and again
-// each time the worker's runtime opens.
-func linksStayInside(directory string) error {
+// checkLinks validates what OpenCode can reach when it opens a link by name.
+func (rules readPathRules) checkLinks(directory string) error {
+	// Walk each reachable directory once, including when links point back to
+	// an ancestor or two directories link to each other.
+	type linkedDirectory struct{ target, link string }
+	pending := []linkedDirectory{{target: directory}}
+	seen := map[string]bool{}
 	entries := 0
-	return filepath.WalkDir(directory, func(path string, entry os.DirEntry, err error) error {
+	visit := func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
-			return fmt.Errorf("read path %q is refused: %q cannot be checked for links that lead out of the read path (%v); name a subdirectory that is readable throughout", directory, path, errors.Unwrap(err))
+			return fmt.Errorf("%q cannot be checked for links (%w); name a subdirectory that is readable throughout", path, err)
+		}
+		if entry.IsDir() {
+			if seen[path] {
+				return filepath.SkipDir
+			}
+			seen[path] = true
 		}
 		if entries++; entries > maxReadPathEntries {
-			return fmt.Errorf("read path %q is refused: it has more than %d entries to check for links that lead out of it; name a subdirectory", directory, maxReadPathEntries)
+			return fmt.Errorf("it has more than %d entries to check for links; name a subdirectory", maxReadPathEntries)
 		}
 		if entry.Type()&os.ModeSymlink == 0 {
 			return nil
 		}
 		target, err := filepath.EvalSymlinks(path)
 		if err != nil {
-			return fmt.Errorf("read path %q is refused: it contains the link %q, which does not resolve", directory, path)
+			return fmt.Errorf("link %q does not resolve: %w", path, err)
 		}
-		if target != directory && !strings.HasPrefix(target, directory+"/") {
-			return fmt.Errorf("read path %q is refused: it contains the link %q, which leads out of it to %q", directory, path, target)
+		if target == directory || strings.HasPrefix(target, directory+"/") {
+			return nil // the walk already covers the original read path
+		}
+		if rule := rules.refusal(target); rule != "" {
+			return fmt.Errorf("link %q resolves to %q: %s", path, target, rule)
+		}
+		info, err := os.Stat(target)
+		if err != nil {
+			return fmt.Errorf("link %q resolves to %q: %w", path, target, err)
+		}
+		if info.IsDir() {
+			pending = append(pending, linkedDirectory{target: target, link: path})
+		} else if !info.Mode().IsRegular() {
+			return fmt.Errorf("link %q resolves to %q, which is not a regular file or directory", path, target)
 		}
 		return nil
-	})
+	}
+	for len(pending) > 0 {
+		next := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if err := filepath.WalkDir(next.target, visit); err != nil {
+			if next.link != "" {
+				err = fmt.Errorf("through link %q: %w", next.link, err)
+			}
+			return fmt.Errorf("read path %q is refused: %w", directory, err)
+		}
+	}
+	return nil
 }
 
 // firmlinkVolumes holds the system and data volumes. Their firmlinks give
@@ -227,6 +253,9 @@ const firmlinkVolumes = "/System/Volumes"
 
 // refusal names the rule that refuses the resolved path, or returns "".
 func (rules readPathRules) refusal(path string) string {
+	if !sandbox.ExpressiblePath(path) {
+		return "it contains characters the sandbox rules cannot express"
+	}
 	if withinIgnoringCase(firmlinkVolumes, path) {
 		return "it is in " + firmlinkVolumes + ", whose firmlinks give other directories a second name; name the directory by its usual path"
 	}

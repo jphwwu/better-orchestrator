@@ -84,6 +84,18 @@ Approvals are disabled by default for all runtimes. A writing worker can opt in 
 
 OpenCode and Claude Code allow outbound provider connections. The classifier therefore limits automatic reads to programs that cannot open connections or start other programs. Both runtimes have a private Go cache and temporary directory for permitted builds and tests; their host sandbox runs have their own pair.
 
+### Links in a read path
+
+A virtual environment in a `--read-path` directory may link to a Python executable installed by Homebrew. At start and whenever the runtime opens, the service checks the resolved target against the read-path rules. It also checks links inside external directories. Only the requested directories are granted to the runtime. [Read-path rules](coordinating-agent.md#let-a-worker-read-outside-its-repository)
+
+| Runtime | Reading through an allowed external link |
+|---|---|
+| Codex | The target is readable under Codex's existing disk read access. |
+| OpenCode | The `read` tool follows the link by its name inside the read path. The OS still enforces the secret store denials. |
+| Claude Code | The file tools check the resolved target. It stays unreadable unless another permission covers it, such as a second read path. |
+
+Shell commands in the OpenCode and Claude Code host sandbox also need permission on the resolved target. For example, the host sandbox already permits reads in Homebrew's `Cellar`.
+
 ## Host sandbox
 
 `sandbox.RunCommand` runs a worker's shell command in the **Host sandbox** decided in [ADR 0009](adr/0009-network-boundary-for-worker-commands.md). Claude Code and OpenCode writing workers route their commands through it since December 3, 2026 (ticket 14, ticket 15; [Claude Code](#routing-and-results-for-claude-code), [OpenCode](#routing-and-results-for-opencode)). Checked on December 2, 2026 on macOS 27.0.1 with Go 1.27.4 and Xcode 27.2.
