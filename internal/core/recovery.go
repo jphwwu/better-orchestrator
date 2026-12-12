@@ -184,7 +184,7 @@ func (s *Service) readHistoryRecords() ([]unreadableRecord, error) {
 		return nil, err
 	}
 
-	workers := make(map[string]*workerRun)
+	histories := make(map[string]*workerHistory)
 	var unreadable []unreadableRecord
 	for _, entry := range entries {
 		name := entry.Name()
@@ -192,9 +192,16 @@ func (s *Service) readHistoryRecords() ([]unreadableRecord, error) {
 			continue
 		}
 
-		if workerIDs, err := s.readHistoryRecord(workers, entry); err != nil {
+		if workerIDs, err := s.readHistoryRecord(histories, entry); err != nil {
 			unreadable = append(unreadable, unreadableRecord{name: name, err: err, workerIDs: workerIDs})
 		}
+	}
+
+	// Validate the stored latest request only once all its worker's files are in.
+	workers := make(map[string]*workerRun, len(histories))
+	for id, history := range histories {
+		history.restore()
+		workers[id] = history.run
 	}
 
 	// Both the running service and the read-only archive expose old reviews as panels.
@@ -210,7 +217,7 @@ func (s *Service) readHistoryRecords() ([]unreadableRecord, error) {
 
 // readHistoryRecord restores one request record. When it fails, it returns
 // the workers the record names, as far as it can be read.
-func (s *Service) readHistoryRecord(workers map[string]*workerRun, entry os.DirEntry) ([]string, error) {
+func (s *Service) readHistoryRecord(histories map[string]*workerHistory, entry os.DirEntry) ([]string, error) {
 	if !entry.Type().IsRegular() {
 		return nil, errors.New("not a regular history file")
 	}
@@ -226,13 +233,13 @@ func (s *Service) readHistoryRecord(workers map[string]*workerRun, entry os.DirE
 		return recordWorkerIDs(data), err
 	}
 
-	if err := s.restoreRequest(workers, record, name); err != nil {
+	if err := s.restoreRequest(histories, record, name); err != nil {
 		return recordWorkerIDs(data), err
 	}
 	return nil, nil
 }
 
-func (s *Service) restoreRequest(workers map[string]*workerRun, record historyRecord, name string) error {
+func (s *Service) restoreRequest(histories map[string]*workerHistory, record historyRecord, name string) error {
 	r, worker := record.Request, record.Worker
 	r.thinking = record.Thinking
 	worker.RunLabel = workerLabel(worker.RunLabel)
@@ -275,6 +282,7 @@ func (s *Service) restoreRequest(workers map[string]*workerRun, record historyRe
 		return nil
 	}
 
+	s.workerRevision = max(s.workerRevision, record.WorkerRevision)
 	var setAside error
 	if worker.StartupPending {
 		setAside = s.restoreInterruptedStart(&worker, &r)
@@ -291,31 +299,13 @@ func (s *Service) restoreRequest(workers map[string]*workerRun, record historyRe
 		return nil
 	}
 
-	run := workers[worker.ID]
-	if run == nil {
-		run = &workerRun{wake: make(chan struct{}, 1), resumeStoredSession: true}
-		workers[worker.ID] = run
-		s.workers = append(s.workers, run)
+	history := histories[worker.ID]
+	if history == nil {
+		history = &workerHistory{run: &workerRun{wake: make(chan struct{}, 1), resumeStoredSession: true}}
+		histories[worker.ID] = history
+		s.workers = append(s.workers, history.run)
 	}
-
-	ids := append(run.worker.RequestIDs, r.RequestID)
-	// Closure is permanent, even if an archive read spans several request replacements.
-	closed := run.worker.Closed || worker.Closed
-	closeReason := cmp.Or(run.worker.CloseReason, worker.CloseReason)
-	closedBy := cmp.Or(run.worker.ClosedBy, worker.ClosedBy)
-	closedAt := cmp.Or(run.worker.ClosedAt, worker.ClosedAt)
-	latest := s.requests[run.worker.LatestRequestID]
-	if latest == nil || latest.request.Sequence < r.Sequence {
-		worker.keepNewerNativeSessions(run.worker)
-		run.worker = worker
-		run.worker.LatestRequestID = r.RequestID
-	} else {
-		run.worker.keepNewerNativeSessions(worker)
-	}
-
-	run.worker.RequestIDs = ids
-	run.worker.Closed, run.worker.ClosedBy, run.worker.CloseReason = closed, closedBy, closeReason
-	run.worker.ClosedAt = closedAt
+	history.add(worker, r.RequestID, r.Sequence, record.WorkerRevision)
 
 	request := &requestRun{request: r, done: make(chan struct{})}
 	close(request.done)
@@ -324,7 +314,60 @@ func (s *Service) restoreRequest(workers map[string]*workerRun, record historyRe
 	return nil
 }
 
-func (w *Worker) keepNewerNativeSessions(other Worker) {
+// workerHistory keeps the newest save separately from the highest request
+// sequence. An interrupt can have that sequence and still run before the
+// worker's latest request.
+type workerHistory struct {
+	run             *workerRun
+	highestID       string
+	highestSequence int
+	newest          *Worker
+	revision        uint64
+	newestSequence  int
+	legacy          map[string]*Worker
+}
+
+func (h *workerHistory) add(worker Worker, id string, sequence int, revision uint64) {
+	h.run.worker.RequestIDs = append(h.run.worker.RequestIDs, id)
+	h.run.worker.keepClosureAndSessions(worker)
+	if sequence > h.highestSequence {
+		h.highestSequence, h.highestID = sequence, id
+	}
+	if revision > h.revision || revision == h.revision && sequence > h.newestSequence {
+		h.newest, h.revision, h.newestSequence = &worker, revision, sequence
+	}
+	if h.revision == 0 {
+		if h.legacy == nil {
+			h.legacy = make(map[string]*Worker)
+		}
+		h.legacy[id] = &worker
+	} else {
+		h.legacy = nil
+	}
+}
+
+func (h *workerHistory) restore() {
+	latest := h.newest.LatestRequestID
+	if !slices.Contains(h.run.worker.RequestIDs, latest) {
+		latest = h.highestID
+	}
+	// Before revisions, the highest sequence tells us which request ended
+	// the queue. Its own record carried model changes and renames.
+	w := h.newest
+	if h.revision == 0 {
+		w = h.legacy[latest]
+	}
+	w.LatestRequestID, w.RequestIDs = latest, h.run.worker.RequestIDs
+	w.keepClosureAndSessions(h.run.worker)
+	h.run.worker = *w
+}
+
+func (w *Worker) keepClosureAndSessions(other Worker) {
+	// Closure is permanent, even if an archive read spans several request replacements.
+	w.Closed = w.Closed || other.Closed
+	w.CloseReason = cmp.Or(w.CloseReason, other.CloseReason)
+	w.ClosedBy = cmp.Or(w.ClosedBy, other.ClosedBy)
+	w.ClosedAt = cmp.Or(w.ClosedAt, other.ClosedAt)
 	if other.NativeSessionRevision > w.NativeSessionRevision {
 		w.NativeSessionRevision = other.NativeSessionRevision
 		w.NativeSessionID = other.NativeSessionID
