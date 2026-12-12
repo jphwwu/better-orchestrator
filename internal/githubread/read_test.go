@@ -40,7 +40,7 @@ echo '{"data":{"repository":{"nameWithOwner":"org/repo"}}}'`)
 func TestRelativeGitHubConfigDoesNotSuppressUnrelatedText(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("GH_CONFIG_DIR", ".")
-	fakeGH(t, `echo '{"data":{"repository":{"nameWithOwner":"org/repo","issues":{"nodes":[{"title":"Version 2.0"}]}}}}'`)
+	fakeGH(t, `echo '{"data":{"repository":{"nameWithOwner":"org/repo","issues":{"nodes":[{"repository":{"nameWithOwner":"org/repo"},"title":"Version 2.0"}]}}}}'`)
 	out, err := Read(t.Context(), []string{"org/repo"}, json.RawMessage(`{"operation":"issue_list","repository":"org/repo"}`))
 	if err != nil || !strings.Contains(out, "Version 2.0") {
 		t.Fatalf("%s, %v", out, err)

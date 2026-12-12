@@ -24,8 +24,8 @@ const related = page + "{nodes{repository{nameWithOwner} " + summary + "} " + pa
 var selections = map[string]string{
 	"issue_view":        "issue(number:$number){" + details + "}",
 	"pr_view":           "pullRequest(number:$number){" + details + "}",
-	"issue_list":        "issues" + filteredPage + "{nodes{" + summary + "} " + pageInfo + "}",
-	"pr_list":           "pullRequests" + filteredPage + "{nodes{" + summary + "} " + pageInfo + "}",
+	"issue_list":        "issues" + filteredPage + "{nodes{" + identity + " " + summary + "} " + pageInfo + "}",
+	"pr_list":           "pullRequests" + filteredPage + "{nodes{" + identity + " " + summary + "} " + pageInfo + "}",
 	"sub_issues":        "issue(number:$number){" + identity + " subIssues" + related + "}",
 	"blocked_by":        "issue(number:$number){" + identity + " blockedBy" + related + "}",
 	"blocking":          "issue(number:$number){" + identity + " blocking" + related + "}",
@@ -96,20 +96,22 @@ func (r input) query() (string, map[string]any, error) {
 	return "query(" + parameters + "){repository(owner:$owner,name:$repo){nameWithOwner " + selection + "}}", vars, nil
 }
 
-// Relations can point outside the named repository. A node is visible only
-// when GitHub identified its repository and that repository was named at start.
-func filterRelated(repository map[string]any, field string, allowed []string) {
-	issue, _ := repository["issue"].(map[string]any)
-	connection, _ := issue[field].(map[string]any)
+func itemRepository(node any) string {
+	item, _ := node.(map[string]any)
+	repo, _ := item["repository"].(map[string]any)
+	name, _ := repo["nameWithOwner"].(string)
+	return name
+}
+
+// A node is visible only when GitHub identified its repository.
+func filterRepositoryNodes(parent map[string]any, field string, allowed []string) {
+	connection, _ := parent[field].(map[string]any)
 	if connection == nil {
 		return
 	}
 	nodes, _ := connection["nodes"].([]any)
 	connection["nodes"] = slices.DeleteFunc(nodes, func(node any) bool {
-		item, _ := node.(map[string]any)
-		repo, _ := item["repository"].(map[string]any)
-		name, _ := repo["nameWithOwner"].(string)
-		return !granted(allowed, name)
+		return !granted(allowed, itemRepository(node))
 	})
 }
 
@@ -151,10 +153,7 @@ func (r input) filterProjects(repository map[string]any) error {
 		}
 		items["nodes"] = slices.DeleteFunc(entries, func(raw any) bool {
 			item, _ := raw.(map[string]any)
-			content, _ := item["content"].(map[string]any)
-			repo, _ := content["repository"].(map[string]any)
-			name, _ := repo["nameWithOwner"].(string)
-			return !strings.EqualFold(name, r.Repository)
+			return !strings.EqualFold(itemRepository(item["content"]), r.Repository)
 		})
 	}
 	return nil

@@ -87,6 +87,19 @@ func readQuery(t *testing.T) queryPayload {
 	return payload
 }
 
+func TestIssueAndPullRequestListsOnlyReturnRequestedRepositoryNodes(t *testing.T) {
+	for operation, field := range map[string]string{"issue_list": "issues", "pr_list": "pullRequests"} {
+		t.Run(operation, func(t *testing.T) {
+			fakeGH(t, `echo '{"data":{"repository":{"nameWithOwner":"org/repo","`+field+`":{"nodes":[{"repository":{"nameWithOwner":"Org/Repo"},"title":"visible"},{"repository":{"nameWithOwner":"Org/Other"},"title":"foreign"},{"title":"unidentified"}],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}}}}'`)
+			raw, _ := json.Marshal(input{Operation: operation, Repository: "org/repo"})
+			out, err := Read(t.Context(), []string{"org/repo", "org/other"}, raw)
+			if err != nil || !strings.Contains(out, "visible") || !strings.Contains(out, "next") || strings.Contains(out, "foreign") || strings.Contains(out, "unidentified") {
+				t.Fatalf("%s, %v", out, err)
+			}
+		})
+	}
+}
+
 func TestIssueAndPullRequestListFiltersUseVariables(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	fakeGH(t, `cat > "$HOME/query"

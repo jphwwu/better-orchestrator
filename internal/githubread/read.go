@@ -138,16 +138,18 @@ func (r input) repositoryResult(output []byte, repositories []string, config map
 	}
 	for _, key := range []string{"issue", "pullRequest", "issueOrPullRequest"} {
 		if item, ok := response.Data.Repository[key].(map[string]any); ok {
-			repo, _ := item["repository"].(map[string]any)
-			name, _ := repo["nameWithOwner"].(string)
-			if !strings.EqualFold(name, r.Repository) {
+			if !strings.EqualFold(itemRepository(item), r.Repository) {
 				return "", errors.New("GitHub did not confirm the requested item's repository")
 			}
 		}
 	}
 	delete(response.Data.Repository, "nameWithOwner")
+	for _, field := range []string{"issues", "pullRequests"} {
+		filterRepositoryNodes(response.Data.Repository, field, []string{r.Repository})
+	}
+	issue, _ := response.Data.Repository["issue"].(map[string]any)
 	for _, field := range []string{"subIssues", "blockedBy", "blocking"} {
-		filterRelated(response.Data.Repository, field, repositories)
+		filterRepositoryNodes(issue, field, repositories)
 	}
 	if err := r.filterProjects(response.Data.Repository); err != nil {
 		return "", err
