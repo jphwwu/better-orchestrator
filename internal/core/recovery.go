@@ -306,8 +306,7 @@ func (s *Service) restoreRequest(histories map[string]*workerHistory, record his
 		s.workers = append(s.workers, history.run)
 	}
 	history.add(r.RequestID, workerSave{
-		worker: worker, sequence: r.Sequence, started: !r.StartedAt.IsZero(),
-		revision: record.WorkerRevision, requests: record.WorkerRequests,
+		worker: worker, sequence: r.Sequence, revision: record.WorkerRevision, requests: record.WorkerRequests,
 	})
 
 	request := &requestRun{request: r, done: make(chan struct{})}
@@ -321,7 +320,6 @@ func (s *Service) restoreRequest(histories map[string]*workerHistory, record his
 type workerSave struct {
 	worker   Worker
 	sequence int
-	started  bool
 	revision uint64
 	requests int
 }
@@ -351,11 +349,15 @@ func (h *workerHistory) restore() {
 	save, highest := h.saves[h.newest], h.saves[h.highest]
 	if save.revision == 0 || save.requests < highest.sequence {
 		// A build without revisions wrote the newest requests. The highest
-		// sequence names the request that ends the queue. Once that one
-		// started, its record is newer than the interrupt's ahead of it.
+		// sequence names the request that ends the queue, whose record
+		// carries later changes such as a model, a name or a claim. Only an
+		// interrupt that adopted the worker recorded its owner with itself.
 		save = highest
-		if last, ok := h.saves[highest.worker.LatestRequestID]; ok && last.started {
+		if last, ok := h.saves[highest.worker.LatestRequestID]; ok {
 			save = last
+			if save.worker.OwnerID == "" {
+				save.worker.WorkerOwner = highest.worker.WorkerOwner
+			}
 		}
 	}
 

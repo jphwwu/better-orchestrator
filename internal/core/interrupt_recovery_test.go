@@ -197,8 +197,7 @@ func TestRecoveryOrdersWorkerRecordsIndependentlyOfFilenames(t *testing.T) {
 				write := func(id, owner, name, model, latest, status string, sequence, revision int) {
 					w := Worker{ID: owner, Role: readOnly, LatestRequestID: latest}
 					w.Name, w.Model = name, model
-					r := Request{Receipt: Receipt{WorkerID: owner, RequestID: id}, Sender: Coordinator, Sequence: sequence, Status: status,
-						StartedAt: time.Date(2026, 12, 12, 12, sequence, 0, 0, time.UTC)}
+					r := Request{Receipt: Receipt{WorkerID: owner, RequestID: id}, Sender: Coordinator, Sequence: sequence, Status: status}
 					record := map[string]any{"worker": w, "request": r}
 					if revision != 0 {
 						record["worker_revision"], record["worker_requests"] = revision, 3
@@ -275,6 +274,11 @@ func TestRecoveryReadsRecordsOfTheBuildBeforeWorkerRevisions(t *testing.T) {
 			{id: "request_a", model: initialModel, latest: "request_a", started: true},
 			{id: "request_b", model: initialModel, latest: "request_b"},
 			{id: "request_c", owner: "second", model: initialModel, latest: "request_b", started: true},
+		}, "request_b", "second", initialModel},
+		{"worker claimed after the queued request was canceled", []saved{
+			{id: "request_a", model: initialModel, latest: "request_a", started: true},
+			{id: "request_b", owner: "second", model: initialModel, latest: "request_b"},
+			{id: "request_c", model: initialModel, latest: "request_b", started: true},
 		}, "request_b", "second", initialModel},
 	} {
 		t.Run(test.name, func(t *testing.T) {
