@@ -24,8 +24,8 @@ const (
 	lastMessageLimit   = 2 << 10
 	claudeLogReadLimit = 8 << 20
 	// lostSubagentAfter is how long a subagent without a stop event may stay
-	// silent before it counts as ended. Claude Code reports no stop when the
-	// session ends under its subagents.
+	// silent before it counts as ended. Claude Code does not report a stop
+	// for every subagent.
 	lostSubagentAfter = 24 * time.Hour
 )
 
@@ -201,12 +201,15 @@ func truncateLastMessage(message string) string {
 
 // ClaudeSubagent is the latest observed state of one native subagent.
 type ClaudeSubagent struct {
-	ID             string
-	Type           string
-	Description    string
-	StartedAt      time.Time
-	LastEventAt    time.Time
-	FinishedAt     time.Time
+	ID          string
+	Type        string
+	Description string
+	StartedAt   time.Time
+	LastEventAt time.Time
+	FinishedAt  time.Time
+	// Lost marks a subagent without a stop event that was silent for
+	// lostSubagentAfter. It no longer counts as running.
+	Lost           bool
 	LastMessage    string
 	TranscriptPath string
 }
@@ -231,8 +234,8 @@ type ClaudeSubagentSession struct {
 // connecting to a service. A positive delay hides a finished subagent once it
 // finished longer ago than the delay, and a session once its last event is
 // older than the delay and it has no running subagent left. A subagent that
-// never reported its stop counts as ended with its last event once it was
-// silent for lostSubagentAfter. A delay of zero keeps everything. A log is
+// never reported its stop is marked Lost once it was silent for
+// lostSubagentAfter, and the delay counts from its last event. A delay of zero keeps everything. A log is
 // parsed again only when its size or modification time changed, so an old log
 // costs a stat per poll while a running subagent in it still keeps its session.
 func ClaudeSubagentSessionsAt(now time.Time, delay time.Duration) ([]ClaudeSubagentSession, error) {
@@ -273,6 +276,10 @@ func ClaudeSubagentSessionsAt(now time.Time, delay time.Duration) ([]ClaudeSubag
 		if session.LastEvent.IsZero() {
 			continue
 		}
+		for index := range session.Subagents {
+			agent := &session.Subagents[index]
+			agent.Lost = agent.FinishedAt.IsZero() && now.Sub(agent.LastEventAt) > lostSubagentAfter
+		}
 		if delay > 0 && !session.expire(now, delay) {
 			continue
 		}
@@ -289,11 +296,11 @@ func ClaudeSubagentSessionsAt(now time.Time, delay time.Duration) ([]ClaudeSubag
 // within the delay, stays.
 func (session *ClaudeSubagentSession) expire(now time.Time, delay time.Duration) bool {
 	session.Subagents = slices.DeleteFunc(session.Subagents, func(agent ClaudeSubagent) bool {
-		if !agent.FinishedAt.IsZero() {
-			return now.Sub(agent.FinishedAt) > delay
+		if agent.Lost {
+			return now.Sub(agent.LastEventAt) > delay
 		}
 
-		return now.Sub(agent.LastEventAt) > max(delay, lostSubagentAfter)
+		return !agent.FinishedAt.IsZero() && now.Sub(agent.FinishedAt) > delay
 	})
 
 	return len(session.Subagents) > 0 || now.Sub(session.LastEvent) <= delay

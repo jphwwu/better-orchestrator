@@ -32,9 +32,9 @@ func (m model) inboxKeeps(index int) bool {
 }
 
 // inboxKeepsAgent reports whether the table lists the subagent. The filter
-// hides the finished ones, but not the one the user selected.
+// hides the finished and the lost ones, but not the one the user selected.
 func (m model) inboxKeepsAgent(agent local.ClaudeSubagent) bool {
-	if !m.inboxNeedsReading || agent.FinishedAt.IsZero() {
+	if !m.inboxNeedsReading || agent.FinishedAt.IsZero() && !agent.Lost {
 		return true
 	}
 

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/local/statetest"
 )
 
 var expiryNow = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
@@ -16,7 +18,7 @@ var expiryNow = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 func claudeLogFixture(t *testing.T, rawSessionID string, modified time.Time, events ...claudeSubagentEvent) string {
 	t.Helper()
 	root := os.Getenv(stateDirectoryEnv)
-	if root == "" {
+	if root == statetest.Directory {
 		root = filepath.Join(t.TempDir(), "state")
 		t.Setenv(stateDirectoryEnv, root)
 	}
@@ -150,8 +152,8 @@ func TestRunningSubagentInALogUntouchedForHoursKeepsItsTab(t *testing.T) {
 	}
 }
 
-// Claude Code reports no stop for a subagent whose session ended under it, so
-// silence for a day ends the subagent instead of keeping its tab forever.
+// Claude Code does not report a stop for every subagent, so silence for a day
+// ends the subagent instead of keeping its tab forever.
 func TestSubagentWithoutAStopLeavesAfterADayOfSilence(t *testing.T) {
 	now := expiryNow
 	started := now.Add(-25 * time.Hour)
@@ -163,8 +165,18 @@ func TestSubagentWithoutAStopLeavesAfterADayOfSilence(t *testing.T) {
 	}
 
 	sessions, err = ClaudeSubagentSessionsAt(now, 7*24*time.Hour)
-	if err != nil || !subagentIDs(sessions)["lost"] {
-		t.Fatalf("within a longer delay the subagent stays: %+v, %v", sessions, err)
+	if err != nil || !subagentIDs(sessions)["lost"] || !sessions[0].Subagents[0].Lost {
+		t.Fatalf("within a longer delay the subagent stays, as lost: %+v, %v", sessions, err)
+	}
+
+	sessions, err = ClaudeSubagentSessionsAt(now, 0)
+	if err != nil || !subagentIDs(sessions)["lost"] || !sessions[0].Subagents[0].Lost {
+		t.Fatalf("with auto-close off the subagent stays, as lost: %+v, %v", sessions, err)
+	}
+
+	sessions, err = ClaudeSubagentSessionsAt(now.Add(-2*time.Hour), 0)
+	if err != nil || !subagentIDs(sessions)["lost"] || sessions[0].Subagents[0].Lost {
+		t.Fatalf("silent for less than a day the subagent may still run: %+v, %v", sessions, err)
 	}
 }
 

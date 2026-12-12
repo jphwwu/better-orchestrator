@@ -20,4 +20,4 @@ A shortcut that skips work (a log older than a delay, an unchanged file, a cache
 
 ## Tests and the user's service
 
-Tests start their own services with their own `BETTER_ORCHESTRATOR_STATE_DIR`, so they never reach the shared service or `~/.better-orchestrator`. A test that starts a service outside `./integration` (whose `TestMain` sets `BETTER_ORCHESTRATOR_NO_ALERTS`) sets that variable too, so it plays no sound and shows no notification.
+Tests start their own services with their own `BETTER_ORCHESTRATOR_STATE_DIR`, so they never reach the shared service or `~/.better-orchestrator`. In a package whose code uses the state directory, `TestMain` runs the tests through `internal/local/statetest`, which catches a test that forgets its own directory. A test that starts a service outside `./integration` (whose `TestMain` sets `BETTER_ORCHESTRATOR_NO_ALERTS`) sets that variable too, so it plays no sound and shows no notification.

@@ -346,3 +346,13 @@ func TestStaleRunningSubagentShowsUnknown(t *testing.T) {
 		t.Fatalf("fresh subagent status = %q", got)
 	}
 }
+
+func TestNeedsReadingFilterHidesALostSubagent(t *testing.T) {
+	m := testModel(120, 30)
+	m.inboxNeedsReading = true
+	running := local.ClaudeSubagent{ID: "running"}
+	lost := local.ClaudeSubagent{ID: "lost", Lost: true}
+	if !m.inboxKeepsAgent(running) || m.inboxKeepsAgent(lost) {
+		t.Fatal("the filter must keep the running subagent and hide the lost one")
+	}
+}
