@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,20 +130,30 @@ func TestWriterEditDuringVerificationMakesVerdictStale(t *testing.T) {
 
 func TestManualReviewVerifiesFindingsAndKeepsThemInHistory(t *testing.T) {
 	f := startCorrectionFixture(t, 0)
+	useCodexCatalog(f.Service, func(context.Context) ([]CatalogModel, error) {
+		return []CatalogModel{
+			{Model: "gpt-6.2-astra"}, {Model: "gpt-6.3-astra"},
+			{Model: "gpt-6.2-judge"}, {Model: "gpt-6.3-judge", Efforts: []string{"high"}},
+		}, nil
+	})
 	f.reviewer.reply <- `{"verdict":"clean"}`
 	f.wait(f.original.Review.ReviewerRequestID)
-	options := ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: profilePointer(true), Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "judge", Effort: "high"}}
+	options := ReviewerOptions{Runtime: RuntimeCodex, Model: "astra", VerifyFindings: profilePointer(true),
+		Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "judge", Effort: "high"}}
 	input := ReviewRequestInput{RequestID: f.original.RequestID, Reviewer: options, WorkerOwner: WorkerOwner{OwnerID: "different-owner"}}
 	first, err := f.StartIndependentReview(t.Context(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.turn(f.reviewer)
-	f.reviewer.reply <- actionableVerdict
+	review := f.turn(f.writer)
+	if review.Descriptor.Model != "gpt-6.3-astra" {
+		t.Fatalf("reviewer settings: %+v", review.Descriptor)
+	}
+	f.writer.reply <- actionableVerdict
 	panel := f.wait(first.RequestID)
 	verify := f.turn(f.writer)
 	requireSnapshotOwner(t, f.Service, f.original.WorkerID, f.input.WorkerOwner.OwnerID, f.input.WorkerOwner.OwnerLabel)
-	if verify.Descriptor.Model != "judge" || verify.Descriptor.Effort != "high" {
+	if verify.Descriptor.Model != "gpt-6.3-judge" || verify.Descriptor.Effort != "high" {
 		t.Fatalf("verifier settings: %+v", verify.Descriptor)
 	}
 	if _, err := f.StartIndependentReview(t.Context(), input); err == nil {

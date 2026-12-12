@@ -20,7 +20,7 @@ type WorkerStartOptions struct {
 	Runtime      Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode or claude-code"`
 	Role         string            `json:"role,omitempty" jsonschema:"Worker role: read-only or writing"`
 	Kind         string            `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
-	Model        string            `json:"model,omitempty" jsonschema:"Exact model name where supported"`
+	Model        string            `json:"model,omitempty" jsonschema:"Prefer a Codex family such as astra for its newest catalog version, or give a full ID to pin a version"`
 	Effort       *string           `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
 	AskApprovals bool              `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals"`
 	NoQuestions  *bool             `json:"no_questions,omitempty" jsonschema:"Tell the worker to proceed on its own and state assumptions in its reply"`
@@ -141,6 +141,9 @@ func (s *Service) PreviewWorkerStart(options WorkerStartOptions) (WorkerStartPre
 		return preview, err
 	}
 	if err := s.checkSignedIn(s.context, preview); err != nil {
+		return WorkerStartPreview{}, err
+	}
+	if err := s.resolveLaunchModels(s.context, &preview); err != nil {
 		return WorkerStartPreview{}, err
 	}
 

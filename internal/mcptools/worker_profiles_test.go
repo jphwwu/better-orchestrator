@@ -61,7 +61,11 @@ func TestMCPWorkerProfileTools(t *testing.T) {
 	}
 
 	options["repository"], options["task"] = "/fixture", "Review the changes."
-	_ = callProfileTool[core.Receipt](t, session, "start_worker", options)
+	options["model"] = profile.Model
+	receipt := callProfileTool[core.Receipt](t, session, "start_worker", options)
+	if receipt.Model != profile.Model {
+		t.Fatalf("receipt model = %q; want %q", receipt.Model, profile.Model)
+	}
 	resolved, err := service.PreviewWorkerStart(coordinator.started.Options())
 	if err != nil || !reflect.DeepEqual(resolved, preview) {
 		t.Fatalf("resolved start = %+v, %v, want %+v", resolved, err, preview)
@@ -82,7 +86,7 @@ func TestMCPWorkerProfileTools(t *testing.T) {
 	}
 
 	panel := map[string]any{"profile": profile.Name, "reviewer": map[string]any{"correction_rounds": 2, "verify_findings": true,
-		"verifier": map[string]string{"runtime": "codex", "model": "judge", "effort": "high"}, "reviewers": []map[string]string{
+		"verifier": map[string]string{"runtime": "codex", "model": "gpt-6.2-judge", "effort": "high"}, "reviewers": []map[string]string{
 			{"runtime": "opencode", "model": "local/test", "focus": "tests"}, {"runtime": "claude-code", "focus": "security"},
 		}}}
 	panelPreview := callProfileTool[core.WorkerStartPreview](t, session, "preview_worker_start", panel)
@@ -94,7 +98,7 @@ func TestMCPWorkerProfileTools(t *testing.T) {
 	_ = callProfileTool[core.Receipt](t, session, "submit_request", map[string]any{"worker_id": "writer", "task": "Implement.", "reviewer": panel["reviewer"]})
 	_ = callProfileTool[core.Receipt](t, session, "review_request", map[string]any{"request_id": "writer-request", "reviewer": panel["reviewer"]})
 	for _, options := range []core.ReviewerOptions{coordinator.started.Reviewer, coordinator.submitted.Reviewer, coordinator.review.Reviewer} {
-		if options.VerifyFindings == nil || !*options.VerifyFindings || options.Verifier == nil || *options.Verifier != (core.VerifierSpec{Runtime: core.RuntimeCodex, Model: "judge", Effort: "high"}) {
+		if options.VerifyFindings == nil || !*options.VerifyFindings || options.Verifier == nil || *options.Verifier != (core.VerifierSpec{Runtime: core.RuntimeCodex, Model: "gpt-6.2-judge", Effort: "high"}) {
 			t.Fatalf("missing MCP verification settings: %+v", options)
 		}
 	}
@@ -255,7 +259,9 @@ func (c *profileTestCoordinator) StartIndependentReview(_ context.Context, input
 
 func (c *profileTestCoordinator) Start(_ context.Context, input core.StartInput) (core.Receipt, error) {
 	c.started = input
-	return core.Receipt{WorkerID: "fixture-worker", RequestID: "fixture-request", Runtime: core.RuntimeCodex}, nil
+	receipt := core.Receipt{WorkerID: "fixture-worker", RequestID: "fixture-request", Runtime: core.RuntimeCodex}
+	receipt.Model = input.Model
+	return receipt, nil
 }
 
 func callProfileTool[Result any](t *testing.T, session *mcp.ClientSession, name string, args any) Result {

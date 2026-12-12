@@ -127,6 +127,9 @@ func (original submission) matches(input submission) bool {
 func (s *Service) newRequest(worker Worker, task string, sender Sender, submission submission, reviewer ReviewerOptions) *requestRun {
 	reviewer = reviewer.snapshot()
 	receipt := Receipt{WorkerID: worker.ID, RequestID: "request_" + rand.Text(), Runtime: worker.Runtime.orDefault()}
+	if receipt.Runtime == RuntimeCodex {
+		receipt.Model = worker.Model
+	}
 	var cancelContext context.Context
 	var cancel context.CancelFunc
 	if worker.ReviewOf != "" {
@@ -143,7 +146,7 @@ func (s *Service) newRequest(worker Worker, task string, sender Sender, submissi
 	}
 	if submission.ID != "" {
 		submission.Reviewer = submission.Reviewer.snapshot()
-		if submission.Profile != "" {
+		if submission.Profile != "" || !reflect.DeepEqual(submission.Reviewer, reviewer) {
 			submission.ResolvedReviewer = &reviewer
 		}
 		request.request.submission = &submission

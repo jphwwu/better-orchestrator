@@ -297,7 +297,7 @@ func TestStartResolvesWorkerProfileReview(t *testing.T) {
 	profile, err := service.SaveWorkerProfile(WorkerProfileInput{
 		Name: "reviewed", Role: profilePointer(writing),
 		Reviewer: ReviewerOptions{Runtime: RuntimeCodex, Effort: "high", CorrectionRounds: 100, VerifyFindings: profilePointer(true),
-			Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "judge"}},
+			Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "gpt-6.2-judge"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -318,9 +318,9 @@ func TestStartResolvesWorkerProfileReview(t *testing.T) {
 		{name: "reviewer effort", override: ReviewerOptions{Effort: "low"},
 			want: ReviewerOptions{Reviewers: []ReviewerSpec{{Runtime: RuntimeCodex, Effort: "low"}}, CorrectionRounds: 100,
 				VerifyFindings: profile.Reviewer.VerifyFindings, Verifier: profile.Reviewer.Verifier}},
-		{name: "verifier", override: ReviewerOptions{Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "other"}},
+		{name: "verifier", override: ReviewerOptions{Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "gpt-6.2-other"}},
 			want: ReviewerOptions{Reviewers: profile.Reviewer.Reviewers, CorrectionRounds: 100, VerifyFindings: profile.Reviewer.VerifyFindings,
-				Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "other"}}},
+				Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "gpt-6.2-other"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			input := StartInput{Profile: profile.Name, Repository: repo, Task: "Write", Reviewer: tt.override, NoReview: tt.noReview, SubmissionID: tt.name}

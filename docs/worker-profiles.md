@@ -19,7 +19,9 @@ better-orchestrator profile edit implementer-reviewed --no-review
 better-orchestrator profile remove reviewer
 ```
 
-Explicit start options override the corresponding profile settings. An explicit panel or reviewer runtime replaces the saved panel. `--reviewer-model` or `--reviewer-effort` alone changes only that field of a single saved reviewer. `--correction-rounds 3` changes the limit and retains the reviewers. `--verify-findings=false` disables verification for the request, and `--verifier` selects a verifier when verification is enabled. Use `start --no-review` to skip the whole review block. The preview resolves worker settings, approvals, and review without opening a checkout or contacting a runtime. Empty model and effort values defer to runtime configuration.
+For Codex, prefer a family such as `--model astra`. The profile stores the family and each start resolves it against the current catalog. A full ID such as `gpt-6.2-astra` keeps that version.
+
+Explicit start options override the corresponding profile settings. An explicit panel or reviewer runtime replaces the saved panel. `--reviewer-model` or `--reviewer-effort` alone changes only that field of a single saved reviewer. `--correction-rounds 3` changes the limit and retains the reviewers. `--verify-findings=false` disables verification for the request, and `--verifier` selects a verifier when verification is enabled. Use `start --no-review` to skip the whole review block. The preview resolves worker settings, approvals, and review without launching a worker. It reads the current Codex model catalog when a family is set. Empty model and effort values defer to runtime configuration.
 
 Use `profile edit` to change the supplied fields. Pass an empty value such as `--effort ""` to clear a worker setting or `--no-review` to remove the review block. A saved correction limit requires a reviewer. The TUI worker details and the CLI and MCP list and status results show the selected launch profile and worker settings. Retrying an accepted submission ID returns its original receipt even after the profile changes.
 

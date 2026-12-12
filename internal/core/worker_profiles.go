@@ -66,7 +66,7 @@ type WorkerProfileInput struct {
 	Runtime *Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode or claude-code"`
 	Role    *string            `json:"role,omitempty" jsonschema:"Worker role: read-only or writing"`
 	Kind    *string            `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
-	Model   *string            `json:"model,omitempty" jsonschema:"Exact model name where supported"`
+	Model   *string            `json:"model,omitempty" jsonschema:"Prefer a Codex family such as astra. Each start resolves the saved family to the newest catalog version"`
 	Effort  *string            `json:"effort,omitempty" jsonschema:"Reasoning effort where supported"`
 	Commit  *worker.CommitMode `json:"commit,omitempty" jsonschema:"Default commit option of a writing worker: auto or never"`
 

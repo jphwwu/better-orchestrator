@@ -6,7 +6,7 @@ const cleanAfterVerification = "clean after verification"
 
 type VerifierSpec struct {
 	Runtime Runtime `json:"runtime"`
-	Model   string  `json:"model,omitempty"`
+	Model   string  `json:"model,omitempty" jsonschema:"Prefer a Codex family such as astra for its newest catalog version, or give a full ID to pin a version"`
 	Effort  string  `json:"effort,omitempty"`
 }
 

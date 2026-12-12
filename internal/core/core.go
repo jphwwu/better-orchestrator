@@ -49,7 +49,7 @@ type StartInput struct {
 	Repository   string            `json:"repository" jsonschema:"Path to the Git repository"`
 	Task         string            `json:"task" jsonschema:"Task for the worker"`
 	Runtime      Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex (default), opencode or claude-code"`
-	Model        string            `json:"model,omitempty" jsonschema:"Exact Codex model name or OpenCode provider/model (defaults to the selected runtime configuration)"`
+	Model        string            `json:"model,omitempty" jsonschema:"Prefer a Codex model family such as astra for its newest catalog version. Use a full ID to pin a version, or provider/model for OpenCode. Omit for the runtime default"`
 	Effort       *string           `json:"effort,omitempty" jsonschema:"Reasoning effort: low, medium, high, xhigh, max, or ultra (defaults to the Codex configuration)"`
 	Role         string            `json:"role,omitempty" jsonschema:"Worker role: read-only (default) or writing (dedicated Git worktree)"`
 	AskApprovals bool              `json:"ask_approvals,omitempty" jsonschema:"Let a writing worker ask for approvals (default: false)"`
@@ -94,7 +94,7 @@ type SubmitInput struct {
 	RunLabel     string  `json:"run_label,omitempty" jsonschema:"Send to each worker of your conversation with this run label. Excludes worker_id."`
 	Profile      string  `json:"profile,omitempty" jsonschema:"Apply a user-local profile's review and Codex model defaults to this request"`
 	Task         string  `json:"task" jsonschema:"Task or follow-up for the worker"`
-	Model        *string `json:"model,omitempty" jsonschema:"Codex model to apply when this request starts; other runtimes accept only the worker's own model"`
+	Model        *string `json:"model,omitempty" jsonschema:"Prefer a Codex family such as astra for its newest catalog version, or give a full ID to pin a version. Other runtimes accept only the worker's own model"`
 	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort supported by the selected model; other runtimes accept only the worker's own effort"`
 	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 	// Delivery is when the message reaches a working worker (delivery_mode.go).
@@ -119,6 +119,7 @@ type Receipt struct {
 	WorkerID  string  `json:"worker_id"`
 	RequestID string  `json:"request_id"`
 	Runtime   Runtime `json:"runtime"`
+	receiptModel
 
 	IgnoredProfileFields []string `json:"ignored_profile_fields,omitempty"`
 	// InterruptedRequestID names the running request this message stopped
@@ -130,6 +131,12 @@ type Receipt struct {
 	// Request exposes its recorded reviewer settings and live correction loop.
 	Reviewer   *ReviewerOptions   `json:"reviewer,omitempty"`
 	Correction *ReceiptCorrection `json:"correction,omitempty"`
+}
+
+// Request embeds Receipt. The extra level gives RequestWorkerStatus's
+// current model precedence when both are embedded in RequestStatus.
+type receiptModel struct {
+	Model string `json:"model,omitempty"`
 }
 
 type ReceiptCorrection struct {
@@ -824,6 +831,9 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	if err := s.checkSignedIn(s.context, launch); err != nil {
 		return Receipt{}, err
 	}
+	if err := s.resolveLaunchModels(s.context, &launch); err != nil {
+		return Receipt{}, err
+	}
 	if err := s.validateReviewModel(s.context, launch.Reviewer); err != nil {
 		return Receipt{}, err
 	}
@@ -974,6 +984,7 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 	var profile WorkerProfile
 	var run *workerRun
 	var err, lookupErr error
+	var applied codex.ModelSettings
 	reviewer := input.Reviewer
 	modelChecked := false
 	for {
@@ -1039,12 +1050,30 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 		if sender != Coordinator && reviewer.requested() {
 			return Receipt{}, errors.New("only the coordinating agent can request an independent review")
 		}
-		if modelChecked || !reviewer.needsModelLookup() {
+		if modelChecked {
+			break
+		}
+		runtime := run.worker.Runtime.orDefault()
+		if runtime == RuntimeCodex {
+			applied = change
+			if profile.modelSettingsApplyTo(run.worker) {
+				applied.Model = cmp.Or(change.Model, profile.Model)
+				applied.Effort = cmp.Or(change.Effort, profile.Effort)
+			}
+		}
+		if !needsCodexFamily(runtime, applied.Model) && !reviewer.needsModelLookup() {
 			break
 		}
 
 		s.mu.Unlock()
-		lookupErr = s.validateReviewModel(ctx, reviewer)
+		resolve := s.codexModelResolver(ctx)
+		applied, lookupErr = resolve(runtime, applied)
+		if lookupErr == nil {
+			reviewer, lookupErr = reviewer.resolveModelFamilies(resolve)
+		}
+		if lookupErr == nil {
+			lookupErr = s.validateReviewModel(ctx, reviewer)
+		}
 		s.mu.Lock()
 		if lookupErr != nil && target == nil {
 			return Receipt{}, lookupErr
@@ -1060,14 +1089,7 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 	}
 	// Only Codex applies new model settings to a worker. The other runtimes
 	// accept the worker's own values, which change nothing.
-	applied := codex.ModelSettings{}
-	if run.worker.Runtime.orDefault() == RuntimeCodex {
-		applied = change
-		if profile.modelSettingsApplyTo(run.worker) {
-			applied.Model = cmp.Or(change.Model, profile.Model)
-			applied.Effort = cmp.Or(change.Effort, profile.Effort)
-		}
-	} else {
+	if run.worker.Runtime.orDefault() != RuntimeCodex {
 		if !sameModelSettings(change, run.worker.ModelSettings) {
 			return Receipt{}, fmt.Errorf("model changes on follow-up requests are unavailable for %s", run.worker.Runtime.Label())
 		}
@@ -1108,6 +1130,11 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 	}
 	request := s.newRequest(worker, input.Task, sender, submission, reviewer)
 	request.modelChange = applied
+	if applied.Model != "" {
+		request.request.Receipt.Model = applied.Model
+	} else if applied == (codex.ModelSettings{}) && worker.PendingModelSettings != nil {
+		request.request.Receipt.Model = worker.PendingModelSettings.Model
+	}
 	request.request.IgnoredProfileFields = profile.ignoredFollowUpFields(worker)
 	if retry != nil {
 		request.request.RetryOf = retry.of

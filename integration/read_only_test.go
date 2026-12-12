@@ -316,7 +316,7 @@ func scriptedAppServerLauncher(t *testing.T, root, fixture string) string {
 	t.Helper()
 	var script strings.Builder
 	script.WriteString("#!/bin/sh\n")
-	for _, option := range []string{"SESSION_FIXTURE", "APPROVAL_PARENT", "INHERITED_MODEL", "MISSING_MODEL",
+	for _, option := range []string{"SESSION_FIXTURE", "APPROVAL_PARENT", "INHERITED_MODEL", "MISSING_MODEL", "MODEL_CATALOG",
 		"OBSOLETE_MODEL", "RATE_LIMITS", "WITHHOLD_THREAD_START"} {
 		name := "BETTER_ORCHESTRATOR_TEST_" + option
 		if value, ok := os.LookupEnv(name); ok {

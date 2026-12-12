@@ -89,7 +89,7 @@ func (p *modelPicker) load(catalog core.WorkerModelCatalog, err error) {
 	}
 
 	p.current, p.pending = catalog.Current, catalog.Pending
-	for _, option := range catalog.Options {
+	for _, option := range slices.Concat(catalog.Options, catalog.Families) {
 		if option.Model != "" && len(option.SupportedEfforts) > 0 {
 			p.options = append(p.options, option)
 		}

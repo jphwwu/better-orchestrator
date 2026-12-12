@@ -15,7 +15,7 @@ import (
 // RestartInput names a running request and the model its new worker runs on.
 type RestartInput struct {
 	RequestID string  `json:"request_id" jsonschema:"ID of the working or stalled request to restart"`
-	Model     string  `json:"model,omitempty" jsonschema:"Model of the new worker; omit to keep the worker's model (only with effort)"`
+	Model     string  `json:"model,omitempty" jsonschema:"Prefer a Codex family such as astra for its newest catalog version, or give a full ID to pin a version. An effort without a model keeps the worker's model"`
 	Effort    *string `json:"effort,omitempty" jsonschema:"Reasoning effort of the new worker; without model the model stays"`
 	Runtime   Runtime `json:"runtime,omitempty" jsonschema:"Runtime of the new worker: codex, opencode or claude-code; defaults to the worker's runtime"`
 }
@@ -40,6 +40,7 @@ type RestartResult struct {
 	WorkerID  string  `json:"worker_id,omitempty"`
 	RequestID string  `json:"request_id,omitempty"`
 	Runtime   Runtime `json:"runtime,omitempty"`
+	Model     string  `json:"model,omitempty"`
 	// WIPCommit and WIPMessage are as in CancelResult.
 	WIPCommit  string `json:"wip_commit,omitempty"`
 	WIPMessage string `json:"wip_message,omitempty"`
@@ -126,6 +127,9 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 		err = s.checkSignedIn(s.context, launch)
 	}
 	if err == nil {
+		err = s.resolveLaunchModels(s.context, &launch)
+	}
+	if err == nil {
 		err = s.validateReviewModel(s.context, launch.Reviewer)
 	}
 	if err == nil {
@@ -138,6 +142,7 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 	if err != nil {
 		return RestartResult{}, fmt.Errorf("%w: %w; the request keeps running", ErrRestartRefused, err)
 	}
+	start.Model, start.Reviewer = launch.Model, launch.Reviewer
 
 	s.mu.Lock()
 	old, request, err := s.restartTargetLocked(input.RequestID, by)
@@ -198,7 +203,7 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	result.WorkerID, result.RequestID, result.Runtime = receipt.WorkerID, receipt.RequestID, receipt.Runtime
+	result.WorkerID, result.RequestID, result.Runtime, result.Model = receipt.WorkerID, receipt.RequestID, receipt.Runtime, receipt.Model
 	result.Message = s.finishRestartLocked(old, request, receipt, by)
 	return result, nil
 }

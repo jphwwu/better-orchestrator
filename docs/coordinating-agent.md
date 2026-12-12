@@ -93,6 +93,8 @@ The start validators (a start or profile with simulator_tests, env_file or allow
 - **OpenCode:** `opencode models` in the read-only worker sandbox, with provider/model names only. `models --runtime opencode --check PROVIDER/MODEL` shows the effort variants of one.
 - **Claude Code:** no catalog. catalog is false, the note says it accepts the aliases and model IDs Claude Code accepts, default_model is the default from its settings (empty when the settings name none), and efforts are not supported by this backend.
 
+For Codex, prefer a family such as `--model astra` (MCP model) for the worker, reviewer or verifier. Preview, start, submit and restart resolve the family from the current catalog. Save the family in a profile to pick up new versions on later starts. Name a full ID such as `gpt-6.2-astra` to pin that version. A family is a single word of letters; a name with a digit, hyphen or slash is an exact model ID and is passed to Codex unchanged. The preview, receipt, status and worker list show exact IDs, and a worker keeps its selected version for follow-ups until you choose another model. A failed catalog read or unknown family gives a refusal with the reason and the available families, when readable.
+
 Lists are cached for 5 minutes (cached true with as_of), so a second call within that time starts no process. A runtime that is not signed in is listed with the reason and no models; one that does not answer within 20 seconds is listed with the timeout as the reason, and the next call asks again.
 
 ## Check the plans before a long run

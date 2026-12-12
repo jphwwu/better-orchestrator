@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -115,9 +116,10 @@ func (s *Service) saveWorkerModelLocked(run *workerRun, worker Worker) error {
 }
 
 type WorkerModelCatalog struct {
-	Options []codex.ModelOption  `json:"options"`
-	Current codex.ModelSettings  `json:"current"`
-	Pending *codex.ModelSettings `json:"pending,omitempty"`
+	Options  []codex.ModelOption  `json:"options"`
+	Families []codex.ModelOption  `json:"families,omitempty"`
+	Current  codex.ModelSettings  `json:"current"`
+	Pending  *codex.ModelSettings `json:"pending,omitempty"`
 }
 
 func (s *Service) WorkerModelOptions(ctx context.Context, workerID string) (WorkerModelCatalog, error) {
@@ -147,6 +149,7 @@ func (s *Service) WorkerModelOptions(ctx context.Context, workerID string) (Work
 		return WorkerModelCatalog{}, err
 	}
 
+	families := codexPickerFamilies(options)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -156,38 +159,72 @@ func (s *Service) WorkerModelOptions(ctx context.Context, workerID string) (Work
 	}
 
 	return WorkerModelCatalog{
-		Options: options, Current: current, Pending: run.worker.PendingModelSettings,
+		Options: options, Families: families, Current: current, Pending: run.worker.PendingModelSettings,
 	}, nil
 }
 
+func codexPickerFamilies(options []codex.ModelOption) []codex.ModelOption {
+	newest := newestCodexFamilyModels(codexCatalogModels(options))
+	families := make([]codex.ModelOption, 0, len(newest))
+	for _, family := range slices.Sorted(maps.Keys(newest)) {
+		if !needsCodexFamily(RuntimeCodex, family) {
+			continue
+		}
+		model := newest[family].model.Model
+		index := slices.IndexFunc(options, func(option codex.ModelOption) bool { return option.Model == model })
+		option := options[index]
+		option.Model, option.IsDefault = family, false
+		families = append(families, option)
+	}
+	return families
+}
+
 func (s *Service) QueueWorkerModel(ctx context.Context, workerID string, settings codex.ModelSettings) error {
+	_, err := s.queueWorkerModel(ctx, workerID, settings)
+	return err
+}
+
+func (s *Service) queueWorkerModel(ctx context.Context, workerID string, settings codex.ModelSettings) (*codex.ModelSettings, error) {
 	catalog, err := s.WorkerModelOptions(ctx, workerID)
+	family := needsCodexFamily(RuntimeCodex, settings.Model)
 	if err != nil {
-		return err
+		if family {
+			err = codexFamilyCatalogError(settings.Model, err)
+		}
+		return nil, err
+	}
+	if family {
+		settings, err = resolveCodexFamily(settings, codexCatalogModels(catalog.Options))
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	index := slices.IndexFunc(catalog.Options, func(option codex.ModelOption) bool { return option.Model == settings.Model })
 	if index < 0 || !catalog.Options[index].Supports(settings.Effort) {
-		return fmt.Errorf("unsupported model %q or reasoning effort %q", settings.Model, settings.Effort)
+		return nil, fmt.Errorf("unsupported model %q or reasoning effort %q", settings.Model, settings.Effort)
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if err := s.context.Err(); err != nil {
-		return err
+		return nil, err
 	}
 
 	run, err := s.workerLocked(workerID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if run.worker.WorktreeRemoved {
-		return errors.New("worker worktree was removed")
+		return nil, errors.New("worker worktree was removed")
 	}
 
 	worker := run.worker
 	worker.PendingModelSettings = &settings
-	return s.saveWorkerModelLocked(run, worker)
+	if err := s.saveWorkerModelLocked(run, worker); err != nil {
+		return nil, err
+	}
+	return worker.PendingModelSettings, nil
 }
