@@ -9,6 +9,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
+// writeRunSubmitResult prints every worker's outcome and signals any refusal.
 func writeRunSubmitResult(out io.Writer, result core.RunSubmitResult, err error) error {
 	if err != nil {
 		return err

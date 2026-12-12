@@ -63,7 +63,7 @@ func TestClosedRunIsDiscoverableByCLIWithItsCostAndReplies(t *testing.T) {
 		if result := cliJSON[testRequest](mine, "status", followup.RequestID); result.Reply == "" || result.Reply != reply.Reply {
 			t.Errorf("status after closure = %+v, want the saved reply %q", result, reply.Reply)
 		}
-		out := assertPS("2 closed workers with this label", "list --closed --run", runCost)
+		out := assertPS("2 closed workers with this label", "list --closed --all --run 'Release audit'", runCost)
 		if strings.Contains(out, "No workers match") {
 			t.Errorf("ps reported no match for a closed run: %s", out)
 		}

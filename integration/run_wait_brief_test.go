@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
 const briefRunLongReplyTask = "Return a long reply after three failed steps"
@@ -40,6 +42,24 @@ func TestRunWaitBriefIncludesNineWorkersAcrossCLIAndMCP(t *testing.T) {
 		t.Fatal("CLI brief wait did not include all nine workers with their shortened replies and failure counts")
 	}
 
+	// Older CLI builds render the returned entries themselves.
+	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", h.stateDir)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", deliveryOwnerSession)
+	t.Setenv("CODEX_THREAD_ID", "")
+	coordinator, err := local.CoordinatorClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := coordinator.WaitRun(owner.context, core.RunWaitInput{RunLabel: run, Brief: true, UntilQuiescent: true})
+	if err != nil || raw.BundleID != id || len(raw.Entries) != 9 {
+		t.Fatalf("brief response on the coordinator socket = %s, %d entries, %v", raw.BundleID, len(raw.Entries), err)
+	}
+	for _, entry := range raw.Entries {
+		if !entry.ReplyTruncated || entry.Reply != strings.Repeat("界", 199)+"…" {
+			t.Errorf("service brief reply for %s has %d code points (truncated %t)", entry.RequestID, utf8.RuneCountInString(entry.Reply), entry.ReplyTruncated)
+		}
+	}
+
 	session := connectMCP(owner)
 	input := map[string]any{"run_label": run, "brief": true, "until_quiescent": true, "debounce_seconds": 0}
 	type briefBundle struct {
@@ -62,10 +82,14 @@ func TestRunWaitBriefIncludesNineWorkersAcrossCLIAndMCP(t *testing.T) {
 		t.Fatalf("MCP full repeat = %s, repeat %t, more %t, %d entries", full.BundleID, full.Repeat, full.More, len(full.Entries))
 	}
 	size := 0
+	excerptLength := utf8.RuneCountInString(full.Entries[0].Reply)
 	for i, entry := range full.Entries {
 		if !strings.HasPrefix(lines[i+2], entry.WorkerName+" "+entry.RequestID+" ") ||
 			entry.StepSummary == nil || entry.StepSummary.Failed != 3 {
 			t.Fatalf("MCP full entry %s does not match the CLI line or its failure count", entry.RequestID)
+		}
+		if length := utf8.RuneCountInString(entry.Reply); length == 0 || length != excerptLength || length >= 2000 || !entry.ReplyTruncated {
+			t.Errorf("MCP full entry %s has a %d-character excerpt (truncated %t), want the same shortened excerpt for all nine workers", entry.RequestID, length, entry.ReplyTruncated)
 		}
 		data, err := json.Marshal(entry)
 		if err != nil {

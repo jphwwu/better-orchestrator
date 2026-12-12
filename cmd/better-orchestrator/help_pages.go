@@ -216,9 +216,9 @@ request IDs for follow-ups and results.`,
                      the profile's; --simulator-tests=false starts without it.
   --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
                      runtime or codex.
-  --model NAME       Codex family (preferred) or exact ID. Use provider/model for OpenCode.
-                     Claude Code uses its configured model. Omit to use the
-                     profile or runtime default.
+  --model NAME       Codex family (preferred) or exact ID. Use provider/model
+                     for OpenCode. Claude Code uses its configured model.
+                     Omit to use the profile or runtime default.
   --effort LEVEL     Codex accepts low, medium, high, xhigh, max, or ultra,
                      subject to model support. OpenCode uses model-supported
                      levels. Claude Code uses its configured effort. Omit to
@@ -378,8 +378,9 @@ requests. Use show or start --preview to see the review block.`,
   --runtime RUNTIME  codex, opencode, or claude-code. The start default is codex.
   --role ROLE        read-only or writing. The start default is read-only.
   --kind KIND        Descriptive label. Defaults to no label.
-  --model NAME       Codex family such as astra (preferred) or exact ID. OpenCode requires
-                     provider/model. Omit to use the runtime's configured model.
+  --model NAME       Codex family such as astra (preferred) or exact ID.
+                     OpenCode requires provider/model. Omit to use the runtime's
+                     configured model.
   --effort LEVEL     Codex accepts low, medium, high, xhigh, max, or ultra,
                      subject to model support. OpenCode uses model-supported
                      levels. Omit to use the runtime's configured effort.
@@ -497,8 +498,9 @@ unknown, nothing is recorded, and status shows whether the turn took it.`,
                      ID to get the original receipt for each accepting worker.
 
 Model settings
-  --model NAME       Optional Codex family (preferred) or exact ID to apply when this request
-                     starts. By default, keep the worker's model.
+  --model NAME       Optional Codex family (preferred) or exact ID to apply
+                     when this request starts. By default, keep the worker's
+                     model.
   --effort LEVEL     Optional reasoning effort supported by the selected Codex
                      model. If omitted, keep the current effort when the model
                      stays the same and still supports it. Switching models
@@ -827,7 +829,7 @@ and then closes it.`,
 	},
 	"restart": {
 		summary: "Restart a running request with another model.",
-		usage:   []string{"restart REQUEST_ID --model MODEL [--effort LEVEL] [--runtime RUNTIME]", "restart REQUEST_ID --effort LEVEL"},
+		usage:   []string{"restart REQUEST_ID --model NAME [--effort LEVEL] [--runtime RUNTIME]", "restart REQUEST_ID --effort LEVEL"},
 		description: `Restart a working or stalled request of a worker of your conversation, or of
 an unowned worker, with another model. The command cancels the request, waits
 until the runtime stopped, saves a writer's partial changes as a WIP commit
@@ -853,12 +855,14 @@ worktree and the answer says why. A finished or failed request is refused:
 send a follow-up instead. A request whose review runs, and the reviewers of a
 review panel, cannot be restarted. The service never restarts on its own.`,
 		options: `New worker
-  --model MODEL      Model of the new worker.
+  --model NAME       Codex family (preferred) or exact ID. A family selects
+                     its newest catalog version. Use provider/model for
+                     OpenCode.
   --effort LEVEL     Reasoning effort of the new worker.
   --runtime RUNTIME  codex, opencode or claude-code. Defaults to the
                      worker's runtime; another runtime starts without the
                      old model and effort unless given.`,
-		examples: []string{"restart REQUEST_ID --model provider/model", "restart REQUEST_ID --effort high"},
+		examples: []string{"restart REQUEST_ID --model astra", "restart REQUEST_ID --model provider/model", "restart REQUEST_ID --effort high"},
 		guide:    coordinatingHelp,
 	},
 	"cancel": {
@@ -983,8 +987,9 @@ const reviewOptions = `Independent review options
                      Choose one read-only reviewer. The runtime must be codex,
                      opencode, or claude-code for either reviewer form.
   --reviewer-model NAME
-                     Codex family (preferred) or exact ID for a reviewer. Use provider/model
-                     for OpenCode. Defaults to the reviewer's configured model.
+                     Codex family (preferred) or exact ID for a reviewer.
+                     Use provider/model for OpenCode. Defaults to the
+                     reviewer's configured model.
   --reviewer-effort LEVEL
                      Reasoning effort for a single reviewer. Codex accepts low,
                      medium, high, xhigh, max, or ultra when the model supports

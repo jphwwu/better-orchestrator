@@ -526,7 +526,7 @@ func TestPSSaysWhenTheFilterMatchesNothing(t *testing.T) {
 func TestPSRunShowsClosedWorkersAndCostWithOrWithoutOpenWorkers(t *testing.T) {
 	snapshot := core.Snapshot{
 		ClosedWorkers: []core.Worker{
-			{WorkerIdentity: core.WorkerIdentity{RunLabel: "Release audit"}},
+			{WorkerIdentity: core.WorkerIdentity{RunLabel: "Release audit"}, WorkerOwner: core.WorkerOwner{OwnerID: "mine"}},
 			{WorkerIdentity: core.WorkerIdentity{RunLabel: "Release audit"}},
 			{WorkerIdentity: core.WorkerIdentity{RunLabel: "Other"}},
 			{WorkerIdentity: core.WorkerIdentity{RunLabel: "Mixed"}},
@@ -553,7 +553,7 @@ func TestPSRunShowsClosedWorkersAndCostWithOrWithoutOpenWorkers(t *testing.T) {
 		rows []string
 		want []string
 	}{
-		{"Release audit", nil, []string{"run Release audit: codex 3,000 in, 300 out tokens", "2 closed workers with this label"}},
+		{"Release audit", nil, []string{"run Release audit: codex 3,000 in, 300 out tokens", "2 closed workers with this label; list --closed --all --run 'Release audit'"}},
 		{"Mixed", []string{"writer"}, []string{"run Mixed: codex 600 in, 60 out tokens", "1 closed worker with this label"}},
 	} {
 		output := render(psFilter{runLabel: tc.run})
@@ -573,5 +573,9 @@ func TestPSRunShowsClosedWorkersAndCostWithOrWithoutOpenWorkers(t *testing.T) {
 	output := render(psFilter{})
 	if strings.Contains(output.String(), "closed worker") || strings.Contains(output.String(), "Release audit") {
 		t.Errorf("ordinary ps showed a closed run:\n%s", output.String())
+	}
+	mine := render(psFilter{runLabel: "Release audit", mine: true, ownerID: "mine"})
+	if want := "1 closed worker with this label; list --closed --run 'Release audit'"; !strings.Contains(mine.String(), want) {
+		t.Errorf("ps --mine lacks %q:\n%s", want, mine)
 	}
 }

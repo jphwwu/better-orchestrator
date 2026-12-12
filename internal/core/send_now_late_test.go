@@ -42,6 +42,9 @@ func TestSendNowThatTheRuntimeConfirmsLateIsRecordedOnceBeforeTheReply(t *testin
 	if status := f.status(f.receipt.RequestID); len(status.SentNow) != 0 {
 		t.Fatalf("recorded before the runtime confirmed it: %+v", status.SentNow)
 	}
+	if _, err := f.submitNow("Late please.", "now-late"); !errors.Is(err, ErrSendNowUnknown) {
+		t.Fatalf("retry before the late confirmation = %v, want unknown outcome", err)
+	}
 
 	steering := f.lateSteering(f.receipt.RequestID)
 	steering.ConfirmLate("A message nobody sent.")
@@ -82,5 +85,75 @@ func TestSendNowThatTheRuntimeConfirmsLateIsRecordedOnceBeforeTheReply(t *testin
 	steering.ConfirmLate("Late please.")
 	if after := f.status(f.receipt.RequestID); !reflect.DeepEqual(after.SentNow, done.SentNow) {
 		t.Fatalf("a confirmation after the request ended changed it: %+v", after.SentNow)
+	}
+}
+
+func TestUnknownSendNowSubmissionIDBlocksRetries(t *testing.T) {
+	previous := sendNowTimeout
+	sendNowTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { sendNowTimeout = previous })
+	for _, test := range []struct {
+		name         string
+		run, timeout bool
+	}{
+		{name: "single worker timeout", timeout: true},
+		{name: "single worker unconfirmed"},
+		{name: "run timeout", run: true, timeout: true},
+		{name: "run unconfirmed", run: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sent := make(chan string, 8)
+			f, _ := startNowFixtureWith(t, "", func(ctx context.Context, task string) error {
+				sent <- task
+				if test.timeout {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return worker.ErrDeliveryUnconfirmed
+			})
+			label := "test run"
+			f.mu.Lock()
+			f.workers[0].worker.RunLabel = label
+			f.mu.Unlock()
+			input := SubmitInput{Task: "Change direction", SubmissionID: "unknown", Delivery: DeliveryNow, WorkerOwner: f.owner}
+			submitUnknown := func() {
+				t.Helper()
+				if test.run {
+					input.RunLabel = label
+					result, err := f.SubmitRun(t.Context(), input, false)
+					if err != nil || len(result.Entries) != 1 || result.Entries[0].Receipt != nil ||
+						!strings.Contains(result.Entries[0].Error, ErrSendNowUnknown.Error()) {
+						t.Errorf("run submit = %+v, %v, want unknown outcome", result, err)
+					} else if !strings.Contains(result.Entries[0].Error, "new submission ID") {
+						t.Errorf("unknown outcome should say how to send again: %s", result.Entries[0].Error)
+					}
+					return
+				}
+				input.WorkerID = f.receipt.WorkerID
+				if receipt, err := f.Submit(input, Coordinator); !errors.Is(err, ErrSendNowUnknown) {
+					t.Errorf("submit = %+v, %v, want unknown outcome", receipt, err)
+				} else if !strings.Contains(err.Error(), "new submission ID") {
+					t.Errorf("unknown outcome should say how to send again: %s", err)
+				}
+			}
+
+			submitUnknown()
+			submitUnknown()
+			input.Delivery = DeliveryQueue
+			submitUnknown()
+			f.backend.replies <- "Done"
+			f.wait(f.receipt.RequestID)
+			input.Delivery = DeliveryNow
+			submitUnknown()
+			input.Delivery = DeliveryInterrupt
+			submitUnknown()
+
+			if len(sent) != 1 {
+				t.Errorf("runtime received %d messages, want one", len(sent))
+			}
+			if workers := f.List().Workers; len(workers) != 1 || len(workers[0].RequestIDs) != 1 {
+				t.Errorf("retry created another request: %+v", workers)
+			}
+		})
 	}
 }

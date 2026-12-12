@@ -557,7 +557,10 @@ type Service struct {
 	submissions  map[string]*requestRun
 	// sendingNow are the submission IDs of messages that are being handed
 	// to a running turn (delivery now) outside the service lock.
-	sendingNow       map[string]bool
+	sendingNow map[string]bool
+	// unknownNow holds unconfirmed Send now outcomes until a late
+	// confirmation arrives or the service restarts.
+	unknownNow       map[string]error
 	startingFrom     map[string]int
 	removing         map[string]bool
 	active           sync.WaitGroup
@@ -706,6 +709,7 @@ func newService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 		requests:         make(map[string]*requestRun),
 		submissions:      make(map[string]*requestRun),
 		sendingNow:       make(map[string]bool),
+		unknownNow:       make(map[string]error),
 		startingFrom:     make(map[string]int),
 		removing:         make(map[string]bool),
 		pendingApprovals: make(map[string]pendingApproval),
@@ -1130,11 +1134,7 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 	}
 	request := s.newRequest(worker, input.Task, sender, submission, reviewer)
 	request.modelChange = applied
-	if applied.Model != "" {
-		request.request.Receipt.Model = applied.Model
-	} else if applied == (codex.ModelSettings{}) && worker.PendingModelSettings != nil {
-		request.request.Receipt.Model = worker.PendingModelSettings.Model
-	}
+	request.request.Receipt.Model = applied.Model
 	request.request.IgnoredProfileFields = profile.ignoredFollowUpFields(worker)
 	if retry != nil {
 		request.request.RetryOf = retry.of

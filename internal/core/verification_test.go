@@ -270,6 +270,45 @@ func TestRestartDuringVerificationKeepsFindingsAndStopsCorrection(t *testing.T) 
 	}
 }
 
+func TestRecoveredVerifierHasAStableCloseTime(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		closedAt time.Time
+	}{
+		{name: "missing close time"},
+		{name: "existing close time", closedAt: time.Unix(100, 0)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writerTree := t.TempDir()
+			link := &Review{
+				WriterRequestID: "request_write", Status: reviewPending,
+				Reviewers:    []ReviewerResult{{RequestID: "request_review", Status: reviewFindings}},
+				Verification: &FindingVerification{RequestID: "request_verify", WorkerID: "worker_verify", Status: reviewPending},
+			}
+			writer := Worker{ID: "worker_write", Role: writing, Worktree: &Worktree{Path: writerTree}}
+			parent := Request{Receipt: Receipt{RequestID: link.WriterRequestID, WorkerID: writer.ID}, Status: completed, Review: link}
+			verifier := Worker{ID: link.Verification.WorkerID, Role: readOnly, ReviewOf: parent.RequestID,
+				Repository: writerTree, Closed: !test.closedAt.IsZero(), ClosedAt: test.closedAt}
+			child := Request{Receipt: Receipt{RequestID: link.Verification.RequestID, WorkerID: verifier.ID}, Status: working, Review: link}
+			writeArchiveFixture(t, filepath.Join(dir, parent.RequestID+".json"), historyRecord{Worker: writer, Request: parent})
+			writeArchiveFixture(t, filepath.Join(dir, child.RequestID+".json"), historyRecord{Worker: verifier, Request: child})
+
+			closed := restartService(t, dir).ListClosedWorkers("", true, "").Workers
+			if len(closed) != 1 || closed[0].ID != verifier.ID || closed[0].ClosedAt.IsZero() {
+				t.Fatalf("closed list = %+v, want the recovered verifier with a close time", closed)
+			}
+			if !test.closedAt.IsZero() && !closed[0].ClosedAt.Equal(test.closedAt) {
+				t.Fatalf("close time = %s, want the original time %s", closed[0].ClosedAt, test.closedAt)
+			}
+			again := restartService(t, dir).ListClosedWorkers("", true, "").Workers
+			if len(again) != 1 || !again[0].ClosedAt.Equal(closed[0].ClosedAt) {
+				t.Fatalf("closed list after another restart = %+v, want the original close time %s", again, closed[0].ClosedAt)
+			}
+		})
+	}
+}
+
 func TestRefutingAllFindingsCannotClearAnIncompletePanel(t *testing.T) {
 	f := startCorrectionWithOptions(t, ReviewerOptions{
 		Reviewers:      []ReviewerSpec{{Runtime: RuntimeOpenCode}, {Runtime: RuntimeCodex}},

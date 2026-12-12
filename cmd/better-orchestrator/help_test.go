@@ -85,6 +85,15 @@ func TestStartHelpShowsReviewExamplesInFirstFifteenLines(t *testing.T) {
 	}
 }
 
+func TestRestartHelpExplainsCodexModelFamilies(t *testing.T) {
+	page := callHelp(t, "help", "restart")
+	for _, want := range []string{"restart REQUEST_ID --model NAME", "Codex family (preferred) or exact ID", "restart REQUEST_ID --model astra"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("restart help lacks %q", want)
+		}
+	}
+}
+
 func TestReviewHelpAndReferenceExplainVerifierModel(t *testing.T) {
 	reference, err := os.ReadFile("../../docs/reference.md")
 	if err != nil {

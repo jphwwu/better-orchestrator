@@ -59,7 +59,7 @@ func (s *Service) reportHistoryProblem(problem HistoryProblem) {
 func (s *Service) setWorkerAside(run *workerRun, reason error, skipped ...string) {
 	w := &run.worker
 	s.markSetAside(w.ID)
-	w.Closed = true
+	s.closeRecoveredWorker(w)
 	w.Status, w.LatestActivity = "closed", "Not restored: "+reason.Error()
 	files := slices.Clone(skipped)
 	for _, id := range w.RequestIDs {
