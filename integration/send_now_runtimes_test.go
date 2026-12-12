@@ -72,6 +72,63 @@ func TestSendNowReachesTheRunningClaudeCodeTurn(t *testing.T) {
 	}
 }
 
+func TestClaudeCodeLateSendNowReturnsTheReceiptOnRetry(t *testing.T) {
+	const submissionID = "claude-send-now-late"
+	var calls atomic.Int32
+	var messagesSeen atomic.Int32
+	h := newClaudeCodeHarness(t, func(w http.ResponseWriter, _ *http.Request, request claudeModelRequest) {
+		call := calls.Add(1)
+		if call == 1 {
+			claudeSSE(w, request.Model, call, "tool_use", claudePacket{"type": "tool_use", "id": "toolu_late_send_now", "name": "Bash",
+				"input": claudePacket{"command": "sleep 16", "description": "Run a check past the Send now deadline"}})
+			return
+		}
+		for _, message := range request.Messages {
+			if message.Role != "user" {
+				continue
+			}
+			for _, block := range message.Content {
+				// Claude Code puts the message into the tool result it follows.
+				messagesSeen.Add(int32(strings.Count(block.Text, sendNowMessage) + strings.Count(string(block.Content), sendNowMessage)))
+			}
+		}
+		claudeSSE(w, request.Model, call, "end_turn", claudePacket{"type": "text", "text": sendNowReply})
+	})
+	commitInitialFile(h)
+	first := cliJSON[testReceipt](h, "start", "--runtime", "claude-code", "--role", "writing", "--repo", h.repo, "--task", sendNowTask)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	pollUntilContext(t, ctx, func() bool {
+		if calls.Load() >= 1 {
+			return true
+		}
+		if status := cliJSON[testRequest](h, "status", first.RequestID); status.Status != "working" && status.Status != "queued" {
+			t.Fatalf("request = %+v before the model was called", status)
+		}
+		return false
+	})
+
+	args := []string{"submit", "--worker", first.WorkerID, "--task", sendNowMessage, "--now", "--submission-id", submissionID}
+	out, err := h.command(args...).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), core.ErrSendNowUnknown.Error()) {
+		t.Fatalf("send now = %q, %v, want unknown outcome", out, err)
+	}
+	result := cliJSON[core.Request](h, "wait", first.RequestID, "--tool-groups")
+	if result.Status != "completed" || result.Reply != sendNowReply || messagesSeen.Load() != 1 {
+		t.Fatalf("result = %s, reply %q, model saw the message %d times", result.Status, result.Reply, messagesSeen.Load())
+	}
+	if len(result.SentNow) != 1 || !result.SentNow[0].ConfirmedLate || result.SentNow[0].Text != sendNowMessage ||
+		result.SentNow[0].SubmissionID != submissionID {
+		t.Fatalf("sent_now = %+v, want the message once, confirmed late", result.SentNow)
+	}
+	if receipt := cliJSON[sendNowReceipt](h, args...); receipt.RequestID != first.RequestID || !receipt.SentIntoRunningRequest {
+		t.Fatalf("retry = %+v, want the receipt of %s", receipt, first.RequestID)
+	}
+	if workers := cliJSON[core.WorkerList](h, "list"); len(workers.Workers) != 1 || len(workers.Workers[0].RequestIDs) != 1 {
+		t.Fatalf("the retry created a request: %+v", workers.Workers)
+	}
+}
+
 // An OpenCode whose ACP handshake does not offer steering (the fixture
 // answers like OpenCode 2.4) cannot take a message mid-turn: send now is
 // refused over MCP, and nothing changes. OpenCode takes an interrupt, so

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,9 +48,9 @@ func TestSendNowThatTheRuntimeConfirmsLateIsRecordedOnceBeforeTheReply(t *testin
 	}
 
 	steering := f.lateSteering(f.receipt.RequestID)
-	steering.ConfirmLate("A message nobody sent.")
-	steering.ConfirmLate("Late please.")
-	steering.ConfirmLate("Late please.")
+	steering.ConfirmLate(worker.SteeringMessage{Text: "A message nobody sent."})
+	steering.ConfirmLate(worker.SteeringMessage{Text: "Late please."})
+	steering.ConfirmLate(worker.SteeringMessage{Text: "Late please."})
 
 	status := f.status(f.receipt.RequestID)
 	if len(status.SentNow) != 1 || status.SentNow[0].Text != "Late please." || !status.SentNow[0].ConfirmedLate ||
@@ -82,7 +83,7 @@ func TestSendNowThatTheRuntimeConfirmsLateIsRecordedOnceBeforeTheReply(t *testin
 	if done.Status != completed || len(done.SentNow) != 1 {
 		t.Fatalf("request = %s, sent_now %+v", done.Status, done.SentNow)
 	}
-	steering.ConfirmLate("Late please.")
+	steering.ConfirmLate(worker.SteeringMessage{Text: "Late please."})
 	if after := f.status(f.receipt.RequestID); !reflect.DeepEqual(after.SentNow, done.SentNow) {
 		t.Fatalf("a confirmation after the request ended changed it: %+v", after.SentNow)
 	}
@@ -160,6 +161,137 @@ func TestUnknownSendNowSubmissionIDBlocksRetries(t *testing.T) {
 			}
 			if workers := f.List().Workers; len(workers) != 1 || len(workers[0].RequestIDs) != 1 {
 				t.Errorf("retry created another request: %+v", workers)
+			}
+		})
+	}
+}
+
+func TestLateSendNowConfirmationsBelongToTheRequestOnlyUntilItIsStopped(t *testing.T) {
+	for _, action := range []string{"cancel", "interrupt"} {
+		t.Run(action, func(t *testing.T) {
+			finishCancel := make(chan struct{})
+			backend := newInterruptBackend(t, "")
+			backend.finishCancel = finishCancel
+			f, _ := startNowFixtureWithBackend(t, "", nowBackend{
+				interruptBackend: backend,
+				deliver:          func(context.Context, string) error { return worker.ErrDeliveryUnconfirmed },
+			})
+			const before, after = "Before stop.", "After stop."
+			expectUnknown := func(text, id string) {
+				t.Helper()
+				if _, err := f.submitNow(text, id); !errors.Is(err, ErrSendNowUnknown) {
+					t.Fatalf("submit %q = %v, want unknown outcome", id, err)
+				}
+			}
+			expectUnknown(before, "before")
+			expectUnknown(after, "after")
+			steering := f.lateSteering(f.receipt.RequestID)
+			steering.ConfirmLate(worker.SteeringMessage{Text: before})
+			var follow Receipt
+			if action == "interrupt" {
+				follow = f.submit("Stop and continue.", DeliveryInterrupt)
+			} else if _, err := f.Cancel(f.receipt.WorkerID, CancelOptions{NoWIP: true}); err != nil {
+				t.Fatal(err)
+			}
+			steering.ConfirmLate(worker.SteeringMessage{Text: after})
+
+			if stopping := f.status(f.receipt.RequestID); stopping.Status != canceling ||
+				len(stopping.SentNow) != 1 || stopping.SentNow[0].SubmissionID != "before" || !stopping.SentNow[0].ConfirmedLate {
+				t.Fatalf("stopping request = %s, sent_now %+v, want only the confirmation before the %s", stopping.Status, stopping.SentNow, action)
+			}
+			expectUnknown(after, "after")
+			if receipt, err := f.submitNow(before, "before"); err != nil || receipt.RequestID != f.receipt.RequestID || !receipt.SentIntoRunningRequest {
+				t.Fatalf("retry of confirmed message = %+v, %v", receipt, err)
+			}
+			close(finishCancel)
+			if stopped := f.wait(f.receipt.RequestID); stopped.Status != canceled || len(stopped.SentNow) != 1 {
+				t.Fatalf("stopped request = %s, sent_now %+v", stopped.Status, stopped.SentNow)
+			}
+			if action == "interrupt" {
+				next := f.run()
+				if !strings.Contains(next.request.Task, before) || strings.Contains(next.request.Task, after) {
+					t.Fatalf("interrupting task = %q, want only the first message carried", next.request.Task)
+				}
+				f.backend.replies <- "Done."
+				f.wait(follow.RequestID)
+			}
+		})
+	}
+}
+
+func TestLateSendNowConfirmsTheIdentifiedSubmissionWhenTextsMatch(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		onTimeFirst bool
+		textOnly    bool
+		echoes      []int
+		want        []string
+	}{
+		{name: "first on time", onTimeFirst: true, echoes: []int{1, 1}, want: []string{"first", "second"}},
+		{name: "in reverse order", echoes: []int{1, 1, 0}, want: []string{"second", "first"}},
+		{name: "only second", echoes: []int{1, 1}, want: []string{"second"}},
+		{name: "oldest match for text only", textOnly: true, echoes: []int{1}, want: []string{"first"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const text = "Use the second approach."
+			ids := []string{"first", "second"}
+			var delivered []worker.SteeringMessage
+			f, _ := startNowFixtureWithBackend(t, "", nowBackend{
+				interruptBackend: newInterruptBackend(t, ""),
+				deliverMessage: func(_ context.Context, message worker.SteeringMessage) error {
+					delivered = append(delivered, message)
+					if test.onTimeFirst && len(delivered) == 1 {
+						return nil
+					}
+					return worker.ErrDeliveryUnconfirmed
+				},
+			})
+			for i, submissionID := range ids {
+				receipt, err := f.submitNow(text, submissionID)
+				if test.onTimeFirst && i == 0 {
+					if err != nil || !receipt.SentIntoRunningRequest {
+						t.Fatalf("first submit = %+v, %v, want the on-time receipt", receipt, err)
+					}
+				} else if !errors.Is(err, ErrSendNowUnknown) {
+					t.Fatalf("submit %q = %v, want unknown outcome", submissionID, err)
+				}
+			}
+			if len(delivered) != len(ids) {
+				t.Fatalf("runtime received %+v, want two messages", delivered)
+			}
+
+			steering := f.lateSteering(f.receipt.RequestID)
+			for _, i := range test.echoes {
+				echo := delivered[i]
+				if test.textOnly {
+					echo.ID = 0
+				}
+				steering.ConfirmLate(echo)
+			}
+			status := f.status(f.receipt.RequestID)
+			var got []string
+			for _, message := range status.SentNow {
+				got = append(got, message.SubmissionID)
+				wantLate := !(test.onTimeFirst && message.SubmissionID == "first")
+				if message.ConfirmedLate != wantLate {
+					t.Errorf("confirmed_late of %q = %t, want %t", message.SubmissionID, message.ConfirmedLate, wantLate)
+				}
+			}
+			if !slices.Equal(got, test.want) {
+				t.Errorf("identical messages recorded for %v, want %v", got, test.want)
+			}
+			for _, submissionID := range ids {
+				receipt, err := f.submitNow(text, submissionID)
+				if slices.Contains(test.want, submissionID) {
+					if err != nil || receipt.RequestID != f.receipt.RequestID || !receipt.SentIntoRunningRequest {
+						t.Errorf("retry %q = %+v, %v, want its receipt", submissionID, receipt, err)
+					}
+				} else if !errors.Is(err, ErrSendNowUnknown) {
+					t.Errorf("retry %q = %+v, %v, want unknown outcome", submissionID, receipt, err)
+				}
+			}
+			if len(delivered) != len(ids) {
+				t.Fatalf("retry wrote to the runtime again: %+v", delivered)
 			}
 		})
 	}

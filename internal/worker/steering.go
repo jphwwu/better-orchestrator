@@ -27,6 +27,13 @@ func NoRunningTurn(reason string) error { return &NoRunningTurnError{Reason: rea
 // it: it may or may not have.
 var ErrDeliveryUnconfirmed = errors.New("the runtime did not confirm the message")
 
+// SteeringMessage names a message within its request. ID is zero when a
+// runtime can identify a late confirmation only by text.
+type SteeringMessage struct {
+	Text string
+	ID   uint64
+}
+
 // Steering carries messages into a request's running turn (delivery now). The
 // core creates one for each request and hands it to the backend in
 // Request.Steering. While the turn can take a message, the backend attaches
@@ -38,15 +45,15 @@ var ErrDeliveryUnconfirmed = errors.New("the runtime did not confirm the message
 // confirmed late, as long as the request runs (OnLateConfirmation).
 type Steering struct {
 	mu          sync.Mutex
-	deliver     func(ctx context.Context, text string) error
+	deliver     func(context.Context, SteeringMessage) error
 	attachments int
 	unsupported string
-	confirmLate func(text string)
+	confirmLate func(SteeringMessage)
 }
 
 // OnLateConfirmation makes confirm what receives the messages the runtime
 // confirms after Send gave up on them.
-func (s *Steering) OnLateConfirmation(confirm func(text string)) {
+func (s *Steering) OnLateConfirmation(confirm func(SteeringMessage)) {
 	if s == nil {
 		return
 	}
@@ -56,11 +63,11 @@ func (s *Steering) OnLateConfirmation(confirm func(text string)) {
 	s.confirmLate = confirm
 }
 
-// ConfirmLate reports that the running turn took text after the delivery
+// ConfirmLate reports that the running turn took the message after the delivery
 // that Send ran for it returned ErrDeliveryUnconfirmed or gave up at the
 // deadline. A backend reports each such message at most once, before its
 // Run returns.
-func (s *Steering) ConfirmLate(text string) {
+func (s *Steering) ConfirmLate(message SteeringMessage) {
 	if s == nil {
 		return
 	}
@@ -69,7 +76,7 @@ func (s *Steering) ConfirmLate(text string) {
 	confirm := s.confirmLate
 	s.mu.Unlock()
 	if confirm != nil {
-		confirm(text)
+		confirm(message)
 	}
 }
 
@@ -80,6 +87,14 @@ func (s *Steering) ConfirmLate(text string) {
 // when the message left but no confirmation came. It may run on any
 // goroutine, also after detach.
 func (s *Steering) Attach(deliver func(ctx context.Context, text string) error) (detach func()) {
+	return s.AttachMessage(func(ctx context.Context, message SteeringMessage) error {
+		return deliver(ctx, message.Text)
+	})
+}
+
+// AttachMessage is Attach for a runtime that can confirm individual
+// messages with the same text.
+func (s *Steering) AttachMessage(deliver func(context.Context, SteeringMessage) error) (detach func()) {
 	if s == nil {
 		return func() {}
 	}
@@ -125,6 +140,11 @@ func (s *Steering) Unavailable() string {
 // Send hands text to the running turn. It returns ErrNoRunningTurn when no
 // delivery is attached.
 func (s *Steering) Send(ctx context.Context, text string) error {
+	return s.SendMessage(ctx, SteeringMessage{Text: text})
+}
+
+// SendMessage hands an identified message to the running turn.
+func (s *Steering) SendMessage(ctx context.Context, message SteeringMessage) error {
 	if s == nil {
 		return ErrNoRunningTurn
 	}
@@ -136,5 +156,5 @@ func (s *Steering) Send(ctx context.Context, text string) error {
 		return ErrNoRunningTurn
 	}
 
-	return deliver(ctx, text)
+	return deliver(ctx, message)
 }

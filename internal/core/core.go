@@ -495,7 +495,8 @@ type requestRun struct {
 	// unconfirmedNow are the messages sent now that the runtime has not
 	// confirmed: the one being handed over, and those whose Send now
 	// reported the outcome unknown. A late confirmation records them.
-	unconfirmedNow []*SentNowMessage
+	unconfirmedNow []*pendingSentNow
+	nextSentNowID  uint64
 	progressTimer  *time.Timer
 	// grants are the command classes the user allowed for this worker during
 	// this request (Allow for this worker); they end with the request.

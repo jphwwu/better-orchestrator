@@ -19,8 +19,8 @@ import (
 var ErrSendNowRefused = errors.New("send now refused")
 
 // ErrSendNowUnknown marks a message with delivery now whose outcome is
-// unknown: the runtime did not answer in time. The service recorded nothing;
-// the message may still have reached the turn.
+// unknown because the runtime did not answer in time. The message may
+// still have reached the turn, and a late confirmation can record it.
 var ErrSendNowUnknown = errors.New("send now outcome unknown")
 
 // sendNowUnsupported is the refusal for a worker whose runtime session cannot
@@ -57,6 +57,12 @@ type SentNowMessage struct {
 	// ConfirmedLate marks a message the runtime confirmed only after Send
 	// now had reported its outcome unknown.
 	ConfirmedLate bool `json:"confirmed_late,omitempty"`
+}
+
+// pendingSentNow pairs the recorded message with its request-local delivery ID.
+type pendingSentNow struct {
+	SentNowMessage
+	id uint64
 }
 
 // newSteering is a request's way into its running turn.
@@ -141,13 +147,17 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 	}()
 	// Until the runtime decides, the message waits for a late confirmation
 	// too: a runtime that gives up on it can still report it later.
-	message := &SentNowMessage{Text: input.Task, Sender: sender, SentAt: time.Now().UTC(), SubmissionID: input.SubmissionID}
+	target.nextSentNowID++
+	message := &pendingSentNow{
+		SentNowMessage: SentNowMessage{Text: input.Task, Sender: sender, SentAt: time.Now().UTC(), SubmissionID: input.SubmissionID},
+		id:             target.nextSentNowID,
+	}
 	target.unconfirmedNow = append(target.unconfirmedNow, message)
 	steering := target.steering
-	steering.OnLateConfirmation(func(text string) { s.confirmSentNowLate(run, target, text) })
+	steering.OnLateConfirmation(func(confirmed worker.SteeringMessage) { s.confirmSentNowLate(run, target, confirmed) })
 	s.mu.Unlock()
 	deliveryCtx, cancel := context.WithTimeout(s.context, sendNowTimeout)
-	err := steering.Send(deliveryCtx, input.Task)
+	err := steering.SendMessage(deliveryCtx, worker.SteeringMessage{Text: message.Text, ID: message.id})
 	timedOut := deliveryCtx.Err() != nil && s.context.Err() == nil
 	cancel()
 	s.mu.Lock()
@@ -186,7 +196,7 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 		return Receipt{}, fmt.Errorf("%w: the runtime did not take the message: %w", ErrSendNowRefused, err)
 	}
 
-	s.recordSentNowLocked(run, target, *message, "Sent by the "+string(sender)+" into the running turn")
+	s.recordSentNowLocked(run, target, message.SentNowMessage, "Sent by the "+string(sender)+" into the running turn")
 	if sender == Coordinator && input.WorkerOwner.OwnerID != "" && run.worker.OwnerID == "" {
 		if owner, err := s.adoptOwnerLocked(input.WorkerOwner, input.ConversationLabel); err == nil {
 			run.worker.WorkerOwner = owner
@@ -218,10 +228,15 @@ func (s *Service) recordSentNowLocked(run *workerRun, target *requestRun, messag
 // unknown once the runtime confirmed it after all (Steering.ConfirmLate).
 // It is recorded once, and only while the request runs, so it is part of the
 // request before its reply is delivered. A confirmation of a message that is
-// not waiting, or that comes after the request ended, records nothing.
-func (s *Service) confirmSentNowLate(run *workerRun, target *requestRun, text string) {
+// not waiting, or that comes after the request was stopped, records nothing.
+func (s *Service) confirmSentNowLate(run *workerRun, target *requestRun, confirmed worker.SteeringMessage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Interrupt takes the carried messages and stops the request under
+	// this same lock. Only confirmations accepted before it are carried.
+	if target.isCanceled() {
+		return
+	}
 	select {
 	case <-target.done:
 		log.Printf("request %s: the runtime confirmed a message sent now after the request ended; it is not recorded", target.request.RequestID)
@@ -229,11 +244,11 @@ func (s *Service) confirmSentNowLate(run *workerRun, target *requestRun, text st
 	default:
 	}
 	for _, message := range target.unconfirmedNow {
-		if message.Text != text {
+		if message.Text != confirmed.Text || (confirmed.ID != 0 && message.id != confirmed.ID) {
 			continue
 		}
 		target.dropUnconfirmed(message)
-		late := *message
+		late := message.SentNowMessage
 		late.ConfirmedLate = true
 		s.recordSentNowLocked(run, target, late, "Sent by the "+string(late.Sender)+
 			" into the running turn; the runtime confirmed it late, after Send now had reported the outcome unknown")
@@ -243,8 +258,8 @@ func (s *Service) confirmSentNowLate(run *workerRun, target *requestRun, text st
 }
 
 // dropUnconfirmed removes a message from those waiting for a confirmation.
-func (r *requestRun) dropUnconfirmed(message *SentNowMessage) {
-	r.unconfirmedNow = slices.DeleteFunc(r.unconfirmedNow, func(waiting *SentNowMessage) bool { return waiting == message })
+func (r *requestRun) dropUnconfirmed(message *pendingSentNow) {
+	r.unconfirmedNow = slices.DeleteFunc(r.unconfirmedNow, func(waiting *pendingSentNow) bool { return waiting == message })
 }
 
 // awaitSendNow returns once no message sent now is being handed to the turn

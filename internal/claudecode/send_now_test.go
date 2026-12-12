@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,7 +42,12 @@ type sendNowTurn struct {
 
 func startSendNowTurn(t *testing.T) *sendNowTurn {
 	t.Helper()
-	stream, childInput, err := newControlStream(t.Context(), &exec.Cmd{})
+	return startSendNowTurnWith(t, t.Context(), nil)
+}
+
+func startSendNowTurnWith(t *testing.T, ctx context.Context, approvals *runtime.ApprovalObserver) *sendNowTurn {
+	t.Helper()
+	stream, childInput, err := newControlStream(ctx, &exec.Cmd{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +56,7 @@ func startSendNowTurn(t *testing.T) *sendNowTurn {
 	reader, writer := io.Pipe()
 	t.Cleanup(func() { _ = writer.Close() })
 	f := &sendNowTurn{t: t, output: writer, written: make(chan map[string]any, 16), steering: &worker.Steering{}, done: make(chan error, 1), inputClosed: make(chan struct{})}
-	f.turn = &turnUpdates{id: "session-1", tool: func(runtime.ToolUpdate) {}, reply: func(string) {}, steering: f.steering}
+	f.turn = &turnUpdates{id: "session-1", tool: func(runtime.ToolUpdate) {}, reply: func(string) {}, steering: f.steering, approvals: approvals}
 	go func() {
 		defer close(f.inputClosed)
 		lines := bufio.NewScanner(childInput)
@@ -83,11 +90,16 @@ func (f *sendNowTurn) emit(lines ...string) {
 // comes once Claude Code confirms the message or ctx ends.
 func (f *sendNowTurn) sendNow(ctx context.Context, text string) (string, <-chan error) {
 	f.t.Helper()
+	return f.sendMessage(ctx, worker.SteeringMessage{Text: text})
+}
+
+func (f *sendNowTurn) sendMessage(ctx context.Context, delivery worker.SteeringMessage) (string, <-chan error) {
+	f.t.Helper()
 	sent := make(chan error, 1)
 	go func() {
 		deadline := time.Now().Add(5 * time.Second)
 		for {
-			err := f.steering.Send(ctx, text)
+			err := f.steering.SendMessage(ctx, delivery)
 			if !errors.Is(err, worker.ErrNoRunningTurn) || time.Now().After(deadline) {
 				sent <- err
 				return
@@ -100,7 +112,7 @@ func (f *sendNowTurn) sendNow(ctx context.Context, text string) (string, <-chan 
 		select {
 		case value := <-f.written:
 			message, _ := value["message"].(map[string]any)
-			if value["type"] == "user" && message["content"] == text {
+			if value["type"] == "user" && message["content"] == delivery.Text {
 				id, _ := value["uuid"].(string)
 				if id == "" || value["client_composed"] != true {
 					f.t.Fatalf("message sent now = %v, want a uuid and client_composed", value)
@@ -230,6 +242,225 @@ func TestClaudeCodeMessageSentNowWithoutAnEchoHasAnUnknownOutcome(t *testing.T) 
 	}
 }
 
+func TestClaudeCodeReportsALateEchoOnceBeforeTheTurnReturns(t *testing.T) {
+	f := startSendNowTurn(t)
+	const message = "Use the second approach."
+	late := make(chan worker.SteeringMessage, 4)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	f.steering.OnLateConfirmation(func(message worker.SteeringMessage) {
+		late <- message
+		<-release
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	first := worker.SteeringMessage{ID: 1, Text: message}
+	firstUUID, sent := f.sendMessage(ctx, first)
+	if err := confirmed(t, sent); !errors.Is(err, worker.ErrDeliveryUnconfirmed) {
+		t.Fatalf("send now = %v, want unknown outcome", err)
+	}
+	second := worker.SteeringMessage{ID: 2, Text: message}
+	secondCtx, stopSecond := context.WithCancel(t.Context())
+	defer stopSecond()
+	secondUUID, secondSend := f.sendMessage(secondCtx, second)
+	stopSecond()
+	if err := confirmed(t, secondSend); !errors.Is(err, worker.ErrDeliveryUnconfirmed) {
+		t.Fatalf("second send now = %v, want unknown outcome", err)
+	}
+
+	f.emit(resultLine("First answer."))
+	f.running()
+	f.emit(sendNowInit, replayLine(secondUUID, message))
+	select {
+	case got := <-late:
+		if got != second {
+			t.Fatalf("late confirmation = %+v, want %+v", got, second)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("late echo never reached the service")
+	}
+	written := make(chan error, 1)
+	go func() {
+		_, err := fmt.Fprintln(f.output, strings.Join([]string{
+			replayLine(secondUUID, message), replayLine(firstUUID, message), resultLine("Answered both messages."),
+		}, "\n"))
+		written <- err
+	}()
+	f.running()
+	unblock()
+	if err := confirmed(t, written); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.finished(); err != nil {
+		t.Fatal(err)
+	}
+	if len(late) != 1 {
+		t.Fatalf("received %d more late confirmations, want one", len(late))
+	}
+	if got := <-late; got != first {
+		t.Fatalf("late confirmation after the second message's echo = %+v, want %+v", got, first)
+	}
+}
+
+// pausedSendDeadline lets the echo be processed before Send chooses between
+// two ready channels: the echo and the deadline.
+type pausedSendDeadline struct {
+	context.Context
+	release <-chan struct{}
+}
+
+func (d pausedSendDeadline) Done() <-chan struct{} {
+	<-d.release
+	return d.Context.Done()
+}
+
+func TestClaudeCodeEchoAlreadyReceivedWinsAReadyDeadline(t *testing.T) {
+	f := startSendNowTurn(t)
+	var late []string
+	f.steering.OnLateConfirmation(func(message worker.SteeringMessage) { late = append(late, message.Text) })
+	for i := 0; i < 32; i++ {
+		ctx, cancel := context.WithCancel(t.Context())
+		release := make(chan struct{})
+		message := fmt.Sprintf("message %d", i)
+		id, sent := f.sendNow(pausedSendDeadline{ctx, release}, message)
+		// The reader has processed the echo by the time it reads the next line.
+		f.emit(replayLine(id, message), sendNowInit)
+		cancel()
+		close(release)
+		if err := confirmed(t, sent); err != nil {
+			t.Fatalf("send now after the echo was processed = %v", err)
+		}
+	}
+	f.emit(resultLine("Done."))
+	if err := f.finished(); err != nil {
+		t.Fatal(err)
+	}
+	if len(late) != 0 {
+		t.Fatalf("on-time echoes reported as late: %q", late)
+	}
+}
+
+func TestClaudeCodeEchoRacingTheDeadlineConfirmsEachMessageOnce(t *testing.T) {
+	f := startSendNowTurn(t)
+	var late, wantLate []uint64
+	f.steering.OnLateConfirmation(func(message worker.SteeringMessage) { late = append(late, message.ID) })
+	const text = "Use the second approach."
+	for id := uint64(1); id <= 32; id++ {
+		ctx, cancel := context.WithCancel(t.Context())
+		uuid, sent := f.sendMessage(ctx, worker.SteeringMessage{ID: id, Text: text})
+		go cancel()
+		f.emit(replayLine(uuid, text), replayLine(uuid, text))
+		if err := confirmed(t, sent); errors.Is(err, worker.ErrDeliveryUnconfirmed) {
+			wantLate = append(wantLate, id)
+		} else if err != nil {
+			t.Fatalf("send now = %v, want confirmation or unknown outcome", err)
+		}
+	}
+	f.emit(resultLine("Done."))
+	if err := f.finished(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(late, wantLate) {
+		t.Fatalf("late confirmations = %v, want %v", late, wantLate)
+	}
+}
+
+func TestClaudeCodeLateEchoAndApprovalCanBothFinish(t *testing.T) {
+	var serviceLock sync.Mutex
+	decisions := make(chan func(runtime.Decision) error, 1)
+	f := startSendNowTurnWith(t, t.Context(), &runtime.ApprovalObserver{
+		Pending: func(_ string, _ runtime.Operation, decide func(runtime.Decision) error) { decisions <- decide },
+	})
+	f.emit(`{"type":"control_request","request_id":"approve","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tool-1","input":{"command":"sleep 1","run_in_background":true}}}`)
+	var decide func(runtime.Decision) error
+	select {
+	case decide = <-decisions:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the approval did not open")
+	}
+
+	const message = "Use the second approach."
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	id, sent := f.sendNow(ctx, message)
+	if err := confirmed(t, sent); !errors.Is(err, worker.ErrDeliveryUnconfirmed) {
+		t.Fatalf("send now = %v, want unknown outcome", err)
+	}
+	started, recorded := make(chan struct{}), make(chan struct{})
+	f.steering.OnLateConfirmation(func(worker.SteeringMessage) {
+		close(started)
+		serviceLock.Lock()
+		defer serviceLock.Unlock()
+		close(recorded)
+	})
+
+	// The service resolves approvals while holding its lock. Hold it before
+	// the echo tries to acquire it so the two lock paths overlap.
+	func() {
+		serviceLock.Lock()
+		defer serviceLock.Unlock()
+		f.emit(replayLine(id, message))
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the late confirmation did not reach the service")
+		}
+		decision := make(chan error, 1)
+		go func() { decision <- decide(runtime.AllowOnce) }()
+		if err := confirmed(t, decision); err != nil {
+			t.Fatalf("approval returned %v", err)
+		}
+	}()
+	select {
+	case <-recorded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the late confirmation did not finish")
+	}
+	f.emit(resultLine("Done."))
+	if err := f.finished(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaudeCodeMissingEchoStaysUnknownWhenTheStreamEnds(t *testing.T) {
+	for _, stop := range []string{"process exit", "request cancel"} {
+		t.Run(stop, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f := startSendNowTurnWith(t, ctx, nil)
+			var late []string
+			f.steering.OnLateConfirmation(func(message worker.SteeringMessage) { late = append(late, message.Text) })
+			const message = "Use the second approach."
+			id, sent := f.sendNow(t.Context(), message)
+			if stop == "request cancel" {
+				cancel()
+			} else {
+				_ = f.output.Close()
+			}
+			if err := confirmed(t, sent); !errors.Is(err, worker.ErrDeliveryUnconfirmed) {
+				t.Fatalf("send now = %v, want unknown outcome", err)
+			}
+			if stop == "request cancel" {
+				// The process can still flush output after cancellation.
+				f.emit(replayLine(id, message), resultLine("Done."))
+				if err := f.finished(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				select {
+				case <-f.done:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the turn did not end after its output closed")
+				}
+			}
+			if len(late) != 0 {
+				t.Fatalf("late confirmations after %s = %q", stop, late)
+			}
+		})
+	}
+}
+
 func TestClaudeCodeSessionWithoutControlStreamCannotTakeMessages(t *testing.T) {
 	steering := &worker.Steering{}
 	session := &Session{role: worker.ReadOnly}
@@ -254,14 +485,14 @@ func TestClaudeCodeMessageSentNowGivesUpAtTheDeadline(t *testing.T) {
 
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := stream.sendNow(canceled, "Use the second approach."); !errors.Is(err, context.Canceled) {
+	if err := stream.sendNow(canceled, worker.SteeringMessage{Text: "Use the second approach."}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("send now with a canceled context = %v", err)
 	}
 
 	ctx, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer stop()
 	started := time.Now()
-	if err := stream.sendNow(ctx, strings.Repeat("x", 1<<20)); err == nil {
+	if err := stream.sendNow(ctx, worker.SteeringMessage{Text: strings.Repeat("x", 1<<20)}); err == nil {
 		t.Fatal("a write nobody reads succeeded")
 	}
 	if waited := time.Since(started); waited > 700*time.Millisecond {

@@ -21,11 +21,16 @@ type nowBackend struct {
 	steered     chan string
 	// deliver replaces the default delivery, which passes text to steered.
 	deliver func(ctx context.Context, text string) error
+	// deliverMessage lets a test runtime confirm deliveries by identity.
+	deliverMessage func(context.Context, worker.SteeringMessage) error
 }
 
 func (b nowBackend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
 	if b.unsupported != "" {
 		req.Steering.Unsupported(b.unsupported)
+	} else if b.deliverMessage != nil {
+		detach := req.Steering.AttachMessage(b.deliverMessage)
+		defer detach()
 	} else {
 		deliver := b.deliver
 		if deliver == nil {
@@ -58,7 +63,16 @@ func startNowFixtureWith(t *testing.T, unsupported string, deliver func(context.
 // session when ends says so.
 func startNowFixtureOn(t *testing.T, unsupported, ends string, deliver func(context.Context, string) error) (*interruptFixture, nowBackend) {
 	t.Helper()
+	return startNowFixtureWithBackend(t, writing, nowBackend{
+		interruptBackend: newInterruptBackend(t, ends),
+		unsupported:      unsupported, steered: make(chan string, 8), deliver: deliver,
+	})
+}
+
+func startNowFixtureWithBackend(t *testing.T, role string, backend nowBackend) (*interruptFixture, nowBackend) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
 	ctx, stop := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
 	if err != nil {
@@ -66,10 +80,9 @@ func startNowFixtureOn(t *testing.T, unsupported, ends string, deliver func(cont
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { stop(); service.WaitForShutdown() })
-	backend := nowBackend{interruptBackend: newInterruptBackend(t, ends), unsupported: unsupported, steered: make(chan string, 8), deliver: deliver}
 	service.backends.Register(worker.Codex, backend)
 	f := &interruptFixture{T: t, Service: service, backend: backend.interruptBackend, owner: WorkerOwner{OwnerID: "owner", OwnerLabel: "Send now project"}}
-	input := StartInput{Repository: initStartupTestRepository(t), Role: writing, WorkerOwner: f.owner, Task: "First task"}
+	input := StartInput{Repository: initStartupTestRepository(t), Role: role, WorkerOwner: f.owner, Task: "First task"}
 	if f.receipt, err = service.Start(input); err != nil {
 		t.Fatal(err)
 	}

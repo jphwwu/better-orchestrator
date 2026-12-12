@@ -59,10 +59,11 @@ type controlStream struct {
 	reports []string
 	closed  bool
 	// sentNow are the messages sent into the running turn that Claude Code
-	// has not echoed yet, by uuid; each channel closes with the echo.
-	// turnEnded is set once the turn ended and takes no more (send_now.go).
-	sentNow   map[string]chan struct{}
+	// has not echoed yet, by uuid.
+	sentNow map[string]*pendingSendNow
+	// turnEnded stops new sends after the last result or the end of output.
 	turnEnded bool
+	readDone  chan struct{}
 	// heavySlot holds a heavy command's host sandbox run until a slot of
 	// the machine-wide limit is free.
 	heavySlot worker.HeavySlotGate
@@ -93,6 +94,7 @@ func newControlStream(ctx context.Context, cmd *exec.Cmd) (*controlStream, *os.F
 		context: ctx, input: input, encoder: encoder,
 		pending: make(map[string]pendingAnswer), withdrawn: make(map[string]bool),
 		hostResults: make(map[string]hostToolResult), refusals: make(map[string]string),
+		readDone: make(chan struct{}),
 	}
 	cmd.Stdin = childInput
 	kill := cmd.Cancel
@@ -105,6 +107,7 @@ func newControlStream(ctx context.Context, cmd *exec.Cmd) (*controlStream, *os.F
 }
 
 func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, input *controlStream, task string, kill func() error) error {
+	defer input.finishRead()
 	turn.hostExit = input.takeHostExit
 	turn.refusal = input.takeRefusal
 	const initializeID = "initialize"
@@ -183,7 +186,7 @@ func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, inp
 				return err
 			}
 			prompted = true
-			detach := turn.steering.Attach(input.sendNow)
+			detach := turn.steering.AttachMessage(input.sendNow)
 			defer detach()
 		case event.Type == "control_request" && event.Request.Subtype == "mcp_message" && len(s.launch.githubRead) > 0:
 			if err := s.answerGitHubMCP(input, event.RequestID, event.Request, turnVerified && !turn.result.Seen); err != nil {
@@ -202,7 +205,7 @@ func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, inp
 			input.withdraw(event.RequestID, turn.approvals)
 		case event.Type == "user" && event.IsReplay:
 			// --replay-user-messages echoes what Better Orchestrator wrote.
-			input.sentNowReplayed(event.UUID)
+			input.sentNowReplayed(event.UUID, turn.steering)
 		case !prompted && (event.Type == "assistant" || event.Type == "stream_event"):
 			return errors.New("Claude Code began a model turn during the writing policy check")
 		case turnVerified && event.SessionID == s.id:

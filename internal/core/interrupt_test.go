@@ -48,6 +48,8 @@ type interruptBackend struct {
 	failures chan error
 	opened   *atomic.Int32
 	done     <-chan struct{}
+	// finishCancel holds the canceled turn open until the test releases it.
+	finishCancel <-chan struct{}
 }
 
 type interruptRun struct {
@@ -79,6 +81,12 @@ func (b interruptBackend) Run(session worker.Session, req worker.Request) (worke
 	case err := <-b.failures:
 		return session, "", err
 	case <-req.Cancel.Done():
+		if b.finishCancel != nil {
+			select {
+			case <-b.finishCancel:
+			case <-req.Service.Done():
+			}
+		}
 		return session, "Partial: " + req.Task, nil
 	case <-req.Service.Done():
 		return session, "", worker.ErrInterrupted
