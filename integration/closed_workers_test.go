@@ -12,10 +12,14 @@ func TestClosedRunIsDiscoverableByCLIWithItsCostAndReplies(t *testing.T) {
 	h := newSessionFixture(t)
 	mine := inClaudeConversation(h, deliveryOwnerSession)
 	const label = "Release audit"
+	const runCost = "run Release audit: codex 320 in (140 cached), 80 out tokens (incomplete: 1 not reported of 3)"
 	first := cliJSON[testReceipt](mine, "start", "--repo", h.repo, "--name", "first", "--run", label, "--task", usageTask)
 	cliJSON[testRequest](mine, "wait", first.RequestID)
-	followup := cliJSON[testReceipt](mine, "submit", "--worker", first.WorkerID, "--task", usageTask)
+	followup := cliJSON[testReceipt](mine, "submit", "--worker", first.WorkerID, "--task", independent)
 	reply := cliJSON[testRequest](mine, "wait", followup.RequestID)
+	if reply.Reply == "" {
+		t.Fatal("fixture follow-up returned an empty reply before closure")
+	}
 	second := cliJSON[testReceipt](mine, "start", "--repo", h.repo, "--name", "second", "--run", label, "--task", usageTask)
 	cliJSON[testRequest](mine, "wait", second.RequestID)
 
@@ -34,7 +38,7 @@ func TestClosedRunIsDiscoverableByCLIWithItsCostAndReplies(t *testing.T) {
 	}
 
 	cliJSON[core.CloseResult](mine, "close", first.WorkerID)
-	assertPS("second", "1 closed worker", "run Release audit: codex 480 in")
+	assertPS("second", "1 closed worker", runCost)
 	cliJSON[core.CloseResult](mine, "close", second.WorkerID)
 
 	checkClosed := func() {
@@ -59,7 +63,7 @@ func TestClosedRunIsDiscoverableByCLIWithItsCostAndReplies(t *testing.T) {
 		if result := cliJSON[testRequest](mine, "status", followup.RequestID); result.Reply == "" || result.Reply != reply.Reply {
 			t.Errorf("status after closure = %+v, want the saved reply %q", result, reply.Reply)
 		}
-		out := assertPS("2 closed workers with this label", "list --closed --run", "run Release audit: codex 480 in")
+		out := assertPS("2 closed workers with this label", "list --closed --run", runCost)
 		if strings.Contains(out, "No workers match") {
 			t.Errorf("ps reported no match for a closed run: %s", out)
 		}
