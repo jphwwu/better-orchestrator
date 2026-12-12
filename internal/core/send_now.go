@@ -105,9 +105,6 @@ func (s *Service) planNowLocked(run *workerRun, caller WorkerOwner, sender Sende
 // are recorded in the order the runtime took them.
 func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *requestRun, input SubmitInput, sender Sender, runTarget *runSubmitTarget) (Receipt, error) {
 	if input.SubmissionID != "" {
-		if s.sendingNow[input.SubmissionID] {
-			return Receipt{}, errors.New("a message with this submission ID is being sent; retry to get its receipt")
-		}
 		s.sendingNow[input.SubmissionID] = true
 		defer delete(s.sendingNow, input.SubmissionID)
 	}
@@ -173,10 +170,17 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 		if !timedOut {
 			why = err.Error()
 		}
-		return Receipt{}, fmt.Errorf("%w: %s, so the message may or may not have reached the running turn; "+
+		outcome := fmt.Errorf("%w: %s, so the message may or may not have reached the running turn; "+
 			"check request_status of %s (sent_now and its steps) and the worker's reply before you send it again. "+
-			"If the runtime confirms it later, while the request runs, it appears there once, marked confirmed_late",
+			"If the runtime confirms it later, while the request runs, it appears there once, marked confirmed_late. "+
+			"To send it again on purpose, use a new submission ID",
 			ErrSendNowUnknown, why, target.request.RequestID)
+		// A late confirmation can already have recorded the receipt while
+		// the service lock was released for Send.
+		if id := input.SubmissionID; id != "" && s.submissions[id] == nil {
+			s.unknownNow[id] = outcome
+		}
+		return Receipt{}, outcome
 	}
 	if err != nil {
 		return Receipt{}, fmt.Errorf("%w: the runtime did not take the message: %w", ErrSendNowRefused, err)
@@ -204,6 +208,7 @@ func (s *Service) recordSentNowLocked(run *workerRun, target *requestRun, messag
 		run.worker.LatestActivity = "Took a message sent now"
 	}
 	if message.SubmissionID != "" {
+		delete(s.unknownNow, message.SubmissionID)
 		s.submissions[message.SubmissionID] = target
 	}
 	s.persistProgress(run, target)

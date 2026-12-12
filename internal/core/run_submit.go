@@ -111,7 +111,7 @@ func (s *Service) SubmitRun(ctx context.Context, input SubmitInput, private bool
 			if canceled := s.waitContextError(ctx); canceled != nil {
 				return RunSubmitResult{}, canceled
 			}
-			if target.closed {
+			if target.closed && !errors.Is(err, ErrSendNowUnknown) {
 				continue
 			}
 			entry.Error = err.Error()
