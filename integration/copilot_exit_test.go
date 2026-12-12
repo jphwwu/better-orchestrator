@@ -27,7 +27,7 @@ func TestCopilotWorkerContinuesAfterItsProcessExitsAndClosesCleanly(t *testing.T
 	t.Setenv(copilottest.LogVariable, log)
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_CODEX", executable)
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_SESSION_FIXTURE", "1")
-	h := newHarnessOf(t, http.NotFoundHandler(), binary)
+	h := inClaudeConversation(newHarnessOf(t, http.NotFoundHandler(), binary), deliveryOwnerSession)
 
 	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--runtime", "copilot", "--model", "gpt-6.2-sol", "--task", "Read the code.")
 	if status := cliJSON[core.RequestStatus](h, "wait", first.RequestID); status.Status != "completed" {
