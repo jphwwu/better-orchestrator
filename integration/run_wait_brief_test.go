@@ -24,7 +24,7 @@ func TestRunWaitBriefPrintsOneLinePerRequestAndCanBeAcknowledged(t *testing.T) {
 		t.Fatalf("brief wait: %v\n%s", err, stderr.String())
 	}
 	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-	if len(lines) != 3 || !strings.HasPrefix(lines[0], "bundle: ") {
+	if len(lines) != 4 || !strings.HasPrefix(lines[0], "bundle: ") {
 		t.Fatalf("brief wait = %q, want the bundle line and two entry lines", output)
 	}
 	id := strings.TrimPrefix(lines[0], "bundle: ")
@@ -32,12 +32,12 @@ func TestRunWaitBriefPrintsOneLinePerRequestAndCanBeAcknowledged(t *testing.T) {
 		"First worker " + first.RequestID + " completed | steps: 0 (0 failed, 0 denied) | cost: not reported | Independent session ready.",
 		"Second worker " + second.RequestID + " completed | steps: 0 (0 failed, 0 denied) | cost: not reported | Independent session ready.",
 	} {
-		if lines[1] != want && lines[2] != want {
+		if lines[2] != want && lines[3] != want {
 			t.Errorf("brief wait = %q, missing %q", output, want)
 		}
 	}
-	if !strings.Contains(stderr.String(), "woke_for: quiescent") {
-		t.Errorf("brief wait stderr = %q, missing wake reason", stderr.String())
+	if lines[1] != "woke_for: quiescent | more: false | repeat: false | busy: []" {
+		t.Errorf("brief metadata = %q", lines[1])
 	}
 
 	full, err := waitRun(owner, "night", "--until-quiescent")

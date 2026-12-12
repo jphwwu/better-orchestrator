@@ -607,8 +607,9 @@ Run
                  entries. A label with no worker of this conversation is
                  refused. Against an older service the command says to
                  update the service.
-  --brief        With --run, print one line per entry after the bundle ID.
-                 The wake reason and more flag go to stderr. Use
+  --brief        With --run, print the optional bundle ID, then woke_for,
+                 more, repeat and busy on one line on stdout, followed
+                 by one line per entry. Use
                  status REQUEST_ID for the full reply.
   --until-quiescent
                  With --run, return only once the run is quiescent: no

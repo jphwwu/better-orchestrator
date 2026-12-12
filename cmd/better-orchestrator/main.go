@@ -345,7 +345,7 @@ func runWait(ctx context.Context, args []string) error {
 			return err
 		}
 
-		return printRunBundle(os.Stdout, os.Stderr, bundle, options.brief)
+		return printRunBundle(os.Stdout, bundle, options.brief)
 	}
 
 	if err := client.EnsureSharedService(ctx); err != nil {
@@ -422,21 +422,31 @@ func printBundle(stdout io.Writer, bundle local.WaitAnyResult, fullTask bool) er
 
 // printRunBundle prints a wait for a run: the bundle ID on the first line,
 // as wait --any does, then JSON or one line per entry. A return without
-// entries has no ID line. Brief waits report the wake reason on stderr.
-func printRunBundle(stdout, stderr io.Writer, bundle core.RunBundle, brief bool) error {
+// entries has no ID line. Brief waits put the metadata before the entries.
+func printRunBundle(stdout io.Writer, bundle core.RunBundle, brief bool) error {
 	if bundle.BundleID != "" {
 		if _, err := fmt.Fprintf(stdout, "bundle: %s\n", bundle.BundleID); err != nil {
 			return err
 		}
 	}
 	if brief {
+		busy := bundle.Busy
+		if busy == nil {
+			busy = []core.RunBusy{}
+		}
+		workers, err := json.Marshal(busy)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(stdout, "woke_for: %s | more: %t | repeat: %t | busy: %s\n", bundle.WokeFor, bundle.More, bundle.Repeat, workers); err != nil {
+			return err
+		}
 		for _, line := range bundle.BriefLines() {
 			if _, err := fmt.Fprintln(stdout, line); err != nil {
 				return err
 			}
 		}
-		_, err := fmt.Fprintf(stderr, "woke_for: %s | more: %t\n", bundle.WokeFor, bundle.More)
-		return err
+		return nil
 	}
 	return json.NewEncoder(stdout).Encode(bundle)
 }
