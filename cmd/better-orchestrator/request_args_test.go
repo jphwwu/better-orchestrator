@@ -52,6 +52,17 @@ func TestStatusAndWaitAcceptFullForTheWholeTask(t *testing.T) {
 	}
 }
 
+func TestWaitBriefRequiresARun(t *testing.T) {
+	if _, _, err := parseWaitArgs([]string{"--run", "night", "--brief"}); err != nil {
+		t.Errorf("wait --run night --brief: %v", err)
+	}
+	for _, args := range [][]string{{"--any", "--brief"}, {"REQUEST", "--brief"}} {
+		if _, _, err := parseWaitArgs(args); err == nil {
+			t.Errorf("wait %v accepted --brief without --run", args)
+		}
+	}
+}
+
 func TestWaitStallOverridesTheLimitForOneWait(t *testing.T) {
 	for text, want := range map[string]time.Duration{"90s": 90 * time.Second, "0": 0} {
 		requestIDs, options, err := parseWaitArgs([]string{"R1", "R2", "--stall", text})

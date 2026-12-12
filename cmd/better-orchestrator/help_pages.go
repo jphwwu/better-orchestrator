@@ -508,7 +508,7 @@ Use status to find prompt IDs and choices. Secret questions stay in the TUI.`,
 		summary: "Wait for a request or any undelivered results.",
 		usage: []string{"wait REQUEST_ID [REQUEST_ID ...] [--tool-groups] [--full] [--timeout SECONDS] [--stall DURATION] [--ack ID]",
 			"wait REQUEST_ID --reply [--timeout SECONDS] [--stall DURATION] [--ack ID]", "wait --any [--tool-groups] [--full] [--debounce SECONDS] [--ack ID]",
-			"wait --run LABEL [--until-quiescent] [--timeout SECONDS] [--debounce SECONDS] [--ack ID]"},
+			"wait --run LABEL [--brief] [--until-quiescent] [--timeout SECONDS] [--debounce SECONDS] [--ack ID]"},
 		description: `Wait for a shared-service request to finish, ask a question or stall. A JSON
 result with "awaiting_answer": true includes the pending questions you have
 not confirmed. A request whose runtime stays silent longer than its stall
@@ -597,6 +597,9 @@ Run
                  entries. A label with no worker of this conversation is
                  refused. Against an older service the command says to
                  update the service.
+  --brief        With --run, print one line per entry after the bundle ID.
+                 The wake reason and more flag go to stderr. Use
+                 status REQUEST_ID for the full reply.
   --until-quiescent
                  With --run, return only once the run is quiescent: no
                  running request, review, verifier or correction round, no

@@ -340,12 +340,12 @@ func runWait(ctx context.Context, args []string) error {
 	}
 	if options.runLabel != "" {
 		bundle, err := client.WaitRun(ctx, core.RunWaitInput{RunLabel: options.runLabel, UntilQuiescent: options.untilQuiescent,
-			DebounceSeconds: options.debounceSeconds, TimeoutSeconds: options.timeoutSeconds, Ack: options.ack})
+			DebounceSeconds: options.debounceSeconds, TimeoutSeconds: options.timeoutSeconds, Ack: options.ack, Brief: options.brief})
 		if err != nil {
 			return err
 		}
 
-		return printRunBundle(os.Stdout, bundle)
+		return printRunBundle(os.Stdout, os.Stderr, bundle, options.brief)
 	}
 
 	if err := client.EnsureSharedService(ctx); err != nil {
@@ -421,13 +421,22 @@ func printBundle(stdout io.Writer, bundle local.WaitAnyResult, fullTask bool) er
 }
 
 // printRunBundle prints a wait for a run: the bundle ID on the first line,
-// as wait --any does, then the bundle as one JSON object. A return without
-// entries has no ID line.
-func printRunBundle(stdout io.Writer, bundle core.RunBundle) error {
+// as wait --any does, then JSON or one line per entry. A return without
+// entries has no ID line. Brief waits report the wake reason on stderr.
+func printRunBundle(stdout, stderr io.Writer, bundle core.RunBundle, brief bool) error {
 	if bundle.BundleID != "" {
 		if _, err := fmt.Fprintf(stdout, "bundle: %s\n", bundle.BundleID); err != nil {
 			return err
 		}
+	}
+	if brief {
+		for _, line := range bundle.BriefLines() {
+			if _, err := fmt.Fprintln(stdout, line); err != nil {
+				return err
+			}
+		}
+		_, err := fmt.Fprintf(stderr, "woke_for: %s | more: %t\n", bundle.WokeFor, bundle.More)
+		return err
 	}
 	return json.NewEncoder(stdout).Encode(bundle)
 }
@@ -535,6 +544,7 @@ type waitOptions struct {
 	// it wait until the run is quiescent.
 	runLabel       string
 	untilQuiescent bool
+	brief          bool
 	// debounceSeconds holds finished requests of wait --any and wait --run
 	// for one return; this build sends local.DefaultDebounceSeconds.
 	debounceSeconds int
@@ -581,7 +591,7 @@ func parseWaitArgs(args []string) ([]string, waitOptions, error) {
 		options.anyResult && options.timeoutSeconds != 0 ||
 		run && (options.runLabel == "" || options.anyResult || len(requestIDs) != 0 || options.replyOnly || options.stall != nil ||
 			options.includeToolGroups || options.fullTask) ||
-		options.untilQuiescent && !run ||
+		(options.untilQuiescent || options.brief) && !run ||
 		given["debounce"] && (!options.anyResult && !run || options.debounceSeconds < 0 || options.debounceSeconds > core.MaxRunDebounceSeconds) {
 		return nil, waitOptions{}, commandUsageError("wait")
 	}
@@ -627,6 +637,7 @@ func waitFlags(options *waitOptions) *flag.FlagSet {
 	flags.StringVar(&options.ack, "ack", "", "confirm the bundle or wait with this ID before waiting")
 	flags.StringVar(&options.runLabel, "run", "", "wait for the workers with this run label")
 	flags.BoolVar(&options.untilQuiescent, "until-quiescent", false, "with --run, return once the run is quiescent")
+	flags.BoolVar(&options.brief, "brief", false, "with --run, print one line per entry")
 	flags.IntVar(&options.debounceSeconds, "debounce", options.debounceSeconds, "hold finished requests this many seconds after the first for one return")
 	return flags
 }

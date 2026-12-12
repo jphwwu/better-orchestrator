@@ -1,0 +1,62 @@
+package core
+
+import (
+	"cmp"
+	"fmt"
+	"strings"
+)
+
+// BriefLines renders one line per entry in the order the bundle presents them.
+func (bundle RunBundle) BriefLines() []string {
+	lines := make([]string, 0, len(bundle.Entries))
+	for _, entry := range bundle.Entries {
+		lines = append(lines, entry.briefLine())
+	}
+	return lines
+}
+
+func (entry RunEntry) briefLine() string {
+	name := cmp.Or(firstRunLine(entry.WorkerName), entry.WorkerID)
+	fields := []string{fmt.Sprintf("%s %s %s", name, entry.RequestID, entry.Status)}
+	if steps := entry.StepSummary; steps != nil {
+		fields = append(fields, fmt.Sprintf("steps: %d (%d failed, %d denied)", steps.Steps, steps.Failed, steps.Denied))
+	} else {
+		fields = append(fields, "steps: unavailable")
+	}
+	fields = append(fields, "cost: "+cmp.Or(firstRunLine(entry.Cost), "not reported"))
+	if entry.UpdateOf != "" {
+		fields = append(fields, entry.Kind+" of "+entry.UpdateOf)
+	}
+	if entry.AwaitingAnswer {
+		fields = append(fields, "question pending")
+	}
+	if entry.Stalled != nil {
+		fields = append(fields, fmt.Sprintf("stalled (%ds silent)", entry.Stalled.Seconds))
+	}
+	if entry.Check != "" {
+		fields = append(fields, "check: "+entry.Check)
+	}
+	if entry.Review != nil {
+		fields = append(fields, "review: "+entry.Review.Status)
+	}
+	if entry.ReviewOutcome != "" && entry.ReviewOutcome != "no review" {
+		fields = append(fields, firstRunLine(entry.ReviewOutcome))
+	}
+	if entry.Incomplete {
+		fields = append(fields, "incomplete")
+	}
+	if entry.Error != "" {
+		fields = append(fields, "error: "+firstRunLine(entry.Error))
+	}
+	if reply := firstRunLine(entry.Reply); reply != "" {
+		fields = append(fields, reply)
+	}
+	return strings.Join(fields, " | ")
+}
+
+func firstRunLine(text string) string {
+	if end := strings.IndexAny(text, "\r\n\u0085\u2028\u2029"); end >= 0 {
+		text = text[:end]
+	}
+	return strings.TrimSpace(text)
+}
