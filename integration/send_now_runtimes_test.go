@@ -88,7 +88,8 @@ func TestClaudeCodeLateSendNowReturnsTheReceiptOnRetry(t *testing.T) {
 				continue
 			}
 			for _, block := range message.Content {
-				messagesSeen.Add(int32(strings.Count(block.Text, sendNowMessage)))
+				// Claude Code puts the message into the tool result it follows.
+				messagesSeen.Add(int32(strings.Count(block.Text, sendNowMessage) + strings.Count(string(block.Content), sendNowMessage)))
 			}
 		}
 		claudeSSE(w, request.Model, call, "end_turn", claudePacket{"type": "text", "text": sendNowReply})
