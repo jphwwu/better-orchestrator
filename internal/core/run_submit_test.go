@@ -100,6 +100,69 @@ func TestRunSubmitRefusesARunWithNoOpenWorkerAndCountsClosedWorkers(t *testing.T
 	}
 }
 
+func TestRunSubmitRechecksOwnershipAfterWaitingToSendIntoATurn(t *testing.T) {
+	f := newRunFixture(t)
+	addRunSubmitWorker(f, "worker_one", bundleOwner, runLabel)
+	running := f.work("worker_one", "request_running")
+	running.steering = newSteering()
+	gate := newGatedDelivery()
+	defer running.steering.Attach(gate.deliver)()
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := f.Submit(SubmitInput{WorkerID: "worker_one", Task: "Earlier message", Delivery: DeliveryNow,
+			WorkerOwner: WorkerOwner{OwnerID: bundleOwner}}, Coordinator)
+		first <- err
+	}()
+	gate.awaitStart(t)
+
+	input := runFollowUpInput()
+	input.Delivery = DeliveryNow
+	input.SubmissionID = "waiting-to-send"
+	type outcome struct {
+		result RunSubmitResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := f.SubmitRun(t.Context(), input, false)
+		done <- outcome{result, err}
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		f.mu.Lock()
+		waiting := len(f.sendingNow) == 1
+		f.mu.Unlock()
+		if waiting {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("run submit did not wait for the earlier message")
+		case <-time.After(time.Millisecond):
+		}
+	}
+
+	if _, err := f.Submit(SubmitInput{WorkerID: "worker_one", Task: "Transfer ownership",
+		WorkerOwner: WorkerOwner{OwnerID: otherOwner}}, Coordinator); err != nil {
+		t.Fatal(err)
+	}
+	gate.release <- nil
+	gate.release <- nil
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-done:
+		if got.err != nil || len(got.result.Entries) != 1 || got.result.Entries[0].Receipt != nil ||
+			!strings.Contains(got.result.Entries[0].Error, "no longer belongs") {
+			t.Fatalf("run submit after ownership transfer = %+v, %v, want a refusal", got.result, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run submit did not finish")
+	}
+}
+
 func TestRunSubmitRetriesAfterACanceledPartialSubmissionAndServiceRestart(t *testing.T) {
 	f := newRunFixture(t)
 	first := addRunSubmitWorker(f, "first", bundleOwner, runLabel)

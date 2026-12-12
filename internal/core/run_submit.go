@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+var errRunScopeChanged = errors.New("worker no longer belongs to this run of your conversation")
+
 // RunSubmitResult is the outcome of addressing a run. Error describes a
 // refusal of the run itself; individual refusals are in Entries.
 type RunSubmitResult struct {

@@ -103,7 +103,7 @@ func (s *Service) planNowLocked(run *workerRun, caller WorkerOwner, sender Sende
 // refused: the end of the turn waits for it (awaitSendNow), an interrupt is
 // refused meanwhile, and a second message waits for its turn, so messages
 // are recorded in the order the runtime took them.
-func (s *Service) sendNowLocked(run *workerRun, target *requestRun, input SubmitInput, sender Sender) (Receipt, error) {
+func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *requestRun, input SubmitInput, sender Sender, scope *runScope) (Receipt, error) {
 	if input.SubmissionID != "" {
 		if s.sendingNow[input.SubmissionID] {
 			return Receipt{}, errors.New("a message with this submission ID is being sent; retry to get its receipt")
@@ -114,8 +114,18 @@ func (s *Service) sendNowLocked(run *workerRun, target *requestRun, input Submit
 	for target.sending != nil {
 		previous := target.sending
 		s.mu.Unlock()
-		<-previous
+		select {
+		case <-previous:
+		case <-ctx.Done():
+		case <-s.context.Done():
+		}
 		s.mu.Lock()
+		if err := s.waitContextError(ctx); err != nil {
+			return Receipt{}, err
+		}
+	}
+	if scope != nil && !scope.includesSubmitWorker(run.worker) {
+		return Receipt{}, errRunScopeChanged
 	}
 	if run.active != target || target.isCanceled() {
 		return Receipt{}, refuseSendNow("the running request ended or is being stopped; send the message with the default delivery (queue)")
@@ -134,9 +144,9 @@ func (s *Service) sendNowLocked(run *workerRun, target *requestRun, input Submit
 	steering := target.steering
 	steering.OnLateConfirmation(func(text string) { s.confirmSentNowLate(run, target, text) })
 	s.mu.Unlock()
-	ctx, cancel := context.WithTimeout(s.context, sendNowTimeout)
-	err := steering.Send(ctx, input.Task)
-	timedOut := ctx.Err() != nil && s.context.Err() == nil
+	deliveryCtx, cancel := context.WithTimeout(s.context, sendNowTimeout)
+	err := steering.Send(deliveryCtx, input.Task)
+	timedOut := deliveryCtx.Err() != nil && s.context.Err() == nil
 	cancel()
 	s.mu.Lock()
 	unknown := err != nil && (timedOut || errors.Is(err, worker.ErrDeliveryUnconfirmed))

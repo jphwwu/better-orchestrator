@@ -975,7 +975,7 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 				return Receipt{}, err
 			}
 			if !scope.includesSubmitWorker(run.worker) {
-				return Receipt{}, errors.New("worker no longer belongs to this run of your conversation")
+				return Receipt{}, errRunScopeChanged
 			}
 		}
 		if receipt, found, err := s.replayLocked(submission, input.Task, sender); found {
@@ -1068,7 +1068,7 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 		return Receipt{}, err
 	}
 	if plan.into != nil {
-		return s.sendNowLocked(run, plan.into, input, sender)
+		return s.sendNowLocked(ctx, run, plan.into, input, sender, scope)
 	}
 
 	var undo func()
