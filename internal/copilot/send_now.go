@@ -159,7 +159,7 @@ func (t *turn) userMessage(text string) {
 	t.mu.Unlock()
 
 	if late != nil {
-		t.req.Steering.ConfirmLate(late.text)
+		t.req.Steering.ConfirmLate(worker.SteeringMessage{Text: late.text})
 	}
 }
 

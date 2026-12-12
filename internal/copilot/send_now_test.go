@@ -154,7 +154,11 @@ func TestMessageWithoutUserMessageInTimeIsUnknownAndConfirmedLateOnceBeforeTheRe
 	steering := &worker.Steering{}
 	var mu sync.Mutex
 	var late []string
-	steering.OnLateConfirmation(func(text string) { mu.Lock(); late = append(late, text); mu.Unlock() })
+	steering.OnLateConfirmation(func(message worker.SteeringMessage) {
+		mu.Lock()
+		late = append(late, message.Text)
+		mu.Unlock()
+	})
 
 	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, steering)
 	text := "Late addition. " + copilottest.FinishMessage

@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -22,6 +23,13 @@ func (s *Session) refuseSendNow(req worker.Request) {
 	}
 }
 
+// pendingSendNow holds the delivery's decision under the stream lock.
+type pendingSendNow struct {
+	message  worker.SteeringMessage
+	replayed chan struct{}
+	gaveUp   bool
+}
+
 // sendNow writes text to Claude Code's stream-json input as a user message
 // while the turn runs (docs/send-now.md). Without a priority Claude Code
 // reads it in the same turn once the tool calls it runs finish; if the turn
@@ -35,57 +43,84 @@ func (s *Session) refuseSendNow(req worker.Request) {
 // A written message is no confirmation: sendNow returns nil only with the
 // echo. Without it by the deadline of ctx, or when the stream ends first,
 // it returns ErrDeliveryUnconfirmed, and the turn still waits for the echo.
-func (s *controlStream) sendNow(ctx context.Context, text string) error {
+func (s *controlStream) sendNow(ctx context.Context, message worker.SteeringMessage) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	id, replayed, err := s.writeSentNow(ctx, text)
+	pending, err := s.writeSentNow(ctx, message)
 	if err != nil {
 		return err
 	}
 
+	why := errTurnEndedBeforeEcho
 	select {
-	case <-replayed:
+	case <-pending.replayed:
 		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("%w: Claude Code did not echo the message: %w", worker.ErrDeliveryUnconfirmed, ctx.Err())
+		why = fmt.Errorf("Claude Code did not echo the message: %w", ctx.Err())
 	case <-s.context.Done():
-		return fmt.Errorf("%w: the Claude Code turn ended before it echoed the message %s", worker.ErrDeliveryUnconfirmed, id)
+	case <-s.readDone:
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-pending.replayed:
+		// The echo won the lock even though both channels were ready.
+		return nil
+	default:
+		pending.gaveUp = true
+		return fmt.Errorf("%w: %w", worker.ErrDeliveryUnconfirmed, why)
 	}
 }
+
+var errTurnEndedBeforeEcho = errors.New("the Claude Code turn ended before it echoed the message")
 
 // writeSentNow writes the message and registers it as waiting for its echo,
 // which closes replayed.
-func (s *controlStream) writeSentNow(ctx context.Context, text string) (id string, replayed <-chan struct{}, err error) {
+func (s *controlStream) writeSentNow(ctx context.Context, message worker.SteeringMessage) (*pendingSendNow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.turnEnded || s.context.Err() != nil {
-		return "", nil, worker.ErrNoRunningTurn
+		return nil, worker.ErrNoRunningTurn
 	}
 
-	id = newSessionID()
+	id := newSessionID()
 	if err := s.writeBefore(ctx, map[string]any{
 		"type": "user", "uuid": id, "parent_tool_use_id": nil, "client_composed": true,
-		"message": map[string]string{"role": "user", "content": text},
+		"message": map[string]string{"role": "user", "content": message.Text},
 	}); err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	if s.sentNow == nil {
-		s.sentNow = make(map[string]chan struct{})
+		s.sentNow = make(map[string]*pendingSendNow)
 	}
-	echo := make(chan struct{})
-	s.sentNow[id] = echo
-	return id, echo, nil
+	pending := &pendingSendNow{message: message, replayed: make(chan struct{})}
+	s.sentNow[id] = pending
+	return pending, nil
 }
 
 // sentNowReplayed records that Claude Code took the message with this uuid.
-func (s *controlStream) sentNowReplayed(id string) {
+func (s *controlStream) sentNowReplayed(id string, steering *worker.Steering) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if echo, ok := s.sentNow[id]; ok {
-		close(echo)
-		delete(s.sentNow, id)
+	pending := s.sentNow[id]
+	delete(s.sentNow, id)
+	if pending == nil || s.context.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	late := pending.gaveUp
+	if !late {
+		close(pending.replayed)
+	}
+	s.mu.Unlock()
+
+	// Resolving an approval takes the service lock before the stream lock.
+	// Report the echo without the stream lock, on the reader's goroutine,
+	// so it is recorded before Run can return.
+	if late {
+		steering.ConfirmLate(pending.message)
 	}
 }
 
@@ -103,6 +138,15 @@ func (s *controlStream) endTurn() bool {
 
 	s.close()
 	return true
+}
+
+// finishRead wakes senders whose echo never reached the reader.
+func (s *controlStream) finishRead() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.turnEnded = true
+	clear(s.sentNow)
+	close(s.readDone)
 }
 
 // writeBefore is write with the deadline of ctx when that comes before the
