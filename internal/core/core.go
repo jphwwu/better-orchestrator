@@ -360,6 +360,12 @@ type Worker struct {
 	ClosedBy    Sender `json:"closed_by,omitempty"`
 	CloseReason string `json:"close_reason,omitempty"`
 	ReviewOf    string `json:"review_of,omitempty"`
+
+	// ClosedAt is recorded when the worker closes. Older records can omit it.
+	ClosedAt time.Time `json:"closed_at,omitzero"`
+	// LatestRequestStatus is filled in for the closed worker list.
+	LatestRequestStatus string `json:"latest_request_status,omitempty"`
+
 	// StartupFailed marks a worker whose runtime never started. Recovery keeps
 	// its single failed request queryable without resurrecting the worker.
 	StartupFailed  bool `json:"startup_failed,omitempty"`
@@ -378,6 +384,7 @@ type Worker struct {
 
 type WorkerList struct {
 	Workers []Worker `json:"workers"`
+	Omitted int      `json:"omitted,omitempty"`
 }
 
 type Snapshot struct {
@@ -392,6 +399,8 @@ type Snapshot struct {
 	// its reviews and correction rounds counted once (cost_sum.go). A
 	// service of an older build sends none.
 	RunCosts map[string]CostSum `json:"run_costs,omitempty"`
+	// ClosedWorkers carries the closed worker metadata requested by ps --run.
+	ClosedWorkers []Worker `json:"closed_workers,omitempty"`
 
 	Thinking map[string][]ThinkingBlock `json:"thinking,omitempty"`
 }
@@ -1233,6 +1242,7 @@ func (s *Service) ListWorkers(ownerID string, all bool) WorkerList {
 			workers[i].OwnerLabel = owner.normalized().OwnerLabel
 		}
 		workers[i].PendingQuestion = questions[workers[i].ID].summary()
+		workers[i].ClosedAt = time.Time{}
 	}
 
 	return CompactWorkerList(WorkerList{Workers: workers})
@@ -1272,6 +1282,11 @@ func OneLineActivity(text string, limit int) string {
 }
 
 func (s *Service) Snapshot() Snapshot {
+	return s.SnapshotForRun("")
+}
+
+// SnapshotForRun includes the closed workers of label for a filtered ps.
+func (s *Service) SnapshotForRun(label string) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1281,6 +1296,9 @@ func (s *Service) Snapshot() Snapshot {
 		Workers:         s.workerSnapshotsLocked(), Requests: make(map[string]Request),
 		PlanLimits: s.planLimits, ClaudePlanLimits: s.claudePlanLimits,
 		RunCosts: s.runCostsLocked(),
+	}
+	if label = workerLabel(label); label != "" {
+		data.ClosedWorkers = s.closedWorkersForRunLocked(label)
 	}
 	for _, worker := range data.Workers {
 		for _, id := range worker.RequestIDs {
@@ -1742,7 +1760,10 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 		run.worker.LatestActivity = "Starting next request"
 	}
 	if run.worker.ReviewOf != "" {
-		run.worker.Closed = true
+		if !run.worker.Closed {
+			run.worker.Closed = true
+			run.worker.ClosedAt = request.request.FinishedAt
+		}
 		request.recordReviewerOutcome(run.worker)
 		request.request.Reply = s.reviewReplyLocked(request.request)
 	}

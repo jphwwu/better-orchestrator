@@ -61,7 +61,8 @@ report final counts.`,
   --mine         Show only the workers of this conversation, as list does.
                  Fails outside a recognized conversation, and hides private-
                  session workers, which have no owner.
-  --run LABEL    Show only the workers with this run label.`,
+  --run LABEL    Show the open workers, run cost and closed worker count for
+                 this run label, including runs where every worker has closed.`,
 		examples: []string{"ps", "ps --repo .", "ps --mine --run \"Release audit\""},
 		guide:    gettingStarted,
 	},
@@ -622,15 +623,19 @@ Run
 	},
 	"list": {
 		summary: "List this conversation's workers in the shared service.",
-		usage:   []string{"list [--all]"},
+		usage:   []string{"list [--all] [--closed [--run LABEL]]"},
 		description: `List shared-service workers as JSON with their full worker IDs, states,
 settings, pending question summaries and the owning conversation label. Use these IDs for
 commands that address a worker.
 
   --all          List the workers of every conversation. By default, list
                  only those of the current recognized conversation. Without
-                 a recognized conversation, list every worker.`,
-		examples: []string{"list", "list --all", "list | jq '.workers[].id'"},
+                 a recognized conversation, list every worker.
+  --closed       List the 50 newest closed workers with their names, run labels,
+                 request IDs, latest request status and recorded close time.
+                 The omitted field counts additional matches.
+  --run LABEL    With --closed, list only workers of this run.`,
+		examples: []string{"list", "list --closed --run \"Release audit\"", "list | jq '.workers[].id'"},
 		guide:    coordinatingHelp,
 	},
 	"reply": {

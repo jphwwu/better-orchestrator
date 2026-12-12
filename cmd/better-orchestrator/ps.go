@@ -66,35 +66,48 @@ func runPS(ctx context.Context, args []string, out io.Writer, now func() time.Ti
 	}
 
 	filter.runLabel = strings.Join(strings.Fields(filter.runLabel), " ")
-	rows, runs, running, hidden, err := workerRows(ctx, scope, *filter, now())
+	report, err := readPSReport(ctx, scope, *filter, now())
 	if err != nil {
 		return err
 	}
+	report.print(out, scope, *filter)
+	return nil
+}
+
+func (r psReport) print(out io.Writer, scope *local.RepositoryScope, filter psFilter) {
 	switch {
-	case !running:
+	case !r.running:
 		fmt.Fprintln(out, "No Better Orchestrator service is running.")
-		return nil
-	case len(rows) == 0 && (filter.mine || filter.runLabel != ""):
+		return
+	case len(r.rows) > 0:
+		renderWorkerTable(out, r.rows, isTerminal(out))
+	case r.closed > 0:
+		// The footer describes a run with no open workers.
+	case filter.mine || filter.runLabel != "":
 		fmt.Fprintln(out, "No workers match the filter.")
-	case len(rows) == 0 && scope != nil:
+	case scope != nil:
 		fmt.Fprintln(out, "No workers in this repository.")
-	case len(rows) == 0:
-		fmt.Fprintln(out, "No workers are running.")
 	default:
-		renderWorkerTable(out, rows, isTerminal(out))
-		for _, run := range runs {
-			fmt.Fprintf(out, "run %s: %s\n", run.label, run.cost)
-		}
+		fmt.Fprintln(out, "No workers are running.")
 	}
-	if hidden > 0 {
+	for _, run := range r.runs {
+		fmt.Fprintf(out, "run %s: %s\n", run.label, run.cost)
+	}
+	if r.closed > 0 {
 		noun := "workers"
-		if hidden == 1 {
+		if r.closed == 1 {
 			noun = "worker"
 		}
-		fmt.Fprintf(out, "%d idle %s of earlier runs hidden; ps without --repo lists them\n", hidden, noun)
+		label := strings.ReplaceAll(tui.OneLine(filter.runLabel), "'", "'\\''")
+		fmt.Fprintf(out, "%d closed %s with this label; list --closed --run '%s'\n", r.closed, noun, label)
 	}
-
-	return nil
+	if r.hidden > 0 {
+		noun := "workers"
+		if r.hidden == 1 {
+			noun = "worker"
+		}
+		fmt.Fprintf(out, "%d idle %s of earlier runs hidden; ps without --repo lists them\n", r.hidden, noun)
+	}
 }
 
 // psFilter narrows the workers ps lists to a conversation and a run.
@@ -121,51 +134,72 @@ func psFlags() (*flag.FlagSet, *string, *psFilter) {
 // run's requests.
 type runCost struct{ label, cost string }
 
-// workerRows reads every running session's snapshot and returns one row per
-// worker the view shows, the sum of each run label among them, whether a
-// service answered at all, and how many idle workers of earlier runs the scope
-// left out.
-func workerRows(ctx context.Context, scope *local.RepositoryScope, filter psFilter, now time.Time) ([]workerRow, []runCost, bool, int, error) {
+type psReport struct {
+	rows    []workerRow
+	runs    []runCost
+	running bool
+	hidden  int
+	closed  int
+}
+
+// readPSReport reads every running session's snapshot and builds the worker
+// table and run summaries.
+func readPSReport(ctx context.Context, scope *local.RepositoryScope, filter psFilter, now time.Time) (psReport, error) {
 	sessions, err := local.Sessions()
 	if err != nil {
-		return nil, nil, false, 0, err
+		return psReport{}, err
 	}
 
-	var rows []workerRow
-	var runs []runCost
-	running, hidden := false, 0
+	var report psReport
 	for _, session := range sessions {
-		snapshot, err := sessionSnapshot(ctx, session)
+		snapshot, err := sessionSnapshot(ctx, session, filter.runLabel)
 		if err != nil {
 			// A listed service may have stopped without removing its socket.
 			continue
 		}
-		running = true
-
-		// Only the workers the filter keeps count as hidden.
-		filtered := snapshot
-		filtered.Workers = slices.DeleteFunc(slices.Clone(snapshot.Workers), func(worker core.Worker) bool { return !filter.keeps(worker) })
-		workers, leftOut := tui.ScopedWorkers(filtered, scope, now)
-		hidden += leftOut
-		seen := map[string]bool{}
-		for _, worker := range workers {
-			rows = append(rows, workerRowFor(snapshot, worker, now))
-			if label := worker.RunLabel; label != "" && !seen[label] {
-				seen[label] = true
-				runs = append(runs, runCost{label: tui.OneLine(label), cost: snapshot.RunCostLine(label)})
-			}
-		}
+		report.addSnapshot(snapshot, scope, filter, now)
 	}
 
-	return rows, runs, running, hidden, nil
+	return report, nil
+}
+
+func (r *psReport) addSnapshot(snapshot core.Snapshot, scope *local.RepositoryScope, filter psFilter, now time.Time) {
+	r.running = true
+
+	// Only the workers the filter keeps count as hidden.
+	filtered := snapshot
+	filtered.Workers = slices.DeleteFunc(slices.Clone(snapshot.Workers), func(worker core.Worker) bool { return !filter.keeps(worker) })
+	workers, leftOut := tui.ScopedWorkers(filtered, scope, now)
+	r.hidden += leftOut
+	seen := map[string]bool{}
+	for _, worker := range workers {
+		r.rows = append(r.rows, workerRowFor(snapshot, worker, now))
+		if label := worker.RunLabel; label != "" && !seen[label] {
+			seen[label] = true
+			r.runs = append(r.runs, runCost{label: tui.OneLine(label), cost: snapshot.RunCostLine(label)})
+		}
+	}
+	if filter.runLabel == "" {
+		return
+	}
+	closed := 0
+	for _, worker := range snapshot.ClosedWorkers {
+		if filter.keeps(worker) && (scope == nil || scope.Contains(worker)) {
+			closed++
+		}
+	}
+	r.closed += closed
+	if label := filter.runLabel; closed > 0 && !seen[label] {
+		r.runs = append(r.runs, runCost{label: tui.OneLine(label), cost: snapshot.RunCostLine(label)})
+	}
 }
 
 // sessionSnapshot reads one session's snapshot through its TUI socket.
-func sessionSnapshot(ctx context.Context, session local.SessionInfo) (core.Snapshot, error) {
+func sessionSnapshot(ctx context.Context, session local.SessionInfo, runLabel string) (core.Snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, snapshotTimeout)
 	defer cancel()
 
-	return local.UserClientFor(session).Snapshot(ctx)
+	return local.UserClientFor(session).SnapshotForRun(ctx, runLabel)
 }
 
 // workerRowFor is the row of one worker of a session's snapshot.

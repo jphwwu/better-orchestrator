@@ -495,11 +495,15 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		all := r.URL.Query().Get("all") == "true"
 		writeJSON(w, http.StatusOK, service.ListWorkers(requestWorkerOwner(r).OwnerID, all))
 	})
+	mux.HandleFunc("GET /workers/closed", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		writeJSON(w, http.StatusOK, service.ListClosedWorkers(requestWorkerOwner(r).OwnerID, query.Get("all") == "true", query.Get("run")))
+	})
 	// The TUI snapshot carries provider thinking and worker owner IDs.
 	// A coordinator with another conversation's owner ID could receive its deliveries.
 	if actor == user {
-		mux.HandleFunc("GET /snapshot", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, service.Snapshot())
+		mux.HandleFunc("GET /snapshot", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, service.SnapshotForRun(r.URL.Query().Get("run")))
 		})
 	}
 	status := service.Status

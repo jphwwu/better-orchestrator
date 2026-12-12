@@ -522,3 +522,56 @@ func TestPSSaysWhenTheFilterMatchesNothing(t *testing.T) {
 		t.Errorf("ps --run Other = %q, %v", output.String(), err)
 	}
 }
+
+func TestPSRunShowsClosedWorkersAndCostWithOrWithoutOpenWorkers(t *testing.T) {
+	snapshot := core.Snapshot{
+		ClosedWorkers: []core.Worker{
+			{WorkerIdentity: core.WorkerIdentity{RunLabel: "Release audit"}},
+			{WorkerIdentity: core.WorkerIdentity{RunLabel: "Release audit"}},
+			{WorkerIdentity: core.WorkerIdentity{RunLabel: "Other"}},
+			{WorkerIdentity: core.WorkerIdentity{RunLabel: "Mixed"}},
+		},
+		Workers: []core.Worker{
+			{WorkerIdentity: core.WorkerIdentity{Name: "elsewhere", RunLabel: "Other"}},
+			{WorkerIdentity: core.WorkerIdentity{Name: "writer", RunLabel: "Mixed"}},
+		},
+		RunCosts: map[string]core.CostSum{
+			"Release audit": {Summary: "codex 3,000 in, 300 out tokens"},
+			"Mixed":         {Summary: "codex 600 in, 60 out tokens"},
+		},
+	}
+	render := func(filter psFilter) *bytes.Buffer {
+		var report psReport
+		report.addSnapshot(snapshot, nil, filter, psNow)
+		var output bytes.Buffer
+		report.print(&output, nil, filter)
+		return &output
+	}
+
+	for _, tc := range []struct {
+		run  string
+		rows []string
+		want []string
+	}{
+		{"Release audit", nil, []string{"run Release audit: codex 3,000 in, 300 out tokens", "2 closed workers with this label"}},
+		{"Mixed", []string{"writer"}, []string{"run Mixed: codex 600 in, 60 out tokens", "1 closed worker with this label"}},
+	} {
+		output := render(psFilter{runLabel: tc.run})
+		if names := workerNames(output); !slices.Equal(names, tc.rows) {
+			t.Errorf("ps --run %s lists %v, want %v", tc.run, names, tc.rows)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(output.String(), want) {
+				t.Errorf("ps --run %s lacks %q:\n%s", tc.run, want, output.String())
+			}
+		}
+		if strings.Contains(output.String(), "No workers match") {
+			t.Errorf("ps --run %s reported no match:\n%s", tc.run, output.String())
+		}
+	}
+
+	output := render(psFilter{})
+	if strings.Contains(output.String(), "closed worker") || strings.Contains(output.String(), "Release audit") {
+		t.Errorf("ordinary ps showed a closed run:\n%s", output.String())
+	}
+}

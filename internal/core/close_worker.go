@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 )
 
 // ErrWorkerCloseRefused marks a close that a coordinating agent may not make.
@@ -195,6 +196,7 @@ func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{},
 	// Persist the transition before stopping work so recovery honors the close.
 	worker := run.worker
 	worker.Closed = true
+	worker.ClosedAt = time.Now()
 	worker.ClosedBy = by.actor
 	worker.CloseReason = by.reason
 	if err := s.persist(worker, s.requests[worker.LatestRequestID].request); err != nil {
