@@ -2,6 +2,8 @@ package core
 
 import (
 	"cmp"
+	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -10,7 +12,7 @@ import (
 
 const bundleStepFailureLimit = 3
 
-// StepFailure shows what failed and one diagnostic line from the tool result.
+// StepFailure shows what failed and the best available reason.
 type StepFailure struct {
 	Command       string `json:"command"`
 	ExitCode      *int   `json:"exit_code,omitempty"`
@@ -26,8 +28,14 @@ func newStepFailure(group ToolGroup, reason string, likelySandbox bool) StepFail
 		Reason:        failureLine(reason),
 		LikelySandbox: likelySandbox,
 	}
+	if failure.Reason == "" {
+		failure.Reason = "no error message recognized"
+		if failure.ExitCode != nil {
+			failure.Reason += fmt.Sprintf(" (exit code %d)", *failure.ExitCode)
+		}
+	}
 	if failure.ExitCode == nil {
-		failure.Error = cmp.Or(failure.Reason, "step failed")
+		failure.Error = failure.Reason
 	}
 	return failure
 }
@@ -69,10 +77,10 @@ func (r Request) stepFailureReason(group ToolGroup) (reason string, likelySandbo
 	return "", false, false
 }
 
-// Look past progress output for sandbox evidence and prefer stderr when the
-// host runner tells us which lines came from there.
+// Look past progress output for sandbox evidence, then prefer recognizable
+// errors from stderr, recognizable errors from combined output, and plain stderr.
 func failureOutput(output string) (reason string, likelySandbox bool) {
-	var diagnostic, stderr string
+	var diagnostic, stderrDiagnostic, lastStderr string
 	inStderr := false
 	for line := range strings.SplitSeq(output, "\n") {
 		line = strings.TrimSpace(line)
@@ -92,19 +100,31 @@ func failureOutput(output string) (reason string, likelySandbox bool) {
 			if strings.Contains(line, "It ended the command at the host sandbox's timeout.") {
 				return "It ended the command at the host sandbox's timeout.", false
 			}
-			diagnostic = cmp.Or(diagnostic, line)
 		default:
 			if looksLikeSandboxFailure(line) {
 				return line, true
 			}
-			diagnostic = cmp.Or(diagnostic, line)
 			if inStderr {
-				stderr = cmp.Or(stderr, line)
+				lastStderr = line
+				if stderrDiagnostic == "" && errorLine.MatchString(line) {
+					stderrDiagnostic = line
+				}
+			} else if diagnostic == "" && errorLine.MatchString(line) {
+				diagnostic = line
 			}
 		}
 	}
-	return cmp.Or(stderr, diagnostic), false
+	return cmp.Or(stderrDiagnostic, diagnostic, lastStderr), false
 }
+
+// Match the positions and separators that tools use for diagnostics.
+var errorLine = regexp.MustCompile(
+	`(?i)(?:^|:[ \t]+)(?:fatal(?: error)?|error|panic)(?:\[[^\]]+\])?:` +
+		`|(?i)^(?:fatal|error|panic)(?:[ \t]|$)` +
+		`|^(?:---[ \t]+)?FAIL(?:[: \t]|$)` +
+		`|(?i)(?:^|:[ \t]+)(?:no such file or directory|command not found|assertion failed)(?:[: .]|$)` +
+		`|^(?:[[:word:]]+\.)*(?:[A-Z][[:word:]]*(?:Error|Exception)|Error|Exception|KeyboardInterrupt|SystemExit)(?::|$)` +
+		`|^.+\.go:[0-9]+:[0-9]+:[ \t]+(?:undefined:|cannot |syntax error:)`)
 
 func looksLikeSandboxFailure(line string) bool {
 	lower := strings.ToLower(line)
