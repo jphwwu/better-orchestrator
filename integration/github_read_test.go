@@ -21,6 +21,40 @@ const githubFixtureSecret = "fixture-only-token-290000"
 
 type githubPacket = map[string]any
 
+func TestInstalledCodexGitHubReadDeniesConfigAndReadsSibling(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	config := filepath.Join(home, "gh-config")
+	t.Setenv("GH_CONFIG_DIR", config)
+	if err := os.Mkdir(config, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const private = "dummy-private-config-content"
+	const public = "readable-sibling-content"
+	protected := filepath.Join(config, "config.yml")
+	sibling := filepath.Join(home, "public.txt")
+	writeTestFile(t, protected, private)
+	writeTestFile(t, sibling, public)
+	model := &commandModel{commands: []scriptedCommand{
+		{command: "/bin/cat " + shellPath(protected)},
+		{command: "/bin/cat " + shellPath(sibling)},
+	}, outputs: make(map[int]string)}
+	h := newHarness(t, model)
+	receipt := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--runtime", "codex", "--role", "read-only", "--github-read", "org/repo", "--task", "Check fixture file permissions.")
+	result := cliJSON[testRequest](h, "wait", receipt.RequestID)
+	if result.Status != "completed" {
+		t.Fatalf("worker ended with %+v", result)
+	}
+	denial := strings.ToLower(model.output(0))
+	if strings.Contains(denial, private) || !(strings.Contains(denial, "operation not permitted") || strings.Contains(denial, "permission denied")) {
+		t.Fatalf("cat of gh config returned %q", denial)
+	}
+	if output := model.output(1); !strings.Contains(output, public) {
+		t.Fatalf("cat of sibling returned %q", output)
+	}
+}
+
 func TestGitHubReadWorkers(t *testing.T) {
 	for _, runtime := range []string{"codex", "opencode", "claude-code"} {
 		t.Run(runtime, func(t *testing.T) {
