@@ -815,7 +815,7 @@ func submitFlags(input *core.SubmitInput) *flag.FlagSet {
 	flags.BoolVar(&input.NoReview, "no-review", false, "send without the profile's review")
 	flags.StringVar(&input.WorkerID, "worker", "", "worker ID")
 	flags.StringVar(&input.Task, "task", "", "task or follow-up for the worker")
-	flags.Func("model", "Codex model to apply when this request starts; other runtimes accept only the worker's own model", func(value string) error {
+	flags.Func("model", "Codex family (preferred) or exact model ID for this request; other runtimes accept only the worker's own model", func(value string) error {
 		input.Model = &value
 		return nil
 	})
@@ -868,7 +868,7 @@ func cancelFlags(options *core.CancelOptions) *flag.FlagSet {
 
 func restartFlags(input *core.RestartInput) *flag.FlagSet {
 	flags := flag.NewFlagSet("restart", flag.ContinueOnError)
-	flags.StringVar(&input.Model, "model", "", "model of the new worker")
+	flags.StringVar(&input.Model, "model", "", "Codex family (preferred) or exact model ID for the new worker")
 	flags.Func("effort", "reasoning effort of the new worker; without --model the model stays", func(value string) error {
 		input.Effort = &value
 		return nil

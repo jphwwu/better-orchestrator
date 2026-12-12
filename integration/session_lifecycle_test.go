@@ -186,6 +186,17 @@ func serveSessionFixture() error {
 			if !request.Params.IncludeHidden || os.Getenv("BETTER_ORCHESTRATOR_TEST_MISSING_MODEL") != "1" {
 				options = append(options, option(otherFixtureModel))
 			}
+			if path := os.Getenv("BETTER_ORCHESTRATOR_TEST_MODEL_CATALOG"); path != "" {
+				var models []packet
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				if err := json.Unmarshal(data, &models); err != nil {
+					return err
+				}
+				options = append(options, models...)
+			}
 			if err := respond(packet{"data": options}); err != nil {
 				return err
 			}

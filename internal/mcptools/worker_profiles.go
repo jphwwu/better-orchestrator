@@ -17,9 +17,9 @@ type workerProfiles interface {
 }
 
 func addWorkerProfileTools(server *mcp.Server, profiles workerProfiles) {
-	addProfileTool(server, "preview_worker_start", "Resolve launch settings, permissions and independent review without starting a worker. It opens no runtime: OpenCode models and efforts are reported as model_check \"at start\" and checked when the worker or review starts.", profiles.PreviewWorkerStart)
-	addProfileTool(server, "save_worker_profile", "Save a new user-local worker profile with optional independent review settings. Use edit_worker_profile for an existing profile.", profiles.SaveWorkerProfile)
-	addProfileTool(server, "edit_worker_profile", "Change supplied profile settings. An empty string clears a saved worker setting. Set no_review to remove the review block.", profiles.EditWorkerProfile)
+	addProfileTool(server, "preview_worker_start", "Resolve launch settings, permissions and independent review without starting a worker. Prefer a Codex model family such as astra to resolve its latest version from the catalog. OpenCode models and efforts are reported as model_check \"at start\" and checked when the worker or review starts.", profiles.PreviewWorkerStart)
+	addProfileTool(server, "save_worker_profile", "Save a new user-local worker profile with optional independent review settings. Prefer a Codex family such as astra to select the newest version at each start. Use edit_worker_profile for an existing profile.", profiles.SaveWorkerProfile)
+	addProfileTool(server, "edit_worker_profile", "Change supplied profile settings. Prefer a Codex model family such as astra for its newest version at each start. An empty string clears a saved worker setting. Set no_review to remove the review block.", profiles.EditWorkerProfile)
 	addProfileTool(server, "list_worker_profiles", "List user-local worker profiles.", func(ctx context.Context, _ struct{}) (core.WorkerProfileList, error) {
 		return profiles.ListWorkerProfiles(ctx)
 	})

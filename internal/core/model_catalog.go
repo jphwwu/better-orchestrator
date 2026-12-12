@@ -136,7 +136,7 @@ func (s *Service) modelSourceOf(runtime Runtime) (modelSource, bool) {
 		return modelSource{
 			Name:  "codex app-server, method model/list",
 			Fetch: s.fetchCodexModels,
-			Note:  "start a worker with --model NAME and --effort LEVEL; the efforts are those the model supports",
+			Note:  "prefer --model FAMILY (such as astra) for the latest version, or pass the exact ID to pin it; --effort LEVEL must be supported by that model",
 		}, true
 	case RuntimeOpenCode:
 		return modelSource{
@@ -186,6 +186,10 @@ func (s *Service) fetchCodexModels(ctx context.Context) ([]CatalogModel, error) 
 		return nil, err
 	}
 
+	return codexCatalogModels(options), nil
+}
+
+func codexCatalogModels(options []codex.ModelOption) []CatalogModel {
 	models := make([]CatalogModel, 0, len(options))
 	for _, option := range options {
 		model := CatalogModel{Model: option.Model, Default: option.IsDefault, DefaultEffort: option.DefaultEffort}
@@ -194,7 +198,7 @@ func (s *Service) fetchCodexModels(ctx context.Context) ([]CatalogModel, error) 
 		}
 		models = append(models, model)
 	}
-	return models, nil
+	return models
 }
 
 func (s *Service) fetchOpenCodeModels(ctx context.Context) ([]CatalogModel, error) {

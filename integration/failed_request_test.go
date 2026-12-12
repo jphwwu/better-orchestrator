@@ -78,7 +78,7 @@ func TestFailedCodexRequestRestartsWithAnotherModelInTheSameWorker(t *testing.T)
 	expectWorkerTurnSettings(h, worker, "fixture-model/low")
 
 	failed := cliJSON[testReceipt](h, "submit", "--worker", worker.WorkerID, "--task", reportModelTask,
-		"--model", "unsupported-fixture-model")
+		"--model", "gpt-unsupported-fixture-model")
 	if result := cliJSON[testRequest](h, "wait", failed.RequestID); result.Status != "failed" || !strings.Contains(result.Error, "unsupported Codex model") {
 		t.Fatalf("failed request = %+v", result)
 	}

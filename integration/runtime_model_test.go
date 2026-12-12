@@ -151,7 +151,7 @@ func TestUnsupportedFollowUpModelLeavesWorkerSettingsIntact(t *testing.T) {
 	expectWorkerTurnSettings(h, worker, "gpt-6.2-sol/low")
 
 	unsupported := cliJSON[testReceipt](h, "submit", "--worker", worker.WorkerID, "--task", "Change the model.",
-		"--model", "unsupported-test-model")
+		"--model", "gpt-99.0-test-model")
 	result := cliJSON[testRequest](h, "wait", unsupported.RequestID)
 	if result.Status != "failed" || !strings.Contains(result.Error, "unsupported Codex model") {
 		t.Fatalf("unsupported model result = %+v", result)

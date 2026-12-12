@@ -186,7 +186,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 		input.Runtime = core.Runtime(value)
 		return nil
 	})
-	flags.StringVar(&input.Model, "model", "", "exact model name where supported")
+	flags.StringVar(&input.Model, "model", "", "Codex family (preferred) or exact model ID where supported")
 	flags.Func("effort", "reasoning effort where supported", func(value string) error {
 		input.Effort = &value
 		return nil
@@ -238,7 +238,7 @@ func reviewerFlags(flags *flag.FlagSet, reviewer *core.ReviewerOptions) {
 		reviewer.CorrectionRounds = core.RoundLimit(limit)
 		return nil
 	})
-	flags.StringVar(&reviewer.Model, "reviewer-model", "", "model for the independent reviewer")
+	flags.StringVar(&reviewer.Model, "reviewer-model", "", "Codex family (preferred) or exact model ID for the reviewer")
 	flags.StringVar(&reviewer.Effort, "reviewer-effort", "", "reasoning effort for the independent reviewer")
 }
 
@@ -327,7 +327,7 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 		input.Kind = &value
 		return nil
 	})
-	flags.Func("model", "exact model name where supported", func(value string) error {
+	flags.Func("model", "Codex family (preferred) or exact model ID where supported", func(value string) error {
 		input.Model = &value
 		return nil
 	})

@@ -214,7 +214,7 @@ request IDs for follow-ups and results.`,
                      the profile's; --simulator-tests=false starts without it.
   --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
                      runtime or codex.
-  --model NAME       Exact model name. Use provider/model for OpenCode.
+  --model NAME       Codex family (preferred) or exact ID. Use provider/model for OpenCode.
                      Claude Code uses its configured model. Omit to use the
                      profile or runtime default.
   --effort LEVEL     Codex accepts low, medium, high, xhigh, max, or ultra,
@@ -376,7 +376,7 @@ requests. Use show or start --preview to see the review block.`,
   --runtime RUNTIME  codex, opencode, or claude-code. The start default is codex.
   --role ROLE        read-only or writing. The start default is read-only.
   --kind KIND        Descriptive label. Defaults to no label.
-  --model NAME       Exact model name without whitespace. OpenCode requires
+  --model NAME       Codex family such as astra (preferred) or exact ID. OpenCode requires
                      provider/model. Omit to use the runtime's configured model.
   --effort LEVEL     Codex accepts low, medium, high, xhigh, max, or ultra,
                      subject to model support. OpenCode uses model-supported
@@ -487,7 +487,7 @@ unknown, nothing is recorded, and status shows whether the turn took it.`,
                      ID to get the original receipt.
 
 Model settings
-  --model NAME       Optional exact Codex model to apply when this request
+  --model NAME       Optional Codex family (preferred) or exact ID to apply when this request
                      starts. By default, keep the worker's model.
   --effort LEVEL     Optional reasoning effort supported by the selected Codex
                      model. If omitted, keep the current effort when the model
@@ -969,7 +969,7 @@ const reviewOptions = `Independent review options
                      Choose one read-only reviewer. The runtime must be codex,
                      opencode, or claude-code for either reviewer form.
   --reviewer-model NAME
-                     Exact model for a single reviewer. Use provider/model
+                     Codex family (preferred) or exact ID for a reviewer. Use provider/model
                      for OpenCode. Defaults to the reviewer's configured model.
   --reviewer-effort LEVEL
                      Reasoning effort for a single reviewer. Codex accepts low,

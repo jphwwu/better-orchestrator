@@ -131,7 +131,7 @@ func TestRetryableWorkerModelChoiceIsRetained(t *testing.T) {
 	}{
 		{name: "App Server disconnect", task: disconnectedModelTask, wantError: "disconnected"},
 		{name: "invalid explicit choice", task: reportModelTask, wantError: "unsupported Codex model",
-			flags: []string{"--model", "unsupported-fixture-model"}},
+			flags: []string{"--model", "gpt-unsupported-fixture-model"}},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {

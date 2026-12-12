@@ -116,7 +116,8 @@ func (s *Service) RestartWithModel(ctx context.Context, workerID string, setting
 }
 
 func (s *Service) restartCodexWithModel(ctx context.Context, workerID string, settings codex.ModelSettings) (Receipt, error) {
-	if err := s.QueueWorkerModel(ctx, workerID, settings); err != nil {
+	pending, err := s.queueWorkerModel(ctx, workerID, settings)
+	if err != nil {
 		return Receipt{}, err
 	}
 
@@ -125,8 +126,7 @@ func (s *Service) restartCodexWithModel(ctx context.Context, workerID string, se
 		// A refused restart leaves no queued model choice behind.
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if run, found := s.workerLocked(workerID); found == nil && run.worker.PendingModelSettings != nil &&
-			*run.worker.PendingModelSettings == settings {
+		if run, found := s.workerLocked(workerID); found == nil && run.worker.PendingModelSettings == pending {
 			cleared := run.worker
 			cleared.PendingModelSettings = nil
 			err = errors.Join(err, s.saveWorkerModelLocked(run, cleared))

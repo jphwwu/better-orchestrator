@@ -114,6 +114,25 @@ func TestEnterInThePickerOfAWorkingWorkerStillQueuesTheModel(t *testing.T) {
 	}
 }
 
+func TestCodexRestartPickerOffersFamilyAlongsidePinnedModels(t *testing.T) {
+	m := workingWorkerModel(core.RuntimeCodex, false)
+	next, _ := m.trigger("model-picker")
+	m = next.(model)
+	catalog := codexCatalog()
+	catalog.Families = []codex.ModelOption{{
+		Model: "astra", SupportedEfforts: []codex.ModelEffort{{Effort: "high"}}, DefaultEffort: "high",
+	}}
+	m.modelPicker.load(catalog, nil)
+	find(t, m, "Next gpt-old · medium")
+	m, _ = pressKey(m, tea.KeyMsg{Type: tea.KeyDown})
+	find(t, m, "Next gpt-new · high")
+	m, _ = pressKey(m, tea.KeyMsg{Type: tea.KeyDown})
+	find(t, m, "Next astra · high")
+	m, _ = pressKey(m, tea.KeyMsg{Type: tea.KeyCtrlR})
+	find(t, m, "astra · high")
+	find(t, m, "Cancels request r7")
+}
+
 func TestWorkingOpenCodeWorkerTypesTheModelThenConfirmsTheCancel(t *testing.T) {
 	m := workingWorkerModel(core.RuntimeOpenCode, false)
 	next, _ := m.trigger("model-picker")

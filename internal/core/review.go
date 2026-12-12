@@ -26,7 +26,7 @@ const (
 
 type ReviewerSpec struct {
 	Runtime Runtime `json:"runtime" jsonschema:"Review runtime"`
-	Model   string  `json:"model,omitempty"`
+	Model   string  `json:"model,omitempty" jsonschema:"Prefer a Codex family such as astra for its newest catalog version, or give a full ID to pin a version"`
 	Effort  string  `json:"effort,omitempty"`
 	Focus   string  `json:"focus,omitempty" jsonschema:"general (default), correctness, tests or security"`
 }
@@ -37,7 +37,7 @@ type ReviewerOptions struct {
 	Reviewers        []ReviewerSpec `json:"reviewers,omitempty" jsonschema:"Supply one to three independent reviewers in panel order to review the same snapshot in parallel, with optional model, effort and focus per reviewer. Use this list or the single-reviewer runtime, model and effort fields."`
 	CorrectionRounds RoundLimit     `json:"correction_rounds,omitempty" jsonschema:"After the initial review (round zero), each correction round spends tokens on a writer follow-up and a fresh review. Omit for manual follow-up or set a positive maximum with no application cap (100 allows up to 100 corrections), which can end early on a clean review, no confirmed findings, cancellation, stale or incomplete evidence, unchanged code, failure, writer unavailability, ownership change, an intervening request or a restart."`
 	Runtime          Runtime        `json:"runtime,omitempty" jsonschema:"Review runtime: codex, opencode or claude-code"`
-	Model            string         `json:"model,omitempty" jsonschema:"Exact reviewer model where supported"`
+	Model            string         `json:"model,omitempty" jsonschema:"Prefer a Codex family such as astra for its newest catalog version, or give a full ID to pin a version"`
 	Effort           string         `json:"effort,omitempty" jsonschema:"Reviewer reasoning effort where supported"`
 }
 
@@ -160,7 +160,35 @@ func (options ReviewerSpec) validate(role string) error {
 }
 
 func (options ReviewerOptions) needsModelLookup() bool {
-	return slices.ContainsFunc(options.panel(), ReviewerSpec.needsModelLookup) || options.Verifier != nil && options.Verifier.reviewerSpec().needsModelLookup()
+	needsLookup := func(spec ReviewerSpec) bool {
+		return spec.needsModelLookup() || needsCodexFamily(spec.Runtime, spec.Model)
+	}
+	return slices.ContainsFunc(options.panel(), needsLookup) || options.Verifier != nil && needsLookup(options.Verifier.reviewerSpec())
+}
+
+func (options ReviewerOptions) resolveModelFamilies(resolve modelResolver) (ReviewerOptions, error) {
+	options.Reviewers = slices.Clone(options.Reviewers)
+	for index, reviewer := range options.panel() {
+		settings, err := resolve(reviewer.Runtime, worker.ModelSettings{Model: reviewer.Model, Effort: reviewer.Effort})
+		if err != nil {
+			return options, fmt.Errorf("reviewer %d model settings: %w", index+1, err)
+		}
+		if options.Reviewers == nil {
+			options.Model = settings.Model
+		} else {
+			options.Reviewers[index].Model = settings.Model
+		}
+	}
+	if options.Verifier != nil {
+		verifier := *options.Verifier
+		settings, err := resolve(verifier.Runtime, worker.ModelSettings{Model: verifier.Model, Effort: verifier.Effort})
+		if err != nil {
+			return options, fmt.Errorf("verifier model settings: %w", err)
+		}
+		verifier.Model = settings.Model
+		options.Verifier = &verifier
+	}
+	return options, nil
 }
 
 func (options ReviewerSpec) needsModelLookup() bool {

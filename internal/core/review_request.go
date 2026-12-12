@@ -44,6 +44,10 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 	prior := parent.request.Review
 	s.mu.Unlock()
 
+	input.Reviewer, err = input.Reviewer.resolveModelFamilies(s.codexModelResolver(ctx))
+	if err != nil {
+		return Receipt{}, err
+	}
 	if err := s.validateReviewModel(ctx, input.Reviewer); err != nil {
 		return Receipt{}, err
 	}
