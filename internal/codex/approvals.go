@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/githubread"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 )
 
@@ -92,8 +93,13 @@ func (s *Session) handleRequest(event message) error {
 		return s.handleQuestion(event, respond)
 	case "item/tool/call":
 		var call struct{ Tool string }
-		if json.Unmarshal(event.Params, &call) == nil && call.Tool == simulatorTestToolName {
-			return s.handleSimulatorTest(event.Params, respond)
+		if json.Unmarshal(event.Params, &call) == nil {
+			switch call.Tool {
+			case simulatorTestToolName:
+				return s.handleSimulatorTest(event.Params, respond)
+			case githubread.ToolName:
+				return s.handleGitHubRead(event.Params, respond)
+			}
 		}
 		return s.handleWorktreeGit(event.Params, respond)
 	case "item/permissions/requestApproval":

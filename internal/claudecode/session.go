@@ -339,9 +339,14 @@ func (s *Session) command(ctx context.Context) *exec.Cmd {
 		flag = "--resume"
 	}
 
-	arguments := []string{"--print", "--restricted", "--safe-mode", "--strict-mcp-config", "--disallowedTools", "mcp__*"}
+	arguments := []string{"--print", "--restricted", "--safe-mode", "--strict-mcp-config"}
+	if len(s.launch.githubRead) == 0 {
+		arguments = append(arguments, "--disallowedTools", "mcp__*")
+	} else {
+		arguments = append(arguments, "--allowedTools", githubTool)
+	}
 	if s.controlled() {
-		arguments = append(arguments, "--tools", strings.Join(s.expectedTools(), ","),
+		arguments = append(arguments, "--tools", strings.Join(s.builtinTools(), ","),
 			"--permission-mode", s.expectedPermissionMode(), "--permission-prompt-tool", "stdio",
 			"--input-format", "stream-json", "--replay-user-messages", "--disable-slash-commands")
 	} else {
@@ -398,12 +403,23 @@ var readOnlyShellTools = []string{"Bash", "Glob", "Grep", "Read"}
 
 // controlled reports whether the session answers Claude Code's permission
 // requests over the control stream: a writer, or a read-only worker with the
-// Bash tool for the dependency caches.
+// Bash tool for the dependency caches or the SDK-hosted GitHub read tool.
 func (s *Session) controlled() bool {
-	return s.role == worker.Writing || s.launch.readOnlyScope != nil
+	return s.role == worker.Writing || s.launch.readOnlyScope != nil || len(s.launch.githubRead) > 0
 }
 
 func (s *Session) expectedTools() []string {
+	tools := s.builtinTools()
+	if len(s.launch.githubRead) > 0 {
+		tools = append(slices.Clone(tools), githubTool)
+	}
+	return tools
+}
+
+func (s *Session) builtinTools() []string {
+	if s.role == worker.ReadOnly && s.launch.readOnlyScope == nil {
+		return readOnlyTools
+	}
 	if s.launch.readOnlyScope == nil {
 		return writingTools
 	}
@@ -417,7 +433,7 @@ func (s *Session) expectedTools() []string {
 // useAutoModeDuringPlan is off in its settings, so the auto mode classifier
 // does not decide in place of the prompt.
 func (s *Session) expectedPermissionMode() string {
-	if s.launch.readOnlyScope == nil {
+	if s.role != worker.ReadOnly && s.launch.readOnlyScope == nil {
 		return writingPermissionMode
 	}
 	return "plan"

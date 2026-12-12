@@ -24,7 +24,7 @@ func (b Backend) Describe(version string, role worker.Role, _ worker.Host) worke
 		TestDatabase:       worker.TestDatabase(role),
 		Network:            networkCapability(role),
 		MCPServers: worker.NoStartOptionFor("MCP servers",
-			"the worker configuration denies them, apart from Better Orchestrator's own shell tool with OpenCode 2.5"),
+			"the worker configuration denies them, apart from the service's GitHub read tool and its OpenCode 2.5 shell tool"),
 		Skills: worker.NoStartOptionFor("skills", "the worker configuration denies skill use and external skills"),
 	}
 }

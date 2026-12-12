@@ -51,7 +51,7 @@ func (b Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkou
 func workerPolicy(d worker.Descriptor, checkout string) WorkerPolicy {
 	policy := WorkerPolicy{
 		Checkout: checkout, ReadDirectories: d.ReadDirectories, StateDirectories: d.StateDirectories,
-		EnvFile: d.EnvFile, LocalhostPorts: d.LocalhostPorts,
+		GitHubRead: d.GitHubRead, EnvFile: d.EnvFile, LocalhostPorts: d.LocalhostPorts,
 		DependencyCaches: sandbox.DependencyCaches(d.StateDirectories),
 	}
 	if d.Role == worker.Writing {

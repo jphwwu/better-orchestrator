@@ -163,6 +163,7 @@ type AccessSession interface {
 
 // Descriptor describes the admitted worker a backend opens a session for.
 type Descriptor struct {
+	GitHubRead   []string
 	Runtime      Runtime
 	Role         Role
 	AskApprovals bool

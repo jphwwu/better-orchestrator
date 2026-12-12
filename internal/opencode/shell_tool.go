@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/githubread"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
@@ -53,6 +54,8 @@ const shellToolRequestLimit = 1 << 20
 // session's event loop (Session.runShellTool), which applies the same
 // routing as OpenCode's own shell permission requests.
 type shellTool struct {
+	githubRead []string
+	noShell    bool
 	url, token string
 	calls      chan shellToolCall
 	server     *http.Server
@@ -72,10 +75,11 @@ type shellTool struct {
 // OpenCode exited. turn is the request it arrived in (shellTool.turn).
 // answer delivers the result exactly once.
 type shellToolCall struct {
-	ctx    context.Context
-	input  shellInput
-	turn   uint64
-	answer func(shellToolResult)
+	ctx        context.Context
+	githubArgs json.RawMessage
+	input      shellInput
+	turn       uint64
+	answer     func(shellToolResult)
 }
 
 // shellToolResult is the tool's result. isError marks a call that did not
@@ -86,7 +90,7 @@ type shellToolResult struct {
 	isError bool
 }
 
-func startShellTool() (*shellTool, error) {
+func startWorkerTool(shell bool, repositories []string) (*shellTool, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -97,7 +101,7 @@ func startShellTool() (*shellTool, error) {
 		return nil, err
 	}
 
-	tool := &shellTool{
+	tool := &shellTool{githubRead: repositories, noShell: !shell,
 		url:    "http://" + listener.Addr().String() + "/mcp",
 		token:  base64.RawURLEncoding.EncodeToString(secret),
 		calls:  make(chan shellToolCall),
@@ -160,6 +164,13 @@ func (t *shellTool) mcpServer() object {
 	}
 }
 
+func (t *shellTool) instructions() string {
+	if t.noShell {
+		return "Read the named GitHub repositories with github_read."
+	}
+	return shellToolInstructions
+}
+
 func (t *shellTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A browser page could reach a loopback port; it cannot set the token,
 	// and a request that names an origin is refused before the token is
@@ -208,22 +219,29 @@ func (t *shellTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		response.Result = marshal(object{
 			"protocolVersion": version, "capabilities": object{"tools": object{}},
 			"serverInfo":   object{"name": "better-orchestrator", "version": "1"},
-			"instructions": shellToolInstructions,
+			"instructions": t.instructions(),
 		})
 	case "ping":
 		response.Result = marshal(object{})
 	case "tools/list":
-		response.Result = marshal(object{"tools": []object{{
-			"name": "shell", "description": shellToolDescription,
-			"inputSchema": object{
-				"type": "object", "required": []string{"command"}, "additionalProperties": false,
-				"properties": object{
-					"command":     object{"type": "string", "description": "The command, run by /bin/sh"},
-					"workdir":     object{"type": "string", "description": "Absolute directory inside the worktree; the worktree by default"},
-					"description": object{"type": "string", "description": "What the command is for, in a few words"},
+		tools := []any{}
+		if !t.noShell {
+			tools = append(tools, object{
+				"name": "shell", "description": shellToolDescription,
+				"inputSchema": object{
+					"type": "object", "required": []string{"command"}, "additionalProperties": false,
+					"properties": object{
+						"command":     object{"type": "string", "description": "The command, run by /bin/sh"},
+						"workdir":     object{"type": "string", "description": "Absolute directory inside the worktree; the worktree by default"},
+						"description": object{"type": "string", "description": "What the command is for, in a few words"},
+					},
 				},
-			},
-		}}})
+			})
+		}
+		if len(t.githubRead) > 0 {
+			tools = append(tools, githubread.Tool(t.githubRead))
+		}
+		response.Result = marshal(object{"tools": tools})
 	case "tools/call":
 		result, failure := t.call(r.Context(), request.Params)
 		if failure != nil {
@@ -248,7 +266,7 @@ func (t *shellTool) call(ctx context.Context, raw json.RawMessage) (shellToolRes
 			SessionID string `json:"ai.opencode/sessionID"`
 		} `json:"_meta"`
 	}
-	if json.Unmarshal(raw, &params) != nil || params.Name != "shell" {
+	if json.Unmarshal(raw, &params) != nil || !(params.Name == "shell" && !t.noShell || params.Name == githubread.ToolName && len(t.githubRead) > 0) {
 		return shellToolResult{}, &rpcError{Code: -32602, Message: "unknown tool"}
 	}
 	if session := t.session(); session == "" || params.Meta.SessionID != session {
@@ -259,7 +277,7 @@ func (t *shellTool) call(ctx context.Context, raw json.RawMessage) (shellToolRes
 		Workdir     string `json:"workdir"`
 		Description string `json:"description"`
 	}
-	if json.Unmarshal(params.Arguments, &arguments) != nil || arguments.Command == "" {
+	if params.Name == "shell" && (json.Unmarshal(params.Arguments, &arguments) != nil || arguments.Command == "") {
 		return shellToolResult{text: "Better Orchestrator needs a command.", isError: true}, nil
 	}
 
@@ -272,6 +290,12 @@ func (t *shellTool) call(ctx context.Context, raw json.RawMessage) (shellToolRes
 		answer: func(result shellToolResult) {
 			once.Do(func() { answers <- result })
 		},
+	}
+	if params.Name == githubread.ToolName {
+		call.githubArgs = params.Arguments
+		if call.githubArgs == nil {
+			call.githubArgs = json.RawMessage("null")
+		}
 	}
 	select {
 	case t.calls <- call:
@@ -335,6 +359,24 @@ func (s *Session) runShellTool(ctx context.Context, turn *turnUpdates, call shel
 		// The call arrived before this request started: it belongs to an
 		// earlier one, a canceled one among them, and nothing of it runs.
 		call.answer(shellToolResult{text: "Better Orchestrator did not run the command: it belongs to an earlier request of this worker, which has ended.", isError: true})
+		return
+	}
+	if call.githubArgs != nil {
+		turn.hostRuns.Go(ctx, turn.nextShellToolRun(), func(ctx context.Context, finish func() bool) {
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			defer context.AfterFunc(call.ctx, cancel)()
+			text, err := githubread.Read(ctx, s.shellTool.githubRead, call.githubArgs, s.checkout, s.temporaryDirectory, s.hostDirs.Root)
+			if err != nil {
+				text = err.Error()
+			}
+			stopped := ctx.Err() != nil
+			if !finish() || stopped {
+				call.answer(shellToolResult{text: "GitHub read canceled.", isError: true})
+				return
+			}
+			call.answer(shellToolResult{text: text, isError: err != nil})
+		})
 		return
 	}
 	// refuse answers a call whose command did not run; reason, if any, is

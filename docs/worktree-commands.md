@@ -13,6 +13,21 @@ Two kinds of commands run without asking, and for OpenCode and Claude Code writi
 - **Reads inside the worktree.** A small set of programs that cannot write, start other programs or open connections: `ls`, `cat`, `head`, `tail`, `wc`, `sed -n` with line-range scripts only, `grep`, `rg`, `find`, `sort`, `uniq`, `diff`, `cmp` and a few more, the shell builtins `cd`, `pwd`, `echo`, `printf`, `test`, `command -v`, and the git subcommands `status`, `diff`, `log`, `show`, `branch` (listing only), `rev-parse`, `ls-files`, `ls-tree`, `blame`, `cat-file`, `merge-base`, `rev-list`, `describe`, `shortlog`, `grep`. Every path argument must stay inside the worktree after resolving symbolic links, also through `cd`. Options that write, run programs or follow links out of the worktree ask: `sed -i` and `sed` scripts other than line printing, `find -exec/-delete/-L`, `rg --pre/-z/-L/--hostname-bin`, `grep -R`, `sort -o`, `tail -f`, `git grep -O`, and for git every prefix of `--no-index`, `--output`, `--ext-diff`, `--open-files-in-pager`, `--ignore-submodules`, `--submodule`, `--recurse-submodules` and `--show-signature` (git accepts unambiguous prefixes, so `git grep --open=CMD` would run a command). git runs only at the worktree root and without global options (`-C`, `-c`, `--git-dir`, `--work-tree`).
 - **Commits on the worker's own branch.** Better Orchestrator handles foreground staging and commits at the assigned worktree root. The worker receives the exit code and Git output without a user approval. The common Git directory and the worktree's `.git` pointer are read-only to the worker.
 
+## GitHub reads
+
+The coordinator grants repositories with `--github-read OWNER/REPO` or the profile's `github_read` list. Codex offers `github_read`, Claude Code offers `mcp__better_orchestrator__github_read`, and OpenCode offers `better_orchestrator_github_read`. Each call takes a repository named at start and one of these operations.
+
+| Operation | Result |
+| --- | --- |
+| `issue_list`, `pr_list` | One page of issues or pull requests in the repository |
+| `issue_view`, `pr_view` | The numbered issue or pull request, including its body and a page of comments |
+| `sub_issues`, `blocked_by`, `blocking` | One page of the numbered issue's sub-issues, prerequisites or dependent issues in granted repositories |
+| `project_items` | Project item IDs, project names, URLs and status for the numbered issue or pull request |
+
+For example, `{"operation":"issue_view","repository":"acme/tickets","number":29}` reads issue 29. Follow a connection's `pageInfo.endCursor` with `after` while `hasNextPage` is true. Each query requests up to 50 entries, has a 30-second timeout and accepts up to 4 MiB of output.
+
+Only the service starts gh, using an executable outside the worker's checkout and runtime directories. GitHub's GraphQL transport posts a service-defined read query and separate variables. Workers cannot supply commands, API paths, HTTP methods or GraphQL documents. This refuses writes, including issue creation, arbitrary POSTs and mutations. A host gh failure returns a short error and discards its diagnostic output. [Sandbox decision](adr/0014-worker-github-reads.md)
+
 ## Nested repositories
 
 A nested repository carries configuration the worker wrote: filters, an external diff, an fsmonitor. `git add` would stage it as a gitlink, and every later `git status` or `git diff` that descends into it, the orchestrator's and the user's included, runs that configuration outside any sandbox (a worker-written `.gitmodules` with `ignore = none` makes plain `git status` descend). Therefore the OpenCode and Claude Code profiles deny creating a `.git` file or directory anywhere below the worktree, in any letter case (`sandbox.WorkerGitRules`); Git reads require approval and the Git broker refuses writes while one exists (`sandbox.NestedRepository`), and `RunGit` discards its locked index and stops if staging changes a gitlink; and the cleanup preview runs `git status --ignore-submodules=dirty` and inspects dirty submodules with their filters disabled, as the worktree review already did.

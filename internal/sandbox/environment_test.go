@@ -34,13 +34,13 @@ func TestWorkerEnvironmentsLeaveOutTheSSHAgent(t *testing.T) {
 
 	assertNoSSHAgent(t, "RuntimeEnvironment", RuntimeEnvironment("CODEX_HOME"))
 	assertNoSSHAgent(t, "hostEnvironment", hostEnvironment(hostPaths{home: "/h", temp: "/t", cache: "/c"}))
-	assertNoSSHAgent(t, "WithoutSSHAgent", WithoutSSHAgent(os.Environ()))
+	assertNoSSHAgent(t, "WithoutWorkerCredentials", WithoutWorkerCredentials(os.Environ()))
 
-	kept := WithoutSSHAgent([]string{"PATH=/bin", "SSH_AUTH_SOCK=/x", "SSH_AUTH_SOCKET_NOTE=kept"})
+	kept := WithoutWorkerCredentials([]string{"PATH=/bin", "SSH_AUTH_SOCK=/x", "SSH_AUTH_SOCKET_NOTE=kept"})
 	if len(kept) != 2 || kept[0] != "PATH=/bin" || kept[1] != "SSH_AUTH_SOCKET_NOTE=kept" {
-		t.Errorf("WithoutSSHAgent = %q", kept)
+		t.Errorf("WithoutWorkerCredentials = %q", kept)
 	}
 	if os.Getenv("SSH_AUTH_SOCK") == "" {
-		t.Error("WithoutSSHAgent changed the service's own environment")
+		t.Error("WithoutWorkerCredentials changed the service's own environment")
 	}
 }

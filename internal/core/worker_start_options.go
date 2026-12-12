@@ -9,6 +9,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/copilot"
+	"github.com/jphwwu/better-orchestrator/internal/githubread"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -27,6 +28,7 @@ type WorkerStartOptions struct {
 	Base         string            `json:"base,omitempty" jsonschema:"Git ref a writing worker's worktree starts from; the preview shows its commit"`
 	DiffBase     string            `json:"diff_base,omitempty" jsonschema:"Git ref a read-only worker reviews the checkout against; needs repository, and the preview shows the commits it resolves to"`
 	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) or never; the preview shows the resolved value"`
+	GitHubRead   []string          `json:"github_read,omitzero" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write; overrides a profile's read paths, an empty list starts without them. The preview shows them resolved, or names the path and the rule that refuses it. Codex workers gain nothing: their sandbox already reads every file"`
 
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
@@ -64,7 +66,8 @@ type WorkerStartPreview struct {
 	// ref when it names a bare commit.
 	base worktreeBase
 	// DiffBase shows the commits a read-only worker's diff snapshot compares.
-	DiffBase *DiffBase `json:"diff_base,omitempty"`
+	DiffBase   *DiffBase `json:"diff_base,omitempty"`
+	GitHubRead []string  `json:"github_read,omitempty"`
 	// ReadPaths are the resolved directories outside the repository the
 	// worker may read.
 	ReadPaths []string `json:"read_paths,omitempty"`
@@ -125,7 +128,7 @@ func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
 		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
-		ReadPaths: input.ReadPaths, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
+		ReadPaths: input.ReadPaths, GitHubRead: input.GitHubRead, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
 		EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests,
 	}
 }
@@ -210,6 +213,9 @@ func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStart
 		if options.AllowLocalhost == nil {
 			options.AllowLocalhost = profile.AllowLocalhost
 		}
+	}
+	if options.GitHubRead == nil {
+		options.GitHubRead = profile.GitHubRead
 	}
 	if options.ReadPaths == nil {
 		options.ReadPaths = profile.ReadPaths
@@ -307,6 +313,12 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 		}
 	}
 
+	if err := githubread.Validate(options.GitHubRead); err != nil {
+		return WorkerStartPreview{}, err
+	}
+	if len(options.GitHubRead) > 0 && options.Runtime == RuntimeCopilot {
+		return WorkerStartPreview{}, errors.New("github_read requires Codex, Claude Code or OpenCode")
+	}
 	runtime := options.Runtime.orDefault()
 	settings, err := startModelSettings(runtime, options.Model, options.Effort)
 	if err != nil {
@@ -320,6 +332,7 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 
 		StallAfterSeconds: options.StallAfterSeconds,
 		CheckCommands:     checks,
+		GitHubRead:        options.GitHubRead,
 		AllowLocalhost:    ports,
 		SimulatorTests:    options.SimulatorTests != nil && *options.SimulatorTests,
 	}

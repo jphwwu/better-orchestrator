@@ -23,13 +23,14 @@ import (
 const sandboxExecutable = "/usr/bin/sandbox-exec"
 
 type launcher struct {
-	binary    string
-	checkout  string
-	directory string
-	profile   string
-	settings  string
-	env       []string
-	role      worker.Role
+	githubRead []string
+	binary     string
+	checkout   string
+	directory  string
+	profile    string
+	settings   string
+	env        []string
+	role       worker.Role
 	// projects is Claude Code's session storage, where its transcripts are.
 	projects string
 	// scope decides which Bash commands of a writing worker run without an
@@ -116,7 +117,7 @@ func newLauncher(binary, checkout string, descriptor worker.Descriptor) (launche
 		return launcher{}, err
 	}
 
-	launch := launcher{
+	launch := launcher{githubRead: descriptor.GitHubRead,
 		binary: binary, checkout: checkout, directory: directory, profile: readOnlySandbox(checkout, directory, config, projects) + secrets,
 		settings: settings, env: env, role: descriptor.Role, dependencyCaches: caches, projects: projects,
 	}
@@ -400,7 +401,7 @@ func (l launcher) process(ctx context.Context, path string, arguments ...string)
 
 	env := sandbox.RuntimeEnvironment("CLAUDE_CONFIG_DIR")
 	// The env block of the user's settings could name the SSH agent too.
-	env = append(env, sandbox.WithoutSSHAgent(l.env)...)
+	env = append(env, sandbox.WithoutWorkerCredentials(l.env)...)
 	// Claude Code keeps its own temporary files under CLAUDE_CODE_TMPDIR, by
 	// default /tmp/claude-<uid>, which the sandbox does not allow.
 	cmd.Env = append(env, "TMPDIR="+l.directory, "CLAUDE_CODE_TMPDIR="+l.directory, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",

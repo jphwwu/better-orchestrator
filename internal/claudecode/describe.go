@@ -23,7 +23,7 @@ func (b Backend) Describe(_ string, role worker.Role, host worker.Host) worker.C
 		SimulatorTests:     worker.SimulatorTestsOfCodexWriters(false, role),
 		TestDatabase:       worker.TestDatabase(role),
 		Network:            networkCapability(role),
-		MCPServers:         worker.NoStartOptionFor("MCP servers", "a Claude Code worker starts with --strict-mcp-config and every mcp__ tool disallowed"),
+		MCPServers:         worker.NoStartOptionFor("MCP servers", "a Claude Code worker starts with --strict-mcp-config and can use only the service's requested GitHub read tool"),
 		Skills:             worker.NoStartOptionFor("skills", "a Claude Code worker starts restricted, with a fixed tool list and slash commands disabled"),
 	}
 }

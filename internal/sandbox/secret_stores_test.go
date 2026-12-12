@@ -22,6 +22,8 @@ func resolved(t *testing.T, path string) string {
 }
 
 func TestSecretStoresListTheStoresTheirLinkTargetsAndTheStateCanonically(t *testing.T) {
+	t.Setenv("GH_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
 	fixture := sandboxtest.NewSecretStoreFixture(t)
 	stores, err := SecretStores([]string{fixture.State, ""}, DenyKeychains)
 	if err != nil {
@@ -30,7 +32,7 @@ func TestSecretStoresListTheStoresTheirLinkTargetsAndTheStateCanonically(t *test
 
 	home, dotfiles := resolved(t, fixture.Home), resolved(t, fixture.Dotfiles)
 	want := map[string]SecretStore{}
-	for _, name := range []string{".ssh", ".aws", ".gnupg", ".config/gh", ".docker", ".kube", "Library/Keychains"} {
+	for _, name := range []string{".ssh", ".aws", ".gnupg", ".config/gh", "Library/Application Support/gh", ".docker", ".kube", "Library/Keychains"} {
 		want[filepath.Join(home, name)] = SecretStore{}
 	}
 	want[filepath.Join(home, ".netrc")] = SecretStore{File: true}

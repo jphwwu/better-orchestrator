@@ -226,7 +226,7 @@ func (s *Service) restartStart(input RestartInput, by restarter) (StartInput, er
 	start := StartInput{
 		Name: w.Name, Kind: w.Kind, RunLabel: w.RunLabel, Repository: w.Repository, Task: task,
 		Runtime: w.Runtime.orDefault(), Model: w.Model, Role: w.Role, AskApprovals: w.AskApprovals,
-		Commit: w.Commit, ReadPaths: slices.Clone(w.ReadPaths), CheckCommands: slices.Clone(w.CheckCommands), Reviewer: request.request.Reviewer,
+		Commit: w.Commit, ReadPaths: slices.Clone(w.ReadPaths), GitHubRead: slices.Clone(w.GitHubRead), CheckCommands: slices.Clone(w.CheckCommands), Reviewer: request.request.Reviewer,
 		EnvFile: &envFile, AllowLocalhost: slices.Clone(w.AllowLocalhost),
 		NoReview: !request.request.Reviewer.requested(), StallAfterSeconds: w.StallAfterSeconds,
 		WorkerOwner: w.WorkerOwner, restartOf: request.request.RequestID,

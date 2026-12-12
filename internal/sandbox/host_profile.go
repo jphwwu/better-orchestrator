@@ -441,6 +441,13 @@ func hostProfile(paths hostPaths, tag string) (string, error) {
 ` + EscapeRules() + jvmAttachRules(paths.temp)
 	// After every rule that allows reading, also a read path that holds it.
 	profile += envFileDenial(paths)
+	ghStores, err := GitHubConfigStores(paths.home)
+	if err != nil {
+		return "", err
+	}
+	for _, store := range ghStores {
+		profile += denyRead(store)
+	}
 
 	// The quiet rules come last, so they decide. xcrun falls back to
 	// /private/tmp for its lookup cache (xcrun_db, xcrun_db-<suffix> in older
