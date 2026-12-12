@@ -47,6 +47,9 @@ type submission struct {
 }
 
 type historyRecord struct {
+	// WorkerRevision orders saves of the worker across all its request files.
+	WorkerRevision uint64 `json:"worker_revision,omitempty"`
+
 	FinishedSince time.Time   `json:"finished_since,omitzero"`
 	Worker        Worker      `json:"worker"`
 	Request       Request     `json:"request"`

@@ -567,6 +567,7 @@ type Service struct {
 	pendingApprovals map[string]pendingApproval
 	pendingQuestions map[string]pendingQuestion
 	approvalSequence uint64
+	workerRevision   uint64
 	deliveryChanged  chan struct{}
 	// bundles are the issued, unconfirmed ack IDs by ID; confirmedAcks the
 	// confirmed ones of the last seven days (delivery_bundle.go).
@@ -1928,8 +1929,12 @@ func (s *Service) persist(worker Worker, request Request) error {
 	// Keep ownership in the history record's existing fields.
 	owner := worker.WorkerOwner
 	worker.WorkerOwner = WorkerOwner{}
+	// The service lock serializes saves. Even a late delivery of an old
+	// request writes the current worker, independently of request sequence.
+	s.workerRevision++
 	record := historyRecord{
-		Worker: worker, Request: request, Submission: request.submission, Delivered: &request.delivered,
+		WorkerRevision: s.workerRevision,
+		Worker:         worker, Request: request, Submission: request.submission, Delivered: &request.delivered,
 		FinishedSince: request.finishedSince, Thinking: request.thinking, recordedWorkerOwner: recordedWorkerOwner(owner),
 	}
 	return s.writeState(request.RequestID+".json", record)
