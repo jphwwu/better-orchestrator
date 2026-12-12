@@ -252,6 +252,28 @@ func storedOwner(service *Service) string {
 	return service.workers[0].worker.OwnerID
 }
 
+func TestRecoveryKeepsAConversationNameStoredWithTheQueuedRequest(t *testing.T) {
+	dir := t.TempDir()
+	for i, r := range []struct {
+		id, status, label string
+		labelRevision     int64
+	}{{"request_a", canceled, "Old name", 1}, {"request_b", queued, "New name", 2}, {"request_c", working, "Old name", 1}} {
+		writeArchiveFixture(t, filepath.Join(dir, r.id+".json"), map[string]any{
+			"worker": Worker{ID: "worker", Role: readOnly, LatestRequestID: "request_b"},
+			"request": Request{Receipt: Receipt{WorkerID: "worker", RequestID: r.id}, Sender: Coordinator,
+				Sequence: i + 1, Status: r.status},
+			"worker_owner": "owner", "worker_owner_label": r.label, "worker_owner_label_set": true,
+			"worker_owner_label_rev": r.labelRevision,
+		})
+	}
+	service := restartService(t, dir)
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if owner := service.workers[0].worker.WorkerOwner; owner.OwnerLabel != "New name" {
+		t.Errorf("owner = %+v, want the newer name", owner)
+	}
+}
+
 // The build before worker_revision writes records without it, also next to
 // records that have it after a downgrade.
 func TestRecoveryReadsRecordsOfTheBuildBeforeWorkerRevisions(t *testing.T) {

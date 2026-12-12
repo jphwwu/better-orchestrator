@@ -358,7 +358,7 @@ func (h *workerHistory) restore() {
 		save = highest
 		if last, ok := h.saves[highest.worker.LatestRequestID]; ok {
 			save = last
-			if last.queued && highest.worker.OwnerID != "" {
+			if owner := highest.worker.OwnerID; last.queued && owner != "" && owner != last.worker.OwnerID {
 				save.worker.WorkerOwner = highest.worker.WorkerOwner
 			}
 		}
