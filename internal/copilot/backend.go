@@ -124,65 +124,72 @@ func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout,
 // carries the history excerpts, and the request says so. Run returns the
 // session also after its process ended, so the service can keep its record.
 func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
-	if session == nil || !session.Reusable() {
-		var notes []string
-		if session != nil {
-			session.Close()
-			if ended, ok := session.(*Session); ok {
-				notes = append(notes, fmt.Sprintf("The worker's earlier Copilot CLI process ended (%s); this request runs in a new process.", ended.conn.exitReasonAfterExit()))
-			}
+	if session != nil && session.Reusable() {
+		source, ok := session.(*Session)
+		if !ok {
+			return nil, "", worker.ForeignSessionError("Copilot CLI")
 		}
-		opened, info, err := worker.OpenDuringRequest(b, req)
-		if err != nil {
-			return nil, "", err
+		reply, err := source.run(req)
+		// The process can exit between the reuse check and the write.
+		// Replace it only if the write handed no bytes to Copilot.
+		if !errors.Is(err, errUnsent) || req.Cancel.Err() != nil || req.Service.Err() != nil {
+			return source, reply, worker.MarkInterrupted(req, err)
 		}
-		source := opened.(*Session)
-		if req.RecordSession != nil {
-			// Every session of the worker lives in its home, which goes as a
-			// whole, so only one needs to stay on record: the stored session
-			// a failed load left in place, for a later restart, or this one.
-			current, abandoned := info.SessionID, []string(nil)
-			if kept := source.keptSessionID; kept != "" && kept != current {
-				current, abandoned = kept, []string{info.SessionID}
-			}
-			if err := req.RecordSession(current, abandoned); err != nil {
-				opened.Close()
-				return nil, "", worker.MarkInterrupted(req, err)
-			}
-		}
-		switch {
-		case source.resumed:
-			notes = append(notes, "Restored the worker's Copilot CLI session with session/load.")
-		case source.note != "":
-			notes = append(notes, source.note)
-		case session != nil:
-			notes = append(notes, "Continuing in a new Copilot CLI session with excerpts of the earlier requests.")
-		}
-		if req.ObserveTool != nil {
-			for _, note := range notes {
-				req.ObserveTool(runtime.ToolUpdate{Activity: note})
-			}
-		}
-		if req.ObserveAccess != nil {
-			req.ObserveAccess(info.Provider, info.Model, opened.(*Session).Access())
-		} else if req.ObserveProvider != nil {
-			req.ObserveProvider(info.Provider, info.Model)
-		}
-		session = opened
 	}
 
-	source, ok := session.(*Session)
-	if !ok {
-		return nil, "", worker.ForeignSessionError("Copilot CLI")
+	source, err := b.replaceSession(session, req)
+	if err != nil {
+		return nil, "", err
 	}
-	if req.ObserveUsage != nil && source.model != "" {
-		req.ObserveUsage(worker.UsageUpdate{
-			RequestedModel: req.Descriptor.Model, EffectiveModel: source.model, EffectiveEffort: source.effort, VerifiedModel: source.model,
-		})
-	}
-
 	reply, err := source.run(req)
 	return source, reply, worker.MarkInterrupted(req, err)
+}
+
+func (b Backend) replaceSession(session worker.Session, req worker.Request) (*Session, error) {
+	var notes []string
+	if session != nil {
+		session.Close()
+		if ended, ok := session.(*Session); ok {
+			notes = append(notes, fmt.Sprintf("The worker's earlier Copilot CLI process ended (%s); this request runs in a new process.", ended.conn.exitReasonAfterExit()))
+		}
+	}
+	opened, info, err := worker.OpenDuringRequest(b, req)
+	if err != nil {
+		return nil, err
+	}
+	source := opened.(*Session)
+	if req.RecordSession != nil {
+		// Every session of the worker lives in its home, which goes as a
+		// whole, so only one needs to stay on record: the stored session
+		// a failed load left in place, for a later restart, or this one.
+		current, abandoned := info.SessionID, []string(nil)
+		if kept := source.keptSessionID; kept != "" && kept != current {
+			current, abandoned = kept, []string{info.SessionID}
+		}
+		if err := req.RecordSession(current, abandoned); err != nil {
+			opened.Close()
+			return nil, worker.MarkInterrupted(req, err)
+		}
+	}
+	switch {
+	case source.resumed:
+		notes = append(notes, "Restored the worker's Copilot CLI session with session/load.")
+	case source.note != "":
+		notes = append(notes, source.note)
+	case session != nil:
+		notes = append(notes, "Continuing in a new Copilot CLI session with excerpts of the earlier requests.")
+	}
+	if req.ObserveTool != nil {
+		for _, note := range notes {
+			req.ObserveTool(runtime.ToolUpdate{Activity: note})
+		}
+	}
+	if req.ObserveAccess != nil {
+		req.ObserveAccess(info.Provider, info.Model, source.Access())
+	} else if req.ObserveProvider != nil {
+		req.ObserveProvider(info.Provider, info.Model)
+	}
+	return source, nil
 }
 
 // DeleteStoredSessions removes a worker's home without a live session: it

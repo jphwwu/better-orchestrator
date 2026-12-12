@@ -244,6 +244,10 @@ func TestProcessThatExitsMidRequestFailsItAndTheNextRequestRunsInANewProcess(t *
 		t.Fatalf("the session after the exit = %v, want the spent session for its record", session)
 	}
 
+	if starts, prompts := f.starts(), f.prompts(); len(starts) != 1 || len(prompts) != 1 || !strings.HasSuffix(prompts[0], copilottest.ExitTask) {
+		t.Fatalf("after the failed request: %d processes and prompts %q, want one attempt", len(starts), prompts)
+	}
+
 	request := seen.request(f, d, "Read again.", t.Context())
 	request.History = "Earlier requests: the process ended."
 	next, reply, err := Backend{}.Run(session, request)
