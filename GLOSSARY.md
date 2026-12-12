@@ -214,6 +214,10 @@ An expandable section of a worker’s history containing one tool call, its outp
 
 What became of an exec step, in the request history and the TUI: `ran`, `refused_by_policy` (policy refused the command without asking the user; the outcome reason says why), `denied_by_user` (the user denied its **approval**) or `failed` (it ran and failed, including a sandbox denial while it ran). A step that is still running or was canceled has none. The compact step summary counts `failed_steps` (outcome `failed`) and `denied` (commands that did not run, refused or denied, and denied approvals that belong to no exec step).
 
+**Likely sandbox failure**
+
+A failed command or tool whose output or recorded denials suggest a sandbox restriction. The coordinator's step summary counts these under `sandbox_failures` and marks their details with `likely_sandbox: true`. The heuristic can also match failures with other causes, such as a DNS outage. [Step summary fields](docs/coordinating-agent.md#supervise-and-inspect)
+
 **Thinking block**
 
 An expandable section of a worker's TUI history containing reasoning or a summary supplied by the provider. The request summary counts tool steps only.

@@ -644,6 +644,46 @@ func TestTenLongRepliesStayUnderTheBudgetAndTheRestComesNext(t *testing.T) {
 	}
 }
 
+func TestRunBundleBoundsFailureDetailsAndKeepsCounts(t *testing.T) {
+	f := newRunFixture(t)
+	f.addWorker("worker_1", bundleOwner, runLabel)
+	const requestID = "request_1"
+	f.finishNow("worker_1", requestID)
+	f.mu.Lock()
+	request := &f.requests[requestID].request
+	request.Reply = strings.Repeat("<", 3000)
+	for range 100 {
+		request.ToolGroups = append(request.ToolGroups, ToolGroup{
+			Kind: "exec", Call: "make " + strings.Repeat("<", 300), Status: failed,
+			Output: strings.Repeat("<", 500),
+		})
+	}
+	f.mu.Unlock()
+
+	bundle := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, UntilQuiescent: true}))
+	requireRunBundle(t, bundle, WokeForQuiescent, requestID)
+	data := mustJSON(t, bundle)
+	if len(data) >= RunBundleBudget {
+		t.Fatalf("run bundle has %d bytes", len(data))
+	}
+	var response struct {
+		Entries []struct {
+			StepSummary struct {
+				Failed   int               `json:"failed_steps"`
+				Failures []json.RawMessage `json:"failures"`
+				Omitted  int               `json:"failures_omitted"`
+			} `json:"step_summary"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		t.Fatal(err)
+	}
+	summary := response.Entries[0].StepSummary
+	if summary.Failed != 100 || len(summary.Failures) != 3 || summary.Omitted != 97 {
+		t.Fatalf("run bundle failure counts = %+v", summary)
+	}
+}
+
 func TestALeftoverOfTheBudgetReturnsWithoutTheDebounce(t *testing.T) {
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)

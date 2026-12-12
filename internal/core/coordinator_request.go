@@ -111,11 +111,17 @@ func (r CoordinatorRequest) WithTaskLimit(includeTask bool) CoordinatorRequest {
 type StepSummary struct {
 	Steps      int    `json:"steps"`
 	DurationMS *int64 `json:"duration_ms,omitempty"`
-	Failed     int    `json:"failed_steps"`
+	// Failed is the legacy exec failure count, including sandbox failures.
+	Failed int `json:"failed_steps"`
 	// Denied counts the steps that did not run because policy refused them
 	// or the user denied them.
 	Denied     int         `json:"denied"`
 	LatestTest *TestResult `json:"latest_test,omitempty"`
+
+	OrdinaryFailures int           `json:"ordinary_failed_steps,omitempty"`
+	SandboxFailures  int           `json:"sandbox_failures,omitempty"`
+	Failures         []StepFailure `json:"failures,omitempty"`
+	FailuresOmitted  int           `json:"failures_omitted,omitempty"`
 }
 
 type TestResult struct {
@@ -130,6 +136,15 @@ type reviewRoundSummary struct {
 }
 
 func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequest {
+	return s.coordinatorResult(includeToolGroups, false)
+}
+
+// CoordinatorBundleResult limits failure details per request in a wait bundle.
+func (s RequestStatus) CoordinatorBundleResult(includeToolGroups bool) CoordinatorRequest {
+	return s.coordinatorResult(includeToolGroups, true)
+}
+
+func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) CoordinatorRequest {
 	r := s.Request
 	result := CoordinatorRequest{
 		RequestWorkerStatus:  s.RequestWorkerStatus,
@@ -157,7 +172,7 @@ func (s RequestStatus) CoordinatorResult(includeToolGroups bool) CoordinatorRequ
 		SentNow:              slices.Clone(r.SentNow),
 		Cost:                 r.Cost,
 		CostTotal:            r.CostTotal,
-		StepSummary:          r.stepSummary(),
+		StepSummary:          r.stepSummary(bundled),
 		Approvals:            r.Approvals,
 		Questions:            slices.Clone(r.Questions),
 		AwaitingAnswer:       s.AwaitingAnswer,
@@ -295,9 +310,26 @@ func (r *Review) withoutReviewerFindings() *Review {
 	return &review
 }
 
-func (r Request) stepSummary() StepSummary {
+func (r Request) stepSummary(bundled bool) StepSummary {
 	summary := StepSummary{Steps: len(r.ToolGroups)}
-	summary.Failed, summary.Denied = r.StepCounts()
+	groups, failedSteps, denied := r.outcomes()
+	summary.Failed, summary.Denied = failedSteps, denied
+	for _, group := range groups {
+		reason, likelySandbox, failed := r.stepFailureReason(group)
+		if !failed {
+			continue
+		}
+		if likelySandbox {
+			summary.SandboxFailures++
+		} else {
+			summary.OrdinaryFailures++
+		}
+		if bundled && len(summary.Failures) == bundleStepFailureLimit {
+			summary.FailuresOmitted++
+			continue
+		}
+		summary.Failures = append(summary.Failures, newStepFailure(group, reason, likelySandbox))
+	}
 
 	if !r.StartedAt.IsZero() && !r.FinishedAt.IsZero() && !r.FinishedAt.Before(r.StartedAt) {
 		duration := r.FinishedAt.Sub(r.StartedAt).Milliseconds()
@@ -486,6 +518,8 @@ func diagnosticPrefix(message string, available int) (string, int) {
 
 func (r CoordinatorRequest) metadataSize() int {
 	r.Task, r.Reply = "", ""
+	// Failure details have their own per-line and bundle limits.
+	r.StepSummary.Failures = nil
 	data, _ := json.Marshal(r)
 	return len(data)
 }

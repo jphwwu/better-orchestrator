@@ -594,7 +594,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			statuses, err := wait(r.Context(), r.Header.Get(workerOwnerHeader))
 			results := make([]core.CoordinatorRequest, 0, len(statuses))
 			for _, status := range statuses {
-				results = append(results, status.CoordinatorResult(includeToolGroups(r)))
+				results = append(results, status.CoordinatorBundleResult(includeToolGroups(r)))
 			}
 			writeRequest(w, results, err)
 		})
@@ -631,7 +631,7 @@ type BundleResponse struct {
 func bundleResponse(bundle core.DeliveryBundle, includeToolGroups bool) BundleResponse {
 	response := BundleResponse{BundleID: bundle.ID, Repeat: bundle.Repeat, Results: make([]core.CoordinatorRequest, 0, len(bundle.Statuses))}
 	for _, status := range bundle.Statuses {
-		response.Results = append(response.Results, status.CoordinatorResult(includeToolGroups))
+		response.Results = append(response.Results, status.CoordinatorBundleResult(includeToolGroups))
 	}
 	return response
 }

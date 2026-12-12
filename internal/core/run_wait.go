@@ -109,6 +109,8 @@ type RunEntry struct {
 	// its own record. "not reported" when the runtime reported nothing;
 	// request_status has the record and the sum.
 	Cost string `json:"cost,omitempty"`
+	// StepSummary is present when the request has failure details.
+	StepSummary *StepSummary `json:"step_summary,omitempty"`
 }
 
 // RunReview is the compact verdict of a review or verification.
@@ -568,13 +570,16 @@ func compactEntries(statuses []RequestStatus) []RunEntry {
 }
 
 func compactEntry(status RequestStatus) RunEntry {
-	result := status.CoordinatorResult(false)
+	result := status.CoordinatorBundleResult(false)
 	diagnostic, _, _ := strings.Cut(result.Error, "\n")
 	entry := RunEntry{RequestID: result.RequestID, WorkerID: result.WorkerID, WorkerName: result.Name, RunLabel: result.RunLabel,
 		Status: result.Status, Error: diagnostic, Incomplete: result.Incomplete, ReviewOutcome: result.ReviewOutcome,
 		AwaitingAnswer: result.AwaitingAnswer, Questions: result.Questions, Stalled: result.Stalled}
 	entry.Reply, entry.ReplyTruncated = replyExcerpt(result.Reply, runReplyExcerpt)
 	entry.Cost = costLine(result.Cost, result.CostTotal)
+	if len(result.StepSummary.Failures) > 0 {
+		entry.StepSummary = &result.StepSummary
+	}
 	if result.Check != nil {
 		entry.Check = result.Check.Status
 	}

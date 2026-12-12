@@ -279,6 +279,19 @@ func serveSessionFixture() error {
 			}
 
 			switch task {
+			case stepFailuresTask:
+				for i := range stepFailureCount {
+					command, output, exit := stepFailureFixture(i)
+					if err := emit("item/completed", packet{"item": packet{
+						"id": fmt.Sprintf("failed-%d", i), "type": "commandExecution", "command": command,
+						"status": "failed", "exitCode": exit, "aggregatedOutput": output,
+					}}); err != nil {
+						return err
+					}
+				}
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": "Result ready."}}); err != nil {
+					return err
+				}
 			case readPathReviewWriterTask:
 				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": readPathReviewWriterReply}}); err != nil {
 					return err

@@ -87,6 +87,29 @@ func TestClientProjectsLegacyResponsesWithoutRepeatingDelivery(t *testing.T) {
 	}
 }
 
+func TestWaitAnyBoundsFailuresWhenProjectingAnOlderServiceResponse(t *testing.T) {
+	t.Setenv(autostartEnv, "1")
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.workerOwner.OwnerID = "conversation"
+	client.http.Transport = autostartProbe(func(*http.Request) (*http.Response, error) {
+		response := httptest.NewRecorder()
+		group := core.ToolGroup{Kind: "exec", Call: "make test", Status: "failed", Output: "assertion failed"}
+		writeJSON(response, http.StatusOK, []core.Request{{
+			ToolGroups: []core.ToolGroup{group, group, group, group},
+		}})
+		return response.Result(), nil
+	})
+
+	bundle, err := client.WaitAny(t.Context(), false, "", 0)
+	if err != nil || len(bundle.Results) != 1 {
+		t.Fatalf("older service result = %+v, %v", bundle, err)
+	}
+	summary := bundle.Results[0].StepSummary
+	if summary.Failed != 4 || len(summary.Failures) != 3 || summary.FailuresOmitted != 1 {
+		t.Fatalf("older service failure summary = %+v", summary)
+	}
+}
+
 func TestWaitReplyPreservesTheFirstLineWhenFindingsExhaustTheMetadataBudget(t *testing.T) {
 	const requestID = "request_failed"
 	const diagnostic = "The worker failed to finish."

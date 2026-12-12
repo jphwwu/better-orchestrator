@@ -201,7 +201,7 @@ func (c *Client) requestResult(ctx context.Context, path string, includeToolGrou
 		return core.CoordinatorRequest{}, err
 	}
 
-	return decodeRequestResult(raw, includeToolGroups)
+	return decodeRequestResult(raw, includeToolGroups, false)
 }
 
 type WaitReplyResult struct {
@@ -295,7 +295,7 @@ func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool, ack string
 
 	result := WaitAnyResult{BundleID: bundle.BundleID, Repeat: bundle.Repeat, Results: make([]core.CoordinatorRequest, 0, len(bundle.Results))}
 	for _, response := range bundle.Results {
-		request, err := decodeRequestResult(response, includeToolGroups)
+		request, err := decodeRequestResult(response, includeToolGroups, true)
 		if err != nil {
 			return WaitAnyResult{}, err
 		}
@@ -314,7 +314,7 @@ func confirmQuery(query url.Values, ack string) {
 	}
 }
 
-func decodeRequestResult(raw json.RawMessage, includeToolGroups bool) (core.CoordinatorRequest, error) {
+func decodeRequestResult(raw json.RawMessage, includeToolGroups, bundled bool) (core.CoordinatorRequest, error) {
 	var shape struct {
 		StepSummary *json.RawMessage `json:"step_summary"`
 	}
@@ -334,6 +334,9 @@ func decodeRequestResult(raw json.RawMessage, includeToolGroups bool) (core.Coor
 		return core.CoordinatorRequest{}, err
 	}
 
+	if bundled {
+		return legacy.CoordinatorBundleResult(includeToolGroups), nil
+	}
 	return legacy.CoordinatorResult(includeToolGroups), nil
 }
 

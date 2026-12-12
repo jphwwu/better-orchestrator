@@ -86,7 +86,7 @@ func (c *Client) WaitFirst(ctx context.Context, requestIDs []string, includeTool
 		return core.CoordinatorRequest{}, err
 	}
 
-	return decodeRequestResult(raw, includeToolGroups)
+	return decodeRequestResult(raw, includeToolGroups, false)
 }
 
 // returnedOlderStalls holds, per request, when the silence began whose stall
