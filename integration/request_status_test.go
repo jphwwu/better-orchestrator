@@ -159,7 +159,7 @@ func assertStatusFields(t *testing.T, request core.Request, compact, full map[st
 		"steps": 2, "duration_ms": 3_000, "failed_steps": 1, "denied": 0,
 		"latest_test":           core.TestResult{Result: "passed", Revision: request.FinishedRevision},
 		"ordinary_failed_steps": 1,
-		"failures":              []map[string]string{{"command": "make lint", "error": "log line.", "reason": "log line."}},
+		"failures":              []map[string]string{{"command": "make lint", "error": "no error message recognized", "reason": "no error message recognized"}},
 	})
 	if _, ok := compact["tool_groups"]; ok {
 		t.Fatal("default JSON includes tool groups")

@@ -44,14 +44,23 @@ func TestFailedStepsInCoordinatorStatusAndWaits(t *testing.T) {
 			len(summary.Failures) != limit || summary.Omitted != stepFailureCount-limit {
 			t.Fatalf("failure counts = %+v", summary)
 		}
-		ordinary, sandbox := summary.Failures[0], summary.Failures[1]
+		ordinary, sandbox, merged := summary.Failures[0], summary.Failures[1], summary.Failures[2]
 		if ordinary.Command != "make test" || ordinary.Code == nil || *ordinary.Code != 2 ||
-			ordinary.Reason != "assertion failed" || ordinary.Likely {
+			ordinary.Reason != "error: assertion failed" || ordinary.Likely {
 			t.Errorf("ordinary failure = %+v", ordinary)
 		}
 		if sandbox.Command != "gh issue list" || sandbox.Code == nil || *sandbox.Code != 1 ||
 			sandbox.Reason != "error connecting to api.github.com" || !sandbox.Likely {
 			t.Errorf("likely sandbox failure = %+v", sandbox)
+		}
+		if merged.Command != "go test ./..." || merged.Reason != "FAIL: TestBuild" || merged.Likely {
+			t.Errorf("failure from combined output = %+v", merged)
+		}
+		if limit > 3 {
+			files := summary.Failures[3]
+			if files.Command != "git diff --name-only" || files.Reason != "no error message recognized (exit code 2)" || files.Likely {
+				t.Errorf("failure with file names only = %+v", files)
+			}
 		}
 	}
 	t.Run("run bundle", func(t *testing.T) {
@@ -86,9 +95,13 @@ func TestFailedStepsInCoordinatorStatusAndWaits(t *testing.T) {
 func stepFailureFixture(i int) (command, output string, exit int) {
 	switch i {
 	case 0:
-		return "make\ntest", "\nassertion failed\nextra detail", 2
+		return "make\ntest", "FAIL: stdout test\n[stderr]\nstarting\nerror: assertion failed\ncleanup", 2
 	case 1:
-		return "gh issue list", "error connecting to api.github.com\nCheck your internet connection", 1
+		return "gh issue list", "error: request failed\nerror connecting to api.github.com\nCheck your internet connection", 1
+	case 2:
+		return "go test ./...", "starting tests\nFAIL: TestBuild\nsummary", 1
+	case 3:
+		return "git diff --name-only", "fonts/Geist-Variable.woff2\nsrc/error.go\nfatal_test.go", 2
 	default:
 		return fmt.Sprintf("make test-%d %s", i, strings.Repeat("<", 300)), strings.Repeat("<", 500), 2
 	}

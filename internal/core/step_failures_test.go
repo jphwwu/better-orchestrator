@@ -18,6 +18,65 @@ func TestNetworkFailuresKeepTheirDiagnosticLine(t *testing.T) {
 	}
 }
 
+func TestCoordinatorChoosesFailedStepReason(t *testing.T) {
+	exit := 1
+	for _, tt := range []struct {
+		name, output, reason string
+		exitCode             *int
+		sandbox              bool
+	}{
+		{name: "file names", output: "fonts/Geist-Variable.woff2\nsrc/error.go\nfatal_test.go\nerror.go\nFAIL.txt",
+			exitCode: &exit, reason: "no error message recognized (exit code 1)"},
+		{name: "search hits", output: "src/error.go:42:var fatal = false\nnotes.txt:12:some error, FAIL or panic",
+			exitCode: &exit, reason: "no error message recognized (exit code 1)"},
+		{name: "Go test", output: "ok  example.com/other\n--- FAIL: TestBuild (0.01s)\nFAIL\texample.com/build\t0.01s",
+			exitCode: &exit, reason: "--- FAIL: TestBuild (0.01s)"},
+		{name: "unmarked FAIL", output: "starting tests\nFAIL: TestBuild\nsummary",
+			exitCode: &exit, reason: "FAIL: TestBuild"},
+		{name: "compiler", output: "building\nmain.c:12:5: error: expected expression\n  ^",
+			exitCode: &exit, reason: "main.c:12:5: error: expected expression"},
+		{name: "Go compiler", output: "# example.com/build\n./main.go:8:2: undefined: missing",
+			exitCode: &exit, reason: "./main.go:8:2: undefined: missing"},
+		{name: "Python traceback", output: "Traceback (most recent call last):\n  File \"build.py\", line 7, in <module>\n    int('abc')\nValueError: invalid literal for int() with base 10: 'abc'",
+			exitCode: &exit, reason: "ValueError: invalid literal for int() with base 10: 'abc'"},
+		{name: "panic", output: "started\npanic: broken invariant\ngoroutine 1 [running]:",
+			exitCode: &exit, reason: "panic: broken invariant"},
+		{name: "fatal", output: "Checking repository\nfatal: bad revision 'missing'",
+			exitCode: &exit, reason: "fatal: bad revision 'missing'"},
+		{name: "missing file", output: "starting\ncat: missing: No such file or directory",
+			exitCode: &exit, reason: "cat: missing: No such file or directory"},
+		{name: "missing command", output: "starting\nzsh:1: command not found: missing",
+			exitCode: &exit, reason: "zsh:1: command not found: missing"},
+		{name: "rg without a match", exitCode: &exit, reason: "no error message recognized (exit code 1)"},
+		{name: "unknown exit code", output: "building", reason: "no error message recognized"},
+		{name: "stderr error wins", output: "FAIL: stdout test\n[stderr]\nstarting\nerror: bad config\ncleanup",
+			exitCode: &exit, reason: "error: bad config"},
+		{name: "stdout error wins over plain stderr", output: "starting\nFAIL: TestBuild\n[stderr]\ncleanup",
+			exitCode: &exit, reason: "FAIL: TestBuild"},
+		{name: "last stderr line", output: "stdout\n[stderr]\nstarting\nsee build log\n\n[Better Orchestrator ran this command in its host sandbox: no network; exit code 1.]",
+			exitCode: &exit, reason: "see build log"},
+		{name: "sandbox evidence wins", output: "FAIL: stdout test\n[stderr]\nerror: bad config\n[Better Orchestrator ran this command in its host sandbox: no network; exit code 1. Seatbelt denied: file-read-data /outside.]",
+			exitCode: &exit, reason: "file-read-data /outside.", sandbox: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			status := RequestStatus{Request: Request{ToolGroups: []ToolGroup{{
+				Kind: "exec", Status: failed, ExitCode: tt.exitCode, Output: tt.output,
+			}}}}
+			summary := status.CoordinatorResult(false).StepSummary
+			if len(summary.Failures) != 1 {
+				t.Fatalf("failures = %+v, want one", summary.Failures)
+			}
+			got := summary.Failures[0]
+			if got.Reason != tt.reason || got.LikelySandbox != tt.sandbox {
+				t.Errorf("reason = %q, likely sandbox = %t, want %q, %t", got.Reason, got.LikelySandbox, tt.reason, tt.sandbox)
+			}
+			if tt.sandbox && (summary.SandboxFailures != 1 || summary.OrdinaryFailures != 0) {
+				t.Errorf("sandbox failure counts = %+v", summary)
+			}
+		})
+	}
+}
+
 func TestCoordinatorShowsLikelySandboxFailureEvidence(t *testing.T) {
 	exit := 1
 	status := RequestStatus{Request: Request{
@@ -69,7 +128,7 @@ func TestCoordinatorShowsLikelySandboxFailureEvidence(t *testing.T) {
 	if test.Likely || test.Reason != "assertion failed" {
 		t.Errorf("test failure = %+v", test)
 	}
-	if tool.Command != "docs/search" || tool.Error != "index unavailable" || tool.Reason != "index unavailable" || tool.Likely {
+	if tool.Command != "docs/search" || tool.Error != "no error message recognized" || tool.Reason != "no error message recognized" || tool.Likely {
 		t.Errorf("tool failure = %+v", tool)
 	}
 	if missing.Likely {
