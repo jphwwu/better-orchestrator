@@ -2,6 +2,8 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -72,5 +74,23 @@ func TestCoordinatorShowsLikelySandboxFailureEvidence(t *testing.T) {
 	}
 	if missing.Likely {
 		t.Errorf("missing file classified as a likely sandbox failure: %+v", missing)
+	}
+}
+
+func TestStandaloneStatusWithManyFailuresKeepsTheError(t *testing.T) {
+	exit := 1
+	var groups []ToolGroup
+	for i := range 80 {
+		groups = append(groups, ToolGroup{Kind: "exec", Call: fmt.Sprintf("grep -r pattern-%03d %s", i, strings.Repeat("dir/", 40)),
+			Status: failed, ExitCode: &exit, Output: strings.Repeat("x", 200) + " no match " + strings.Repeat("y", 400)})
+	}
+	status := RequestStatus{Request: Request{Status: "failed", Error: "the runtime stopped: boom", ToolGroups: groups}}
+
+	result := status.CoordinatorResult(false)
+	if result.Error != "the runtime stopped: boom" {
+		t.Fatalf("error = %q, want the whole error", result.Error)
+	}
+	if got := len(result.StepSummary.Failures); got != 80 {
+		t.Fatalf("standalone status lists %d failures, want all 80", got)
 	}
 }

@@ -131,7 +131,9 @@ func bundleContent(t *testing.T, bundle DeliveryBundle) string {
 	return string(data)
 }
 
-func TestWaitAnyBudgetsFailureDetailsAcrossRequests(t *testing.T) {
+// A wait for any reply has no way to say that more is coming, so it never
+// splits a bundle; the failure details stay bounded per request instead.
+func TestWaitAnyKeepsEveryRequestInOneBundleWithCappedFailureDetails(t *testing.T) {
 	var ids []string
 	for i := range 30 {
 		ids = append(ids, fmt.Sprintf("request_%02d", i))
@@ -146,33 +148,18 @@ func TestWaitAnyBudgetsFailureDetailsAcrossRequests(t *testing.T) {
 		}
 	}
 	f.mu.Unlock()
+
+	bundle := f.wait(bundleOwner, "")
 	var delivered []string
-	var ack string
-	for len(delivered) < len(ids) {
-		bundle := f.wait(bundleOwner, ack)
-		var entries []CoordinatorRequest
-		for _, status := range bundle.Statuses {
-			entry := status.CoordinatorBundleResult(false)
-			if len(entry.StepSummary.Failures) != 3 {
-				t.Fatalf("failure details missing for %s", entry.RequestID)
-			}
-			entries = append(entries, entry)
-			delivered = append(delivered, entry.RequestID)
+	for _, status := range bundle.Statuses {
+		entry := status.CoordinatorBundleResult(false)
+		if len(entry.StepSummary.Failures) != bundleStepFailureLimit || entry.StepSummary.FailuresOmitted != 1 {
+			t.Fatalf("%s has %d failure details and %d omitted", entry.RequestID, len(entry.StepSummary.Failures), entry.StepSummary.FailuresOmitted)
 		}
-		if size := jsonSize(entries); size > RunBundleBudget {
-			t.Fatalf("bundle is %d bytes with failure details", size)
-		}
-		ack = bundle.ID
+		delivered = append(delivered, entry.RequestID)
 	}
 	if !slices.Equal(delivered, ids) {
-		t.Fatalf("delivered %v", delivered)
-	}
-}
-
-func TestMetadataSizeIncludesFailureDetails(t *testing.T) {
-	entry := CoordinatorRequest{StepSummary: StepSummary{Failures: []StepFailure{{Command: "example", Reason: "could not resolve"}}}}
-	if size := entry.metadataSize(); size != jsonSize(entry) {
-		t.Errorf("counted %d of %d bytes", size, jsonSize(entry))
+		t.Fatalf("one wait delivered %v", delivered)
 	}
 }
 

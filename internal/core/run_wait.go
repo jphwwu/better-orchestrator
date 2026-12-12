@@ -11,8 +11,9 @@ import (
 	"unicode/utf8"
 )
 
-// RunBundleBudget bounds the JSON of entries grouped by a wait for a run or
-// for any reply. A single oversized unit is delivered on its own.
+// RunBundleBudget bounds the JSON of the entries of one bundle a wait for a
+// run returns, so an MCP client takes the whole answer. Entries beyond it
+// stay for the next bundle.
 const RunBundleBudget = 16000
 
 // runReplyExcerpt is the length in characters of the reply a run bundle's
@@ -321,14 +322,15 @@ func (s *Service) issueDeliveryLocked(wait deliveryWait, units []bundleUnit, wok
 			returned.busy = verdict.Busy
 		}
 		slices.SortStableFunc(units, func(a, b bundleUnit) int { return urgency(a.kind) - urgency(b.kind) })
-	}
-	units, leftover := withinBudget(units, wait.run)
-	returned.more = len(leftover) != 0
-	if returned.more && s.bundleLeftovers == nil {
-		s.bundleLeftovers = make(map[string]bool)
-	}
-	for _, unit := range leftover {
-		s.bundleLeftovers[unit.key] = true
+		var leftover []bundleUnit
+		units, leftover = withinBudget(units)
+		returned.more = len(leftover) != 0
+		if s.bundleLeftovers == nil {
+			s.bundleLeftovers = make(map[string]bool)
+		}
+		for _, unit := range leftover {
+			s.bundleLeftovers[unit.key] = true
+		}
 	}
 
 	var entries ackEntries
@@ -362,19 +364,12 @@ func urgency(kind string) int {
 // withinBudget splits the units into those whose compact entries fit the
 // byte budget and the rest. The first unit always goes, so a bundle never
 // stays empty because of one large entry.
-func withinBudget(units []bundleUnit, run bool) ([]bundleUnit, []bundleUnit) {
-	size := len("[]")
+func withinBudget(units []bundleUnit) ([]bundleUnit, []bundleUnit) {
+	size := 0
 	for i, unit := range units {
-		if run {
-			for _, entry := range compactEntries(unit.statuses, false) {
-				data, _ := json.Marshal(entry)
-				size += len(data) + 1
-			}
-		} else {
-			for _, status := range unit.statuses {
-				data, _ := json.Marshal(status.CoordinatorBundleResult(false))
-				size += len(data) + 1
-			}
+		for _, entry := range compactEntries(unit.statuses, false) {
+			data, _ := json.Marshal(entry)
+			size += len(data)
 		}
 		if i > 0 && size > RunBundleBudget {
 			return units[:i], units[i:]
