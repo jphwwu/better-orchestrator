@@ -74,10 +74,8 @@ type deliveryBundle struct {
 	CreatedAt time.Time `json:"created_at"`
 	ackEntries
 	Content []RequestStatus `json:"content,omitempty"`
-	// More and Quiescent are what a wait for a run said with the bundle:
-	// entries beyond the byte budget were left out, the run was quiescent.
-	More      bool `json:"more,omitempty"`
-	Quiescent bool `json:"quiescent,omitempty"`
+	// More says the wait left out entries beyond the byte budget.
+	More bool `json:"more,omitempty"`
 }
 
 // covers reports whether a wait of scope may re-send the bundle: a wait over
@@ -136,9 +134,9 @@ func (s *Service) inUnconfirmedBundleLocked(owner string, match func(ackEntries)
 
 // issueBundleLocked records a new bundle of the owner before anything is
 // returned under it, with whether entries beyond the byte budget were left
-// out and whether its run was quiescent.
-func (s *Service) issueBundleLocked(owner, scope string, entries ackEntries, content []RequestStatus, more, quiescent bool) (*deliveryBundle, error) {
-	return s.recordAckLocked(&deliveryBundle{Owner: owner, Scope: scope, ackEntries: entries, Content: content, More: more, Quiescent: quiescent})
+// out.
+func (s *Service) issueBundleLocked(owner, scope string, entries ackEntries, content []RequestStatus, more bool) (*deliveryBundle, error) {
+	return s.recordAckLocked(&deliveryBundle{Owner: owner, Scope: scope, ackEntries: entries, Content: content, More: more})
 }
 
 // issueAckLocked records a new ack ID for the owner before anything is

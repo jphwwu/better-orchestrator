@@ -385,20 +385,28 @@ func TestTwoWaitsOfOneOwnerOnARunNeverPutAResultInTwoBundles(t *testing.T) {
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.addWorker("worker_2", bundleOwner, runLabel)
+	f.addWorker("worker_3", bundleOwner, runLabel)
 	f.work("worker_1", "request_1")
 	f.work("worker_2", "request_2")
+	f.work("worker_3", "request_3")
 	first := f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, DebounceSeconds: 20})
 	second := f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, DebounceSeconds: 20})
+	f.requireWaiting(first)
+	f.requireWaiting(second)
 
 	f.end("worker_1", completed)
+	f.end("worker_2", completed)
 	f.advance(20 * time.Second)
 	one, two := f.returned(first), f.returned(second)
-	if one.BundleID != two.BundleID || one.Repeat == two.Repeat {
-		t.Fatalf("two waits got %q and %q, want one bundle sent once and repeated once", one.BundleID, two.BundleID)
+	if one.Repeat {
+		one, two = two, one
 	}
-	f.end("worker_2", completed)
+	requireRunBundle(t, one, WokeForEvent, "request_1", "request_2")
+	requireSameRunBundle(t, one, two)
+	requireRunBusy(t, two, RunBusy{WorkerID: "worker_3", WorkerName: "worker_3", RequestID: "request_3", Reasons: []string{"working"}})
+	f.end("worker_3", completed)
 	next := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, Ack: one.BundleID}))
-	requireRunBundle(t, next, WokeForEvent, "request_2")
+	requireRunBundle(t, next, WokeForEvent, "request_3")
 }
 
 func TestTwoOwnersOfOneRunLabelSeeOnlyTheirOwnWorkers(t *testing.T) {
@@ -620,6 +628,14 @@ func TestTenLongRepliesStayUnderTheBudgetAndTheRestComesNext(t *testing.T) {
 	var ack string
 	for range 10 {
 		bundle := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, UntilQuiescent: true, Ack: ack}))
+		if ack == "" {
+			if !bundle.More {
+				t.Fatal("the first bundle did not leave any of the long replies for the next wait")
+			}
+			again := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, UntilQuiescent: true}))
+			requireSameRunBundle(t, bundle, again)
+			requireRunBusy(t, again)
+		}
 		size := 0
 		for _, entry := range bundle.Entries {
 			size += len(mustJSON(t, entry))

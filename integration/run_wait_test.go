@@ -24,14 +24,20 @@ func waitAnyArgs(h *harness, args ...string) []string {
 	return append(waitArgs, args...)
 }
 
-// waitRun runs one wait --run without debounce and returns its output.
+// waitRun runs one wait --run without debounce and returns stdout. On
+// failure, it also returns the diagnostics for the test to report.
 func waitRun(h *harness, args ...string) (string, error) {
 	h.t.Helper()
 	ctx, cancel := context.WithTimeout(h.context, 15*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, h.binary, append([]string{"wait", "--debounce", "0", "--run"}, args...)...)
 	command.Env = h.env
-	output, err := command.CombinedOutput()
+	var stderr strings.Builder
+	command.Stderr = &stderr
+	output, err := command.Output()
+	if err != nil {
+		return string(output) + stderr.String(), err
+	}
 	return string(output), err
 }
 
