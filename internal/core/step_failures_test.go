@@ -31,6 +31,8 @@ func TestCoordinatorChoosesFailedStepReason(t *testing.T) {
 			exitCode: &exit, reason: "fatal: bad revision"},
 		{name: "indented search hit", output: "src/config.go:42:    error: nil,\nfatal: bad revision",
 			exitCode: &exit, reason: "fatal: bad revision"},
+		{name: "tab-indented search hit", output: "src/config.go:42:\terror: nil,\nfatal: bad revision",
+			exitCode: &exit, reason: "fatal: bad revision"},
 		{name: "compiler with no space after location", output: "main.c:12:5:error: expected expression",
 			exitCode: &exit, reason: "main.c:12:5:error: expected expression"},
 		{name: "pytest", output: "starting tests\nFAILED tests/x.py::t\nsummary",

@@ -122,13 +122,13 @@ func failureOutput(output string) (reason string, likelySandbox bool) {
 
 // Match the positions and separators that tools use for diagnostics.
 var errorLine = regexp.MustCompile(
-	`(?i:(?:^|:[ \t]?)(?:fatal(?: error)?|error|panic)(?:\[[^\]]+\]|[ \t]+TS[0-9]+)?:)` +
+	`(?i:(?:^|: ?)(?:fatal(?: error)?|error|panic)(?:\[[^\]]+\]|[ \t]+TS[0-9]+)?:)` +
 		`|(?i:^(?:fatal|error|panic)(?:[ \t]|$))` +
 		`|^(?:---[ \t]+)?FAIL(?:ED)?(?:[: \t]|$)` +
 		`|^npm ERR!(?:[ \t]|$)` +
-		`|(?i:(?:^|:[ \t]?)(?:no such file or directory|command not found|assertion failed)(?:[: .]|$))` +
+		`|(?i:(?:^|: ?)(?:no such file or directory|command not found|assertion failed)(?:[: .]|$))` +
 		`|^(?:[[:word:]]+\.)*(?:[A-Z][[:word:]]*(?:Error|Exception)|Error|Exception|KeyboardInterrupt|SystemExit)(?::|$)` +
-		`|^.+\.go:[0-9]+:[0-9]+:[ \t]?(?:undefined:|cannot |syntax error:)`)
+		`|^.+\.go:[0-9]+:[0-9]+: ?(?:undefined:|cannot |syntax error:)`)
 
 func looksLikeSandboxFailure(line string) bool {
 	lower := strings.ToLower(line)
