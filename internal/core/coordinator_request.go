@@ -518,8 +518,6 @@ func diagnosticPrefix(message string, available int) (string, int) {
 
 func (r CoordinatorRequest) metadataSize() int {
 	r.Task, r.Reply = "", ""
-	// Failure details have their own per-line and bundle limits.
-	r.StepSummary.Failures = nil
 	data, _ := json.Marshal(r)
 	return len(data)
 }

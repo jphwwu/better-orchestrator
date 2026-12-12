@@ -112,7 +112,8 @@ func looksLikeSandboxFailure(line string) bool {
 		"seatbelt denied", "denied by sandbox", "denied by the sandbox", "sandbox denied", "sandbox(denied)",
 		"operation not permitted", "permission denied", "read-only file system",
 		"could not resolve host", "could not resolve proxy", "temporary failure in name resolution",
-		"network is unreachable", "network access is disabled", "error connecting to api.github.com", "curl: (7)",
+		"enotfound", "getaddrinfo", "name or service not known", "nodename nor servname provided",
+		"failed to establish a new connection", "network is unreachable", "network access is disabled", "error connecting to api.github.com", "curl: (7)",
 	}, func(fragment string) bool {
 		return strings.Contains(lower, fragment)
 	}) || (strings.Contains(lower, "lookup ") && strings.Contains(lower, "no such host"))

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -127,6 +129,51 @@ func bundleContent(t *testing.T, bundle DeliveryBundle) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func TestWaitAnyBudgetsFailureDetailsAcrossRequests(t *testing.T) {
+	var ids []string
+	for i := range 30 {
+		ids = append(ids, fmt.Sprintf("request_%02d", i))
+	}
+	f := newBundleFixture(t, ids...)
+	f.mu.Lock()
+	for _, id := range ids {
+		for range 4 {
+			f.requests[id].request.ToolGroups = append(f.requests[id].request.ToolGroups, ToolGroup{
+				Kind: "exec", Call: strings.Repeat("<", 160), Status: failed, Output: strings.Repeat(">", 160),
+			})
+		}
+	}
+	f.mu.Unlock()
+	var delivered []string
+	var ack string
+	for len(delivered) < len(ids) {
+		bundle := f.wait(bundleOwner, ack)
+		var entries []CoordinatorRequest
+		for _, status := range bundle.Statuses {
+			entry := status.CoordinatorBundleResult(false)
+			if len(entry.StepSummary.Failures) != 3 {
+				t.Fatalf("failure details missing for %s", entry.RequestID)
+			}
+			entries = append(entries, entry)
+			delivered = append(delivered, entry.RequestID)
+		}
+		if size := jsonSize(entries); size > RunBundleBudget {
+			t.Fatalf("bundle is %d bytes with failure details", size)
+		}
+		ack = bundle.ID
+	}
+	if !slices.Equal(delivered, ids) {
+		t.Fatalf("delivered %v", delivered)
+	}
+}
+
+func TestMetadataSizeIncludesFailureDetails(t *testing.T) {
+	entry := CoordinatorRequest{StepSummary: StepSummary{Failures: []StepFailure{{Command: "example", Reason: "could not resolve"}}}}
+	if size := entry.metadataSize(); size != jsonSize(entry) {
+		t.Errorf("counted %d of %d bytes", size, jsonSize(entry))
+	}
 }
 
 func TestFinishedRequestsComeInOneBundleThatOnlyItsAckConfirms(t *testing.T) {

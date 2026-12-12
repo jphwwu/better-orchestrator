@@ -7,6 +7,15 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 )
 
+func TestNetworkFailuresKeepTheirDiagnosticLine(t *testing.T) {
+	for _, line := range []string{"ENOTFOUND host", "getaddrinfo failed", "Name or service not known", "nodename nor servname provided", "Failed to establish a new connection", "Network is unreachable"} {
+		reason, likely := failureOutput("Starting client\n" + line)
+		if !likely || reason != line {
+			t.Errorf("%q: reason %q, likely sandbox %t", line, reason, likely)
+		}
+	}
+}
+
 func TestCoordinatorShowsLikelySandboxFailureEvidence(t *testing.T) {
 	exit := 1
 	status := RequestStatus{Request: Request{
