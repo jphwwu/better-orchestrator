@@ -438,8 +438,10 @@ requests. Use show or start --preview to see the review block.`,
 worker is busy, the request queues. Use the request ID to check progress or
 wait for the reply.
 
-With --run the JSON names each worker's receipt or refusal and the number of
-closed workers. It prints every entry and exits with status 1 on a refusal.
+With --run the JSON lists the open workers' receipts or refusals, any earlier
+receipts for workers that have closed, and the number of closed workers.
+It exits with status 1 on a worker refusal or if the run has no open workers
+and no earlier receipt.
 
 With --interrupt the message does not wait: the running request stops, and the
 message starts at once, ahead of the messages already queued, which stay queued.

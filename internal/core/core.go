@@ -932,26 +932,29 @@ func (s *Service) submit(input SubmitInput, sender Sender, retry *retryOrigin, p
 	return s.submitScoped(s.context, input, sender, retry, prepare, nil)
 }
 
-func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Sender, retry *retryOrigin, prepare func(*workerRun) (undo func(), err error), scope *runScope) (Receipt, error) {
+func validateSubmit(input SubmitInput, sender Sender) (codex.ModelSettings, error) {
 	if strings.TrimSpace(input.Task) == "" {
-		return Receipt{}, errors.New("task is required")
+		return codex.ModelSettings{}, errors.New("task is required")
 	}
 	if input.SubmissionID != "" && sender != Coordinator {
-		return Receipt{}, errors.New("only the coordinating agent can supply a submission ID")
+		return codex.ModelSettings{}, errors.New("only the coordinating agent can supply a submission ID")
 	}
 	if input.Profile != "" && sender != Coordinator {
-		return Receipt{}, errors.New("only the coordinating agent can apply a worker profile to a request")
+		return codex.ModelSettings{}, errors.New("only the coordinating agent can apply a worker profile to a request")
 	}
 	if input.NoReview && (input.Reviewer.requested() || input.Reviewer.VerifyFindings != nil) {
-		return Receipt{}, errNoReviewWithReviewer
+		return codex.ModelSettings{}, errNoReviewWithReviewer
 	}
 	if err := input.Delivery.validate(); err != nil {
-		return Receipt{}, err
+		return codex.ModelSettings{}, err
 	}
+	return requestModelChange(input, sender)
+}
 
-	change, err := requestModelChange(input, sender)
-	if err != nil {
-		return Receipt{}, err
+func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Sender, retry *retryOrigin, prepare func(*workerRun) (undo func(), err error), target *runSubmitTarget) (Receipt, error) {
+	change, validationErr := validateSubmit(input, sender)
+	if validationErr != nil && target == nil {
+		return Receipt{}, validationErr
 	}
 
 	s.mu.Lock()
@@ -961,35 +964,39 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 		ModelSettings: change, Reviewer: input.Reviewer, NoReview: input.NoReview}
 	var profile WorkerProfile
 	var run *workerRun
+	var err, lookupErr error
 	reviewer := input.Reviewer
 	modelChecked := false
 	for {
 		if err := s.waitContextError(ctx); err != nil {
 			return Receipt{}, err
 		}
-		// Ownership can change after the run was selected, including
-		// while this submission waits for startup or checks a profile.
-		if scope != nil {
-			run, err = s.workerLocked(input.WorkerID)
+		// Recheck ownership and closure after selecting the run, including
+		// after waiting for startup or checking a profile.
+		if target != nil {
+			run, err = s.runSubmitWorkerLocked(input.WorkerID, target)
 			if err != nil {
 				return Receipt{}, err
 			}
-			if !scope.includesSubmitWorker(run.worker) {
-				return Receipt{}, errRunScopeChanged
-			}
+		}
+		if validationErr != nil {
+			return Receipt{}, validationErr
 		}
 		if receipt, found, err := s.replayLocked(submission, input.Task, sender); found {
 			return receipt, err
 		}
-		if scope != nil && run.worker.Closed {
-			return Receipt{}, errors.New("worker was closed")
+		if target != nil && target.closed {
+			return Receipt{}, errWorkerClosed
+		}
+		if lookupErr != nil {
+			return Receipt{}, lookupErr
 		}
 		if input.Profile != "" && profile.Name == "" {
 			s.mu.Unlock()
-			profile, err = s.WorkerProfile(input.Profile)
+			profile, lookupErr = s.WorkerProfile(input.Profile)
 			s.mu.Lock()
-			if err != nil {
-				return Receipt{}, err
+			if lookupErr != nil && target == nil {
+				return Receipt{}, lookupErr
 			}
 			if !input.NoReview {
 				reviewer = reviewer.withDefaults(profile.Reviewer)
@@ -997,7 +1004,7 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 			continue
 		}
 
-		if scope == nil {
+		if target == nil {
 			run, err = s.workerLocked(input.WorkerID)
 			if err != nil {
 				return Receipt{}, err
@@ -1028,16 +1035,16 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 		}
 
 		s.mu.Unlock()
-		err = s.validateReviewModel(ctx, reviewer)
+		lookupErr = s.validateReviewModel(ctx, reviewer)
 		s.mu.Lock()
-		if err != nil {
-			return Receipt{}, err
+		if lookupErr != nil && target == nil {
+			return Receipt{}, lookupErr
 		}
 		modelChecked = true
 	}
 
 	if run.worker.Closed {
-		return Receipt{}, errors.New("worker was closed")
+		return Receipt{}, errWorkerClosed
 	}
 	if handed := run.restarting; handed != nil {
 		return Receipt{}, fmt.Errorf("request %s of this worker is being restarted with another model; wait for the restart and send the follow-up to the new worker", handed.request.RequestID)
@@ -1068,7 +1075,7 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 		return Receipt{}, err
 	}
 	if plan.into != nil {
-		return s.sendNowLocked(ctx, run, plan.into, input, sender, scope)
+		return s.sendNowLocked(ctx, run, plan.into, input, sender, target)
 	}
 
 	var undo func()

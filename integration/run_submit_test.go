@@ -57,7 +57,7 @@ func TestCLISubmitRunQueuesForBusyWorkersAndKeepsConversationsSeparate(t *testin
 	cliJSON[core.CancelResult](mine, "cancel", busy.WorkerID)
 }
 
-func TestCLISubmitRunReturnsAResultAndAnErrorForClosedWorkers(t *testing.T) {
+func TestCLISubmitRunCountsClosedWorkersAndSucceedsForAMixedRun(t *testing.T) {
 	h := inClaudeConversation(newSessionFixture(t), deliveryOwnerSession)
 	const label = "Release audit"
 	closed := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--run", label, "--task", independent)
@@ -66,30 +66,43 @@ func TestCLISubmitRunReturnsAResultAndAnErrorForClosedWorkers(t *testing.T) {
 	open := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--run", label, "--task", independent)
 	cliJSON[testRequest](h, "wait", open.RequestID)
 
-	result, _ := refusedCLIRunSubmit(h, label)
-	if len(result.Entries) != 2 || result.ClosedWorkers != 1 || result.Error != "" {
-		t.Fatalf("partially refused run = %+v", result)
+	result := cliJSON[core.RunSubmitResult](h, "submit", "--run", label, "--task", independent)
+	if len(result.Entries) != 1 || result.ClosedWorkers != 1 || result.Error != "" ||
+		result.Entries[0].WorkerID != open.WorkerID || result.Entries[0].Receipt == nil || result.Entries[0].Error != "" {
+		t.Fatalf("mixed run = %+v, want one receipt and one closed worker counted", result)
 	}
-	for _, entry := range result.Entries {
-		switch entry.WorkerID {
-		case closed.WorkerID:
-			if entry.Receipt != nil || !strings.Contains(entry.Error, "worker was closed") {
-				t.Fatalf("closed worker entry = %+v", entry)
-			}
-		case open.WorkerID:
-			if entry.Receipt == nil {
-				t.Fatalf("refusal stopped a later worker: %+v", entry)
-			}
-			cliJSON[testRequest](h, "wait", entry.Receipt.RequestID)
-		default:
-			t.Fatalf("unexpected worker: %+v", entry)
-		}
-	}
+	cliJSON[testRequest](h, "wait", result.Entries[0].Receipt.RequestID)
 	cliJSON[core.CloseResult](h, "close", open.WorkerID)
 	result, diagnostic := refusedCLIRunSubmit(h, label)
-	if len(result.Entries) != 2 || result.ClosedWorkers != 2 || !strings.Contains(result.Error, "2 closed") ||
+	if len(result.Entries) != 0 || result.ClosedWorkers != 2 || !strings.Contains(result.Error, "2 closed") ||
 		!strings.Contains(diagnostic, "2 closed") {
 		t.Fatalf("closed run = %+v, stderr = %q", result, diagnostic)
+	}
+}
+
+func TestCLIAndMCPSubmitRunReplayAReceiptAfterTheWorkerCloses(t *testing.T) {
+	h := inClaudeConversation(newSessionFixture(t), deliveryOwnerSession)
+	const label = "Release audit"
+	const submissionID = "retry-after-close"
+	started := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--run", label, "--task", independent)
+	cliJSON[testRequest](h, "wait", started.RequestID)
+
+	args := []string{"submit", "--run", label, "--task", independent, "--submission-id", submissionID}
+	first := cliJSON[core.RunSubmitResult](h, args...)
+	if len(first.Entries) != 1 || first.Entries[0].Receipt == nil || first.Entries[0].WorkerID != started.WorkerID {
+		t.Fatalf("first run submit = %+v, want one receipt", first)
+	}
+	cliJSON[testRequest](h, "wait", first.Entries[0].Receipt.RequestID)
+	cliJSON[core.CloseResult](h, "close", started.WorkerID)
+
+	retry := cliJSON[core.RunSubmitResult](h, args...)
+	session := connectSession(h, "Shared caller", "--shared")
+	replay := mcpJSON[core.RunSubmitResult](h, session, "submit_request", map[string]any{
+		"run_label": label, "task": independent, "submission_id": submissionID,
+	})
+	if retry.ClosedWorkers != 1 || retry.Error != "" || !reflect.DeepEqual(retry.Entries, first.Entries) ||
+		!reflect.DeepEqual(retry, replay) {
+		t.Fatalf("CLI retry = %+v, MCP retry = %+v, want the earlier receipt %+v", retry, replay, first)
 	}
 }
 

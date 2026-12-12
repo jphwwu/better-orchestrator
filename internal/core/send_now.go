@@ -103,7 +103,7 @@ func (s *Service) planNowLocked(run *workerRun, caller WorkerOwner, sender Sende
 // refused: the end of the turn waits for it (awaitSendNow), an interrupt is
 // refused meanwhile, and a second message waits for its turn, so messages
 // are recorded in the order the runtime took them.
-func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *requestRun, input SubmitInput, sender Sender, scope *runScope) (Receipt, error) {
+func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *requestRun, input SubmitInput, sender Sender, runTarget *runSubmitTarget) (Receipt, error) {
 	if input.SubmissionID != "" {
 		if s.sendingNow[input.SubmissionID] {
 			return Receipt{}, errors.New("a message with this submission ID is being sent; retry to get its receipt")
@@ -124,8 +124,13 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 			return Receipt{}, err
 		}
 	}
-	if scope != nil && !scope.includesSubmitWorker(run.worker) {
-		return Receipt{}, errRunScopeChanged
+	if runTarget != nil {
+		if err := runTarget.checkLocked(run.worker); err != nil {
+			return Receipt{}, err
+		}
+		if runTarget.closed {
+			return Receipt{}, errWorkerClosed
+		}
 	}
 	if run.active != target || target.isCanceled() {
 		return Receipt{}, refuseSendNow("the running request ended or is being stopped; send the message with the default delivery (queue)")

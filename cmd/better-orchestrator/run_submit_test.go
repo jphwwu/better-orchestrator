@@ -26,7 +26,7 @@ func TestSubmitRunTargetsTheLabelAndExcludesAWorker(t *testing.T) {
 
 func TestSubmitRunPrintsAllEntriesAndSignalsARefusal(t *testing.T) {
 	result := core.RunSubmitResult{RunLabel: "Release audit", ClosedWorkers: 1, Entries: []core.RunSubmitEntry{
-		{WorkerID: "worker_closed", Error: "worker was closed"},
+		{WorkerID: "worker_refused", Error: "worker worktree was removed"},
 		{WorkerID: "worker_open", Receipt: &core.Receipt{WorkerID: "worker_open", RequestID: "request_new", Runtime: core.RuntimeCodex}},
 	}}
 	var output bytes.Buffer
@@ -35,7 +35,7 @@ func TestSubmitRunPrintsAllEntriesAndSignalsARefusal(t *testing.T) {
 	}
 	var printed core.RunSubmitResult
 	if err := json.Unmarshal(output.Bytes(), &printed); err != nil || len(printed.Entries) != 2 ||
-		printed.Entries[0].Error != "worker was closed" || printed.Entries[1].Receipt == nil {
+		printed.Entries[0].Error != "worker worktree was removed" || printed.Entries[1].Receipt == nil {
 		t.Fatalf("printed run result = %s, error = %v", output.String(), err)
 	}
 }

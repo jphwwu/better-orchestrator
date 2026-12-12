@@ -31,7 +31,8 @@ func TestSubmitRequestAcceptsARunLabelAndPreservesPerWorkerOutcomes(t *testing.T
 	if input := coordinator.run; input.RunLabel != "Release audit" || input.Task != "Follow up." || input.SubmissionID != "retry" {
 		t.Fatalf("submitted run = %+v", input)
 	}
-	if len(result.Entries) != 2 || result.Entries[0].Receipt == nil || result.Entries[1].Error != "worker was closed" {
+	if result.ClosedWorkers != 1 || len(result.Entries) != 2 || result.Entries[0].Receipt == nil ||
+		result.Entries[1].Error != "worker worktree was removed" {
 		t.Fatalf("run result = %+v, want one receipt and one refusal", result)
 	}
 
@@ -55,8 +56,9 @@ func TestSubmitRequestAcceptsARunLabelAndPreservesPerWorkerOutcomes(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, &result); err != nil || len(result.Entries) != 1 || !strings.Contains(result.Error, "1 closed") {
-		t.Fatalf("closed run = %s, %v, want a refusal and a closed worker entry", data, err)
+	if err := json.Unmarshal(data, &result); err != nil || result.ClosedWorkers != 1 ||
+		len(result.Entries) != 0 || !strings.Contains(result.Error, "1 closed") {
+		t.Fatalf("closed run = %s, %v, want a refusal and the closed worker count", data, err)
 	}
 }
 
@@ -71,15 +73,14 @@ func (c *runSubmitCoordinator) Submit(context.Context, core.SubmitInput) (core.R
 
 func (c *runSubmitCoordinator) SubmitRun(_ context.Context, input core.SubmitInput) (core.RunSubmitResult, error) {
 	c.run = input
-	closed := core.RunSubmitEntry{WorkerID: "worker_closed", Error: "worker was closed"}
 	result := core.RunSubmitResult{RunLabel: input.RunLabel, ClosedWorkers: 1}
 	if input.RunLabel == "Closed run" {
 		result.Error = "no open worker in run (1 closed)"
-		result.Entries = []core.RunSubmitEntry{closed}
+		result.Entries = []core.RunSubmitEntry{}
 	} else {
 		result.Entries = []core.RunSubmitEntry{
 			{WorkerID: "worker_one", Receipt: &core.Receipt{WorkerID: "worker_one", RequestID: "request_one", Runtime: core.RuntimeCodex}},
-			closed,
+			{WorkerID: "worker_refused", Error: "worker worktree was removed"},
 		}
 	}
 	return result, nil

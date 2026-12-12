@@ -60,17 +60,15 @@ func TestRunSubmitReportsClosedWorkersAndContinuesPastARefusal(t *testing.T) {
 	addRunSubmitWorker(f, "accepting", bundleOwner, runLabel)
 
 	result, err := f.SubmitRun(t.Context(), runFollowUpInput(), false)
-	if err != nil || len(result.Entries) != 3 || result.ClosedWorkers != 1 {
-		t.Fatalf("run submit = %+v, %v, want three entries including one closed worker", result, err)
+	if err != nil || len(result.Entries) != 2 || result.ClosedWorkers != 1 || result.Error != "" {
+		t.Fatalf("run submit = %+v, %v, want two open worker entries and one closed worker counted", result, err)
 	}
 	entries := make(map[string]RunSubmitEntry)
 	for _, entry := range result.Entries {
 		entries[entry.WorkerID] = entry
 	}
-	for id, reason := range map[string]string{"refusing": "worktree was removed", "closed": "worker was closed"} {
-		if entry := entries[id]; !strings.Contains(entry.Error, reason) || entry.Receipt != nil {
-			t.Fatalf("entry for %s = %+v, want refusal %q", id, entry, reason)
-		}
+	if entry := entries["refusing"]; !strings.Contains(entry.Error, "worktree was removed") || entry.Receipt != nil {
+		t.Fatalf("open worker entry = %+v, want a worktree refusal", entry)
 	}
 	if entry := entries["accepting"]; entry.Receipt == nil || entry.Error != "" {
 		t.Fatalf("accepting worker did not get a receipt: %+v", entry)
@@ -93,10 +91,96 @@ func TestRunSubmitRefusesARunWithNoOpenWorkerAndCountsClosedWorkers(t *testing.T
 	} {
 		input.RunLabel = test.label
 		result, err := f.SubmitRun(t.Context(), input, false)
-		if err != nil || result.ClosedWorkers != test.closed || len(result.Entries) != test.closed ||
+		if err != nil || result.ClosedWorkers != test.closed || len(result.Entries) != 0 ||
 			!strings.Contains(result.Error, fmt.Sprintf("%d closed", test.closed)) || !strings.Contains(result.Error, "no open worker") {
 			t.Fatalf("run submit %q = %+v, %v, want no open worker and %d closed", test.label, result, err, test.closed)
 		}
+	}
+}
+
+func TestRunSubmitReplaysAReceiptEvenAfterTheLastWorkerCloses(t *testing.T) {
+	f := newRunFixture(t)
+	worker := addRunSubmitWorker(f, "accepted", bundleOwner, runLabel)
+	addRunSubmitWorker(f, "already_closed", bundleOwner, runLabel).worker.Closed = true
+	input := runFollowUpInput()
+	input.SubmissionID = "retry-after-close"
+
+	first, err := f.SubmitRun(t.Context(), input, false)
+	if err != nil || first.Error != "" || first.ClosedWorkers != 1 || len(first.Entries) != 1 ||
+		first.Entries[0].Receipt == nil || first.Entries[0].WorkerID != "accepted" {
+		t.Errorf("mixed run = %+v, %v, want one receipt and one closed worker counted", first, err)
+	}
+	worker.worker.Closed = true
+
+	retry, err := f.SubmitRun(t.Context(), input, false)
+	if err != nil || retry.Error != "" || retry.ClosedWorkers != 2 || !reflect.DeepEqual(retry.Entries, first.Entries) {
+		t.Fatalf("retry = %+v, %v, want the earlier receipt and two closed workers counted", retry, err)
+	}
+	if len(worker.worker.RequestIDs) != 1 {
+		t.Fatalf("retry recorded another request: %v", worker.worker.RequestIDs)
+	}
+}
+
+func TestRunSubmitCountsAWorkerThatClosesBeforeAdmission(t *testing.T) {
+	t.Run("worker is still addressable", func(t *testing.T) {
+		checkRunSubmitCountsConcurrentClosure(t, false)
+	})
+	t.Run("startup ended", func(t *testing.T) {
+		checkRunSubmitCountsConcurrentClosure(t, true)
+	})
+}
+
+func checkRunSubmitCountsConcurrentClosure(t *testing.T, startupEnded bool) {
+	t.Helper()
+	f := newRunFixture(t)
+	first := addRunSubmitWorker(f, "first", bundleOwner, runLabel)
+	closing := addRunSubmitWorker(f, "closing", bundleOwner, runLabel)
+	closing.worker.StartupPending = true
+	closing.startupDone = make(chan struct{})
+	type outcome struct {
+		result RunSubmitResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := f.SubmitRun(t.Context(), runFollowUpInput(), false)
+		done <- outcome{result, err}
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		f.mu.Lock()
+		if len(first.worker.RequestIDs) == 1 {
+			closing.worker.Closed = true
+			closing.worker.StartupPending = false
+			if startupEnded {
+				closing.worker.StartupFailed = true
+				f.failedStarts[closing.worker.ID] = closing.worker
+				f.removeWorkerLocked(closing)
+			}
+			close(closing.startupDone)
+			f.mu.Unlock()
+			break
+		}
+		f.mu.Unlock()
+		select {
+		case <-deadline:
+			t.Fatal("the first worker did not accept the follow-up")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	select {
+	case got := <-done:
+		result := got.result
+		if got.err != nil || result.Error != "" || result.ClosedWorkers != 1 || len(result.Entries) != 1 ||
+			result.Entries[0].WorkerID != "first" || result.Entries[0].Receipt == nil {
+			t.Fatalf("run submit = %+v, %v, want one receipt and the worker that just closed counted", result, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run submit did not finish")
+	}
+	next, err := f.SubmitRun(t.Context(), runFollowUpInput(), false)
+	if err != nil || next.Error != "" || next.ClosedWorkers != 1 || len(next.Entries) != 1 || next.Entries[0].Receipt == nil {
+		t.Fatalf("later run submit = %+v, %v, want the closed worker still counted", next, err)
 	}
 }
 

@@ -8,7 +8,38 @@ import (
 	"strings"
 )
 
-var errRunScopeChanged = errors.New("worker no longer belongs to this run of your conversation")
+var (
+	errRunScopeChanged = errors.New("worker no longer belongs to this run of your conversation")
+	errWorkerClosed    = errors.New("worker was closed")
+)
+
+type runSubmitTarget struct {
+	scope  runScope
+	closed bool
+}
+
+// checkLocked records whether the worker was closed when we tried to send.
+func (target *runSubmitTarget) checkLocked(worker Worker) error {
+	if !target.scope.includesSubmitWorker(worker) {
+		return errRunScopeChanged
+	}
+	target.closed = worker.Closed
+	return nil
+}
+
+func (s *Service) runSubmitWorkerLocked(id string, target *runSubmitTarget) (*workerRun, error) {
+	run, err := s.workerLocked(id)
+	if err != nil {
+		// A worker closed during startup leaves the addressable list when
+		// startup finishes. The failed start still records its closure.
+		if failed := s.failedStarts[id]; failed.Closed && target.scope.includesSubmitWorker(failed) {
+			target.closed = true
+			return nil, errWorkerClosed
+		}
+		return nil, err
+	}
+	return run, target.checkLocked(run.worker)
+}
 
 // RunSubmitResult is the outcome of addressing a run. Error describes a
 // refusal of the run itself; individual refusals are in Entries.
@@ -47,16 +78,14 @@ func (s *Service) SubmitRun(ctx context.Context, input SubmitInput, private bool
 		worker := run.worker
 		if scope.includesSubmitWorker(worker) {
 			targets = append(targets, worker.ID)
-			if worker.Closed {
-				result.ClosedWorkers++
-			}
+		}
+	}
+	for _, worker := range s.failedStarts {
+		if worker.Closed && scope.includesSubmitWorker(worker) {
+			result.ClosedWorkers++
 		}
 	}
 	s.mu.Unlock()
-
-	if result.ClosedWorkers == len(targets) {
-		result.Error = fmt.Sprintf("no open worker in run %q (%d closed)", scope.label, result.ClosedWorkers)
-	}
 
 	submissionID := input.SubmissionID
 	input.RunLabel = ""
@@ -73,16 +102,26 @@ func (s *Service) SubmitRun(ctx context.Context, input SubmitInput, private bool
 			input.SubmissionID = fmt.Sprintf("run:%x", sha256.Sum256([]byte(key)))
 		}
 		entry := RunSubmitEntry{WorkerID: id}
-		receipt, err := s.submitScoped(ctx, input, Coordinator, nil, nil, &scope)
+		target := runSubmitTarget{scope: scope}
+		receipt, err := s.submitScoped(ctx, input, Coordinator, nil, nil, &target)
+		if target.closed {
+			result.ClosedWorkers++
+		}
 		if err != nil {
 			if canceled := s.waitContextError(ctx); canceled != nil {
 				return RunSubmitResult{}, canceled
+			}
+			if target.closed {
+				continue
 			}
 			entry.Error = err.Error()
 		} else {
 			entry.Receipt = &receipt
 		}
 		result.Entries = append(result.Entries, entry)
+	}
+	if len(result.Entries) == 0 {
+		result.Error = fmt.Sprintf("no open worker in run %q (%d closed)", scope.label, result.ClosedWorkers)
 	}
 	return result, nil
 }
