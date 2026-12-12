@@ -381,19 +381,19 @@ func giveBackAdoptedWorktree(w *Worker) error {
 	return nil
 }
 
-// restoreWorker checks every record of the worker before it changes or
-// records anything, so a worker it refuses keeps its records as they are.
 // closeRecoveredWorker records a closure made during recovery and reports
-// whether the worker's record changed.
+// whether the worker's record changed. A worker closed before keeps its record:
+// one from a build that stored no close time has an unknown one, not now.
 func (s *Service) closeRecoveredWorker(w *Worker) bool {
-	changed := !w.Closed || w.ClosedAt.IsZero()
-	w.Closed = true
-	if w.ClosedAt.IsZero() {
-		w.ClosedAt = s.currentTime()
+	if w.Closed {
+		return false
 	}
-	return changed
+	w.Closed, w.ClosedAt = true, s.currentTime()
+	return true
 }
 
+// restoreWorker checks every record of the worker before it changes or
+// records anything, so a worker it refuses keeps its records as they are.
 func (s *Service) restoreWorker(run *workerRun) error {
 	worker := &run.worker
 	if err := s.validateWorkerHistory(worker); err != nil {
