@@ -259,7 +259,7 @@ func TestRecoveryReadsRecordsOfTheBuildBeforeWorkerRevisions(t *testing.T) {
 	type saved struct {
 		id, owner, model, latest string
 		revision, requests       int
-		started                  bool
+		started, canceled        bool
 	}
 	for _, test := range []struct {
 		name                         string
@@ -277,8 +277,14 @@ func TestRecoveryReadsRecordsOfTheBuildBeforeWorkerRevisions(t *testing.T) {
 		}, "request_b", "second", initialModel},
 		{"worker claimed after the queued request was canceled", []saved{
 			{id: "request_a", model: initialModel, latest: "request_a", started: true},
-			{id: "request_b", owner: "second", model: initialModel, latest: "request_b"},
+			{id: "request_b", owner: "second", model: initialModel, latest: "request_b", canceled: true},
 			{id: "request_c", model: initialModel, latest: "request_b", started: true},
+		}, "request_b", "second", initialModel},
+		{"interrupt of another conversation ahead of the queued request", []saved{
+			{id: "request_a", owner: "first", model: initialModel, latest: "request_a", started: true},
+			{id: "request_b", owner: "first", model: initialModel, latest: "request_b"},
+			{id: "request_c", owner: "first", model: initialModel, latest: "request_b", started: true},
+			{id: "request_d", owner: "second", model: initialModel, latest: "request_b", started: true},
 		}, "request_b", "second", initialModel},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -289,6 +295,8 @@ func TestRecoveryReadsRecordsOfTheBuildBeforeWorkerRevisions(t *testing.T) {
 				request := Request{Receipt: Receipt{WorkerID: "worker", RequestID: r.id}, Sender: Coordinator, Sequence: i + 1, Status: completed}
 				if r.started {
 					request.StartedAt = started.Add(time.Duration(i) * time.Minute)
+				} else if r.canceled {
+					request.Status = canceled
 				} else {
 					request.Status = queued
 				}
