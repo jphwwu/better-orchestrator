@@ -23,6 +23,7 @@ const (
 	headerNoTime                  // drops the elapsed time of the running request
 	headerNoRole                  // drops the role
 	headerNoEffort                // drops the reasoning effort
+	headerNoVersion               // drops an appended model version
 	headerNoModel                 // drops the model, leaving the name and the meter
 	headerShortMeter              // writes the meter as a percentage without its bar
 )
@@ -90,20 +91,20 @@ func readPathsLabel(count int) string {
 
 // headerModel is the short model name and the reasoning effort the header
 // shows. Without either, the model reads as the default.
-func headerModel(worker core.Worker) (name, effort string) {
-	name = shortModelName(effectiveWorkerModel(worker))
+func headerModel(worker core.Worker) (name rowPart, effort string) {
+	name = shortModelName(worker)
 	effort = oneLine(effectiveWorkerEffort(worker))
 	if (worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeClaudeCode) && worker.Profile == "" {
 		effort = ""
 	}
-	if name == "" && effort == "" {
-		name = defaultModelSetting
+	if name.text == "" && effort == "" {
+		name.text = defaultModelSetting
 	}
 
 	return name, effort
 }
 
-func headerModelLabel(model, effort string, level headerLevel) string {
+func headerModelLabel(model rowPart, effort string, level headerLevel) string {
 	if level >= headerNoModel {
 		return ""
 	}
@@ -111,7 +112,11 @@ func headerModelLabel(model, effort string, level headerLevel) string {
 		effort = ""
 	}
 
-	return strings.TrimSpace(model + " " + effort)
+	name := model.text
+	if level >= headerNoVersion && model.withoutVersion != "" {
+		name = model.withoutVersion
+	}
+	return strings.TrimSpace(name + " " + effort)
 }
 
 // contextMeter is the context usage of the worker, and whether it crossed the

@@ -82,7 +82,7 @@ func TestViewShowsSessionsWorkersAndConversation(t *testing.T) {
 	text := strings.Join(screen(m), "\n")
 	for _, want := range []string{
 		"Better Orchestrator", "better-orchestrator ●1", "website ◉2",
-		"● api working", "◐ docs ready, unread", "api · writing · sol medium",
+		"● api working", "◐ docs ready, unread", "api · writing · sol 6.2 medium",
 		"Coordinating agent · completed", "User · queued", "▸ 1 step · tests ✓", "Worker reply",
 		"F3 attention", "all keys",
 	} {
@@ -120,7 +120,7 @@ func TestWorkerCardsShowIdentityAndActivityAcrossWidths(t *testing.T) {
 func TestNarrowWorkerCardKeepsModelWithoutUsage(t *testing.T) {
 	m := flatTestModel(50, 24)
 	m.data.Workers[0].LatestActivity = strings.Repeat("Running a long command ", 5)
-	find(t, m, "sol · medium")
+	find(t, m, "sol 6.2 · medium")
 }
 
 func TestWorkerCardShowsWritingWorkersApprovalChoiceAcrossWidths(t *testing.T) {

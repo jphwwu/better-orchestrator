@@ -11,7 +11,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
-// The second row of a card: "⎇ worker_X3UH  +2 ~1 · Codex · sol · Running".
+// The second row of a card: "⎇ worker_X3UH  +2 ~1 · Codex · sol 6.2 · Running".
 const (
 	branchGlyph   = "⎇ "
 	countsGap     = "  "
@@ -189,8 +189,8 @@ func shortBranch(branch string, width int) string {
 // too short for everything, they give way in a fixed order: first the
 // activity, then the branch name, then the parts from their end. The change
 // counts stay, because they are what the row is for.
-func (s *theme) branchThen(info cardInfo, width int, parts []string, activity string, base, restStyle lipgloss.Style) string {
-	whole := append(slices.Clone(parts), activity)
+func (s *theme) branchThen(info cardInfo, width int, parts []rowPart, activity string, base, restStyle lipgloss.Style) string {
+	whole := append(slices.Clone(parts), rowPart{text: activity})
 	plain := restStyle.Render(joinFitting(whole, width))
 	if info.branch == "" {
 		return plain
@@ -224,14 +224,34 @@ func (s *theme) branchThen(info cardInfo, width int, parts []string, activity st
 	return branch + restStyle.Render(partSeparator+rest)
 }
 
+type rowPart struct {
+	text           string
+	withoutVersion string
+}
+
+func textParts(texts ...string) []rowPart {
+	parts := make([]rowPart, len(texts))
+	for i, text := range texts {
+		parts[i].text = text
+	}
+	return parts
+}
+
+func (p rowPart) textWithin(width int) string {
+	if p.withoutVersion != "" && lipgloss.Width(p.text) > width {
+		return p.withoutVersion
+	}
+	return p.text
+}
+
 // joinFitting joins the leading parts that fit the width. The first part that
 // does not fit is cut short when at least minCutCells cells are left for it,
 // and left out with everything after it otherwise, so that a row does not end
 // in the stub of a word. The first part always shows.
-func joinFitting(parts []string, width int) string {
+func joinFitting(parts []rowPart, width int) string {
 	line := ""
 	for _, part := range parts {
-		if part == "" {
+		if part.text == "" {
 			continue
 		}
 
@@ -241,12 +261,13 @@ func joinFitting(parts []string, width int) string {
 		}
 
 		room := width - lipgloss.Width(line+sep)
-		if lipgloss.Width(part) <= room {
-			line += sep + part
+		text := part.textWithin(room)
+		if lipgloss.Width(text) <= room {
+			line += sep + text
 			continue
 		}
 		if room > 0 && (line == "" || room >= minCutCells) {
-			line += sep + ansi.Truncate(part, room, "…")
+			line += sep + ansi.Truncate(text, room, "…")
 		}
 
 		break

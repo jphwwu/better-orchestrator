@@ -190,15 +190,16 @@ func TestWritingWorkersShowBranchAndChangesInEveryGroupingView(t *testing.T) {
 			m := cardModel(width, 30, grouping)
 			text := strings.Join(screen(m), "\n")
 			// The counts show everywhere. The 23 cells of a card at 80 columns
-			// shorten the branch; a grouped row that also names the runtime and
-			// the model has no room for it at 80 columns, or next to the
-			// conversation of the state view.
+			// shorten the branch. Grouped rows give space to the runtime
+			// and model first. The state view also shows the conversation.
 			branch := "⎇ worker_X3UH  +2 ~1"
 			switch {
 			case grouping == local.GroupFlat && width == 80:
 				branch = "rker_X3UH  +2 ~1"
 			case grouping == local.GroupByState || width == 80:
 				branch = "⎇ +2 ~1 · "
+			case grouping != local.GroupFlat:
+				branch = "⎇ …er_X3UH  +2 ~1"
 			}
 			for _, want := range []string{branch, "◉ docs", "● api", "working · 0:41"} {
 				if !strings.Contains(text, want) {
@@ -221,7 +222,7 @@ func TestAWorkersOwnBranchLeavesTheRowToTheCountsTheRuntimeAndTheModel(t *testin
 		for width, want := range map[int]string{
 			80:  "⎇ +2 ~1 · Codex · sol ",
 			92:  "⎇ +2 ~1 · Codex · sol ",
-			150: "⎇ …43BX2KALHON  +2 ~1 · Codex · sol · medium ",
+			150: "⎇ …2KALHON  +2 ~1 · Codex · sol 6.2 · medium ",
 		} {
 			m := cardModel(width, 30, grouping)
 			m.data.Workers[0].Worktree.Branch = realBranch
@@ -243,13 +244,13 @@ func TestABranchWithoutCountsOrRoomForItsNameLeavesNoGlyphBehind(t *testing.T) {
 	m.data.Workers[0].Worktree.Branch = realBranch
 	m.changeCounts = nil
 	text := strings.Join(screen(m), "\n")
-	if strings.Contains(text, "⎇") || !strings.Contains(text, "Codex · sol · medium") {
+	if strings.Contains(text, "⎇") || !strings.Contains(text, "Codex · sol 6.2 · medium") {
 		t.Errorf("the row without counts is not the plain row:\n%s", text)
 	}
 }
 
 func TestJoinFittingDropsWhatDoesNotFitInsteadOfLeavingAStub(t *testing.T) {
-	parts := []string{"Codex", "", "sol", "17%", "Running go test ./..."}
+	parts := textParts("Codex", "", "sol", "17%", "Running go test ./...")
 	for width, want := range map[int]string{
 		80: "Codex · sol · 17% · Running go test ./...",
 		30: "Codex · sol · 17% · Running g…",
@@ -271,7 +272,7 @@ func TestBranchRowGivesWayInAFixedOrder(t *testing.T) {
 	s := testModel(80, 30).theme()
 	plain := lipgloss.NewStyle()
 	info := cardInfo{branch: realBranch, counts: changeCount{untracked: 0, changed: 15, known: true}}
-	parts := []string{"Codex", "sol", "17%"}
+	parts := textParts("Codex", "sol", "17%")
 
 	// "⎇ +0 ~15 · Codex · sol · 17%" is 28 cells. The name needs two cells of
 	// gap and seven of its own; the activity is cut in eight cells or more.
