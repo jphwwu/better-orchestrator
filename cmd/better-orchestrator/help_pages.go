@@ -68,7 +68,7 @@ report final counts.`,
 	},
 	"start": {
 		summary: "Start a worker or preview its settings.",
-		usage:   []string{"start --repo PATH --task TEXT [options]", "start --preview [options]"},
+		usage:   []string{"start --repo PATH (--task TEXT or --task-file PATH) [options]", "start --preview [options]"},
 		description: `Start a worker for a task in a Git checkout and print its receipt as JSON.
 A writing worker gets a dedicated worktree based on the checkout's committed
 HEAD, or on the commit --base REF names. A read-only worker can review what
@@ -76,7 +76,8 @@ changed against any ref with --diff-base REF. Use the receipt's worker and
 request IDs for follow-ups and results.`,
 		options: `Task and worker
   --repo PATH        Git checkout. Required for a start.
-  --task TEXT        Nonblank task. Required for a start.
+  --task TEXT        Nonblank task. Choose this or --task-file.
+  --task-file PATH   Read the task from a file (- for stdin).
   --profile NAME     Use a saved profile for omitted worker and review settings.
                      Explicit reviewer options replace the saved panel. Other
                      review options override the corresponding saved fields.
@@ -432,11 +433,16 @@ requests. Use show or start --preview to see the review block.`,
 		review: true,
 	},
 	"submit": {
-		summary: "Send a follow-up to a worker.",
-		usage:   []string{"submit WORKER_ID --task TEXT [options]", "submit --worker WORKER_ID --task TEXT [options]"},
+		summary: "Send a follow-up to a worker or a run.",
+		usage:   []string{"submit WORKER_ID (--task TEXT or --task-file PATH) [options]", "submit --worker WORKER_ID (--task TEXT or --task-file PATH) [options]", "submit --run LABEL (--task TEXT or --task-file PATH) [options]"},
 		description: `Send a task to an existing worker and print its receipt as JSON. If the
 worker is busy, the request queues. Use the request ID to check progress or
 wait for the reply.
+
+With --run the JSON lists the open workers' receipts or refusals, any earlier
+receipts for workers that have closed, and the number of closed workers.
+It exits with status 1 on a worker refusal or if the run has no open workers
+and no earlier receipt.
 
 With --interrupt the message does not wait: the running request stops, and the
 message starts at once, ahead of the messages already queued, which stay queued.
@@ -471,7 +477,10 @@ unknown, nothing is recorded, and status shows whether the turn took it.`,
   --worker WORKER_ID
                      Alternative to the positional worker ID. Use the full ID
                      from a receipt or list.
-  --task TEXT        Required nonblank task or follow-up.
+  --run LABEL        Follow up with your workers carrying this run label.
+                     Excludes a worker ID. Reviewers and verifiers are excluded.
+  --task TEXT        Nonblank task or follow-up. Choose this or --task-file.
+  --task-file PATH   Read the task from a file (- for stdin).
   --interrupt        Stop the worker's running request and start this message
                      at once. Off by default: the message queues.
   --now              Send this message into the worker's running turn, which
@@ -485,7 +494,7 @@ unknown, nothing is recorded, and status shows whether the turn took it.`,
                      with explicit reviewer options.
   --submission-id ID
                      Optional unique ID. Retry the same submission with this
-                     ID to get the original receipt.
+                     ID to get the original receipt for each accepting worker.
 
 Model settings
   --model NAME       Optional exact Codex model to apply when this request

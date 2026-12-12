@@ -135,6 +135,20 @@ func run(ctx context.Context, args []string) error {
 		return runChanges(ctx, args)
 	case "diagnose":
 		return runDiagnose(ctx, args)
+	case "submit":
+		input, err := parseSubmitArgs(args)
+		if err != nil {
+			return err
+		}
+		client, err := sharedClient(ctx)
+		if err != nil {
+			return err
+		}
+		if input.RunLabel != "" {
+			result, err := client.SubmitRun(ctx, input)
+			return writeRunSubmitResult(os.Stdout, result, err)
+		}
+		return printJSON(client.Submit(ctx, input))
 	case "hook":
 		if len(args) != 1 || args[0] != "claude" {
 			return commandUsageError(command)
@@ -161,13 +175,6 @@ func run(ctx context.Context, args []string) error {
 		return runStart(ctx, client, args)
 	case "profile":
 		return runProfile(ctx, client, args)
-	case "submit":
-		input, err := parseSubmitArgs(args)
-		if err != nil {
-			return err
-		}
-
-		return printJSON(client.Submit(ctx, input))
 	case "list":
 		var all, closed bool
 		var label string
@@ -808,13 +815,34 @@ func parseSubmitArgs(args []string) (core.SubmitInput, error) {
 		return core.SubmitInput{}, err
 	}
 
-	if flags.NArg() != 0 || input.Task == "" || (workerID == "") == (input.WorkerID == "") {
-		return core.SubmitInput{}, commandUsageError("submit")
+	var hasWorker, hasRun bool
+	flags.Visit(func(option *flag.Flag) {
+		switch option.Name {
+		case "worker":
+			hasWorker = true
+		case "run":
+			hasRun = true
+		}
+	})
+	if hasRun && (hasWorker || workerID != "") {
+		return core.SubmitInput{}, errors.New("a worker ID and --run exclude each other")
 	}
 	if workerID != "" {
+		if hasWorker {
+			return core.SubmitInput{}, commandUsageError("submit")
+		}
 		input.WorkerID = workerID
 	}
-
+	if flags.NArg() != 0 || (hasRun && strings.TrimSpace(input.RunLabel) == "") ||
+		(!hasRun && input.WorkerID == "") {
+		return core.SubmitInput{}, commandUsageError("submit")
+	}
+	if err := readTaskFile(flags, &input.Task); err != nil {
+		return core.SubmitInput{}, err
+	}
+	if input.Task == "" {
+		return core.SubmitInput{}, commandUsageError("submit")
+	}
 	return input, nil
 }
 
@@ -824,7 +852,9 @@ func submitFlags(input *core.SubmitInput) *flag.FlagSet {
 	flags.StringVar(&input.Profile, "profile", "", "user-local worker profile for this request")
 	flags.BoolVar(&input.NoReview, "no-review", false, "send without the profile's review")
 	flags.StringVar(&input.WorkerID, "worker", "", "worker ID")
+	flags.StringVar(&input.RunLabel, "run", "", "follow up with each worker of your conversation with this run label")
 	flags.StringVar(&input.Task, "task", "", "task or follow-up for the worker")
+	flags.String("task-file", "", "read the task from a file (- for stdin)")
 	flags.Func("model", "Codex model to apply when this request starts; other runtimes accept only the worker's own model", func(value string) error {
 		input.Model = &value
 		return nil

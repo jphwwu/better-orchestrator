@@ -142,6 +142,9 @@ func runStart(ctx context.Context, client workerStarter, args []string) error {
 	if flags.NArg() != 0 {
 		return commandUsageError("start")
 	}
+	if err := readTaskFile(flags, &input.Task); err != nil {
+		return err
+	}
 	if *preview {
 		return printJSON(client.PreviewWorkerStart(ctx, input.Options()))
 	}
@@ -158,6 +161,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	flags.StringVar(&input.Profile, "profile", "", "user-local worker profile name")
 	flags.StringVar(&input.Repository, "repo", "", "Git repository")
 	flags.StringVar(&input.Task, "task", "", "task for the worker")
+	flags.String("task-file", "", "read the task from a file (- for stdin)")
 	flags.StringVar(&input.Name, "name", "", "display name for the worker (defaults to the repository directory name)")
 	flags.StringVar(&input.Kind, "kind", "", "descriptive worker kind")
 	flags.StringVar(&input.RunLabel, "run", "", "optional label shared by workers on the same run")

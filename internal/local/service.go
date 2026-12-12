@@ -342,6 +342,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	registerModelSettings(mux, service, actor)
 	registerRestart(mux, service, actor)
 	registerRunWait(mux, service, actor)
+	registerRunSubmit(mux, service, actor)
 	mux.HandleFunc("POST /workers", func(w http.ResponseWriter, r *http.Request) {
 		if actor != coordinator {
 			writeError(w, http.StatusForbidden, errors.New("only the coordinating agent can start workers"))

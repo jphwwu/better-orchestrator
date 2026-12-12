@@ -90,7 +90,8 @@ type StartInput struct {
 }
 
 type SubmitInput struct {
-	WorkerID     string  `json:"worker_id" jsonschema:"ID of the worker receiving the request"`
+	WorkerID     string  `json:"worker_id,omitempty" jsonschema:"ID of a single worker receiving the request. Excludes run_label."`
+	RunLabel     string  `json:"run_label,omitempty" jsonschema:"Send to each worker of your conversation with this run label. Excludes worker_id."`
 	Profile      string  `json:"profile,omitempty" jsonschema:"Apply a user-local profile's review and Codex model defaults to this request"`
 	Task         string  `json:"task" jsonschema:"Task or follow-up for the worker"`
 	Model        *string `json:"model,omitempty" jsonschema:"Codex model to apply when this request starts; other runtimes accept only the worker's own model"`
@@ -924,6 +925,9 @@ func (s *Service) removeWorkerLocked(run *workerRun) {
 }
 
 func (s *Service) Submit(input SubmitInput, sender Sender) (Receipt, error) {
+	if input.RunLabel != "" {
+		return Receipt{}, errors.New("run_label requires a run submission")
+	}
 	return s.submit(input, sender, nil, nil)
 }
 
@@ -934,25 +938,32 @@ func (s *Service) Submit(input SubmitInput, sender Sender) (Receipt, error) {
 // A retry names the failed request it repeats in retry (restart.go); it is
 // not part of SubmitInput, which callers fill from JSON.
 func (s *Service) submit(input SubmitInput, sender Sender, retry *retryOrigin, prepare func(*workerRun) (undo func(), err error)) (Receipt, error) {
+	return s.submitScoped(s.context, input, sender, retry, prepare, nil)
+}
+
+func validateSubmit(input SubmitInput, sender Sender) (codex.ModelSettings, error) {
 	if strings.TrimSpace(input.Task) == "" {
-		return Receipt{}, errors.New("task is required")
+		return codex.ModelSettings{}, errors.New("task is required")
 	}
 	if input.SubmissionID != "" && sender != Coordinator {
-		return Receipt{}, errors.New("only the coordinating agent can supply a submission ID")
+		return codex.ModelSettings{}, errors.New("only the coordinating agent can supply a submission ID")
 	}
 	if input.Profile != "" && sender != Coordinator {
-		return Receipt{}, errors.New("only the coordinating agent can apply a worker profile to a request")
+		return codex.ModelSettings{}, errors.New("only the coordinating agent can apply a worker profile to a request")
 	}
 	if input.NoReview && (input.Reviewer.requested() || input.Reviewer.VerifyFindings != nil) {
-		return Receipt{}, errNoReviewWithReviewer
+		return codex.ModelSettings{}, errNoReviewWithReviewer
 	}
 	if err := input.Delivery.validate(); err != nil {
-		return Receipt{}, err
+		return codex.ModelSettings{}, err
 	}
+	return requestModelChange(input, sender)
+}
 
-	change, err := requestModelChange(input, sender)
-	if err != nil {
-		return Receipt{}, err
+func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Sender, retry *retryOrigin, prepare func(*workerRun) (undo func(), err error), target *runSubmitTarget) (Receipt, error) {
+	change, validationErr := validateSubmit(input, sender)
+	if validationErr != nil && target == nil {
+		return Receipt{}, validationErr
 	}
 
 	s.mu.Lock()
@@ -962,21 +973,39 @@ func (s *Service) submit(input SubmitInput, sender Sender, retry *retryOrigin, p
 		ModelSettings: change, Reviewer: input.Reviewer, NoReview: input.NoReview}
 	var profile WorkerProfile
 	var run *workerRun
+	var err, lookupErr error
 	reviewer := input.Reviewer
 	modelChecked := false
 	for {
-		if err := s.context.Err(); err != nil {
+		if err := s.waitContextError(ctx); err != nil {
 			return Receipt{}, err
+		}
+		// Recheck ownership and closure after selecting the run, including
+		// after waiting for startup or checking a profile.
+		if target != nil {
+			run, err = s.runSubmitWorkerLocked(input.WorkerID, target)
+			if err != nil {
+				return Receipt{}, err
+			}
+		}
+		if validationErr != nil {
+			return Receipt{}, validationErr
 		}
 		if receipt, found, err := s.replayLocked(submission, input.Task, sender); found {
 			return receipt, err
 		}
+		if target != nil && target.closed {
+			return Receipt{}, errWorkerClosed
+		}
+		if lookupErr != nil {
+			return Receipt{}, lookupErr
+		}
 		if input.Profile != "" && profile.Name == "" {
 			s.mu.Unlock()
-			profile, err = s.WorkerProfile(input.Profile)
+			profile, lookupErr = s.WorkerProfile(input.Profile)
 			s.mu.Lock()
-			if err != nil {
-				return Receipt{}, err
+			if lookupErr != nil && target == nil {
+				return Receipt{}, lookupErr
 			}
 			if !input.NoReview {
 				reviewer = reviewer.withDefaults(profile.Reviewer)
@@ -984,14 +1013,17 @@ func (s *Service) submit(input SubmitInput, sender Sender, retry *retryOrigin, p
 			continue
 		}
 
-		run, err = s.workerLocked(input.WorkerID)
-		if err != nil {
-			return Receipt{}, err
+		if target == nil {
+			run, err = s.workerLocked(input.WorkerID)
+			if err != nil {
+				return Receipt{}, err
+			}
 		}
 		if run.worker.StartupPending {
 			s.mu.Unlock()
 			select {
 			case <-run.startupDone:
+			case <-ctx.Done():
 			case <-s.context.Done():
 			}
 			s.mu.Lock()
@@ -1012,16 +1044,16 @@ func (s *Service) submit(input SubmitInput, sender Sender, retry *retryOrigin, p
 		}
 
 		s.mu.Unlock()
-		err = s.validateReviewModel(s.context, reviewer)
+		lookupErr = s.validateReviewModel(ctx, reviewer)
 		s.mu.Lock()
-		if err != nil {
-			return Receipt{}, err
+		if lookupErr != nil && target == nil {
+			return Receipt{}, lookupErr
 		}
 		modelChecked = true
 	}
 
 	if run.worker.Closed {
-		return Receipt{}, errors.New("worker was closed")
+		return Receipt{}, errWorkerClosed
 	}
 	if handed := run.restarting; handed != nil {
 		return Receipt{}, fmt.Errorf("request %s of this worker is being restarted with another model; wait for the restart and send the follow-up to the new worker", handed.request.RequestID)
@@ -1052,7 +1084,7 @@ func (s *Service) submit(input SubmitInput, sender Sender, retry *retryOrigin, p
 		return Receipt{}, err
 	}
 	if plan.into != nil {
-		return s.sendNowLocked(run, plan.into, input, sender)
+		return s.sendNowLocked(ctx, run, plan.into, input, sender, target)
 	}
 
 	var undo func()
