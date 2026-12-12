@@ -19,8 +19,8 @@ const (
 
 // withClaudeSubagents adds the Claude sessions to the tabs: their subagents to
 // the tab of the service with the same ID, else a tab of their own. A positive
-// lifetime drops a tab of its own once its last event is older and no subagent
-// in it runs; the TUI passes it while auto-close is off.
+// lifetime drops a tab of its own once its last event is older; the TUI passes
+// it while auto-close is off.
 func withClaudeSubagents(tabs []sessionTab, sessions []local.ClaudeSubagentSession, now time.Time, lifetime time.Duration) []sessionTab {
 	// nativeTab is a tab added here for a Claude session without a service.
 	type nativeTab struct {
@@ -36,11 +36,9 @@ func withClaudeSubagents(tabs []sessionTab, sessions []local.ClaudeSubagentSessi
 		}
 
 		// While auto-close is off the hook logs keep every session, so a tab
-		// of its own leaves once its last event is older than the lifetime
-		// and none of its subagents runs.
-		if lifetime > 0 && now.Sub(session.LastEvent) > lifetime && !slices.ContainsFunc(session.Subagents, func(agent local.ClaudeSubagent) bool {
-			return agent.FinishedAt.IsZero()
-		}) {
+		// of its own leaves once its last event is older than the lifetime. A
+		// subagent still without a stop by then no longer runs.
+		if lifetime > 0 && now.Sub(session.LastEvent) > lifetime {
 			continue
 		}
 

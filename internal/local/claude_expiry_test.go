@@ -106,12 +106,12 @@ func TestSessionWithoutVisibleSubagentsLeavesAfterTheDelay(t *testing.T) {
 	}
 }
 
-func TestSessionWithARunningSubagentNeverLeaves(t *testing.T) {
+func TestSessionWithARunningSubagentOutlivesTheDelay(t *testing.T) {
 	now := expiryNow
 	claudeLogFixture(t, "running-session", now,
-		agentEvent(subagentStart, "running", now.Add(-72*time.Hour)),
-		agentEvent(subagentStart, "done", now.Add(-71*time.Hour)),
-		agentEvent(subagentStop, "done", now.Add(-70*time.Hour)),
+		agentEvent(subagentStart, "running", now.Add(-20*time.Hour)),
+		agentEvent(subagentStart, "done", now.Add(-19*time.Hour)),
+		agentEvent(subagentStop, "done", now.Add(-18*time.Hour)),
 	)
 
 	sessions, err := ClaudeSubagentSessionsAt(now, time.Hour)
@@ -139,14 +139,32 @@ func TestOffKeepsEverySessionAndSubagent(t *testing.T) {
 	}
 }
 
-func TestRunningSubagentInALogUntouchedForDaysKeepsItsTab(t *testing.T) {
+func TestRunningSubagentInALogUntouchedForHoursKeepsItsTab(t *testing.T) {
 	now := expiryNow
-	started := now.Add(-72 * time.Hour)
+	started := now.Add(-20 * time.Hour)
 	claudeLogFixture(t, "long-running-session", started, agentEvent(subagentStart, "busy", started))
 
 	sessions, err := ClaudeSubagentSessionsAt(now, time.Hour)
 	if err != nil || len(sessions) != 1 || !subagentIDs(sessions)["busy"] {
 		t.Fatalf("a running subagent lost its tab: %+v, %v", sessions, err)
+	}
+}
+
+// Claude Code reports no stop for a subagent whose session ended under it, so
+// silence for a day ends the subagent instead of keeping its tab forever.
+func TestSubagentWithoutAStopLeavesAfterADayOfSilence(t *testing.T) {
+	now := expiryNow
+	started := now.Add(-25 * time.Hour)
+	claudeLogFixture(t, "abandoned-session", started, agentEvent(subagentStart, "lost", started))
+
+	sessions, err := ClaudeSubagentSessionsAt(now, time.Hour)
+	if err != nil || len(sessions) != 0 {
+		t.Fatalf("a subagent silent for a day kept its tab: %+v, %v", sessions, err)
+	}
+
+	sessions, err = ClaudeSubagentSessionsAt(now, 7*24*time.Hour)
+	if err != nil || !subagentIDs(sessions)["lost"] {
+		t.Fatalf("within a longer delay the subagent stays: %+v, %v", sessions, err)
 	}
 }
 

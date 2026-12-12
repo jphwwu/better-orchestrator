@@ -183,15 +183,15 @@ func TestClaudeTabsLeaveADayAfterTheirLastEventWhenAutoCloseIsOff(t *testing.T) 
 	sessions := []local.ClaudeSubagentSession{
 		{ID: "yesterday", Directory: "/src/yesterday", LastEvent: now.Add(-25 * time.Hour), Subagents: []local.ClaudeSubagent{finished}},
 		{ID: "today", Directory: "/src/today", LastEvent: now.Add(-time.Hour), Subagents: []local.ClaudeSubagent{finished}},
-		{ID: "running", Directory: "/src/running", LastEvent: now.Add(-72 * time.Hour),
-			Subagents: []local.ClaudeSubagent{{ID: "busy", StartedAt: now.Add(-72 * time.Hour)}}},
+		{ID: "abandoned", Directory: "/src/abandoned", LastEvent: now.Add(-72 * time.Hour),
+			Subagents: []local.ClaudeSubagent{{ID: "lost", StartedAt: now.Add(-72 * time.Hour)}}},
 	}
 
 	var ids []string
 	for _, tab := range withClaudeSubagents(nil, slices.Clone(sessions), now, nativeSessionLifetime) {
 		ids = append(ids, tab.info.ID)
 	}
-	if want := []string{"today", "running"}; !slices.Equal(ids, want) {
+	if want := []string{"today"}; !slices.Equal(ids, want) {
 		t.Fatalf("with auto-close off tabs = %q, want %q", ids, want)
 	}
 
