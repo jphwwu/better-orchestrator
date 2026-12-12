@@ -58,12 +58,12 @@ echo '{"data":{"repository":{"nameWithOwner":"Org/Repo","projectsV2":{"nodes":[{
 			t.Fatalf("%s, %v", out, err)
 		}
 		payload := readQuery(t)
-		for _, field := range []string{"projectsV2(first:1, after:$projectAfter)", "items(first:50, after:$after)", "... on Issue", "... on PullRequest", "fieldValueByName", summary} {
+		for _, field := range []string{"projectsV2(first:1, after:$projectAfter)", "items(first:50, after:$after, query:$itemQuery)", "... on Issue", "... on PullRequest", "fieldValueByName", summary} {
 			if !strings.Contains(payload.Query, field) {
 				t.Errorf("query missing %s", field)
 			}
 		}
-		if payload.Variables["after"] != "item-cursor" || payload.Variables["projectAfter"] != "C1" {
+		if payload.Variables["after"] != "item-cursor" || payload.Variables["projectAfter"] != "C1" || payload.Variables["itemQuery"] != "repo:org/repo" {
 			t.Fatal(payload)
 		}
 	}

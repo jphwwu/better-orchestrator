@@ -26,6 +26,9 @@ func TestGitHubReadCodexToolRequiresOptionAndActiveTurn(t *testing.T) {
 		if !slices.Contains(toolNames(options), "github_read") {
 			t.Fatal("missing tool")
 		}
+		if got := options["config"].(map[string]any)["default_permissions"]; got != options["permissions"] {
+			t.Fatalf("default_permissions = %v, want the selected profile %v", got, options["permissions"])
+		}
 		cfg, _ := json.Marshal(options["config"])
 		dir, _ := filepath.EvalSymlinks(os.Getenv("GH_CONFIG_DIR"))
 		if !strings.Contains(string(cfg), `"`+dir+`":"none"`) {

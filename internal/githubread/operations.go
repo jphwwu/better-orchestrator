@@ -18,7 +18,10 @@ const details = identity + " " + summary + " body " + comments
 const projectStatus = `fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}`
 const projects = "projectItems" + page + "{nodes{id project{number title url} " + projectStatus + "} " + pageInfo + "}"
 const projectContent = "content{... on Issue{" + identity + " " + summary + "} ... on PullRequest{" + identity + " " + summary + "}}"
-const projectItemPage = "items" + page + "{nodes{status:" + projectStatus + " " + projectContent + "} " + pageInfo + "}"
+
+// A project can span many repositories. GitHub filters before it pages, so
+// the requested repository's items are not scattered over empty pages.
+const projectItemPage = "items(first:50, after:$after, query:$itemQuery){nodes{status:" + projectStatus + " " + projectContent + "} " + pageInfo + "}"
 const related = page + "{nodes{repository{nameWithOwner} " + summary + "} " + pageInfo + "}"
 
 var selections = map[string]string{
@@ -77,7 +80,8 @@ func (r input) query() (string, map[string]any, error) {
 		if r.ProjectID == "" {
 			return "", nil, errors.New("project_item_list requires a project_id from project_list")
 		}
-		parameters += ",$projectAfter:String"
+		parameters += ",$projectAfter:String,$itemQuery:String"
+		vars["itemQuery"] = "repo:" + r.Repository
 		if r.ProjectAfter != "" {
 			vars["projectAfter"] = r.ProjectAfter
 		}

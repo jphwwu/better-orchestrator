@@ -41,6 +41,10 @@ func (s *Session) configureGitHubRead(options map[string]any, policy WorkerPolic
 	config := options["config"].(map[string]any)
 	delete(config, "sandbox_workspace_write")
 	config["permissions"] = map[string]any{profile: map[string]any{"filesystem": files, "network": map[string]bool{"enabled": false}}}
+	// With a ChatGPT login, Codex fails the first turn with "failed to load
+	// workspace requirements" when a thread's configuration defines profiles
+	// without naming a default (codex-cli 0.177.1).
+	config["default_permissions"] = profile
 	delete(options, "sandbox")
 	options["permissions"] = profile
 	tool := githubread.Tool(s.githubRead)
