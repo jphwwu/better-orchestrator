@@ -148,6 +148,7 @@ func (s *Service) describeWorker(w Worker, readDirectories []string) worker.Desc
 		Role:         worker.Role(w.Role),
 		AskApprovals: w.AskApprovals,
 		NoQuestions:  w.NoQuestions,
+		GitHubRead:   slices.Clone(w.GitHubRead),
 		Repository:   w.Repository,
 		Model:        w.ModelSettings.Model,
 		Effort:       w.ModelSettings.Effort,

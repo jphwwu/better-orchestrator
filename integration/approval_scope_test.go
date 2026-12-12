@@ -22,6 +22,13 @@ func TestMain(m *testing.M) {
 	// The fake Copilot CLI of the Copilot runtime tests; it acts only when a
 	// test asked for it (copilottest.EnableVariable).
 	copilottest.RunIfRequested()
+	if len(os.Args) > 1 && os.Args[1] == "--github-read-fixture" {
+		if err := githubClaudeFixture(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 2 && os.Args[1] == "--standalone" {
 		if err := serveOpenCodeMetadataFixture(os.Args[2]); err != nil {
 			os.Exit(1)

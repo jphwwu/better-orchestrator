@@ -91,6 +91,7 @@ type Session struct {
 	turn         *turnResult
 	retired      bool
 
+	githubRead []string
 	// offersSimulatorTests is set for a writer started with
 	// --simulator-tests: its thread offers the simulator test tool.
 	offersSimulatorTests bool
@@ -152,6 +153,7 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 	session.checkout, session.branch, session.git, session.private = checkout, git.Branch, git, private
 	session.askApprovals = policy == WorkspaceWrite && descriptor.AskApprovals
 	session.offersSimulatorTests = policy == WorkspaceWrite && descriptor.SimulatorTests
+	session.githubRead = descriptor.GitHubRead
 	session.host = simulatorHostAccess(descriptor)
 	session.environment, session.processes = environment, processes
 	err = session.initialize(startup)
@@ -293,8 +295,9 @@ func (s *Session) startThread(ctx context.Context, charter string, policy Worker
 			ID string `json:"id"`
 		} `json:"thread"`
 		effectiveWorkerPolicy
-		Model  string `json:"model"`
-		Effort string `json:"reasoningEffort"`
+		ActivePermissionProfile struct{ ID string }
+		Model                   string `json:"model"`
+		Effort                  string `json:"reasoningEffort"`
 	}
 	approvalPolicy := policy.approvalPolicy(s.askApprovals)
 	project, err := s.projectToTrust(ctx)
@@ -302,8 +305,14 @@ func (s *Session) startThread(ctx context.Context, charter string, policy Worker
 		return err
 	}
 	options := policy.threadOptions(s.checkout, charter, s.private, s.environmentPath(), approvalPolicy, settings, project, s.offersSimulatorTests)
+	if err := s.configureGitHubRead(options, policy); err != nil {
+		return err
+	}
 	if err := s.call(ctx, "thread/start", options, &started, nil); err != nil {
 		return err
+	}
+	if len(s.githubRead) > 0 && started.ActivePermissionProfile.ID != options["permissions"] {
+		return errors.New("Codex did not confirm the filesystem profile protecting GitHub credentials")
 	}
 	if started.Thread.ID == "" {
 		return errors.New("Codex did not return a worker thread ID")

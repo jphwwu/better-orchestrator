@@ -21,10 +21,12 @@ import (
 )
 
 type controlRequest struct {
-	Subtype   string
-	ToolName  string `json:"tool_name"`
-	ToolUseID string `json:"tool_use_id"`
-	Input     json.RawMessage
+	ServerName string `json:"server_name"`
+	Message    json.RawMessage
+	Subtype    string
+	ToolName   string `json:"tool_name"`
+	ToolUseID  string `json:"tool_use_id"`
+	Input      json.RawMessage
 }
 
 type controlDecision struct {
@@ -106,9 +108,13 @@ func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, inp
 	turn.hostExit = input.takeHostExit
 	turn.refusal = input.takeRefusal
 	const initializeID = "initialize"
+	init := map[string]any{"subtype": "initialize"}
+	if len(s.launch.githubRead) > 0 {
+		init["sdkMcpServers"] = []string{githubServer}
+	}
 	if err := input.send(map[string]any{
 		"type": "control_request", "request_id": initializeID,
-		"request": map[string]string{"subtype": "initialize"},
+		"request": init,
 	}); err != nil {
 		return err
 	}
@@ -179,6 +185,10 @@ func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, inp
 			prompted = true
 			detach := turn.steering.Attach(input.sendNow)
 			defer detach()
+		case event.Type == "control_request" && event.Request.Subtype == "mcp_message" && len(s.launch.githubRead) > 0:
+			if err := s.answerGitHubMCP(input, event.RequestID, event.Request, turnVerified && !turn.result.Seen); err != nil {
+				return err
+			}
 		case event.Type == "control_request":
 			if !turnVerified || turn.result.Seen || event.RequestID == "" || callbacks[event.RequestID] || event.Request.Subtype != "can_use_tool" {
 				return errors.New("Claude Code returned an unexpected writing permission request")
@@ -231,15 +241,19 @@ func (s *Session) verifyWritingInit(event streamEvent) error {
 		return fmt.Errorf("Claude Code did not confirm the writing tool restrictions; the CLI reported %q", tools)
 	case event.MCPServers == nil:
 		return errors.New("Claude Code did not confirm the writing worker's MCP restrictions")
-	case len(event.MCPServers) != 0:
-		return errors.New("Claude Code reported MCP servers for a writing worker")
+	case !s.acceptsServers(event.MCPServers):
+		return errors.New("Claude Code did not confirm the requested MCP servers for this worker")
 	default:
 		return nil
 	}
 }
 
 func (s *controlStream) requestPermission(id string, request controlRequest, launch launcher, observer *runtime.ApprovalObserver) error {
-	if launch.readOnlyScope != nil {
+	if request.ToolName == githubTool && len(launch.githubRead) > 0 {
+		// The actual MCP call is checked again by the service with this worker's grant.
+		return s.send(approvalResponse(id, controlDecision{Behavior: "allow", UpdatedInput: request.Input}))
+	}
+	if launch.role == worker.ReadOnly || launch.readOnlyScope != nil {
 		return s.readOnlyPermission(id, request, launch)
 	}
 	checkout, scope := launch.checkout, launch.scope

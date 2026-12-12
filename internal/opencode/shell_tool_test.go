@@ -118,6 +118,8 @@ func (f *acpFixture) callShellTool(t *testing.T, input map[string]any) shellTool
 // A command Better Orchestrator runs in the host sandbox comes back as the
 // tool's own result with its real exit code, a failing one too: nothing is
 // declined and nothing waits for a follow-up prompt.
+func startShellTool() (*shellTool, error) { return startWorkerTool(true, nil) }
+
 func TestShellToolReturnsAHostSandboxRunAsTheToolsResult(t *testing.T) {
 	f := newACPFixture(t)
 	f.withHostSandbox(t)

@@ -41,7 +41,8 @@ type WorkerProfile struct {
 	Commit worker.CommitMode `json:"commit,omitempty"`
 	// CommitConvention is free text for a writer that commits (commit: auto);
 	// it goes into the writer's charter.
-	CommitConvention string `json:"commit_convention,omitempty"`
+	CommitConvention string   `json:"commit_convention,omitempty"`
+	GitHubRead       []string `json:"github_read,omitempty"`
 	// ReadPaths are checked when a worker starts with the profile.
 	ReadPaths []string `json:"read_paths,omitempty"`
 	// CheckCommands are the check of the profile's writing workers.
@@ -73,6 +74,7 @@ type WorkerProfileInput struct {
 	NoQuestions      *bool   `json:"no_questions,omitempty" jsonschema:"Default to proceeding on assumptions for new workers; false clears the setting"`
 	SimulatorTests   *bool   `json:"simulator_tests,omitempty" jsonschema:"Give the profile's Codex writing workers the tool through which the service runs the simulator tests .better-orchestrator/simulator-tests in the base commit lists; false clears the setting"`
 
+	GitHubRead *[]string `json:"github_read,omitempty" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	// ReadPaths replaces the saved list when set; an empty list clears it.
 	ReadPaths *[]string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; replaces the saved list, an empty list clears it. Checked when a worker starts. Codex workers gain nothing: their sandbox already reads every file"`
 
@@ -119,6 +121,9 @@ func (profile WorkerProfile) ignoredFollowUpFields(worker Worker) []string {
 	}
 	if profile.NoQuestions && !worker.NoQuestions {
 		ignored = append(ignored, "no_questions")
+	}
+	if len(profile.GitHubRead) > 0 && !slices.Equal(profile.GitHubRead, worker.GitHubRead) {
+		ignored = append(ignored, "github_read")
 	}
 	if profile.SimulatorTests && !worker.SimulatorTests {
 		ignored = append(ignored, "simulator_tests")
@@ -360,6 +365,9 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 	if input.CommitConvention != nil {
 		profile.CommitConvention = collapseWhitespace(*input.CommitConvention)
 	}
+	if input.GitHubRead != nil {
+		profile.GitHubRead = slices.Clone(*input.GitHubRead)
+	}
 	if input.ReadPaths != nil {
 		profile.ReadPaths = slices.Clone(*input.ReadPaths)
 		if len(profile.ReadPaths) == 0 {
@@ -419,7 +427,7 @@ func (profile WorkerProfile) validate() error {
 		}
 	}
 
-	options := WorkerStartOptions{Runtime: profile.Runtime, Role: profile.Role, Model: profile.Model}
+	options := WorkerStartOptions{Runtime: profile.Runtime, Role: profile.Role, Model: profile.Model, GitHubRead: profile.GitHubRead}
 	if profile.Effort != "" {
 		options.Effort = &profile.Effort
 	}

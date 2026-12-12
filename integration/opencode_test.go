@@ -1204,6 +1204,14 @@ func serveOpenCodeFixture(option string) error {
 				response["result"] = packet{"stopReason": "end_turn"}
 				break
 			}
+			if text == githubReadTask {
+				reply := githubOpenCodeFixture(session, checkout, servers)
+				if err := update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": reply}}); err != nil {
+					return err
+				}
+				response["result"] = packet{"stopReason": "end_turn"}
+				break
+			}
 			if reply, handled := fixtureShellToolPrompt(text, session, servers); handled {
 				if err := update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": reply}}); err != nil {
 					return err

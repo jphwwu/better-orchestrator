@@ -197,6 +197,10 @@ request IDs for follow-ups and results.`,
                      addresses on these ports; an open port can be a way out
                      (a local proxy, a Docker API over TCP). Defaults to the
                      profile's; --allow-localhost "" starts without them.
+  --github-read OWNER/REPO
+                     Give the worker read access to issues, pull requests and
+                     project items in this GitHub repository. Repeat to name
+                     more repositories. An empty value clears the profile list.
   --simulator-tests  Codex writing workers only. The worker gets the tool
                      worktree_simulator_test: the service runs the xcodebuild
                      test commands .better-orchestrator/simulator-tests in the
@@ -405,6 +409,9 @@ requests. Use show or start --preview to see the review block.`,
                      Localhost port of the profile's writing workers (see
                      start --allow-localhost). Repeat for more; the list
                      replaces the saved one, an empty string clears it.
+  --github-read OWNER/REPO
+                     Grant GitHub reads to workers started with this profile.
+                     Repeat for more repositories. An empty value clears it.
   --simulator-tests  Give the profile's Codex writing workers the simulator
                      test tool (see start --simulator-tests). Use
                      --simulator-tests=false to clear it.

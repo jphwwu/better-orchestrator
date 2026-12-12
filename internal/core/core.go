@@ -57,6 +57,7 @@ type StartInput struct {
 	Base         string            `json:"base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a writing worker's worktree starts from instead of the checkout's HEAD; fetch first, the service does not"`
 	DiffBase     string            `json:"diff_base,omitempty" jsonschema:"Git ref (branch, tag or SHA) a read-only worker reviews the checkout against: the service captures the diff to the checkout's HEAD, the uncommitted changes and the commit log as files the worker can read. Not for writing workers, which use base"`
 	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) lets the worker commit its work on its branch; never makes the Git broker refuse git commit, the worker leaves its changes in the worktree and you commit them. Put a ticket key a commit message needs into the task"`
+	GitHubRead   []string          `json:"github_read,omitzero" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write, for example specs and tickets in another repository. Each must exist and resolves to a directory without symbolic links at start. Refused: the home directory, its parents and /, dot directories directly under the home directory and everything in them, ~/Library/Keychains, /System/Volumes, the service state, the workers' runtime directories and directories that contain the repository. Links may lead to external files and directories in allowed locations. Dangling links and links to refused targets fail the check at start and each time the runtime opens. Overrides a profile's read paths; an empty list starts without them. Codex workers gain nothing: their sandbox already reads every file"`
 	// CheckCommands are the worker's check (check.go).
 	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands the service runs itself, in order, in the worker's worktree in the host sandbox (no network, writes only the worktree and private directories) after each request of the worker completes and before any review starts, for example mvn -q test-compile. A command that exits non-zero or runs longer than the time limit (10 minutes, BETTER_ORCHESTRATOR_CHECK_TIMEOUT) fails the check: with correction_rounds left the failure goes back to the same writer as a correction and the review starts only after a passing check, otherwise the request ends with the failed check and review_outcome says the review did not run. At most 8 commands. Overrides a profile's check commands; an empty list starts without them. The result is the request's check"`
@@ -258,6 +259,7 @@ type RequestWorkerStatus struct {
 	Worktree        *Worktree    `json:"worktree,omitempty"`
 	WorktreeRemoved bool         `json:"worktree_removed,omitempty"`
 	DiffBase        *DiffBase    `json:"diff_base,omitempty"`
+	GitHubRead      []string     `json:"github_read,omitempty"`
 	ReadPaths       []string     `json:"read_paths,omitempty"`
 	CheckCommands   []string     `json:"check_commands,omitempty"`
 	EnvFile         string       `json:"env_file,omitempty"`
@@ -332,7 +334,8 @@ type Worker struct {
 	WorktreeRemoved   bool        `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
-	DiffBase *DiffBase `json:"diff_base,omitempty"`
+	DiffBase   *DiffBase `json:"diff_base,omitempty"`
+	GitHubRead []string  `json:"github_read,omitempty"`
 	// ReadPaths are the resolved directories outside the repository the
 	// worker may read (read_paths).
 	ReadPaths []string `json:"read_paths,omitempty"`
@@ -724,7 +727,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	}
 
 	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
-		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, ReadPaths: input.ReadPaths,
+		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, ReadPaths: input.ReadPaths, GitHubRead: input.GitHubRead,
 		Reviewer: input.Reviewer, NoReview: input.NoReview, NoQuestions: input.NoQuestions, StallAfterSeconds: input.StallAfterSeconds,
 		CheckCommands: input.CheckCommands, EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
@@ -821,6 +824,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 			WorkerIdentity: WorkerIdentity{Name: workerName(input.Name), Kind: launch.Kind, RunLabel: workerLabel(input.RunLabel)},
 			DiffBase:       launch.DiffBase,
 			ReadPaths:      launch.ReadPaths,
+			GitHubRead:     slices.Clone(launch.GitHubRead),
 			CheckCommands:  slices.Clone(launch.CheckCommands),
 			EnvFile:        launch.EnvFile,
 			AllowLocalhost: slices.Clone(launch.AllowLocalhost),
@@ -1327,6 +1331,7 @@ func (w Worker) snapshot() Worker {
 	w.RequestIDs = slices.Clone(w.RequestIDs)
 	w.Usage = w.Usage.snapshot()
 	w.DiffBase = w.DiffBase.clone()
+	w.GitHubRead = slices.Clone(w.GitHubRead)
 	w.ReadPaths = slices.Clone(w.ReadPaths)
 	w.CheckCommands = slices.Clone(w.CheckCommands)
 	w.AllowLocalhost = slices.Clone(w.AllowLocalhost)
@@ -1449,6 +1454,7 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 		WorktreeRemoved: status.WorktreeRemoved,
 		DiffBase:        status.DiffBase,
 		ReadPaths:       status.ReadPaths,
+		GitHubRead:      status.GitHubRead,
 		CheckCommands:   status.CheckCommands,
 		EnvFile:         status.EnvFile,
 		AllowLocalhost:  status.AllowLocalhost,

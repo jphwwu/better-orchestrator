@@ -97,6 +97,7 @@ func serveSessionFixture() error {
 	if inheritedModel {
 		settings = modelSettings{Model: otherFixtureModel, Effort: "high"}
 	}
+	var githubTool bool
 	var totalUsage int64
 
 	for {
@@ -110,6 +111,8 @@ func serveSessionFixture() error {
 				Effort         string
 				IncludeHidden  bool
 				Sandbox        string
+				Permissions    string
+				DynamicTools   []struct{ Name string }
 				ApprovalPolicy string
 				Config         struct {
 					Effort         string `json:"model_reasoning_effort"`
@@ -187,6 +190,11 @@ func serveSessionFixture() error {
 				return err
 			}
 		case "thread/start":
+			for _, tool := range request.Params.DynamicTools {
+				if tool.Name == "github_read" {
+					githubTool = true
+				}
+			}
 			if os.Getenv("BETTER_ORCHESTRATOR_TEST_WITHHOLD_THREAD_START") == "1" {
 				continue
 			}
@@ -215,7 +223,7 @@ func serveSessionFixture() error {
 					"excludeTmpdirEnvVar": policy.ExcludeTmpdirEnvVar, "excludeSlashTmp": policy.ExcludeSlashTmp}
 			}
 			if err := respond(packet{
-				"thread": packet{"id": "thread"}, "cwd": cwd, "model": settings.Model, "reasoningEffort": settings.Effort,
+				"activePermissionProfile": packet{"id": request.Params.Permissions}, "thread": packet{"id": "thread"}, "cwd": cwd, "model": settings.Model, "reasoningEffort": settings.Effort,
 				"sandbox": sandbox, "approvalPolicy": request.Params.ApprovalPolicy, "approvalsReviewer": "user",
 			}); err != nil {
 				return err
@@ -290,6 +298,14 @@ func serveSessionFixture() error {
 					}
 				}
 				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": "Result ready."}}); err != nil {
+					return err
+				}
+			case githubReadTask:
+				reply := "no GitHub read tool"
+				if githubTool {
+					reply = githubCodexFixture(dec, enc, turnID)
+				}
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": reply}}); err != nil {
 					return err
 				}
 			case readPathReviewWriterTask:

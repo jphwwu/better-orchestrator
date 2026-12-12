@@ -157,12 +157,16 @@ func Open(ctx, startup context.Context, policy WorkerPolicy, model, effort strin
 	if err != nil {
 		return nil, err
 	}
-	if launch.shellTool {
-		if session.shellTool, err = startShellTool(); err != nil {
+	if launch.shellTool || len(policy.GitHubRead) > 0 {
+		if session.shellTool, err = startWorkerTool(launch.shellTool, policy.GitHubRead); err != nil {
 			log.Printf("OpenCode worker in %s: could not start the shell tool: %v", policy.Checkout, err)
 		}
 	}
-	if policy.hasShell() && session.shellTool == nil {
+	if len(policy.GitHubRead) > 0 && session.shellTool == nil {
+		session.Close()
+		return nil, errors.New("github_read could not start the OpenCode worker MCP server")
+	}
+	if policy.hasShell() && (!launch.shellTool || session.shellTool == nil) {
 		session.shellToolNote = shellToolMissingNote
 	}
 
@@ -479,6 +483,9 @@ func (s *Session) handshake(ctx context.Context) error {
 	s.canResume = initialized.AgentCapabilities.SessionCapabilities.Resume != nil
 	s.canSteer = initialized.Meta.Steering.Supported
 	if s.shellTool != nil && !initialized.AgentCapabilities.MCPCapabilities.HTTP {
+		if len(s.shellTool.githubRead) > 0 {
+			return errors.New("github_read needs OpenCode with HTTP MCP support")
+		}
 		s.shellTool.Close()
 		s.shellTool, s.shellToolNote = nil, shellToolMissingNote
 	}

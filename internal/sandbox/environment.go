@@ -54,13 +54,13 @@ func ToolchainVariable(name string) bool {
 // have no network. The service keeps them in its own environment.
 var sshAgentVariables = []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID"}
 
-// WithoutSSHAgent returns env without the SSH agent variables. Use it on a
+// WithoutWorkerCredentials strips the SSH agent and GitHub CLI credentials and configuration. Use it on a
 // worker environment that starts from the service's own; RuntimeEnvironment
 // and the host sandbox select variables and never pass them.
-func WithoutSSHAgent(env []string) []string {
+func WithoutWorkerCredentials(env []string) []string {
 	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
-		return slices.Contains(sshAgentVariables, name)
+		return slices.Contains(sshAgentVariables, name) || strings.HasPrefix(name, "GH_") || name == "GITHUB_TOKEN" || name == "GITHUB_ENTERPRISE_TOKEN" || name == "BETTER_ORCHESTRATOR_GH"
 	})
 }
 

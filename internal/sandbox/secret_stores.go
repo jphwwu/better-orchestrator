@@ -16,7 +16,7 @@ import (
 // directory, so toolchains keep reading their settings and caches (~/.m2,
 // ~/.gradle, ~/.npm, ~/.sdkman).
 var homeSecretStores = []string{
-	".ssh", ".aws", ".gnupg", ".config/gh", ".docker", ".kube", ".netrc", ".git-credentials", keychainsStore,
+	".ssh", ".aws", ".gnupg", ".docker", ".kube", ".netrc", ".git-credentials", keychainsStore,
 }
 
 const keychainsStore = "Library/Keychains"
@@ -74,14 +74,51 @@ func SecretStores(stateDirectories []string, keychains Keychains) ([]SecretStore
 // secretStores is SecretStores for the home directory home.
 func secretStores(home string, stateDirectories []string, keychains Keychains) ([]SecretStore, error) {
 	list := &storeList{seen: map[string]bool{}}
-	var directories []string
+	var paths []string
 	for _, name := range homeSecretStores {
 		if name == keychainsStore && keychains == ReadKeychains {
 			continue
 		}
-		store, err := list.add(filepath.Join(home, name), false)
+		paths = append(paths, filepath.Join(home, name))
+	}
+	paths = append(paths, githubConfigDirectories(home)...)
+	if err := list.addDirectories(paths); err != nil {
+		return nil, err
+	}
+	for _, state := range stateDirectories {
+		if state != "" {
+			if _, err := list.add(state, true); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return list.stores, nil
+}
+
+// GitHubConfigStores includes custom locations and linked credential files.
+func GitHubConfigStores(home string) ([]SecretStore, error) {
+	list := &storeList{seen: map[string]bool{}}
+	err := list.addDirectories(githubConfigDirectories(home))
+	return list.stores, err
+}
+
+func githubConfigDirectories(home string) []string {
+	paths := []string{filepath.Join(home, ".config", "gh"), filepath.Join(home, "Library", "Application Support", "gh")}
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		paths = append(paths, filepath.Join(xdg, "gh"))
+	}
+	if config := os.Getenv("GH_CONFIG_DIR"); config != "" {
+		paths = append(paths, config)
+	}
+	return paths
+}
+
+func (list *storeList) addDirectories(paths []string) error {
+	var directories []string
+	for _, path := range paths {
+		store, err := list.add(path, false)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if store != nil && !store.File {
 			directories = append(directories, store.Path)
@@ -90,20 +127,12 @@ func secretStores(home string, stateDirectories []string, keychains Keychains) (
 	for len(directories) != 0 {
 		linked, err := list.linkTargets(directories[0])
 		if err != nil {
-			return nil, err
+			return err
 		}
 		directories = append(directories[1:], linked...)
 	}
 
-	for _, state := range stateDirectories {
-		if state == "" {
-			continue
-		}
-		if _, err := list.add(state, true); err != nil {
-			return nil, err
-		}
-	}
-	return list.stores, nil
+	return nil
 }
 
 type storeList struct {

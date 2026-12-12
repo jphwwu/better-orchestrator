@@ -22,7 +22,8 @@ const writingAgent = "better-orchestrator-writing"
 const readOnlyAgent = "better-orchestrator-read-only"
 
 type WorkerPolicy struct {
-	Checkout string
+	GitHubRead []string
+	Checkout   string
 	// ReadDirectories are directories outside the checkout the worker may
 	// read but not write: its read paths and, for a read-only worker started
 	// with diff_base, the diff snapshot.
@@ -277,7 +278,7 @@ func commandInSandbox(ctx context.Context, binary, directory string, policy Work
 
 	process := exec.CommandContext(ctx, sandboxExecutable, "-p", profile, binary, "acp")
 	process.Dir = base
-	process.Env = append(sandbox.WithoutSSHAgent(os.Environ()),
+	process.Env = append(sandbox.WithoutWorkerCredentials(os.Environ()),
 		"TMPDIR="+base,
 		"XDG_DATA_HOME="+filepath.Join(base, "data"),
 		"XDG_STATE_HOME="+filepath.Join(base, "state"),
@@ -410,6 +411,13 @@ func applyWorkerConfig(policy WorkerPolicy, config map[string]json.RawMessage) m
 		policies = append(policies, restriction{"mcp.use", shellToolServer, "allow"})
 	}
 
+	if len(policy.GitHubRead) > 0 {
+		permissions = append(permissions, restriction{shellToolServer + "_github_read", "*", "allow"})
+		if !policy.hasShell() {
+			policies = append(policies, restriction{"mcp.use", shellToolServer, "allow"})
+		}
+	}
+	descriptor.GitHubRead = policy.GitHubRead
 	charter := descriptor.Charter(policy.Checkout)
 	if !policy.writing() && len(policy.DependencyCaches) != 0 {
 		charter += sandbox.ReadOnlyCacheCommandsInstructions

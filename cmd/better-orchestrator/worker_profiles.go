@@ -99,6 +99,18 @@ func databaseFlags(flags *flag.FlagSet, usage string, envFile func() *string, po
 	})
 }
 
+func githubReadFlag(flags *flag.FlagSet, list func() *[]string) {
+	flags.Func("github-read", "GitHub OWNER/REPO the worker may read (repeatable); an empty string clears the list", func(value string) error {
+		repos := list()
+		if value == "" {
+			*repos = []string{}
+		} else {
+			*repos = append(*repos, value)
+		}
+		return nil
+	})
+}
+
 // readPathFlag adds the repeatable --read-path option. Each value becomes
 // absolute against the command's working directory, which the service does
 // not share. An empty value adds nothing but makes the list explicit, so an
@@ -156,6 +168,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 		input.Commit = worker.CommitMode(value)
 		return nil
 	})
+	githubReadFlag(flags, func() *[]string { return &input.GitHubRead })
 	readPathFlag(flags, "; an empty string starts without the profile's read paths", func() *[]string { return &input.ReadPaths })
 	checkFlags(flags, "; --check replaces the profile's checks, --no-check starts without them", func() *[]string { return &input.CheckCommands })
 	databaseFlags(flags, "; overrides the profile's, an empty string starts without it", func() *string {
@@ -330,6 +343,12 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 	flags.Func("commit-convention", "free-text commit message convention for a writing worker that commits", func(value string) error {
 		input.CommitConvention = &value
 		return nil
+	})
+	githubReadFlag(flags, func() *[]string {
+		if input.GitHubRead == nil {
+			input.GitHubRead = new([]string)
+		}
+		return input.GitHubRead
 	})
 	readPathFlag(flags, "; replaces the saved list, an empty string clears it", func() *[]string {
 		if input.ReadPaths == nil {
