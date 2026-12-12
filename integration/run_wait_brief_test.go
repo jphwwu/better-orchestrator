@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
 const briefRunLongReplyTask = "Return a long reply after three failed steps"
@@ -39,6 +40,24 @@ func TestRunWaitBriefIncludesNineWorkersAcrossCLIAndMCP(t *testing.T) {
 	id := strings.TrimPrefix(lines[0], "bundle: ")
 	if !slices.Equal(slices.Sorted(slices.Values(lines[2:])), slices.Sorted(slices.Values(wantLines))) {
 		t.Fatal("CLI brief wait did not include all nine workers with their shortened replies and failure counts")
+	}
+
+	// Older CLI builds render the returned entries themselves.
+	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", h.stateDir)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", deliveryOwnerSession)
+	t.Setenv("CODEX_THREAD_ID", "")
+	coordinator, err := local.CoordinatorClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := coordinator.WaitRun(owner.context, core.RunWaitInput{RunLabel: run, Brief: true, UntilQuiescent: true})
+	if err != nil || raw.BundleID != id || len(raw.Entries) != 9 {
+		t.Fatalf("brief response on the coordinator socket = %s, %d entries, %v", raw.BundleID, len(raw.Entries), err)
+	}
+	for _, entry := range raw.Entries {
+		if !entry.ReplyTruncated || entry.Reply != strings.Repeat("界", 199)+"…" {
+			t.Errorf("service brief reply for %s has %d code points (truncated %t)", entry.RequestID, utf8.RuneCountInString(entry.Reply), entry.ReplyTruncated)
+		}
 	}
 
 	session := connectMCP(owner)
