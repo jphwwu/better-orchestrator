@@ -611,6 +611,40 @@ func TestAPrivateSessionWaitsForAllItsWorkersUnderItsSessionID(t *testing.T) {
 	}
 }
 
+func TestRunWaitBudgetsStoredToolOutputAndReplaysAfterRestart(t *testing.T) {
+	previous := runBundleStorageBudget
+	runBundleStorageBudget = 4500
+	t.Cleanup(func() { runBundleStorageBudget = previous })
+	for _, test := range []struct {
+		name  string
+		brief bool
+	}{
+		{name: "full"},
+		{name: "brief", brief: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newRunFixture(t)
+			f.addWorker("worker_1", bundleOwner, runLabel)
+			for _, id := range []string{"request_a", "request_b", "request_c"} {
+				f.finishNow("worker_1", id)
+				f.requests[id].request.ToolGroups = []ToolGroup{{Kind: "exec", Status: completed, Output: strings.Repeat("<", 500)}}
+			}
+			input := RunWaitInput{RunLabel: runLabel, UntilQuiescent: true, Brief: test.brief}
+			first := f.returned(f.waitRun(bundleOwner, input))
+			requireRunBundle(t, first, WokeForQuiescent, "request_a")
+			if !first.More {
+				t.Fatal("expected tool output above the stored JSON budget to leave more results")
+			}
+			f.restartRun()
+			repeat := f.returned(f.waitRun(bundleOwner, input))
+			requireSameRunBundle(t, first, repeat)
+			if !repeat.More {
+				t.Fatal("the stored bundle lost its more flag")
+			}
+		})
+	}
+}
+
 func TestTenLongRepliesStayUnderTheBudgetAndTheRestComesNext(t *testing.T) {
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
@@ -62,10 +63,14 @@ func TestRunWaitBriefIncludesNineWorkersAcrossCLIAndMCP(t *testing.T) {
 		t.Fatalf("MCP full repeat = %s, repeat %t, more %t, %d entries", full.BundleID, full.Repeat, full.More, len(full.Entries))
 	}
 	size := 0
+	excerptLength := utf8.RuneCountInString(full.Entries[0].Reply)
 	for i, entry := range full.Entries {
 		if !strings.HasPrefix(lines[i+2], entry.WorkerName+" "+entry.RequestID+" ") ||
 			entry.StepSummary == nil || entry.StepSummary.Failed != 3 {
 			t.Fatalf("MCP full entry %s does not match the CLI line or its failure count", entry.RequestID)
+		}
+		if length := utf8.RuneCountInString(entry.Reply); length == 0 || length != excerptLength || length >= 2000 || !entry.ReplyTruncated {
+			t.Errorf("MCP full entry %s has a %d-character excerpt (truncated %t), want the same shortened excerpt for all nine workers", entry.RequestID, length, entry.ReplyTruncated)
 		}
 		data, err := json.Marshal(entry)
 		if err != nil {

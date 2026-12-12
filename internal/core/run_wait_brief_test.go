@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestBriefRunWaitIncludesNineWorkersWithLongRepliesAndFailures(t *testing.T) {
@@ -58,6 +59,30 @@ func TestBriefRunLineLimitsUnicodeFieldsAndKeepsMarkers(t *testing.T) {
 	}
 }
 
+func TestBriefRunWaitShortensFieldsBeforeSendingThem(t *testing.T) {
+	f := newRunFixture(t)
+	long := strings.Repeat("界", 201)
+	short := strings.Repeat("界", 199) + "…"
+	w := f.addWorker("worker_1", bundleOwner, runLabel)
+	w.worker.Name = long + "\nsecond line"
+	f.finishNow("worker_1", "request_1")
+	request := &f.requests["request_1"].request
+	request.Status, request.Error, request.Reply = failed, long+"\u2028second line", "A short first line\nA second line"
+	input := RunWaitInput{RunLabel: runLabel, UntilQuiescent: true, Brief: true}
+
+	brief := f.returned(f.waitRun(bundleOwner, input))
+	requireRunBundle(t, brief, WokeForFailure, "request_1")
+	entry := brief.Entries[0]
+	if entry.WorkerName != short || entry.Error != short || entry.Reply != "A short first line" || !entry.ReplyTruncated {
+		t.Errorf("brief fields = %q, %q, %q (truncated %t)", entry.WorkerName, entry.Error, entry.Reply, entry.ReplyTruncated)
+	}
+	input.Brief = false
+	full := f.returned(f.waitRun(bundleOwner, input))
+	if full.Entries[0].Reply != request.Reply || full.Entries[0].ReplyTruncated {
+		t.Errorf("full repeat lost reply text: %+v", full.Entries[0])
+	}
+}
+
 func TestBriefRunFullRepeatFitsWithoutChangingStoredEntries(t *testing.T) {
 	for _, test := range []struct {
 		name, command string
@@ -82,11 +107,13 @@ func TestBriefRunFullRepeatFitsWithoutChangingStoredEntries(t *testing.T) {
 					full.BundleID, full.Repeat, full.More, first.BundleID)
 			}
 			size := 0
-			sawShorterReply, sawOmittedFailures := false, false
-			for i, entry := range full.Entries {
+			sawOmittedFailures := false
+			excerptLength := utf8.RuneCountInString(full.Entries[0].Reply)
+			for _, entry := range full.Entries {
 				size += len(mustJSON(t, entry))
-				if entry.Reply != first.Entries[i].Reply && entry.ReplyTruncated {
-					sawShorterReply = true
+				length := utf8.RuneCountInString(entry.Reply)
+				if !entry.ReplyTruncated || length != excerptLength || length >= runReplyExcerpt || !test.omitFailures && length == 0 {
+					t.Errorf("entry %s has a %d-character excerpt (truncated %t), want the same shortened excerpt for every worker", entry.RequestID, length, entry.ReplyTruncated)
 				}
 				if entry.StepSummary == nil || entry.StepSummary.Failed != 3 || entry.StepSummary.OrdinaryFailures != 3 ||
 					len(entry.StepSummary.Failures)+entry.StepSummary.FailuresOmitted != 3 {
@@ -97,9 +124,8 @@ func TestBriefRunFullRepeatFitsWithoutChangingStoredEntries(t *testing.T) {
 					t.Errorf("entry %s still carries a reply although failure details had to be omitted", entry.RequestID)
 				}
 			}
-			if size > RunBundleBudget || !sawShorterReply || sawOmittedFailures != test.omitFailures {
-				t.Errorf("full repeat: %d bytes, reply shortened %t, failures omitted %t (want %t)",
-					size, sawShorterReply, sawOmittedFailures, test.omitFailures)
+			if size > RunBundleBudget || sawOmittedFailures != test.omitFailures {
+				t.Errorf("full repeat: %d bytes, failures omitted %t (want %t)", size, sawOmittedFailures, test.omitFailures)
 			}
 
 			input.Brief = true
@@ -160,7 +186,10 @@ func TestFullRunWaitStillSplitsAndRepeatsWithSameEntriesInBrief(t *testing.T) {
 
 	input.Brief = true
 	brief := f.returned(f.waitRun(bundleOwner, input))
-	requireSameRunBundle(t, full, brief)
+	requireRunBundle(t, brief, WokeForRepeat, ids[:2]...)
+	if !brief.Repeat || brief.BundleID != full.BundleID || !brief.More || !slices.Equal(brief.BriefLines(), full.BriefLines()) {
+		t.Fatal("brief repeat changed the bundle membership or its brief lines")
+	}
 }
 
 func TestBriefRunAckConfirmsQuestionButWorkerStaysBusy(t *testing.T) {

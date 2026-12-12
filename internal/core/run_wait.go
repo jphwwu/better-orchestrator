@@ -16,6 +16,10 @@ import (
 // stay for the next bundle.
 const RunBundleBudget = 16000
 
+// runBundleStorageBudget leaves room for the bundle's metadata in its file.
+// Tests lower it to exercise the stored JSON budget with small tool outputs.
+var runBundleStorageBudget = bundleFileLimit / 2
+
 // runReplyExcerpt is the length in characters of the reply a run bundle's
 // entry carries; request_status has the whole text.
 const runReplyExcerpt = 2000
@@ -191,7 +195,15 @@ func (s *Service) WaitRun(ctx context.Context, owner string, private bool, input
 	}
 
 	entries := compactEntries(returned.statuses, input.Brief || returned.brief)
-	if !input.Brief && returned.brief {
+	if input.Brief {
+		for i := range entries {
+			entries[i].WorkerName = shortRunLine(entries[i].WorkerName)
+			entries[i].Error = shortRunLine(entries[i].Error)
+			reply := shortRunLine(entries[i].Reply)
+			entries[i].ReplyTruncated = entries[i].ReplyTruncated || reply != entries[i].Reply
+			entries[i].Reply = reply
+		}
+	} else if returned.brief {
 		fitFullRepeat(entries)
 	}
 	return RunBundle{BundleID: returned.id, Repeat: returned.repeat, More: returned.more, Quiescent: returned.quiescent,
@@ -371,12 +383,20 @@ func urgency(kind string) int {
 	return len(wakeNow)
 }
 
-// withinBudget splits the units at the byte budget. Brief waits budget both
-// the rendered lines and the entries with optional details removed, so a
-// full repeat is possible. The first unit always goes.
+// withinBudget splits the units at the byte budgets for the stored bundle
+// and the response. Brief waits budget both the rendered lines and the
+// entries with optional details removed, so a full repeat is possible.
+// The first unit always goes.
 func withinBudget(units []bundleUnit, brief bool) ([]bundleUnit, []bundleUnit) {
-	size, lineSize := 0, 0
+	size, lineSize, storedSize := 0, 0, 0
 	for i, unit := range units {
+		// Count the JSON of the full statuses and ack entries as they
+		// appear in the bundle file. Encoding units separately overcounts
+		// the shared JSON structure, leaving room for the bundle metadata.
+		storedSize += runJSONSize(deliveryBundle{Content: unit.statuses, ackEntries: unit.entries})
+		if i > 0 && storedSize > runBundleStorageBudget {
+			return units[:i], units[i:]
+		}
 		for _, entry := range compactEntries(unit.statuses, brief) {
 			if brief {
 				lineSize += runJSONSize(entry.briefLine())
@@ -396,20 +416,30 @@ func runJSONSize(value any) int {
 	return len(data)
 }
 
-// fitFullRepeat trims the response entries from the end, preserving the
-// bundle's membership and order. Only reply excerpts and failure details
-// can be removed, so a single oversized unit may still exceed the budget.
+// fitFullRepeat shortens all reply excerpts to the same limit, then omits
+// failure details from the end if needed. The bundle keeps every entry,
+// so a single oversized unit may still exceed the budget.
 func fitFullRepeat(entries []RunEntry) {
 	size := 0
 	for _, entry := range entries {
 		size += runJSONSize(entry)
 	}
-	for _, omit := range []func(RunEntry) RunEntry{omitRunReply, omitRunFailures} {
-		for i := len(entries) - 1; i >= 0 && size > RunBundleBudget; i-- {
-			trimmed := omit(entries[i])
-			size += runJSONSize(trimmed) - runJSONSize(entries[i])
-			entries[i] = trimmed
+	for _, limit := range []int{1000, 500, 200, 0} {
+		if size <= RunBundleBudget {
+			return
 		}
+		for i, entry := range entries {
+			reply, cut := replyExcerpt(entry.Reply, limit)
+			if cut {
+				entries[i].Reply, entries[i].ReplyTruncated = reply, true
+				size += runJSONSize(entries[i]) - runJSONSize(entry)
+			}
+		}
+	}
+	for i := len(entries) - 1; i >= 0 && size > RunBundleBudget; i-- {
+		trimmed := omitRunFailures(entries[i])
+		size += runJSONSize(trimmed) - runJSONSize(entries[i])
+		entries[i] = trimmed
 	}
 }
 
