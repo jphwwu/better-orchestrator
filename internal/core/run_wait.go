@@ -47,6 +47,8 @@ type RunWaitInput struct {
 	DebounceSeconds int    `json:"debounce_seconds,omitempty"`
 	TimeoutSeconds  int    `json:"timeout_seconds,omitempty"`
 	Ack             string `json:"ack,omitempty"`
+	// Brief includes the step counts the client needs for one-line output.
+	Brief bool `json:"brief,omitempty"`
 }
 
 // validate checks the debounce and the timeout. WaitRun calls it, the one
@@ -109,6 +111,8 @@ type RunEntry struct {
 	// its own record. "not reported" when the runtime reported nothing;
 	// request_status has the record and the sum.
 	Cost string `json:"cost,omitempty"`
+	// StepSummary is populated for brief waits only.
+	StepSummary *StepSummary `json:"step_summary,omitempty"`
 }
 
 // RunReview is the compact verdict of a review or verification.
@@ -184,7 +188,7 @@ func (s *Service) WaitRun(ctx context.Context, owner string, private bool, input
 	}
 
 	return RunBundle{BundleID: returned.id, Repeat: returned.repeat, More: returned.more, Quiescent: returned.quiescent,
-		WokeFor: returned.wokeFor, RunLabel: input.RunLabel, Entries: compactEntries(returned.statuses), Busy: returned.busy}, nil
+		WokeFor: returned.wokeFor, RunLabel: input.RunLabel, Entries: compactEntries(returned.statuses, input.Brief), Busy: returned.busy}, nil
 }
 
 // waitDeliveryLocked is the order of every wait for any reply or for a run:
@@ -362,7 +366,7 @@ func urgency(kind string) int {
 func withinBudget(units []bundleUnit) ([]bundleUnit, []bundleUnit) {
 	size := 0
 	for i, unit := range units {
-		for _, entry := range compactEntries(unit.statuses) {
+		for _, entry := range compactEntries(unit.statuses, false) {
 			data, _ := json.Marshal(entry)
 			size += len(data)
 		}
@@ -549,7 +553,7 @@ func (s *Service) reviewPendingLocked(run *workerRun) bool {
 // compactEntries is the compact form of a bundle's content: one entry per
 // finished request, question or stall, with each reviewer's and verifier's
 // request inside its writer's entry when that is in the bundle too.
-func compactEntries(statuses []RequestStatus) []RunEntry {
+func compactEntries(statuses []RequestStatus, brief bool) []RunEntry {
 	entries := []RunEntry{}
 	writers := make(map[string]int)
 	for _, status := range statuses {
@@ -562,7 +566,12 @@ func compactEntries(statuses []RequestStatus) []RunEntry {
 		if status.finished() && reviewedRequestID(status.Request) == "" {
 			writers[status.RequestID] = len(entries)
 		}
-		entries = append(entries, compactEntry(status))
+		entry := compactEntry(status)
+		if brief {
+			failed, denied := status.StepCounts()
+			entry.StepSummary = &StepSummary{Steps: len(status.ToolGroups), Failed: failed, Denied: denied}
+		}
+		entries = append(entries, entry)
 	}
 	return entries
 }

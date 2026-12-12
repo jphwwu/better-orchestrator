@@ -13,8 +13,15 @@ import (
 func TestWaitForRunWorksInAPrivateSessionUnderItsSessionID(t *testing.T) {
 	dir := t.TempDir()
 	record, err := json.Marshal(map[string]any{
-		"worker":    map[string]any{"id": "worker_one", "role": "read-only", "run_label": "run-a", "repository": t.TempDir()},
-		"request":   map[string]any{"worker_id": "worker_one", "request_id": "request_one", "sequence": 1, "sender": "coordinating agent", "status": "completed", "reply": "Done.", "task": "Inspect"},
+		"worker": map[string]any{"id": "worker_one", "name": "First worker", "role": "read-only", "run_label": "run-a", "repository": t.TempDir()},
+		"request": map[string]any{
+			"worker_id": "worker_one", "request_id": "request_one", "sequence": 1, "sender": "coordinating agent",
+			"status": "completed", "reply": "Done.\r\nMore detail.", "task": "Inspect",
+			"tool_groups": []map[string]any{
+				{"kind": "exec", "status": "completed", "exit_code": 1},
+				{"kind": "exec", "status": "declined"},
+			},
+		},
 		"delivered": false,
 	})
 	if err != nil {
@@ -38,28 +45,47 @@ func TestWaitForRunWorksInAPrivateSessionUnderItsSessionID(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	wait := func(arguments map[string]any) core.RunBundle {
+	callWait := func(arguments map[string]any) []byte {
 		t.Helper()
 		result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "wait_for_run", Arguments: arguments})
 		if err != nil || result.IsError {
 			t.Fatalf("wait_for_run %v = %+v, %v", arguments, result, err)
 		}
-		data, _ := json.Marshal(result.StructuredContent)
+		data, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	wait := func(arguments map[string]any) core.RunBundle {
+		t.Helper()
 		var bundle core.RunBundle
-		if err := json.Unmarshal(data, &bundle); err != nil {
+		if err := json.Unmarshal(callWait(arguments), &bundle); err != nil {
 			t.Fatal(err)
 		}
 		return bundle
 	}
 
 	first := wait(map[string]any{"run_label": "run-a", "until_quiescent": true})
-	if first.BundleID == "" || !first.Quiescent || len(first.Entries) != 1 || first.Entries[0].RequestID != "request_one" {
+	if first.BundleID == "" || !first.Quiescent || len(first.Entries) != 1 || first.Entries[0].RequestID != "request_one" ||
+		first.Entries[0].Reply != "Done.\r\nMore detail." {
 		t.Fatalf("first wait = %+v, want the finished request", first)
 	}
-	if again := wait(map[string]any{"until_quiescent": true}); again.BundleID != first.BundleID || !again.Repeat {
-		t.Fatalf("wait without the ack = %+v, want the bundle again", again)
+	var brief struct {
+		BundleID string   `json:"bundle_id"`
+		Repeat   bool     `json:"repeat"`
+		WokeFor  string   `json:"woke_for"`
+		Entries  []string `json:"entries"`
 	}
-	if empty := wait(map[string]any{"run_label": "run-a", "until_quiescent": true, "ack": first.BundleID}); empty.BundleID != "" ||
+	if err := json.Unmarshal(callWait(map[string]any{"until_quiescent": true, "brief": true}), &brief); err != nil {
+		t.Fatal(err)
+	}
+	want := "First worker request_one completed | steps: 2 (1 failed, 1 denied) | cost: not reported | Done."
+	if brief.BundleID != first.BundleID || !brief.Repeat || brief.WokeFor != core.WokeForRepeat ||
+		len(brief.Entries) != 1 || brief.Entries[0] != want {
+		t.Fatalf("brief wait without the ack = %+v, want the same bundle with %q", brief, want)
+	}
+	if empty := wait(map[string]any{"run_label": "run-a", "until_quiescent": true, "ack": brief.BundleID}); empty.BundleID != "" ||
 		!empty.Quiescent || len(empty.Entries) != 0 {
 		t.Fatalf("wait after the ack = %+v, want an empty quiescent return", empty)
 	}
