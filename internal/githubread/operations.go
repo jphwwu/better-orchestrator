@@ -67,7 +67,7 @@ func filterRelated(repository map[string]any, field string, allowed []string) {
 		item, _ := node.(map[string]any)
 		repo, _ := item["repository"].(map[string]any)
 		name, _ := repo["nameWithOwner"].(string)
-		return !slices.ContainsFunc(allowed, func(allowed string) bool { return strings.EqualFold(name, allowed) })
+		return !granted(allowed, name)
 	})
 }
 

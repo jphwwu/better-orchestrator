@@ -33,6 +33,10 @@ func Validate(repositories []string) error {
 	return nil
 }
 
+func granted(repositories []string, name string) bool {
+	return slices.ContainsFunc(repositories, func(repo string) bool { return strings.EqualFold(repo, name) })
+}
+
 type input struct {
 	Operation  string `json:"operation"`
 	Repository string `json:"repository"`
@@ -48,7 +52,7 @@ func Read(ctx context.Context, repositories []string, raw json.RawMessage, worke
 	if !json.Valid(raw) || decoder.Decode(&request) != nil {
 		return "", errors.New(readRule)
 	}
-	if Validate([]string{request.Repository}) != nil || !slices.ContainsFunc(repositories, func(repo string) bool { return strings.EqualFold(repo, request.Repository) }) {
+	if Validate([]string{request.Repository}) != nil || !granted(repositories, request.Repository) {
 		return "", errors.New("github_read refuses repositories outside the worker's start allowlist")
 	}
 	query, variables, err := request.query()

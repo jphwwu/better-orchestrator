@@ -70,6 +70,10 @@ A named set of user-local defaults for starting a **Worker**, covering the runti
 
 A directory outside the worker's repository that the worker may read but never write, named at start (`--read-path`, MCP read_paths) or by its profile. The service resolves it to an absolute directory without links and refuses the home directory and its parents, dot directories under home, `~/Library/Keychains`, its own state and runtime directories, and directories that contain the repository. An external link must resolve outside home or into another read path named for the worker. Its target must also pass the same location rules. Dangling links and links to refused targets cause the service to refuse the read path. For OpenCode and Claude Code workers the operating system also denies reads in the **secret stores**, also through a link in a read path. Codex workers normally read every file anyway, so read paths add nothing for them. [Let a worker read outside its repository](docs/coordinating-agent.md#let-a-worker-read-outside-its-repository)
 
+**GitHub read grant**
+
+Permission given at worker start with `--github-read OWNER/REPO` or through a worker profile. The worker's `github_read` tool asks the service to read issues, pull requests, relationships and Projects in the named github.com repositories using the service's gh credentials. [GitHub reads](docs/worktree-commands.md#github-reads)
+
 **Secret store**
 
 A file or directory whose contents no OpenCode or Claude Code worker may read, denied by the operating system sandbox: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.docker`, `~/.kube`, `~/.netrc`, `~/.git-credentials`, `~/Library/Keychains` (readable for Claude Code, which signs in through it), whatever a link inside one of them leads to, and the service's state directories, apart from the worker's own worktree, Git directories and diff snapshot. A Codex worker granted GitHub reads also protects gh configuration directories and their linked files. [Secret stores stay unreadable](docs/coordinating-agent.md#secret-stores-stay-unreadable)
