@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
 const ToolName = "github_read"
@@ -58,14 +59,18 @@ func Read(ctx context.Context, repositories []string, raw json.RawMessage, worke
 	if err != nil {
 		return "", err
 	}
-	output, err := runGH(ctx, payload, workerDirectories)
+	config, err := sandbox.GitHubConfigEnv()
 	if err != nil {
 		return "", err
 	}
-	return repositoryResult(output, request.Repository, repositories)
+	output, err := runGH(ctx, payload, workerDirectories, config)
+	if err != nil {
+		return "", err
+	}
+	return repositoryResult(output, request.Repository, repositories, config)
 }
 
-func runGH(ctx context.Context, payload []byte, workerDirectories []string) ([]byte, error) {
+func runGH(ctx context.Context, payload []byte, workerDirectories []string, config map[string]string) ([]byte, error) {
 	binary := os.Getenv("BETTER_ORCHESTRATOR_GH")
 	if binary == "" {
 		binary = "gh"
@@ -91,7 +96,10 @@ func runGH(ctx context.Context, payload []byte, workerDirectories []string) ([]b
 	cmd.WaitDelay = time.Second
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1"}
-	for _, name := range []string{"HOME", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "GH_TOKEN", "GITHUB_TOKEN", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE"} {
+	for name, path := range config {
+		cmd.Env = append(cmd.Env, name+"="+path)
+	}
+	for _, name := range []string{"HOME", "GH_TOKEN", "GITHUB_TOKEN", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE"} {
 		if value, ok := os.LookupEnv(name); ok {
 			cmd.Env = append(cmd.Env, name+"="+value)
 		}
@@ -108,7 +116,7 @@ func runGH(ctx context.Context, payload []byte, workerDirectories []string) ([]b
 	return output.buffer.Bytes(), nil
 }
 
-func repositoryResult(output []byte, requested string, repositories []string) (string, error) {
+func repositoryResult(output []byte, requested string, repositories []string, config map[string]string) (string, error) {
 	var response struct {
 		Data   struct{ Repository map[string]any }
 		Errors []json.RawMessage
@@ -137,8 +145,8 @@ func repositoryResult(output []byte, requested string, repositories []string) (s
 	if err != nil {
 		return "", err
 	}
-	for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR"} {
-		if secret := os.Getenv(key); secret != "" {
+	for _, secret := range []string{os.Getenv("GH_TOKEN"), os.Getenv("GITHUB_TOKEN"), config["GH_CONFIG_DIR"]} {
+		if secret != "" {
 			// Marshal the secret with the same escaping as the result, excluding quotes.
 			encoded, _ := json.Marshal(secret)
 			if bytes.Contains(data, encoded[1:len(encoded)-1]) {

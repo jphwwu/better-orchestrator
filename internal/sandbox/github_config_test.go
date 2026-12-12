@@ -37,6 +37,27 @@ func TestGitHubConfigurationAndItsLinkedCredentialsAreSecretStores(t *testing.T)
 	}
 }
 
+func TestRelativeGitHubConfigDirectoriesAreDenied(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("GH_CONFIG_DIR", "custom")
+	t.Setenv("XDG_CONFIG_HOME", "xdg")
+	stores, err := GitHubConfigStores(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := SecretStoreRules(stores, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"custom", "xdg/gh"} {
+		want, err := canonicalPath(filepath.Join(root, dir))
+		if err != nil || !strings.Contains(rules, want) {
+			t.Errorf("missing denial for %s: %v", dir, err)
+		}
+	}
+}
+
 func TestRuntimeEnvironmentDropsGitHubCLIConfigurationAndTokens(t *testing.T) {
 	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "BETTER_ORCHESTRATOR_GH"} {
 		if env := WithoutWorkerCredentials([]string{name + "=host-only"}); len(env) > 0 {

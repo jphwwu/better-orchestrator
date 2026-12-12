@@ -17,6 +17,36 @@ func fakeGH(t *testing.T, script string) {
 	t.Setenv("BETTER_ORCHESTRATOR_GH", path)
 }
 
+func TestReadResolvesRelativeGitHubConfigAgainstServiceDirectory(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", cwd)
+	t.Setenv("GH_CONFIG_DIR", "custom")
+	t.Setenv("XDG_CONFIG_HOME", "xdg")
+	fakeGH(t, `[ "$PWD" = / ]
+[ "$GH_CONFIG_DIR" = "$HOME/custom" ]
+[ "$XDG_CONFIG_HOME" = "$HOME/xdg" ]
+echo '{"data":{"repository":{"nameWithOwner":"org/repo"}}}'`)
+	_, err = Read(t.Context(), []string{"org/repo"}, json.RawMessage(`{"operation":"issue_list","repository":"org/repo"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRelativeGitHubConfigDoesNotSuppressUnrelatedText(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("GH_CONFIG_DIR", ".")
+	fakeGH(t, `echo '{"data":{"repository":{"nameWithOwner":"org/repo","issues":{"nodes":[{"title":"Version 2.0"}]}}}}'`)
+	out, err := Read(t.Context(), []string{"org/repo"}, json.RawMessage(`{"operation":"issue_list","repository":"org/repo"}`))
+	if err != nil || !strings.Contains(out, "Version 2.0") {
+		t.Fatalf("%s, %v", out, err)
+	}
+}
+
 func TestReadSuppressesCredentialsInAValidResponse(t *testing.T) {
 	t.Setenv("GH_TOKEN", "synthetic<token>")
 	fakeGH(t, `echo '{"data":{"repository":{"nameWithOwner":"org/repo","issue":{"repository":{"nameWithOwner":"org/repo"},"body":"synthetic<token>"}}}}'`)

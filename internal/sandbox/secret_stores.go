@@ -81,8 +81,10 @@ func secretStores(home string, stateDirectories []string, keychains Keychains) (
 		}
 		paths = append(paths, filepath.Join(home, name))
 	}
-	paths = append(paths, githubConfigDirectories(home)...)
 	if err := list.addDirectories(paths); err != nil {
+		return nil, err
+	}
+	if err := list.addGitHubConfig(home); err != nil {
 		return nil, err
 	}
 	for _, state := range stateDirectories {
@@ -98,19 +100,39 @@ func secretStores(home string, stateDirectories []string, keychains Keychains) (
 // GitHubConfigStores includes custom locations and linked credential files.
 func GitHubConfigStores(home string) ([]SecretStore, error) {
 	list := &storeList{seen: map[string]bool{}}
-	err := list.addDirectories(githubConfigDirectories(home))
+	err := list.addGitHubConfig(home)
 	return list.stores, err
 }
 
-func githubConfigDirectories(home string) []string {
+// GitHubConfigEnv resolves both gh configuration overrides in the service's
+// working directory. gh itself runs from /.
+func GitHubConfigEnv() (map[string]string, error) {
+	env := make(map[string]string)
+	for _, name := range []string{"GH_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		if value := os.Getenv(name); value != "" {
+			path, err := filepath.Abs(value)
+			if err != nil {
+				return nil, fmt.Errorf("resolve %s: %w", name, err)
+			}
+			env[name] = path
+		}
+	}
+	return env, nil
+}
+
+func (list *storeList) addGitHubConfig(home string) error {
+	env, err := GitHubConfigEnv()
+	if err != nil {
+		return err
+	}
 	paths := []string{filepath.Join(home, ".config", "gh"), filepath.Join(home, "Library", "Application Support", "gh")}
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+	if xdg := env["XDG_CONFIG_HOME"]; xdg != "" {
 		paths = append(paths, filepath.Join(xdg, "gh"))
 	}
-	if config := os.Getenv("GH_CONFIG_DIR"); config != "" {
+	if config := env["GH_CONFIG_DIR"]; config != "" {
 		paths = append(paths, config)
 	}
-	return paths
+	return list.addDirectories(paths)
 }
 
 func (list *storeList) addDirectories(paths []string) error {
