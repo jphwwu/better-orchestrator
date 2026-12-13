@@ -419,6 +419,9 @@ func (s *Session) Model() string { return s.model }
 // Reusable reports whether the process still runs.
 func (s *Session) Reusable() bool { return s.conn.running() }
 
+// RetainSpentSession lets Run report why it replaced the previous process.
+func (*Session) RetainSpentSession() bool { return true }
+
 // WaitForWork drops what Copilot sends between requests until work comes.
 func (s *Session) WaitForWork(wake <-chan struct{}) bool {
 	for {

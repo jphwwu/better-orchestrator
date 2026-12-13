@@ -21,6 +21,7 @@ import (
 // start and message to log.
 type copilotFixture struct {
 	service  *Service
+	stop     context.CancelFunc
 	stateDir string
 	log      string
 	repo     string
@@ -61,6 +62,7 @@ func (f *copilotFixture) open(t *testing.T) *Service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { stop(); service.WaitForShutdown() })
+	f.stop = stop
 	return service
 }
 

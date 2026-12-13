@@ -1623,14 +1623,14 @@ func (s *Service) WaitForShutdown() {
 	s.active.Wait()
 }
 
-func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session worker.Session) {
+func (s *Service) run(run *workerRun, w Worker, sourceUse *os.File, session worker.Session) {
 	if sourceUse != nil {
 		defer sourceUse.Close()
 	}
 
-	checkout := worker.Repository
-	if worker.Worktree != nil {
-		checkout = worker.Worktree.Path
+	checkout := w.Repository
+	if w.Worktree != nil {
+		checkout = w.Worktree.Path
 	}
 
 	defer func() {
@@ -1641,12 +1641,12 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 		if closed {
 			// A closed worker never resumes, so its stored sessions go now.
 			s.deleteClosedWorkerSessions(run, session)
-			s.removeDiffSnapshot(worker)
+			s.removeDiffSnapshot(w)
 		}
 		if session != nil {
 			if closed {
 				if err := session.StopBackgroundTerminals(); err != nil {
-					log.Printf("stop background terminals for worker %s: %v", worker.ID, err)
+					log.Printf("stop background terminals for worker %s: %v", w.ID, err)
 				}
 			}
 			session.Close()
@@ -1659,29 +1659,13 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 			return
 		}
 
-		// Copilot's backend uses the spent session to report why it
-		// started a new process for the next request.
-		_, copilotSession := session.(*copilot.Session)
 		if request == nil {
-			if session != nil && (!copilotSession || session.Reusable()) {
-				if !session.WaitForWork(run.wake) {
-					session.Close()
-					if !copilotSession {
-						session = nil
-					}
-				}
-				continue
-			}
-			select {
-			case <-run.wake:
-				continue
-			case <-s.context.Done():
-				return
-			}
+			session = worker.WaitForSessionWork(s.context, session, run.wake)
+			continue
 		}
 
 		afterRequestTaken(run, request)
-		s.noteSendNowSupport(request, worker, session)
+		s.noteSendNowSupport(request, w, session)
 		if request.isCanceled() {
 			// No turn runs, so the runtime has nothing left to stop.
 			s.saveCanceledWIP(run, request)
@@ -1689,10 +1673,10 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 			continue
 		}
 
-		if worker.Worktree != nil {
+		if w.Worktree != nil {
 			ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
 			stop := context.AfterFunc(request.cancelContext, cancel)
-			err := verifyWorktree(ctx, worker.Worktree, worker.ID)
+			err := verifyWorktree(ctx, w.Worktree, w.ID)
 			stop()
 			cancel()
 
@@ -1713,13 +1697,8 @@ func (s *Service) run(run *workerRun, worker Worker, sourceUse *os.File, session
 			}
 		}
 
-		reopen := s.takeSessionReopen(run)
-		if session != nil && (reopen || (!copilotSession && !session.Reusable())) {
-			session.Close()
-			session = nil
-		}
-
-		session = s.runWorkerRequest(run, request, worker.Runtime, session, checkout)
+		session = worker.PrepareSessionForRequest(session, s.takeSessionReopen(run))
+		session = s.runWorkerRequest(run, request, w.Runtime, session, checkout)
 	}
 }
 

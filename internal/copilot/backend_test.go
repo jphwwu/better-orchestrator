@@ -20,6 +20,16 @@ import (
 
 func processExists(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
+func TestCopilotSessionCanBeClosedTwiceAndCheckedForReuse(t *testing.T) {
+	f := newFixture(t)
+	session, _ := f.openWorker(t)
+	session.Close()
+	session.Close()
+	if session.Reusable() {
+		t.Fatal("the closed Copilot session is reusable")
+	}
+}
+
 // The key and its place at the top of settings.json are assumed: the
 // source names the setting and the file, not its shape. Ticket 09 checks
 // them against the real CLI.
