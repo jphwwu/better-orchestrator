@@ -217,7 +217,7 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			report, err := coordinator.AccountQuotas(ctx)
 			return nil, report, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "review_request", Description: "Start a new independent read-only review of an idle writer's current worktree for a finished request. Supply review settings or a profile with saved review settings. Prefer a Codex family such as astra in reviewer and verifier settings to select its latest version. If the snapshot exceeds 8 MiB, record an incomplete review and return the writer's receipt."},
+	mcp.AddTool(server, &mcp.Tool{Name: "review_request", Description: "Start a new independent read-only review of an idle writer's current worktree for a finished request. The reviewer sees the changes, not the rest of the project; for a review that reads the whole project, use start_worker with the writer's worktree as repository and diff_base. Supply review settings or a profile with saved review settings. Prefer a Codex family such as astra in reviewer and verifier settings to select its latest version. If the snapshot exceeds 8 MiB, record an incomplete review and return the writer's receipt."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input core.ReviewRequestInput) (*mcp.CallToolResult, core.Receipt, error) {
 			receipt, err := coordinator.StartIndependentReview(ctx, input)
 			return nil, receipt, err

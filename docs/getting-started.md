@@ -63,7 +63,7 @@ Or run the command yourself with the `request_id` of the finished task:
 "$BO_BIN" review REQUEST_ID --reviewer-runtime codex
 ```
 
-The reviewer only reads; it cannot change your code. Its verdict appears in the writer's conversation and under F10: **clean**, or a list of findings. Look at the test results as well, because a clean review does not mean that the tests passed. If there are findings, ask your agent to have the writer fix them.
+The reviewer only reads; it cannot change your code. It sees the task and the changes, but not the rest of the project. For a review that reads the whole project, your agent can start a [review worker](coordinating-agent.md#choose-how-a-change-is-reviewed) instead. Its verdict appears in the writer's conversation and under F10: **clean**, or a list of findings. Look at the test results as well, because a clean review does not mean that the tests passed. If there are findings, ask your agent to have the writer fix them.
 
 When you are happy with the changes, ask your agent to merge them. To merge by hand, run `git merge WORKER_BRANCH` in your own checkout, with the branch name shown in F10.
 
