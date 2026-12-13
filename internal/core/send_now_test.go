@@ -71,6 +71,12 @@ func startNowFixtureOn(t *testing.T, unsupported, ends string, deliver func(cont
 
 func startNowFixtureWithBackend(t *testing.T, role string, backend nowBackend) (*interruptFixture, nowBackend) {
 	t.Helper()
+	owner := WorkerOwner{OwnerID: "owner", OwnerLabel: "Send now project"}
+	return startNowFixtureForOwner(t, role, backend, owner)
+}
+
+func startNowFixtureForOwner(t *testing.T, role string, backend nowBackend, owner WorkerOwner) (*interruptFixture, nowBackend) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
 	ctx, stop := context.WithCancel(t.Context())
@@ -81,7 +87,7 @@ func startNowFixtureWithBackend(t *testing.T, role string, backend nowBackend) (
 	}
 	t.Cleanup(func() { stop(); service.WaitForShutdown() })
 	service.backends.Register(worker.Codex, backend)
-	f := &interruptFixture{T: t, Service: service, backend: backend.interruptBackend, owner: WorkerOwner{OwnerID: "owner", OwnerLabel: "Send now project"}}
+	f := &interruptFixture{T: t, Service: service, backend: backend.interruptBackend, owner: owner}
 	input := StartInput{Repository: initStartupTestRepository(t), Role: role, WorkerOwner: f.owner, Task: "First task"}
 	if f.receipt, err = service.Start(input); err != nil {
 		t.Fatal(err)
@@ -321,6 +327,62 @@ func TestSendNowRecordsMessagesInTheOrderTheRuntimeTookThem(t *testing.T) {
 	status := f.status(f.receipt.RequestID)
 	if len(status.SentNow) != 2 || status.SentNow[0].Text != "First message." || status.SentNow[1].Text != "Second message." {
 		t.Fatalf("sent_now = %+v", status.SentNow)
+	}
+}
+
+func TestSendNowRefusesAWaitingConversationAfterTheWorkerGetsAnOwner(t *testing.T) {
+	gate := newGatedDelivery()
+	f, _ := startNowFixtureForOwner(t, "", nowBackend{
+		interruptBackend: newInterruptBackend(t, ""),
+		deliver:          gate.deliver,
+	}, WorkerOwner{})
+
+	send := func(ownerID string) error {
+		_, err := f.Submit(SubmitInput{
+			WorkerID: f.receipt.WorkerID, Task: "Message from " + ownerID, Delivery: DeliveryNow,
+			SubmissionID: ownerID, WorkerOwner: WorkerOwner{OwnerID: ownerID},
+		}, Coordinator)
+		return err
+	}
+	first := make(chan error, 1)
+	go func() { first <- send("first") }()
+	gate.awaitStart(t)
+
+	second := make(chan error, 1)
+	go func() { second <- send("second") }()
+	deadline := time.After(5 * time.Second)
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
+	for {
+		f.mu.Lock()
+		waiting := f.sendingNow["second"]
+		f.mu.Unlock()
+		if waiting {
+			break
+		}
+		select {
+		case <-poll.C:
+		case <-deadline:
+			t.Fatal("the second conversation did not wait for the first")
+		}
+	}
+
+	gate.release <- nil
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if owner := f.Snapshot().Workers[0].OwnerID; owner != "first" {
+		t.Fatalf("worker owner = %q, want first", owner)
+	}
+	select {
+	case err := <-second:
+		if !errors.Is(err, ErrSendNowRefused) || !strings.Contains(err.Error(), "worker belongs to another conversation") {
+			t.Fatalf("second send now = %v, want the ownership refusal", err)
+		}
+	case text := <-gate.started:
+		t.Fatalf("the second conversation reached the runtime with %q", text)
+	case <-deadline:
+		t.Fatal("the second conversation did not get a refusal")
 	}
 }
 
