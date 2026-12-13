@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -308,45 +309,55 @@ func TestPrivateSessionAckSurvivesTheSessionsEndAndResume(t *testing.T) {
 	}
 }
 
-func TestOlderClientsWaitAnyIsDeliveredOnSendByTheNewService(t *testing.T) {
+// requireOlderClientRefused checks that a wait of a client built before
+// delivery bundles was refused with what to do.
+func requireOlderClientRefused(t *testing.T, failed bool, output string) {
+	t.Helper()
+	if !failed || !strings.Contains(output, "cannot confirm what a wait returns") || !strings.Contains(output, "/mcp → Reconnect") {
+		t.Fatalf("older client's wait = %q (failed %t); want it refused with what to do", output, failed)
+	}
+}
+
+// olderWaitForReply calls wait_for_reply through an older client's MCP server.
+func olderWaitForReply(older *harness, session *mcp.ClientSession, requestID string) *mcp.CallToolResult {
+	older.t.Helper()
+	result, err := session.CallTool(older.context, &mcp.CallToolParams{Name: "wait_for_reply",
+		Arguments: map[string]any{"request_id": requestID, "timeout_seconds": 8}})
+	if err != nil {
+		older.t.Fatal(err)
+	}
+	return result
+}
+
+func TestOlderClientsWaitAnyIsRefusedAndTheResultReachesTheNextConfirmingWait(t *testing.T) {
 	h := newSessionFixture(t)
 	owner := inClaudeConversation(h, deliveryOwnerSession)
 	older := withBinary(owner, olderBinary(t))
 	first := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", independent)
 	waitForDeliveryWorkerReady(h, first.WorkerID)
 
-	delivered := waitAny(older)
-	if delivered.err != nil || strings.HasPrefix(string(delivered.output), "bundle:") || !strings.Contains(string(delivered.output), first.RequestID) {
-		t.Fatalf("older wait --any = %s, %v; want the result as before", delivered.output, delivered.err)
-	}
-	// Delivered on send: no bundle is kept for it, not even for a newer client.
-	pending := startWaitAny(owner)
-	requireDeliveryWaitBlocked(t, pending)
-
-	// The older client skips a result in a newer client's unconfirmed bundle.
-	next := cliJSON[testReceipt](owner, "submit", "--worker", first.WorkerID, "--task", independent)
-	requireReceipts(t, (<-pending).requests(t), next)
-	requireDeliveryWaitBlocked(t, startWaitAny(older))
+	refused := waitAny(older)
+	requireOlderClientRefused(t, refused.err != nil, string(refused.output))
+	// The refusal delivered nothing: a current client's wait gets the result.
+	requireReceipts(t, waitAny(owner).requests(t), first)
 }
 
-func TestOlderClientsWaitForReplyReturnsAQuestionOnceAndThenBlocks(t *testing.T) {
+func TestOlderClientsWaitForReplyIsRefusedAndTheQuestionReachesTheNextConfirmingWait(t *testing.T) {
 	h := newSessionFixture(t)
 	owner := inClaudeConversation(h, deliveryOwnerSession)
 	older := withBinary(owner, olderBinary(t))
 	session := connectMCP(older)
 	receipt := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", pendingQuestionTask)
 
-	input := map[string]any{"request_id": receipt.RequestID, "timeout_seconds": 8}
-	if first := mcpJSON[core.CoordinatorRequest](older, session, "wait_for_reply", input); !first.AwaitingAnswer || first.AckID != "" {
-		t.Fatalf("older wait_for_reply = %+v, want the question without an ack ID", first)
-	}
-	input["timeout_seconds"] = 1
-	if again := mcpJSON[core.CoordinatorRequest](older, session, "wait_for_reply", input); !again.WaitTimedOut || again.AwaitingAnswer {
-		t.Fatalf("older wait_for_reply again = %+v, want it to block", again)
+	refused := olderWaitForReply(older, session, receipt.RequestID)
+	requireOlderClientRefused(t, refused.IsError, toolText(refused))
+	// The refusal confirmed nothing: a current client's wait gets the question.
+	if event := cliJSON[core.CoordinatorRequest](owner, "wait", receipt.RequestID, "--timeout", "8"); !event.AwaitingAnswer || event.AckID == "" {
+		t.Fatalf("current wait after the refusal = %+v, want the question with an ack ID", event)
 	}
 }
 
-func TestOlderClientsWaitForReplyReturnsAStallOnceAndThenBlocks(t *testing.T) {
+func TestOlderClientsWaitForReplyIsRefusedAndTheStallReachesTheNextConfirmingWait(t *testing.T) {
 	t.Setenv("BETTER_ORCHESTRATOR_SILENCE_THRESHOLD", "0")
 	t.Setenv("BETTER_ORCHESTRATOR_STALL_LIMIT", "2s")
 	wait, release := holdUntilReleased(t)
@@ -360,14 +371,15 @@ func TestOlderClientsWaitForReplyReturnsAStallOnceAndThenBlocks(t *testing.T) {
 	older := withBinary(owner, olderBinary(t))
 	session := connectMCP(older)
 	receipt := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", "Review this repository.")
+	waitUntilStalled(t, h, receipt.RequestID)
 
-	input := map[string]any{"request_id": receipt.RequestID, "timeout_seconds": 30}
-	if first := mcpJSON[core.CoordinatorRequest](older, session, "wait_for_reply", input); first.Stalled == nil || first.AckID != "" {
-		t.Fatalf("older wait_for_reply = %+v, want the stall without an ack ID", first)
-	}
-	input["timeout_seconds"] = 1
-	if again := mcpJSON[core.CoordinatorRequest](older, session, "wait_for_reply", input); !again.WaitTimedOut {
-		t.Fatalf("older wait_for_reply again = %+v, want it to block", again)
+	refused := olderWaitForReply(older, session, receipt.RequestID)
+	requireOlderClientRefused(t, refused.IsError, toolText(refused))
+	// The refusal confirmed nothing: a current client's wait gets the stall.
+	stdout, _, _ := cliOutput(owner, "wait", receipt.RequestID, "--timeout", "8")
+	var event core.CoordinatorRequest
+	if err := json.Unmarshal([]byte(stdout), &event); err != nil || event.Stalled == nil || event.AckID == "" {
+		t.Fatalf("current wait after the refusal = %s, %v; want the stall with an ack ID", stdout, err)
 	}
 }
 

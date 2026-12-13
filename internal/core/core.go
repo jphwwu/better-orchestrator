@@ -497,8 +497,7 @@ type requestRun struct {
 	// quietEpisode counts the restarts of its silence clock; stalled is set
 	// while the current silence passed the stall limit, since stalledAt.
 	// stallConfirmed records, per conversation, the last episode it
-	// confirmed: by an ack, or by a return to a client that does not
-	// confirm (stall.go).
+	// confirmed with an ack (stall.go).
 	watching       bool
 	quietEpisode   int
 	stalled        bool

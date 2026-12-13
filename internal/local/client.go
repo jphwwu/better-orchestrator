@@ -205,6 +205,9 @@ func (c *Client) Status(ctx context.Context, requestID string, includeToolGroups
 	return c.requestResult(ctx, path, includeToolGroups)
 }
 
+// Wait waits on one request through the route of a service that predates
+// stall returns, for waitFirstOnOlderService. It sends no confirm, which
+// such a service ignores; a current service refuses it.
 func (c *Client) Wait(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
 	path := "/wait/" + url.PathEscape(requestID) + waitEventsQuery(includeToolGroups)
 	return c.requestResult(ctx, path, includeToolGroups)

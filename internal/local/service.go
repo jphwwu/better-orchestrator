@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/heavyslots"
@@ -506,10 +507,16 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	mux.HandleFunc("GET /wait/{requestID}", func(w http.ResponseWriter, r *http.Request) {
 		var result core.RequestStatus
 		var err error
-		if actor == coordinator && r.URL.Query().Get("stall_events") == "true" && r.URL.Query().Get("reply_only") == "true" {
+		switch {
+		case actor != coordinator:
+			result, err = service.WaitStatus(r.Context(), r.PathValue("requestID"), false)
+		case !confirms(r):
+			writeError(w, http.StatusBadRequest, errWaitWithoutConfirm)
+			return
+		case r.URL.Query().Get("stall_events") == "true" && r.URL.Query().Get("reply_only") == "true":
 			// wait --reply: the end of the request, or its stall; questions
 			// do not end this wait.
-			options := confirmOptions(r, core.WaitOptions{Stalls: true, IgnoreQuestions: true})
+			options := ackOptions(r, core.WaitOptions{Stalls: true, IgnoreQuestions: true})
 			if value := r.URL.Query().Get("stall"); value != "" {
 				stall, err := time.ParseDuration(value)
 				if err != nil || stall < 0 || stall > core.MaxStallLimit {
@@ -519,13 +526,9 @@ func serverFor(service *core.Service, actor role) *http.Server {
 				options.Stall = &stall
 			}
 			result, err = service.WaitRequests(r.Context(), []string{r.PathValue("requestID")}, requestWorkerOwner(r).OwnerID, false, options)
-		} else if actor == coordinator && r.URL.Query().Get("question_events") == "true" && confirms(r) {
+		default:
 			result, err = service.WaitRequests(r.Context(), []string{r.PathValue("requestID")}, requestWorkerOwner(r).OwnerID, false,
-				confirmOptions(r, core.WaitOptions{}))
-		} else if actor == coordinator && r.URL.Query().Get("question_events") == "true" {
-			result, err = service.WaitCoordinatorStatus(r.Context(), r.PathValue("requestID"), requestWorkerOwner(r).OwnerID, false)
-		} else {
-			result, err = service.WaitStatus(r.Context(), r.PathValue("requestID"), actor == coordinator)
+				ackOptions(r, core.WaitOptions{}))
 		}
 		if r.URL.Query().Get("reply_only") == "true" {
 			diagnostic, _, _ := strings.Cut(result.Error, "\n")
@@ -540,7 +543,11 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		writeRequest(w, result.CoordinatorResult(includeToolGroups(r)), err)
 	})
 	mux.HandleFunc("GET /waits", func(w http.ResponseWriter, r *http.Request) {
-		options := confirmOptions(r, core.WaitOptions{Stalls: true})
+		if !confirms(r) {
+			writeError(w, http.StatusBadRequest, errWaitWithoutConfirm)
+			return
+		}
+		options := ackOptions(r, core.WaitOptions{Stalls: true})
 		if value := r.URL.Query().Get("stall"); value != "" {
 			stall, err := time.ParseDuration(value)
 			if err != nil || stall < 0 || stall > core.MaxStallLimit {
@@ -565,31 +572,17 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	})
 	if actor == coordinator {
 		mux.HandleFunc("POST /deliveries/wait", func(w http.ResponseWriter, r *http.Request) {
-			if confirms(r) {
-				debounce, err := debounceQuery(r)
-				if err != nil {
-					writeError(w, http.StatusBadRequest, err)
-					return
-				}
-				bundle, err := service.WaitAnyBundle(r.Context(), r.Header.Get(workerOwnerHeader), r.URL.Query().Get("ack"), debounce)
-				writeRequest(w, bundleResponse(bundle, includeToolGroups(r)), err)
+			if !confirms(r) {
+				writeError(w, http.StatusBadRequest, errWaitWithoutConfirm)
 				return
 			}
-			// A client that does not confirm gets everything delivered on
-			// send, as before delivery bundles.
-			wait := service.WaitAnyStatus
-			switch {
-			case r.URL.Query().Get("stall_events") == "true":
-				wait = service.WaitAnyEvents
-			case r.URL.Query().Get("question_events") == "true":
-				wait = service.WaitAnyCoordinatorStatus
+			debounce, err := debounceQuery(r)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
 			}
-			statuses, err := wait(r.Context(), r.Header.Get(workerOwnerHeader))
-			results := make([]core.CoordinatorRequest, 0, len(statuses))
-			for _, status := range statuses {
-				results = append(results, status.CoordinatorBundleResult(includeToolGroups(r)))
-			}
-			writeRequest(w, results, err)
+			bundle, err := service.WaitAnyBundle(r.Context(), r.Header.Get(workerOwnerHeader), r.URL.Query().Get("ack"), debounce)
+			writeRequest(w, bundleResponse(bundle, includeToolGroups(r)), err)
 		})
 	}
 
@@ -597,18 +590,24 @@ func serverFor(service *core.Service, actor role) *http.Server {
 }
 
 // confirms reports whether the client confirms what a wait returns: it
-// passes the IDs it received back as acks (delivery bundles). A client that
-// predates them sends no confirm and keeps delivery on send.
+// passes the IDs it received back as acks (delivery bundles). Every client
+// built since delivery bundles sends confirm on its waits.
 func confirms(r *http.Request) bool {
 	return r.URL.Query().Get("confirm") == "true"
 }
 
-// confirmOptions adds the client's confirmation and ack to a wait's options.
-func confirmOptions(r *http.Request, options core.WaitOptions) core.WaitOptions {
-	options.Confirm = confirms(r)
-	if options.Confirm {
-		options.Ack = r.URL.Query().Get("ack")
-	}
+// errWaitWithoutConfirm refuses a wait of a client built before delivery
+// bundles. Such a client cannot confirm what a wait returns, so a wait it
+// loses would lose its results, questions and stalls; the refusal marks
+// nothing delivered or confirmed.
+var errWaitWithoutConfirm = errors.New("this client is older than the shared service and cannot confirm what a wait returns, " +
+	"so the service refuses the wait; nothing was delivered or confirmed. Load the current build: " +
+	buildinfo.HarnessHints([]string{buildinfo.HarnessClaudeCode, buildinfo.HarnessCodex, buildinfo.HarnessCopilot}) +
+	" From a shell, run the better-orchestrator binary the service runs.")
+
+// ackOptions adds the client's ack to a wait's options.
+func ackOptions(r *http.Request, options core.WaitOptions) core.WaitOptions {
+	options.Ack = r.URL.Query().Get("ack")
 	return options
 }
 

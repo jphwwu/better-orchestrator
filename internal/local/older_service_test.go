@@ -333,7 +333,7 @@ func TestARealNotFoundIsNeverTheOlderServiceHint(t *testing.T) {
 			return err
 		}, "request not found"},
 		{"wait", coordinatorClient, func(c *Client, ctx context.Context) error {
-			_, err := c.Wait(ctx, "request_unknown", false)
+			_, err := c.WaitFirst(ctx, []string{"request_unknown"}, false, nil, "")
 			return err
 		}, "request not found"},
 		{"cancel", coordinatorClient, func(c *Client, ctx context.Context) error {

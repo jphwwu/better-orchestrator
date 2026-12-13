@@ -341,7 +341,8 @@ func TestIndependentReviewUsesStableSnapshotAndRetainsWriterOwnership(t *testing
 	if result.Review.Status != "findings" || result.Review.Revision != r.Revision || result.Review.Findings[0].File != "new.go" {
 		t.Fatalf("writer result = %+v", result.Review)
 	}
-	delivered, err := s.WaitAny(t.Context(), "first")
+	bundle, err := s.WaitAnyBundle(t.Context(), "first", "", 0)
+	delivered := bundle.Statuses
 	if err != nil || len(delivered) != 1 || delivered[0].RequestID != child.RequestID {
 		t.Fatalf("reviewer delivery after writer takeover = %+v, %v", delivered, err)
 	}

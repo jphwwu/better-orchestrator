@@ -37,9 +37,16 @@ func finishedRequestService(t *testing.T) http.Handler {
 // that blocks is cut off after a moment and answers with the deadline.
 func postDeliveryWait(t *testing.T, handler http.Handler, query string) *httptest.ResponseRecorder {
 	t.Helper()
+	return serveWait(t, handler, http.MethodPost, "/deliveries/wait"+query)
+}
+
+// serveWait sends one wait of "conversation" to the handler. A wait that
+// blocks is cut off after a moment and answers with the deadline.
+func serveWait(t *testing.T, handler http.Handler, method, path string) *httptest.ResponseRecorder {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/deliveries/wait"+query, nil)
+	request := httptest.NewRequestWithContext(ctx, method, path, nil)
 	request.Header.Set(workerOwnerHeader, "conversation")
 	response := httptest.NewRecorder()
 	func() {
@@ -50,16 +57,32 @@ func postDeliveryWait(t *testing.T, handler http.Handler, query string) *httptes
 	return response
 }
 
-func TestADeliveryWaitWithoutConfirmDeliversOnSendAsBefore(t *testing.T) {
-	handler := finishedRequestService(t)
+func TestAWaitOfAClientThatCannotConfirmIsRefusedAndDeliversNothing(t *testing.T) {
+	// The routes and queries of clients built before delivery bundles.
+	for _, older := range []struct{ method, path string }{
+		{http.MethodPost, "/deliveries/wait"},
+		{http.MethodPost, "/deliveries/wait?question_events=true"},
+		{http.MethodPost, "/deliveries/wait?question_events=true&stall_events=true"},
+		{http.MethodGet, "/waits?ids=request_one"},
+		{http.MethodGet, "/wait/request_one"},
+		{http.MethodGet, "/wait/request_one?question_events=true"},
+		{http.MethodGet, "/wait/request_one?reply_only=true&include_tool_groups=true&stall_events=true"},
+	} {
+		t.Run(older.method+" "+older.path, func(t *testing.T) {
+			handler := finishedRequestService(t)
 
-	response := postDeliveryWait(t, handler, "?question_events=true&stall_events=true")
-	var results []core.CoordinatorRequest
-	if err := json.Unmarshal(response.Body.Bytes(), &results); err != nil || len(results) != 1 || results[0].RequestID != "request_one" {
-		t.Fatalf("older client's wait = %s, %v", response.Body, err)
-	}
-	if again := postDeliveryWait(t, handler, "?question_events=true&stall_events=true"); !strings.Contains(again.Body.String(), "deadline exceeded") {
-		t.Fatalf("the delivered request came again: %s", again.Body)
+			refused := serveWait(t, handler, older.method, older.path)
+			if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "cannot confirm") ||
+				!strings.Contains(refused.Body.String(), "/mcp → Reconnect") || !strings.Contains(refused.Body.String(), "restart the session") {
+				t.Fatalf("older client's wait = HTTP %d %s; want it refused with what to do", refused.Code, refused.Body)
+			}
+
+			var bundle BundleResponse
+			if err := json.Unmarshal(postDeliveryWait(t, handler, "?confirm=true").Body.Bytes(), &bundle); err != nil ||
+				len(bundle.Results) != 1 || bundle.Results[0].RequestID != "request_one" || bundle.Repeat {
+				t.Fatalf("confirming wait after the refusal = %+v, %v; want the undelivered request in a new bundle", bundle, err)
+			}
+		})
 	}
 }
 

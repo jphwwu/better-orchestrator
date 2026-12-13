@@ -48,7 +48,7 @@ func TestClaimOnlyUnownedIdleWorker(t *testing.T) {
 		t.Fatal("claim created a request")
 	}
 	restored.mu.Lock()
-	pending, _ := restored.pendingDeliveriesLocked(owner.OwnerID)
+	pending, _, _ := restored.pendingDeliveriesInLocked(func(w Worker) bool { return w.OwnerID == owner.OwnerID })
 	restored.mu.Unlock()
 	if len(pending) != 0 {
 		t.Fatal("claim replayed a delivered reply")

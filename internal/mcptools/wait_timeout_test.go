@@ -13,11 +13,6 @@ import (
 
 type runningCoordinator struct{ Coordinator }
 
-func (runningCoordinator) Wait(ctx context.Context, _ string, _ bool) (core.CoordinatorRequest, error) {
-	<-ctx.Done()
-	return core.CoordinatorRequest{}, ctx.Err()
-}
-
 func (runningCoordinator) WaitFirst(ctx context.Context, _ []string, _ bool, _ *time.Duration, _ string) (core.CoordinatorRequest, error) {
 	<-ctx.Done()
 	return core.CoordinatorRequest{}, ctx.Err()

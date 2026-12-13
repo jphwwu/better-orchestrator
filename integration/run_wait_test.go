@@ -153,26 +153,6 @@ func TestNewClientsRunWaitAgainstAnOlderServiceNamesTheUpdate(t *testing.T) {
 	}
 }
 
-func TestOlderClientsWaitAnyIsNotHeldByTheNewServicesDebounce(t *testing.T) {
-	h := newSessionFixture(t)
-	owner := inClaudeConversation(h, deliveryOwnerSession)
-	older := withBinary(owner, olderBinary(t))
-	first := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", independent)
-	waitForDeliveryWorkerReady(h, first.WorkerID)
-	if delivered := waitAny(older); delivered.err != nil || !strings.Contains(string(delivered.output), first.RequestID) {
-		t.Fatalf("older wait --any = %s, %v", delivered.output, delivered.err)
-	}
-
-	// The wait runs before the request finishes: a 20 second debounce would
-	// outlast the wait's 15 second limit.
-	pending := startWaitAny(older)
-	requireDeliveryWaitBlocked(t, pending)
-	next := cliJSON[testReceipt](owner, "submit", "--worker", first.WorkerID, "--task", independent)
-	if delivered := <-pending; delivered.err != nil || !strings.Contains(string(delivered.output), next.RequestID) {
-		t.Fatalf("older wait --any for a request that finished during it = %s, %v", delivered.output, delivered.err)
-	}
-}
-
 // toolText is the text of a tool result, such as its error.
 func toolText(result *mcp.CallToolResult) string {
 	text := &strings.Builder{}

@@ -196,8 +196,8 @@ func TestCorrectionLoopLocalEndToEnd(t *testing.T) {
 	if later.ReviewMatch != "stale" || later.Test.Match != "stale" || later.Correction.current().Test.Match != "stale" {
 		t.Fatalf("later edit retained a verdict: %+v", later)
 	}
-	deliveries, err := f.WaitAny(t.Context(), "owner")
-	if err != nil || len(deliveries) != 4 {
+	bundle, err := f.WaitAnyBundle(t.Context(), "owner", "", 0)
+	if deliveries := bundle.Statuses; err != nil || len(deliveries) != 4 {
 		t.Fatalf("linked deliveries = %+v, %v", deliveries, err)
 	}
 }

@@ -35,7 +35,8 @@ func TestRequestChangesRouteReportsReviewMatchWithoutDelivery(t *testing.T) {
 		t.Fatalf("inspection response: %s", response.Body.String())
 	}
 
-	replies, err := service.WaitAny(t.Context(), "owner")
+	bundle, err := service.WaitAnyBundle(t.Context(), "owner", "", 0)
+	replies := bundle.Statuses
 	if err != nil || len(replies) != 1 || replies[0].ResultRead || replies[0].RequestID != "request_fixture" {
 		t.Fatalf("inspection affected reply delivery or read state: %+v, %v", replies, err)
 	}

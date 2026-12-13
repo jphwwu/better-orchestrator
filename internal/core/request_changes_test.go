@@ -178,7 +178,8 @@ func TestRequestChangesCompareTestAndFinishAtInspectionTime(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	replies, err := f.service.WaitAny(ctx, "owner")
+	bundle, err := f.service.WaitAnyBundle(ctx, "owner", "", 0)
+	replies := bundle.Statuses
 	if err != nil || len(replies) != 1 || replies[0].RequestID != result.RequestID || replies[0].ResultRead {
 		t.Fatalf("inspection consumed reply: %+v, %v", replies, err)
 	}

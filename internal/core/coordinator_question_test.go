@@ -219,7 +219,7 @@ func TestConcurrentQuestionAnswersReachRuntimeOnce(t *testing.T) {
 	}
 }
 
-func TestWaitReturnsEachPendingQuestionOncePerConversation(t *testing.T) {
+func TestWaitReturnsEachPendingQuestionUntilTheConversationConfirmsIt(t *testing.T) {
 	owner := WorkerOwner{OwnerID: "owner", OwnerLabel: "Release planning"}
 	service, run, request := questionService(t, owner)
 	observer := service.questionObserver(run, request)
@@ -231,38 +231,44 @@ func TestWaitReturnsEachPendingQuestionOncePerConversation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	go func() {
-		result, err := service.WaitCoordinatorStatus(ctx, "request_one", owner.OwnerID, false)
+		result, err := service.WaitRequests(ctx, []string{"request_one"}, owner.OwnerID, false, WaitOptions{})
 		firstResult <- result
 		firstError <- err
 	}()
 	ask("first")
 	first := <-firstResult
-	if err := <-firstError; err != nil || !first.AwaitingAnswer || len(first.Questions) != 1 {
+	if err := <-firstError; err != nil || !first.AwaitingAnswer || len(first.Questions) != 1 || first.AckID == "" {
 		t.Fatalf("first wait = %+v, %v", first, err)
 	}
 
+	// The receiver lost the answer: the next wait without the ack returns
+	// the question again, under the same ack ID.
+	again, err := service.WaitRequests(ctx, []string{"request_one"}, owner.OwnerID, false, WaitOptions{})
+	if err != nil || !again.AwaitingAnswer || again.AckID != first.AckID {
+		t.Fatalf("wait without the ack = %+v, %v; want the question again", again, err)
+	}
 	short, stop := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer stop()
-	if _, err := service.WaitAnyCoordinatorStatus(short, owner.OwnerID); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("wait any returned the same question: %v", err)
+	if _, err := service.WaitRequests(short, []string{"request_one"}, owner.OwnerID, false, WaitOptions{Ack: first.AckID}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("wait after the ack returned the confirmed question: %v", err)
 	}
 	if err := service.AnswerQuestion(first.Questions[0].ID, worker.QuestionAnswers{"text": {"go"}}); err != nil {
 		t.Fatal(err)
 	}
 
 	ask("second")
-	pending, err := service.WaitAnyCoordinatorStatus(ctx, owner.OwnerID)
-	if err != nil || len(pending) != 1 || !pending[0].AwaitingAnswer || len(pending[0].Questions) != 1 ||
-		pending[0].Questions[0].Prompts[0].Question != "second" {
+	pending, err := service.WaitAnyBundle(ctx, owner.OwnerID, "", 0)
+	if err != nil || len(pending.Statuses) != 1 || !pending.Statuses[0].AwaitingAnswer || len(pending.Statuses[0].Questions) != 1 ||
+		pending.Statuses[0].Questions[0].Prompts[0].Question != "second" {
 		t.Fatalf("wait any = %+v, %v", pending, err)
 	}
-	if err := service.AnswerQuestion(pending[0].Questions[0].ID, worker.QuestionAnswers{"text": {"go"}}); err != nil {
+	if err := service.AnswerQuestion(pending.Statuses[0].Questions[0].ID, worker.QuestionAnswers{"text": {"go"}}); err != nil {
 		t.Fatal(err)
 	}
 
 	service.completeLocked(run, request, "Worker reply.", nil, finishEvidence{})
-	finished, err := service.WaitAnyCoordinatorStatus(ctx, owner.OwnerID)
-	if err != nil || len(finished) != 1 || finished[0].AwaitingAnswer || finished[0].Reply != "Worker reply." {
+	finished, err := service.WaitAnyBundle(ctx, owner.OwnerID, pending.ID, 0)
+	if err != nil || len(finished.Statuses) != 1 || finished.Statuses[0].AwaitingAnswer || finished.Statuses[0].Reply != "Worker reply." {
 		t.Fatalf("final delivery = %+v, %v", finished, err)
 	}
 }
@@ -347,7 +353,8 @@ func TestWaitAnyReturnsPendingQuestionsAndFinishedRepliesTogether(t *testing.T) 
 	service.questionObserver(run, request).Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "What now?"}},
 		func(worker.QuestionAnswers) error { return nil }, nil)
 
-	results, err := service.WaitAnyCoordinatorStatus(t.Context(), owner.OwnerID)
+	bundle, err := service.WaitAnyBundle(t.Context(), owner.OwnerID, "", 0)
+	results := bundle.Statuses
 	if err != nil || len(results) != 2 || results[0].Reply != "Done." || results[0].AwaitingAnswer ||
 		!results[1].AwaitingAnswer || results[1].Questions[0].Prompts[0].Question != "What now?" {
 		t.Fatalf("wait any = %+v, %v", results, err)

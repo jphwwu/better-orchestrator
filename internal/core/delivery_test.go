@@ -40,10 +40,11 @@ func TestWaitAnyStatusIncludesStoredWorkerSettingsAfterStartupFailure(t *testing
 		t.Fatalf("status lost stored start settings: %+v", status.RequestWorkerStatus)
 	}
 
-	results, err := service.WaitAnyStatus(t.Context(), owner)
+	bundle, err := service.WaitAnyBundle(t.Context(), owner, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	results := bundle.Statuses
 	if len(results) != 1 || results[0].RequestID != request.RequestID {
 		t.Fatalf("delivery = %+v", results)
 	}

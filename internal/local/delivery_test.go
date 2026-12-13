@@ -202,7 +202,7 @@ func TestDeliveryWaitReturnsCallerErrors(t *testing.T) {
 		{name: "no owned worker", owner: "owner", status: http.StatusConflict},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/deliveries/wait", nil)
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/deliveries/wait?confirm=true", nil)
 			if test.owner != "" {
 				request.Header.Set(workerOwnerHeader, test.owner)
 			}

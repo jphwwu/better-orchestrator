@@ -150,7 +150,8 @@ func TestReviewAndTestApplicabilityFollowTheirOwnRevisions(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	replies, err := s.WaitAny(ctx, "owner")
+	bundle, err := s.WaitAnyBundle(ctx, "owner", "", 0)
+	replies := bundle.Statuses
 	if err != nil || len(replies) != 4 {
 		t.Fatalf("inspection consumed a reply or changed ownership: %+v, %v", replies, err)
 	}

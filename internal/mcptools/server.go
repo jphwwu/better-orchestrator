@@ -68,7 +68,6 @@ type Coordinator interface {
 	ListModels(context.Context, core.ModelCatalogInput) (core.ModelCatalogReport, error)
 	AccountQuotas(context.Context) (core.AccountQuotaReport, error)
 	StartIndependentReview(context.Context, core.ReviewRequestInput) (core.Receipt, error)
-	Wait(context.Context, string, bool) (core.CoordinatorRequest, error)
 	WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration, ack string) (core.CoordinatorRequest, error)
 	WaitRun(context.Context, core.RunWaitInput) (core.RunBundle, error)
 	Restart(context.Context, core.RestartInput) (core.RestartResult, error)
@@ -336,17 +335,12 @@ func (p InProcess) Status(_ context.Context, requestID string, includeToolGroups
 	return status.CoordinatorResult(includeToolGroups), err
 }
 
-func (p InProcess) Wait(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
-	status, err := p.Service.WaitCoordinatorStatus(ctx, requestID, p.SessionID, true)
-	return status.CoordinatorResult(includeToolGroups), err
-}
-
 // WaitFirst returns stalls and confirms with acks: a private session's MCP
 // process is always this build. The session's service has one coordinating
 // agent: its confirmations, kept in the session's state directory, go under
 // the session's ID, as its run waits' do.
 func (p InProcess) WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration, ack string) (core.CoordinatorRequest, error) {
-	status, err := p.Service.WaitRequests(ctx, requestIDs, p.SessionID, true, core.WaitOptions{Stalls: true, Stall: stall, Confirm: true, Ack: ack})
+	status, err := p.Service.WaitRequests(ctx, requestIDs, p.SessionID, true, core.WaitOptions{Stalls: true, Stall: stall, Ack: ack})
 	return status.CoordinatorResult(includeToolGroups), err
 }
 

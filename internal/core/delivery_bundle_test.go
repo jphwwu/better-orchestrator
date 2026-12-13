@@ -371,20 +371,6 @@ func TestAnAckOfThePreviousOwnerAfterATakeoverStillLeavesTheResultForTheNewOwner
 	}
 }
 
-func TestAWaitOfAClientThatDoesNotConfirmSkipsRequestsInAnUnconfirmedBundle(t *testing.T) {
-	f := newBundleFixture(t, "request_1")
-	f.wait(bundleOwner, "")
-	f.finish("worker_a", "request_2")
-
-	results, err := f.WaitAnyStatus(t.Context(), bundleOwner)
-	if err != nil || len(results) != 1 || results[0].RequestID != "request_2" {
-		t.Fatalf("older wait --any = %+v, %v; want only request_2", results, err)
-	}
-	if !f.delivered("request_2") {
-		t.Fatal("an older client's wait did not deliver on send")
-	}
-}
-
 func TestAQuestionComesBackUntilItsAckAndNotAfter(t *testing.T) {
 	owner := WorkerOwner{OwnerID: bundleOwner}
 	service, run, request := questionService(t, owner)
@@ -393,7 +379,7 @@ func TestAQuestionComesBackUntilItsAckAndNotAfter(t *testing.T) {
 		func(worker.QuestionAnswers) error { return nil }, nil)
 
 	// A single wait returns it with an ack ID, again and again until the ack.
-	options := WaitOptions{Confirm: true}
+	options := WaitOptions{}
 	first, err := service.WaitRequests(t.Context(), []string{"request_one"}, owner.OwnerID, false, options)
 	if err != nil || !first.AwaitingAnswer || first.AckID == "" {
 		t.Fatalf("single wait = %+v, %v; want the question with an ack ID", first, err)
@@ -411,7 +397,7 @@ func TestAQuestionComesBackUntilItsAckAndNotAfter(t *testing.T) {
 	// The single wait's ack confirms it for bundles as well.
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if status, err := service.WaitRequests(ctx, []string{"request_one"}, owner.OwnerID, false, WaitOptions{Confirm: true, Ack: first.AckID}); err == nil {
+	if status, err := service.WaitRequests(ctx, []string{"request_one"}, owner.OwnerID, false, WaitOptions{Ack: first.AckID}); err == nil {
 		t.Fatalf("wait after the ack returned %+v", status)
 	}
 	ctx, cancel = context.WithTimeout(t.Context(), 50*time.Millisecond)
@@ -428,7 +414,7 @@ func TestAnExpiredQuestionNoLongerWakesASingleWaitThatNeverAckedIt(t *testing.T)
 	observer := service.questionObserver(run, request)
 	observer.Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "Which branch?"}},
 		func(worker.QuestionAnswers) error { return nil }, nil)
-	options := WaitOptions{Confirm: true}
+	options := WaitOptions{}
 	first, err := service.WaitRequests(t.Context(), []string{"request_one"}, owner.OwnerID, false, options)
 	if err != nil || !first.AwaitingAnswer {
 		t.Fatalf("single wait = %+v, %v; want the question", first, err)
@@ -450,7 +436,7 @@ func TestAnUnconfirmedSingleAckIsDroppedAfterTheRetention(t *testing.T) {
 	service.now = func() time.Time { return clock }
 	service.questionObserver(run, request).Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "Which branch?"}},
 		func(worker.QuestionAnswers) error { return nil }, nil)
-	options := WaitOptions{Confirm: true}
+	options := WaitOptions{}
 	first, err := service.WaitRequests(t.Context(), []string{"request_one"}, owner.OwnerID, false, options)
 	if err != nil || first.AckID == "" {
 		t.Fatalf("single wait = %+v, %v; want an ack ID", first, err)
@@ -497,7 +483,7 @@ func TestAQuestionInAnUnconfirmedBundleComesBackWithTheBundle(t *testing.T) {
 	}
 	ctx, cancel = context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if status, err := service.WaitRequests(ctx, []string{"request_one"}, owner.OwnerID, false, WaitOptions{Confirm: true}); err == nil {
+	if status, err := service.WaitRequests(ctx, []string{"request_one"}, owner.OwnerID, false, WaitOptions{}); err == nil {
 		t.Fatalf("single wait after the bundle's ack = %+v", status)
 	}
 }
@@ -506,7 +492,7 @@ func TestAStallComesBackOnTheNextSingleWaitUntilItsAck(t *testing.T) {
 	f := startStallFixture(t, stallLimit, 0)
 	f.do(func(req worker.Request) { req.PromptSent() })
 	wait := func(ctx context.Context, ack string) (RequestStatus, error) {
-		return f.service.WaitRequests(ctx, []string{f.receipt.RequestID}, stallOwner, false, WaitOptions{Stalls: true, Confirm: true, Ack: ack})
+		return f.service.WaitRequests(ctx, []string{f.receipt.RequestID}, stallOwner, false, WaitOptions{Stalls: true, Ack: ack})
 	}
 
 	first, err := wait(t.Context(), "")

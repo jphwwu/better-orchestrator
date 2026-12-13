@@ -67,12 +67,12 @@ func (f *silenceFixture) secondStallWorker() *silenceFixture {
 	return second
 }
 
-func (f *silenceFixture) waitIDs(ctx context.Context, stall *time.Duration, others ...*silenceFixture) (RequestStatus, error) {
+func (f *silenceFixture) waitIDs(ctx context.Context, stall *time.Duration, ack string, others ...*silenceFixture) (RequestStatus, error) {
 	ids := []string{f.receipt.RequestID}
 	for _, other := range others {
 		ids = append(ids, other.receipt.RequestID)
 	}
-	return f.service.WaitRequests(ctx, ids, stallOwner, false, WaitOptions{Stalls: true, Stall: stall})
+	return f.service.WaitRequests(ctx, ids, stallOwner, false, WaitOptions{Stalls: true, Stall: stall, Ack: ack})
 }
 
 func TestWaitOnSeveralRequestsListsTheOtherStalledOnesAlongsideTheFirst(t *testing.T) {
@@ -89,7 +89,7 @@ func TestWaitOnSeveralRequestsListsTheOtherStalledOnesAlongsideTheFirst(t *testi
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	status, err := f.waitIDs(t.Context(), nil, second)
+	status, err := f.waitIDs(t.Context(), nil, "", second)
 	if err != nil || status.Stalled == nil || status.RequestID != f.receipt.RequestID {
 		t.Fatalf("wait = %q %+v, %v; want the first request as main result", status.RequestID, status.Stalled, err)
 	}
@@ -98,16 +98,16 @@ func TestWaitOnSeveralRequestsListsTheOtherStalledOnesAlongsideTheFirst(t *testi
 		t.Fatalf("also_stalled = %+v, want the second request", status.AlsoStalled)
 	}
 
-	// Both episodes counted as returned: the next wait blocks.
+	// The return's ack confirms both episodes: the next wait blocks.
 	ctx, cancel := context.WithTimeout(t.Context(), 4*stallLimit)
 	defer cancel()
-	if status, err := f.waitIDs(ctx, nil, second); err == nil {
+	if status, err := f.waitIDs(ctx, nil, status.AckID, second); err == nil {
 		t.Fatalf("a later wait returned %q again with %+v", status.RequestID, status.AlsoStalled)
 	}
 
 	// The second recovers and stalls anew: it is returned again, as main result.
 	second.do(func(req worker.Request) { req.ObserveEvent() })
-	status, err = f.waitIDs(t.Context(), nil, second)
+	status, err = f.waitIDs(t.Context(), nil, "", second)
 	if err != nil || status.RequestID != second.receipt.RequestID || status.Stalled == nil || len(status.AlsoStalled) != 0 {
 		t.Fatalf("wait after the second's new stall = %q %+v also %+v, %v", status.RequestID, status.Stalled, status.AlsoStalled, err)
 	}
@@ -139,7 +139,7 @@ func TestWaitOnSeveralRequestsWithoutOtherStallsHasNoAlsoStalled(t *testing.T) {
 		}
 	}()
 
-	status, err := f.waitIDs(t.Context(), nil, second)
+	status, err := f.waitIDs(t.Context(), nil, "", second)
 	if err != nil || status.Stalled == nil || status.AlsoStalled != nil {
 		t.Fatalf("wait = %+v also %+v, %v", status.Stalled, status.AlsoStalled, err)
 	}

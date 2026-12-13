@@ -81,8 +81,10 @@ func (f *silenceFixture) listedStall() *Stall {
 	return nil
 }
 
-func (f *silenceFixture) waitWithStalls(ctx context.Context, stall *time.Duration) (RequestStatus, error) {
-	return f.service.WaitRequests(ctx, []string{f.receipt.RequestID}, stallOwner, false, WaitOptions{Stalls: true, Stall: stall})
+// waitWithStalls waits for the request with stall returns, after confirming
+// what an earlier wait returned under ack.
+func (f *silenceFixture) waitWithStalls(ctx context.Context, stall *time.Duration, ack string) (RequestStatus, error) {
+	return f.service.WaitRequests(ctx, []string{f.receipt.RequestID}, stallOwner, false, WaitOptions{Stalls: true, Stall: stall, Ack: ack})
 }
 
 func TestRequestStallsAfterTheLimitAndRecoversOnTheNextEvent(t *testing.T) {
@@ -191,16 +193,17 @@ func TestPendingApprovalOrRunningCommandNeverStalls(t *testing.T) {
 	f.end()
 }
 
-func TestWaitReturnsEachStallEpisodeOncePerConversation(t *testing.T) {
+func TestTwoWaitsGetTheSameStallUntilItsAckConfirmsTheEpisode(t *testing.T) {
 	f := startStallFixture(t, stallLimit, 0)
 	f.do(func(req worker.Request) { req.PromptSent() })
 
-	// Two waits that block when the request stalls both return it.
+	// Two waits of the conversation that block when the request stalls
+	// both return it, under one ack ID.
 	var group sync.WaitGroup
 	results := make([]RequestStatus, 2)
 	for i := range results {
 		group.Go(func() {
-			status, err := f.waitWithStalls(t.Context(), nil)
+			status, err := f.waitWithStalls(t.Context(), nil, "")
 			if err != nil {
 				t.Error(err)
 			}
@@ -209,31 +212,38 @@ func TestWaitReturnsEachStallEpisodeOncePerConversation(t *testing.T) {
 	}
 	group.Wait()
 	for _, result := range results {
-		if result.Stalled == nil || result.Status != working {
-			t.Fatalf("wait returned %q with stall %+v", result.Status, result.Stalled)
+		if result.Stalled == nil || result.Status != working || result.AckID == "" || result.AckID != results[0].AckID {
+			t.Fatalf("wait returned %q with stall %+v and ack %q", result.Status, result.Stalled, result.AckID)
 		}
 	}
 	if status, _ := f.service.Status(f.receipt.RequestID); status.ResultRead {
 		t.Fatal("a stall return marked the result read")
 	}
 
-	// A wait that starts after the return blocks.
+	// Both receivers exited before they confirmed: the next wait returns the
+	// episode again.
+	again, err := f.waitWithStalls(t.Context(), nil, "")
+	if err != nil || again.Stalled == nil || again.AckID != results[0].AckID {
+		t.Fatalf("wait without the ack = %+v (%q), %v; want the same stall", again.Stalled, again.AckID, err)
+	}
+
+	// Its ack confirms the episode: a wait that passes it blocks.
 	ctx, cancel := context.WithTimeout(t.Context(), 4*stallLimit)
 	defer cancel()
-	if status, err := f.waitWithStalls(ctx, nil); err == nil {
-		t.Fatalf("a later wait returned the same stall again: %+v", status.Stalled)
+	if status, err := f.waitWithStalls(ctx, nil, again.AckID); err == nil {
+		t.Fatalf("a wait after the ack returned the same stall again: %+v", status.Stalled)
 	}
 
 	// A new episode returns again.
 	f.do(func(req worker.Request) { req.ObserveEvent() })
-	status, err := f.waitWithStalls(t.Context(), nil)
-	if err != nil || status.Stalled == nil {
-		t.Fatalf("wait after a new silence = %+v, %v", status.Stalled, err)
+	status, err := f.waitWithStalls(t.Context(), nil, "")
+	if err != nil || status.Stalled == nil || status.AckID == again.AckID {
+		t.Fatalf("wait after a new silence = %+v (%q), %v", status.Stalled, status.AckID, err)
 	}
 
-	// The final result is still delivered once.
+	// The final result is still delivered.
 	f.end()
-	final, err := f.waitWithStalls(t.Context(), nil)
+	final, err := f.waitWithStalls(t.Context(), nil, status.AckID)
 	if err != nil || final.Status != completed {
 		t.Fatalf("final wait = %q, %v", final.Status, err)
 	}
@@ -245,7 +255,7 @@ func TestWaitStallOverridesTheLimitForOneWait(t *testing.T) {
 
 	shorter := stallLimit
 	started := time.Now()
-	status, err := f.waitWithStalls(t.Context(), &shorter)
+	status, err := f.waitWithStalls(t.Context(), &shorter, "")
 	if err != nil || status.Stalled == nil || time.Since(started) < shorter/2 {
 		t.Fatalf("wait --stall returned %+v, %v after %v", status.Stalled, err, time.Since(started))
 	}
@@ -257,7 +267,7 @@ func TestWaitStallOverridesTheLimitForOneWait(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*stallLimit)
 	defer cancel()
 	f.do(func(req worker.Request) { req.ObserveEvent() })
-	if status, err := f.waitWithStalls(ctx, &off); err == nil {
+	if status, err := f.waitWithStalls(ctx, &off, ""); err == nil {
 		t.Fatalf("wait --stall 0 returned a stall: %+v", status.Stalled)
 	}
 	f.end()
@@ -270,33 +280,8 @@ func TestWaitWithoutStallsKeepsWaiting(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 3*stallLimit)
 	defer cancel()
-	if status, err := f.service.WaitCoordinatorStatus(ctx, f.receipt.RequestID, stallOwner, false); err == nil {
-		t.Fatalf("a wait of an older client returned %q", status.Status)
-	}
-	f.end()
-}
-
-func TestWaitAnyReturnsStalledRequestsOnce(t *testing.T) {
-	f := startStallFixture(t, stallLimit, 0)
-	f.do(func(req worker.Request) { req.PromptSent() })
-
-	results, err := f.service.WaitAnyEvents(t.Context(), stallOwner)
-	if err != nil || len(results) != 1 || results[0].Stalled == nil || results[0].Status != working {
-		t.Fatalf("wait --any = %+v, %v", results, err)
-	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), 3*stallLimit)
-	defer cancel()
-	if results, err := f.service.WaitAnyEvents(ctx, stallOwner); err == nil {
-		t.Fatalf("wait --any returned the same stall again: %+v", results)
-	}
-
-	// An older client's wait --any does not see the stall.
-	ctx, cancel = context.WithTimeout(t.Context(), 3*stallLimit)
-	defer cancel()
-	f.do(func(req worker.Request) { req.ObserveEvent() })
-	if results, err := f.service.WaitAnyCoordinatorStatus(ctx, stallOwner); err == nil {
-		t.Fatalf("an older wait --any returned %+v", results)
+	if status, err := f.service.WaitRequests(ctx, []string{f.receipt.RequestID}, stallOwner, false, WaitOptions{}); err == nil {
+		t.Fatalf("a wait without stalls returned %q", status.Status)
 	}
 	f.end()
 }
@@ -343,7 +328,7 @@ func TestFinishedOrCanceledRequestIsNeverStalled(t *testing.T) {
 	if _, err := f.service.Cancel(f.receipt.WorkerID, CancelOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	status, err := f.waitWithStalls(t.Context(), nil)
+	status, err := f.waitWithStalls(t.Context(), nil, "")
 	if err != nil || status.Status != canceled || status.Stalled != nil {
 		t.Fatalf("canceled request = %q with stall %+v, %v", status.Status, status.Stalled, err)
 	}

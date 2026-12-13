@@ -304,10 +304,11 @@ func TestRestartOfAReadOnlyWorkerRunsTheSameTaskWithoutANote(t *testing.T) {
 	}
 
 	// A restart from the TUI leaves the old request for the owner's wait --any.
-	results, err := f.service.WaitAnyEvents(t.Context(), restartOwner)
+	bundle, err := f.service.WaitAnyBundle(t.Context(), restartOwner, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	results := bundle.Statuses
 	found := false
 	for _, result := range results {
 		found = found || (result.RequestID == f.receipt.RequestID && result.RestartedAs != nil)

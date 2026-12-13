@@ -152,7 +152,7 @@ func TestHostRunWaitsForASlotVisiblyWithoutStallingOrWakingWait(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 6*stallLimit)
 	defer cancel()
-	if status, err := f.waitWithStalls(ctx, nil); err == nil {
+	if status, err := f.waitWithStalls(ctx, nil, ""); err == nil {
 		t.Fatalf("the slot wait woke wait: %+v", status.Stalled)
 	}
 	if stall := f.stall(); stall != nil {

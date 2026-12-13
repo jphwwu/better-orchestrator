@@ -124,9 +124,8 @@ type pendingQuestion struct {
 	index   int
 	respond func(worker.QuestionAnswers) error
 	decline func() error
-	// confirmedBy holds the conversations that confirmed the question: by
-	// the ack of a wait that returned it, or by its return to a client that
-	// does not confirm. A confirmed question is not returned to that
+	// confirmedBy holds the conversations that confirmed the question with
+	// the ack of a wait that returned it. A confirmed question is not returned to that
 	// conversation again. This state disappears when the runtime's callback
 	// is retired.
 	confirmedBy map[string]bool
