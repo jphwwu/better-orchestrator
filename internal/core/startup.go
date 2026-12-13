@@ -83,11 +83,13 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 		checkout, provisioned.Repository = resolved, resolved
 	}
 	if provisioned.DiffBase != nil && snapshot == nil {
+		s.showStartActivity(run, "Capturing the diff since "+provisioned.DiffBase.Ref)
 		diff, err := s.writeDiffSnapshot(ctx, provisioned, checkout)
 		if err != nil {
 			return provisioned, nil, worker.OpenInfo{}, fmt.Errorf("prepare diff snapshot: %w", err)
 		}
 		provisioned.DiffBase = diff
+		s.showStartActivity(run, provisioned.LatestActivity)
 	}
 	if provisioned.Role == writing {
 		var tree *Worktree
@@ -145,6 +147,16 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 	descriptor.RecordSession = func(id string) error { return s.recordStartSession(run, request, id) }
 	session, info, err := backend.Open(s.context, startup, descriptor, checkout, "")
 	return provisioned, session, info, err
+}
+
+// showStartActivity says what a starting worker is doing, unless a cancel
+// already set its own activity.
+func (s *Service) showStartActivity(run *workerRun, activity string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if run.worker.Status == queued {
+		run.worker.LatestActivity = activity
+	}
 }
 
 func (s *Service) startupDescriptor(w Worker) (worker.Descriptor, error) {

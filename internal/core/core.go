@@ -1385,7 +1385,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 	readReport := sync.OnceValue(func() quotaReport { return readQuotaReport(s.providerQuotaPath) })
 	workers := make([]Worker, 0, len(s.workers))
 	for _, run := range s.workers {
-		if run.worker.StartupPending || (run.worker.Closed && run.hasStopped()) {
+		if run.worker.Closed && run.hasStopped() {
 			continue
 		}
 
@@ -1393,7 +1393,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 			run.refreshAccountQuota(readReport())
 		}
 		s.applyCopilotQuota(run)
-		worker := run.worker.snapshot()
+		worker := run.worker.startSnapshot()
 		if run.active != nil {
 			worker.Stalled = s.stallLocked(run, run.active)
 			worker.ModelSilence = s.modelSilenceLocked(run, run.active)
@@ -1413,6 +1413,18 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 	}
 
 	return workers
+}
+
+// startSnapshot is the snapshot of a worker that may still be starting. The
+// start of a reviewer must succeed before anything reports the read paths it
+// inherits.
+func (w Worker) startSnapshot() Worker {
+	snapshot := w.snapshot()
+	if snapshot.ReviewOf != "" && snapshot.StartupPending {
+		snapshot.ReadPaths = nil
+	}
+
+	return snapshot
 }
 
 func (w Worker) snapshot() Worker {
@@ -1521,11 +1533,7 @@ func (w Worker) failedStartStatus() RequestWorkerStatus {
 
 func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) RequestWorkerStatus {
 	s.applyCopilotQuota(worker)
-	status := worker.worker.snapshot()
-	// Review startup must succeed before status reports the inherited paths.
-	if status.ReviewOf != "" && status.StartupPending {
-		status.ReadPaths = nil
-	}
+	status := worker.worker.startSnapshot()
 
 	return RequestWorkerStatus{
 		WorkerIdentity:  status.WorkerIdentity,

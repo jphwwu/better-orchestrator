@@ -79,6 +79,36 @@ func resolvePreviewDiffBase(preview *WorkerStartPreview, options WorkerStartOpti
 	return nil
 }
 
+// diffCaptureStepLimit bounds each step of a diff capture, so a slow step on a
+// busy machine does not use up the time of the ones after it. A test lowers it.
+var diffCaptureStepLimit = 30 * time.Second
+
+func captureStep(ctx context.Context, step func(context.Context)) {
+	ctx, cancel := context.WithTimeout(ctx, diffCaptureStepLimit)
+	defer cancel()
+	step(ctx)
+}
+
+// captureDiff captures the snapshot a worker is started with. It tries once
+// more when the changes or the checkout's revision could not be read. Without
+// the changes it returns an error: a reviewer that starts without a diff can
+// report a change clean that it never saw. A snapshot that has the changes but
+// misses parts of them is returned and names those in Incomplete.
+func captureDiff(ctx context.Context, checkout string, diff DiffBase) (*reviewSnapshot, error) {
+	snapshot := captureDiffSnapshot(ctx, checkout, diff)
+	if snapshot.Changes.Revision.Unavailable && ctx.Err() == nil {
+		snapshot = captureDiffSnapshot(ctx, checkout, diff)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if reason := snapshot.Changes.Unavailable; reason != "" {
+		return nil, fmt.Errorf("the changes since %q could not be captured, so the worker did not start; start a new worker to try again: %s", diff.Ref, reason)
+	}
+
+	return snapshot, nil
+}
+
 // captureDiffSnapshot captures the same snapshot as a built-in review of the
 // checkout, against the merge base: committed, staged and unstaged patches,
 // untracked source files and the changed binary files listed by path, size and
@@ -86,11 +116,9 @@ func resolvePreviewDiffBase(preview *WorkerStartPreview, options WorkerStartOpti
 // the base to HEAD. A capture that cannot show the whole change says so in
 // Incomplete.
 func captureDiffSnapshot(ctx context.Context, checkout string, diff DiffBase) *reviewSnapshot {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
 	capture := newReviewCapture()
-	revision := checkoutRevision(ctx, checkout)
+	var revision RequestRevision
+	captureStep(ctx, func(ctx context.Context) { revision = checkoutRevision(ctx, checkout) })
 	changes := WorktreeChanges{BaseCommit: diff.MergeBase}
 	var commitLog string
 	switch {
@@ -100,9 +128,11 @@ func captureDiffSnapshot(ctx context.Context, checkout string, diff DiffBase) *r
 		tree := &Worktree{Path: checkout, BaseCommit: diff.MergeBase}
 		// The log comes first so that a change over the budget still has it.
 		var err error
-		commitLog, err = capture.commitLog(ctx, checkout, diff)
+		captureStep(ctx, func(ctx context.Context) { commitLog, err = capture.commitLog(ctx, checkout, diff) })
 		if err == nil {
-			err = changes.inspect(ctx, tree, inspectionOptions{review: capture, head: diff.HeadCommit})
+			captureStep(ctx, func(ctx context.Context) {
+				err = changes.inspect(ctx, tree, inspectionOptions{review: capture, head: diff.HeadCommit})
+			})
 		}
 		if err != nil {
 			changes.Unavailable = fmt.Sprintf("Worktree changes unavailable: %s", err)
@@ -112,8 +142,11 @@ func captureDiffSnapshot(ctx context.Context, checkout string, diff DiffBase) *r
 	changes.Path = ""
 	changes.Revision = revision
 
-	source := snapshotSource{checkout: checkout, current: func() RequestRevision { return checkoutRevision(ctx, checkout) }}
-	snapshot := finishSnapshot(ctx, capture, changes, revision, source, ReviewerOptions{})
+	var snapshot *reviewSnapshot
+	captureStep(ctx, func(ctx context.Context) {
+		source := snapshotSource{checkout: checkout, current: func() RequestRevision { return checkoutRevision(ctx, checkout) }}
+		snapshot = finishSnapshot(ctx, capture, changes, revision, source, ReviewerOptions{})
+	})
 	snapshot.Diff, snapshot.CommitLog = diff.clone(), commitLog
 
 	return snapshot
@@ -177,7 +210,10 @@ func (d *DiffBase) preamble() string {
 // DiffBase with the directory, resolved as the runtimes see it, and what the
 // capture left incomplete.
 func (s *Service) writeDiffSnapshot(ctx context.Context, w Worker, checkout string) (*DiffBase, error) {
-	snapshot := captureDiffSnapshot(ctx, checkout, *w.DiffBase)
+	snapshot, err := captureDiff(ctx, checkout, *w.DiffBase)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.writeReviewSnapshot(ctx, w, snapshot); err != nil {
 		return nil, err
 	}
