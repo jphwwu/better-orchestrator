@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,8 +92,10 @@ func TestWorkerRuntimeConformance(t *testing.T) {
 				t.Setenv("OPENCODE_DB", ":memory:")
 				return opencode.Backend{}
 			},
-			model: "opencode/default-reviewer", task: recallTask, firstReply: "earlier prompts: []", nextReply: "earlier prompts: [\"Recall the earlier prompts.\"]",
-			heldTask: "Wait for cancel.", partial: "Working on the first request.",
+			model: "opencode/default-reviewer", task: recallTask, firstReply: "earlier prompts: []",
+			// A reused session recalls the earlier prompt, which differs by scenario.
+			nextReply: "earlier prompts: [\"",
+			heldTask:  "Wait for cancel.", partial: "Working on the first request.",
 		},
 		{
 			runtime: "copilot",
@@ -139,7 +142,7 @@ func TestWorkerRuntimeConformance(t *testing.T) {
 				{"sender cancel", func(f *conformanceWorker) {
 					f.heldTurn(false)
 					// The follow-up can reuse a surviving session or open a replacement.
-					f.complete("")
+					f.complete(f.firstReply, f.nextReply)
 				}},
 				{"service shutdown", func(f *conformanceWorker) { f.heldTurn(true) }},
 			} {
@@ -213,11 +216,12 @@ func (f *conformanceWorker) run(task string, cancel context.Context, observeRepl
 	return reply, err
 }
 
-func (f *conformanceWorker) complete(want string) {
+func (f *conformanceWorker) complete(want ...string) {
 	f.t.Helper()
 	reply, err := f.run(f.task, f.t.Context(), func(string) {})
-	if err != nil || f.session == nil || reply == "" || !strings.Contains(reply, want) {
-		f.t.Fatalf("completed turn = %q, %v, session %T, want a reply containing %q", reply, err, f.session, want)
+	matches := slices.ContainsFunc(want, func(text string) bool { return strings.Contains(reply, text) })
+	if err != nil || f.session == nil || !matches || strings.Contains(reply, f.partial) {
+		f.t.Fatalf("completed turn = %q, %v, session %T, want a reply containing one of %q and excluding %q", reply, err, f.session, want, f.partial)
 	}
 }
 
