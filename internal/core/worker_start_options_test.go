@@ -96,6 +96,7 @@ func TestWorkerStartOptionsThroughTheirLifecycle(t *testing.T) {
 		Model: profilePointer("fixture-model"), Effort: profilePointer("high"), Commit: profilePointer(worker.CommitAuto),
 		CommitConvention: profilePointer("  use   the ticket number  "), NoQuestions: profilePointer(true),
 		GitHubRead: profilePointer([]string{"owner/profile"}), ReadPaths: profilePointer([]string{spec}),
+		MCPServers:    profilePointer([]string{"profile-server"}),
 		CheckCommands: profilePointer([]string{"  test -f README.md "}), EnvFile: &env, AllowLocalhost: profilePointer([]int{5432, 5432}),
 		SimulatorTests: profilePointer(true), StallAfterSeconds: profilePointer(60),
 		Reviewer: ReviewerOptions{Reviewers: []ReviewerSpec{{Runtime: RuntimeCodex, Model: "review-model"}}},
@@ -113,7 +114,8 @@ func TestWorkerStartOptionsThroughTheirLifecycle(t *testing.T) {
 			want: map[string]any{"profile": "writer", "runtime": RuntimeCodex, "role": writing, "kind": "implementer",
 				"model": "fixture-model", "effort": "high", "commit": "auto", "ask_approvals": true, "no_questions": true,
 				"github_read": []string{"owner/profile"}, "read_paths": []string{spec}, "check_commands": []string{"test -f README.md"},
-				"env_file": env, "allow_localhost": []int{5432}, "simulator_tests": true, "stall_after_seconds": 60},
+				"mcp_servers": []string{"profile-server"},
+				"env_file":    env, "allow_localhost": []int{5432}, "simulator_tests": true, "stall_after_seconds": 60},
 			convention: "use the ticket number", reviewModel: "review-model",
 		},
 		{
@@ -121,22 +123,26 @@ func TestWorkerStartOptionsThroughTheirLifecycle(t *testing.T) {
 			input: StartInput{Profile: profile.Name, Runtime: startOptionsAlternateRuntime, Role: writing, Kind: " verifier ",
 				Model: "explicit-model", Effort: profilePointer("low"), Commit: worker.CommitNever, NoQuestions: profilePointer(false),
 				GitHubRead: []string{"owner/explicit"}, ReadPaths: []string{other, other + "/"}, CheckCommands: []string{"  true  "},
-				EnvFile: &otherEnv, AllowLocalhost: []int{8000, 8000, 8001}, SimulatorTests: profilePointer(false), StallAfterSeconds: profilePointer(120),
+				MCPServers: []string{"explicit-server", "second-server"},
+				EnvFile:    &otherEnv, AllowLocalhost: []int{8000, 8000, 8001}, SimulatorTests: profilePointer(false), StallAfterSeconds: profilePointer(120),
 				Reviewer: ReviewerOptions{Reviewers: []ReviewerSpec{{Runtime: RuntimeCodex, Model: "explicit-review"}}}},
 			want: map[string]any{"profile": "writer", "runtime": startOptionsAlternateRuntime, "role": writing, "kind": "verifier",
 				"model": "explicit-model", "effort": "low", "commit": "never", "ask_approvals": false, "no_questions": nil,
 				"github_read": []string{"owner/explicit"}, "read_paths": []string{other}, "check_commands": []string{"true"},
-				"env_file": otherEnv, "allow_localhost": []int{8000, 8001}, "simulator_tests": nil, "stall_after_seconds": 120},
+				"mcp_servers": []string{"explicit-server", "second-server"},
+				"env_file":    otherEnv, "allow_localhost": []int{8000, 8001}, "simulator_tests": nil, "stall_after_seconds": 120},
 			reviewModel: "explicit-review",
 		},
 		{
 			name: "explicit clears",
 			input: StartInput{Profile: profile.Name, NoQuestions: profilePointer(false), GitHubRead: []string{}, ReadPaths: []string{},
+				MCPServers:    []string{},
 				CheckCommands: []string{}, EnvFile: profilePointer(""), AllowLocalhost: []int{}, SimulatorTests: profilePointer(false),
 				StallAfterSeconds: profilePointer(0), NoReview: true},
 			want: map[string]any{"profile": "writer", "runtime": RuntimeCodex, "role": writing, "kind": "implementer",
 				"model": "fixture-model", "effort": "high", "commit": "auto", "ask_approvals": false, "no_questions": nil,
 				"github_read": nil, "read_paths": nil, "check_commands": nil, "env_file": nil, "allow_localhost": nil,
+				"mcp_servers":     []string{},
 				"simulator_tests": nil, "stall_after_seconds": 0},
 			convention: "use the ticket number",
 		},
@@ -147,12 +153,14 @@ func TestWorkerStartOptionsThroughTheirLifecycle(t *testing.T) {
 			want: map[string]any{"profile": "writer", "runtime": RuntimeCodex, "role": readOnly, "kind": "implementer",
 				"model": "fixture-model", "effort": "high", "commit": nil, "ask_approvals": false, "no_questions": true,
 				"github_read": []string{"owner/profile"}, "read_paths": []string{spec}, "check_commands": nil,
-				"env_file": nil, "allow_localhost": nil, "simulator_tests": nil, "stall_after_seconds": 60},
+				"mcp_servers": []string{"profile-server"},
+				"env_file":    nil, "allow_localhost": nil, "simulator_tests": nil, "stall_after_seconds": 60},
 		},
 		{
 			name: "empty options without a profile",
 			want: map[string]any{"profile": nil, "runtime": RuntimeCodex, "role": readOnly, "kind": nil, "model": "", "effort": "",
 				"commit": nil, "ask_approvals": false, "no_questions": nil, "github_read": nil, "read_paths": nil,
+				"mcp_servers":    nil,
 				"check_commands": nil, "env_file": nil, "allow_localhost": nil, "simulator_tests": nil, "stall_after_seconds": nil},
 		},
 	} {
@@ -291,6 +299,7 @@ func receiveStartOptionsDescriptor(t *testing.T, runs chan worker.Descriptor, pr
 			d.Model != preview.Model || d.Effort != preview.Effort || d.Commit != preview.Commit || d.CommitConvention != convention ||
 			d.AskApprovals != preview.AskApprovals || d.NoQuestions != preview.NoQuestions || d.EnvFile != preview.EnvFile ||
 			!reflect.DeepEqual(d.GitHubRead, preview.GitHubRead) || !reflect.DeepEqual(d.AllowLocalhost, preview.AllowLocalhost) ||
+			!reflect.DeepEqual(d.MCPServers, preview.MCPServers) ||
 			d.SimulatorTests != preview.SimulatorTests {
 			t.Fatalf("descriptor = %+v, want preview %+v", d, preview)
 		}
@@ -309,7 +318,7 @@ func TestFollowUpProfileReportsOnlyRecordedStartOptionMismatches(t *testing.T) {
 	dir := t.TempDir()
 	service, runs, _ := openStartOptionsService(t, dir, false)
 	receipt, err := service.Start(StartInput{Repository: initStartupTestRepository(t), Role: writing,
-		Task: "Keep working.", ReadPaths: []string{spec}, CheckCommands: []string{"true"}, EnvFile: &env, AllowLocalhost: []int{5432}})
+		Task: "Keep working.", MCPServers: []string{"alpha"}, ReadPaths: []string{spec}, CheckCommands: []string{"true"}, EnvFile: &env, AllowLocalhost: []int{5432}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +335,8 @@ func TestFollowUpProfileReportsOnlyRecordedStartOptionMismatches(t *testing.T) {
 	}
 	// Older profile files can contain valid but unnormalized inputs.
 	profiles := []WorkerProfile{
-		{Name: "equal", ReadPaths: []string{spec}, CheckCommands: []string{" true "}, EnvFile: env, AllowLocalhost: []int{5432, 5432}},
+		{Name: "equal", MCPServers: []string{"alpha"}, ReadPaths: []string{spec}, CheckCommands: []string{" true "}, EnvFile: env, AllowLocalhost: []int{5432, 5432}},
+		{Name: "no-servers", MCPServers: []string{}},
 		{Name: "different", ReadPaths: []string{spec + "/"}, CheckCommands: []string{"false"}, EnvFile: env + ".other", AllowLocalhost: []int{6000},
 			Commit: worker.CommitNever, CommitConvention: "fixed format", StallAfterSeconds: profilePointer(12)},
 		{Name: "absent"},
@@ -344,6 +354,7 @@ func TestFollowUpProfileReportsOnlyRecordedStartOptionMismatches(t *testing.T) {
 	}{
 		{"equal", nil},
 		{"different", []string{"read_paths", "check_commands", "env_file", "allow_localhost"}},
+		{"no-servers", []string{"mcp_servers"}},
 		{"absent", nil},
 	} {
 		followUp, err := service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Next.", Profile: tc.profile}, Coordinator)

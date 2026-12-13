@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"strconv"
@@ -142,7 +143,12 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 		}
 	}
 
-	session, err := openAppServer(ctx, binary, checkout, observePlanLimits)
+	stderr := os.Stderr
+	if descriptor.MCPServers != nil {
+		// Codex can include MCP configuration details in diagnostics.
+		stderr = nil
+	}
+	session, err := openAppServer(ctx, binary, checkout, stderr, observePlanLimits)
 	if err != nil {
 		if environment != nil {
 			environment.close()
@@ -161,7 +167,7 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 		settings, err = session.resolveModelChange(startup, settings, replacement)
 	}
 	if err == nil {
-		err = session.startThread(startup, descriptor.Charter(checkout), policy, settings)
+		err = session.startThread(startup, descriptor.Charter(checkout), policy, settings, descriptor.MCPServers)
 		if replacement.Model != "" {
 			var rejection *rpcError
 			if errors.As(err, &rejection) && rejection.Code == invalidParamsCode {
@@ -183,11 +189,13 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 	return session, nil
 }
 
-func openAppServer(ctx context.Context, binary, repository string, observePlanLimits func(PlanLimits, bool)) (*Session, error) {
+func openAppServer(ctx context.Context, binary, repository string, stderr *os.File, observePlanLimits func(PlanLimits, bool)) (*Session, error) {
 	process := exec.CommandContext(ctx, binary, "app-server", "--listen", "stdio://")
 	process.Dir = repository
 	process.Env = sandbox.RuntimeEnvironment("CODEX_HOME")
-	process.Stderr = os.Stderr
+	if stderr != nil {
+		process.Stderr = stderr
+	}
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	process.Cancel = func() error {
 		err := syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
@@ -289,7 +297,7 @@ func (s *Session) initialize(ctx context.Context) error {
 	return s.send(message{Method: "initialized"})
 }
 
-func (s *Session) startThread(ctx context.Context, charter string, policy WorkerPolicy, settings ModelSettings) error {
+func (s *Session) startThread(ctx context.Context, charter string, policy WorkerPolicy, settings ModelSettings, mcpServers []string) error {
 	var started struct {
 		Thread struct {
 			ID string `json:"id"`
@@ -300,15 +308,26 @@ func (s *Session) startThread(ctx context.Context, charter string, policy Worker
 		Effort                  string `json:"reasoningEffort"`
 	}
 	approvalPolicy := policy.approvalPolicy(s.askApprovals)
-	project, err := s.projectToTrust(ctx)
+	var project string
+	var mcpConfig map[string]any
+	var err error
+	if mcpServers == nil {
+		project, err = s.projectToTrust(ctx)
+	} else {
+		project, mcpConfig, err = s.selectedMCPConfig(ctx, mcpServers)
+	}
 	if err != nil {
 		return err
 	}
 	options := policy.threadOptions(s.checkout, charter, s.private, s.environmentPath(), approvalPolicy, settings, project, s.offersSimulatorTests)
+	maps.Copy(options["config"].(map[string]any), mcpConfig)
 	if err := s.configureGitHubRead(options, policy); err != nil {
 		return err
 	}
 	if err := s.call(ctx, "thread/start", options, &started, nil); err != nil {
+		if mcpServers != nil {
+			err = privateRPCError("thread/start", err)
+		}
 		return err
 	}
 	if len(s.githubRead) > 0 && started.ActivePermissionProfile.ID != options["permissions"] {

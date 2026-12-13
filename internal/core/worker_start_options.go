@@ -31,6 +31,8 @@ type WorkerStartOptions struct {
 	GitHubRead   []string          `json:"github_read,omitzero" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write; overrides a profile's read paths, an empty list starts without them. External links must resolve outside home or into another named read path and pass the location rules. The preview shows the resolved paths, or names the path and the rule that refuses it. Codex workers gain nothing: their sandbox already reads every file"`
 
+	MCPServers []string `json:"mcp_servers,omitzero" jsonschema:"Codex only: names of MCP servers to select. Replaces a profile's selection; an empty list disables all configured MCP servers. The names are checked against the effective Codex configuration when the worker opens its thread."`
+
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
 
 	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands run in the host sandbox after each request completes and before any review; overrides a profile's check commands, an empty list starts without them"`
@@ -67,7 +69,8 @@ type WorkerStartPreview struct {
 	GitHubRead []string  `json:"github_read,omitempty"`
 	// ReadPaths are the resolved directories outside the repository the
 	// worker may read.
-	ReadPaths []string `json:"read_paths,omitempty"`
+	ReadPaths  []string `json:"read_paths,omitempty"`
+	MCPServers []string `json:"mcp_servers,omitzero"`
 	// StallAfterSeconds is the worker's own stall limit; without it the
 	// service's applies.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
@@ -263,6 +266,9 @@ func (options askedStart) withProfile(profile WorkerProfile) askedStart {
 	if options.ReadPaths == nil {
 		options.ReadPaths = profile.ReadPaths
 	}
+	if options.MCPServers == nil {
+		options.MCPServers = profile.MCPServers
+	}
 	if options.StallAfterSeconds == nil && profile.StallAfterSeconds != nil {
 		seconds := *profile.StallAfterSeconds
 		options.StallAfterSeconds = &seconds
@@ -385,6 +391,11 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 	if len(options.GitHubRead) > 0 && restrictions.GitHubRead != nil {
 		return resolvedStart{}, restrictions.GitHubRead
 	}
+	if options.MCPServers != nil {
+		if err := s.checkMCPServerSelection(runtime, worker.Role(role)); err != nil {
+			return resolvedStart{}, err
+		}
+	}
 	settings, err := s.startModelSettings(runtime, options.Model, options.Effort)
 	if err != nil {
 		return resolvedStart{}, err
@@ -400,6 +411,7 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 			},
 			StartAccess: worker.StartAccess{
 				CheckCommands: checks, GitHubRead: options.GitHubRead, AllowLocalhost: ports, SimulatorTests: simulatorTests,
+				MCPServers: options.MCPServers,
 			},
 			StallAfterSeconds: options.StallAfterSeconds,
 		},

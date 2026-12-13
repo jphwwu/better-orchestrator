@@ -23,7 +23,7 @@ func (b Backend) Describe(version string, role worker.Role, _ worker.Host) worke
 		SimulatorTests:     worker.SimulatorTestsOfCodexWriters(false, role),
 		TestDatabase:       worker.TestDatabase(role),
 		Network:            networkCapability(role),
-		MCPServers: worker.NoStartOptionFor("MCP servers",
+		MCPServers: worker.ChosenMCPServers(false,
 			"the worker configuration denies them, apart from the service's GitHub read tool and its OpenCode 2.5 shell tool"),
 		Skills: worker.NoStartOptionFor("skills", "the worker configuration denies skill use and external skills"),
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,7 @@ func serveSessionFixture() error {
 	}
 	var githubTool bool
 	var totalUsage int64
+	mcpFixture := os.Getenv("BETTER_ORCHESTRATOR_TEST_MCP_FIXTURE")
 
 	for {
 		var request struct {
@@ -114,16 +116,8 @@ func serveSessionFixture() error {
 				Permissions    string
 				DynamicTools   []struct{ Name string }
 				ApprovalPolicy string
-				Config         struct {
-					Effort         string `json:"model_reasoning_effort"`
-					WorkspaceWrite struct {
-						WritableRoots       []string `json:"writable_roots"`
-						NetworkAccess       bool     `json:"network_access"`
-						ExcludeTmpdirEnvVar bool     `json:"exclude_tmpdir_env_var"`
-						ExcludeSlashTmp     bool     `json:"exclude_slash_tmp"`
-					} `json:"sandbox_workspace_write"`
-				}
-				Items []struct{ Content []struct{ Text string } }
+				Config         json.RawMessage
+				Items          []struct{ Content []struct{ Text string } }
 			}
 		}
 		if err := dec.Decode(&request); err != nil {
@@ -167,6 +161,24 @@ func serveSessionFixture() error {
 			}
 		case "initialized":
 		case "config/read":
+			if mcpFixture != "" {
+				data, err := os.ReadFile(filepath.Join(mcpFixture, "config.json"))
+				if err != nil {
+					return err
+				}
+				var response packet
+				if err := json.Unmarshal(data, &response); err != nil {
+					return err
+				}
+				if problem, ok := response["error"]; ok {
+					fmt.Fprintln(os.Stderr, problem)
+				}
+				response["id"] = request.ID
+				if err := enc.Encode(response); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := respond(packet{"config": packet{}}); err != nil {
 				return err
 			}
@@ -201,6 +213,32 @@ func serveSessionFixture() error {
 				return err
 			}
 		case "thread/start":
+			var config struct {
+				Effort         string `json:"model_reasoning_effort"`
+				WorkspaceWrite struct {
+					WritableRoots       []string `json:"writable_roots"`
+					NetworkAccess       bool     `json:"network_access"`
+					ExcludeTmpdirEnvVar bool     `json:"exclude_tmpdir_env_var"`
+					ExcludeSlashTmp     bool     `json:"exclude_slash_tmp"`
+				} `json:"sandbox_workspace_write"`
+			}
+			if err := json.Unmarshal(request.Params.Config, &config); err != nil {
+				return err
+			}
+			if mcpFixture != "" {
+				file, err := os.CreateTemp(mcpFixture, "thread.*")
+				if err != nil {
+					return err
+				}
+				_, err = file.Write(request.Params.Config)
+				closeErr := file.Close()
+				if err != nil {
+					return err
+				}
+				if closeErr != nil {
+					return closeErr
+				}
+			}
 			for _, tool := range request.Params.DynamicTools {
 				if tool.Name == "github_read" {
 					githubTool = true
@@ -220,8 +258,8 @@ func serveSessionFixture() error {
 			if request.Params.Model != "" {
 				settings.Model = request.Params.Model
 			}
-			if request.Params.Config.Effort != "" {
-				settings.Effort = request.Params.Config.Effort
+			if config.Effort != "" {
+				settings.Effort = config.Effort
 			}
 			cwd, err := os.Getwd()
 			if err != nil {
@@ -229,7 +267,7 @@ func serveSessionFixture() error {
 			}
 			sandbox := packet{"type": "readOnly"}
 			if request.Params.Sandbox == "workspace-write" {
-				policy := request.Params.Config.WorkspaceWrite
+				policy := config.WorkspaceWrite
 				sandbox = packet{"type": "workspaceWrite", "writableRoots": policy.WritableRoots, "networkAccess": policy.NetworkAccess,
 					"excludeTmpdirEnvVar": policy.ExcludeTmpdirEnvVar, "excludeSlashTmp": policy.ExcludeSlashTmp}
 			}

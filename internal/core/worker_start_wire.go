@@ -11,7 +11,7 @@ func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
 		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
-		ReadPaths: input.ReadPaths, GitHubRead: input.GitHubRead, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
+		ReadPaths: input.ReadPaths, GitHubRead: input.GitHubRead, MCPServers: input.MCPServers, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
 		EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests,
 	}
 }
@@ -20,7 +20,7 @@ func (a askedStart) submission(input StartInput, target string) submission {
 	key := submission{
 		ID: input.SubmissionID, Target: target, Profile: a.Profile, Runtime: a.Runtime, Role: a.Role,
 		AskApprovals: a.AskApprovals, NoQuestions: a.NoQuestions, Base: a.Base, DiffBase: a.DiffBase,
-		Commit: a.Commit, GitHubRead: a.GitHubRead, ReadPaths: a.ReadPaths, CheckCommands: a.CheckCommands,
+		Commit: a.Commit, GitHubRead: a.GitHubRead, ReadPaths: a.ReadPaths, CheckCommands: a.CheckCommands, MCPServers: a.MCPServers,
 		EnvFile: a.EnvFile, AllowLocalhost: a.AllowLocalhost, SimulatorTests: a.SimulatorTests,
 		StallAfterSeconds: a.StallAfterSeconds, Reviewer: a.Reviewer, NoReview: a.NoReview,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: a.Kind, RunLabel: input.RunLabel},
@@ -40,7 +40,7 @@ func (r resolvedStart) preview() WorkerStartPreview {
 	return WorkerStartPreview{
 		Profile: r.Profile, Runtime: r.Runtime, Role: r.Role, Kind: r.Kind,
 		AskApprovals: r.AskApprovals, NoQuestions: r.NoQuestions, Commit: r.Commit, CommitConvention: r.CommitConvention,
-		BaseRef: r.baseRef, BaseCommit: r.base.Commit, DiffBase: r.DiffBase, GitHubRead: r.GitHubRead, ReadPaths: r.ReadPaths,
+		BaseRef: r.baseRef, BaseCommit: r.base.Commit, DiffBase: r.DiffBase, GitHubRead: r.GitHubRead, ReadPaths: r.ReadPaths, MCPServers: r.MCPServers,
 		StallAfterSeconds: r.StallAfterSeconds, CheckCommands: r.CheckCommands, EnvFile: r.EnvFile,
 		AllowLocalhost: r.AllowLocalhost, SimulatorTests: r.SimulatorTests, ModelSettings: r.ModelSettings,
 		ModelCheck: r.ModelCheck, Reviewer: r.Reviewer, ReviewerModelChecks: r.ReviewerModelChecks,
@@ -118,7 +118,7 @@ func (r startSettings) restartInput(change RestartInput, reviewer ReviewerOption
 	access := r.StartAccess.Clone()
 	start := StartInput{
 		Runtime: r.Runtime, Model: r.Model, Role: r.Role, AskApprovals: r.AskApprovals,
-		Commit: r.Commit, ReadPaths: access.ReadPaths, GitHubRead: access.GitHubRead, CheckCommands: access.CheckCommands,
+		Commit: r.Commit, ReadPaths: access.ReadPaths, GitHubRead: access.GitHubRead, CheckCommands: access.CheckCommands, MCPServers: access.MCPServers,
 		EnvFile: &access.EnvFile, AllowLocalhost: access.AllowLocalhost,
 		Reviewer: reviewer, NoReview: !reviewer.requested(), StallAfterSeconds: r.StallAfterSeconds,
 		profileName: r.Profile, commitConvention: r.CommitConvention,

@@ -62,6 +62,42 @@ func TestCLIProfileReadPaths(t *testing.T) {
 	}
 }
 
+func TestCLIChosenMCPServersInStartPreviewAndProfiles(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"omitted", nil, nil},
+		{"chosen", []string{"--mcp-server", "alpha", "--mcp-server", "beta"}, []string{"alpha", "beta"}},
+		{"empty", []string{"--mcp-server", ""}, []string{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			starter := &profileTestStarter{}
+			args := append([]string{"--repo", t.TempDir(), "--task", "Read"}, tt.args...)
+			if err := runStart(t.Context(), starter, args); err != nil || !reflect.DeepEqual(starter.start.MCPServers, tt.want) {
+				t.Fatalf("start MCP servers = %#v, %v; want %#v", starter.start.MCPServers, err, tt.want)
+			}
+			if err := runStart(t.Context(), starter, append(args, "--preview")); err != nil || !reflect.DeepEqual(starter.preview.MCPServers, tt.want) {
+				t.Fatalf("preview MCP servers = %#v, %v; want %#v", starter.preview.MCPServers, err, tt.want)
+			}
+			for _, command := range []string{"save", "edit"} {
+				var profile core.WorkerProfileInput
+				if err := profileFlags(command, &profile).Parse(tt.args); err != nil {
+					t.Fatal(err)
+				}
+				var servers []string
+				if profile.MCPServers != nil {
+					servers = *profile.MCPServers
+				}
+				if !reflect.DeepEqual(servers, tt.want) {
+					t.Fatalf("profile %s MCP servers = %#v, want %#v", command, servers, tt.want)
+				}
+			}
+		})
+	}
+}
+
 func TestCLIWorkerProfileStartAndPreview(t *testing.T) {
 	starter := &profileTestStarter{}
 	args := []string{"--profile", "implementer", "--model", "gpt-6.2-sol", "--effort", "medium", "--ask-approvals"}

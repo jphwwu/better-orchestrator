@@ -114,13 +114,14 @@ func TestStartWithAStallLimitOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
 
 // The list travels on every start, so an older service that does not know
 // the field refuses it; the client says to update the service.
-func TestStartWithReadGrantsOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
+func TestStartWithNewListOptionsOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
 	for _, test := range []struct {
 		key   string
 		input core.StartInput
 	}{
 		{"github_read", core.StartInput{GitHubRead: []string{"acme/app"}}},
 		{"read_paths", core.StartInput{ReadPaths: []string{"/fixture/spec"}}},
+		{"mcp_servers", core.StartInput{MCPServers: []string{}}},
 	} {
 		t.Run(test.key, func(t *testing.T) {
 			t.Setenv(autostartEnv, "1")
@@ -136,6 +137,10 @@ func TestStartWithReadGrantsOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
 			_, err := client.Start(t.Context(), input)
 			if err == nil || err.Error() != updateSharedServiceHint {
 				t.Fatalf("start with %s on an older service = %v", test.key, err)
+			}
+			_, err = client.PreviewWorkerStart(t.Context(), input.Options())
+			if err == nil || err.Error() != updateSharedServiceHint {
+				t.Fatalf("preview with %s on an older service = %v", test.key, err)
 			}
 		})
 	}

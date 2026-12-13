@@ -4,6 +4,8 @@ Save settings you use regularly under a profile name. Profiles store runtime, ro
 
 ## CLI
 
+Use `profile save NAME --mcp-server SERVER` or `profile edit NAME --mcp-server SERVER` to save a Codex profile's MCP server selection. Repeat the flag to select more servers. The supplied list replaces the profile's previous selection. `--mcp-server ""` saves a selection with no servers. A profile without a selection uses the Codex defaults. An explicit start selection replaces the profile's selection, including an explicit empty list. `profile show` and `start --preview` show the saved and effective selections. Codex checks the names when the worker opens its thread. [Choose MCP servers for a Codex worker](coordinating-agent.md#choose-mcp-servers-for-a-codex-worker)
+
 ```sh
 better-orchestrator profile save implementer-reviewed --runtime codex --role writing \
   --reviewer-runtime codex --reviewer-effort high --correction-rounds 100
@@ -27,7 +29,7 @@ Use `profile edit` to change the supplied fields. Pass an empty value such as `-
 
 A start applies its profile's review to the first request. Use `submit --worker WORKER_ID --task TEXT --profile NAME` to apply the profile to one follow-up. A Codex profile also supplies model and effort defaults to a Codex worker, which explicit options override; a profile for another runtime never sets a Codex worker's model. The worker keeps its runtime, role, and kind. The receipt lists mismatches and model settings skipped by other runtimes in `ignored_profile_fields`.
 
-The comparison covers configured runtime, role, kind, no_questions, github_read, simulator_tests, read_paths, check_commands, env_file, and allow_localhost. It uses recorded values. Check commands are trimmed and duplicate ports are ignored. Path spelling is compared without checking the filesystem, so another spelling of the same path can be reported. The comparison skips commit, commit_convention, and stall_after_seconds. The worker keeps its commit settings and continues to use its recorded stall override or the service limit.
+The comparison covers configured runtime, role, kind, no_questions, github_read, simulator_tests, read_paths, check_commands, env_file, allow_localhost, and mcp_servers. It uses recorded values. Check commands are trimmed and duplicate ports are ignored. Path spelling is compared without checking the filesystem, so another spelling of the same path can be reported. The comparison skips commit, commit_convention, and stall_after_seconds. The worker keeps its commit settings and continues to use its recorded stall override or the service limit.
 
 After an accepted start fails, its request status shows the same recorded start settings as a running request. Inherited read paths of an independent reviewer are shown after the reviewer starts successfully.
 
@@ -54,7 +56,7 @@ Pass an empty value (`--commit ""`, `--commit-convention ""`) to `profile edit` 
 
 | Tool | Arguments |
 |---|---|
-| `save_worker_profile` | `name` and any of `runtime`, `role`, `kind`, `model`, `effort`, `commit`, `commit_convention`, `read_paths`, `github_read`, `check_commands`, `reviewer` |
+| `save_worker_profile` | `name` and any of `runtime`, `role`, `kind`, `model`, `effort`, `commit`, `commit_convention`, `read_paths`, `github_read`, `check_commands`, `mcp_servers`, `reviewer` |
 | `list_worker_profiles` | None |
 | `inspect_worker_profile` | `name` |
 | `edit_worker_profile` | `name` and the settings to change. An empty string clears a worker setting, and `no_review: true` clears the review block. |
@@ -63,6 +65,8 @@ Pass an empty value (`--commit ""`, `--commit-convention ""`) to `profile edit` 
 | `start_worker` | `profile`, `repository`, `task` and any explicit overrides |
 | `submit_request` | `profile`, `worker_id`, `task` and any explicit overrides |
 | `review_request` | `profile`, `request_id` and any explicit review overrides |
+
+The `mcp_servers` field takes an array of names. Save or edit with `[]` to disable all configured servers for workers started with the profile.
 
 The profile's `reviewer` object accepts the same fields as `start_worker`. The service returns a panel in `reviewer.reviewers`, including when the input uses the single reviewer fields. Use `no_review: true` with `start_worker` or `preview_worker_start` to skip the saved review for that start.
 

@@ -61,7 +61,7 @@ func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabi
 		SimulatorTests:     worker.SimulatorTestsOfCodexWriters(false, role),
 		TestDatabase:       worker.TestDatabase(role),
 		Network:            worker.No("a read-only Copilot CLI worker is refused every command that asks for a permission"),
-		MCPServers:         worker.NoStartOptionFor("MCP servers", "Copilot CLI workers start with --disable-builtin-mcps and an empty home"),
+		MCPServers:         worker.ChosenMCPServers(false, "Copilot CLI workers start with --disable-builtin-mcps and an empty home"),
 		Skills:             worker.NoStartOptionFor("skills", "Copilot CLI workers start with an empty home, which holds no skills"),
 	}
 }

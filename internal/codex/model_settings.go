@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -81,7 +82,7 @@ func (s *Session) VerifiedModelSettings() ModelSettings {
 }
 
 func ModelOptions(ctx context.Context, binary, repository string) ([]ModelOption, error) {
-	session, err := openAppServer(ctx, binary, repository, nil)
+	session, err := openAppServer(ctx, binary, repository, os.Stderr, nil)
 	if err != nil {
 		return nil, err
 	}

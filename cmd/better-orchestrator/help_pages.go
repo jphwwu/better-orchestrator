@@ -150,6 +150,12 @@ request IDs for follow-ups and results.`,
                      workers' worktrees and state, also through a link.
                      Codex reads every file, so the refusals do not limit
                      Codex.
+  --mcp-server NAME  Codex only. Enable only the named servers from the
+                     effective Codex configuration. Repeat for more. Omit
+                     to use the profile's selection or the Codex defaults.
+                     Use --mcp-server "" to disable every configured server.
+                     Preview shows the selection. Names are checked when the
+                     worker opens its thread.
   --check COMMAND    Writing workers only. A shell command the service itself
                      runs, in order with the other --check commands, in the
                      worker's worktree after each of its requests completes
@@ -317,6 +323,8 @@ database, network, MCP servers and skills. Each is supported, unsupported or
 unknown, with a reason where it is not a plain yes. unknown with "known after
 the first request" is a value only an open session knows. The output also
 carries the installed version of each runtime and whether it is signed in.
+mcp_servers describes selection with start --mcp-server and is supported
+for Codex workers.
 
 The shared service answers, from the same description the start validators and
 the send_now_unavailable and interrupt_unavailable flags of list use, so they
@@ -400,6 +408,10 @@ requests. Use show or start --preview to see the review block.`,
                      one, and an empty string clears it. Must be absolute
                      after the command resolves it; the refusal rules of
                      start --read-path apply when a worker starts.
+  --mcp-server NAME  Codex only. Repeat for more. Replaces the saved MCP
+                     server selection. Use --mcp-server "" to save a
+                     selection with no servers. An explicit selection on
+                     start overrides the profile.
   --check COMMAND    Check command of the profile's writing workers, run after
                      each request completes and before any review (see start
                      --check). Repeat for more; the list replaces the saved
@@ -667,6 +679,9 @@ The default JSON includes summaries of steps and prior review rounds and the
 first 500 characters of the task ("task_truncated": true when it was longer).
 Use the request ID from its receipt. Reading a finished result counts as
 delivery for its owning conversation.
+
+mcp_servers shows a Codex worker's explicit selection of server names.
+An empty list means no configured servers are enabled.
 
 A canceled or failed writer request shows wip_commit, the commit "WIP: <worker
 name> (canceled)" or "(failed)" that saved its partial changes, or wip_message

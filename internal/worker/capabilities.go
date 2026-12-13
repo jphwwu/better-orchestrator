@@ -124,8 +124,15 @@ func AskApprovals(role Role) Capability {
 	return Yes("only with the start option ask_approvals; the user decides in the TUI")
 }
 
-// NoStartOptionFor is the capability of what a start cannot give a worker
-// (MCP servers, skills), with what the runtime does instead.
+// ChosenMCPServers describes the start option mcp_servers.
+func ChosenMCPServers(codex bool, defaults string) Capability {
+	if codex {
+		return Yes("mcp_servers selects named servers from the effective Codex configuration; an empty list disables them all")
+	}
+	return No("mcp_servers applies only to Codex workers; " + defaults)
+}
+
+// NoStartOptionFor describes what a start cannot give a worker and what the runtime does instead.
 func NoStartOptionFor(what, instead string) Capability {
 	return No("Better Orchestrator has no start option for " + what + "; " + instead)
 }
