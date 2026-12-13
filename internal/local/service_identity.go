@@ -17,11 +17,10 @@ type ServiceIdentity struct {
 var ErrServiceBuildUnsupported = errors.New("shared service does not report its build")
 
 // ServiceIdentity reports the process actually serving this socket. An
-// older service can answer with an unsupported route.
+// older service without the route reports its build unsupported.
 func (c *Client) ServiceIdentity(ctx context.Context) (ServiceIdentity, error) {
 	identity, err := call[ServiceIdentity](ctx, c, http.MethodGet, "/service", nil)
-	var response httpResponseError
-	if errors.As(err, &response) && (response.status == http.StatusNotFound || response.status == http.StatusMethodNotAllowed) {
+	if errors.Is(err, errOlderService) {
 		return ServiceIdentity{}, ErrServiceBuildUnsupported
 	}
 	return identity, err

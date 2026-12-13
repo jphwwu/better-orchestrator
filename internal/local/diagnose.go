@@ -53,5 +53,5 @@ func teeLogToFile(path string) func() {
 // it, while an unknown request ID keeps its own error.
 func (c *Client) Diagnose(ctx context.Context, requestID string) (core.Diagnosis, error) {
 	diagnosis, err := call[core.Diagnosis](ctx, c, http.MethodGet, "/requests/"+url.PathEscape(requestID)+"/diagnosis", nil)
-	return diagnosis, olderServiceAnswer(err)
+	return diagnosis, err
 }

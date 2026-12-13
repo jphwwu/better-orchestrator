@@ -17,7 +17,7 @@ func TestSimulatorTestsAgainstOldServiceGiveUpdateHint(t *testing.T) {
 	enabled := true
 
 	_, err := client.Start(t.Context(), core.StartInput{Repository: "/repo", Task: "Write", Role: "writing", SimulatorTests: &enabled})
-	if err == nil || !strings.Contains(err.Error(), "the shared service runs an older build; update it") {
+	if err == nil || !strings.Contains(err.Error(), "the shared service runs an older build; update the service: better-orchestrator update") {
 		t.Fatalf("old service error = %v", err)
 	}
 }

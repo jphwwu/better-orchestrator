@@ -50,5 +50,5 @@ func registerAccountQuotas(mux *http.ServeMux, service *core.Service, actor role
 // AccountQuotas asks the shared service for the plan limits of every account.
 func (c *Client) AccountQuotas(ctx context.Context) (core.AccountQuotaReport, error) {
 	report, err := call[core.AccountQuotaReport](ctx, c, http.MethodGet, "/account-quotas", nil)
-	return report, olderServiceAnswer(err)
+	return report, err
 }

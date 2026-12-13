@@ -350,9 +350,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		}
 
 		var input core.StartInput
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&input); err != nil {
+		if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -366,9 +364,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	})
 	mux.HandleFunc("POST /requests", func(w http.ResponseWriter, r *http.Request) {
 		var input core.SubmitInput
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&input); err != nil {
+		if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -394,9 +390,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		// The socket and the owner header say who cancels; the user may
 		// cancel any worker, a coordinating agent only its own.
 		var options core.CancelOptions
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&options); err != nil && !errors.Is(err, io.EOF) {
+		if _, err := decodeRequestBody(w, r, &options, true); err != nil && !errors.Is(err, io.EOF) {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -423,9 +417,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		// As for cancel: the user may restart any worker's request, a
 		// coordinating agent only its own.
 		var input core.RestartInput
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&input); err != nil && !errors.Is(err, io.EOF) {
+		if _, err := decodeRequestBody(w, r, &input, true); err != nil && !errors.Is(err, io.EOF) {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -454,9 +446,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	})
 	mux.HandleFunc("POST /workers/rename", func(w http.ResponseWriter, r *http.Request) {
 		var input core.RenameInput
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&input); err != nil {
+		if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -477,9 +467,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		// submit, so it cannot rename another conversation.
 		mux.HandleFunc("POST /conversations/rename", func(w http.ResponseWriter, r *http.Request) {
 			var input ConversationRename
-			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&input); err != nil {
+			if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 				writeError(w, http.StatusBadRequest, err)
 				return
 			}
@@ -677,6 +665,19 @@ func writeRequest(w http.ResponseWriter, request any, err error) {
 
 func writeError(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+// decodeRequestBody decodes one JSON request body of at most 1 MiB into
+// target, refusing unknown fields when refuseUnknown is set; every route of
+// this package refuses them except the TUI's question answers. It returns
+// the decoder for a handler that reads more after the first value; the
+// others drop it. The handler keeps its own error answer.
+func decodeRequestBody(w http.ResponseWriter, r *http.Request, target any, refuseUnknown bool) (*json.Decoder, error) {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	if refuseUnknown {
+		decoder.DisallowUnknownFields()
+	}
+	return decoder, decoder.Decode(target)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

@@ -18,7 +18,7 @@ func TestEnvFileAndPortsAgainstOldServiceGiveUpdateHint(t *testing.T) {
 		envFile := "/work/db.env"
 
 		_, err := client.Start(t.Context(), core.StartInput{Repository: "/repo", Task: "Write", Role: "writing", EnvFile: &envFile, AllowLocalhost: []int{5432}})
-		if err == nil || !strings.Contains(err.Error(), "the shared service runs an older build; update it") {
+		if err == nil || !strings.Contains(err.Error(), "the shared service runs an older build; update the service: better-orchestrator update") {
 			t.Fatalf("%s: old service error = %v", field, err)
 		}
 	}

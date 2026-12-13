@@ -124,8 +124,8 @@ func (c *Client) Cancel(ctx context.Context, workerID string, options core.Cance
 	return call[core.CancelResult](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/cancel", bytes.NewReader(body))
 }
 
-// Restart restarts a running request with another model. An older service
-// without the route is told apart from a missing request by its bare 404.
+// Restart restarts a running request with another model. A missing request
+// keeps its own error; an older service without the route says so.
 func (c *Client) Restart(ctx context.Context, input core.RestartInput) (core.RestartResult, error) {
 	id := input.RequestID
 	input.RequestID = ""
@@ -134,13 +134,7 @@ func (c *Client) Restart(ctx context.Context, input core.RestartInput) (core.Res
 		return core.RestartResult{}, err
 	}
 
-	result, err := call[core.RestartResult](ctx, c, http.MethodPost, "/requests/"+url.PathEscape(id)+"/restart", bytes.NewReader(body))
-	var response httpResponseError
-	if errors.As(err, &response) && response.message == "" &&
-		(response.status == http.StatusNotFound || response.status == http.StatusMethodNotAllowed) {
-		return core.RestartResult{}, errors.New(updateSharedServiceHint)
-	}
-	return result, err
+	return call[core.RestartResult](ctx, c, http.MethodPost, "/requests/"+url.PathEscape(id)+"/restart", bytes.NewReader(body))
 }
 
 func (c *Client) ClaimWorker(ctx context.Context, id string) (core.WorkerIdentity, error) {
@@ -190,12 +184,7 @@ func (c *Client) ListClosedWorkers(ctx context.Context, all bool, label string) 
 	if label != "" {
 		query.Set("run", label)
 	}
-	list, err := call[core.WorkerList](ctx, c, http.MethodGet, "/workers/closed?"+query.Encode(), nil)
-	var response httpResponseError
-	if errors.As(err, &response) && response.status == http.StatusNotFound {
-		return list, errors.New(updateSharedServiceHint)
-	}
-	return list, err
+	return call[core.WorkerList](ctx, c, http.MethodGet, "/workers/closed?"+query.Encode(), nil)
 }
 
 func (c *Client) Snapshot(ctx context.Context) (core.Snapshot, error) {
@@ -494,6 +483,29 @@ func (e httpResponseError) Error() string {
 	return fmt.Sprintf("orchestrator returned HTTP %d", e.status)
 }
 
+// updateSharedServiceHint is the one hint every client method answers with
+// when the shared service predates a route or a field this build sends.
+const updateSharedServiceHint = "the shared service runs an older build; update the service: better-orchestrator update"
+
+// errOlderService is the hint as one error, so that a method with its own
+// fallback (WaitFirst, ServiceIdentity) recognizes the answer.
+var errOlderService = errors.New(updateSharedServiceHint)
+
+// olderServiceAnswer is the one rule every client method gets through call
+// without asking for it: a bare 404 or 405, an error answer whose body
+// carries no message, means the shared service predates the route, and
+// becomes the hint to update it. Any other answer stays: a real "not found"
+// of a current route, such as an unknown worker or request, carries a
+// message and keeps it.
+func olderServiceAnswer(err error) error {
+	var response httpResponseError
+	if errors.As(err, &response) && response.message == "" &&
+		(response.status == http.StatusNotFound || response.status == http.StatusMethodNotAllowed) {
+		return errOlderService
+	}
+	return err
+}
+
 func callOnce[Response any](ctx context.Context, c *Client, method, path string, body io.Reader) (Response, error) {
 	var result Response
 	request, err := http.NewRequestWithContext(ctx, method, "http://orchestrator"+path, body)
@@ -528,14 +540,15 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 		var problem struct {
 			Error string `json:"error"`
 		}
-		if err := decoder.Decode(&problem); err != nil {
-			return result, httpResponseError{status: response.StatusCode}
+		message := ""
+		if err := decoder.Decode(&problem); err == nil {
+			message = problem.Error
 		}
-		if response.StatusCode == http.StatusBadRequest && newerFieldRefused(problem.Error) {
-			return result, errors.New(updateSharedServiceHint)
+		if response.StatusCode == http.StatusBadRequest && newerFieldRefused(message) {
+			return result, errOlderService
 		}
 
-		return result, httpResponseError{status: response.StatusCode, message: problem.Error}
+		return result, olderServiceAnswer(httpResponseError{status: response.StatusCode, message: message})
 	}
 	if err := decoder.Decode(&result); err != nil {
 		return result, err

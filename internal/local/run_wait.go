@@ -73,5 +73,5 @@ func (c *Client) WaitRun(ctx context.Context, input core.RunWaitInput) (core.Run
 		return core.RunBundle{}, err
 	}
 	bundle, err := call[core.RunBundle](ctx, c, http.MethodPost, runWaitPath, bytes.NewReader(body))
-	return bundle, olderServiceAnswer(err)
+	return bundle, err
 }

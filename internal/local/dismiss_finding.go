@@ -14,9 +14,7 @@ import (
 // only one on its own or an unowned worker, as with cancel.
 func dismissFinding(w http.ResponseWriter, r *http.Request, service *core.Service, actor role) {
 	var input core.DismissFindingInput
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
+	if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -48,11 +46,5 @@ func (c *Client) DismissFinding(ctx context.Context, input core.DismissFindingIn
 		return core.FindingDismissal{}, err
 	}
 
-	dismissal, err := call[core.FindingDismissal](ctx, c, http.MethodPost, "/findings/dismiss", bytes.NewReader(body))
-	// An older service has no such route and answers with a plain 404 page.
-	var response httpResponseError
-	if errors.As(err, &response) && response.status == http.StatusNotFound && response.message == "" {
-		return dismissal, errors.New(updateSharedServiceHint)
-	}
-	return dismissal, err
+	return call[core.FindingDismissal](ctx, c, http.MethodPost, "/findings/dismiss", bytes.NewReader(body))
 }

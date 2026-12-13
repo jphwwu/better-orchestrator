@@ -33,9 +33,8 @@ func registerWorkerProfiles(mux *http.ServeMux, service *core.Service) {
 func profileJSONHandler[Input, Output any](handle func(Input) (Output, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var input Input
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&input); err != nil {
+		decoder, err := decodeRequestBody(w, r, &input, true)
+		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}

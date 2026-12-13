@@ -18,9 +18,7 @@ func registerRunSubmit(mux *http.ServeMux, service *core.Service, actor role) {
 	}
 	mux.HandleFunc("POST "+runSubmitPath, func(w http.ResponseWriter, r *http.Request) {
 		var input core.SubmitInput
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&input); err != nil {
+		if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -40,5 +38,5 @@ func (c *Client) SubmitRun(ctx context.Context, input core.SubmitInput) (core.Ru
 		return core.RunSubmitResult{}, err
 	}
 	result, err := call[core.RunSubmitResult](ctx, c, http.MethodPost, runSubmitPath, bytes.NewReader(body))
-	return result, olderServiceAnswer(err)
+	return result, err
 }

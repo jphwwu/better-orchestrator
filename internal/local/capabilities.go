@@ -10,10 +10,6 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/signin"
 )
 
-// errUpdateTheService is what a client says when the shared service predates
-// a route: it answers with a bare 404.
-var errUpdateTheService = errors.New("the shared service runs an older build and has no such route; update the service: better-orchestrator update")
-
 // runtimeVersionReader reads runtime versions with the runtimes' own
 // --version. Codex runs the binary the service was started with.
 func runtimeVersionReader(codexBinary string) core.VersionReader {
@@ -69,7 +65,7 @@ func (c *Client) RuntimeCapabilities(ctx context.Context, input core.RuntimeCapa
 	}
 
 	report, err := call[core.RuntimeCapabilityReport](ctx, c, http.MethodGet, "/capabilities?"+query.Encode(), nil)
-	return report, olderServiceAnswer(err)
+	return report, err
 }
 
 // ListModels asks the shared service for the models of each runtime.
@@ -80,15 +76,5 @@ func (c *Client) ListModels(ctx context.Context, input core.ModelCatalogInput) (
 	}
 
 	report, err := call[core.ModelCatalogReport](ctx, c, http.MethodGet, "/models?"+query.Encode(), nil)
-	return report, olderServiceAnswer(err)
-}
-
-// olderServiceAnswer turns the bare 404 of a service without the route into
-// the hint to update it; any other error stays.
-func olderServiceAnswer(err error) error {
-	var response httpResponseError
-	if errors.As(err, &response) && response.status == http.StatusNotFound && response.message == "" {
-		return errUpdateTheService
-	}
-	return err
+	return report, err
 }

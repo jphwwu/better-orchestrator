@@ -77,9 +77,7 @@ func (c *Client) WaitFirst(ctx context.Context, requestIDs []string, includeTool
 	confirmQuery(query, ack)
 
 	raw, err := call[json.RawMessage](ctx, c, http.MethodGet, "/waits?"+query.Encode(), nil)
-	var response httpResponseError
-	if errors.As(err, &response) && response.message == "" &&
-		(response.status == http.StatusNotFound || response.status == http.StatusMethodNotAllowed) {
+	if errors.Is(err, errOlderService) {
 		return c.waitFirstOnOlderService(ctx, requestIDs, includeToolGroups, stall)
 	}
 	if err != nil {
