@@ -137,6 +137,13 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 		s.mu.Unlock()
 		return RestartResult{}, err
 	}
+	// The checks ran without the lock, so the task and the worker's owner may
+	// have changed during them: a message the runtime confirmed meanwhile, and
+	// an owner the worker took, must still reach the successor. Everything
+	// else of the start, the resolved model and reviewer included, is as the
+	// checks saw it.
+	start.Task = s.restartTaskLocked(request)
+	start.WorkerOwner = old.worker.WorkerOwner
 	request.restart = &requestRestart{pending: true}
 	// Until the hand-over ends the old worker takes no follow-up and cannot be
 	// closed, so nothing runs in the worktree the new worker adopts.
@@ -206,14 +213,7 @@ func (s *Service) restartStart(input RestartInput, by restarter) (StartInput, er
 	}
 
 	w := run.worker
-	task := request.request.Task
-	if rootID := request.request.CorrectionRootID; rootID != "" {
-		if root := s.requests[rootID]; root != nil {
-			task = root.request.Task + sentNowNotes(root.request, restartedSentNowHeading) +
-				"\n\nThe canceled run was in a correction round. It was fixing these findings:\n\n" + request.request.Task
-		}
-	}
-	task += sentNowNotes(request.request, restartedSentNowHeading)
+	task := s.restartTaskLocked(request)
 	reviewer := request.request.Reviewer
 	if root := s.requests[request.request.CorrectionRootID]; root != nil {
 		reviewer = root.request.Reviewer
@@ -226,6 +226,21 @@ func (s *Service) restartStart(input RestartInput, by restarter) (StartInput, er
 	start.Repository, start.Task = w.Repository, task
 	start.WorkerOwner, start.restartOf = w.WorkerOwner, request.request.RequestID
 	return start, nil
+}
+
+// restartTaskLocked is the task the successor continues: the request's own
+// task, or that of the correction it was fixing, each with the messages sent
+// now into it. The restart reads it again under the lock it cancels in, so a
+// message the runtime confirmed while the checks ran is not left out.
+func (s *Service) restartTaskLocked(request *requestRun) string {
+	task := request.request.Task
+	if rootID := request.request.CorrectionRootID; rootID != "" {
+		if root := s.requests[rootID]; root != nil {
+			task = root.request.Task + sentNowNotes(root.request, restartedSentNowHeading) +
+				"\n\nThe canceled run was in a correction round. It was fixing these findings:\n\n" + request.request.Task
+		}
+	}
+	return task + sentNowNotes(request.request, restartedSentNowHeading)
 }
 
 // restartTargetLocked finds the request to restart and refuses one that a

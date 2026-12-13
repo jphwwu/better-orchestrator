@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,9 @@ type restartBackend struct {
 	hold chan struct{}
 	// usage, when set, reports a turn's usage as soon as the turn starts.
 	usage func(worker.Request)
+	// steered, when set, takes messages sent now into the running turn and
+	// reports each one.
+	steered chan string
 }
 
 type describedRestartBackend struct {
@@ -45,6 +49,13 @@ func (b restartBackend) Run(_ worker.Session, req worker.Request) (worker.Sessio
 	req.PromptSent()
 	if b.usage != nil {
 		b.usage(req)
+	}
+	if b.steered != nil {
+		detach := req.Steering.Attach(func(_ context.Context, text string) error {
+			b.steered <- text
+			return nil
+		})
+		defer detach()
 	}
 	b.runs <- restartRun{task: req.Task, checkout: req.Checkout}
 	if strings.Contains(req.Task, "restarted with another model") {
@@ -292,5 +303,136 @@ func TestRestartOfAReadOnlyWorkerRunsTheSameTaskWithoutANote(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("wait --any after a TUI restart = %+v", results)
+	}
+}
+
+// blockedChecks blocks the sign-in check a restart runs before it changes
+// anything, until Release is called. Entered reports that the check started,
+// so a test can act while the checks run, deterministically, without sleeping.
+type blockedChecks struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func blockRestartChecks(t *testing.T, service *Service) *blockedChecks {
+	t.Helper()
+	b := &blockedChecks{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	var entered sync.Once
+	service.SetSignInCheck(func(ctx context.Context, _, _ string) error {
+		entered.Do(func() { b.entered <- struct{}{} })
+		select {
+		case <-b.release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	return b
+}
+
+// restartWithBlockedChecks starts a restart of the fixture's request that waits
+// inside its checks until the returned blockedChecks is released.
+func (f *restartFixture) restartWithBlockedChecks(t *testing.T, restart func(context.Context) (RestartResult, error)) (*blockedChecks, <-chan restartOutcome) {
+	t.Helper()
+	checks := blockRestartChecks(t, f.service)
+	done := make(chan restartOutcome, 1)
+	go func() {
+		result, err := restart(context.Background())
+		done <- restartOutcome{result, err}
+	}()
+	select {
+	case <-checks.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the restart never reached its checks")
+	}
+	return checks, done
+}
+
+func (f *restartFixture) sendNow(t *testing.T, owner WorkerOwner, task string) {
+	t.Helper()
+	if _, err := f.service.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: task, Delivery: DeliveryNow,
+		WorkerOwner: owner}, Coordinator); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A message the runtime confirmed while the restart's checks ran is part of
+// the task the successor continues, because the restart takes the task as it
+// is when the hand-over starts, not as it was when the checks began.
+func TestRestartTakesAMessageSentNowDuringTheChecksToTheSuccessor(t *testing.T) {
+	backend := restartBackend{runs: make(chan restartRun, 4), steered: make(chan string, 4)}
+	f := startRestartFixtureWith(t, writing, backend)
+	checks, done := f.restartWithBlockedChecks(t, func(ctx context.Context) (RestartResult, error) {
+		return f.service.RestartOwnedRequest(ctx, RestartInput{RequestID: f.receipt.RequestID, Model: "provider/new"},
+			WorkerOwner{OwnerID: restartOwner})
+	})
+
+	f.sendNow(t, WorkerOwner{OwnerID: restartOwner}, "Use the second approach.")
+	close(checks.release)
+
+	outcome := awaitRestart(t, done)
+	if outcome.err != nil || outcome.result.RequestID == "" {
+		t.Fatalf("restart = %+v, %v", outcome.result, outcome.err)
+	}
+	second := f.nextRun(t)
+	if !strings.Contains(second.task, "Use the second approach.") || !strings.Contains(second.task, restartedSentNowHeading) {
+		t.Fatalf("the restarted task = %q, want the message sent now during the checks as a later instruction", second.task)
+	}
+}
+
+// A conversation that takes the worker while the restart's checks run owns
+// the successor, because the restart takes the worker's owner as it is when
+// the hand-over starts.
+func TestRestartGivesTheSuccessorTheOwnerTheWorkerTookDuringTheChecks(t *testing.T) {
+	backend := restartBackend{runs: make(chan restartRun, 4), steered: make(chan string, 4)}
+	f := startRestartFixtureWith(t, writing, backend, func(input *StartInput) {
+		input.WorkerOwner = WorkerOwner{} // the worker starts without an owner
+	})
+	// The user in the TUI may restart any worker, also one another
+	// conversation took meanwhile.
+	checks, done := f.restartWithBlockedChecks(t, func(ctx context.Context) (RestartResult, error) {
+		return f.service.RestartRequest(ctx, RestartInput{RequestID: f.receipt.RequestID, Model: "provider/new"})
+	})
+
+	f.sendNow(t, WorkerOwner{OwnerID: "conversation-new"}, "Adopt the worker.")
+	close(checks.release)
+
+	outcome := awaitRestart(t, done)
+	if outcome.err != nil || outcome.result.WorkerID == "" {
+		t.Fatalf("restart = %+v, %v", outcome.result, outcome.err)
+	}
+	f.nextRun(t)
+	list := f.service.ListWorkers("conversation-new", false)
+	if len(list.Workers) != 1 || list.Workers[0].ID != outcome.result.WorkerID {
+		t.Fatalf("the adopting conversation lists %+v, want only the successor %s", list.Workers, outcome.result.WorkerID)
+	}
+}
+
+// A caller that no longer owns the worker, because another conversation took
+// it while the checks ran, gets the refusal it would get before the checks,
+// and the request keeps running.
+func TestRestartRefusesACallerThatLostTheWorkerDuringTheChecks(t *testing.T) {
+	backend := restartBackend{runs: make(chan restartRun, 4), steered: make(chan string, 4)}
+	f := startRestartFixtureWith(t, writing, backend, func(input *StartInput) {
+		input.WorkerOwner = WorkerOwner{} // the worker starts without an owner
+	})
+	checks, done := f.restartWithBlockedChecks(t, func(ctx context.Context) (RestartResult, error) {
+		return f.service.RestartOwnedRequest(ctx, RestartInput{RequestID: f.receipt.RequestID, Model: "provider/new"},
+			WorkerOwner{OwnerID: "conversation-a"})
+	})
+
+	f.sendNow(t, WorkerOwner{OwnerID: "conversation-b"}, "Adopt the worker.")
+	close(checks.release)
+
+	outcome := awaitRestart(t, done)
+	if !errors.Is(outcome.err, ErrRestartRefused) || !strings.Contains(outcome.err.Error(), "another conversation") {
+		t.Fatalf("restart after the ownership change = %+v, %v, want the ownership refusal", outcome.result, outcome.err)
+	}
+	status, err := f.service.Status(f.receipt.RequestID)
+	if err != nil || status.Status != working {
+		t.Fatalf("the refused restart left the request %q, %v", status.Status, err)
+	}
+	if list := f.service.ListWorkers("conversation-b", false); len(list.Workers) != 1 || list.Workers[0].ID != f.receipt.WorkerID {
+		t.Fatalf("the adopting conversation lists %+v, want the worker it took", list.Workers)
 	}
 }
