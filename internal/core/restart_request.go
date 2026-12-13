@@ -137,13 +137,14 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 		s.mu.Unlock()
 		return RestartResult{}, err
 	}
-	// The checks ran without the lock, so the task and the worker's owner may
-	// have changed during them: a message the runtime confirmed meanwhile, and
-	// an owner the worker took, must still reach the successor. Everything
-	// else of the start, the resolved model and reviewer included, is as the
-	// checks saw it.
+	// The checks ran without the lock, so the task, the worker's owner,
+	// name and run label may have changed during them: a message the
+	// runtime confirmed meanwhile, an owner the worker took and a rename
+	// must still reach the successor. Everything else of the start, the
+	// resolved model and reviewer included, is as the checks saw it.
 	start.Task = s.restartTaskLocked(request)
 	start.WorkerOwner = old.worker.WorkerOwner
+	start.Name, start.RunLabel = old.worker.Name, old.worker.RunLabel
 	request.restart = &requestRestart{pending: true}
 	// Until the hand-over ends the old worker takes no follow-up and cannot be
 	// closed, so nothing runs in the worktree the new worker adopts.
@@ -173,6 +174,14 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 	s.mu.Lock()
 	result.WIPCommit, result.WIPMessage = request.request.WIPCommit, request.request.WIPMessage
 	snapshot := old.worker
+	// The turn's end waits for the messages sent now (awaitSendNow), so a
+	// message the runtime confirmed before the request stopped is recorded
+	// by now, and its confirmation may also have given the worker an owner;
+	// a rename may have come in as well. Take the task, the owner, the name
+	// and the run label again, as the request leaves them.
+	start.Task = s.restartTaskLocked(request)
+	start.WorkerOwner = snapshot.WorkerOwner
+	start.Name, start.RunLabel = snapshot.Name, snapshot.RunLabel
 	s.mu.Unlock()
 
 	if snapshot.Role == writing && snapshot.Worktree != nil && !snapshot.WorktreeRemoved {

@@ -33,16 +33,17 @@ func TestCodexReviewerInheritsTheWriterMCPServerSelection(t *testing.T) {
 			}
 			receipt := startMCPServerWorker(t, service, input)
 
-			// The writer's own thread opens with the selected servers.
-			waitMCPServerThread(t, dir)
-			assertMCPThreadOpen(t, dir, tc.thread)
-
-			// Change the worktree while the writer waits for its answer.
+			// The writer's own thread opens with the selected servers. The
+			// question the writer asks waits, so the thread file is complete
+			// once the writer has it.
 			var writer core.RequestStatus
 			pollUntil(t, func() bool {
 				writer, _ = service.Status(receipt.RequestID)
 				return writer.Worktree != nil && len(writer.Questions) > 0
 			})
+			assertMCPThreadOpen(t, dir, tc.thread)
+
+			// Change the worktree while the writer waits for its answer.
 			if err := os.WriteFile(filepath.Join(writer.Worktree.Path, "answer"), []byte("41\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -102,17 +103,18 @@ func TestCodexReviewerWithInheritedUnknownMCPServerFailsIncomplete(t *testing.T)
 		MCPServers: []string{"alpha"}, Reviewer: core.ReviewerOptions{Runtime: core.RuntimeCodex}})
 
 	// The writer's own thread opens in the repository, where alpha is known.
-	waitMCPServerThread(t, dir)
-	assertMCPThreadOpen(t, dir, map[string]bool{"alpha": true, "beta": false})
-
-	// The reviewer's snapshot directory knows only the global configuration.
-	writeMCPServerFixture(t, dir, "thread-config", `{"result":{"config":{"mcp_servers":{"beta":{}}}}}`)
-
+	// The question the writer asks waits, so the thread file is complete once
+	// the writer has it.
 	var writer core.RequestStatus
 	pollUntil(t, func() bool {
 		writer, _ = service.Status(receipt.RequestID)
 		return writer.Worktree != nil && len(writer.Questions) > 0
 	})
+	assertMCPThreadOpen(t, dir, map[string]bool{"alpha": true, "beta": false})
+
+	// The reviewer's snapshot directory knows only the global configuration.
+	writeMCPServerFixture(t, dir, "thread-config", `{"result":{"config":{"mcp_servers":{"beta":{}}}}}`)
+
 	if err := os.WriteFile(filepath.Join(writer.Worktree.Path, "answer"), []byte("41\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -141,19 +143,11 @@ func TestCodexReviewerWithInheritedUnknownMCPServerFailsIncomplete(t *testing.T)
 	}
 }
 
-func waitMCPServerThread(t *testing.T, dir string) {
-	t.Helper()
-	pollUntil(t, func() bool {
-		paths, err := filepath.Glob(filepath.Join(dir, "thread.*"))
-		return err == nil && len(paths) == 1
-	})
-}
-
-// requireMCPServerSelection compares two MCP server selections, keeping the
-// difference between no selection (nil) and an empty one.
+// requireMCPServerSelection compares two MCP server selections; DeepEqual
+// keeps the difference between no selection (nil) and an empty one.
 func requireMCPServerSelection(t *testing.T, got, want []string) {
 	t.Helper()
-	if !reflect.DeepEqual(got, want) || (got == nil) != (want == nil) {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("MCP servers = %#v, want %#v", got, want)
 	}
 }

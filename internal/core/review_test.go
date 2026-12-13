@@ -159,6 +159,19 @@ func reviewRuntime() scriptedReviewRuntime {
 	return scriptedReviewRuntime{started: make(chan worker.Request, 1), reply: make(chan string, 1), failure: make(chan error, 1)}
 }
 
+// waitScriptedTurn waits until the scripted runtime began a turn and returns
+// what that turn got.
+func waitScriptedTurn(t *testing.T, backend scriptedReviewRuntime) worker.Request {
+	t.Helper()
+	select {
+	case request := <-backend.started:
+		return request
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for a scripted turn")
+	}
+	return worker.Request{}
+}
+
 // modelCheckoutRecorder records the checkout a reviewer model is validated in.
 type modelCheckoutRecorder struct {
 	openCodeReviewFixture

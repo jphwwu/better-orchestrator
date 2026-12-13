@@ -29,9 +29,13 @@ type restartBackend struct {
 	hold chan struct{}
 	// usage, when set, reports a turn's usage as soon as the turn starts.
 	usage func(worker.Request)
-	// steered, when set, takes messages sent now into the running turn and
-	// reports each one.
-	steered chan string
+	// steered, when set, takes messages sent now into the running turn.
+	steered bool
+	// steerHold, when set, keeps a message sent now in the runtime, taking
+	// but not confirming it, until it closes; steerEntered, which belongs to
+	// it, reports that the runtime took a message.
+	steerHold    chan struct{}
+	steerEntered chan struct{}
 }
 
 type describedRestartBackend struct {
@@ -50,9 +54,15 @@ func (b restartBackend) Run(_ worker.Session, req worker.Request) (worker.Sessio
 	if b.usage != nil {
 		b.usage(req)
 	}
-	if b.steered != nil {
-		detach := req.Steering.Attach(func(_ context.Context, text string) error {
-			b.steered <- text
+	if b.steered {
+		detach := req.Steering.Attach(func(_ context.Context, _ string) error {
+			if b.steerHold != nil {
+				b.steerEntered <- struct{}{}
+				select {
+				case <-b.steerHold:
+				case <-req.Service.Done():
+				}
+			}
 			return nil
 		})
 		defer detach()
@@ -94,6 +104,7 @@ func startRestartFixture(t *testing.T, role string) *restartFixture {
 func startRestartFixtureWith(t *testing.T, role string, backend restartBackend, options ...func(*StartInput)) *restartFixture {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
 	ctx, cancel := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
 	if err != nil {
@@ -360,7 +371,7 @@ func (f *restartFixture) sendNow(t *testing.T, owner WorkerOwner, task string) {
 // the task the successor continues, because the restart takes the task as it
 // is when the hand-over starts, not as it was when the checks began.
 func TestRestartTakesAMessageSentNowDuringTheChecksToTheSuccessor(t *testing.T) {
-	backend := restartBackend{runs: make(chan restartRun, 4), steered: make(chan string, 4)}
+	backend := restartBackend{runs: make(chan restartRun, 4), steered: true}
 	f := startRestartFixtureWith(t, writing, backend)
 	checks, done := f.restartWithBlockedChecks(t, func(ctx context.Context) (RestartResult, error) {
 		return f.service.RestartOwnedRequest(ctx, RestartInput{RequestID: f.receipt.RequestID, Model: "provider/new"},
@@ -384,7 +395,7 @@ func TestRestartTakesAMessageSentNowDuringTheChecksToTheSuccessor(t *testing.T) 
 // the successor, because the restart takes the worker's owner as it is when
 // the hand-over starts.
 func TestRestartGivesTheSuccessorTheOwnerTheWorkerTookDuringTheChecks(t *testing.T) {
-	backend := restartBackend{runs: make(chan restartRun, 4), steered: make(chan string, 4)}
+	backend := restartBackend{runs: make(chan restartRun, 4), steered: true}
 	f := startRestartFixtureWith(t, writing, backend, func(input *StartInput) {
 		input.WorkerOwner = WorkerOwner{} // the worker starts without an owner
 	})
@@ -412,7 +423,7 @@ func TestRestartGivesTheSuccessorTheOwnerTheWorkerTookDuringTheChecks(t *testing
 // it while the checks ran, gets the refusal it would get before the checks,
 // and the request keeps running.
 func TestRestartRefusesACallerThatLostTheWorkerDuringTheChecks(t *testing.T) {
-	backend := restartBackend{runs: make(chan restartRun, 4), steered: make(chan string, 4)}
+	backend := restartBackend{runs: make(chan restartRun, 4), steered: true}
 	f := startRestartFixtureWith(t, writing, backend, func(input *StartInput) {
 		input.WorkerOwner = WorkerOwner{} // the worker starts without an owner
 	})
@@ -434,5 +445,90 @@ func TestRestartRefusesACallerThatLostTheWorkerDuringTheChecks(t *testing.T) {
 	}
 	if list := f.service.ListWorkers("conversation-b", false); len(list.Workers) != 1 || list.Workers[0].ID != f.receipt.WorkerID {
 		t.Fatalf("the adopting conversation lists %+v, want the worker it took", list.Workers)
+	}
+}
+
+// A message the runtime confirms while the restart hands the request over,
+// after the cancel and before the request ended, reaches the successor: the
+// restart takes the task and the worker's owner again once the request is
+// done, so the message is a later instruction of the new task and a
+// conversation whose message took the worker meanwhile owns the successor.
+func TestRestartTakesAMessageConfirmedDuringTheHandOverToTheSuccessor(t *testing.T) {
+	release := make(chan struct{})
+	backend := restartBackend{runs: make(chan restartRun, 4), steered: true,
+		steerHold: release, steerEntered: make(chan struct{}, 1)}
+	f := startRestartFixtureWith(t, writing, backend, func(input *StartInput) {
+		input.WorkerOwner = WorkerOwner{} // the worker starts without an owner
+	})
+
+	// The runtime takes the message but holds it, so it is in flight while
+	// the restart runs its checks and cancels the request.
+	sent := make(chan error, 1)
+	go func() {
+		_, err := f.service.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Use the second approach.",
+			Delivery: DeliveryNow, WorkerOwner: WorkerOwner{OwnerID: "conversation-handover"}}, Coordinator)
+		sent <- err
+	}()
+	<-backend.steerEntered
+
+	// The user in the TUI may restart any worker, also one a conversation
+	// is taking over meanwhile.
+	done := make(chan restartOutcome, 1)
+	go func() {
+		result, err := f.service.RestartRequest(context.Background(), RestartInput{RequestID: f.receipt.RequestID, Model: "provider/new"})
+		done <- restartOutcome{result, err}
+	}()
+	pollCondition(t, func() bool {
+		status, _ := f.service.Status(f.receipt.RequestID)
+		return status.Status == canceling
+	})
+
+	// The runtime confirms the message before the request ends, so the
+	// turn's end records it on the canceled request first.
+	close(release)
+	if err := <-sent; err != nil {
+		t.Fatalf("the message sent now = %v", err)
+	}
+
+	outcome := awaitRestart(t, done)
+	if outcome.err != nil || outcome.result.RequestID == "" {
+		t.Fatalf("restart = %+v, %v", outcome.result, outcome.err)
+	}
+	second := f.nextRun(t)
+	if !strings.Contains(second.task, "Use the second approach.") || !strings.Contains(second.task, restartedSentNowHeading) {
+		t.Fatalf("the restarted task = %q, want the message confirmed during the hand-over as a later instruction", second.task)
+	}
+	list := f.service.ListWorkers("conversation-handover", false)
+	if len(list.Workers) != 1 || list.Workers[0].ID != outcome.result.WorkerID {
+		t.Fatalf("the adopting conversation lists %+v, want only the successor %s", list.Workers, outcome.result.WorkerID)
+	}
+}
+
+// A rename during the restart's checks reaches the successor, which carries
+// the worker's newest name and run label, because the restart takes both as
+// they are when the hand-over starts, not as they were when it began.
+func TestRestartGivesTheSuccessorTheNameAndRunLabelOfARenameDuringTheChecks(t *testing.T) {
+	f := startRestartFixture(t, writing)
+	checks, done := f.restartWithBlockedChecks(t, func(ctx context.Context) (RestartResult, error) {
+		return f.service.RestartOwnedRequest(ctx, RestartInput{RequestID: f.receipt.RequestID, Model: "provider/new"},
+			WorkerOwner{OwnerID: restartOwner})
+	})
+
+	newName, newLabel := "Renamed worker", "rollout-next"
+	if _, err := f.service.RenameWorker(RenameInput{WorkerID: f.receipt.WorkerID, Name: &newName, RunLabel: &newLabel}); err != nil {
+		t.Fatal(err)
+	}
+	close(checks.release)
+
+	outcome := awaitRestart(t, done)
+	if outcome.err != nil || outcome.result.WorkerID == "" {
+		t.Fatalf("restart = %+v, %v", outcome.result, outcome.err)
+	}
+	f.nextRun(t)
+	list := f.service.ListWorkers(restartOwner, false)
+	if len(list.Workers) != 1 || list.Workers[0].ID != outcome.result.WorkerID ||
+		list.Workers[0].Name != newName || list.Workers[0].RunLabel != newLabel {
+		t.Fatalf("the conversation lists %+v, want only the successor %s as %q with run label %q",
+			list.Workers, outcome.result.WorkerID, newName, newLabel)
 	}
 }

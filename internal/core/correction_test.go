@@ -66,13 +66,7 @@ func startCorrectionWithOptions(t *testing.T, options ReviewerOptions) *correcti
 
 func (f *correctionFixture) turn(backend scriptedReviewRuntime) worker.Request {
 	f.Helper()
-	select {
-	case req := <-backend.started:
-		return req
-	case <-time.After(10 * time.Second):
-		f.Fatal("timed out waiting for a scripted turn")
-	}
-	return worker.Request{}
+	return waitScriptedTurn(f.T, backend)
 }
 
 func (f *correctionFixture) edit(value string) {

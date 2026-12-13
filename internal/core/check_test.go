@@ -137,13 +137,7 @@ func reviewerWith(rounds RoundLimit) ReviewerOptions {
 
 func (f *checkFixture) turn(backend scriptedReviewRuntime) worker.Request {
 	f.Helper()
-	select {
-	case req := <-backend.started:
-		return req
-	case <-time.After(10 * time.Second):
-		f.Fatal("timed out waiting for a scripted turn")
-	}
-	return worker.Request{}
+	return waitScriptedTurn(f.T, backend)
 }
 
 // noTurn fails the test when the backend gets a turn within a moment.

@@ -19,6 +19,7 @@ import (
 // selection and keep their own configuration.
 
 func TestNewReviewWorkerInheritsCodexMCPServerSelection(t *testing.T) {
+	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	for _, tc := range []struct {
 		name     string
@@ -58,6 +59,7 @@ func TestNewReviewWorkerInheritsCodexMCPServerSelection(t *testing.T) {
 }
 
 func TestCodexReviewPanelInheritsWriterMCPServers(t *testing.T) {
+	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
 	for _, tc := range []struct {
 		name     string
 		selected []string
@@ -163,6 +165,7 @@ func TestCodexReviewPanelInheritsWriterMCPServers(t *testing.T) {
 }
 
 func TestIndependentReviewAndFollowUpReviewInheritWriterMCPServers(t *testing.T) {
+	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	writer := reviewRuntime()
 	s.backends.Register(worker.Codex, writer.withCodexDescription())
@@ -224,17 +227,6 @@ func requireMCPSelection(t *testing.T, got, want []string) {
 	if !slices.Equal(got, want) || (got == nil) != (want == nil) {
 		t.Fatalf("MCP servers = %#v, want %#v", got, want)
 	}
-}
-
-func waitScriptedTurn(t *testing.T, backend scriptedReviewRuntime) worker.Request {
-	t.Helper()
-	select {
-	case request := <-backend.started:
-		return request
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for a scripted turn")
-	}
-	return worker.Request{}
 }
 
 func waitReviewRequest(t *testing.T, s *Service, id string) Request {
