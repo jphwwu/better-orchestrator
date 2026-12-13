@@ -51,6 +51,26 @@ func TestRegisteredRuntimeStartsReadOnlyWorker(t *testing.T) {
 	}
 
 	input.Model = "fixture-inspector"
+	envFile := databaseEnvFile(t)
+	simulatorTests := true
+	for _, test := range []struct {
+		name string
+		set  func(*StartInput)
+	}{
+		{"allow localhost", func(input *StartInput) { input.AllowLocalhost = []int{5432} }},
+		{"simulator tests", func(input *StartInput) { input.SimulatorTests = &simulatorTests }},
+		{"env file", func(input *StartInput) { input.Role, input.EnvFile = writing, &envFile }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			options := input
+			test.set(&options)
+			const want = "fixture-inspection does not describe what it offers"
+			if _, err := s.Start(options); err == nil || err.Error() != want {
+				t.Fatalf("start = %v, want %q", err, want)
+			}
+		})
+	}
+
 	receipt, err := s.Start(input)
 	if err != nil {
 		t.Fatal(err)

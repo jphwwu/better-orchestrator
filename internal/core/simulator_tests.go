@@ -20,10 +20,17 @@ import (
 // only a Codex writer can use (simulator tests). The refusals are the
 // reasons of the runtime's description, which runtime_capabilities shows.
 func (s *Service) checkWriterOnlyOptions(writer bool, runtime Runtime, envFile string, ports []int, simulatorTests bool) error {
-	// An unknown runtime is refused where the start names its runtime.
-	describer, ok := s.describerOf(runtime)
-	if !ok {
+	if envFile == "" && len(ports) == 0 && !simulatorTests {
 		return nil
+	}
+	// Starts refuse unknown and unavailable runtimes separately.
+	backend, err := s.backendFor(runtime)
+	if err != nil {
+		return nil
+	}
+	describer, ok := backend.(worker.Describer)
+	if !ok {
+		return errors.New(runtimeDescriptionUnavailable(runtime))
 	}
 
 	role := worker.ReadOnly

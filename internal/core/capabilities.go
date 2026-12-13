@@ -11,7 +11,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-// Every backend describes what it offers (worker.Describer). The start
+// Backends can describe what they offer (worker.Describer). The start
 // validators (checkWriterOnlyOptions), the unavailability flags of
 // list_workers (the backends' SendNowUnavailable and StopEndsSession) and
 // runtime_capabilities all read that one description, so they cannot
@@ -51,6 +51,10 @@ func (s *Service) describerOf(runtime Runtime) (worker.Describer, bool) {
 		}
 	}
 	return nil, false
+}
+
+func runtimeDescriptionUnavailable(runtime Runtime) string {
+	return runtime.Label() + " does not describe what it offers"
 }
 
 // RuntimeCapabilitiesInput selects what runtime_capabilities describes; an
@@ -154,7 +158,7 @@ func (s *Service) describeRuntime(ctx context.Context, runtime Runtime, roles []
 
 	describer, ok := s.describerOf(runtime)
 	if !ok {
-		entry.Note = runtime.Label() + " does not describe what it offers"
+		entry.Note = runtimeDescriptionUnavailable(runtime)
 		return entry
 	}
 	host := worker.Host{StateDirectories: s.stateDirectories()}
