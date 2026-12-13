@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/heavyslots"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -49,6 +50,11 @@ func holdSlots(t *testing.T, store *heavyslots.Store, n int) func() {
 	return release
 }
 
+type countingSlotBackend struct {
+	silenceBackend
+	worker.UnthrottledCommands
+}
+
 // startSlotFixture starts one worker of the runtime whose service shares the
 // slot directory, with a short stall limit.
 func startSlotFixture(t *testing.T, rt Runtime, store *heavyslots.Store) *silenceFixture {
@@ -62,7 +68,11 @@ func startSlotFixture(t *testing.T, rt Runtime, store *heavyslots.Store) *silenc
 	}
 	service.SetStallLimit(stallLimit)
 	service.SetHeavySlots(store)
-	service.backends.Register(worker.Runtime(rt), backend)
+	var adapter worker.Backend = backend
+	if rt == RuntimeCodex {
+		adapter = countingSlotBackend{backend, &codex.Backend{}}
+	}
+	service.backends.Register(worker.Runtime(rt), adapter)
 	f := &silenceFixture{t: t, service: service, script: backend.script}
 	t.Cleanup(func() {
 		cancel()

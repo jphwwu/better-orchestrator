@@ -5,14 +5,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
+	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
+
+type backendWithoutCatalog struct {
+	worker.Backend
+	worker.ModelCheckSupport
+}
 
 func TestRuntimeOptionalBackendAndSessionDefaults(t *testing.T) {
 	s := capabilityService(t, nil)
 	backend := &modelBackend{}
-	s.backends.Register(worker.OpenCode, backend)
-	s.backends.Register(worker.Runtime(RuntimeCopilot), backend)
+	s.backends.Register(worker.OpenCode, backendWithoutCatalog{backend, opencode.Backend{}})
+	s.backends.Register(worker.Runtime(RuntimeCopilot), backendWithoutCatalog{backend, copilot.Backend{}})
 	settings := worker.ModelSettings{Model: "broke/model"}
 
 	report, err := s.RuntimeCapabilities(t.Context(), RuntimeCapabilitiesInput{Runtime: RuntimeOpenCode})
@@ -22,7 +29,7 @@ func TestRuntimeOptionalBackendAndSessionDefaults(t *testing.T) {
 	if err := s.validateReviewerModel(t.Context(), ReviewerSpec{Runtime: RuntimeOpenCode, Model: settings.Model}); err == nil || !strings.Contains(err.Error(), "cannot validate") {
 		t.Errorf("explicit reviewer model without a ModelValidator: %v", err)
 	}
-	if err := s.checkCopilotCatalog(t.Context(), RuntimeCopilot, settings); err != nil {
+	if err := s.checkRestartCatalog(t.Context(), RuntimeCopilot, settings); err != nil {
 		t.Errorf("Copilot retry preflight without a ModelValidator: %v", err)
 	}
 

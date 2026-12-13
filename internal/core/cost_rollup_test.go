@@ -27,7 +27,7 @@ func startCostCorrection(t *testing.T, writerTokens int64) (*correctionFixture, 
 	t.Cleanup(func() { stop(); s.WaitForShutdown() })
 	f := &correctionFixture{T: t, Service: s, stop: stop, writer: reviewRuntime(), reviewer: reviewRuntime()}
 	s.backends.Register(worker.Codex, f.writer)
-	s.backends.Register(worker.OpenCode, f.reviewer)
+	s.backends.Register(worker.OpenCode, f.reviewer.withOpenCodeModelChecks())
 	f.input = StartInput{
 		Repository: initStartupTestRepository(t), Role: writing, Task: "Implement the answer", RunLabel: "Answer rollout",
 		Reviewer: ReviewerOptions{Runtime: RuntimeOpenCode, Model: "test/reviewer", CorrectionRounds: 1},

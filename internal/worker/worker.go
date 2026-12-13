@@ -2,8 +2,9 @@
 // runtimes it supervises. A backend registers itself for one Runtime and
 // implements opening sessions and running requests. The core dispatches
 // through the Registry without importing backend types into its request
-// execution; runtime-specific features such as model catalogs, plan limits and
-// account quota remain keyed on the Runtime value instead.
+// execution. Model catalogs, plan limits and account quota remain keyed on
+// Runtime because these service-wide views aggregate data by its source,
+// including data kept after a worker or its session has gone.
 package worker
 
 import (
@@ -397,6 +398,7 @@ type ModelValidator interface {
 // the first Lookup.
 type Registry struct {
 	backends map[Runtime]Backend
+	order    []Runtime
 }
 
 func NewRegistry() *Registry {
@@ -404,19 +406,43 @@ func NewRegistry() *Registry {
 }
 
 func (r *Registry) Register(runtime Runtime, backend Backend) {
+	if _, exists := r.backends[runtime]; !exists {
+		r.order = append(r.order, runtime)
+	}
 	r.backends[runtime] = backend
 }
 
-func (r *Registry) Lookup(runtime Runtime) (Backend, error) {
+// Registered returns the adapter before its availability check. Start
+// validation can still need its option restrictions when it is unavailable.
+func (r *Registry) Registered(runtime Runtime) Backend {
 	if r == nil {
-		return nil, fmt.Errorf("unsupported worker runtime %q", string(runtime))
+		return nil
 	}
-	backend, ok := r.backends[runtime]
-	if !ok {
+	return r.backends[runtime]
+}
+
+func (r *Registry) Lookup(runtime Runtime) (Backend, error) {
+	backend := r.Registered(runtime)
+	availability, gated := backend.(Availability)
+	if backend == nil || gated && !availability.Available() {
 		return nil, fmt.Errorf("unsupported worker runtime %q", string(runtime))
 	}
 
 	return backend, nil
+}
+
+// Runtimes lists available adapters in registration order.
+func (r *Registry) Runtimes() []Runtime {
+	if r == nil {
+		return nil
+	}
+	var available []Runtime
+	for _, runtime := range r.order {
+		if _, err := r.Lookup(runtime); err == nil {
+			available = append(available, runtime)
+		}
+	}
+	return available
 }
 
 // HostAccess is what the worker's commands in the host sandbox may use

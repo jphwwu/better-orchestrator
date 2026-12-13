@@ -5,14 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
-	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -51,82 +47,27 @@ func (r Runtime) Label() string {
 	}
 }
 
-func (r Runtime) validateStart(input StartInput) error {
-	switch r {
-	case RuntimeCodex:
-		return nil
-	case RuntimeClaudeCode:
-		if input.Model != "" || input.Effort != nil {
-			return errors.New("Claude Code uses its configured model and reasoning settings")
-		}
-
-		return nil
-	case RuntimeOpenCode:
-		if input.Effort != nil && strings.TrimSpace(*input.Effort) == "" {
-			return errors.New("reasoning effort must not be empty")
-		}
-		if input.Model != "" {
-			if err := opencode.ValidateModelName(input.Model); err != nil {
-				return err
-			}
-		}
-
-		return nil
-	case RuntimeCopilot:
-		// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
-		if !copilot.Enabled() {
-			return unsupportedRuntime(r)
-		}
-		if input.Effort != nil && strings.TrimSpace(*input.Effort) == "" {
-			return errors.New("reasoning effort must not be empty")
-		}
-		if input.Model != "" {
-			return copilot.ValidateModelName(input.Model)
-		}
-
-		return nil
-	default:
-		return unsupportedRuntime(r)
-	}
-}
-
-// unsupportedRuntime refuses a runtime this build does not offer.
-func unsupportedRuntime(r Runtime) error {
-	return fmt.Errorf("unsupported worker runtime %q", r)
-}
-
-// copilotHomesDirectory is the directory below the state directory that
-// holds the COPILOT_HOME of every Copilot CLI worker.
-const copilotHomesDirectory = "copilot-home"
-
-// copilotScratch is the directory below the state directory that holds
-// the throwaway sessions of Copilot's model list and model check. A start
-// of the service removes what a crash left there.
-const copilotScratch = "copilot-scratch"
-
-// copilotBackend is the Copilot CLI backend of the service.
-func (s *Service) copilotBackend() copilot.Backend {
-	return copilot.Backend{Scratch: filepath.Join(s.stateDir, copilotScratch)}
-}
-
-// removeCopilotScratch removes the throwaway Copilot sessions a crashed
-// service left behind.
-func (s *Service) removeCopilotScratch() {
-	if err := os.RemoveAll(filepath.Join(s.stateDir, copilotScratch)); err != nil {
-		log.Printf("remove leftover throwaway Copilot CLI sessions: %v", err)
-	}
-}
-
-// copilotHome is the COPILOT_HOME of a Copilot CLI worker, which the service
-// owns: it goes with the worker's stored sessions.
-func (s *Service) copilotHome(workerID string) string {
-	return filepath.Join(s.stateDir, copilotHomesDirectory, workerID)
-}
-
 // backendFor resolves the backend for a runtime, treating an omitted value
 // as Codex like the rest of the service.
 func (s *Service) backendFor(runtime Runtime) (worker.Backend, error) {
 	return s.backends.Lookup(worker.Runtime(runtime.orDefault()))
+}
+
+func (s *Service) runtimeModelChange(runtime Runtime) worker.ModelChange {
+	// A restored worker can still have a policy when its runtime is unavailable.
+	backend := s.backends.Registered(worker.Runtime(runtime.orDefault()))
+	if support, ok := backend.(worker.ModelChangeSupport); ok {
+		return support.ModelChange()
+	}
+	return worker.ModelChange{}
+}
+
+func (s *Service) runtimeModelChecks(runtime Runtime) worker.ModelChecks {
+	backend := s.backends.Registered(worker.Runtime(runtime.orDefault()))
+	if support, ok := backend.(worker.ModelCheckSupport); ok {
+		return support.ModelChecks()
+	}
+	return worker.ModelChecks{}
 }
 
 // requestFailed reports whether a runtime's run of a request failed. A run
@@ -173,8 +114,10 @@ func (s *Service) describeWorker(w Worker, readDirectories []string) worker.Desc
 		descriptor.GitDir = w.Worktree.GitDir
 		descriptor.Branch = w.Worktree.Branch
 	}
-	if descriptor.Runtime == worker.Runtime(RuntimeCopilot) {
-		descriptor.RuntimeHome = s.copilotHome(w.ID)
+	if backend, err := s.backendFor(w.Runtime); err == nil {
+		if home, ok := backend.(worker.SessionHome); ok {
+			descriptor.RuntimeHome = home.SessionHome(s.stateDir, w.ID)
+		}
 	}
 	descriptor.ReadDirectories = readDirectories
 	descriptor.StateDirectories = s.stateDirectories()
@@ -302,41 +245,9 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 	s.mu.Unlock()
 	simulatorTests := committedSimulatorTests(s.context, snapshot, checkout)
 
-	recordSession := func(opened string, abandoned []string) error {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
-		updated := run.worker
-		updated.NativeSessionID = opened
-		updated.AbandonedSessionIDs = slices.Clone(abandoned)
-		updated.NativeSessionRevision++
-		if err := s.persist(updated, request.request); err != nil {
-			return fmt.Errorf("record OpenCode session ownership: %w", err)
-		}
-
-		run.worker = updated
-		return nil
-	}
-	// A session reopened during the request is recorded as soon as the
-	// backend creates it, with every session owned so far kept for removal,
-	// so a shutdown before the superseded sessions are retired leaks none.
-	// While a resume is pending, the session to resume stays the worker's
-	// and a fresh one is only owned: the backend decides after the open
-	// whether the old session is gone (RecordSession on the request).
-	resume := descriptor.ResumeSessionID
-	descriptor.RecordSession = func(id string) error {
-		if resume != "" && id != resume {
-			owned := slices.DeleteFunc(slices.Clone(retire), func(owned string) bool { return owned == resume })
-			if id != "" {
-				owned = append(owned, id)
-			}
-			return recordSession(resume, owned)
-		}
-		return recordSession(id, slices.DeleteFunc(slices.Clone(retire), func(owned string) bool { return owned == id }))
-	}
-
+	countCommands := s.countCommandsWithoutWaiting(snapshot.Runtime)
 	tests := testObservations{}
-	return worker.Request{
+	req := worker.Request{
 		WorkerID:       snapshot.ID,
 		RequestID:      request.request.RequestID,
 		Task:           request.request.Revision.task(snapshot.DiffBase.preamble() + request.request.Task + runSentNowNotes(request.request)),
@@ -356,8 +267,8 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 		HeavySlotGate:  s.heavySlotGate(run, request),
 		SimulatorTests: simulatorTests,
 		ObserveTool: func(update runtime.ToolUpdate) {
-			if snapshot.Runtime.orDefault() == RuntimeCodex {
-				s.countCodexCommand(run, request, update)
+			if countCommands {
+				s.countRuntimeCommand(run, request, update)
 			}
 			var tested RequestRevision
 			if snapshot.Worktree != nil {
@@ -399,6 +310,14 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 		ObserveUsage:        func(update worker.UsageUpdate) { s.recordWorkerUsage(run, update) },
 		ObserveRequestUsage: func(usage worker.RequestUsage) { s.recordRequestUsage(run, request, usage) },
 		RetireSessions:      retire,
-		RecordSession:       recordSession,
-	}, change
+		RecordSession: func(opened string, abandoned []string) error {
+			if err := s.recordSessionOwnership(run, request, opened, abandoned); err != nil {
+				// Keep the established refusal text for a failed ownership write.
+				return fmt.Errorf("record OpenCode session ownership: %w", err)
+			}
+			return nil
+		},
+	}
+	req.Descriptor.RecordSession = req.RecordOpeningSession
+	return req, change
 }

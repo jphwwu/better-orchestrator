@@ -41,7 +41,7 @@ type ReviewerOptions struct {
 	Effort           string         `json:"effort,omitempty" jsonschema:"Reviewer reasoning effort where supported"`
 }
 
-func (options ReviewerOptions) validate(role string) error {
+func (s *Service) validateReviewers(options ReviewerOptions, role string) error {
 	if !options.requested() {
 		return nil
 	}
@@ -60,7 +60,7 @@ func (options ReviewerOptions) validate(role string) error {
 		}
 	}
 	for _, reviewer := range options.panel() {
-		if err := reviewer.validate(role); err != nil {
+		if err := s.validateReviewer(reviewer, role); err != nil {
 			return err
 		}
 	}
@@ -68,7 +68,7 @@ func (options ReviewerOptions) validate(role string) error {
 		if !options.verifiesFindings() {
 			return errors.New("verifier settings require finding verification")
 		}
-		if err := options.Verifier.reviewerSpec().validate(role); err != nil {
+		if err := s.validateReviewer(options.Verifier.reviewerSpec(), role); err != nil {
 			return fmt.Errorf("verifier settings: %w", err)
 		}
 	}
@@ -138,7 +138,7 @@ func (options ReviewerOptions) panel() []ReviewerSpec {
 	return []ReviewerSpec{{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort}}
 }
 
-func (options ReviewerSpec) validate(role string) error {
+func (s *Service) validateReviewer(options ReviewerSpec, role string) error {
 	if role != writing || options.Runtime == "" {
 		return errors.New("an independent review requires a writing request and a reviewer runtime")
 	}
@@ -155,13 +155,13 @@ func (options ReviewerSpec) validate(role string) error {
 	if options.Effort != "" {
 		effort = &options.Effort
 	}
-	_, err := startModelSettings(options.Runtime, options.Model, effort)
+	_, err := s.startModelSettings(options.Runtime, options.Model, effort)
 	return err
 }
 
-func (options ReviewerOptions) needsModelLookup() bool {
+func (s *Service) needsReviewModelLookup(options ReviewerOptions) bool {
 	needsLookup := func(spec ReviewerSpec) bool {
-		return spec.needsModelLookup() || needsCodexFamily(spec.Runtime, spec.Model)
+		return s.needsReviewerModelLookup(spec) || needsCodexFamily(spec.Runtime, spec.Model)
 	}
 	return slices.ContainsFunc(options.panel(), needsLookup) || options.Verifier != nil && needsLookup(options.Verifier.reviewerSpec())
 }
@@ -191,13 +191,9 @@ func (options ReviewerOptions) resolveModelFamilies(resolve modelResolver) (Revi
 	return options, nil
 }
 
-func (options ReviewerSpec) needsModelLookup() bool {
-	switch options.Runtime {
-	case RuntimeOpenCode, RuntimeCopilot:
-		return options.Model != "" || options.Effort != ""
-	default:
-		return false
-	}
+func (s *Service) needsReviewerModelLookup(options ReviewerSpec) bool {
+	return options.Runtime != "" && (options.Model != "" || options.Effort != "") &&
+		s.runtimeModelChecks(options.Runtime).AtStart
 }
 
 func (s *Service) validateReviewModel(ctx context.Context, options ReviewerOptions) error {
@@ -213,10 +209,9 @@ func (s *Service) validateReviewModel(ctx context.Context, options ReviewerOptio
 }
 
 func (s *Service) validateReviewerModel(ctx context.Context, options ReviewerSpec) error {
-	if !options.needsModelLookup() {
+	if !s.needsReviewerModelLookup(options) {
 		return nil
 	}
-
 	backend, err := s.backendFor(options.Runtime)
 	if err != nil {
 		return err

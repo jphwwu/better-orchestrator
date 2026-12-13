@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -65,6 +66,12 @@ func (b *modelBackend) Run(session worker.Session, req worker.Request) (worker.S
 	return session, "done on " + model, nil
 }
 
+type reopeningModelBackend struct {
+	*modelBackend
+	worker.StartModelValidator
+	worker.ModelChangeSupport
+}
+
 func newModelService(t *testing.T) (*Service, *modelBackend) {
 	t.Helper()
 	backend := &modelBackend{}
@@ -74,7 +81,7 @@ func newModelService(t *testing.T) (*Service, *modelBackend) {
 		cancel()
 		t.Fatal(err)
 	}
-	service.backends.Register(worker.OpenCode, backend)
+	service.backends.Register(worker.OpenCode, reopeningModelBackend{backend, opencode.Backend{}, opencode.Backend{}})
 	t.Cleanup(func() {
 		cancel()
 		service.WaitForShutdown()

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -61,6 +62,8 @@ func newInterruptBackend(t *testing.T, ends string) interruptBackend {
 	return interruptBackend{ends: ends, runs: make(chan interruptRun, 8), replies: make(chan string, 8), failures: make(chan error, 8),
 		opened: new(atomic.Int32), done: t.Context().Done()}
 }
+
+func (interruptBackend) ModelChange() worker.ModelChange { return (&codex.Backend{}).ModelChange() }
 
 func (interruptBackend) PreparesAtStart() bool { return false }
 

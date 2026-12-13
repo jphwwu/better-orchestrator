@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -19,6 +20,15 @@ type scriptedReviewRuntime struct {
 	started chan worker.Request
 	reply   chan string
 	failure chan error
+}
+
+type openCodeReviewFixture struct {
+	scriptedReviewRuntime
+	worker.ModelCheckSupport
+}
+
+func (r scriptedReviewRuntime) withOpenCodeModelChecks() openCodeReviewFixture {
+	return openCodeReviewFixture{r, opencode.Backend{}}
 }
 
 func (scriptedReviewRuntime) ValidateModel(_ context.Context, _ string, _ []string, settings worker.ModelSettings) error {
@@ -35,7 +45,7 @@ func TestOpenCodeReviewerSettingsCheckedBeforeAdmission(t *testing.T) {
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	writer, reviewer := reviewRuntime(), reviewRuntime()
 	s.backends.Register(worker.Codex, writer)
-	s.backends.Register(worker.OpenCode, reviewer)
+	s.backends.Register(worker.OpenCode, reviewer.withOpenCodeModelChecks())
 	input := StartInput{Repository: initStartupTestRepository(t), Role: writing, Task: "Write source"}
 	invalid := ReviewerOptions{Runtime: RuntimeOpenCode, Model: "local/test", Effort: "other"}
 	input.Reviewer = invalid
@@ -141,7 +151,7 @@ func reviewRuntime() scriptedReviewRuntime {
 
 // modelCheckoutRecorder records the checkout a reviewer model is validated in.
 type modelCheckoutRecorder struct {
-	scriptedReviewRuntime
+	openCodeReviewFixture
 	checkout string
 	existed  bool
 }
@@ -155,7 +165,7 @@ func (r *modelCheckoutRecorder) ValidateModel(ctx context.Context, checkout stri
 
 func TestReviewerModelIsValidatedOutsideTheWritersRepository(t *testing.T) {
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
-	recorder := &modelCheckoutRecorder{scriptedReviewRuntime: reviewRuntime()}
+	recorder := &modelCheckoutRecorder{openCodeReviewFixture: reviewRuntime().withOpenCodeModelChecks()}
 	s.backends.Register(worker.OpenCode, recorder)
 	repository := initStartupTestRepository(t)
 
@@ -181,7 +191,7 @@ func TestIndependentReviewUsesStableSnapshotAndRetainsWriterOwnership(t *testing
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	writer, reviewer := reviewRuntime(), reviewRuntime()
 	s.backends.Register(worker.Codex, writer)
-	s.backends.Register(worker.OpenCode, reviewer)
+	s.backends.Register(worker.OpenCode, reviewer.withOpenCodeModelChecks())
 	input := StartInput{Repository: initStartupTestRepository(t), Role: writing, Task: "Implement the original task.",
 		AskApprovals: true, Reviewer: ReviewerOptions{Runtime: RuntimeOpenCode, Model: "local/test", Effort: "high"},
 		WorkerOwner: WorkerOwner{OwnerID: "first", OwnerLabel: "First project"}, SubmissionID: "implement"}
@@ -356,6 +366,7 @@ func TestIndependentReviewOutcome(t *testing.T) {
 }
 
 func TestIndependentReviewOptions(t *testing.T) {
+	s := capabilityService(t, nil)
 	for _, tc := range []struct {
 		role    string
 		options ReviewerOptions
@@ -367,7 +378,7 @@ func TestIndependentReviewOptions(t *testing.T) {
 		{writing, ReviewerOptions{Runtime: RuntimeCodex, Effort: "unsupported"}},
 		{writing, ReviewerOptions{Runtime: RuntimeOpenCode, Model: "missing-provider"}},
 	} {
-		if _, err := resolveWorkerStart(WorkerStartOptions{Role: tc.role, Reviewer: tc.options}); err == nil {
+		if _, err := s.resolveWorkerStart(WorkerStartOptions{Role: tc.role, Reviewer: tc.options}); err == nil {
 			t.Errorf("admitted reviewer %+v on %s", tc.options, tc.role)
 		}
 	}

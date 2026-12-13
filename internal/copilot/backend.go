@@ -158,18 +158,10 @@ func (b Backend) replaceSession(session worker.Session, req worker.Request) (*Se
 		return nil, err
 	}
 	source := opened.(*Session)
-	if req.RecordSession != nil {
-		// Every session of the worker lives in its home, which goes as a
-		// whole, so only one needs to stay on record: the stored session
-		// a failed load left in place, for a later restart, or this one.
-		current, abandoned := info.SessionID, []string(nil)
-		if kept := source.keptSessionID; kept != "" && kept != current {
-			current, abandoned = kept, []string{info.SessionID}
-		}
-		if err := req.RecordSession(current, abandoned); err != nil {
-			opened.Close()
-			return nil, worker.MarkInterrupted(req, err)
-		}
+	// Every session lives in the worker's home, which goes as a whole.
+	if err := req.ReplaceStoredSession(info.SessionID, source.keptSessionID, nil, nil); err != nil {
+		opened.Close()
+		return nil, worker.MarkInterrupted(req, err)
 	}
 	switch {
 	case source.resumed:

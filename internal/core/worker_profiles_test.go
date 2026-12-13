@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -354,8 +355,11 @@ func TestWorkerProfileReviewsApplyToOneFollowUpOrStandaloneReview(t *testing.T) 
 	service := newProfileTestService(t, ctx, dir)
 	t.Cleanup(func() { stop(); service.WaitForShutdown() })
 	fixture := &correctionFixture{T: t, Service: service, writer: reviewRuntime(), reviewer: reviewRuntime()}
-	service.backends.Register(worker.Codex, fixture.writer)
-	service.backends.Register(worker.OpenCode, fixture.reviewer)
+	service.backends.Register(worker.Codex, struct {
+		scriptedReviewRuntime
+		worker.ModelChangeSupport
+	}{fixture.writer, &codex.Backend{}})
+	service.backends.Register(worker.OpenCode, fixture.reviewer.withOpenCodeModelChecks())
 	review := ReviewerOptions{Runtime: RuntimeOpenCode, Model: "local/test", Effort: "high", CorrectionRounds: 100}
 	profile, err := service.SaveWorkerProfile(WorkerProfileInput{
 		Name: "reviewed", Runtime: profilePointer(RuntimeOpenCode), Role: profilePointer(readOnly),
@@ -450,6 +454,7 @@ func TestWorkerProfileReviewsApplyToOneFollowUpOrStandaloneReview(t *testing.T) 
 }
 
 func TestProfileModelSettingsApplyOnlyToTheirRuntime(t *testing.T) {
+	s := capabilityService(t, nil)
 	codexWorker := Worker{Runtime: RuntimeCodex, Role: writing}
 	for _, tt := range []struct {
 		name    string
@@ -466,10 +471,10 @@ func TestProfileModelSettingsApplyOnlyToTheirRuntime(t *testing.T) {
 			worker: Worker{Runtime: RuntimeClaudeCode, Role: writing}, ignored: []string{"effort"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.profile.modelSettingsApplyTo(tt.worker); got != tt.apply {
+			if got := s.profileModelSettingsApply(tt.profile, tt.worker); got != tt.apply {
 				t.Fatalf("modelSettingsApplyTo = %v, want %v", got, tt.apply)
 			}
-			if got := tt.profile.ignoredFollowUpFields(tt.worker); !slices.Equal(got, tt.ignored) {
+			if got := s.ignoredFollowUpFields(tt.profile, tt.worker); !slices.Equal(got, tt.ignored) {
 				t.Fatalf("ignored = %v, want %v", got, tt.ignored)
 			}
 		})

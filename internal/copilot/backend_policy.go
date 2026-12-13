@@ -1,0 +1,46 @@
+package copilot
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+// Available is removed by copilot-runtime 09, when the switch opens for good.
+func (Backend) Available() bool { return Enabled() }
+
+var errGitHubRead = errors.New("github_read requires Codex, Claude Code or OpenCode")
+
+func (Backend) StartRestrictions(role worker.Role) worker.StartRestrictions {
+	restrictions := worker.StartRestrictions{GitHubRead: errGitHubRead}
+	if role == worker.Writing {
+		restrictions.Role = ErrWriters
+	}
+	return restrictions
+}
+
+func (Backend) ValidateStartModel(model string, effort *string) error {
+	if effort != nil && strings.TrimSpace(*effort) == "" {
+		return errors.New("reasoning effort must not be empty")
+	}
+	if model != "" {
+		return ValidateModelName(model)
+	}
+	return nil
+}
+
+func (Backend) ModelChange() worker.ModelChange {
+	return worker.ModelChange{
+		ReopenMissingModel: "specify a Copilot model ID such as gpt-6.2-sol",
+	}
+}
+
+func (Backend) SessionHome(stateDir, workerID string) string {
+	return filepath.Join(stateDir, "copilot-home", workerID)
+}
+
+func (Backend) ModelChecks() worker.ModelChecks {
+	return worker.ModelChecks{AtStart: true, BeforeRestart: true}
+}

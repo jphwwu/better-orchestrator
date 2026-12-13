@@ -49,8 +49,9 @@ type runtimeConformance struct {
 //     determines support (TestSendNowRefusesWhatCannotGoIntoTheRunningTurn).
 //   - SessionAfterStop: conservatively refuse interrupt and send
 //     (TestRuntimeOptionalBackendAndSessionDefaults).
-//   - ModelValidator: refuse an explicit reviewer lookup and skip the Copilot
-//     retry catalog preflight (TestRuntimeOptionalBackendAndSessionDefaults).
+//   - ModelValidator: refuse an explicit reviewer lookup when the adapter
+//     requires one, and skip the restart catalog preflight
+//     (TestRuntimeOptionalBackendAndSessionDefaults).
 //   - Describer: report that the runtime does not describe its capabilities
 //     (TestRuntimeOptionalBackendAndSessionDefaults).
 //   - RecordKeeper: finish the request without a runtime record
@@ -280,5 +281,103 @@ func testBaseSessionLifecycle(t *testing.T) {
 	}
 	if got := worker.WaitForSessionWork(ctx, nil, wake); got != nil {
 		t.Fatalf("shutdown without a session returned %v", got)
+	}
+}
+
+// TestWorkerRuntimePolicyConformance checks what the four adapters report
+// before the service starts a runtime process.
+func TestWorkerRuntimePolicyConformance(t *testing.T) {
+	const copilotRuntime worker.Runtime = "copilot"
+	registry := worker.NewRegistry()
+	for _, fixture := range []struct {
+		runtime       worker.Runtime
+		backend       worker.Backend
+		model         string
+		badEffort     string
+		effortRefusal string
+		change        worker.ModelChange
+		checksCatalog bool
+		checks        worker.ModelChecks
+		hasPicker     bool
+		countsOnly    bool
+	}{
+		{worker.Codex, &codex.Backend{}, "astra", "unsupported", "unsupported reasoning effort", worker.ModelChange{InSession: true}, false, worker.ModelChecks{}, true, true},
+		{worker.OpenCode, opencode.Backend{}, "opencode/default-reviewer", " ", "reasoning effort must not be empty",
+			worker.ModelChange{ReopenMissingModel: "specify an OpenCode model as provider/model"}, true, worker.ModelChecks{AtStart: true}, false, false},
+		{worker.ClaudeCode, claudecode.Backend{}, "", "high", "Claude Code uses its configured model and reasoning settings", worker.ModelChange{}, false, worker.ModelChecks{}, false, false},
+		{copilotRuntime, copilot.Backend{}, "gpt-6.2-sol", " ", "reasoning effort must not be empty",
+			worker.ModelChange{ReopenMissingModel: "specify a Copilot model ID such as gpt-6.2-sol"}, true, worker.ModelChecks{AtStart: true, BeforeRestart: true}, false, false},
+	} {
+		registry.Register(fixture.runtime, fixture.backend)
+		t.Run(string(fixture.runtime), func(t *testing.T) {
+			validator, ok := fixture.backend.(worker.StartModelValidator)
+			if !ok {
+				t.Fatal("adapter does not validate start model settings")
+			}
+			if err := validator.ValidateStartModel(fixture.model, nil); err != nil {
+				t.Fatalf("valid start model was refused: %v", err)
+			}
+			if err := validator.ValidateStartModel("", &fixture.badEffort); err == nil || !strings.HasPrefix(err.Error(), fixture.effortRefusal) {
+				t.Errorf("effort refusal = %v, want %q", err, fixture.effortRefusal)
+			}
+
+			var change worker.ModelChange
+			if changer, ok := fixture.backend.(worker.ModelChangeSupport); ok {
+				change = changer.ModelChange()
+			}
+			if change != fixture.change {
+				t.Errorf("model change = %+v, want %+v", change, fixture.change)
+			}
+			var checks worker.ModelChecks
+			if policy, ok := fixture.backend.(worker.ModelCheckSupport); ok {
+				checks = policy.ModelChecks()
+			}
+			if checks != fixture.checks {
+				t.Errorf("model checks = %+v, want %+v", checks, fixture.checks)
+			}
+			if _, ok := fixture.backend.(worker.ModelValidator); ok != fixture.checksCatalog {
+				t.Errorf("live catalog validation available = %t, want %t", ok, fixture.checksCatalog)
+			}
+			if _, ok := fixture.backend.(worker.ModelPicker); ok != fixture.hasPicker {
+				t.Errorf("model picker available = %t, want %t", ok, fixture.hasPicker)
+			}
+			counter, ok := fixture.backend.(worker.UnthrottledCommands)
+			if countsOnly := ok && counter.CountCommandsWithoutWaiting(); countsOnly != fixture.countsOnly {
+				t.Errorf("heavy command counting without waiting = %t, want %t", countsOnly, fixture.countsOnly)
+			}
+		})
+	}
+
+	codexBackend, err := registry.Lookup(worker.Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refresher, ok := codexBackend.(worker.PlanLimitsRefresher); !ok || refresher.RefreshPlanLimits() {
+		t.Fatal("Codex should refresh plan limits only when it already has a session")
+	}
+	opencodeBackend, err := registry.Lookup(worker.OpenCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provider, note := opencodeBackend.(worker.ProviderSignIn).SignInProvider("opencode/default-reviewer"); provider != "opencode" || note == "" {
+		t.Errorf("OpenCode sign-in provider = %q, note = %q", provider, note)
+	}
+	if _, err := registry.Lookup(copilotRuntime); err == nil {
+		t.Fatal("registry offered Copilot CLI with the switch closed")
+	}
+	copilot.EnableForTest(t)
+	copilotBackend, err := registry.Lookup(copilotRuntime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restrictor := copilotBackend.(worker.StartRestrictor)
+	if restrictions := restrictor.StartRestrictions(worker.ReadOnly); restrictions.Role != nil || restrictions.GitHubRead == nil {
+		t.Errorf("Copilot CLI read-only restrictions = %+v", restrictions)
+	}
+	if restrictions := restrictor.StartRestrictions(worker.Writing); !errors.Is(restrictions.Role, copilot.ErrWriters) {
+		t.Errorf("Copilot CLI writer refusal = %v", restrictions.Role)
+	}
+	if home := copilotBackend.(worker.SessionHome).SessionHome("state", "worker-a"); home != filepath.Join("state", "copilot-home", "worker-a") {
+		t.Errorf("Copilot CLI session home = %q", home)
 	}
 }

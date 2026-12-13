@@ -144,7 +144,7 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 	startup, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
 	defer cancel()
 
-	descriptor.RecordSession = func(id string) error { return s.recordStartSession(run, request, id) }
+	descriptor.RecordSession = func(id string) error { return s.recordSessionOwnership(run, request, id, nil) }
 	session, info, err := backend.Open(s.context, startup, descriptor, checkout, "")
 	return provisioned, session, info, err
 }

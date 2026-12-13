@@ -3,11 +3,17 @@ package copilot
 import "github.com/jphwwu/better-orchestrator/internal/worker"
 
 var (
-	_ worker.SessionStore     = Backend{}
-	_ worker.SendNowSupport   = Backend{}
-	_ worker.SessionAfterStop = Backend{}
-	_ worker.ModelValidator   = Backend{}
-	_ worker.Describer        = Backend{}
+	_ worker.ModelCheckSupport   = Backend{}
+	_ worker.Availability        = Backend{}
+	_ worker.StartRestrictor     = Backend{}
+	_ worker.StartModelValidator = Backend{}
+	_ worker.ModelChangeSupport  = Backend{}
+	_ worker.SessionHome         = Backend{}
+	_ worker.SessionStore        = Backend{}
+	_ worker.SendNowSupport      = Backend{}
+	_ worker.SessionAfterStop    = Backend{}
+	_ worker.ModelValidator      = Backend{}
+	_ worker.Describer           = Backend{}
 
 	_ worker.SessionDeleter       = (*Session)(nil)
 	_ worker.AccessSession        = (*Session)(nil)

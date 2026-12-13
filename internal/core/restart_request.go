@@ -126,7 +126,7 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 		if start.Effort != nil {
 			settings.Effort = *start.Effort
 		}
-		err = s.checkCopilotCatalog(s.context, start.Runtime, settings)
+		err = s.checkRestartCatalog(s.context, start.Runtime, settings)
 	}
 	if err != nil {
 		return RestartResult{}, fmt.Errorf("%w: %w; the request keeps running", ErrRestartRefused, err)
