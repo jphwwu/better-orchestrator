@@ -386,15 +386,16 @@ func (c *Client) ensureSharedService(ctx context.Context, stderr io.Writer, star
 
 // servicePathVariables and serviceProgramVariables can hold paths relative to
 // the directory of the command that starts the service. A program can also be a
-// bare name, which PATH resolves.
+// bare name, which PATH resolves. BETTER_ORCHESTRATOR_GH is left out, because
+// the service refuses a relative path there.
 var (
 	servicePathVariables = []string{
 		stateDirectoryEnv, "CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GH_CONFIG_DIR",
-		"XDG_CONFIG_HOME", "XDG_DATA_HOME", "SSL_CERT_FILE",
+		"XDG_CONFIG_HOME", "XDG_DATA_HOME", "SSL_CERT_FILE", "TMPDIR",
 	}
 	serviceProgramVariables = []string{
 		"BETTER_ORCHESTRATOR_CODEX", "BETTER_ORCHESTRATOR_CLAUDE", "BETTER_ORCHESTRATOR_OPENCODE",
-		"BETTER_ORCHESTRATOR_GH", copilotquota.BinaryEnv,
+		copilotquota.BinaryEnv,
 	}
 )
 

@@ -141,17 +141,19 @@ func TestSharedServiceLaunchesWhenCoordinatorSocketIsMissing(t *testing.T) {
 // A service outlives the command that starts it, so it must not keep that
 // command's directory, such as a temporary worktree, in use.
 func TestSharedServiceLaunchesInTheStateDirectory(t *testing.T) {
-	client, dir := autostartClient(t)
-	caller := t.TempDir()
-	t.Chdir(caller)
+	client, _ := autostartClient(t)
+	t.Chdir(t.TempDir())
 	caller, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
+	dir := filepath.Join(caller, "state")
+	t.Setenv(stateDirectoryEnv, "state")
 	t.Setenv("CODEX_HOME", "codex-home")
 	t.Setenv("GH_CONFIG_DIR", "/absolute/gh")
 	t.Setenv("BETTER_ORCHESTRATOR_CODEX", "./bin/codex")
 	t.Setenv("BETTER_ORCHESTRATOR_CLAUDE", "claude")
+	t.Setenv("BETTER_ORCHESTRATOR_GH", "./bin/gh")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	launch := errors.New("reached service launch")
 	var launched *exec.Cmd
@@ -178,6 +180,8 @@ func TestSharedServiceLaunchesInTheStateDirectory(t *testing.T) {
 		"GH_CONFIG_DIR":              "/absolute/gh",
 		"BETTER_ORCHESTRATOR_CODEX":  filepath.Join(caller, "bin", "codex"),
 		"BETTER_ORCHESTRATOR_CLAUDE": "claude",
+		"BETTER_ORCHESTRATOR_GH":     "./bin/gh",
+		stateDirectoryEnv:            dir,
 		"XDG_CONFIG_HOME":            "",
 	} {
 		if environment[name] != want {

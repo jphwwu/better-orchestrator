@@ -18,7 +18,7 @@ import (
 )
 
 // instructions tells the coordinating agent how a delegation runs. Clients show
-// it to the model at the start of a conversation.
+// it to the model next to the tools.
 //
 //go:embed instructions.md
 var instructions string
