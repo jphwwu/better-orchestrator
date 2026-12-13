@@ -160,3 +160,23 @@ func TestARecordWithoutTheListFieldsReplaysAStartThatGaveNoList(t *testing.T) {
 		t.Fatalf("replayed start from the old record = %+v, %v; want the receipt %+v", replay, err, first)
 	}
 }
+
+func TestUnprofiledStartReplayKeepsLegacyDefaults(t *testing.T) {
+	stateDir := t.TempDir()
+	service, stop := emptyListsTestService(t, stateDir)
+	input := StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Role: writing,
+		SubmissionID: "defaults", Task: "Write with the defaults."}
+	first, err := service.Start(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitFailedStart(t, service, first)
+	stop()
+
+	restarted, _ := emptyListsTestService(t, stateDir)
+	input.Commit = worker.CommitAuto
+	input.NoQuestions, input.SimulatorTests = profilePointer(false), profilePointer(false)
+	if replay, err := restarted.Start(input); err != nil || !reflect.DeepEqual(replay, first) {
+		t.Fatalf("replayed start = %+v, %v, want %+v", replay, err, first)
+	}
+}
