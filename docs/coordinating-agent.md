@@ -52,7 +52,7 @@ For a Go installation, run `better-orchestrator version --json` to identify the 
 
 The `session_info` tool reports mcp_build and service_build. The service build is available when the service reports it. When the service build is newer, follow reconnect_hint. It names the step of the client that is asking, taken from the client name the client sends when it connects (client in the answer): in Claude Code **/mcp → Reconnect**, in every other client, including one that is not known, restarting the session. If the MCP build date is newer, or the service predates build reporting, update the service first. For this comparison, builds with an unknown commit (such as some development builds and go run builds) compare equal. A private session hosts its service inside the MCP process, so both builds match; instead it compares its running build with the binary file on disk and gives the reconnect_hint when an update replaced the file. Run `doctor --offline` to see the builds of registered running MCP processes. `update` and `doctor` end with the step of every client that has a registration of this server.
 
-When the shared service reports that it runs an older build, run `better-orchestrator update`. If the service reports that a worker or request cannot be found, the client relays the service’s message.
+When the client reports that the shared service runs an older build, run `better-orchestrator update`. If the service reports that a worker or request cannot be found, the client relays the service’s message.
 
 ## Your client
 
@@ -95,7 +95,7 @@ Ask before you plan a step instead of learning from a refusal. Both tools answer
 
 The start validators (a start or profile with simulator_tests, env_file or allow_localhost that the runtime or role cannot use), the send_now_unavailable and interrupt_unavailable of `list_workers` and `runtime_capabilities` all read one description that each backend gives, so they agree: a refusal carries the reason you read here. An offered runtime that gives no description refuses simulator_tests, env_file and allow_localhost. Send now of an open OpenCode session follows its own handshake, which is the final word for that session. A Claude Code read-only worker takes Send now only on a machine with dependency caches.
 
-The service lists the available runtimes from its worker registry. Each runtime adapter checks its start settings and determines how a worker can change its model on a follow-up or restart.
+`runtime_capabilities` and `list_models` list only the runtimes this service offers. The runtime you choose determines which model settings a start accepts and whether you can change the model on a follow-up or a restart.
 
 **`list_models`** (CLI `models`; runtime is an optional filter) lists the models a worker can start with and names the source of each list:
 
