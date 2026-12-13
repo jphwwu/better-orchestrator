@@ -47,12 +47,13 @@ func (s *Service) planInterruptLocked(run *workerRun, caller WorkerOwner, sender
 		return plan, nil
 	}
 
+	access := workerCaller{ownerID: caller.OwnerID, allWorkers: sender != Coordinator}
+	if reason := access.refusal(run.worker.OwnerID, interruptWorkerAction); reason != "" {
+		return deliveryPlan{}, refuseInterrupt(reason)
+	}
 	source := CancelSource{Source: CancelFromTUI, Action: interruptAction}
 	if sender == Coordinator {
 		caller = caller.normalized()
-		if reason := foreignWorker(run.worker, caller, "interrupt"); reason != "" {
-			return deliveryPlan{}, refuseInterrupt(reason)
-		}
 		source = CancelSource{Source: CancelFromCoordinator, Action: interruptAction, OwnerID: caller.OwnerID, OwnerLabel: caller.OwnerLabel}
 	}
 	if reason := s.stopEndsSession(run); reason != "" {
@@ -65,20 +66,6 @@ func (s *Service) planInterruptLocked(run *workerRun, caller WorkerOwner, sender
 
 	plan.stop, plan.target = &source, run.active
 	return plan, nil
-}
-
-// foreignWorker returns why a coordinating agent may not act on the running
-// request of the worker, or "" when the worker is its own or unowned. action
-// names what it tried, for the hint.
-func foreignWorker(w Worker, caller WorkerOwner, action string) string {
-	switch {
-	case w.OwnerID == "" || w.OwnerID == caller.OwnerID:
-		return ""
-	case caller.OwnerID == "":
-		return "worker belongs to a conversation; " + action + " it from that conversation or in the TUI"
-	default:
-		return "worker belongs to another conversation"
-	}
 }
 
 func refuseInterrupt(reason string) error {

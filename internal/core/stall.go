@@ -222,7 +222,8 @@ func (s *Service) waitQuestionsLocked(run *workerRun, request *requestRun, owner
 // private session, or when the worker is unowned or its own.
 func (s *Service) waitedWorkerLocked(request *requestRun, owner string, private bool) (*workerRun, bool) {
 	run, err := s.workerLocked(request.request.WorkerID)
-	if err != nil || !(private || run.worker.OwnerID == "" || run.worker.OwnerID == owner) {
+	caller := workerCaller{ownerID: owner, allWorkers: private}
+	if err != nil || caller.refusal(run.worker.OwnerID, waitWorkerAction) != "" {
 		return nil, false
 	}
 	return run, true

@@ -44,7 +44,7 @@ const (
 // Cancel stops a worker's work at the user's request in the TUI. The user may
 // cancel any worker.
 func (s *Service) Cancel(workerID string, options CancelOptions) (CancelResult, error) {
-	return s.cancel(workerID, CancelSource{Source: CancelFromTUI, Action: cancelAction}, options, nil)
+	return s.cancel(workerID, CancelSource{Source: CancelFromTUI, Action: cancelAction}, options, workerCaller{allWorkers: true})
 }
 
 // CancelOwnedWorker stops a worker's work for a coordinating agent of the
@@ -54,25 +54,16 @@ func (s *Service) Cancel(workerID string, options CancelOptions) (CancelResult, 
 func (s *Service) CancelOwnedWorker(workerID string, owner WorkerOwner, options CancelOptions) (CancelResult, error) {
 	owner = owner.normalized()
 	source := CancelSource{Source: CancelFromCoordinator, Action: cancelAction, OwnerID: owner.OwnerID, OwnerLabel: owner.OwnerLabel}
-	return s.cancel(workerID, source, options, func(run *workerRun) string {
-		switch {
-		case run.worker.OwnerID == "" || run.worker.OwnerID == owner.OwnerID:
-			return ""
-		case owner.OwnerID == "":
-			return "worker belongs to a conversation; cancel it from that conversation or in the TUI"
-		default:
-			return "worker belongs to another conversation"
-		}
-	})
+	return s.cancel(workerID, source, options, workerCaller{ownerID: owner.OwnerID})
 }
 
 // CancelSessionWorker stops a worker's work for the coordinating agent of a
 // private session, whose service holds only its own workers.
 func (s *Service) CancelSessionWorker(workerID string, options CancelOptions) (CancelResult, error) {
-	return s.cancel(workerID, CancelSource{Source: CancelFromCoordinator, Action: cancelAction}, options, nil)
+	return s.cancel(workerID, CancelSource{Source: CancelFromCoordinator, Action: cancelAction}, options, workerCaller{allWorkers: true})
 }
 
-func (s *Service) cancel(workerID string, source CancelSource, options CancelOptions, refusal func(*workerRun) string) (CancelResult, error) {
+func (s *Service) cancel(workerID string, source CancelSource, options CancelOptions, caller workerCaller) (CancelResult, error) {
 	s.mu.Lock()
 	var result CancelResult
 	var err error
@@ -84,11 +75,9 @@ func (s *Service) cancel(workerID string, source CancelSource, options CancelOpt
 		}
 		found = true
 		// The check shares the lock with the cancel.
-		if refusal != nil {
-			if reason := refusal(run); reason != "" {
-				s.mu.Unlock()
-				return CancelResult{}, fmt.Errorf("%w: %s", ErrWorkerCancelRefused, reason)
-			}
+		if reason := caller.refusal(run.worker.OwnerID, cancelWorkerAction); reason != "" {
+			s.mu.Unlock()
+			return CancelResult{}, fmt.Errorf("%w: %s", ErrWorkerCancelRefused, reason)
 		}
 
 		result, err = s.cancelLocked(run, source, !options.NoWIP && run.worker.savesWIP())

@@ -274,10 +274,9 @@ func (s *Service) closeRefusalLocked(run *workerRun, by closer) string {
 	if by.actor == User && !by.idleOnly {
 		return ""
 	}
-	if !by.ownsService && by.actor != User {
-		if reason := coordinatorRefusalLocked(run, by.ownerID, "close"); reason != "" {
-			return reason
-		}
+	caller := workerCaller{ownerID: by.ownerID, allWorkers: by.ownsService || by.actor == User}
+	if reason := caller.refusal(run.worker.OwnerID, closeWorkerAction); reason != "" {
+		return reason
 	}
 	if run.worker.Closed {
 		return ""
