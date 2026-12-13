@@ -78,7 +78,7 @@ func (r *Review) correctableFindings() []ReviewFinding {
 // DismissFinding dismisses a finding for the user in the TUI, who may
 // dismiss a finding on any worker's review.
 func (s *Service) DismissFinding(input DismissFindingInput) (FindingDismissal, error) {
-	return s.dismissFinding(input, FindingDismissal{DismissedBy: findingDismissedByUser}, nil)
+	return s.dismissFinding(input, FindingDismissal{DismissedBy: findingDismissedByUser}, workerCaller{allWorkers: true})
 }
 
 // DismissOwnedFinding dismisses a finding for a coordinating agent of the
@@ -87,25 +87,17 @@ func (s *Service) DismissFinding(input DismissFindingInput) (FindingDismissal, e
 func (s *Service) DismissOwnedFinding(input DismissFindingInput, owner WorkerOwner) (FindingDismissal, error) {
 	owner = owner.normalized()
 	source := FindingDismissal{DismissedBy: findingDismissedByCoordinator, ConversationLabel: owner.OwnerLabel}
-	return s.dismissFinding(input, source, func(writer Worker) string {
-		switch {
-		case writer.OwnerID == "" || writer.OwnerID == owner.OwnerID:
-			return ""
-		case owner.OwnerID == "":
-			return "worker belongs to a conversation; dismiss the finding from that conversation or in the TUI"
-		default:
-			return "worker belongs to another conversation"
-		}
-	})
+	return s.dismissFinding(input, source, workerCaller{ownerID: owner.OwnerID})
 }
 
 // DismissSessionFinding dismisses a finding for the coordinating agent of a
 // private session, whose service holds only its own workers.
 func (s *Service) DismissSessionFinding(input DismissFindingInput, label string) (FindingDismissal, error) {
-	return s.dismissFinding(input, FindingDismissal{DismissedBy: findingDismissedByCoordinator, ConversationLabel: label}, nil)
+	source := FindingDismissal{DismissedBy: findingDismissedByCoordinator, ConversationLabel: label}
+	return s.dismissFinding(input, source, workerCaller{allWorkers: true})
 }
 
-func (s *Service) dismissFinding(input DismissFindingInput, source FindingDismissal, refusal func(Worker) string) (FindingDismissal, error) {
+func (s *Service) dismissFinding(input DismissFindingInput, source FindingDismissal, caller workerCaller) (FindingDismissal, error) {
 	source.FindingID, source.Reason = input.FindingID, strings.TrimSpace(input.Reason)
 	if source.FindingID == "" {
 		return FindingDismissal{}, fmt.Errorf("%w: a finding ID is required", ErrInvalidDismissal)
@@ -133,10 +125,8 @@ func (s *Service) dismissFinding(input DismissFindingInput, source FindingDismis
 	if err != nil {
 		return FindingDismissal{}, err
 	}
-	if refusal != nil {
-		if reason := refusal(writer.worker); reason != "" {
-			return FindingDismissal{}, fmt.Errorf("%w: %s", ErrFindingDismissRefused, reason)
-		}
+	if reason := caller.refusal(writer.worker.OwnerID, dismissFindingAction); reason != "" {
+		return FindingDismissal{}, fmt.Errorf("%w: %s", ErrFindingDismissRefused, reason)
 	}
 	// As with answers, an owned worker's own conversation label names the source.
 	if source.DismissedBy == findingDismissedByCoordinator && writer.worker.OwnerID != "" {

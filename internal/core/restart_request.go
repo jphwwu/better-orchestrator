@@ -69,9 +69,8 @@ func (r *requestRun) restartPending() bool {
 
 // restarter says who restarts and what it may restart.
 type restarter struct {
-	source CancelSource
-	// refusal returns why the caller may not restart the worker, or "".
-	refusal func(*workerRun) string
+	source  CancelSource
+	private bool
 	// deliver marks the canceled request delivered for the caller.
 	deliver bool
 	actor   Sender
@@ -89,17 +88,7 @@ func (s *Service) RestartRequest(ctx context.Context, input RestartInput) (Resta
 func (s *Service) RestartOwnedRequest(ctx context.Context, input RestartInput, owner WorkerOwner) (RestartResult, error) {
 	owner = owner.normalized()
 	return s.restartRequest(ctx, input, restarter{
-		source: CancelSource{Source: CancelFromCoordinator, Action: restartAction, OwnerID: owner.OwnerID, OwnerLabel: owner.OwnerLabel},
-		refusal: func(run *workerRun) string {
-			switch {
-			case run.worker.OwnerID == "" || run.worker.OwnerID == owner.OwnerID:
-				return ""
-			case owner.OwnerID == "":
-				return "worker belongs to a conversation; restart it from that conversation or in the TUI"
-			default:
-				return "worker belongs to another conversation"
-			}
-		},
+		source:  CancelSource{Source: CancelFromCoordinator, Action: restartAction, OwnerID: owner.OwnerID, OwnerLabel: owner.OwnerLabel},
 		deliver: true, actor: Coordinator,
 	})
 }
@@ -107,7 +96,7 @@ func (s *Service) RestartOwnedRequest(ctx context.Context, input RestartInput, o
 // RestartSessionRequest restarts a running request for the coordinating
 // agent of a private session, whose service holds only its own workers.
 func (s *Service) RestartSessionRequest(ctx context.Context, input RestartInput) (RestartResult, error) {
-	return s.restartRequest(ctx, input, restarter{source: CancelSource{Source: CancelFromCoordinator, Action: restartAction}, deliver: true, actor: Coordinator})
+	return s.restartRequest(ctx, input, restarter{source: CancelSource{Source: CancelFromCoordinator, Action: restartAction}, private: true, deliver: true, actor: Coordinator})
 }
 
 // restartRequest cancels a running request and hands its worktree and branch,
@@ -297,10 +286,9 @@ func (s *Service) restartTargetLocked(requestID string, by restarter) (*workerRu
 	if err != nil {
 		return refuse("its worker is closed; use a follow-up on a new worker")
 	}
-	if by.refusal != nil {
-		if reason := by.refusal(run); reason != "" {
-			return refuse(reason)
-		}
+	caller := workerCaller{ownerID: by.source.OwnerID, allWorkers: by.actor == User || by.private}
+	if reason := caller.refusal(run.worker.OwnerID, restartWorkerAction); reason != "" {
+		return refuse(reason)
 	}
 	switch {
 	case run.worker.ReviewOf != "":
