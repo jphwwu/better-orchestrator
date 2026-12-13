@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -18,17 +19,30 @@ func (s *Service) SetSignInCheck(check SignInCheck) {
 	s.signInCheck = check
 }
 
-func (s *Service) checkSignedIn(ctx context.Context, launch resolvedStart) error {
+func (s *Service) checkStartRuntime(ctx context.Context, launch resolvedStart, repository string) error {
 	s.mu.Lock()
 	check := s.signInCheck
 	s.mu.Unlock()
-	if check == nil {
+	if check != nil {
+		provider, _ := s.signInProvider(launch.Runtime, launch.ModelSettings.Model)
+		if err := check(ctx, string(launch.Runtime), provider); err != nil {
+			return err
+		}
+	}
+	if launch.Runtime != RuntimeCodex || len(launch.MCPServers) == 0 {
 		return nil
 	}
 
-	provider, _ := s.signInProvider(launch.Runtime, launch.ModelSettings.Model)
-
-	return check(ctx, string(launch.Runtime), provider)
+	backend, err := s.backendFor(launch.Runtime)
+	if err != nil {
+		return err
+	}
+	if validator, ok := backend.(interface {
+		ValidateMCPServerSelection(ctx context.Context, repository string, selected []string) error
+	}); ok {
+		return validator.ValidateMCPServerSelection(ctx, repository, launch.MCPServers)
+	}
+	return nil
 }
 
 func (s *Service) signInProvider(runtime Runtime, model string) (string, string) {

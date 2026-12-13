@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -20,7 +21,7 @@ const mcpServerFixtureConfig = `{"result":{"config":{"mcp_servers":{
 	"beta":{"http_headers":{"Authorization":"fixture-private-header"}}
 }}}}`
 
-func TestCodexChosenMCPServersRefuseUnsafeThreadStarts(t *testing.T) {
+func TestCodexChosenMCPServersRefuseStartAndPreview(t *testing.T) {
 	tests := []struct {
 		name, config, want string
 	}{
@@ -29,10 +30,9 @@ func TestCodexChosenMCPServersRefuseUnsafeThreadStarts(t *testing.T) {
 		{"invalid configuration", `{"error":{"code":-32603,"message":"invalid configuration: fixture-private-argument"}}`, "config/read: invalid configuration (Codex JSON-RPC error -32603)"},
 		{"missing configuration", `{"result":{}}`, "did not return the effective configuration"},
 		{"malformed server table", `{"result":{"config":{"mcp_servers":"fixture-private-env"}}}`, "read Codex configuration for MCP server selection"},
-		{"dotted server name", `{"result":{"config":{"mcp_servers":{"missing":{},"cannot.override":{}}}}}`, `MCP server "cannot.override" cannot be overridden`},
 	}
 	dir := setupMCPServerFixture(t, mcpServerFixtureConfig)
-	service, _, repo, state := openMCPServerService(t, dir)
+	service, _, repo, _ := openMCPServerService(t, dir)
 	stderr, err := os.Create(filepath.Join(dir, "app-server.stderr"))
 	if err != nil {
 		t.Fatal(err)
@@ -45,20 +45,23 @@ func TestCodexChosenMCPServersRefuseUnsafeThreadStarts(t *testing.T) {
 	}()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(tt.config), 0600); err != nil {
-				t.Fatal(err)
-			}
+			writeMCPServerFixture(t, dir, "config", tt.config)
 			input := core.StartInput{Repository: repo, Task: independent, MCPServers: []string{"missing"}}
-			receipt := startMCPServerWorker(t, service, input)
-			status := waitForMCPServerRequest(t, service, receipt.RequestID)
-			if status.Status != "failed" || !strings.Contains(status.Error, tt.want) {
-				t.Fatalf("status = %+v, want failed with %q", status, tt.want)
+			receipt, err := service.Start(input)
+			if err == nil || !strings.Contains(err.Error(), tt.want) || receipt.WorkerID != "" {
+				t.Errorf("start = %+v, %v, want refusal with %q", receipt, err, tt.want)
 			}
-			if strings.Contains(status.Error+status.Reply, "fixture-private-") {
-				t.Fatal("request exposed MCP configuration values")
+			_, previewErr := service.PreviewWorkerStart(input.Options())
+			if err == nil || previewErr == nil || previewErr.Error() != err.Error() {
+				t.Errorf("preview = %v, want same refusal as start (%v)", previewErr, err)
 			}
-			if strings.Contains(readFile(t, filepath.Join(state, receipt.RequestID+".json")), "fixture-private-") {
-				t.Fatal("record contains MCP configuration values")
+			for _, problem := range []error{err, previewErr} {
+				if problem != nil && strings.Contains(problem.Error(), "fixture-private-") {
+					t.Fatal("refusal exposed MCP configuration values")
+				}
+			}
+			if workers := service.ListWorkers("", true).Workers; len(workers) != 0 {
+				t.Fatal("refused start created a worker")
 			}
 			assertMCPThreadOpen(t, dir, nil)
 		})
@@ -66,6 +69,86 @@ func TestCodexChosenMCPServersRefuseUnsafeThreadStarts(t *testing.T) {
 	if strings.Contains(readFile(t, stderr.Name()), "fixture-private-") {
 		t.Fatal("App Server diagnostics exposed MCP configuration values")
 	}
+}
+
+func TestCodexChosenMCPServersAreCheckedAgainAtThreadOpen(t *testing.T) {
+	dir := setupMCPServerFixture(t, mcpServerFixtureConfig)
+	writeMCPServerFixture(t, dir, "thread-config", `{"result":{"config":{"mcp_servers":{"beta":{}}}}}`)
+	service, _, repo, state := openMCPServerService(t, dir)
+	receipt := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{"alpha"}})
+	assertMCPServerRequestFailed(t, service, state, receipt.RequestID, `unknown Codex MCP server "alpha"; available names: ["beta"]`)
+	assertMCPThreadOpen(t, dir, nil)
+}
+
+func TestCodexChosenMCPServersRefuseRestartBeforeCancel(t *testing.T) {
+	dir := setupMCPServerFixture(t, mcpServerFixtureConfig)
+	service, _, repo, _ := openMCPServerService(t, dir)
+	receipt := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: pendingQuestionTask, MCPServers: []string{"alpha"}})
+	pollUntil(t, func() bool {
+		got, _ := service.Status(receipt.RequestID)
+		return len(got.Questions) > 0
+	})
+	writeMCPServerFixture(t, dir, "config", `{"result":{"config":{"mcp_servers":{"beta":{}}}}}`)
+	restarted, err := service.RestartRequest(t.Context(), core.RestartInput{RequestID: receipt.RequestID, Runtime: core.RuntimeCodex})
+	want := `unknown Codex MCP server "alpha"; available names: ["beta"]`
+	if !errors.Is(err, core.ErrRestartRefused) || !strings.Contains(err.Error(), want) || restarted.CanceledRequestID != "" {
+		t.Fatalf("restart = %+v, %v, want refusal with %q", restarted, err, want)
+	}
+	got, err := service.Status(receipt.RequestID)
+	if err != nil || got.Status != "working" || len(got.Questions) == 0 {
+		t.Fatalf("request = %+v, %v, want it to keep running", got, err)
+	}
+}
+
+func TestCodexChosenMCPServersRequireUnselectedServersToBeDisabled(t *testing.T) {
+	for _, tt := range []struct {
+		name, response, want string
+	}{
+		{"active plugin on second page", `{"result":{"data":[{"name":"unselected","pluginId":"fixture-plugin","runtimeStatus":"connected","tools":[{"description":"fixture-private-tool"}]}]}}`, `Codex MCP server "unselected" stays active outside the selection (plugin "fixture-plugin", managed configuration, or a change during start)`},
+		{"null status", `{"result":{"data":[{"name":"unselected","runtimeStatus":null}]}}`, `Codex MCP server "unselected" stays active outside the selection`},
+		{"missing status", `{"result":{"data":[{"name":"unselected"}]}}`, `Codex MCP server "unselected" stays active outside the selection`},
+		{"disabled", `{"result":{"data":[{"name":"unselected","runtimeStatus":"disabled"}]}}`, ""},
+		{"RPC error", `{"error":{"code":-32603,"message":"fixture-private-status"}}`, "mcpServerStatus/list: Codex App Server returned JSON-RPC error -32603"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := setupMCPServerFixture(t, mcpServerFixtureConfig)
+			writeMCPServerFixture(t, dir, "status", `{"result":{"data":[{"name":"alpha","runtimeStatus":"connected"},{"name":"beta","runtimeStatus":"disabled"}],"nextCursor":"next"}}`)
+			writeMCPServerFixture(t, dir, "status-next", tt.response)
+			service, _, repo, state := openMCPServerService(t, dir)
+			receipt := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{"alpha"}})
+			if tt.want != "" {
+				assertMCPServerRequestFailed(t, service, state, receipt.RequestID, tt.want)
+				return
+			}
+			if got := waitForMCPServerRequest(t, service, receipt.RequestID); got.Status != "completed" {
+				t.Fatalf("request = %+v, want completed", got)
+			}
+		})
+	}
+}
+
+func TestCodexChosenMCPServersRedactInitializeErrors(t *testing.T) {
+	dir := setupMCPServerFixture(t, mcpServerFixtureConfig)
+	writeMCPServerFixture(t, dir, "initialize", `{"error":{"code":-32603,"message":"fixture-private-initialize"}}`)
+	service, _, repo, state := openMCPServerService(t, dir)
+	receipt := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{}})
+	assertMCPServerRequestFailed(t, service, state, receipt.RequestID, "initialize: Codex App Server returned JSON-RPC error -32603")
+}
+
+func TestCodexChosenMCPServersRedactHistoryInjectionErrors(t *testing.T) {
+	dir := setupMCPServerFixture(t, mcpServerFixtureConfig)
+	service, reopen, repo, state := openMCPServerService(t, dir)
+	first := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{}})
+	if got := waitForMCPServerRequest(t, service, first.RequestID); got.Status != "completed" {
+		t.Fatalf("request = %+v, want completed", got)
+	}
+	service = reopen()
+	writeMCPServerFixture(t, dir, "inject", `{"error":{"code":-32603,"message":"fixture-private-history"}}`)
+	next, err := service.Submit(core.SubmitInput{WorkerID: first.WorkerID, Task: independent}, core.Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertMCPServerRequestFailed(t, service, state, next.RequestID, "thread/inject_items: Codex App Server returned JSON-RPC error -32603")
 }
 
 func TestCodexChosenMCPServersSurviveReopeningAndRestart(t *testing.T) {
@@ -174,12 +257,27 @@ func TestCodexChosenMCPServersAtThreadStart(t *testing.T) {
 	}
 	start(`{}`)
 	assertMCPThreadOpen(t, dir, map[string]bool{})
+	assertMCPFixtureCalls(t, dir, "status-read", 0)
+	assertMCPFixtureCalls(t, dir, "process", 1)
 	start(`{"mcp_servers":["alpha"]}`)
 	assertMCPThreadOpen(t, dir, map[string]bool{"alpha": true, "beta": false})
 	start(`{"mcp_servers":["alpha","beta"]}`)
 	assertMCPThreadOpen(t, dir, map[string]bool{"alpha": true, "beta": true})
+	assertMCPFixtureCalls(t, dir, "process", 5)
 	start(`{"mcp_servers":[]}`)
 	assertMCPThreadOpen(t, dir, map[string]bool{"alpha": false, "beta": false})
+	assertMCPFixtureCalls(t, dir, "process", 6)
+	assertMCPFixtureCalls(t, dir, "status-read", 3)
+}
+
+func TestCodexChosenMCPServersUseNestedKeysForLiteralNames(t *testing.T) {
+	dir := setupMCPServerFixture(t, `{"result":{"config":{"mcp_servers":{"a.b":{},"c":{}}}}}`)
+	service, _, repo, _ := openMCPServerService(t, dir)
+	receipt := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{"c"}})
+	if got := waitForMCPServerRequest(t, service, receipt.RequestID); got.Status != "completed" {
+		t.Fatalf("request = %+v, want completed", got)
+	}
+	assertMCPThreadOpen(t, dir, map[string]bool{"a.b": false, "c": true})
 }
 
 func TestCodexChosenMCPServersAlsoDisableServersFromNewlyTrustedProjectLayers(t *testing.T) {
@@ -201,6 +299,7 @@ func openMCPServerService(t *testing.T, dir string) (*core.Service, func() *core
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("GH_CONFIG_DIR", t.TempDir())
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_SESSION_FIXTURE", "1")
 	fixture, err := os.Executable()
 	if err != nil {
@@ -262,10 +361,40 @@ func setupMCPServerFixture(t *testing.T, config string) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_MCP_FIXTURE", dir)
-	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(config), 0600); err != nil {
+	writeMCPServerFixture(t, dir, "config", config)
+	return dir
+}
+
+func writeMCPServerFixture(t *testing.T, dir, name, response string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(response), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return dir
+}
+
+func assertMCPFixtureCalls(t *testing.T, dir, name string, want int) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, name+".*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != want {
+		t.Errorf("App Server fixture recorded %d %s entries, want %d", len(paths), name, want)
+	}
+}
+
+func assertMCPServerRequestFailed(t *testing.T, service *core.Service, state, id, want string) {
+	t.Helper()
+	status := waitForMCPServerRequest(t, service, id)
+	if strings.Contains(status.Error+status.Reply, "fixture-private-") {
+		t.Fatal("request exposed MCP configuration values")
+	}
+	if strings.Contains(readFile(t, filepath.Join(state, id+".json")), "fixture-private-") {
+		t.Fatal("record contains MCP configuration values")
+	}
+	if status.Status != "failed" || !strings.Contains(status.Error, want) || status.Reply != "" {
+		t.Fatalf("status = %+v, want failed with %q and no reply", status, want)
+	}
 }
 
 func assertMCPThreadOpen(t *testing.T, dir string, want map[string]bool) {
@@ -288,20 +417,24 @@ func assertMCPThreadOpen(t *testing.T, dir string, want map[string]bool) {
 	if err := json.Unmarshal([]byte(wire), &config); err != nil {
 		t.Fatal(err)
 	}
-	got := make(map[string]bool)
 	for key, value := range config {
-		if !strings.HasPrefix(key, "mcp_servers") {
-			continue
-		}
-		server, ok := strings.CutPrefix(key, "mcp_servers.")
-		server, enabledKey := strings.CutSuffix(server, ".enabled")
-		if !ok || !enabledKey || (string(value) != "true" && string(value) != "false") {
+		if strings.HasPrefix(key, "mcp_servers.") || key == "features.plugins" || key == "features.apps" {
 			t.Fatalf("unexpected MCP override: %s = %s", key, value)
 		}
-		got[server] = string(value) == "true"
 	}
-	if !maps.Equal(got, want) {
-		t.Fatalf("MCP overrides = %v, want %v", got, want)
+	raw, exists := config["mcp_servers"]
+	expected := make(map[string]map[string]bool, len(want))
+	for name, enabled := range want {
+		expected[name] = map[string]bool{"enabled": enabled}
+	}
+	var got map[string]map[string]bool
+	if exists {
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if exists != (len(want) > 0) || !maps.EqualFunc(got, expected, maps.Equal) {
+		t.Fatalf("MCP overrides = %s, want %v", raw, expected)
 	}
 	if err := os.Remove(paths[0]); err != nil {
 		t.Fatal(err)

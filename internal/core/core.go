@@ -55,7 +55,7 @@ type StartInput struct {
 	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) lets the worker commit its work on its branch; never makes the Git broker refuse git commit, the worker leaves its changes in the worktree and you commit them. Put a ticket key a commit message needs into the task"`
 	GitHubRead   []string          `json:"github_read,omitzero" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write, for example specs and tickets in another repository. Each must exist and resolves to a directory without symbolic links at start. Refused: the home directory, its parents and /, dot directories directly under the home directory and everything in them, ~/Library/Keychains, /System/Volumes, the service state, the workers' runtime directories and directories that contain the repository. External links must resolve outside home or into another named read path of this worker, and must pass the same location rules. Dangling links and links to refused targets fail the check at start and each time the runtime opens. Overrides a profile's read paths; an empty list starts without them. Codex workers gain nothing: their sandbox already reads every file"`
-	MCPServers   []string          `json:"mcp_servers,omitzero" jsonschema:"Codex only: names of MCP servers from the effective Codex configuration. Replaces a profile's selection. An empty list disables all configured MCP servers; omission uses the Codex configuration by default."`
+	MCPServers   []string          `json:"mcp_servers,omitzero" jsonschema:"Codex only: names of MCP servers from the effective Codex configuration, checked at start and again when the thread opens. Replaces a profile's selection. An empty list disables all configured MCP servers; omission uses the Codex configuration by default."`
 	// CheckCommands are the worker's check (check.go).
 	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands the service runs itself, in order, in the worker's worktree in the host sandbox (no network, writes only the worktree and private directories) after each request of the worker completes and before any review starts, for example mvn -q test-compile. A command that exits non-zero or runs longer than the time limit (10 minutes, BETTER_ORCHESTRATOR_CHECK_TIMEOUT) fails the check: with correction_rounds left the failure goes back to the same writer as a correction and the review starts only after a passing check, otherwise the request ends with the failed check and review_outcome says the review did not run. At most 8 commands. Overrides a profile's check commands; an empty list starts without them. The result is the request's check"`
 	// EnvFile and AllowLocalhost give a writer's service-run commands a test
@@ -758,9 +758,9 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		return Receipt{}, fmt.Errorf("%s is not a Git checkout: %w", repository, err)
 	}
 
-	// Nothing is created before this: a runtime that is not signed in would
-	// only fail after the worker and its worktree exist.
-	if err := s.checkSignedIn(s.context, launch); err != nil {
+	// Refuse sign-in and MCP selection problems before creating a worker or
+	// worktree.
+	if err := s.checkStartRuntime(s.context, launch, repository); err != nil {
 		return Receipt{}, err
 	}
 	if err := s.resolveLaunchModels(s.context, &launch); err != nil {

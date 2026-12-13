@@ -44,6 +44,7 @@ const startOptionsAlternateRuntime Runtime = "fixture-runtime"
 
 func openStartOptionsService(t *testing.T, dir string, fail bool) (*Service, chan worker.Descriptor, func()) {
 	t.Helper()
+	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
 	ctx, cancel := context.WithCancel(t.Context())
 	s, err := NewService(ctx, dir, "", "")
 	if err != nil {
