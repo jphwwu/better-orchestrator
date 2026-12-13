@@ -48,7 +48,10 @@ func teeLogToFile(path string) func() {
 	}
 }
 
-// Diagnose returns the shared service's diagnosis of a request.
+// Diagnose returns the shared service's diagnosis of a request. An older
+// service without the route answers a bare 404; the client says to update
+// it, while an unknown request ID keeps its own error.
 func (c *Client) Diagnose(ctx context.Context, requestID string) (core.Diagnosis, error) {
-	return call[core.Diagnosis](ctx, c, http.MethodGet, "/requests/"+url.PathEscape(requestID)+"/diagnosis", nil)
+	diagnosis, err := call[core.Diagnosis](ctx, c, http.MethodGet, "/requests/"+url.PathEscape(requestID)+"/diagnosis", nil)
+	return diagnosis, olderServiceAnswer(err)
 }

@@ -5,8 +5,10 @@ import "errors"
 // ClaimWorker links an idle, unowned worker to the calling conversation
 // without sending a new task or marking any reply as delivered.
 func (s *Service) ClaimWorker(id string, owner WorkerOwner) (WorkerIdentity, error) {
-	if owner.OwnerID == "" {
-		return WorkerIdentity{}, errors.New("claim requires a conversation identity")
+	caller := workerCaller{ownerID: owner.OwnerID}
+	// Check whether the caller can claim an unowned worker before looking it up.
+	if reason := caller.refusal("", claimWorkerAction); reason != "" {
+		return WorkerIdentity{}, errors.New(reason)
 	}
 
 	s.mu.Lock()
@@ -23,11 +25,11 @@ func (s *Service) ClaimWorker(id string, owner WorkerOwner) (WorkerIdentity, err
 	if w.Closed || w.StartupPending || run.active != nil || len(run.queue) != 0 || w.ReviewOf != "" {
 		return WorkerIdentity{}, errors.New("claim requires an idle worker outside an independent review")
 	}
-	if w.OwnerID == owner.OwnerID {
-		return w.displayIdentity(), nil
+	if reason := caller.refusal(w.OwnerID, claimWorkerAction); reason != "" {
+		return WorkerIdentity{}, errors.New(reason)
 	}
 	if w.OwnerID != "" {
-		return WorkerIdentity{}, errors.New("worker already belongs to another conversation")
+		return w.displayIdentity(), nil
 	}
 
 	latest := s.requests[w.LatestRequestID]

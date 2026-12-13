@@ -165,20 +165,6 @@ func cancelUnlaunchedReviewers(reviewers []*workerRun, writerStatus string) {
 	}
 }
 
-// coordinatorRefusalLocked returns why the conversation ownerID may not act
-// on the worker, or "". verb names the action in the message.
-func coordinatorRefusalLocked(run *workerRun, ownerID, verb string) string {
-	switch {
-	case run.worker.OwnerID == "":
-		return "worker has no owning conversation"
-	case ownerID == "":
-		return verb + " requires a conversation identity"
-	case run.worker.OwnerID != ownerID:
-		return "worker belongs to another conversation"
-	}
-	return ""
-}
-
 // closeCancelSource is the source of the work a close stops. A coordinating
 // agent closes only a worker of its own conversation, so the worker's owner
 // label names that conversation.

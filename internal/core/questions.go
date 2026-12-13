@@ -280,14 +280,13 @@ func (s *Service) answerCoordinatorQuestion(input AnswerQuestionInput, owner Wor
 
 	label := owner.OwnerLabel
 	run, err := s.workerLocked(request.request.WorkerID)
-	if err == nil && run.worker.OwnerID != "" {
-		switch {
-		case private || run.worker.OwnerID == owner.OwnerID:
+	if err == nil {
+		caller := workerCaller{ownerID: owner.OwnerID, allWorkers: private}
+		if reason := caller.refusal(run.worker.OwnerID, answerQuestionAction); reason != "" {
+			return fmt.Errorf("%w: %s", ErrQuestionAnswerRefused, reason)
+		}
+		if run.worker.OwnerID != "" {
 			label = run.worker.WorkerOwner.normalized().OwnerLabel
-		case owner.OwnerID == "":
-			return fmt.Errorf("%w: answer it from its conversation or in the TUI", ErrQuestionAnswerRefused)
-		default:
-			return fmt.Errorf("%w: worker belongs to another conversation", ErrQuestionAnswerRefused)
 		}
 	}
 

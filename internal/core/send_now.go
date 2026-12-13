@@ -91,10 +91,9 @@ func (s *Service) planNowLocked(run *workerRun, caller WorkerOwner, sender Sende
 		return deliveryPlan{}, nil
 	}
 
-	if sender == Coordinator {
-		if reason := foreignWorker(run.worker, caller.normalized(), "send to"); reason != "" {
-			return deliveryPlan{}, refuseSendNow(reason)
-		}
+	access := workerCaller{ownerID: caller.OwnerID, allWorkers: sender != Coordinator}
+	if reason := access.refusal(run.worker.OwnerID, sendNowWorkerAction); reason != "" {
+		return deliveryPlan{}, refuseSendNow(reason)
 	}
 	if run.active.isCanceled() {
 		return deliveryPlan{}, refuseSendNow("the running request is being stopped; send the message with the default delivery (queue)")
