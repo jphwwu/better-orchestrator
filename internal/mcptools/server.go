@@ -2,11 +2,13 @@ package mcptools
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
@@ -14,6 +16,12 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// instructions tells the coordinating agent how a delegation runs. Clients show
+// it to the model at the start of a conversation.
+//
+//go:embed instructions.md
+var instructions string
 
 type requestInput struct {
 	RequestID         string `json:"request_id" jsonschema:"ID of the request returned by the submission"`
@@ -118,7 +126,7 @@ func newServer(coordinator Coordinator, info func(context.Context) SessionInfo, 
 }
 
 func newServerWithBuild(coordinator Coordinator, info func(context.Context) SessionInfo, onClient func(string), build buildinfo.Build) *mcp.Server {
-	options := &mcp.ServerOptions{}
+	options := &mcp.ServerOptions{Instructions: strings.TrimSpace(instructions)}
 	if onClient != nil {
 		options.InitializedHandler = func(_ context.Context, request *mcp.InitializedRequest) {
 			if params := request.Session.InitializeParams(); params != nil && params.ClientInfo != nil {
