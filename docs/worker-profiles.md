@@ -4,7 +4,7 @@ Save settings you use regularly under a profile name. Profiles store runtime, ro
 
 ## CLI
 
-Use `profile save NAME --mcp-server SERVER` or `profile edit NAME --mcp-server SERVER` to save a Codex profile's MCP server selection. Repeat the flag to select more servers. The supplied list replaces the profile's previous selection. `--mcp-server ""` saves a selection with no servers. A profile without a selection uses the Codex defaults. An explicit start selection replaces the profile's selection, including an explicit empty list. `profile show` and `start --preview` show the saved and effective selections. The names are checked at start and again when the thread opens. [Choose MCP servers for a Codex worker](coordinating-agent.md#choose-mcp-servers-for-a-codex-worker)
+Use `profile save NAME --mcp-server SERVER` or `profile edit NAME --mcp-server SERVER` to save a Codex profile's MCP server selection. Repeat the flag to select more servers. The supplied list replaces the profile's previous selection. `--mcp-server ""` saves a selection with no servers. A profile without a selection uses the Codex defaults. An explicit start selection replaces the profile's selection, including an explicit empty list. `profile show` and `start --preview` show the saved and effective selections. The names are checked at start and again when the thread opens. A Codex reviewer or verifier of a writer started with the profile inherits the writer's selection, an empty selection included. [Choose MCP servers for a Codex worker](coordinating-agent.md#choose-mcp-servers-for-a-codex-worker)
 
 ```sh
 better-orchestrator profile save implementer-reviewed --runtime codex --role writing \
