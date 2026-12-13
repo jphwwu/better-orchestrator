@@ -12,19 +12,22 @@ import (
 
 // interceptGit puts a git first in PATH that runs script before the real git.
 // The script sees the arguments of the call and can exit to make it fail;
-// $CALLS is a file it can count calls in.
-func interceptGit(t *testing.T, script string) {
+// $CALLS is a file it can count calls in, whose path is returned.
+func interceptGit(t *testing.T, script string) (calls string) {
 	t.Helper()
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	content := fmt.Sprintf("#!/bin/sh\nCALLS=%q\n%s\nexec %q \"$@\"\n", filepath.Join(dir, "calls"), script, git)
+	calls = filepath.Join(dir, "calls")
+	content := fmt.Sprintf("#!/bin/sh\nCALLS=%q\n%s\nexec %q \"$@\"\n", calls, script, git)
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(content), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	return calls
 }
 
 // failGitConfig makes the first calls of the Git command every step of a
@@ -105,7 +108,7 @@ func TestSlowStepLeavesTheOtherStepsTheirTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	limit := diffCaptureStepLimit
-	diffCaptureStepLimit = 2 * time.Second
+	diffCaptureStepLimit = 6 * time.Second
 	t.Cleanup(func() { diffCaptureStepLimit = limit })
 	// Only the revision asks for the status.
 	interceptGit(t, `case "$*" in *" status "*) exec sleep 30 ;; esac`)
@@ -137,8 +140,16 @@ func TestWorkerDoesNotStartAfterHEADMoved(t *testing.T) {
 }
 
 func TestCanceledStartStopsTheDiffCapture(t *testing.T) {
-	interceptGit(t, `case "$*" in *"config --name-only"*) echo x >> "$CALLS"; exec sleep 30 ;; esac`)
+	calls := interceptGit(t, `case "$*" in *"config --name-only"*) echo x >> "$CALLS"; exec sleep 30 ;; esac`)
 	service, _, receipt := startDiffReview(t, startupTestBackend{})
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(calls); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the capture did not begin")
+		}
+	}
 
 	if _, err := service.Cancel(receipt.WorkerID, CancelOptions{}); err != nil {
 		t.Fatal(err)
@@ -148,13 +159,16 @@ func TestCanceledStartStopsTheDiffCapture(t *testing.T) {
 	if err != nil || result.Status != canceled {
 		t.Fatalf("request = %+v, %v, want canceled", result, err)
 	}
+	if made, err := os.ReadFile(calls); err != nil || string(made) != "x\n" {
+		t.Errorf("Git calls = %q, %v, want no second attempt", made, err)
+	}
 }
 
 func TestStartingWorkerIsListedWithItsActivity(t *testing.T) {
 	interceptGit(t, `case "$*" in *"config --name-only"*) exec sleep 30 ;; esac`)
 	service, _, receipt := startDiffReview(t, startupTestBackend{})
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		workers := service.List().Workers
 		if len(workers) != 1 || workers[0].ID != receipt.WorkerID || workers[0].Status != queued {

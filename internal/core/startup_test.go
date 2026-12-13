@@ -195,3 +195,30 @@ func TestStartReplaysAfterCheckoutMovesAndAcceptsHistoricalSymlinkReceipts(t *te
 		t.Fatalf("replay after checkout moved = %+v, %v, want %+v", replay, err, receipt)
 	}
 }
+
+func TestClosingAStartingWriterDoesNotReportItsRolledBackWorktree(t *testing.T) {
+	stateDir := t.TempDir()
+	backend := startupTestBackend{entered: make(chan struct{})}
+	service := newStartupTestService(t, stateDir, backend)
+	receipt, err := service.Start(StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Role: writing, Task: "Write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-backend.entered
+	tree := service.List().Workers[0].Worktree
+	if tree == nil {
+		t.Fatal("the starting writer has no worktree")
+	}
+
+	result, err := service.CloseWorkerResult(t.Context(), receipt.WorkerID, false)
+
+	if err != nil || result.WorktreeKept != "" {
+		t.Fatalf("close = %+v, %v, want no kept worktree", result, err)
+	}
+	if _, err := os.Stat(tree.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the worktree of the closed start stayed: %v", err)
+	}
+	if workers := service.List().Workers; len(workers) != 0 {
+		t.Errorf("workers = %+v, want none", workers)
+	}
+}

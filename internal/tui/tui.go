@@ -273,7 +273,7 @@ func (m model) discover() tea.Msg {
 				switch worker.Status {
 				case "awaiting approval":
 					tabs[index].approvals++
-				case "working":
+				case "working", "queued":
 					tabs[index].working++
 				}
 			}

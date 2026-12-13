@@ -105,7 +105,7 @@ func (m model) scopeTabs(tabs []sessionTab) []sessionTab {
 			switch worker.Status {
 			case "awaiting approval":
 				tab.approvals++
-			case "working":
+			case "working", "queued":
 				tab.working++
 			}
 		}

@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -33,10 +34,11 @@ func TestConversationLabelThroughCLIAndMCPAcrossARestart(t *testing.T) {
 	second := cliJSON[testReceipt](mine, "start", "--repo", h.repo, "--task", independent)
 
 	// A start that a crash interrupts fails by design, so the crash waits
-	// until every worker has left startup; the list leaves out starting ones.
+	// until every worker has left startup; the list shows starting ones as queued.
 	pollUntil(t, func() bool {
-		labels := listedLabels(t, h)
-		return labels[first.WorkerID] != "" && labels[second.WorkerID] != "" && labels[foreign.WorkerID] != ""
+		workers := cliJSON[core.WorkerList](h, "list", "--all").Workers
+		starting := slices.ContainsFunc(workers, func(worker core.Worker) bool { return worker.Status == "queued" })
+		return len(workers) == 3 && !starting
 	})
 	h.crash()
 	h.startService()

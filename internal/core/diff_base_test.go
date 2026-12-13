@@ -178,7 +178,10 @@ func TestDiffSnapshotOverTheBudgetKeepsTheLogAndSaysItIsIncomplete(t *testing.T)
 		t.Fatal(err)
 	}
 
-	snapshot := captureDiffSnapshot(t.Context(), repo, *diff)
+	snapshot, err := captureDiff(t.Context(), repo, *diff)
+	if err != nil {
+		t.Fatalf("a change over the budget kept the worker from starting: %v", err)
+	}
 
 	if !snapshot.tooLarge || !strings.Contains(snapshot.Incomplete, "too large") {
 		t.Fatalf("incomplete = %q, tooLarge = %t", snapshot.Incomplete, snapshot.tooLarge)

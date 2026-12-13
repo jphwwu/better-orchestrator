@@ -1,11 +1,13 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
@@ -72,7 +74,11 @@ func startRecordedWorkerWith(t *testing.T, role, binary string) *recordFixture {
 		args = append(args, "--role", "writing")
 	}
 	receipt := cliJSON[testReceipt](h, args...)
-	pollUntil(t, provider.hasStarted)
+	// The installed OpenCode can take longer than pollUntil waits to start on a
+	// busy machine.
+	startup, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pollUntilContext(t, startup, provider.hasStarted)
 	return &recordFixture{h: h, receipt: receipt, provider: provider}
 }
 

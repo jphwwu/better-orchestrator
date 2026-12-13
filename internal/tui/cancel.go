@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -81,7 +82,18 @@ func (m model) cancelConfirmationLines(width int) []string {
 
 	lines := wrapStyled("Cancel the work of "+clean(m.closeConfirmation.name)+"?", width, s.bold)
 	lines = append(lines, wrapStyled(detail, width, s.text)...)
-	return append(lines, wrapStyled("The worker stays and keeps its conversation. Enter cancels; any other key keeps the work running.", width, s.muted)...)
+	outcome := "The worker stays and keeps its conversation."
+	if m.isStarting(m.closeConfirmation.workerID) {
+		outcome = "The worker is still starting and goes away with its request."
+	}
+
+	return append(lines, wrapStyled(outcome+" Enter cancels; any other key keeps the work running.", width, s.muted)...)
+}
+
+func (m model) isStarting(workerID string) bool {
+	return slices.ContainsFunc(m.data.Workers, func(worker core.Worker) bool {
+		return worker.ID == workerID && worker.StartupPending
+	})
 }
 
 func (m model) closeConfirmationTitle() string {

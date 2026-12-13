@@ -1393,7 +1393,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 			run.refreshAccountQuota(readReport())
 		}
 		s.applyCopilotQuota(run)
-		worker := run.worker.startSnapshot()
+		worker := run.worker.snapshot()
 		if run.active != nil {
 			worker.Stalled = s.stallLocked(run, run.active)
 			worker.ModelSilence = s.modelSilenceLocked(run, run.active)
@@ -1415,19 +1415,12 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 	return workers
 }
 
-// startSnapshot is the snapshot of a worker that may still be starting. The
-// start of a reviewer must succeed before anything reports the read paths it
-// inherits.
-func (w Worker) startSnapshot() Worker {
-	snapshot := w.snapshot()
-	if snapshot.ReviewOf != "" && snapshot.StartupPending {
-		snapshot.ReadPaths = nil
-	}
-
-	return snapshot
-}
-
 func (w Worker) snapshot() Worker {
+	// The start of a reviewer must succeed before anything reports the read
+	// paths it inherits.
+	if w.ReviewOf != "" && w.StartupPending {
+		w.ReadPaths = nil
+	}
 	w.WorkerIdentity = w.displayIdentity()
 	w.Runtime = w.Runtime.orDefault()
 	w.RequestIDs = slices.Clone(w.RequestIDs)
@@ -1533,7 +1526,7 @@ func (w Worker) failedStartStatus() RequestWorkerStatus {
 
 func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) RequestWorkerStatus {
 	s.applyCopilotQuota(worker)
-	status := worker.worker.startSnapshot()
+	status := worker.worker.snapshot()
 
 	return RequestWorkerStatus{
 		WorkerIdentity:  status.WorkerIdentity,

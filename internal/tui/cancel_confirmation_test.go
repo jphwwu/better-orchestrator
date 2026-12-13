@@ -47,6 +47,23 @@ func TestCtrlKAsksBeforeCancelingAndNamesTheRequests(t *testing.T) {
 	}
 }
 
+func TestCancelConfirmationSaysThatAStartingWorkerGoesAway(t *testing.T) {
+	for _, starting := range []bool{true, false} {
+		m := testModel(120, 30)
+		m.data.Workers[0].StartupPending = starting
+		m, _ = keyOf(m, tea.KeyMsg{Type: tea.KeyCtrlK})
+		if !asksToCancel(m, "w1") {
+			t.Fatal("Ctrl+K did not open the confirmation")
+		}
+
+		text := strings.Join(strings.Fields(strings.Join(m.cancelConfirmationLines(200), " ")), " ")
+
+		if goes, stays := strings.Contains(text, "goes away with its request"), strings.Contains(text, "The worker stays"); goes != starting || stays == starting {
+			t.Errorf("starting = %t, confirmation = %q", starting, text)
+		}
+	}
+}
+
 func TestCancelConfirmationKeepsTheWorkOnEveryOtherKey(t *testing.T) {
 	for name, key := range map[string]tea.KeyMsg{
 		"esc":    {Type: tea.KeyEsc},

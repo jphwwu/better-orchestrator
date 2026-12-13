@@ -243,6 +243,8 @@ func (s *Service) finishStartupFailure(run *workerRun, provisioned Worker, reque
 
 	request.request.FinishedAt = time.Now()
 	s.failedStarts[failedWorker.ID] = failedWorker
+	// A close that waits for this start reads what became of the worktree here.
+	run.worker = failedWorker
 	if rollbackErr != nil {
 		appendStartupError(&request.request, fmt.Errorf("roll back assigned checkout: %w", rollbackErr))
 	}

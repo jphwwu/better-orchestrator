@@ -90,7 +90,7 @@ func captureStep(ctx context.Context, step func(context.Context)) {
 }
 
 // captureDiff captures the snapshot a worker is started with. It tries once
-// more when the changes or the checkout's revision could not be read. Without
+// more when it lacks the changes or one steady revision of the checkout. Without
 // the changes it returns an error: a reviewer that starts without a diff can
 // report a change clean that it never saw. A snapshot that has the changes but
 // misses parts of them is returned and names those in Incomplete.
