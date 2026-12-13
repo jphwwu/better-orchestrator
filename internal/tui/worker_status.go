@@ -90,6 +90,9 @@ func (m model) workerDetailLines(width int) []string {
 		}
 	}
 
+	for _, repo := range worker.GitHubRead {
+		lines = append(lines, statusLines("GitHub read "+oneLine(repo), width, s.muted)...)
+	}
 	for _, path := range worker.ReadPaths {
 		lines = append(lines, statusLines("Read path "+oneLine(path), width, s.muted)...)
 	}

@@ -70,6 +70,28 @@ func TestDiagnosisRouteSaysSoForAnUnknownRequestAndHidesFromTheUser(t *testing.T
 	}
 }
 
+// An older service has no diagnose route and answers a bare 404; the client
+// says to update it. An unknown request ID keeps its own error.
+func TestDiagnoseOnAnOlderServiceSaysToUpdateTheService(t *testing.T) {
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = handlerTransport{http.NotFoundHandler()}
+
+	_, err := client.Diagnose(t.Context(), "request_1")
+	if err == nil || !strings.Contains(err.Error(), "update the service") {
+		t.Fatalf("diagnose on an older service = %v", err)
+	}
+}
+
+func TestDiagnoseOfAnUnknownRequestKeepsItsOwnError(t *testing.T) {
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = handlerTransport{serverFor(diagnoseService(t), coordinator).Handler}
+
+	_, err := client.Diagnose(t.Context(), "request_unknown")
+	if err == nil || !strings.Contains(err.Error(), "request not found") || strings.Contains(err.Error(), "update the service") {
+		t.Fatalf("diagnose of an unknown request = %v", err)
+	}
+}
+
 // A private session keeps its own service.log, so diagnose has the lines of
 // its requests as the shared service's log has.
 func TestPrivateSessionLogsToItsOwnServiceLog(t *testing.T) {
