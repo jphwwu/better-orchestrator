@@ -26,7 +26,7 @@ func needsCodexFamily(runtime Runtime, model string) bool {
 
 type modelResolver func(Runtime, worker.ModelSettings) (worker.ModelSettings, error)
 
-func (s *Service) resolveLaunchModels(ctx context.Context, launch *WorkerStartPreview) error {
+func (s *Service) resolveLaunchModels(ctx context.Context, launch *resolvedStart) error {
 	resolve := s.codexModelResolver(ctx)
 	var err error
 	launch.ModelSettings, err = resolve(launch.Runtime, launch.ModelSettings)

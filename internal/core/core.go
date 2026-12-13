@@ -236,11 +236,9 @@ type RequestStatus struct {
 }
 
 type RequestWorkerStatus struct {
-	Profile        string             `json:"profile,omitempty"`
-	Role           string             `json:"role"`
-	AskApprovals   bool               `json:"ask_approvals"`
-	NoQuestions    bool               `json:"no_questions,omitempty"`
-	Commit         worker.CommitMode  `json:"commit,omitempty"`
+	Profile string `json:"profile,omitempty"`
+	Role    string `json:"role"`
+	worker.StartPolicy
 	Runtime        Runtime            `json:"runtime"`
 	Provider       string             `json:"provider,omitempty"`
 	EffectiveModel string             `json:"effective_model,omitempty"`
@@ -260,17 +258,12 @@ type RequestWorkerStatus struct {
 	HeavySlot *HeavySlotStatus `json:"heavy_slot,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
-	Worktree        *Worktree    `json:"worktree,omitempty"`
-	WorktreeRemoved bool         `json:"worktree_removed,omitempty"`
-	DiffBase        *DiffBase    `json:"diff_base,omitempty"`
-	GitHubRead      []string     `json:"github_read,omitempty"`
-	ReadPaths       []string     `json:"read_paths,omitempty"`
-	CheckCommands   []string     `json:"check_commands,omitempty"`
-	EnvFile         string       `json:"env_file,omitempty"`
-	AllowLocalhost  []int        `json:"allow_localhost,omitempty"`
-	SimulatorTests  bool         `json:"simulator_tests,omitempty"`
-	WorkerClosed    bool         `json:"worker_closed,omitempty"`
-	Usage           *WorkerUsage `json:"usage,omitempty"`
+	Worktree        *Worktree `json:"worktree,omitempty"`
+	WorktreeRemoved bool      `json:"worktree_removed,omitempty"`
+	DiffBase        *DiffBase `json:"diff_base,omitempty"`
+	worker.StartAccess
+	WorkerClosed bool         `json:"worker_closed,omitempty"`
+	Usage        *WorkerUsage `json:"usage,omitempty"`
 	// CanRetry reports that the request failed and can run again: the worker
 	// accepts a follow-up with the same task, in its worktree.
 	CanRetry bool `json:"can_retry,omitempty"`
@@ -285,14 +278,10 @@ type Worker struct {
 	BillingMode    worker.BillingMode `json:"billing_mode,omitempty"`
 	AccountQuota   *AccountQuota      `json:"account_quota,omitempty"`
 	codex.ModelSettings
-	ID           string `json:"id"`
-	Repository   string `json:"repository"`
-	Role         string `json:"role"`
-	AskApprovals bool   `json:"ask_approvals"`
-	NoQuestions  bool   `json:"no_questions,omitempty"`
-	// Commit is a writing worker's commit option, auto or never; a worker
-	// recorded before the option existed has none and commits as auto.
-	Commit worker.CommitMode `json:"commit,omitempty"`
+	ID         string `json:"id"`
+	Repository string `json:"repository"`
+	Role       string `json:"role"`
+	worker.StartPolicy
 	// CommitConvention is the profile's commit message convention the worker
 	// started with; only a worker that commits carries it.
 	CommitConvention string `json:"commit_convention,omitempty"`
@@ -338,22 +327,8 @@ type Worker struct {
 	WorktreeRemoved   bool        `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
-	DiffBase   *DiffBase `json:"diff_base,omitempty"`
-	GitHubRead []string  `json:"github_read,omitempty"`
-	// ReadPaths are the resolved directories outside the repository the
-	// worker may read (read_paths).
-	ReadPaths []string `json:"read_paths,omitempty"`
-	// CheckCommands are the commands the service runs after each request of
-	// the worker completes (check_commands).
-	CheckCommands []string `json:"check_commands,omitempty"`
-	// EnvFile is a writer's resolved env file and AllowLocalhost its
-	// localhost ports, for the commands the service runs itself; the record
-	// holds the path, never the values.
-	EnvFile        string `json:"env_file,omitempty"`
-	AllowLocalhost []int  `json:"allow_localhost,omitempty"`
-	// SimulatorTests marks a Codex writer that runs the repository's listed
-	// simulator tests through the service.
-	SimulatorTests bool `json:"simulator_tests,omitempty"`
+	DiffBase *DiffBase `json:"diff_base,omitempty"`
+	worker.StartAccess
 	// WorktreeHandedTo names the worker a restart handed this worker's
 	// worktree and branch to; the worktree is no longer this worker's.
 	WorktreeHandedTo string `json:"worktree_handed_to,omitempty"`
@@ -756,39 +731,10 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		return Receipt{}, err
 	}
 
-	submission := submission{ID: input.SubmissionID, Target: repositoryPath, Role: input.Role, Runtime: input.Runtime, Profile: input.Profile,
-		AskApprovals: input.AskApprovals, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, ReadPaths: input.ReadPaths, GitHubRead: input.GitHubRead,
-		Reviewer: input.Reviewer, NoReview: input.NoReview, NoQuestions: input.NoQuestions, StallAfterSeconds: input.StallAfterSeconds,
-		CheckCommands: input.CheckCommands, EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests,
-		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: input.Kind, RunLabel: input.RunLabel}}
-	// An empty commit option and auto are the same start, so a retry that
-	// only differs there replays instead of being rejected.
-	if submission.Commit == worker.CommitAuto {
-		submission.Commit = ""
-	}
-	submission.Model = input.Model
-	if input.Effort != nil {
-		submission.Effort = *input.Effort
-	}
-
-	// Starts without a profile keep the canonical defaults used in old
-	// receipts. Profile starts replay the original arguments even if the
-	// saved profile has since been edited or removed.
-	var launch WorkerStartPreview
-	if input.Profile == "" {
-		launch, err = s.previewWorkerStart(input.Options(), false)
-		if err != nil {
-			return Receipt{}, err
-		}
-
-		submission.Role = launch.Role
-		submission.Runtime = launch.Runtime
-		if !launch.NoQuestions {
-			submission.NoQuestions = nil
-		}
-		if !launch.SimulatorTests {
-			submission.SimulatorTests = nil
-		}
+	asked := askedStart(input.Options())
+	submission, prepared, err := s.prepareStart(asked, input, repositoryPath)
+	if err != nil {
+		return Receipt{}, err
 	}
 
 	s.mu.Lock()
@@ -798,24 +744,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		return receipt, err
 	}
 
-	if input.Profile != "" {
-		launch, err = s.previewWorkerStart(input.Options(), true)
-	} else {
-		// The refs resolve only now: a retried submission replayed above
-		// without depending on refs that may be gone.
-		if input.Base != "" {
-			err = resolvePreviewBase(&launch, input.Options())
-		}
-		if err == nil && input.DiffBase != "" {
-			err = resolvePreviewDiffBase(&launch, input.Options())
-		}
-		if err == nil {
-			launch.ReadPaths, err = s.resolveReadPaths(input.ReadPaths, input.Repository)
-		}
-		if err == nil {
-			launch.EnvFile, err = s.resolveEnvFile(input.EnvFile)
-		}
-	}
+	launch, err := s.resolveStart(asked, prepared)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -848,31 +777,11 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	}
 
 	run := &workerRun{
-		worker: Worker{
-			ID: "worker_" + rand.Text(), Repository: repository, Role: launch.Role, Profile: launch.Profile,
-			LatestActivity: "Starting " + launch.Runtime.Label(), ModelSettings: launch.ModelSettings, Runtime: launch.Runtime,
-			Status: queued, StartupPending: true,
-			AskApprovals: launch.AskApprovals, NoQuestions: launch.NoQuestions,
-			Commit: launch.Commit, CommitConvention: launch.CommitConvention,
-			WorkerIdentity: WorkerIdentity{Name: workerName(input.Name), Kind: launch.Kind, RunLabel: workerLabel(input.RunLabel)},
-			DiffBase:       launch.DiffBase,
-			ReadPaths:      launch.ReadPaths,
-			GitHubRead:     slices.Clone(launch.GitHubRead),
-			CheckCommands:  slices.Clone(launch.CheckCommands),
-			EnvFile:        launch.EnvFile,
-			AllowLocalhost: slices.Clone(launch.AllowLocalhost),
-			SimulatorTests: launch.SimulatorTests,
-
-			StallAfterSeconds: launch.StallAfterSeconds,
-		},
+		worker:      launch.newWorker("worker_"+rand.Text(), repository, input),
 		wake:        make(chan struct{}, 1),
 		startupDone: make(chan struct{}),
 		base:        launch.base,
 		adopt:       input.adopt,
-	}
-	if input.restartOf != "" {
-		run.worker.Profile = cmp.Or(run.worker.Profile, input.profileName)
-		run.worker.CommitConvention = cmp.Or(run.worker.CommitConvention, input.commitConvention)
 	}
 
 	s.mu.Lock()
@@ -1421,10 +1330,7 @@ func (w Worker) snapshot() Worker {
 	w.RequestIDs = slices.Clone(w.RequestIDs)
 	w.Usage = w.Usage.snapshot()
 	w.DiffBase = w.DiffBase.clone()
-	w.GitHubRead = slices.Clone(w.GitHubRead)
-	w.ReadPaths = slices.Clone(w.ReadPaths)
-	w.CheckCommands = slices.Clone(w.CheckCommands)
-	w.AllowLocalhost = slices.Clone(w.AllowLocalhost)
+	w.StartAccess = w.StartAccess.Clone()
 	w.AccountQuota = w.accountQuotaSnapshot(time.Now())
 	if w.Runtime == RuntimeOpenCode && w.BillingMode == "" {
 		w.BillingMode = worker.BillingUnknown
@@ -1505,55 +1411,24 @@ func (w Worker) failedStartStatus() RequestWorkerStatus {
 		w.Worktree = nil
 	}
 
-	return RequestWorkerStatus{
-		WorkerIdentity:  w.displayIdentity(),
-		Profile:         w.Profile,
-		Role:            w.Role,
-		Runtime:         w.Runtime.orDefault(),
-		AskApprovals:    w.AskApprovals,
-		NoQuestions:     w.NoQuestions,
-		Commit:          w.Commit,
-		ModelSettings:   w.ModelSettings,
-		Worktree:        w.Worktree,
-		WorktreeRemoved: w.WorktreeRemoved,
-	}
+	return w.snapshot().startStatus()
 }
 
 func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) RequestWorkerStatus {
 	s.applyCopilotQuota(worker)
-	status := worker.worker.snapshot()
-
-	return RequestWorkerStatus{
-		WorkerIdentity:  status.WorkerIdentity,
-		Profile:         status.Profile,
-		Role:            status.Role,
-		Runtime:         status.Runtime,
-		AskApprovals:    status.AskApprovals,
-		NoQuestions:     status.NoQuestions,
-		Commit:          status.Commit,
-		Provider:        status.Provider,
-		EffectiveModel:  status.EffectiveModel,
-		BillingMode:     status.BillingMode,
-		AccountQuota:    status.AccountQuota,
-		ModelSettings:   status.ModelSettings,
-		Worktree:        status.Worktree,
-		WorktreeRemoved: status.WorktreeRemoved,
-		DiffBase:        status.DiffBase,
-		ReadPaths:       status.ReadPaths,
-		GitHubRead:      status.GitHubRead,
-		CheckCommands:   status.CheckCommands,
-		EnvFile:         status.EnvFile,
-		AllowLocalhost:  status.AllowLocalhost,
-		SimulatorTests:  status.SimulatorTests,
-		WorkerClosed:    status.Closed,
-		Usage:           status.Usage,
-		CanRetry:        worker.retryable(run.request),
-		ModelSilence:    s.modelSilenceLocked(worker, run),
-		Stalled:         s.stallLocked(worker, run),
-		HeavySlot:       s.heavySlotStatusLocked(worker),
-
-		StallAfterSeconds: status.StallAfterSeconds,
-	}
+	snapshot := worker.worker.snapshot()
+	status := snapshot.startStatus()
+	status.Provider = snapshot.Provider
+	status.EffectiveModel = snapshot.EffectiveModel
+	status.BillingMode = snapshot.BillingMode
+	status.AccountQuota = snapshot.AccountQuota
+	status.WorkerClosed = snapshot.Closed
+	status.Usage = snapshot.Usage
+	status.CanRetry = worker.retryable(run.request)
+	status.ModelSilence = s.modelSilenceLocked(worker, run)
+	status.Stalled = s.stallLocked(worker, run)
+	status.HeavySlot = s.heavySlotStatusLocked(worker)
+	return status
 }
 
 func (s *Service) Wait(ctx context.Context, requestID string) (Request, error) {

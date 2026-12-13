@@ -18,7 +18,7 @@ func (s *Service) SetSignInCheck(check SignInCheck) {
 	s.signInCheck = check
 }
 
-func (s *Service) checkSignedIn(ctx context.Context, launch WorkerStartPreview) error {
+func (s *Service) checkSignedIn(ctx context.Context, launch resolvedStart) error {
 	s.mu.Lock()
 	check := s.signInCheck
 	s.mu.Unlock()

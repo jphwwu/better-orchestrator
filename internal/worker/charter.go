@@ -42,7 +42,7 @@ Finish each reply with a short summary of the changes you made and what remains 
 // test database is reachable: only in the commands Better Orchestrator runs
 // itself. A Codex worker's own commands never reach it.
 func (d Descriptor) databaseRule() string {
-	if d.EnvFile == "" && len(d.LocalhostPorts) == 0 {
+	if d.EnvFile == "" && len(d.AllowLocalhost) == 0 {
 		return ""
 	}
 	if d.Runtime == Codex {

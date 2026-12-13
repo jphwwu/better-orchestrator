@@ -64,7 +64,7 @@ func worktreeGitCall(t *testing.T, session *Session, command string) (string, bo
 }
 
 func TestCodexWorktreeGitToolRefusesCommitsOfAWorkerWithCommitNever(t *testing.T) {
-	session := neverSession(t, worker.Descriptor{Role: worker.Writing, Commit: worker.CommitNever})
+	session := neverSession(t, worker.Descriptor{Role: worker.Writing, StartPolicy: worker.StartPolicy{Commit: worker.CommitNever}})
 
 	for _, command := range []string{
 		"git commit -m change",
@@ -97,7 +97,7 @@ func TestCodexWorktreeGitToolStillCommitsWhenCommitIsAuto(t *testing.T) {
 // commit without a literal git commit. None of these may run outside the
 // sandbox or reach the user: the shared Git directory is writable there.
 func TestCodexEscalationsThatMentionGitAreDeclinedWithoutAskingForAWorkerWithCommitNever(t *testing.T) {
-	session := neverSession(t, worker.Descriptor{Role: worker.Writing, Commit: worker.CommitNever, AskApprovals: true})
+	session := neverSession(t, worker.Descriptor{Role: worker.Writing, StartPolicy: worker.StartPolicy{Commit: worker.CommitNever, AskApprovals: true}})
 	observer := &ApprovalObserver{Writable: true, ApprovalObserver: runtime.ApprovalObserver{
 		Pending: func(string, runtime.Operation, func(runtime.Decision) error) {
 			t.Error("the user was asked about an escalation that mentions git")
@@ -125,8 +125,8 @@ func TestCodexEscalationsThatMentionGitAreDeclinedWithoutAskingForAWorkerWithCom
 // Declining is for git only: other escalations still ask, with commit: never
 // as with commit: auto, and a worker that commits keeps its escalations.
 func TestCodexEscalationsWithoutGitStillAskForAWorkerWithCommitNever(t *testing.T) {
-	never := neverSession(t, worker.Descriptor{Role: worker.Writing, Commit: worker.CommitNever, AskApprovals: true})
-	auto := neverSession(t, worker.Descriptor{Role: worker.Writing, AskApprovals: true})
+	never := neverSession(t, worker.Descriptor{Role: worker.Writing, StartPolicy: worker.StartPolicy{Commit: worker.CommitNever, AskApprovals: true}})
+	auto := neverSession(t, worker.Descriptor{Role: worker.Writing, StartPolicy: worker.StartPolicy{AskApprovals: true}})
 	observer := &ApprovalObserver{Writable: true}
 
 	for _, command := range []string{"curl https://example.com", "/bin/zsh -lc 'npm test'", "xcrun simctl list", "digit install"} {
@@ -144,7 +144,7 @@ func TestCodexEscalationsWithoutGitStillAskForAWorkerWithCommitNever(t *testing.
 // With approvals enabled, an escalated git commit is declined with the
 // refusal instead of asking the user, and nothing runs outside the sandbox.
 func TestCodexEscalatedCommitIsRefusedWithoutAskingForAWorkerWithCommitNever(t *testing.T) {
-	session := neverSession(t, worker.Descriptor{Role: worker.Writing, Commit: worker.CommitNever, AskApprovals: true})
+	session := neverSession(t, worker.Descriptor{Role: worker.Writing, StartPolicy: worker.StartPolicy{Commit: worker.CommitNever, AskApprovals: true}})
 	observer := &ApprovalObserver{Writable: true, ApprovalObserver: runtime.ApprovalObserver{
 		Pending: func(string, runtime.Operation, func(runtime.Decision) error) {
 			t.Error("the user was asked about a refused commit")
@@ -161,7 +161,7 @@ func TestCodexEscalatedCommitIsRefusedWithoutAskingForAWorkerWithCommitNever(t *
 }
 
 func TestCodexDeclinesEscalatedWritesOutsideBrokerPolicy(t *testing.T) {
-	session := neverSession(t, worker.Descriptor{Role: worker.Writing, AskApprovals: true})
+	session := neverSession(t, worker.Descriptor{Role: worker.Writing, StartPolicy: worker.StartPolicy{AskApprovals: true}})
 	session.git.MergeBase = "refs/heads/main"
 	observer := &ApprovalObserver{Writable: true}
 	for _, command := range []string{"git checkout --theirs a.txt", "git push origin HEAD", "git merge other", "git rebase main", "git cherry-pick main", "git -C .. mv a b"} {

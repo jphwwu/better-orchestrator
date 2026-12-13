@@ -166,20 +166,15 @@ type AccessSession interface {
 
 // Descriptor describes the admitted worker a backend opens a session for.
 type Descriptor struct {
-	GitHubRead   []string
-	Runtime      Runtime
-	Role         Role
-	AskApprovals bool
-	NoQuestions  bool
-	// Commit is the writer's commit option: CommitAuto (or empty) or
-	// CommitNever.
-	Commit CommitMode
+	Runtime Runtime
+	Role    Role
+	StartPolicy
+	StartAccess
+	ModelSettings
 	// CommitConvention is the profile's free-text commit message convention,
 	// for a writer that commits.
 	CommitConvention string
 	Repository       string // the source checkout the worker was started from
-	Model            string // requested model: a backend-native name or provider/model
-	Effort           string // requested reasoning effort variant, when the backend offers one
 	MergeBase        string // the only ref or commit this worker may merge
 	BaseCommit       string // the commit a writing worker's checkout was created from
 	Branch           string // the branch the orchestrator created for a writing worker
@@ -197,18 +192,6 @@ type Descriptor struct {
 	// and Claude Code profiles deny reading them (sandbox.SecretStores),
 	// apart from the worker's own checkout and read directories.
 	StateDirectories []string
-
-	// EnvFile is a writer's env file and LocalhostPorts its localhost
-	// ports (sandbox.HostCommand). Only commands the service runs itself
-	// get them: host sandbox runs and the check. The OpenCode and Claude
-	// Code profiles deny reading the env file.
-	EnvFile        string
-	LocalhostPorts []int
-
-	// SimulatorTests is set for a Codex writer started with
-	// --simulator-tests: its thread offers a tool through which the
-	// service runs the repository's listed simulator tests (ADR 0013).
-	SimulatorTests bool
 
 	// RuntimeHome is the directory the service keeps for the worker's
 	// runtime state across its processes, for a runtime that keeps one
@@ -451,6 +434,6 @@ func (r *Registry) Runtimes() []Runtime {
 func (d Descriptor) HostAccess() sandbox.HostAccess {
 	return sandbox.HostAccess{
 		CommonGitDir: d.CommonGitDir, ReadPaths: d.ReadDirectories, StateDirectories: d.StateDirectories,
-		EnvFile: d.EnvFile, LocalhostPorts: d.LocalhostPorts,
+		EnvFile: d.EnvFile, LocalhostPorts: d.AllowLocalhost,
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -111,7 +110,7 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 	}
 	// The same checks a start runs, before the cancel: a refused model or a
 	// runtime that is not signed in leaves the request running.
-	launch, err := s.previewWorkerStart(start.Options(), false)
+	launch, err := s.resolveWorkerStart(askedStart(start.Options()))
 	if err == nil {
 		err = s.checkSignedIn(s.context, launch)
 	}
@@ -208,7 +207,6 @@ func (s *Service) restartStart(input RestartInput, by restarter) (StartInput, er
 	}
 
 	w := run.worker
-	envFile := w.EnvFile
 	task := request.request.Task
 	if rootID := request.request.CorrectionRootID; rootID != "" {
 		if root := s.requests[rootID]; root != nil {
@@ -217,52 +215,17 @@ func (s *Service) restartStart(input RestartInput, by restarter) (StartInput, er
 		}
 	}
 	task += sentNowNotes(request.request, restartedSentNowHeading)
-	start := StartInput{
-		Name: w.Name, Kind: w.Kind, RunLabel: w.RunLabel, Repository: w.Repository, Task: task,
-		Runtime: w.Runtime.orDefault(), Model: w.Model, Role: w.Role, AskApprovals: w.AskApprovals,
-		Commit: w.Commit, ReadPaths: slices.Clone(w.ReadPaths), GitHubRead: slices.Clone(w.GitHubRead), CheckCommands: slices.Clone(w.CheckCommands), Reviewer: request.request.Reviewer,
-		EnvFile: &envFile, AllowLocalhost: slices.Clone(w.AllowLocalhost),
-		NoReview: !request.request.Reviewer.requested(), StallAfterSeconds: w.StallAfterSeconds,
-		WorkerOwner: w.WorkerOwner, restartOf: request.request.RequestID,
-		profileName: w.Profile, commitConvention: w.CommitConvention,
-	}
+	reviewer := request.request.Reviewer
 	if root := s.requests[request.request.CorrectionRootID]; root != nil {
-		start.Reviewer = root.request.Reviewer
-		start.NoReview = !start.Reviewer.requested()
+		reviewer = root.request.Reviewer
 	}
-	if w.NoQuestions {
-		noQuestions := true
-		start.NoQuestions = &noQuestions
+	start, err := w.startSettings().restartInput(input, reviewer)
+	if err != nil {
+		return StartInput{}, err
 	}
-	if w.SimulatorTests {
-		simulatorTests := true
-		start.SimulatorTests = &simulatorTests
-	}
-	if w.Effort != "" {
-		effort := w.Effort
-		start.Effort = &effort
-	}
-	if w.DiffBase != nil && w.DiffBase.Ref != "" {
-		start.DiffBase = w.DiffBase.Ref
-	}
-	if w.Role != writing {
-		start.Commit = ""
-	}
-	if input.Runtime != "" && input.Runtime.orDefault() != start.Runtime {
-		// Another runtime knows other models and efforts.
-		start.Runtime, start.Model, start.Effort = input.Runtime, "", nil
-	}
-	if input.Model != "" {
-		start.Model = input.Model
-	}
-	if input.Effort != nil {
-		effort := *input.Effort
-		start.Effort = &effort
-	}
-	if input.Model == "" && input.Effort == nil && input.Runtime == "" {
-		return StartInput{}, fmt.Errorf("%w: name a model, an effort or a runtime for the new worker", ErrRestartRefused)
-	}
-
+	start.Name, start.Kind, start.RunLabel = w.Name, w.Kind, w.RunLabel
+	start.Repository, start.Task = w.Repository, task
+	start.WorkerOwner, start.restartOf = w.WorkerOwner, request.request.RequestID
 	return start, nil
 }
 

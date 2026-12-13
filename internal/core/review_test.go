@@ -388,7 +388,7 @@ func TestIndependentReviewOptions(t *testing.T) {
 		{writing, ReviewerOptions{Runtime: RuntimeCodex, Effort: "unsupported"}},
 		{writing, ReviewerOptions{Runtime: RuntimeOpenCode, Model: "missing-provider"}},
 	} {
-		if _, err := s.resolveWorkerStart(WorkerStartOptions{Role: tc.role, Reviewer: tc.options}); err == nil {
+		if _, err := s.resolveWorkerStart(askedStart{Role: tc.role, Reviewer: tc.options}); err == nil {
 			t.Errorf("admitted reviewer %+v on %s", tc.options, tc.role)
 		}
 	}

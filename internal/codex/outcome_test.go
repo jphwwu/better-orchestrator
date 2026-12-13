@@ -26,7 +26,7 @@ func finishedItem(t *testing.T, session *Session, raw string) ToolUpdate {
 }
 
 func TestCodexUpdatesTellWhatBecameOfEachCommand(t *testing.T) {
-	session := neverSession(t, worker.Descriptor{Role: worker.Writing, Commit: worker.CommitNever, AskApprovals: true})
+	session := neverSession(t, worker.Descriptor{Role: worker.Writing, StartPolicy: worker.StartPolicy{Commit: worker.CommitNever, AskApprovals: true}})
 
 	ran := finishedItem(t, session, `{"id":"ran","type":"commandExecution","status":"completed","command":"go test","exitCode":0}`)
 	if ran.Status != "completed" || *ran.ExitCode != 0 || ran.Refusal != "" {

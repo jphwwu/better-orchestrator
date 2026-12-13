@@ -114,18 +114,30 @@ func TestStartWithAStallLimitOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
 
 // The list travels on every start, so an older service that does not know
 // the field refuses it; the client says to update the service.
-func TestStartWithGitHubReadOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
-	t.Setenv(autostartEnv, "1")
-	client := clientForDirectory(t.TempDir(), coordinator)
-	client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
-		response := httptest.NewRecorder()
-		writeError(response, http.StatusBadRequest, errorString(`json: unknown field "github_read"`))
-		return response.Result(), nil
-	})
+func TestStartWithReadGrantsOnAnOlderServiceAsksForAnUpdate(t *testing.T) {
+	for _, test := range []struct {
+		key   string
+		input core.StartInput
+	}{
+		{"github_read", core.StartInput{GitHubRead: []string{"acme/app"}}},
+		{"read_paths", core.StartInput{ReadPaths: []string{"/fixture/spec"}}},
+	} {
+		t.Run(test.key, func(t *testing.T) {
+			t.Setenv(autostartEnv, "1")
+			client := clientForDirectory(t.TempDir(), coordinator)
+			client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
+				response := httptest.NewRecorder()
+				writeError(response, http.StatusBadRequest, errorString(`json: unknown field "`+test.key+`"`))
+				return response.Result(), nil
+			})
 
-	_, err := client.Start(t.Context(), core.StartInput{Repository: "/tmp", Task: "x", GitHubRead: []string{"acme/app"}})
-	if err == nil || err.Error() != updateSharedServiceHint {
-		t.Fatalf("start with github_read on an older service = %v", err)
+			input := test.input
+			input.Repository, input.Task = "/tmp", "x"
+			_, err := client.Start(t.Context(), input)
+			if err == nil || err.Error() != updateSharedServiceHint {
+				t.Fatalf("start with %s on an older service = %v", test.key, err)
+			}
+		})
 	}
 }
 

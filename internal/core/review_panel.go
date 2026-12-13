@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 func (s *Service) preparePanelLocked(writer Worker, parent *requestRun, options ReviewerOptions, snapshot *reviewSnapshot) []*workerRun {
@@ -56,7 +57,7 @@ func (s *Service) newReviewWorker(writer Worker, writerRequestID string, options
 			Runtime: options.Runtime, ModelSettings: codex.ModelSettings{Model: options.Model, Effort: options.Effort},
 			WorkerIdentity: WorkerIdentity{Name: workerName(name + writer.DisplayName()), Kind: kind, RunLabel: writer.RunLabel},
 			Role:           readOnly, Status: queued, StartupPending: true, LatestActivity: "Starting independent review",
-			WorkerOwner: writer.WorkerOwner, ReadPaths: slices.Clone(writer.ReadPaths)},
+			WorkerOwner: writer.WorkerOwner, StartAccess: worker.StartAccess{ReadPaths: slices.Clone(writer.ReadPaths)}},
 		wake: make(chan struct{}, 1), startupDone: make(chan struct{}),
 	}
 }
