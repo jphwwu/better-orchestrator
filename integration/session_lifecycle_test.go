@@ -21,6 +21,10 @@ const (
 	disconnectedQuestionTask = "Ask for output format before disconnecting."
 )
 
+// independentReviewTaskPrefix is the fixed opening of the service's
+// independent reviewer prompt (internal/core/review_panel.go).
+const independentReviewTaskPrefix = "Independently review the implementation of the task below."
+
 func TestFollowUpAfterAppServerDisconnect(t *testing.T) {
 	h := newSessionFixture(t)
 	initial := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", disconnectTask, "--submission-id", "disconnect")
@@ -384,6 +388,18 @@ func serveSessionFixture() error {
 			}
 			if err := emit("turn/started", packet{"turn": packet{"id": turnID}}); err != nil {
 				return err
+			}
+
+			if strings.HasPrefix(task, independentReviewTaskPrefix) {
+				// The service's independent reviewer replies with a clean verdict.
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": `{"verdict":"clean"}`}}); err != nil {
+					return err
+				}
+				if err := emit("turn/completed", packet{"turn": packet{"id": turnID, "status": "completed"}}); err != nil {
+					return err
+				}
+				previousTask = task
+				continue
 			}
 
 			switch task {

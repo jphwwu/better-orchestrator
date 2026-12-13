@@ -52,12 +52,20 @@ func (s *Service) preparePanelLocked(writer Worker, parent *requestRun, options 
 
 func (s *Service) newReviewWorker(writer Worker, writerRequestID string, options ReviewerSpec, kind, name string) *workerRun {
 	id := "worker_" + rand.Text()
+	access := worker.StartAccess{ReadPaths: slices.Clone(writer.ReadPaths)}
+	// A Codex reviewer or verifier inherits the writer's MCP server
+	// selection, an empty one included; a writer without a selection leaves
+	// it to the Codex configuration, and another runtime keeps its own. The
+	// clone keeps the writer's slice to itself.
+	if options.Runtime == RuntimeCodex {
+		access.MCPServers = slices.Clone(writer.MCPServers)
+	}
 	return &workerRun{
 		worker: Worker{ID: id, Repository: s.reviewDirectory(id), ReviewOf: writerRequestID,
 			Runtime: options.Runtime, ModelSettings: codex.ModelSettings{Model: options.Model, Effort: options.Effort},
 			WorkerIdentity: WorkerIdentity{Name: workerName(name + writer.DisplayName()), Kind: kind, RunLabel: writer.RunLabel},
 			Role:           readOnly, Status: queued, StartupPending: true, LatestActivity: "Starting independent review",
-			WorkerOwner: writer.WorkerOwner, StartAccess: worker.StartAccess{ReadPaths: slices.Clone(writer.ReadPaths)}},
+			WorkerOwner: writer.WorkerOwner, StartAccess: access},
 		wake: make(chan struct{}, 1), startupDone: make(chan struct{}),
 	}
 }
