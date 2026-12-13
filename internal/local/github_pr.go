@@ -2,7 +2,6 @@ package local
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -21,9 +20,7 @@ func registerGitHubPR(mux *http.ServeMux, service *core.Service, actor role) {
 	if actor == coordinator {
 		mux.HandleFunc("POST /workers/{id}/github-feedback", func(w http.ResponseWriter, r *http.Request) {
 			var input core.GitHubFeedbackInput
-			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&input); err != nil {
+			if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 				writeError(w, http.StatusBadRequest, err)
 				return
 			}

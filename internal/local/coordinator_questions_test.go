@@ -22,7 +22,7 @@ func TestCoordinatorQuestionAgainstOldServiceGivesUpdateHint(t *testing.T) {
 	err := client.AnswerCoordinatorQuestion(t.Context(), core.AnswerQuestionInput{
 		RequestID: "request", QuestionID: "question", Answers: worker.QuestionAnswers{"db": {"pg"}},
 	})
-	if err == nil || !strings.Contains(err.Error(), "the shared service runs an older build; update it") {
+	if err == nil || !strings.Contains(err.Error(), "the shared service runs an older build; update the service: better-orchestrator update") {
 		t.Fatalf("old service error = %v", err)
 	}
 }
@@ -43,7 +43,7 @@ func TestNoQuestionsAgainstOldServiceGivesUpdateHint(t *testing.T) {
 	_, saveErr := client.SaveWorkerProfile(t.Context(), core.WorkerProfileInput{Name: "unattended", NoQuestions: &enabled})
 	_, listErr := client.ListWorkerProfiles(t.Context())
 	for _, err := range []error{startErr, previewErr, saveErr, listErr} {
-		if err == nil || !strings.Contains(err.Error(), "the shared service runs an older build; update it") {
+		if err == nil || !strings.Contains(err.Error(), "the shared service runs an older build; update the service: better-orchestrator update") {
 			t.Fatalf("old service error = %v", err)
 		}
 	}

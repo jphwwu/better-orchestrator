@@ -58,8 +58,7 @@ func registerAttention(mux *http.ServeMux, service *core.Service, actor role) {
 		}
 
 		var answers worker.QuestionAnswers
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-		if err := decoder.Decode(&answers); err != nil {
+		if _, err := decodeRequestBody(w, r, &answers, false); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -243,9 +242,7 @@ func (c *Client) WatchAttention(ctx context.Context, options core.AttentionWatch
 
 func answerCoordinatorQuestion(w http.ResponseWriter, r *http.Request, service *core.Service) {
 	var input core.AnswerQuestionInput
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
+	if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -263,10 +260,7 @@ func answerCoordinatorQuestion(w http.ResponseWriter, r *http.Request, service *
 	}
 }
 
-const (
-	oldQuestionAnswerError  = "only the TUI can answer worker questions"
-	updateSharedServiceHint = "the shared service runs an older build; update it"
-)
+const oldQuestionAnswerError = "only the TUI can answer worker questions"
 
 func (c *Client) AnswerCoordinatorQuestion(ctx context.Context, input core.AnswerQuestionInput) error {
 	body, err := json.Marshal(input)
@@ -283,7 +277,7 @@ func (c *Client) AnswerCoordinatorQuestion(ctx context.Context, input core.Answe
 
 	_, err = call[struct{}](ctx, c, http.MethodPost, "/questions/"+url.PathEscape(id)+"/answer", bytes.NewReader(body))
 	if err != nil && err.Error() == oldQuestionAnswerError {
-		return errors.New(updateSharedServiceHint)
+		return errOlderService
 	}
 	return err
 }

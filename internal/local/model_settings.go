@@ -52,9 +52,7 @@ func registerModelSettings(mux *http.ServeMux, service *core.Service, actor role
 		}
 
 		var input codex.ModelSettings
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&input); err != nil {
+		if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}

@@ -2,7 +2,6 @@ package local
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -14,9 +13,7 @@ func registerWorktreeChanges(mux *http.ServeMux, service *core.Service, actor ro
 	if actor == coordinator {
 		mux.HandleFunc("POST /requests/review", func(w http.ResponseWriter, r *http.Request) {
 			var input core.ReviewRequestInput
-			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&input); err != nil {
+			if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 				writeError(w, http.StatusBadRequest, err)
 				return
 			}
