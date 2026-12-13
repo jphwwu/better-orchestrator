@@ -60,7 +60,7 @@ func TestWritingProfileDeniesTheEnvFile(t *testing.T) {
 	}
 	descriptor := worker.Descriptor{
 		Role: worker.Writing, Repository: t.TempDir(), CommonGitDir: t.TempDir(), ReadDirectories: []string{fixture.Snapshot},
-		StateDirectories: []string{fixture.State}, EnvFile: envFile,
+		StateDirectories: []string{fixture.State}, StartAccess: worker.StartAccess{EnvFile: envFile},
 	}
 	profile, err := writingSandbox(fixture.Own, directory, config, projects, descriptor)
 	if err != nil {

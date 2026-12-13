@@ -558,9 +558,6 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 	return result, nil
 }
 
-// newerFields are request fields an older shared service refuses as unknown.
-var newerFields = []string{"no_questions", "stall_after_seconds", "check_commands", "delivery", "env_file", "allow_localhost", "simulator_tests", "github_read"}
-
 // newerValueRefusals are the refusals of an older service that knows a field
 // but not a value this build sends: a service with delivery interrupt but
 // without now.
@@ -569,8 +566,9 @@ var newerValueRefusals = []string{`unknown delivery "now"`}
 // newerFieldRefused reports a refusal of a field or value this build knows
 // and an older service does not.
 func newerFieldRefused(message string) bool {
-	for _, field := range newerFields {
-		if strings.Contains(message, `json: unknown field "`+field+`"`) {
+	for _, refusal := range strings.Split(message, `json: unknown field "`)[1:] {
+		field, _, found := strings.Cut(refusal, `"`)
+		if found && (field == "delivery" || core.StartOptionNeedsServiceUpdate(field)) {
 			return true
 		}
 	}

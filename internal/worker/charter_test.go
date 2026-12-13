@@ -34,11 +34,11 @@ func TestWritingWorkerCharterIdentifiesItsCheckoutAndPreservesBranchRules(t *tes
 // check runs the database tests; the other runtimes learn where it is
 // reachable. A writer without one hears nothing about it.
 func TestWritingCharterSaysWhereTheTestDatabaseIsReachable(t *testing.T) {
-	codex := Descriptor{Runtime: Codex, Role: Writing, EnvFile: "/work/db.env", LocalhostPorts: []int{5432}}.Charter("/worktree")
+	codex := Descriptor{Runtime: Codex, Role: Writing, StartAccess: StartAccess{EnvFile: "/work/db.env", AllowLocalhost: []int{5432}}}.Charter("/worktree")
 	if !strings.Contains(codex, "your own commands have no database") || !strings.Contains(codex, "check runs after your reply") {
 		t.Errorf("Codex charter:\n%s", codex)
 	}
-	claude := Descriptor{Runtime: ClaudeCode, Role: Writing, LocalhostPorts: []int{5432}}.Charter("/worktree")
+	claude := Descriptor{Runtime: ClaudeCode, Role: Writing, StartAccess: StartAccess{AllowLocalhost: []int{5432}}}.Charter("/worktree")
 	if !strings.Contains(claude, "host sandbox, and its check after your reply") || !strings.Contains(claude, "runtime's own sandbox after an approval gets neither") {
 		t.Errorf("Claude Code charter:\n%s", claude)
 	}
@@ -50,9 +50,9 @@ func TestWritingCharterSaysWhereTheTestDatabaseIsReachable(t *testing.T) {
 func TestWorkerCharterExplainsWhatToReportWhenApprovalsAreDisabled(t *testing.T) {
 	const instruction = "report the blocked step in your reply"
 	for _, worker := range []Descriptor{
-		{Role: ReadOnly, AskApprovals: true},
+		{Role: ReadOnly, StartPolicy: StartPolicy{AskApprovals: true}},
 		{Role: Writing},
-		{Role: Writing, AskApprovals: true},
+		{Role: Writing, StartPolicy: StartPolicy{AskApprovals: true}},
 	} {
 		want := worker.Role == ReadOnly || !worker.AskApprovals
 		if charter := worker.Charter("/worktree"); strings.Contains(charter, instruction) != want {
@@ -75,12 +75,12 @@ func TestWritingCharterSaysWhoCommits(t *testing.T) {
 		}
 	}
 
-	explicit := Descriptor{Role: Writing, Repository: "/source", Branch: "better-orchestrator/worker_abc", Commit: CommitAuto}.Charter("/worktree")
+	explicit := Descriptor{Role: Writing, Repository: "/source", Branch: "better-orchestrator/worker_abc", StartPolicy: StartPolicy{Commit: CommitAuto}}.Charter("/worktree")
 	if explicit != auto {
 		t.Errorf("an explicit commit: auto changes the charter:\n%s", explicit)
 	}
 
-	never := Descriptor{Role: Writing, Repository: "/source", Branch: "better-orchestrator/worker_abc", Commit: CommitNever}.Charter("/worktree")
+	never := Descriptor{Role: Writing, Repository: "/source", Branch: "better-orchestrator/worker_abc", StartPolicy: StartPolicy{Commit: CommitNever}}.Charter("/worktree")
 	for _, want := range []string{
 		"Do not commit",
 		"commit: never",
@@ -110,7 +110,7 @@ func TestCommitConventionReachesOnlyAWorkerThatCommits(t *testing.T) {
 		commit CommitMode
 		want   bool
 	}{{"", true}, {CommitAuto, true}, {CommitNever, false}} {
-		charter := Descriptor{Role: Writing, Branch: "b", Commit: test.commit, CommitConvention: convention}.Charter("/worktree")
+		charter := Descriptor{Role: Writing, Branch: "b", StartPolicy: StartPolicy{Commit: test.commit}, CommitConvention: convention}.Charter("/worktree")
 		if got := strings.Contains(charter, convention); got != test.want {
 			t.Errorf("commit %q: charter contains the convention = %t, want %t:\n%s", test.commit, got, test.want, charter)
 		}
@@ -141,7 +141,7 @@ func TestWritingCharterAllowsDissolvingTheServicesWIPCommitOnly(t *testing.T) {
 		}
 	}
 
-	never := Descriptor{Role: Writing, Repository: "/source", Branch: "better-orchestrator/worker_abc", Commit: CommitNever}.Charter("/worktree")
+	never := Descriptor{Role: Writing, Repository: "/source", Branch: "better-orchestrator/worker_abc", StartPolicy: StartPolicy{Commit: CommitNever}}.Charter("/worktree")
 	if strings.Contains(never, "reset --soft") {
 		t.Errorf("charter for commit: never offers a reset:\n%s", never)
 	}

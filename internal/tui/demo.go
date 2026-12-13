@@ -112,7 +112,8 @@ func newDemoModel(ctx context.Context) model {
 func demoApprovalTab(now time.Time) sessionTab {
 	writer := core.Worker{
 		ID: "worker_demo_ci", WorkerIdentity: core.WorkerIdentity{Name: "Release check"},
-		Runtime: core.RuntimeCodex, Repository: "~/src/acme-ci", Role: "writing", Status: "awaiting approval", AskApprovals: true,
+		Runtime: core.RuntimeCodex, Repository: "~/src/acme-ci", Role: "writing", Status: "awaiting approval",
+		StartPolicy:     worker.StartPolicy{AskApprovals: true},
 		LatestRequestID: "request_demo_ci", RequestIDs: []string{"request_demo_ci"},
 	}
 

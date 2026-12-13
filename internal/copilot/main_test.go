@@ -50,7 +50,7 @@ func newFixture(t *testing.T, scenario ...string) *fixture {
 
 func (f *fixture) descriptor(model string) worker.Descriptor {
 	return worker.Descriptor{
-		Runtime: "copilot", Role: worker.ReadOnly, Repository: f.checkout, Model: model, RuntimeHome: f.home,
+		Runtime: "copilot", Role: worker.ReadOnly, Repository: f.checkout, ModelSettings: worker.ModelSettings{Model: model}, RuntimeHome: f.home,
 	}
 }
 

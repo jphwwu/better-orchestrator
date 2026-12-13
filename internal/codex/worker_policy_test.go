@@ -77,7 +77,7 @@ func TestCodexWorkerChecksEffectiveApprovalPolicy(t *testing.T) {
 		{name: "server overrides the default", role: worker.Writing, wirePolicy: "never on-request"},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
-			session, err := openPolicyFixture(t, worker.Descriptor{Role: sample.role, AskApprovals: sample.optIn}, sample.wirePolicy)
+			session, err := openPolicyFixture(t, worker.Descriptor{Role: sample.role, StartPolicy: worker.StartPolicy{AskApprovals: sample.optIn}}, sample.wirePolicy)
 			if session != nil {
 				defer session.Close()
 			}

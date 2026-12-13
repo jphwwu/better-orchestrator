@@ -451,7 +451,7 @@ func TestOpeningAWorkerDropsAReadPathThatNoLongerResolvesToItself(t *testing.T) 
 	spec := filepath.Join(home, "projects", "spec")
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 
-	if got := service.readDirectories(Worker{ReadPaths: []string{spec}}); !slices.Equal(got, []string{spec}) {
+	if got := service.readDirectories(Worker{StartAccess: worker.StartAccess{ReadPaths: []string{spec}}}); !slices.Equal(got, []string{spec}) {
 		t.Fatalf("read directories = %q, want %q", got, spec)
 	}
 
@@ -463,7 +463,7 @@ func TestOpeningAWorkerDropsAReadPathThatNoLongerResolvesToItself(t *testing.T) 
 	if err := os.Symlink(filepath.Join(home, ".ssh"), spec); err != nil {
 		t.Fatal(err)
 	}
-	snapshot := Worker{ReadPaths: []string{spec}, DiffBase: &DiffBase{Snapshot: "/state/.review-worker_1"}}
+	snapshot := Worker{StartAccess: worker.StartAccess{ReadPaths: []string{spec}}, DiffBase: &DiffBase{Snapshot: "/state/.review-worker_1"}}
 	if got := service.readDirectories(snapshot); !slices.Equal(got, []string{"/state/.review-worker_1"}) {
 		t.Fatalf("read directories = %q, want only the diff snapshot", got)
 	}

@@ -108,38 +108,6 @@ func (s *Service) profileModelSettingsApply(profile WorkerProfile, worker Worker
 	return profile.Runtime.orDefault() == runtime && s.runtimeModelChange(runtime).InSession
 }
 
-func (s *Service) ignoredFollowUpFields(profile WorkerProfile, worker Worker) []string {
-	var ignored []string
-	if profile.Runtime != "" && profile.Runtime != worker.Runtime.orDefault() {
-		ignored = append(ignored, "runtime")
-	}
-	if profile.Role != "" && profile.Role != worker.Role {
-		ignored = append(ignored, "role")
-	}
-	if profile.Kind != "" && profile.Kind != worker.Kind {
-		ignored = append(ignored, "kind")
-	}
-	if profile.NoQuestions && !worker.NoQuestions {
-		ignored = append(ignored, "no_questions")
-	}
-	if len(profile.GitHubRead) > 0 && !slices.Equal(profile.GitHubRead, worker.GitHubRead) {
-		ignored = append(ignored, "github_read")
-	}
-	if profile.SimulatorTests && !worker.SimulatorTests {
-		ignored = append(ignored, "simulator_tests")
-	}
-	if !s.profileModelSettingsApply(profile, worker) {
-		if profile.Model != "" {
-			ignored = append(ignored, "model")
-		}
-		if profile.Effort != "" {
-			ignored = append(ignored, "effort")
-		}
-	}
-
-	return ignored
-}
-
 // SetWorkerProfilesDirectory selects the user state root before the service
 // accepts requests. All sessions under that root share these defaults.
 func (s *Service) SetWorkerProfilesDirectory(dir string) {
@@ -427,7 +395,7 @@ func (s *Service) validateWorkerProfile(profile WorkerProfile) error {
 		}
 	}
 
-	options := WorkerStartOptions{Runtime: profile.Runtime, Role: profile.Role, Model: profile.Model, GitHubRead: profile.GitHubRead}
+	options := askedStart{Runtime: profile.Runtime, Role: profile.Role, Model: profile.Model, GitHubRead: profile.GitHubRead}
 	if profile.Effort != "" {
 		options.Effort = &profile.Effort
 	}

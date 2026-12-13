@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"time"
@@ -109,40 +108,9 @@ func (s *Service) replayLocked(input submission, task string, sender Sender) (Re
 	return receipt, true, nil
 }
 
-// Match the submitted path first so a retry works even after the checkout moves.
-func (original submission) matches(input submission) bool {
-	original.ResolvedReviewer = nil
-	if reflect.DeepEqual(original, input) {
-		return true
-	}
-	if !filepath.IsAbs(original.Target) || !filepath.IsAbs(input.Target) {
-		return false
-	}
-
-	target := input.Target
-	input.Target = original.Target
-	if !reflect.DeepEqual(original, input) {
-		return false
-	}
-
-	resolved, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		return false
-	}
-	if resolved == original.Target {
-		return true
-	}
-
-	previous, err := filepath.EvalSymlinks(original.Target)
-	return err == nil && resolved == previous
-}
-
 func (s *Service) newRequest(worker Worker, task string, sender Sender, submission submission, reviewer ReviewerOptions) *requestRun {
 	reviewer = reviewer.snapshot()
-	receipt := Receipt{WorkerID: worker.ID, RequestID: "request_" + rand.Text(), Runtime: worker.Runtime.orDefault()}
-	if receipt.Runtime == RuntimeCodex {
-		receipt.Model = worker.Model
-	}
+	receipt := worker.startSettings().receipt(worker.ID, "request_"+rand.Text())
 	var cancelContext context.Context
 	var cancel context.CancelFunc
 	if worker.ReviewOf != "" {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"slices"
 	"strings"
 	"time"
 
@@ -84,21 +83,8 @@ func (s *Service) workerDescriptor(w Worker) worker.Descriptor {
 }
 
 func (s *Service) describeWorker(w Worker, readDirectories []string) worker.Descriptor {
-	descriptor := worker.Descriptor{
-		Runtime:      worker.Runtime(w.Runtime.orDefault()),
-		Role:         worker.Role(w.Role),
-		AskApprovals: w.AskApprovals,
-		NoQuestions:  w.NoQuestions,
-		GitHubRead:   slices.Clone(w.GitHubRead),
-		Repository:   w.Repository,
-		Model:        w.ModelSettings.Model,
-		Effort:       w.ModelSettings.Effort,
-	}
-	if w.Role == writing {
-		descriptor.Commit, descriptor.CommitConvention = w.Commit, w.CommitConvention
-		descriptor.EnvFile, descriptor.LocalhostPorts = w.EnvFile, slices.Clone(w.AllowLocalhost)
-		descriptor.SimulatorTests = w.SimulatorTests
-	}
+	descriptor := w.startSettings().descriptor()
+	descriptor.Repository = w.Repository
 	if w.Worktree != nil {
 		descriptor.BaseCommit = w.Worktree.BaseCommit
 		if !w.Worktree.Restored {

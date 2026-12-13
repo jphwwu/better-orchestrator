@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
@@ -61,9 +62,6 @@ type WorkerStartPreview struct {
 	CommitConvention string `json:"commit_convention,omitempty"`
 	BaseRef          string `json:"base_ref,omitempty"`
 	BaseCommit       string `json:"base_commit,omitempty"`
-	// base is what the worktree records: the full ref the base names, or no
-	// ref when it names a bare commit.
-	base worktreeBase
 	// DiffBase shows the commits a read-only worker's diff snapshot compares.
 	DiffBase   *DiffBase `json:"diff_base,omitempty"`
 	GitHubRead []string  `json:"github_read,omitempty"`
@@ -123,66 +121,109 @@ func (s *Service) reviewerModelChecksAtStart(options ReviewerOptions) []Reviewer
 	return checks
 }
 
-func (input StartInput) Options() WorkerStartOptions {
-	return WorkerStartOptions{
-		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
-		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
-		ReadPaths: input.ReadPaths, GitHubRead: input.GitHubRead, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
-		EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests,
+// askedStart preserves the caller's presence information through profile
+// merge and replay. Preview and start have distinct wire descriptions.
+type askedStart WorkerStartOptions
+
+// startSettings are the resolved options that live on a worker. The request
+// owns its review, and a writer's Worktree records its actual base.
+type startSettings struct {
+	Profile          string
+	Runtime          Runtime
+	Role             string
+	Kind             string
+	CommitConvention string
+	worker.StartPolicy
+	worker.StartAccess
+	worker.ModelSettings
+	DiffBase          *DiffBase
+	StallAfterSeconds *int
+}
+
+type resolvedStart struct {
+	startSettings
+	base                worktreeBase
+	baseRef             string
+	Reviewer            ReviewerOptions
+	ModelCheck          string
+	ReviewerModelChecks []ReviewerModelCheck
+}
+
+// prepareStart forms the legacy replay key. A profiled retry must compare
+// before looking up a profile that might have been edited or removed.
+func (s *Service) prepareStart(asked askedStart, input StartInput, target string) (submission, *resolvedStart, error) {
+	key := asked.submission(input, target)
+	if asked.Profile != "" {
+		return key, nil, nil
 	}
+
+	launch, err := s.resolveWorkerStart(asked)
+	if err != nil {
+		return submission{}, nil, err
+	}
+	key.Role, key.Runtime = launch.Role, launch.Runtime
+	if !launch.NoQuestions {
+		key.NoQuestions = nil
+	}
+	if !launch.SimulatorTests {
+		key.SimulatorTests = nil
+	}
+	return key, &launch, nil
 }
 
 // PreviewWorkerStart resolves the start settings and reports what a start
 // would refuse, including a runtime that is not signed in.
 func (s *Service) PreviewWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) {
-	preview, err := s.previewWorkerStart(options, true)
+	launch, err := s.resolveStart(askedStart(options), nil)
 	if err != nil {
-		return preview, err
+		return launch.preview(), err
 	}
-	if err := s.checkSignedIn(s.context, preview); err != nil {
+	if err := s.checkSignedIn(s.context, launch); err != nil {
 		return WorkerStartPreview{}, err
 	}
-	if err := s.resolveLaunchModels(s.context, &preview); err != nil {
+	if err := s.resolveLaunchModels(s.context, &launch); err != nil {
 		return WorkerStartPreview{}, err
 	}
-
-	return preview, nil
+	return launch.preview(), nil
 }
 
-// previewWorkerStart resolves the start settings. resolveBase false skips the
-// Git lookup of the base and diff_base refs, so Start can replay a retried submission before
-// it depends on a ref that may be gone.
-func (s *Service) previewWorkerStart(options WorkerStartOptions, resolveBase bool) (WorkerStartPreview, error) {
+// resolveStart is shared by preview and admission after a replay miss. An
+// unprofiled admission already validated its options when it formed the key.
+func (s *Service) resolveStart(options askedStart, prepared *resolvedStart) (resolvedStart, error) {
 	if options.Profile != "" {
 		profile, err := s.WorkerProfile(options.Profile)
 		if err != nil {
-			return WorkerStartPreview{}, err
+			return resolvedStart{}, err
 		}
-
 		options = options.withProfile(profile)
 	}
 
-	preview, err := s.resolveWorkerStart(options)
-	if err == nil && resolveBase && options.Base != "" {
-		err = resolvePreviewBase(&preview, options)
+	var launch resolvedStart
+	var err error
+	if prepared == nil {
+		launch, err = s.resolveWorkerStart(options)
+	} else {
+		launch = *prepared
 	}
-	if err == nil && resolveBase && options.DiffBase != "" {
-		err = resolvePreviewDiffBase(&preview, options)
+	if err == nil && options.Base != "" {
+		err = resolveStartBase(&launch, options)
 	}
-	if err == nil && resolveBase {
-		preview.ReadPaths, err = s.resolveReadPaths(options.ReadPaths, options.Repository)
+	if err == nil && options.DiffBase != "" {
+		err = resolveStartDiffBase(&launch, options)
 	}
-	if err == nil && resolveBase {
-		preview.EnvFile, err = s.resolveEnvFile(options.EnvFile)
+	if err == nil {
+		launch.ReadPaths, err = s.resolveReadPaths(options.ReadPaths, options.Repository)
+	}
+	if err == nil {
+		launch.EnvFile, err = s.resolveEnvFile(options.EnvFile)
 	}
 	if err != nil && options.Profile != "" {
-		return WorkerStartPreview{}, fmt.Errorf("start with worker profile %q: %w; adjust the start options or edit the profile", options.Profile, err)
+		return resolvedStart{}, fmt.Errorf("start with worker profile %q: %w; adjust the start options or edit the profile", options.Profile, err)
 	}
-
-	return preview, err
+	return launch, err
 }
 
-func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStartOptions {
+func (options askedStart) withProfile(profile WorkerProfile) askedStart {
 	if options.Runtime == "" {
 		options.Runtime = profile.Runtime
 	}
@@ -239,7 +280,7 @@ func (options WorkerStartOptions) withProfile(profile WorkerProfile) WorkerStart
 	return options
 }
 
-func resolvePreviewBase(preview *WorkerStartPreview, options WorkerStartOptions) error {
+func resolveStartBase(launch *resolvedStart, options askedStart) error {
 	if strings.TrimSpace(options.Repository) == "" {
 		return errors.New("repository is required to resolve base")
 	}
@@ -252,14 +293,32 @@ func resolvePreviewBase(preview *WorkerStartPreview, options WorkerStartOptions)
 	if err != nil {
 		return err
 	}
-	preview.BaseRef, preview.BaseCommit, preview.base = options.Base, base.Commit, base
+	launch.baseRef, launch.base = options.Base, base
 
 	return nil
 }
 
-func (s *Service) resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) {
+func resolveStartDiffBase(launch *resolvedStart, options askedStart) error {
+	if strings.TrimSpace(options.Repository) == "" {
+		return errors.New("repository is required to resolve diff_base")
+	}
+	repository, err := filepath.Abs(options.Repository)
+	if err != nil {
+		return err
+	}
+
+	diff, err := resolveDiffBase(context.Background(), repository, options.DiffBase)
+	if err != nil {
+		return err
+	}
+	launch.DiffBase = diff
+
+	return nil
+}
+
+func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) {
 	if options.NoReview && (options.Reviewer.requested() || options.Reviewer.VerifyFindings != nil) {
-		return WorkerStartPreview{}, errNoReviewWithReviewer
+		return resolvedStart{}, errNoReviewWithReviewer
 	}
 
 	role := options.Role
@@ -267,7 +326,7 @@ func (s *Service) resolveWorkerStart(options WorkerStartOptions) (WorkerStartPre
 		role = readOnly
 	}
 	if role != readOnly && role != writing {
-		return WorkerStartPreview{}, fmt.Errorf("unsupported worker role %q: use read-only or writing", role)
+		return resolvedStart{}, fmt.Errorf("unsupported worker role %q: use read-only or writing", role)
 	}
 	runtime := options.Runtime.orDefault()
 	var restrictions worker.StartRestrictions
@@ -276,35 +335,35 @@ func (s *Service) resolveWorkerStart(options WorkerStartOptions) (WorkerStartPre
 	}
 	if restrictions.Role != nil {
 		if _, err := s.backendFor(runtime); err != nil {
-			return WorkerStartPreview{}, err
+			return resolvedStart{}, err
 		}
-		return WorkerStartPreview{}, restrictions.Role
+		return resolvedStart{}, restrictions.Role
 	}
 	if options.Base != "" && role != writing {
-		return WorkerStartPreview{}, errors.New("base applies only to writing workers; a read-only worker reviews a change with diff_base")
+		return resolvedStart{}, errors.New("base applies only to writing workers; a read-only worker reviews a change with diff_base")
 	}
 	if options.DiffBase != "" && role != readOnly {
-		return WorkerStartPreview{}, errors.New("diff_base applies only to read-only workers; base chooses where a writing worker's worktree starts")
+		return resolvedStart{}, errors.New("diff_base applies only to read-only workers; base chooses where a writing worker's worktree starts")
 	}
 	if err := validateCommit(options.Commit); err != nil {
-		return WorkerStartPreview{}, err
+		return resolvedStart{}, err
 	}
 	if options.Commit != "" && role != writing {
-		return WorkerStartPreview{}, errors.New("commit applies only to writing workers; a read-only worker never commits")
+		return resolvedStart{}, errors.New("commit applies only to writing workers; a read-only worker never commits")
 	}
 	if err := s.validateReviewers(options.Reviewer, role); err != nil {
-		return WorkerStartPreview{}, err
+		return resolvedStart{}, err
 	}
 	checks, err := normalizeCheckCommands(options.CheckCommands)
 	if err != nil {
-		return WorkerStartPreview{}, err
+		return resolvedStart{}, err
 	}
 	if len(checks) > 0 && role != writing {
-		return WorkerStartPreview{}, errors.New("check applies only to writing workers; a read-only worker never runs a check")
+		return resolvedStart{}, errors.New("check applies only to writing workers; a read-only worker never runs a check")
 	}
 	ports, err := normalizeLocalhostPorts(options.AllowLocalhost)
 	if err != nil {
-		return WorkerStartPreview{}, err
+		return resolvedStart{}, err
 	}
 	envFile := ""
 	if options.EnvFile != nil {
@@ -312,52 +371,55 @@ func (s *Service) resolveWorkerStart(options WorkerStartOptions) (WorkerStartPre
 	}
 	simulatorTests := options.SimulatorTests != nil && *options.SimulatorTests
 	if err := s.checkWriterOnlyOptions(role == writing, options.Runtime, envFile, ports, simulatorTests); err != nil {
-		return WorkerStartPreview{}, err
+		return resolvedStart{}, err
 	}
 	if options.StallAfterSeconds != nil {
 		if err := ValidateStallSeconds(*options.StallAfterSeconds); err != nil {
-			return WorkerStartPreview{}, err
+			return resolvedStart{}, err
 		}
 	}
 
 	if err := githubread.Validate(options.GitHubRead); err != nil {
-		return WorkerStartPreview{}, err
+		return resolvedStart{}, err
 	}
 	if len(options.GitHubRead) > 0 && restrictions.GitHubRead != nil {
-		return WorkerStartPreview{}, restrictions.GitHubRead
+		return resolvedStart{}, restrictions.GitHubRead
 	}
 	settings, err := s.startModelSettings(runtime, options.Model, options.Effort)
 	if err != nil {
-		return WorkerStartPreview{}, err
+		return resolvedStart{}, err
 	}
 
-	preview := WorkerStartPreview{
-		Reviewer: options.Reviewer, Profile: options.Profile, Runtime: runtime, Role: role, Kind: workerLabel(options.Kind), ModelSettings: settings,
-		AskApprovals: role == writing && options.AskApprovals,
-		NoQuestions:  options.NoQuestions != nil && *options.NoQuestions,
-
-		StallAfterSeconds: options.StallAfterSeconds,
-		CheckCommands:     checks,
-		GitHubRead:        options.GitHubRead,
-		AllowLocalhost:    ports,
-		SimulatorTests:    options.SimulatorTests != nil && *options.SimulatorTests,
+	launch := resolvedStart{
+		Reviewer: options.Reviewer,
+		startSettings: startSettings{
+			Profile: options.Profile, Runtime: runtime, Role: role, Kind: workerLabel(options.Kind), ModelSettings: settings,
+			StartPolicy: worker.StartPolicy{
+				AskApprovals: role == writing && options.AskApprovals,
+				NoQuestions:  options.NoQuestions != nil && *options.NoQuestions,
+			},
+			StartAccess: worker.StartAccess{
+				CheckCommands: checks, GitHubRead: options.GitHubRead, AllowLocalhost: ports, SimulatorTests: simulatorTests,
+			},
+			StallAfterSeconds: options.StallAfterSeconds,
+		},
 	}
 	if role == writing {
-		preview.Commit = options.Commit
-		if preview.Commit == "" {
-			preview.Commit = worker.CommitAuto
+		launch.Commit = options.Commit
+		if launch.Commit == "" {
+			launch.Commit = worker.CommitAuto
 		}
-		if preview.Commit == worker.CommitAuto {
-			preview.CommitConvention = options.commitConvention
+		if launch.Commit == worker.CommitAuto {
+			launch.CommitConvention = options.commitConvention
 		}
 	}
 	if s.needsReviewerModelLookup(ReviewerSpec{Runtime: runtime, Model: settings.Model, Effort: settings.Effort}) {
-		preview.ModelCheck = ModelCheckAtStart
+		launch.ModelCheck = ModelCheckAtStart
 	}
 	if options.Reviewer.requested() {
-		preview.ReviewerModelChecks = s.reviewerModelChecksAtStart(options.Reviewer)
+		launch.ReviewerModelChecks = s.reviewerModelChecksAtStart(options.Reviewer)
 	}
-	return preview, nil
+	return launch, nil
 }
 
 // validateCommit accepts the values of the commit option; empty means auto.
@@ -384,4 +446,32 @@ func (s *Service) startModelSettings(runtime Runtime, model string, effort *stri
 		settings.Effort = *effort
 	}
 	return settings, nil
+}
+
+// Match the submitted path first so a retry works even after the checkout moves.
+func (original submission) matches(input submission) bool {
+	original.ResolvedReviewer = nil
+	if reflect.DeepEqual(original, input) {
+		return true
+	}
+	if !filepath.IsAbs(original.Target) || !filepath.IsAbs(input.Target) {
+		return false
+	}
+
+	target := input.Target
+	input.Target = original.Target
+	if !reflect.DeepEqual(original, input) {
+		return false
+	}
+
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return false
+	}
+	if resolved == original.Target {
+		return true
+	}
+
+	previous, err := filepath.EvalSymlinks(original.Target)
+	return err == nil && resolved == previous
 }

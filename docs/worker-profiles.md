@@ -27,6 +27,10 @@ Use `profile edit` to change the supplied fields. Pass an empty value such as `-
 
 A start applies its profile's review to the first request. Use `submit --worker WORKER_ID --task TEXT --profile NAME` to apply the profile to one follow-up. A Codex profile also supplies model and effort defaults to a Codex worker, which explicit options override; a profile for another runtime never sets a Codex worker's model. The worker keeps its runtime, role, and kind. The receipt lists mismatches and model settings skipped by other runtimes in `ignored_profile_fields`.
 
+The comparison covers configured runtime, role, kind, no_questions, github_read, simulator_tests, read_paths, check_commands, env_file, and allow_localhost. It uses recorded values. Check commands are trimmed and duplicate ports are ignored. Path spelling is compared without checking the filesystem, so another spelling of the same path can be reported. The comparison skips commit, commit_convention, and stall_after_seconds. The worker keeps its commit settings and continues to use its recorded stall override or the service limit.
+
+After an accepted start fails, its request status shows the same recorded start settings as a running request. Inherited read paths of an independent reviewer are shown after the reviewer starts successfully.
+
 Use `review REQUEST_ID --profile NAME` to apply the profile's review to an idle writer's finished request. To enable corrections this way, the caller must own the open writer and target its latest request, which must be outside an existing correction loop.
 
 ## Commit settings

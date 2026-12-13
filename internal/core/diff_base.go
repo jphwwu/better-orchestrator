@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -59,24 +58,6 @@ func resolveDiffBase(ctx context.Context, repository, ref string) (*DiffBase, er
 	}
 
 	return &DiffBase{Ref: ref, BaseCommit: commit, MergeBase: mergeBase, HeadCommit: head}, nil
-}
-
-func resolvePreviewDiffBase(preview *WorkerStartPreview, options WorkerStartOptions) error {
-	if strings.TrimSpace(options.Repository) == "" {
-		return errors.New("repository is required to resolve diff_base")
-	}
-	repository, err := filepath.Abs(options.Repository)
-	if err != nil {
-		return err
-	}
-
-	diff, err := resolveDiffBase(context.Background(), repository, options.DiffBase)
-	if err != nil {
-		return err
-	}
-	preview.DiffBase = diff
-
-	return nil
 }
 
 // diffCaptureStepLimit bounds each step of a diff capture, so a slow step on a

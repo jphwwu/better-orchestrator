@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 func TestWaitAnyStatusIncludesStoredWorkerSettingsAfterStartupFailure(t *testing.T) {
@@ -12,10 +13,11 @@ func TestWaitAnyStatusIncludesStoredWorkerSettingsAfterStartupFailure(t *testing
 	state := t.TempDir()
 	worker := Worker{
 		ID: "worker_failed", WorkerIdentity: WorkerIdentity{Name: "Writer"}, Profile: "writer",
-		Role: writing, Runtime: RuntimeOpenCode, AskApprovals: true, StartupFailed: true,
+		Role: writing, Runtime: RuntimeOpenCode, StartPolicy: worker.StartPolicy{AskApprovals: true}, StartupFailed: true,
 		WorktreeRemoved: true,
 		ModelSettings:   codex.ModelSettings{Model: "provider/model", Effort: "high"},
 		WorkerOwner:     WorkerOwner{OwnerID: owner},
+		StartAccess:     worker.StartAccess{ReadPaths: []string{"/fixture/spec"}},
 	}
 	request := Request{
 		Receipt: Receipt{WorkerID: worker.ID, RequestID: "request_failed", Runtime: worker.Runtime},
@@ -34,8 +36,8 @@ func TestWaitAnyStatusIncludesStoredWorkerSettingsAfterStartupFailure(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status.Role != writing || !status.AskApprovals {
-		t.Fatalf("status lost the stored role or approval setting: %+v", status.RequestWorkerStatus)
+	if status.Role != writing || !status.AskApprovals || !reflect.DeepEqual(status.ReadPaths, worker.ReadPaths) {
+		t.Fatalf("status lost stored start settings: %+v", status.RequestWorkerStatus)
 	}
 
 	results, err := service.WaitAnyStatus(t.Context(), owner)
@@ -47,5 +49,26 @@ func TestWaitAnyStatusIncludesStoredWorkerSettingsAfterStartupFailure(t *testing
 	}
 	if got := results[0].CoordinatorResult(false).RequestWorkerStatus; !reflect.DeepEqual(got, status.RequestWorkerStatus) {
 		t.Fatalf("delivery worker settings = %+v, status settings = %+v", got, status.RequestWorkerStatus)
+	}
+}
+
+func TestFailedReviewerStatusOmitsInheritedReadPaths(t *testing.T) {
+	dir := t.TempDir()
+	reviewer := Worker{
+		ID: "worker_reviewer", Runtime: RuntimeCodex, Role: readOnly, ReviewOf: "request_writer",
+		StartupFailed: true, StartAccess: worker.StartAccess{ReadPaths: []string{"/fixture/spec"}},
+	}
+	request := Request{
+		Receipt: Receipt{WorkerID: reviewer.ID, RequestID: "request_reviewer", Runtime: reviewer.Runtime},
+		Status:  failed, Error: "Runtime failed to start.",
+	}
+	persistence := Service{stateDir: dir}
+	if err := persistence.persist(reviewer, request); err != nil {
+		t.Fatal(err)
+	}
+	service := newProfileTestService(t, t.Context(), dir)
+	status, err := service.Status(request.RequestID)
+	if err != nil || len(status.ReadPaths) != 0 {
+		t.Fatalf("failed reviewer exposed inherited paths: %+v, %v", status, err)
 	}
 }

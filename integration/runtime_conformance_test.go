@@ -178,7 +178,7 @@ func newConformanceWorker(t *testing.T, fixture runtimeConformance, executable s
 	service, stop := context.WithTimeout(t.Context(), 15*time.Second)
 	f := &conformanceWorker{
 		runtimeConformance: fixture, t: t, backend: fixture.backend(t, executable), service: service, stop: stop,
-		descriptor: worker.Descriptor{Runtime: fixture.runtime, Role: worker.ReadOnly, Repository: checkout, Model: fixture.model, RuntimeHome: t.TempDir()},
+		descriptor: worker.Descriptor{Runtime: fixture.runtime, Role: worker.ReadOnly, Repository: checkout, ModelSettings: worker.ModelSettings{Model: fixture.model}, RuntimeHome: t.TempDir()},
 	}
 	t.Cleanup(func() {
 		stop()

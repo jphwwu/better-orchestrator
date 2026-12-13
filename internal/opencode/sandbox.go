@@ -379,8 +379,9 @@ func applyWorkerConfig(policy WorkerPolicy, config map[string]json.RawMessage) m
 	if policy.writing() {
 		agent = writingAgent
 		descriptor = worker.Descriptor{
-			Role: worker.Writing, Repository: policy.SourceCheckout, Branch: policy.Branch, AskApprovals: policy.AskApprovals,
-			MergeBase: policy.Git.MergeBase, Commit: policy.Commit, CommitConvention: policy.CommitConvention,
+			Role: worker.Writing, Repository: policy.SourceCheckout, Branch: policy.Branch,
+			MergeBase: policy.Git.MergeBase, CommitConvention: policy.CommitConvention,
+			StartPolicy: worker.StartPolicy{AskApprovals: policy.AskApprovals, Commit: policy.Commit},
 		}
 		permissions = append(permissions, restriction{"edit", "*", "allow"}, restriction{"shell", "*", "ask"}, restriction{"webfetch", "*", "ask"})
 		// OpenCode applies the last matching rule, so these denials win over

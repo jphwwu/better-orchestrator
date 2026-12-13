@@ -113,7 +113,7 @@ func TestGitHubReadCodexProtocol(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := codex.Open(t.Context(), t.Context(), binary, worker.Descriptor{Role: worker.ReadOnly, GitHubRead: repos}, checkout, sandbox.GitMetadata{}, codex.ModelSettings{}, codex.ModelSettings{}, "", nil)
+		s, err := codex.Open(t.Context(), t.Context(), binary, worker.Descriptor{Role: worker.ReadOnly, StartAccess: worker.StartAccess{GitHubRead: repos}}, checkout, sandbox.GitMetadata{}, codex.ModelSettings{}, codex.ModelSettings{}, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

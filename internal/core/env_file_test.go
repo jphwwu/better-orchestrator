@@ -71,7 +71,7 @@ func TestCheckRunsWithTheEnvFileAndPortsBeforeTheReview(t *testing.T) {
 		!strings.Contains(review.Task, "you have no database access") {
 		t.Fatalf("review task does not name the passed check:\n%s", review.Task)
 	}
-	if review.Descriptor.EnvFile != "" || len(review.Descriptor.LocalhostPorts) != 0 {
+	if review.Descriptor.EnvFile != "" || len(review.Descriptor.AllowLocalhost) != 0 {
 		t.Fatalf("the reviewer got the database: %+v", review.Descriptor)
 	}
 }
@@ -84,8 +84,8 @@ func TestWriterDescriptorCarriesTheEnvFileAndPorts(t *testing.T) {
 	f.wait(f.receipt.RequestID)
 
 	descriptor := f.workerDescriptor(f.Snapshot().Workers[0])
-	if descriptor.EnvFile != envFile || !slices.Equal(descriptor.LocalhostPorts, []int{5432}) {
-		t.Fatalf("descriptor = env file %q, ports %v", descriptor.EnvFile, descriptor.LocalhostPorts)
+	if descriptor.EnvFile != envFile || !slices.Equal(descriptor.AllowLocalhost, []int{5432}) {
+		t.Fatalf("descriptor = env file %q, ports %v", descriptor.EnvFile, descriptor.AllowLocalhost)
 	}
 }
 
