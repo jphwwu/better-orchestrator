@@ -13,8 +13,8 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-// WorkerStartOptions are the inputs a launch preview can resolve without a
-// checkout, a task or an open runtime.
+// WorkerStartOptions are the inputs a launch preview can resolve before
+// creating a worker.
 type WorkerStartOptions struct {
 	Profile      string            `json:"profile,omitempty" jsonschema:"User-local worker profile name"`
 	Runtime      Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode or claude-code"`
@@ -31,7 +31,7 @@ type WorkerStartOptions struct {
 	GitHubRead   []string          `json:"github_read,omitzero" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write; overrides a profile's read paths, an empty list starts without them. External links must resolve outside home or into another named read path and pass the location rules. The preview shows the resolved paths, or names the path and the rule that refuses it. Codex workers gain nothing: their sandbox already reads every file"`
 
-	MCPServers []string `json:"mcp_servers,omitzero" jsonschema:"Codex only: names of MCP servers to select. Replaces a profile's selection; an empty list disables all configured MCP servers. The names are checked against the effective Codex configuration when the worker opens its thread."`
+	MCPServers []string `json:"mcp_servers,omitzero" jsonschema:"Codex only: names of MCP servers to select. Replaces a profile's selection; an empty list disables all configured MCP servers. The names are checked against the effective Codex configuration at start and again when the thread opens."`
 
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
 
@@ -181,7 +181,7 @@ func (s *Service) PreviewWorkerStart(options WorkerStartOptions) (WorkerStartPre
 	if err != nil {
 		return launch.preview(), err
 	}
-	if err := s.checkSignedIn(s.context, launch); err != nil {
+	if err := s.checkStartRuntime(s.context, launch, options.Repository); err != nil {
 		return WorkerStartPreview{}, err
 	}
 	if err := s.resolveLaunchModels(s.context, &launch); err != nil {

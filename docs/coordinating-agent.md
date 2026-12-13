@@ -319,9 +319,13 @@ The worker can list linked Projects (v2) and their issues and pull requests belo
 
 Start a Codex worker with `--mcp-server NAME` and repeat the flag to select more servers. MCP `start_worker` and `preview_worker_start` accept mcp_servers, an array of names. An explicit selection replaces the profile's selection. `--mcp-server ""` or `mcp_servers: []` disables all configured servers. When neither the start nor the profile selects servers, the worker uses the Codex defaults.
 
-The preview shows the selected names. When opening a thread, the worker reads the effective Codex configuration and applies the selection to that thread. An unknown name fails the initial request and lists the available names. An unreadable configuration or a name that cannot be addressed as a dotted key also fails the request. The worker uses the existing Codex home. Better Orchestrator records only the selected names and writes no Codex configuration files.
+The selected names are checked against the effective Codex configuration at start, in previews, before canceling a request for restart, and again when the thread opens. An unknown name is refused with the available names. An unreadable configuration is refused with the failing call and its JSON-RPC code when present, plus the category for known configuration errors. To preview a selection against a repository's configuration, pass `--repo` or the MCP field `repository`.
 
-`status`, MCP `request_status` and the TUI worker details show the selection. The worker keeps it for follow-ups, reopened sessions and restarted requests, including across service restarts. On each new thread the worker checks the selection against the configuration at that time. Independent reviewers and verifiers use their runtime defaults for MCP servers.
+The thread opens only if Codex confirms that every unselected server is disabled, including plugin servers. The worker uses the existing Codex home. Better Orchestrator records only the selected names and writes no Codex configuration files. To keep configuration details out of `service.log`, the service discards App Server stderr for workers with a selection. Run `codex` in the repository to see its diagnostics.
+
+`status`, MCP `request_status` and the TUI worker details show the selection. The worker keeps it for follow-ups, reopened sessions and restarted requests, including across service restarts. A worker with a selection can restart only on Codex. Start a new worker to use another runtime. Independent reviewers and verifiers use their runtime defaults for MCP servers.
+
+Close workers with a recorded selection before downgrading the service. Service builds that predate selection support ignore the recorded selection and open those workers with every server.
 
 ## Let a worker read outside its repository
 

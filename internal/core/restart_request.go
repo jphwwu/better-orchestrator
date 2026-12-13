@@ -108,11 +108,10 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 	if err != nil {
 		return RestartResult{}, err
 	}
-	// The same checks a start runs, before the cancel: a refused model or a
-	// runtime that is not signed in leaves the request running.
+	// Check the runtime settings before canceling the running request.
 	launch, err := s.resolveWorkerStart(askedStart(start.Options()))
 	if err == nil {
-		err = s.checkSignedIn(s.context, launch)
+		err = s.checkStartRuntime(s.context, launch, start.Repository)
 	}
 	if err == nil {
 		err = s.resolveLaunchModels(s.context, &launch)

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"strconv"
@@ -163,6 +162,9 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 	session.host = simulatorHostAccess(descriptor)
 	session.environment, session.processes = environment, processes
 	err = session.initialize(startup)
+	if err != nil && descriptor.MCPServers != nil {
+		err = privateRPCError("initialize", err)
+	}
 	if err == nil && replacement.Model != "" {
 		settings, err = session.resolveModelChange(startup, settings, replacement)
 	}
@@ -179,6 +181,9 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 	if err == nil && history != "" {
 		item := map[string]any{"type": "message", "role": "user", "content": []map[string]string{{"type": "input_text", "text": history}}}
 		err = session.call(startup, "thread/inject_items", map[string]any{"threadId": session.thread, "items": []any{item}}, nil, nil)
+		if err != nil && descriptor.MCPServers != nil {
+			err = privateRPCError("thread/inject_items", err)
+		}
 	}
 
 	if err != nil {
@@ -309,7 +314,7 @@ func (s *Session) startThread(ctx context.Context, charter string, policy Worker
 	}
 	approvalPolicy := policy.approvalPolicy(s.askApprovals)
 	var project string
-	var mcpConfig map[string]any
+	var mcpConfig map[string]bool
 	var err error
 	if mcpServers == nil {
 		project, err = s.projectToTrust(ctx)
@@ -320,7 +325,9 @@ func (s *Session) startThread(ctx context.Context, charter string, policy Worker
 		return err
 	}
 	options := policy.threadOptions(s.checkout, charter, s.private, s.environmentPath(), approvalPolicy, settings, project, s.offersSimulatorTests)
-	maps.Copy(options["config"].(map[string]any), mcpConfig)
+	if mcpConfig != nil {
+		applyMCPServerOverrides(options["config"].(map[string]any), mcpConfig)
+	}
 	if err := s.configureGitHubRead(options, policy); err != nil {
 		return err
 	}
@@ -342,6 +349,11 @@ func (s *Session) startThread(ctx context.Context, charter string, policy Worker
 
 	if err := verifySettings(settings, ModelSettings{Model: started.Model, Effort: started.Effort}); err != nil {
 		return fmt.Errorf("%w: %v", ErrModelChangeRejected, err)
+	}
+	if mcpServers != nil {
+		if err := s.verifyMCPServerSelection(ctx, started.Thread.ID, mcpServers); err != nil {
+			return err
+		}
 	}
 
 	s.thread = started.Thread.ID

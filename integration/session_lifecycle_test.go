@@ -101,6 +101,12 @@ func serveSessionFixture() error {
 	var githubTool bool
 	var totalUsage int64
 	mcpFixture := os.Getenv("BETTER_ORCHESTRATOR_TEST_MCP_FIXTURE")
+	if mcpFixture != "" {
+		path := filepath.Join(mcpFixture, fmt.Sprintf("process.%d", os.Getpid()))
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			return err
+		}
+	}
 
 	for {
 		var request struct {
@@ -112,6 +118,11 @@ func serveSessionFixture() error {
 				Model          string
 				Effort         string
 				IncludeHidden  bool
+				IncludeLayers  bool
+				CWD            string
+				ThreadID       string
+				Detail         string
+				Cursor         string
 				Sandbox        string
 				Permissions    string
 				DynamicTools   []struct{ Name string }
@@ -154,15 +165,15 @@ func serveSessionFixture() error {
 		respond := func(result packet) error {
 			return enc.Encode(packet{"id": request.ID, "result": result})
 		}
-		switch request.Method {
-		case "initialize":
-			if err := respond(packet{}); err != nil {
-				return err
+		respondMCP := func(fallback packet, names ...string) error {
+			if mcpFixture == "" {
+				return respond(fallback)
 			}
-		case "initialized":
-		case "config/read":
-			if mcpFixture != "" {
-				data, err := os.ReadFile(filepath.Join(mcpFixture, "config.json"))
+			for _, name := range names {
+				data, err := os.ReadFile(filepath.Join(mcpFixture, name+".json"))
+				if os.IsNotExist(err) {
+					continue
+				}
 				if err != nil {
 					return err
 				}
@@ -174,12 +185,28 @@ func serveSessionFixture() error {
 					fmt.Fprintln(os.Stderr, problem)
 				}
 				response["id"] = request.ID
-				if err := enc.Encode(response); err != nil {
-					return err
-				}
-				continue
+				return enc.Encode(response)
 			}
-			if err := respond(packet{"config": packet{}}); err != nil {
+			return respond(fallback)
+		}
+		switch request.Method {
+		case "initialize":
+			if err := respondMCP(packet{}, "initialize"); err != nil {
+				return err
+			}
+		case "initialized":
+		case "config/read":
+			names := []string{"config"}
+			if mcpFixture != "" && request.Params.CWD != "" {
+				cwd, err := os.Getwd()
+				if err != nil || request.Params.CWD != cwd {
+					return fmt.Errorf("config/read cwd = %q, want %q (%v)", request.Params.CWD, cwd, err)
+				}
+			}
+			if request.Params.IncludeLayers {
+				names = []string{"thread-config", "config"}
+			}
+			if err := respondMCP(packet{"config": packet{}}, names...); err != nil {
 				return err
 			}
 		case "model/list":
@@ -281,9 +308,28 @@ func serveSessionFixture() error {
 			if err := respondToPlanLimitRead(enc, request.ID); err != nil {
 				return err
 			}
+		case "mcpServerStatus/list":
+			if mcpFixture == "" || request.Params.ThreadID != "thread" || request.Params.Detail != "toolsAndAuthOnly" {
+				return fmt.Errorf("unexpected MCP status request: %+v", request.Params)
+			}
+			name := "status"
+			switch request.Params.Cursor {
+			case "":
+				path := filepath.Join(mcpFixture, fmt.Sprintf("status-read.%d", os.Getpid()))
+				if err := os.WriteFile(path, nil, 0600); err != nil {
+					return err
+				}
+			case "next":
+				name = "status-next"
+			default:
+				return fmt.Errorf("unexpected MCP status cursor %q", request.Params.Cursor)
+			}
+			if err := respondMCP(packet{"data": []packet{}}, name); err != nil {
+				return err
+			}
 		case "thread/inject_items":
 			history = request.Params.Items[0].Content[0].Text
-			if err := respond(packet{}); err != nil {
+			if err := respondMCP(packet{}, "inject"); err != nil {
 				return err
 			}
 		case "turn/steer":
