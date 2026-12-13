@@ -39,7 +39,7 @@ func firstCodexTurn(t *testing.T, input StartInput) worker.Request {
 	}
 	t.Cleanup(func() { stop(); s.WaitForShutdown() })
 	writer := reviewRuntime()
-	s.backends.Register(worker.Codex, writer)
+	s.backends.Register(worker.Codex, writer.withCodexDescription())
 	input.Role, input.Task = writing, "Run the simulator tests"
 	if _, err := s.Start(input); err != nil {
 		t.Fatal(err)

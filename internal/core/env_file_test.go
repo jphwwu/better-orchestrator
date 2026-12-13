@@ -116,8 +116,10 @@ func TestStartRefusesEnvFileAndPortsForReadOnlyWorkersAndBadPorts(t *testing.T) 
 	repository := initStartupTestRepository(t)
 
 	for name, input := range map[string]StartInput{
-		"read-only env file": {Repository: repository, Task: "Read", EnvFile: &envFile},
-		"read-only port":     {Repository: repository, Task: "Read", AllowLocalhost: []int{5432}},
+		"read-only env file":          {Repository: repository, Task: "Read", EnvFile: &envFile},
+		"read-only port":              {Repository: repository, Task: "Read", AllowLocalhost: []int{5432}},
+		"read-only OpenCode env file": {Repository: repository, Task: "Read", Runtime: RuntimeOpenCode, EnvFile: &envFile},
+		"read-only OpenCode port":     {Repository: repository, Task: "Read", Runtime: RuntimeOpenCode, AllowLocalhost: []int{5432}},
 	} {
 		if _, err := s.Start(input); err == nil || !strings.Contains(err.Error(), "apply only to writing workers") {
 			t.Errorf("%s: err = %v", name, err)

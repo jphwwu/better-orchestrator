@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -20,6 +21,15 @@ type scriptedReviewRuntime struct {
 	started chan worker.Request
 	reply   chan string
 	failure chan error
+}
+
+type describedReviewFixture struct {
+	scriptedReviewRuntime
+	worker.Describer
+}
+
+func (r scriptedReviewRuntime) withCodexDescription() describedReviewFixture {
+	return describedReviewFixture{r, &codex.Backend{}}
 }
 
 type openCodeReviewFixture struct {

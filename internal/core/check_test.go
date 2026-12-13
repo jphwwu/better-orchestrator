@@ -119,7 +119,7 @@ func startCheckFixture(t *testing.T, stateDir string, input StartInput, script *
 		prepare(s)
 	}
 	f := &checkFixture{T: t, Service: s, writer: reviewRuntime(), reviewer: reviewRuntime(), script: script, stop: stop, stateDir: stateDir}
-	s.backends.Register(worker.Codex, f.writer)
+	s.backends.Register(worker.Codex, f.writer.withCodexDescription())
 	s.backends.Register(worker.OpenCode, f.reviewer.withOpenCodeModelChecks())
 	input.Role, input.Task = writing, "Implement the answer"
 	input.WorkerOwner = WorkerOwner{OwnerID: "owner", OwnerLabel: "Check project"}
