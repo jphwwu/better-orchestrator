@@ -130,10 +130,6 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 			return Receipt{}, err
 		}
 	}
-	access := workerCaller{ownerID: input.WorkerOwner.OwnerID, allWorkers: sender != Coordinator}
-	if reason := access.refusal(run.worker.OwnerID, sendNowWorkerAction); reason != "" {
-		return Receipt{}, refuseSendNow(reason)
-	}
 	if runTarget != nil {
 		if err := runTarget.checkLocked(run.worker); err != nil {
 			return Receipt{}, err
@@ -141,6 +137,10 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 		if runTarget.closed {
 			return Receipt{}, errWorkerClosed
 		}
+	}
+	access := workerCaller{ownerID: input.WorkerOwner.OwnerID, allWorkers: sender != Coordinator}
+	if reason := access.refusal(run.worker.OwnerID, sendNowWorkerAction); reason != "" {
+		return Receipt{}, refuseSendNow(reason)
 	}
 	if run.active != target || target.isCanceled() {
 		return Receipt{}, refuseSendNow("the running request ended or is being stopped; send the message with the default delivery (queue)")

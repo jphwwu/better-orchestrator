@@ -151,6 +151,8 @@ Use `--task-file PATH` on `start` or `submit` to read a task from a local file. 
 
 `submit --run LABEL` sends the follow-up to the open workers of your conversation with that run label. MCP uses run_label on `submit_request`. Give either the run label or a worker ID. The shared service needs a recognized conversation and checks that you still own each worker when sending. Reviewers and verifiers are excluded. The response lists each open worker's ID and receipt or refusal reason. The closed_workers count excludes reviewers and verifiers. Closed workers with an earlier receipt, or with a message sent now whose outcome is unknown, appear in entries when that submission is retried. The closed count in `ps --run` and the workers in `list --closed` include reviewers and verifiers. The CLI prints the JSON and exits with status 1 if an open worker refused, while the other submissions go through. A run with zero open workers and no such entry is refused with the closed count, including zero for an unknown label.
 
+If a Send now to a run waits behind another message, the service checks whether the worker still belongs to the run and whether it closed before applying the Send now ownership check.
+
 Pass `--submission-id ID` (MCP submission_id) before sending to a run you may need to retry. Repeat the command with the same label, task, options and ID. Run labels are cleaned the same way on start, submit, wait and the closed worker list. Each worker has its own submission ID, so a retry returns earlier receipts for workers still in the run and submits the task to workers that have yet to accept it.
 
 ## Supervise and inspect
