@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -26,6 +28,11 @@ type restartBackend struct {
 	hold chan struct{}
 	// usage, when set, reports a turn's usage as soon as the turn starts.
 	usage func(worker.Request)
+}
+
+type describedRestartBackend struct {
+	restartBackend
+	worker.Describer
 }
 
 func (restartBackend) PreparesAtStart() bool { return false }
@@ -82,8 +89,8 @@ func startRestartFixtureWith(t *testing.T, role string, backend restartBackend, 
 		cancel()
 		t.Fatal(err)
 	}
-	service.backends.Register(worker.Runtime(RuntimeOpenCode), backend)
-	service.backends.Register(worker.Runtime(RuntimeCodex), backend)
+	service.backends.Register(worker.OpenCode, describedRestartBackend{backend, opencode.Backend{}})
+	service.backends.Register(worker.Codex, describedRestartBackend{backend, &codex.Backend{}})
 	t.Cleanup(func() {
 		cancel()
 		service.WaitForShutdown()

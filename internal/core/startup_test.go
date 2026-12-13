@@ -37,6 +37,8 @@ func (startupTestBackend) Run(worker.Session, worker.Request) (worker.Session, s
 
 type openCodeStartupFixture struct {
 	startupTestBackend
+	worker.Describer
+	worker.StartModelValidator
 	worker.ProviderSignIn
 	worker.ModelCheckSupport
 }
@@ -49,7 +51,14 @@ func newStartupTestService(t *testing.T, stateDir string, backend startupTestBac
 		cancel()
 		t.Fatal(err)
 	}
-	service.backends.Register(worker.OpenCode, openCodeStartupFixture{backend, opencode.Backend{}, opencode.Backend{}})
+	policy := opencode.Backend{}
+	service.backends.Register(worker.OpenCode, openCodeStartupFixture{
+		startupTestBackend:  backend,
+		Describer:           policy,
+		StartModelValidator: policy,
+		ProviderSignIn:      policy,
+		ModelCheckSupport:   policy,
+	})
 	t.Cleanup(func() {
 		cancel()
 		service.WaitForShutdown()
