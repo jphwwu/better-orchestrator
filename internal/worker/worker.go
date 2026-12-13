@@ -117,7 +117,9 @@ func ForeignSessionError(runtime string) error {
 	return fmt.Errorf("the %s backend received a foreign session", runtime)
 }
 
-// Session is a live backend conversation. Backend.Run executes requests on it.
+// Session represents a backend conversation. Backend.Run executes requests on
+// it. A SpentSessionRetainer can still describe a conversation after its
+// process ends.
 type Session interface {
 	Close()
 	Reusable() bool
@@ -351,10 +353,12 @@ type Backend interface {
 	// Open starts a new session for the described worker at checkout.
 	Open(ctx, startup context.Context, d Descriptor, checkout, history string) (Session, OpenInfo, error)
 	// Run executes one request. A nil session makes the backend open one for
-	// this request. It returns the session to keep for later requests, or nil
-	// when the session is spent. An error wrapping ErrInterrupted reports that
-	// a service shutdown cut the request short; a nil error means the turn
-	// completed.
+	// this request. A session that opts into SpentSessionRetainer can arrive
+	// spent or already closed. Run closes that handle and reports the
+	// replacement. Run returns the session for turn cleanup and possible
+	// reuse, or nil if no handle remains. An error wrapping ErrInterrupted
+	// reports that a service shutdown cut the request short. A nil error
+	// means the turn ended without a runtime failure.
 	Run(session Session, req Request) (Session, string, error)
 }
 

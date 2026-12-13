@@ -107,12 +107,19 @@ case "$1" in
     for argument; do previous="$flag"; flag="$argument"; done
     session_id="$flag"
     own=30
-    grep -q 'again' && own=25
+    task=$(cat)
+    case "$task" in *again*) own=25 ;; esac
     before=$(cat "$TMPDIR/total-$session_id" 2>/dev/null || { [ "$previous" = --resume ] && echo 30; } || echo 0)
     total=$((before + own))
     echo "$total" > "$TMPDIR/total-$session_id"
     printf '{"type":"system","subtype":"init","session_id":"%s","permissionMode":"plan","tools":["Glob","Grep","Read"],"mcp_servers":[],"model":"claude-fixture","apiKeySource":"none"}\n' "$session_id"
     printf '{"type":"assistant","session_id":"%s","message":{"id":"msg_%s","content":[{"type":"text","text":"Reviewed."}],"usage":{"input_tokens":1,"output_tokens":1}}}\n' "$session_id" "$own"
+    case "$task" in
+        *'Hold the conformance turn.'*)
+            printf '{"type":"stream_event","session_id":"%s","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Conformance partial."}}}\n' "$session_id"
+            exec /bin/sleep 60
+            ;;
+    esac
     printf '{"type":"result","subtype":"success","session_id":"%s","is_error":false,"result":"Reviewed with %s.","total_cost_usd":0.%02d,"usage":{"input_tokens":4,"output_tokens":4}}\n' "$session_id" "$previous" "$total"
     ;;
 esac
