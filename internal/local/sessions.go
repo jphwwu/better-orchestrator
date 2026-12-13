@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
+	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
@@ -383,6 +384,46 @@ func (c *Client) ensureSharedService(ctx context.Context, stderr io.Writer, star
 	return c.startSharedService(ctx, dir, executable, stderr, start)
 }
 
+// servicePathVariables and serviceProgramVariables can hold paths relative to
+// the directory of the command that starts the service. A program can also be a
+// bare name, which PATH resolves.
+var (
+	servicePathVariables = []string{
+		stateDirectoryEnv, "CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GH_CONFIG_DIR",
+		"XDG_CONFIG_HOME", "XDG_DATA_HOME", "SSL_CERT_FILE",
+	}
+	serviceProgramVariables = []string{
+		"BETTER_ORCHESTRATOR_CODEX", "BETTER_ORCHESTRATOR_CLAUDE", "BETTER_ORCHESTRATOR_OPENCODE",
+		"BETTER_ORCHESTRATOR_GH", copilotquota.BinaryEnv,
+	}
+)
+
+// serviceEnvironment returns the caller's environment for a service that runs
+// in dir. Relative paths keep the meaning they have in the caller's directory.
+func serviceEnvironment(dir string) []string {
+	variables := slices.Clone(servicePathVariables)
+	for _, name := range serviceProgramVariables {
+		if strings.Contains(os.Getenv(name), "/") {
+			variables = append(variables, name)
+		}
+	}
+
+	environment := os.Environ()
+	for _, name := range variables {
+		value := os.Getenv(name)
+		if value == "" || filepath.IsAbs(value) {
+			continue
+		}
+		// This fails when the caller's directory is gone. The relative path
+		// leads nowhere then, whatever directory the service runs in.
+		if absolute, err := filepath.Abs(value); err == nil {
+			environment = append(environment, name+"="+absolute)
+		}
+	}
+
+	return append(environment, "PWD="+dir)
+}
+
 func (c *Client) startSharedService(ctx context.Context, dir, executable string, stderr io.Writer, start func(*exec.Cmd) error) error {
 	logPath := filepath.Join(dir, "service.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
@@ -392,8 +433,12 @@ func (c *Client) startSharedService(ctx context.Context, dir, executable string,
 		defer logFile.Close()
 	}
 
+	environment := serviceEnvironment(dir)
 	launch := func() (<-chan error, error) {
 		command := exec.Command(executable, "serve")
+		// The service outlives its caller. In the caller's directory it would
+		// keep a finished worktree in use and block its removal.
+		command.Dir, command.Env = dir, environment
 		if logFile != nil {
 			command.Stdout, command.Stderr = logFile, logFile
 		}

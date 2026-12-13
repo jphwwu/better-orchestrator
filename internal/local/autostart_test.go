@@ -138,6 +138,54 @@ func TestSharedServiceLaunchesWhenCoordinatorSocketIsMissing(t *testing.T) {
 	}
 }
 
+// A service outlives the command that starts it, so it must not keep that
+// command's directory, such as a temporary worktree, in use.
+func TestSharedServiceLaunchesInTheStateDirectory(t *testing.T) {
+	client, dir := autostartClient(t)
+	caller := t.TempDir()
+	t.Chdir(caller)
+	caller, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", "codex-home")
+	t.Setenv("GH_CONFIG_DIR", "/absolute/gh")
+	t.Setenv("BETTER_ORCHESTRATOR_CODEX", "./bin/codex")
+	t.Setenv("BETTER_ORCHESTRATOR_CLAUDE", "claude")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	launch := errors.New("reached service launch")
+	var launched *exec.Cmd
+	start := func(command *exec.Cmd) error {
+		launched = command
+		return launch
+	}
+
+	if err := client.ensureSharedService(t.Context(), &strings.Builder{}, start); !errors.Is(err, launch) {
+		t.Fatalf("startup error = %v, want the launch result", err)
+	}
+
+	if launched.Dir != dir {
+		t.Errorf("service directory = %q, want the state directory %q", launched.Dir, dir)
+	}
+	environment := map[string]string{}
+	for _, entry := range launched.Environ() {
+		name, value, _ := strings.Cut(entry, "=")
+		environment[name] = value
+	}
+	for name, want := range map[string]string{
+		"PWD":                        dir,
+		"CODEX_HOME":                 filepath.Join(caller, "codex-home"),
+		"GH_CONFIG_DIR":              "/absolute/gh",
+		"BETTER_ORCHESTRATOR_CODEX":  filepath.Join(caller, "bin", "codex"),
+		"BETTER_ORCHESTRATOR_CLAUDE": "claude",
+		"XDG_CONFIG_HOME":            "",
+	} {
+		if environment[name] != want {
+			t.Errorf("%s = %q, want %q", name, environment[name], want)
+		}
+	}
+}
+
 func TestSharedServiceLaunchesWithoutLoggingWhenServiceLogCannotBeOpened(t *testing.T) {
 	client, dir := autostartClient(t)
 	logPath := filepath.Join(dir, "service.log")
