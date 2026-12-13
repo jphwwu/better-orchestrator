@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -34,6 +35,12 @@ func (startupTestBackend) Run(worker.Session, worker.Request) (worker.Session, s
 	return nil, "", errors.New("the startup fixture must not run a request")
 }
 
+type openCodeStartupFixture struct {
+	startupTestBackend
+	worker.ProviderSignIn
+	worker.ModelCheckSupport
+}
+
 func newStartupTestService(t *testing.T, stateDir string, backend startupTestBackend) *Service {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -42,7 +49,7 @@ func newStartupTestService(t *testing.T, stateDir string, backend startupTestBac
 		cancel()
 		t.Fatal(err)
 	}
-	service.backends.Register(worker.OpenCode, backend)
+	service.backends.Register(worker.OpenCode, openCodeStartupFixture{backend, opencode.Backend{}, opencode.Backend{}})
 	t.Cleanup(func() {
 		cancel()
 		service.WaitForShutdown()

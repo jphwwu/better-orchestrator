@@ -4,15 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/jphwwu/better-orchestrator/internal/claudecode"
-	"github.com/jphwwu/better-orchestrator/internal/codex"
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
-	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -45,38 +40,6 @@ type cachedVersion struct {
 	version string
 	err     error
 	at      time.Time
-}
-
-// runtimes lists the runtimes in the order the tools report them. Copilot
-// joins them only while its switch is open (copilot.Enabled).
-func runtimes() []Runtime {
-	listed := []Runtime{RuntimeCodex, RuntimeOpenCode, RuntimeClaudeCode}
-	// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
-	if copilot.Enabled() {
-		listed = append(listed, RuntimeCopilot)
-	}
-	return listed
-}
-
-// describerFor returns a stateless backend that describes without a
-// service, for the validators that run before any service state exists (a
-// worker profile, a start preview). Describe reads nothing from it. Copilot
-// has one only while its switch is open.
-func describerFor(runtime Runtime) (worker.Describer, bool) {
-	switch runtime {
-	case RuntimeCodex:
-		return &codex.Backend{}, true
-	case RuntimeOpenCode:
-		return opencode.Backend{}, true
-	case RuntimeClaudeCode:
-		return claudecode.Backend{}, true
-	case RuntimeCopilot:
-		// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
-		if copilot.Enabled() {
-			return copilot.Backend{}, true
-		}
-	}
-	return nil, false
 }
 
 // describerOf finds the description of runtime, the registered backend's
@@ -140,12 +103,9 @@ type SignIn struct {
 // backends' descriptions. It starts no runtime session: the version comes
 // from --version, the sign-in from the start's own check.
 func (s *Service) RuntimeCapabilities(ctx context.Context, input RuntimeCapabilitiesInput) (RuntimeCapabilityReport, error) {
-	selected := runtimes()
-	if input.Runtime != "" {
-		if !knownRuntime(input.Runtime) {
-			return RuntimeCapabilityReport{}, unknownRuntime(input.Runtime)
-		}
-		selected = []Runtime{input.Runtime}
+	selected, err := s.selectRuntimes(input.Runtime)
+	if err != nil {
+		return RuntimeCapabilityReport{}, err
 	}
 	roles := []string{readOnly, writing}
 	if input.Role != "" {
@@ -158,27 +118,31 @@ func (s *Service) RuntimeCapabilities(ctx context.Context, input RuntimeCapabili
 	report := RuntimeCapabilityReport{Runtimes: make([]RuntimeCapabilities, len(selected))}
 	var group sync.WaitGroup
 	for index, runtime := range selected {
-		group.Go(func() { report.Runtimes[index] = s.describeRuntime(ctx, runtime, roles) })
+		group.Go(func() { report.Runtimes[index] = s.describeRuntime(ctx, Runtime(runtime), roles) })
 	}
 	group.Wait()
 
 	return report, nil
 }
 
-func knownRuntime(runtime Runtime) bool {
-	return slices.Contains(runtimes(), runtime)
-}
-
-// unknownRuntime refuses a runtime that runtimes does not list, naming the
-// ones it lists.
-func unknownRuntime(runtime Runtime) error {
-	listed := runtimes()
-	names := make([]string, len(listed))
-	for index, known := range listed {
-		names[index] = string(known)
+// selectRuntimes keeps the registry order in reports and refusal messages.
+func (s *Service) selectRuntimes(requested Runtime) ([]worker.Runtime, error) {
+	if requested == "" {
+		return s.backends.Runtimes(), nil
 	}
-	choices := strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
-	return fmt.Errorf("unknown runtime %q: use %s", runtime, choices)
+	if _, err := s.backends.Lookup(worker.Runtime(requested)); err == nil {
+		return []worker.Runtime{worker.Runtime(requested)}, nil
+	}
+	listed := s.backends.Runtimes()
+	names := make([]string, len(listed))
+	for index, runtime := range listed {
+		names[index] = string(runtime)
+	}
+	choices := strings.Join(names, ", ")
+	if len(names) > 1 {
+		choices = strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+	}
+	return nil, fmt.Errorf("unknown runtime %q: use %s", requested, choices)
 }
 
 func (s *Service) describeRuntime(ctx context.Context, runtime Runtime, roles []string) RuntimeCapabilities {
@@ -251,10 +215,9 @@ func (s *Service) signInOf(ctx context.Context, runtime Runtime) SignIn {
 	err := check(ctx, string(runtime), "")
 	var unchecked interface{ SignInUnknown() bool }
 	switch {
-	case err == nil && runtime == RuntimeOpenCode:
-		return SignIn{State: SignInYes, Reason: "OpenCode is installed; it signs in per provider, and a start with a model checks that provider"}
 	case err == nil:
-		return SignIn{State: SignInYes}
+		_, note := s.signInProvider(runtime, "")
+		return SignIn{State: SignInYes, Reason: note}
 	case errors.As(err, &unchecked) && unchecked.SignInUnknown():
 		return SignIn{State: SignInUnknown, Reason: err.Error()}
 	default:

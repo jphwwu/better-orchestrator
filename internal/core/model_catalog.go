@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -145,10 +147,6 @@ func (s *Service) modelSourceOf(runtime Runtime) (modelSource, bool) {
 			Note:  "the list names provider/model only; better-orchestrator models --runtime opencode --check PROVIDER/MODEL shows the effort variants of one",
 		}, true
 	case RuntimeCopilot:
-		// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
-		if !copilot.Enabled() {
-			return modelSource{}, false
-		}
 		return modelSource{
 			Name:  "copilot --acp, the catalog of a session/new in an empty home (no prompt)",
 			Fetch: s.fetchCopilotModels,
@@ -156,6 +154,24 @@ func (s *Service) modelSourceOf(runtime Runtime) (modelSource, bool) {
 		}, true
 	default:
 		return modelSource{}, false
+	}
+}
+
+// copilotScratch is the directory below the state directory that holds
+// the throwaway sessions of Copilot's model list and model check. A start
+// of the service removes what a crash left there.
+const copilotScratch = "copilot-scratch"
+
+// copilotBackend is the Copilot CLI backend of the service.
+func (s *Service) copilotBackend() copilot.Backend {
+	return copilot.Backend{Scratch: filepath.Join(s.stateDir, copilotScratch)}
+}
+
+// removeCopilotScratch removes the throwaway Copilot sessions a crashed
+// service left behind.
+func (s *Service) removeCopilotScratch() {
+	if err := os.RemoveAll(filepath.Join(s.stateDir, copilotScratch)); err != nil {
+		log.Printf("remove leftover throwaway Copilot CLI sessions: %v", err)
 	}
 }
 
@@ -217,18 +233,15 @@ func (s *Service) fetchOpenCodeModels(ctx context.Context) ([]CatalogModel, erro
 // ListModels lists the models of each runtime with the source of the list. A
 // runtime that is not signed in is listed with the reason and no list.
 func (s *Service) ListModels(ctx context.Context, input ModelCatalogInput) (ModelCatalogReport, error) {
-	selected := runtimes()
-	if input.Runtime != "" {
-		if !knownRuntime(input.Runtime) {
-			return ModelCatalogReport{}, unknownRuntime(input.Runtime)
-		}
-		selected = []Runtime{input.Runtime}
+	selected, err := s.selectRuntimes(input.Runtime)
+	if err != nil {
+		return ModelCatalogReport{}, err
 	}
 
 	report := ModelCatalogReport{Runtimes: make([]RuntimeModels, len(selected))}
 	var group sync.WaitGroup
 	for index, runtime := range selected {
-		group.Go(func() { report.Runtimes[index] = s.listRuntimeModels(ctx, runtime) })
+		group.Go(func() { report.Runtimes[index] = s.listRuntimeModels(ctx, Runtime(runtime)) })
 	}
 	group.Wait()
 

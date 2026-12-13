@@ -93,7 +93,7 @@ func singleDecision(id, status string) string {
 
 func TestInvalidVerifierSettingsRejectAdmission(t *testing.T) {
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
-	s.backends.Register(worker.OpenCode, reviewRuntime())
+	s.backends.Register(worker.OpenCode, reviewRuntime().withOpenCodeModelChecks())
 	repository := initStartupTestRepository(t)
 	for _, options := range []ReviewerOptions{
 		{VerifyFindings: profilePointer(true)},

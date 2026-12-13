@@ -2,7 +2,6 @@ package opencode
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -132,38 +131,15 @@ func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session
 	return source, reply, worker.MarkInterrupted(req, err)
 }
 
-// Persist ownership before deleting any superseded session or starting a prompt.
+// retireSessions persists ownership before deleting superseded sessions.
 func retireSessions(req worker.Request, opened *Session) error {
-	if req.RecordSession == nil {
-		return nil
-	}
+	return req.ReplaceStoredSession(opened.ID(), opened.keptSessionID, func(ids []string) []string {
+		ctx, cancel := context.WithTimeout(req.Service, sessionDeleteCallTimeout)
+		defer cancel()
 
-	// A session a failed resume left in place stays the worker's, so a later
-	// restart can resume it. The fresh session is then owned only for a later
-	// removal, since this request runs on it.
-	openedID := opened.ID()
-	current, later := openedID, []string(nil)
-	if kept := opened.keptSessionID; kept != "" && kept != openedID {
-		current, later = kept, []string{openedID}
-	}
-	abandoned := slices.DeleteFunc(slices.Clone(req.RetireSessions), func(id string) bool {
-		return id == openedID || id == current
-	})
-	if err := req.RecordSession(current, append(slices.Clone(abandoned), later...)); err != nil {
-		// Nothing records the replacement as owned, so it must not outlive
-		// this failure.
-		opened.deleteOwnSession(nil)
-		return err
-	}
-	if len(abandoned) == 0 {
-		return nil
-	}
+		stop := context.AfterFunc(req.Cancel, cancel)
+		defer stop()
 
-	ctx, cancel := context.WithTimeout(req.Service, sessionDeleteCallTimeout)
-	defer cancel()
-
-	stop := context.AfterFunc(req.Cancel, cancel)
-	defer stop()
-
-	return req.RecordSession(current, append(opened.deleteSessions(ctx, abandoned), later...))
+		return opened.deleteSessions(ctx, ids)
+	}, func() { opened.deleteOwnSession(nil) })
 }

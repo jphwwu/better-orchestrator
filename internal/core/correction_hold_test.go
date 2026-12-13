@@ -62,7 +62,7 @@ func startFollowUpCorrection(t *testing.T) (*correctionFixture, *heldClock, Requ
 	clock.install(s)
 	f := &correctionFixture{T: t, Service: s, stop: stop, writer: reviewRuntime(), reviewer: reviewRuntime()}
 	s.backends.Register(worker.Codex, f.writer)
-	s.backends.Register(worker.OpenCode, f.reviewer)
+	s.backends.Register(worker.OpenCode, f.reviewer.withOpenCodeModelChecks())
 	owner := WorkerOwner{OwnerID: "owner", OwnerLabel: "Layout"}
 	f.input = StartInput{Repository: initStartupTestRepository(t), Role: writing, Task: "Build a tab.", WorkerOwner: owner}
 	first, err := s.Start(f.input)

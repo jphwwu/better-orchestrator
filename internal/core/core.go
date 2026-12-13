@@ -17,7 +17,6 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/claudecode"
 	"github.com/jphwwu/better-orchestrator/internal/codex"
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/githubpr"
 	"github.com/jphwwu/better-orchestrator/internal/heavyslots"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
@@ -34,10 +33,7 @@ func defaultBackends(s *Service) *worker.Registry {
 	backends.Register(worker.Codex, &codex.Backend{Binary: s.binary, ObservePlanLimits: s.recordPlanLimits})
 	backends.Register(worker.OpenCode, opencode.Backend{})
 	backends.Register(worker.ClaudeCode, claudecode.Backend{ObservePlanLimits: s.recordClaudePlanLimits})
-	// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
-	if copilot.Enabled() {
-		backends.Register(worker.Runtime(RuntimeCopilot), s.copilotBackend())
-	}
+	backends.Register(worker.Runtime(RuntimeCopilot), s.copilotBackend())
 	return backends
 }
 
@@ -1050,7 +1046,7 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 		if run.worker.ReviewOf != "" {
 			return Receipt{}, errors.New("an independent reviewer accepts only its assigned review")
 		}
-		if err := reviewer.validate(run.worker.Role); err != nil {
+		if err := s.validateReviewers(reviewer, run.worker.Role); err != nil {
 			return Receipt{}, err
 		}
 		if sender != Coordinator && reviewer.requested() {
@@ -1060,14 +1056,14 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 			break
 		}
 		runtime := run.worker.Runtime.orDefault()
-		if runtime == RuntimeCodex {
+		if s.runtimeModelChange(runtime).InSession {
 			applied = change
-			if profile.modelSettingsApplyTo(run.worker) {
+			if s.profileModelSettingsApply(profile, run.worker) {
 				applied.Model = cmp.Or(change.Model, profile.Model)
 				applied.Effort = cmp.Or(change.Effort, profile.Effort)
 			}
 		}
-		if !needsCodexFamily(runtime, applied.Model) && !reviewer.needsModelLookup() {
+		if !needsCodexFamily(runtime, applied.Model) && !s.needsReviewModelLookup(reviewer) {
 			break
 		}
 
@@ -1093,9 +1089,8 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 	if handed := run.restarting; handed != nil {
 		return Receipt{}, fmt.Errorf("request %s of this worker is being restarted with another model; wait for the restart and send the follow-up to the new worker", handed.request.RequestID)
 	}
-	// Only Codex applies new model settings to a worker. The other runtimes
-	// accept the worker's own values, which change nothing.
-	if run.worker.Runtime.orDefault() != RuntimeCodex {
+	// A backend without in-session changes accepts the worker's own values.
+	if !s.runtimeModelChange(run.worker.Runtime).InSession {
 		if !sameModelSettings(change, run.worker.ModelSettings) {
 			return Receipt{}, fmt.Errorf("model changes on follow-up requests are unavailable for %s", run.worker.Runtime.Label())
 		}
@@ -1137,7 +1132,7 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 	request := s.newRequest(worker, input.Task, sender, submission, reviewer)
 	request.modelChange = applied
 	request.request.Receipt.Model = applied.Model
-	request.request.IgnoredProfileFields = profile.ignoredFollowUpFields(worker)
+	request.request.IgnoredProfileFields = s.ignoredFollowUpFields(profile, worker)
 	if retry != nil {
 		request.request.RetryOf = retry.of
 		request.request.CarriedSentNow = slices.Clone(retry.carried)

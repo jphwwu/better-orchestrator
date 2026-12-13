@@ -86,9 +86,8 @@ func (s *Service) retry(workerID string, change func(*workerRun) (undo func(), e
 }
 
 // RestartWithModel replaces the worker's model and runs the failed latest
-// request again in the same worker and worktree. Codex workers take the choice
-// through the model picker's pending settings; OpenCode workers reopen their
-// session on the new provider/model. Claude Code workers have no model choice.
+// request again in the same worker and worktree. The backend decides how the
+// worker can apply the choice.
 func (s *Service) RestartWithModel(ctx context.Context, workerID string, settings codex.ModelSettings) (Receipt, error) {
 	s.mu.Lock()
 	run, err := s.workerLocked(workerID)
@@ -105,17 +104,18 @@ func (s *Service) RestartWithModel(ctx context.Context, workerID string, setting
 	runtime := run.worker.Runtime.orDefault()
 	s.mu.Unlock()
 
-	switch runtime {
-	case RuntimeCodex:
-		return s.restartCodexWithModel(ctx, workerID, settings)
-	case RuntimeOpenCode, RuntimeCopilot:
-		return s.restartReopeningWithModel(ctx, runtime, workerID, settings)
+	change := s.runtimeModelChange(runtime)
+	switch {
+	case change.InSession:
+		return s.restartWithPendingModel(ctx, workerID, settings)
+	case change.ReopenMissingModel != "":
+		return s.restartReopeningWithModel(ctx, runtime, workerID, settings, change.ReopenMissingModel)
 	default:
 		return Receipt{}, fmt.Errorf("the model cannot be changed for %s", runtime.Label())
 	}
 }
 
-func (s *Service) restartCodexWithModel(ctx context.Context, workerID string, settings codex.ModelSettings) (Receipt, error) {
+func (s *Service) restartWithPendingModel(ctx context.Context, workerID string, settings codex.ModelSettings) (Receipt, error) {
 	pending, err := s.queueWorkerModel(ctx, workerID, settings)
 	if err != nil {
 		return Receipt{}, err
@@ -136,25 +136,21 @@ func (s *Service) restartCodexWithModel(ctx context.Context, workerID string, se
 	return receipt, err
 }
 
-// restartReopeningWithModel retries a failed request of an OpenCode or
-// Copilot CLI worker on another model, which the worker's next session opens
-// with.
-func (s *Service) restartReopeningWithModel(ctx context.Context, runtime Runtime, workerID string, settings codex.ModelSettings) (Receipt, error) {
+// restartReopeningWithModel retries a failed request on another model, which
+// the worker's next session opens with.
+func (s *Service) restartReopeningWithModel(ctx context.Context, runtime Runtime, workerID string, settings codex.ModelSettings, missingModel string) (Receipt, error) {
 	if strings.TrimSpace(settings.Model) == "" {
-		if runtime == RuntimeCopilot {
-			return Receipt{}, errors.New("specify a Copilot model ID such as gpt-6.2-sol")
-		}
-		return Receipt{}, errors.New("specify an OpenCode model as provider/model")
+		return Receipt{}, errors.New(missingModel)
 	}
 
-	input := StartInput{Model: settings.Model}
+	var effort *string
 	if settings.Effort != "" {
-		input.Effort = &settings.Effort
+		effort = &settings.Effort
 	}
-	if err := runtime.validateStart(input); err != nil {
+	if _, err := s.startModelSettings(runtime, settings.Model, effort); err != nil {
 		return Receipt{}, err
 	}
-	if err := s.checkCopilotCatalog(ctx, runtime, settings); err != nil {
+	if err := s.checkRestartCatalog(ctx, runtime, settings); err != nil {
 		return Receipt{}, err
 	}
 
@@ -184,12 +180,10 @@ func (s *Service) restartReopeningWithModel(ctx context.Context, runtime Runtime
 	})
 }
 
-// checkCopilotCatalog refuses a Copilot CLI model, or effort, that the live
-// catalog does not offer, before a restart cancels or retries anything. A
-// Copilot worker checks its model only when its session opens, which for a
-// restart is too late to keep the earlier state. Other runtimes pass.
-func (s *Service) checkCopilotCatalog(ctx context.Context, runtime Runtime, settings worker.ModelSettings) error {
-	if runtime != RuntimeCopilot || settings.Model == "" {
+// checkRestartCatalog checks settings for an adapter that needs a preflight
+// before the service cancels or retries a request.
+func (s *Service) checkRestartCatalog(ctx context.Context, runtime Runtime, settings worker.ModelSettings) error {
+	if settings.Model == "" || !s.runtimeModelChecks(runtime).BeforeRestart {
 		return nil
 	}
 	backend, err := s.backendFor(runtime)

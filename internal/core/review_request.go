@@ -30,7 +30,7 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 	if !input.Reviewer.requested() {
 		return Receipt{}, errors.New("reviewer runtime is required")
 	}
-	if err := input.Reviewer.validate(writing); err != nil {
+	if err := s.validateReviewers(input.Reviewer, writing); err != nil {
 		return Receipt{}, err
 	}
 

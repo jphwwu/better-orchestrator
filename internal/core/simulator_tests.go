@@ -19,9 +19,9 @@ import (
 // options only a writer can use (env file, localhost ports) and the one
 // only a Codex writer can use (simulator tests). The refusals are the
 // reasons of the runtime's description, which runtime_capabilities shows.
-func checkWriterOnlyOptions(writer bool, runtime Runtime, envFile string, ports []int, simulatorTests bool) error {
+func (s *Service) checkWriterOnlyOptions(writer bool, runtime Runtime, envFile string, ports []int, simulatorTests bool) error {
 	// An unknown runtime is refused where the start names its runtime.
-	describer, ok := describerFor(runtime.orDefault())
+	describer, ok := s.describerOf(runtime)
 	if !ok {
 		return nil
 	}

@@ -47,7 +47,7 @@ func startCorrectionWithOptions(t *testing.T, options ReviewerOptions) *correcti
 	t.Cleanup(func() { stop(); s.WaitForShutdown() })
 	f := &correctionFixture{T: t, Service: s, stop: stop, writer: reviewRuntime(), reviewer: reviewRuntime()}
 	s.backends.Register(worker.Codex, f.writer)
-	s.backends.Register(worker.OpenCode, f.reviewer)
+	s.backends.Register(worker.OpenCode, f.reviewer.withOpenCodeModelChecks())
 	f.input = StartInput{Repository: initStartupTestRepository(t), Role: writing, Task: "Implement the answer", RunLabel: "Answer rollout",
 		WorkerOwner: WorkerOwner{OwnerID: "owner", OwnerLabel: "Correction project"}, SubmissionID: "initial",
 		Reviewer: options}
@@ -464,6 +464,7 @@ func TestExplicitCorrectionReviewRequiresCurrentWritingRequestAndOwner(t *testin
 }
 
 func TestCorrectionLimitRequiresPositiveFiniteInteger(t *testing.T) {
+	s := capabilityService(t, nil)
 	for _, raw := range []string{"0", "-1", "1.5", "null", `"forever"`, "99999999999999999999999"} {
 		var options ReviewerOptions
 		if err := json.Unmarshal([]byte(`{"runtime":"codex","correction_rounds":`+raw+"}"), &options); err == nil {
@@ -471,7 +472,7 @@ func TestCorrectionLimitRequiresPositiveFiniteInteger(t *testing.T) {
 		}
 	}
 	for _, opts := range []ReviewerOptions{{CorrectionRounds: 1}, {Runtime: RuntimeCodex, CorrectionRounds: -1}} {
-		if err := opts.validate(writing); err == nil {
+		if err := s.validateReviewers(opts, writing); err == nil {
 			t.Errorf("invalid correction options %+v", opts)
 		}
 	}

@@ -99,14 +99,15 @@ func workerCheckout(w Worker) string {
 	return w.Repository
 }
 
-// recordStartSession persists ownership of the stored session a starting
-// worker's backend just created, before the start can fail.
-func (s *Service) recordStartSession(run *workerRun, request *requestRun, id string) error {
+// recordSessionOwnership persists the adapter's account of its owned sessions
+// before a start or replacement can proceed.
+func (s *Service) recordSessionOwnership(run *workerRun, request *requestRun, id string, abandoned []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	pending := run.worker
 	pending.NativeSessionID = id
+	pending.AbandonedSessionIDs = slices.Clone(abandoned)
 	pending.NativeSessionRevision++
 	if err := s.persist(pending, request.request); err != nil {
 		return err

@@ -10,10 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 type modelFamilyBackend struct{ recordingBackend }
+
+func (*modelFamilyBackend) ModelChange() worker.ModelChange {
+	return (&codex.Backend{}).ModelChange()
+}
 
 func (*modelFamilyBackend) Run(_ worker.Session, req worker.Request) (worker.Session, string, error) {
 	model := cmp.Or(req.Requested.Model, req.Descriptor.Model)

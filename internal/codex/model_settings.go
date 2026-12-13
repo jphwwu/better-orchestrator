@@ -36,20 +36,8 @@ func verifySettings(expected, effective ModelSettings) error {
 	return nil
 }
 
-type ModelOption struct {
-	Model            string        `json:"model"`
-	DefaultEffort    string        `json:"defaultReasoningEffort"`
-	IsDefault        bool          `json:"isDefault"`
-	SupportedEfforts []ModelEffort `json:"supportedReasoningEfforts"`
-}
-
-type ModelEffort struct {
-	Effort string `json:"reasoningEffort"`
-}
-
-func (m ModelOption) Supports(effort string) bool {
-	return slices.ContainsFunc(m.SupportedEfforts, func(option ModelEffort) bool { return option.Effort == effort })
-}
+type ModelOption = worker.ModelOption
+type ModelEffort = worker.ModelEffort
 
 func (s *Session) ResolveModelChange(ctx context.Context, change ModelSettings) (ModelSettings, error) {
 	return s.resolveModelChange(ctx, s.settings, change)

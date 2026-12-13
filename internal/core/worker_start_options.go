@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/githubread"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -106,10 +105,10 @@ type ReviewerModelCheck struct {
 	ModelCheck string `json:"model_check"`
 }
 
-func (options ReviewerOptions) modelChecksAtStart() []ReviewerModelCheck {
+func (s *Service) reviewerModelChecksAtStart(options ReviewerOptions) []ReviewerModelCheck {
 	var checks []ReviewerModelCheck
 	for i, reviewer := range options.panel() {
-		if !reviewer.needsModelLookup() {
+		if !s.needsReviewerModelLookup(reviewer) {
 			continue
 		}
 		setting := "reviewer"
@@ -118,7 +117,7 @@ func (options ReviewerOptions) modelChecksAtStart() []ReviewerModelCheck {
 		}
 		checks = append(checks, ReviewerModelCheck{Setting: setting, ModelCheck: ModelCheckAtStart})
 	}
-	if options.Verifier != nil && options.Verifier.reviewerSpec().needsModelLookup() {
+	if options.Verifier != nil && s.needsReviewerModelLookup(options.Verifier.reviewerSpec()) {
 		checks = append(checks, ReviewerModelCheck{Setting: "verifier", ModelCheck: ModelCheckAtStart})
 	}
 	return checks
@@ -163,7 +162,7 @@ func (s *Service) previewWorkerStart(options WorkerStartOptions, resolveBase boo
 		options = options.withProfile(profile)
 	}
 
-	preview, err := resolveWorkerStart(options)
+	preview, err := s.resolveWorkerStart(options)
 	if err == nil && resolveBase && options.Base != "" {
 		err = resolvePreviewBase(&preview, options)
 	}
@@ -258,7 +257,7 @@ func resolvePreviewBase(preview *WorkerStartPreview, options WorkerStartOptions)
 	return nil
 }
 
-func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) {
+func (s *Service) resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) {
 	if options.NoReview && (options.Reviewer.requested() || options.Reviewer.VerifyFindings != nil) {
 		return WorkerStartPreview{}, errNoReviewWithReviewer
 	}
@@ -270,11 +269,16 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 	if role != readOnly && role != writing {
 		return WorkerStartPreview{}, fmt.Errorf("unsupported worker role %q: use read-only or writing", role)
 	}
-	if options.Runtime == RuntimeCopilot && role == writing {
-		if err := RuntimeCopilot.validateStart(StartInput{}); err != nil {
+	runtime := options.Runtime.orDefault()
+	var restrictions worker.StartRestrictions
+	if restricted, ok := s.backends.Registered(worker.Runtime(runtime)).(worker.StartRestrictor); ok {
+		restrictions = restricted.StartRestrictions(worker.Role(role))
+	}
+	if restrictions.Role != nil {
+		if _, err := s.backendFor(runtime); err != nil {
 			return WorkerStartPreview{}, err
 		}
-		return WorkerStartPreview{}, copilot.ErrWriters
+		return WorkerStartPreview{}, restrictions.Role
 	}
 	if options.Base != "" && role != writing {
 		return WorkerStartPreview{}, errors.New("base applies only to writing workers; a read-only worker reviews a change with diff_base")
@@ -288,7 +292,7 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 	if options.Commit != "" && role != writing {
 		return WorkerStartPreview{}, errors.New("commit applies only to writing workers; a read-only worker never commits")
 	}
-	if err := options.Reviewer.validate(role); err != nil {
+	if err := s.validateReviewers(options.Reviewer, role); err != nil {
 		return WorkerStartPreview{}, err
 	}
 	checks, err := normalizeCheckCommands(options.CheckCommands)
@@ -307,7 +311,7 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 		envFile = *options.EnvFile
 	}
 	simulatorTests := options.SimulatorTests != nil && *options.SimulatorTests
-	if err := checkWriterOnlyOptions(role == writing, options.Runtime, envFile, ports, simulatorTests); err != nil {
+	if err := s.checkWriterOnlyOptions(role == writing, options.Runtime, envFile, ports, simulatorTests); err != nil {
 		return WorkerStartPreview{}, err
 	}
 	if options.StallAfterSeconds != nil {
@@ -319,11 +323,10 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 	if err := githubread.Validate(options.GitHubRead); err != nil {
 		return WorkerStartPreview{}, err
 	}
-	if len(options.GitHubRead) > 0 && options.Runtime == RuntimeCopilot {
-		return WorkerStartPreview{}, errors.New("github_read requires Codex, Claude Code or OpenCode")
+	if len(options.GitHubRead) > 0 && restrictions.GitHubRead != nil {
+		return WorkerStartPreview{}, restrictions.GitHubRead
 	}
-	runtime := options.Runtime.orDefault()
-	settings, err := startModelSettings(runtime, options.Model, options.Effort)
+	settings, err := s.startModelSettings(runtime, options.Model, options.Effort)
 	if err != nil {
 		return WorkerStartPreview{}, err
 	}
@@ -348,11 +351,11 @@ func resolveWorkerStart(options WorkerStartOptions) (WorkerStartPreview, error) 
 			preview.CommitConvention = options.commitConvention
 		}
 	}
-	if (ReviewerSpec{Runtime: runtime, Model: settings.Model, Effort: settings.Effort}).needsModelLookup() {
+	if s.needsReviewerModelLookup(ReviewerSpec{Runtime: runtime, Model: settings.Model, Effort: settings.Effort}) {
 		preview.ModelCheck = ModelCheckAtStart
 	}
 	if options.Reviewer.requested() {
-		preview.ReviewerModelChecks = options.Reviewer.modelChecksAtStart()
+		preview.ReviewerModelChecks = s.reviewerModelChecksAtStart(options.Reviewer)
 	}
 	return preview, nil
 }
@@ -366,18 +369,18 @@ func validateCommit(commit worker.CommitMode) error {
 	return nil
 }
 
-func startModelSettings(runtime Runtime, model string, effort *string) (codex.ModelSettings, error) {
-	if err := runtime.validateStart(StartInput{Model: model, Effort: effort}); err != nil {
+func (s *Service) startModelSettings(runtime Runtime, model string, effort *string) (codex.ModelSettings, error) {
+	backend, err := s.backendFor(runtime)
+	if err != nil {
 		return codex.ModelSettings{}, err
 	}
-
+	if validator, ok := backend.(worker.StartModelValidator); ok {
+		if err := validator.ValidateStartModel(model, effort); err != nil {
+			return codex.ModelSettings{}, err
+		}
+	}
 	settings := codex.ModelSettings{Model: model}
 	if effort != nil {
-		if runtime == RuntimeCodex {
-			if err := codex.ValidateReasoningEffort(*effort); err != nil {
-				return codex.ModelSettings{}, err
-			}
-		}
 		settings.Effort = *effort
 	}
 	return settings, nil

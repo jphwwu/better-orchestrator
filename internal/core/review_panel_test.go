@@ -112,13 +112,13 @@ func TestPanelReviewsTheSameRevisionInPrivateSnapshots(t *testing.T) {
 	}
 }
 
-func startPanel(t *testing.T, tests, correctness worker.Backend, rounds RoundLimit, timeout time.Duration, extra ...ReviewerSpec) *correctionFixture {
+func startPanel(t *testing.T, tests scriptedReviewRuntime, correctness worker.Backend, rounds RoundLimit, timeout time.Duration, extra ...ReviewerSpec) *correctionFixture {
 	t.Helper()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	s.reviewTimeout = timeout
 	f := &correctionFixture{T: t, Service: s, writer: reviewRuntime()}
 	s.backends.Register(worker.Codex, f.writer)
-	s.backends.Register(worker.OpenCode, tests)
+	s.backends.Register(worker.OpenCode, tests.withOpenCodeModelChecks())
 	s.backends.Register(worker.ClaudeCode, correctness)
 	f.input = StartInput{Repository: initStartupTestRepository(t), Role: writing, Task: "Implement the answer", Reviewer: ReviewerOptions{CorrectionRounds: rounds, Reviewers: []ReviewerSpec{
 		{Runtime: RuntimeOpenCode, Model: "test/reviewer", Focus: "tests"}, {Runtime: RuntimeClaudeCode, Focus: "correctness"},
@@ -330,7 +330,7 @@ func TestCorrectionWaitsForAndRepeatsTheWholePanel(t *testing.T) {
 
 func TestPanelChecksEveryReviewerBeforeStarting(t *testing.T) {
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
-	s.backends.Register(worker.OpenCode, reviewRuntime())
+	s.backends.Register(worker.OpenCode, reviewRuntime().withOpenCodeModelChecks())
 	repository := initStartupTestRepository(t)
 	valid := ReviewerSpec{Runtime: RuntimeCodex}
 	for _, opts := range []ReviewerOptions{

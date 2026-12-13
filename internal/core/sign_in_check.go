@@ -2,7 +2,7 @@ package core
 
 import (
 	"context"
-	"strings"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // SignInCheck answers whether the user is signed in to a runtime, by its
@@ -26,10 +26,15 @@ func (s *Service) checkSignedIn(ctx context.Context, launch WorkerStartPreview) 
 		return nil
 	}
 
-	var provider string
-	if launch.Runtime == RuntimeOpenCode {
-		provider, _, _ = strings.Cut(launch.ModelSettings.Model, "/")
-	}
+	provider, _ := s.signInProvider(launch.Runtime, launch.ModelSettings.Model)
 
 	return check(ctx, string(launch.Runtime), provider)
+}
+
+func (s *Service) signInProvider(runtime Runtime, model string) (string, string) {
+	backend, _ := s.backendFor(runtime)
+	if signIn, ok := backend.(worker.ProviderSignIn); ok {
+		return signIn.SignInProvider(model)
+	}
+	return "", ""
 }

@@ -56,15 +56,16 @@ func TestStartValidatorsAndWorkerFlagsAgreeWithRuntimeCapabilities(t *testing.T)
 	versions := map[Runtime]string{
 		RuntimeCodex: "codex-cli 0.9.0", RuntimeOpenCode: "2.5.1", RuntimeClaudeCode: "2.1.340 (Claude Code)", RuntimeCopilot: "1.0.124-3",
 	}
-	if !slices.Contains(runtimes(), RuntimeCopilot) {
-		t.Fatal("the table does not cover the Copilot runtime")
-	}
 	for _, withCaches := range []bool{false, true} {
 		service := capabilityService(t, versions)
+		if !slices.Contains(service.backends.Runtimes(), worker.Runtime(RuntimeCopilot)) {
+			t.Fatal("the table does not cover the Copilot runtime")
+		}
 		if withCaches {
 			sandboxtest.NewDependencyCaches(t, os.Getenv("HOME"))
 		}
-		for _, runtime := range runtimes() {
+		for _, registered := range service.backends.Runtimes() {
+			runtime := Runtime(registered)
 			for _, role := range []string{readOnly, writing} {
 				t.Run(fmt.Sprintf("%s %s caches %v", runtime, role, withCaches), func(t *testing.T) {
 					capabilities := capabilitiesOf(t, service, runtime, role)
@@ -75,9 +76,9 @@ func TestStartValidatorsAndWorkerFlagsAgreeWithRuntimeCapabilities(t *testing.T)
 						refused error
 						support worker.Capability
 					}{
-						"simulator_tests": {checkWriterOnlyOptions(isWriter, runtime, "", nil, true), capabilities.SimulatorTests},
-						"env_file":        {checkWriterOnlyOptions(isWriter, runtime, "/tmp/env", nil, false), capabilities.TestDatabase},
-						"allow_localhost": {checkWriterOnlyOptions(isWriter, runtime, "", []int{5432}, false), capabilities.TestDatabase},
+						"simulator_tests": {service.checkWriterOnlyOptions(isWriter, runtime, "", nil, true), capabilities.SimulatorTests},
+						"env_file":        {service.checkWriterOnlyOptions(isWriter, runtime, "/tmp/env", nil, false), capabilities.TestDatabase},
+						"allow_localhost": {service.checkWriterOnlyOptions(isWriter, runtime, "", []int{5432}, false), capabilities.TestDatabase},
 					} {
 						if (option.refused == nil) != (option.support.Support == worker.Supported) {
 							t.Errorf("%s: refusal %v, capability %+v", name, option.refused, option.support)
@@ -193,7 +194,8 @@ func TestRuntimeCapabilitiesStartNoRuntimeSession(t *testing.T) {
 	service := capabilityService(t, nil)
 	var reads atomic.Int32
 	service.SetVersionReader(func(context.Context, Runtime) (string, error) { reads.Add(1); return "2.5.1", nil })
-	for _, runtime := range runtimes() {
+	for _, registered := range service.backends.Runtimes() {
+		runtime := Runtime(registered)
 		service.backends.Register(worker.Runtime(runtime), &sessionForbiddenBackend{t: t, Backend: realDescriber(t, service, runtime)})
 	}
 

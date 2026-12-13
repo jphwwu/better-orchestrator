@@ -100,15 +100,15 @@ type WorkerProfileList struct {
 	Profiles []WorkerProfile `json:"profiles"`
 }
 
-// modelSettingsApplyTo reports whether a follow-up takes the profile's model
-// and effort: only Codex changes them, and only a profile for the worker's
-// runtime names a model that runtime knows.
-func (profile WorkerProfile) modelSettingsApplyTo(worker Worker) bool {
+// profileModelSettingsApply reports whether a follow-up takes the profile's model
+// and effort. The worker must support in-session changes, and the profile
+// must target that worker's runtime.
+func (s *Service) profileModelSettingsApply(profile WorkerProfile, worker Worker) bool {
 	runtime := worker.Runtime.orDefault()
-	return runtime == RuntimeCodex && profile.Runtime.orDefault() == runtime
+	return profile.Runtime.orDefault() == runtime && s.runtimeModelChange(runtime).InSession
 }
 
-func (profile WorkerProfile) ignoredFollowUpFields(worker Worker) []string {
+func (s *Service) ignoredFollowUpFields(profile WorkerProfile, worker Worker) []string {
 	var ignored []string
 	if profile.Runtime != "" && profile.Runtime != worker.Runtime.orDefault() {
 		ignored = append(ignored, "runtime")
@@ -128,7 +128,7 @@ func (profile WorkerProfile) ignoredFollowUpFields(worker Worker) []string {
 	if profile.SimulatorTests && !worker.SimulatorTests {
 		ignored = append(ignored, "simulator_tests")
 	}
-	if !profile.modelSettingsApplyTo(worker) {
+	if !s.profileModelSettingsApply(profile, worker) {
 		if profile.Model != "" {
 			ignored = append(ignored, "model")
 		}
@@ -149,7 +149,7 @@ func (s *Service) SetWorkerProfilesDirectory(dir string) {
 }
 
 func (s *Service) ListWorkerProfiles() (WorkerProfileList, error) {
-	profiles, err := readWorkerProfiles(filepath.Join(s.workerProfilesDirectory, workerProfilesFile))
+	profiles, err := s.readWorkerProfiles(filepath.Join(s.workerProfilesDirectory, workerProfilesFile))
 	return WorkerProfileList{Profiles: profiles}, err
 }
 
@@ -179,7 +179,7 @@ func (s *Service) SaveWorkerProfile(input WorkerProfileInput) (WorkerProfile, er
 			return nil, WorkerProfile{}, fmt.Errorf("worker profile %q already exists; use profile edit or edit_worker_profile", input.Name)
 		}
 
-		profile, err := input.apply(WorkerProfile{Name: input.Name})
+		profile, err := s.applyWorkerProfile(input, WorkerProfile{Name: input.Name})
 		return append(profiles, profile), profile, err
 	})
 }
@@ -190,7 +190,7 @@ func (s *Service) EditWorkerProfile(input WorkerProfileInput) (WorkerProfile, er
 			return nil, WorkerProfile{}, unknownWorkerProfile(input.Name)
 		}
 
-		profile, err := input.apply(profiles[index])
+		profile, err := s.applyWorkerProfile(input, profiles[index])
 		profiles[index] = profile
 		return profiles, profile, err
 	})
@@ -223,7 +223,7 @@ func (s *Service) changeWorkerProfiles(name string, change func([]WorkerProfile,
 		return WorkerProfile{}, fmt.Errorf("lock worker profiles: %w", err)
 	}
 
-	profiles, err := readWorkerProfiles(path)
+	profiles, err := s.readWorkerProfiles(path)
 	if err != nil {
 		return WorkerProfile{}, err
 	}
@@ -238,7 +238,7 @@ func (s *Service) changeWorkerProfiles(name string, change func([]WorkerProfile,
 	return profile, nil
 }
 
-func readWorkerProfiles(path string) ([]WorkerProfile, error) {
+func (s *Service) readWorkerProfiles(path string) ([]WorkerProfile, error) {
 	profiles := []WorkerProfile{}
 	file, err := openPrivateProfileFile(path, unix.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
@@ -263,7 +263,7 @@ func readWorkerProfiles(path string) ([]WorkerProfile, error) {
 		if seen[profile.Name] {
 			return nil, fmt.Errorf("duplicate worker profile %q in %s; keep one definition", profile.Name, path)
 		}
-		if err := profile.validate(); err != nil {
+		if err := s.validateWorkerProfile(profile); err != nil {
 			return nil, fmt.Errorf("invalid worker profiles in %s: %w", path, err)
 		}
 
@@ -331,7 +331,7 @@ func unknownWorkerProfile(name string) error {
 	return fmt.Errorf("unknown worker profile %q; use profile list or list_worker_profiles", name)
 }
 
-func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, error) {
+func (s *Service) applyWorkerProfile(input WorkerProfileInput, profile WorkerProfile) (WorkerProfile, error) {
 	if input.Runtime != nil {
 		profile.Runtime = *input.Runtime
 	}
@@ -402,7 +402,7 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 		}
 		profile.Reviewer = ReviewerOptions{}
 	}
-	if err := profile.validate(); err != nil {
+	if err := s.validateWorkerProfile(profile); err != nil {
 		return WorkerProfile{}, err
 	}
 	if profile.Reviewer.requested() {
@@ -413,7 +413,7 @@ func (input WorkerProfileInput) apply(profile WorkerProfile) (WorkerProfile, err
 	return profile, nil
 }
 
-func (profile WorkerProfile) validate() error {
+func (s *Service) validateWorkerProfile(profile WorkerProfile) error {
 	if err := validateWorkerProfileName(profile.Name); err != nil {
 		return err
 	}
@@ -431,7 +431,7 @@ func (profile WorkerProfile) validate() error {
 	if profile.Effort != "" {
 		options.Effort = &profile.Effort
 	}
-	if _, err := resolveWorkerStart(options); err != nil {
+	if _, err := s.resolveWorkerStart(options); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
 	}
 	if err := validateCommit(profile.Commit); err != nil {
@@ -465,10 +465,10 @@ func (profile WorkerProfile) validate() error {
 	if _, err := normalizeLocalhostPorts(profile.AllowLocalhost); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
 	}
-	if err := checkWriterOnlyOptions(profile.Role != readOnly, profile.Runtime, profile.EnvFile, profile.AllowLocalhost, profile.SimulatorTests); err != nil {
+	if err := s.checkWriterOnlyOptions(profile.Role != readOnly, profile.Runtime, profile.EnvFile, profile.AllowLocalhost, profile.SimulatorTests); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
 	}
-	if err := profile.Reviewer.validate(writing); err != nil {
+	if err := s.validateReviewers(profile.Reviewer, writing); err != nil {
 		return fmt.Errorf("worker profile %q: %w", profile.Name, err)
 	}
 

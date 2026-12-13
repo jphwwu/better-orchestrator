@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 func requestModelChange(input SubmitInput, sender Sender) (codex.ModelSettings, error) {
@@ -121,6 +122,7 @@ type WorkerModelCatalog struct {
 	Families []codex.ModelOption  `json:"families,omitempty"`
 	Current  codex.ModelSettings  `json:"current"`
 	Pending  *codex.ModelSettings `json:"pending,omitempty"`
+	runtime  Runtime
 }
 
 func (s *Service) WorkerModelOptions(ctx context.Context, workerID string) (WorkerModelCatalog, error) {
@@ -131,9 +133,12 @@ func (s *Service) WorkerModelOptions(ctx context.Context, workerID string) (Work
 		return WorkerModelCatalog{}, err
 	}
 
-	if run.worker.Runtime.orDefault() != RuntimeCodex {
+	selected := run.worker.Runtime.orDefault()
+	backend, _ := s.backendFor(selected)
+	picker, ok := backend.(worker.ModelPicker)
+	if !ok {
 		s.mu.Unlock()
-		return WorkerModelCatalog{}, fmt.Errorf("the model picker is unavailable for %s", run.worker.Runtime.Label())
+		return WorkerModelCatalog{}, fmt.Errorf("the model picker is unavailable for %s", selected.Label())
 	}
 
 	repository := run.worker.Repository
@@ -145,12 +150,15 @@ func (s *Service) WorkerModelOptions(ctx context.Context, workerID string) (Work
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	options, err := codex.ModelOptions(ctx, s.binary, repository)
+	options, err := picker.ModelOptions(ctx, repository)
 	if err != nil {
 		return WorkerModelCatalog{}, err
 	}
 
-	families := codexPickerFamilies(options)
+	var families []codex.ModelOption
+	if selected == RuntimeCodex {
+		families = codexPickerFamilies(options)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -160,7 +168,7 @@ func (s *Service) WorkerModelOptions(ctx context.Context, workerID string) (Work
 	}
 
 	return WorkerModelCatalog{
-		Options: options, Families: families, Current: current, Pending: run.worker.PendingModelSettings,
+		Options: options, Families: families, Current: current, Pending: run.worker.PendingModelSettings, runtime: selected,
 	}, nil
 }
 
@@ -168,7 +176,7 @@ func codexPickerFamilies(options []codex.ModelOption) []codex.ModelOption {
 	newest := newestCodexFamilyModels(codexCatalogModels(options))
 	families := make([]codex.ModelOption, 0, len(newest))
 	for _, family := range slices.Sorted(maps.Keys(newest)) {
-		if !needsCodexFamily(RuntimeCodex, family) {
+		if !codexFamilyName.MatchString(family) {
 			continue
 		}
 		model := newest[family].model.Model
@@ -187,14 +195,13 @@ func (s *Service) QueueWorkerModel(ctx context.Context, workerID string, setting
 
 func (s *Service) queueWorkerModel(ctx context.Context, workerID string, settings codex.ModelSettings) (*codex.ModelSettings, error) {
 	catalog, err := s.WorkerModelOptions(ctx, workerID)
-	family := needsCodexFamily(RuntimeCodex, settings.Model)
 	if err != nil {
-		if family {
+		if codexFamilyName.MatchString(settings.Model) {
 			err = codexFamilyCatalogError(settings.Model, err)
 		}
 		return nil, err
 	}
-	if family {
+	if needsCodexFamily(catalog.runtime, settings.Model) {
 		settings, err = resolveCodexFamily(settings, codexCatalogModels(catalog.Options))
 		if err != nil {
 			return nil, err

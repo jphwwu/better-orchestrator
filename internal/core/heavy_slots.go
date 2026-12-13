@@ -164,9 +164,9 @@ func (s *Service) heavySlotStatusLocked(run *workerRun) *HeavySlotStatus {
 // answer only once the service holds one, and the slot stays held until the
 // tool's result (approval Completed), the cancel or the request's end. A
 // deny goes through at once; a command canceled while it waits is denied
-// and never starts. Codex commands are only counted (countCodexCommand).
+// and never starts. Codex commands are only counted (countRuntimeCommand).
 func (s *Service) allowAfterHeavySlot(run *workerRun, request *requestRun, operation runtime.Operation, respond func(runtime.Decision) error) func(runtime.Decision) error {
-	if run.worker.Runtime.orDefault() == RuntimeCodex || !sandbox.HeavyCommand(operation.Command) {
+	if s.countCommandsWithoutWaiting(run.worker.Runtime) || !sandbox.HeavyCommand(operation.Command) {
 		return respond
 	}
 	return func(decision runtime.Decision) error {
@@ -198,10 +198,9 @@ func approvalHoldKey(itemID string) string {
 	return "approval:" + itemID
 }
 
-// codexCommandHoldKey keys the marker place of a heavy command Codex runs
-// in its own sandbox, which ends with the turn's item.
-func codexCommandHoldKey(turnID, itemID string) string {
-	return "codex:" + turnID + "/" + itemID
+// runtimeCommandHoldKey keys a counted command by its turn and item.
+func runtimeCommandHoldKey(turnID, itemID string) string {
+	return "runtime:" + turnID + "/" + itemID
 }
 
 // keepRequestHold records a hold that ends with an event of the request or
@@ -246,14 +245,14 @@ func (s *Service) releaseRequestHolds(request *requestRun) {
 	}
 }
 
-// countCodexCommand counts a heavy command that Codex runs in its own
+// countRuntimeCommand counts a heavy command that a runtime runs in its own
 // sandbox while its item runs. The service cannot hold it, so it never
 // waits; it takes a marker place that other commands wait for.
-func (s *Service) countCodexCommand(run *workerRun, request *requestRun, update runtime.ToolUpdate) {
+func (s *Service) countRuntimeCommand(run *workerRun, request *requestRun, update runtime.ToolUpdate) {
 	if update.ItemID == "" {
 		return
 	}
-	key := codexCommandHoldKey(update.TurnID, update.ItemID)
+	key := runtimeCommandHoldKey(update.TurnID, update.ItemID)
 
 	s.mu.Lock()
 	store := s.heavySlots
@@ -289,4 +288,10 @@ func (s *Service) countCodexCommand(run *workerRun, request *requestRun, update 
 	run.heavy.held++
 	s.mu.Unlock()
 	s.keepRequestHold(request, key, &heavyHold{slot: slot, run: run})
+}
+
+func (s *Service) countCommandsWithoutWaiting(runtime Runtime) bool {
+	backend, _ := s.backendFor(runtime)
+	counter, ok := backend.(worker.UnthrottledCommands)
+	return ok && counter.CountCommandsWithoutWaiting()
 }

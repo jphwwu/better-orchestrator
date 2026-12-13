@@ -93,6 +93,8 @@ Ask before you plan a step instead of learning from a refusal. Both tools answer
 
 The start validators (a start or profile with simulator_tests, env_file or allow_localhost that the runtime or role cannot use), the send_now_unavailable and interrupt_unavailable of `list_workers` and `runtime_capabilities` all read one description that each backend gives, so they agree: a refusal carries the reason you read here. Send now of an open OpenCode session follows its own handshake, which is the final word for that session. A Claude Code read-only worker takes Send now only on a machine with dependency caches.
 
+The service lists the available runtimes from its worker registry. Each runtime adapter checks its start settings and determines how a worker can change its model on a follow-up or restart.
+
 **`list_models`** (CLI `models`; runtime is an optional filter) lists the models a worker can start with and names the source of each list:
 
 - **Codex:** the App Server's `model/list`, with the efforts and default effort of each model.
