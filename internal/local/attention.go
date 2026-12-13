@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -224,7 +223,7 @@ func (c *Client) WatchAttention(ctx context.Context, options core.AttentionWatch
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("watch attention: HTTP %d", response.StatusCode)
+		return readResponseError(response)
 	}
 
 	decoder := json.NewDecoder(response.Body)
@@ -318,7 +317,7 @@ func (c *Client) WatchWorkerConversation(ctx context.Context, workerID string) e
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("watch worker conversation: HTTP %d", response.StatusCode)
+		return readResponseError(response)
 	}
 
 	_, err = io.Copy(io.Discard, response.Body)

@@ -491,8 +491,8 @@ const updateSharedServiceHint = "the shared service runs an older build; update 
 // fallback (WaitFirst, ServiceIdentity) recognizes the answer.
 var errOlderService = errors.New(updateSharedServiceHint)
 
-// olderServiceAnswer is the one rule every client method gets through call
-// without asking for it: a bare 404 or 405, an error answer whose body
+// olderServiceAnswer applies the shared rule to an error response.
+// A bare 404 or 405, an error answer whose body
 // carries no message, means the shared service predates the route, and
 // becomes the hint to update it. Any other answer stays: a real "not found"
 // of a current route, such as an unknown worker or request, carries a
@@ -504,6 +504,20 @@ func olderServiceAnswer(err error) error {
 		return errOlderService
 	}
 	return err
+}
+
+func readResponseError(response *http.Response) error {
+	var problem struct {
+		Error string `json:"error"`
+	}
+	message := ""
+	if err := json.NewDecoder(response.Body).Decode(&problem); err == nil {
+		message = problem.Error
+	}
+	if response.StatusCode == http.StatusBadRequest && newerFieldRefused(message) {
+		return errOlderService
+	}
+	return olderServiceAnswer(httpResponseError{status: response.StatusCode, message: message})
 }
 
 func callOnce[Response any](ctx context.Context, c *Client, method, path string, body io.Reader) (Response, error) {
@@ -535,22 +549,10 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 	}
 	defer response.Body.Close()
 
-	decoder := json.NewDecoder(response.Body)
 	if response.StatusCode >= 400 {
-		var problem struct {
-			Error string `json:"error"`
-		}
-		message := ""
-		if err := decoder.Decode(&problem); err == nil {
-			message = problem.Error
-		}
-		if response.StatusCode == http.StatusBadRequest && newerFieldRefused(message) {
-			return result, errOlderService
-		}
-
-		return result, olderServiceAnswer(httpResponseError{status: response.StatusCode, message: message})
+		return result, readResponseError(response)
 	}
-	if err := decoder.Decode(&result); err != nil {
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
 		return result, err
 	}
 	return result, nil

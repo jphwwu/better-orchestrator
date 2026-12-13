@@ -52,6 +52,8 @@ For a Go installation, run `better-orchestrator version --json` to identify the 
 
 The `session_info` tool reports mcp_build and service_build. The service build is available when the service reports it. When the service build is newer, follow reconnect_hint. It names the step of the client that is asking, taken from the client name the client sends when it connects (client in the answer): in Claude Code **/mcp → Reconnect**, in every other client, including one that is not known, restarting the session. If the MCP build date is newer, or the service predates build reporting, update the service first. For this comparison, builds with an unknown commit (such as some development builds and go run builds) compare equal. A private session hosts its service inside the MCP process, so both builds match; instead it compares its running build with the binary file on disk and gives the reconnect_hint when an update replaced the file. Run `doctor --offline` to see the builds of registered running MCP processes. `update` and `doctor` end with the step of every client that has a registration of this server.
 
+When the shared service reports that it runs an older build, run `better-orchestrator update`. If the service reports that a worker or request cannot be found, the client relays the service’s message.
+
 ## Your client
 
 The same tools work in every client; registration, reloading and waiting differ. After a `better-orchestrator update`, the first reconnect or restart loads the new MCP code; the text for your client in reconnect_hint and in the output of `update` and `doctor` therefore appears from the second update on.

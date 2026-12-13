@@ -123,6 +123,12 @@ func TestClientMethodsAnswerTheUpdateHintOnAServiceWithoutTheirRoute(t *testing.
 			_, err := c.ClaimAttention(ctx, "attention_1")
 			return err
 		}},
+		{"watch attention", user, func(c *Client, ctx context.Context) error {
+			return c.WatchAttention(ctx, core.AttentionWatchOptions{}, func(core.WorkerAttention) {})
+		}},
+		{"watch worker conversation", user, func(c *Client, ctx context.Context) error {
+			return c.WatchWorkerConversation(ctx, "worker_1")
+		}},
 		{"decide approval", user, func(c *Client, ctx context.Context) error {
 			return c.DecideApproval(ctx, "approval_1", "approved")
 		}},
@@ -246,6 +252,12 @@ func TestClientMethodsTakeABare405AsAnOlderService(t *testing.T) {
 			_, err := c.Restart(ctx, core.RestartInput{RequestID: "request_1", Model: "provider/model"})
 			return err
 		}},
+		{"watch attention", func(c *Client, ctx context.Context) error {
+			return c.WatchAttention(ctx, core.AttentionWatchOptions{}, func(core.WorkerAttention) {})
+		}},
+		{"watch worker conversation", func(c *Client, ctx context.Context) error {
+			return c.WatchWorkerConversation(ctx, "worker_1")
+		}},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -299,32 +311,47 @@ func TestARealNotFoundIsNeverTheOlderServiceHint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := clientForDirectory(t.TempDir(), coordinator)
-	client.http.Transport = handlerTransport{serverFor(service, coordinator).Handler}
+	coordinatorClient := clientForDirectory(t.TempDir(), coordinator)
+	coordinatorClient.http.Transport = handlerTransport{serverFor(service, coordinator).Handler}
+	tuiClient := clientForDirectory(t.TempDir(), user)
+	handler := http.NewServeMux()
+	handler.Handle("/", serverFor(service, user).Handler)
+	// Attention has no ID to look up, so supply a 404 with a message.
+	handler.HandleFunc("GET /attention", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, errors.New("attention feed not found"))
+	})
+	tuiClient.http.Transport = handlerTransport{handler}
 
 	cases := []struct {
-		name string
-		call func(*Client, context.Context) error
-		want string
+		name   string
+		client *Client
+		call   func(*Client, context.Context) error
+		want   string
 	}{
-		{"status", func(c *Client, ctx context.Context) error {
+		{"status", coordinatorClient, func(c *Client, ctx context.Context) error {
 			_, err := c.Status(ctx, "request_unknown", false)
 			return err
 		}, "request not found"},
-		{"wait", func(c *Client, ctx context.Context) error {
+		{"wait", coordinatorClient, func(c *Client, ctx context.Context) error {
 			_, err := c.Wait(ctx, "request_unknown", false)
 			return err
 		}, "request not found"},
-		{"cancel", func(c *Client, ctx context.Context) error {
+		{"cancel", coordinatorClient, func(c *Client, ctx context.Context) error {
 			_, err := c.Cancel(ctx, "worker_unknown", core.CancelOptions{})
 			return err
+		}, "worker not found"},
+		{"watch attention", tuiClient, func(c *Client, ctx context.Context) error {
+			return c.WatchAttention(ctx, core.AttentionWatchOptions{}, func(core.WorkerAttention) {})
+		}, "attention feed not found"},
+		{"watch worker conversation", tuiClient, func(c *Client, ctx context.Context) error {
+			return c.WatchWorkerConversation(ctx, "worker_unknown")
 		}, "worker not found"},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			err := test.call(client, t.Context())
+			err := test.call(test.client, t.Context())
 			if err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "older build") {
-				t.Fatalf("%s for an unknown ID = %v, want %q", test.name, err, test.want)
+				t.Fatalf("%s on a real not found = %v, want %q", test.name, err, test.want)
 			}
 		})
 	}
