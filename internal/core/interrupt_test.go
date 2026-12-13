@@ -156,7 +156,7 @@ func (f *interruptFixture) wait(id string) RequestStatus {
 	f.Helper()
 	ctx, cancel := context.WithTimeout(f.Context(), 10*time.Second)
 	defer cancel()
-	status, err := f.WaitStatus(ctx, id, false)
+	status, err := f.WaitStatus(ctx, id)
 	if err != nil {
 		f.Fatal(err)
 	}

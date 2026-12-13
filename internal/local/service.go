@@ -509,7 +509,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		var err error
 		switch {
 		case actor != coordinator:
-			result, err = service.WaitStatus(r.Context(), r.PathValue("requestID"), false)
+			result, err = service.WaitStatus(r.Context(), r.PathValue("requestID"))
 		case !confirms(r):
 			writeError(w, http.StatusBadRequest, errWaitWithoutConfirm)
 			return
@@ -590,8 +590,10 @@ func serverFor(service *core.Service, actor role) *http.Server {
 }
 
 // confirms reports whether the client confirms what a wait returns: it
-// passes the IDs it received back as acks (delivery bundles). Every client
-// built since delivery bundles sends confirm on its waits.
+// passes the IDs it received back as acks (delivery bundles). Clients built
+// since delivery bundles send confirm on these waits; only their fallback
+// for a service without /waits (Client.Wait) does not, and never reaches a
+// current service.
 func confirms(r *http.Request) bool {
 	return r.URL.Query().Get("confirm") == "true"
 }

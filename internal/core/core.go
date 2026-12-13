@@ -1439,12 +1439,14 @@ func (s *Service) WaitForDelivery(ctx context.Context, requestID string) (Reques
 	return s.wait(ctx, requestID, true)
 }
 
-func (s *Service) WaitStatus(ctx context.Context, requestID string, deliver bool) (RequestStatus, error) {
+// WaitStatus waits for the request to finish and returns its status without
+// delivering it.
+func (s *Service) WaitStatus(ctx context.Context, requestID string) (RequestStatus, error) {
 	if _, err := s.awaitRequest(ctx, requestID); err != nil {
 		return RequestStatus{}, err
 	}
 
-	return s.status(requestID, deliver)
+	return s.status(requestID, false)
 }
 
 func (s *Service) wait(ctx context.Context, requestID string, deliver bool) (Request, error) {

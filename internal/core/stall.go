@@ -111,9 +111,9 @@ type WaitOptions struct {
 
 // waitStallLocked returns the stall a wait reports for the request: its
 // silence passed the wait's limit, and the episode is not the one the
-// conversation confirmed last (seen). Otherwise it returns when the
+// conversation confirmed last. Otherwise it returns when the
 // silence can pass the limit next, zero when it cannot.
-func (s *Service) waitStallLocked(run *workerRun, request *requestRun, seen int, options WaitOptions) (*Stall, time.Duration) {
+func (s *Service) waitStallLocked(run *workerRun, request *requestRun, confirmed int, options WaitOptions) (*Stall, time.Duration) {
 	limit := s.stallLimitLocked(run)
 	if options.Stall != nil {
 		limit = *options.Stall
@@ -122,7 +122,7 @@ func (s *Service) waitStallLocked(run *workerRun, request *requestRun, seen int,
 		return nil, 0
 	}
 	quiet, counts := s.quietLocked(run, request)
-	if !counts || request.quietEpisode == seen {
+	if !counts || request.quietEpisode == confirmed {
 		// A new episode starts no earlier than now, so it cannot pass the
 		// limit before limit from now. Nothing announces an episode that
 		// stalls only under this wait's own limit, so the wait looks then.
@@ -179,12 +179,6 @@ func (s *Service) alsoStalledLocked(main *requestRun, requests []*requestRun, ow
 	return stalled
 }
 
-// waitQuestionsLocked returns the request's pending questions a wait gives
-// the owner: those the owner has not confirmed.
-func (s *Service) waitQuestionsLocked(run *workerRun, request *requestRun, owner string) (RequestStatus, bool) {
-	return s.questionStatusLocked(run, request, func(_ string, pending pendingQuestion) bool { return !pending.confirmedBy[owner] })
-}
-
 // waitedWorkerLocked returns the worker of a request a wait watches, and
 // whether the waiting conversation may see its stalls and questions: in a
 // private session, or when the worker is unowned or its own.
@@ -227,7 +221,8 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 			return status, err
 		}
 		status.AlsoStalled = s.alsoStalledLocked(main, requests, owner, private, options)
-		return status, s.singleAckLocked(owner, &status, main.quietEpisode)
+		err = s.singleAckLocked(owner, &status, main.quietEpisode)
+		return status, err
 	}
 
 	for {
@@ -250,7 +245,9 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 				continue
 			}
 			if !options.IgnoreQuestions {
-				if status, found := s.waitQuestionsLocked(run, request, owner); found {
+				// The questions the owner has not confirmed.
+				unconfirmed := func(_ string, pending pendingQuestion) bool { return !pending.confirmedBy[owner] }
+				if status, found := s.questionStatusLocked(run, request, unconfirmed); found {
 					return returned(request, status, nil)
 				}
 			}

@@ -92,8 +92,7 @@ type confirmedAck struct {
 	At    time.Time `json:"at"`
 }
 
-// WaitAnyBundle waits like WaitAnyEvents for a client that confirms what it
-// received: it applies ack, returns the oldest unconfirmed bundle of the
+// WaitAnyBundle waits for any reply of the owner's workers: it applies ack, returns the oldest unconfirmed bundle of the
 // owner again, or else waits for new finished requests, questions and
 // stalls and returns them as a new bundle. Nothing in a bundle counts as
 // delivered until its ID comes back as an ack. A positive debounce holds

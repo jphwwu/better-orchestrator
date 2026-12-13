@@ -272,7 +272,7 @@ func (f workerAccessFixture) wait() error {
 	var status RequestStatus
 	var err error
 	if f.sender == User {
-		status, err = f.WaitStatus(ctx, id, false)
+		status, err = f.WaitStatus(ctx, id)
 	} else {
 		status, err = f.WaitRequests(ctx, []string{id}, f.caller.OwnerID, f.private, WaitOptions{})
 	}
