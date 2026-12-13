@@ -28,6 +28,7 @@ type submission struct {
 	Delivery   DeliveryMode `json:"delivery,omitempty"`
 	GitHubRead []string     `json:"github_read,omitzero"`
 	ReadPaths  []string     `json:"read_paths,omitzero"`
+	MCPServers []string     `json:"mcp_servers,omitzero"`
 	// CheckCommands are the start's check commands, when it set any.
 	CheckCommands []string `json:"check_commands,omitzero"`
 	// EnvFile and AllowLocalhost are the start's, as given: the path, never

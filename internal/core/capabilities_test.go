@@ -47,6 +47,28 @@ func capabilitiesOf(t *testing.T, service *Service, runtime Runtime, role string
 	return report.Runtimes[0].Roles[0].Capabilities
 }
 
+func TestChooseMCPServersRequiresCodex(t *testing.T) {
+	copilot.EnableForTest(t)
+	service := capabilityService(t, nil)
+	for _, runtime := range []Runtime{RuntimeOpenCode, RuntimeClaudeCode, RuntimeCopilot} {
+		t.Run(string(runtime), func(t *testing.T) {
+			reason := capabilitiesOf(t, service, runtime, readOnly).MCPServers.Refusal()
+			if reason == "" {
+				t.Fatal("capabilities accepted MCP server selection")
+			}
+			for _, selection := range [][]string{{"alpha"}, {}} {
+				input := StartInput{Runtime: runtime, Repository: "/fixture", Task: "Read.", MCPServers: selection}
+				if _, err := service.Start(input); err == nil || err.Error() != reason {
+					t.Errorf("start with %#v = %v, want %q", selection, err, reason)
+				}
+				if _, err := service.PreviewWorkerStart(input.Options()); err == nil || err.Error() != reason {
+					t.Errorf("preview with %#v = %v, want %q", selection, err, reason)
+				}
+			}
+		})
+	}
+}
+
 // For every runtime and role, what the start validators refuse, what the
 // unavailability flags of list_workers say and what runtime_capabilities
 // reports are one answer: all of them read the backend's description. The
@@ -79,6 +101,7 @@ func TestStartValidatorsAndWorkerFlagsAgreeWithRuntimeCapabilities(t *testing.T)
 						"simulator_tests": {service.checkWriterOnlyOptions(isWriter, runtime, "", nil, true), capabilities.SimulatorTests},
 						"env_file":        {service.checkWriterOnlyOptions(isWriter, runtime, "/tmp/env", nil, false), capabilities.TestDatabase},
 						"allow_localhost": {service.checkWriterOnlyOptions(isWriter, runtime, "", []int{5432}, false), capabilities.TestDatabase},
+						"mcp_servers":     {service.checkMCPServerSelection(runtime, worker.Role(role)), capabilities.MCPServers},
 					} {
 						if (option.refused == nil) != (option.support.Support == worker.Supported) {
 							t.Errorf("%s: refusal %v, capability %+v", name, option.refused, option.support)

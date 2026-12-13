@@ -12,7 +12,7 @@ import (
 )
 
 // Backends can describe what they offer (worker.Describer). The start
-// validators (checkWriterOnlyOptions), the unavailability flags of
+// validators, the unavailability flags of
 // list_workers (the backends' SendNowUnavailable and StopEndsSession) and
 // runtime_capabilities all read that one description, so they cannot
 // disagree. The version comes from the runtime's --version, never from a
@@ -55,6 +55,21 @@ func (s *Service) describerOf(runtime Runtime) (worker.Describer, bool) {
 
 func runtimeDescriptionUnavailable(runtime Runtime) string {
 	return runtime.Label() + " does not describe what it offers"
+}
+
+func (s *Service) checkMCPServerSelection(runtime Runtime, role worker.Role) error {
+	backend, err := s.backendFor(runtime)
+	if err != nil {
+		return err
+	}
+	describer, ok := backend.(worker.Describer)
+	if !ok {
+		return errors.New(runtimeDescriptionUnavailable(runtime))
+	}
+	if reason := describer.Describe("", role, worker.Host{}).MCPServers.Refusal(); reason != "" {
+		return errors.New(reason)
+	}
+	return nil
 }
 
 // RuntimeCapabilitiesInput selects what runtime_capabilities describes; an

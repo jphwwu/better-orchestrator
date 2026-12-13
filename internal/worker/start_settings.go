@@ -22,6 +22,8 @@ type StartAccess struct {
 	EnvFile        string `json:"env_file,omitempty"`
 	AllowLocalhost []int  `json:"allow_localhost,omitempty"`
 	SimulatorTests bool   `json:"simulator_tests,omitempty"`
+	// A nil selection uses Codex's configuration; an empty selection disables all configured servers.
+	MCPServers []string `json:"mcp_servers,omitzero"`
 }
 
 func (a StartAccess) Clone() StartAccess {
@@ -29,5 +31,6 @@ func (a StartAccess) Clone() StartAccess {
 	a.ReadPaths = slices.Clone(a.ReadPaths)
 	a.CheckCommands = slices.Clone(a.CheckCommands)
 	a.AllowLocalhost = slices.Clone(a.AllowLocalhost)
+	a.MCPServers = slices.Clone(a.MCPServers)
 	return a
 }

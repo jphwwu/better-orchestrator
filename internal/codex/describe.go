@@ -18,7 +18,7 @@ func (b *Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Cap
 		SimulatorTests:     worker.SimulatorTestsOfCodexWriters(true, role),
 		TestDatabase:       worker.TestDatabase(role),
 		Network:            worker.No("the Codex sandbox has no network and an escalation to leave it is declined"),
-		MCPServers:         worker.NoStartOptionFor("MCP servers", "a Codex worker gets those of the Codex configuration it runs with"),
+		MCPServers:         worker.ChosenMCPServers(true, ""),
 		Skills:             worker.NoStartOptionFor("skills", "a Codex worker gets those of the Codex configuration it runs with"),
 	}
 }

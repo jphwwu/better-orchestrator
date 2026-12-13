@@ -111,6 +111,19 @@ func githubReadFlag(flags *flag.FlagSet, list func() *[]string) {
 	})
 }
 
+func mcpServerFlag(flags *flag.FlagSet, list func() *[]string) {
+	flags.Func("mcp-server", "Codex MCP server name (repeatable); an explicit list replaces profile settings, and an empty list disables all configured servers", func(value string) error {
+		servers := list()
+		if *servers == nil {
+			*servers = []string{}
+		}
+		if value != "" {
+			*servers = append(*servers, value)
+		}
+		return nil
+	})
+}
+
 // readPathFlag adds the repeatable --read-path option. Each value becomes
 // absolute against the command's working directory, which the service does
 // not share. An empty value adds nothing but makes the list explicit, so an
@@ -173,6 +186,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 		return nil
 	})
 	githubReadFlag(flags, func() *[]string { return &input.GitHubRead })
+	mcpServerFlag(flags, func() *[]string { return &input.MCPServers })
 	readPathFlag(flags, "; an empty string starts without the profile's read paths", func() *[]string { return &input.ReadPaths })
 	checkFlags(flags, "; --check replaces the profile's checks, --no-check starts without them", func() *[]string { return &input.CheckCommands })
 	databaseFlags(flags, "; overrides the profile's, an empty string starts without it", func() *string {
@@ -353,6 +367,12 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 			input.GitHubRead = new([]string)
 		}
 		return input.GitHubRead
+	})
+	mcpServerFlag(flags, func() *[]string {
+		if input.MCPServers == nil {
+			input.MCPServers = new([]string)
+		}
+		return input.MCPServers
 	})
 	readPathFlag(flags, "; replaces the saved list, an empty string clears it", func() *[]string {
 		if input.ReadPaths == nil {

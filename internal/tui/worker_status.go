@@ -97,6 +97,13 @@ func (m model) workerDetailLines(width int) []string {
 		lines = append(lines, statusLines("Read path "+oneLine(path), width, s.muted)...)
 	}
 
+	if worker.MCPServers != nil && len(worker.MCPServers) == 0 {
+		lines = append(lines, statusLines("MCP servers: none", width, s.muted)...)
+	}
+	for _, name := range worker.MCPServers {
+		lines = append(lines, statusLines("MCP server "+oneLine(name), width, s.muted)...)
+	}
+
 	for _, command := range worker.CheckCommands {
 		lines = append(lines, statusLines("Check "+oneLine(command), width, s.muted)...)
 	}

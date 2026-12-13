@@ -6,8 +6,16 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestMCPPreviewAcceptsAnExplicitlyEmptyMCPServerSelection(t *testing.T) {
+	preview := callTool[core.WorkerStartPreview](t, "preview_worker_start", map[string]any{"mcp_servers": []string{}})
+	if preview.MCPServers == nil || len(preview.MCPServers) != 0 {
+		t.Fatalf("preview MCP servers = %#v, want an explicit empty list", preview.MCPServers)
+	}
+}
 
 func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 	server, client := mcp.NewInMemoryTransports()
@@ -26,19 +34,19 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Fingerprints of both schemas as advertised at 7452862.
+	// Fingerprints of the input and output schemas, including mcp_servers.
 	expected := map[string]string{
-		"start_worker":           "76d0d513f3989cc531f1e386dfa45ae09ea2666197f15039a56d228964121361",
-		"preview_worker_start":   "5cdbb23c2fc84071154fa554d35b85b5d6e7176fed61aeb7365b337bfad270b4",
-		"save_worker_profile":    "ee49fe4e9aa0fe595d6efc0d35c3246e34b3016e24498000ea5cae395221e26b",
-		"edit_worker_profile":    "ee49fe4e9aa0fe595d6efc0d35c3246e34b3016e24498000ea5cae395221e26b",
-		"inspect_worker_profile": "cb241876c0ebe38835331def6b1e8f2c0cb3a88bdb22c86dc5381bd44396acd3",
-		"list_worker_profiles":   "74fd6b85be6209fc371977190dea66f81ff15e2518a61a65ab3fc847e09b4da8",
-		"remove_worker_profile":  "cb241876c0ebe38835331def6b1e8f2c0cb3a88bdb22c86dc5381bd44396acd3",
+		"start_worker":           "483e515441a8a7a33f2d177eadb00f299bf58a305d226e08a30295674614e8f6",
+		"preview_worker_start":   "ba5e16466aaedc0ef37fa45b6d385ce71aa6e8b722864c325390dfd737916d77",
+		"save_worker_profile":    "eaa5b89c58f0d5388720c863cdf7fd39d9249050427551866cc0b77830e4c5ba",
+		"edit_worker_profile":    "eaa5b89c58f0d5388720c863cdf7fd39d9249050427551866cc0b77830e4c5ba",
+		"inspect_worker_profile": "0973b3014e5aea45933f13a5cd700e2315a898ce121f5758ec87dad14b6c13bb",
+		"list_worker_profiles":   "a2d9ecdb546c75f358f2cc8b2d28cec7e1f597173c0bb93e05830c7cc0ae38cb",
+		"remove_worker_profile":  "0973b3014e5aea45933f13a5cd700e2315a898ce121f5758ec87dad14b6c13bb",
 		"restart_request":        "59722f3d11cba0ccd2ba24acbf6787e0e1a562a36519a17676dddd362c6a55ba",
-		"list_workers":           "0ae7259bf083c08af4a3b045d633ed07c9d13a84f600e1f6b64a482edca7d7ad",
-		"request_status":         "d362a8251f226206a76560f7a26c33d5b89e867a4401ede0b0e68e569a0e027a",
-		"wait_for_reply":         "abae5005f15bc97162288a4962be83b5eafbc14196ced99ce86771afa5787b42",
+		"list_workers":           "a7bfe38d14433379247d6427d6b5bb4665954422113bde655513b459767d539d",
+		"request_status":         "13dbdf967bb67757bd461ccf36684049c7238f33244e486b77e7ad433e899eca",
+		"wait_for_reply":         "50c7451c5f90ff2521ced4edac40b0b455c8328c9dc11dfa33b51fcdbe7afc86",
 	}
 	for _, tool := range tools.Tools {
 		want, ok := expected[tool.Name]

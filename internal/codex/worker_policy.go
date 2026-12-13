@@ -116,12 +116,14 @@ func (p WorkerPolicy) approvalPolicy(askApprovals bool) string {
 	return "never"
 }
 
+type configuredProjects map[string]struct {
+	TrustLevel string `json:"trust_level"`
+}
+
 func (s *Session) projectToTrust(ctx context.Context) (string, error) {
 	var current struct {
 		Config *struct {
-			Projects map[string]struct {
-				TrustLevel string `json:"trust_level"`
-			}
+			Projects configuredProjects
 		}
 	}
 	if err := s.call(ctx, "config/read", map[string]any{}, &current, nil); err != nil {
@@ -130,12 +132,16 @@ func (s *Session) projectToTrust(ctx context.Context) (string, error) {
 	if current.Config == nil {
 		return "", fmt.Errorf("Codex did not return the effective configuration")
 	}
-	if current.Config.Projects[s.checkout].TrustLevel != "" {
+	return s.trustOverride(ctx, current.Config.Projects)
+}
+
+func (s *Session) trustOverride(ctx context.Context, projects configuredProjects) (string, error) {
+	if projects[s.checkout].TrustLevel != "" {
 		return "", nil
 	}
 
 	project, err := s.trustRoot(ctx)
-	if err != nil || current.Config.Projects[project].TrustLevel != "" {
+	if err != nil || projects[project].TrustLevel != "" {
 		return "", err
 	}
 	return project, nil

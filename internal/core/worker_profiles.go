@@ -44,7 +44,8 @@ type WorkerProfile struct {
 	CommitConvention string   `json:"commit_convention,omitempty"`
 	GitHubRead       []string `json:"github_read,omitempty"`
 	// ReadPaths are checked when a worker starts with the profile.
-	ReadPaths []string `json:"read_paths,omitempty"`
+	ReadPaths  []string `json:"read_paths,omitempty"`
+	MCPServers []string `json:"mcp_servers,omitzero"`
 	// CheckCommands are the check of the profile's writing workers.
 	CheckCommands []string `json:"check_commands,omitempty"`
 	// EnvFile and AllowLocalhost are the env file and localhost ports of
@@ -77,6 +78,8 @@ type WorkerProfileInput struct {
 	GitHubRead *[]string `json:"github_read,omitempty" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	// ReadPaths replaces the saved list when set; an empty list clears it.
 	ReadPaths *[]string `json:"read_paths,omitempty" jsonschema:"Absolute directories outside the repository the worker may read but never write; replaces the saved list, an empty list clears it. External links must resolve outside home or into another named read path and pass the location rules when a worker starts. Codex workers gain nothing: their sandbox already reads every file"`
+
+	MCPServers *[]string `json:"mcp_servers,omitempty" jsonschema:"Codex only: names of MCP servers to select. Replaces the saved selection; an empty list disables all configured MCP servers."`
 
 	// CheckCommands replaces the saved list when set; an empty list clears it.
 	CheckCommands *[]string `json:"check_commands,omitempty" jsonschema:"Shell commands the service runs in the host sandbox after each request of a writing worker completes and before any review; replaces the saved list, an empty list clears it. A start with check_commands replaces the profile's list. At most 8 commands"`
@@ -342,6 +345,9 @@ func (s *Service) applyWorkerProfile(input WorkerProfileInput, profile WorkerPro
 			profile.ReadPaths = nil
 		}
 	}
+	if input.MCPServers != nil {
+		profile.MCPServers = slices.Clone(*input.MCPServers)
+	}
 	if input.CheckCommands != nil {
 		checks, err := normalizeCheckCommands(*input.CheckCommands)
 		if err != nil {
@@ -395,7 +401,7 @@ func (s *Service) validateWorkerProfile(profile WorkerProfile) error {
 		}
 	}
 
-	options := askedStart{Runtime: profile.Runtime, Role: profile.Role, Model: profile.Model, GitHubRead: profile.GitHubRead}
+	options := askedStart{Runtime: profile.Runtime, Role: profile.Role, Model: profile.Model, GitHubRead: profile.GitHubRead, MCPServers: profile.MCPServers}
 	if profile.Effort != "" {
 		options.Effort = &profile.Effort
 	}

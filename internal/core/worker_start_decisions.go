@@ -87,6 +87,9 @@ var startOptionDecisions = []startOptionDecision{
 		ports, _ := normalizeLocalhostPorts(o.profile.AllowLocalhost) // The loaded profile was validated.
 		return len(ports) > 0 && !slices.Equal(ports, o.worker.AllowLocalhost)
 	}), startStatusField("allow_localhost")},
+	{"mcp_servers", updateStartHint, compareProfile(func(o followUpOptions) bool {
+		return o.profile.MCPServers != nil && (o.worker.MCPServers == nil || !slices.Equal(o.profile.MCPServers, o.worker.MCPServers))
+	}), startStatusField("mcp_servers")},
 	{"profile", noStartHint, skipProfileComparison("selects defaults for this request"), startStatusField("profile")},
 	{"repository", noStartHint, skipProfileComparison("a profile has no source checkout"), omitStartStatus("the worker list shows the source checkout")},
 	{"ask_approvals", noStartHint, skipProfileComparison("a profile has no approval default"), startStatusField("ask_approvals")},
