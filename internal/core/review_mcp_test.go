@@ -102,7 +102,8 @@ func TestCodexReviewPanelInheritsWriterMCPServers(t *testing.T) {
 			other.reply <- `{"verdict":"clean"}`
 			waitReviewRequest(t, s, original.Review.Reviewers[0].RequestID)
 			panel := waitReviewRequest(t, s, original.Review.Reviewers[1].RequestID)
-			if panel.Review.Status != reviewFindings || panel.Review.Verification == nil {
+			// The panel returns to pending while the verifier runs.
+			if panel.Review.Verification == nil || len(panel.Review.Findings) != 1 {
 				t.Fatalf("panel after both reviewers = %+v", panel.Review)
 			}
 

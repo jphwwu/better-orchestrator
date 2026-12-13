@@ -125,8 +125,14 @@ func TestCodexReviewerWithInheritedUnknownMCPServerFailsIncomplete(t *testing.T)
 	}
 
 	// The refused name fails the review; no thread opens beyond the selection.
-	assertMCPServerRequestFailed(t, service, state, finished.Review.ReviewerRequestID,
-		`unknown Codex MCP server "alpha"; available names: ["beta"]`)
+	reviewed := waitForMCPServerRequest(t, service, finished.Review.ReviewerRequestID)
+	if reviewed.Status != "failed" || !strings.Contains(reviewed.Error, `unknown Codex MCP server "alpha"; available names: ["beta"]`) ||
+		strings.Contains(reviewed.Error+reviewed.Reply, "fixture-private-") {
+		t.Fatalf("reviewer = status %s, error %q", reviewed.Status, reviewed.Error)
+	}
+	if strings.Contains(readFile(t, filepath.Join(state, finished.Review.ReviewerRequestID+".json")), "fixture-private-") {
+		t.Fatal("the reviewer record contains MCP configuration values")
+	}
 	assertMCPThreadOpen(t, dir, nil)
 	parent, err := service.Status(receipt.RequestID)
 	if err != nil || parent.Review == nil || parent.Review.Status != "incomplete" ||
