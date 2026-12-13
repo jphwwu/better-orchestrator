@@ -28,13 +28,13 @@ type submission struct {
 	// Delivery is the follow-up's delivery mode when it is not the default.
 	Delivery   DeliveryMode `json:"delivery,omitempty"`
 	GitHubRead []string     `json:"github_read,omitzero"`
-	ReadPaths  []string     `json:"read_paths,omitempty"`
+	ReadPaths  []string     `json:"read_paths,omitzero"`
 	// CheckCommands are the start's check commands, when it set any.
-	CheckCommands []string `json:"check_commands,omitempty"`
+	CheckCommands []string `json:"check_commands,omitzero"`
 	// EnvFile and AllowLocalhost are the start's, as given: the path, never
 	// the file's values.
 	EnvFile        *string `json:"env_file,omitempty"`
-	AllowLocalhost []int   `json:"allow_localhost,omitempty"`
+	AllowLocalhost []int   `json:"allow_localhost,omitzero"`
 	SimulatorTests *bool   `json:"simulator_tests,omitempty"`
 	// StallAfterSeconds is the start's stall limit, when it set one.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
