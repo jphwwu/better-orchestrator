@@ -69,6 +69,43 @@ func TestReviewFollowsWriterInstructionsInOrder(t *testing.T) {
 	}
 }
 
+func TestReviewIncludesOnlyInstructionsTheWriterReceived(t *testing.T) {
+	s, run, first := questionService(t, WorkerOwner{})
+	first.request.Task, first.request.Status = "Legacy task.", completed
+	add := func(task, status string) *Request {
+		r := s.newRequest(run.worker, task, Coordinator, submission{}, ReviewerOptions{})
+		t.Cleanup(r.cancel)
+		r.request.Status = status
+		run.worker.RequestIDs = append(run.worker.RequestIDs, r.request.RequestID)
+		s.requests[r.request.RequestID] = r
+		return &r.request
+	}
+	add("Legacy partial work.", interrupted).Reply = "Partial reply."
+	add("Interrupted in queue.", interrupted).FinishedAt = time.Now()
+	add("Interrupted while working.", interrupted).StartedAt = time.Now()
+	add("Start failed.", failed).FinishedAt = time.Now()
+	retried := add("Run on retry.", failed)
+	retried.FinishedAt = time.Now()
+	retry := add(retried.Task, completed)
+	retry.RetryOf, retry.StartedAt = retried.RequestID, time.Now()
+	parent := add("Last instruction.", completed)
+	parent.StartedAt = time.Now()
+
+	panel := s.preparePanelLocked(run.worker, parent, ReviewerOptions{Runtime: RuntimeCodex}, &reviewSnapshot{})
+	defer panel[0].active.cancel()
+	task := panel[0].active.request.Task
+	for _, skipped := range []string{"Interrupted in queue.", "Start failed."} {
+		if strings.Contains(task, skipped) {
+			t.Errorf("review includes %q", skipped)
+		}
+	}
+	for _, want := range []string{"Legacy task.", "Legacy partial work.", "Interrupted while working.", "Run on retry.", "Last instruction."} {
+		if strings.Count(task, want) != 1 {
+			t.Errorf("want %q exactly once in the review", want)
+		}
+	}
+}
+
 func TestPanelReviewsTheSameRevisionInPrivateSnapshots(t *testing.T) {
 	tests, correctness := reviewRuntime(), reviewRuntime()
 	f := startPanel(t, tests, correctness, 0, 15*time.Minute)

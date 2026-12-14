@@ -92,9 +92,7 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 		}
 
 		request := run.request
-		// A queued cancellation has a finish time, but the writer never
-		// received its instructions.
-		if id != parent.RequestID && request.StartedAt.IsZero() && (!request.finished() || request.Status == canceled) {
+		if id != parent.RequestID && !request.ranForReview() {
 			continue
 		}
 		requests = append(requests, request)
@@ -105,8 +103,9 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 	for _, request := range requests {
 		id := request.RequestID
 
-		// A retry repeats the failed request's task, which is already here.
-		if request.CorrectionRootID == "" && request.RetryOf == "" {
+		// A retry is the first delivery if the original could not start.
+		original := s.requests[request.RetryOf]
+		if request.CorrectionRootID == "" && (original == nil || !original.request.ranForReview()) {
 			if text.Len() > 0 {
 				text.WriteString(laterInstruction)
 				later = true
@@ -154,17 +153,17 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 	return text.String(), later
 }
 
-// ranAt orders requests by the time they ran. A request recorded without a
-// start time counts from its finish; one with neither sorts last, keeping
-// the order of its sequence.
+// A finish time alone can belong to a canceled queue entry or a failed
+// start. For older records without a start time, keep completed work and
+// requests with evidence of a turn, even if it ended early.
+func (r Request) ranForReview() bool {
+	return !r.StartedAt.IsZero() || r.Status == completed || r.Revision != (RequestRevision{}) ||
+		r.Reply != "" || len(r.ToolGroups)+len(r.SentNow)+len(r.Questions)+len(r.Approvals) > 0
+}
+
+// Older requests with neither time precede timed requests in sequence order.
 func ranAt(request Request) time.Time {
-	if !request.StartedAt.IsZero() {
-		return request.StartedAt
-	}
-	if !request.FinishedAt.IsZero() {
-		return request.FinishedAt
-	}
-	return time.Unix(1<<62, 0)
+	return cmp.Or(request.StartedAt, request.FinishedAt)
 }
 
 func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options ReviewerSpec, panel *Review, rootID string) *workerRun {
