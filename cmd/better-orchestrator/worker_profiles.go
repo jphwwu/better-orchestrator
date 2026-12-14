@@ -112,7 +112,7 @@ func githubReadFlag(flags *flag.FlagSet, list func() *[]string) {
 }
 
 func mcpServerFlag(flags *flag.FlagSet, list func() *[]string) {
-	flags.Func("mcp-server", "Codex MCP server name (repeatable); an explicit list replaces profile settings, and an empty list disables all configured servers", func(value string) error {
+	flags.Func("mcp-server", "Codex MCP server name (repeatable); an explicit list replaces profile settings, and an empty list disables all servers", func(value string) error {
 		servers := list()
 		if *servers == nil {
 			*servers = []string{}

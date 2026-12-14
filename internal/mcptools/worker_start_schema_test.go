@@ -36,8 +36,8 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 
 	// Fingerprints of the input and output schemas, including mcp_servers.
 	expected := map[string]string{
-		"start_worker":           "36bdc5b573fc6c26f81654755d3631938dca5056498df97cc20cf13753152eb1",
-		"preview_worker_start":   "4c4eceb840f8ab95098a8d63c87596fe841651915e43b603f65468dc8487055b",
+		"start_worker":           "9a946e412eff1b81974bba05cb3051e9d408a3bf4fe2e2a30badb1a82efe5926",
+		"preview_worker_start":   "3854ecbe3faf0096eb07b41e711735476742f5bc9f73c8cf668957f723ce7e46",
 		"save_worker_profile":    "eaa5b89c58f0d5388720c863cdf7fd39d9249050427551866cc0b77830e4c5ba",
 		"edit_worker_profile":    "eaa5b89c58f0d5388720c863cdf7fd39d9249050427551866cc0b77830e4c5ba",
 		"inspect_worker_profile": "0973b3014e5aea45933f13a5cd700e2315a898ce121f5758ec87dad14b6c13bb",

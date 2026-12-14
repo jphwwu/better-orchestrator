@@ -66,7 +66,7 @@ Pass an empty value (`--commit ""`, `--commit-convention ""`) to `profile edit` 
 | `submit_request` | `profile`, `worker_id`, `task` and any explicit overrides |
 | `review_request` | `profile`, `request_id` and any explicit review overrides |
 
-The `mcp_servers` field takes an array of names. Save or edit with `[]` to disable all configured servers for workers started with the profile.
+The `mcp_servers` field takes an array of names. Save or edit with `[]` to disable all servers for workers started with the profile.
 
 The profile's `reviewer` object accepts the same fields as `start_worker`. The service returns a panel in `reviewer.reviewers`, including when the input uses the single reviewer fields. Use `no_review: true` with `start_worker` or `preview_worker_start` to skip the saved review for that start.
 

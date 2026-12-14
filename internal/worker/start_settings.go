@@ -22,7 +22,7 @@ type StartAccess struct {
 	EnvFile        string `json:"env_file,omitempty"`
 	AllowLocalhost []int  `json:"allow_localhost,omitempty"`
 	SimulatorTests bool   `json:"simulator_tests,omitempty"`
-	// A nil selection uses Codex's configuration; an empty selection disables all configured servers.
+	// A nil selection uses Codex's configuration; an empty selection disables all servers.
 	MCPServers []string `json:"mcp_servers,omitzero"`
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,9 +16,16 @@ import (
 // Only decode server names. The values can contain credentials.
 type mcpServerNames map[string]struct{}
 
+// codexAppsServer serves the ChatGPT connectors. Codex builds it in, so the
+// configuration has no entry for it; the apps feature turns it on and off.
+const codexAppsServer = "codex_apps"
+
+// unconfiguredMCPServers maps each server that Codex adds to the configured
+// ones to the ID of its plugin. The ID is empty for a server without a plugin.
+type unconfiguredMCPServers map[string]string
+
 // ValidateMCPServerSelection checks the effective names before admitting a worker.
 func (b *Backend) ValidateMCPServerSelection(ctx context.Context, repository string, selected []string) error {
-	params := make(map[string]any)
 	if repository != "" {
 		var err error
 		repository, err = filepath.Abs(repository)
@@ -27,18 +35,28 @@ func (b *Backend) ValidateMCPServerSelection(ctx context.Context, repository str
 		if err != nil {
 			return fmt.Errorf("resolve repository: %w", err)
 		}
-		params["cwd"] = repository
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
 	defer cancel()
-	session, err := openAppServer(ctx, b.Binary, repository, nil, nil)
+	configured, unconfigured, err := listMCPServers(ctx, b.Binary, repository)
 	if err != nil {
 		return err
 	}
+	return validateMCPServerNames(configured, unconfigured, selected)
+}
+
+// listMCPServers asks an App Server of its own, so that no server started for
+// the answer stays next to a worker. Codex names the servers it adds only for
+// a thread. This one never runs a turn, and its configured servers are off.
+func listMCPServers(ctx context.Context, binary, repository string) (mcpServerNames, unconfiguredMCPServers, error) {
+	session, err := openAppServer(ctx, binary, repository, nil, nil)
+	if err != nil {
+		return nil, nil, err
+	}
 	defer session.Close()
 	if err := session.initialize(ctx); err != nil {
-		return privateRPCError("initialize", err)
+		return nil, nil, privateRPCError("initialize", err)
 	}
 
 	var current struct {
@@ -46,13 +64,49 @@ func (b *Backend) ValidateMCPServerSelection(ctx context.Context, repository str
 			MCPServers mcpServerNames `json:"mcp_servers"`
 		} `json:"config"`
 	}
+	params := make(map[string]any)
+	// Without a repository only the user's configuration counts, so the
+	// thread starts outside of any project.
+	directory := os.TempDir()
+	if repository != "" {
+		directory = repository
+		params["cwd"] = repository
+	}
 	if err := session.readMCPConfig(ctx, params, &current); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if current.Config == nil {
-		return errMissingMCPConfig
+		return nil, nil, errMissingMCPConfig
 	}
-	return validateMCPServerNames(current.Config.MCPServers, selected)
+	configured := current.Config.MCPServers
+
+	off := mcpServerSelection{configured: make(map[string]bool, len(configured)), apps: true}
+	for name := range configured {
+		off.configured[name] = false
+	}
+	config := make(map[string]any)
+	off.apply(config)
+	options := map[string]any{"cwd": directory, "sandbox": ReadOnly, "approvalPolicy": "never", "ephemeral": true, "config": config}
+	var started struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+	}
+	if err := session.call(ctx, "thread/start", options, &started, nil); err != nil {
+		return nil, nil, fmt.Errorf("list Codex MCP servers: %w", privateRPCError("thread/start", err))
+	}
+
+	unconfigured := make(unconfiguredMCPServers)
+	err = session.eachMCPServer(ctx, started.Thread.ID, func(server mcpServerStatus) error {
+		if _, ok := configured[server.Name]; !ok {
+			unconfigured[server.Name] = server.PluginID
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return configured, unconfigured, nil
 }
 
 var errMissingMCPConfig = errors.New("Codex did not return the effective configuration for MCP server selection")
@@ -64,7 +118,15 @@ func (s *Session) readMCPConfig(ctx context.Context, params map[string]any, curr
 	return nil
 }
 
-func (s *Session) selectedMCPConfig(ctx context.Context, selected []string) (string, map[string]bool, error) {
+// mcpServerSelection turns every known server on or off, each where Codex
+// looks for it.
+type mcpServerSelection struct {
+	configured map[string]bool
+	plugins    map[string]map[string]bool
+	apps       bool
+}
+
+func (s *Session) selectMCPServers(ctx context.Context, unconfigured unconfiguredMCPServers, selected []string) (string, *mcpServerSelection, error) {
 	var current struct {
 		Config *struct {
 			Projects   configuredProjects `json:"projects"`
@@ -90,7 +152,7 @@ func (s *Session) selectedMCPConfig(ctx context.Context, selected []string) (str
 	}
 
 	effective := current.Config.MCPServers
-	if err := validateMCPServerNames(effective, selected); err != nil {
+	if err := validateMCPServerNames(effective, unconfigured, selected); err != nil {
 		return "", nil, err
 	}
 
@@ -105,66 +167,97 @@ func (s *Session) selectedMCPConfig(ctx context.Context, selected []string) (str
 			}
 		}
 	}
-	overrides := make(map[string]bool, len(configured))
-	for name := range configured {
-		overrides[name] = slices.Contains(selected, name)
+	selection := &mcpServerSelection{
+		configured: make(map[string]bool, len(configured)), plugins: make(map[string]map[string]bool),
+		apps: slices.Contains(selected, codexAppsServer),
 	}
-	return project, overrides, nil
+	for name := range configured {
+		selection.configured[name] = slices.Contains(selected, name)
+	}
+	for name, plugin := range unconfigured {
+		if _, ok := configured[name]; ok || plugin == "" {
+			continue
+		}
+		if selection.plugins[plugin] == nil {
+			selection.plugins[plugin] = make(map[string]bool)
+		}
+		selection.plugins[plugin][name] = slices.Contains(selected, name)
+	}
+	return project, selection, nil
 }
 
-func validateMCPServerNames(effective mcpServerNames, selected []string) error {
+func validateMCPServerNames(configured mcpServerNames, unconfigured unconfiguredMCPServers, selected []string) error {
+	available := slices.AppendSeq(slices.Collect(maps.Keys(configured)), maps.Keys(unconfigured))
+	slices.Sort(available)
+	available = slices.Compact(available)
 	for _, name := range selected {
-		if _, ok := effective[name]; !ok {
-			available := "(none)"
-			if len(effective) > 0 {
-				available = fmt.Sprintf("%q", slices.Sorted(maps.Keys(effective)))
+		if !slices.Contains(available, name) {
+			names := "(none)"
+			if len(available) > 0 {
+				names = fmt.Sprintf("%q", available)
 			}
-			return fmt.Errorf("unknown Codex MCP server %q; available names: %s", name, available)
+			return fmt.Errorf("unknown Codex MCP server %q; available names: %s", name, names)
 		}
 	}
 	return nil
 }
 
-func applyMCPServerOverrides(config map[string]any, overrides map[string]bool) {
-	servers, _ := config["mcp_servers"].(map[string]any)
-	if servers == nil {
-		servers = make(map[string]any, len(overrides))
-		config["mcp_servers"] = servers
+func (m *mcpServerSelection) apply(config map[string]any) {
+	config["features.apps"] = m.apps
+	if len(m.configured) > 0 {
+		config["mcp_servers"] = enabledMCPServers(m.configured)
 	}
-	for name, enabled := range overrides {
-		settings, _ := servers[name].(map[string]any)
-		if settings == nil {
-			settings = make(map[string]any, 1)
-			servers[name] = settings
+	if len(m.plugins) > 0 {
+		plugins := make(map[string]any, len(m.plugins))
+		for id, servers := range m.plugins {
+			plugins[id] = map[string]any{"mcp_servers": enabledMCPServers(servers)}
 		}
-		settings["enabled"] = enabled
+		config["plugins"] = plugins
 	}
 }
 
+func enabledMCPServers(servers map[string]bool) map[string]any {
+	settings := make(map[string]any, len(servers))
+	for name, enabled := range servers {
+		settings[name] = map[string]bool{"enabled": enabled}
+	}
+	return settings
+}
+
+type mcpServerStatus struct {
+	Name          string `json:"name"`
+	PluginID      string `json:"pluginId"`
+	RuntimeStatus string `json:"runtimeStatus"`
+}
+
 func (s *Session) verifyMCPServerSelection(ctx context.Context, thread string, selected []string) error {
+	return s.eachMCPServer(ctx, thread, func(server mcpServerStatus) error {
+		if slices.Contains(selected, server.Name) || server.RuntimeStatus == "disabled" {
+			return nil
+		}
+		plugin := "plugin"
+		if server.PluginID != "" {
+			plugin = fmt.Sprintf("plugin %q", server.PluginID)
+		}
+		return fmt.Errorf("Codex MCP server %q stays active outside the selection (%s, managed configuration, or a change during start)", server.Name, plugin)
+	})
+}
+
+func (s *Session) eachMCPServer(ctx context.Context, thread string, visit func(mcpServerStatus) error) error {
 	const method = "mcpServerStatus/list"
 	params := map[string]string{"threadId": thread, "detail": "toolsAndAuthOnly"}
 	for {
 		var page struct {
-			Data []struct {
-				Name          string `json:"name"`
-				PluginID      string `json:"pluginId"`
-				RuntimeStatus string `json:"runtimeStatus"`
-			} `json:"data"`
-			NextCursor string `json:"nextCursor"`
+			Data       []mcpServerStatus `json:"data"`
+			NextCursor string            `json:"nextCursor"`
 		}
 		if err := s.call(ctx, method, params, &page, nil); err != nil {
 			return privateRPCError(method, err)
 		}
 		for _, server := range page.Data {
-			if slices.Contains(selected, server.Name) || server.RuntimeStatus == "disabled" {
-				continue
+			if err := visit(server); err != nil {
+				return err
 			}
-			plugin := "plugin"
-			if server.PluginID != "" {
-				plugin = fmt.Sprintf("plugin %q", server.PluginID)
-			}
-			return fmt.Errorf("Codex MCP server %q stays active outside the selection (%s, managed configuration, or a change during start)", server.Name, plugin)
 		}
 		if page.NextCursor == "" {
 			return nil

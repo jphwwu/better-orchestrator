@@ -121,6 +121,14 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 		return nil, err
 	}
 
+	var unconfigured unconfiguredMCPServers
+	if descriptor.MCPServers != nil {
+		var err error
+		if _, unconfigured, err = listMCPServers(startup, binary, checkout); err != nil {
+			return nil, err
+		}
+	}
+
 	policy := policyFor(descriptor.Role)
 	var environment *workerEnvironment
 	private := ""
@@ -169,7 +177,7 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 		settings, err = session.resolveModelChange(startup, settings, replacement)
 	}
 	if err == nil {
-		err = session.startThread(startup, descriptor.Charter(checkout), policy, settings, descriptor.MCPServers)
+		err = session.startThread(startup, descriptor.Charter(checkout), policy, settings, descriptor.MCPServers, unconfigured)
 		if replacement.Model != "" {
 			var rejection *rpcError
 			if errors.As(err, &rejection) && rejection.Code == invalidParamsCode {
@@ -302,7 +310,7 @@ func (s *Session) initialize(ctx context.Context) error {
 	return s.send(message{Method: "initialized"})
 }
 
-func (s *Session) startThread(ctx context.Context, charter string, policy WorkerPolicy, settings ModelSettings, mcpServers []string) error {
+func (s *Session) startThread(ctx context.Context, charter string, policy WorkerPolicy, settings ModelSettings, mcpServers []string, unconfigured unconfiguredMCPServers) error {
 	var started struct {
 		Thread struct {
 			ID string `json:"id"`
@@ -314,19 +322,19 @@ func (s *Session) startThread(ctx context.Context, charter string, policy Worker
 	}
 	approvalPolicy := policy.approvalPolicy(s.askApprovals)
 	var project string
-	var mcpConfig map[string]bool
+	var selection *mcpServerSelection
 	var err error
 	if mcpServers == nil {
 		project, err = s.projectToTrust(ctx)
 	} else {
-		project, mcpConfig, err = s.selectedMCPConfig(ctx, mcpServers)
+		project, selection, err = s.selectMCPServers(ctx, unconfigured, mcpServers)
 	}
 	if err != nil {
 		return err
 	}
 	options := policy.threadOptions(s.checkout, charter, s.private, s.environmentPath(), approvalPolicy, settings, project, s.offersSimulatorTests)
-	if mcpConfig != nil {
-		applyMCPServerOverrides(options["config"].(map[string]any), mcpConfig)
+	if selection != nil {
+		selection.apply(options["config"].(map[string]any))
 	}
 	if err := s.configureGitHubRead(options, policy); err != nil {
 		return err

@@ -127,7 +127,7 @@ func AskApprovals(role Role) Capability {
 // ChosenMCPServers describes the start option mcp_servers.
 func ChosenMCPServers(codex bool, defaults string) Capability {
 	if codex {
-		return Yes("mcp_servers selects named servers from the effective Codex configuration; an empty list disables them all")
+		return Yes("mcp_servers selects named servers from the Codex configuration, plugins and codex_apps (the ChatGPT connectors); an empty list disables them all")
 	}
 	return No("mcp_servers applies only to Codex workers; " + defaults)
 }

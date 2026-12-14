@@ -31,7 +31,7 @@ type WorkerStartOptions struct {
 	GitHubRead   []string          `json:"github_read,omitzero" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write; overrides a profile's read paths, an empty list starts without them. External links must resolve outside home or into another named read path and pass the location rules. The preview shows the resolved paths, or names the path and the rule that refuses it. Codex workers gain nothing: their sandbox already reads every file"`
 
-	MCPServers []string `json:"mcp_servers,omitzero" jsonschema:"Codex only: names of MCP servers to select. Replaces a profile's selection; an empty list disables all configured MCP servers. The names are checked against the effective Codex configuration at start and again when the thread opens."`
+	MCPServers []string `json:"mcp_servers,omitzero" jsonschema:"Codex only: names of MCP servers to select. Replaces a profile's selection; an empty list disables all MCP servers. The names are checked against the effective Codex configuration at start and again when the thread opens."`
 
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
 

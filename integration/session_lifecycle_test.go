@@ -105,6 +105,8 @@ func serveSessionFixture() error {
 	var githubTool bool
 	var totalUsage int64
 	mcpFixture := os.Getenv("BETTER_ORCHESTRATOR_TEST_MCP_FIXTURE")
+	var mcpThread mcpFixtureThread
+	var mcpDiscovery bool
 	if mcpFixture != "" {
 		path := filepath.Join(mcpFixture, fmt.Sprintf("process.%d", os.Getpid()))
 		if err := os.WriteFile(path, nil, 0600); err != nil {
@@ -132,7 +134,10 @@ func serveSessionFixture() error {
 				DynamicTools   []struct{ Name string }
 				ApprovalPolicy string
 				Config         json.RawMessage
-				Items          []struct{ Content []struct{ Text string } }
+
+				DeveloperInstructions string
+
+				Items []struct{ Content []struct{ Text string } }
 			}
 		}
 		if err := dec.Decode(&request); err != nil {
@@ -257,7 +262,21 @@ func serveSessionFixture() error {
 				return err
 			}
 			if mcpFixture != "" {
-				file, err := os.CreateTemp(mcpFixture, "thread.*")
+				if err := json.Unmarshal(request.Params.Config, &mcpThread); err != nil {
+					return err
+				}
+				if _, err := mcpThread.servers(mcpFixture); err != nil {
+					if err := enc.Encode(packet{"id": request.ID, "error": packet{"code": -32600, "message": err.Error()}}); err != nil {
+						return err
+					}
+					continue
+				}
+				// Only a worker's thread has a charter.
+				record := "thread.*"
+				if mcpDiscovery = request.Params.DeveloperInstructions == ""; mcpDiscovery {
+					record = "discovery.*"
+				}
+				file, err := os.CreateTemp(mcpFixture, record)
 				if err != nil {
 					return err
 				}
@@ -316,6 +335,16 @@ func serveSessionFixture() error {
 			if mcpFixture == "" || request.Params.ThreadID != "thread" || request.Params.Detail != "toolsAndAuthOnly" {
 				return fmt.Errorf("unexpected MCP status request: %+v", request.Params)
 			}
+			servers, err := mcpThread.servers(mcpFixture)
+			if err != nil {
+				return err
+			}
+			if mcpDiscovery {
+				if err := respond(packet{"data": servers}); err != nil {
+					return err
+				}
+				continue
+			}
 			name := "status"
 			switch request.Params.Cursor {
 			case "":
@@ -328,7 +357,7 @@ func serveSessionFixture() error {
 			default:
 				return fmt.Errorf("unexpected MCP status cursor %q", request.Params.Cursor)
 			}
-			if err := respondMCP(packet{"data": []packet{}}, name); err != nil {
+			if err := respondMCP(packet{"data": servers}, name); err != nil {
 				return err
 			}
 		case "thread/inject_items":

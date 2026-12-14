@@ -150,12 +150,13 @@ request IDs for follow-ups and results.`,
                      workers' worktrees and state, also through a link.
                      Codex reads every file, so the refusals do not limit
                      Codex.
-  --mcp-server NAME  Codex only. Enable only the named servers from the
-                     effective Codex configuration. Repeat for more. Omit
-                     to use the profile's selection or the Codex defaults.
-                     Use --mcp-server "" to disable every configured server.
-                     Preview shows the selection. Names are checked when the
-                     worker opens its thread.
+  --mcp-server NAME  Codex only. Enable only the named MCP servers: from
+                     the Codex configuration, from a plugin, or codex_apps for
+                     the ChatGPT connectors. Repeat for more. Omit to use the
+                     profile's selection or the Codex defaults. Use
+                     --mcp-server "" to disable every server. Preview shows
+                     the selection. An unknown name is refused with the
+                     available ones.
   --check COMMAND    Writing workers only. A shell command the service itself
                      runs, in order with the other --check commands, in the
                      worker's worktree after each of its requests completes
@@ -681,7 +682,7 @@ Use the request ID from its receipt. Reading a finished result counts as
 delivery for its owning conversation.
 
 mcp_servers shows a Codex worker's explicit selection of server names.
-An empty list means no configured servers are enabled.
+An empty list means no servers are enabled.
 
 A canceled or failed writer request shows wip_commit, the commit "WIP: <worker
 name> (canceled)" or "(failed)" that saved its partial changes, or wip_message
