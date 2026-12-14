@@ -8,7 +8,7 @@ import (
 )
 
 // TestMain lets the test binary act as the fake Copilot CLI of the Copilot
-// runtime tests; no test runs a real Copilot CLI.
+// runtime tests; only copilot_real_test.go runs a real Copilot CLI, when asked.
 func TestMain(m *testing.M) {
 	copilottest.RunIfRequested()
 	os.Exit(m.Run())
