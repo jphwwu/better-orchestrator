@@ -80,7 +80,7 @@
 // Tests run no real Copilot CLI, except those of sandbox_real_test.go and
 // writer_real_test.go, which are skipped unless
 // BETTER_ORCHESTRATOR_TEST_REAL_COPILOT is 1. They check the sandbox from
-// outside, need a signed-in Copilot and cost about four AI credits. The fake ACP server of copilottest
+// outside, need a signed-in Copilot and cost about three AI credits. The fake ACP server of copilottest
 // replays the measured protocol; the fixtures it adds without a measured
 // transcript are marked as assumed there, for ticket 09 to check.
 package copilot

@@ -19,9 +19,10 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-// realCopilotVariable set to 1 runs the tests of this file against the
-// installed, signed-in Copilot CLI. They need the network and macOS, cost
-// about one AI credit together and must run outside another sandbox:
+// realCopilotVariable set to 1 runs the tests of this file and of
+// writer_real_test.go against the installed, signed-in Copilot CLI. They need
+// the network and macOS, cost about three AI credits together and must run
+// outside another sandbox:
 //
 //	BETTER_ORCHESTRATOR_TEST_REAL_COPILOT=1 go test -count=1 -v -run RealCopilot ./internal/copilot
 //
