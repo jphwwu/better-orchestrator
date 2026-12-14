@@ -2,6 +2,7 @@ package copilot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -61,5 +62,39 @@ func TestCopilotCreditWriteErrorsOnlyReportUnsavedExhaustion(t *testing.T) {
 				t.Fatalf("ordinary credit write changed the turn result: %v", err)
 			}
 		})
+	}
+}
+
+// A subagent's call that runs between two requests and brings no checkpoint
+// leaves the next request's baseline unknown.
+func TestCopilotCallBetweenRequestsLeavesTheNextBaselineUnknown(t *testing.T) {
+	session := &Session{sessionID: "session-1"}
+	session.creditMeter.state = worker.FreshSessionCredits()
+	event := func(kind, agent string, total int64) message {
+		data, err := json.Marshal(object{"sessionId": "session-1", "agentId": agent, "type": kind, "data": object{"totalNanoAiu": total}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return message{Method: sessionEventMethod, Params: data}
+	}
+	ask := func(total int64) *worker.Credits {
+		turn := &turn{session: session, open: map[string]bool{}}
+		turn.sessionEvent(event("model.call_start", "", 0).Params)
+		turn.sessionEvent(event("model.call_finished", "", 0).Params)
+		turn.sessionEvent(event("session.usage_checkpoint", "", total).Params)
+		turn.credits.finish(session, false)
+		return turn.credits.reading
+	}
+
+	if first := ask(10); first.State != worker.CreditsExact || *first.NanoAIU != 10 {
+		t.Fatalf("first request = %+v, want 10 exact", first)
+	}
+	session.handleIdle(event("model.call_start", "subagent", 0))
+	session.handleIdle(event("model.call_finished", "subagent", 0))
+	if second := ask(15); second.State != worker.CreditsPartial || second.NanoAIU != nil {
+		t.Errorf("second request = %+v, want an unknown share", second)
+	}
+	if third := ask(17); third.State != worker.CreditsExact || *third.NanoAIU != 2 {
+		t.Errorf("third request = %+v, want 2 exact", third)
 	}
 }

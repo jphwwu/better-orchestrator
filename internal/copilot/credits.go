@@ -234,6 +234,12 @@ func (s *Session) handleIdle(event message) {
 			switch {
 			case params.Type == "session.usage_checkpoint":
 				s.checkpoint(nil, params.Data.creditCheckpoint)
+			case params.Type == "model.call_start" && s.creditMeter.previous != nil:
+				// Only a subagent can still work here. The request that
+				// started it stays the one a checkpoint belongs to.
+				previous := s.creditMeter.previous
+				previous.startCall(s, params.modelAgent())
+				s.creditMeter.previous = previous
 			case params.Type == "model.call_finished" && s.creditMeter.previous != nil:
 				s.creditMeter.previous.finishCall(params.modelAgent())
 			case params.Type == "session.error" && params.isCreditCapError():
