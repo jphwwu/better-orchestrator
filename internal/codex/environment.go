@@ -25,12 +25,11 @@ func configureReadOnlyShell(config map[string]any) {
 	config["shell_environment_policy"] = map[string]any{"set": map[string]string{"PATH": path}}
 }
 
-// workerEnvironment holds a Codex writing worker's temporary files and Go
-// build cache.
+// workerEnvironment holds a Codex writing worker's temporary files and caches.
 //
 // Codex sets the same environment for every command, also for one the user
 // allows to run outside the sandbox. Inside the sandbox the worker can write
-// these directories, and Go trusts its build cache, so a command running
+// these directories, and tools trust their caches, so a command running
 // outside must not use them. The variables therefore name a symbolic link,
 // current, that Better Orchestrator points at sandbox normally and at
 // escalated while an allowed command runs outside the sandbox. Only sandbox
@@ -65,6 +64,9 @@ func newWorkerEnvironment(checkout string) (*workerEnvironment, error) {
 		err = os.Mkdir(e.escalated, 0700)
 	}
 	if err == nil {
+		err = createWorkerCaches(e.sandbox, e.escalated)
+	}
+	if err == nil {
 		err = e.point(e.sandbox)
 	}
 	if err != nil {
@@ -72,6 +74,32 @@ func newWorkerEnvironment(checkout string) (*workerEnvironment, error) {
 		return nil, err
 	}
 	return e, nil
+}
+
+func createWorkerCaches(roots ...string) error {
+	for _, root := range roots {
+		variables := workerShellEnvironment(root)
+		for _, name := range []string{"GOCACHE", "CLANG_MODULE_CACHE_PATH"} {
+			if err := os.Mkdir(variables[name], 0700); err != nil {
+				return fmt.Errorf("create the Codex worker's %s directory: %w", name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func workerShellEnvironment(root string) map[string]string {
+	variables := map[string]string{
+		// zsh adds a suffix to this file prefix when it needs a here-document.
+		"TMPPREFIX": filepath.Join(root, "zsh"),
+		// Swift's Clang importer and the Swift compiler use this cache too.
+		"CLANG_MODULE_CACHE_PATH": filepath.Join(root, "clang-module-cache"),
+	}
+	for _, entry := range sandbox.CacheEnvironment(root) {
+		name, value, _ := strings.Cut(entry, "=")
+		variables[name] = value
+	}
+	return variables
 }
 
 // current is the path the command environment names.

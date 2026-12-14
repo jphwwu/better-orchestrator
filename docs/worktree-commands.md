@@ -113,6 +113,12 @@ Approvals are disabled by default for all runtimes. A writing worker can opt in 
 
 OpenCode and Claude Code allow outbound provider connections. The classifier therefore limits automatic reads to programs that cannot open connections or start other programs. Both runtimes have a private Go cache and temporary directory for permitted builds and tests; their host sandbox runs have their own pair.
 
+### Codex shell environment
+
+Codex writers get a private temporary directory and Go and compiler caches. zsh uses `TMPPREFIX` for here-documents and here-strings, and Swift scripts and Clang use `CLANG_MODULE_CACHE_PATH` for their module cache. These paths go through the same `current` link as `TMPDIR`, `GOTMPDIR` and `GOCACHE`. The link points to `sandbox` during ordinary commands and to a separate `escalated` directory while a command approved with Allow once runs outside the sandbox.
+
+Read-only Codex workers have no writable temporary directory. In zsh, here-documents and here-strings can fail when they require a temporary file. Use a pipe such as `printf '%s\n' 'text' | cat` to pass text on standard input.
+
 ### Links in a read path
 
 A virtual environment in a `--read-path` directory may link to a Python executable installed by Homebrew. At start and whenever the runtime opens, the service checks the resolved target against the read-path rules. For every runtime, an external target under the user's home directory must be in another read path named for this worker. Targets outside home still have to pass the location rules. The check follows link chains to their final targets and checks links inside external directories. Only the requested directories are granted to the runtime. [Read-path rules](coordinating-agent.md#let-a-worker-read-outside-its-repository)

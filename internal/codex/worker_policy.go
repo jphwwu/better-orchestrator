@@ -3,9 +3,6 @@ package codex
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
-
-	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
 type WorkerPolicy string
@@ -39,7 +36,7 @@ const approvalInstructions = ` Staging, renames, removals, commits and a request
 const noApprovalInstructions = ` Approvals are disabled. If a command fails because of the sandbox, report it in your reply and continue with the work the sandbox allows. Do not retry the failed command or request escalated permissions. Use the worktree_git tool for staging, renaming, removing and committing files, and for a merge of your base when requested.`
 
 // threadOptions configures a worker thread. private is a writing worker's
-// own directory for temporary files and the Go build cache, writable in the
+// own directory for temporary files and caches, writable in the
 // sandbox; environment is the path the command environment names for it
 // (workerEnvironment).
 func (p WorkerPolicy) threadOptions(checkout, charter, private, environment, approvalPolicy string, settings ModelSettings, simulatorTests bool) map[string]any {
@@ -90,15 +87,7 @@ func (p WorkerPolicy) threadOptions(checkout, charter, private, environment, app
 			"writable_roots": []string{checkout, private}, "network_access": false,
 			"exclude_tmpdir_env_var": true, "exclude_slash_tmp": true,
 		}
-		// Builds and tests need a writable temporary directory and Go build
-		// cache; the user's own stay outside the sandbox. Escalated commands
-		// see the same variables, which then lead elsewhere.
-		variables := map[string]string{}
-		for _, entry := range sandbox.CacheEnvironment(environment) {
-			name, value, _ := strings.Cut(entry, "=")
-			variables[name] = value
-		}
-		config["shell_environment_policy"] = map[string]any{"set": variables}
+		config["shell_environment_policy"] = map[string]any{"set": workerShellEnvironment(environment)}
 	} else {
 		configureReadOnlyShell(config)
 	}
