@@ -196,6 +196,11 @@ func TestRealCopilotWriterSurvivesCancelAndRestart(t *testing.T) {
 		t.Errorf("request after the restart = %s %q, same session %v", last.Status, last.Error, session() == firstSession)
 	}
 
+	// Copilot says so when it finds a step without a result in its log.
+	if replies := next.Reply + last.Reply; strings.Contains(replies, "no recorded result") {
+		t.Errorf("Copilot ended before it had saved a canceled turn: %q", replies)
+	}
+
 	tree := f.worktree(t, receipt.WorkerID)
 	subjects := strings.Split(gitFixture(t, tree.Path, "log", "--format=%s", tree.BaseCommit+".."), "\n")
 	if len(subjects) != 4 || subjects[0] != "feat: three" || !strings.HasPrefix(subjects[1], "WIP: ") || subjects[2] != "feat: two" || !strings.HasPrefix(subjects[3], "WIP: ") {
