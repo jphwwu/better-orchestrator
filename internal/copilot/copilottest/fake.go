@@ -996,11 +996,11 @@ func (s *server) awaitPermission() (bool, error) {
 	return outcome.Outcome.OptionID == "allow_once", nil
 }
 
-// askForm uses the measured form, enum and oneOf shapes with assumed branch
-// choices and property metadata. It sends a form even without the capability
+// askForm uses the measured form, enum and oneOf shapes, where the message
+// asks and the field has a description of its own, with assumed branch choices. It sends a form even without the capability
 // so tests can check that fallback.
 func (s *server) askForm(task string) (string, error) {
-	field := packet{"type": "string", "oneOf": []packet{{"const": "main", "title": "Main branch"}, {"const": "dev", "title": "Development branch"}}}
+	field := packet{"type": "string", "description": "Choose one branch.", "oneOf": []packet{{"const": "main", "title": "Main branch"}, {"const": "dev", "title": "Development branch"}}}
 	if task == EnumQuestionTask {
 		field = packet{"type": "string", "enum": []string{"main", "dev"}}
 	}

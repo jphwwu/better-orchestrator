@@ -39,6 +39,8 @@ func (t *turn) handleElicitation(event message) {
 		return
 	}
 
+	form.LeadWith(request.Message)
+
 	t.formsMu.Lock()
 	if _, repeated := t.forms[id]; repeated {
 		t.formsMu.Unlock()

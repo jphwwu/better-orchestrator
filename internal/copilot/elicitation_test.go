@@ -27,7 +27,7 @@ func TestCopilotFormAdvertisesAndDeliversAnAnswer(t *testing.T) {
 	if err != nil || answerErr != nil || reply != "Continuing after the form." {
 		t.Fatalf("turn = %q, %v; answer error = %v", reply, err, answerErr)
 	}
-	if len(prompts) != 1 || prompts[0].ID != "branch" || prompts[0].Question != "Which branch should I use?" ||
+	if len(prompts) != 1 || prompts[0].ID != "branch" || prompts[0].Question != "Which branch should I use?\nChoose one branch." ||
 		len(prompts[0].Options) != 2 || prompts[0].Options[1].Label != "Development branch" || prompts[0].Options[1].Answer() != "dev" {
 		t.Errorf("question prompts = %+v", prompts)
 	}

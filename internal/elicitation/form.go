@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -264,6 +265,17 @@ func (f formField) defaultText() string {
 	}
 
 	return string(f.Default)
+}
+
+// LeadWith puts the form's message before the first question. A description
+// otherwise replaces it, which loses the question of a runtime that asks in
+// the message and describes only the field (measured with Copilot CLI
+// 1.0.125). OpenCode asks in the description and needs no lead.
+func (f Form) LeadWith(message string) {
+	if len(f) == 0 || message == "" || strings.HasPrefix(f[0].prompt.Question, message) {
+		return
+	}
+	f[0].prompt.Question = message + "\n" + f[0].prompt.Question
 }
 
 // Prompts returns the questions in schema order.

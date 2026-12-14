@@ -71,6 +71,9 @@ func TestRealCopilotAsksAndTakesAnswers(t *testing.T) {
 		}
 		data, _ := json.Marshal(status.Questions[0])
 		t.Logf("question: %s", data)
+		if !strings.Contains(strings.ToLower(status.Questions[0].Prompts[0].Question), "color") {
+			t.Errorf("the question lost its text: %s", data)
+		}
 		return status.Questions[0]
 	}
 
