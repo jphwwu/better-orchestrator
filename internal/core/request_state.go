@@ -84,6 +84,27 @@ func (s *requestState) saveWorkerRecord(next Worker) error {
 	return s.persist(next, latest.request)
 }
 
+// The archive clock belongs to the last request. Its save also commits
+// the permanent removal mark before the worker loop is woken to exit.
+func (s *requestState) saveFinishedState(run *workerRun, since time.Time, removed bool) error {
+	w := run.worker
+	latest := &s.requests[w.LatestRequestID].request
+	next := *latest
+	next.finishedSince = since
+	if removed {
+		w.markWorktreeRemoved()
+	}
+	if err := s.persist(w, next); err != nil {
+		return err
+	}
+	latest.finishedSince = since
+	if removed {
+		run.worker = w
+		run.wakeAfterRemoval()
+	}
+	return nil
+}
+
 // requestWorkerLocked returns the worker of a request, also of a failed
 // start.
 func (s *requestState) requestWorkerLocked(request Request) Worker {
