@@ -274,6 +274,7 @@ func (s *requestState) restoreRequest(runs map[string]*workerRun, legacy map[str
 
 	// Archive reads include only provisioned conversations and never recover a start.
 	if s.failedStarts == nil && (worker.StartupPending || worker.StartupFailed) {
+		s.skippedStarts = append(s.skippedStarts, worker)
 		return nil
 	}
 

@@ -12,9 +12,12 @@ import (
 // both the records and the runtime handles that refer to them. The archive
 // leaves failedStarts nil to skip workers that never finished startup.
 type requestState struct {
-	stateDir        string
-	workers         []*workerRun
-	failedStarts    map[string]Worker
+	stateDir     string
+	workers      []*workerRun
+	failedStarts map[string]Worker
+	// skippedStarts are the starts that failed or never finished, when
+	// failedStarts is nil.
+	skippedStarts   []Worker
 	requests        map[string]*requestRun
 	submissions     map[string]*requestRun
 	legacyWorkers   map[string]bool

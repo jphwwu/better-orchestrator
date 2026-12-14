@@ -105,3 +105,15 @@ func (unsafeFinishBackend) Run(_ worker.Session, _ worker.Request) (worker.Sessi
 func (unsafeFinishSession) EndWorkerProcesses() error { return errors.New("process still running") }
 func (unsafeFinishSession) Reusable() bool            { return false }
 func (unsafeFinishSession) Close()                    {}
+
+// With a WIP commit nobody is sure of, nobody knows whose commits the branch
+// has.
+func TestOutcomeIsUnknownWithAnUncertainWIPCommit(t *testing.T) {
+	for _, message := range []string{unnamedWIPMessage, uncertainWIPMessage} {
+		outcome := captureRequestWorktreeOutcome(t.Context(), Worker{Role: writing, Worktree: &Worktree{}},
+			Request{Revision: RequestRevision{Head: "a"}, WIPMessage: message}, RequestRevision{Head: "b"}, false)
+		if outcome.WorktreeOutcome != "unknown" || outcome.Commits != nil {
+			t.Errorf("%q = %+v, want unknown commits", message, outcome)
+		}
+	}
+}

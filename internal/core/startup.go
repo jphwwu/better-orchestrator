@@ -213,6 +213,10 @@ func (s *Service) activateStart(ctx context.Context, run *workerRun, provisioned
 		s.refreshCopilotQuota(run)
 	}
 
+	// The session holds the worktree from here on: a cancel or a check can end
+	// it before its first turn, and a hook of the repository can have left
+	// something already.
+	run.hold(session, true)
 	close(run.startupDone)
 	return nil
 }

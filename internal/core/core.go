@@ -656,9 +656,10 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	s.restoreBundles()
 	s.removeStaleDiffSnapshots()
 	s.removeCopilotScratch()
+	// It reads the workers before retryLeftoverCleanup starts to change them.
+	s.endLeftoversInBackground()
 	s.retryLeftoverCleanup()
 	s.startRuntimeRecordPruning()
-	s.endLeftoversInBackground()
 
 	return s, nil
 }

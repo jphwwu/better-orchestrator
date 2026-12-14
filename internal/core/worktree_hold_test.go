@@ -481,12 +481,13 @@ func TestFailedStartKeepsItsWorktreeWhileItsCommandsRun(t *testing.T) {
 }
 
 // A handover that fails gives the worktree back together with what the new
-// worker's start left in it.
+// worker's start left in it, also for a cleanup without the service.
 func TestWorktreeGivenBackWaitsForTheFailedStart(t *testing.T) {
 	f := newHoldFixture(t, true)
 	left := new(atomic.Bool)
 	left.Store(true)
-	f.service.backends.Register(worker.Codex, unopenedBackend{holdingBackend{left, new(atomic.Int32), false}})
+	adopter := unopenedBackend{holdingBackend{left, new(atomic.Int32), false}}
+	f.service.backends.Register(worker.Codex, adopter)
 	receipt := f.startWriter(t)
 	pollCondition(t, func() bool { return f.backend.runs.Load() == 1 })
 	result, err := f.service.RestartRequest(t.Context(), RestartInput{RequestID: receipt.RequestID, Runtime: RuntimeCodex, Model: "gpt-6.2-sol"})
@@ -499,6 +500,114 @@ func TestWorktreeGivenBackWaitsForTheFailedStart(t *testing.T) {
 	}
 	if status := f.wait(t, next.RequestID); status.Status != failed || !strings.Contains(status.Error, errStillWrites.Error()) || f.backend.runs.Load() != 1 {
 		t.Errorf("next request = %s %q after %d runs, want it refused", status.Status, status.Error, f.backend.runs.Load())
+	}
+
+	tree := f.worktree(t, receipt.WorkerID)
+	if err := f.service.CloseWorker(t.Context(), receipt.WorkerID); err != nil {
+		t.Fatal(err)
+	}
+	f.stop()
+	f.service.WaitForShutdown()
+	// Merged work can go with the archive.
+	gitFixture(t, f.repo, "merge", "-q", "--ff-only", tree.Branch)
+	previous := newBackends
+	newBackends = func(s *Service) *worker.Registry {
+		registry := previous(s)
+		registry.Register(worker.Codex, adopter)
+		return registry
+	}
+	t.Cleanup(func() { newBackends = previous })
+	cleanup := NewArchivedCleanup(f.stateDir, receipt.WorkerID)
+	remove := func() error {
+		preview, err := cleanup.Preview(t.Context())
+		if err != nil || preview.Blocked != "" {
+			t.Fatalf("preview = %+v, %v", preview, err)
+		}
+		_, err = cleanup.Remove(t.Context(), preview.Token)
+		return err
+	}
+	if err := remove(); err == nil || !strings.Contains(err.Error(), errStillWrites.Error()) {
+		t.Errorf("offline removal = %v, want the reason", err)
+	}
+	left.Store(false)
+	if err := remove(); err != nil {
+		t.Errorf("offline removal after the end = %v", err)
+	}
+}
+
+// openedBackend opens its session with the start, as Copilot does.
+type openedBackend struct{ endingBackend }
+
+func (openedBackend) PreparesAtStart() bool { return true }
+
+func (b openedBackend) Open(context.Context, context.Context, worker.Descriptor, string, string) (worker.Session, worker.OpenInfo, error) {
+	return b.session, worker.OpenInfo{}, nil
+}
+
+// A session that ended before its first turn, or because of what the service
+// found before a turn, holds the worktree as one after a turn does.
+func TestSessionThatEndsWithoutATurnHoldsTheWorktree(t *testing.T) {
+	for name, test := range map[string]struct {
+		// change ends the session before the turn of a request.
+		change func(t *testing.T, f *holdFixture, run *workerRun, session endingSession)
+		// follow says that this happens to a second request.
+		follow bool
+		want   string
+	}{
+		"canceled right after the start": {func(t *testing.T, f *holdFixture, run *workerRun, session endingSession) {
+			f.service.mu.Lock()
+			defer f.service.mu.Unlock()
+			if _, err := f.service.cancelLocked(run, CancelSource{Source: CancelFromTUI}, true); err != nil {
+				t.Error(err)
+			}
+			session.Close()
+		}, false, ""},
+		"worktree of another worker": {func(t *testing.T, f *holdFixture, run *workerRun, _ endingSession) {
+			f.service.mu.Lock()
+			tree := *run.worker.Worktree
+			f.service.mu.Unlock()
+			if err := adoptWorktree(tree, "worker-other"); err != nil {
+				t.Error(err)
+			}
+		}, false, "verify worker checkout"},
+		"reopened for another model": {func(_ *testing.T, f *holdFixture, run *workerRun, _ endingSession) {
+			f.service.mu.Lock()
+			defer f.service.mu.Unlock()
+			run.reopenSession = true
+		}, true, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newHoldFixture(t, false)
+			session := f.useEndingSession(t, false)
+			f.service.backends.Register(worker.OpenCode, openedBackend{endingBackend{f.backend, session}})
+			f.backend.held.Store(true)
+			previous := afterRequestTaken
+			t.Cleanup(func() { afterRequestTaken = previous })
+			taken := 0
+			afterRequestTaken = func(run *workerRun, _ *requestRun) {
+				if taken++; taken == 2 == test.follow {
+					test.change(t, f, run, session)
+				}
+			}
+			receipt := f.startWriter(t)
+			runs := int32(0)
+			if test.follow {
+				f.wait(t, receipt.RequestID)
+				runs = 1
+				next, err := f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Go on."}, Coordinator)
+				if err != nil {
+					t.Fatal(err)
+				}
+				receipt = next
+			}
+			status := f.wait(t, receipt.RequestID)
+			if status.Status != failed || !strings.Contains(status.Error, errStillWrites.Error()) || !strings.Contains(status.Error, test.want) {
+				t.Errorf("request = %s %q, want the reason", status.Status, status.Error)
+			}
+			if status.WIPCommit != "" || status.WorktreeOutcome != "unknown" || f.backend.runs.Load() != runs {
+				t.Errorf("WIP %q, outcome %q after %d runs; want nothing done in the worktree", status.WIPCommit, status.WorktreeOutcome, f.backend.runs.Load())
+			}
+		})
 	}
 }
 

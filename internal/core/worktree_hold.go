@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -82,16 +84,20 @@ func (s *Service) refuseHeldWorktree(run *workerRun, request *requestRun) bool {
 
 const heldWorktreeReason = "something of the worker's earlier request may still change the worktree"
 
-// holdWorktree makes the session the one settleWorktree asks, from now until
-// its end is confirmed. unconfirmed says that it could not end what it started.
+// holdWorktree is hold for a caller without the service's lock.
 func (s *Service) holdWorktree(run *workerRun, session worker.Session, unconfirmed bool) {
-	holder, ok := session.(worker.WorktreeHolder)
-	if !ok {
-		return
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	run.holder, run.unconfirmed = holder, unconfirmed
+	run.hold(session, unconfirmed)
+}
+
+// hold makes the session the one settleWorktree asks, from now until its end is
+// confirmed. unconfirmed says that it could not end what it started. The
+// service's lock guards the run.
+func (run *workerRun) hold(session worker.Session, unconfirmed bool) {
+	if holder, ok := session.(worker.WorktreeHolder); ok {
+		run.holder, run.unconfirmed = holder, unconfirmed
+	}
 }
 
 // watchLeftovers notes, for every restored worker, how to end what a crash of
@@ -102,7 +108,7 @@ func (s *Service) watchLeftovers() {
 	for _, run := range s.workers {
 		run.leftovers = s.leftoversOf(run.worker)
 	}
-	for _, start := range s.failedStarts {
+	for _, start := range append(slices.Collect(maps.Values(s.failedStarts)), s.skippedStarts...) {
 		if start.AdoptedFrom != "" {
 			s.holdForStart(start.AdoptedFrom, start)
 		}
