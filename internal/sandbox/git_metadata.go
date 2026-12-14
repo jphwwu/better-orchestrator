@@ -17,6 +17,10 @@ type GitWritePolicy struct {
 	MergeBase        string     // the selected ref, the recorded source branch, or a pinned commit
 	MessageTempAlias string     // optional service-owned TMPDIR link (Codex)
 	MessageTemp      PrivateDir // the private temporary directory of worker shell commands
+	// KeepAgentSettings keeps Git from removing the directories
+	// AgentSettingsDirectories names when a merge or its abort empties them.
+	// Copilot's sandbox protects a directory only while it exists.
+	KeepAgentSettings bool
 }
 
 // GitMetadata locates the shared Git data a worker's own-branch commits
@@ -168,6 +172,16 @@ func (m GitMetadata) objectRules() string {
 		`(allow file-write* (require-all (vnode-type REGULAR-FILE) (regex #"^` + objects + `/tmp_obj_[A-Za-z0-9]+$")))` + "\n"
 }
 
+// AgentSettingsDirectories are the directories at the root of a worktree that
+// no worker may write, in any letter case (agentSettingsRules).
+var AgentSettingsDirectories = []string{".codex", ".agents"}
+
+// agentSettingsPattern matches those directories and, with a path or an end
+// after it, everything below them.
+func agentSettingsPattern(checkout string) string {
+	return "^" + regexPath(checkout) + "/[.]([cC][oO][dD][eE][xX]|[aA][gG][eE][nN][tT]([sS]|\u017f))"
+}
+
 // agentSettingsRules keep a worker from writing the .codex and .agents
 // directories at the root of its worktree. Codex starts the MCP servers and
 // hooks configured there outside of any sandbox once the folder is trusted,
@@ -176,8 +190,7 @@ func (m GitMetadata) objectRules() string {
 // spell out every letter case, which the file system does not distinguish;
 // \u017f is the long s, which it takes for an s.
 func agentSettingsRules(checkout string) string {
-	return `(deny file-write* file-link (regex #"^` + regexPath(checkout) +
-		`/[.]([cC][oO][dD][eE][xX]|[aA][gG][eE][nN][tT]([sS]|` + "\u017f" + `))(/|$)"))` + "\n"
+	return `(deny file-write* file-link (regex #"` + agentSettingsPattern(checkout) + `(/|$)"))` + "\n"
 }
 
 // WorkerGitRules protects the worktree root and its Git pointer, including
@@ -220,6 +233,9 @@ func (m GitMetadata) checkoutWriteRules(checkout string, kind brokerStepKind) (s
 	rules := "(allow file-write* (subpath " + strconv.Quote(checkout) + "))\n" +
 		"(deny file-write-unlink (literal " + strconv.Quote(checkout) + "))\n" +
 		"(deny file-write* (regex #\"^" + regexPath(checkout) + "/(.+/)?[.][gG][iI][tT](/|$)\"))\n"
+	if m.KeepAgentSettings && (kind == mergeBase || kind == abortMerge) {
+		rules += `(deny file-write-unlink (regex #"` + agentSettingsPattern(checkout) + `$"))` + "\n"
+	}
 	// Abort uses Git's reset machinery and its own-branch locks. Moving
 	// paths and merging file contents need no branch or reflog writes.
 	if kind == abortMerge {

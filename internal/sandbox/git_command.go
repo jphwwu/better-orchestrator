@@ -66,6 +66,32 @@ func (c *classifier) git(executable string, args []string) Verdict {
 	return c.paths(args)
 }
 
+// gitWrites are the Git subcommands that always write. Others, such as
+// branch or config, write only with some arguments (invokesGitWrite).
+var gitWrites = []string{
+	"add", "commit", "mv", "rm", "merge", "rebase", "cherry-pick",
+	"checkout", "switch", "restore", "reset", "revert", "am", "apply", "clean",
+	"update-ref", "update-index", "read-tree", "write-tree", "commit-tree",
+	"gc", "prune", "repack", "pull", "fetch", "push",
+}
+
+// GitWrites returns the Git subcommands that always write, for a runtime
+// with rules of its own that keep them out of its shell.
+func GitWrites() []string { return slices.Clone(gitWrites) }
+
+// ShellGitWrite names the first Git write of a shell command, such as "`git
+// push`", or returns "". It sees literal commands only: one hidden in a
+// script or an alias is for the runtime's sandbox to stop.
+func ShellGitWrite(command string) string {
+	segments, _ := scanShell(unwrapShell(command))
+	for _, part := range segments {
+		if invokesGitWrite(part.words) {
+			return stepName(part.words)
+		}
+	}
+	return ""
+}
+
 // invokesGitWrite recognizes a literal Git subcommand even when a global
 // option selects another checkout. It is used only to decline execution.
 func invokesGitWrite(words []string) bool {
@@ -82,12 +108,10 @@ func invokesGitWrite(words []string) bool {
 	if len(args) > 0 {
 		action = args[0]
 	}
-	switch cmd[0] {
-	case "add", "commit", "mv", "rm", "merge", "rebase", "cherry-pick",
-		"checkout", "switch", "restore", "reset", "revert", "am", "apply", "clean",
-		"update-ref", "update-index", "read-tree", "write-tree", "commit-tree",
-		"gc", "prune", "repack", "pull", "fetch", "push":
+	if slices.Contains(gitWrites, cmd[0]) {
 		return true
+	}
+	switch cmd[0] {
 	case "stash":
 		return action != "list" && action != "show"
 	case "worktree":

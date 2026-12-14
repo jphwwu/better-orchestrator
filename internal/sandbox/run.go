@@ -63,15 +63,18 @@ type CommitRefusedError struct{}
 
 func (e *CommitRefusedError) Error() string { return CommitRefusal() }
 
+// GitRefusedError is RunGit's refusal of a command line the broker never
+// runs. Nothing of the line ran.
+type GitRefusedError struct{ reason string }
+
+func (e *GitRefusedError) Error() string { return e.reason }
+
 // DeclinedGit is what a worker is told when the broker declines a Git write
 // it cannot run: the subcommand of the first Git write in command, then the
 // guidance for the ones it supports.
 func DeclinedGit(command string) string {
-	segments, _ := scanShell(unwrapShell(command))
-	for _, part := range segments {
-		if invokesGitWrite(part.words) {
-			return "The Git broker declined " + stepName(part.words) + ". " + gitGuidance(command)
-		}
+	if write := ShellGitWrite(command); write != "" {
+		return "The Git broker declined " + write + ". " + gitGuidance(command)
 	}
 	return CommitGuidance
 }
@@ -235,7 +238,7 @@ func runBrokerSteps(ctx context.Context, steps []brokerStep, checkout string, re
 func validatedBrokerSteps(command string, scope Scope) ([]brokerStep, error) {
 	segments, ok := gitShellSegments(command, scope.MessageTemp)
 	if !ok {
-		return nil, errors.New("the command cannot be run without a shell")
+		return nil, &GitRefusedError{"the command cannot be run without a shell"}
 	}
 
 	steps, ok := brokerSteps(segments, scope)
@@ -244,8 +247,8 @@ func validatedBrokerSteps(command string, scope Scope) ([]brokerStep, error) {
 		if refused == "" {
 			refused = "the command"
 		}
-		return nil, fmt.Errorf("the Git broker refused %s: only supported own-branch Git writes, "+
-			"as foreground commands at the worktree root, can run through it", refused)
+		return nil, &GitRefusedError{fmt.Sprintf("the Git broker refused %s: only supported own-branch Git writes, "+
+			"as foreground commands at the worktree root, can run through it", refused)}
 	}
 	return steps, nil
 }

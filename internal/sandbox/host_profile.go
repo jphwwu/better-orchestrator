@@ -157,26 +157,12 @@ func hostEnvironment(paths hostPaths) []string {
 		}
 	}
 
+	env = append(env, buildEnvironment(paths.temp, paths.cache)...)
 	env = append(env,
-		// Homebrew Node loads OpenSSL's default configuration from Homebrew
-		// etc, which the host sandbox keeps outside its read allowlist.
-		"OPENSSL_CONF="+os.DevNull,
-		"TMPDIR="+paths.temp,
-		"GOTMPDIR="+paths.temp,
-		"GOCACHE="+filepath.Join(paths.cache, "go-build"),
-		// Clang and Swift keep modules in the user's cache directory
-		// otherwise.
-		"CLANG_MODULE_CACHE_PATH="+filepath.Join(paths.cache, "clang-module-cache"),
-		// The developer tools' xcrun keeps a lookup cache in the user's
-		// temporary directory, which the sandbox does not let it write.
-		// macOS 27 honors only the upper-case name.
-		"XCRUN_NOCACHE=1", "xcrun_nocache=1",
 		"GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0",
-		// The user's Git and Go configuration can hold credentials and
-		// is not readable; the tools must not look for it. zsh writes
-		// here-documents to TMPPREFIX, /tmp/zsh by default.
-		"GIT_CONFIG_GLOBAL=/dev/null", "XDG_CONFIG_HOME="+filepath.Join(paths.temp, "config"), "GOENV=off",
-		"TMPPREFIX="+filepath.Join(paths.temp, "zsh"),
+		// The user's Git configuration can hold credentials and is not
+		// readable; the tools must not look for it.
+		"GIT_CONFIG_GLOBAL=/dev/null", "XDG_CONFIG_HOME="+filepath.Join(paths.temp, "config"),
 	)
 	return append(env, ScopedGitEnvironment()...)
 }

@@ -131,3 +131,72 @@ func readTestFile(t *testing.T, path string) string {
 	}
 	return string(content)
 }
+
+// A merge that deletes the last file of .codex leaves the directory, and so
+// does the abort of one that brought it: a runtime whose sandbox protects
+// only an existing directory would open its name otherwise.
+func TestMergeKeepsTheAgentSettingsDirectories(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		t.Run(fmt.Sprint(keep), func(t *testing.T) {
+			tree := newTestWorktree(t)
+			settings := filepath.Join(tree.repository, ".codex", "config.toml")
+			writeTestFile(t, settings, "# base\n")
+			runGit(t, tree.repository, "add", ".codex")
+			runGit(t, tree.repository, "commit", "-qm", "settings")
+			tree.metadata.MergeBase = "refs/heads/main"
+			tree.metadata.KeepAgentSettings = keep
+			merge := func() {
+				t.Helper()
+				if run, err := RunGit(t.Context(), "git merge main", tree.checkout, tree.metadata); err != nil || run.ExitCode != 0 {
+					t.Fatalf("git merge: %+v, %v", run, err)
+				}
+			}
+			merge()
+			runGit(t, tree.repository, "rm", "-q", ".codex/config.toml")
+			runGit(t, tree.repository, "commit", "-qm", "no settings")
+			merge()
+
+			entries, err := os.ReadDir(filepath.Join(tree.checkout, ".codex"))
+			if keep && (err != nil || len(entries) != 0) {
+				t.Errorf("the directory after the merge: %v, %v; want it empty", entries, err)
+			}
+			if !keep && !os.IsNotExist(err) {
+				t.Errorf("the directory stayed for a worker that does not ask for it: %v, %v", entries, err)
+			}
+			if status := runGit(t, tree.checkout, "status", "--porcelain"); status != "" {
+				t.Errorf("git status = %q", status)
+			}
+		})
+	}
+}
+
+func TestAbortedMergeKeepsTheAgentSettingsDirectories(t *testing.T) {
+	tree := newTestWorktree(t)
+	writeTestFile(t, filepath.Join(tree.checkout, "a.txt"), "worker\n")
+	runGit(t, tree.checkout, "commit", "-qam", "Worker change")
+	writeTestFile(t, filepath.Join(tree.repository, "a.txt"), "base\n")
+	writeTestFile(t, filepath.Join(tree.repository, ".codex", "config.toml"), "# base\n")
+	runGit(t, tree.repository, "add", "a.txt", ".codex")
+	runGit(t, tree.repository, "commit", "-qm", "base")
+	tree.metadata.MergeBase, tree.metadata.KeepAgentSettings = "refs/heads/main", true
+
+	if run, err := RunGit(t.Context(), "git merge main", tree.checkout, tree.metadata); err != nil || run.ExitCode != 1 {
+		t.Fatalf("git merge: %+v, %v; want a conflict", run, err)
+	}
+	if run, err := RunGit(t.Context(), "git merge --abort", tree.checkout, tree.metadata); err != nil || run.ExitCode != 0 {
+		t.Fatalf("git merge --abort: %+v, %v", run, err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(tree.checkout, ".codex")); err != nil || len(entries) != 0 {
+		t.Errorf("the directory after the abort: %v, %v; want it empty", entries, err)
+	}
+}
+
+// The exported names and the rules' pattern speak of the same directories.
+func TestAgentSettingsDirectoriesMatchTheRules(t *testing.T) {
+	for _, name := range AgentSettingsDirectories {
+		tree := newTestWorktree(t)
+		if out, err := runInWorkerRules(t, tree, "mkdir "+name); err == nil {
+			t.Errorf("the rules let a worker create %s: %s", name, out)
+		}
+	}
+}
