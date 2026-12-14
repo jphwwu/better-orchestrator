@@ -853,3 +853,39 @@ func TestFailedOpenKeepsTheDirectoryUntilItsCommandsHaveEnded(t *testing.T) {
 		t.Errorf("the directory stayed: %v", err)
 	}
 }
+
+// A launch that fails leaves no directory behind.
+func TestCopilotThatDoesNotLaunchLeavesNoTemporaryDirectory(t *testing.T) {
+	temporary, err := newTemporaryDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := start(t.Context(), launch{binary: t.TempDir() + "/missing", directory: t.TempDir(), home: t.TempDir(), temporary: temporary.root}); err == nil {
+		t.Fatal("a missing program started")
+	}
+	if _, err := os.Lstat(temporary.root); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the directory stayed: %v", err)
+		temporary.remove()
+	}
+}
+
+// A cap that shows only once the last answer is in fails the request too, so it
+// ends Copilot like any other failure.
+func TestLateCreditCapEndsCopilot(t *testing.T) {
+	f := newFixture(t)
+	opened, d := f.openWorker(t)
+	session := opened.(*Session)
+	request := (&observed{}).request(f, d, "Read the code.", t.Context())
+	// The final usage comes with the last answer.
+	request.ObserveRequestUsage = func(usage worker.RequestUsage) {
+		if usage.Final {
+			session.conn.messages <- capReached(session)
+		}
+	}
+	if _, _, err := (Backend{}).Run(session, request); err == nil || session.creditMeter.state.Exhausted == "" {
+		t.Fatalf("request = %v, exhausted %q; want the late cap", err, session.creditMeter.state.Exhausted)
+	}
+	if session.Reusable() || !session.RestoresAfterStop() {
+		t.Error("Copilot goes on after a request that failed")
+	}
+}

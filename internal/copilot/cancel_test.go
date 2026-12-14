@@ -2,6 +2,7 @@ package copilot
 
 import (
 	"context"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -233,5 +234,27 @@ func TestLateUpdateOfTheCanceledTurnBelongsToTheCanceledRequest(t *testing.T) {
 	run.wait(t, 3*time.Second)
 	if !slices.ContainsFunc(seen.tools, func(update runtime.ToolUpdate) bool { return update.ItemID == "late-tool" }) {
 		t.Fatalf("the late step is missing from the canceled request: %+v", seen.tools)
+	}
+}
+
+// Copilot saves the end of a canceled turn a moment after its answer. Without
+// it the next session/load would miss the step that was canceled.
+func TestCanceledCopilotHasTimeToSaveItsSession(t *testing.T) {
+	f := newFixture(t, copilottest.SaveAfterCancel)
+	session, d := f.openWorker(t)
+	var seen observed
+	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, nil)
+	run.cancel()
+	run.wait(t, 3*time.Second)
+	if run.err != nil || run.session.Reusable() {
+		t.Fatalf("canceled request = %v, reusable %v", run.err, run.session.Reusable())
+	}
+	data, err := os.ReadFile(f.log)
+	if err != nil || !strings.Contains(string(data), `"saved":true`) {
+		t.Errorf("Copilot ended before it had saved the session: %v", err)
+	}
+	final := seen.final()
+	if _, own := final["own-tool"]; own || final["late-tool"].Status != "completed" {
+		t.Errorf("steps = %+v, want the late result of the request's step only", final)
 	}
 }

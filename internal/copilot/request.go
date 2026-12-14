@@ -20,6 +20,13 @@ import (
 // not answer in time is ended. Tests shorten it.
 var cancelAnswerLimit = 5 * time.Second
 
+// saveTime is how long Copilot goes on after the last answer of a request that
+// ends it. It writes the end of a turn to the session's log in batches: with a
+// background command the last one, with the abort and the credits, came 103 ms
+// after the answer (measured twice). Without it session/load reports steps
+// without a result.
+const saveTime = 500 * time.Millisecond
+
 // turn maps what Copilot streams during one request onto it. A request
 // writes one prompt, and one more for every message sent now; it ends once
 // Copilot answered all of them. Copilot's notifications carry no prompt or
@@ -159,15 +166,18 @@ func (s *Session) run(req worker.Request) (string, error) {
 	return reply, err
 }
 
-// endCopilot ends the process after its last answer and takes what it still
-// sent: the results of the request's steps, and the credits and the cap
-// (handleIdle). Anything else is no part of the request. A process that still
-// ran has a session to restore; one that had ended by itself, or did not answer
-// the cancel, has none.
+// endCopilot ends the process after its last answer, once it had time to save
+// the session, and takes what it still sends: the results of the request's
+// steps, and the credits and the cap (handleIdle). Anything else is no part of
+// the request. A process that still ran has a session to restore; one that had
+// ended by itself, or did not answer the cancel, has none.
 func (t *turn) endCopilot() {
-	t.session.restores = t.session.restores || t.session.conn.running()
-	t.session.conn.endProcessGroup()
-	for event := range t.session.conn.messages {
+	conn := t.session.conn
+	if conn.running() {
+		t.session.restores = true
+		defer time.AfterFunc(saveTime, conn.endProcessGroup).Stop()
+	}
+	for event := range conn.messages {
 		if t.endsStep(event) {
 			t.handle(event)
 		} else {

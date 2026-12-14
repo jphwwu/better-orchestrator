@@ -352,12 +352,14 @@ type endingSession struct {
 	held  *atomic.Bool
 	// closes makes the close end the process.
 	closes bool
+	// startLeft says that the start left a command already.
+	startLeft bool
 }
 
 func (s endingSession) Reusable() bool { return !s.ended.Load() && !s.closes }
 func (s endingSession) Close()         { s.ended.Store(true) }
 func (s endingSession) EndWorkerProcesses() error {
-	if s.ended.Load() && s.held.Load() {
+	if (s.ended.Load() || s.startLeft) && s.held.Load() {
 		return errStillWrites
 	}
 	return nil
@@ -385,7 +387,7 @@ func (b endingBackend) Run(_ worker.Session, req worker.Request) (worker.Session
 }
 
 func (f *holdFixture) useEndingSession(t *testing.T, closes bool) endingSession {
-	session := endingSession{shutdownSession{}, new(atomic.Bool), f.backend.held, closes}
+	session := endingSession{ended: new(atomic.Bool), held: f.backend.held, closes: closes}
 	f.service.backends.Register(worker.OpenCode, endingBackend{f.backend, session})
 	t.Cleanup(session.Close)
 	return session
@@ -553,6 +555,8 @@ func TestSessionThatEndsWithoutATurnHoldsTheWorktree(t *testing.T) {
 		// follow says that this happens to a second request.
 		follow bool
 		want   string
+		// startLeft says that the session goes on and its start left something.
+		startLeft bool
 	}{
 		"canceled right after the start": {func(t *testing.T, f *holdFixture, run *workerRun, session endingSession) {
 			f.service.mu.Lock()
@@ -561,7 +565,14 @@ func TestSessionThatEndsWithoutATurnHoldsTheWorktree(t *testing.T) {
 				t.Error(err)
 			}
 			session.Close()
-		}, false, ""},
+		}, false, "", false},
+		"canceled after a start that left a command": {func(t *testing.T, f *holdFixture, run *workerRun, _ endingSession) {
+			f.service.mu.Lock()
+			defer f.service.mu.Unlock()
+			if _, err := f.service.cancelLocked(run, CancelSource{Source: CancelFromTUI}, true); err != nil {
+				t.Error(err)
+			}
+		}, false, "", true},
 		"worktree of another worker": {func(t *testing.T, f *holdFixture, run *workerRun, _ endingSession) {
 			f.service.mu.Lock()
 			tree := *run.worker.Worktree
@@ -569,16 +580,17 @@ func TestSessionThatEndsWithoutATurnHoldsTheWorktree(t *testing.T) {
 			if err := adoptWorktree(tree, "worker-other"); err != nil {
 				t.Error(err)
 			}
-		}, false, "verify worker checkout"},
+		}, false, "verify worker checkout", false},
 		"reopened for another model": {func(_ *testing.T, f *holdFixture, run *workerRun, _ endingSession) {
 			f.service.mu.Lock()
 			defer f.service.mu.Unlock()
 			run.reopenSession = true
-		}, true, ""},
+		}, true, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newHoldFixture(t, false)
 			session := f.useEndingSession(t, false)
+			session.startLeft = test.startLeft
 			f.service.backends.Register(worker.OpenCode, openedBackend{endingBackend{f.backend, session}})
 			f.backend.held.Store(true)
 			previous := afterRequestTaken

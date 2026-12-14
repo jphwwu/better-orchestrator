@@ -98,6 +98,11 @@ const (
 	// session/cancel and waits for its answer before it answers the
 	// canceled prompt (the shape of the form is assumed).
 	ElicitationAfterCancel = "elicitation-after-cancel"
+	// SaveAfterCancel saves the end of the canceled turn SaveDelay after the
+	// answer to session/cancel, as a "saved" line in the log (measured with a
+	// background command). Then it ends the step late-tool, and one of a turn
+	// of its own, own-tool (assumed).
+	SaveAfterCancel = "save-after-cancel"
 	// IgnoreCancel never answers session/cancel.
 	IgnoreCancel = "ignore-cancel"
 	// CloseOutputAfterCancel answers session/cancel, then closes its
@@ -142,6 +147,7 @@ const WidenedPath = "/Users/Shared"
 const (
 	LateUserMessageDelay = time.Second
 	CancelDelay          = 300 * time.Millisecond
+	SaveDelay            = 100 * time.Millisecond
 )
 
 // Tasks the fake reacts to; a prompt ends with the task.
@@ -875,6 +881,11 @@ func (s *server) cancelTurn(open []json.RawMessage) error {
 			return err
 		}
 	}
+	if scenario(SaveAfterCancel) {
+		if err := s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "late-tool", "title": "late step", "kind": "read", "status": "pending"}); err != nil {
+			return err
+		}
+	}
 	if scenario(PermissionAfterCancel) {
 		if err := s.askPermission("tool-after-cancel", "rm -rf build", "rm"); err != nil {
 			return err
@@ -898,6 +909,15 @@ func (s *server) cancelTurn(open []json.RawMessage) error {
 		if err := s.answer(id, "cancelled"); err != nil {
 			return err
 		}
+	}
+	if scenario(SaveAfterCancel) {
+		time.Sleep(SaveDelay)
+		for _, tool := range []string{"late-tool", "own-tool"} {
+			if err := s.update(packet{"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "completed"}); err != nil {
+				return err
+			}
+		}
+		appendLog(packet{"saved": true})
 	}
 	if scenario(CloseOutputAfterCancel) {
 		time.Sleep(100 * time.Millisecond)

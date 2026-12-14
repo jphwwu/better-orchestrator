@@ -111,7 +111,7 @@ func (unsafeFinishSession) Close()                    {}
 func TestOutcomeIsUnknownWithAnUncertainWIPCommit(t *testing.T) {
 	for _, message := range []string{unnamedWIPMessage, uncertainWIPMessage} {
 		outcome := captureRequestWorktreeOutcome(t.Context(), Worker{Role: writing, Worktree: &Worktree{}},
-			Request{Revision: RequestRevision{Head: "a"}, WIPMessage: message}, RequestRevision{Head: "b"}, false)
+			Request{Revision: RequestRevision{Head: "a"}, WIPMessage: message}, RequestRevision{Head: "a"}, false)
 		if outcome.WorktreeOutcome != "unknown" || outcome.Commits != nil {
 			t.Errorf("%q = %+v, want unknown commits", message, outcome)
 		}
