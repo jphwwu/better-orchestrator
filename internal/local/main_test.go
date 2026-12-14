@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
-
 	"github.com/jphwwu/better-orchestrator/internal/local/statetest"
 )
 
