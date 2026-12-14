@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
@@ -106,5 +107,31 @@ func TestWritingWorkerBareRepositoryIsQuarantinedAfterToolCallsAndAtTheEnd(t *te
 
 	if found := sandbox.NestedRepository(tree.Path); found != "" {
 		t.Errorf("nested repository left at %s", found)
+	}
+}
+
+// A Copilot worker writes in its home in the state directory, so a link to
+// there could lead git into a repository it plants later.
+func TestLinkIntoACopilotHomeIsReplaced(t *testing.T) {
+	f, tree := startChangesFixture(t)
+	private := filepath.Join(copilot.Homes(f.service.stateDir), "worker-b", "commands", "cache")
+	if err := os.MkdirAll(private, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The test's state directory must not count as a temporary directory,
+	// which workers write anyway.
+	t.Setenv("TMPDIR", t.TempDir())
+	link := filepath.Join(tree.Path, "data")
+	if err := os.Symlink(private, link); err != nil {
+		t.Fatal(err)
+	}
+
+	f.testEvent("completed", "true", nil)
+
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Errorf("the link into the Copilot home stayed: %v", err)
+	}
+	if _, err := os.Stat(link + sandbox.QuarantineSuffix); err != nil {
+		t.Errorf("the link left no note: %v", err)
 	}
 }

@@ -59,8 +59,8 @@ type nestedEntry struct {
 // case) other than the worktree's own .git file, and the HEAD of each
 // directory Git would take for a repository although nothing in it is named
 // .git (see gitDirectoryHead). A symbolic link that leads out of checkout to
-// a repository, or to a place where workers can write (WorkerWritablePlaces),
-// is replaced by an ignored directory containing a note (repositoryLinks).
+// a repository, or to a place where workers can write (WorkerWritablePlaces
+// and the further places the caller names), is replaced by an ignored directory containing a note (repositoryLinks).
 // It returns the slash-separated paths it moved or replaced, relative to
 // checkout. A worker sandbox that
 // cannot forbid nested repositories (Codex), or a directory moved into the
@@ -68,8 +68,8 @@ type nestedEntry struct {
 // orchestrator or the user meet it. All writes stay inside checkout, also if
 // the worker swaps a directory for a symbolic link meanwhile; only resolving
 // links reads outside it.
-func QuarantineNestedRepositories(checkout string) ([]string, error) {
-	return quarantineNestedRepositories(checkout, WorkerWritablePlaces())
+func QuarantineNestedRepositories(checkout string, places ...string) ([]string, error) {
+	return quarantineNestedRepositories(checkout, append(WorkerWritablePlaces(), places...))
 }
 
 func quarantineNestedRepositories(checkout string, writable []string) ([]string, error) {

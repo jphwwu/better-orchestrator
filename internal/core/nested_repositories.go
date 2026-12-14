@@ -3,6 +3,7 @@ package core
 import (
 	"log"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
@@ -42,7 +43,7 @@ func (s *Service) quarantineNestedRepositories(run *workerRun, request *requestR
 		return nil
 	}
 
-	moved, err := sandbox.QuarantineNestedRepositories(tree.Path)
+	moved, err := sandbox.QuarantineNestedRepositories(tree.Path, copilot.Homes(s.stateDir))
 	observer := s.approvalObserver(run, request)
 	for _, path := range moved {
 		observer.Denied("", runtime.Operation{

@@ -17,7 +17,9 @@ import (
 // TemporaryDirectory.* live, /private/var/tmp, the orchestrator's own
 // temporary directory, where each Codex worker gets its private one, and
 // Claude Code's projects directory, where each Claude Code worker writes
-// the folder of its checkout.
+// the folder of its checkout. The Copilot homes, whose private directories
+// their workers write, lie in the service's state directory, which only the
+// caller of QuarantineNestedRepositories knows.
 func WorkerWritablePlaces() []string {
 	places := []string{"/private/tmp", "/private/var/tmp", os.TempDir()}
 	config := os.Getenv("CLAUDE_CONFIG_DIR")

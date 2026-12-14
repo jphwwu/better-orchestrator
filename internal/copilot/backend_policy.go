@@ -37,8 +37,11 @@ func (Backend) ModelChange() worker.ModelChange {
 	}
 }
 
+// Homes is the directory of the workers' Copilot homes in a state directory.
+func Homes(stateDir string) string { return filepath.Join(stateDir, "copilot-home") }
+
 func (Backend) SessionHome(stateDir, workerID string) string {
-	return filepath.Join(stateDir, "copilot-home", workerID)
+	return filepath.Join(Homes(stateDir), workerID)
 }
 
 func (Backend) ModelChecks() worker.ModelChecks {
