@@ -807,16 +807,17 @@ func TestFailedReopenHoldsTheWorktree(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newWriter(t)
 			session := w.open(t, w.descriptor())
-			if err := processgroup.Kill(session.conn.process.Process.Pid); err != nil {
-				t.Fatal(err)
-			}
 			previous := endCommands
 			t.Cleanup(func() { endCommands = previous })
 			fail := func(*sandbox.ProcessMarker) error { return errors.New("2 processes still run") }
 			if name == "commands of the ended process" {
 				endCommands = fail
-			} else {
-				<-session.conn.exited
+			}
+			if err := processgroup.Kill(session.conn.process.Process.Pid); err != nil {
+				t.Fatal(err)
+			}
+			<-session.conn.exited
+			if name != "commands of the ended process" {
 				copilottest.Set(t, copilottest.ScenarioVariable, copilottest.ToolNeedsAuth)
 				endCommands = fail
 			}
@@ -829,6 +830,10 @@ func TestFailedReopenHoldsTheWorktree(t *testing.T) {
 			if !ok || holder.Reusable() {
 				t.Fatalf("the request left %T, want something that holds the worktree", left)
 			}
+			// The spent session also knows of a Git command that still runs.
+			if name == "commands of the ended process" && left != worker.Session(session) {
+				t.Errorf("the request left %T, want the spent session", left)
+			}
 			if err := holder.EndWorkerProcesses(); err == nil || !strings.Contains(err.Error(), "still run") {
 				t.Errorf("end = %v, want the failure", err)
 			}
@@ -837,5 +842,23 @@ func TestFailedReopenHoldsTheWorktree(t *testing.T) {
 				t.Errorf("end = %v once everything has ended", err)
 			}
 		})
+	}
+}
+
+// A session that never got a prompt has no charter yet, so there is nothing to
+// restore when Copilot works before its first request.
+func TestOwnTurnBeforeTheFirstRequestLosesNoCharter(t *testing.T) {
+	f := newFixture(t)
+	session, d := f.openWorker(t)
+	params, _ := json.Marshal(object{"sessionId": session.(*Session).sessionID, "type": "model.call_start", "data": object{"model": "auto"}})
+	session.(*Session).conn.messages <- message{Method: sessionEventMethod, Params: params}
+	var seen observed
+	next, _, err := Backend{}.Run(session, seen.request(f, d, "Begin.", t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if prompts := f.prompts(); len(prompts) != 1 || !strings.Contains(prompts[0], readOnlyRule) {
+		t.Errorf("prompts = %q, want the charter in the first one", prompts)
 	}
 }

@@ -501,3 +501,41 @@ func TestWorktreeGivenBackWaitsForTheFailedStart(t *testing.T) {
 		t.Errorf("next request = %s %q after %d runs, want it refused", status.Status, status.Error, f.backend.runs.Load())
 	}
 }
+
+// The close ends the session, and the worktree waits for what that leaves.
+func TestClosedWorkerKeepsItsWorktreeWhileItsCommandsRun(t *testing.T) {
+	f := newHoldFixture(t, false)
+	f.useEndingSession(t, false)
+	receipt := f.startWriter(t)
+	if status := f.wait(t, receipt.RequestID); status.Status != completed {
+		t.Fatalf("request = %s %q", status.Status, status.Error)
+	}
+	tree := f.worktree(t, receipt.WorkerID)
+	if err := os.Remove(filepath.Join(tree.Path, "partial.txt")); err != nil {
+		t.Fatal(err)
+	}
+	f.backend.held.Store(true)
+	if err := f.service.CloseWorker(t.Context(), receipt.WorkerID); err != nil {
+		t.Fatal(err)
+	}
+	remove := func() error {
+		var preview CleanupPreview
+		pollCondition(t, func() bool {
+			var err error
+			preview, err = f.service.PreviewCleanup(receipt.WorkerID)
+			return err == nil && preview.Blocked == ""
+		})
+		_, err := f.service.RemoveWorktree(receipt.WorkerID, preview.Token)
+		return err
+	}
+	if err := remove(); err == nil || !strings.Contains(err.Error(), errStillWrites.Error()) {
+		t.Errorf("removal = %v, want the reason", err)
+	}
+	if _, err := os.Stat(tree.Path); err != nil {
+		t.Fatalf("the worktree is gone: %v", err)
+	}
+	f.backend.held.Store(false)
+	if err := remove(); err != nil {
+		t.Errorf("removal after the end = %v", err)
+	}
+}
