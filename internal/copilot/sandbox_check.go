@@ -245,8 +245,9 @@ type expectedPolicy struct {
 	repositorySettings []string
 	// session is the session's own directory, and logs that of the home.
 	session, logs string
-	// skills holds the skills that come with the pinned release.
-	skills string
+	// skills holds the skills that come with the pinned release, and
+	// importedSkills the worker's own copy of the selected ones, if any.
+	skills, importedSkills string
 }
 
 func (s *Session) expectedPolicy(in policyInputs) (expectedPolicy, error) {
@@ -259,6 +260,10 @@ func (s *Session) expectedPolicy(in policyInputs) (expectedPolicy, error) {
 		session: filepath.Join(in.home, sessionStateDirectory, s.sessionID), logs: filepath.Join(in.home, "logs"),
 		skills: skills,
 	}
+	imported := filepath.Join(in.home, "skills")
+	if info, err := os.Lstat(imported); err == nil && info.IsDir() {
+		expected.importedSkills = imported
+	}
 	for _, name := range []string{".claude/settings.json", ".claude/settings.local.json", ".github/copilot/settings.json", ".github/copilot/settings.local.json"} {
 		path, err := sandbox.CanonicalPath(filepath.Join(in.checkout, name))
 		if err != nil {
@@ -269,6 +274,50 @@ func (s *Session) expectedPolicy(in policyInputs) (expectedPolicy, error) {
 	return expected, nil
 }
 
+// closedBy is the written denial that covers path, or "".
+func (e expectedPolicy) closedBy(path string) string {
+	for _, denied := range e.policy.DeniedPaths {
+		if contains(denied, path) {
+			return denied
+		}
+	}
+	return ""
+}
+
+// closes reports whether the written policy denies all that a section would
+// list. Copilot leaves the section out then (measured), which opens nothing.
+func (e expectedPolicy) closes(section string) bool {
+	switch section {
+	case "Current session":
+		return e.closedBy(e.session) != ""
+	case "Copilot home":
+		return e.closedBy(e.logs) != ""
+	default:
+		return false
+	}
+}
+
+// closedNotes are the notes Copilot adds for paths it would open by itself and
+// the written policy denies (measured).
+func (e expectedPolicy) closedNotes() []string {
+	var notes []string
+	for _, path := range []string{e.logs, e.session + "/events.jsonl"} {
+		if denied := e.closedBy(path); denied != "" {
+			notes = append(notes, fmt.Sprintf("- inherited read-only path %q is at or below denied path %q; ignoring it.", path, denied))
+		}
+	}
+	for _, name := range []string{"files", "research"} {
+		if path := filepath.Join(e.session, name); e.closedBy(path) != "" {
+			notes = append(notes, fmt.Sprintf("- sandbox: the session %s path %q is covered by a denied path in the sandbox policy, so it was not granted read-write.", name, path))
+		}
+	}
+	return notes
+}
+
+func withoutEmpty(paths ...string) []string {
+	return slices.DeleteFunc(paths, func(path string) bool { return path == "" })
+}
+
 // check compares the report section by section, so a path is accepted only
 // where it belongs, and anything the pinned release is not known to add fails.
 func (e expectedPolicy) check(report policyReport) error {
@@ -276,7 +325,7 @@ func (e expectedPolicy) check(report policyReport) error {
 		return fmt.Errorf("it names the directory %s instead of %s", report.checkout, e.checkout)
 	}
 	for _, name := range reportSections {
-		if _, ok := report.sections[name]; !ok {
+		if _, ok := report.sections[name]; !ok && !e.closes(name) {
 			return fmt.Errorf("its report lacks %q", name)
 		}
 	}
@@ -320,7 +369,7 @@ func (e expectedPolicy) check(report policyReport) error {
 		{section: "Current session", optional: map[string][]string{
 			readOnly: {e.session + "/events.jsonl"}, readWrite: {e.session + "/files", e.session + "/research"},
 		}},
-		{section: "Copilot home", optional: map[string][]string{readOnly: {e.logs}}},
+		{section: "Copilot home", optional: map[string][]string{readOnly: withoutEmpty(e.logs, e.importedSkills)}},
 		{section: "Personal skill roots", optional: map[string][]string{readOnly: {e.skills}}},
 	} {
 		listed := report.sections[part.section]
@@ -343,6 +392,10 @@ func (e expectedPolicy) check(report policyReport) error {
 
 	for name, wanted := range pinnedStatements {
 		section := report.sections[name]
+		if name == "Notes" {
+			closed := e.closedNotes()
+			section.statements = slices.DeleteFunc(slices.Clone(section.statements), func(note string) bool { return slices.Contains(closed, note) })
+		}
 		if len(section.paths) != 0 || !slices.Equal(section.statements, wanted) {
 			return fmt.Errorf("it reports %q under %q", strings.Join(section.statements, "; "), name)
 		}

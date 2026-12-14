@@ -33,7 +33,15 @@ func (s *Service) checkStartRuntime(ctx context.Context, launch resolvedStart, r
 		// A writing worker's own checkout and temporary directory are
 		// known only when it opens. The admission check reads the selected
 		// files without treating the owner's repository as worker-writable.
-		return s.copilotBackend().ValidateConfiguration(launch.StartAccess, "")
+		// The registered backend, since it names the directory the worker's
+		// open reads too.
+		validator, ok := s.backends.Registered(worker.Runtime(launch.Runtime)).(interface {
+			ValidateConfiguration(access worker.StartAccess, repository string) error
+		})
+		if !ok {
+			return nil
+		}
+		return validator.ValidateConfiguration(launch.StartAccess, "")
 	}
 	if launch.Runtime != RuntimeCodex || len(launch.MCPServers) == 0 {
 		return nil

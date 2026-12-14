@@ -210,6 +210,71 @@ func TestMeasuredPolicyReportIsAccepted(t *testing.T) {
 	}
 }
 
+// The policy of a worker with MCP servers denies its logs and session files,
+// and Copilot then leaves out the sections that would list them (measured).
+func TestPolicyReportMayLackOnlySectionsTheWrittenPolicyCloses(t *testing.T) {
+	const (
+		session = "\x1b[1mCurrent session:\x1b[22m\n  Read-only paths (1):\n    /s/home/session-state/1/events.jsonl\n" +
+			"  Read-write paths (2):\n    /s/home/session-state/1/files\n    /s/home/session-state/1/research\n\n"
+		home = "\x1b[1mCopilot home:\x1b[22m\n  Read-only paths (1):\n    /s/home/logs\n\n"
+	)
+	for section, closing := range map[string]string{session: "/s/home/session-state", home: "/s/home/logs"} {
+		changed := changedReport(t, [2]string{section, ""})
+		if checkReport(changed) == nil {
+			t.Errorf("a report without %q was accepted although the policy opens it", section)
+		}
+		for _, change := range [][2]string{
+			{"    Denied paths (1):\n      /h/.ssh\n", "    Denied paths (2):\n      /h/.ssh\n      " + closing + "\n"},
+			{"  Denied paths (4):\n    /h/.ssh\n", "  Denied paths (5):\n    /h/.ssh\n    " + closing + "\n"},
+		} {
+			if !strings.Contains(changed, change[0]) {
+				t.Fatalf("%q changes nothing", change[0])
+			}
+			changed = strings.Replace(changed, change[0], change[1], 1)
+		}
+		report, err := parsePolicyReport(changed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected := reportedPolicy()
+		expected.policy.DeniedPaths = append(expected.policy.DeniedPaths, closing)
+		if err := expected.check(report); err != nil {
+			t.Errorf("a report without the closed %q was refused: %v", section, err)
+		}
+	}
+}
+
+func TestPolicyReportMayNoteOnlyPathsTheWrittenPolicyCloses(t *testing.T) {
+	const ignored = `  - inherited read-only path "/s/home/session-state/1/events.jsonl" is at or below denied path "/s/home/session-state"; ignoring it.` + "\n"
+	const withheld = `  - sandbox: the session files path "/s/home/session-state/1/files" is covered by a denied path in the sandbox policy, so it was not granted read-write.` + "\n"
+	closing := reportedPolicy()
+	closing.policy.DeniedPaths = []string{"/s/home/session-state"}
+	closed := closing.closedNotes()
+	for _, note := range []string{ignored, withheld} {
+		if !slices.Contains(closed, strings.TrimSpace(note)) {
+			t.Errorf("the measured note %q is not expected, only %q", note, closed)
+		}
+		if checkReport(changedReport(t, [2]string{"\x1b[1mNotes:\x1b[22m\n", "\x1b[1mNotes:\x1b[22m\n" + note})) == nil {
+			t.Errorf("the note %q was accepted although the policy closes nothing", note)
+		}
+	}
+}
+
+func TestPolicyReportMayListOnlyImportedSkillsOfTheHome(t *testing.T) {
+	report, err := parsePolicyReport(changedReport(t, [2]string{"Read-only paths (1):\n    /s/home/logs", "Read-only paths (2):\n    /s/home/logs\n    /s/home/skills"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := reportedPolicy()
+	if expected.check(report) == nil {
+		t.Error("skills nobody imported were accepted")
+	}
+	expected.importedSkills = "/s/home/skills"
+	if err := expected.check(report); err != nil {
+		t.Errorf("the imported skills were refused: %v", err)
+	}
+}
+
 func changedReport(t *testing.T, change [2]string) string {
 	t.Helper()
 	changed := strings.Replace(measuredReport, change[0], change[1], 1)

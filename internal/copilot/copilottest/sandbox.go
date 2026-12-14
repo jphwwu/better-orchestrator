@@ -120,14 +120,42 @@ func (s *server) policyReport() string {
 		section("Working directory")
 		list("  ", "Read-write", []string{checkout})
 	}
-	section("Current session")
-	session := filepath.Join(home, "session-state", s.sessionID)
-	if s.loaded {
-		list("  ", "Read-only", []string{session + "/events.jsonl"})
+	// A section whose every path the policy denies is missing, and notes name
+	// those paths (measured).
+	var notes strings.Builder
+	open := func(note func(path, closed string) string, paths ...string) []string {
+		return slices.DeleteFunc(paths, func(path string) bool {
+			at := slices.IndexFunc(files.DeniedPaths, func(closed string) bool { return path == closed || strings.HasPrefix(path, closed+"/") })
+			if at >= 0 {
+				notes.WriteString("  - " + note(path, files.DeniedPaths[at]) + "\n")
+			}
+			return at >= 0
+		})
 	}
-	list("  ", "Read-write", []string{session + "/files", session + "/research"})
-	section("Copilot home")
-	list("  ", "Read-only", []string{home + "/logs"})
+	ignored := func(path, closed string) string {
+		return fmt.Sprintf("inherited read-only path %q is at or below denied path %q; ignoring it.", path, closed)
+	}
+	withheld := func(path, _ string) string {
+		return fmt.Sprintf("sandbox: the session %s path %q is covered by a denied path in the sandbox policy, so it was not granted read-write.", filepath.Base(path), path)
+	}
+	session := filepath.Join(home, "session-state", s.sessionID)
+	var events []string
+	if s.loaded {
+		events = open(ignored, session+"/events.jsonl")
+	}
+	if writable := open(withheld, session+"/files", session+"/research"); len(events)+len(writable) != 0 {
+		section("Current session")
+		list("  ", "Read-only", events)
+		list("  ", "Read-write", writable)
+	}
+	own := open(ignored, home+"/logs")
+	if _, err := os.Stat(home + "/skills"); err == nil {
+		own = append(own, home+"/skills")
+	}
+	if len(own) != 0 {
+		section("Copilot home")
+		list("  ", "Read-only", own)
+	}
 	section("Personal skill roots")
 	architecture := runtime.GOARCH
 	if architecture == "amd64" {
@@ -152,6 +180,7 @@ func (s *server) policyReport() string {
 	fmt.Fprintf(&report, "  Allow keychain access: %s\n", say(sandbox.UserPolicy.Seatbelt.KeychainAccess, "on", "off"))
 	report.WriteString("  Denial capture: off\n")
 	section("Notes")
+	report.WriteString(notes.String())
 	report.WriteString("  - sandbox: developer tool access is off, so the tool directories (PATH entries and toolchain env locations such as " +
 		"CARGO_HOME/GOROOT/VIRTUAL_ENV) and the user-profile tool directories were not granted; grant the ones a command needs in the sandbox policy\n")
 	section("Authentication")
