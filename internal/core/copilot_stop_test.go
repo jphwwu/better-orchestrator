@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -206,28 +207,45 @@ func TestCopilotDoesNotTakeOverTheWorktreeOfAnotherRuntime(t *testing.T) {
 	}
 }
 
-// A worker whose records disagree is not restored, but its worktree gets its
-// closed directory back.
+// A worker that cannot be restored keeps its worktree, in a directory that is
+// closed again.
 func TestRestartClosesTheDirectoryOfAWorkerItSetsAside(t *testing.T) {
-	f := newCopilotWriterFixture(t)
-	receipt := f.startWriter(t, copilottest.Step{Run: "true"})
-	f.wait(t, receipt.RequestID)
-	tree := f.worktree(t, receipt.WorkerID)
-	f.reopen(t, func() {
-		if err := os.WriteFile(filepath.Join(f.stateDir, worktreeRemovalFilename(receipt.WorkerID)), []byte("{"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(filepath.Dir(tree.Path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if !f.service.setAside[receipt.WorkerID] {
-		t.Fatal("the worker was restored, so the test shows nothing")
-	}
-	if info, err := os.Stat(filepath.Dir(tree.Path)); err != nil || info.Mode().Perm() != 0o500 {
-		t.Errorf("the directory around the worktree = %v, %v; want it closed", info, err)
-	}
-	if _, err := os.Stat(tree.Path); err != nil {
-		t.Errorf("the worktree is gone: %v", err)
+	for name, damage := range map[string]func(f *copilotFixture, workerID string) error{
+		"removal record": func(f *copilotFixture, workerID string) error {
+			return os.WriteFile(filepath.Join(f.stateDir, worktreeRemovalFilename(workerID)), []byte("{"), 0o600)
+		},
+		"records that disagree": func(f *copilotFixture, workerID string) error {
+			path := filepath.Join(f.stateDir, workerFilename(workerID))
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			changed := strings.Replace(string(data), `"request_ids":[`, `"request_ids":["request_missing",`, 1)
+			if changed == string(data) {
+				return errors.New("the worker's record names no requests")
+			}
+			return os.WriteFile(path, []byte(changed), 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCopilotWriterFixture(t)
+			receipt := f.startWriter(t, copilottest.Step{Run: "true"})
+			f.wait(t, receipt.RequestID)
+			tree := f.worktree(t, receipt.WorkerID)
+			f.reopen(t, func() {
+				if err := errors.Join(damage(f, receipt.WorkerID), os.Chmod(filepath.Dir(tree.Path), 0o700)); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if !f.service.setAside[receipt.WorkerID] {
+				t.Fatal("the worker was restored, so the test shows nothing")
+			}
+			if info, err := os.Stat(filepath.Dir(tree.Path)); err != nil || info.Mode().Perm() != 0o500 {
+				t.Errorf("the directory around the worktree = %v, %v; want it closed", info, err)
+			}
+			if _, err := os.Stat(tree.Path); err != nil {
+				t.Errorf("the worktree is gone: %v", err)
+			}
+		})
 	}
 }
