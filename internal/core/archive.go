@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 type ArchivedConversation struct {
@@ -34,6 +35,36 @@ func ReadArchive(stateDir string) ([]ArchivedConversation, error) {
 	}
 
 	return conversations, errors.Join(historyErrors...)
+}
+
+// ReadClosedWorkers reads the workers of the archive without their
+// conversations. Those are only in the request files, which can hold hundreds
+// of megabytes. A history that still has combined records of an older build
+// has no separate file for every worker and is read as a whole.
+func ReadClosedWorkers(stateDir string) ([]Worker, error) {
+	files, err := historyFiles(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	workers, byRequest, _ := readWorkerFiles(files)
+	for _, file := range files {
+		if isRequestFile(file.name) && byRequest[strings.TrimSuffix(file.name, ".json")] == "" {
+			conversations, err := ReadArchive(stateDir)
+			closed := make([]Worker, 0, len(conversations))
+			for _, conversation := range conversations {
+				closed = append(closed, conversation.Worker)
+			}
+			return closed, err
+		}
+	}
+
+	var closed []Worker
+	for _, worker := range workers {
+		if worker.Closed && !worker.StartupFailed {
+			closed = append(closed, worker)
+		}
+	}
+	return closed, nil
 }
 
 func (s *Service) archiveConversation(run *workerRun) (ArchivedConversation, error) {

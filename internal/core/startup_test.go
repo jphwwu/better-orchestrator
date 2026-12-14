@@ -95,6 +95,9 @@ func TestStartReturnsDurableReceiptBeforeBackendAndCanBeCanceled(t *testing.T) {
 	}
 	<-backend.entered
 
+	if closed, err := ReadClosedWorkers(stateDir); err != nil || len(closed) != 0 {
+		t.Fatalf("closed workers after a failed start = %+v, %v", closed, err)
+	}
 	if archive, err := ReadArchive(stateDir); err != nil || len(archive) != 0 {
 		t.Fatalf("archive showed a pending start: %+v, %v", archive, err)
 	}

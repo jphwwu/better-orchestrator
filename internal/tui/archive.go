@@ -51,12 +51,12 @@ func (m *model) refreshArchive() tea.Cmd {
 // closedWorkersCounted carries how many closed workers the archive holds.
 type closedWorkersCounted struct{ count int }
 
-// countClosedWorkers reads the archive to count its workers, so an empty
-// worker list can say that closed workers are there. A failed read leaves the
-// count as it was.
+// countClosedWorkers counts the workers of the archive, so an empty worker list
+// can say that closed workers are there. It leaves their conversations alone.
+// A failed read leaves the count as it was.
 func (m model) countClosedWorkers() tea.Cmd {
 	return func() tea.Msg {
-		workers, err := local.Archive()
+		workers, err := local.ArchivedWorkers()
 		if err != nil && len(workers) == 0 {
 			return nil
 		}

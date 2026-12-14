@@ -21,6 +21,31 @@ type ArchivedWorker struct {
 // Archive includes saved conversations from both running and stopped sessions.
 // It returns any readable conversations alongside errors from incomplete loads.
 func Archive() ([]ArchivedWorker, error) {
+	archived, err := readArchives(core.ReadArchive)
+
+	slices.SortStableFunc(archived, func(a, b ArchivedWorker) int {
+		if order := cmp.Compare(a.Worker.DisplayName(), b.Worker.DisplayName()); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.SessionLabel, b.SessionLabel)
+	})
+
+	return archived, err
+}
+
+// ArchivedWorkers is Archive without the conversations, in no order.
+func ArchivedWorkers() ([]ArchivedWorker, error) {
+	return readArchives(func(stateDir string) ([]core.ArchivedConversation, error) {
+		workers, err := core.ReadClosedWorkers(stateDir)
+		conversations := make([]core.ArchivedConversation, 0, len(workers))
+		for _, worker := range workers {
+			conversations = append(conversations, core.ArchivedConversation{Worker: worker})
+		}
+		return conversations, err
+	})
+}
+
+func readArchives(read func(stateDir string) ([]core.ArchivedConversation, error)) ([]ArchivedWorker, error) {
 	root, err := StateDirectory()
 	if err != nil {
 		return nil, err
@@ -32,21 +57,14 @@ func Archive() ([]ArchivedWorker, error) {
 	}
 
 	shared := SessionInfo{ID: SharedSessionID, Label: SharedSessionID, StateDir: root, Shared: true}
-	archived, sharedError := appendArchive(nil, shared)
+	archived, sharedError := appendArchive(nil, shared, read)
 
 	sessions, err := archivedSessions(filepath.Join(root, sessionsDirectory))
 	archiveErrors := []error{sharedError, err}
 	for _, session := range sessions {
-		archived, err = appendArchive(archived, session)
+		archived, err = appendArchive(archived, session, read)
 		archiveErrors = append(archiveErrors, err)
 	}
-
-	slices.SortStableFunc(archived, func(a, b ArchivedWorker) int {
-		if order := cmp.Compare(a.Worker.DisplayName(), b.Worker.DisplayName()); order != 0 {
-			return order
-		}
-		return cmp.Compare(a.SessionLabel, b.SessionLabel)
-	})
 
 	return archived, errors.Join(archiveErrors...)
 }
@@ -111,8 +129,8 @@ func archivedSessionLabel(dir string) (string, error) {
 	return info.Label, nil
 }
 
-func appendArchive(archive []ArchivedWorker, session SessionInfo) ([]ArchivedWorker, error) {
-	conversations, err := core.ReadArchive(session.StateDir)
+func appendArchive(archive []ArchivedWorker, session SessionInfo, read func(stateDir string) ([]core.ArchivedConversation, error)) ([]ArchivedWorker, error) {
+	conversations, err := read(session.StateDir)
 	for _, conversation := range conversations {
 		archive = append(archive, ArchivedWorker{Session: session, SessionLabel: session.Label, ArchivedConversation: conversation})
 	}

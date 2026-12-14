@@ -180,6 +180,9 @@ func TestMigrationRestartsAtEveryWriteBoundary(t *testing.T) {
 	}
 	for i, copy := range crashes {
 		before := stateTree(t, copy)
+		if closed, err := ReadClosedWorkers(copy); err != nil || len(closed) != 1 {
+			t.Errorf("closed workers = %+v, %v", closed, err)
+		}
 		if archive, err := ReadArchive(copy); err != nil || len(archive) != 1 || len(archive[0].Requests) != 2 {
 			t.Fatalf("write %d: archive = %v, %v", i, archive, err)
 		}

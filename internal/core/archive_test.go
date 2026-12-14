@@ -138,11 +138,34 @@ func TestArchiveReadsLegacyReviewHistoryAsSingleReviewerPanels(t *testing.T) {
 	}
 }
 
+// The TUI counts closed workers every half minute. The conversations can hold
+// hundreds of megabytes, so the count must not read them.
+func TestClosedWorkersAreReadWithoutTheirConversations(t *testing.T) {
+	dir := t.TempDir()
+	for id, closed := range map[string]bool{"worker_a": true, "worker_b": false} {
+		w := Worker{ID: id, Repository: "/repo/" + id, Closed: closed, RequestIDs: []string{"request_" + id}, LatestRequestID: "request_" + id}
+		writeArchiveFixture(t, filepath.Join(dir, workerFilename(id)), recordWorker(w))
+		// Reading this record fails.
+		if err := os.WriteFile(filepath.Join(dir, "request_"+id+".json"), []byte("not read"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	workers, err := ReadClosedWorkers(dir)
+
+	if err != nil || len(workers) != 1 || workers[0].ID != "worker_a" || workers[0].Repository != "/repo/worker_a" {
+		t.Fatalf("closed workers = %+v, %v", workers, err)
+	}
+}
+
 func onlyArchivedConversation(t *testing.T, stateDir string) ArchivedConversation {
 	t.Helper()
 	archive, err := ReadArchive(stateDir)
 	if err != nil || len(archive) != 1 {
 		t.Fatalf("archive = %+v, error = %v", archive, err)
+	}
+	if closed, err := ReadClosedWorkers(stateDir); err != nil || len(closed) != 1 || closed[0].ID != archive[0].Worker.ID {
+		t.Fatalf("closed workers = %+v, error = %v, want %s", closed, err, archive[0].Worker.ID)
 	}
 	return archive[0]
 }
