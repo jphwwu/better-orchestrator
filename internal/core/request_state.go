@@ -136,6 +136,18 @@ func (s *requestState) checkpoint(request *Request) error {
 	return s.writeRecord(w, *request)
 }
 
+// The runtime already took the message. Only ownership depends on saving
+// the confirmation, on the running request even if another is queued.
+func (s *requestState) saveSentNow(run *workerRun, request Request, owner WorkerOwner) error {
+	next := run.worker
+	next.WorkerOwner = owner
+	if err := s.writeRecord(next, request); err != nil {
+		return err
+	}
+	run.worker = next
+	return nil
+}
+
 // admitWorker records the receipt before the service starts provisioning.
 func (s *requestState) admitWorker(run *workerRun, first *requestRun) error {
 	w := run.worker

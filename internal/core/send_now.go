@@ -212,12 +212,6 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 // running request, with output for the step, and gives a worker without a
 // conversation to the one that sent it.
 func (s *Service) recordSentNowLocked(run *workerRun, target *requestRun, message *pendingSentNow, output string) {
-	if message.Sender == Coordinator && message.owner.OwnerID != "" && run.worker.OwnerID == "" {
-		if owner, err := s.adoptOwnerLocked(message.owner, message.label); err == nil {
-			run.worker.WorkerOwner = owner
-		}
-	}
-
 	request := &target.request
 	request.SentNow = append(request.SentNow, message.SentNowMessage)
 	request.ToolGroups = append(request.ToolGroups, ToolGroup{
@@ -231,7 +225,17 @@ func (s *Service) recordSentNowLocked(run *workerRun, target *requestRun, messag
 		delete(s.unknownNow, message.SubmissionID)
 		s.submissions[message.SubmissionID] = target
 	}
-	s.persistProgress(target)
+	owner := run.worker.WorkerOwner
+	if message.Sender == Coordinator && message.owner.OwnerID != "" && owner.OwnerID == "" {
+		if adopted, err := s.adoptOwnerLocked(message.owner, message.label); err == nil {
+			owner = adopted
+		} else {
+			log.Printf("adopt owner after send now for %s: %v", request.RequestID, err)
+		}
+	}
+	if err := s.saveSentNow(run, *request, owner); err != nil {
+		log.Printf("record send now for %s: %v", request.RequestID, err)
+	}
 }
 
 // confirmSentNowLate records a message whose Send now reported the outcome

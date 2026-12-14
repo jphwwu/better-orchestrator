@@ -330,6 +330,30 @@ func TestSendNowRecordsMessagesInTheOrderTheRuntimeTookThem(t *testing.T) {
 	}
 }
 
+func TestSendNowFailedSaveKeepsTheConfirmationWithoutTakingOwnership(t *testing.T) {
+	f, _ := startNowFixtureForOwner(t, readOnly, nowBackend{
+		interruptBackend: newInterruptBackend(t, ""),
+		steered:          make(chan string, 1),
+	}, WorkerOwner{})
+	f.owner = WorkerOwner{OwnerID: "sender"}
+	f.mu.Lock()
+	restore := blockStateWrites(&f.requestState)
+	f.mu.Unlock()
+	receipt, err := f.submitNow("Change direction", "now")
+	f.mu.Lock()
+	restore()
+	f.mu.Unlock()
+	if err != nil || !receipt.SentIntoRunningRequest {
+		t.Fatalf("send now = %+v, %v", receipt, err)
+	}
+	if owner := f.Snapshot().Workers[0].OwnerID; owner != "" {
+		t.Errorf("failed save gave the worker to %q", owner)
+	}
+	if got := f.status(receipt.RequestID).SentNow; len(got) != 1 || got[0].Text != "Change direction" {
+		t.Fatalf("confirmed messages = %+v", got)
+	}
+}
+
 func TestSendNowRefusesAWaitingConversationAfterTheWorkerGetsAnOwner(t *testing.T) {
 	gate := newGatedDelivery()
 	f, _ := startNowFixtureForOwner(t, "", nowBackend{
