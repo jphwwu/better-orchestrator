@@ -47,13 +47,20 @@ func (f *copilotFixture) startWriter(t *testing.T, steps ...copilottest.Step) Re
 
 func (f *copilotFixture) worktree(t *testing.T, workerID string) Worktree {
 	t.Helper()
-	f.service.mu.Lock()
-	defer f.service.mu.Unlock()
-	run, err := f.service.workerLocked(workerID)
-	if err != nil || run.worker.Worktree == nil {
-		t.Fatalf("worker %s has no worktree: %v", workerID, err)
-	}
-	return *run.worker.Worktree
+	var tree Worktree
+	// The start makes it in the background.
+	pollCondition(t, func() bool {
+		f.service.mu.Lock()
+		defer f.service.mu.Unlock()
+		for _, run := range f.service.workers {
+			if run.worker.ID == workerID && run.worker.Worktree != nil {
+				tree = *run.worker.Worktree
+				return true
+			}
+		}
+		return false
+	})
+	return tree
 }
 
 func TestCopilotWriterEditsAndCommitsAndItsChangesShow(t *testing.T) {

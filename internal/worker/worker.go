@@ -135,6 +135,29 @@ type ProcessEnder interface {
 	EndWorkerProcesses() error
 }
 
+// WorktreeHolder is a ProcessEnder that can fail because something may still
+// change the worktree. Until a later EndWorkerProcesses succeeds, the service
+// starts no request in the worktree, and neither removes it nor hands it to
+// another worker.
+type WorktreeHolder interface {
+	ProcessEnder
+	HoldsWorktree()
+}
+
+// LeftoverEnder is a backend whose worker's processes can outlive the service
+// that started them. The service calls it after a restart, before anything
+// else happens in the worker's worktree.
+type LeftoverEnder interface {
+	EndLeftoverProcesses(ctx context.Context, d Descriptor) error
+}
+
+// StopRestorer is a session that can tell, after the service ended its process
+// because of a stopped turn, that the stored session is fine and the next
+// request should restore it, for a writer too.
+type StopRestorer interface {
+	RestoresAfterStop() bool
+}
+
 // ClosedWorktreeParent is a backend whose sandbox cannot keep a writer from
 // moving its worktree away and leaving a link in its place. The service puts
 // each of its worktrees into a directory of its own that is closed for

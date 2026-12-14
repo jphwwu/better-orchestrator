@@ -141,6 +141,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	if ender, ok := session.(worker.ProcessEnder); ok && session != nil {
 		if endErr := ender.EndWorkerProcesses(); endErr != nil {
 			processesEnded = false
+			s.holdWorktree(run, session)
 			s.blockWIP(request, "Better Orchestrator could not confirm that every process of the worker ended")
 			err = errors.Join(err, endErr)
 			log.Printf("end the processes of worker %s: %v", run.worker.ID, endErr)

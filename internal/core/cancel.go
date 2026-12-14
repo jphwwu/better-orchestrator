@@ -210,6 +210,10 @@ func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker
 		session.Close()
 		if request.isCanceled() {
 			s.afterSessionEndedByCancel(run, request, session)
+		} else if restoresAfterStop(session) {
+			s.mu.Lock()
+			run.resumeStoredSession = true
+			s.mu.Unlock()
 		}
 	}
 
@@ -245,8 +249,9 @@ func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker
 // opens a new session as before. When the service ended the process (the
 // runtime did not answer the cancel in time, or its input was blocked), a
 // read-only worker resumes its stored session; a writer's private profile
-// went with its process, so it gets a new session with excerpts, as does
-// every worker after a cancel of a stalled request.
+// went with its process, so it gets a new session with excerpts, unless the
+// session says that it can be restored (worker.StopRestorer), as does every
+// worker after a cancel of a stalled request.
 func (s *Service) afterSessionEndedByCancel(run *workerRun, request *requestRun, session worker.Session) {
 	var ended string
 	if observer, ok := session.(worker.StopObserver); ok {
@@ -259,7 +264,7 @@ func (s *Service) afterSessionEndedByCancel(run *workerRun, request *requestRun,
 	case ended != "":
 		run.stopEndedSession = ended
 		log.Printf("worker %s: %s; interrupt & send is off for it", run.worker.ID, ended)
-	case !request.stalledAtCancel && run.worker.Role != writing:
+	case !request.stalledAtCancel && (run.worker.Role != writing || restoresAfterStop(session)):
 		run.resumeStoredSession = true
 	}
 }

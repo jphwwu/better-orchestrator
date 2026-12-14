@@ -55,6 +55,9 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	if err := s.settleWorktree(ctx, writer); err != nil {
+		return Receipt{}, err
+	}
 	revision := worktreeRevision(ctx, checkout.Worktree, checkout.ID)
 	snapshot := captureReviewSnapshot(ctx, checkout, revision, input.Reviewer)
 	if snapshot.Changes.Revision.match(revision) != "verified" {

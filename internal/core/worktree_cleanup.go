@@ -195,6 +195,9 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 	}
 	defer s.releaseRemoval(tree.Path)
 
+	if err := s.settleWorktree(ctx, review.run); err != nil {
+		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %w", err)
+	}
 	if err := verifyWorktree(ctx, tree, workerID); err != nil {
 		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %w", err)
 	}

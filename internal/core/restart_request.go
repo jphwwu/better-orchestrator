@@ -188,7 +188,10 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 		start.adopt = &adoptedWorktree{tree: *snapshot.Worktree, from: snapshot.ID}
 		start.Task += restartNote(snapshot, result)
 	}
-	receipt, err := s.Start(start)
+	var receipt Receipt
+	if err = s.settleWorktree(s.context, old); err == nil {
+		receipt, err = s.Start(start)
+	}
 	if err == nil {
 		// Once the request is canceled the hand-over completes, also when
 		// the caller disconnects, so the restart is always recorded.
@@ -234,6 +237,9 @@ func (s *Service) restartStart(input RestartInput, by restarter) (StartInput, er
 	start.Name, start.Kind, start.RunLabel = w.Name, w.Kind, w.RunLabel
 	start.Repository, start.Task = w.Repository, task
 	start.WorkerOwner, start.restartOf = w.WorkerOwner, request.request.RequestID
+	if err := s.checkWorktreeHandover(w, start.Runtime); err != nil {
+		return StartInput{}, fmt.Errorf("%w: %w; the request keeps running", ErrRestartRefused, err)
+	}
 	return start, nil
 }
 

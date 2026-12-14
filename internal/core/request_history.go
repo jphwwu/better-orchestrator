@@ -281,7 +281,7 @@ func (s *requestState) restoreRequest(runs map[string]*workerRun, legacy map[str
 	} else {
 		run := runs[worker.ID]
 		if run == nil {
-			run = &workerRun{wake: make(chan struct{}, 1), resumeStoredSession: true}
+			run = &workerRun{wake: make(chan struct{}, 1), resumeStoredSession: true, restored: true}
 			runs[worker.ID] = run
 			s.workers = append(s.workers, run)
 			if record.Worker.ID != "" {

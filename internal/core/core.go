@@ -432,6 +432,11 @@ type workerRun struct {
 	// (cancel.go). Every other reopen (a lost session, a model change, a
 	// cancel of a stalled request) starts fresh.
 	resumeStoredSession bool
+	// holder is the session that could not end everything that may change the
+	// worktree, and restored is set until the first use of the worktree after a
+	// service restart (settleWorktree).
+	holder   worker.WorktreeHolder
+	restored bool
 	// stopEndedSession says what showed, at a cancel, that the worker's
 	// runtime ends its session when a turn is stopped; interrupt & send is
 	// off for the worker from then on (stopEndsSession).
@@ -1514,6 +1519,13 @@ func (s *Service) run(run *workerRun, w Worker, sourceUse *os.File, session work
 		}
 
 		if w.Worktree != nil {
+			if err := s.settleWorktree(request.cancelContext, run); err != nil {
+				s.blockWIP(request, "something of the worker's earlier request may still change the worktree")
+				s.saveCanceledWIP(run, request)
+				s.complete(run, request, "", err)
+				continue
+			}
+
 			ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
 			stop := context.AfterFunc(request.cancelContext, cancel)
 			err := verifyWorktree(ctx, w.Worktree, w.ID)
