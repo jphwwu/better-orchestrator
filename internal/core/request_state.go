@@ -87,6 +87,79 @@ func (s *requestState) saveWorkerRecord(next Worker) error {
 	return s.persist(next, latest.request)
 }
 
+// admitWorker records the receipt before the service starts provisioning.
+func (s *requestState) admitWorker(run *workerRun, first *requestRun) error {
+	w := run.worker
+	w.LatestRequestID = first.request.RequestID
+	w.RequestIDs = []string{w.LatestRequestID}
+	if err := s.persist(w, first.request); err != nil {
+		return err
+	}
+	run.worker, run.active = w, first
+	s.workers = append(s.workers, run)
+	s.indexRequestLocked(first)
+	return nil
+}
+
+// acceptRequest starts a follow-up immediately on an idle worker. An
+// interrupt queues behind earlier interrupts but ahead of ordinary work.
+// The request ending the queue remains latest even when its sequence is
+// lower than the interrupt's.
+func (s *requestState) acceptRequest(run *workerRun, w Worker, request *requestRun, front bool) (endsQueue bool, err error) {
+	position := len(run.queue)
+	if front {
+		for i, waiting := range run.queue {
+			if !waiting.front {
+				position = i
+				break
+			}
+		}
+	}
+	endsQueue = position == len(run.queue)
+	if endsQueue {
+		w.LatestRequestID = request.request.RequestID
+	}
+	w.RequestIDs = append(slices.Clip(w.RequestIDs), request.request.RequestID)
+	if run.active == nil && len(run.queue) == 0 {
+		if err := s.startRequest(run, w, request); err != nil {
+			return false, err
+		}
+	} else {
+		if err := s.persist(w, request.request); err != nil {
+			return false, err
+		}
+		run.worker = w
+		request.front = front
+		run.queue = slices.Insert(run.queue, position, request)
+	}
+	s.indexRequestLocked(request)
+	return endsQueue, nil
+}
+
+// startRequest publishes a running request only after its start is durable.
+// The first request already owns the provisioning slot. A queued request
+// stays at the head until it can start or ends with the save error.
+func (s *requestState) startRequest(run *workerRun, w Worker, request *requestRun) error {
+	w.StartupPending = false
+	w.Status, w.LatestActivity = working, "Starting request"
+	r := request.request
+	r.Status, r.StartedAt = working, time.Now()
+	if err := s.persist(w, r); err != nil {
+		return err
+	}
+	run.worker, request.request = w, r
+	run.active = request
+	run.dequeue(request)
+	return nil
+}
+
+func (run *workerRun) dequeue(request *requestRun) {
+	if len(run.queue) > 0 && run.queue[0] == request {
+		run.queue[0] = nil
+		run.queue = run.queue[1:]
+	}
+}
+
 type historyRecord struct {
 	// WorkerRevision orders saves of the worker across all its request files.
 	WorkerRevision uint64 `json:"worker_revision,omitempty"`

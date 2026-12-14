@@ -808,18 +808,13 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 }
 
 func (s *Service) recordStartLocked(run *workerRun, request *requestRun) error {
-	run.worker.LatestRequestID = request.request.RequestID
-	run.worker.RequestIDs = []string{request.request.RequestID}
-	if err := s.persist(run.worker, request.request); err != nil {
+	if err := s.admitWorker(run, request); err != nil {
 		request.cancel()
 		return fmt.Errorf("record accepted start: %w", err)
 	}
 
-	run.active = request
 	run.stopped = make(chan struct{})
 	s.startingFrom[run.worker.Repository]++
-	s.workers = append(s.workers, run)
-	s.indexRequestLocked(request)
 	s.active.Add(1)
 	return nil
 }
@@ -1061,25 +1056,10 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 		request.request.CarriedSentNow = append(request.request.CarriedSentNow, stopped.request.SentNow...)
 	}
 	receipt := request.request.Receipt.withReview(request.request.Reviewer)
-	isIdle := run.active == nil && len(run.queue) == 0
-	if isIdle {
-		worker.Status = working
-		if worker.LatestRequestID != "" {
-			worker.LatestActivity = "Starting request"
-		}
-		request.request.Status = working
-		request.request.StartedAt = time.Now()
-	}
-	// A message ahead of queued ones is not the latest request: the last
-	// queued one is, because it ends the worker's work. Rules that ask
-	// whether a request is the latest (a correction loop, a restart, a
-	// finished worker) must see the end of the queue.
-	endsQueue := !plan.front || !slices.ContainsFunc(run.queue, func(queued *requestRun) bool { return !queued.front })
-	if endsQueue {
-		worker.LatestRequestID = receipt.RequestID
-	}
-	worker.RequestIDs = append(worker.RequestIDs, receipt.RequestID)
-	if err := s.persist(worker, request.request); err != nil {
+	ownerChanged := run.worker.OwnerID != worker.OwnerID
+	previous := s.requests[run.worker.LatestRequestID]
+	endsQueue, err := s.acceptRequest(run, worker, request, plan.front)
+	if err != nil {
 		request.cancel()
 		if sourceUse != nil {
 			sourceUse.Close()
@@ -1087,10 +1067,7 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 		return Receipt{}, fmt.Errorf("record accepted request: %w", err)
 	}
 
-	ownerChanged := run.worker.OwnerID != worker.OwnerID
-	previous := s.requests[run.worker.LatestRequestID]
-	run.worker = worker
-	s.indexRequestLocked(request)
+	worker = run.worker
 	if stopped != nil {
 		// Before the correction loop below stops its round for the
 		// intervening request: the first source recorded is the one kept.
@@ -1119,23 +1096,11 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 	if ownerChanged {
 		s.notifyDeliveryLocked()
 	}
-	if isIdle {
-		run.active = request
+	if run.active == request {
 		select {
 		case run.wake <- struct{}{}:
 		default:
 		}
-	} else if plan.front {
-		// Behind the messages that were put ahead before it, so that two
-		// interrupts run in the order they were sent.
-		request.front = true
-		ahead := slices.IndexFunc(run.queue, func(queued *requestRun) bool { return !queued.front })
-		if ahead < 0 {
-			ahead = len(run.queue)
-		}
-		run.queue = slices.Insert(run.queue, ahead, request)
-	} else {
-		run.queue = append(run.queue, request)
 	}
 
 	if run.stopped == nil {
@@ -1561,14 +1526,8 @@ func (s *Service) nextRequest(run *workerRun) (*requestRun, bool) {
 
 	for run.active == nil && len(run.queue) != 0 && s.context.Err() == nil {
 		request := run.queue[0]
-		run.queue[0] = nil
-		run.queue = run.queue[1:]
-		run.active = request
-		run.worker.Status = working
-		run.worker.LatestActivity = "Starting request"
-		request.request.Status = working
-		request.request.StartedAt = time.Now()
-		if err := s.persist(run.worker, request.request); err != nil {
+		if err := s.startRequest(run, run.worker, request); err != nil {
+			run.dequeue(request)
 			s.completeLocked(run, request, "", fmt.Errorf("record request start: %w", err), finishEvidence{})
 		}
 	}

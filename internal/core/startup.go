@@ -185,16 +185,10 @@ func (s *Service) activateStart(ctx context.Context, run *workerRun, provisioned
 	started.DiffBase = provisioned.DiffBase
 	started.Provider, started.EffectiveModel = info.Provider, info.Model
 	started.NativeSessionID = info.SessionID
-	started.StartupPending = false
-	started.Status, started.LatestActivity = working, "Starting request"
-
-	outcome := request.request
-	outcome.Status, outcome.StartedAt = working, time.Now()
-	if err := s.persist(started, outcome); err != nil {
+	if err := s.startRequest(run, started, request); err != nil {
 		return fmt.Errorf("record provisioned worker: %w", err)
 	}
 
-	run.worker, request.request = started, outcome
 	if info.VerifiedModel != "" {
 		s.recordWorkerUsageLocked(run, worker.UsageUpdate{
 			RequestedModel: started.ModelSettings.Model, EffectiveModel: info.VerifiedModel,

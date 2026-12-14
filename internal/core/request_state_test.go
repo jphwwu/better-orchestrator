@@ -51,3 +51,81 @@ func TestFailedCleanupSaveKeepsTheFailedStartsOwnedSession(t *testing.T) {
 		t.Fatalf("failed save left session %q, want original", got)
 	}
 }
+
+func stateRequest(id string, sequence int) *requestRun {
+	return &requestRun{request: Request{
+		Receipt: Receipt{RequestID: "request_" + id, WorkerID: "worker"}, Sequence: sequence, Sender: Coordinator, Status: queued,
+	}, done: make(chan struct{})}
+}
+
+func TestFailedAdmissionDoesNotPublishWorkerOrReceipt(t *testing.T) {
+	state := newRequestState(t.TempDir())
+	run := &workerRun{worker: Worker{ID: "worker", Role: readOnly, StartupPending: true}}
+	first := stateRequest("first", 1)
+	first.request.submission = &submission{ID: "start"}
+	defer blockStateWrites(&state)()
+	if err := state.admitWorker(run, first); err == nil {
+		t.Fatal("admission succeeded without a state directory")
+	}
+	if len(state.workers)+len(state.requests)+len(state.submissions) != 0 || run.active != nil || run.worker.LatestRequestID != "" {
+		t.Fatal("failed admission published a worker or receipt")
+	}
+}
+
+func admittedWorker(t *testing.T) (*requestState, *workerRun) {
+	t.Helper()
+	state := newRequestState(t.TempDir())
+	run := &workerRun{worker: Worker{ID: "worker", Role: readOnly, Status: queued, StartupPending: true}}
+	if err := state.admitWorker(run, stateRequest("first", 1)); err != nil {
+		t.Fatal(err)
+	}
+	return &state, run
+}
+
+func TestFailedStartKeepsTheWorkerInProvisioning(t *testing.T) {
+	state, run := admittedWorker(t)
+	first := run.active
+	restore := blockStateWrites(state)
+	if err := state.startRequest(run, run.worker, first); err == nil {
+		t.Fatal("start succeeded without a state directory")
+	}
+	if !run.worker.StartupPending || run.worker.Status != queued || first.request.Status != queued || !first.request.StartedAt.IsZero() {
+		t.Fatal("failed start marked the request as running")
+	}
+	restore()
+	if err := state.startRequest(run, run.worker, first); err != nil {
+		t.Fatal(err)
+	}
+	if run.worker.StartupPending || run.worker.Status != working || first.request.Status != working || first.request.StartedAt.IsZero() {
+		t.Fatal("retry did not start the request")
+	}
+}
+
+func TestFailedFollowUpKeepsOwnerQueueAndReceipts(t *testing.T) {
+	state, run := admittedWorker(t)
+	if err := state.startRequest(run, run.worker, run.active); err != nil {
+		t.Fatal(err)
+	}
+	second := stateRequest("second", 2)
+	next := run.worker
+	next.OwnerID = "another"
+	restore := blockStateWrites(state)
+	if _, err := state.acceptRequest(run, next, second, false); err == nil {
+		t.Fatal("queue succeeded without a state directory")
+	}
+	if len(run.queue) != 0 || run.worker.OwnerID != "" || run.worker.LatestRequestID != "request_first" || len(run.worker.RequestIDs) != 1 || state.requests["request_second"] != nil {
+		t.Fatal("failed follow-up changed the worker or published a receipt")
+	}
+	restore()
+	if _, err := state.acceptRequest(run, next, second, false); err != nil {
+		t.Fatal(err)
+	}
+	run.active = nil
+	defer blockStateWrites(state)()
+	if err := state.startRequest(run, run.worker, second); err == nil {
+		t.Fatal("queued start succeeded without a state directory")
+	}
+	if run.active != nil || len(run.queue) != 1 || run.queue[0] != second || second.request.Status != queued || !second.request.StartedAt.IsZero() {
+		t.Fatal("failed start consumed the queued request")
+	}
+}
