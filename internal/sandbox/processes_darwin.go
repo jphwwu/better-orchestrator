@@ -27,6 +27,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 	"golang.org/x/sys/unix"
 )
 
@@ -101,15 +102,18 @@ func (m ProcessMarker) EndProcesses(keep map[int]bool) (int, error) {
 	}, true)
 
 	// Polling cannot guarantee to catch processes that keep changing their
-	// PID, so look once more and report any that still run.
+	// PID, so look once more and report any that still run. Without that look
+	// nothing is confirmed.
 	time.Sleep(50 * time.Millisecond)
-	if left, listErr := m.Processes(); listErr == nil {
-		for pid := range keep {
-			delete(left, pid)
-		}
-		if len(left) != 0 {
-			err = errors.Join(err, fmt.Errorf("%d processes of the worker's sandbox still run", len(left)))
-		}
+	left, listErr := m.Processes()
+	if listErr != nil {
+		return ended, errors.Join(err, fmt.Errorf("could not look for processes that still run: %w", listErr))
+	}
+	for pid := range keep {
+		delete(left, pid)
+	}
+	if len(left) != 0 {
+		err = errors.Join(err, fmt.Errorf("%d processes of the worker's sandbox still run", len(left)))
 	}
 	return ended, err
 }
@@ -184,8 +188,10 @@ type processList struct {
 	// newestFirst holds the PIDs, the most recently started process
 	// first.
 	newestFirst []int
-	// parents maps each PID to its parent's PID.
+	// parents maps each PID to its parent's PID, and started to the time it
+	// started, as processStart gives it.
 	parents map[int]int
+	started map[int]int64
 }
 
 // macOS hands out PIDs in ascending order and starts again at firstPID after
@@ -229,20 +235,19 @@ func userProcesses() (processList, error) {
 
 	// The real user ID: a setuid program the worker starts keeps it.
 	uid := uint32(os.Getuid())
-	processes := processList{newestFirst: make([]int, 0, len(list)), parents: make(map[int]int, len(list))}
-	started := make(map[int]time.Time, len(list))
+	processes := processList{newestFirst: make([]int, 0, len(list)), parents: make(map[int]int, len(list)), started: make(map[int]int64, len(list))}
 	for _, process := range list {
 		if process.Eproc.Pcred.P_ruid == uid {
 			pid := int(process.Proc.P_pid)
 			processes.newestFirst = append(processes.newestFirst, pid)
 			processes.parents[pid] = int(process.Eproc.Ppid)
-			started[pid] = time.Unix(process.Proc.P_starttime.Unix())
+			processes.started[pid] = process.Proc.P_starttime.Sec*1_000_000 + int64(process.Proc.P_starttime.Usec)
 		}
 	}
 	// The kernel lists the newest process first today, but does not promise
 	// it; sort by start time and keep its order where the times are equal.
 	sort.SliceStable(processes.newestFirst, func(i, j int) bool {
-		return started[processes.newestFirst[i]].After(started[processes.newestFirst[j]])
+		return processes.started[processes.newestFirst[i]] > processes.started[processes.newestFirst[j]]
 	})
 	return processes, nil
 }
@@ -262,18 +267,45 @@ const (
 	quietTimeout = 30 * time.Second
 )
 
-// listProcesses and stopProcess are seams for tests.
+// listProcesses, processStart and signalProcess are seams for tests.
+// processStart is 0 for a process that is gone.
 var (
 	listProcesses = userProcesses
-	stopProcess   = func(pid int) error { return syscall.Kill(pid, syscall.SIGSTOP) }
+	processStart  = processgroup.LeaderStart
+	signalProcess = syscall.Kill
 )
+
+// stopMatching stops the process a look found and returns when it started. A
+// PID can pass to another program at any moment, so the process is known by its
+// start time too: the one listed, or for a PID the list lacks one that is read
+// before the process is matched again. What was stopped and is not that process
+// goes on. gone says that the process ended first.
+func stopMatching(pid int, processes processList, match func(pid int, parents map[int]int) bool) (started int64, gone bool, err error) {
+	started, listed := processes.started[pid]
+	if !listed {
+		if started, err = processStart(pid); err != nil {
+			return 0, false, err
+		}
+		if started == 0 || !match(pid, processes.parents) {
+			return 0, true, nil
+		}
+	}
+	if err := signalProcess(pid, syscall.SIGSTOP); err != nil {
+		return 0, errors.Is(err, syscall.ESRCH), err
+	}
+	if now, err := processStart(pid); err != nil || now != started {
+		_ = signalProcess(pid, syscall.SIGCONT)
+		return 0, err == nil, err
+	}
+	return started, false, nil
+}
 
 // endProcesses stops every matching process of the user until quietRounds
 // looks in a row find no new one, and then kills them all. follow is passed to
 // processList.visit; only a match that needs no listed parent can use it.
 func endProcesses(match func(pid int, parents map[int]int) bool, follow bool) (int, error) {
 	self := os.Getpid()
-	stopped := make(map[int]bool)
+	stopped := make(map[int]int64)
 	start := time.Now()
 	quiet := 0
 	for quiet < quietRounds {
@@ -296,13 +328,18 @@ func endProcesses(match func(pid int, parents map[int]int) bool, follow bool) (i
 		// quiet looks prove nothing (ticket 16 of the hardening run).
 		found := false
 		processes.visit(follow, func(pid int) bool {
-			if pid <= 1 || pid == self || stopped[pid] || !match(pid, processes.parents) {
+			if pid <= 1 || pid == self || stopped[pid] != 0 || !match(pid, processes.parents) {
 				return false
 			}
-			if err := stopProcess(pid); err != nil {
+			started, gone, err := stopMatching(pid, processes, match)
+			if err != nil && !gone {
+				// The last look of EndProcesses reports one that stays.
 				return false
 			}
-			stopped[pid] = true
+			if !gone {
+				stopped[pid] = started
+			}
+			// One that ended by itself can have left a child.
 			found = true
 			return true
 		})
@@ -314,9 +351,17 @@ func endProcesses(match func(pid int, parents map[int]int) bool, follow bool) (i
 	}
 
 	var errs error
-	for pid := range stopped {
-		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-			errs = errors.Join(errs, err)
+	for pid, started := range stopped {
+		now, err := processStart(pid)
+		if err == nil && now != started {
+			// It ended, and the PID may be another program's.
+			continue
+		}
+		if err == nil {
+			err = signalProcess(pid, syscall.SIGKILL)
+		}
+		if err != nil && !errors.Is(err, syscall.ESRCH) {
+			errs = errors.Join(errs, fmt.Errorf("end process %d: %w", pid, err))
 		}
 	}
 	switch {

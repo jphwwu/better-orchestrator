@@ -3,9 +3,11 @@
 package sandbox
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -369,14 +371,15 @@ func TestSlowQuietScanIsNotReportedAsProcessChurn(t *testing.T) {
 func TestProcessChurnUntilTheTimeLimitIsReported(t *testing.T) {
 	// PIDs above the system's limit: no real process is touched.
 	next := 1 << 30
-	originalList, originalStop := listProcesses, stopProcess
+	originalList, originalStart, originalSignal := listProcesses, processStart, signalProcess
 	listProcesses = func() (processList, error) {
 		time.Sleep(time.Millisecond)
 		next++
 		return processList{newestFirst: []int{next}, parents: map[int]int{next: 1}}, nil
 	}
-	stopProcess = func(int) error { return nil }
-	t.Cleanup(func() { listProcesses, stopProcess = originalList, originalStop })
+	processStart = func(int) (int64, error) { return 1, nil }
+	signalProcess = func(int, syscall.Signal) error { return nil }
+	t.Cleanup(func() { listProcesses, processStart, signalProcess = originalList, originalStart, originalSignal })
 
 	start := time.Now()
 	_, err := endProcesses(func(int, map[int]int) bool { return true }, false)
@@ -385,5 +388,76 @@ func TestProcessChurnUntilTheTimeLimitIsReported(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > endTimeout+time.Second {
 		t.Errorf("the search ran %v, longer than its limit %v", elapsed, endTimeout)
+	}
+}
+
+// Without the last look nothing is known to have ended.
+func TestEndProcessesReportsALastLookThatFailed(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writable, protected := filepath.Join(root, "writable"), filepath.Join(root, "protected")
+	for _, dir := range []string{writable, protected} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marker, err := NewProcessMarker(writable, protected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	looks, failure := 0, errors.New("the kernel gave no list")
+	original := listProcesses
+	t.Cleanup(func() { listProcesses = original })
+	listProcesses = func() (processList, error) {
+		if looks++; looks > quietRounds {
+			return processList{}, failure
+		}
+		return processList{}, nil
+	}
+	if _, err := marker.EndProcesses(nil); !errors.Is(err, failure) {
+		t.Errorf("end = %v, want the failure of the last look", err)
+	}
+}
+
+// The PID of a process can pass to another program before it is stopped or
+// killed. That program goes on.
+func TestEndProcessesSparesAProgramThatGotThePID(t *testing.T) {
+	const pid = 1 << 30
+	for name, test := range map[string]struct {
+		// starts are the start times read for the PID, the last one for good.
+		starts  []int64
+		signals []syscall.Signal
+	}{
+		"nobody got it":      {[]int64{5}, []syscall.Signal{syscall.SIGSTOP, syscall.SIGKILL}},
+		"before the stop":    {[]int64{6}, []syscall.Signal{syscall.SIGSTOP, syscall.SIGCONT}},
+		"before the kill":    {[]int64{5, 6}, []syscall.Signal{syscall.SIGSTOP}},
+		"gone, nobody there": {[]int64{5, 0}, []syscall.Signal{syscall.SIGSTOP}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			originalList, originalStart, originalSignal := listProcesses, processStart, signalProcess
+			t.Cleanup(func() { listProcesses, processStart, signalProcess = originalList, originalStart, originalSignal })
+			looks, reads := 0, 0
+			listProcesses = func() (processList, error) {
+				if looks++; looks > 1 {
+					return processList{}, nil
+				}
+				return processList{newestFirst: []int{pid}, parents: map[int]int{pid: 1}, started: map[int]int64{pid: 5}}, nil
+			}
+			processStart = func(int) (int64, error) {
+				reads++
+				return test.starts[min(reads, len(test.starts))-1], nil
+			}
+			var signals []syscall.Signal
+			signalProcess = func(_ int, signal syscall.Signal) error { signals = append(signals, signal); return nil }
+
+			if _, err := endProcesses(func(int, map[int]int) bool { return true }, false); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(signals, test.signals) {
+				t.Errorf("signals = %v, want %v", signals, test.signals)
+			}
+		})
 	}
 }
