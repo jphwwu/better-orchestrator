@@ -88,7 +88,8 @@ func (t *turn) reply() string {
 
 // reportUsage hands the tokens since the process's last answer to the
 // request's cost record. final says the request completed with them; otherwise
-// they are partial. What fills the context comes from usage_update alone.
+// they are partial. What fills the context comes from usage_update, so the
+// report repeats its last one.
 func (t *turn) reportUsage(usage *promptUsage, final bool) {
 	if usage == nil {
 		return
@@ -99,7 +100,11 @@ func (t *turn) reportUsage(usage *promptUsage, final bool) {
 		t.req.ObserveRequestUsage(worker.RequestUsage{Tokens: counts, HasTokens: true, Final: final})
 	}
 	if t.req.ObserveUsage != nil {
-		t.req.ObserveUsage(worker.UsageUpdate{Increase: counts})
+		latest := counts
+		if t.contextWindow > 0 {
+			latest.TotalTokens = t.contextUsed
+		}
+		t.req.ObserveUsage(worker.UsageUpdate{Latest: &latest, Increase: counts, ContextWindow: t.contextWindow})
 	}
 }
 
@@ -190,7 +195,11 @@ func (t *turn) update(raw json.RawMessage) {
 	case "tool_call", "tool_call_update":
 		t.tool(update)
 	case "usage_update":
-		if update.Used > 0 && update.Size > 0 && t.req.ObserveUsage != nil {
+		if update.Used <= 0 || update.Size <= 0 {
+			return
+		}
+		t.contextUsed, t.contextWindow = update.Used, update.Size
+		if t.req.ObserveUsage != nil {
 			t.req.ObserveUsage(worker.UsageUpdate{Latest: &worker.TokenCounts{TotalTokens: update.Used}, ContextWindow: update.Size})
 		}
 	}

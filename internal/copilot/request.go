@@ -61,6 +61,8 @@ type turn struct {
 	separate bool
 	// messageID is the message the last text belongs to.
 	messageID string
+	// contextUsed and contextWindow are Copilot's last usage_update.
+	contextUsed, contextWindow int64
 	// closing is the answer that ended the request.
 	closing promptAnswer
 	// turnEnded is set once a prompt of the request answered end_turn.

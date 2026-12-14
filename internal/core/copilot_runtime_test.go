@@ -137,8 +137,16 @@ func TestCopilotWorkerAnswersTakesAFollowUpAndItsHomeGoesWithTheClose(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second := f.wait(t, followUp.RequestID); second.Status != "completed" || !strings.Contains(second.Reply, "Answer: Explain more.") {
+	second := f.wait(t, followUp.RequestID)
+	if second.Status != "completed" || !strings.Contains(second.Reply, "Answer: Explain more.") {
 		t.Fatalf("follow-up = %s %q %s", second.Status, second.Reply, second.Error)
+	}
+	if cost := second.Cost; cost == nil || cost.Tokens == nil || cost.Tokens.InputTokens != 29200 {
+		t.Errorf("cost of the follow-up = %+v, want its own tokens", second.Cost)
+	}
+	// Each of the two requests used 29700 tokens; the context holds 31000.
+	if usage := second.Usage; usage == nil || usage.Total.TotalTokens != 59400 || usage.Latest == nil || usage.Latest.TotalTokens != 31000 || usage.ContextWindow != 200000 {
+		t.Errorf("worker usage = %+v, want both requests and the context", second.Usage)
 	}
 	if starts := f.starts(t); starts != 1 {
 		t.Errorf("%d Copilot processes, want one for both requests", starts)

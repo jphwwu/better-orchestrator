@@ -141,12 +141,27 @@ func TestPlainNamesAreReadInTheListedDirectory(t *testing.T) {
 		review + ", ~/.ssh/config",
 		review + ", $HOME/file",
 		review + ", link/file",
+		review + ", lin*",
+		review + ", lin?",
+		review + ", {link,a}/file",
 		review + ", checkout-link/file",
 		review + ", ",
 	} {
 		if session.readablePaths(list) {
 			t.Errorf("%q was allowed", list)
 		}
+	}
+
+	// The directory's name holds a comma, and its file leads outside.
+	if err := os.Mkdir(review+", two", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	session.policy.ReadonlyPaths = append(session.policy.ReadonlyPaths, review+", two")
+	if err := os.Symlink(outside, review+", two/report"); err != nil {
+		t.Fatal(err)
+	}
+	if session.readablePaths(review + ", two, report") {
+		t.Error("a link in a directory with a comma in its name was allowed")
 	}
 
 	if err := os.Symlink(outside, review+", commits.txt"); err != nil {

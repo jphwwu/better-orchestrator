@@ -320,9 +320,17 @@ func (s *Session) readablePaths(list string) bool {
 		return false
 	}
 	bases := []string{s.checkout}
-	for _, path := range paths {
-		if filepath.IsAbs(path) {
-			bases = append(bases, path)
+	for first, path := range paths {
+		if !filepath.IsAbs(path) {
+			continue
+		}
+		bases = append(bases, path)
+		// A directory's own name can hold the separator.
+		for last := first + 1; last < len(paths); last++ {
+			name := strings.Join(paths[first:last+1], separator)
+			if _, err := os.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
+				bases = append(bases, name)
+			}
 		}
 	}
 
@@ -357,7 +365,7 @@ func (s *Session) readablePaths(list string) bool {
 // readableIn reports whether the sandbox opens name in each of the
 // directories. A name the shell would expand is refused.
 func (s *Session) readableIn(directories []string, name string) bool {
-	if name == "" || strings.HasPrefix(name, "~") || strings.ContainsAny(name, "$`") || slices.Contains(strings.Split(name, "/"), "..") {
+	if name == "" || strings.HasPrefix(name, "~") || strings.ContainsAny(name, "$`*?[{") || slices.Contains(strings.Split(name, "/"), "..") {
 		return false
 	}
 	for _, directory := range directories {
