@@ -127,10 +127,6 @@ func (t *turn) handle(event message) {
 	}
 }
 
-// noticePrefix starts a message Copilot writes itself into the reply, such
-// as "Info: Operation cancelled by user" (measured).
-const noticePrefix = "Info: "
-
 type toolUpdate struct {
 	SessionUpdate string          `json:"sessionUpdate"`
 	Content       json.RawMessage `json:"content"`
@@ -171,9 +167,6 @@ func (t *turn) update(raw json.RawMessage) {
 			}
 			t.separate = false
 			t.text.WriteString(block.Text)
-			if !strings.HasPrefix(block.Text, noticePrefix) {
-				t.unanswered = nil
-			}
 			if t.req.ObserveReply != nil {
 				t.req.ObserveReply(t.text.String())
 			}
@@ -226,8 +219,14 @@ func toolText(raw json.RawMessage) string {
 func (t *turn) sessionEvent(raw json.RawMessage) {
 	var event struct {
 		SessionID string `json:"sessionId"`
-		Type      string `json:"type"`
-		Data      struct {
+		// AgentID names the subagent an event comes from, and ParentToolCallID
+		// the call that started it. The worker's own model has neither
+		// (measured).
+		AgentID string `json:"agentId"`
+		Type    string `json:"type"`
+		Data    struct {
+			ParentToolCallID string `json:"parentToolCallId"`
+
 			Message string `json:"message"`
 			Model   string `json:"model"`
 			// Content is the text of a user.message (assumed: the source
@@ -247,7 +246,11 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 	case "user.message":
 		t.userMessage(event.Data.Content)
 	case "model.call_start":
-		t.unanswered = nil
+		// Only this shows that the model went on after a refusal. Text does
+		// not: Copilot's own notices and a subagent's reply look the same.
+		if event.AgentID == "" && event.Data.ParentToolCallID == "" {
+			t.unanswered = nil
+		}
 		if model := event.Data.Model; model != "" && model != t.model {
 			t.model = model
 			if t.req.ObserveModel != nil {

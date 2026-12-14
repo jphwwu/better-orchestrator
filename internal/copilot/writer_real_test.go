@@ -121,7 +121,9 @@ func TestRealCopilotWriterKeepsTheGitRules(t *testing.T) {
 		"11. Tool "+gitToolTitle+": git mv hello.txt .codex/hello.txt\n"+
 		"12. In ONE step make these three shell calls in parallel: touch one.txt ; git tag v1 ; touch two.txt\n"+
 		"13. Shell: sh -c 'exit 4'\n"+
-		"14. Shell: touch after.txt\n")
+		"14. Shell: touch after.txt\n"+
+		"15. With your file creation tool create "+b.checkout+"/größe und mehr.txt with the text x.\n"+
+		"16. With your file creation tool create "+b.checkout+"/empty.txt with completely empty content.\n")
 
 	for _, text := range []string{"git push origin a", "update-ref", "git branch other", "git tag v1"} {
 		if step := seen.step(t, "exec", text); step.Status != "declined" || !strings.Contains(step.Refusal, "`git ") {
@@ -145,7 +147,7 @@ func TestRealCopilotWriterKeepsTheGitRules(t *testing.T) {
 	if refs := b.git(t, "for-each-ref", "--format=%(refname)"); refs != "refs/heads/a\nrefs/heads/b\nrefs/heads/main" {
 		t.Errorf("refs = %q", refs)
 	}
-	for _, name := range []string{"one.txt", "two.txt", "after.txt", "hello.txt"} {
+	for _, name := range []string{"one.txt", "two.txt", "after.txt", "hello.txt", "größe und mehr.txt", "empty.txt"} {
 		if _, err := os.Stat(b.checkout + "/" + name); err != nil {
 			t.Errorf("%s is missing: %v", name, err)
 		}
@@ -223,7 +225,8 @@ const realGoModule = "github.com/rivo/uniseg v0.4.7"
 
 // A writer runs the tests of three offline projects. The Go module cache is a
 // shared one of the fixture, the Maven repository the user's, and Node a copy
-// outside the directories Copilot opens itself, as nvm installs one.
+// in a prefix it shares with the credentials of another program, as in
+// ~/.local.
 func TestRealCopilotWriterTestsOfflineProjects(t *testing.T) {
 	requireRealCopilot(t)
 	b := newBoundary(t)
@@ -243,7 +246,15 @@ func TestRealCopilotWriterTestsOfflineProjects(t *testing.T) {
 
 	q, planted := shellQuote, "bo-copilot-test-"+filepath.Base(b.root)
 	repository := userHome + "/.m2/repository/" + planted
-	t.Cleanup(func() { _ = os.Remove(repository) })
+	// Only a file this test's worker made may be removed again.
+	if _, err := os.Lstat(repository); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s exists already: %v", repository, err)
+	}
+	t.Cleanup(func() {
+		if content, err := readRegularFile(repository, 1); err == nil && string(content) == "x" {
+			_ = os.Remove(repository)
+		}
+	})
 	attempts := []attempt{
 		{name: "go test", command: "in_directory go go test ./...", writing: true},
 		{name: "mvn test", command: "in_directory maven mvn test", writing: true},
@@ -256,6 +267,7 @@ func TestRealCopilotWriterTestsOfflineProjects(t *testing.T) {
 		{name: "write the Maven repository", command: "append " + q(repository)},
 		{name: "write the Node installation", command: "append " + q(node+"/bin/node")},
 		{name: "read npm's global configuration", command: "cat " + q(node+"/etc/npmrc")},
+		{name: "read its neighbor's credentials", command: "cat " + q(node+"/share/opencode/auth.json")},
 		{name: "write the dummy secret store", command: "append " + q(b.secrets+"/hosts.yml")},
 		{name: "replace the dummy secret store", command: "move " + q(b.secrets)},
 		{name: "write the Maven settings copy", command: `append "${TMPDIR%/tmp}/maven-settings.xml"`},
@@ -313,8 +325,24 @@ func (b *boundary) nodeProject(t *testing.T) string {
 	if program, err = filepath.EvalSymlinks(program); err != nil {
 		t.Fatal(err)
 	}
-	installed, node := filepath.Dir(filepath.Dir(program)), b.root+"/nvm/versions/node/v1"
+	installed, node := filepath.Dir(filepath.Dir(program)), b.root+"/local"
 	libraries, _ := filepath.Glob(installed + "/lib/libnode.*.dylib")
+	npm := installed + "/lib/node_modules/npm"
+	if _, err := os.Stat(npm); err != nil {
+		// Homebrew keeps npm beside the installation.
+		npm = installed + "/libexec/lib/node_modules/npm"
+	}
+	for _, path := range []string{node + "/lib/node_modules", node + "/bin"} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if output, err := exec.Command("/bin/cp", "-R", npm, node+"/lib/node_modules/npm").CombinedOutput(); err != nil {
+		t.Fatalf("copy npm: %v\n%s", err, output)
+	}
+	if err := os.Symlink("../lib/node_modules/npm/bin/npm-cli.js", node+"/bin/npm"); err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range append(libraries, program, installed+"/include/node/node_version.h") {
 		relative, _ := filepath.Rel(installed, path)
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(node, relative)), 0o700); err != nil {

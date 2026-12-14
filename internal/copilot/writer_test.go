@@ -1,6 +1,7 @@
 package copilot
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -262,9 +263,62 @@ func TestRefusalThatEndsAWritersTurnFailsTheRequest(t *testing.T) {
 	if len(seen.usage) != 1 || seen.usage[0].Final {
 		t.Errorf("usage = %+v, want partial tokens", seen.usage)
 	}
+	if !strings.Contains(reply, "OK") || !strings.Contains(reply, "ended the turn after the last refusal") {
+		t.Errorf("reply = %q", reply)
+	}
 	// The next request of the same session starts clean.
 	if _, _, err := w.run(t, session, copilottest.Step{Run: "true"}); err != nil {
 		t.Errorf("the next request = %v", err)
+	}
+}
+
+// A message sent now starts a turn of its own after the one a refusal ended.
+// Its model does not finish what the first one left.
+func TestRefusalThatEndedATurnCountsAlsoWhenAnotherPromptFollows(t *testing.T) {
+	writer := &Session{role: worker.Writing, sessionID: "session-1"}
+	turn := &turn{session: writer, open: map[string]bool{"1": true, "2": true}, unanswered: &refusal{"the command `git tag v1`", "a reason"}}
+	event := func(agent string) {
+		data, _ := json.Marshal(object{"sessionId": "session-1", "agentId": agent, "type": "model.call_start", "data": object{"model": "m"}})
+		turn.sessionEvent(data)
+	}
+	answer := func(id string) {
+		turn.takeAnswer(message{ID: json.RawMessage(id), Result: json.RawMessage(`{"stopReason":"end_turn"}`)})
+	}
+	answer("1")
+	event("")
+	answer("2")
+	if !turn.cutOff() {
+		t.Error("the request counts as completed")
+	}
+
+	// A refusal in the middle of a turn that goes on does not count.
+	turn.cut, turn.unanswered, turn.open = nil, &refusal{}, map[string]bool{"3": true}
+	event("subagent")
+	if turn.unanswered == nil {
+		t.Error("a subagent's model answered the refusal")
+	}
+	event("")
+	answer("3")
+	if turn.cutOff() {
+		t.Error("a turn that went on counts as cut off")
+	}
+}
+
+func TestShellStepNamesTheDirectoryItRanIn(t *testing.T) {
+	w := newWriter(t)
+	session := w.open(t, w.descriptor())
+	seen, _, err := w.run(t, session, copilottest.Step{Run: "true", Directory: "/elsewhere"}, copilottest.Step{Run: "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var directories []string
+	for _, update := range seen.tools {
+		if update.Status == "completed" {
+			directories = append(directories, update.Directory)
+		}
+	}
+	if !slices.Equal(directories, []string{"/elsewhere", w.checkout}) {
+		t.Errorf("directories = %q", directories)
 	}
 }
 
@@ -342,18 +396,55 @@ func TestTwoGitCallsInOneStepEachRunOnceWithTheirOwnResult(t *testing.T) {
 	}
 }
 
+// Copilot exits while the broker runs the commit, or after the branch moved
+// and before the result was sent. The commit stands either way, and the index
+// belongs to it.
 func TestCommitStandsWhenCopilotExitsBeforeItReadsTheResult(t *testing.T) {
-	w := newWriter(t)
-	session := w.open(t, w.descriptor())
-	w.write(t, w.checkout+"/a.txt", "changed\n")
-	if _, _, err := w.run(t, session, copilottest.Step{Git: "git commit -am once", Exit: true}); err == nil {
-		t.Fatal("the request succeeded without Copilot")
-	}
-	if got := w.commits(t); !slices.Equal(got, []string{"once", "start"}) {
-		t.Errorf("commits = %q, want the commit once", got)
-	}
-	if _, err := os.Lstat(w.repository + "/.git/worktrees/worker-1/index.lock"); err == nil {
-		t.Error("the index stayed locked")
+	for name, afterCommit := range map[string]bool{"before the branch moved": false, "after the branch moved": true} {
+		t.Run(strings.ReplaceAll(name, " ", "-"), func(t *testing.T) {
+			w := newWriter(t)
+			session := w.open(t, w.descriptor())
+			w.write(t, w.checkout+"/a.txt", "changed\n")
+			marker := filepath.Join(t.TempDir(), "reached")
+			runs := 0
+			exitHere := func() {
+				if err := os.WriteFile(marker, nil, 0o600); err != nil {
+					t.Error(err)
+				}
+				<-session.conn.exited
+			}
+			session.gitTool.run = func(ctx context.Context, command string) gitOutcome {
+				runs++
+				if !afterCommit {
+					exitHere()
+				}
+				outcome := session.runGit(ctx, command)
+				if afterCommit {
+					if got := w.commits(t); got[0] != "once" {
+						t.Errorf("the branch has not moved: %q", got)
+					}
+					exitHere()
+				}
+				return outcome
+			}
+
+			seen, _, err := w.run(t, session, copilottest.Step{Git: "git commit -am once", ExitWhen: marker})
+			if err == nil || !strings.Contains(err.Error(), "ended during the request") {
+				t.Fatalf("request = %v, want the exit", err)
+			}
+			if got := w.commits(t); !slices.Equal(got, []string{"once", "start"}) || runs != 1 {
+				t.Errorf("commits = %q after %d runs, want the commit once", got, runs)
+			}
+			if status := w.git(t, "status", "--porcelain"); status != "" {
+				t.Errorf("git status = %q, want the index of the commit", status)
+			}
+			if _, err := os.Lstat(w.repository + "/.git/worktrees/worker-1/index.lock"); err == nil {
+				t.Error("the index stayed locked")
+			}
+			if step := seen.final()["step-1"]; step.Status != "completed" || step.ExitCode == nil || *step.ExitCode != 0 {
+				t.Errorf("the commit's step = %+v", step)
+			}
+		})
 	}
 }
 
@@ -514,6 +605,7 @@ func TestGuardRemovesTheTemporaryDirectoryWhenTheServiceDies(t *testing.T) {
 	if err := os.Symlink(filepath.Dir(outside), temporary.dir.Path()+"/link"); err != nil {
 		t.Fatal(err)
 	}
+	closeNested(t, temporary.dir.Path())
 	if err := temporary.close(); err != nil {
 		t.Fatal(err)
 	}
@@ -542,13 +634,46 @@ func TestGuardRemovesTheTemporaryDirectoryWhenTheServiceDies(t *testing.T) {
 	}
 }
 
+// closeNested leaves directories in path that nobody can write or read.
+func closeNested(t *testing.T, path string) {
+	t.Helper()
+	nested := path + "/closed/deeper"
+	if err := errors.Join(os.MkdirAll(nested, 0o700), os.WriteFile(nested+"/file", nil, 0o400), os.Chmod(nested, 0o000), os.Chmod(path+"/closed", 0o500)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTemporaryDirectoryGoesWithWhatAWorkerClosedInIt(t *testing.T) {
+	temporary, err := newTemporaryDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Behind links lie a directory and its mode that are not the worker's.
+	outside := t.TempDir()
+	if err := errors.Join(os.Chmod(outside, 0o500), os.Symlink(outside, temporary.dir.Path()+"/link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(outside, 0o700) })
+	closeNested(t, temporary.dir.Path())
+	if err := temporary.close(); err != nil {
+		t.Fatal(err)
+	}
+	temporary.remove()
+	if _, err := os.Lstat(temporary.root); !os.IsNotExist(err) {
+		t.Errorf("the temporary directory stayed: %v", err)
+	}
+	if info, err := os.Stat(outside); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("a directory behind a link was changed: %v, %v", info, err)
+	}
+}
+
 // The policy of a writer opens what its builds read and leaves out what would
 // open more.
 func TestBuildPathsLeaveOutWhatWouldOpenMoreThanAToolchain(t *testing.T) {
 	newFixture(t)
 	home := canonical(t, os.Getenv("HOME"))
 	checkout := canonical(t, t.TempDir())
-	for _, path := range []string{home + "/go/pkg/mod", home + "/.ssh/mods", home + "/state/mods", checkout + "/mods"} {
+	for _, path := range []string{home + "/go/pkg/mod", home + "/.ssh/mods", home + "/state/runtime-records", checkout + "/mods", home + "/.local/go"} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -558,7 +683,9 @@ func TestBuildPathsLeaveOutWhatWouldOpenMoreThanAToolchain(t *testing.T) {
 	}
 	in := policyInputs{home: home + "/state/copilot-home/a", checkout: checkout, stores: []sandbox.SecretStore{{Path: home + "/.ssh"}, {Path: home + "/state", State: true}}}
 	got := buildPaths([]string{
-		home + "/go/pkg/mod", home + "/missing", home, filepath.Dir(home), home + "/.ssh/mods", home + "/linked", home + "/state", checkout + "/mods", filepath.Dir(checkout),
+		home + "/go/pkg/mod", home + "/missing", home, filepath.Dir(home), home + "/.ssh/mods", home + "/linked", home + "/state", home + "/state/runtime-records",
+		// A shared prefix, as the root of a Go installation or a JDK.
+		home + "/.local", home + "/.local/share", checkout + "/mods", filepath.Dir(checkout),
 	}, in)
 	if !slices.Equal(got, []string{home + "/go/pkg/mod"}) {
 		t.Errorf("build paths = %v", got)
@@ -571,11 +698,12 @@ func TestBuildPathsLeaveOutWhatWouldOpenMoreThanAToolchain(t *testing.T) {
 	}
 }
 
-// npm's global configuration lies in the Node installation the policy opens.
+// A Node in a shared prefix must not open its neighbors.
 func TestWorkerReadsNodeBelowTheHomeButNotItsCredentials(t *testing.T) {
 	f := newFixture(t)
-	node := canonical(t, os.Getenv("HOME")) + "/.nvm/versions/node/v1"
-	for _, name := range []string{"bin/node", "include/node/node_version.h", "etc/npmrc"} {
+	node := canonical(t, os.Getenv("HOME")) + "/.local"
+	credentials := []string{"etc/npmrc", "share/opencode/auth.json", "share/opencode/opencode.db", "bin/other", "lib/other"}
+	for _, name := range append([]string{"bin/node", "include/node/node_version.h", "lib/node_modules/npm/package.json"}, credentials...) {
 		if err := errors.Join(os.MkdirAll(filepath.Dir(node+"/"+name), 0o700), os.WriteFile(node+"/"+name, []byte("#!/bin/sh\n"), 0o700)); err != nil {
 			t.Fatal(err)
 		}
@@ -584,11 +712,15 @@ func TestWorkerReadsNodeBelowTheHomeButNotItsCredentials(t *testing.T) {
 	session, _ := f.openWorker(t)
 	session.Close()
 	files := startPolicy(t, f.starts()[0])
-	if !files.readable(node+"/bin/node") || files.writable(node+"/bin/node") {
-		t.Errorf("Node is closed or writable: %+v", files)
+	for _, name := range []string{"bin/node", "include/node/node_version.h", "lib/node_modules/npm/package.json"} {
+		if path := node + "/" + name; !files.readable(path) || files.writable(path) {
+			t.Errorf("%s is closed or writable: %+v", name, files)
+		}
 	}
-	if files.readable(node + "/etc/npmrc") {
-		t.Error("npm's global configuration is readable")
+	for _, name := range credentials {
+		if files.readable(node + "/" + name) {
+			t.Errorf("%s is readable", name)
+		}
 	}
 }
 
@@ -600,8 +732,10 @@ func TestMergesKeepTheWritersAgentSettingsDirectory(t *testing.T) {
 	merge := func() {
 		t.Helper()
 		seen, _, err := w.run(t, session, copilottest.Step{Git: "git merge main"})
-		if step := seen.final()["step-1"]; err != nil || step.ExitCode == nil || *step.ExitCode != 0 {
-			t.Fatalf("merge = %+v, %v", step, err)
+		for _, step := range seen.final() {
+			if err != nil || step.ExitCode == nil || *step.ExitCode != 0 {
+				t.Fatalf("merge = %+v, %v", step, err)
+			}
 		}
 	}
 	w.write(t, w.repository+"/.codex/config.toml", "# base\n")
@@ -640,7 +774,9 @@ func commandRequest(command string) object {
 
 func editRequest(path string) object {
 	return object{"title": "Edit file", "kind": "edit", "locations": []object{{"path": path}}, "rawInput": object{
-		"fileName": path, "diff": "\ndiff --git a" + path + " b" + path + "\n--- a" + path + "\n+++ b" + path + "\n@@ -1,1 +1,1 @@\n-rename from here\n+diff --git a/x b/y\n",
+		// The body is measured: a changed SQL comment looks like a file name.
+		"fileName": path, "diff": "\ndiff --git a" + path + " b" + path + "\nindex 0000000..0000000 100644\n--- a" + path + "\n+++ b" + path +
+			"\n@@ -1,3 +1,3 @@\n--- a comment\n+++ plus\n b\n-rename from here\n+diff --git a/x b/y\n",
 	}}
 }
 
@@ -737,7 +873,17 @@ func TestWritersPermissionTable(t *testing.T) {
 		"no longer pending": {commandRequest("ls"), func(_, tool object) { tool["status"] = "completed" }, unreadableRefusal},
 		"edit without path": {editRequest(wt + "/a"), func(_, tool object) { raw(tool)["fileName"] = "" }, unreadableRefusal},
 		"edit without diff": {editRequest(wt + "/a"), func(_, tool object) { delete(raw(tool), "diff") }, unreadableRefusal},
-		"another location":  {editRequest(wt + "/a"), func(_, tool object) { tool["locations"] = []object{{"path": outside + "/x"}} }, unreadableRefusal},
+		"commands null":     {commandRequest("ls"), func(_, tool object) { raw(tool)["commands"] = nil }, unreadableRefusal},
+		"a command null":    {commandRequest("ls"), func(_, tool object) { raw(tool)["commands"] = []any{nil} }, unreadableRefusal},
+		"diff null":         {editRequest(wt + "/a"), func(_, tool object) { raw(tool)["diff"] = nil }, unreadableRefusal},
+		"empty diff":        {editRequest(wt + "/a"), func(_, tool object) { raw(tool)["diff"] = "" }, unreadableRefusal},
+		"another old name": {editRequest(wt + "/a"), func(_, tool object) {
+			raw(tool)["diff"] = strings.Replace(raw(tool)["diff"].(string), "--- a"+wt+"/a", "--- a"+outside+"/x", 1)
+		}, unreadableRefusal},
+		"another new name": {editRequest(wt + "/a"), func(_, tool object) {
+			raw(tool)["diff"] = strings.Replace(raw(tool)["diff"].(string), "+++ b"+wt+"/a", "+++ b"+outside+"/x", 1)
+		}, unreadableRefusal},
+		"another location": {editRequest(wt + "/a"), func(_, tool object) { tool["locations"] = []object{{"path": outside + "/x"}} }, unreadableRefusal},
 		"two locations": {editRequest(wt + "/a"), func(_, tool object) {
 			tool["locations"] = []object{{"path": wt + "/a"}, {"path": outside + "/x"}}
 		}, unreadableRefusal},
@@ -753,6 +899,47 @@ func TestWritersPermissionTable(t *testing.T) {
 	}
 	if _, reason := session.decidePermission(json.RawMessage(`{"sessionId":`)); reason == "" {
 		t.Error("a broken request was allowed")
+	}
+
+	// Measured requests that a stricter check would refuse.
+	redirect := commandRequest("echo hi > b.txt")
+	raw(redirect)["commands"] = []string{}
+	empty := editRequest(wt + "/empty.txt")
+	empty["title"] = "Create file"
+	raw(empty)["diff"] = "\ndiff --git a" + wt + "/empty.txt b" + wt + "/empty.txt\ncreate file mode 100644\nindex 0000000..0000000\n--- a/dev/null\n+++ b" +
+		wt + "/empty.txt\n@@ -1,0 +1,1 @@\n+\n"
+	for name, tool := range map[string]object{"redirect without a program": redirect, "new empty file": empty} {
+		if reason := ask(tool, nil); reason != "" {
+			t.Errorf("%s refused: %s", name, reason)
+		}
+	}
+}
+
+// Copilot's second request for a command counts as one also when the first
+// could not be read.
+func TestRequestThatCannotBeReadTakesItsID(t *testing.T) {
+	for name, change := range map[string]func(params, tool object){
+		"command of a list": func(_, tool object) { tool["rawInput"].(object)["command"] = []string{"ls"} },
+		"kind of a number":  func(_, tool object) { tool["kind"] = 1 },
+		"title of a list":   func(_, tool object) { tool["title"] = []string{} },
+		"options of a text": func(params, _ object) { params["options"] = "x" },
+	} {
+		session, _ := writerPermissions(t)
+		if reason := permissionOf(session, "same", commandRequest("ls"), change); reason != unreadableRefusal {
+			t.Errorf("%s: first request = %q", name, reason)
+		}
+		if reason := permissionOf(session, "same", commandRequest("ls"), nil); reason != repeatedCommandRefusal {
+			t.Errorf("%s: second request = %q, want it refused as repeated", name, reason)
+		}
+	}
+	// A path request comes before the command it belongs to, with its ID.
+	session, temp := writerPermissions(t)
+	path := object{"title": pathAccessTitle, "kind": "read", "rawInput": object{"path": temp}, "locations": []object{{"path": temp}}}
+	if reason := permissionOf(session, "same", path, nil); reason != "" {
+		t.Errorf("path request = %q", reason)
+	}
+	if reason := permissionOf(session, "same", commandRequest("ls "+temp), nil); reason != "" {
+		t.Errorf("the command after its path request = %q", reason)
 	}
 }
 

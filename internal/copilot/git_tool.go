@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -38,6 +39,22 @@ const (
 	maxGitCommand       = 4096
 )
 
+// gitToolLimits bound everything the Git tool waits for.
+type gitToolLimits struct {
+	// read is the time Copilot has to send a message, and write the time to
+	// take the answer. The time a Git command takes counts for neither.
+	read, write time.Duration
+	// finish is how long the end of a request waits for a command that may
+	// finish, which has the broker's own limit, and stop how long for one that
+	// was stopped.
+	finish, stop time.Duration
+}
+
+// defaultGitToolLimits are the limits of a new tool. Tests shorten them.
+var defaultGitToolLimits = gitToolLimits{
+	read: 10 * time.Second, write: 10 * time.Second, finish: sandbox.RunTimeout + 15*time.Second, stop: 20 * time.Second,
+}
+
 // gitOutcome is what became of one call. refusal is why the broker ran
 // nothing of it, or "".
 type gitOutcome struct {
@@ -51,13 +68,18 @@ type gitOutcome struct {
 // which reaches Copilot over the ACP pipe and is written nowhere else.
 type gitTool struct {
 	url, token string
-	run        func(ctx context.Context, command string) gitOutcome
-	server     *http.Server
-	closeOnce  sync.Once
+	// host is the authority of url, the only one a request may name.
+	host      string
+	limits    gitToolLimits
+	run       func(ctx context.Context, command string) gitOutcome
+	server    *http.Server
+	closeOnce sync.Once
 
 	mu sync.Mutex
 	// request is the worker's running request, nil between two.
 	request *gitToolRequest
+	// seen are the tool call IDs that arrived in the life of the session.
+	seen map[string]bool
 	// running lets one call run at a time.
 	running sync.Mutex
 }
@@ -68,10 +90,10 @@ type gitToolRequest struct {
 	cancel  context.CancelFunc
 	// observe receives the outcome of a call before Copilot does.
 	observe func(callID, command string, outcome gitOutcome)
-	// seen are the tool call IDs that arrived. Guarded by gitTool.mu.
-	seen map[string]bool
-	// open counts the calls that are not answered yet.
-	open sync.WaitGroup
+	// open counts the admitted calls that are not answered yet, and idle
+	// closes once the request is over and none is left. Guarded by gitTool.mu.
+	open int
+	idle chan struct{}
 }
 
 func startGitTool(run func(ctx context.Context, command string) gitOutcome) (*gitTool, error) {
@@ -86,50 +108,94 @@ func startGitTool(run func(ctx context.Context, command string) gitOutcome) (*gi
 	}
 
 	tool := &gitTool{
-		url: "http://" + listener.Addr().String() + "/mcp", token: base64.RawURLEncoding.EncodeToString(secret), run: run,
+		url: "http://" + listener.Addr().String() + "/mcp", host: listener.Addr().String(), limits: defaultGitToolLimits,
+		token: base64.RawURLEncoding.EncodeToString(secret), run: run, seen: map[string]bool{},
 	}
 	tool.server = &http.Server{Handler: tool, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = tool.server.Serve(listener) }()
 	return tool, nil
 }
 
-// close stops the server and the call that runs. A session without the tool
-// has a nil one.
+// close stops the server. A command that runs goes on until its request ends.
+// A session without the tool has a nil one.
 func (t *gitTool) close() {
 	if t == nil {
 		return
 	}
 	t.closeOnce.Do(func() {
 		t.mu.Lock()
-		if t.request != nil {
-			t.request.cancel()
-		}
-		t.request = nil
+		request := t.request
 		t.mu.Unlock()
+		t.refuseFurther(request)
 		_ = t.server.Close()
 	})
 }
 
-// begin lets calls run for one request of the worker. The returned function
-// ends that: later calls run nothing, the running one is stopped, and it
-// returns once every call is answered. It can be called more than once.
-func (t *gitTool) begin(observe func(callID, command string, outcome gitOutcome)) (end func()) {
+// begin lets calls run for one request of the worker.
+func (t *gitTool) begin(observe func(callID, command string, outcome gitOutcome)) *gitToolRequest {
 	if t == nil {
-		return func() {}
+		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	request := &gitToolRequest{context: ctx, cancel: cancel, observe: observe, seen: map[string]bool{}}
+	request := &gitToolRequest{context: ctx, cancel: cancel, observe: observe, idle: make(chan struct{})}
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.request = request
-	t.mu.Unlock()
-	return func() {
-		t.mu.Lock()
-		if t.request == request {
-			t.request = nil
-		}
-		t.mu.Unlock()
-		cancel()
-		request.open.Wait()
+	return request
+}
+
+// refuseFurther lets no further call into the request, also none that waits
+// for its turn. It does not wait.
+func (t *gitTool) refuseFurther(request *gitToolRequest) {
+	if t == nil || request == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.request != request {
+		return
+	}
+	t.request = nil
+	if request.open == 0 {
+		close(request.idle)
+	}
+}
+
+// end ends the calls of the request and reports whether every one is
+// answered. The command that runs may finish, unless ctx ends: one that is
+// stopped after it moved the branch leaves the index behind. Either way end
+// waits for a bounded time.
+func (t *gitTool) end(ctx context.Context, request *gitToolRequest) bool {
+	if t == nil || request == nil {
+		return true
+	}
+	t.refuseFurther(request)
+	defer request.cancel()
+	if request.waitIdle(ctx, t.limits.finish) {
+		return true
+	}
+	request.cancel()
+	return request.waitIdle(context.Background(), t.limits.stop)
+}
+
+func (r *gitToolRequest) waitIdle(ctx context.Context, limit time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	select {
+	case <-r.idle:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// answered counts a call of the request as answered.
+func (t *gitTool) answered(request *gitToolRequest) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	request.open--
+	if request.open == 0 && t.request != request {
+		close(request.idle)
 	}
 }
 
@@ -145,8 +211,22 @@ func (t *gitTool) mcpServers() []any {
 }
 
 func (t *gitTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// A browser page could reach a loopback port, and it names its origin.
-	if len(r.Header.Values("Origin")) != 0 {
+	// A call belongs to the request that runs when it arrives, not to one
+	// that starts while its body is still on the way.
+	t.mu.Lock()
+	arrivedIn := t.request
+	t.mu.Unlock()
+	connection := http.NewResponseController(w)
+	// The connection may still carry the limit of its last answer. The limit
+	// for reading also holds for a body nobody wants, which the server reads
+	// to its end before it answers; with the end of the body the server lifts
+	// it.
+	_ = connection.SetWriteDeadline(time.Time{})
+	_ = connection.SetReadDeadline(time.Now().Add(t.limits.read))
+
+	// A browser page could reach a loopback port. It names its origin, and
+	// through a name of its own another host.
+	if len(r.Header.Values("Origin")) != 0 || r.Host != t.host {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -166,8 +246,10 @@ func (t *gitTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Method string          `json:"method"`
 		Params json.RawMessage `json:"params"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, gitToolRequestLimit)).Decode(&request); err != nil {
-		writeGitToolMessage(w, message{Error: &rpcError{Code: -32700, Message: "parse error"}})
+	// The whole body, so that nothing runs for a message that goes on.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, gitToolRequestLimit))
+	if err != nil || json.Unmarshal(body, &request) != nil {
+		t.writeMessage(w, message{Error: &rpcError{Code: -32700, Message: "parse error"}})
 		return
 	}
 	if len(request.ID) == 0 {
@@ -202,7 +284,7 @@ func (t *gitTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			},
 		}}}
 	case "tools/call":
-		text, failed, answered := t.call(r.Context(), request.Params)
+		text, failed, answered := t.call(r.Context(), arrivedIn, request.Params)
 		defer answered()
 		result = object{"content": []object{{"type": "text", "text": text}}, "isError": failed}
 	default:
@@ -211,17 +293,20 @@ func (t *gitTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if response.Error == nil {
 		response.Result, _ = json.Marshal(result)
 	}
-	writeGitToolMessage(w, response)
+	t.writeMessage(w, response)
 }
 
-func writeGitToolMessage(w http.ResponseWriter, response message) {
+func (t *gitTool) writeMessage(w http.ResponseWriter, response message) {
 	response.JSONRPC = "2.0"
 	data, _ := json.Marshal(response)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	// A peer that takes no answer must not hold up the end of the request.
+	connection := http.NewResponseController(w)
+	_ = connection.SetWriteDeadline(time.Now().Add(t.limits.write))
 	_, _ = w.Write(data)
 	// The request of the worker may end right after the answer.
-	_ = http.NewResponseController(w).Flush()
+	_ = connection.Flush()
 }
 
 // The answers to a call that runs nothing.
@@ -233,9 +318,9 @@ const (
 	gitCallStopped    = "Better Orchestrator ran nothing: the request was stopped first."
 )
 
-// call runs one tools/call and returns its text. answered must be called once
-// the answer is written.
-func (t *gitTool) call(client context.Context, raw json.RawMessage) (text string, failed bool, answered func()) {
+// call runs one tools/call that arrived in request and returns its text.
+// answered must be called once the answer is written.
+func (t *gitTool) call(client context.Context, request *gitToolRequest, raw json.RawMessage) (text string, failed bool, answered func()) {
 	none := func() {}
 	var params struct {
 		Name      string          `json:"name"`
@@ -260,37 +345,36 @@ func (t *gitTool) call(client context.Context, raw json.RawMessage) (text string
 	}
 
 	t.mu.Lock()
-	request := t.request
-	if request == nil {
-		t.mu.Unlock()
-		return gitCallBetween, true, none
-	}
-	if request.seen[params.Meta.ToolCallID] {
+	if t.seen[params.Meta.ToolCallID] {
 		t.mu.Unlock()
 		return gitCallRepeated, true, none
 	}
-	request.seen[params.Meta.ToolCallID] = true
-	request.open.Add(1)
+	t.seen[params.Meta.ToolCallID] = true
+	if request == nil || t.request != request {
+		t.mu.Unlock()
+		return gitCallBetween, true, none
+	}
+	request.open++
 	t.mu.Unlock()
 
 	outcome := t.runInTurn(client, request, arguments.Command)
 	request.observe(params.Meta.ToolCallID, arguments.Command, outcome)
-	return outcome.report, outcome.refusal != "" || outcome.exitCode != 0, request.open.Done
+	return outcome.report, outcome.refusal != "" || outcome.exitCode != 0, func() { t.answered(request) }
 }
 
-// runInTurn runs a command once the calls before it ended. The end of the
-// request and a Copilot that stopped waiting stop it.
+// runInTurn runs a command once the calls before it ended, if its request
+// still runs by then and Copilot still waits. Only the end of the request
+// stops a command that runs.
 func (t *gitTool) runInTurn(client context.Context, request *gitToolRequest, command string) gitOutcome {
-	ctx, stop := context.WithCancel(request.context)
-	defer stop()
-	defer context.AfterFunc(client, stop)()
-
 	t.running.Lock()
 	defer t.running.Unlock()
-	if ctx.Err() != nil {
+	t.mu.Lock()
+	over := t.request != request
+	t.mu.Unlock()
+	if over || client.Err() != nil {
 		return gitOutcome{report: gitCallStopped, exitCode: 1, refusal: gitCallStopped}
 	}
-	return t.run(ctx, command)
+	return t.run(request.context, command)
 }
 
 // runGit runs a command of the Git tool through the service's broker, which

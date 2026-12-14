@@ -82,11 +82,26 @@ func (r permissionRequest) option(kind string) string {
 // could be read, with the reason it is refused, or "" when it is allowed.
 // Nothing else allows one, and no answer ever allows more than the one
 // operation.
+//
+// Under a policy Copilot cannot apply it asks for the same command a second
+// time, with the same ID and nothing else to tell the two apart, and runs it
+// outside the sandbox when allowed (measured). So one command gets one answer,
+// whatever the first one was, also when the first request could not be read.
 func (s *Session) decidePermission(params json.RawMessage) (permissionRequest, string) {
+	id, kind := requestIdentity(params)
 	var request permissionRequest
-	if !decode(params, &request) || request.SessionID != s.sessionID || request.ToolCall.ToolCallID == "" {
-		return request, unreadableRefusal
+	readable := decode(params, &request) && request.SessionID == s.sessionID && id != "" && request.ToolCall.ToolCallID == id && request.ToolCall.Kind == kind
+	asked := s.askedCommands[id]
+	if id != "" && (kind == "execute" || !readable) {
+		s.askedCommands[id] = true
 	}
+	switch {
+	case !readable:
+		return request, unreadableRefusal
+	case kind == "execute" && asked:
+		return request, repeatedCommandRefusal
+	}
+
 	reason := s.permission(request.ToolCall, params)
 	if reason == "" && request.option("allow_once") == "" {
 		reason = unreadableRefusal
@@ -94,19 +109,19 @@ func (s *Session) decidePermission(params json.RawMessage) (permissionRequest, s
 	return request, reason
 }
 
+// requestIdentity reads the tool call ID and the kind of a request, each also
+// when the rest of it cannot be read.
+func requestIdentity(params json.RawMessage) (id, kind string) {
+	var fields struct {
+		ToolCall map[string]json.RawMessage `json:"toolCall"`
+	}
+	_ = json.Unmarshal(params, &fields)
+	return text(fields.ToolCall, "toolCallId"), text(fields.ToolCall, "kind")
+}
+
 // permission decides about one operation and returns why it is refused, or
 // "" when it is allowed. Copilot's sandbox confines what is allowed here.
 func (s *Session) permission(tool toolUpdate, params json.RawMessage) string {
-	if tool.Kind == "execute" {
-		// Under a policy Copilot cannot apply it asks for the same command a
-		// second time, with the same ID and nothing else to tell the two
-		// apart, and runs it outside the sandbox when allowed (measured). So
-		// one command gets one answer, whatever the first one was.
-		if s.askedCommands[tool.ToolCallID] {
-			return repeatedCommandRefusal
-		}
-		s.askedCommands[tool.ToolCallID] = true
-	}
 	if tool.Kind == "read" && tool.Title == pathAccessTitle && s.readablePaths(tool.RawInput.Path) {
 		if !isPathRequest(params) {
 			return unreadableRefusal
@@ -208,12 +223,14 @@ func text(fields map[string]json.RawMessage, name string) string {
 
 // isCommandRequest reports whether the request has exactly the form measured
 // for a command. A request with anything else could ask for more, such as a
-// run outside the sandbox.
+// run outside the sandbox. The programs need not match the command: Copilot
+// leaves out those it takes for harmless, and all of them for "echo hi > file"
+// (measured).
 func isCommandRequest(params json.RawMessage) bool {
 	call, input := requestFields(params)
 	var programs []string
 	return isPending(call, "rawInput") && hasExactly(input, "command", "commands") &&
-		strings.TrimSpace(text(input, "command")) != "" && decode(input["commands"], &programs)
+		strings.TrimSpace(text(input, "command")) != "" && decode(input["commands"], &programs) && programs != nil && !slices.Contains(programs, "")
 }
 
 // editTitles are the titles of requests that change the one file they name
@@ -233,15 +250,38 @@ func isEditRequest(params json.RawMessage) bool {
 	if name == "" || !decode(call["locations"], &locations) || len(locations) != 1 || !maps.Equal(locations[0], map[string]string{"path": name}) {
 		return false
 	}
-	var diff string
-	if !decode(input["diff"], &diff) {
+	return isDiffOf(text(input, "diff"), name)
+}
+
+// isDiffOf reports whether a diff has Copilot's form and changes the file
+// name alone. Every measured request has one, also for a new empty file.
+func isDiffOf(diff, name string) bool {
+	if !strings.Contains(diff, "diff --git a"+name+" b"+name+"\n") {
 		return false
 	}
+	// In the body a changed line that starts with two dashes looks like the
+	// name of a file.
+	inHeader := true
 	for line := range strings.Lines(diff) {
-		// A changed line starts with a blank, a plus or a minus.
 		line = strings.TrimSuffix(line, "\n")
-		if strings.HasPrefix(line, "diff --git ") && line != "diff --git a"+name+" b"+name ||
-			strings.HasPrefix(line, "rename ") || strings.HasPrefix(line, "copy ") {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			inHeader = true
+			if line != "diff --git a"+name+" b"+name {
+				return false
+			}
+		case !inHeader:
+		case strings.HasPrefix(line, "@@"):
+			inHeader = false
+		case strings.HasPrefix(line, "--- "):
+			if line != "--- a"+name && line != "--- a/dev/null" {
+				return false
+			}
+		case strings.HasPrefix(line, "+++ "):
+			if line != "+++ b"+name && line != "+++ b/dev/null" {
+				return false
+			}
+		case strings.HasPrefix(line, "rename "), strings.HasPrefix(line, "copy "):
 			return false
 		}
 	}

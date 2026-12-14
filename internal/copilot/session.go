@@ -68,9 +68,9 @@ type Session struct {
 	// server Copilot hands them to. A read-only session has neither.
 	git     sandbox.GitMetadata
 	gitTool *gitTool
-	// gitToolStatus is Copilot's connection to it during the open, and
-	// gitToolError why it failed.
-	gitToolStatus, gitToolError string
+	// gitToolStatus is Copilot's connection to it during the open, by the
+	// session it was reported for.
+	gitToolStatus map[string]gitToolStatus
 
 	// model and effort are what the session confirmed; catalog is its model
 	// list.
@@ -91,6 +91,9 @@ type Session struct {
 	keptSessionID string
 	note          string
 }
+
+// gitToolStatus is a connection state of the Git tool and why it failed.
+type gitToolStatus struct{ status, failure string }
 
 // sessionConfig is the configOptions part of a session/new answer and of a
 // set_config_option answer.
@@ -306,7 +309,6 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 	}
 
 	var created newSession
-	s.gitToolStatus, s.gitToolError = "", ""
 	if err := s.conn.call(startup, "session/new", object{"cwd": s.checkout, "mcpServers": s.gitTool.mcpServers()}, &created, s.opening); err != nil {
 		return s.startupError("session/new", startup, err)
 	}
@@ -336,15 +338,20 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 // connection of the Git tool counts, the rest is ignored.
 func (s *Session) opening(event message) {
 	var status struct {
-		Type string `json:"type"`
-		Data struct {
+		SessionID string `json:"sessionId"`
+		Type      string `json:"type"`
+		Data      struct {
 			Server string `json:"serverName"`
 			Status string `json:"status"`
 			Error  string `json:"error"`
 		} `json:"data"`
 	}
 	if event.Method == sessionEventMethod && decode(event.Params, &status) && status.Type == mcpStatusEvent && status.Data.Server == gitToolServer {
-		s.gitToolStatus, s.gitToolError = status.Data.Status, status.Data.Error
+		// The status can arrive before the answer that names a new session.
+		if s.gitToolStatus == nil {
+			s.gitToolStatus = map[string]gitToolStatus{}
+		}
+		s.gitToolStatus[status.SessionID] = gitToolStatus{status.Data.Status, status.Data.Error}
 	}
 	s.ignore(event)
 }
@@ -353,11 +360,15 @@ func (s *Session) opening(event message) {
 // opens the session and runs prompts also without it (measured), and the
 // worker could then not commit.
 func (s *Session) awaitGitTool(startup context.Context) error {
-	for s.gitTool != nil && s.gitToolStatus != "connected" {
-		if s.gitToolStatus != "" && s.gitToolStatus != "pending" {
-			detail := s.gitToolStatus
-			if s.gitToolError != "" {
-				detail += ": " + s.gitToolError
+	for s.gitTool != nil {
+		switch reported := s.gitToolStatus[s.sessionID]; reported.status {
+		case "connected":
+			return nil
+		case "", "pending":
+		default:
+			detail := reported.status
+			if reported.failure != "" {
+				detail += ": " + reported.failure
 			}
 			return fmt.Errorf("the Copilot CLI did not connect to Better Orchestrator's Git tool (%s), so the worker could not commit", detail)
 		}

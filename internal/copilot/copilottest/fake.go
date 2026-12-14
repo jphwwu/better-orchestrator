@@ -408,6 +408,8 @@ type server struct {
 	loaded bool
 	// servers are the MCP servers the client named.
 	servers []mcpServer
+	// stepTurns counts the turns that took steps.
+	stepTurns int
 }
 
 func serveACP(input io.Reader, output io.Writer) error {
@@ -998,7 +1000,7 @@ func (s *server) runTests(promptID json.RawMessage) error {
 		return err
 	}
 	if err := s.deniedCall("tool-test", unansweredPermission); errors.Is(err, errTurnEnded) {
-		if err := s.say("Info: Operation cancelled by user"); err != nil {
+		if err := s.cancelNotice(); err != nil {
 			return err
 		}
 		return s.finish(promptID, "end_turn")

@@ -188,8 +188,8 @@ Copilot runs a worker's commands in its own sandbox under a policy Better Orches
 | --- | --- |
 | Read and write | The worker's private temporary and cache directories; for a writing worker its worktree |
 | Read only | The checkout of a read-only worker, the shared Git directory, the worktree's own Git folder and its `.git` pointer, `.codex` and `.agents` of a writing worker's worktree, the diff snapshot, each `--read-path`, the toolchains and caches below, and the system directories Copilot always opens (`/usr/bin`, `/usr/local`, `/opt/homebrew`, `/Library`, `/private/etc`, Xcode) |
-| Read only, for builds | The Go installation and module cache (also `GOROOT` and `GOMODCACHE`), the JDK `JAVA_HOME` names, `~/.m2/repository`, `~/.gradle/caches`, a copy of `~/.m2/settings.xml` without servers and proxies, and the Node.js installation on `PATH` |
-| Denied, also inside a readable directory | The secret stores, Maven's and Gradle's credential files, npm's global configuration in the Node.js installation, the user's Git configuration (`~/.gitconfig`, `~/.config/git/config` and where their links lead), and a writer's env file |
+| Read only, for builds | The Go installation and module cache (also `GOROOT` and `GOMODCACHE`), the JDK `JAVA_HOME` names, `~/.m2/repository`, `~/.gradle/caches`, a copy of `~/.m2/settings.xml` without servers and proxies, and of the Node.js installation on `PATH` the program, its library, headers and global packages |
+| Denied, also inside a readable directory | The secret stores, Maven's and Gradle's credential files, the user's Git configuration (`~/.gitconfig`, `~/.config/git/config` and where their links lead), and a writer's env file |
 | Closed because nothing opens it | Everything else, such as the rest of the home directory, `/tmp`, other workers' worktrees and homes, the service's records, logs and sockets, and the policy file itself |
 
 Commands have no network, neither outbound nor to localhost. `git status`, `git log` and `git diff` work; `git add` and `git commit` fail in the sandbox. A writing worker stages, commits and merges its base with the tool `worktree_git` (`better_orchestrator-worktree_git` for the model), which runs the [Git broker](#git-metadata-of-the-own-branch) of the other runtimes. Git reads a small configuration of the service instead of `~/.gitconfig`.
@@ -205,6 +205,7 @@ A writing worker's worktree lies in a directory of its own, `worktrees/<worker>/
 Known limits:
 
 - **Other toolchains in the home directory are closed**, such as `~/.cargo`, `~/.rustup` and SwiftPM's caches. So are the launchers of version managers (`~/.jenv/shims`): Maven and Gradle find the JDK through `JAVA_HOME`, a bare `java` from a shim fails.
+- **Toolchains in a shared prefix.** A Go installation or JDK whose directory also holds credentials, such as `~/.local` with OpenCode's login, stays closed, and so does a `GOMODCACHE` that contains or lies in such a place. The service log names what was left out.
 - **No server in a test.** A command cannot open a TCP port, not even on localhost. Unix sockets work in the temporary directory.
 - **`cc` finds no SDK.** The developer tools stand before `/usr/bin` on `PATH`, so `cc` and `clang` run without the SDK that Apple's launcher adds. `xcrun cc` works.
 - **Agent settings must be directories.** A writing worker does not start in a repository whose `.codex` or `.agents` is a file or a link, nor in a worktree that a worker of another runtime had before.

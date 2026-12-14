@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // StepsTask starts a task that lists what the model does, one tool call after
@@ -36,8 +38,12 @@ type Step struct {
 	Git string `json:"git,omitempty"`
 	// Together are calls of the Git tool in one step.
 	Together []Step `json:"together,omitempty"`
-	// Exit ends the process before it reads the result of Git.
-	Exit bool `json:"exit,omitempty"`
+	// ExitWhen names a file. The process sends the call of Git, waits until
+	// the file exists and exits without reading anything of the answer.
+	ExitWhen string `json:"exit_when,omitempty"`
+	// Directory is the directory the shell reports after Run, the checkout by
+	// default.
+	Directory string `json:"directory,omitempty"`
 }
 
 // Steps is the task for steps.
@@ -58,7 +64,8 @@ const (
 	ToolConnectsLate = "tool-connects-late"
 	// RefusalEndsTurn ends the turn when a permission request is answered
 	// with an error, as Copilot does after reject_once (assumed for a later
-	// release; 1.0.125 goes on, measured).
+	// release; 1.0.125 goes on, measured). A subagent still goes on then, and
+	// the notice arrives in parts (cancelNotice).
 	RefusalEndsTurn = "refusal-ends-turn"
 )
 
@@ -112,6 +119,29 @@ func (s *server) connectServers(request incoming) (late func() error, err error)
 	return late, nil
 }
 
+// postAndExit sends a tools/call, waits for the file and ends the process
+// without reading from the connection.
+func (m mcpServer) postAndExit(arguments packet, file string) {
+	data, _ := json.Marshal(packet{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": arguments})
+	request, err := http.NewRequest(http.MethodPost, m.URL, bytes.NewReader(data))
+	if err != nil {
+		os.Exit(6)
+	}
+	for _, header := range m.Headers {
+		request.Header.Set(header.Name, header.Value)
+	}
+	connection, err := net.Dial("tcp", request.URL.Host)
+	if err != nil || request.Write(connection) != nil {
+		os.Exit(6)
+	}
+	for {
+		if _, err := os.Stat(file); err == nil {
+			os.Exit(5)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // post sends one message to the server and returns its result.
 func (m mcpServer) post(method string, params packet) (json.RawMessage, error) {
 	body := packet{"jsonrpc": "2.0", "method": method, "params": params}
@@ -154,10 +184,16 @@ func (s *server) runSteps(id json.RawMessage, list string) error {
 	if err := json.Unmarshal([]byte(list), &steps); err != nil {
 		return err
 	}
+	// A tool call ID is never used again in a session.
+	s.stepTurns++
+	prefix := ""
+	if s.stepTurns > 1 {
+		prefix = fmt.Sprintf("turn-%d-", s.stepTurns)
+	}
 	for i, step := range steps {
-		err := s.runStep(fmt.Sprintf("step-%d", i+1), step)
+		err := s.runStep(fmt.Sprintf("%sstep-%d", prefix, i+1), step)
 		if errors.Is(err, errTurnEnded) {
-			if err := s.say("Info: Operation cancelled by user"); err != nil {
+			if err := s.cancelNotice(); err != nil {
 				return err
 			}
 			return s.finish(id, "end_turn")
@@ -176,12 +212,29 @@ func (s *server) runSteps(id json.RawMessage, list string) error {
 	return s.finish(id, "end_turn")
 }
 
+// cancelNotice is what a turn shows that a refusal ended: a subagent's model
+// and its reply (the shape of both is measured), and the notice in parts
+// (assumed).
+func (s *server) cancelNotice() error {
+	if err := s.send(packet{"method": "github.com/copilot/sessionEvent", "params": packet{
+		"sessionId": s.sessionID, "agentId": "subagent", "type": "model.call_start", "data": packet{"model": s.config["model"], "parentToolCallId": "task"},
+	}}); err != nil {
+		return err
+	}
+	for _, text := range []string{"OK", "", "Info: ", "Operation cancelled by user"} {
+		if err := s.say(text); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *server) runStep(id string, step Step) error {
 	switch {
 	case step.Edit != "":
 		return s.edit(id, step)
 	case step.Run != "":
-		return s.shell(id, step.Run)
+		return s.shell(id, step)
 	case step.Git != "":
 		return s.callGitTool(map[string]Step{id: step})
 	default:
@@ -244,7 +297,11 @@ func (s *server) writable(path string) bool {
 
 // shell runs a command with Copilot's shell tool. A rule of --deny-tool
 // refuses it without a permission request (measured).
-func (s *server) shell(id, command string) error {
+func (s *server) shell(id string, step Step) error {
+	command, directory := step.Run, step.Directory
+	if directory == "" {
+		directory = s.directory
+	}
 	if err := s.update(packet{"sessionUpdate": "tool_call", "toolCallId": id, "title": command, "kind": "execute", "status": "pending",
 		"rawInput": packet{"command": command, "description": "Run it"}}); err != nil {
 		return err
@@ -263,7 +320,7 @@ func (s *server) shell(id, command string) error {
 	code := process.ProcessState.ExitCode()
 	text := fmt.Sprintf("%s\n<shellId: 1 completed with exit code %d>", output, code)
 	return s.update(packet{"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "content": textContent(text),
-		"rawOutput": packet{"content": text, "contents": []packet{{"type": "shell_exit", "shellId": "1", "exitCode": code, "cwd": s.directory}}}})
+		"rawOutput": packet{"content": text, "contents": []packet{{"type": "shell_exit", "shellId": "1", "exitCode": code, "cwd": directory}}}})
 }
 
 // deniedBy is the --deny-tool rule that names a Git command of a line, or "".
@@ -319,11 +376,12 @@ func (s *server) callGitTool(calls map[string]Step) error {
 	var failure error
 	for id, call := range calls {
 		all.Go(func() {
-			result, err := s.servers[0].post("tools/call", packet{"name": "worktree_git", "arguments": packet{"command": call.Git},
-				"_meta": packet{"com.github.copilot/toolCallId": id, "com.github.copilot/turnId": "turn"}})
-			if call.Exit {
-				os.Exit(5)
+			arguments := packet{"name": "worktree_git", "arguments": packet{"command": call.Git},
+				"_meta": packet{"com.github.copilot/toolCallId": id, "com.github.copilot/turnId": "turn"}}
+			if call.ExitWhen != "" {
+				s.servers[0].postAndExit(arguments, call.ExitWhen)
 			}
+			result, err := s.servers[0].post("tools/call", arguments)
 			mu.Lock()
 			defer mu.Unlock()
 			results[id], failure = result, errors.Join(failure, err)

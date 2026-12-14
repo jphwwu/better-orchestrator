@@ -1,6 +1,7 @@
 package copilot
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,9 +35,10 @@ type turn struct {
 	// refused are the operations refused during the turn, for the reply.
 	refused []refusal
 	// unanswered is the last refusal while the model has not gone on after
-	// it. One that is left when the prompt ends made Copilot end the turn,
-	// which stopReason does not tell (measured for reject_once).
-	unanswered *refusal
+	// it. One that is left when a prompt ends made Copilot end the turn,
+	// which stopReason does not tell (measured for reject_once); cut keeps it,
+	// also when another prompt of the request follows.
+	unanswered, cut *refusal
 	// sessionError is the message of a session.error event.
 	sessionError string
 	// model is the model Copilot reported for the last model call.
@@ -72,8 +74,8 @@ type turn struct {
 	// finished closes when run returns.
 	finished chan struct{}
 
-	// endGitCalls ends the calls of the Git tool (gitTool.begin).
-	endGitCalls func()
+	// gitCalls are the calls of the Git tool.
+	gitCalls *gitToolRequest
 }
 
 // promptAnswer is Copilot's answer to a session/prompt.
@@ -96,9 +98,23 @@ func (s *Session) run(req worker.Request) (string, error) {
 
 	t := &turn{session: s, req: req, id: req.RequestID, open: map[string]bool{}, finished: make(chan struct{}), steps: steps{calls: map[string]*step{}}}
 	defer close(t.finished)
-	t.endGitCalls = s.gitTool.begin(t.gitToolEnded)
-	defer t.endGitCalls()
+	t.gitCalls = s.gitTool.begin(t.gitToolEnded)
+	reply, err := t.converse()
 
+	// The request must not end while the broker still writes.
+	stop, cancel := context.WithCancel(req.Cancel)
+	defer cancel()
+	defer context.AfterFunc(req.Service, cancel)()
+	if !s.gitTool.end(stop, t.gitCalls) {
+		s.conn.kill()
+		err = errors.Join(err, errors.New("a Git command of the worker did not end in time, and it may still change the worktree"))
+	}
+	return reply, err
+}
+
+// converse sends the request's prompt and returns its reply.
+func (t *turn) converse() (string, error) {
+	s, req := t.session, t.req
 	text := s.prompt(req.Task)
 	s.prefix = ""
 	req.PromptSent()
@@ -132,7 +148,7 @@ func (s *Session) run(req worker.Request) (string, error) {
 	case t.sessionError != "":
 		return reply, fmt.Errorf("the Copilot CLI reported an error: %s", t.sessionError)
 	case t.cutOff():
-		return reply, fmt.Errorf("the Copilot CLI ended the turn after Better Orchestrator refused %s: %s", t.unanswered.operation, t.unanswered.reason)
+		return reply, fmt.Errorf("the Copilot CLI ended the turn after Better Orchestrator refused %s: %s", t.cut.operation, t.cut.reason)
 	}
 
 	switch t.closing.StopReason {
@@ -151,7 +167,7 @@ func (s *Session) run(req worker.Request) (string, error) {
 // its work is not finished. A read-only worker's reply stands without the
 // step.
 func (t *turn) cutOff() bool {
-	return t.unanswered != nil && t.session.role == worker.Writing
+	return t.cut != nil && t.session.role == worker.Writing
 }
 
 // promptParams are the params of a session/prompt with text.
@@ -210,12 +226,16 @@ func (t *turn) cancel() bool {
 	answered := len(t.open) == 0
 	t.mu.Unlock()
 
+	// No Git call may slip in behind the cancel. The running one is stopped,
+	// and run waits for its end.
+	t.session.gitTool.refuseFurther(t.gitCalls)
+	if t.gitCalls != nil {
+		t.gitCalls.cancel()
+	}
 	params, _ := json.Marshal(object{"sessionId": t.session.sessionID})
 	if err := t.session.conn.send(message{Method: "session/cancel", Params: params}); err != nil {
 		log.Printf("Copilot CLI session %s: could not send session/cancel: %v", t.session.sessionID, err)
 	}
-	// The request must not end while the broker still writes.
-	t.endGitCalls()
 	return answered
 }
 
@@ -279,6 +299,9 @@ func (t *turn) takeAnswer(event message) bool {
 
 	if answer.err == nil && answer.StopReason == "end_turn" {
 		t.turnEnded = true
+		if t.unanswered != nil {
+			t.cut, t.unanswered = t.unanswered, nil
+		}
 	}
 	if !last {
 		if answer.StopReason == "end_turn" {

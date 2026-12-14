@@ -44,19 +44,21 @@ type toolResult struct {
 	Code    string `json:"code"`
 	// Contents holds the exit of a shell command.
 	Contents []struct {
-		Type     string `json:"type"`
-		ExitCode *int   `json:"exitCode"`
+		Type      string `json:"type"`
+		ExitCode  *int   `json:"exitCode"`
+		Directory string `json:"cwd"`
 	} `json:"contents"`
 }
 
-// exitCode is the exit code of a shell command, or nil.
-func (r toolResult) exitCode() *int {
+// shellExit is the exit code of a shell command and the directory its shell
+// was in, which tells whether a test ran in the worktree.
+func (r toolResult) shellExit() (code *int, directory string) {
 	for _, content := range r.Contents {
 		if content.Type == "shell_exit" {
-			return content.ExitCode
+			return content.ExitCode, content.Directory
 		}
 	}
-	return nil
+	return nil, ""
 }
 
 // tool maps a tool call: pending until completed or failed, so a running
@@ -121,8 +123,10 @@ func (t *turn) tool(update toolUpdate) {
 	if call != "" && status == "running" {
 		activity = "Running " + call
 	}
+	exitCode, directory := result.shellExit()
 	t.observeTool(runtime.ToolUpdate{
-		TurnID: t.id, ItemID: update.ToolCallID, Kind: kind, Call: call, Status: status, ExitCode: result.exitCode(), Output: output, Activity: activity,
+		TurnID: t.id, ItemID: update.ToolCallID, Kind: kind, Call: call, Status: status, ExitCode: exitCode, Directory: directory,
+		Output: output, Activity: activity,
 	})
 }
 
@@ -186,7 +190,7 @@ func (t *turn) refusalNotes() string {
 	for _, refused := range t.refused {
 		fmt.Fprintf(&notes, "\nBetter Orchestrator refused %s: %s.", refused.operation, strings.TrimSuffix(refused.reason, "."))
 	}
-	if t.unanswered != nil {
+	if t.cut != nil {
 		notes.WriteString("\nCopilot CLI ended the turn after the last refusal.")
 	}
 	return notes.String()
