@@ -25,6 +25,7 @@ type workerRecord struct {
 	Worker Worker `json:"worker"`
 	recordedWorkerOwner
 	CopilotSessionCredits map[string]worker.SessionCredits `json:"copilot_session_credits,omitempty"`
+	StartsFreshSession    bool                             `json:"starts_fresh_session,omitempty"`
 }
 
 // Keep the top-level field names used in request history.
@@ -43,7 +44,8 @@ func recordWorker(w Worker) workerRecord {
 	w.WorkerOwner = WorkerOwner{}
 	w.Usage = nil
 	w.NativeSessionRevision = 0
-	return workerRecord{Worker: w, recordedWorkerOwner: recordedWorkerOwner(owner), CopilotSessionCredits: w.copilotSessionCredits}
+	return workerRecord{Worker: w, recordedWorkerOwner: recordedWorkerOwner(owner), CopilotSessionCredits: w.copilotSessionCredits,
+		StartsFreshSession: w.startsFreshSession}
 }
 
 func recordRequest(r Request) requestRecord {
@@ -194,6 +196,7 @@ func readWorkerFiles(files []historyFile) (map[string]Worker, map[string]string,
 		w := record.Worker
 		w.WorkerOwner = WorkerOwner(record.recordedWorkerOwner).normalized()
 		w.copilotSessionCredits = record.CopilotSessionCredits
+		w.startsFreshSession = record.StartsFreshSession
 		if len(w.RequestIDs) == 0 || !slices.Contains(w.RequestIDs, w.LatestRequestID) || ((w.StartupFailed || w.StartupPending) && len(w.RequestIDs) != 1) {
 			unreadable = append(unreadable, unreadableRecord{name, errors.New("invalid request list"), []string{id}})
 			continue

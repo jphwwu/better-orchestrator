@@ -362,6 +362,9 @@ type Worker struct {
 	AbandonedSessionIDs   []string `json:"abandoned_session_ids,omitempty"`
 	NativeSessionRevision uint64   `json:"native_session_revision,omitempty"`
 	copilotSessionCredits map[string]worker.SessionCredits
+	// startsFreshSession keeps a restarted service from resuming the stored
+	// session: the worker's last cancel gave it up (afterSessionEndedByCancel).
+	startsFreshSession bool
 
 	PendingModelSettings *codex.ModelSettings `json:"pending_model_settings,omitempty"`
 	Usage                *WorkerUsage         `json:"usage,omitempty"`
@@ -437,6 +440,7 @@ type workerRun struct {
 	// service restart (settleWorktree).
 	holder   worker.WorktreeHolder
 	restored bool
+	settling sync.Mutex
 	// stopEndedSession says what showed, at a cancel, that the worker's
 	// runtime ends its session when a turn is stopped; interrupt & send is
 	// off for the worker from then on (stopEndsSession).
@@ -651,6 +655,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	s.removeCopilotScratch()
 	s.retryLeftoverCleanup()
 	s.startRuntimeRecordPruning()
+	s.endLeftoversInBackground()
 
 	return s, nil
 }
@@ -1511,6 +1516,17 @@ func (s *Service) run(run *workerRun, w Worker, sourceUse *os.File, session work
 
 		afterRequestTaken(run, request)
 		s.noteSendNowSupport(request, w, session)
+		if w.Worktree != nil {
+			ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
+			err := s.settleWorktree(ctx, run)
+			cancel()
+			if err != nil {
+				s.blockWIP(request, "something of the worker's earlier request may still change the worktree")
+				s.saveCanceledWIP(run, request)
+				s.complete(run, request, "", err)
+				continue
+			}
+		}
 		if request.isCanceled() {
 			// No turn runs, so the runtime has nothing left to stop.
 			s.saveCanceledWIP(run, request)
@@ -1519,13 +1535,6 @@ func (s *Service) run(run *workerRun, w Worker, sourceUse *os.File, session work
 		}
 
 		if w.Worktree != nil {
-			if err := s.settleWorktree(request.cancelContext, run); err != nil {
-				s.blockWIP(request, "something of the worker's earlier request may still change the worktree")
-				s.saveCanceledWIP(run, request)
-				s.complete(run, request, "", err)
-				continue
-			}
-
 			ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
 			stop := context.AfterFunc(request.cancelContext, cancel)
 			err := verifyWorktree(ctx, w.Worktree, w.ID)

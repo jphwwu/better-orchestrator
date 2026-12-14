@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -101,6 +103,9 @@ func (f *holdFixture) assertHeld(t *testing.T, receipt Receipt, tree Worktree, r
 	if got := f.backend.runs.Load(); got != runs {
 		t.Errorf("%d requests ran, want %d", got, runs)
 	}
+	if status, err := f.service.Status(next.RequestID); err != nil || status.WorktreeOutcome != "unknown" || status.Commits != nil || status.Uncommitted != nil {
+		t.Errorf("outcome = %+v, %v; want nothing read from the worktree", status.RequestWorktreeOutcome, err)
+	}
 	if head := gitFixture(t, tree.Path, "rev-parse", "HEAD"); head != tree.BaseCommit {
 		t.Errorf("HEAD = %s, want no commit", head)
 	}
@@ -190,5 +195,126 @@ func TestHeldWorktreeIsNotHandedOver(t *testing.T) {
 	}
 	if f.backend.runs.Load() != 1 {
 		t.Error("a new worker ran in the worktree")
+	}
+}
+
+// A request that is canceled before its turn starts reads no worktree that is
+// held either.
+func TestCanceledRequestInAHeldWorktreeNamesTheReason(t *testing.T) {
+	f := newHoldFixture(t, false)
+	f.backend.held.Store(true)
+	receipt := f.startWriter(t)
+	f.wait(t, receipt.RequestID)
+	previous := afterRequestTaken
+	t.Cleanup(func() { afterRequestTaken = previous })
+	afterRequestTaken = func(run *workerRun, request *requestRun) {
+		f.service.mu.Lock()
+		defer f.service.mu.Unlock()
+		if _, err := f.service.cancelLocked(run, CancelSource{Source: CancelFromTUI}, true); err != nil {
+			t.Error(err)
+		}
+	}
+	next, err := f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Go on."}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := f.wait(t, next.RequestID)
+	if status.Status != failed || !strings.Contains(status.Error, errStillWrites.Error()) || status.WIPCommit != "" || !strings.Contains(status.WIPMessage, "may still change") {
+		t.Errorf("request = %s %q, WIP %q %q; want the reason and no commit", status.Status, status.Error, status.WIPCommit, status.WIPMessage)
+	}
+	if status.WorktreeOutcome != "unknown" || status.Uncommitted != nil {
+		t.Errorf("outcome = %+v, want it unknown", status.RequestWorktreeOutcome)
+	}
+}
+
+// waitingHolder counts how often it is asked, and lets the test answer.
+type waitingHolder struct {
+	shutdownSession
+	asked  atomic.Int32
+	answer chan struct{}
+}
+
+func (h *waitingHolder) EndWorkerProcesses() error {
+	h.asked.Add(1)
+	<-h.answer
+	return nil
+}
+
+func (*waitingHolder) HoldsWorktree() {}
+
+// A second look would end the processes of the request the first one let start.
+func TestOnlyOneCallerSettlesAWorktreeAtATime(t *testing.T) {
+	f := newHoldFixture(t, false)
+	holder := &waitingHolder{answer: make(chan struct{})}
+	run := &workerRun{worker: Worker{ID: "worker-a", Runtime: RuntimeOpenCode}, holder: holder}
+	settled := make(chan error, 2)
+	for range 2 {
+		go func() { settled <- f.service.settleWorktree(t.Context(), run) }()
+	}
+	pollCondition(t, func() bool { return holder.asked.Load() > 0 })
+	holder.answer <- struct{}{}
+	if err := <-settled; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-settled:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case holder.answer <- struct{}{}:
+		<-settled
+	}
+	if got := holder.asked.Load(); got != 1 {
+		t.Errorf("the session was asked %d times, want once", got)
+	}
+}
+
+// recordingHolder notes in which order the service asks it.
+type recordingHolder struct {
+	shutdownSession
+	mu    *sync.Mutex
+	calls *[]string
+}
+
+func (h recordingHolder) note(call string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	*h.calls = append(*h.calls, call)
+}
+
+func (h recordingHolder) EndWorkerProcesses() error { h.note("end"); return nil }
+func (recordingHolder) HoldsWorktree()              {}
+func (h recordingHolder) KeepRecord(context.Context, string, string) (worker.RuntimeRecord, error) {
+	h.note("record")
+	return worker.RuntimeRecord{}, errors.New("the fixture keeps none")
+}
+
+func TestRuntimeRecordIsReadAfterTheProcessesEnded(t *testing.T) {
+	var calls []string
+	session := recordingHolder{shutdownSession{reusable: true}, &sync.Mutex{}, &calls}
+	f, _ := startFailingWriter(t, writerInput(worker.CommitAuto), session)
+	f.finish()
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if !slices.Equal(calls, []string{"end", "record"}) {
+		t.Errorf("calls = %q", calls)
+	}
+}
+
+// A worker is checked with its runtime's adapter, also while that is off, or
+// not at all.
+func TestLeftoversAreCheckedWithTheRuntimeSwitchedOffAndRefusedWithoutIt(t *testing.T) {
+	service := capabilityService(t, nil)
+	w := Worker{ID: "worker-a", Runtime: RuntimeCopilot}
+	if home := service.workerDescriptor(w).RuntimeHome; home == "" {
+		t.Error("the home of a worker is unknown while its runtime is off")
+	}
+	run := &workerRun{worker: w, restored: true}
+	if err := service.settleWorktree(t.Context(), run); err != nil {
+		t.Errorf("settle = %v", err)
+	}
+	run.restored, service.backends = true, worker.NewRegistry()
+	if err := service.settleWorktree(t.Context(), run); err == nil || !strings.Contains(err.Error(), "no Copilot CLI runtime") || !run.restored {
+		t.Errorf("settle without the runtime = %v, want a refusal", err)
 	}
 }

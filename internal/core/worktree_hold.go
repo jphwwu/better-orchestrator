@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"fmt"
+	"log"
+	"slices"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -12,17 +14,19 @@ import (
 // (worker.WorktreeHolder) or one that outlived the service that started it
 // (worker.LeftoverEnder). It tries again to end them. While it fails, the
 // service makes no WIP commit, starts no request and no review, and neither
-// removes the worktree nor hands it over. The caller does not hold the lock.
+// removes the worktree nor hands it over. One caller at a time looks, so that
+// none ends the processes of the request the other has let start. The caller
+// does not hold the service's lock.
 func (s *Service) settleWorktree(ctx context.Context, run *workerRun) error {
+	run.settling.Lock()
+	defer run.settling.Unlock()
 	s.mu.Lock()
 	holder, restored, snapshot := run.holder, run.restored, run.worker
 	s.mu.Unlock()
 
 	if restored {
-		if ender, ok := s.backends.Registered(worker.Runtime(snapshot.Runtime.orDefault())).(worker.LeftoverEnder); ok {
-			if err := ender.EndLeftoverProcesses(ctx, s.workerDescriptor(snapshot)); err != nil {
-				return heldWorktreeError(err)
-			}
+		if err := s.endLeftovers(ctx, snapshot); err != nil {
+			return heldWorktreeError(err)
 		}
 	}
 	if holder != nil {
@@ -38,6 +42,44 @@ func (s *Service) settleWorktree(ctx context.Context, run *workerRun) error {
 		run.holder = nil
 	}
 	return nil
+}
+
+// endLeftovers ends what outlived an earlier service. The adapter does it also
+// while its runtime is switched off.
+func (s *Service) endLeftovers(ctx context.Context, w Worker) error {
+	backend := s.backends.Registered(worker.Runtime(w.Runtime.orDefault()))
+	if backend == nil {
+		return fmt.Errorf("this service has no %s runtime to check what still runs", w.Runtime.Label())
+	}
+	ender, ok := backend.(worker.LeftoverEnder)
+	if !ok {
+		return nil
+	}
+	return ender.EndLeftoverProcesses(ctx, s.workerDescriptor(w))
+}
+
+// endLeftoversInBackground ends early what a crash of the service left, also
+// for a worker that gets no further request. What fails is tried again when
+// the worker's worktree is used.
+func (s *Service) endLeftoversInBackground() {
+	s.mu.Lock()
+	runs, ids := slices.Clone(s.workers), make([]string, len(s.workers))
+	for i, run := range runs {
+		ids[i] = run.worker.ID
+	}
+	s.mu.Unlock()
+	s.active.Add(1)
+	go func() {
+		defer s.active.Done()
+		for i, run := range runs {
+			if s.context.Err() != nil {
+				return
+			}
+			if err := s.settleWorktree(s.context, run); err != nil {
+				log.Printf("worker %s: %v", ids[i], err)
+			}
+		}
+	}()
 }
 
 func heldWorktreeError(err error) error {

@@ -3,14 +3,21 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
+	"github.com/jphwwu/better-orchestrator/internal/processgroup"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // cancelOnce cancels the worker once its request wrote the file started.
@@ -98,10 +105,19 @@ func TestCopilotWritersBackgroundCommandEndsWithTheCancelAndTheSessionIsLoaded(t
 // A Copilot that does not answer the cancel is ended, and nobody knows what its
 // session holds.
 func TestCopilotWriterThatIgnoresTheCancelStartsFresh(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("service restarted %v", restarted), func(t *testing.T) { testIgnoredCancel(t, restarted) })
+	}
+}
+
+func testIgnoredCancel(t *testing.T, restarted bool) {
 	f := newCopilotWriterFixture(t, copilottest.IgnoreCancel)
 	receipt := f.startWriter(t, copilottest.Step{Run: "echo x > started.txt; sleep 60"})
 	if stopped := f.cancelOnce(t, receipt, "started.txt"); stopped.Status != canceled || stopped.WIPCommit == "" {
 		t.Fatalf("canceled request = %s %q, WIP %q %q", stopped.Status, stopped.Error, stopped.WIPCommit, stopped.WIPMessage)
+	}
+	if restarted {
+		f.reopen(t, func() {})
 	}
 	next := f.submit(t, receipt.WorkerID, "Continue.")
 	if next.Status != completed || f.starts(t) != 2 || f.loads(t) != 0 {
@@ -248,4 +264,157 @@ func TestRestartClosesTheDirectoryOfAWorkerItSetsAside(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Copilot's own turn after a canceled request is not part of the next one.
+func TestQueuedRequestAfterACancelIsFreeOfCopilotsOwnTurn(t *testing.T) {
+	f := newCopilotWriterFixture(t)
+	receipt := f.startWriter(t,
+		copilottest.Step{Run: "echo x > started.txt; sleep 0.6", Background: true}, copilottest.Step{Run: "sleep 60"})
+	path := filepath.Join(f.worktree(t, receipt.WorkerID).Path, "started.txt")
+	pollCondition(t, func() bool { _, err := os.Stat(path); return err == nil })
+	if _, err := f.service.Cancel(receipt.WorkerID, CancelOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	next := f.submit(t, receipt.WorkerID, "Continue.")
+	stopped := f.wait(t, receipt.RequestID)
+	if next.Status != completed || strings.Contains(next.Reply, copilottest.OwnTurnText) || !strings.HasSuffix(next.Reply, "Answer: Continue.") {
+		t.Errorf("next request = %s %q %q", next.Status, next.Error, next.Reply)
+	}
+	if f.loads(t) != 1 || f.starts(t) != 2 {
+		t.Errorf("%d loads in %d processes, want the session restored in a new one", f.loads(t), f.starts(t))
+	}
+	if stopped.Status != canceled || stopped.Cost == nil || stopped.Cost.Credits == nil || stopped.Cost.Credits.State != worker.CreditsPartial {
+		t.Errorf("canceled request = %s, cost %+v; want partial credits", stopped.Status, stopped.Cost)
+	}
+}
+
+// The cap ends the writer's work: what it did is saved, nobody reviews it, and
+// no further request starts Copilot.
+func TestCopilotWriterAtItsCreditCapLeavesAWIPCommitAndTakesNoFurtherRequest(t *testing.T) {
+	f := newCopilotWriterFixture(t)
+	maxCredits := 30
+	receipt, err := f.service.Start(StartInput{
+		Repository: f.repo, Runtime: RuntimeCopilot, Role: writing, Model: "gpt-6.2-sol", MaxCredits: &maxCredits,
+		Task:     copilottest.Steps(copilottest.Step{Run: "echo one > one.txt"}, copilottest.Step{Exhaust: true}),
+		Reviewer: ReviewerOptions{Runtime: RuntimeCopilot, Model: "gpt-6.2-sol"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := f.wait(t, receipt.RequestID)
+	if status.Status != failed || !strings.Contains(status.Error, "Session limit reached") || status.WIPCommit == "" {
+		t.Fatalf("request = %s %q, WIP %q %q", status.Status, status.Error, status.WIPCommit, status.WIPMessage)
+	}
+	if got := f.subjects(t, receipt.WorkerID); len(got) != 1 || !strings.HasPrefix(got[0], "WIP: ") {
+		t.Errorf("commits = %q, want the WIP commit", got)
+	}
+	if status.Commits == nil || *status.Commits != 0 || status.Uncommitted == nil || *status.Uncommitted {
+		t.Errorf("outcome = %+v, want no commit of the worker and nothing uncommitted", status.RequestWorktreeOutcome)
+	}
+	if status.Review != nil || len(f.service.Snapshot().Workers) != 1 {
+		t.Errorf("review = %+v with %d workers, want none", status.Review, len(f.service.Snapshot().Workers))
+	}
+	starts := f.starts(t)
+	next := f.submit(t, receipt.WorkerID, "Continue.")
+	if next.Status != failed || !strings.Contains(next.Error, "higher cap") || f.starts(t) != starts {
+		t.Errorf("next request = %s %q after %d further starts, want it refused", next.Status, next.Error, f.starts(t)-starts)
+	}
+}
+
+// The cleanup of an archived worker runs without a service. A crash can have
+// left processes of the worker all the same.
+func TestArchivedCleanupWaitsForWhatACrashLeftOfACopilotWriter(t *testing.T) {
+	f := newCopilotWriterFixture(t)
+	receipt := f.startWriter(t, copilottest.Step{Git: "git commit --allow-empty -m 'feat: nothing'"})
+	f.wait(t, receipt.RequestID)
+	tree := f.worktree(t, receipt.WorkerID)
+	if err := f.service.CloseWorker(t.Context(), receipt.WorkerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(tree.Path); err != nil {
+		t.Fatalf("the close removed the worktree, so the test shows nothing: %v", err)
+	}
+	f.stop()
+	f.service.WaitForShutdown()
+	// Merged work can go with the archive.
+	gitFixture(t, f.repo, "merge", "-q", "--ff-only", tree.Branch)
+
+	left := exec.Command("sleep", "60")
+	left.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := left.Start(); err != nil {
+		t.Fatal(err)
+	}
+	end := sync.OnceFunc(func() { _ = left.Process.Kill(); _ = left.Wait() })
+	defer end()
+	started, err := processgroup.LeaderStart(left.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(copilot.Homes(f.stateDir), receipt.WorkerID)
+	if err := errors.Join(os.MkdirAll(home, 0o700),
+		os.WriteFile(filepath.Join(home, "copilot-process.pid"), fmt.Appendf(nil, "%d %d \n", left.Process.Pid, started), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+
+	cleanup := NewArchivedCleanup(f.stateDir, receipt.WorkerID)
+	remove := func() error {
+		preview, err := cleanup.Preview(t.Context())
+		if err != nil || preview.Blocked != "" {
+			t.Fatalf("preview = %+v, %v", preview, err)
+		}
+		_, err = cleanup.Remove(t.Context(), preview.Token)
+		return err
+	}
+	if err := remove(); err == nil || !strings.Contains(err.Error(), "previous Copilot CLI process") {
+		t.Errorf("removal = %v, want it refused while the process runs", err)
+	}
+	if _, err := os.Lstat(tree.Path); err != nil {
+		t.Fatalf("the worktree is gone: %v", err)
+	}
+	end()
+	if err := remove(); err != nil {
+		t.Errorf("removal after the end = %v", err)
+	}
+}
+
+// A command that outlived the service ends with the next start, also when the
+// worker gets no further request.
+func TestServiceStartEndsWhatACrashLeftOfACopilotWriter(t *testing.T) {
+	f := newCopilotWriterFixture(t)
+	receipt := f.startWriter(t, copilottest.Step{Run: "true"})
+	f.wait(t, receipt.RequestID)
+
+	// As a Copilot process leaves it: its directory, a command in its sandbox
+	// and its note.
+	root, err := os.MkdirTemp("/private/tmp", "better-orchestrator-copilot-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0o700); _ = os.RemoveAll(root) })
+	if err := errors.Join(os.Mkdir(root+"/tmp", 0o700), os.Mkdir(root+"/protected", 0o700), os.Chmod(root, 0o500)); err != nil {
+		t.Fatal(err)
+	}
+	left := exec.Command("/usr/bin/sandbox-exec", "-p", `(version 1)(allow default)(deny file-write*)(allow file-write* (subpath "`+root+`/tmp"))`,
+		"/bin/sh", "-c", "echo x > "+root+"/tmp/started; exec sleep 60")
+	ended := make(chan struct{})
+	f.reopen(t, func() {
+		if err := left.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = left.Wait(); close(ended) }()
+		pollCondition(t, func() bool { _, err := os.Stat(root + "/tmp/started"); return err == nil })
+		note := filepath.Join(copilot.Homes(f.stateDir), receipt.WorkerID, "copilot-process.pid")
+		// A group that is long gone.
+		if err := os.WriteFile(note, []byte("99999999 1 "+root+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		_ = left.Process.Kill()
+		t.Fatal("the command still runs")
+	}
+	pollCondition(t, func() bool { _, err := os.Lstat(root); return errors.Is(err, os.ErrNotExist) })
 }

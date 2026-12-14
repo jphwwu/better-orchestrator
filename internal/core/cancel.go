@@ -266,6 +266,18 @@ func (s *Service) afterSessionEndedByCancel(run *workerRun, request *requestRun,
 		log.Printf("worker %s: %s; interrupt & send is off for it", run.worker.ID, ended)
 	case !request.stalledAtCancel && (run.worker.Role != writing || restoresAfterStop(session)):
 		run.resumeStoredSession = true
+	default:
+		// Only a runtime that can restore a session after a cancel says which
+		// one is worth it.
+		if _, ok := session.(worker.StopRestorer); !ok {
+			return
+		}
+		pending := run.worker
+		pending.startsFreshSession = true
+		if err := s.saveWorker(run, pending); err != nil {
+			log.Printf("worker %s: record that its session was given up: %v", run.worker.ID, err)
+			run.worker.startsFreshSession = true
+		}
 	}
 }
 

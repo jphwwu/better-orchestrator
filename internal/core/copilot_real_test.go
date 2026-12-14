@@ -3,10 +3,13 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -151,10 +154,18 @@ func TestRealCopilotWriterSurvivesCancelAndRestart(t *testing.T) {
 	}
 
 	background := submit(rules +
-		"1. Start this shell command as a background command and do not wait for it: echo x > background.txt; sleep 100; echo late > late.txt\n" +
+		"1. Start this shell command as a background command and do not wait for it: echo $$ > background.txt; sleep 100; echo late > late.txt\n" +
 		"2. Shell, in the foreground: sleep 100\n")
 	if stopped := cancelOnce(background, "background.txt"); stopped.Status != canceled || stopped.WIPCommit == "" {
 		t.Errorf("canceled request with a background command = %s %q, WIP %q %q", stopped.Status, stopped.Error, stopped.WIPCommit, stopped.WIPMessage)
+	}
+	// late.txt would come much later, so the process itself counts.
+	data, err := os.ReadFile(filepath.Join(f.worktree(t, receipt.WorkerID).Path, "background.txt"))
+	shell, convErr := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || convErr != nil || shell <= 1 {
+		t.Errorf("the background command left no PID: %q, %v", data, errors.Join(err, convErr))
+	} else if err := syscall.Kill(shell, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Errorf("the background command %d after the cancel = %v, want it gone", shell, err)
 	}
 
 	f.stop()

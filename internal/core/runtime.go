@@ -100,10 +100,10 @@ func (s *Service) describeWorker(w Worker, readDirectories []string) worker.Desc
 		descriptor.GitDir = w.Worktree.GitDir
 		descriptor.Branch = w.Worktree.Branch
 	}
-	if backend, err := s.backendFor(w.Runtime); err == nil {
-		if home, ok := backend.(worker.SessionHome); ok {
-			descriptor.RuntimeHome = home.SessionHome(s.stateDir, w.ID)
-		}
+	// Also while the runtime is switched off: what is left of the worker lies
+	// there.
+	if home, ok := s.backends.Registered(worker.Runtime(w.Runtime.orDefault())).(worker.SessionHome); ok {
+		descriptor.RuntimeHome = home.SessionHome(s.stateDir, w.ID)
 	}
 	descriptor.ReadDirectories = readDirectories
 	descriptor.StateDirectories = s.stateDirectories()
@@ -127,7 +127,11 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	req, change := s.backendRequest(run, request, checkout)
 	session, reply, err := backend.Run(session, req)
 	s.releaseRequestHolds(request)
-	s.keepRuntimeRecord(run, request, session, err)
+	// What the worker's processes can still write is not read before they ended.
+	_, recordLast := session.(worker.WorktreeHolder)
+	if !recordLast {
+		s.keepRuntimeRecord(run, request, session, err)
+	}
 	s.awaitSendNow(request)
 	if session != nil {
 		// Only the first session after a restart resumes the stored one.
@@ -152,6 +156,9 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 				"can still change the worktree; check it before you merge, "+
 				"and close the worker.")
 		}
+	}
+	if recordLast {
+		s.keepRuntimeRecord(run, request, session, err)
 	}
 	err = errors.Join(err, s.quarantineNestedRepositories(run, request))
 	err = s.discardRejectedModelChange(run, change.pending, err)
@@ -219,7 +226,7 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 	// The read directories are checked before the request's worker processes start.
 	descriptor := s.workerDescriptor(snapshot)
 	descriptor.CopilotSessionCredits = copilotCredits
-	if resumeStored {
+	if resumeStored && !snapshot.startsFreshSession {
 		descriptor.ResumeSessionID = snapshot.NativeSessionID
 		descriptor.ResumeMissesRequests = len(snapshot.AbandonedSessionIDs) != 0
 	}

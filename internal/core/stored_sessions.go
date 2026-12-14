@@ -105,7 +105,7 @@ func (s *Service) recordSessionOwnership(run *workerRun, id string, abandoned []
 	defer s.mu.Unlock()
 
 	pending := run.worker
-	pending.NativeSessionID = id
+	pending.NativeSessionID, pending.startsFreshSession = id, false
 	pending.AbandonedSessionIDs = slices.Clone(abandoned)
 	return s.saveWorker(run, pending)
 }

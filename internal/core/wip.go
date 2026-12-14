@@ -137,12 +137,6 @@ func (s *Service) recordWIP(run *workerRun, request *requestRun, why wipReason) 
 	blocked := request.wipBlocked
 	snapshot := run.worker
 	s.mu.Unlock()
-	if blocked == "" && snapshot.savesWIP() {
-		// Also a request whose turn never ran can end here.
-		if err := s.settleWorktree(s.context, run); err != nil {
-			blocked = err.Error()
-		}
-	}
 
 	var outcome wipOutcome
 	if blocked != "" {
