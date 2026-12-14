@@ -108,8 +108,9 @@ func (s *Service) readHistory() error {
 	return errors.Join(historyErrors...)
 }
 
-// unreadableRecord is a request record file the history skipped.
-// workerIDs are the workers it names, as far as it can be read.
+// unreadableRecord describes a skipped worker, request or combined record.
+// workerIDs come from the filename, the worker's request list or the
+// readable part of the record.
 type unreadableRecord struct {
 	name      string
 	err       error
@@ -139,9 +140,8 @@ func (s *Service) hasWorkerLocked(id string) bool {
 	return slices.ContainsFunc(s.workers, func(run *workerRun) bool { return run.worker.ID == id })
 }
 
-// recordWorkerIDs returns the workers a request record names: its worker's
-// ID and its request's worker ID. A record cut off or otherwise not valid
-// JSON is read up to where it breaks.
+// recordWorkerIDs reads request.worker_id and, in combined records,
+// worker.id. It stops at the first invalid or incomplete JSON token.
 func recordWorkerIDs(data []byte) []string {
 	var ids []string
 	add := func(id string) {

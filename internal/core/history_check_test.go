@@ -71,7 +71,7 @@ func TestHistoryCheckReportsWhatAStartWouldNotRestoreAndChangesNothing(t *testin
 	if err != nil {
 		t.Fatalf("check = %v", err)
 	}
-	want := []HistoryProblem{{WorkerID: bad.WorkerID, Files: []string{bad.RequestID + ".json"}, Reason: "worker role and checkout disagree"}}
+	want := []HistoryProblem{{WorkerID: bad.WorkerID, Files: []string{bad.RequestID + ".json", workerFilename(bad.WorkerID)}, Reason: "worker role and checkout disagree"}}
 	if len(problems) != 2 || !reflect.DeepEqual(problems[1:], want) || !reflect.DeepEqual(problems[0].Files, []string{"request_BROKEN.json"}) {
 		t.Fatalf("problems = %+v", problems)
 	}
@@ -112,13 +112,16 @@ func TestHistoryCheckReportsInterruptedStartsInRecordOrder(t *testing.T) {
 	var got []string
 	for _, p := range problems {
 		got = append(got, p.WorkerID)
+		if len(p.Files) != 1 || !isRequestFile(p.Files[0]) {
+			t.Fatalf("unexpected files for combined record: %v", p.Files)
+		}
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("interrupted starts = %v, want %v", got, want)
 	}
 }
 
-func TestHistoryCheckFailsOnlyForAStateDirectoryItCannotRead(t *testing.T) {
+func TestHistoryCheckFailsForAStateDirectoryItCannotRead(t *testing.T) {
 	if _, err := CheckHistory(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Fatal("the check accepted a state directory that does not exist")
 	}
@@ -179,7 +182,8 @@ func TestAnInterruptedStartWhoseRecordsDisagreeKeepsItsCheckout(t *testing.T) {
 	restored := restartService(t, stateDir)
 
 	problems := restored.HistoryProblems()
-	if len(problems) != 1 || problems[0].WorkerID != receipt.WorkerID || !strings.Contains(problems[0].Reason, "disagree") {
+	wantFiles := []string{receipt.RequestID + ".json", workerFilename(receipt.WorkerID)}
+	if len(problems) != 1 || problems[0].WorkerID != receipt.WorkerID || !reflect.DeepEqual(problems[0].Files, wantFiles) || !strings.Contains(problems[0].Reason, "disagree") {
 		t.Fatalf("problems = %+v", problems)
 	}
 	if _, err := os.Stat(tree.Path); err != nil {

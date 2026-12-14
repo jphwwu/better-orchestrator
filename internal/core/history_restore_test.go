@@ -160,7 +160,7 @@ func TestAWorkerWhoseRecordsDisagreeIsLoadedClosedAndTheOthersRestore(t *testing
 	if status, err := restored.Status(bad.RequestID); err != nil || !status.WorkerClosed {
 		t.Fatalf("inconsistent worker = closed %t, %v", status.WorkerClosed, err)
 	}
-	want := []HistoryProblem{{WorkerID: bad.WorkerID, Files: []string{bad.RequestID + ".json"}, Reason: "worker role and checkout disagree"}}
+	want := []HistoryProblem{{WorkerID: bad.WorkerID, Files: []string{bad.RequestID + ".json", workerFilename(bad.WorkerID)}, Reason: "worker role and checkout disagree"}}
 	if problems := restored.HistoryProblems(); !reflect.DeepEqual(problems, want) {
 		t.Fatalf("history problems = %+v, want %+v", problems, want)
 	}
@@ -231,7 +231,7 @@ func TestAWorkerWithABrokenLatestRecordIsLoadedClosed(t *testing.T) {
 				t.Fatalf("worker with a broken latest record = closed %t, %v", status.WorkerClosed, err)
 			}
 			problems := restored.HistoryProblems()
-			wantFiles := []string{first.RequestID + ".json", latest.RequestID + ".json"}
+			wantFiles := []string{first.RequestID + ".json", latest.RequestID + ".json", workerFilename(first.WorkerID)}
 			slices.Sort(wantFiles)
 			if len(problems) != 1 || problems[0].WorkerID != first.WorkerID || !reflect.DeepEqual(problems[0].Files, wantFiles) ||
 				!strings.Contains(problems[0].Reason, latest.RequestID+".json") {

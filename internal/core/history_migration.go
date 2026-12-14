@@ -87,5 +87,13 @@ func (s *Service) migrateHistory() (map[string]error, error) {
 			backup.files = append(backup.files, file)
 		}
 	}
-	return excluded, s.commitHistory(records, backup)
+	if err := s.commitHistory(records, backup); err != nil {
+		return nil, err
+	}
+	for id := range s.legacyWorkers {
+		if !check.setAside[id] {
+			delete(s.legacyWorkers, id)
+		}
+	}
+	return excluded, nil
 }

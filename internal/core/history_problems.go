@@ -61,9 +61,7 @@ func (s *Service) setWorkerAside(run *workerRun, reason error, skipped ...string
 	s.markSetAside(w.ID)
 	s.closeRecoveredWorker(w)
 	w.Status, w.LatestActivity = "closed", "Not restored: "+reason.Error()
-	files := slices.Clone(skipped)
 	for _, id := range w.RequestIDs {
-		files = append(files, id+".json")
 		if request := s.requests[id]; request != nil {
 			// Only in memory: a wait sees an ended request, not a running one.
 			end, _, _ := run.recoverOutcome(request)
@@ -71,8 +69,7 @@ func (s *Service) setWorkerAside(run *workerRun, reason error, skipped ...string
 			request.request.delivered = true
 		}
 	}
-	slices.Sort(files)
-	s.reportHistoryProblem(HistoryProblem{WorkerID: w.ID, Files: files, Reason: reason.Error()})
+	s.reportWorkerProblem(*w, reason, skipped)
 }
 
 // setFailedStartAside reports a start whose records disagree. It stays
@@ -82,9 +79,19 @@ func (s *Service) setFailedStartAside(w Worker, reason error, skipped ...string)
 	if request := s.requests[w.LatestRequestID]; request != nil {
 		request.request.delivered = true
 	}
-	files := append(slices.Clone(skipped), w.LatestRequestID+".json")
+	s.reportWorkerProblem(w, reason, skipped)
+}
+
+func (s *Service) reportWorkerProblem(w Worker, reason error, skipped []string) {
+	files := slices.Clone(skipped)
+	if !s.legacyWorkers[w.ID] {
+		files = append(files, workerFilename(w.ID))
+	}
+	for _, id := range w.RequestIDs {
+		files = append(files, id+".json")
+	}
 	slices.Sort(files)
-	s.reportHistoryProblem(HistoryProblem{WorkerID: w.ID, Files: files, Reason: reason.Error()})
+	s.reportHistoryProblem(HistoryProblem{WorkerID: w.ID, Files: slices.Compact(files), Reason: reason.Error()})
 }
 
 func (s *Service) setWorkerIDAside(workerID string, reason error) {

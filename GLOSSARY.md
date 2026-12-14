@@ -204,7 +204,7 @@ A request that ended with an error after its worker had started, for example bec
 
 **History problem**
 
-A part of the recorded history that a service start did not restore: a record file that cannot be read, or a **set-aside worker**. The start goes on; `service.log`, `doctor` and the TUI header name the worker, the record files and the reason, and the files stay as they are, so a later, fixed build reads them normally. Only a state directory that cannot be read stops the start. `serve --check-history` reads the history the same way without starting a service. In code `core.HistoryProblem`.
+A part of the recorded history that a service start did not restore, either an unreadable record file or a **set-aside worker**. The start continues. `service.log`, `doctor` and the TUI header name the worker, the affected records and the reason. The files stay in place for a later, fixed build. A state directory error or a failure to finish a pending write or migrate the history can stop the start. `serve --check-history` reads the history without starting a service or changing files. In code `core.HistoryProblem`.
 
 **Set-aside worker (loaded closed)**
 
