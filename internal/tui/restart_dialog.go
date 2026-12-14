@@ -16,8 +16,9 @@ import (
 // with: an OpenCode provider/model or a bare Copilot CLI model ID. Codex
 // workers use the model picker instead, which knows their catalog.
 type restartDialog struct {
-	workerID string
-	task     string
+	workerID  string
+	requestID string
+	task      string
 	// running is the working request this dialog restarts; empty for the
 	// restart of a failed request. confirm shows the confirmation that names
 	// the cancel.
@@ -35,7 +36,7 @@ type restartResult struct {
 func (m *model) openRestart(worker core.Worker, request core.Request) {
 	model := []rune(worker.ModelSettings.Model)
 	m.restart = &restartDialog{
-		workerID: worker.ID, task: oneLine(request.Task), runtime: worker.Runtime,
+		workerID: worker.ID, requestID: request.RequestID, task: oneLine(request.Task), runtime: worker.Runtime,
 		draft: draft{text: model, cursor: len(model)},
 	}
 }
@@ -153,7 +154,10 @@ func (d restartDialog) title() string {
 }
 
 func (m model) restartLines(width int) []string {
-	s, d := m.theme(), m.restart
+	s, d := m.theme(), *m.restart
+	if d.task == "" {
+		d.task = oneLine(m.data.Requests[d.requestID].Task)
+	}
 	if d.running == "" {
 		return d.lines(s, width)
 	}

@@ -102,6 +102,8 @@ The `session_info` tool reports mcp_build and service_build. The service build i
 
 When the client reports that the shared service runs an older build, run `better-orchestrator update`. This includes services that refuse newer start fields such as read_paths and mcp_servers. If the service reports that a worker or request cannot be found, the client relays the service’s message.
 
+The TUI fetches changes to the worker list and loads conversation details for the selected worker. Tool output loads when its group is opened. Mixed service and TUI builds still work through the original snapshot. Both sides need the update to use incremental refreshes. [Incremental TUI snapshots](adr/0016-incremental-tui-snapshots.md)
+
 ## Your client
 
 The same tools work in every client; registration, reloading and waiting differ. After a `better-orchestrator update`, the first reconnect or restart loads the new MCP code; the text for your client in reconnect_hint and in the output of `update` and `doctor` therefore appears from the second update on.

@@ -553,8 +553,9 @@ type Service struct {
 	context context.Context
 	binary  string
 	requestState
-	backends *worker.Registry
-	mu       sync.Mutex
+	backends         *worker.Registry
+	mu               sync.Mutex
+	tuiSnapshotState tuiSnapshotState
 	// sendingNow are the submission IDs of messages that are being handed
 	// to a running turn (delivery now) outside the service lock.
 	sendingNow map[string]bool
@@ -1244,34 +1245,43 @@ func (s *Service) SnapshotForRun(label string) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	data := Snapshot{
-		AutoClosed:      slices.Clone(s.autoClosed),
-		HistoryProblems: cloneHistoryProblems(s.historyProblems),
-		Workers:         s.workerSnapshotsLocked(), Requests: make(map[string]Request),
-		PlanLimits: s.planLimits, ClaudePlanLimits: s.claudePlanLimits,
-		RunCosts: s.runCostsLocked(),
-	}
+	data := s.snapshotMetadataLocked()
+	data.Workers, data.Requests = s.workerSnapshotsLocked(), make(map[string]Request)
 	if label = workerLabel(label); label != "" {
 		data.ClosedWorkers = s.closedWorkersForRunLocked(label)
 	}
 	for _, worker := range data.Workers {
 		for _, id := range worker.RequestIDs {
-			r := s.requests[id].request.snapshot()
-			if len(r.thinking) != 0 {
+			request, thinking := s.snapshotRequestLocked(id)
+			if len(thinking) != 0 {
 				if data.Thinking == nil {
 					data.Thinking = make(map[string][]ThinkingBlock)
 				}
-				data.Thinking[id] = slices.Clone(r.thinking)
-				r.thinking = nil
+				data.Thinking[id] = thinking
 			}
-			if r.Correction != nil {
-				r.Correction = s.correctionResultLocked(r)
-			}
-			r.Cost, r.CostTotal = costView(r.Cost), s.costTotalLocked(id)
-			data.Requests[id] = r
+			data.Requests[id] = request
 		}
 	}
 	return data
+}
+
+func (s *Service) snapshotMetadataLocked() Snapshot {
+	return Snapshot{
+		AutoClosed: slices.Clone(s.autoClosed), HistoryProblems: cloneHistoryProblems(s.historyProblems),
+		PlanLimits: s.planLimits, ClaudePlanLimits: s.claudePlanLimits, RunCosts: s.runCostsLocked(),
+	}
+}
+
+func (s *Service) snapshotRequestLocked(id string) (Request, []ThinkingBlock) {
+	r := s.requests[id].request.snapshot()
+	thinking := slices.Clone(r.thinking)
+	r.thinking = nil
+	if r.Correction != nil {
+		r.Correction = s.correctionResultLocked(r)
+	}
+	r.Cost, r.CostTotal = costView(r.Cost), s.costTotalLocked(id)
+	r.Approvals, r.Questions = slices.Clone(r.Approvals), slices.Clone(r.Questions)
+	return r, thinking
 }
 
 func (s *Service) workerSnapshotsLocked() []Worker {

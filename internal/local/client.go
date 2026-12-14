@@ -555,6 +555,9 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 	if response.StatusCode >= 400 {
 		return result, readResponseError(response)
 	}
+	if response.StatusCode == http.StatusNoContent {
+		return result, nil
+	}
 	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
 		return result, err
 	}

@@ -31,6 +31,7 @@ type sessionTab struct {
 	approvals  int
 	planLimits *core.PlanLimits
 	data       core.Snapshot
+	view       *local.SnapshotView
 	subagents  []local.ClaudeSubagent
 	// raw is the unscoped snapshot when a repository scope narrowed data.
 	raw *core.Snapshot
@@ -83,6 +84,10 @@ type model struct {
 	terminal      io.Writer
 	client        *local.Client
 	data          core.Snapshot
+	liveView      *local.SnapshotView
+	frame         *terminalFrame
+	historyCache  *liveHistoryCache
+	unchangedUI   bool
 	err           error
 	selected      int
 	offset        int
@@ -168,6 +173,8 @@ type model struct {
 }
 
 type snapshotMessage struct {
+	unchanged bool
+	view      *local.SnapshotView
 	sessionID string
 	client    *local.Client
 	data      core.Snapshot
@@ -219,6 +226,8 @@ func startModel(ctx context.Context, sessionID string, scope *local.RepositorySc
 	initial.requested, initial.scope = sessionID, scope
 	initial.conversation = &conversationWatch{}
 	initial.attention, initial.terminal = newAttentionWatches(terminalShowsNotifications(os.Getenv)), os.Stdout
+	initial.frame = &terminalFrame{}
+	initial.historyCache = &liveHistoryCache{}
 	initial.loadSettings()
 	initial.inboxOpen = initial.settings != nil && initial.settings.Screen == local.ScreenInbox
 	initial.inboxNeedsReading = initial.settings != nil && initial.settings.InboxFilter == local.InboxNeedsReading
@@ -257,11 +266,20 @@ func (m model) discover() tea.Msg {
 			defer func() { done <- index }()
 			ctx, cancel := context.WithTimeout(m.ctx, time.Second)
 			defer cancel()
-			snapshot, err := tabs[index].client.Snapshot(ctx)
+			var previous local.SnapshotView
+			for _, old := range m.allTabs {
+				if old.info.ID == info.ID && old.info.StateDir == info.StateDir && old.view != nil {
+					previous = *old.view
+					break
+				}
+			}
+			view, _, err := tabs[index].client.RefreshSnapshot(ctx, previous, "", nil)
 			if err != nil {
 				return
 			}
 			alive[index] = true
+			tabs[index].view = &view
+			snapshot := view.Data
 			// Resolve repositories here so the update loop finds them cached.
 			if m.scopeActive() {
 				m.scopeSnapshot(snapshot)
@@ -316,23 +334,15 @@ func (m model) claudeSessions(now time.Time) ([]local.ClaudeSubagentSession, tim
 	return native, nativeSessionLifetime
 }
 
-func (m model) refresh() tea.Msg {
-	if m.client == nil {
-		return snapshotMessage{}
-	}
-	const requestTimeout = 2 * time.Second
-	ctx, cancel := context.WithTimeout(m.ctx, requestTimeout)
-	defer cancel()
-	data, err := m.client.Snapshot(ctx)
-	return snapshotMessage{sessionID: m.current, client: m.client, data: data, err: err}
-}
-
 // Update handles a message, then follows the conversation the next frame
 // shows.
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m.unchangedUI = false
 	next, cmd := m.update(msg)
 	updated := next.(model)
+	notice := updated.attentionNotice
 	updated.showNextClosureNotice()
+	updated.unchangedUI = updated.unchangedUI && updated.attentionNotice == notice
 	watch := updated.updateConversationWatch()
 	return updated, tea.Batch(cmd, watch)
 }
@@ -368,19 +378,11 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loadSettings()
 		return m, m.discover
 	case snapshotMessage:
-		if msg.sessionID == m.current && msg.sessionID != "" && msg.client == m.client {
-			m.err = msg.err
-			if msg.err == nil {
-				m.noticeClosedWorkers(m.data.Workers, msg.data)
-				m.applySnapshot(msg.data)
-				counting := m.refreshChangeCounts()
-				return m, tea.Batch(counting, tea.Tick(refreshInterval, func(time.Time) tea.Msg { return refreshMessage{} }))
-			}
-		}
-		return m, tea.Tick(refreshInterval, func(time.Time) tea.Msg { return refreshMessage{} })
+		return m.updateLiveSnapshot(msg)
 	case changeCountMessage:
 		m.finishChangeCount(msg)
 	case refreshMessage:
+		m.unchangedUI = true
 		return m, m.refresh
 	case attentionMessage:
 		claim := m.noticeWorkerAttention(msg)
@@ -584,7 +586,7 @@ func (m *model) updateSessions(tabs []sessionTab) {
 	m.sessions = tabs
 	if tab, ok := m.currentTab(); ok {
 		if (m.client == nil) != (tab.client == nil) {
-			m.client, m.err = tab.client, nil
+			m.client, m.err, m.liveView = tab.client, nil, tab.view
 			m.modelPicker, m.rename, m.dismiss = nil, nil, nil
 			if m.archive == nil {
 				m.cleanup = nil
@@ -627,7 +629,7 @@ func (m *model) switchSession(id string) {
 		}
 		m.tabSelections[m.current] = selection
 	}
-	m.current, m.client, m.err = id, nil, nil
+	m.current, m.client, m.err, m.liveView = id, nil, nil, nil
 	m.data, m.selected, m.offset, m.hidden = core.Snapshot{}, 0, 0, 0
 	m.selectedNative = ""
 	m.focusedSection = nil
@@ -642,7 +644,7 @@ func (m *model) switchSession(id string) {
 	m.openOldest = false
 	for _, tab := range m.sessions {
 		if tab.info.ID == id {
-			m.client = tab.client
+			m.client, m.liveView = tab.client, tab.view
 			focus := m.tabSelections[id].focus
 			switch focus.kind {
 			case sectionRow:
@@ -1058,7 +1060,7 @@ func (m *model) selectWorker(index int) {
 	}
 }
 
-func (m model) View() string {
+func (m model) renderFrame() string {
 	s := m.theme()
 
 	width, height := max(1, m.width), max(1, m.height)
@@ -1283,7 +1285,7 @@ func isGrantedCodexEscalation(runtime core.Runtime, approval core.Approval) bool
 		approval.Kind == "command" && approval.State == "allowed" && approval.Reason != ""
 }
 
-func (m model) historyLines(width int) historyView {
+func (m model) renderHistory(width int) historyView {
 	s := m.theme()
 
 	view := historyView{focused: -1}
@@ -1298,6 +1300,10 @@ func (m model) historyLines(width int) historyView {
 	}
 
 	worker := m.data.Workers[m.selected]
+	if m.archive == nil && m.liveView != nil && !m.liveView.HasConversation(worker.ID) {
+		view.add(lineTarget{}, s.muted.Render("Loading conversation…"))
+		return view
+	}
 	roots, raw := workerMarkdownRoots(worker), m.rawConversations[worker.ID]
 	focus, _ := m.focusedKey(worker)
 	status := m.conversationStatus(worker)

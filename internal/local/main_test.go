@@ -1,6 +1,7 @@
 package local
 
 import (
+	"fmt"
 	"os"
 	"testing"
 
@@ -9,5 +10,12 @@ import (
 
 // TestMain keeps every test of this package away from the user's state directory.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "app-server" {
+		if err := runSnapshotBenchmarkAppServer(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	os.Exit(statetest.Run(m))
 }

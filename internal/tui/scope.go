@@ -25,7 +25,7 @@ func (m model) scopeSnapshot(data core.Snapshot) (core.Snapshot, int) {
 		return data, 0
 	}
 
-	return scopedSnapshot(data, *m.scope, time.Now())
+	return scopedSnapshot(data, *m.scope, m.now())
 }
 
 // scopedSnapshot returns the part of data that belongs to scope and how many
@@ -136,7 +136,9 @@ func (m *model) toggleScope() {
 	m.showAll = !m.showAll
 	m.offset = 0
 	m.updateSessions(m.scopeTabs(m.allTabs))
-	if tab, ok := m.currentTab(); ok {
+	if m.liveView != nil {
+		m.applySnapshot(m.liveView.Data)
+	} else if tab, ok := m.currentTab(); ok {
 		m.applySnapshot(tab.snapshot())
 	}
 }

@@ -290,7 +290,9 @@ func (m model) groupLines(workerID string, group core.ToolGroup, width int) []st
 		add("Call "+clean(group.Call), s.bold)
 	}
 
-	if group.Output == "" {
+	if m.archive == nil && m.liveView != nil && !m.liveView.HasOutput(core.TUIToolKey{TurnID: group.TurnID, ItemID: group.ItemID}) {
+		add("Loading output…", s.muted)
+	} else if group.Output == "" {
 		add("No output", s.muted)
 	} else {
 		add("Output", s.bold)
