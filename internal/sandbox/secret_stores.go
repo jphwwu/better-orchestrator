@@ -299,14 +299,25 @@ var buildCredentials = []string{".m2/settings.xml", ".m2/settings-security.xml",
 // matches the resolved path, so a link to one, in a dependency cache or in
 // the checkout, is denied as well.
 func WorkerSecretRules(reads WorkerReads) (string, error) {
-	stores, err := SecretStores(reads.StateDirectories, reads.Keychains)
+	stores, err := WorkerSecretStores(reads)
 	if err != nil {
 		return "", err
+	}
+	return SecretStoreRules(stores, reads.Readable)
+}
+
+// WorkerSecretStores lists every store of a worker's profile: SecretStores,
+// a read-only worker's build credentials and the denied files. Readable does
+// not matter to it.
+func WorkerSecretStores(reads WorkerReads) ([]SecretStore, error) {
+	stores, err := SecretStores(reads.StateDirectories, reads.Keychains)
+	if err != nil {
+		return nil, err
 	}
 	if reads.ReadOnly {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", fmt.Errorf("find the home directory for the secret stores: %w", err)
+			return nil, fmt.Errorf("find the home directory for the secret stores: %w", err)
 		}
 		list := &storeList{stores: stores, seen: map[string]bool{}}
 		for _, store := range stores {
@@ -315,7 +326,7 @@ func WorkerSecretRules(reads WorkerReads) (string, error) {
 		for _, name := range buildCredentials {
 			store, err := list.add(filepath.Join(home, name), false)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			if store != nil {
 				store.File = true
@@ -329,15 +340,19 @@ func WorkerSecretRules(reads WorkerReads) (string, error) {
 		}
 		canonical, err := canonicalPath(file)
 		if err != nil {
-			return "", fmt.Errorf("resolve the denied file %s: %w", file, err)
+			return nil, fmt.Errorf("resolve the denied file %s: %w", file, err)
 		}
 		if !ExpressiblePath(canonical) {
-			return "", fmt.Errorf("the denied file %s contains characters the sandbox rules cannot express", canonical)
+			return nil, fmt.Errorf("the denied file %s contains characters the sandbox rules cannot express", canonical)
 		}
 		stores = append(stores, SecretStore{Path: canonical, File: true})
 	}
-	return SecretStoreRules(stores, reads.Readable)
+	return stores, nil
 }
+
+// CanonicalPath is canonicalPath for a runtime that names paths in a sandbox
+// of its own, such as Copilot's, which ends in Seatbelt too.
+func CanonicalPath(path string) (string, error) { return canonicalPath(path) }
 
 // canonicalPath returns the absolute path as Seatbelt matches it: links and
 // firmlinks resolved and each name in the case the file system stores. A
