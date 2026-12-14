@@ -7,32 +7,40 @@ import (
 	"path/filepath"
 )
 
-// Run after read-only recovery, so we know which combined records belong
-// to set-aside workers. Those stay in place after a successful migration.
-// Newly written combined records beside an existing backup are unsafe:
-// an older build may have started on the migrated directory.
+// Run after read-only recovery. A repaired worker or one added by an
+// older build can need migration even after a successful first upgrade.
 func (s *Service) planMigration() error {
-	if len(s.legacyWorkers) == 0 {
-		return nil
-	}
-	backup := filepath.Join(s.stateDir, historyBackup)
-	info, err := os.Lstat(backup)
-	if errors.Is(err, os.ErrNotExist) {
-		s.migrationBackup = backup
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("invalid history backup path %s", backup)
-	}
 	for id := range s.legacyWorkers {
 		if !s.setAside[id] {
-			return fmt.Errorf("found combined records alongside %s; refusing to overwrite the backup", backup)
+			var err error
+			s.migrationBackup, err = nextHistoryBackup(s.stateDir)
+			return err
 		}
 	}
 	return nil
+}
+
+func nextHistoryBackup(dir string) (string, error) {
+	first := filepath.Join(dir, historyBackup)
+	path := first
+	for n := 2; ; n++ {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return path, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("invalid history backup path %s", path)
+		}
+		path = fmt.Sprintf("%s-%d", first, n)
+	}
+}
+
+type migrationBackup struct {
+	name  string
+	files []historyFile
 }
 
 // The service holds the same directory lock as the old build. Resolve the
@@ -61,12 +69,6 @@ func (s *Service) migrateHistory() (map[string]error, error) {
 	if err != nil {
 		return nil, err
 	}
-	originals := make([]historyFile, 0, len(files))
-	for _, file := range files {
-		if file.regular {
-			originals = append(originals, file)
-		}
-	}
 	records := make(map[string]any)
 	for _, run := range s.requests {
 		r := run.request
@@ -77,5 +79,13 @@ func (s *Service) migrateHistory() (map[string]error, error) {
 		records[workerFilename(w.ID)] = recordWorker(w)
 		records[r.RequestID+".json"] = recordRequest(r)
 	}
-	return excluded, s.commitHistory(records, originals)
+	backup := &migrationBackup{name: filepath.Base(check.migrationBackup)}
+	for _, file := range files {
+		// The first backup captures the original state. Later ones need
+		// only the combined records we are about to replace.
+		if file.regular && (backup.name == historyBackup || records[file.name] != nil) {
+			backup.files = append(backup.files, file)
+		}
+	}
+	return excluded, s.commitHistory(records, backup)
 }

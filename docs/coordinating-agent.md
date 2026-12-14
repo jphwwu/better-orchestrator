@@ -70,12 +70,16 @@ The first start on combined records takes the existing `service.lock`, writes a 
 
 If migration stops, restart **the new build** on the same directory. It can start over while the originals are intact or finish moving the committed files from `.history-pending/`. Keep the backup private. Allow space for both the original records and their replacements.
 
+If a worker was set aside, stop the service before repairing its records or permissions. Run the new or fixed build’s `serve --check-history` and restart it once the worker restores. That start backs up the combined records it replaces in a new directory (`history-v1-backup-2/`, then `history-v1-backup-3/` and so on). It leaves earlier backups intact. Each numbered backup covers only that migration.
+
 **Never run an older service on migrated state.** The previous build can start and skip every new request as an identity mismatch. The lock prevents simultaneous service starts but cannot protect against a later downgrade, including automatic rollback by an old updater. If an upgrade fails after migration, stop any reverted service before submitting work.
+
+If an older build did add workers, stop it and preserve a private copy of the state. Run the new build’s `serve --check-history` on the mixed directory and review any reported conflicts. Restart the new build there. It keeps the separate records and migrates the additional workers with the same numbered backup procedure. Check worktrees, native sessions and delivery bundles before resuming work.
 
 To go back, repeat these steps for each affected state directory.
 
 1. Stop the service or private MCP process and prevent clients from starting it. Finish any pending migration with the new build first. Preserve a separate copy of the current state. Restoring the backup rolls history back to migration time and can repeat deliveries or lose later results.
-2. Move the current top-level `worker.*.json` and `request_*.json` records to a private holding directory outside the state directory. Leave uncopyable entries without a backup in place. Copy the original record files from `history-v1-backup/` back into the state directory with mode 0600. Verify the copies against the originals and move the backup directory to safe storage outside the state directory before upgrading again.
+2. Move the current top-level `worker.*.json` and `request_*.json` records to a private holding directory outside the state directory. Leave uncopyable entries without a backup in place. Copy the original record files from `history-v1-backup/` back into the state directory with mode 0600. For a rollback to the first upgrade, leave the numbered backups out. To include a repaired or later worker, restore all its combined records together from its numbered backup. Verify the copies against the originals and move all backup directories to safe storage outside the state directory before upgrading again.
 3. Leave `worktrees/`, Git metadata and branches in place. The record backup cannot undo later worktree or native session changes. Check for those and any changes to delivery bundles before resuming. Run the previous build’s `serve --check-history` with `BETTER_ORCHESTRATOR_STATE_DIR` set to the restored directory, review any skipped files, then start the previous build.
 
 ### Updating the service

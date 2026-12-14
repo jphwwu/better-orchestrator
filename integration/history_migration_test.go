@@ -166,4 +166,28 @@ func TestMigrateCombinedHistoryFromPreviousBuild(t *testing.T) {
 	if out := probe(old); strings.Count(out, "request and worker identities do not match") != 3 {
 		t.Fatalf("previous check = %s", out)
 	}
+	if out := probe(suiteBinary); !strings.Contains(out, backup+"-2") {
+		t.Fatalf("missing second migration notice: %s", out)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	service, err := core.NewService(ctx, dir, "", "")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	snapshot := service.Snapshot()
+	cancel()
+	service.WaitForShutdown()
+	if len(snapshot.Requests) != 4 || len(snapshot.Workers) != 3 || len(snapshot.HistoryProblems) != 0 {
+		t.Fatalf("second upgrade = %+v", snapshot)
+	}
+	for name, data := range originals {
+		if got, err := os.ReadFile(filepath.Join(backup, name)); err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("first backup of %s changed: %v", name, err)
+		}
+	}
+	files, err := os.ReadDir(backup + "-2")
+	if err != nil || len(files) != 1 || !strings.Contains(readFile(t, filepath.Join(backup+"-2", files[0].Name())), "after downgrade") {
+		t.Fatalf("second backup = %v, %v", files, err)
+	}
 }

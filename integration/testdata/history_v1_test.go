@@ -14,6 +14,14 @@ func TestHistoryFixture(t *testing.T) {
 		if len(s.List().Workers) != 0 || len(s.HistoryProblems()) != 3 {
 			t.Fatalf("older service unexpectedly restored migrated history: %+v", s.HistoryProblems())
 		}
+		// An accidental downgrade can admit a new worker in the old format.
+		next, err := s.Start(StartInput{Repository: os.Getenv("FIXTURE_REPO"), Runtime: RuntimeOpenCode, Task: "after downgrade", Role: readOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, err := s.Wait(t.Context(), next.RequestID); err != nil || r.Status != completed {
+			t.Fatalf("new worker = %+v, %v", r, err)
+		}
 		return
 	}
 	for _, role := range []string{writing, readOnly} {

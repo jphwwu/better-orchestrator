@@ -155,23 +155,43 @@ func TestMigrationRestartsAtEveryWriteBoundary(t *testing.T) {
 	}
 }
 
-func TestMigrationRefusesToOverwriteAnExistingBackup(t *testing.T) {
+func TestMigrationBacksUpRepairedWorkersSeparately(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, historyBackup), 0700); err != nil {
-		t.Fatal(err)
+	write := func(id, role string) []byte {
+		w := Worker{ID: id, Role: role}
+		r := Request{Receipt: Receipt{WorkerID: id, RequestID: "request_" + id}, Status: completed}
+		return writeArchiveFixture(t, filepath.Join(dir, r.RequestID+".json"), historyRecord{Worker: w, Request: r})
 	}
-	w := Worker{ID: "worker", Role: readOnly}
-	r := Request{Receipt: Receipt{WorkerID: w.ID, RequestID: "request_new"}, Status: working}
-	writeArchiveFixture(t, filepath.Join(dir, "request_new.json"), historyRecord{Worker: w, Request: r})
-	before := stateTree(t, dir)
-	if _, err := CheckHistory(dir); err == nil {
-		t.Error("check allowed migration over an existing backup")
+	write("good", readOnly)
+	write("bad", "unknown")
+	if problems := restartService(t, dir).HistoryProblems(); len(problems) != 1 || problems[0].WorkerID != "bad" {
+		t.Fatalf("first start = %v", problems)
 	}
-	if err := newService(t.Context(), dir, "", "").restore(); err == nil {
-		t.Error("start allowed migration over an existing backup")
+	first := filepath.Join(dir, historyBackup)
+	before := stateTree(t, first)
+	repaired := write("bad", readOnly)
+	unchanged := stateTree(t, dir)
+	problems, backup, err := CheckHistoryMigration(dir)
+	if err != nil || len(problems) != 0 || backup != first+"-2" || !reflect.DeepEqual(unchanged, stateTree(t, dir)) {
+		t.Fatalf("check = %v, %q, %v or changed state", problems, backup, err)
 	}
-	if !reflect.DeepEqual(before, stateTree(t, dir)) {
-		t.Fatal("history changed without a backup")
+	for range 2 {
+		s := restartService(t, dir)
+		if problems := s.HistoryProblems(); len(problems) != 0 || len(s.List().Workers) != 2 {
+			t.Fatalf("restore = %v, %v", s.List(), problems)
+		}
+		if !reflect.DeepEqual(before, stateTree(t, first)) {
+			t.Fatal("first backup changed")
+		}
+		if data, err := os.ReadFile(filepath.Join(backup, "request_bad.json")); err != nil || !bytes.Equal(data, repaired) {
+			t.Fatalf("missing repaired record in second backup: %v", err)
+		}
+		if entries, err := os.ReadDir(backup); err != nil || len(entries) != 1 {
+			t.Fatalf("expected just the repaired worker in the second backup: %v, %v", entries, err)
+		}
+		if _, next, err := CheckHistoryMigration(dir); err != nil || next != "" {
+			t.Fatalf("unexpected further migration to %q: %v", next, err)
+		}
 	}
 }
 

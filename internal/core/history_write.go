@@ -8,11 +8,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 )
 
 const pendingHistory = ".history-pending"
 const historyBackup = "history-v1-backup"
+
+var historyBackupName = regexp.MustCompile("^" + historyBackup + "(-[0-9]+)?$")
 
 func (s *requestState) historyWritten() {
 	if s.afterHistoryWrite != nil {
@@ -24,7 +27,7 @@ func (s *requestState) historyWritten() {
 // including a migration's backup. A failure before that rename publishes
 // nothing. Afterwards the pending files are authoritative, even if moving
 // them to their final names must wait for the next start.
-func (s *requestState) commitHistory(records map[string]any, backup []historyFile) error {
+func (s *requestState) commitHistory(records map[string]any, backup *migrationBackup) error {
 	stage, err := os.MkdirTemp(s.stateDir, ".history-stage-")
 	if err != nil {
 		return err
@@ -32,12 +35,12 @@ func (s *requestState) commitHistory(records map[string]any, backup []historyFil
 	defer os.RemoveAll(stage)
 	s.historyWritten()
 	if backup != nil {
-		dir := filepath.Join(stage, historyBackup)
+		dir := filepath.Join(stage, backup.name)
 		if err := os.Mkdir(dir, 0700); err != nil {
 			return err
 		}
 		s.historyWritten()
-		for _, file := range backup {
+		for _, file := range backup.files {
 			data, err := file.bytes()
 			// Recovery reports unreadable files. A file we cannot copy
 			// stays in place and must never be replaced.
@@ -152,7 +155,8 @@ func (s *requestState) finishHistoryWrite() error {
 	for _, entry := range entries {
 		name := entry.Name()
 		dest := filepath.Join(s.stateDir, name)
-		if name == historyBackup && entry.IsDir() {
+		isBackup := entry.IsDir() && historyBackupName.MatchString(name)
+		if isBackup {
 			if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("refusing to overwrite backup %s", dest)
 			}
@@ -163,7 +167,7 @@ func (s *requestState) finishHistoryWrite() error {
 			return err
 		}
 		s.historyWritten()
-		if name == historyBackup {
+		if isBackup {
 			if err := syncHistoryDir(s.stateDir); err != nil {
 				return err
 			}
