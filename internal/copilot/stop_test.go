@@ -286,53 +286,48 @@ func TestGitCommandThatDoesNotEndFailsTheRequestAndHoldsTheWorktree(t *testing.T
 	}
 }
 
-// A cancel that comes while a commit runs, before or after it moved the
-// branch, leaves that commit, no lock and the index of the branch. Nothing
-// further of the line starts, and no other call.
-func TestCancelDuringACommitLetsItFinish(t *testing.T) {
-	for _, moment := range []string{"before it moved the branch", "after it moved the branch"} {
-		t.Run(moment, func(t *testing.T) {
-			w := newWriter(t)
-			session := w.open(t, w.descriptor())
-			w.write(t, w.checkout+"/one.txt", "one\n")
-			w.git(t, "add", "one.txt")
-			started := filepath.Join(t.TempDir(), "started")
-			session.gitTool.run = func(ctx, next context.Context, command string) gitOutcome {
-				cancel := func() { w.write(t, started, "x"); <-next.Done() }
-				if moment == "before it moved the branch" {
-					cancel()
-				}
-				// The step runs already when the cancel comes.
-				outcome := session.runGit(ctx, ctx, command)
-				if moment == "after it moved the branch" {
-					if got := w.commits(t)[0]; got != "Add one" {
-						t.Errorf("the branch is at %q before the cancel", got)
-					}
-					cancel()
-				}
-				return outcome
-			}
-			seen, err := w.cancelSteps(t, session, started,
-				copilottest.Step{Git: "git commit -m 'Add one'"}, copilottest.Step{Git: "git commit --allow-empty -m 'Second'"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := session.EndWorkerProcesses(); err != nil || !session.Reusable() {
-				t.Errorf("end = %v, reusable %v", err, session.Reusable())
-			}
-			if got := w.commits(t); !slices.Equal(got, []string{"Add one", "start"}) {
-				t.Errorf("commits = %q, want the one that ran", got)
-			}
-			if status := w.git(t, "status", "--porcelain"); status != "" {
-				t.Errorf("status = %q", status)
-			}
-			if locks, _ := filepath.Glob(w.repository + "/.git/worktrees/worker-1/*.lock"); len(locks) != 0 {
-				t.Errorf("locks stayed: %q", locks)
-			}
-			if step := seen.final()["step-1"]; step.ExitCode == nil || *step.ExitCode != 0 {
-				t.Errorf("the commit's step = %+v, want its result", step)
-			}
-		})
+// The cancel comes while Git works on a step: that step finishes, and the next
+// one of the same line does not start, nor does another call. Thousands of
+// files keep Git busy, and its lock shows when it works.
+func TestCancelDuringAGitStepLetsItFinish(t *testing.T) {
+	w := newWriter(t)
+	session := w.open(t, w.descriptor())
+	const files = 6000
+	if err := os.Mkdir(w.checkout+"/many", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range files {
+		if err := os.WriteFile(fmt.Sprintf("%s/many/%d", w.checkout, i), fmt.Appendf(nil, "%d\n", i), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.git(t, "add", "--intent-to-add", "many")
+
+	running := w.repository + "/.git/worktrees/worker-1/index.lock"
+	seen, err := w.cancelSteps(t, session, running,
+		copilottest.Step{Git: "git commit -am 'Add many' && git commit --allow-empty -m 'Second of the line'"},
+		copilottest.Step{Git: "git commit --allow-empty -m 'Another call'"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := seen.final()["step-1"]
+	if step.Output == nil || !strings.Contains(*step.Output, "ran 1 of the 2 commands") {
+		t.Fatalf("step = %+v, want the line stopped after its first command", step)
+	}
+	if err := session.EndWorkerProcesses(); err != nil || !session.Reusable() {
+		t.Errorf("end = %v, reusable %v", err, session.Reusable())
+	}
+	if got := w.commits(t); !slices.Equal(got, []string{"Add many", "start"}) {
+		t.Errorf("commits = %q, want the one that ran", got)
+	}
+	if committed := strings.Count(w.git(t, "ls-tree", "-r", "--name-only", "HEAD", "many/"), "\n") + 1; committed != files {
+		t.Errorf("the commit holds %d files, want %d", committed, files)
+	}
+	if status := w.git(t, "status", "--porcelain"); status != "" {
+		t.Errorf("status = %.200q", status)
+	}
+	if locks, _ := filepath.Glob(w.repository + "/.git/worktrees/worker-1/*.lock"); len(locks) != 0 {
+		t.Errorf("locks stayed: %q", locks)
 	}
 }
 
@@ -494,6 +489,10 @@ func TestWriterWhoseProcessEndedBetweenRequestsGoesOnInANewOne(t *testing.T) {
 func TestModelCallBetweenRequestsEndsCopilotAndTheNextRequestLoadsTheSession(t *testing.T) {
 	f := newFixture(t)
 	session, d := f.openWorker(t)
+	var first observed
+	if _, _, err := (Backend{}).Run(session, first.request(f, d, "Earlier task.", t.Context())); err != nil {
+		t.Fatal(err)
+	}
 	params, _ := json.Marshal(object{"sessionId": session.(*Session).sessionID, "type": "model.call_start", "data": object{"model": "auto"}})
 	session.(*Session).conn.messages <- message{Method: sessionEventMethod, Params: params}
 	if session.WaitForWork(nil) || session.Reusable() {
@@ -659,5 +658,184 @@ func TestCleanupsOfOneHomeDoNotGetInEachOthersWay(t *testing.T) {
 	}
 	if looks.Load() != 1 {
 		t.Errorf("%d cleanups looked for the commands, want the first one only", looks.Load())
+	}
+}
+
+// spend runs a SpendTask as the service does with a request that waited: with
+// the credits it knew when the request before it was answered.
+func (f *fixture) spend(t *testing.T, session worker.Session, d worker.Descriptor, known map[string]worker.SessionCredits, task string) (worker.Session, *worker.Credits) {
+	t.Helper()
+	var seen observed
+	d.CopilotSessionCredits = known
+	request := seen.request(f, d, copilottest.SpendTask+task, t.Context())
+	var last *worker.Credits
+	request.RecordCopilotCredits = func(_ string, _ worker.SessionCredits, usage worker.RequestUsage) error {
+		if usage.Credits != nil {
+			last = usage.Credits
+		}
+		return nil
+	}
+	next, _, err := Backend{}.Run(session, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(next.Close)
+	return next, last
+}
+
+// The session that takes over counts from what the ended one took last, not
+// from what the service knew before.
+func TestQueuedRequestPaysOnlyForItselfAfterAnOwnTurn(t *testing.T) {
+	const credit = int64(worker.NanoAIUPerCredit)
+	for name, test := range map[string]struct {
+		first string
+		want  worker.Credits
+	}{
+		"measured":   {"10" + copilottest.OwnTurn + " 14", worker.Credits{State: worker.CreditsExact, NanoAIU: ptr(3 * credit), Measured: true}},
+		"unmeasured": {"10" + copilottest.OwnTurn, worker.Credits{State: worker.CreditsPartial}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			opened, d := f.openWorker(t)
+			session := opened.(*Session)
+			_, first := f.spend(t, session, d, nil, test.first)
+			if first.NanoAIU == nil || *first.NanoAIU != 10*credit {
+				t.Fatalf("first request = %+v, want 10 credits", first)
+			}
+			known := map[string]worker.SessionCredits{session.sessionID: {State: worker.CreditsExact, LastNanoAIU: ptr(10 * credit)}}
+			// The turn of its own arrives before the next request runs.
+			for deadline := time.Now().Add(5 * time.Second); len(session.conn.messages) < 2; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("no turn of its own arrived")
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+
+			next, got := f.spend(t, session, d, known, "17")
+			if next.(*Session).ID() != session.ID() || len(f.loads()) != 1 {
+				t.Errorf("%d sessions loaded, want the worker's", len(f.loads()))
+			}
+			if got == nil || got.State != test.want.State || (got.NanoAIU == nil) != (test.want.NanoAIU == nil) || got.NanoAIU != nil && *got.NanoAIU != *test.want.NanoAIU {
+				t.Errorf("next request = %+v, want %+v", got, test.want)
+			}
+		})
+	}
+}
+
+func ptr[T any](value T) *T { return &value }
+
+// What arrives while an earlier event is handled belongs to the time before
+// the next request too.
+func TestEventThatArrivesDuringTheDrainDoesNotReachTheNextRequest(t *testing.T) {
+	for name, test := range map[string]struct {
+		late func(*Session) message
+		// refused says that the next request does not run.
+		refused bool
+	}{
+		"model call": {func(session *Session) message {
+			params, _ := json.Marshal(object{"sessionId": session.sessionID, "type": "model.call_start", "data": object{"model": "auto"}})
+			return message{Method: sessionEventMethod, Params: params}
+		}, false},
+		"credit cap": {capReached, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			opened, d := f.openWorker(t)
+			session := opened.(*Session)
+			var seen observed
+			request := seen.request(f, d, copilottest.SpendTask+"10", t.Context())
+			armed := false
+			request.RecordCopilotCredits = func(string, worker.SessionCredits, worker.RequestUsage) error {
+				if armed {
+					armed = false
+					session.conn.messages <- test.late(session)
+				}
+				return nil
+			}
+			if _, _, err := (Backend{}).Run(session, request); err != nil {
+				t.Fatal(err)
+			}
+			armed = true
+			params, _ := json.Marshal(object{"sessionId": session.sessionID, "type": "session.usage_checkpoint", "data": object{"totalNanoAiu": 14 * worker.NanoAIUPerCredit}})
+			session.conn.messages <- message{Method: sessionEventMethod, Params: params}
+
+			next, reply, err := Backend{}.Run(session, seen.request(f, d, "Continue.", t.Context()))
+			if next != nil {
+				defer next.Close()
+			}
+			if test.refused {
+				if err == nil || !strings.Contains(err.Error(), "Session limit reached") || len(f.prompts()) != 1 {
+					t.Errorf("next request = %q, %v after %d prompts; want it refused", reply, err, len(f.prompts()))
+				}
+				return
+			}
+			if err != nil || !strings.HasSuffix(reply, "Answer: Continue.") || len(f.starts()) != 2 || len(f.loads()) != 1 {
+				t.Errorf("next request = %q, %v in %d processes; want it in a new one", reply, err, len(f.starts()))
+			}
+		})
+	}
+}
+
+// Events of a turn Copilot had started can still be on their way when the
+// prompt goes out. Copilot has not taken the prompt then, and it runs once, in
+// the next process.
+func TestPromptThatMeetsAnOwnTurnRunsOnceInTheNextProcess(t *testing.T) {
+	w := newWriter(t, copilottest.OwnTurnBeforePrompt)
+	session := w.open(t, w.descriptor())
+	if _, _, err := w.run(t, session, copilottest.Step{Edit: w.checkout + "/one.txt", Content: "one\n"}); err != nil {
+		t.Fatal(err)
+	}
+	var seen observed
+	next, reply, err := Backend{}.Run(session, seen.request(w.fixture, w.descriptor(), copilottest.Steps(
+		copilottest.Step{Git: "git add one.txt"}, copilottest.Step{Git: "git commit -m 'Add one'"}), t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if strings.Contains(reply, copilottest.OwnTurnText) || len(w.starts()) != 2 || len(w.loads()) != 1 {
+		t.Errorf("reply %q in %d processes with %d loads; want only the request's, in a new process", reply, len(w.starts()), len(w.loads()))
+	}
+	if got := w.commits(t); !slices.Equal(got, []string{"Add one", "start"}) {
+		t.Errorf("commits = %q, want one", got)
+	}
+}
+
+// A writer whose next process cannot start leaves a session behind that holds
+// the worktree until everything has ended.
+func TestFailedReopenHoldsTheWorktree(t *testing.T) {
+	for _, name := range []string{"commands of the ended process", "commands of the process that did not open"} {
+		t.Run(name, func(t *testing.T) {
+			w := newWriter(t)
+			session := w.open(t, w.descriptor())
+			if err := processgroup.Kill(session.conn.process.Process.Pid); err != nil {
+				t.Fatal(err)
+			}
+			previous := endCommands
+			t.Cleanup(func() { endCommands = previous })
+			fail := func(*sandbox.ProcessMarker) error { return errors.New("2 processes still run") }
+			if name == "commands of the ended process" {
+				endCommands = fail
+			} else {
+				<-session.conn.exited
+				copilottest.Set(t, copilottest.ScenarioVariable, copilottest.ToolNeedsAuth)
+				endCommands = fail
+			}
+			var seen observed
+			left, _, err := Backend{}.Run(session, seen.request(w.fixture, w.descriptor(), "Continue.", t.Context()))
+			if err == nil {
+				t.Fatal("the request ran")
+			}
+			holder, ok := left.(worker.WorktreeHolder)
+			if !ok || holder.Reusable() {
+				t.Fatalf("the request left %T, want something that holds the worktree", left)
+			}
+			if err := holder.EndWorkerProcesses(); err == nil || !strings.Contains(err.Error(), "still run") {
+				t.Errorf("end = %v, want the failure", err)
+			}
+			endCommands = previous
+			if err := holder.EndWorkerProcesses(); err != nil {
+				t.Errorf("end = %v once everything has ended", err)
+			}
+		})
 	}
 }

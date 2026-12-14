@@ -396,6 +396,9 @@ func (s *Service) rollBackStart(w *Worker) error {
 	}
 
 	w.Worktree = tree
+	if err := s.endLeftoversOf(*w); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
 	defer cancel()
 

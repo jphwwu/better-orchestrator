@@ -130,7 +130,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	// What the worker's processes can still write is not read before they ended.
 	_, recordLast := session.(worker.WorktreeHolder)
 	if !recordLast {
-		s.keepRuntimeRecord(run, request, session, err)
+		s.keepRuntimeRecord(run, request, session, err, nil)
 	}
 	s.awaitSendNow(request)
 	if session != nil {
@@ -141,11 +141,12 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	}
 	// A process the worker left running could change the worktree
 	// after the last check, so it ends first.
-	processesEnded := true
+	s.holdWorktree(run, session, false)
+	var unconfirmed error
 	if ender, ok := session.(worker.ProcessEnder); ok && session != nil {
 		if endErr := ender.EndWorkerProcesses(); endErr != nil {
-			processesEnded = false
-			s.holdWorktree(run, session)
+			unconfirmed = endErr
+			s.holdWorktree(run, session, true)
 			s.blockWIP(request, "Better Orchestrator could not confirm that every process of the worker ended")
 			err = errors.Join(err, endErr)
 			log.Printf("end the processes of worker %s: %v", run.worker.ID, endErr)
@@ -158,11 +159,11 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 		}
 	}
 	if recordLast {
-		s.keepRuntimeRecord(run, request, session, err)
+		s.keepRuntimeRecord(run, request, session, err, unconfirmed)
 	}
 	err = errors.Join(err, s.quarantineNestedRepositories(run, request))
 	err = s.discardRejectedModelChange(run, change.pending, err)
-	session, err = s.endRejectedStart(run, request, session, err, processesEnded)
+	session, err = s.endRejectedStart(run, request, session, err, unconfirmed == nil)
 
 	s.expireApprovals(request)
 	if errors.Is(err, worker.ErrInterrupted) {

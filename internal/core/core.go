@@ -435,12 +435,14 @@ type workerRun struct {
 	// (cancel.go). Every other reopen (a lost session, a model change, a
 	// cancel of a stalled request) starts fresh.
 	resumeStoredSession bool
-	// holder is the session that could not end everything that may change the
-	// worktree, and restored is set until the first use of the worktree after a
-	// service restart (settleWorktree).
-	holder   worker.WorktreeHolder
-	restored bool
-	settling sync.Mutex
+	// What can still change the worktree between two requests
+	// (settleWorktree): holder is the worker's last session until its end is
+	// confirmed, unconfirmed is set while it could not end what it started, and
+	// leftovers ends what an earlier service left.
+	holder      worker.WorktreeHolder
+	unconfirmed bool
+	leftovers   func(context.Context) error
+	settling    sync.Mutex
 	// stopEndedSession says what showed, at a cancel, that the worker's
 	// runtime ends its session when a turn is stopped; interrupt & send is
 	// off for the worker from then on (stopEndsSession).
@@ -650,6 +652,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	if err := s.restore(); err != nil {
 		return nil, err
 	}
+	s.watchLeftovers()
 	s.restoreBundles()
 	s.removeStaleDiffSnapshots()
 	s.removeCopilotScratch()
@@ -1516,16 +1519,8 @@ func (s *Service) run(run *workerRun, w Worker, sourceUse *os.File, session work
 
 		afterRequestTaken(run, request)
 		s.noteSendNowSupport(request, w, session)
-		if w.Worktree != nil {
-			ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
-			err := s.settleWorktree(ctx, run)
-			cancel()
-			if err != nil {
-				s.blockWIP(request, "something of the worker's earlier request may still change the worktree")
-				s.saveCanceledWIP(run, request)
-				s.complete(run, request, "", err)
-				continue
-			}
+		if w.Worktree != nil && s.refuseHeldWorktree(run, request) {
+			continue
 		}
 		if request.isCanceled() {
 			// No turn runs, so the runtime has nothing left to stop.
@@ -1549,6 +1544,10 @@ func (s *Service) run(run *workerRun, w Worker, sourceUse *os.File, session work
 					if session != nil {
 						session.Close()
 						session = nil
+						if held := s.settleWorktree(s.context, run, request); held != nil {
+							s.blockWIP(request, heldWorktreeReason)
+							err = errors.Join(err, held)
+						}
 					}
 				}
 
@@ -1559,6 +1558,9 @@ func (s *Service) run(run *workerRun, w Worker, sourceUse *os.File, session work
 		}
 
 		session = worker.PrepareSessionForRequest(session, s.takeSessionReopen(run))
+		if session == nil && w.Worktree != nil && s.refuseHeldWorktree(run, request) {
+			continue
+		}
 		session = s.runWorkerRequest(run, request, w.Runtime, session, checkout)
 	}
 }

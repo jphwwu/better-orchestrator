@@ -55,7 +55,7 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := s.settleWorktree(ctx, writer); err != nil {
+	if err := s.settleWorktree(ctx, writer, nil); err != nil {
 		return Receipt{}, err
 	}
 	revision := worktreeRevision(ctx, checkout.Worktree, checkout.ID)

@@ -2,6 +2,8 @@ package copilot
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,30 +56,74 @@ func TestSessionRecordReadsOnlyRegularFilesWithinItsLimit(t *testing.T) {
 	}
 }
 
-// Between the listing and the open, a command can put anything in a file's
-// place.
-func TestRecordedFileThatWasReplacedIsLeftOut(t *testing.T) {
-	directory := t.TempDir()
-	root, err := os.OpenRoot(directory)
+// listed is what a directory held when it was read.
+type listed struct {
+	fs.DirEntry
+	name string
+	mode fs.FileMode
+}
+
+func (l listed) Name() string      { return l.name }
+func (l listed) IsDir() bool       { return l.mode.IsDir() }
+func (l listed) Type() fs.FileMode { return l.mode.Type() }
+
+// Between the listing and the open, a command can put anything in the place of
+// a file or a directory.
+func TestWhatWasReplacedSinceTheListingIsLeftOutWithoutWaiting(t *testing.T) {
+	path, outside := t.TempDir(), t.TempDir()
+	if err := errors.Join(syscall.Mkfifo(path+"/pipe", 0o600), syscall.Mkfifo(path+"/pipe.json", 0o600), os.WriteFile(outside+"/secret.json", []byte("x"), 0o600),
+		os.Symlink(outside, path+"/link"), os.Symlink(outside+"/secret.json", path+"/link.json"), os.Mkdir(path+"/directory.json", 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	directory, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
-	if err := errors.Join(syscall.Mkfifo(directory+"/pipe.json", 0o600), os.Symlink("pipe.json", directory+"/link.json")); err != nil {
-		t.Fatal(err)
-	}
+	defer directory.Close()
+	walk := recordWalk{left: 10}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for _, name := range []string{"pipe.json", "link.json"} {
-			if data, regular, _ := readRecordedFile(root, name, 10); regular || data != nil {
-				t.Errorf("%s was read: %q", name, data)
+		for _, entry := range []listed{
+			{name: "pipe", mode: fs.ModeDir}, {name: "link", mode: fs.ModeDir}, {name: "gone", mode: fs.ModeDir},
+			{name: "pipe.json"}, {name: "link.json"}, {name: "gone.json"}, {name: "directory.json"},
+		} {
+			if err := walk.entry(directory, "session", entry, 0); err != nil {
+				t.Errorf("%s = %v, want it left out", entry.name, err)
 			}
 		}
 	}()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the open waits for the other end of a pipe")
+		t.Fatal("the copy waits for the other end of a pipe")
+	}
+	if len(walk.files) != 0 {
+		t.Errorf("read %+v", walk.files)
+	}
+}
+
+// Empty files and directories cost the worker nothing either.
+func TestSessionRecordStopsAtItsEntriesAndDepth(t *testing.T) {
+	home := t.TempDir()
+	wide := filepath.Join(home, sessionStateDirectory, "files")
+	if err := os.MkdirAll(wide, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range maxRecordEntries {
+		if err := os.Mkdir(fmt.Sprintf("%s/%d", wide, i), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := sessionStateFiles(home); err == nil || !strings.Contains(err.Error(), "more than 20000 entries") {
+		t.Errorf("wide = %v, want the limit", err)
+	}
+
+	home = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, sessionStateDirectory, strings.Repeat("a/", maxRecordDepth+1)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessionStateFiles(home); err == nil || !strings.Contains(err.Error(), "deeper than") {
+		t.Errorf("deep = %v, want the limit", err)
 	}
 }

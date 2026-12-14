@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -141,7 +142,7 @@ func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session
 		if source != nil {
 			return source, "", err
 		}
-		return nil, "", err
+		return leftBehind(req.Descriptor), "", err
 	}
 	reply, err := source.run(req)
 	return source, reply, worker.MarkInterrupted(req, err)
@@ -159,8 +160,20 @@ func (b Backend) replaceSession(session worker.Session, req worker.Request) (*Se
 			if capErr != nil {
 				return ended, errors.Join(capErr, saveErr)
 			}
+			// It holds the worktree until its end is confirmed.
+			if err := ended.EndWorkerProcesses(); err != nil {
+				return ended, err
+			}
+			// The service read the worker's credits before the session took
+			// what Copilot sent last.
+			credits := maps.Clone(req.Descriptor.CopilotSessionCredits)
+			if credits == nil {
+				credits = map[string]worker.SessionCredits{}
+			}
+			credits[ended.sessionID] = ended.creditMeter.state
+			req.Descriptor.CopilotSessionCredits = credits
 			notes = append(notes, fmt.Sprintf("The worker's earlier Copilot CLI process ended (%s); this request runs in a new process.", ended.conn.exitReasonAfterExit()))
-			if ended.restores && req.Descriptor.ResumeSessionID == "" {
+			if ended.restores && ended.prefix == "" && req.Descriptor.ResumeSessionID == "" {
 				req.Descriptor.ResumeSessionID = ended.sessionID
 			}
 		}
@@ -198,6 +211,35 @@ func (b Backend) replaceSession(session worker.Session, req worker.Request) (*Se
 		req.ObserveProvider(info.Provider, info.Model)
 	}
 	return source, nil
+}
+
+// leftSession stands for a session that did not open although its process, or
+// the one before it, left something running that may change the worktree. It
+// holds the worktree by the note in the worker's home.
+type leftSession struct {
+	home string
+	// restores says that the request was to restore the stored session.
+	restores bool
+}
+
+// leftBehind returns a leftSession when a failed open of a writer left
+// something that could not be ended, and nil otherwise.
+func leftBehind(d worker.Descriptor) worker.Session {
+	left := leftSession{home: d.RuntimeHome, restores: d.ResumeSessionID != ""}
+	if d.Role != worker.Writing || d.RuntimeHome == "" || left.EndWorkerProcesses() == nil {
+		return nil
+	}
+	return left
+}
+
+func (leftSession) Close()                           {}
+func (leftSession) Reusable() bool                   { return false }
+func (leftSession) WaitForWork(<-chan struct{}) bool { return false }
+func (leftSession) StopBackgroundTerminals() error   { return nil }
+func (leftSession) HoldsWorktree()                   {}
+func (s leftSession) RestoresAfterStop() bool        { return s.restores }
+func (s leftSession) EndWorkerProcesses() error {
+	return endPreviousProcess(context.Background(), s.home)
 }
 
 // DeleteStoredSessions removes a worker's home without a live session: it

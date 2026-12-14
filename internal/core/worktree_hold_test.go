@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -47,7 +48,10 @@ func (b holdingBackend) Run(_ worker.Session, req worker.Request) (worker.Sessio
 	return holdingSession{shutdownSession{reusable: true}, b.held}, "Done.", nil
 }
 
-func (b holdingBackend) EndLeftoverProcesses(context.Context, worker.Descriptor) error {
+func (b holdingBackend) EndLeftoverProcesses(_ context.Context, d worker.Descriptor) error {
+	if d.ReadDirectories != nil || d.StateDirectories != nil || d.Repository != "" {
+		return errors.New("the descriptor was built from more than the start of the service fixes")
+	}
 	return holdingSession{held: b.held}.EndWorkerProcesses()
 }
 
@@ -76,9 +80,16 @@ func newHoldFixture(t *testing.T, block bool) *holdFixture {
 	f := &holdFixture{&copilotFixture{stateDir: t.TempDir(), repo: initStartupTestRepository(t)}, holdingBackend{new(atomic.Bool), new(atomic.Int32), block}}
 	gitFixture(t, f.repo, "config", "user.name", "Fixture")
 	gitFixture(t, f.repo, "config", "user.email", "fixture@example.invalid")
+	// Before a service starts: it looks for what is left at once.
+	previous := newBackends
+	t.Cleanup(func() { newBackends = previous })
+	newBackends = func(s *Service) *worker.Registry {
+		registry := previous(s)
+		registry.Register(worker.OpenCode, f.backend)
+		registry.Register(worker.Codex, f.backend)
+		return registry
+	}
 	f.service = f.open(t)
-	f.service.backends.Register(worker.OpenCode, f.backend)
-	f.service.backends.Register(worker.Codex, f.backend)
 	return f
 }
 
@@ -155,7 +166,6 @@ func TestWorktreeStaysUntouchedWhileACommandOfTheDeadServiceRuns(t *testing.T) {
 	f.wait(t, receipt.RequestID)
 	tree := f.worktree(t, receipt.WorkerID)
 	f.reopen(t, func() { f.backend.held.Store(true) })
-	f.service.backends.Register(worker.OpenCode, f.backend)
 	f.assertHeld(t, receipt, tree, 1)
 }
 
@@ -246,10 +256,10 @@ func (*waitingHolder) HoldsWorktree() {}
 func TestOnlyOneCallerSettlesAWorktreeAtATime(t *testing.T) {
 	f := newHoldFixture(t, false)
 	holder := &waitingHolder{answer: make(chan struct{})}
-	run := &workerRun{worker: Worker{ID: "worker-a", Runtime: RuntimeOpenCode}, holder: holder}
+	run := &workerRun{worker: Worker{ID: "worker-a", Runtime: RuntimeOpenCode}, holder: holder, unconfirmed: true}
 	settled := make(chan error, 2)
 	for range 2 {
-		go func() { settled <- f.service.settleWorktree(t.Context(), run) }()
+		go func() { settled <- f.service.settleWorktree(t.Context(), run, nil) }()
 	}
 	pollCondition(t, func() bool { return holder.asked.Load() > 0 })
 	holder.answer <- struct{}{}
@@ -309,12 +319,185 @@ func TestLeftoversAreCheckedWithTheRuntimeSwitchedOffAndRefusedWithoutIt(t *test
 	if home := service.workerDescriptor(w).RuntimeHome; home == "" {
 		t.Error("the home of a worker is unknown while its runtime is off")
 	}
-	run := &workerRun{worker: w, restored: true}
-	if err := service.settleWorktree(t.Context(), run); err != nil {
+	run := &workerRun{worker: w, leftovers: service.leftoversOf(w)}
+	if run.leftovers == nil {
+		t.Fatal("nobody looks for what a Copilot worker left")
+	}
+	if err := service.settleWorktree(t.Context(), run, nil); err != nil || run.leftovers != nil {
 		t.Errorf("settle = %v", err)
 	}
-	run.restored, service.backends = true, worker.NewRegistry()
-	if err := service.settleWorktree(t.Context(), run); err == nil || !strings.Contains(err.Error(), "no Copilot CLI runtime") || !run.restored {
+	service.backends = worker.NewRegistry()
+	run.leftovers = service.leftoversOf(w)
+	if err := service.settleWorktree(t.Context(), run, nil); err == nil || !strings.Contains(err.Error(), "no Copilot CLI runtime") || run.leftovers == nil {
 		t.Errorf("settle without the runtime = %v, want a refusal", err)
+	}
+}
+
+// Nobody ends the processes of a request another one let start.
+func TestSettlementLeavesAWorkingWorkerAlone(t *testing.T) {
+	f := newHoldFixture(t, false)
+	holder := &waitingHolder{}
+	own := &requestRun{}
+	run := &workerRun{worker: Worker{ID: "worker-a", Runtime: RuntimeOpenCode}, holder: holder, unconfirmed: true, active: own}
+	if err := f.service.settleWorktree(t.Context(), run, nil); !errors.Is(err, errWorkerWorks) || holder.asked.Load() != 0 {
+		t.Errorf("settle = %v after %d questions, want it refused", err, holder.asked.Load())
+	}
+}
+
+// endingSession is a session whose process ends between two requests, or with
+// the cancel, and whose commands go on then.
+type endingSession struct {
+	shutdownSession
+	ended *atomic.Bool
+	held  *atomic.Bool
+	// closes makes the close end the process.
+	closes bool
+}
+
+func (s endingSession) Reusable() bool { return !s.ended.Load() && !s.closes }
+func (s endingSession) Close()         { s.ended.Store(true) }
+func (s endingSession) EndWorkerProcesses() error {
+	if s.ended.Load() && s.held.Load() {
+		return errStillWrites
+	}
+	return nil
+}
+func (endingSession) HoldsWorktree() {}
+func (s endingSession) WaitForWork(wake <-chan struct{}) bool {
+	for s.Reusable() {
+		select {
+		case <-wake:
+			return s.Reusable()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	return false
+}
+
+type endingBackend struct {
+	holdingBackend
+	session endingSession
+}
+
+func (b endingBackend) Run(_ worker.Session, req worker.Request) (worker.Session, string, error) {
+	_, reply, err := b.holdingBackend.Run(nil, req)
+	return b.session, reply, err
+}
+
+func (f *holdFixture) useEndingSession(t *testing.T, closes bool) endingSession {
+	session := endingSession{shutdownSession{}, new(atomic.Bool), f.backend.held, closes}
+	f.service.backends.Register(worker.OpenCode, endingBackend{f.backend, session})
+	t.Cleanup(session.Close)
+	return session
+}
+
+// The end of the process between two requests holds the worktree as one
+// during a request does.
+func TestSessionThatEndedBetweenRequestsHoldsTheWorktree(t *testing.T) {
+	f := newHoldFixture(t, false)
+	session := f.useEndingSession(t, false)
+	f.backend.held.Store(true)
+	receipt := f.startWriter(t)
+	if status := f.wait(t, receipt.RequestID); status.Status != completed {
+		t.Fatalf("request = %s %q", status.Status, status.Error)
+	}
+	tree := f.worktree(t, receipt.WorkerID)
+	session.ended.Store(true)
+	if _, err := f.service.StartIndependentReview(t.Context(), ReviewRequestInput{
+		RequestID: receipt.RequestID, Reviewer: ReviewerOptions{Runtime: RuntimeOpenCode, Model: "provider/one"},
+	}); err == nil || !strings.Contains(err.Error(), errStillWrites.Error()) {
+		t.Errorf("review = %v, want the reason", err)
+	}
+	f.assertHeld(t, receipt, tree, 1)
+}
+
+// The session ends only with the cancel, after its processes were ended, and
+// leaves some all the same.
+func TestSessionThatEndsWithTheCancelGetsNoWIPCommitWhileItsCommandsRun(t *testing.T) {
+	f := newHoldFixture(t, true)
+	f.useEndingSession(t, true)
+	f.backend.held.Store(true)
+	receipt := f.startWriter(t)
+	pollCondition(t, func() bool { return f.backend.runs.Load() == 1 })
+	if _, err := f.service.Cancel(receipt.WorkerID, CancelOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	status := f.wait(t, receipt.RequestID)
+	if status.Status != failed || status.WIPCommit != "" || !strings.Contains(status.Error, errStillWrites.Error()) || status.WorktreeOutcome != "unknown" {
+		t.Errorf("request = %s %q, WIP %q, outcome %q; want the reason and no commit", status.Status, status.Error, status.WIPCommit, status.WorktreeOutcome)
+	}
+}
+
+// Nothing is read for the record while something can still write there.
+func TestRuntimeRecordIsLeftOutWhileAProcessMayStillRun(t *testing.T) {
+	var calls []string
+	session := recordingHolder{shutdownSession{reusable: true}, &sync.Mutex{}, &calls}
+	f, _ := startFailingWriter(t, writerInput(worker.CommitAuto), unendedHolder{session})
+	status := f.finish()
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if slices.Contains(calls, "record") {
+		t.Errorf("calls = %q, want no record read", calls)
+	}
+	if record := f.recorded().RuntimeRecord; record == nil || !strings.Contains(record.Error, "may still run") || record.Path != "" {
+		t.Errorf("record = %+v of a %s request, want the reason", record, status.Status)
+	}
+}
+
+type unendedHolder struct{ recordingHolder }
+
+func (h unendedHolder) EndWorkerProcesses() error { return errStillWrites }
+
+// unopenedBackend is a runtime whose session does not open, and whose process
+// leaves something running that held tells.
+type unopenedBackend struct{ holdingBackend }
+
+func (unopenedBackend) PreparesAtStart() bool { return true }
+
+func (unopenedBackend) Open(context.Context, context.Context, worker.Descriptor, string, string) (worker.Session, worker.OpenInfo, error) {
+	return nil, worker.OpenInfo{}, errors.New("the runtime did not open")
+}
+
+// The worktree of a failed start goes only once nothing can write in it.
+func TestFailedStartKeepsItsWorktreeWhileItsCommandsRun(t *testing.T) {
+	f := newHoldFixture(t, false)
+	f.service.backends.Register(worker.OpenCode, unopenedBackend{f.backend})
+	f.backend.held.Store(true)
+	receipt := f.startWriter(t)
+	status := f.wait(t, receipt.RequestID)
+	if status.Status != failed || !strings.Contains(status.Error, "did not open") || !strings.Contains(status.Error, errStillWrites.Error()) {
+		t.Errorf("start = %s %q, want both reasons", status.Status, status.Error)
+	}
+	root, err := f.service.worktreeRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := filepath.Join(root, receipt.WorkerID)
+	if _, err := os.Stat(tree); err != nil {
+		t.Fatalf("the worktree is gone: %v", err)
+	}
+	f.reopen(t, func() { f.backend.held.Store(false) })
+	pollCondition(t, func() bool { _, err := os.Stat(tree); return errors.Is(err, os.ErrNotExist) })
+}
+
+// A handover that fails gives the worktree back together with what the new
+// worker's start left in it.
+func TestWorktreeGivenBackWaitsForTheFailedStart(t *testing.T) {
+	f := newHoldFixture(t, true)
+	left := new(atomic.Bool)
+	left.Store(true)
+	f.service.backends.Register(worker.Codex, unopenedBackend{holdingBackend{left, new(atomic.Int32), false}})
+	receipt := f.startWriter(t)
+	pollCondition(t, func() bool { return f.backend.runs.Load() == 1 })
+	result, err := f.service.RestartRequest(t.Context(), RestartInput{RequestID: receipt.RequestID, Runtime: RuntimeCodex, Model: "gpt-6.2-sol"})
+	if err != nil || !strings.Contains(result.Message, "did not start") {
+		t.Fatalf("restart = %+v, %v; want the failed start", result, err)
+	}
+	next, err := f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Go on."}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := f.wait(t, next.RequestID); status.Status != failed || !strings.Contains(status.Error, errStillWrites.Error()) || f.backend.runs.Load() != 1 {
+		t.Errorf("next request = %s %q after %d runs, want it refused", status.Status, status.Error, f.backend.runs.Load())
 	}
 }

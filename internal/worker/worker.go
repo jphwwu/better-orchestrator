@@ -135,11 +135,13 @@ type ProcessEnder interface {
 	EndWorkerProcesses() error
 }
 
-// WorktreeHolder is a ProcessEnder that can fail because something may still
-// change the worktree. Until a later EndWorkerProcesses succeeds, the service
-// starts no request in the worktree, and neither removes it nor hands it to
+// WorktreeHolder is a session that holds the worktree from its start until
+// EndWorkerProcesses succeeded after its last request and after its end.
+// Meanwhile something may still change the worktree: the service makes no WIP
+// commit, starts no request in it, and neither removes it nor hands it to
 // another worker.
 type WorktreeHolder interface {
+	Session
 	ProcessEnder
 	HoldsWorktree()
 }

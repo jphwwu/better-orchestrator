@@ -2,34 +2,48 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
-	"slices"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
+// errWorkerWorks answers settleWorktree for a worker whose request runs: what
+// changes the worktree then is the request.
+var errWorkerWorks = errors.New("the worker is working")
+
 // settleWorktree makes sure that nothing of the worker's earlier requests can
-// still change its worktree: a process the runtime could not end
-// (worker.WorktreeHolder) or one that outlived the service that started it
-// (worker.LeftoverEnder). It tries again to end them. While it fails, the
-// service makes no WIP commit, starts no request and no review, and neither
-// removes the worktree nor hands it over. One caller at a time looks, so that
-// none ends the processes of the request the other has let start. The caller
-// does not hold the service's lock.
-func (s *Service) settleWorktree(ctx context.Context, run *workerRun) error {
+// still change its worktree. It is the one place every use of the worktree goes
+// through: a request, a WIP commit after the session ended, a review, a
+// removal and a handover. Three things can still change it:
+//
+//   - a process the runtime could not end after a request,
+//   - what a session left whose process ended since, for whatever reason,
+//   - what outlived the service that started it (run.leftovers).
+//
+// settleWorktree tries again to end them, and while it fails, the caller leaves
+// the worktree alone. One caller at a time looks, and none while a request of
+// another caller runs, so that nobody ends that request's processes. request is
+// the caller's own. The caller does not hold the service's lock.
+func (s *Service) settleWorktree(ctx context.Context, run *workerRun, request *requestRun) error {
 	run.settling.Lock()
 	defer run.settling.Unlock()
 	s.mu.Lock()
-	holder, restored, snapshot := run.holder, run.restored, run.worker
+	working := run.active != nil && run.active != request
+	holder, unconfirmed, leftovers := run.holder, run.unconfirmed, run.leftovers
 	s.mu.Unlock()
+	if working {
+		return errWorkerWorks
+	}
 
-	if restored {
-		if err := s.endLeftovers(ctx, snapshot); err != nil {
+	if leftovers != nil {
+		if err := leftovers(ctx); err != nil {
 			return heldWorktreeError(err)
 		}
 	}
-	if holder != nil {
+	ended := holder != nil && !holder.Reusable()
+	if holder != nil && (unconfirmed || ended) {
 		if err := holder.EndWorkerProcesses(); err != nil {
 			return heldWorktreeError(err)
 		}
@@ -37,65 +51,146 @@ func (s *Service) settleWorktree(ctx context.Context, run *workerRun) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	run.restored = false
+	run.leftovers = nil
 	if run.holder == holder {
-		run.holder = nil
+		run.unconfirmed = false
+		if ended {
+			run.holder = nil
+		}
 	}
 	return nil
-}
-
-// endLeftovers ends what outlived an earlier service. The adapter does it also
-// while its runtime is switched off.
-func (s *Service) endLeftovers(ctx context.Context, w Worker) error {
-	backend := s.backends.Registered(worker.Runtime(w.Runtime.orDefault()))
-	if backend == nil {
-		return fmt.Errorf("this service has no %s runtime to check what still runs", w.Runtime.Label())
-	}
-	ender, ok := backend.(worker.LeftoverEnder)
-	if !ok {
-		return nil
-	}
-	return ender.EndLeftoverProcesses(ctx, s.workerDescriptor(w))
-}
-
-// endLeftoversInBackground ends early what a crash of the service left, also
-// for a worker that gets no further request. What fails is tried again when
-// the worker's worktree is used.
-func (s *Service) endLeftoversInBackground() {
-	s.mu.Lock()
-	runs, ids := slices.Clone(s.workers), make([]string, len(s.workers))
-	for i, run := range runs {
-		ids[i] = run.worker.ID
-	}
-	s.mu.Unlock()
-	s.active.Add(1)
-	go func() {
-		defer s.active.Done()
-		for i, run := range runs {
-			if s.context.Err() != nil {
-				return
-			}
-			if err := s.settleWorktree(s.context, run); err != nil {
-				log.Printf("worker %s: %v", ids[i], err)
-			}
-		}
-	}()
 }
 
 func heldWorktreeError(err error) error {
 	return fmt.Errorf("something of the worker's earlier request may still change its worktree: %w", err)
 }
 
-// holdWorktree keeps the worktree from any use until settleWorktree could end
-// what the session could not.
-func (s *Service) holdWorktree(run *workerRun, session worker.Session) {
+// refuseHeldWorktree ends the request with the reason when the worker's
+// worktree cannot be used, and reports whether it did.
+func (s *Service) refuseHeldWorktree(run *workerRun, request *requestRun) bool {
+	ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
+	defer cancel()
+	err := s.settleWorktree(ctx, run, request)
+	if err == nil {
+		return false
+	}
+	s.blockWIP(request, heldWorktreeReason)
+	s.saveCanceledWIP(run, request)
+	s.complete(run, request, "", err)
+	return true
+}
+
+const heldWorktreeReason = "something of the worker's earlier request may still change the worktree"
+
+// holdWorktree makes the session the one settleWorktree asks, from now until
+// its end is confirmed. unconfirmed says that it could not end what it started.
+func (s *Service) holdWorktree(run *workerRun, session worker.Session, unconfirmed bool) {
 	holder, ok := session.(worker.WorktreeHolder)
 	if !ok {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	run.holder = holder
+	run.holder, run.unconfirmed = holder, unconfirmed
+}
+
+// watchLeftovers notes, for every restored worker, how to end what a crash of
+// an earlier service left. It runs before anything else uses the service, so
+// what it needs is fixed by then: the adapter, also of a runtime that is
+// switched off, and the worker's home.
+func (s *Service) watchLeftovers() {
+	for _, run := range s.workers {
+		run.leftovers = s.leftoversOf(run.worker)
+	}
+	for _, start := range s.failedStarts {
+		if start.AdoptedFrom != "" {
+			s.holdForStart(start.AdoptedFrom, start)
+		}
+	}
+}
+
+// holdForStart makes the worker that gets its worktree back from a failed start
+// wait for what that start left too.
+func (s *Service) holdForStart(workerID string, start Worker) {
+	left := s.leftoversOf(start)
+	if left == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run, err := s.workerLocked(workerID)
+	if err != nil {
+		return
+	}
+	own := run.leftovers
+	run.leftovers = func(ctx context.Context) error {
+		if own != nil {
+			if err := own(ctx); err != nil {
+				return err
+			}
+		}
+		return left(ctx)
+	}
+}
+
+// endLeftoversOf ends what a start that failed left, whose worktree goes.
+func (s *Service) endLeftoversOf(w Worker) error {
+	left := s.leftoversOf(w)
+	if w.Role != writing || left == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.context), cleanupTimeout)
+	defer cancel()
+	if err := left(ctx); err != nil {
+		return heldWorktreeError(err)
+	}
+	return nil
+}
+
+func (s *Service) leftoversOf(w Worker) func(context.Context) error {
+	runtime := w.Runtime.orDefault()
+	backend := s.backends.Registered(worker.Runtime(runtime))
+	if backend == nil {
+		return func(context.Context) error {
+			return fmt.Errorf("this service has no %s runtime to check what still runs", runtime.Label())
+		}
+	}
+	ender, ok := backend.(worker.LeftoverEnder)
+	if !ok {
+		return nil
+	}
+	descriptor := worker.Descriptor{Runtime: worker.Runtime(runtime), Role: worker.Role(w.Role)}
+	if home, ok := backend.(worker.SessionHome); ok {
+		descriptor.RuntimeHome = home.SessionHome(s.stateDir, w.ID)
+	}
+	return func(ctx context.Context) error { return ender.EndLeftoverProcesses(ctx, descriptor) }
+}
+
+// endLeftoversInBackground ends early what a crash of the service left, also
+// for a worker that gets no further request. What fails is tried again when
+// the worker's worktree is used.
+func (s *Service) endLeftoversInBackground() {
+	left := make(map[string]*workerRun)
+	for _, run := range s.workers {
+		if run.leftovers != nil {
+			left[run.worker.ID] = run
+		}
+	}
+	if len(left) == 0 {
+		return
+	}
+	s.active.Add(1)
+	go func() {
+		defer s.active.Done()
+		for id, run := range left {
+			if s.context.Err() != nil {
+				return
+			}
+			if err := s.settleWorktree(s.context, run, nil); err != nil && !errors.Is(err, errWorkerWorks) {
+				log.Printf("worker %s: %v", id, err)
+			}
+		}
+	}()
 }
 
 // restoresAfterStop reports whether the next request restores the session

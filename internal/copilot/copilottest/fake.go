@@ -88,6 +88,9 @@ const (
 	// user.message; ExitAfterMessage exits right after its user.message.
 	ExitOnMessage    = "exit-on-message"
 	ExitAfterMessage = "exit-after-message"
+	// OwnTurnBeforePrompt makes the second prompt of a process arrive right
+	// after Copilot started a turn of its own (assumed).
+	OwnTurnBeforePrompt = "own-turn-before-prompt"
 	// SlowCancel answers session/cancel only after CancelDelay and sends a
 	// late tool update of the canceled turn first.
 	SlowCancel = "slow-cancel"
@@ -408,6 +411,8 @@ type server struct {
 	loaded bool
 	// servers are the MCP servers the client named.
 	servers []mcpServer
+	// prompts counts the prompts with a task.
+	prompts int
 	// stepTurns counts the turns that took steps.
 	stepTurns    int
 	totalNanoAIU int64
@@ -672,6 +677,13 @@ func (s *server) prompt(request incoming) error {
 		return s.refuseExhaustedPrompt(request.ID)
 	}
 	s.writeHome("prompt: " + task)
+	if s.prompts++; scenario(OwnTurnBeforePrompt) && s.prompts > 1 && !s.loaded {
+		// The turn began before the prompt arrived.
+		if err := s.ownTurnEvents(); err != nil {
+			return err
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 
 	model := s.config["model"]
 	if model == "auto" {
@@ -690,6 +702,9 @@ func (s *server) prompt(request incoming) error {
 
 	if path, found := strings.CutPrefix(task, ReadTask); found {
 		return s.readFile(request.ID, path)
+	}
+	if credits, found := strings.CutPrefix(task, SpendTask); found {
+		return s.spend(request.ID, credits)
 	}
 	if steps, found := strings.CutPrefix(task, StepsTask); found {
 		return s.runSteps(request.ID, steps)

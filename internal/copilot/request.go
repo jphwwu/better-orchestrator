@@ -61,6 +61,9 @@ type turn struct {
 	// turnEnded is set once a prompt of the request answered end_turn.
 	turnEnded     bool
 	promptWritten bool
+	// taken is set once Copilot reported the request's prompt, and overtaken
+	// when it called a model before that (beforeItsPrompt).
+	taken, overtaken bool
 	// idle is set while Copilot reports that nothing of the session runs.
 	idle bool
 
@@ -204,7 +207,6 @@ func sessionEventType(event message) string {
 func (t *turn) converse() (string, error) {
 	s, req := t.session, t.req
 	text := s.prompt(req.Task)
-	s.prefix = ""
 	req.PromptSent()
 	id := s.conn.newID()
 	t.mu.Lock()
@@ -225,6 +227,11 @@ func (t *turn) converse() (string, error) {
 
 	err := t.await()
 	reply := t.reply()
+	if t.overtaken && !t.taken && req.Cancel.Err() == nil && !t.creditCapExhausted {
+		t.promptWritten = false
+		return "", errUnsent
+	}
+	s.prefix = ""
 	switch {
 	case req.Cancel.Err() != nil:
 		return reply, nil

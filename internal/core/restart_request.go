@@ -189,7 +189,7 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 		start.Task += restartNote(snapshot, result)
 	}
 	var receipt Receipt
-	if err = s.settleWorktree(s.context, old); err == nil {
+	if err = s.settleWorktree(s.context, old, nil); err == nil {
 		receipt, err = s.Start(start)
 	}
 	if err == nil {

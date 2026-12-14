@@ -49,7 +49,8 @@
 // request, since Copilot's notifications carry no turn ID. A Copilot that is
 // not idle afterwards, or calls a model after the last answer, works without a
 // request, so its process ends and the next request restores the session
-// (windDown, stopWorking). Whoever ends a process reads what it still sent
+// (windDown, stopWorking, and beforeItsPrompt for a turn that meets the next
+// prompt). Whoever ends a process reads what it still sent
 // (endProcess), since a credit cap can be in it. Send now
 // writes a further session/prompt into the running request and counts it as
 // taken by the user.message with its text (send_now.go); the request ends only

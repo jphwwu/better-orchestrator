@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -33,8 +34,10 @@ func (s *Service) runtimeRecordsPath() string {
 // keepRuntimeRecord asks the request's session for its runtime's record when
 // the request was canceled or failed, before the process or the private
 // profile of the session goes. A record that cannot be made never holds up
-// the request: the request and the service log say why there is none.
-func (s *Service) keepRuntimeRecord(run *workerRun, request *requestRun, session worker.Session, runErr error) {
+// the request: the request and the service log say why there is none. With
+// unconfirmed set, a process of the worker may still write where the record is
+// read, so nothing is.
+func (s *Service) keepRuntimeRecord(run *workerRun, request *requestRun, session worker.Session, runErr, unconfirmed error) {
 	keeper, ok := session.(worker.RecordKeeper)
 	if !ok || s.context.Err() != nil || s.historyCheck {
 		return
@@ -44,7 +47,13 @@ func (s *Service) keepRuntimeRecord(run *workerRun, request *requestRun, session
 	}
 
 	id := request.request.RequestID
-	record, err := keeper.KeepRecord(s.context, s.runtimeRecordsPath(), id+".json")
+	var record worker.RuntimeRecord
+	err := unconfirmed
+	if err != nil {
+		err = fmt.Errorf("nothing was read while a process of the worker may still run: %w", err)
+	} else {
+		record, err = keeper.KeepRecord(s.context, s.runtimeRecordsPath(), id+".json")
+	}
 	record.At = s.currentTime().UTC()
 	if err != nil {
 		record.Path, record.Error = "", err.Error()

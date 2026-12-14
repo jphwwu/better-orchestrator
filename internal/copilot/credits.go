@@ -256,19 +256,18 @@ func (s *Session) handleIdle(event message) (works bool) {
 }
 
 // drainIdle handles buffered traffic even when the worker already has
-// another request queued and never entered its idle wait. A Copilot that works
-// without a request is ended.
+// another request queued and never entered its idle wait, also what arrives
+// while it does. A Copilot that works without a request is ended.
 func (s *Session) drainIdle() {
-	for range len(s.conn.messages) {
-		event, ok := <-s.conn.messages
-		if !ok {
+	for s.conn.running() {
+		select {
+		case event, ok := <-s.conn.messages:
+			if ok && s.handleIdle(event) {
+				s.stopWorking()
+			}
+		default:
 			return
 		}
-		if s.handleIdle(event) {
-			s.stopWorking()
-		}
 	}
-	if !s.conn.running() {
-		s.endProcess()
-	}
+	s.endProcess()
 }

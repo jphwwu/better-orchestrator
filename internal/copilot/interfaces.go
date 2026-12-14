@@ -24,4 +24,6 @@ var (
 	_ worker.SpentSessionRetainer = (*Session)(nil)
 	_ worker.WorktreeHolder       = (*Session)(nil)
 	_ worker.StopRestorer         = (*Session)(nil)
+	_ worker.WorktreeHolder       = leftSession{}
+	_ worker.StopRestorer         = leftSession{}
 )

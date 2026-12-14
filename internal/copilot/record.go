@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
+	"golang.org/x/sys/unix"
 )
 
 // sessionStateDirectory is where Copilot keeps its sessions inside its home
@@ -77,69 +78,119 @@ func (s *Session) KeepRecord(_ context.Context, directory, name string) (worker.
 	return record, nil
 }
 
-// maxRecordEntries bounds how many files and directories one copy looks at.
-const maxRecordEntries = 20_000
+// maxRecordEntries and maxRecordDepth bound what one copy looks at, and
+// recordBatch how many entries of a directory it holds at a time.
+const (
+	maxRecordEntries = 20_000
+	maxRecordDepth   = 32
+	recordBatch      = 256
+)
 
 // sessionStateFiles reads the allowed files below the home's session state.
 // The worker's commands write in parts of it, so nothing in there is trusted:
-// no link is followed, nothing but a regular file with one name is read, and no
-// more than maxRecordBytes of all of them.
+// every directory and file is opened by its name in the open directory above
+// it, without following a link and without waiting, and is checked once it is
+// open. Only regular files with one name are read, and no more than
+// maxRecordBytes of all of them.
 func sessionStateFiles(home string) ([]recordedFile, error) {
-	root, err := os.OpenRoot(filepath.Join(home, sessionStateDirectory))
+	walk := recordWalk{left: maxRecordBytes}
+	root, err := openRecorded(unix.AT_FDCWD, filepath.Join(home, sessionStateDirectory), unix.O_DIRECTORY)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
+	if err == nil {
+		err = walk.directory(root, sessionStateDirectory, 0)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read the Copilot CLI session state: %w", err)
 	}
-	defer root.Close()
+	return walk.files, nil
+}
 
-	var files []recordedFile
-	entries, left := 0, int64(maxRecordBytes)
-	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+// recordWalk is one copy: what it has and how much more it may read.
+type recordWalk struct {
+	files   []recordedFile
+	entries int
+	left    int64
+}
+
+// openRecorded opens name in the directory that parent has open.
+func openRecorded(parent int, name string, flags int) (*os.File, error) {
+	descriptor, err := unix.Openat(parent, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|flags, 0)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+	}
+	return os.NewFile(uintptr(descriptor), name), nil
+}
+
+// replaced reports that a name is gone or something else by now.
+func replaced(err error) bool {
+	return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.EOPNOTSUPP)
+}
+
+// directory copies what is below the open directory and closes it.
+func (w *recordWalk) directory(directory *os.File, path string, depth int) error {
+	defer directory.Close()
+	if depth > maxRecordDepth {
+		return fmt.Errorf("the Copilot CLI session state is deeper than %d directories", maxRecordDepth)
+	}
+	for {
+		entries, err := directory.ReadDir(recordBatch)
+		for _, entry := range entries {
+			if w.entries++; w.entries > maxRecordEntries {
+				return fmt.Errorf("the Copilot CLI session state has more than %d entries", maxRecordEntries)
+			}
+			if err := w.entry(directory, path, entry, depth); err != nil {
+				return err
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		if entries++; entries > maxRecordEntries {
-			return fmt.Errorf("the Copilot CLI session state has more than %d entries", maxRecordEntries)
-		}
-		if !entry.Type().IsRegular() || !recordable(entry.Name()) {
-			return nil
-		}
-		data, regular, err := readRecordedFile(root, name, left)
-		if err != nil || !regular {
-			return err
-		}
-		if left -= int64(len(data)); left < 0 {
-			return fmt.Errorf("the Copilot CLI session state is larger than %d MiB", maxRecordBytes>>20)
-		}
-		files = append(files, recordedFile{Path: filepath.Join(sessionStateDirectory, name), Content: string(data)})
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read the Copilot CLI session state: %w", err)
 	}
-	return files, nil
 }
 
-// readRecordedFile reads at most one byte more than limit. A file that became
-// something else since the directory was read is left out, and so is another
-// name of a file elsewhere.
-func readRecordedFile(root *os.Root, name string, limit int64) (data []byte, regular bool, err error) {
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, false, err
+func (w *recordWalk) entry(directory *os.File, path string, entry fs.DirEntry, depth int) error {
+	flags := 0
+	switch {
+	case entry.IsDir():
+		flags = unix.O_DIRECTORY
+	case !entry.Type().IsRegular() || !recordable(entry.Name()):
+		return nil
 	}
+	file, err := openRecorded(int(directory.Fd()), entry.Name(), flags)
+	if replaced(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	path = filepath.Join(path, entry.Name())
+	if entry.IsDir() {
+		return w.directory(file, path, depth+1)
+	}
+
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, false, err
+		return err
 	}
+	// Another name of the file can lie where the worker may not read.
 	if stat, ok := info.Sys().(*syscall.Stat_t); !info.Mode().IsRegular() || !ok || stat.Nlink != 1 {
-		return nil, false, nil
+		return nil
 	}
-	data, err = io.ReadAll(io.LimitReader(file, limit+1))
-	return data, true, err
+	data, err := io.ReadAll(io.LimitReader(file, w.left+1))
+	if err != nil {
+		return err
+	}
+	if w.left -= int64(len(data)); w.left < 0 {
+		return fmt.Errorf("the Copilot CLI session state is larger than %d MiB", maxRecordBytes>>20)
+	}
+	w.files = append(w.files, recordedFile{Path: path, Content: string(data)})
+	return nil
 }
 
 // recordable reports whether a file of the session state may be copied.

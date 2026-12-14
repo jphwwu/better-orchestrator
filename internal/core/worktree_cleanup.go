@@ -99,6 +99,7 @@ func (c *ArchivedCleanup) load(ctx context.Context) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	history.watchLeftovers()
 	worker := run.worker
 	if !worker.Closed || worker.Role != writing || worker.Worktree == nil {
 		return nil, errors.New("archive cleanup requires a closed worker with an assigned worktree")
@@ -196,7 +197,7 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 	}
 	defer s.releaseRemoval(tree.Path)
 
-	if err := s.settleWorktree(ctx, review.run); err != nil {
+	if err := s.settleWorktree(ctx, review.run, review.running); err != nil {
 		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %w", err)
 	}
 	if err := verifyWorktree(ctx, tree, workerID); err != nil {

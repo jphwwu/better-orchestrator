@@ -2,9 +2,12 @@ package copilottest
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -18,6 +21,12 @@ const (
 	CreditWaitBeforeModelTask    = "Wait before calling the model."
 	CreditFollowUpWaitTask       = "Hold the next model call open."
 	CreditCapNoticeTask          = "Refuse without starting the model."
+	// SpendTask starts a task whose turn ends with the counter at the number
+	// behind it, in credits. With OwnTurn and perhaps a further number behind
+	// that, Copilot starts a turn of its own a moment after the answer, whose
+	// checkpoint has that number, or which brings none.
+	SpendTask = "Spend credits until "
+	OwnTurn   = " and go on alone"
 )
 
 const exhaustedMessage = "Session limit reached (30.04/30 AI credits used). Increase or remove the session limit to continue."
@@ -67,6 +76,27 @@ func (s *server) exhaustCredits(id json.RawMessage) error {
 		os.Exit(0)
 	}
 	return nil
+}
+
+func (s *server) spend(id json.RawMessage, task string) error {
+	counted, alone, ownTurn := strings.Cut(task, OwnTurn)
+	checkpoint := func(credits string) error {
+		total, err := strconv.ParseInt(strings.TrimSpace(credits), 10, 64)
+		if err != nil {
+			return err
+		}
+		s.totalNanoAIU = total * 1_000_000_000
+		return s.event("session.usage_checkpoint", packet{"totalNanoAiu": s.totalNanoAIU})
+	}
+	if err := errors.Join(s.modelFinished(""), checkpoint(counted), s.idle(), s.answer(id, "end_turn")); err != nil || !ownTurn {
+		return err
+	}
+	time.Sleep(100 * time.Millisecond)
+	err := errors.Join(s.event("model.call_start", packet{"model": s.config["model"]}), s.modelFinished(""))
+	if err == nil && strings.TrimSpace(alone) != "" {
+		err = checkpoint(alone)
+	}
+	return err
 }
 
 func (s *server) creditCapError() error {

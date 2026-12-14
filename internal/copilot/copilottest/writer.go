@@ -434,6 +434,10 @@ const OwnTurnText = "The background command ended."
 // that outlived its request ended: no session/prompt asked for it (measured).
 func (s *server) ownTurn() error {
 	s.background = nil
+	return s.ownTurnEvents()
+}
+
+func (s *server) ownTurnEvents() error {
 	appendLog(packet{"own_turn": true})
 	for _, step := range []func() error{
 		func() error {

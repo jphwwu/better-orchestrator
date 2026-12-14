@@ -100,6 +100,9 @@ func (t *turn) handle(event message) {
 	if t.req.ObserveEvent != nil {
 		t.req.ObserveEvent()
 	}
+	if t.beforeItsPrompt(event) {
+		return
+	}
 	switch event.Method {
 	case "session/update":
 		t.update(event.Params)
@@ -124,6 +127,33 @@ func (t *turn) handle(event message) {
 		if len(event.ID) != 0 && event.Method != "" {
 			_ = t.session.conn.refuse(event.ID, -32601, "unsupported client operation")
 		}
+	}
+}
+
+// beforeItsPrompt takes what Copilot sent before it took the request's prompt,
+// which its user.message shows: the events of a turn it started by itself right
+// before the prompt reached it. No drain can tell them in time, since they are
+// still on their way. Such a turn ends the process. Copilot never took the
+// prompt then, so it runs in the next one (converse).
+func (t *turn) beforeItsPrompt(event message) bool {
+	if t.taken {
+		return false
+	}
+	switch kind := sessionEventType(event); {
+	case kind == "user.message":
+		t.taken = true
+		return false
+	case kind == "model.call_start" || t.overtaken:
+		t.overtaken = true
+		if t.session.handleIdle(event) {
+			t.session.stopWorking()
+		}
+		return true
+	case event.Method == "session/request_permission":
+		t.session.ignore(event)
+		return true
+	default:
+		return false
 	}
 }
 

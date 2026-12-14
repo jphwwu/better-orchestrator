@@ -217,6 +217,17 @@ func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker
 		}
 	}
 
+	// The end of a session can leave what its last look did not see yet.
+	s.mu.Lock()
+	blocked := request.wipBlocked != ""
+	s.mu.Unlock()
+	if !reusable && !blocked {
+		if held := s.settleWorktree(s.context, run, request); held != nil {
+			s.blockWIP(request, heldWorktreeReason)
+			err = errors.Join(err, held)
+		}
+	}
+
 	// A session that ends the worker's processes itself has done that
 	// already (runWorkerRequest blocks the WIP when it could not confirm it),
 	// and the real Codex often leaves this cleanup call unanswered for the
