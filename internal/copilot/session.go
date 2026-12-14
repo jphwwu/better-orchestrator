@@ -97,9 +97,8 @@ type Session struct {
 	keptSessionID string
 	note          string
 
-	// restores is set when the service ended the process because Copilot
-	// worked outside of a request. The session itself is fine, so the next
-	// request loads it again (RestoresAfterStop).
+	// restores is set when the service ended a process that still ran, after
+	// a canceled or failed request or a turn of its own (RestoresAfterStop).
 	restores bool
 }
 
@@ -207,17 +206,19 @@ func openInHome(ctx, startup context.Context, options openOptions) (*Session, er
 	if err != nil {
 		return nil, err
 	}
-	session, err := openWithTemporaryDirectory(ctx, startup, options, temporary)
-	if err != nil {
-		// Also when Copilot ran: by now it has ended.
-		temporary.remove()
-	}
-	return session, err
+	return openWithTemporaryDirectory(ctx, startup, options, temporary)
 }
 
 // openWithTemporaryDirectory is openInHome once the process's temporary
-// directory exists. The connection removes the directory with the process.
+// directory exists. From the launch on the directory belongs to the connection
+// (start).
 func openWithTemporaryDirectory(ctx, startup context.Context, options openOptions, temporary temporaryDirectory) (*Session, error) {
+	launched := false
+	defer func() {
+		if !launched {
+			temporary.remove()
+		}
+	}()
 	inputs, err := gatherPolicyInputs(options.home, temporary, options.checkout, options.role, options.access)
 	if err != nil {
 		return nil, err
@@ -244,6 +245,7 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	if options.maxCredits > 0 {
 		args = append(args, fmt.Sprintf("--max-ai-credits=%d", options.maxCredits))
 	}
+	launched = true
 	conn, err := start(ctx, launch{
 		binary: options.binary, arguments: args, directory: inputs.checkout, home: options.home, temporary: temporary.root,
 		environment: workerEnvironment(inputs.home, inputs.files, inputs.environment),
@@ -641,12 +643,14 @@ func (s *Session) endCommands() error {
 // else happens in the worktree.
 func (*Session) HoldsWorktree() {}
 
-// RestoresAfterStop reports that the service ended the process after a stopped
-// turn although Copilot kept the session (stopWorking).
-func (s *Session) RestoresAfterStop() bool { return s.restores }
+// RestoresAfterStop reports that the service ended a process whose session is
+// fine, so the next request loads it. Without a prompt Copilot took, there is
+// nothing to load.
+func (s *Session) RestoresAfterStop() bool { return s.restores && s.prefix == "" }
 
-// StopBackgroundTerminals ends a process that a stopped turn left spent. A
-// running one has no background command left: run ends the process otherwise.
+// StopBackgroundTerminals ends a process that a stopped turn left spent. One
+// that still runs was canceled before its first prompt, so it has no background
+// command.
 func (s *Session) StopBackgroundTerminals() error {
 	if !s.Reusable() {
 		s.Close()

@@ -108,9 +108,11 @@ func (t *turn) writeSentNow(ctx context.Context, text string) (*sentNow, error) 
 		t.mu.Lock()
 		delete(t.open, message.id)
 		t.sentNow = slices.DeleteFunc(t.sentNow, func(waiting *sentNow) bool { return waiting == message })
+		canceled := t.canceled
 		t.mu.Unlock()
-		if errors.Is(err, errCanceling) {
-			return nil, err
+		// A cancel ends the process too.
+		if errors.Is(err, errCanceling) || canceled && errors.Is(err, errUnsent) {
+			return nil, errCanceling
 		}
 		return nil, fmt.Errorf("send the message to the Copilot CLI: %w", err)
 	}

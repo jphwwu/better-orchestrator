@@ -128,9 +128,6 @@ const (
 	CreditErrorAfterCheckpoint = "credit-error-after-checkpoint"
 	CreditErrorAfterAnswer     = "credit-error-after-answer"
 	ExitAfterCreditCap         = "exit-after-credit-cap"
-	// CreditErrorAfterCancel reports the cap a moment after the answer to
-	// session/cancel (assumed).
-	CreditErrorAfterCancel = "credit-error-after-cancel"
 	// Replaying checkpoints during load, and a counter starting over
 	// instead of continuing, are assumed. Continuation was measured.
 	CreditsReplayOnLoad = "credits-replay-on-load"

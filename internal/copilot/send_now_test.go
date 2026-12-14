@@ -231,8 +231,8 @@ func TestCancelWhileAMessageSentNowIsOpenEndsBothPromptsOnce(t *testing.T) {
 	run.cancel()
 	run.wait(t, 3*time.Second)
 
-	if run.err != nil || !run.session.Reusable() {
-		t.Fatalf("canceled request = %v, reusable %v", run.err, run.session.Reusable())
+	if run.err != nil {
+		t.Fatalf("canceled request = %v", run.err)
 	}
 	if answers := f.answers(); !slices.Equal(answers, []string{"cancelled", "cancelled"}) {
 		t.Fatalf("answers = %v, want both prompts canceled", answers)
@@ -283,7 +283,7 @@ func TestCancelBetweenRegisteringAndWritingAMessageSentNowWritesNoPromptAfterThe
 	if slices.Contains(methods[canceled:], "session/prompt") {
 		t.Fatalf("a session/prompt went out after session/cancel: %v", methods)
 	}
-	if run.err != nil || !run.session.Reusable() {
-		t.Fatalf("canceled request = %v, reusable %v", run.err, run.session.Reusable())
+	if run.err != nil {
+		t.Fatalf("canceled request = %v", run.err)
 	}
 }

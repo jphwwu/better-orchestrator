@@ -43,13 +43,12 @@ func ValidateModelName(model string) error {
 // Describe says what a Copilot CLI worker offers. Tickets 06 and 08 change
 // the values they build.
 func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabilities {
-	unanswered := "and the next request loads the session again"
+	unanswered := ""
 	if role == worker.Writing {
-		unanswered = "and the next request opens a new session with excerpts of the earlier ones"
+		unanswered = "; after a cancel it does not answer in time, the next request opens a new session with excerpts of the earlier ones"
 	}
-	keeps := worker.Yes("Copilot CLI answers session/cancel and takes the next prompt in the same session; " +
-		"while a background command still runs, the service ends the process and the next request loads the session again; " +
-		"a cancel it does not answer in time ends the process too, " + unanswered)
+	keeps := worker.Yes("Copilot CLI answers session/cancel and keeps the session; " +
+		"the service ends the process, and the next request loads the session in a new one" + unanswered)
 	return worker.Capabilities{
 		SendNow:            worker.Yes("a message goes into the running turn as a further session/prompt, confirmed by its user.message"),
 		InterruptAndSend:   keeps,
@@ -66,8 +65,9 @@ func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabi
 
 // StopEndsSession reports that a stopped turn keeps the worker's Copilot
 // session: Copilot answers session/cancel with stopReason cancelled
-// and takes the next prompt (measured). Only a cancel it does not answer in
-// time, a blocked input or a stalled request end the process.
+// (measured), the service ends the process (Session.run), and the next one
+// loads the session. Only a cancel it does not answer in time, a blocked input
+// or a stalled request give up a writer's session.
 func (b Backend) StopEndsSession(d worker.Descriptor) string {
 	return b.Describe("", d.Role, worker.Host{}).CancelKeepsSession.Refusal()
 }
@@ -173,7 +173,7 @@ func (b Backend) replaceSession(session worker.Session, req worker.Request) (*Se
 			credits[ended.sessionID] = ended.creditMeter.state
 			req.Descriptor.CopilotSessionCredits = credits
 			notes = append(notes, fmt.Sprintf("The worker's earlier Copilot CLI process ended (%s); this request runs in a new process.", ended.conn.exitReasonAfterExit()))
-			if ended.restores && ended.prefix == "" && req.Descriptor.ResumeSessionID == "" {
+			if ended.RestoresAfterStop() && req.Descriptor.ResumeSessionID == "" {
 				req.Descriptor.ResumeSessionID = ended.sessionID
 			}
 		}

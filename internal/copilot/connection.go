@@ -121,8 +121,16 @@ type launch struct {
 }
 
 // start runs Copilot in its own process group. ctx bounds the process's whole
-// life, not only its start.
-func start(ctx context.Context, launch launch) (*connection, error) {
+// life, not only its start. The temporary directory is the connection's from
+// here on: it goes once every command has ended (finish), also when start fails.
+func start(ctx context.Context, launch launch) (_ *connection, err error) {
+	defer func() {
+		if err != nil {
+			if left := endLeftCommands(launch.temporary); left != nil {
+				log.Printf("the temporary directory %s of a Copilot CLI worker stays: %v", launch.temporary, left)
+			}
+		}
+	}()
 	commands, err := commandsOf(launch.temporary)
 	if err != nil {
 		return nil, err

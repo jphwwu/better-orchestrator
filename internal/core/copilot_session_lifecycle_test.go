@@ -119,10 +119,10 @@ func TestCopilotModelRetryDropsSpentSessionWithoutAnExitNote(t *testing.T) {
 		},
 	})
 	receipt := f.start(t, "gpt-6.2-sol", copilottest.SessionErrorTask)
+	// The failure ends the process.
 	if result := f.wait(t, receipt.RequestID); result.Status != failed {
 		t.Fatalf("first request = %s: %s", result.Status, result.Error)
 	}
-	f.endIdleProcess(t, receipt.WorkerID)
 
 	retry, err := f.service.RestartWithModel(t.Context(), receipt.WorkerID, codex.ModelSettings{Model: model})
 	if err != nil {

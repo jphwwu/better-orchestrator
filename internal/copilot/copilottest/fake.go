@@ -88,9 +88,6 @@ const (
 	// user.message; ExitAfterMessage exits right after its user.message.
 	ExitOnMessage    = "exit-on-message"
 	ExitAfterMessage = "exit-after-message"
-	// OwnTurnBeforePrompt makes the second prompt of a process arrive right
-	// after Copilot started a turn of its own (assumed).
-	OwnTurnBeforePrompt = "own-turn-before-prompt"
 	// SlowCancel answers session/cancel only after CancelDelay and sends a
 	// late tool update of the canceled turn first.
 	SlowCancel = "slow-cancel"
@@ -103,8 +100,6 @@ const (
 	ElicitationAfterCancel = "elicitation-after-cancel"
 	// IgnoreCancel never answers session/cancel.
 	IgnoreCancel = "ignore-cancel"
-	// ExitAfterCancel answers session/cancel and then exits.
-	ExitAfterCancel = "exit-after-cancel"
 	// CloseOutputAfterCancel answers session/cancel, then closes its
 	// standard output and keeps running.
 	CloseOutputAfterCancel = "close-output-after-cancel"
@@ -411,8 +406,6 @@ type server struct {
 	loaded bool
 	// servers are the MCP servers the client named.
 	servers []mcpServer
-	// prompts counts the prompts with a task.
-	prompts int
 	// stepTurns counts the turns that took steps.
 	stepTurns    int
 	totalNanoAIU int64
@@ -677,13 +670,6 @@ func (s *server) prompt(request incoming) error {
 		return s.refuseExhaustedPrompt(request.ID)
 	}
 	s.writeHome("prompt: " + task)
-	if s.prompts++; scenario(OwnTurnBeforePrompt) && s.prompts > 1 && !s.loaded {
-		// The turn began before the prompt arrived.
-		if err := s.ownTurnEvents(); err != nil {
-			return err
-		}
-		time.Sleep(300 * time.Millisecond)
-	}
 
 	model := s.config["model"]
 	if model == "auto" {
@@ -912,14 +898,6 @@ func (s *server) cancelTurn(open []json.RawMessage) error {
 		if err := s.answer(id, "cancelled"); err != nil {
 			return err
 		}
-	}
-	if scenario(CreditErrorAfterCancel) {
-		time.Sleep(100 * time.Millisecond)
-		return s.creditCapError()
-	}
-	if scenario(ExitAfterCancel) {
-		time.Sleep(100 * time.Millisecond)
-		os.Exit(0)
 	}
 	if scenario(CloseOutputAfterCancel) {
 		time.Sleep(100 * time.Millisecond)

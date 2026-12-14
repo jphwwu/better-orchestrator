@@ -92,38 +92,97 @@ func (w *writerFixture) cancelSteps(t *testing.T, session *Session, started stri
 	}
 }
 
-func TestCanceledWriterLosesItsCommandsKeepsCopilotAndGoesOnInTheSession(t *testing.T) {
+func TestStoppedWriterLosesItsCommandsAndGoesOnInItsSession(t *testing.T) {
+	for _, name := range []string{"canceled", "failed"} {
+		t.Run(name, func(t *testing.T) {
+			scenario := ""
+			if name == "failed" {
+				scenario = copilottest.RefusalEndsTurn
+			}
+			w := newWriter(t, scenario)
+			session := w.open(t, w.descriptor())
+			beat, temporary := w.checkout+"/beat", session.conn.temporary
+			endLater(t, beat)
+			steps := []copilottest.Step{
+				{Edit: w.checkout + "/one.txt", Content: "one\n"},
+				{Run: detached(beat) + "; sleep 0.2", Sandboxed: true},
+			}
+			if name == "failed" {
+				if _, _, err := w.run(t, session, append(steps, copilottest.Step{Run: "git tag v1"})...); err == nil {
+					t.Fatal("the request did not fail")
+				}
+			} else if _, err := w.cancelSteps(t, session, beat, append(steps, copilottest.Step{Run: "sleep 60"})...); err != nil {
+				t.Fatal(err)
+			}
+			if err := session.EndWorkerProcesses(); err != nil {
+				t.Error(err)
+			}
+			if beats(t, beat) {
+				t.Error("a command that left its group outlives the request")
+			}
+			if _, err := os.Lstat(temporary); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the temporary directory stayed: %v", err)
+			}
+
+			next, _, err := Backend{}.Run(session, (&observed{}).request(w.fixture, w.descriptor(), copilottest.Steps(
+				copilottest.Step{Git: "git add one.txt"}, copilottest.Step{Git: "git commit -m 'Add one'"}), t.Context()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer next.Close()
+			if prompts := w.prompts(); len(w.starts()) != 2 || len(w.loads()) != 1 || strings.Contains(prompts[len(prompts)-1], "New request:") {
+				t.Errorf("%d processes and %d loads, last prompt %q; want the session in a second process", len(w.starts()), len(w.loads()), prompts[len(prompts)-1])
+			}
+			if got := w.commits(t); !slices.Equal(got, []string{"Add one", "start"}) {
+				t.Errorf("commits = %q", got)
+			}
+		})
+	}
+}
+
+// A completed request keeps Copilot, without the commands it left.
+func TestCompletedWriterKeepsCopilotWithoutItsCommands(t *testing.T) {
 	w := newWriter(t)
 	session := w.open(t, w.descriptor())
 	beat := w.checkout + "/beat"
 	endLater(t, beat)
-	if _, err := w.cancelSteps(t, session, beat,
-		copilottest.Step{Edit: w.checkout + "/one.txt", Content: "one\n"},
-		copilottest.Step{Run: detached(beat) + "; sleep 60", Sandboxed: true},
-	); err != nil {
+	if _, _, err := w.run(t, session, copilottest.Step{Run: detached(beat) + "; sleep 0.2", Sandboxed: true}); err != nil {
 		t.Fatal(err)
 	}
 	if !beats(t, beat) {
-		t.Fatal("the command did not leave its group, so the test shows nothing")
+		t.Fatal("the command ended with the request, so the test shows nothing")
 	}
-	if err := session.EndWorkerProcesses(); err != nil {
-		t.Fatal(err)
+	if err := session.EndWorkerProcesses(); err != nil || !session.Reusable() {
+		t.Errorf("end = %v, reusable %v", err, session.Reusable())
 	}
 	if beats(t, beat) {
 		t.Error("a command that left its group outlives the request")
 	}
-	if !session.Reusable() || session.RestoresAfterStop() {
-		t.Error("the cancel ended Copilot")
-	}
+}
 
-	if _, _, err := w.run(t, session, copilottest.Step{Git: "git add one.txt"}, copilottest.Step{Git: "git commit -m 'Add one'"}); err != nil {
+// The Git tool takes calls from the moment the prompt goes out, so nothing of a
+// turn without a request reaches the broker.
+func TestGitToolRunsNothingBeforeThePromptGoesOut(t *testing.T) {
+	w := newWriter(t)
+	session := w.open(t, w.descriptor())
+	var runs atomic.Int32
+	session.gitTool.run = func(context.Context, context.Context, string) gitOutcome {
+		runs.Add(1)
+		return gitOutcome{report: "ran"}
+	}
+	request := (&observed{}).request(w.fixture, w.descriptor(), copilottest.Steps(copilottest.Step{Git: "git add ."}), t.Context())
+	// Called after the messages from before the request are read.
+	early := sync.OnceFunc(func() {
+		if _, body := callGitTool(t, session.gitTool, session.gitTool.token, nil, "git add .", "early"); !strings.Contains(body, gitCallBetween) {
+			t.Errorf("a call before the prompt = %s", body)
+		}
+	})
+	request.ObserveUsage = func(worker.UsageUpdate) { early() }
+	if _, _, err := (Backend{}).Run(session, request); err != nil {
 		t.Fatal(err)
 	}
-	if prompts := w.prompts(); len(w.starts()) != 1 || strings.Contains(prompts[len(prompts)-1], "New request:") {
-		t.Errorf("%d processes, last prompt %q; want the same session", len(w.starts()), prompts[len(prompts)-1])
-	}
-	if got := w.commits(t); !slices.Equal(got, []string{"Add one", "start"}) {
-		t.Errorf("commits = %q", got)
+	if runs.Load() != 1 {
+		t.Errorf("the broker ran %d times, want only the call of the request", runs.Load())
 	}
 }
 
@@ -250,39 +309,28 @@ func testCommandsLookedForAgain(t *testing.T, byHome bool) {
 func TestGitCommandThatDoesNotEndFailsTheRequestAndHoldsTheWorktree(t *testing.T) {
 	shorten(t, &defaultGitToolLimits.canceled, 100*time.Millisecond)
 	shorten(t, &defaultGitToolLimits.stop, 100*time.Millisecond)
-	for _, name := range []string{"still runs afterwards", "ends while Copilot is ended"} {
-		t.Run(name, func(t *testing.T) {
-			started, release := filepath.Join(t.TempDir(), "started"), make(chan struct{})
-			finish := sync.OnceFunc(func() { close(release) })
-			defer finish()
-			if name == "ends while Copilot is ended" {
-				previous := afterProcessWait
-				afterProcessWait = finish
-				t.Cleanup(func() { afterProcessWait = previous })
-			}
-			w := newWriter(t)
-			session := w.open(t, w.descriptor())
-			session.gitTool.run = func(context.Context, context.Context, string) gitOutcome {
-				w.write(t, started, "x")
-				<-release
-				return gitOutcome{}
-			}
-			_, err := w.cancelSteps(t, session, started, copilottest.Step{Git: "git add ."})
-			if err == nil || !strings.Contains(err.Error(), "did not end in time") || session.Reusable() {
-				t.Errorf("request = %v, reusable %v; want the failure and no process", err, session.Reusable())
-			}
-			if name == "still runs afterwards" {
-				if err := session.EndWorkerProcesses(); err == nil || !strings.Contains(err.Error(), "still runs") {
-					t.Errorf("end = %v, want the running Git command", err)
-				}
-				finish()
-			}
-			for deadline := time.Now().Add(5 * time.Second); session.EndWorkerProcesses() != nil; time.Sleep(10 * time.Millisecond) {
-				if time.Now().After(deadline) {
-					t.Fatal("the ended Git command still holds the worktree")
-				}
-			}
-		})
+	started, release := filepath.Join(t.TempDir(), "started"), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	w := newWriter(t)
+	session := w.open(t, w.descriptor())
+	session.gitTool.run = func(context.Context, context.Context, string) gitOutcome {
+		w.write(t, started, "x")
+		<-release
+		return gitOutcome{}
+	}
+	_, err := w.cancelSteps(t, session, started, copilottest.Step{Git: "git add ."})
+	if err == nil || !strings.Contains(err.Error(), "did not end in time") || session.Reusable() {
+		t.Errorf("request = %v, reusable %v; want the failure and no process", err, session.Reusable())
+	}
+	if err := session.EndWorkerProcesses(); err == nil || !strings.Contains(err.Error(), "still runs") {
+		t.Errorf("end = %v, want the running Git command", err)
+	}
+	finish()
+	for deadline := time.Now().Add(5 * time.Second); session.EndWorkerProcesses() != nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the ended Git command still holds the worktree")
+		}
 	}
 }
 
@@ -314,8 +362,8 @@ func TestCancelDuringAGitStepLetsItFinish(t *testing.T) {
 	if step.Output == nil || !strings.Contains(*step.Output, "ran 1 of the 2 commands") {
 		t.Fatalf("step = %+v, want the line stopped after its first command", step)
 	}
-	if err := session.EndWorkerProcesses(); err != nil || !session.Reusable() {
-		t.Errorf("end = %v, reusable %v", err, session.Reusable())
+	if err := session.EndWorkerProcesses(); err != nil {
+		t.Errorf("end = %v", err)
 	}
 	if got := w.commits(t); !slices.Equal(got, []string{"Add many", "start"}) {
 		t.Errorf("commits = %q, want the one that ran", got)
@@ -525,42 +573,6 @@ func TestWriterTakesAMessageSentNow(t *testing.T) {
 	}
 }
 
-// Copilot can start its own turn while the request still winds down.
-func TestOwnTurnRightAfterACancelEndsCopilot(t *testing.T) {
-	w := newWriter(t)
-	session := w.open(t, w.descriptor())
-	started := w.checkout + "/started"
-	var usage []worker.Credits
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	seen := &observed{}
-	request := seen.request(w.fixture, w.descriptor(), copilottest.Steps(
-		copilottest.Step{Run: "echo x > started; sleep 0.6", Background: true}, copilottest.Step{Run: "sleep 60"}), ctx)
-	request.RecordCopilotCredits = func(_ string, _ worker.SessionCredits, reading worker.RequestUsage) error {
-		if reading.Credits != nil {
-			usage = append(usage, *reading.Credits)
-		}
-		return nil
-	}
-	done := make(chan error, 1)
-	go func() { _, _, err := Backend{}.Run(session, request); done <- err }()
-	waitForFile(t, started)
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	session.Close()
-	if !session.RestoresAfterStop() {
-		t.Error("Copilot went on with a turn nobody asked for")
-	}
-	if len(usage) == 0 || usage[len(usage)-1].State != worker.CreditsPartial {
-		t.Errorf("credits = %+v, want those of the turn with the canceled request, as partial", usage)
-	}
-	if !slices.ContainsFunc(w.rawEntries(), func(line []byte) bool { return strings.Contains(string(line), "own_turn") }) {
-		t.Fatal("the fake started no turn of its own, so the test shows nothing")
-	}
-}
-
 // capReached is Copilot's message that the session reached its credit cap.
 func capReached(session *Session) message {
 	params, _ := json.Marshal(object{"sessionId": session.sessionID, "type": "session.error",
@@ -570,43 +582,22 @@ func capReached(session *Session) message {
 
 // What Copilot sent before its process was ended still counts.
 func TestEndedProcessLosesNoCreditCap(t *testing.T) {
-	t.Run("blocked prompt", func(t *testing.T) {
-		f := newFixture(t, copilottest.StopReading)
-		opened, d := f.openWorker(t)
-		session := opened.(*Session)
-		var seen observed
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		request := seen.request(f, d, strings.Repeat("a", 1<<20), ctx)
-		// Called once the messages from before the request are read.
-		request.ObserveUsage = func(worker.UsageUpdate) { session.conn.messages <- capReached(session) }
-		time.AfterFunc(50*time.Millisecond, cancel)
-		if _, _, err := (Backend{}).Run(session, request); err != nil {
-			t.Fatal(err)
-		}
-		if session.creditMeter.state.Exhausted == "" {
-			t.Error("the cap was lost with the process")
-		}
-	})
-	t.Run("Git command that does not end", func(t *testing.T) {
-		shorten(t, &defaultGitToolLimits.canceled, 300*time.Millisecond)
-		shorten(t, &defaultGitToolLimits.stop, 300*time.Millisecond)
-		w := newWriter(t, copilottest.CreditErrorAfterCancel)
-		session := w.open(t, w.descriptor())
-		started, release := filepath.Join(t.TempDir(), "started"), make(chan struct{})
-		defer close(release)
-		session.gitTool.run = func(context.Context, context.Context, string) gitOutcome {
-			w.write(t, started, "x")
-			<-release
-			return gitOutcome{}
-		}
-		if _, err := w.cancelSteps(t, session, started, copilottest.Step{Git: "git add ."}); err == nil {
-			t.Error("the request did not fail")
-		}
-		if session.creditMeter.state.Exhausted == "" {
-			t.Error("the cap was lost with the process")
-		}
-	})
+	f := newFixture(t, copilottest.StopReading)
+	opened, d := f.openWorker(t)
+	session := opened.(*Session)
+	var seen observed
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	request := seen.request(f, d, strings.Repeat("a", 1<<20), ctx)
+	// Called once the messages from before the request are read.
+	request.ObserveUsage = func(worker.UsageUpdate) { session.conn.messages <- capReached(session) }
+	time.AfterFunc(50*time.Millisecond, cancel)
+	if _, _, err := (Backend{}).Run(session, request); err != nil {
+		t.Fatal(err)
+	}
+	if session.creditMeter.state.Exhausted == "" {
+		t.Error("the cap was lost with the process")
+	}
 }
 
 // A permission Copilot asks for outside of a request is never given.
@@ -776,30 +767,6 @@ func TestEventThatArrivesDuringTheDrainDoesNotReachTheNextRequest(t *testing.T) 
 	}
 }
 
-// Events of a turn Copilot had started can still be on their way when the
-// prompt goes out. Copilot has not taken the prompt then, and it runs once, in
-// the next process.
-func TestPromptThatMeetsAnOwnTurnRunsOnceInTheNextProcess(t *testing.T) {
-	w := newWriter(t, copilottest.OwnTurnBeforePrompt)
-	session := w.open(t, w.descriptor())
-	if _, _, err := w.run(t, session, copilottest.Step{Edit: w.checkout + "/one.txt", Content: "one\n"}); err != nil {
-		t.Fatal(err)
-	}
-	var seen observed
-	next, reply, err := Backend{}.Run(session, seen.request(w.fixture, w.descriptor(), copilottest.Steps(
-		copilottest.Step{Git: "git add one.txt"}, copilottest.Step{Git: "git commit -m 'Add one'"}), t.Context()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer next.Close()
-	if strings.Contains(reply, copilottest.OwnTurnText) || len(w.starts()) != 2 || len(w.loads()) != 1 {
-		t.Errorf("reply %q in %d processes with %d loads; want only the request's, in a new process", reply, len(w.starts()), len(w.loads()))
-	}
-	if got := w.commits(t); !slices.Equal(got, []string{"Add one", "start"}) {
-		t.Errorf("commits = %q, want one", got)
-	}
-}
-
 // A writer whose next process cannot start leaves a session behind that holds
 // the worktree until everything has ended.
 func TestFailedReopenHoldsTheWorktree(t *testing.T) {
@@ -860,5 +827,29 @@ func TestOwnTurnBeforeTheFirstRequestLosesNoCharter(t *testing.T) {
 	defer next.Close()
 	if prompts := f.prompts(); len(prompts) != 1 || !strings.Contains(prompts[0], readOnlyRule) {
 		t.Errorf("prompts = %q, want the charter in the first one", prompts)
+	}
+}
+
+// Once Copilot was launched, only its connection removes the directory its
+// commands are found by.
+func TestFailedOpenKeepsTheDirectoryUntilItsCommandsHaveEnded(t *testing.T) {
+	w := newWriter(t, copilottest.ToolNeedsAuth)
+	restore := failToEndCommands(t)
+	if _, _, err := w.fixture.open(w.descriptor(), ""); err == nil {
+		t.Fatal("the session opened")
+	}
+	record, err := recordedProcess(w.home)
+	if err != nil || record.temporary == "" {
+		t.Fatalf("record = %+v, %v; want the note of the process", record, err)
+	}
+	if info, err := os.Lstat(record.temporary); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("the directory = %v, %v; want it closed", info, err)
+	}
+	restore()
+	if err := (Backend{}).EndLeftoverProcesses(t.Context(), w.descriptor()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(record.temporary); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the directory stayed: %v", err)
 	}
 }

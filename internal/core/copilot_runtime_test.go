@@ -262,7 +262,7 @@ func TestCopilotReviewerWithAnUnknownModelIsRefusedAtStart(t *testing.T) {
 	}
 }
 
-func TestCanceledCopilotRequestKeepsTheSessionAndTheNextRunsInItWithoutExcerpts(t *testing.T) {
+func TestNextRequestRestoresTheSessionOfACanceledCopilotRequestWithoutExcerpts(t *testing.T) {
 	f := newCopilotFixture(t)
 	receipt := f.start(t, "gpt-6.2-sol", copilottest.WaitTask)
 	waitForReply(t, f.service, receipt.RequestID)
@@ -286,11 +286,11 @@ func TestCanceledCopilotRequestKeepsTheSessionAndTheNextRunsInItWithoutExcerpts(
 	if status := f.wait(t, next.RequestID); status.Status != "completed" {
 		t.Fatalf("next request = %s %q", status.Status, status.Error)
 	}
-	if starts := f.starts(t); starts != 1 {
-		t.Fatalf("%d Copilot processes, want the session kept after the cancel", starts)
+	if starts, loads := f.starts(t), f.loads(t); starts != 2 || loads != 1 {
+		t.Fatalf("%d Copilot processes and %d loads, want the session in a second process", starts, loads)
 	}
 	if prompt := lastCopilotPrompt(t, f.log); strings.Contains(prompt, copilottest.WaitTask) || !strings.HasSuffix(prompt, "Continue.") {
-		t.Errorf("the kept session got excerpts again:\n%s", prompt)
+		t.Errorf("the restored session got excerpts again:\n%s", prompt)
 	}
 }
 
@@ -381,8 +381,8 @@ func TestInterruptAndSendKeepsLateStepsInTheCanceledCopilotRequestAndWaitsForIts
 	if answered < 0 || prompt < answered {
 		t.Fatalf("the follow-up prompt (line %d) went out before the canceled prompt's answer (line %d)", prompt, answered)
 	}
-	if starts := f.starts(t); starts != 1 {
-		t.Fatalf("%d Copilot processes, want the session kept", starts)
+	if starts, loads := f.starts(t), f.loads(t); starts != 2 || loads != 1 {
+		t.Fatalf("%d Copilot processes and %d loads, want the session in a second process", starts, loads)
 	}
 }
 

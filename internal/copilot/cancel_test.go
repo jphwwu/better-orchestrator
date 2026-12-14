@@ -86,7 +86,9 @@ func (f *fixture) methods() []string {
 	return methods
 }
 
-func TestCancelEndsTheTurnAsCanceledKeepsTheProcessAndTheNextRequestRunsInTheSameSession(t *testing.T) {
+// A canceled request ends Copilot, and the next one goes on in its session in a
+// new process.
+func TestCanceledRequestEndsCopilotAndTheNextOneLoadsItsSession(t *testing.T) {
 	f := newFixture(t)
 	session, d := f.openWorker(t)
 	var seen observed
@@ -97,8 +99,8 @@ func TestCancelEndsTheTurnAsCanceledKeepsTheProcessAndTheNextRequestRunsInTheSam
 	if run.err != nil || !strings.Contains(run.reply, "Waiting.") {
 		t.Fatalf("canceled request = %q, %v", run.reply, run.err)
 	}
-	if !run.session.Reusable() {
-		t.Fatal("the cancel ended the Copilot process")
+	if run.session.Reusable() || !run.session.(*Session).RestoresAfterStop() {
+		t.Fatal("the process goes on, or its session is given up")
 	}
 	if slices.ContainsFunc(seen.usage, func(usage worker.RequestUsage) bool { return usage.Final }) {
 		t.Errorf("a canceled request reported final tokens: %+v", seen.usage)
@@ -108,8 +110,8 @@ func TestCancelEndsTheTurnAsCanceledKeepsTheProcessAndTheNextRequestRunsInTheSam
 	if err != nil || !strings.Contains(reply, "Answer: Continue.") {
 		t.Fatalf("next request = %q, %v", reply, err)
 	}
-	if starts := f.starts(); len(starts) != 1 {
-		t.Fatalf("%d Copilot processes, want the one that took the cancel", len(starts))
+	if starts, loads := f.starts(), f.loads(); len(starts) != 2 || len(loads) != 1 {
+		t.Fatalf("%d Copilot processes and %d loads, want the session loaded in a second one", len(starts), len(loads))
 	}
 	if prompts := f.prompts(); prompts[len(prompts)-1] != "Continue." {
 		t.Errorf("the next prompt carries excerpts although the session stayed: %q", prompts[len(prompts)-1])
@@ -180,8 +182,8 @@ func TestPermissionRequestAfterTheCancelIsAnsweredCancelledAndRunsNothing(t *tes
 	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, nil)
 	run.cancel()
 	run.wait(t, 3*time.Second)
-	if run.err != nil || !run.session.Reusable() {
-		t.Fatalf("canceled request = %v, reusable %v", run.err, run.session.Reusable())
+	if run.err != nil {
+		t.Fatalf("canceled request = %v", run.err)
 	}
 
 	var answers []string
@@ -206,8 +208,8 @@ func TestFormAfterTheCancelIsAnsweredCancel(t *testing.T) {
 	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, nil)
 	run.cancel()
 	run.wait(t, 3*time.Second)
-	if run.err != nil || !run.session.Reusable() {
-		t.Fatalf("canceled request = %v, reusable %v", run.err, run.session.Reusable())
+	if run.err != nil {
+		t.Fatalf("canceled request = %v", run.err)
 	}
 
 	var answers []string

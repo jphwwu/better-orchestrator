@@ -100,9 +100,6 @@ func (t *turn) handle(event message) {
 	if t.req.ObserveEvent != nil {
 		t.req.ObserveEvent()
 	}
-	if t.beforeItsPrompt(event) {
-		return
-	}
 	switch event.Method {
 	case "session/update":
 		t.update(event.Params)
@@ -127,33 +124,6 @@ func (t *turn) handle(event message) {
 		if len(event.ID) != 0 && event.Method != "" {
 			_ = t.session.conn.refuse(event.ID, -32601, "unsupported client operation")
 		}
-	}
-}
-
-// beforeItsPrompt takes what Copilot sent before it took the request's prompt,
-// which its user.message shows: the events of a turn it started by itself right
-// before the prompt reached it. No drain can tell them in time, since they are
-// still on their way. Such a turn ends the process. Copilot never took the
-// prompt then, so it runs in the next one (converse).
-func (t *turn) beforeItsPrompt(event message) bool {
-	if t.taken {
-		return false
-	}
-	switch kind := sessionEventType(event); {
-	case kind == "user.message":
-		t.taken = true
-		return false
-	case kind == "model.call_start" || t.overtaken:
-		t.overtaken = true
-		if t.session.handleIdle(event) {
-			t.session.stopWorking()
-		}
-		return true
-	case event.Method == "session/request_permission":
-		t.session.ignore(event)
-		return true
-	default:
-		return false
 	}
 }
 
@@ -301,14 +271,13 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 		if event.isCreditCapError() {
 			t.markCreditsExhausted(t.sessionError)
 		}
-	case "session.idle":
-		t.idle = true
 	case "user.message":
+		// Copilot has the charter and the excerpts now.
+		t.session.prefix = ""
 		t.userMessage(event.Data.Content)
 	case "model.call_start":
 		agent := event.modelAgent()
 		t.modelStartedInPrompt = true
-		t.idle = false
 		// Only this shows that the model went on after a refusal. Text does
 		// not: Copilot's own notices and a subagent's reply look the same.
 		if agent == "" {

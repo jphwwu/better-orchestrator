@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -221,18 +222,21 @@ func TestCancelWithoutAnAnswerIsFollowedByALoadOfTheSessionInANewProcess(t *test
 // The process ends on its own between two requests: the next request starts
 // a new process, says so and carries the excerpts.
 func TestProcessThatEndedBetweenRequestsIsReplacedAndTheRequestSaysSo(t *testing.T) {
-	f := newFixture(t, copilottest.ExitAfterCancel)
+	f := newFixture(t)
 	session, d := f.openWorker(t)
 	var seen observed
-	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, nil)
-	run.cancel()
-	run.wait(t, 3*time.Second)
-	waitGone(t, f.starts()[0].PID, 2*time.Second)
+	if _, _, err := (Backend{}).Run(session, seen.request(f, d, "Earlier task", t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(f.starts()[0].PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	<-session.(*Session).conn.exited
 
 	var next observed
 	req := next.request(f, d, "Next task.", t.Context())
 	req.History = "Earlier request: Earlier task\nReply: Earlier answer."
-	replaced, _, err := Backend{}.Run(run.session, req)
+	replaced, _, err := Backend{}.Run(session, req)
 	if err != nil {
 		t.Fatal(err)
 	}

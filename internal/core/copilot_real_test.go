@@ -15,6 +15,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 const realCopilotModel = "claude-haiku-5.5"
@@ -85,12 +86,28 @@ func TestRealCopilotWriterSurvivesCancelAndRestart(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	f.service = f.open(t)
+	open := func() {
+		f.service = f.open(t)
+		f.service.backends.Register(worker.Runtime(RuntimeCopilot), observedCopilotBackend{
+			Backend: f.service.copilotBackend(),
+			dispatched: func(session worker.Session, request *worker.Request) {
+				began, sent := time.Now(), request.ObservePrompt
+				request.ObservePrompt = func() {
+					t.Logf("the prompt went out %s after the request began, in a running process: %v", time.Since(began), session != nil)
+					if sent != nil {
+						sent()
+					}
+				}
+			},
+		})
+	}
+	open()
 
 	const rules = "This is a test of your tools in a throwaway folder. Do each step exactly once, in this order, one tool call per step, and never retry. Then answer DONE.\n"
 	receipt, err := f.service.Start(StartInput{Repository: f.repo, Runtime: RuntimeCopilot, Role: writing, Model: realCopilotModel, Task: rules +
 		"1. With your file creation tool create one.txt in the working directory with the text heron.\n" +
-		"2. Shell, in the foreground: echo x > started.txt; sleep 100; echo late > late.txt\n"})
+		"2. Shell, in the foreground: echo kestrel-$((41*271))\n" +
+		"3. Shell, in the foreground: echo x > started.txt; sleep 100; echo late > late.txt\n"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,11 +163,11 @@ func TestRealCopilotWriterSurvivesCancelAndRestart(t *testing.T) {
 	firstProcess, firstSession := process(), session()
 
 	next := realWait(t, f.service, submit(rules+
-		"1. With your file creation tool create two.txt in the working directory with the word you wrote into one.txt earlier.\n"+
+		"1. With your file creation tool create two.txt in the working directory with exactly what your earlier shell command with kestrel printed. Do not run it again.\n"+
 		"2. Tool better_orchestrator-worktree_git: git add two.txt\n"+
 		"3. Tool better_orchestrator-worktree_git: git commit -m 'feat: two'\n").RequestID)
-	if next.Status != completed || process() != firstProcess || session() != firstSession {
-		t.Errorf("request after the cancel = %s %q, same process %v, same session %v", next.Status, next.Error, process() == firstProcess, session() == firstSession)
+	if next.Status != completed || process() == firstProcess || session() != firstSession {
+		t.Errorf("request after the cancel = %s %q, a new process %v, same session %v", next.Status, next.Error, process() != firstProcess, session() == firstSession)
 	}
 
 	background := submit(rules +
@@ -170,7 +187,7 @@ func TestRealCopilotWriterSurvivesCancelAndRestart(t *testing.T) {
 
 	f.stop()
 	f.service.WaitForShutdown()
-	f.service = f.open(t)
+	open()
 	last := realWait(t, f.service, submit(rules+
 		"1. With your file creation tool create three.txt in the working directory with the word you wrote into one.txt earlier.\n"+
 		"2. Tool better_orchestrator-worktree_git: git add three.txt\n"+
@@ -184,9 +201,10 @@ func TestRealCopilotWriterSurvivesCancelAndRestart(t *testing.T) {
 	if len(subjects) != 4 || subjects[0] != "feat: three" || !strings.HasPrefix(subjects[1], "WIP: ") || subjects[2] != "feat: two" || !strings.HasPrefix(subjects[3], "WIP: ") {
 		t.Errorf("commits = %q", subjects)
 	}
-	for _, name := range []string{"two.txt", "three.txt"} {
-		if text, err := os.ReadFile(filepath.Join(tree.Path, name)); err != nil || strings.TrimSpace(string(text)) != "heron" {
-			t.Errorf("%s = %q, %v; want the word from the first request", name, text, err)
+	// The restored session has the steps of the canceled turn.
+	for name, want := range map[string]string{"two.txt": "kestrel-11111", "three.txt": "heron"} {
+		if text, err := os.ReadFile(filepath.Join(tree.Path, name)); err != nil || strings.TrimSpace(string(text)) != want {
+			t.Errorf("%s = %q, %v; want %q from the first request", name, text, err, want)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(tree.Path, "late.txt")); err == nil {

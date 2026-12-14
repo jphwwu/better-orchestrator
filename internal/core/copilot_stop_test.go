@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,8 +83,8 @@ func TestCanceledCopilotWriterLeavesAWIPCommitAndGoesOnInItsSession(t *testing.T
 	if got := f.subjects(t, receipt.WorkerID); len(got) != 2 || got[0] != "feat: two" || !strings.HasPrefix(got[1], "WIP: ") {
 		t.Errorf("commits = %q", got)
 	}
-	if f.starts(t) != 1 || strings.Contains(lastCopilotPrompt(t, f.log), "New request:") {
-		t.Errorf("%d processes; want the session kept without excerpts", f.starts(t))
+	if f.starts(t) != 2 || f.loads(t) != 1 || strings.Contains(lastCopilotPrompt(t, f.log), "New request:") {
+		t.Errorf("%d processes and %d loads; want the session in a second process, without excerpts", f.starts(t), f.loads(t))
 	}
 }
 
@@ -204,6 +205,63 @@ func TestRestartHandsACopilotWorktreeToACopilotWorkerOnly(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Dir(tree.Path)); err != nil || info.Mode().Perm() != 0o500 {
 		t.Errorf("the directory around the worktree = %v, %v; want it closed", info, err)
+	}
+}
+
+// handoverBackend looks at the process of the old worker when the new one
+// opens.
+type handoverBackend struct {
+	copilot.Backend
+	atOpen func()
+}
+
+func (b handoverBackend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
+	b.atOpen()
+	return b.Backend.Open(ctx, startup, d, checkout, history)
+}
+
+func TestOldCopilotHasEndedBeforeTheNewWorkerStartsInItsWorktree(t *testing.T) {
+	f := newCopilotWriterFixture(t)
+	receipt := f.startWriter(t, copilottest.Step{Run: "echo x > started.txt; sleep 60"})
+	tree := f.worktree(t, receipt.WorkerID)
+	pollCondition(t, func() bool { _, err := os.Stat(tree.Path + "/started.txt"); return err == nil })
+	note := filepath.Join(copilot.Homes(f.stateDir), receipt.WorkerID, "copilot-process.pid")
+	if _, err := os.Stat(note); err != nil {
+		t.Fatalf("the old Copilot has no note: %v", err)
+	}
+	opened := make(chan error, 1)
+	f.service.backends.Register(worker.Runtime(RuntimeCopilot), handoverBackend{f.service.copilotBackend(), func() {
+		// The note goes once the process and all its commands have ended.
+		_, err := os.Stat(note)
+		opened <- err
+	}})
+	if result, err := f.service.RestartRequest(t.Context(), RestartInput{RequestID: receipt.RequestID, Model: "gpt-6-luna"}); err != nil || result.WorkerID == "" {
+		t.Fatalf("restart = %+v, %v", result, err)
+	}
+	if err := <-opened; !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old Copilot's note when the new one opened = %v, want it gone", err)
+	}
+}
+
+// A stalled session may carry its fault into the follow-up, so it is given up.
+func TestCancelOfAStalledCopilotWriterStartsFreshAfterAWIPCommit(t *testing.T) {
+	f := newCopilotWriterFixture(t)
+	f.service.SetStallLimit(100 * time.Millisecond)
+	receipt := f.startWriter(t, copilottest.Step{Run: "echo one > one.txt"})
+	f.wait(t, receipt.RequestID)
+	stalled, err := f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: copilottest.WaitTask}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pollCondition(t, func() bool { status, _ := f.service.Status(stalled.RequestID); return status.Stalled != nil })
+	if _, err := f.service.Cancel(receipt.WorkerID, CancelOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if status := f.wait(t, stalled.RequestID); status.Status != canceled || status.WIPCommit == "" {
+		t.Errorf("stalled request = %s %q, WIP %q %q", status.Status, status.Error, status.WIPCommit, status.WIPMessage)
+	}
+	if next := f.submit(t, receipt.WorkerID, "Continue."); next.Status != completed || f.starts(t) != 2 || f.loads(t) != 0 {
+		t.Errorf("next request = %s %q with %d starts and %d loads, want a fresh session", next.Status, next.Error, f.starts(t), f.loads(t))
 	}
 }
 
