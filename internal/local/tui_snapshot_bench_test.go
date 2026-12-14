@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/pprof"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -21,7 +22,11 @@ import (
 func BenchmarkTUISnapshotRefresh(b *testing.B) {
 	for _, activity := range []string{"idle", "busy"} {
 		b.Run(activity, func(b *testing.B) {
-			service := benchmarkSnapshotHistory(b, activity == "busy")
+			var active int
+			if activity == "busy" {
+				active = snapshotBenchmarkWorkers
+			}
+			service := benchmarkSnapshotHistory(b, active, "Start the benchmark turn.")
 			handler := serverFor(service, user).Handler
 			for _, windows := range []int{1, 2} {
 				for _, flavor := range []string{"legacy", "revision"} {
@@ -80,9 +85,111 @@ func benchmarkSnapshotPolling(b *testing.B, handler http.Handler, windows int, i
 	b.ReportMetric(float64((totalCPU - meter.cpu).Microseconds()), "clients-CPU-us")
 }
 
-func benchmarkSnapshotHistory(b *testing.B, busy bool) *core.Service {
+const (
+	snapshotBenchmarkWorkers    = 11
+	snapshotBenchmarkStreamTask = "Stream the benchmark tool output."
+)
+
+func BenchmarkTUISnapshotStreamingRefresh(b *testing.B) {
+	for _, flavor := range []string{"legacy", "revision"} {
+		b.Run(flavor, func(b *testing.B) {
+			service := benchmarkSnapshotHistory(b, 1, snapshotBenchmarkStreamTask)
+			const selected = "worker_00"
+			var id string
+			for _, worker := range service.Snapshot().Workers {
+				if worker.ID == selected {
+					id = worker.LatestRequestID
+					break
+				}
+			}
+			if id == "" {
+				b.Fatal("the streaming worker is missing")
+			}
+			waitForSnapshotOutput(b, service, id, 0)
+			key := core.TUIToolKey{RequestID: id, TurnID: "turn", ItemID: "stream"}
+			meter := &snapshotMeter{handler: serverFor(service, user).Handler}
+			client := &Client{http: &http.Client{Transport: meter}, actor: user}
+			var view SnapshotView
+			var lastSize int
+			if flavor == "revision" {
+				var err error
+				view, _, err = client.RefreshSnapshot(b.Context(), view, selected, []core.TUIToolKey{key})
+				if err != nil {
+					b.Fatal(err)
+				}
+				lastSize = len(view.outputs[key])
+			}
+			meter.bytes, meter.cpu = 0, 0
+			var totalCPU time.Duration
+			b.ResetTimer()
+			for range b.N {
+				// Wait for the next chunk before timing the real refresh.
+				waitForSnapshotOutput(b, service, id, lastSize)
+				start := snapshotCPU(b)
+				var data core.Snapshot
+				pprof.Do(b.Context(), pprof.Labels("refresh", "client"), func(ctx context.Context) {
+					if flavor == "legacy" {
+						var err error
+						data, err = client.Snapshot(ctx)
+						if err != nil {
+							b.Fatal(err)
+						}
+						return
+					}
+					var changed bool
+					var err error
+					view, changed, err = client.RefreshSnapshot(ctx, view, selected, []core.TUIToolKey{key})
+					if err != nil || !changed {
+						b.Fatalf("streaming refresh changed = %v, err = %v", changed, err)
+					}
+					data = view.Data
+				})
+				totalCPU += snapshotCPU(b) - start
+				size := snapshotStreamSize(data.Requests[id])
+				if size <= lastSize {
+					b.Fatalf("refresh returned %d bytes of output after %d", size, lastSize)
+				}
+				lastSize = size
+			}
+			b.StopTimer()
+			count := float64(b.N)
+			b.ReportMetric(float64(meter.bytes)/count, "B/refresh")
+			b.ReportMetric(float64(meter.cpu.Microseconds())/count, "service-CPU-us/refresh")
+			b.ReportMetric(float64((totalCPU-meter.cpu).Microseconds())/count, "client-CPU-us/refresh")
+		})
+	}
+}
+
+func waitForSnapshotOutput(b *testing.B, service *core.Service, id string, after int) {
 	b.Helper()
-	const workers, requests, textBytes = 11, 4, 1_300_000
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		status, err := service.Status(id)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if snapshotStreamSize(status.Request) > after {
+			return
+		}
+		if core.RequestFinished(status.Status) || time.Now().After(deadline) {
+			b.Fatalf("worker stopped sending tool output after %d bytes: %s (%s)", after, status.Status, status.Error)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func snapshotStreamSize(request core.Request) int {
+	for _, tool := range request.ToolGroups {
+		if tool.ItemID == "stream" {
+			return len(tool.Output)
+		}
+	}
+	return 0
+}
+
+func benchmarkSnapshotHistory(b *testing.B, active int, task string) *core.Service {
+	b.Helper()
+	const requests, textBytes = 4, 1_300_000
 	home := b.TempDir()
 	b.Setenv("HOME", home)
 	b.Setenv("CODEX_HOME", home)
@@ -95,22 +202,22 @@ func benchmarkSnapshotHistory(b *testing.B, busy bool) *core.Service {
 	if output, err := git.CombinedOutput(); err != nil {
 		b.Fatalf("git init: %v: %s", err, output)
 	}
-	writeSnapshotHistory(b, state, repo, workers, requests, textBytes)
+	writeSnapshotHistory(b, state, repo, snapshotBenchmarkWorkers, requests, textBytes)
 	binary, err := os.Executable()
 	if err != nil {
 		b.Fatal(err)
 	}
 	service := openSnapshotHistory(b, state, binary)
-	if !busy {
+	if active == 0 {
 		return service
 	}
 
 	service.SetSilenceThreshold(0)
 	service.SetStallLimit(0)
 	service.SetSignInCheck(func(context.Context, string, string) error { return nil })
-	ids := make([]string, workers)
-	for index := range workers {
-		receipt, err := service.Submit(core.SubmitInput{WorkerID: fmt.Sprintf("worker_%02d", index), Task: "Start the benchmark turn."}, core.User)
+	ids := make([]string, active)
+	for index := range active {
+		receipt, err := service.Submit(core.SubmitInput{WorkerID: fmt.Sprintf("worker_%02d", index), Task: task}, core.User)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -148,6 +255,7 @@ func runSnapshotBenchmarkAppServer() error {
 		var request struct {
 			ID     json.RawMessage
 			Method string
+			Params struct{ Input []struct{ Text string } }
 		}
 		if err := json.Unmarshal(input.Bytes(), &request); err != nil {
 			return err
@@ -172,9 +280,32 @@ func runSnapshotBenchmarkAppServer() error {
 			}}); err != nil {
 				return err
 			}
+			if len(request.Params.Input) == 1 && strings.HasSuffix(request.Params.Input[0].Text, snapshotBenchmarkStreamTask) {
+				return streamSnapshotBenchmarkOutput(output)
+			}
 		}
 	}
 	return input.Err()
+}
+
+func streamSnapshotBenchmarkOutput(output *json.Encoder) error {
+	if err := output.Encode(map[string]any{"method": "item/started", "params": map[string]any{
+		"threadId": "benchmark", "turnId": "turn",
+		"item": map[string]string{"id": "stream", "type": "commandExecution", "command": "benchmark output"},
+	}}); err != nil {
+		return err
+	}
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	chunk := strings.Repeat("x", 255) + "\n"
+	for range ticker.C {
+		if err := output.Encode(map[string]any{"method": "item/commandExecution/outputDelta", "params": map[string]string{
+			"threadId": "benchmark", "turnId": "turn", "itemId": "stream", "delta": chunk,
+		}}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type snapshotMeter struct {

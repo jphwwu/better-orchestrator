@@ -14,7 +14,7 @@ The bare snapshot route and its run filter still serve the original JSON for old
 
 ## Measurement
 
-`BenchmarkTUISnapshotRefresh` creates 11 workers with 44 completed requests and about 114 MB of reply and tool output. It exercises the real HTTP handler and client in memory. The busy fixture also runs a held turn for each worker through a scripted Codex App Server. Run the benchmark and inspect the two profile labels to compare both refresh paths on the same histories.
+`BenchmarkTUISnapshotRefresh` creates 11 workers with 44 completed requests and about 114 MB of reply and tool output. It exercises the real HTTP handler and client in memory. The busy fixture also runs a held turn for each worker through a scripted Codex App Server. Once the turns are ready, they stream no replies or tool output during the measurement. Run the benchmark and inspect the two profile labels to compare both refresh paths on the same histories.
 
 ```sh
 BETTER_ORCHESTRATOR_COPILOT=/nonexistent/copilot nice -n 10 go test ./internal/local \
@@ -37,3 +37,19 @@ Measured on an Apple M5 Pro with Go 1.27.5. CPU values are totals for 12 refresh
 | 11 | 2 | 114,427,614 | 0 | 1,756.812 → 3.473 ms | 3,078.854 → 0.173 ms |
 
 The service profile attributes most handler time to JSON string quoting under `GET /snapshot`. Reading JSON strings dominates the client profile. At one refresh per 150 ms, the revised idle request path accounts for about 0.07% of one core with one window and 0.10% with two.
+
+### One selected worker streaming tool output
+
+`BenchmarkTUISnapshotStreamingRefresh` uses the same 114 MB history with 11 workers. One selected worker runs a scripted turn that emits a 256-byte tool output chunk every 150 ms. Its tool group is open. Each measured refresh follows a new chunk. The CPU measurements cover the refresh itself. The revised response carries the current output of the updated step.
+
+```sh
+BETTER_ORCHESTRATOR_COPILOT=/nonexistent/copilot nice -n 10 go test ./internal/local \
+  -run '^$' -bench '^BenchmarkTUISnapshotStreamingRefresh$' -benchtime=12x
+```
+
+Measured on an Apple M5 Pro with Go 1.27.5. The values below are averages per refresh across 12 refreshes.
+
+| Refresh path | Response body bytes | Service CPU | Client CPU |
+| --- | ---: | ---: | ---: |
+| Original | 114,425,040 | 80,430 µs | 119,323 µs |
+| Incremental | 2,082 | 166 µs | 93.75 µs |
