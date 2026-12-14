@@ -34,8 +34,9 @@ func guardProcessGroup(group int, temporary string) (*os.File, <-chan struct{}, 
 	kill -KILL -- "-$1"
 	if [ -n "$2" ] && [ ! -L "$2" ]; then
 		sleep 0.2
-		# -R follows no link it meets.
-		chmod -R u+rwx "$2" 2>/dev/null
+		# Directories only: a file can be a hard link to one elsewhere. find
+		# follows no link, and -h changes none that takes a name meanwhile.
+		find -P "$2" -type d -exec chmod -h u+rwx {} \; 2>/dev/null
 		rm -rf -- "$2"
 		[ ! -e "$2" ] || logger -t better-orchestrator "the temporary directory $2 of a Copilot CLI worker stays"
 	fi

@@ -634,6 +634,84 @@ func TestGuardRemovesTheTemporaryDirectoryWhenTheServiceDies(t *testing.T) {
 	}
 }
 
+// npm's global configuration is closed where Copilot opens the prefix by
+// itself, where Node gives no grant, and where a link leads.
+func TestPolicyDeniesGlobalCredentialFilesInReadablePlaces(t *testing.T) {
+	f := newFixture(t)
+	home, readPath := canonical(t, os.Getenv("HOME")), canonical(t, t.TempDir())
+	if err := errors.Join(
+		os.MkdirAll(home+"/node/bin", 0o700), os.Mkdir(home+"/node/etc", 0o700), os.WriteFile(home+"/node/bin/node", []byte("#!/bin/sh\n"), 0o700),
+		os.WriteFile(readPath+"/npmrc", nil, 0o600), os.Symlink(readPath+"/npmrc", home+"/node/etc/npmrc"),
+	); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", home+"/node/bin:"+os.Getenv("PATH"))
+	d := f.descriptor("gpt-6.2-sol")
+	d.ReadDirectories = []string{readPath}
+	// The open also compares Copilot's report with these denials.
+	session, _, err := f.open(d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Close()
+	start := f.starts()[0]
+	files := startPolicy(t, start)
+	for _, path := range []string{"/usr/local/etc/npmrc", "/opt/homebrew/etc/npmrc", "/opt/homebrew/etc/gitconfig", readPath + "/npmrc"} {
+		if !slices.Contains(files.DeniedPaths, canonical(t, path)) {
+			t.Errorf("%s is not denied: %v", path, files.DeniedPaths)
+		}
+	}
+	// Git stops at a configuration it may not read.
+	if !slices.Contains(start.Variables, "GIT_CONFIG_NOSYSTEM") {
+		t.Error("git still looks for its system configuration")
+	}
+}
+
+// A hard link in the temporary directory is another name of a file elsewhere,
+// whose mode the cleanup must not touch.
+func TestCleanupKeepsTheModeOfAHardLinkedFile(t *testing.T) {
+	for name, clean := range map[string]func(t *testing.T, temporary temporaryDirectory){
+		"process end": func(_ *testing.T, temporary temporaryDirectory) { temporary.remove() },
+		"guard": func(t *testing.T, temporary temporaryDirectory) {
+			running := exec.Command("sleep", "60")
+			running.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := running.Start(); err != nil {
+				t.Fatal(err)
+			}
+			lease, exited, err := guardProcessGroup(running.Process.Pid, temporary.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = lease.Close()
+			<-exited
+			_ = running.Wait()
+		},
+	} {
+		t.Run(strings.ReplaceAll(name, " ", "-"), func(t *testing.T) {
+			temporary, err := newTemporaryDirectory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(temporary.remove)
+			tracked := filepath.Join(t.TempDir(), "tracked")
+			if err := errors.Join(os.WriteFile(tracked, nil, 0o600), os.Chmod(tracked, 0o440), os.Link(tracked, temporary.dir.Path()+"/linked")); err != nil {
+				t.Fatal(err)
+			}
+			closeNested(t, temporary.dir.Path())
+			if err := temporary.close(); err != nil {
+				t.Fatal(err)
+			}
+			clean(t, temporary)
+			if _, err := os.Lstat(temporary.root); !os.IsNotExist(err) {
+				t.Errorf("the temporary directory stayed: %v", err)
+			}
+			if info, err := os.Stat(tracked); err != nil || info.Mode().Perm() != 0o440 {
+				t.Errorf("the linked file = %v, %v; want its mode kept", info, err)
+			}
+		})
+	}
+}
+
 // closeNested leaves directories in path that nobody can write or read.
 func closeNested(t *testing.T, path string) {
 	t.Helper()

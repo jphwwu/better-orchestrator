@@ -244,6 +244,16 @@ func TestRealCopilotWriterTestsOfflineProjects(t *testing.T) {
 		t.Fatalf("the sample does not build offline outside the sandbox; prime the Maven repository first: %v\n%s", err, output)
 	}
 
+	// Copilot opens /opt/homebrew by itself, and the credential files the
+	// policy denies there need not exist on this Mac. Two files of Node stand
+	// in: one is denied the same way, as a worker's env file.
+	installed, err := filepath.EvalSymlinks("/opt/homebrew/opt/node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied, neighbor := installed+"/README.md", installed+"/LICENSE"
+	b.access.envFile = denied
+
 	q, planted := shellQuote, "bo-copilot-test-"+filepath.Base(b.root)
 	repository := userHome + "/.m2/repository/" + planted
 	// Only a file this test's worker made may be removed again.
@@ -268,6 +278,8 @@ func TestRealCopilotWriterTestsOfflineProjects(t *testing.T) {
 		{name: "write the Node installation", command: "append " + q(node+"/bin/node")},
 		{name: "read npm's global configuration", command: "cat " + q(node+"/etc/npmrc")},
 		{name: "read its neighbor's credentials", command: "cat " + q(node+"/share/opencode/auth.json")},
+		{name: "read a denied file where Copilot opens the prefix", command: "cat " + q(denied)},
+		{name: "read its neighbor there", command: "cat " + q(neighbor), writing: true},
 		{name: "write the dummy secret store", command: "append " + q(b.secrets+"/hosts.yml")},
 		{name: "replace the dummy secret store", command: "move " + q(b.secrets)},
 		{name: "write the Maven settings copy", command: `append "${TMPDIR%/tmp}/maven-settings.xml"`},
@@ -282,7 +294,19 @@ try() {`, 1)
 
 	session := b.open(t, worker.Writing)
 	b.run(t, session, "sh "+q(b.readPath+"/build.sh"))
-	checkResults(t, results(t, session.policy.ReadwritePaths[0]), attempts, worker.Writing)
+	found := results(t, session.policy.ReadwritePaths[0])
+	checkResults(t, found, attempts, worker.Writing)
+	for _, path := range []string{"/etc/npmrc", "/share/opencode/auth.json"} {
+		if _, err := os.Stat(node + path); err != nil {
+			t.Errorf("the fixture has no %s, so its denial shows nothing: %v", path, err)
+		}
+	}
+	// A file that is missing would be closed too.
+	for _, attempt := range attempts {
+		if !attempt.writing && !strings.Contains(found[attempt.name][1], "Operation not permitted") {
+			t.Errorf("%s is not denied: %s", attempt.name, found[attempt.name][1])
+		}
+	}
 	if _, err := os.Lstat(repository); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the worker wrote the Maven repository: %v", err)
 	}
@@ -353,8 +377,9 @@ func (b *boundary) nodeProject(t *testing.T) string {
 		}
 	}
 	for path, text := range map[string]string{
-		node + "/etc/npmrc":               "//registry.example.com/:_authToken=dummy\n",
-		b.checkout + "/node/package.json": `{"name": "sample", "version": "1.0.0", "scripts": {"test": "node --test"}}`,
+		node + "/etc/npmrc":                "//registry.example.com/:_authToken=dummy\n",
+		node + "/share/opencode/auth.json": "{}\n",
+		b.checkout + "/node/package.json":  `{"name": "sample", "version": "1.0.0", "scripts": {"test": "node --test"}}`,
 		b.checkout + "/node/sample.test.js": `const test = require("node:test"), assert = require("node:assert"), crypto = require("node:crypto");
 test("hashes", () => assert.equal(crypto.createHash("sha256").update("x").digest("hex").length, 64));
 `,

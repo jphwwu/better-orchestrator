@@ -268,7 +268,7 @@ func gatherPolicyInputs(home string, temporary temporaryDirectory, checkout stri
 	// sandbox opens only what is listed, so a writer never had them.
 	in.stores, err = sandbox.WorkerSecretStores(sandbox.WorkerReads{
 		StateDirectories: access.stateDirectories, Keychains: sandbox.DenyKeychains, ReadOnly: true,
-		DeniedFiles: append(userGitConfigFiles(), access.envFile),
+		DeniedFiles: slices.Concat(userGitConfigFiles(), sandbox.ReadableCredentialFiles(), []string{access.envFile}),
 	})
 	if err != nil {
 		return policyInputs{}, err
@@ -499,7 +499,9 @@ func workerEnvironment(home string, files privateFiles, build []string) []string
 	environment = append(environment, sandbox.ScopedGitEnvironment()...)
 	return append(environment,
 		homeVariable+"="+home,
-		"GIT_CONFIG_GLOBAL="+files.gitConfig, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0",
+		// The system configuration is denied (sandbox.ReadableCredentialFiles),
+		// and git stops at one it may not read.
+		"GIT_CONFIG_GLOBAL="+files.gitConfig, "GIT_CONFIG_NOSYSTEM=1", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0",
 		// The exports of a login shell would replace the variables above.
 		"COPILOT_DISABLE_LOGIN_SHELL_ENV=1",
 		// Copilot's own process would keep compiled code in TMPDIR, where a

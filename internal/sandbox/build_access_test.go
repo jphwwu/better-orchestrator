@@ -127,6 +127,33 @@ func TestBuildAccessOpensOnlyNodesPartsOfASharedPrefix(t *testing.T) {
 	}
 }
 
+// Files below the prefixes Copilot opens by itself are named whether they
+// exist or not, and so is npm's configuration of a Node that opens nothing.
+func TestReadableCredentialFilesCoverTheOpenPrefixesAndNode(t *testing.T) {
+	f := newBuildFixture(t)
+	f.write(t, "tools/real/node-v1", "#!/bin/sh\n")
+	if err := os.Mkdir(f.home+"/tools/bin", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../real/node-v1", f.home+"/tools/bin/node"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", f.home+"/tools/bin:/usr/bin:/bin")
+	if read := nodePaths(hostPaths{home: f.home}); len(read) != 0 {
+		t.Fatalf("precondition: Node opens %v", read)
+	}
+
+	files := ReadableCredentialFiles()
+	for _, want := range []string{
+		"/usr/local/etc/npmrc", "/opt/homebrew/etc/npmrc", "/opt/homebrew/etc/gitconfig", "/usr/local/etc/my.cnf", "/private/etc/gitconfig",
+		"/Library/Application Support/pip/pip.conf", f.home + "/tools/etc/npmrc",
+	} {
+		if !slices.Contains(files, want) {
+			t.Errorf("%s is missing in %v", want, files)
+		}
+	}
+}
+
 // The stores count whether they exist or not.
 func TestCredentialStoresNameTheRuntimesLogins(t *testing.T) {
 	f := newBuildFixture(t)

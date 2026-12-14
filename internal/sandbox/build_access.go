@@ -116,6 +116,46 @@ func nodePaths(paths hostPaths) []string {
 	return usable
 }
 
+// systemConfigurations are the directories of system-wide configuration that
+// Copilot's sandbox opens by itself, and credentialFileNames the files in them
+// that tools keep logins in: registry tokens, Git headers and database or
+// proxy passwords.
+var (
+	systemConfigurations = []string{"/usr/local/etc", "/opt/homebrew/etc", "/private/etc"}
+	credentialFileNames  = []string{"npmrc", "gitconfig", "pip.conf", "gemrc", "wgetrc", "my.cnf", "odbc.ini", "redis.conf", "msmtprc"}
+)
+
+// ReadableCredentialFiles lists the known credential files outside the home
+// directory's stores that a sandbox may open with a whole prefix, whether they
+// exist or not: those of the system-wide configuration, and npm's global
+// configuration of the Node.js on PATH, also when nothing else of that Node is
+// opened (nodePaths). A caller denies them together with what their links
+// lead to.
+func ReadableCredentialFiles() []string {
+	files := []string{"/Library/Application Support/pip/pip.conf"}
+	for _, directory := range systemConfigurations {
+		for _, name := range credentialFileNames {
+			files = append(files, filepath.Join(directory, name))
+		}
+	}
+	program, err := exec.LookPath("node")
+	if err != nil || !filepath.IsAbs(program) {
+		return files
+	}
+	programs := []string{program}
+	if resolved, err := filepath.EvalSymlinks(program); err == nil {
+		programs = append(programs, resolved)
+	}
+	for _, program := range programs {
+		file := filepath.Join(filepath.Dir(filepath.Dir(program)), "etc", "npmrc")
+		// No rule can open a path it cannot name either.
+		if canonical, err := canonicalPath(file); err == nil && ExpressiblePath(canonical) && !slices.Contains(files, file) {
+			files = append(files, file)
+		}
+	}
+	return files
+}
+
 // loginStores are where the runtimes and package managers keep logins,
 // relative to the home directory. homeSecretStores leaves them out, because a
 // runtime needs its own.

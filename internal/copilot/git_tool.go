@@ -212,7 +212,9 @@ func (t *gitTool) mcpServers() []any {
 
 func (t *gitTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A call belongs to the request that runs when it arrives, not to one
-	// that starts while its body is still on the way.
+	// that starts while its body is still on the way. Headers stretched over
+	// two requests are not told apart: only Copilot's own process holds the
+	// token, and the commands in its sandbox cannot reach localhost.
 	t.mu.Lock()
 	arrivedIn := t.request
 	t.mu.Unlock()
