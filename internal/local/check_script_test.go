@@ -33,7 +33,11 @@ func newCheckFixture(t *testing.T) checkFixture {
 	f.write(filepath.Join(f.tools, "gofmt"), "#!/bin/sh\n", 0o755)
 	f.write(filepath.Join(f.tools, "go"), `#!/bin/sh
 case "$1" in
-env) printf 'go1.0\ndarwin\narm64\n' ;;
+env) case "$2" in
+	GOVERSION) printf 'go1.0\ndarwin\narm64\n' ;;
+	GOFLAGS) echo "$GOFLAGS" ;;
+	*) echo ;;
+	esac ;;
 test) echo run >> "`+f.tools+`/runs"; [ ! -e "`+f.tools+`/fail" ] ;;
 esac
 `, 0o755)
@@ -133,7 +137,7 @@ func TestCheckRecordsOnlyWhatItTested(t *testing.T) {
 		if err := os.Remove(filepath.Join(f.tools, "fail")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat(filepath.Join(f.root, ".git", "checked-trees")); err == nil {
+		if again(f) != 1 {
 			t.Error("a failed check was recorded")
 		}
 	})
@@ -148,7 +152,34 @@ func TestCheckRecordsOnlyWhatItTested(t *testing.T) {
 			t.Error("a check with other files counted for the commit")
 		}
 	})
-	t.Run("an old record", func(t *testing.T) {
+	t.Run("ignored Go files and test options", func(t *testing.T) {
+		f := newCheckFixture(t)
+		f.write(filepath.Join(f.root, ".git", "info", "exclude"), "ignored.go\n", 0o644)
+		f.write(filepath.Join(f.root, "ignored.go"), "package main\n", 0o644)
+		f.command(f.root, "scripts/check.sh")
+		if err := os.Remove(filepath.Join(f.root, "ignored.go")); err != nil {
+			t.Fatal(err)
+		}
+		f.command(f.root, "env", "GOFLAGS=-skip=.", "scripts/check.sh")
+		if again(f) != 1 {
+			t.Error("a check with an ignored file or with options counted for the commit")
+		}
+	})
+	t.Run("a later failure", func(t *testing.T) {
+		f := newCheckFixture(t)
+		f.command(f.root, "scripts/check.sh")
+		f.write(filepath.Join(f.tools, "fail"), "", 0o644)
+		if output, err := f.try(f.root, "scripts/check.sh"); err == nil {
+			t.Fatalf("the failing check passed:\n%s", output)
+		}
+		if err := os.Remove(filepath.Join(f.tools, "fail")); err != nil {
+			t.Fatal(err)
+		}
+		if again(f) != 1 {
+			t.Error("the earlier pass outlived a later failure")
+		}
+	})
+	t.Run("an old or damaged record", func(t *testing.T) {
 		f := newCheckFixture(t)
 		f.command(f.root, "scripts/check.sh")
 		if again(f) != 0 {
@@ -160,9 +191,11 @@ func TestCheckRecordsOnlyWhatItTested(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, state, _ := strings.Cut(string(data), " ")
-		f.write(record, "1000000000 "+state, 0o644)
-		if again(f) != 1 {
-			t.Error("a record older than a day was used")
+		for _, at := range []string{"1000000000 ", "9000000000 ", "", "x "} {
+			f.write(record, at+state, 0o644)
+			if again(f) != 1 {
+				t.Errorf("a record with the time %q was used", at)
+			}
 		}
 	})
 	t.Run("another worktree", func(t *testing.T) {

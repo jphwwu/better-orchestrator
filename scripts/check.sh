@@ -35,28 +35,52 @@ readonly record_seconds=86400
 record="$(git rev-parse --path-format=absolute --git-common-dir)/checked-trees"
 
 # Prints what the check depends on: the committed tree, the Go version and the
-# platform. Prints nothing when the working tree differs from the commit,
-# because the tests would then cover something else.
+# platform. Prints nothing when the tests would cover something else than the
+# commit: other files, also ignored Go files, or options that change what go
+# test runs.
 checked_state() {
 	local changes tree platform
-	changes=$(git status --porcelain -uall) && [ -z "$changes" ] || return 0
+	changes=$(git status --porcelain -uall && git ls-files -oi --exclude-standard -- '*.go') && [ -z "$changes" ] || return 0
+	[ -z "$(go env GOFLAGS)" ] && [ -z "$(go env GOWORK)" ] || return 0
 	tree=$(git rev-parse --verify --quiet 'HEAD^{tree}') || return 0
 	platform=$(go env GOVERSION GOOS GOARCH | paste -sd ' ' -) || return 0
 	echo "$tree $platform"
+}
+
+# Prints the records of the last day without those of the state $1.
+other_records() {
+	[ -f "$record" ] || return 0
+	awk -v state="$1" -v now="$(date +%s)" -v age="$record_seconds" \
+		'$1 ~ /^[0-9]+$/ && $1 + 0 <= now && $1 + 0 >= now - age { line = $0; sub(/^[0-9]+ /, ""); if ($0 != state) print line }' "$record"
+}
+
+# Prints when the state $1 passed within the last day.
+passed_at() {
+	[ -f "$record" ] || return 0
+	awk -v state="$1" -v now="$(date +%s)" -v age="$record_seconds" \
+		'$1 ~ /^[0-9]+$/ && $1 + 0 <= now && $1 + 0 >= now - age { at = $1; sub(/^[0-9]+ /, ""); if ($0 == state) last = at } END { print last }' "$record"
+}
+
+# Replaces the records with the ones on stdin.
+write_records() {
+	cat >"$record.$$"
+	mv -f "$record.$$" "$record"
 }
 
 state=""
 if ! $fast; then
 	state=$(checked_state)
 fi
-if $unless_passed && [ -n "$state" ] && [ -f "$record" ]; then
-	oldest=$(($(date +%s) - record_seconds))
-	passed=$(awk -v state="$state" -v oldest="$oldest" \
-		'{ at = $1; sub(/^[0-9]+ /, ""); if ($0 == state && at >= oldest) last = at } END { print last }' "$record")
-	if [ -n "$passed" ]; then
-		echo "This tree passed the full check at $(date -r "$passed" '+%H:%M' 2>/dev/null || date -d "@$passed" '+%H:%M'); not testing it again. scripts/check.sh runs the tests anyway."
-		exit 0
+if [ -n "$state" ]; then
+	if $unless_passed; then
+		passed=$(passed_at "$state")
+		if [ -n "$passed" ]; then
+			echo "This tree passed the full check at $(date -r "$passed" '+%H:%M' 2>/dev/null || date -d "@$passed" '+%H:%M'); not testing it again. scripts/check.sh runs the tests anyway."
+			exit 0
+		fi
 	fi
+	# A run that fails takes back an earlier pass.
+	other_records "$state" | write_records
 fi
 
 echo "== gofmt"
@@ -84,10 +108,8 @@ go test -count=1 -timeout 20m ./integration
 
 # Record it only if nothing changed while the tests ran.
 if [ -n "$state" ] && [ "$(checked_state)" = "$state" ]; then
-	recent=""
-	if [ -f "$record" ]; then
-		recent=$(tail -n 50 "$record")
-	fi
-	printf '%s\n' ${recent:+"$recent"} "$(date +%s) $state" >"$record.$$"
-	mv -f "$record.$$" "$record"
+	{
+		other_records "$state"
+		echo "$(date +%s) $state"
+	} | write_records
 fi
