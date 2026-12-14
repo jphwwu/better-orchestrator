@@ -94,6 +94,30 @@ func TestHistoryCheckReportsWhatAStartWouldNotRestoreAndChangesNothing(t *testin
 	}
 }
 
+func TestHistoryCheckReportsInterruptedStartsInRecordOrder(t *testing.T) {
+	dir := t.TempDir()
+	var want []string
+	for i := range 12 {
+		id := fmt.Sprintf("request_%02d", i)
+		// Reverse worker IDs so the order is defined by the records.
+		w := Worker{ID: fmt.Sprintf("worker_%02d", 12-i), StartupPending: true, Role: "unknown"}
+		r := Request{Receipt: Receipt{RequestID: id, WorkerID: w.ID}, Sequence: 1, Sender: Coordinator, Status: queued}
+		writeArchiveFixture(t, filepath.Join(dir, id+".json"), historyRecord{Worker: w, Request: r})
+		want = append(want, w.ID)
+	}
+	problems, err := CheckHistory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range problems {
+		got = append(got, p.WorkerID)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("interrupted starts = %v, want %v", got, want)
+	}
+}
+
 func TestHistoryCheckFailsOnlyForAStateDirectoryItCannotRead(t *testing.T) {
 	if _, err := CheckHistory(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Fatal("the check accepted a state directory that does not exist")

@@ -2,10 +2,12 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,7 +32,12 @@ func (s *Service) restoreHistory() error {
 	}
 	// Read every revision before saving anything. The archive only reads
 	// committed files and never reaches this recovery step.
-	for _, w := range s.failedStarts {
+	// Keep the directory's record order when resuming interrupted starts.
+	starts := slices.SortedFunc(maps.Keys(s.failedStarts), func(a, b string) int {
+		return cmp.Compare(s.failedStarts[a].LatestRequestID, s.failedStarts[b].LatestRequestID)
+	})
+	for _, id := range starts {
+		w := s.failedStarts[id]
 		if w.StartupPending {
 			s.restoreInterruptedStart(w)
 		}
@@ -58,9 +65,9 @@ func (s *Service) restoreHistory() error {
 			s.setWorkerAside(run, err)
 		}
 	}
-	for id, records := range broken {
-		if w, found := s.failedStarts[id]; found && !s.setAside[id] {
-			s.setFailedStartAside(w, brokenRecordsError(records), brokenRecordNames(records)...)
+	for _, id := range starts {
+		if records := broken[id]; len(records) != 0 && !s.setAside[id] {
+			s.setFailedStartAside(s.failedStarts[id], brokenRecordsError(records), brokenRecordNames(records)...)
 		}
 	}
 

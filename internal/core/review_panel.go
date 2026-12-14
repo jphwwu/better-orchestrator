@@ -25,12 +25,8 @@ func (s *Service) preparePanelLocked(writer Worker, parent *Request, options Rev
 	}
 
 	panel.BinaryFilesNotRead = snapshot.BinaryFiles
-	// A newly requested correction loop lives only on the proposed
-	// request until its panel has been saved.
 	var rootID string
-	if parent.Correction != nil && parent.Correction.StopReason == "" && parent.Correction.current().WriterRequestID == parent.RequestID {
-		rootID = parent.RequestID
-	} else if root := s.activeCorrectionLocked(*parent); root != nil {
+	if root := s.activeCorrectionLocked(*parent); root != nil {
 		rootID = root.request.RequestID
 	}
 	var runs []*workerRun

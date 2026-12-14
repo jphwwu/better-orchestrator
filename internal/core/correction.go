@@ -87,10 +87,19 @@ func (s *Service) correctionRootLocked(r Request) *requestRun {
 
 func (s *Service) activeCorrectionLocked(r Request) *requestRun {
 	root := s.correctionRootLocked(r)
-	if root == nil || root.request.Correction == nil || root.request.Correction.StopReason != "" {
+	if root == nil {
 		return nil
 	}
-	step := root.request.Correction.current()
+	// A newly requested review can propose a loop on the existing writer
+	// request before the panel and loop are saved together.
+	loop := r.Correction
+	if loop == nil {
+		loop = root.request.Correction
+	}
+	if loop == nil || loop.StopReason != "" {
+		return nil
+	}
+	step := loop.current()
 	if step.WriterRequestID == r.RequestID || step.ReviewerRequestID == r.RequestID {
 		return root
 	}
