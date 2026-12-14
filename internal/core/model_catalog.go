@@ -35,7 +35,7 @@ const claudeCodeNoCatalog = "no catalog: accepts the aliases and model IDs Claud
 
 // ModelCatalogInput selects what list_models lists; an empty runtime lists all.
 type ModelCatalogInput struct {
-	Runtime Runtime `json:"runtime,omitempty" jsonschema:"List only this runtime's models: codex, opencode or claude-code. By default all three"`
+	Runtime Runtime `json:"runtime,omitempty" jsonschema:"List only this runtime's models: codex, opencode, claude-code or copilot. By default all four"`
 }
 
 // ModelCatalogReport answers list_models.

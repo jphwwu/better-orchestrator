@@ -36,17 +36,10 @@ func copilotEnvironment(release string, signedIn error) (Environment, *string) {
 	}, asked
 }
 
-func TestCopilotIsNoRuntimeWhileTheSwitchIsClosed(t *testing.T) {
-	if _, found := Lookup("copilot"); found {
-		t.Fatal("signin lists the Copilot CLI while its switch is closed")
-	}
-}
-
 func TestCopilotStartIsCheckedAtTheConfiguredPath(t *testing.T) {
-	copilot.EnableForTest(t)
 	runtime, found := Lookup("copilot")
 	if !found {
-		t.Fatal("no Copilot runtime with the switch open")
+		t.Fatal("no Copilot runtime")
 	}
 
 	env, asked := copilotEnvironment(copilot.Pin, nil)

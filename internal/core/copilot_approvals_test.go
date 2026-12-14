@@ -4,14 +4,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 const copilotApprovalRefusal = "Copilot CLI workers cannot ask for approvals because an answer cannot change what the sandbox allows"
 
 func TestCopilotApprovalsAreRefusedInStartProfileAndCapabilities(t *testing.T) {
-	copilot.EnableForTest(t)
 	service := capabilityService(t, map[Runtime]string{RuntimeCopilot: "1.0.125"})
 	repository := initStartupTestRepository(t)
 	for _, role := range []string{readOnly, writing} {
@@ -44,7 +42,6 @@ func TestCopilotApprovalsAreRefusedInStartProfileAndCapabilities(t *testing.T) {
 }
 
 func TestRestartIntoCopilotRefusesInheritedApprovalsBeforeCancel(t *testing.T) {
-	copilot.EnableForTest(t)
 	service, run, request := questionService(t, WorkerOwner{})
 	run.worker.Role, run.worker.Runtime, run.worker.AskApprovals = writing, RuntimeOpenCode, true
 	_, err := service.RestartRequest(t.Context(), RestartInput{RequestID: request.request.RequestID, Runtime: RuntimeCopilot})

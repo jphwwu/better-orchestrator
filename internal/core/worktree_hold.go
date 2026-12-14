@@ -135,8 +135,7 @@ func (run *workerRun) hold(session worker.Session, unconfirmed bool) {
 
 // watchLeftovers notes, for every restored worker, how to end what a crash of
 // an earlier service left. It runs before anything else uses the service, so
-// what it needs is fixed by then: the adapter, also of a runtime that is
-// switched off, and the worker's home.
+// it captures the adapter and the worker's home before the service starts.
 func (s *Service) watchLeftovers() {
 	for _, run := range s.workers {
 		run.leftovers = s.leftoversOf(run.worker)

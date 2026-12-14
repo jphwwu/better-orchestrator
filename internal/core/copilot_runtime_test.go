@@ -14,11 +14,11 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-// copilotFixture is a service with the Copilot runtime switched on, whose
-// Copilot CLI is this test binary acting as the fake. The fake logs every
-// start and message to log.
+// copilotFixture runs Copilot workers against this test binary acting as
+// the fake CLI. The fake logs every start and message.
 type copilotFixture struct {
 	service  *Service
 	stop     context.CancelFunc
@@ -29,7 +29,6 @@ type copilotFixture struct {
 
 func newCopilotFixture(t *testing.T, scenario ...string) *copilotFixture {
 	t.Helper()
-	copilot.EnableForTest(t)
 	f := &copilotFixture{stateDir: t.TempDir(), log: filepath.Join(t.TempDir(), "fake.log")}
 	setFakeCopilot(t, f.log, scenario...)
 	f.repo = initStartupTestRepository(t)
@@ -173,7 +172,6 @@ func TestCopilotWorkerWithAnUnknownModelIsRefusedAtStartWithTheCatalog(t *testin
 // throwaway home and checkout below the state directory, which go after use;
 // what a crashed service left there goes with the next start.
 func TestCopilotThrowawaySessionsLiveBelowTheStateDirectoryAndGoAfterUse(t *testing.T) {
-	copilot.EnableForTest(t)
 	f := &copilotFixture{stateDir: t.TempDir(), log: filepath.Join(t.TempDir(), "fake.log")}
 	setFakeCopilot(t, f.log)
 	f.repo = initStartupTestRepository(t)
@@ -565,8 +563,7 @@ func lastCopilotPrompt(t *testing.T, log string) string {
 	return prompt
 }
 
-// The restore path of a build without the runtime (the build at 3b49528, or
-// this build with the switch closed): a Copilot worker's records load, its
+// Without a registered Copilot backend, a Copilot worker's records load, its
 // next request fails naming the unknown runtime, and nothing runs Copilot.
 // After the worker was closed there, the next start with the runtime removes
 // its COPILOT_HOME.
@@ -589,7 +586,6 @@ func TestCopilotWorkerRecordsSurviveABuildWithoutTheRuntime(t *testing.T) {
 
 	var workerID string
 	t.Run("with the runtime", func(t *testing.T) {
-		copilot.EnableForTest(t)
 		run(t, func(service *Service) {
 			f.service = service
 			receipt := f.start(t, "gpt-6.2-sol", "Read.")
@@ -604,25 +600,34 @@ func TestCopilotWorkerRecordsSurviveABuildWithoutTheRuntime(t *testing.T) {
 	}
 	startsBefore := f.starts(t)
 
-	run(t, func(service *Service) {
-		if workers := service.List().Workers; len(workers) != 1 || workers[0].ID != workerID || workers[0].Runtime != RuntimeCopilot {
-			t.Fatalf("restored workers = %+v", workers)
+	t.Run("without the runtime", func(t *testing.T) {
+		previous := newBackends
+		t.Cleanup(func() { newBackends = previous })
+		newBackends = func(s *Service) *worker.Registry {
+			backends := previous(s)
+			backends.Register(worker.Runtime(RuntimeCopilot), nil)
+			return backends
 		}
-		receipt, err := service.Submit(SubmitInput{WorkerID: workerID, Task: "Read again."}, Coordinator)
-		if err == nil {
-			f.service = service
-			status := f.wait(t, receipt.RequestID)
-			if status.Status != "failed" {
-				t.Fatalf("next request = %s, want it to fail", status.Status)
+		run(t, func(service *Service) {
+			if workers := service.List().Workers; len(workers) != 1 || workers[0].ID != workerID || workers[0].Runtime != RuntimeCopilot {
+				t.Fatalf("restored workers = %+v", workers)
 			}
-			err = errors.New(status.Error)
-		}
-		if !strings.Contains(err.Error(), copilotRefusal) {
-			t.Fatalf("next request = %v, want it to name the unknown runtime", err)
-		}
-		if err := service.CloseWorker(t.Context(), workerID); err != nil {
-			t.Fatal(err)
-		}
+			receipt, err := service.Submit(SubmitInput{WorkerID: workerID, Task: "Read again."}, Coordinator)
+			if err == nil {
+				f.service = service
+				status := f.wait(t, receipt.RequestID)
+				if status.Status != "failed" {
+					t.Fatalf("next request = %s, want it to fail", status.Status)
+				}
+				err = errors.New(status.Error)
+			}
+			if err == nil || !strings.Contains(err.Error(), `unsupported worker runtime "copilot"`) {
+				t.Fatalf("next request = %v, want it to name the unknown runtime", err)
+			}
+			if err := service.CloseWorker(t.Context(), workerID); err != nil {
+				t.Fatal(err)
+			}
+		})
 	})
 	if starts := f.starts(t); starts != startsBefore {
 		t.Fatalf("a build without the runtime ran Copilot %d times", starts-startsBefore)
@@ -632,7 +637,6 @@ func TestCopilotWorkerRecordsSurviveABuildWithoutTheRuntime(t *testing.T) {
 	}
 
 	t.Run("with the runtime again", func(t *testing.T) {
-		copilot.EnableForTest(t)
 		run(t, func(*Service) {
 			deadline := time.Now().Add(10 * time.Second)
 			for {

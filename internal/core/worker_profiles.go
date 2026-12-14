@@ -67,7 +67,7 @@ type WorkerProfile struct {
 
 type WorkerProfileInput struct {
 	Name    string             `json:"name" jsonschema:"Name of the worker profile"`
-	Runtime *Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode or claude-code"`
+	Runtime *Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode, claude-code or copilot"`
 	Role    *string            `json:"role,omitempty" jsonschema:"Worker role: read-only or writing"`
 	Kind    *string            `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
 	Model   *string            `json:"model,omitempty" jsonschema:"Prefer a Codex family such as astra. Each start resolves the saved family to the newest catalog version"`
@@ -95,7 +95,7 @@ type WorkerProfileInput struct {
 	AllowLocalhost *[]int  `json:"allow_localhost,omitempty" jsonschema:"TCP ports on localhost (1 to 65535) the commands the service runs itself for a writing worker may connect to; replaces the saved list, an empty list clears it"`
 
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Stall limit of the profile's workers in seconds: how long the runtime may stay silent before the request is shown as stalled; 0 turns stalls off, -1 removes the setting"`
-	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only (workers not enabled yet): soft AI credit cap per session, minimum 30. Use -1 on edit to clear the cap."`
+	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only: soft AI credit cap per session, minimum 30. Use -1 on edit to clear the cap."`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Review defaults for a writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Remove the saved review block (edit only)"`

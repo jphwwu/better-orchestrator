@@ -314,7 +314,6 @@ func TestCopilotDoesNotTakeOverTheWorktreeOfAnotherRuntime(t *testing.T) {
 	f := newHoldFixture(t, true)
 	receipt := f.startWriter(t)
 	pollCondition(t, func() bool { return f.backend.runs.Load() == 1 })
-	copilot.EnableForTest(t)
 	_, err := f.service.RestartRequest(t.Context(), RestartInput{RequestID: receipt.RequestID, Runtime: RuntimeCopilot, Model: "gpt-6.2-sol"})
 	branch := f.worktree(t, receipt.WorkerID).Branch
 	if err == nil || !strings.Contains(err.Error(), "cannot take over") || !strings.Contains(err.Error(), "base "+branch) {

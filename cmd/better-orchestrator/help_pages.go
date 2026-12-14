@@ -221,8 +221,11 @@ request IDs for follow-ups and results.`,
                      worker's own edit of it changes nothing. Processes the
                      simulator starts run outside every sandbox. Defaults to
                      the profile's; --simulator-tests=false starts without it.
-  --runtime RUNTIME  codex, opencode, or claude-code. Defaults to the profile's
-                     runtime or codex.
+  --runtime RUNTIME  codex, opencode, claude-code or copilot. Defaults to the profile's
+                     runtime or codex. Copilot CLI requires copilot login.
+                     Measured with 1.0.125 on macOS. A refused installation
+                     or version is named by path. Its worker commands have
+                     no network or localhost access for database tests.
   --model NAME       Codex family (preferred) or exact ID. Use provider/model
                      for OpenCode. Claude Code uses its configured model.
                      Omit to use the profile or runtime default.
@@ -233,7 +236,7 @@ request IDs for follow-ups and results.`,
 
 Launch
   --no-questions     Have the worker proceed on its own and report assumptions.
-  --max-credits N    Copilot CLI only (workers not enabled yet). Set a soft
+  --max-credits N    Copilot CLI only. Set a soft
                      cap per session, minimum 30. A fresh session starts
                      at zero. The last call may overshoot. The model sees
                      the budget and may cut its task short. A worker that
@@ -260,7 +263,7 @@ Launch
                      and task are optional in preview mode. Off by default.
   --submission-id ID
                      Optional unique ID. Retry the same submission with this
-                     ID to get the original receipt.`,
+                     ID to get the original receipt.` + copilotConfigurationOptions,
 		examples: []string{
 			`start --repo . --role read-only --diff-base origin/main --task "Review the changes"`,
 			`start --repo . --role writing --base origin/main --task "Fix the parser" --reviewer-runtime codex`,
@@ -273,7 +276,7 @@ Launch
 	"models": {
 		summary: "List the models of a runtime or check one over ACP.",
 		usage: []string{"models --runtime opencode [--provider NAME] [--json]", "models --runtime opencode --check PROVIDER/MODEL [--json]",
-			"models --runtime codex|claude-code [--json]"},
+			"models --runtime codex|claude-code|copilot [--json]"},
 		description: `List the models OpenCode offers, one provider/model name per line, or check
 one model the way an OpenCode worker's start does. The list comes from
 opencode models, run in the read-only worker sandbox with the credentials a
@@ -287,17 +290,18 @@ OpenCode's message. A model that passes can still be refused by its provider
 at the first prompt; the worker then fails with "the provider rejected model".
 The opencode forms talk to OpenCode directly and start no service.
 
-For --runtime codex or claude-code the shared service answers, from the same
+For --runtime codex, claude-code or copilot the shared service answers from the same
 source as the MCP tool list_models, and starts if it is not running. Codex
 lists its models with their efforts and default effort from its App Server
 (model/list). Claude Code has no catalog: the output says it accepts the
 aliases and model IDs Claude Code accepts, gives the default model from its
-settings, and says that efforts are not supported by this backend. A runtime
+settings, and says that efforts are not supported by this backend. Copilot
+CLI lists its model IDs over ACP without sending a prompt. A runtime
 that is not signed in, or does not answer within 20 seconds, is an error with
 the reason. The service caches a list for 5 minutes. Against an older service
 the command says to update the service.`,
 		options: `Runtime
-  --runtime RUNTIME  Required: opencode, codex or claude-code.
+  --runtime RUNTIME  Required: opencode, codex, claude-code or copilot.
 
 List
   --provider NAME    Keep only the models of this provider, such as
@@ -310,20 +314,20 @@ Check
 
 Output
   --json             Print one JSON object: models for a list, or model,
-                     efforts and default_effort for a check. For codex and
-                     claude-code, the service's answer for the runtime. By
+                     efforts and default_effort for a check. For codex, claude-code
+                     and copilot, the service's answer for the runtime. By
                      default, print plain text.`,
 		examples: []string{
 			"models --runtime opencode --provider github-copilot",
 			"models --runtime opencode --check github-copilot/gpt-5.6-luna",
-			"models --runtime codex",
+			"models --runtime copilot",
 		},
 		guide: coordinatingHelp,
 	},
 	"capabilities": {
 		summary: "Show what each runtime offers each role.",
 		usage:   []string{"capabilities [--runtime RUNTIME] [--role ROLE]"},
-		description: `Print, as JSON, what each runtime (codex, opencode, claude-code) offers each
+		description: `Print, as JSON, what each runtime (codex, opencode, claude-code, copilot) offers each
 role (read-only, writing) before you start a worker: Send now, Interrupt & send,
 a cancel that keeps the session, questions, approvals, simulator tests, a test
 database, network, MCP servers and skills. Each is supported, unsupported or
@@ -340,8 +344,8 @@ comes from the runtime's --version; no runtime session starts. The service
 starts if it is not running. Against an older service the command says to
 update the service.`,
 		options: `Filters
-  --runtime RUNTIME  Describe only codex, opencode or claude-code. By default
-                     all three.
+  --runtime RUNTIME  Describe only codex, opencode, claude-code or copilot. By default
+                     all four.
   --role ROLE        Describe only read-only or writing. By default both.`,
 		examples: []string{
 			"capabilities",
@@ -390,7 +394,8 @@ you start a worker. On edit, omitted settings keep their saved values. Pass
 an empty string to clear a worker setting. Review settings apply to writing
 requests. Use show or start --preview to see the review block.`,
 		options: `Settings for save and edit
-  --runtime RUNTIME  codex, opencode, or claude-code. The start default is codex.
+  --runtime RUNTIME  codex, opencode, claude-code or copilot. The start default
+                     is codex. See start --help for the Copilot CLI limits.
   --role ROLE        read-only or writing. The start default is read-only.
   --kind KIND        Descriptive label. Defaults to no label.
   --model NAME       Codex family such as astra (preferred) or exact ID.
@@ -440,13 +445,13 @@ requests. Use show or start --preview to see the review block.`,
                      --simulator-tests=false to clear it.
   --no-questions     Set the default for new workers using this profile.
                      Use --no-questions=false to clear it.
-  --max-credits N    Copilot CLI only (workers not enabled yet). Set the soft
+  --max-credits N    Copilot CLI only. Set the soft
                      cap for each session (see start --max-credits).
                      Edit with --max-credits -1 to clear it.
   --stall-after DURATION
                      Stall limit of the profile's workers, such as 15m; 0
                      turns stalls off, default removes the setting.
-  --no-review        Edit only. Remove the entire saved review block.`,
+  --no-review        Edit only. Remove the entire saved review block.` + copilotConfigurationOptions,
 		examples: []string{
 			"profile save implementer-reviewed --role writing --runtime codex --reviewer-runtime codex --reviewer-effort high --correction-rounds 100",
 			"profile edit implementer-reviewed --correction-rounds 3",
@@ -705,7 +710,9 @@ total_cost_usd as api_price_equivalent_usd next to billing (subscription or
 api_key): the tokens at API list prices, not a bill. OpenCode's own figure is
 runtime_cost_usd, not measured. cost_total sums the request with its reviews,
 verifiers and correction rounds. usage stays the worker's total over all its
-requests.`,
+requests.
+
+mcp_server_statuses shows the reported state of each Copilot MCP server.`,
 		options: `Output
   --tool-groups  Include full tool groups with output and complete review
                  history in the JSON result.
@@ -884,7 +891,7 @@ review panel, cannot be restarted. The service never restarts on its own.`,
                      its newest catalog version. Use provider/model for
                      OpenCode.
   --effort LEVEL     Reasoning effort of the new worker.
-  --runtime RUNTIME  codex, opencode or claude-code. Defaults to the
+  --runtime RUNTIME  codex, opencode, claude-code or copilot. Defaults to the
                      worker's runtime; another runtime starts without the
                      old model and effort unless given.`,
 		examples: []string{"restart REQUEST_ID --model astra", "restart REQUEST_ID --model provider/model", "restart REQUEST_ID --effort high"},
@@ -1000,6 +1007,15 @@ command as a configured hook.`,
 	},
 }
 
+const copilotConfigurationOptions = `
+
+Copilot configuration
+Repeat --mcp-server for each owner-configured MCP server needed.
+  --skill NAME       Repeat for each owner-configured skill needed.
+  --copilot-config isolated|user
+                     Import the owner's servers, skills and instructions.
+                     User mode requires empty server and skill lists.`
+
 const reviewOptions = `Independent review options
   Review requires a writing request and at least one reviewer runtime.
 
@@ -1010,7 +1026,7 @@ const reviewOptions = `Independent review options
                      or the single-reviewer options below.
   --reviewer-runtime RUNTIME
                      Choose one read-only reviewer. The runtime must be codex,
-                     opencode, or claude-code for either reviewer form.
+                     opencode, claude-code or copilot for either reviewer form.
   --reviewer-model NAME
                      Codex family (preferred) or exact ID for a reviewer.
                      Use provider/model for OpenCode. Defaults to the

@@ -89,7 +89,7 @@ func (s *Service) checkStartApprovals(runtime Runtime, role string, ask bool) er
 // RuntimeCapabilitiesInput selects what runtime_capabilities describes; an
 // empty field selects everything.
 type RuntimeCapabilitiesInput struct {
-	Runtime Runtime `json:"runtime,omitempty" jsonschema:"Describe only this runtime: codex, opencode or claude-code. By default all three"`
+	Runtime Runtime `json:"runtime,omitempty" jsonschema:"Describe only this runtime: codex, opencode, claude-code or copilot. By default all four"`
 	Role    string  `json:"role,omitempty" jsonschema:"Describe only this role: read-only or writing. By default both"`
 }
 

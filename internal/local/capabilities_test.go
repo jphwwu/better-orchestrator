@@ -72,10 +72,10 @@ func TestModelsRouteAnswersWhatTheServiceLists(t *testing.T) {
 func TestCapabilitiesAndModelsRoutesRefuseAnUnknownRuntime(t *testing.T) {
 	client, _ := capabilityRoutes(t)
 
-	if _, err := client.RuntimeCapabilities(t.Context(), core.RuntimeCapabilitiesInput{Runtime: "copilot"}); err == nil || !strings.Contains(err.Error(), "unknown runtime") {
+	if _, err := client.RuntimeCapabilities(t.Context(), core.RuntimeCapabilitiesInput{Runtime: "gemini"}); err == nil || !strings.Contains(err.Error(), "unknown runtime") {
 		t.Errorf("capabilities: %v", err)
 	}
-	if _, err := client.ListModels(t.Context(), core.ModelCatalogInput{Runtime: "copilot"}); err == nil || !strings.Contains(err.Error(), "unknown runtime") {
+	if _, err := client.ListModels(t.Context(), core.ModelCatalogInput{Runtime: "gemini"}); err == nil || !strings.Contains(err.Error(), "unknown runtime") {
 		t.Errorf("models: %v", err)
 	}
 }

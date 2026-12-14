@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -22,7 +21,7 @@ func TestRealCopilotAsksAndTakesAnswers(t *testing.T) {
 	if os.Getenv("BETTER_ORCHESTRATOR_TEST_REAL_COPILOT") != "1" {
 		t.Skip("runs a real Copilot CLI and costs credits; set BETTER_ORCHESTRATOR_TEST_REAL_COPILOT=1")
 	}
-	copilot.EnableForTest(t)
+	copilottest.RestoreRealCLI(t)
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)

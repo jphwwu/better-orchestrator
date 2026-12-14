@@ -64,6 +64,7 @@ func TestMain(m *testing.M) {
 		}
 		return
 	}
+	copilottest.DisableRealCLI()
 	os.Exit(runIntegrationTests(m))
 }
 

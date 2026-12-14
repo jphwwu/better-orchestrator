@@ -38,21 +38,7 @@ func copilotRuntimeFixture(t *testing.T, release string) (*fixture, *string) {
 	return f, asked
 }
 
-func TestCopilotIsNoWorkerRuntimeOfDoctorWhileTheSwitchIsClosed(t *testing.T) {
-	f, _ := copilotRuntimeFixture(t, copilot.Pin)
-	report := Run(context.Background(), f.env)
-	for _, check := range report.Checks {
-		if check.ID == "runtimes" && strings.Contains(check.Summary, "Copilot") {
-			t.Errorf("the runtime count names Copilot: %+v", check)
-		}
-	}
-	if check := f.check(report, "copilot"); !strings.HasPrefix(check.Summary, "GitHub Copilot CLI: /opt/copilot-pinned") {
-		t.Errorf("only the quota check names the CLI while the switch is closed: %+v", check)
-	}
-}
-
 func TestDoctorReportsTheCopilotRuntimeAtTheConfiguredPath(t *testing.T) {
-	copilot.EnableForTest(t)
 	f, asked := copilotRuntimeFixture(t, copilot.Pin)
 
 	report := Run(context.Background(), f.env)
@@ -75,7 +61,6 @@ func TestDoctorReportsTheCopilotRuntimeAtTheConfiguredPath(t *testing.T) {
 }
 
 func TestDoctorReportsACopilotThatIsNotSignedInAsANoteWithTheLogin(t *testing.T) {
-	copilot.EnableForTest(t)
 	f, _ := copilotRuntimeFixture(t, copilot.Pin)
 	f.env.CopilotWorkerSignedIn = func(context.Context, string) error { return copilotquota.ErrNotSignedIn }
 
@@ -86,7 +71,6 @@ func TestDoctorReportsACopilotThatIsNotSignedInAsANoteWithTheLogin(t *testing.T)
 }
 
 func TestDoctorReportsACopilotReleaseOtherThanThePinNamingBoth(t *testing.T) {
-	copilot.EnableForTest(t)
 	for _, release := range []string{"1.0.122-1", "1.0.125-0"} {
 		f, _ := copilotRuntimeFixture(t, release)
 		check := f.check(Run(context.Background(), f.env), "copilot")

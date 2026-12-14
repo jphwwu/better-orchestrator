@@ -8,13 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 func TestCopilotConfigurationUsesProfileSettingsAndValidatesAdmission(t *testing.T) {
-	copilot.EnableForTest(t)
 	service := capabilityService(t, nil)
 	home := filepath.Join(os.Getenv("HOME"), ".copilot")
 	if err := os.MkdirAll(filepath.Join(home, "skills", "one"), 0o700); err != nil {

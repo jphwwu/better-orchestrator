@@ -11,5 +11,6 @@ import (
 // runtime tests; only copilot_real_test.go runs a real Copilot CLI, when asked.
 func TestMain(m *testing.M) {
 	copilottest.RunIfRequested()
+	copilottest.DisableRealCLI()
 	os.Exit(m.Run())
 }

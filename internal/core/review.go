@@ -25,7 +25,7 @@ const (
 )
 
 type ReviewerSpec struct {
-	Runtime Runtime `json:"runtime" jsonschema:"Review runtime"`
+	Runtime Runtime `json:"runtime" jsonschema:"Review runtime: codex, opencode, claude-code or copilot"`
 	Model   string  `json:"model,omitempty" jsonschema:"Prefer a Codex family such as astra for its newest catalog version, or give a full ID to pin a version"`
 	Effort  string  `json:"effort,omitempty"`
 	Focus   string  `json:"focus,omitempty" jsonschema:"general (default), correctness, tests or security"`
@@ -36,7 +36,7 @@ type ReviewerOptions struct {
 	Verifier         *VerifierSpec  `json:"verifier,omitempty" jsonschema:"Optional verifier settings. Defaults to the first reviewer's runtime."`
 	Reviewers        []ReviewerSpec `json:"reviewers,omitempty" jsonschema:"Supply one to three independent reviewers in panel order to review the same snapshot in parallel, with optional model, effort and focus per reviewer. Use this list or the single-reviewer runtime, model and effort fields."`
 	CorrectionRounds RoundLimit     `json:"correction_rounds,omitempty" jsonschema:"After the initial review (round zero), each correction round spends tokens on a writer follow-up and a fresh review. Omit for manual follow-up or set a positive maximum with no application cap (100 allows up to 100 corrections), which can end early on a clean review, no confirmed findings, cancellation, stale or incomplete evidence, unchanged code, failure, writer unavailability, ownership change, an intervening request or a restart."`
-	Runtime          Runtime        `json:"runtime,omitempty" jsonschema:"Review runtime: codex, opencode or claude-code"`
+	Runtime          Runtime        `json:"runtime,omitempty" jsonschema:"Review runtime: codex, opencode, claude-code or copilot"`
 	Model            string         `json:"model,omitempty" jsonschema:"Prefer a Codex family such as astra for its newest catalog version, or give a full ID to pin a version"`
 	Effort           string         `json:"effort,omitempty" jsonschema:"Reviewer reasoning effort where supported"`
 }

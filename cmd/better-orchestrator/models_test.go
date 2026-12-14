@@ -124,7 +124,8 @@ func TestModelsRejectsUnusableArguments(t *testing.T) {
 		{"--provider", "openai"},
 		{"--runtime", "opencode", "extra"},
 		{"--runtime", "opencode", "--check", "a/b", "--provider", "a"},
-		{"--runtime", "copilot"},
+		{"--runtime", "gemini"},
+		{"--runtime", "copilot", "--provider", "github-copilot"},
 		{"--runtime", "codex", "--check", "gpt-x"},
 		{"--runtime", "claude-code", "--provider", "anthropic"},
 		{"--nonsense"},
@@ -136,8 +137,7 @@ func TestModelsRejectsUnusableArguments(t *testing.T) {
 	}
 }
 
-// Codex and Claude Code answer from the shared service, the source of the MCP
-// tool list_models.
+// The shared service also supplies the catalog for the MCP tool list_models.
 func TestModelsListsCodexModelsFromTheServiceWithTheirSource(t *testing.T) {
 	catalog := &fakeCatalog{service: core.RuntimeModels{
 		Runtime: core.RuntimeCodex, Source: "codex app-server, method model/list", Catalog: true,
@@ -154,6 +154,28 @@ func TestModelsListsCodexModelsFromTheServiceWithTheirSource(t *testing.T) {
 	asJSON, err := runModelsCommand(t, catalog, "--runtime", "codex", "--json")
 	if err != nil || !strings.Contains(asJSON, `"source":"codex app-server, method model/list"`) || !strings.Contains(asJSON, `"model":"gpt-x"`) {
 		t.Fatalf("JSON output = %q, error %v", asJSON, err)
+	}
+}
+
+func TestModelsListsCopilotModelsFromTheService(t *testing.T) {
+	catalog := &fakeCatalog{service: core.RuntimeModels{
+		Runtime: core.RuntimeCopilot,
+		Source:  "copilot --acp",
+		Catalog: true,
+		Models:  []core.CatalogModel{{Model: "gpt-6.2-sol"}},
+	}}
+
+	out, err := runModelsCommand(t, catalog, "--runtime", "copilot")
+	if err != nil || out != "Source: copilot --acp\ngpt-6.2-sol\n" || catalog.asked != "copilot" {
+		t.Fatalf("output = %q, runtime = %q, error = %v", out, catalog.asked, err)
+	}
+
+	out, err = runModelsCommand(t, catalog, "--runtime", "copilot", "--json")
+	var got core.RuntimeModels
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil ||
+		got.Runtime != core.RuntimeCopilot || got.Source != catalog.service.Source ||
+		len(got.Models) != 1 || got.Models[0].Model != "gpt-6.2-sol" {
+		t.Fatalf("JSON output = %q, error = %v", out, err)
 	}
 }
 

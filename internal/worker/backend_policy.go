@@ -1,11 +1,5 @@
 package worker
 
-// Availability is implemented by a backend that may be withheld from
-// discovery and execution.
-type Availability interface {
-	Available() bool
-}
-
 // StartRestrictor answers which starts a runtime refuses before it checks model settings.
 type StartRestrictor interface {
 	StartRestrictions(role Role) StartRestrictions

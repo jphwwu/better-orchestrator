@@ -44,7 +44,7 @@ The classifier (`sandbox.Classify` in `internal/sandbox`) reads a command line s
 
 At revision 8067c32, a scripted OpenCode writer sent the common command forms through its shell adapter. Both quoted heredoc forms and `-F "$TMPDIR/message"` got “The Git broker declined `git commit`” and the instruction to stage and run `git commit -m 'message'`. The adapter routed `git mv` and `git rm` to the host sandbox, where the index is read-only. It already brokered `git commit -am`. The routing regression is covered by `TestWriterGitCommandShapes`.
 
-All three runtimes delegate commits to the Git broker (`sandbox.RunGit`). The broker validates every argument of every step before starting Git. Steps may be joined with `&&` or `;`. The Git broker rejects global Git options, aliases, revision arguments, pathspec magic, redirections and mixed command sequences. Staging accepts paths inside the checkout. Writers can stage tracked changes with `git commit -a -m 'message'` or `git commit -am 'message'`. Use `git mv [--] old new` for a rename, or move several sources into a directory. Use `git rm [-fqr] [--cached] [--] path ...` for removals.
+All worker runtimes delegate commits to the Git broker (`sandbox.RunGit`). The broker validates every argument of every step before starting Git. Steps may be joined with `&&` or `;`. The Git broker rejects global Git options, aliases, revision arguments, pathspec magic, redirections and mixed command sequences. Staging accepts paths inside the checkout. Writers can stage tracked changes with `git commit -a -m 'message'` or `git commit -am 'message'`. Use `git mv [--] old new` for a rename, or move several sources into a directory. Use `git rm [-fqr] [--cached] [--] path ...` for removals.
 
 For multiline messages, write a regular file in the worker shell's private temporary directory and run `git commit -F "$TMPDIR/message"` as a separate command. A regular file under the checkout or an absolute path under that private directory also works. The broker pins the file and passes it to Git on stdin. For a literal heredoc, send either command below on its own. A single- or double-quoted delimiter keeps every line literal. An unquoted delimiter is accepted only when the body has no dollar sign, backtick or backslash.
 
@@ -188,7 +188,7 @@ A foreground command with a `timeout` never runs in OpenCode without asking, bec
 
 ## Copilot CLI workers
 
-Not available yet: the runtime is behind a switch that only tests open. Measured with Copilot CLI 1.0.125 on December 14, 2026.
+Install Copilot CLI and sign in with `copilot login`. Better Orchestrator measured version 1.0.125 on macOS. A different installation or version may be refused at start, with its path in the error. Worker commands have no network or localhost access, so tests against a local database cannot run there. Copilot CLI workers have no simulator tests.
 
 Copilot runs a worker's commands in its own sandbox under a policy Better Orchestrator writes and checks before the first prompt ([ADR 0015](adr/0015-copilot-cli-sandbox.md)). Copilot's own file tools follow the same lists of paths.
 
@@ -200,7 +200,7 @@ Copilot runs a worker's commands in its own sandbox under a policy Better Orches
 | Denied, also inside a readable directory | The secret stores, Maven's and Gradle's credential files, npm's global configuration of the Node.js on `PATH`, known credential files in `/usr/local/etc`, `/opt/homebrew/etc` and `/private/etc` (such as `npmrc`, `gitconfig` and `my.cnf`), the user's Git configuration (`~/.gitconfig`, `~/.config/git/config` and where their links lead), and a writer's env file |
 | Closed because nothing opens it | Everything else, such as the rest of the home directory, `/tmp`, other workers' worktrees and homes, the service's records, logs and sockets, and the policy file itself |
 
-Commands have no network, neither outbound nor to localhost. `git status`, `git log` and `git diff` work; `git add` and `git commit` fail in the sandbox. A writing worker stages, commits and merges its base with the tool `worktree_git` (`better_orchestrator-worktree_git` for the model), which runs the [Git broker](#git-metadata-of-the-own-branch) of the other runtimes. Git reads a small configuration of the service instead of `~/.gitconfig`, and no system configuration.
+`git status`, `git log` and `git diff` work; `git add` and `git commit` fail in the sandbox. A writing worker stages, commits and merges its base with the tool `worktree_git` (`better_orchestrator-worktree_git` for the model), which runs the [Git broker](#git-metadata-of-the-own-branch) of the other runtimes. Git reads a small configuration of the service instead of `~/.gitconfig`, and no system configuration.
 
 Commands see only listed environment variables: path, user, locale, proxy, certificates, toolchain paths, and those Better Orchestrator sets. Tokens never reach a worker, so it needs the login that `copilot login` stores; `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` alone do not start one.
 

@@ -1,6 +1,6 @@
 # Better Orchestrator
 
-Your chat agent hands coding tasks to Codex, Claude Code, and OpenCode workers while you watch them work, answer questions, and review approvals in one terminal UI.
+Your chat agent hands coding tasks to Codex, Claude Code, OpenCode, and Copilot CLI workers while you watch them work, answer questions, and review approvals in one terminal UI.
 
 ![Better Orchestrator showing workers on the left and a running task with command output on the right](docs/images/watch.png)
 
@@ -18,6 +18,9 @@ Your chat agent hands coding tasks to Codex, Claude Code, and OpenCode workers w
 | Codex workers | macOS or Linux with a signed-in Codex CLI that supports App Server. |
 | Claude Code workers | macOS with a signed-in Claude Code CLI. |
 | OpenCode workers | macOS with the OpenCode CLI configured and signed in to your provider. |
+| Copilot CLI workers | macOS with Copilot CLI installed and signed in through `copilot login`. Measured with 1.0.125. |
+
+Choose `--runtime copilot` for Copilot CLI workers. Their commands have no network or localhost access, so tests against a local database cannot run there. A different CLI installation or version may be refused at start, with its path in the error. See [Copilot CLI workers](docs/worktree-commands.md#copilot-cli-workers).
 
 Set up the runtimes you plan to use.
 

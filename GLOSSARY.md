@@ -18,13 +18,13 @@ A native subagent is `running` from its start, `finished` after its stop, and `u
 
 **Worker runtime (runtime)**
 
-The local coding agent that executes a worker’s requests, selected at start. Supported runtimes are `codex`, `opencode` and `claude-code`. The model and worker kind are separate choices.
+The local coding agent that executes a worker’s requests, selected at start. Supported runtimes are `codex`, `opencode`, `claude-code` and `copilot`. The model and worker kind are separate choices.
 
 **Model provider (provider)**
 
 The service that hosts the model a runtime uses, such as OpenAI or GitHub Copilot. A runtime can use several providers, and a provider is not a runtime: a worker that uses a GitHub Copilot model through OpenCode runs on the `opencode` runtime, not on the Copilot agent.
 
-**Copilot CLI (runtime `copilot`)** _(agreed December 10, 2026, not available yet)_
+**Copilot CLI (runtime `copilot`)** _(agreed December 10, 2026)_
 
 The worker runtime that runs GitHub's Copilot CLI itself (`copilot --acp`), as opposed to a GitHub Copilot model used through OpenCode. "GitHub Copilot" stays the name of the **model provider**. _Avoid_: Copilot agent, Copilot runtime for the provider.
 
@@ -140,11 +140,11 @@ The runtime's own account of a request's conversation, which the service keeps w
 
 **Interrupt and send**
 
-Sending a message with delivery mode `interrupt` (Ctrl+B in the TUI, `submit --interrupt`): the worker's running request stops and the message starts at once in the same worker and runtime session. A worker whose runtime ended its session at an earlier cancel refuses it, and the TUI shows it disabled; OpenCode keeps its session on a stop, like Codex and Claude Code, and so does a read-only **Copilot CLI** worker (not available yet). The message goes out only after the runtime answered the stopped prompt; what the runtime still reports until then belongs to the stopped request. The request it stopped ends canceled, without a WIP commit, check or review.
+Sending a message with delivery mode `interrupt` (Ctrl+B in the TUI, `submit --interrupt`): the worker's running request stops and the message starts at once in the same worker and runtime session. A worker whose runtime ended its session at an earlier cancel refuses it, and the TUI shows it disabled; OpenCode keeps its session on a stop, like Codex and Claude Code, and so does a read-only **Copilot CLI** worker. The message goes out only after the runtime answered the stopped prompt; what the runtime still reports until then belongs to the stopped request. The request it stopped ends canceled, without a WIP commit, check or review.
 
 **Send now**
 
-Sending a message with delivery mode `now` (Ctrl+S in the TUI, `submit --now`): the message goes into the turn the worker is running, which goes on. A runtime that cannot take a message mid-turn refuses it. The service records the message only once the runtime confirmed it; without that confirmation the outcome is unknown and nothing is recorded. A runtime can still confirm such a message later, while the request runs (**confirmed late**): the service then records it once, as a step marked `confirmed_late`, before the request's reply is delivered, and never sends it again by itself. A read-only **Copilot CLI** worker (not available yet) confirms a message by the `user.message` with its text, and its request ends only after Copilot answered every prompt of it.
+Sending a message with delivery mode `now` (Ctrl+S in the TUI, `submit --now`): the message goes into the turn the worker is running, which goes on. A runtime that cannot take a message mid-turn refuses it. The service records the message only once the runtime confirmed it; without that confirmation the outcome is unknown and nothing is recorded. A runtime can still confirm such a message later, while the request runs (**confirmed late**): the service then records it once, as a step marked `confirmed_late`, before the request's reply is delivered, and never sends it again by itself. A read-only **Copilot CLI** worker confirms a message by the `user.message` with its text, and its request ends only after Copilot answered every prompt of it.
 
 **Message sent now**
 
@@ -292,7 +292,7 @@ The session a runtime stores persistively under its own identity, such as an Ope
 
 **Session resume**
 
-Continuing a worker's recorded native session after a service restart, so the model keeps its full context and the first request carries no excerpts. Only the first session a recovered OpenCode read-only worker opens resumes, and the session such a worker opens after a cancel whose OpenCode process Better Orchestrator had to end; the same holds for a read-only **Copilot CLI** worker (not available yet), which restores its session with `session/load` only once its previous Copilot process is gone and sets its model, effort and permissions again. Any other reopen, a cancel of a stalled request included, starts a fresh session with excerpts. A session the runtime reports as not found is deleted afterwards; after any other failed resume it stays recorded, so a later restart can resume it.
+Continuing a worker's recorded native session after a service restart, so the model keeps its full context and the first request carries no excerpts. Only the first session a recovered OpenCode read-only worker opens resumes, and the session such a worker opens after a cancel whose OpenCode process Better Orchestrator had to end; the same holds for a read-only **Copilot CLI** worker, which restores its session with `session/load` only once its previous Copilot process is gone and sets its model, effort and permissions again. Any other reopen, a cancel of a stalled request included, starts a fresh session with excerpts. A session the runtime reports as not found is deleted afterwards; after any other failed resume it stays recorded, so a later restart can resume it.
 
 **Model silence**
 

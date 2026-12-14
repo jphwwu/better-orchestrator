@@ -18,7 +18,7 @@ import (
 // creating a worker.
 type WorkerStartOptions struct {
 	Profile      string            `json:"profile,omitempty" jsonschema:"User-local worker profile name"`
-	Runtime      Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode or claude-code"`
+	Runtime      Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode, claude-code or copilot"`
 	Role         string            `json:"role,omitempty" jsonschema:"Worker role: read-only or writing"`
 	Kind         string            `json:"kind,omitempty" jsonschema:"Descriptive worker kind"`
 	Model        string            `json:"model,omitempty" jsonschema:"Prefer a Codex family such as astra for its newest catalog version, or give a full ID to pin a version"`
@@ -37,7 +37,7 @@ type WorkerStartOptions struct {
 	CopilotConfig string   `json:"copilot_config,omitempty" jsonschema:"Configuration import mode for runtimes that support it: isolated (default) or user. User mode excludes a server or skill selection."`
 
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
-	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only (workers not enabled yet): soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short."`
+	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only: soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short."`
 
 	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands run in the host sandbox after each request completes and before any review; overrides a profile's check commands, an empty list starts without them"`
 

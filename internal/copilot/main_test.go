@@ -20,6 +20,7 @@ import (
 // TestMain lets the test binary act as the fake Copilot CLI.
 func TestMain(m *testing.M) {
 	copilottest.RunIfRequested()
+	copilottest.DisableRealCLI()
 	os.Exit(m.Run())
 }
 

@@ -66,7 +66,9 @@ Pass an empty value (`--commit ""`, `--commit-convention ""`) to `profile edit` 
 | `submit_request` | `profile`, `worker_id`, `task` and any explicit overrides |
 | `review_request` | `profile`, `request_id` and any explicit review overrides |
 
-For Copilot CLI workers, which are not enabled yet, `profile save NAME --max-credits N` sets the default soft cap for each session (minimum 30). An explicit cap at start takes precedence. A start on another runtime leaves out the profile's cap. Edit with `--max-credits -1` or set MCP `max_credits` to -1 to clear it.
+Use `profile save NAME --runtime copilot` to select Copilot CLI. Install the CLI and run `copilot login` before using the profile. See [Copilot CLI worker limits](worktree-commands.md#copilot-cli-workers).
+
+For Copilot CLI workers, `profile save NAME --max-credits N` sets the default soft cap for each session (minimum 30). An explicit cap at start takes precedence. A start on another runtime leaves out the profile's cap. Edit with `--max-credits -1` or set MCP `max_credits` to -1 to clear it.
 
 The `mcp_servers` field takes an array of names. Save or edit with `[]` to disable all servers for workers started with the profile.
 

@@ -37,7 +37,6 @@ func newWriter(t *testing.T, scenario ...string) *writerFixture {
 		t.Skip("the Git broker requires macOS")
 	}
 	f := newFixture(t, scenario...)
-	EnableForTest(t)
 	for _, name := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
 		t.Setenv(name, "fixture")
 	}

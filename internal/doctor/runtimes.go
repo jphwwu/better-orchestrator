@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/signin"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -36,7 +35,7 @@ func checkRuntimes(ctx context.Context, env Environment) []Check {
 	switch {
 	case len(installed) == 0:
 		checks = append(checks, Check{
-			ID: "runtimes", Status: Fail, Summary: "runtimes: none of Codex, Claude Code or OpenCode is installed; a worker needs one",
+			ID: "runtimes", Status: Fail, Summary: "runtimes: none of Codex, Claude Code, OpenCode or Copilot CLI is installed; a worker needs one",
 			Fix: "install one, for example: npm install -g @openai/codex",
 		})
 	case len(signedIn) == 0:
@@ -92,40 +91,6 @@ func checkRuntime(ctx context.Context, env Environment, p signin.Runtime) (Check
 	}
 
 	return check, ready
-}
-
-// checkCopilot looks at the GitHub Copilot CLI, which is no worker runtime: it
-// only tells workers on Copilot how many AI credits are left. Better
-// Orchestrator uses the CLI's own sign-in, so a missing CLI or sign-in only
-// leaves the quota out; it is a note, never a failure.
-func checkCopilot(ctx context.Context, env Environment) Check {
-	if _, runtime := signin.Lookup("copilot"); runtime {
-		// The Copilot CLI is a worker runtime then, and checkRuntimes
-		// reported it.
-		return Check{}
-	}
-	path, err := env.LookPath(copilotquota.BinaryName(env.Getenv))
-	if err != nil {
-		return Check{
-			ID: "copilot", Status: Note, Fix: "install: https://docs.github.com/copilot/how-tos/copilot-cli",
-			Summary: "GitHub Copilot CLI: not found (optional, shows the remaining AI credits of Copilot workers)",
-		}
-	}
-
-	version := "version unreadable"
-	if output, err := env.Run(ctx, nil, path, "--version"); err == nil {
-		version = firstLine(output)
-	}
-	if env.CopilotSignedIn != nil {
-		if err := env.CopilotSignedIn(ctx, path); err != nil {
-			return Check{
-				ID: "copilot", Status: Note, Fix: "copilot login",
-				Summary: fmt.Sprintf("GitHub Copilot CLI: %s (%s), not signed in; the remaining AI credits of Copilot workers stay out", path, version),
-			}
-		}
-	}
-
-	return Check{ID: "copilot", Status: OK, Summary: fmt.Sprintf("GitHub Copilot CLI: %s (%s), signed in", path, version)}
 }
 
 func firstLine(text string) string {

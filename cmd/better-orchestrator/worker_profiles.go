@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -192,10 +191,8 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	})
 	githubReadFlag(flags, func() *[]string { return &input.GitHubRead })
 	mcpServerFlag(flags, func() *[]string { return &input.MCPServers })
-	if copilot.Enabled() { // Removed by copilot-runtime 09.
-		namedListFlag(flags, "skill", "skill to import from the owner's configuration (repeatable); an empty string clears the profile's list", func() *[]string { return &input.Skills })
-		flags.StringVar(&input.CopilotConfig, "copilot-config", "", "configuration import mode: isolated or user")
-	}
+	namedListFlag(flags, "skill", "skill to import from the owner's configuration (repeatable); an empty string clears the profile's list", func() *[]string { return &input.Skills })
+	flags.StringVar(&input.CopilotConfig, "copilot-config", "", "configuration import mode: isolated or user")
 	readPathFlag(flags, "; an empty string starts without the profile's read paths", func() *[]string { return &input.ReadPaths })
 	checkFlags(flags, "; --check replaces the profile's checks, --no-check starts without them", func() *[]string { return &input.CheckCommands })
 	databaseFlags(flags, "; overrides the profile's, an empty string starts without it", func() *string {
@@ -210,7 +207,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	simulatorTestsFlag(flags, &input.SimulatorTests)
 	stallAfterFlag(flags, &input.StallAfterSeconds, false)
 	maxCreditsFlag(flags, &input.MaxCredits, false)
-	flags.Func("runtime", "worker runtime: codex (default), opencode or claude-code", func(value string) error {
+	flags.Func("runtime", "worker runtime: codex (default), opencode, claude-code or copilot", func(value string) error {
 		input.Runtime = core.Runtime(value)
 		return nil
 	})
@@ -343,7 +340,7 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 	if command == "edit" {
 		flags.BoolVar(&input.NoReview, "no-review", false, "remove the saved review block")
 	}
-	flags.Func("runtime", "worker runtime: codex, opencode or claude-code", func(value string) error {
+	flags.Func("runtime", "worker runtime: codex, opencode, claude-code or copilot", func(value string) error {
 		runtime := core.Runtime(value)
 		input.Runtime = &runtime
 		return nil
@@ -385,18 +382,16 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 		}
 		return input.MCPServers
 	})
-	if copilot.Enabled() { // Removed by copilot-runtime 09.
-		namedListFlag(flags, "skill", "skill to import from the owner's configuration (repeatable); an empty string saves an empty list", func() *[]string {
-			if input.Skills == nil {
-				input.Skills = new([]string)
-			}
-			return input.Skills
-		})
-		flags.Func("copilot-config", "configuration import mode: isolated or user; an empty string clears the setting", func(value string) error {
-			input.CopilotConfig = &value
-			return nil
-		})
-	}
+	namedListFlag(flags, "skill", "skill to import from the owner's configuration (repeatable); an empty string saves an empty list", func() *[]string {
+		if input.Skills == nil {
+			input.Skills = new([]string)
+		}
+		return input.Skills
+	})
+	flags.Func("copilot-config", "configuration import mode: isolated or user; an empty string clears the setting", func(value string) error {
+		input.CopilotConfig = &value
+		return nil
+	})
 	readPathFlag(flags, "; replaces the saved list, an empty string clears it", func() *[]string {
 		if input.ReadPaths == nil {
 			input.ReadPaths = &[]string{}
@@ -424,7 +419,7 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 }
 
 func maxCreditsFlag(flags *flag.FlagSet, setting **int, edit bool) {
-	usage := "Copilot CLI only (workers not enabled yet): soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short"
+	usage := "Copilot CLI only: soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short"
 	if edit {
 		usage += "; -1 clears the saved cap"
 	}

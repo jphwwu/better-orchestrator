@@ -915,7 +915,7 @@ func restartFlags(input *core.RestartInput) *flag.FlagSet {
 		input.Effort = &value
 		return nil
 	})
-	flags.Func("runtime", "runtime of the new worker: codex, opencode or claude-code (default: the worker's)", func(value string) error {
+	flags.Func("runtime", "runtime of the new worker: codex, opencode, claude-code or copilot (default: the worker's)", func(value string) error {
 		input.Runtime = core.Runtime(value)
 		return nil
 	})

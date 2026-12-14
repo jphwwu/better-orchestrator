@@ -23,7 +23,7 @@ type capabilitiesOptions struct {
 func capabilitiesFlags(options *capabilitiesOptions) *flag.FlagSet {
 	flags := flag.NewFlagSet("capabilities", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	flags.StringVar(&options.runtime, "runtime", "", "describe only this runtime: codex, opencode or claude-code")
+	flags.StringVar(&options.runtime, "runtime", "", "describe only this runtime: codex, opencode, claude-code or copilot")
 	flags.StringVar(&options.role, "role", "", "describe only this role: read-only or writing")
 	return flags
 }
