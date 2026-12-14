@@ -123,7 +123,8 @@ func TestPendingApprovalsPreserveInputAndReturnInArrivalOrder(t *testing.T) {
 	terminal.detach(h.context, t)
 
 	terminal = openTerminal(h)
-	terminal.expect(h.context, t, "older ready")
+	// The denied step was the only one, so the writer ended without a commit.
+	terminal.expect(h.context, t, "older no commit")
 	terminal.expect(h.context, t, "newer awaiting approval")
 	terminal.typeKeys(t, oldestApprovalKey)
 	terminal.expect(h.context, t, "Approval "+newerID)
