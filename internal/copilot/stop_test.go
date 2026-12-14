@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -627,26 +628,36 @@ func TestPermissionOutsideOfARequestIsRefused(t *testing.T) {
 // The start of the service and a request can clean up after the same process
 // at once.
 func TestCleanupsOfOneHomeDoNotGetInEachOthersWay(t *testing.T) {
-	for range 5 {
-		home := t.TempDir()
-		temporary, err := newTemporaryDirectory()
-		if err != nil {
-			t.Fatal(err)
+	home := t.TempDir()
+	temporary, err := newTemporaryDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(temporary.remove)
+	ended := groupOf(t, "exec sleep 60")
+	if err := errors.Join(recordProcess(home, ended.Process.Pid, temporary.root), temporary.close(), processgroup.Kill(ended.Process.Pid)); err != nil {
+		t.Fatal(err)
+	}
+	_ = ended.Wait()
+	var looks atomic.Int32
+	previous := endCommands
+	t.Cleanup(func() { endCommands = previous })
+	endCommands = func(marker *sandbox.ProcessMarker) error {
+		looks.Add(1)
+		time.Sleep(100 * time.Millisecond)
+		return previous(marker)
+	}
+
+	results := make(chan error, 3)
+	for range cap(results) {
+		go func() { results <- endPreviousProcess(t.Context(), home) }()
+	}
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Error(err)
 		}
-		t.Cleanup(temporary.remove)
-		ended := groupOf(t, "exec sleep 60")
-		if err := errors.Join(recordProcess(home, ended.Process.Pid, temporary.root), temporary.close(), processgroup.Kill(ended.Process.Pid)); err != nil {
-			t.Fatal(err)
-		}
-		_ = ended.Wait()
-		results := make(chan error, 3)
-		for range cap(results) {
-			go func() { results <- endPreviousProcess(t.Context(), home) }()
-		}
-		for range cap(results) {
-			if err := <-results; err != nil {
-				t.Error(err)
-			}
-		}
+	}
+	if looks.Load() != 1 {
+		t.Errorf("%d cleanups looked for the commands, want the first one only", looks.Load())
 	}
 }
