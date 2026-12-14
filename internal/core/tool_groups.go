@@ -110,6 +110,11 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 	s.scheduleProgressSave(run, request)
 }
 
+func (s *Service) scheduleWorkerProgressSave(run *workerRun, request *requestRun) {
+	request.workerProgressPending = true
+	s.scheduleProgressSave(run, request)
+}
+
 func (s *Service) scheduleProgressSave(run *workerRun, request *requestRun) {
 	// Coalesce output chunks while still recording the last chunk if the tool stalls.
 	if request.progressTimer == nil {
@@ -126,7 +131,16 @@ func (s *Service) scheduleProgressSave(run *workerRun, request *requestRun) {
 }
 
 func (s *Service) persistProgress(request *requestRun) {
-	if err := s.checkpoint(&request.request); err != nil {
+	var err error
+	if request.workerProgressPending {
+		// Read the current worker under the lock. A follow-up may have
+		// transferred ownership since the runtime reported the change.
+		err = s.writeRecord(s.requestWorkerLocked(request.request), request.request)
+		request.workerProgressPending = err != nil
+	} else {
+		err = s.checkpoint(&request.request)
+	}
+	if err != nil {
 		log.Printf("record progress for %s: %v", request.request.RequestID, err)
 	}
 }

@@ -469,6 +469,8 @@ type requestRun struct {
 	unconfirmedNow []*pendingSentNow
 	nextSentNowID  uint64
 	progressTimer  *time.Timer
+	// A model, provider or billing observation also needs a worker save.
+	workerProgressPending bool
 	// grants are the command classes the user allowed for this worker during
 	// this request (Allow for this worker); they end with the request.
 	grants []sandbox.Pattern

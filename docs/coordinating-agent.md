@@ -68,6 +68,8 @@ A worker change such as a claim, rename, model change or closure takes effect on
 
 Each worker has one `worker.<worker_id>.json` file with its owner, request IDs, worktree and native session. Each `request_*.json` file holds a single request, including its submission and delivery state. When both change together, a directory rename commits the pair. A service start finishes any pending replacements before recovery.
 
+While a request runs, the next progress save records any effective model, provider or billing mode the runtime reported. If the service stops before the request ends, recovery keeps the last saved values with the interrupted request’s worker.
+
 The first start on combined records takes the existing `service.lock`, writes a private backup of the readable record files to `history-v1-backup/` inside that state directory and logs the path. It then replaces the records of workers it can restore. Unreadable records and workers set aside stay in place. The migration never moves a worktree or changes a branch. Normal recovery follows, including the usual handling of interrupted starts. Private sessions migrate independently when next opened, with their own backup under `sessions/<session-id>/`. The archive and `serve --check-history` read either format without migrating it. The check names the backup path before an upgrade.
 
 If migration stops, restart **the new build** on the same directory. Under the service lock it removes abandoned `.history-stage-*/` directories. It can start over while the originals are intact or finish moving the committed files from `.history-pending/`. Keep the backup private. Allow space for both the original records and their replacements.

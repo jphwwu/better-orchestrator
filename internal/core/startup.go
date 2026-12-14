@@ -183,6 +183,12 @@ func (s *Service) activateStart(ctx context.Context, run *workerRun, provisioned
 	started.DiffBase = provisioned.DiffBase
 	started.Provider, started.EffectiveModel = info.Provider, info.Model
 	started.NativeSessionID = info.SessionID
+	access, hasAccess := session.(worker.AccessSession)
+	var initialAccess worker.Access
+	if hasAccess {
+		initialAccess = access.Access()
+		started.BillingMode = initialAccess.BillingMode
+	}
 	if err := s.startRequest(run, started, request); err != nil {
 		return fmt.Errorf("record provisioned worker: %w", err)
 	}
@@ -193,8 +199,8 @@ func (s *Service) activateStart(ctx context.Context, run *workerRun, provisioned
 			EffectiveEffort: info.EffectiveEffort, VerifiedModel: info.VerifiedModel,
 		})
 	}
-	if access, ok := session.(worker.AccessSession); ok {
-		run.setOpenCodeAccess(info.Provider, info.Model, access.Access(), s.providerQuotaPath)
+	if hasAccess {
+		run.setOpenCodeAccess(info.Provider, info.Model, initialAccess, s.providerQuotaPath)
 		s.refreshCopilotQuota(run)
 	}
 

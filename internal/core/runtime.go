@@ -276,7 +276,7 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			run.worker.EffectiveModel = model
-			s.scheduleProgressSave(run, request)
+			s.scheduleWorkerProgressSave(run, request)
 		},
 		ObserveProvider: func(provider, model string) {
 			s.mu.Lock()
@@ -285,13 +285,14 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 			if model != "" {
 				run.worker.EffectiveModel = model
 			}
-			s.scheduleProgressSave(run, request)
+			s.scheduleWorkerProgressSave(run, request)
 		},
 		ObserveAccess: func(provider, model string, access worker.Access) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			run.setOpenCodeAccess(provider, model, access, s.providerQuotaPath)
 			s.refreshCopilotQuota(run)
+			s.scheduleWorkerProgressSave(run, request)
 		},
 		ObserveUsage:        func(update worker.UsageUpdate) { s.recordWorkerUsage(run, update) },
 		ObserveRequestUsage: func(usage worker.RequestUsage) { s.recordRequestUsage(run, request, usage) },

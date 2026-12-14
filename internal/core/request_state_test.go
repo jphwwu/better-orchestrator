@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 func TestFailedWorkerSaveKeepsThePreviousOwner(t *testing.T) {
@@ -229,6 +231,44 @@ func TestFailedCheckpointKeepsTheLivePartialReply(t *testing.T) {
 	if err := state.checkpoint(&first.request); err == nil || first.request.Reply != "Partial" {
 		t.Fatalf("partial reply = %q, error %v", first.request.Reply, err)
 	}
+}
+
+func TestProgressSavesRuntimeObservationsBeforeTheRequestEnds(t *testing.T) {
+	state, run := admittedWorker(t)
+	s := newService(t.Context(), state.stateDir, "", "")
+	s.requestState = *state
+	request := run.active
+	request.cancelContext = t.Context()
+	run.startupDone = make(chan struct{})
+	session := &copilotSession{billing: worker.BillingAPI}
+	info := worker.OpenInfo{Provider: "initial", Model: "first"}
+	if err := s.activateStart(t.Context(), run, run.worker, request, session, info); err != nil {
+		t.Fatal(err)
+	}
+	check := func(provider, model string, billing worker.BillingMode) {
+		t.Helper()
+		waitUntil(t, "progress save", func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return request.progressTimer == nil
+		})
+		after := reopenState(t, &s.requestState)
+		w := after.workers[0].worker
+		if w.Provider != provider || w.EffectiveModel != model || w.BillingMode != billing {
+			t.Errorf("on disk = %q, %q, %q, want %q, %q, %q", w.Provider, w.EffectiveModel, w.BillingMode, provider, model, billing)
+		}
+		if r := after.requests[request.request.RequestID].request; r.Status != working {
+			t.Fatalf("request already ended: %s", r.Status)
+		}
+	}
+	check("initial", "first", worker.BillingAPI)
+	req, _ := s.backendRequest(run, request, state.stateDir)
+	req.ObserveModel("second")
+	check("initial", "second", worker.BillingAPI)
+	req.ObserveProvider("next", "third")
+	check("next", "third", worker.BillingAPI)
+	req.ObserveAccess("final", "fourth", worker.Access{BillingMode: worker.BillingChatGPT})
+	check("final", "fourth", worker.BillingChatGPT)
 }
 
 // Read only the committed files, with no service, runtime or cleanup.
