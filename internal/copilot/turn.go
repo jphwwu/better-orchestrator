@@ -16,7 +16,10 @@ const readOnlyRule = "Better Orchestrator refuses every edit and command of this
 // subscribed.
 const sessionEventMethod = "github.com/copilot/sessionEvent"
 
-// promptUsage is the usage of a session/prompt answer.
+// promptUsage is the usage of a session/prompt answer. It counts from the
+// start of the Copilot process, not of the prompt. Input includes the cache
+// and output the reasoning, so total is input plus output (measured with
+// Copilot CLI 1.0.125).
 type promptUsage struct {
 	TotalTokens       int64 `json:"totalTokens"`
 	InputTokens       int64 `json:"inputTokens"`
@@ -26,15 +29,25 @@ type promptUsage struct {
 	CachedWriteTokens int64 `json:"cachedWriteTokens"`
 }
 
-// counts returns the usage as Codex counts it: input includes the cache and
-// output includes the reasoning.
+// since returns what was used after earlier, an answer of the same process.
+func (u promptUsage) since(earlier promptUsage) promptUsage {
+	return promptUsage{
+		TotalTokens:       max(u.TotalTokens-earlier.TotalTokens, 0),
+		InputTokens:       max(u.InputTokens-earlier.InputTokens, 0),
+		OutputTokens:      max(u.OutputTokens-earlier.OutputTokens, 0),
+		ThoughtTokens:     max(u.ThoughtTokens-earlier.ThoughtTokens, 0),
+		CachedReadTokens:  max(u.CachedReadTokens-earlier.CachedReadTokens, 0),
+		CachedWriteTokens: max(u.CachedWriteTokens-earlier.CachedWriteTokens, 0),
+	}
+}
+
 func (u promptUsage) counts() worker.TokenCounts {
 	return worker.TokenCounts{
 		TotalTokens:           u.TotalTokens,
-		InputTokens:           u.InputTokens + u.CachedReadTokens + u.CachedWriteTokens,
+		InputTokens:           u.InputTokens,
 		CachedInputTokens:     u.CachedReadTokens,
 		CacheWriteInputTokens: u.CachedWriteTokens,
-		OutputTokens:          u.OutputTokens + u.ThoughtTokens,
+		OutputTokens:          u.OutputTokens,
 		ReasoningOutputTokens: u.ThoughtTokens,
 	}
 }
@@ -73,16 +86,20 @@ func (t *turn) reply() string {
 	return strings.TrimLeft(strings.TrimRight(text, "\n")+"\n"+t.refusalNotes(), "\n")
 }
 
-// reportUsage hands the prompt's tokens to the request's cost record. final
-// says the request completed with them; otherwise they are partial.
+// reportUsage hands the tokens since the process's last answer to the
+// request's cost record. final says the request completed with them; otherwise
+// they are partial. What fills the context comes from usage_update alone.
 func (t *turn) reportUsage(usage *promptUsage, final bool) {
-	if usage == nil || t.req.ObserveRequestUsage == nil {
+	if usage == nil {
 		return
 	}
-	t.req.ObserveRequestUsage(worker.RequestUsage{Tokens: usage.counts(), HasTokens: true, Final: final})
+	counts := usage.since(t.session.reportedUsage).counts()
+	t.session.reportedUsage = *usage
+	if t.req.ObserveRequestUsage != nil {
+		t.req.ObserveRequestUsage(worker.RequestUsage{Tokens: counts, HasTokens: true, Final: final})
+	}
 	if t.req.ObserveUsage != nil {
-		counts := usage.counts()
-		t.req.ObserveUsage(worker.UsageUpdate{Latest: &counts, Increase: counts})
+		t.req.ObserveUsage(worker.UsageUpdate{Increase: counts})
 	}
 }
 
@@ -126,6 +143,7 @@ func (t *turn) handle(event message) {
 type toolUpdate struct {
 	SessionUpdate string          `json:"sessionUpdate"`
 	Content       json.RawMessage `json:"content"`
+	MessageID     string          `json:"messageId"`
 	ToolCallID    string          `json:"toolCallId"`
 	Title         string          `json:"title"`
 	Kind          string          `json:"kind"`
@@ -158,10 +176,12 @@ func (t *turn) update(raw json.RawMessage) {
 			Text string `json:"text"`
 		}
 		if decode(update.Content, &block) && block.Type == "text" {
-			if t.separate && t.text.Len() != 0 {
+			// The model's messages between its steps, and Copilot's notices,
+			// each have an ID; the chunks of one message share it.
+			if (t.separate || update.MessageID != t.messageID) && t.text.Len() != 0 {
 				t.text.WriteString("\n\n")
 			}
-			t.separate = false
+			t.separate, t.messageID = false, update.MessageID
 			t.text.WriteString(block.Text)
 			if t.req.ObserveReply != nil {
 				t.req.ObserveReply(t.text.String())

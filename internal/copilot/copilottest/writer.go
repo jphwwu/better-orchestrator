@@ -297,8 +297,8 @@ func (s *server) cancelNotice() error {
 	}}); err != nil {
 		return err
 	}
-	for _, text := range []string{"OK", "", "Info: ", "Operation cancelled by user"} {
-		if err := s.say(text); err != nil {
+	for _, message := range [][]string{{"OK", ""}, {"Info: ", "Operation cancelled by user"}} {
+		if err := s.say(message...); err != nil {
 			return err
 		}
 	}
@@ -583,6 +583,14 @@ func textContent(text string) []packet {
 	return []packet{{"type": "content", "content": packet{"type": "text", "text": text}}}
 }
 
-func (s *server) say(text string) error {
-	return s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": text}})
+// say writes one message in the given chunks, which share its ID (measured).
+func (s *server) say(chunks ...string) error {
+	s.messages++
+	id := fmt.Sprintf("message-%d", s.messages)
+	for _, text := range chunks {
+		if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "messageId": id, "content": packet{"type": "text", "text": text}}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -205,9 +205,10 @@ var Models = []string{
 	"gpt-5.3-codex", "mai-code-2", "mai-code-2-flash", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "auto",
 }
 
-// Usage is the usage every prompt answer of the fake reports.
+// Usage is what every turn of the fake uses. Its prompt answers report the sum
+// of the process's turns, as Copilot's do.
 var Usage = map[string]int64{
-	"inputTokens": 1200, "outputTokens": 300, "totalTokens": 29700, "thoughtTokens": 200, "cachedReadTokens": 28000, "cachedWriteTokens": 0,
+	"inputTokens": 29200, "outputTokens": 500, "totalTokens": 29700, "thoughtTokens": 200, "cachedReadTokens": 28000, "cachedWriteTokens": 0,
 }
 
 // Install makes the service start binary (normally os.Executable()) as the
@@ -422,6 +423,9 @@ type server struct {
 	stepTurns    int
 	totalNanoAIU int64
 	exhausted    bool
+	// turns counts the turns of this process, and messages what say wrote.
+	turns    int64
+	messages int
 	// background closes for each background command once it ended, and
 	// backgroundEnds gets a value for each.
 	background     []chan struct{}
@@ -687,6 +691,7 @@ func (s *server) prompt(request incoming) error {
 	if model == "auto" {
 		model = ReportedAutoModel
 	}
+	s.turns++
 	steps := []func() error{
 		func() error { return s.event("user.message", packet{"content": text}) },
 		func() error { return s.event("assistant.turn_start", packet{"turnId": "0"}) },
@@ -1145,7 +1150,11 @@ func (s *server) finish(id json.RawMessage, stopReason string) error {
 // answer ({"answered":<id>,"stop_reason":...}).
 func (s *server) answer(id json.RawMessage, stopReason string) error {
 	appendLog(packet{"answered": id, "stop_reason": stopReason})
-	return s.result(id, packet{"stopReason": stopReason, "usage": Usage})
+	usage := map[string]int64{}
+	for name, tokens := range Usage {
+		usage[name] = tokens * s.turns
+	}
+	return s.result(id, packet{"stopReason": stopReason, "usage": usage})
 }
 
 // serveHeadless answers the sign-in question of internal/copilotquota over

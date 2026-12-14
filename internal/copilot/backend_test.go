@@ -364,6 +364,49 @@ func TestCompletedRequestReportsTheTokensAsFinal(t *testing.T) {
 	}
 }
 
+// Copilot counts from the start of its process, so the second request of a
+// session gets the increase only.
+func TestEachRequestReportsItsOwnTokensAndKeepsTheContext(t *testing.T) {
+	f := newFixture(t)
+	session, d := f.openWorker(t)
+	defer session.Close()
+	want := worker.TokenCounts{TotalTokens: 29700, InputTokens: 29200, CachedInputTokens: 28000, OutputTokens: 500, ReasoningOutputTokens: 200}
+	for _, task := range []string{"Read.", "Read again."} {
+		var seen observed
+		request := seen.request(f, d, task, t.Context())
+		var increase worker.TokenCounts
+		var latest *worker.TokenCounts
+		request.ObserveUsage = func(update worker.UsageUpdate) {
+			increase = increase.Add(update.Increase)
+			if update.Latest != nil {
+				latest = update.Latest
+			}
+		}
+		if _, _, err := (Backend{}).Run(session, request); err != nil {
+			t.Fatal(err)
+		}
+		if len(seen.usage) != 1 || seen.usage[0].Tokens != want || increase != want {
+			t.Errorf("%s: usage = %+v, increase %+v; want %+v", task, seen.usage, increase, want)
+		}
+		if latest == nil || latest.TotalTokens != 31000 {
+			t.Errorf("%s: context = %+v, want what usage_update said", task, latest)
+		}
+	}
+}
+
+func TestMessagesBetweenTheStepsAreParagraphsOfTheReply(t *testing.T) {
+	turn := &turn{session: &Session{sessionID: "s"}}
+	for _, chunk := range [][2]string{{"1", "I look"}, {"1", " first."}, {"2", "Tests pass."}, {"3", "DONE"}} {
+		raw, _ := json.Marshal(object{"sessionId": "s", "update": object{
+			"sessionUpdate": "agent_message_chunk", "messageId": chunk[0], "content": object{"type": "text", "text": chunk[1]},
+		}})
+		turn.update(raw)
+	}
+	if got, want := turn.reply(), "I look first.\n\nTests pass.\n\nDONE"; got != want {
+		t.Errorf("reply = %q, want %q", got, want)
+	}
+}
+
 func TestReleaseOtherThanThePinIsRefusedAtOpenNamingBoth(t *testing.T) {
 	for _, release := range []string{"1.0.122-1", "1.0.125-0"} {
 		f := newFixture(t)

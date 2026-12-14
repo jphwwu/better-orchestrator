@@ -59,6 +59,8 @@ type turn struct {
 	// of the request answered end_turn while another one is still open,
 	// whose turn follows.
 	separate bool
+	// messageID is the message the last text belongs to.
+	messageID string
 	// closing is the answer that ended the request.
 	closing promptAnswer
 	// turnEnded is set once a prompt of the request answered end_turn.

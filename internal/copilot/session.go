@@ -59,7 +59,9 @@ type Session struct {
 	role        worker.Role
 	maxCredits  int
 	creditMeter creditMeter
-	imported    importedMCP
+	// reportedUsage is the usage of the process's last prompt answer.
+	reportedUsage promptUsage
+	imported      importedMCP
 	// receiveMu lets Close handle buffered idle events after the active
 	// turn or idle wait has handed back the connection's reader.
 	receiveMu sync.Mutex
