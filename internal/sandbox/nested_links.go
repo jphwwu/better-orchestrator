@@ -67,20 +67,22 @@ type writablePlace struct {
 
 func planWritablePlace(path string) (writablePlace, error) {
 	var place writablePlace
-	for {
-		name := filepath.Base(path)
-		if name != "*" {
-			info, err := os.Stat(path)
-			if err == nil {
-				place.existing = info
-				return place, nil
-			}
-			if !missing(err) {
-				return writablePlace{}, err
-			}
+	// Everything from the first "*" on is planned, also where a directory
+	// has that very name.
+	if before, after, found := strings.Cut(filepath.Clean(path)+"/", "/*/"); found {
+		path = before + "/"
+		place.planned = append([]string{"*"}, strings.FieldsFunc(after, func(r rune) bool { return r == '/' })...)
+	}
+	for path = filepath.Clean(path); ; path = filepath.Dir(path) {
+		info, err := os.Stat(path)
+		if err == nil {
+			place.existing = info
+			return place, nil
 		}
-		place.planned = append([]string{name}, place.planned...)
-		path = filepath.Dir(path)
+		if !missing(err) {
+			return writablePlace{}, err
+		}
+		place.planned = append([]string{filepath.Base(path)}, place.planned...)
 	}
 }
 
@@ -119,6 +121,8 @@ func (l *repositoryLinks) inWritablePlace(path string) bool {
 
 // newRepositoryLinks returns nil and the error when checkout cannot be
 // checked. Writable places that do not exist are skipped, planned ones not.
+// A planned place that cannot be looked up is left out and reported in the
+// error, next to links that cover all the others.
 func newRepositoryLinks(checkout string, writable, planned []string) (*repositoryLinks, error) {
 	physical, err := filepath.EvalSymlinks(checkout)
 	var info os.FileInfo
@@ -142,14 +146,16 @@ func newRepositoryLinks(checkout string, writable, planned []string) (*repositor
 			links.writable = append(links.writable, writablePlace{existing: info})
 		}
 	}
+	var unchecked error
 	for _, path := range planned {
 		place, err := planWritablePlace(path)
 		if err != nil {
-			return nil, fmt.Errorf("check the symbolic links in %s: %w", checkout, err)
+			unchecked = errors.Join(unchecked, fmt.Errorf("check the symbolic links in %s that lead to %s: %w", checkout, path, err))
+			continue
 		}
 		links.writable = append(links.writable, place)
 	}
-	return links, nil
+	return links, unchecked
 }
 
 // targetToReplace returns the target of the link name, a slash-separated
