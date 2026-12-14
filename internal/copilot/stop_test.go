@@ -361,7 +361,7 @@ func TestGitCommandThatDoesNotEndFailsTheRequestAndHoldsTheWorktree(t *testing.T
 
 // The cancel comes while Git works on a step: that step finishes, and the next
 // one of the same line does not start, nor does another call. Thousands of
-// files keep Git busy, and its lock shows when it works.
+// files keep Git busy, and the broker's record shows when it works.
 func TestCancelDuringAGitStepLetsItFinish(t *testing.T) {
 	w := newWriter(t)
 	session := w.open(t, w.descriptor())
@@ -376,7 +376,7 @@ func TestCancelDuringAGitStepLetsItFinish(t *testing.T) {
 	}
 	w.git(t, "add", "--intent-to-add", "many")
 
-	running := w.repository + "/.git/worktrees/worker-1/index.lock"
+	running := w.repository + "/.git/worktrees/worker-1/better-orchestrator-git/process.json"
 	seen, err := w.cancelSteps(t, session, running,
 		copilottest.Step{Git: "git commit -am 'Add many' && git commit --allow-empty -m 'Second of the line'"},
 		copilottest.Step{Git: "git commit --allow-empty -m 'Another call'"})
