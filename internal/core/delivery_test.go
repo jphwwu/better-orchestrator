@@ -8,7 +8,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-func TestWaitAnyStatusIncludesStoredWorkerSettingsAfterStartupFailure(t *testing.T) {
+func TestWaitAnyBundleIncludesStoredWorkerSettingsAfterStartupFailure(t *testing.T) {
 	const owner = "test-conversation"
 	state := t.TempDir()
 	worker := Worker{

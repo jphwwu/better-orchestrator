@@ -61,7 +61,7 @@ func TestCodexModelFamilyResolvesAtPreviewAndStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertReportedModel(t, receipt, tc.exact)
-			status, err := service.WaitStatus(t.Context(), receipt.RequestID, false)
+			status, err := service.WaitStatus(t.Context(), receipt.RequestID)
 			if err != nil || status.Status != completed || status.ModelSettings.Model != tc.exact {
 				t.Fatalf("finished request model = %q, %q, %v; want %q", status.ModelSettings.Model, status.Status, err, tc.exact)
 			}
@@ -205,7 +205,7 @@ func TestCodexModelFamilySubmitPinsTheResolvedVersionAcrossServiceRestart(t *tes
 
 func assertModelReply(t *testing.T, service *Service, receipt Receipt, expected string) {
 	t.Helper()
-	status, err := service.WaitStatus(t.Context(), receipt.RequestID, false)
+	status, err := service.WaitStatus(t.Context(), receipt.RequestID)
 	if err != nil || status.Status != completed || status.Reply != expected {
 		t.Fatalf("request = %q, %q, %v; want completed with %q", status.Status, status.Reply, err, expected)
 	}

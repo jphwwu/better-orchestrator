@@ -143,7 +143,7 @@ func (f *stopFixture) cancelAndFollowUp() stopRun {
 	}
 	ctx, cancel := context.WithTimeout(f.Context(), 10*time.Second)
 	defer cancel()
-	if status, err := f.WaitStatus(ctx, f.receipt.RequestID, false); err != nil || status.Status != canceled {
+	if status, err := f.WaitStatus(ctx, f.receipt.RequestID); err != nil || status.Status != canceled {
 		f.Fatalf("canceled request = %+v, %v", status, err)
 	}
 	if _, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Follow-up"}, Coordinator); err != nil {

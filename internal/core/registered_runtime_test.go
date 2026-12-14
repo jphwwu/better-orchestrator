@@ -75,7 +75,7 @@ func TestRegisteredRuntimeStartsReadOnlyWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, err := s.WaitStatus(t.Context(), receipt.RequestID, false)
+	status, err := s.WaitStatus(t.Context(), receipt.RequestID)
 	if err != nil || receipt.Runtime != runtime || status.Status != completed || status.Reply != "Inspection complete." {
 		t.Fatalf("registered worker = %+v, %+v, %v", receipt, status, err)
 	}

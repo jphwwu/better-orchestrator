@@ -37,7 +37,7 @@ func TestRuntimeOptionalBackendAndSessionDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, err := s.WaitStatus(t.Context(), receipt.RequestID, false)
+	status, err := s.WaitStatus(t.Context(), receipt.RequestID)
 	if err != nil || status.Status != failed || status.BillingMode != worker.BillingUnknown || status.RuntimeRecord != nil {
 		t.Fatalf("request without AccessSession or RecordKeeper = %s, billing %q, record %v, error %v", status.Status, status.BillingMode, status.RuntimeRecord, err)
 	}

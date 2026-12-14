@@ -134,7 +134,7 @@ func (f *recordFixture) finished() Request {
 	f.Helper()
 	ctx, cancel := context.WithTimeout(f.Context(), 10*time.Second)
 	defer cancel()
-	status, err := f.WaitStatus(ctx, f.receipt.RequestID, false)
+	status, err := f.WaitStatus(ctx, f.receipt.RequestID)
 	if err != nil {
 		f.Fatal(err)
 	}

@@ -365,7 +365,7 @@ func (f *silenceFixture) wait() {
 	f.t.Helper()
 	ctx, cancel := context.WithTimeout(f.t.Context(), 10*time.Second)
 	defer cancel()
-	if _, err := f.service.WaitStatus(ctx, f.receipt.RequestID, false); err != nil {
+	if _, err := f.service.WaitStatus(ctx, f.receipt.RequestID); err != nil {
 		f.t.Fatal(err)
 	}
 }

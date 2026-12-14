@@ -350,7 +350,7 @@ func waitForMCPServerRequest(t *testing.T, service *core.Service, id string) cor
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	got, err := service.WaitStatus(ctx, id, false)
+	got, err := service.WaitStatus(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -126,7 +126,7 @@ func TestNoQuestionsProfileReachesEachRuntimeAndFollowUps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if status, err := service.WaitStatus(t.Context(), first.RequestID, false); err != nil || status.Status != completed || !status.NoQuestions {
+			if status, err := service.WaitStatus(t.Context(), first.RequestID); err != nil || status.Status != completed || !status.NoQuestions {
 				t.Fatalf("first request = %+v, %v", status, err)
 			}
 
@@ -138,7 +138,7 @@ func TestNoQuestionsProfileReachesEachRuntimeAndFollowUps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if status, err := service.WaitStatus(t.Context(), followUp.RequestID, false); err != nil || status.Status != completed || !status.NoQuestions {
+			if status, err := service.WaitStatus(t.Context(), followUp.RequestID); err != nil || status.Status != completed || !status.NoQuestions {
 				t.Fatalf("follow-up = %+v, %v", status, err)
 			}
 
