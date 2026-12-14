@@ -21,6 +21,8 @@ type worktreeRemoval struct {
 func (s *Service) restoreWorktreeRemovals(unreadable func(*workerRun, error) error) error {
 	for _, run := range s.workers {
 		if s.setAside[run.worker.ID] {
+			// Its worktree stays as it is, in a closed directory.
+			s.repairWorktreeParent(run.worker)
 			continue
 		}
 		removed, err := s.readWorktreeRemoval(run.worker)
@@ -28,21 +30,28 @@ func (s *Service) restoreWorktreeRemovals(unreadable func(*workerRun, error) err
 			if err := unreadable(run, err); err != nil {
 				return err
 			}
+			s.repairWorktreeParent(run.worker)
 			continue
 		}
 
 		if removed {
 			run.markWorktreeRemoved()
 		}
-		// The history check changes nothing on disk.
-		if !s.historyCheck {
-			if err := s.reconcileWorktreeParent(run.worker); err != nil {
-				log.Printf("the directory around the worktree of worker %s: %v", run.worker.ID, err)
-			}
-		}
+		s.repairWorktreeParent(run.worker)
 	}
 
 	return nil
+}
+
+// repairWorktreeParent runs reconcileWorktreeParent, except in the history
+// check, which changes nothing on disk.
+func (s *Service) repairWorktreeParent(w Worker) {
+	if s.historyCheck {
+		return
+	}
+	if err := s.reconcileWorktreeParent(w); err != nil {
+		log.Printf("the directory around the worktree of worker %s: %v", w.ID, err)
+	}
 }
 
 func (s *Service) readWorktreeRemoval(worker Worker) (bool, error) {

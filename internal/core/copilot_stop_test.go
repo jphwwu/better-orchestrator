@@ -205,3 +205,29 @@ func TestCopilotDoesNotTakeOverTheWorktreeOfAnotherRuntime(t *testing.T) {
 		t.Errorf("the request = %s, %v; want it to go on", status.Status, err)
 	}
 }
+
+// A worker whose records disagree is not restored, but its worktree gets its
+// closed directory back.
+func TestRestartClosesTheDirectoryOfAWorkerItSetsAside(t *testing.T) {
+	f := newCopilotWriterFixture(t)
+	receipt := f.startWriter(t, copilottest.Step{Run: "true"})
+	f.wait(t, receipt.RequestID)
+	tree := f.worktree(t, receipt.WorkerID)
+	f.reopen(t, func() {
+		if err := os.WriteFile(filepath.Join(f.stateDir, worktreeRemovalFilename(receipt.WorkerID)), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Dir(tree.Path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !f.service.setAside[receipt.WorkerID] {
+		t.Fatal("the worker was restored, so the test shows nothing")
+	}
+	if info, err := os.Stat(filepath.Dir(tree.Path)); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("the directory around the worktree = %v, %v; want it closed", info, err)
+	}
+	if _, err := os.Stat(tree.Path); err != nil {
+		t.Errorf("the worktree is gone: %v", err)
+	}
+}
