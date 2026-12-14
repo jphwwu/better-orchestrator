@@ -372,6 +372,49 @@ func TestAnAckOfThePreviousOwnerAfterATakeoverStillLeavesTheResultForTheNewOwner
 	}
 }
 
+func TestNewOwnerStillReceivesBundleAfterTheFormerOwnerReadsTheResult(t *testing.T) {
+	for _, name := range []string{"live", "after_restart"} {
+		t.Run(name, func(t *testing.T) {
+			f := newBundleFixture(t, "request_1")
+			requireBundle(t, f.wait(bundleOwner, ""), false, "request_1")
+
+			// A follow-up from the new owner transfers the worker.
+			f.workers[0].worker.OwnerID = otherOwner
+			f.finish("worker_a", "request_2")
+			first := f.wait(otherOwner, "")
+			requireBundle(t, first, false, "request_1", "request_2")
+
+			// The coordinator's targeted status read accepts an ID from
+			// any conversation, including the former owner.
+			if _, err := f.DeliveryStatus("request_1"); err != nil {
+				t.Fatal(err)
+			}
+			if name == "after_restart" {
+				f.restart()
+			}
+			replay := f.wait(otherOwner, "")
+			requireBundle(t, replay, true, "request_1", "request_2")
+			if replay.ID != first.ID || bundleContent(t, replay) != bundleContent(t, first) {
+				t.Fatalf("replayed bundle %q differs from %q", replay.ID, first.ID)
+			}
+		})
+	}
+}
+
+func TestABundleReplaysEveryFinishedRequestAfterATargetedRead(t *testing.T) {
+	f := newBundleFixture(t, "request_1", "request_2")
+	first := f.wait(bundleOwner, "")
+	if _, err := f.DeliveryStatus("request_1"); err != nil {
+		t.Fatal(err)
+	}
+	replay := f.wait(bundleOwner, "")
+	requireBundle(t, replay, true, "request_1", "request_2")
+	if replay.ID != first.ID || bundleContent(t, replay) != bundleContent(t, first) {
+		t.Fatalf("replayed bundle %q differs from %q", replay.ID, first.ID)
+	}
+	f.requireBlocks(bundleOwner, first.ID)
+}
+
 func TestAQuestionComesBackUntilItsAckAndNotAfter(t *testing.T) {
 	owner := WorkerOwner{OwnerID: bundleOwner}
 	service, run, request := questionService(t, owner)
@@ -568,6 +611,180 @@ func TestFailedAlsoStalledAckSaveLeavesFinishedReplyAvailable(t *testing.T) {
 		t.Fatalf("stored reply = %q, %v; want the finished reply", status.Reply, err)
 	}
 	requireBundle(t, f.wait(bundleOwner, ""), false, "request_done", "request_stall")
+}
+
+func TestSingleWaitAckRemovesStallFromAnUnconfirmedBundle(t *testing.T) {
+	for _, source := range []string{"main_stall", "also_stalled"} {
+		for _, timing := range []string{"live", "after_restart", "ack_after_restart"} {
+			t.Run(source+"/"+timing, func(t *testing.T) {
+				f := newRunFixture(t)
+				f.addWorker("finished", bundleOwner, runLabel)
+				f.addWorker("silent", bundleOwner, runLabel)
+				f.finishNow("finished", "request_done")
+				f.stall(f.work("silent", "request_stall"))
+				first := f.wait(bundleOwner, "")
+				requireBundle(t, first, false, "request_done", "request_stall")
+
+				ids := []string{"request_stall"}
+				if source == "also_stalled" {
+					f.finishNow("finished", "request_main")
+					ids = append(ids, "request_main")
+				}
+				single, err := f.WaitRequests(t.Context(), ids, bundleOwner, false, WaitOptions{Stalls: true})
+				if err != nil || single.AckID == "" {
+					t.Fatalf("single wait = %+v, %v; want a stall ack", single, err)
+				}
+				if source == "main_stall" && (single.RequestID != "request_stall" || single.Stalled == nil) {
+					t.Fatalf("single wait = %+v, want the main stall", single)
+				}
+				if source == "also_stalled" && (len(single.AlsoStalled) != 1 || single.AlsoStalled[0].RequestID != "request_stall") {
+					t.Fatalf("also_stalled = %+v, want request_stall", single.AlsoStalled)
+				}
+
+				var replay DeliveryBundle
+				switch timing {
+				case "live":
+					replay = f.wait(bundleOwner, single.AckID)
+				case "after_restart":
+					f.wait(bundleOwner, single.AckID)
+					f.restartRun()
+					replay = f.wait(bundleOwner, "")
+				case "ack_after_restart":
+					f.restartRun()
+					replay = f.wait(bundleOwner, single.AckID)
+				}
+				requireBundle(t, replay, true, "request_done")
+				if replay.ID != first.ID {
+					t.Fatalf("replayed bundle ID = %q, want %q", replay.ID, first.ID)
+				}
+			})
+		}
+	}
+}
+
+func TestSingleWaitAckKeepsAnotherStallEpisodeOfTheSameRequest(t *testing.T) {
+	const secondRun = "run-b"
+	f := newRunFixture(t)
+	f.addWorker("silent", bundleOwner, runLabel)
+	request := f.work("silent", "request_stall")
+	f.stall(request)
+	first := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel}))
+	single, err := f.WaitRequests(t.Context(), []string{"request_stall"}, bundleOwner, false, WaitOptions{Stalls: true})
+	if err != nil || single.AckID == "" {
+		t.Fatalf("single wait = %+v, %v; want a stall ack", single, err)
+	}
+
+	f.relabel("silent", secondRun)
+	f.stall(request)
+	second := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: secondRun}))
+	replay := f.wait(bundleOwner, single.AckID)
+	requireBundle(t, replay, true, "request_stall")
+	if replay.ID != second.BundleID {
+		t.Fatalf("ack of the first episode replayed %q, want the later episode in %q", replay.ID, second.BundleID)
+	}
+	f.requireBlocks(bundleOwner, second.BundleID)
+	f.requireBlocks(bundleOwner, first.BundleID)
+}
+
+func TestSingleAckCanBeRetriedAfterTrimmingOnlyOneOfTwoBundles(t *testing.T) {
+	const secondRun = "run-b"
+	f := newRunFixture(t)
+	f.addWorker("questioner", bundleOwner, runLabel)
+	f.addWorker("finished", bundleOwner, runLabel)
+	f.finishNow("finished", "request_done")
+	request := f.work("questioner", "request_question")
+	f.ask(request)
+	first := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel}))
+	requireRunBundle(t, first, WokeForQuestion, "request_question", "request_done")
+	question1 := first.Entries[0].Questions[0].ID
+
+	f.relabel("questioner", secondRun)
+	f.ask(request)
+	f.addWorker("finished_second", bundleOwner, secondRun)
+	f.finishNow("finished_second", "request_done_second")
+	second := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: secondRun}))
+	requireRunBundle(t, second, WokeForQuestion, "request_question", "request_done_second")
+	question2 := second.Entries[0].Questions[0].ID
+	ids := []string{"request_question"}
+	single, err := f.WaitRequests(t.Context(), ids, bundleOwner, false, WaitOptions{})
+	if err != nil || single.AckID == "" || !slices.Equal(questionIDs(single.Questions), []string{question1, question2}) {
+		t.Fatalf("single wait = %+v, %v; want both questions and an ack", single, err)
+	}
+
+	// Block just the second bundle's rewrite.
+	path := filepath.Join(f.bundleDirectoryPath(), second.BundleID+".json")
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := f.WaitAnyBundle(ctx, bundleOwner, single.AckID, 0); err == nil || !strings.Contains(err.Error(), second.BundleID) {
+		t.Fatalf("partial confirmation = %v, want a save error for %s", err, second.BundleID)
+	}
+	requireBundle(t, f.wait(bundleOwner, ""), true, "request_done")
+
+	// Acknowledging the first bundle still confirms its question, even
+	// though the failed single ack already removed it from the replay.
+	status, err := f.WaitRequests(t.Context(), ids, bundleOwner, false, WaitOptions{Ack: first.BundleID})
+	if err != nil || !slices.Equal(questionIDs(status.Questions), []string{question2}) {
+		t.Errorf("wait after the first bundle's ack sees %v, %v; want only the second question", questionIDs(status.Questions), err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	replay := f.wait(bundleOwner, single.AckID)
+	requireBundle(t, replay, true, "request_done_second")
+	if replay.ID != second.BundleID {
+		t.Fatalf("replayed bundle ID = %q, want %q", replay.ID, second.BundleID)
+	}
+	f.requireBlocks(bundleOwner, second.BundleID)
+}
+
+func TestSingleAckRetiresAQuestionOnlyBundle(t *testing.T) {
+	f := newRunFixture(t)
+	f.addWorker("questioner", bundleOwner, runLabel)
+	f.ask(f.work("questioner", "request_question"))
+	first := f.wait(bundleOwner, "")
+	requireBundle(t, first, false, "request_question")
+	single, err := f.WaitRequests(t.Context(), []string{"request_question"}, bundleOwner, false, WaitOptions{})
+	if err != nil || single.AckID == "" {
+		t.Fatalf("single wait = %+v, %v; want a question ack", single, err)
+	}
+
+	f.requireBlocks(bundleOwner, single.AckID)
+	path := filepath.Join(f.bundleDirectoryPath(), first.ID+".json")
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("question-only bundle file still exists: stat = %v", err)
+	}
+	f.requireBlocks(bundleOwner, first.ID)
+	f.restartRun()
+	// Recovery interrupted the request. Read that separate result by ID.
+	if _, err := f.DeliveryStatus("request_question"); err != nil {
+		t.Fatal(err)
+	}
+	f.requireBlocks(bundleOwner, first.ID)
+}
+
+func TestRecoveryRetiresAnEmptyBundleWrittenByThePreviousBuild(t *testing.T) {
+	f := newBundleFixture(t)
+	const id = "bundle_previously_trimmed"
+	legacy := deliveryBundle{ID: id, Owner: bundleOwner, Sequence: 1, CreatedAt: f.clock}
+	if err := f.writeBundleFile(id+".json", &legacy); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	if _, err := os.Stat(filepath.Join(f.bundleDirectoryPath(), id+".json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("empty bundle file still exists after recovery: stat = %v", err)
+	}
+	if _, err := f.WaitAnyBundle(t.Context(), bundleOwner, id, 0); !errors.Is(err, ErrNoOwnedWorkers) {
+		t.Fatalf("wait with the retired bundle's ack = %v, want the no-workers error", err)
+	}
 }
 
 func TestAStallComesBackOnTheNextSingleWaitUntilItsAck(t *testing.T) {

@@ -146,8 +146,13 @@ func TestPrivateTargetedReadsDeliverFinishedRequestsToRunWait(t *testing.T) {
 					}
 				}
 				readReply(read.tool, read.args)
-				if again := wait(""); len(again.Entries) != 0 {
-					t.Fatalf("run wait after %s returned %d entries, want no delivered reply", read.tool, len(again.Entries))
+				again := wait("")
+				if oldID == "" {
+					if len(again.Entries) != 0 {
+						t.Fatalf("run wait after %s returned %d new entries, want none", read.tool, len(again.Entries))
+					}
+				} else if again.BundleID != oldID || !again.Repeat || len(again.Entries) != 1 || again.Entries[0].RequestID != "request_one" {
+					t.Fatalf("run wait after %s = %+v, want the original bundle repeated with request_one", read.tool, again)
 				}
 				// The finished reply remains readable through either targeted tool.
 				args := map[string]any{"request_id": "request_one"}

@@ -22,8 +22,8 @@ const confirmedAckRetention = 7 * 24 * time.Hour
 
 // DeliveryBundle is what a wait for any reply returns to a client that
 // confirms (glossary: Delivery bundle): the finished requests, questions and
-// stalls not yet confirmed, under one ID. Repeat marks a previously sent
-// bundle and returns the events that still need confirmation.
+// stalls not yet confirmed, under one ID. Repeat marks a bundle that was sent
+// before. Its content omits questions and stalls confirmed by a single wait.
 type DeliveryBundle struct {
 	ID       string
 	Repeat   bool
@@ -60,7 +60,7 @@ func (e ackEntries) hasStall(requestID string, episode int) bool {
 }
 
 // deliveryBundle is an issued, unconfirmed ack ID with what it covers. Its
-// owner and scope are fixed when it is made.
+// owner, scope and ack entries are fixed when it is made.
 type deliveryBundle struct {
 	ID    string `json:"id"`
 	Owner string `json:"owner"`
@@ -93,7 +93,7 @@ type confirmedAck struct {
 }
 
 // WaitAnyBundle waits for any reply of the owner's workers: it applies ack,
-// replays the oldest bundle with outstanding events, or returns new finished
+// replays the oldest unconfirmed bundle, or returns new finished
 // requests, questions and stalls in a bundle. Sending a bundle leaves its
 // events unconfirmed. A positive debounce groups requests that finish close
 // together within one window. A question, stall or failure returns at once.
@@ -108,25 +108,16 @@ func (s *Service) WaitAnyBundle(ctx context.Context, owner, ack string, debounce
 	return DeliveryBundle{ID: returned.id, Repeat: returned.repeat, Statuses: returned.statuses}, err
 }
 
-// unconfirmedBundleLocked returns the oldest covered bundle with events left
-// to replay. A targeted read can deliver a result after the bundle was issued.
-// Its ID remains valid even when there is nothing left to replay.
-func (s *Service) unconfirmedBundleLocked(owner, scope string) (*deliveryBundle, []RequestStatus) {
+// unconfirmedBundleLocked returns the oldest unconfirmed bundle of the owner
+// that a wait of scope covers.
+func (s *Service) unconfirmedBundleLocked(owner, scope string) *deliveryBundle {
 	var oldest *deliveryBundle
-	var replay []RequestStatus
 	for _, bundle := range s.bundles {
-		if bundle.Owner != owner || !bundle.covers(scope) || (oldest != nil && bundle.Sequence >= oldest.Sequence) {
-			continue
-		}
-		statuses := slices.DeleteFunc(slices.Clone(bundle.Content), func(status RequestStatus) bool {
-			run := s.requests[status.RequestID]
-			return status.finished() && run != nil && run.request.delivered
-		})
-		if len(statuses) != 0 {
-			oldest, replay = bundle, statuses
+		if bundle.Owner == owner && bundle.covers(scope) && (oldest == nil || bundle.Sequence < oldest.Sequence) {
+			oldest = bundle
 		}
 	}
-	return oldest, replay
+	return oldest
 }
 
 // inUnconfirmedBundleLocked reports whether any unconfirmed bundle of the
@@ -185,10 +176,9 @@ func (s *Service) pruneSingleAcksLocked() {
 func (s *Service) recordAckLocked(bundle *deliveryBundle) (*deliveryBundle, error) {
 	s.bundleSequence++
 	bundle.ID, bundle.Sequence, bundle.CreatedAt = newAckID(bundle.Single), s.bundleSequence, s.currentTime().UTC()
-	// A single wait's question ack can still confirm a replayed question
-	// after restart. A stall-only ack covers episodes of this process.
-	durable := !bundle.Single || len(bundle.Questions) != 0
-	if err := s.writeBundleFile(bundle.ID+".json", bundle, durable); err != nil {
+	// A single wait's ack can still confirm a replayed question or stall
+	// after a restart.
+	if err := s.writeBundleFile(bundle.ID+".json", bundle); err != nil {
 		return nil, fmt.Errorf("record delivery bundle: %w", err)
 	}
 	if s.bundles == nil {
@@ -240,8 +230,8 @@ func (s *Service) confirmAckLocked(owner, id string) error {
 // questions and stall episodes confirmed for its owner, remembers its ID as
 // confirmed and only then removes the bundle's file.
 func (s *Service) confirmBundleLocked(bundle *deliveryBundle) error {
-	if bundle.Single && len(bundle.Questions) != 0 {
-		if err := s.removeConfirmedQuestionsLocked(bundle); err != nil {
+	if bundle.Single {
+		if err := s.trimReplayLocked(bundle); err != nil {
 			return err
 		}
 	}
@@ -290,33 +280,62 @@ func (s *Service) confirmBundleLocked(bundle *deliveryBundle) error {
 	return nil
 }
 
-// removeConfirmedQuestionsLocked saves the remaining events under the original
-// bundle ID. Recovery can replay the bundle even after its live questions end.
-func (s *Service) removeConfirmedQuestionsLocked(ack *deliveryBundle) error {
+// trimReplayLocked saves the remaining replay content. Each bundle retains its
+// ack entries so its own ID still confirms them if a later write fails.
+func (s *Service) trimReplayLocked(ack *deliveryBundle) error {
+	var updates []deliveryBundle
 	for _, bundle := range s.bundles {
-		if bundle.Single || bundle.Owner != ack.Owner || !slices.ContainsFunc(bundle.Questions, ack.hasQuestion) {
+		if bundle.Single || bundle.Owner != ack.Owner {
 			continue
 		}
-		remaining := *bundle
-		remaining.Questions = slices.DeleteFunc(slices.Clone(bundle.Questions), ack.hasQuestion)
-		remaining.Content = make([]RequestStatus, 0, len(bundle.Content))
-		for _, status := range bundle.Content {
-			if status.AwaitingAnswer {
-				status.Request.Questions = slices.DeleteFunc(slices.Clone(status.Request.Questions), func(question Question) bool {
-					return ack.hasQuestion(question.ID)
-				})
-				if len(status.Request.Questions) == 0 {
-					continue
-				}
+		if content, changed := bundle.withoutConfirmedEvents(ack.ackEntries); changed {
+			update := *bundle
+			update.Content = content
+			updates = append(updates, update)
+		}
+	}
+	slices.SortFunc(updates, func(a, b deliveryBundle) int { return cmp.Compare(a.Sequence, b.Sequence) })
+	for _, update := range updates {
+		if len(update.Content) == 0 {
+			if err := s.confirmBundleLocked(&update); err != nil {
+				return err
 			}
-			remaining.Content = append(remaining.Content, status)
+			continue
 		}
-		if err := s.writeBundleFile(bundle.ID+".json", &remaining, true); err != nil {
-			return fmt.Errorf("record remaining events of %s: %w", bundle.ID, err)
+		if err := s.writeBundleFile(update.ID+".json", &update); err != nil {
+			return fmt.Errorf("record remaining events of %s: %w", update.ID, err)
 		}
-		*bundle = remaining
+		s.bundles[update.ID] = &update
 	}
 	return nil
+}
+
+// withoutConfirmedEvents matches a stall to its episode at issue time. The
+// request may have since entered another episode or finished.
+func (b *deliveryBundle) withoutConfirmedEvents(ack ackEntries) ([]RequestStatus, bool) {
+	content := make([]RequestStatus, 0, len(b.Content))
+	changed := false
+	for _, status := range b.Content {
+		if status.AwaitingAnswer {
+			questions := slices.DeleteFunc(slices.Clone(status.Questions), func(question Question) bool {
+				return ack.hasQuestion(question.ID)
+			})
+			if len(questions) != len(status.Questions) {
+				changed = true
+				if len(questions) == 0 {
+					continue
+				}
+				status.Questions = questions
+			}
+		} else if status.Stalled != nil && !status.finished() && slices.ContainsFunc(ack.Stalls, func(stall stallEntry) bool {
+			return stall.RequestID == status.RequestID && b.hasStall(stall.RequestID, stall.Episode)
+		}) {
+			changed = true
+			continue
+		}
+		content = append(content, status)
+	}
+	return content, changed
 }
 
 // singleAckLocked issues the ack ID of a single wait's return: it covers the

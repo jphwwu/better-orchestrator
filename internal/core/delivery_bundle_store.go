@@ -27,9 +27,8 @@ func (s *Service) bundleDirectoryPath() string {
 	return filepath.Join(s.stateDir, bundleDirectory)
 }
 
-// writeBundleFile replaces the file atomically; with sync it waits until the
-// content is on the disk.
-func (s *Service) writeBundleFile(name string, value any, sync bool) error {
+// writeBundleFile syncs the content to disk before replacing the file atomically.
+func (s *Service) writeBundleFile(name string, value any) error {
 	if s.historyCheck {
 		return nil
 	}
@@ -47,10 +46,8 @@ func (s *Service) writeBundleFile(name string, value any, sync bool) error {
 	if err := json.NewEncoder(file).Encode(value); err != nil {
 		return err
 	}
-	if sync {
-		if err := file.Sync(); err != nil {
-			return err
-		}
+	if err := file.Sync(); err != nil {
+		return err
 	}
 	if err := file.Close(); err != nil {
 		return err
@@ -73,7 +70,7 @@ func (s *Service) removeBundleFile(id string) error {
 // retention.
 func (s *Service) writeConfirmedAcksLocked() error {
 	s.pruneConfirmedAcksLocked()
-	return s.writeBundleFile(confirmedAcksFile, s.confirmedAcks, true)
+	return s.writeBundleFile(confirmedAcksFile, s.confirmedAcks)
 }
 
 func (s *Service) pruneConfirmedAcksLocked() {
@@ -87,8 +84,8 @@ func (s *Service) pruneConfirmedAcksLocked() {
 
 // restoreBundles loads the bundles a previous run of the service issued and
 // nobody confirmed. Their requests stay out of new bundles of their owners
-// until the ack. A single wait's ack can still confirm a question in a
-// replayed bundle, even though its live question ended with the previous run.
+// until the ack. A single wait's ack can still confirm questions and stalls
+// in a replayed bundle after the live events end.
 // A file it cannot read, or one with another mode or owner than the
 // service writes, is skipped with a note in the log: the service still starts.
 // A request of a skipped bundle goes into a new bundle, and an ID of a
@@ -137,6 +134,13 @@ func (s *Service) restoreBundles() {
 		if _, confirmed := s.confirmedAcks[bundle.ID]; confirmed {
 			if err := s.removeBundleFile(bundle.ID); err != nil {
 				log.Printf("remove confirmed delivery bundle %s: %v", bundle.ID, err)
+			}
+			continue
+		}
+		// The previous build could leave a bundle it had trimmed to nothing.
+		if !bundle.Single && len(bundle.Content) == 0 && bundle.ackEntries.empty() {
+			if err := s.confirmBundleLocked(&bundle); err != nil {
+				log.Printf("retire empty delivery bundle %s: %v", bundle.ID, err)
 			}
 			continue
 		}
