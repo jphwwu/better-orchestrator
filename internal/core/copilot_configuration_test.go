@@ -1,0 +1,111 @@
+package core
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
+	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
+)
+
+func TestCopilotConfigurationUsesProfileSettingsAndValidatesAdmission(t *testing.T) {
+	copilot.EnableForTest(t)
+	service := capabilityService(t, nil)
+	home := filepath.Join(os.Getenv("HOME"), ".copilot")
+	if err := os.MkdirAll(filepath.Join(home, "skills", "one"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, contents := range map[string]string{
+		"skills/one/SKILL.md": "# One",
+		"mcp-config.json":     `{"mcpServers":{"alpha":{"type":"local","command":"/bin/echo","env":{"SECRET":"fixture-token"}}}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile, err := service.SaveWorkerProfile(WorkerProfileInput{Name: "tools", Runtime: profilePointer(RuntimeCopilot),
+		MCPServers: profilePointer([]string{"alpha"}), Skills: profilePointer([]string{"one"})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := StartInput{Profile: profile.Name, Repository: initStartupTestRepository(t), Task: "Use selected tools."}
+	preview, err := service.PreviewWorkerStart(input.Options())
+	if err != nil || !reflect.DeepEqual(preview.Skills, []string{"one"}) || !reflect.DeepEqual(preview.MCPServers, []string{"alpha"}) {
+		t.Fatalf("profile preview = %+v, %v", preview, err)
+	}
+	input.MCPServers = []string{"missing"}
+	if _, err := service.Start(input); err == nil || !strings.Contains(err.Error(), "available names: alpha") {
+		t.Fatalf("start with unknown server = %v", err)
+	}
+	input.MCPServers = nil
+	input.CopilotConfig = "user"
+	if _, err := service.Start(input); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("start with user import and a profile selection = %v", err)
+	}
+	input = StartInput{Runtime: RuntimeCodex, Skills: []string{"one"}}
+	if _, err := service.PreviewWorkerStart(input.Options()); err == nil || !strings.Contains(err.Error(), "unavailable") {
+		t.Fatalf("Codex preview with a skill selection = %v", err)
+	}
+}
+
+type fixtureMCPStatusSource []worker.MCPServerStatus
+
+func (s fixtureMCPStatusSource) MCPServerStatuses() []worker.MCPServerStatus { return s }
+
+func TestCopilotMCPStatusesReachRequestStatusAndWorkerSnapshots(t *testing.T) {
+	service := capabilityService(t, nil)
+	statuses := []worker.MCPServerStatus{
+		{Name: "alpha", State: "connected"},
+		{Name: "beta", State: "failed"},
+		{Name: "login", State: "needs-auth", Detail: "Skipped before launch"},
+	}
+	run := &workerRun{
+		worker:          Worker{ID: "worker", Runtime: RuntimeCopilot},
+		mcpStatusSource: fixtureMCPStatusSource(statuses),
+	}
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	service.workers = append(service.workers, run)
+	if got := service.requestWorkerStatusLocked(run, &requestRun{}).MCPServerStatuses; !reflect.DeepEqual(got, statuses) {
+		t.Errorf("request MCP statuses = %v, want %v", got, statuses)
+	}
+	if got := service.workerSnapshotsLocked()[0].MCPServerStatuses; !reflect.DeepEqual(got, statuses) {
+		t.Errorf("worker MCP statuses = %v, want %v", got, statuses)
+	}
+}
+
+func TestCopilotConfigurationReportsAuthFailureAndStillAnswers(t *testing.T) {
+	f := newCopilotFixture(t, copilottest.ImportedMCPNeedsAuth)
+	source := filepath.Join(os.Getenv("HOME"), ".copilot")
+	if err := os.Mkdir(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := `{"mcpServers":{
+		"runtime":{"type":"http","url":"https://example.invalid","headers":{"Authorization":"Bearer fixture-runtime-secret"}},
+		"skipped":{"type":"http","url":"https://example.invalid"}
+	}}`
+	if err := os.WriteFile(filepath.Join(source, "mcp-config.json"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := f.service.Start(StartInput{Runtime: RuntimeCopilot, Repository: f.repo, Task: "Read with MCP.", MCPServers: []string{"runtime", "skipped"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := f.wait(t, receipt.RequestID)
+	if status.Status != "completed" || !strings.Contains(status.Reply, "Answer: Read with MCP.") {
+		t.Fatalf("request = %s, %q, %q", status.Status, status.Reply, status.Error)
+	}
+	got := status.MCPServerStatuses
+	if len(got) != 2 || got[0].Name != "runtime" || got[0].State != "needs-auth" ||
+		got[1].Name != "skipped" || got[1].State != "needs-auth" || !strings.Contains(got[1].Detail, "Skipped before launch") {
+		t.Fatalf("MCP statuses = %v", got)
+	}
+	if wire, _ := json.Marshal(status); strings.Contains(string(wire), "fixture-runtime-secret") {
+		t.Fatal("status disclosed the imported token")
+	}
+}

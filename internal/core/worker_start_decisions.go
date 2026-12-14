@@ -90,6 +90,12 @@ var startOptionDecisions = []startOptionDecision{
 	{"mcp_servers", updateStartHint, compareProfile(func(o followUpOptions) bool {
 		return o.profile.MCPServers != nil && (o.worker.MCPServers == nil || !slices.Equal(o.profile.MCPServers, o.worker.MCPServers))
 	}), startStatusField("mcp_servers")},
+	{"skills", updateStartHint, compareProfile(func(o followUpOptions) bool {
+		return o.profile.Skills != nil && (o.worker.Skills == nil || !slices.Equal(o.profile.Skills, o.worker.Skills))
+	}), startStatusField("skills")},
+	{"copilot_config", updateStartHint, compareProfile(func(o followUpOptions) bool {
+		return o.profile.CopilotConfig != "" && o.profile.CopilotConfig != o.worker.CopilotConfig
+	}), startStatusField("copilot_config")},
 	{"profile", noStartHint, skipProfileComparison("selects defaults for this request"), startStatusField("profile")},
 	{"repository", noStartHint, skipProfileComparison("a profile has no source checkout"), omitStartStatus("the worker list shows the source checkout")},
 	{"ask_approvals", noStartHint, skipProfileComparison("a profile has no approval default"), startStatusField("ask_approvals")},

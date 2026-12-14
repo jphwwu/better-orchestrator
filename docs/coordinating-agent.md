@@ -391,6 +391,16 @@ The thread opens only if Codex confirms that every unselected server is disabled
 
 Close workers with a recorded selection before downgrading the service. Service builds that predate selection support ignore the recorded selection and open those workers with every server.
 
+## Give a Copilot worker MCP servers and skills
+
+When the Copilot runtime is enabled, pass each worker the MCP servers and skills its task needs. Use `--mcp-server NAME` and `--skill NAME` on a start or in a worker profile. Repeat each option for more names. For MCP start, preview and profile tools, pass the names as arrays in `mcp_servers` and `skills`. An explicit list replaces the profile's list, and an empty list clears it. An unknown name is refused with the available names. By default the worker starts isolated from the owner's Copilot configuration. Copilot's built-in MCP servers, including GitHub, stay disabled in every mode. A writing worker still gets Better Orchestrator's Git tool under its reserved server name.
+
+For a task that needs the owner's configuration as a whole, explicitly set `--copilot-config user` or MCP `copilot_config: "user"`. This mode is mutually exclusive with server and skill lists. Use `--copilot-config isolated` to override a profile's user mode. The service imports the configuration from `~/.copilot` into the worker's own `COPILOT_HOME`. The worker keeps that snapshot when its session reopens, and closing the worker removes it. Owner session history, logs and service runtime files stay out of the copy. The service applies its own sandbox policy and environment. It refuses links that escape the imported tree and absolute links. The expected format is a top-level `mcpServers` object in `mcp-config.json` and one directory with `SKILL.md` per skill.
+
+Selected stdio MCP servers run with the owner's rights, outside the sandbox for the worker's commands. Name an absolute executable and use absolute paths for scripts and file arguments, all outside the worker's checkout. The service refuses relative paths and paths in the checkout, including links there to external files. Only select servers and programs you trust. The worker's commands cannot read or write the imported `mcp-config.json`. Start previews, submissions and records use names instead of storing the imported server settings.
+
+The service skips a remote server without a recognizable stored credential before Copilot starts, to avoid opening a browser sign-in. This also skips remote servers configured for anonymous access. `status`, MCP `request_status` and the TUI worker details show connected, failed and `needs-auth` servers by name, including the ones skipped before launch. The worker goes on when an optional server fails or reports `needs-auth`. A recognizable credential can still be expired or rejected, which the runtime reports when it connects.
+
 ## Let a worker read outside its repository
 
 A worker of any role and runtime can read directories outside its repository, such as tickets or specs in another checkout, with `--read-path DIR` (repeatable; MCP `start_worker` and `preview_worker_start` take read_paths). Profiles may carry them; an explicit list replaces the profile's, and `--read-path ""` (MCP an empty list) starts without them. The paths stay read-only for every role: a writer's write scope stays its worktree.

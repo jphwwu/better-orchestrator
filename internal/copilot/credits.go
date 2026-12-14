@@ -247,7 +247,7 @@ func (s *Session) handleIdle(event message) (works bool) {
 			case params.Type == "model.call_finished" && s.creditMeter.previous != nil:
 				s.creditMeter.previous.finishCall(params.modelAgent())
 			case params.Type == "session.error" && params.isCreditCapError():
-				s.markCreditsExhausted(s.creditMeter.previous, params.errorText())
+				s.markCreditsExhausted(s.creditMeter.previous, s.imported.redact(params.errorText()))
 			}
 		}
 	}

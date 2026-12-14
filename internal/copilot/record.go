@@ -57,12 +57,16 @@ func (s *Session) KeepRecord(_ context.Context, directory, name string) (worker.
 	record := worker.RuntimeRecord{Kind: worker.RecordExport, At: time.Now()}
 	files, err := sessionStateFiles(s.home)
 	if err != nil {
-		return record, err
+		return record, s.imported.redactError(err)
 	}
 	if len(files) == 0 {
 		return record, errors.New("the Copilot CLI wrote no session state into the worker's home")
 	}
 
+	for i := range files {
+		files[i].Path = s.imported.redact(files[i].Path)
+		files[i].Content = s.imported.redact(files[i].Content)
+	}
 	data, err := json.MarshalIndent(sessionRecord{Kind: "copilot-session-state", SessionID: s.sessionID, Note: recordNote, Files: files}, "", "  ")
 	if err != nil {
 		return record, err

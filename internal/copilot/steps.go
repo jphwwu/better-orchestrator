@@ -179,6 +179,15 @@ func (t *turn) settle(id, kind, call string, update runtime.ToolUpdate) {
 
 func (t *turn) observeTool(update runtime.ToolUpdate) {
 	if t.req.ObserveTool != nil {
+		update.Call = t.session.imported.redact(update.Call)
+		update.Activity = t.session.imported.redact(update.Activity)
+		update.Directory = t.session.imported.redact(update.Directory)
+		update.Refusal = t.session.imported.redact(update.Refusal)
+		update.Delta = t.session.imported.redact(update.Delta)
+		if update.Output != nil {
+			output := t.session.imported.redact(*update.Output)
+			update.Output = &output
+		}
 		t.req.ObserveTool(update)
 	}
 }

@@ -36,17 +36,17 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 
 	// Fingerprints of the input and output schemas, including worker options.
 	expected := map[string]string{
-		"start_worker":           "51dba76702737aac32d3069b09d3888d969fbeb684b2d5756859426cc07e3ad4",
-		"preview_worker_start":   "4620ff85353c6c0bdb473ef36b83a9b108125576f9a562ec5d1fc28d366b1faa",
-		"save_worker_profile":    "df92c5c269ac4a800d21567eac9fdd8722360ebfa98266f56454393754b7bfaa",
-		"edit_worker_profile":    "df92c5c269ac4a800d21567eac9fdd8722360ebfa98266f56454393754b7bfaa",
-		"inspect_worker_profile": "2cd340b4816e17ce4f3d999735de1b555aaa98be1efbd498756764d3c6190e6a",
-		"list_worker_profiles":   "8e81a2e27caa56db5fae4f4ed843dd64783ab71fbfa1221e5a5404d44cbfd823",
-		"remove_worker_profile":  "2cd340b4816e17ce4f3d999735de1b555aaa98be1efbd498756764d3c6190e6a",
+		"start_worker":           "2953cf09777362befa2d3764ae59d4092799b837e0db1c7577afb06fa16936cf",
+		"preview_worker_start":   "7b1f1d7fd2734dd166cd53b56b8d92c528220aba8a780e5abd543fac93cfd13f",
+		"save_worker_profile":    "9bc879a8efe88eb76642a54e4084de2d5d04a88d3610678cbc54e9968be401bf",
+		"edit_worker_profile":    "9bc879a8efe88eb76642a54e4084de2d5d04a88d3610678cbc54e9968be401bf",
+		"inspect_worker_profile": "dc4420e92757cd59301b11dcd7a0f713773066a61cc04194cf33bee761af22d5",
+		"list_worker_profiles":   "173146a5a3e31bc7d68d270ac9ccf5f8e1ee9b205cf74d840aba063d1999bdd3",
+		"remove_worker_profile":  "dc4420e92757cd59301b11dcd7a0f713773066a61cc04194cf33bee761af22d5",
 		"restart_request":        "59722f3d11cba0ccd2ba24acbf6787e0e1a562a36519a17676dddd362c6a55ba",
-		"list_workers":           "7df23fa9a871c615150b498b4666c860c4ff07512c49c3e1a831e60d5fc5ea5c",
-		"request_status":         "7453c68bec7c0e4e929a70c8fc1c08cd730720caabfbd6a5d97f95a5bdd77ea3",
-		"wait_for_reply":         "fc8d87a3a89fbf35888c9571434aec99a9c85652f0e46f7bab8d539f155e5217",
+		"list_workers":           "a6d2bc720eb4e324933a94c2a5b73f3213db7b91df7523707850382a9eb2fbee",
+		"request_status":         "f7ca35a4220ca17eddd811ac434425e304537264aa66b1ce5ccbb294688ef480",
+		"wait_for_reply":         "9a8b1d95242e0b1dbf48d132bb8ce4461317ea6cf59159df71f9fec27dc62417",
 	}
 	for _, tool := range tools.Tools {
 		want, ok := expected[tool.Name]

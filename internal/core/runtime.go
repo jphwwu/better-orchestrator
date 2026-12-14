@@ -307,6 +307,11 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 			s.refreshCopilotQuota(run)
 			s.scheduleWorkerProgressSave(run, request)
 		},
+		ObserveMCPServers: func(source worker.MCPServerStatusSource) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			run.mcpStatusSource = source
+		},
 		ObserveUsage:        func(update worker.UsageUpdate) { s.recordWorkerUsage(run, update) },
 		ObserveRequestUsage: func(usage worker.RequestUsage) { s.recordRequestUsage(run, request, usage) },
 		RetireSessions:      retire,

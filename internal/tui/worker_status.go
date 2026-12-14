@@ -109,8 +109,22 @@ func (m model) workerDetailLines(width int) []string {
 	if worker.MCPServers != nil && len(worker.MCPServers) == 0 {
 		lines = append(lines, statusLines("MCP servers: none", width, s.muted)...)
 	}
+	reported := make(map[string]bool, len(worker.MCPServerStatuses))
+	for _, server := range worker.MCPServerStatuses {
+		reported[server.Name] = true
+	}
 	for _, name := range worker.MCPServers {
-		lines = append(lines, statusLines("MCP server "+oneLine(name), width, s.muted)...)
+		if !reported[name] {
+			lines = append(lines, statusLines("MCP server "+oneLine(name), width, s.muted)...)
+		}
+	}
+
+	for _, server := range worker.MCPServerStatuses {
+		line := "MCP server " + oneLine(server.Name) + " · " + oneLine(server.State)
+		if server.Detail != "" {
+			line += " · " + oneLine(server.Detail)
+		}
+		lines = append(lines, statusLines(line, width, s.muted)...)
 	}
 
 	for _, command := range worker.CheckCommands {

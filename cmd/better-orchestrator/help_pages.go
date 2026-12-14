@@ -150,7 +150,7 @@ request IDs for follow-ups and results.`,
                      workers' worktrees and state, also through a link.
                      Codex reads every file, so the refusals do not limit
                      Codex.
-  --mcp-server NAME  Codex only. Enable only the named MCP servers: from
+  --mcp-server NAME  For Codex, enable only the named MCP servers: from
                      the Codex configuration, from a plugin, or codex_apps for
                      the ChatGPT connectors. Repeat for more. Omit to use the
                      profile's selection or the Codex defaults. Use
@@ -415,7 +415,7 @@ requests. Use show or start --preview to see the review block.`,
                      one, and an empty string clears it. Must be absolute
                      after the command resolves it; the refusal rules of
                      start --read-path apply when a worker starts.
-  --mcp-server NAME  Codex only. Repeat for more. Replaces the saved MCP
+  --mcp-server NAME  Repeat to select more servers. Replaces the saved MCP
                      server selection. Use --mcp-server "" to save a
                      selection with no servers. An explicit selection on
                      start overrides the profile.
@@ -690,7 +690,7 @@ first 500 characters of the task ("task_truncated": true when it was longer).
 Use the request ID from its receipt. Reading a finished result counts as
 delivery for its owning conversation.
 
-mcp_servers shows a Codex worker's explicit selection of server names.
+mcp_servers shows an explicit selection of server names.
 An empty list means no servers are enabled.
 
 A canceled or failed writer request shows wip_commit, the commit "WIP: <worker

@@ -67,6 +67,9 @@ const (
 	// ToolNeedsAuth reports the server as needs-auth, as Copilot does with a
 	// refused token: the session opens all the same (measured).
 	ToolNeedsAuth = "tool-needs-auth"
+	// ImportedMCPNeedsAuth reports needs-auth for entries read from the
+	// fixture's private configuration. It does not open a connection.
+	ImportedMCPNeedsAuth = "imported-mcp-needs-auth"
 	// ToolNeverConnects leaves the server pending (assumed).
 	ToolNeverConnects = "tool-never-connects"
 	// ToolConnectsLate reports the connection only after the answer to
@@ -99,6 +102,22 @@ func (s *server) connectServers(request incoming) (late func() error, err error)
 	}
 	_ = json.Unmarshal(request.Params, &params)
 	s.servers = params.Servers
+	if scenario(ImportedMCPNeedsAuth) {
+		data, err := os.ReadFile(filepath.Join(os.Getenv("COPILOT_HOME"), "mcp-config.json"))
+		if err != nil {
+			return nil, err
+		}
+		var config struct{ MCPServers map[string]json.RawMessage }
+		if err := json.Unmarshal(data, &config); err != nil {
+			return nil, err
+		}
+		for name := range config.MCPServers {
+			event := packet{"serverName": name, "status": "needs-auth", "configSource": "user", "error": "fixture-runtime-secret"}
+			if err := s.event("session.mcp_server_status_changed", event); err != nil {
+				return nil, err
+			}
+		}
+	}
 	late = func() error { return nil }
 	for _, server := range params.Servers {
 		report := func(status string) error {
@@ -423,8 +442,11 @@ func (s *server) writeProfile() string {
 		}
 		return rules
 	}
+	// Only explicit denies affect reads in this fixture. It models the
+	// production read denials while leaving the fake's system reads open.
 	return `(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null")` + rules(files.ReadwritePaths) + ")" +
-		"(deny file-write*" + rules(append(files.ReadonlyPaths, files.DeniedPaths...)) + ` (literal "/nowhere"))`
+		"(deny file-read*" + rules(files.DeniedPaths) + ` (literal "/nowhere"))` +
+		"(deny file-write*" + rules(slices.Concat(files.ReadonlyPaths, files.DeniedPaths)) + ` (literal "/nowhere"))`
 }
 
 // OwnTurnText is what the model says in ownTurn.

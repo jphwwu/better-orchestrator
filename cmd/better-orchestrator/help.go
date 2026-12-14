@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
@@ -67,6 +68,23 @@ func runHelp(out io.Writer, args []string) (bool, error) {
 		return true, unknownCommandError(command)
 	}
 
+	// Removed by copilot-runtime 09 when these options can join the
+	// ordinary help pages.
+	if copilot.Enabled() {
+		switch command {
+		case "start", "profile":
+			page.options += `
+
+Copilot configuration
+Repeat --mcp-server for each owner-configured MCP server needed.
+  --skill NAME       Repeat for each owner-configured skill needed.
+  --copilot-config isolated|user
+                     Import the owner's configuration in user mode.
+                     User mode excludes --mcp-server and --skill.`
+		case "status":
+			page.description += "\n\nmcp_server_statuses shows the reported state of each Copilot MCP server."
+		}
+	}
 	_, err := io.WriteString(out, page.render())
 	return true, err
 }

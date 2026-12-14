@@ -29,6 +29,9 @@ func (s *Service) checkStartRuntime(ctx context.Context, launch resolvedStart, r
 			return err
 		}
 	}
+	if launch.Runtime == RuntimeCopilot {
+		return s.copilotBackend().ValidateConfiguration(launch.StartAccess, repository)
+	}
 	if launch.Runtime != RuntimeCodex || len(launch.MCPServers) == 0 {
 		return nil
 	}

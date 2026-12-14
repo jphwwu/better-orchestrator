@@ -24,10 +24,12 @@ type submission struct {
 	DiffBase     string            `json:"diff_base,omitempty"`
 	Commit       worker.CommitMode `json:"commit,omitempty"`
 	// Delivery is the follow-up's delivery mode when it is not the default.
-	Delivery   DeliveryMode `json:"delivery,omitempty"`
-	GitHubRead []string     `json:"github_read,omitzero"`
-	ReadPaths  []string     `json:"read_paths,omitzero"`
-	MCPServers []string     `json:"mcp_servers,omitzero"`
+	Delivery      DeliveryMode `json:"delivery,omitempty"`
+	GitHubRead    []string     `json:"github_read,omitzero"`
+	ReadPaths     []string     `json:"read_paths,omitzero"`
+	MCPServers    []string     `json:"mcp_servers,omitzero"`
+	Skills        []string     `json:"skills,omitzero"`
+	CopilotConfig string       `json:"copilot_config,omitempty"`
 	// CheckCommands are the start's check commands, when it set any.
 	CheckCommands []string `json:"check_commands,omitzero"`
 	// EnvFile and AllowLocalhost are the start's, as given: the path, never

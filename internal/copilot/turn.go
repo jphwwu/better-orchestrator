@@ -97,6 +97,7 @@ func (t *turn) reportFinal() {
 // handle maps one message of the turn. Every message counts as a sign of
 // life, subagent events (params.agentId) included.
 func (t *turn) handle(event message) {
+	t.session.captureMCPStatus(event)
 	if t.req.ObserveEvent != nil {
 		t.req.ObserveEvent()
 	}
@@ -163,7 +164,7 @@ func (t *turn) update(raw json.RawMessage) {
 			t.separate = false
 			t.text.WriteString(block.Text)
 			if t.req.ObserveReply != nil {
-				t.req.ObserveReply(t.text.String())
+				t.req.ObserveReply(t.session.imported.redact(t.text.String()))
 			}
 		}
 	case "tool_call", "tool_call_update":
@@ -262,7 +263,7 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 		if t.creditCapExhausted {
 			return
 		}
-		t.sessionError = event.errorText()
+		t.sessionError = t.session.imported.redact(event.errorText())
 		if event.isCreditCapError() {
 			t.markCreditsExhausted(t.sessionError)
 		}

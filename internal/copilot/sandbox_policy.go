@@ -17,8 +17,9 @@ import (
 type policyInputs struct {
 	role worker.Role
 	// home is the worker's COPILOT_HOME, which holds the policy itself.
-	home     string
-	checkout string
+	home       string
+	privateMCP []string
+	checkout   string
 	// files are the worker's private directories and its Git configuration.
 	files privateFiles
 	// gitMetadata are the Git directories outside the checkout and the
@@ -130,7 +131,7 @@ func sandboxPolicy(in policyInputs) (sandboxSettings, error) {
 		}
 		paths.DeniedPaths = append(paths.DeniedPaths, store.Path)
 	}
-	paths.DeniedPaths = withoutDuplicates(paths.DeniedPaths)
+	paths.DeniedPaths = withoutDuplicates(append(paths.DeniedPaths, in.privateMCP...))
 
 	return sandboxSettings{
 		Enabled: true, SandboxLSPServers: true, SandboxExtensions: true,

@@ -166,7 +166,7 @@ func (s *Session) run(req worker.Request) (string, error) {
 			t.endCopilot()
 		}
 	}
-	return reply, err
+	return s.imported.redact(reply), s.imported.redactError(err)
 }
 
 // endCopilot ends the process after its last answer, once it had time to save

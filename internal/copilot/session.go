@@ -59,6 +59,7 @@ type Session struct {
 	role        worker.Role
 	maxCredits  int
 	creditMeter creditMeter
+	imported    importedMCP
 	// receiveMu lets Close handle buffered idle events after the active
 	// turn or idle wait has handed back the connection's reader.
 	receiveMu sync.Mutex
@@ -77,6 +78,7 @@ type Session struct {
 	// gitToolStatus is Copilot's connection to it during the open, by the
 	// session it was reported for.
 	gitToolStatus map[string]gitToolStatus
+	mcpStatus     mcpStatuses
 
 	// model and effort are what the session confirmed; catalog is its model
 	// list.
@@ -162,7 +164,10 @@ type openOptions struct {
 	noQuestions            bool
 	// access is what the sandbox policy opens and closes besides the
 	// checkout.
-	access sandboxAccess
+	access              sandboxAccess
+	configurationSource string
+	configuration       worker.StartAccess
+	imported            importedMCP
 	// record persists the ownership of the session before anything else can
 	// fail; nil records nothing.
 	record func(string) error
@@ -181,6 +186,9 @@ type openOptions struct {
 func open(ctx, startup context.Context, options openOptions) (*Session, error) {
 	if options.home == "" {
 		return nil, errors.New("the Copilot CLI worker has no home directory of its own")
+	}
+	if err := checkConfigurationHome(options.configurationSource, options.home); err != nil {
+		return nil, err
 	}
 	created, err := prepareHome(options.home, options.access.stateDirectories)
 	if err != nil {
@@ -204,6 +212,11 @@ func openInHome(ctx, startup context.Context, options openOptions) (*Session, er
 	if err := endPreviousProcess(startup, options.home); err != nil {
 		return nil, err
 	}
+	imported, err := prepareConfiguration(options.configurationSource, options.home, options.checkout, options.configuration)
+	if err != nil {
+		return nil, err
+	}
+	options.imported = imported
 	temporary, err := newTemporaryDirectory()
 	if err != nil {
 		return nil, err
@@ -225,6 +238,7 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	if err != nil {
 		return nil, err
 	}
+	inputs.privateMCP = options.imported.protectPaths(inputs.home)
 	policy, err := sandboxPolicy(inputs)
 	if err != nil {
 		return nil, err
@@ -236,7 +250,7 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	// so it gets the resolved ones the policy has.
 	session := &Session{
 		home: options.home, checkout: inputs.checkout, role: options.role, maxCredits: options.maxCredits,
-		policy: policy.UserPolicy.Filesystem, askedCommands: map[string]bool{},
+		policy: policy.UserPolicy.Filesystem, askedCommands: map[string]bool{}, imported: options.imported,
 	}
 	if options.role == worker.Writing {
 		if err := session.offerGitTool(options.access, temporary.dir); err != nil {
@@ -263,7 +277,7 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	}
 	if err := session.initialize(startup, options, inputs); err != nil {
 		conn.kill()
-		return nil, err
+		return nil, options.imported.redactError(err)
 	}
 	return session, nil
 }
@@ -361,27 +375,8 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 	return s.applySettings(startup, created.sessionConfig, options.model, options.effort)
 }
 
-// opening takes the messages Copilot sends while it opens a session: the
-// connection of the Git tool counts, the rest is ignored.
-func (s *Session) opening(event message) {
-	var status struct {
-		SessionID string `json:"sessionId"`
-		Type      string `json:"type"`
-		Data      struct {
-			Server string `json:"serverName"`
-			Status string `json:"status"`
-			Error  string `json:"error"`
-		} `json:"data"`
-	}
-	if event.Method == sessionEventMethod && decode(event.Params, &status) && status.Type == mcpStatusEvent && status.Data.Server == gitToolServer {
-		// The status can arrive before the answer that names a new session.
-		if s.gitToolStatus == nil {
-			s.gitToolStatus = map[string]gitToolStatus{}
-		}
-		s.gitToolStatus[status.SessionID] = gitToolStatus{status.Data.Status, status.Data.Error}
-	}
-	s.ignore(event)
-}
+// opening takes messages that can arrive before session/new names the session.
+func (s *Session) opening(event message) { s.ignore(event) }
 
 // awaitGitTool waits until Copilot connected to a writer's Git tool. Copilot
 // opens the session and runs prompts also without it (measured), and the
@@ -424,8 +419,8 @@ func (s *Session) load(startup context.Context, id string) (newSession, bool, er
 	var refused *rpcError
 	switch {
 	case errors.As(err, &refused):
-		log.Printf("Copilot CLI could not load session %s: %v", id, err)
-		s.note = "Copilot CLI could not restore its earlier session (" + refused.Message + "); " +
+		log.Printf("Copilot CLI could not load session %s: %v", id, s.imported.redactError(err))
+		s.note = "Copilot CLI could not restore its earlier session (" + s.imported.redact(refused.Message) + "); " +
 			"continuing in a new session with excerpts of the earlier requests."
 		if !storedSessionMissing(refused) {
 			s.keptSessionID = id
@@ -555,6 +550,7 @@ func (s *Session) setOption(ctx context.Context, id, value string) (sessionConfi
 // commands or a skill warning before the first prompt are dropped, and a
 // request is refused.
 func (s *Session) ignore(event message) {
+	s.captureMCPStatus(event)
 	if event.Method != "" && len(event.ID) != 0 {
 		if event.Method == "elicitation/create" {
 			_ = s.conn.answer(event.ID, object{"action": "decline"})

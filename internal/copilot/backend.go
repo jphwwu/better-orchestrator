@@ -17,6 +17,9 @@ import (
 // Backend implements the Copilot CLI runtime behind the worker boundary. It
 // is registered only while the switch is open (Enabled).
 type Backend struct {
+	// UserConfiguration is the source directory for explicit imports. Its
+	// default is .copilot in the owner's home.
+	UserConfiguration string
 	// Scratch holds the home and checkout of the throwaway sessions of the
 	// model list and the model check, each removed after use. The service
 	// puts it below its state directory and empties it when it starts, so
@@ -57,8 +60,8 @@ func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabi
 		SimulatorTests:     worker.SimulatorTestsOfCodexWriters(false, role),
 		TestDatabase:       worker.TestDatabase(role),
 		Network:            worker.No("the sandbox of a Copilot CLI worker gives its commands no network"),
-		MCPServers:         worker.ChosenMCPServers(false, "Copilot CLI workers start with --disable-builtin-mcps and an empty home"),
-		Skills:             worker.NoStartOptionFor("skills", "Copilot CLI workers start with an empty home, which holds no skills"),
+		MCPServers:         worker.Yes("name the owner's MCP servers at start or import the owner's configuration; built-in servers stay disabled"),
+		Skills:             worker.Yes("name the owner's skills at start or import the owner's configuration"),
 	}
 }
 
@@ -89,9 +92,20 @@ func (s *Session) AccessForPrompt(context.Context) worker.Access { return s.Acce
 func (Backend) PreparesAtStart() bool { return true }
 
 // Open starts the worker's Copilot process and session.
-func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
+func (b Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
 	if err := ExhaustedWorkerError(d.CopilotSessionCredits, d.MaxCredits); err != nil {
 		return nil, worker.OpenInfo{}, err
+	}
+	if err := CheckConfigurationOptions(d.StartAccess); err != nil {
+		return nil, worker.OpenInfo{}, err
+	}
+	var source string
+	if importsConfiguration(d.StartAccess) {
+		var err error
+		source, err = b.configurationSource()
+		if err != nil {
+			return nil, worker.OpenInfo{}, err
+		}
 	}
 	path, err := binary()
 	if err != nil {
@@ -99,7 +113,7 @@ func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout,
 	}
 	session, err := open(ctx, startup, openOptions{
 		binary: path, home: d.RuntimeHome, checkout: checkout, model: d.Model, effort: d.Effort, role: d.Role, record: d.RecordSession,
-		resume: d.ResumeSessionID, access: accessOf(d), creditsBySession: d.CopilotSessionCredits, maxCredits: d.MaxCredits,
+		resume: d.ResumeSessionID, access: accessOf(d), configurationSource: source, configuration: d.StartAccess, creditsBySession: d.CopilotSessionCredits, maxCredits: d.MaxCredits,
 		noQuestions: d.NoQuestions,
 	})
 	if err != nil {
@@ -187,6 +201,9 @@ func (b Backend) replaceSession(session worker.Session, req worker.Request) (*Se
 	if err := req.ReplaceStoredSession(info.SessionID, source.keptSessionID, nil, nil); err != nil {
 		opened.Close()
 		return nil, worker.MarkInterrupted(req, err)
+	}
+	if req.ObserveMCPServers != nil {
+		req.ObserveMCPServers(source)
 	}
 	if !source.resumed && source.maxCredits > 0 && req.RecordCopilotCredits != nil {
 		if err := req.RecordCopilotCredits(info.SessionID, source.creditMeter.state, worker.RequestUsage{}); err != nil {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -112,7 +113,11 @@ func githubReadFlag(flags *flag.FlagSet, list func() *[]string) {
 }
 
 func mcpServerFlag(flags *flag.FlagSet, list func() *[]string) {
-	flags.Func("mcp-server", "Codex MCP server name (repeatable); an explicit list replaces profile settings, and an empty list disables all servers", func(value string) error {
+	namedListFlag(flags, "mcp-server", "MCP server name (repeatable); an explicit list replaces profile settings, and an empty list disables all selected servers", list)
+}
+
+func namedListFlag(flags *flag.FlagSet, name, usage string, list func() *[]string) {
+	flags.Func(name, usage, func(value string) error {
 		servers := list()
 		if *servers == nil {
 			*servers = []string{}
@@ -187,6 +192,10 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	})
 	githubReadFlag(flags, func() *[]string { return &input.GitHubRead })
 	mcpServerFlag(flags, func() *[]string { return &input.MCPServers })
+	if copilot.Enabled() { // Removed by copilot-runtime 09.
+		namedListFlag(flags, "skill", "skill to import from the owner's configuration (repeatable); an empty string clears the profile's list", func() *[]string { return &input.Skills })
+		flags.StringVar(&input.CopilotConfig, "copilot-config", "", "configuration import mode: isolated or user")
+	}
 	readPathFlag(flags, "; an empty string starts without the profile's read paths", func() *[]string { return &input.ReadPaths })
 	checkFlags(flags, "; --check replaces the profile's checks, --no-check starts without them", func() *[]string { return &input.CheckCommands })
 	databaseFlags(flags, "; overrides the profile's, an empty string starts without it", func() *string {
@@ -376,6 +385,18 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 		}
 		return input.MCPServers
 	})
+	if copilot.Enabled() { // Removed by copilot-runtime 09.
+		namedListFlag(flags, "skill", "skill to import from the owner's configuration (repeatable); an empty string saves an empty list", func() *[]string {
+			if input.Skills == nil {
+				input.Skills = new([]string)
+			}
+			return input.Skills
+		})
+		flags.Func("copilot-config", "configuration import mode: isolated or user; an empty string clears the setting", func(value string) error {
+			input.CopilotConfig = &value
+			return nil
+		})
+	}
 	readPathFlag(flags, "; replaces the saved list, an empty string clears it", func() *[]string {
 		if input.ReadPaths == nil {
 			input.ReadPaths = &[]string{}

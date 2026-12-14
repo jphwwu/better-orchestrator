@@ -54,7 +54,10 @@ type StartInput struct {
 	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) lets the worker commit its work on its branch; never makes the Git broker refuse git commit, the worker leaves its changes in the worktree and you commit them. Put a ticket key a commit message needs into the task"`
 	GitHubRead   []string          `json:"github_read,omitzero" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write, for example specs and tickets in another repository. Each must exist and resolves to a directory without symbolic links at start. Refused: the home directory, its parents and /, dot directories directly under the home directory and everything in them, ~/Library/Keychains, /System/Volumes, the service state, the workers' runtime directories and directories that contain the repository. External links must resolve outside home or into another named read path of this worker, and must pass the same location rules. Dangling links and links to refused targets fail the check at start and each time the runtime opens. Overrides a profile's read paths; an empty list starts without them. Codex workers gain nothing: their sandbox already reads every file"`
-	MCPServers   []string          `json:"mcp_servers,omitzero" jsonschema:"Codex only: names of MCP servers from the effective Codex configuration, from plugins, or codex_apps for the ChatGPT connectors, checked at start and again when the thread opens. Replaces a profile's selection. An empty list disables all MCP servers; omission uses the Codex configuration by default."`
+
+	MCPServers    []string `json:"mcp_servers,omitzero" jsonschema:"Names of MCP servers to select for a supported runtime. For Codex, names come from the effective configuration, from plugins, or codex_apps for the ChatGPT connectors, checked at start and again when the thread opens. Replaces a profile's selection. An empty list disables all MCP servers; omission uses the Codex configuration by default."`
+	Skills        []string `json:"skills,omitzero" jsonschema:"Names of skills to import when the selected runtime supports skill imports. An explicit list replaces the profile's list."`
+	CopilotConfig string   `json:"copilot_config,omitempty" jsonschema:"Configuration import mode for runtimes that support it: isolated (default) or user. User mode excludes a server or skill selection."`
 	// CheckCommands are the worker's check (check.go).
 	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands the service runs itself, in order, in the worker's worktree in the host sandbox (no network, writes only the worktree and private directories) after each request of the worker completes and before any review starts, for example mvn -q test-compile. A command that exits non-zero or runs longer than the time limit (10 minutes, BETTER_ORCHESTRATOR_CHECK_TIMEOUT) fails the check: with correction_rounds left the failure goes back to the same writer as a correction and the review starts only after a passing check, otherwise the request ends with the failed check and review_outcome says the review did not run. At most 8 commands. Overrides a profile's check commands; an empty list starts without them. The result is the request's check"`
 	// EnvFile and AllowLocalhost give a writer's service-run commands a test
@@ -247,6 +250,8 @@ type RequestWorkerStatus struct {
 	BillingMode    worker.BillingMode `json:"billing_mode,omitempty"`
 	AccountQuota   *AccountQuota      `json:"account_quota,omitempty"`
 	CreditCap      *CreditCapStatus   `json:"credit_cap,omitempty"`
+	// MCPServerStatuses are the states reported by the worker's runtime.
+	MCPServerStatuses []worker.MCPServerStatus `json:"mcp_server_statuses,omitempty"`
 	// ModelSilence is set while the runtime has sent nothing for longer than
 	// the silence threshold, with no command running (docs/connection-loss.md).
 	ModelSilence *ModelSilence    `json:"model_silence,omitempty"`
@@ -283,6 +288,8 @@ type Worker struct {
 	AccountQuota   *AccountQuota      `json:"account_quota,omitempty"`
 	MaxCredits     *int               `json:"max_credits,omitempty"`
 	CreditCap      *CreditCapStatus   `json:"credit_cap,omitempty"`
+	// MCPServerStatuses are the states reported by the worker's runtime.
+	MCPServerStatuses []worker.MCPServerStatus `json:"mcp_server_statuses,omitempty"`
 	codex.ModelSettings
 	ID         string `json:"id"`
 	Repository string `json:"repository"`
@@ -419,6 +426,8 @@ type workerRun struct {
 	queue   []*requestRun
 	wake    chan struct{}
 	stopped chan struct{}
+
+	mcpStatusSource worker.MCPServerStatusSource
 	// A Copilot cap still blocks this worker if writing the history failed.
 	unsavedCopilotCap map[string]worker.SessionCredits
 	// cleanupDone closes when the background cleanup of a close that found the
@@ -1278,6 +1287,9 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 		}
 		s.applyCopilotQuota(run)
 		worker := run.worker.snapshot()
+		if run.mcpStatusSource != nil {
+			worker.MCPServerStatuses = run.mcpStatusSource.MCPServerStatuses()
+		}
 		if run.active != nil {
 			worker.Stalled = s.stallLocked(run, run.active)
 			worker.ModelSilence = s.modelSilenceLocked(run, run.active)
@@ -1407,6 +1419,9 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 	status.BillingMode = snapshot.BillingMode
 	status.AccountQuota = snapshot.AccountQuota
 	status.CreditCap = snapshot.CreditCap
+	if worker.mcpStatusSource != nil {
+		status.MCPServerStatuses = worker.mcpStatusSource.MCPServerStatuses()
+	}
 	status.WorkerClosed = snapshot.Closed
 	status.Usage = snapshot.Usage
 	status.CanRetry = worker.retryable(run.request)

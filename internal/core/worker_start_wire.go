@@ -11,7 +11,7 @@ func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
 		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
-		ReadPaths: input.ReadPaths, GitHubRead: input.GitHubRead, MCPServers: input.MCPServers, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
+		ReadPaths: input.ReadPaths, GitHubRead: input.GitHubRead, MCPServers: input.MCPServers, Skills: input.Skills, CopilotConfig: input.CopilotConfig, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
 		EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests, MaxCredits: input.MaxCredits,
 	}
 }
@@ -20,7 +20,7 @@ func (a askedStart) submission(input StartInput, target string) submission {
 	key := submission{
 		ID: input.SubmissionID, Target: target, Profile: a.Profile, Runtime: a.Runtime, Role: a.Role,
 		AskApprovals: a.AskApprovals, NoQuestions: a.NoQuestions, Base: a.Base, DiffBase: a.DiffBase,
-		Commit: a.Commit, GitHubRead: a.GitHubRead, ReadPaths: a.ReadPaths, CheckCommands: a.CheckCommands, MCPServers: a.MCPServers,
+		Commit: a.Commit, GitHubRead: a.GitHubRead, ReadPaths: a.ReadPaths, CheckCommands: a.CheckCommands, MCPServers: a.MCPServers, Skills: a.Skills, CopilotConfig: a.CopilotConfig,
 		EnvFile: a.EnvFile, AllowLocalhost: a.AllowLocalhost, SimulatorTests: a.SimulatorTests,
 		StallAfterSeconds: a.StallAfterSeconds, Reviewer: a.Reviewer, NoReview: a.NoReview,
 		MaxCredits:     clonePtr(a.MaxCredits),
@@ -41,7 +41,7 @@ func (r resolvedStart) preview() WorkerStartPreview {
 	return WorkerStartPreview{
 		Profile: r.Profile, Runtime: r.Runtime, Role: r.Role, Kind: r.Kind,
 		AskApprovals: r.AskApprovals, NoQuestions: r.NoQuestions, Commit: r.Commit, CommitConvention: r.CommitConvention,
-		BaseRef: r.baseRef, BaseCommit: r.base.Commit, DiffBase: r.DiffBase, GitHubRead: r.GitHubRead, ReadPaths: r.ReadPaths, MCPServers: r.MCPServers,
+		BaseRef: r.baseRef, BaseCommit: r.base.Commit, DiffBase: r.DiffBase, GitHubRead: r.GitHubRead, ReadPaths: r.ReadPaths, MCPServers: r.MCPServers, Skills: r.Skills, CopilotConfig: r.CopilotConfig,
 		StallAfterSeconds: r.StallAfterSeconds, MaxCredits: r.MaxCredits, CheckCommands: r.CheckCommands, EnvFile: r.EnvFile,
 		AllowLocalhost: r.AllowLocalhost, SimulatorTests: r.SimulatorTests, ModelSettings: r.ModelSettings,
 		ModelCheck: r.ModelCheck, Reviewer: r.Reviewer, ReviewerModelChecks: r.ReviewerModelChecks,
@@ -124,7 +124,7 @@ func (r startSettings) restartInput(change RestartInput, reviewer ReviewerOption
 	access := r.StartAccess.Clone()
 	start := StartInput{
 		Runtime: r.Runtime, Model: r.Model, Role: r.Role, AskApprovals: r.AskApprovals,
-		Commit: r.Commit, ReadPaths: access.ReadPaths, GitHubRead: access.GitHubRead, CheckCommands: access.CheckCommands, MCPServers: access.MCPServers,
+		Commit: r.Commit, ReadPaths: access.ReadPaths, GitHubRead: access.GitHubRead, CheckCommands: access.CheckCommands, MCPServers: access.MCPServers, Skills: access.Skills, CopilotConfig: access.CopilotConfig,
 		EnvFile: &access.EnvFile, AllowLocalhost: access.AllowLocalhost,
 		Reviewer: reviewer, NoReview: !reviewer.requested(), StallAfterSeconds: r.StallAfterSeconds,
 		MaxCredits:  clonePtr(r.MaxCredits),
@@ -146,6 +146,12 @@ func (r startSettings) restartInput(change RestartInput, reviewer ReviewerOption
 		start.Commit = ""
 	}
 	if change.Runtime != "" && change.Runtime.orDefault() != start.Runtime {
+		// The same server name can select a different program in another
+		// runtime. A new start is required to make that choice explicit.
+		if (start.Runtime == RuntimeCopilot || change.Runtime == RuntimeCopilot) &&
+			(start.MCPServers != nil || start.Skills != nil || start.CopilotConfig != "") {
+			return StartInput{}, fmt.Errorf("%w: start a new worker to change runtime when a configuration or server selection is recorded", ErrRestartRefused)
+		}
 		// Another runtime knows other models and efforts.
 		start.Runtime, start.Model, start.Effort, start.MaxCredits = change.Runtime, "", nil, nil
 	}

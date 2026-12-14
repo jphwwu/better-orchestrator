@@ -109,6 +109,9 @@ func (s *Service) holdWorktree(run *workerRun, session worker.Session, unconfirm
 // confirmed. unconfirmed says that it could not end what it started. The
 // service's lock guards the run.
 func (run *workerRun) hold(session worker.Session, unconfirmed bool) {
+	if source, ok := session.(worker.MCPServerStatusSource); ok {
+		run.mcpStatusSource = source
+	}
 	if holder, ok := session.(worker.WorktreeHolder); ok {
 		run.holder, run.unconfirmed = holder, unconfirmed
 	}

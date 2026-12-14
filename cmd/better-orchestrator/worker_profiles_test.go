@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
@@ -287,5 +288,44 @@ func TestCLIParsesSavedReviewOptions(t *testing.T) {
 	var review core.ReviewRequestInput
 	if err := reviewFlags(&review).Parse([]string{"--profile", profile}); err != nil || review.Profile != profile {
 		t.Fatalf("review options = %+v, %v", review, err)
+	}
+}
+
+func TestCLICopilotConfigurationOptionsInStartPreviewAndProfiles(t *testing.T) {
+	for _, command := range []string{"start", "profile"} {
+		page := callHelp(t, "help", command)
+		if strings.Contains(page, "--copilot-config") || strings.Contains(page, "--skill ") {
+			t.Fatalf("normal help %s offers Copilot configuration options", command)
+		}
+	}
+	copilot.EnableForTest(t)
+	for _, command := range []string{"start", "profile"} {
+		page := callHelp(t, "help", command)
+		if !strings.Contains(page, "--copilot-config") || !strings.Contains(page, "--skill ") {
+			t.Fatalf("help %s omits Copilot configuration options with the gate open", command)
+		}
+	}
+	starter := &profileTestStarter{}
+	args := []string{"--repo", t.TempDir(), "--task", "Read", "--skill", "one", "--skill", "two", "--mcp-server", "alpha"}
+	if err := runStart(t.Context(), starter, args); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []any{starter.start, func() core.WorkerStartOptions {
+		if err := runStart(t.Context(), starter, append(args, "--preview")); err != nil {
+			t.Fatal(err)
+		}
+		return starter.preview
+	}()} {
+		data, err := json.Marshal(call)
+		if err != nil || !strings.Contains(string(data), `"skills":["one","two"]`) || !strings.Contains(string(data), `"mcp_servers":["alpha"]`) {
+			t.Fatalf("start options = %s, %v", data, err)
+		}
+	}
+	var profile core.WorkerProfileInput
+	if err := profileFlags("save", &profile).Parse([]string{"--copilot-config", "user"}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := json.Marshal(profile); err != nil || !strings.Contains(string(data), `"copilot_config":"user"`) {
+		t.Fatalf("profile options = %s, %v", data, err)
 	}
 }

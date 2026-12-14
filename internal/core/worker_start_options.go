@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/githubread"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -31,7 +32,9 @@ type WorkerStartOptions struct {
 	GitHubRead   []string          `json:"github_read,omitzero" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write; overrides a profile's read paths, an empty list starts without them. External links must resolve outside home or into another named read path and pass the location rules. The preview shows the resolved paths, or names the path and the rule that refuses it. Codex workers gain nothing: their sandbox already reads every file"`
 
-	MCPServers []string `json:"mcp_servers,omitzero" jsonschema:"Codex only: names of MCP servers to select. Replaces a profile's selection; an empty list disables all MCP servers. The names are checked against the effective Codex configuration at start and again when the thread opens."`
+	MCPServers    []string `json:"mcp_servers,omitzero" jsonschema:"Names of MCP servers to select for a supported runtime. Replaces a profile's selection; an empty list disables all MCP servers. The names are checked against the effective Codex configuration at start and again when the thread opens."`
+	Skills        []string `json:"skills,omitzero" jsonschema:"Names of skills to import when the selected runtime supports skill imports. An explicit list replaces the profile's list."`
+	CopilotConfig string   `json:"copilot_config,omitempty" jsonschema:"Configuration import mode for runtimes that support it: isolated (default) or user. User mode excludes a server or skill selection."`
 
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
 	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only (workers not enabled yet): soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short."`
@@ -70,8 +73,10 @@ type WorkerStartPreview struct {
 	GitHubRead []string  `json:"github_read,omitempty"`
 	// ReadPaths are the resolved directories outside the repository the
 	// worker may read.
-	ReadPaths  []string `json:"read_paths,omitempty"`
-	MCPServers []string `json:"mcp_servers,omitzero"`
+	ReadPaths     []string `json:"read_paths,omitempty"`
+	MCPServers    []string `json:"mcp_servers,omitzero"`
+	Skills        []string `json:"skills,omitzero"`
+	CopilotConfig string   `json:"copilot_config,omitempty"`
 	// StallAfterSeconds is the worker's own stall limit; without it the
 	// service's applies.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
@@ -272,6 +277,12 @@ func (options askedStart) withProfile(profile WorkerProfile) askedStart {
 	if options.MCPServers == nil {
 		options.MCPServers = profile.MCPServers
 	}
+	if options.Skills == nil {
+		options.Skills = profile.Skills
+	}
+	if options.CopilotConfig == "" {
+		options.CopilotConfig = profile.CopilotConfig
+	}
 	if options.StallAfterSeconds == nil && profile.StallAfterSeconds != nil {
 		seconds := *profile.StallAfterSeconds
 		options.StallAfterSeconds = &seconds
@@ -402,6 +413,16 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 			return resolvedStart{}, err
 		}
 	}
+	if options.Skills != nil || options.CopilotConfig != "" {
+		if runtime != RuntimeCopilot {
+			return resolvedStart{}, fmt.Errorf("skills and copilot_config are unavailable for %s", runtime)
+		}
+		if err := copilot.CheckConfigurationOptions(worker.StartAccess{
+			MCPServers: options.MCPServers, Skills: options.Skills, CopilotConfig: options.CopilotConfig,
+		}); err != nil {
+			return resolvedStart{}, err
+		}
+	}
 	settings, err := s.startModelSettings(runtime, options.Model, options.Effort)
 	if err != nil {
 		return resolvedStart{}, err
@@ -417,7 +438,7 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 			},
 			StartAccess: worker.StartAccess{
 				CheckCommands: checks, GitHubRead: options.GitHubRead, AllowLocalhost: ports, SimulatorTests: simulatorTests,
-				MCPServers: options.MCPServers,
+				MCPServers: options.MCPServers, Skills: options.Skills, CopilotConfig: options.CopilotConfig,
 			},
 			StallAfterSeconds: options.StallAfterSeconds,
 			MaxCredits:        clonePtr(options.MaxCredits),

@@ -47,10 +47,9 @@ func capabilitiesOf(t *testing.T, service *Service, runtime Runtime, role string
 	return report.Runtimes[0].Roles[0].Capabilities
 }
 
-func TestChooseMCPServersRequiresCodex(t *testing.T) {
-	copilot.EnableForTest(t)
+func TestChooseMCPServersRefusesUnsupportedRuntimes(t *testing.T) {
 	service := capabilityService(t, nil)
-	for _, runtime := range []Runtime{RuntimeOpenCode, RuntimeClaudeCode, RuntimeCopilot} {
+	for _, runtime := range []Runtime{RuntimeOpenCode, RuntimeClaudeCode} {
 		t.Run(string(runtime), func(t *testing.T) {
 			reason := capabilitiesOf(t, service, runtime, readOnly).MCPServers.Refusal()
 			if reason == "" {

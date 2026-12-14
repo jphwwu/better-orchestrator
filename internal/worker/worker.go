@@ -326,9 +326,10 @@ type Request struct {
 	ObserveModel     func(string)
 	// ObserveProvider reports the provider and model of a session the backend
 	// reopened during the request, so status keeps what the new session verified.
-	ObserveProvider func(provider, model string)
-	ObserveAccess   func(provider, model string, access Access)
-	ObserveUsage    func(UsageUpdate)
+	ObserveProvider   func(provider, model string)
+	ObserveAccess     func(provider, model string, access Access)
+	ObserveMCPServers func(MCPServerStatusSource)
+	ObserveUsage      func(UsageUpdate)
 	// ObserveRequestUsage reports the usage of this request alone
 	// (RequestUsage). Unlike ObserveUsage, which feeds the worker's
 	// session total, a count reported after the request ended still reaches

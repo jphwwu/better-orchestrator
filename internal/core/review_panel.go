@@ -60,7 +60,7 @@ func (s *Service) newReviewWorker(writer Worker, writerRequestID string, options
 	// selection, an empty one included; a writer without a selection leaves
 	// it to the Codex configuration, and another runtime keeps its own. The
 	// clone keeps the writer's slice to itself.
-	if options.Runtime == RuntimeCodex {
+	if options.Runtime == RuntimeCodex && writer.Runtime.orDefault() == RuntimeCodex {
 		access.MCPServers = slices.Clone(writer.MCPServers)
 	}
 	return &workerRun{
