@@ -212,34 +212,78 @@ func TestRestartHandsACopilotWorktreeToACopilotWorkerOnly(t *testing.T) {
 // opens.
 type handoverBackend struct {
 	copilot.Backend
-	atOpen func()
+	atOpen func() error
 }
 
 func (b handoverBackend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
-	b.atOpen()
+	if err := b.atOpen(); err != nil {
+		return nil, worker.OpenInfo{}, err
+	}
 	return b.Backend.Open(ctx, startup, d, checkout, history)
 }
 
+// Also one whose request was canceled before its prompt went out, so that the
+// cancel had nothing to end.
 func TestOldCopilotHasEndedBeforeTheNewWorkerStartsInItsWorktree(t *testing.T) {
-	f := newCopilotWriterFixture(t)
-	receipt := f.startWriter(t, copilottest.Step{Run: "echo x > started.txt; sleep 60"})
-	tree := f.worktree(t, receipt.WorkerID)
-	pollCondition(t, func() bool { _, err := os.Stat(tree.Path + "/started.txt"); return err == nil })
-	note := filepath.Join(copilot.Homes(f.stateDir), receipt.WorkerID, "copilot-process.pid")
-	if _, err := os.Stat(note); err != nil {
-		t.Fatalf("the old Copilot has no note: %v", err)
-	}
-	opened := make(chan error, 1)
-	f.service.backends.Register(worker.Runtime(RuntimeCopilot), handoverBackend{f.service.copilotBackend(), func() {
-		// The note goes once the process and all its commands have ended.
-		_, err := os.Stat(note)
-		opened <- err
-	}})
-	if result, err := f.service.RestartRequest(t.Context(), RestartInput{RequestID: receipt.RequestID, Model: "gpt-6-luna"}); err != nil || result.WorkerID == "" {
-		t.Fatalf("restart = %+v, %v", result, err)
-	}
-	if err := <-opened; !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the old Copilot's note when the new one opened = %v, want it gone", err)
+	for name, opens := range map[string]bool{"running turn": true, "before the prompt": true, "before the prompt, new worker fails": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newCopilotWriterFixture(t)
+			var receipt Receipt
+			if name == "running turn" {
+				receipt = f.startWriter(t, copilottest.Step{Run: "echo x > started.txt; sleep 60"})
+				tree := f.worktree(t, receipt.WorkerID)
+				pollCondition(t, func() bool { _, err := os.Stat(tree.Path + "/started.txt"); return err == nil })
+			} else {
+				first := f.startWriter(t, copilottest.Step{Run: "echo one > one.txt"})
+				f.wait(t, first.RequestID)
+				previous := afterRequestTaken
+				t.Cleanup(func() { afterRequestTaken = previous })
+				taken := make(chan struct{})
+				var once sync.Once
+				afterRequestTaken = func(_ *workerRun, request *requestRun) {
+					once.Do(func() {
+						close(taken)
+						<-request.cancelContext.Done()
+					})
+				}
+				next, err := f.service.Submit(SubmitInput{WorkerID: first.WorkerID, Task: "Go on."}, Coordinator)
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-taken
+				receipt = next
+			}
+			note := filepath.Join(copilot.Homes(f.stateDir), receipt.WorkerID, "copilot-process.pid")
+			if _, err := os.Stat(note); err != nil {
+				t.Fatalf("the old Copilot has no note: %v", err)
+			}
+			opened := make(chan error, 1)
+			f.service.backends.Register(worker.Runtime(RuntimeCopilot), handoverBackend{f.service.copilotBackend(), func() error {
+				// The note goes once the process and all its commands have ended.
+				_, err := os.Stat(note)
+				opened <- err
+				if !opens {
+					return errors.New("no new worker")
+				}
+				return nil
+			}})
+			result, err := f.service.RestartRequest(t.Context(), RestartInput{RequestID: receipt.RequestID, Model: "gpt-6-luna"})
+			if err != nil || (result.WorkerID != "") != opens {
+				t.Fatalf("restart = %+v, %v", result, err)
+			}
+			if err := <-opened; !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the old Copilot's note when the new one opened = %v, want it gone", err)
+			}
+			if opens {
+				f.wait(t, result.RequestID)
+				return
+			}
+			// The old worker keeps its worktree and goes on in its session.
+			f.service.backends.Register(worker.Runtime(RuntimeCopilot), f.service.copilotBackend())
+			if next := f.submit(t, receipt.WorkerID, "Continue."); next.Status != completed || f.loads(t) != 1 || strings.Contains(lastCopilotPrompt(t, f.log), "New request:") {
+				t.Errorf("next request = %s %q with %d loads, want the old session", next.Status, next.Error, f.loads(t))
+			}
+		})
 	}
 }
 

@@ -98,7 +98,8 @@ type Session struct {
 	note          string
 
 	// restores is set when the service ended a process that still ran, after
-	// a canceled or failed request or a turn of its own (RestoresAfterStop).
+	// a canceled or failed request, a turn of its own or a close
+	// (RestoresAfterStop).
 	restores bool
 }
 
@@ -661,9 +662,11 @@ func (s *Session) StopBackgroundTerminals() error {
 // Close ends the process group. The home stays for the worker's next
 // session and its records; DeleteStoredSessions removes it.
 func (s *Session) Close() {
+	running := s.conn.running()
 	s.conn.endProcessGroup()
 	s.receiveMu.Lock()
 	defer s.receiveMu.Unlock()
+	s.restores = s.restores || running
 	s.endProcess()
 }
 

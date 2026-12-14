@@ -63,6 +63,20 @@ func (s *Service) settleWorktree(ctx context.Context, run *workerRun, request *r
 	return nil
 }
 
+// endForHandover ends the session of a worker whose worktree another one gets,
+// and confirms the end. A cancel that came before the prompt or after the last
+// answer leaves the session open. If the other worker does not start, the next
+// request restores it.
+func (s *Service) endForHandover(run *workerRun) error {
+	s.mu.Lock()
+	holder := run.holder
+	s.mu.Unlock()
+	if holder != nil {
+		holder.Close()
+	}
+	return s.settleWorktree(s.context, run, nil)
+}
+
 func heldWorktreeError(err error) error {
 	return fmt.Errorf("something of the worker's earlier request may still change its worktree: %w", err)
 }
