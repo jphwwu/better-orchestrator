@@ -20,7 +20,7 @@ When changing behavior, a command, an option, or an MCP tool, update [the coordi
 
 ## Checks
 
-`scripts/check.sh` runs gofmt, go vet and all tests; `--fast` stops after vet. The hooks in `.githooks` run it before each commit (`--fast`) and before each push that changes Go code. In a fresh clone, enable them once with `git config core.hooksPath .githooks`.
+`scripts/check.sh` runs gofmt, go vet and all tests; `--fast` stops after vet. The hooks in `.githooks` run it before each commit (`--fast`) and before each push that changes Go code. A push skips the check when exactly the same tree passed the full one within the last day; `scripts/check.sh` without options always tests. In a fresh clone, enable them once with `git config core.hooksPath .githooks`.
 
 ## Update the shared service after a push to main
 

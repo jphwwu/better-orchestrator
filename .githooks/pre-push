@@ -1,6 +1,7 @@
 #!/bin/bash
 # Run scripts/check.sh before a push that changes Go code, go.mod, go.sum or
-# test data. Pushes of tickets and docs only go through at once.
+# test data. Pushes of tickets and docs only go through at once, and so does a
+# tree that passed the full check within the last day.
 #
 # The check runs on the working tree, so the pushed commit must be HEAD and the
 # tree must hold no other changes to Go code.
@@ -43,4 +44,4 @@ if git status --porcelain -uall | cut -c4- | grep -Eq "$code"; then
 	exit 1
 fi
 
-exec "$root/scripts/check.sh"
+exec "$root/scripts/check.sh" --unless-passed
