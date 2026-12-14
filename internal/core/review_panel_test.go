@@ -428,3 +428,20 @@ func TestReviewCountsATaskOnceWhenARetryFailedBeforeItsStart(t *testing.T) {
 		})
 	}
 }
+
+// A damaged record whose retry points at itself must not hold the service.
+func TestReviewTaskEndsForARetryThatPointsAtItself(t *testing.T) {
+	s, run, broken := questionService(t, WorkerOwner{})
+	broken.request.Task, broken.request.Status = "Build a tab.", failed
+	broken.request.StartedAt, broken.request.FinishedAt = time.Time{}, time.Now()
+	broken.request.RetryOf = broken.request.RequestID
+	last := s.newRequest(run.worker, "Build a tab.", User, submission{}, ReviewerOptions{})
+	t.Cleanup(last.cancel)
+	last.request.Status, last.request.RetryOf, last.request.StartedAt = completed, broken.request.RequestID, time.Now()
+	run.worker.RequestIDs = append(run.worker.RequestIDs, last.request.RequestID)
+	s.requests[last.request.RequestID] = last
+
+	if task, later := s.reviewTaskLocked(run.worker, last.request); task != "Build a tab." || later {
+		t.Fatalf("review task = %q, later instruction = %t", task, later)
+	}
+}

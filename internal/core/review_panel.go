@@ -149,14 +149,19 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 
 // repeatsDeliveredTaskLocked reports whether an earlier run already delivered
 // the task of this retry. A retry that could not start passes the question on
-// to the request it repeats.
+// to the request it repeats. A retry always follows the request it repeats,
+// so a damaged record cannot turn the chain into a circle.
 func (s *Service) repeatsDeliveredTaskLocked(request Request) bool {
-	for original := s.requests[request.RetryOf]; original != nil; original = s.requests[original.request.RetryOf] {
-		if original.request.ranForReview() {
+	for {
+		original := s.requests[request.RetryOf]
+		if original == nil || original.request.WorkerID != request.WorkerID || original.request.Sequence >= request.Sequence {
+			return false
+		}
+		request = original.request
+		if request.ranForReview() {
 			return true
 		}
 	}
-	return false
 }
 
 // A finish time alone can belong to a canceled queue entry or a failed

@@ -128,7 +128,7 @@ func TestCodexReviewerWithInheritedUnknownMCPServerFailsIncomplete(t *testing.T)
 
 	// The refused name fails the review; no thread opens beyond the selection.
 	reviewed := waitForMCPServerRequest(t, service, finished.Review.ReviewerRequestID)
-	if reviewed.Status != "failed" || !strings.Contains(reviewed.Error, `unknown Codex MCP server "alpha"; available names: ["beta"]`) ||
+	if reviewed.Status != "failed" || !strings.Contains(reviewed.Error, `unknown Codex MCP server "alpha"; available names: ["beta" "codex_apps" "plugin-off" "plugin-on"]`) ||
 		strings.Contains(reviewed.Error+reviewed.Reply, "fixture-private-") {
 		t.Fatalf("reviewer = status %s, error %q", reviewed.Status, reviewed.Error)
 	}

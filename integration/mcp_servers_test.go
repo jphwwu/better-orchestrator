@@ -107,6 +107,7 @@ func TestCodexChosenMCPServersRequireUnselectedServersToBeDisabled(t *testing.T)
 		{"null status", `{"result":{"data":[{"name":"unselected","runtimeStatus":null}]}}`, `Codex MCP server "unselected" stays active outside the selection`},
 		{"missing status", `{"result":{"data":[{"name":"unselected"}]}}`, `Codex MCP server "unselected" stays active outside the selection`},
 		{"disabled", `{"result":{"data":[{"name":"unselected","runtimeStatus":"disabled"}]}}`, ""},
+		{"no server list", `{"result":{}}`, "mcpServerStatus/list: Codex did not return the MCP servers"},
 		{"RPC error", `{"error":{"code":-32603,"message":"fixture-private-status"}}`, "mcpServerStatus/list: Codex App Server returned JSON-RPC error -32603"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -123,6 +124,38 @@ func TestCodexChosenMCPServersRequireUnselectedServersToBeDisabled(t *testing.T)
 				t.Fatalf("request = %+v, want completed", got)
 			}
 		})
+	}
+}
+
+func TestCodexChosenMCPServersMustBeOnInTheThread(t *testing.T) {
+	for name, status := range map[string]string{
+		"missing":  `{"result":{"data":[]}}`,
+		"disabled": `{"result":{"data":[{"name":"plugin-off","runtimeStatus":"disabled"}]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := setupMCPServerFixture(t, mcpServerFixtureConfig)
+			writeMCPServerFixture(t, dir, "status", status)
+			service, _, repo, state := openMCPServerService(t, dir)
+			receipt := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{"plugin-off"}})
+			assertMCPServerRequestFailed(t, service, state, receipt.RequestID, `selected Codex MCP server "plugin-off" is not available`)
+		})
+	}
+}
+
+// A project that becomes trusted with the worker's thread cannot put its own
+// server in the place of the selected one.
+func TestCodexChosenMCPServersRefuseAProjectServerWithTheNameOfAPluginServer(t *testing.T) {
+	dir := setupMCPServerFixture(t, `{"result":{"config":{"mcp_servers":{"alpha":{}}},"layers":[
+		{"name":{"type":"project"},"disabledReason":"project trust is unset","config":{"mcp_servers":{"plugin-on":{}}}}
+	]}}`)
+	service, _, repo, state := openMCPServerService(t, dir)
+	chosen := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{"plugin-on"}})
+	assertMCPServerRequestFailed(t, service, state, chosen.RequestID, `Codex MCP server "plugin-on" is ambiguous`)
+	assertMCPThreadOpen(t, dir, nil)
+
+	other := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{"alpha"}})
+	if got := waitForMCPServerRequest(t, service, other.RequestID); got.Status != "completed" {
+		t.Fatalf("request = %+v, want completed without the project's server", got)
 	}
 }
 
@@ -432,6 +465,7 @@ func assertMCPThreadOpen(t *testing.T, dir string, want map[string]bool) {
 	if err := json.Unmarshal([]byte(wire), &got); err != nil {
 		t.Fatal(err)
 	}
+	got.Projects = nil
 	// A thread without a selection leaves every server to Codex. A selection
 	// turns each server on or off, also those Codex adds to the configured ones.
 	var expected mcpFixtureThread

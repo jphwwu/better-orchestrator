@@ -175,7 +175,14 @@ func (s *Session) selectMCPServers(ctx context.Context, unconfigured unconfigure
 		selection.configured[name] = slices.Contains(selected, name)
 	}
 	for name, plugin := range unconfigured {
-		if _, ok := configured[name]; ok || plugin == "" {
+		if _, ok := configured[name]; ok {
+			// The name meant another server when it was listed.
+			if slices.Contains(selected, name) {
+				return "", nil, fmt.Errorf("Codex MCP server %q is ambiguous: the project configuration defines a server with the name of one that Codex or a plugin adds", name)
+			}
+			continue
+		}
+		if plugin == "" {
 			continue
 		}
 		if selection.plugins[plugin] == nil {
@@ -230,9 +237,15 @@ type mcpServerStatus struct {
 	RuntimeStatus string `json:"runtimeStatus"`
 }
 
+// verifyMCPServerSelection requires that exactly the selected servers are on.
 func (s *Session) verifyMCPServerSelection(ctx context.Context, thread string, selected []string) error {
-	return s.eachMCPServer(ctx, thread, func(server mcpServerStatus) error {
-		if slices.Contains(selected, server.Name) || server.RuntimeStatus == "disabled" {
+	enabled := make(mcpServerNames, len(selected))
+	err := s.eachMCPServer(ctx, thread, func(server mcpServerStatus) error {
+		if server.RuntimeStatus == "disabled" {
+			return nil
+		}
+		if slices.Contains(selected, server.Name) {
+			enabled[server.Name] = struct{}{}
 			return nil
 		}
 		plugin := "plugin"
@@ -241,6 +254,15 @@ func (s *Session) verifyMCPServerSelection(ctx context.Context, thread string, s
 		}
 		return fmt.Errorf("Codex MCP server %q stays active outside the selection (%s, managed configuration, or a change during start)", server.Name, plugin)
 	})
+	if err != nil {
+		return err
+	}
+	for _, name := range selected {
+		if _, ok := enabled[name]; !ok {
+			return fmt.Errorf("selected Codex MCP server %q is not available in the worker's thread (managed configuration, or a change during start)", name)
+		}
+	}
+	return nil
 }
 
 func (s *Session) eachMCPServer(ctx context.Context, thread string, visit func(mcpServerStatus) error) error {
@@ -253,6 +275,9 @@ func (s *Session) eachMCPServer(ctx context.Context, thread string, visit func(m
 		}
 		if err := s.call(ctx, method, params, &page, nil); err != nil {
 			return privateRPCError(method, err)
+		}
+		if page.Data == nil {
+			return fmt.Errorf("%s: Codex did not return the MCP servers", method)
 		}
 		for _, server := range page.Data {
 			if err := visit(server); err != nil {

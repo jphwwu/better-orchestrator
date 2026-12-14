@@ -32,15 +32,19 @@ func (s mcpServerSwitch) or(fallback bool) bool {
 // mcpFixtureThread answers like a real Codex: which servers a thread runs
 // follows from the configuration and the overrides it started with.
 type mcpFixtureThread struct {
-	Apps    *bool                      `json:"features.apps"`
-	Servers map[string]mcpServerSwitch `json:"mcp_servers"`
-	Plugins map[string]struct {
+	Apps     *bool                      `json:"features.apps"`
+	Projects map[string]any             `json:"projects"`
+	Servers  map[string]mcpServerSwitch `json:"mcp_servers"`
+	Plugins  map[string]struct {
 		Servers map[string]mcpServerSwitch `json:"mcp_servers"`
 	} `json:"plugins"`
+
+	// Discovery marks the thread that only lists the servers.
+	Discovery bool `json:"-"`
 }
 
 func (f mcpFixtureThread) servers(dir string) ([]map[string]any, error) {
-	configured, err := readFixtureMCPServers(dir)
+	configured, err := readFixtureMCPServers(dir, !f.Discovery, len(f.Projects) > 0)
 	if err != nil {
 		return nil, err
 	}
@@ -68,34 +72,40 @@ func (f mcpFixtureThread) servers(dir string) ([]map[string]any, error) {
 		add(name, "", f.Servers[name].or(configured[name].or(true)))
 	}
 	for _, name := range slices.Sorted(maps.Keys(fixturePluginServers)) {
+		if _, ok := configured[name]; ok {
+			continue
+		}
 		add(name, fixturePlugin, f.Plugins[fixturePlugin].Servers[name].or(fixturePluginServers[name]))
 	}
 	return servers, nil
 }
 
-func readFixtureMCPServers(dir string) (map[string]mcpServerSwitch, error) {
+// readFixtureMCPServers reads what Codex would load for a thread: a worker's
+// thread can find a newer configuration than the check before it, and the
+// servers of project layers count only once the project is trusted.
+func readFixtureMCPServers(dir string, worker, trusted bool) (map[string]mcpServerSwitch, error) {
 	type settings struct {
 		Servers map[string]mcpServerSwitch `json:"mcp_servers"`
 	}
+	data, err := os.ReadFile(filepath.Join(dir, "thread-config.json"))
+	if !worker || os.IsNotExist(err) {
+		data, err = os.ReadFile(filepath.Join(dir, "config.json"))
+	}
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		Result struct {
+			Config settings
+			Layers []struct{ Config settings }
+		}
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
 	servers := make(map[string]mcpServerSwitch)
-	for _, name := range []string{"config", "thread-config"} {
-		data, err := os.ReadFile(filepath.Join(dir, name+".json"))
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		var response struct {
-			Result struct {
-				Config settings
-				Layers []struct{ Config settings }
-			}
-		}
-		if err := json.Unmarshal(data, &response); err != nil {
-			return nil, err
-		}
-		maps.Copy(servers, response.Result.Config.Servers)
+	maps.Copy(servers, response.Result.Config.Servers)
+	if trusted {
 		for _, layer := range response.Result.Layers {
 			maps.Copy(servers, layer.Config.Servers)
 		}

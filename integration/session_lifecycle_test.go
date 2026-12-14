@@ -106,7 +106,6 @@ func serveSessionFixture() error {
 	var totalUsage int64
 	mcpFixture := os.Getenv("BETTER_ORCHESTRATOR_TEST_MCP_FIXTURE")
 	var mcpThread mcpFixtureThread
-	var mcpDiscovery bool
 	if mcpFixture != "" {
 		path := filepath.Join(mcpFixture, fmt.Sprintf("process.%d", os.Getpid()))
 		if err := os.WriteFile(path, nil, 0600); err != nil {
@@ -262,18 +261,20 @@ func serveSessionFixture() error {
 				return err
 			}
 			if mcpFixture != "" {
+				mcpThread = mcpFixtureThread{}
 				if err := json.Unmarshal(request.Params.Config, &mcpThread); err != nil {
 					return err
 				}
+				// Only a worker's thread has a charter.
+				mcpThread.Discovery = request.Params.DeveloperInstructions == ""
 				if _, err := mcpThread.servers(mcpFixture); err != nil {
 					if err := enc.Encode(packet{"id": request.ID, "error": packet{"code": -32600, "message": err.Error()}}); err != nil {
 						return err
 					}
 					continue
 				}
-				// Only a worker's thread has a charter.
 				record := "thread.*"
-				if mcpDiscovery = request.Params.DeveloperInstructions == ""; mcpDiscovery {
+				if mcpThread.Discovery {
 					record = "discovery.*"
 				}
 				file, err := os.CreateTemp(mcpFixture, record)
@@ -339,7 +340,7 @@ func serveSessionFixture() error {
 			if err != nil {
 				return err
 			}
-			if mcpDiscovery {
+			if mcpThread.Discovery {
 				if err := respond(packet{"data": servers}); err != nil {
 					return err
 				}
