@@ -79,7 +79,13 @@ The OpenCode and Claude Code writing profiles protect the common Git directory a
 
 A writing worker cannot create, change, move or remove `.codex` and `.agents` at the root of its worktree, in any letter case, also not through `git mv`. Codex starts the MCP servers and hooks configured in `.codex` outside every sandbox once the repository is trusted, so a worker that writes there could leave its own. Codex protects both folders from its own workers. The rule covers Claude Code and OpenCode workers, the host sandbox and the Git commands Better Orchestrator runs for a worker.
 
-A merge of the worker's base and its abort may write both folders. Their content then comes from the repository. One gap remains: if the base renames a file into `.codex` that the worker changed under its old name, Git carries the worker's change along. Check changes to these folders before you merge a branch, and edit them yourself.
+A merge of the worker's base and its abort may write both folders. Their content then comes from the repository. Check changes to these folders before you merge a branch, and edit them yourself. `git rm --cached` can still drop their files from the worker's commit; the diff shows it.
+
+Three limits apply to repositories you trusted in Codex:
+
+- The rule protects the folders, not what they point to. If the settings start a program of the repository or are links to other files in it, a worker can change those files, and Codex runs them outside the sandbox when it next opens the worktree. Do not trust a repository with such settings if workers write in it.
+- If the base renames a file into `.codex` that the worker changed under its old name, Git carries the worker's change along.
+- A worktree from before December 14, 2026 may hold settings that a worker wrote. Look for `.codex` in it before a Codex worker continues there.
 
 ## Workers that do not commit (`commit: never`)
 
