@@ -106,7 +106,7 @@ func TestQuestionAnswersAcceptStringsAndLists(t *testing.T) {
 
 func TestUnrecordedQuestionIsDeclinedSoTheWorkerContinues(t *testing.T) {
 	// A missing state directory makes recording the question fail.
-	service := &Service{stateDir: t.TempDir() + "/missing", pendingQuestions: make(map[string]pendingQuestion)}
+	service := &Service{requestState: newRequestState(t.TempDir() + "/missing"), pendingQuestions: make(map[string]pendingQuestion)}
 	run := &workerRun{}
 	cancelContext, cancel := context.WithCancel(context.Background())
 	defer cancel()

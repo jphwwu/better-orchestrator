@@ -23,7 +23,7 @@ func TestWaitAnyStatusIncludesStoredWorkerSettingsAfterStartupFailure(t *testing
 		Receipt: Receipt{WorkerID: worker.ID, RequestID: "request_failed", Runtime: worker.Runtime},
 		Status:  failed, Error: "Runtime failed to start.",
 	}
-	persistence := Service{stateDir: state}
+	persistence := Service{requestState: newRequestState(state)}
 	if err := persistence.persist(worker, request); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestFailedReviewerStatusOmitsInheritedReadPaths(t *testing.T) {
 		Receipt: Receipt{WorkerID: reviewer.ID, RequestID: "request_reviewer", Runtime: reviewer.Runtime},
 		Status:  failed, Error: "Runtime failed to start.",
 	}
-	persistence := Service{stateDir: dir}
+	persistence := Service{requestState: newRequestState(dir)}
 	if err := persistence.persist(reviewer, request); err != nil {
 		t.Fatal(err)
 	}

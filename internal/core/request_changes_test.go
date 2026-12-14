@@ -312,7 +312,7 @@ func TestRequestChangesSelectHistoryOnlyThroughRequestedTurn(t *testing.T) {
 	three := Request{Receipt: Receipt{WorkerID: "worker", RequestID: "three"}, Sequence: 3, Status: completed,
 		ToolGroups: []ToolGroup{{Kind: "exec", Call: "pytest && echo done", ItemID: "new", ExitCode: &code, Status: completed}}}
 	w := &workerRun{worker: Worker{ID: "worker", RequestIDs: []string{"one", "two", "three"}}}
-	s := &Service{requests: map[string]*requestRun{"one": {request: one}, "two": {request: two}, "three": {request: three}}, workers: []*workerRun{w}}
+	s := &Service{requestState: requestState{requests: map[string]*requestRun{"one": {request: one}, "two": {request: two}, "three": {request: three}}, workers: []*workerRun{w}}}
 	review := inspectChanges(t, s, "two", false)
 	if review.Test.RequestID != "one" || review.Test.Command != "make test" || review.Test.Result != "passed" || review.Test.Match != "unverified" ||
 		!review.Test.RequestStartedAt.Equal(one.StartedAt) || review.Test.Revision.Head != "" || review.Worktree.Unavailable != "No assigned worktree" {

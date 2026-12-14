@@ -6,7 +6,6 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -44,34 +43,6 @@ type submission struct {
 	Reviewer         ReviewerOptions  `json:"reviewer,omitzero"`
 	NoReview         bool             `json:"no_review,omitempty"`
 	ResolvedReviewer *ReviewerOptions `json:"resolved_reviewer,omitempty"`
-}
-
-type historyRecord struct {
-	// WorkerRevision orders saves of the worker across all its request files.
-	WorkerRevision uint64 `json:"worker_revision,omitempty"`
-	// WorkerRequests is the highest request sequence the worker had at this
-	// save. A build without these fields can add requests after a downgrade,
-	// and then this save is out of date.
-	WorkerRequests int `json:"worker_requests,omitempty"`
-
-	FinishedSince time.Time   `json:"finished_since,omitzero"`
-	Worker        Worker      `json:"worker"`
-	Request       Request     `json:"request"`
-	Submission    *submission `json:"submission,omitempty"`
-	Delivered     *bool       `json:"delivered,omitempty"`
-
-	Thinking []ThinkingBlock `json:"thinking,omitempty"`
-
-	recordedWorkerOwner
-}
-
-// Keep the top-level field names used in request history.
-type recordedWorkerOwner struct {
-	OwnerID    string `json:"worker_owner,omitempty"`
-	OwnerLabel string `json:"worker_owner_label,omitempty"`
-	// Records from before explicit labels leave it false: their labels are directory names.
-	OwnerLabelSet bool  `json:"worker_owner_label_set,omitempty"`
-	OwnerLabelRev int64 `json:"worker_owner_label_rev,omitempty"`
 }
 
 // replayLocked and acceptance share the same critical section.
@@ -164,17 +135,4 @@ func (s *Service) receiptRuntimeLocked(workerID string) Runtime {
 	}
 
 	return RuntimeCodex
-}
-
-func (s *Service) indexRequestLocked(run *requestRun) {
-	request := run.request
-	s.requests[request.RequestID] = run
-	if request.submission != nil {
-		s.submissions[request.submission.ID] = run
-	}
-	for _, message := range request.SentNow {
-		if message.SubmissionID != "" {
-			s.submissions[message.SubmissionID] = run
-		}
-	}
 }

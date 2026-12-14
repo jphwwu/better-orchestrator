@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -518,15 +517,11 @@ type requestRun struct {
 }
 
 type Service struct {
-	context      context.Context
-	binary       string
-	stateDir     string
-	backends     *worker.Registry
-	mu           sync.Mutex
-	workers      []*workerRun
-	failedStarts map[string]Worker
-	requests     map[string]*requestRun
-	submissions  map[string]*requestRun
+	context context.Context
+	binary  string
+	requestState
+	backends *worker.Registry
+	mu       sync.Mutex
 	// sendingNow are the submission IDs of messages that are being handed
 	// to a running turn (delivery now) outside the service lock.
 	sendingNow map[string]bool
@@ -539,7 +534,6 @@ type Service struct {
 	pendingApprovals map[string]pendingApproval
 	pendingQuestions map[string]pendingQuestion
 	approvalSequence uint64
-	workerRevision   uint64
 	deliveryChanged  chan struct{}
 	// bundles are the issued, unconfirmed ack IDs by ID; confirmedAcks the
 	// confirmed ones of the last seven days (delivery_bundle.go).
@@ -560,14 +554,8 @@ type Service struct {
 	cleanupKey        string
 	autoClosed        []string
 
-	// historyProblems is what the restore could not restore; setAside holds
-	// the IDs of the workers it loaded closed for that, whose records
-	// nothing changes (history_problems.go).
+	// historyProblems is what the restore could not restore.
 	historyProblems []HistoryProblem
-	setAside        map[string]bool
-	// historyCheck marks the read-only probe of CheckHistory: it records
-	// nothing and acts on no checkout.
-	historyCheck bool
 
 	notifyAttention   func(WorkerAttention)
 	notifyFinished    func(WorkerFinished)
@@ -677,10 +665,7 @@ func (s *Service) restore() error {
 
 func newService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string) *Service {
 	s := &Service{
-		context: ctx, stateDir: stateDir, binary: codexBinary, providerQuotaPath: providerQuotaPath, cleanupKey: rand.Text(),
-		failedStarts:     make(map[string]Worker),
-		requests:         make(map[string]*requestRun),
-		submissions:      make(map[string]*requestRun),
+		context: ctx, requestState: newRequestState(stateDir), binary: codexBinary, providerQuotaPath: providerQuotaPath, cleanupKey: rand.Text(),
 		sendingNow:       make(map[string]bool),
 		unknownNow:       make(map[string]unknownSendNow),
 		startingFrom:     make(map[string]int),
@@ -695,6 +680,7 @@ func newService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 
 		workerProfilesDirectory: stateDir,
 	}
+	s.failedStarts = make(map[string]Worker)
 	s.afterFunc = func(delay time.Duration, run func()) {
 		timer := time.AfterFunc(delay, run)
 		// A stopped service leaves the hold to recovery, which records interrupted.
@@ -836,13 +822,6 @@ func (s *Service) recordStartLocked(run *workerRun, request *requestRun) error {
 	s.indexRequestLocked(request)
 	s.active.Add(1)
 	return nil
-}
-
-// removeWorkerLocked takes a worker out of the addressable worker list.
-func (s *Service) removeWorkerLocked(run *workerRun) {
-	if index := slices.Index(s.workers, run); index >= 0 {
-		s.workers = slices.Delete(s.workers, index, index+1)
-	}
 }
 
 func (s *Service) Submit(input SubmitInput, sender Sender) (Receipt, error) {
@@ -1767,50 +1746,4 @@ func finishedRequestActivity(status string) string {
 	default:
 		return ""
 	}
-}
-
-func (s *Service) persist(worker Worker, request Request) error {
-	if s.setAside[worker.ID] || s.setAside[request.WorkerID] {
-		return fmt.Errorf("worker %s was not restored; its records stay unchanged", request.WorkerID)
-	}
-	// The sequence identifies the conversation order without duplicating its ID list across records.
-	requests := max(len(worker.RequestIDs), request.Sequence)
-	worker.RequestIDs = nil
-	worker.Usage = nil
-
-	// Keep ownership in the history record's existing fields.
-	owner := worker.WorkerOwner
-	worker.WorkerOwner = WorkerOwner{}
-	// The service lock serializes saves. Even a late delivery of an old
-	// request writes the current worker, independently of request sequence.
-	s.workerRevision++
-	record := historyRecord{
-		WorkerRevision: s.workerRevision, WorkerRequests: requests,
-		Worker: worker, Request: request, Submission: request.submission, Delivered: &request.delivered,
-		FinishedSince: request.finishedSince, Thinking: request.thinking, recordedWorkerOwner: recordedWorkerOwner(owner),
-	}
-	return s.writeState(request.RequestID+".json", record)
-}
-
-func (s *Service) writeState(filename string, record any) error {
-	if s.historyCheck {
-		return nil
-	}
-	file, err := os.CreateTemp(s.stateDir, ".state-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	defer file.Close()
-
-	if err := json.NewEncoder(file).Encode(record); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), filepath.Join(s.stateDir, filename))
 }

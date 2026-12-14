@@ -17,7 +17,7 @@ func (s *Service) startWorker(run *workerRun, admitted Worker, request *requestR
 	defer s.removeReviewSnapshot(admitted)
 	startup, cancel := context.WithCancel(s.context)
 	stop := context.AfterFunc(request.cancelContext, cancel)
-	provisioned, session, info, err := s.provisionWorker(startup, run, admitted, request, snapshot)
+	provisioned, session, info, err := s.provisionWorker(startup, run, admitted, snapshot)
 	if err == nil {
 		err = s.activateStart(startup, run, provisioned, request, session, info)
 	}
@@ -64,7 +64,7 @@ func (s *Service) startWorker(run *workerRun, admitted Worker, request *requestR
 	s.finishStartupFailure(run, provisioned, request, err, rollbackErr, removal)
 }
 
-func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provisioned Worker, request *requestRun, snapshot *reviewSnapshot) (Worker, worker.Session, worker.OpenInfo, error) {
+func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provisioned Worker, snapshot *reviewSnapshot) (Worker, worker.Session, worker.OpenInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return provisioned, nil, worker.OpenInfo{}, err
 	}
@@ -110,10 +110,7 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 		s.mu.Lock()
 		pending := run.worker
 		pending.Worktree, pending.AdoptedFrom = tree, provisioned.AdoptedFrom
-		err = s.persist(pending, request.request)
-		if err == nil {
-			run.worker = pending
-		}
+		err = s.saveWorker(run, pending)
 		s.mu.Unlock()
 		if err != nil {
 			return provisioned, nil, worker.OpenInfo{}, fmt.Errorf("record assigned checkout: %w", err)
@@ -144,7 +141,7 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 	startup, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
 	defer cancel()
 
-	descriptor.RecordSession = func(id string) error { return s.recordSessionOwnership(run, request, id, nil) }
+	descriptor.RecordSession = func(id string) error { return s.recordSessionOwnership(run, id, nil) }
 	session, info, err := backend.Open(s.context, startup, descriptor, checkout, "")
 	return provisioned, session, info, err
 }

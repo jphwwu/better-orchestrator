@@ -34,7 +34,7 @@ func newGrantFixture(t *testing.T) *grantFixture {
 		}
 	}
 	service := &Service{
-		stateDir: state, pendingApprovals: make(map[string]pendingApproval),
+		requestState: newRequestState(state), pendingApprovals: make(map[string]pendingApproval),
 		trustedCommandsFile: filepath.Join(state, "trusted-commands.json"),
 	}
 	return &grantFixture{t: t, service: service, checkout: checkout,

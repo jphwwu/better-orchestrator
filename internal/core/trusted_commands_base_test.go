@@ -34,7 +34,7 @@ func TestRestoredWorktreeDoesNotUseTheWorkersTrustedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	restoredService := &Service{context: t.Context(), stateDir: stateDir}
+	restoredService := &Service{context: t.Context(), requestState: newRequestState(stateDir)}
 	record.Worktree = nil
 	tree, _ := restoredService.leftoverStartWorktree(record)
 	if tree == nil {

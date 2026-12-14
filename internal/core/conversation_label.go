@@ -85,13 +85,9 @@ func (s *Service) relabelConversationLocked(owner WorkerOwner) error {
 
 		worker := run.worker
 		worker.WorkerOwner = owner
-		if latest := s.requests[worker.LatestRequestID]; latest != nil {
-			if err := s.persist(worker, latest.request); err != nil {
-				return fmt.Errorf("record conversation label: %w", err)
-			}
+		if err := s.saveWorker(run, worker); err != nil {
+			return fmt.Errorf("record conversation label: %w", err)
 		}
-
-		run.worker = worker
 	}
 
 	return nil

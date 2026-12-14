@@ -199,11 +199,10 @@ func (s *Service) closeWorkerLocked(run *workerRun, by closer) (<-chan struct{},
 	worker.ClosedAt = time.Now()
 	worker.ClosedBy = by.actor
 	worker.CloseReason = by.reason
-	if err := s.persist(worker, s.requests[worker.LatestRequestID].request); err != nil {
+	if err := s.saveWorker(run, worker); err != nil {
 		return nil, fmt.Errorf("record worker closure: %w", err)
 	}
 
-	run.worker = worker
 	if by.actor == ServiceActor {
 		s.autoClosed = append(s.autoClosed, worker.ID)
 	}

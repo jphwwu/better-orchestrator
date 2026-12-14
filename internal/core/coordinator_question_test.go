@@ -19,8 +19,8 @@ func questionService(t *testing.T, owner WorkerOwner) (*Service, *workerRun, *re
 	request := &requestRun{request: Request{Receipt: Receipt{RequestID: "request_one", WorkerID: "worker_one"}, Status: working},
 		cancelContext: ctx, cancel: cancel, done: make(chan struct{})}
 	run := &workerRun{worker: Worker{ID: "worker_one", WorkerOwner: owner, Role: readOnly, RequestIDs: []string{"request_one"}}, active: request}
-	service := &Service{context: ctx, stateDir: t.TempDir(), workers: []*workerRun{run},
-		requests: map[string]*requestRun{"request_one": request}, pendingQuestions: make(map[string]pendingQuestion)}
+	service := &Service{context: ctx, requestState: requestState{stateDir: t.TempDir(), workers: []*workerRun{run},
+		requests: map[string]*requestRun{"request_one": request}}, pendingQuestions: make(map[string]pendingQuestion)}
 	return service, run, request
 }
 

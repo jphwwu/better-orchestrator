@@ -106,14 +106,10 @@ func (s *Service) discardRejectedModelChange(run *workerRun, pending *codex.Mode
 }
 
 func (s *Service) saveWorkerModelLocked(run *workerRun, worker Worker) error {
-	// The latest request can still be queued. Recovery orders worker saves
-	// independently of the request that carries them.
-	latest := s.requests[worker.LatestRequestID]
-	if err := s.persist(worker, latest.request); err != nil {
+	if err := s.saveWorker(run, worker); err != nil {
 		return fmt.Errorf("record worker model settings: %w", err)
 	}
 
-	run.worker = worker
 	return nil
 }
 

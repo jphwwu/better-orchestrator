@@ -68,12 +68,9 @@ func (s *Service) RenameWorker(input RenameInput) (WorkerIdentity, error) {
 		return worker.displayIdentity(), nil
 	}
 
-	latest := s.requests[worker.LatestRequestID].request
-	if err := s.persist(worker, latest); err != nil {
+	if err := s.saveWorker(run, worker); err != nil {
 		return WorkerIdentity{}, fmt.Errorf("record worker labels: %w", err)
 	}
-
-	run.worker = worker
 
 	return worker.displayIdentity(), nil
 }
