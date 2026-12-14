@@ -31,8 +31,8 @@ type turn struct {
 
 	// Only the goroutine of run uses these.
 	text strings.Builder
-	// refused names the operations refused during the turn, for the reply.
-	refused []string
+	// refused are the operations refused during the turn, for the reply.
+	refused []refusal
 	// sessionError is the message of a session.error event.
 	sessionError string
 	// model is the model Copilot reported for the last model call.

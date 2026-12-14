@@ -9,12 +9,11 @@ import (
 // Pin is the Copilot CLI release the runtime was measured against. Another
 // release, older or newer, is refused until it is measured: its ACP messages
 // may differ. --no-auto-update keeps a running worker's binary at the pin.
-const Pin = "1.0.124-3"
+const Pin = "1.0.125"
 
 // releasePattern finds a release such as 1.0.124-3 in the output of
-// copilot --version. How that output reads is not recorded (assumed: it
-// names the release somewhere on its first line); the release initialize
-// reports is checked again at every open.
+// copilot --version, which prints "GitHub Copilot CLI 1.0.125." (measured).
+// The release initialize reports is checked again at every open.
 var releasePattern = regexp.MustCompile(`\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?`)
 
 // ReleaseOf returns the release named in the output of copilot --version, or

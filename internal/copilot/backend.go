@@ -19,15 +19,19 @@ type Backend struct {
 	// puts it below its state directory and empties it when it starts, so
 	// nothing a crash left stays.
 	Scratch string
+	// StateDirectories are the service's, which the sandbox of a throwaway
+	// session keeps closed; a worker's descriptor names its own.
+	StateDirectories []string
 }
 
 // noWriters is why a Copilot CLI writer offers nothing that needs a running
 // turn: writers come with ticket 04.
 const noWriters = "Copilot CLI writing workers come with ticket 04 of the Copilot runtime (Git rules and sandbox)"
 
-// ErrWriters refuses a Copilot CLI writer: it would run without the Git
-// broker and Copilot's sandbox, which tickets 03 and 04 of the Copilot
-// runtime build. The start checks of the service refuse with it too.
+// ErrWriters refuses a Copilot CLI writer: its sandbox is in place
+// (sandboxPolicy), but it could not commit without the Git broker, which
+// ticket 04 of the Copilot runtime connects. The start checks of the service
+// refuse with it too.
 var ErrWriters = errors.New(noWriters + "; start a read-only worker or use another runtime")
 
 // ValidateModelName accepts a Copilot model ID such as gpt-6.2-sol or auto:
@@ -60,7 +64,7 @@ func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabi
 		Approvals:          worker.AskApprovals(role),
 		SimulatorTests:     worker.SimulatorTestsOfCodexWriters(false, role),
 		TestDatabase:       worker.TestDatabase(role),
-		Network:            worker.No("a read-only Copilot CLI worker is refused every command that asks for a permission"),
+		Network:            worker.No("the sandbox of a Copilot CLI worker gives its commands no network"),
 		MCPServers:         worker.ChosenMCPServers(false, "Copilot CLI workers start with --disable-builtin-mcps and an empty home"),
 		Skills:             worker.NoStartOptionFor("skills", "Copilot CLI workers start with an empty home, which holds no skills"),
 	}
@@ -103,7 +107,7 @@ func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout,
 	}
 	session, err := open(ctx, startup, openOptions{
 		binary: path, home: d.RuntimeHome, checkout: checkout, model: d.Model, effort: d.Effort, role: d.Role, record: d.RecordSession,
-		resume: d.ResumeSessionID,
+		resume: d.ResumeSessionID, access: accessOf(d),
 	})
 	if err != nil {
 		return nil, worker.OpenInfo{}, err
@@ -254,6 +258,7 @@ func (b Backend) throwawaySession(ctx context.Context, checkout string, settings
 	}
 	session, err := open(ctx, ctx, openOptions{
 		binary: path, home: home, checkout: checkout, model: settings.Model, effort: settings.Effort, role: worker.ReadOnly,
+		access: sandboxAccess{stateDirectories: b.StateDirectories},
 	})
 	if err != nil {
 		_ = os.RemoveAll(home)

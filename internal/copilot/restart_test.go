@@ -113,9 +113,11 @@ func TestRequestAfterARestartLoadsTheStoredSessionAndSetsItsSettingsAgain(t *tes
 	if load < 0 || slices.Contains(methods[load:], "session/new") {
 		t.Fatalf("methods = %v, want session/load and no new session", methods)
 	}
-	// Model, effort is not requested here, allow_all and mode.
-	if settings := methods[load+1:]; len(settings) < 3 || !slices.Equal(settings[:3], slices.Repeat([]string{"session/set_config_option"}, 3)) {
-		t.Fatalf("after the load = %v, want the settings again", settings)
+	// The sandbox policy is asked first, then model (effort is not requested
+	// here), allow_all and mode are set.
+	want := append([]string{"session/prompt"}, slices.Repeat([]string{"session/set_config_option"}, 3)...)
+	if settings := methods[load+1:]; len(settings) < 4 || !slices.Equal(settings[:4], want) {
+		t.Fatalf("after the load = %v, want the policy check and the settings again", settings)
 	}
 	var values []string
 	for _, entry := range f.entries()[len(f.entries())-len(methods[load:]):] {

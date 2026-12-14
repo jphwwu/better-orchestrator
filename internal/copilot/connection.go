@@ -9,9 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -20,9 +18,11 @@ import (
 
 // Arguments starts Copilot CLI as an ACP agent. --no-auto-update keeps the
 // binary at the pin while a worker runs; --disable-builtin-mcps starts no MCP
-// server, not even the built-in GitHub one. No --allow-all, --allow-all-tools
-// or --yolo is ever passed: every permission request reaches the service.
-var Arguments = []string{"--acp", "--no-auto-update", "--disable-builtin-mcps"}
+// server, not even the built-in GitHub one; --sandbox runs every command in
+// Copilot's sandbox under the policy of settings.json (sandboxPolicy). No
+// --allow-all, --allow-all-tools or --yolo is ever passed: every permission
+// request reaches the service.
+var Arguments = []string{"--acp", "--no-auto-update", "--disable-builtin-mcps", "--sandbox"}
 
 // homeVariable is the environment variable of Copilot's state directory.
 const homeVariable = "COPILOT_HOME"
@@ -76,12 +76,13 @@ type connection struct {
 	guardExited <-chan struct{}
 }
 
-// start runs Copilot in its own process group with home as COPILOT_HOME.
-// ctx bounds the process's whole life, not only its start.
-func start(ctx context.Context, binary, directory, home string) (*connection, error) {
+// start runs Copilot in its own process group with environment
+// (workerEnvironment); home is its COPILOT_HOME. ctx bounds the process's
+// whole life, not only its start.
+func start(ctx context.Context, binary, directory, home string, environment []string) (*connection, error) {
 	process := exec.CommandContext(ctx, binary, Arguments...)
 	process.Dir = directory
-	process.Env = append(withoutVariable(os.Environ(), homeVariable), homeVariable+"="+home)
+	process.Env = environment
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	process.Cancel = func() error { return syscall.Kill(-process.Process.Pid, syscall.SIGKILL) }
 	process.WaitDelay = time.Second
@@ -115,13 +116,6 @@ func start(ctx context.Context, binary, directory, home string) (*connection, er
 	}
 	go c.read(output, afterProcessWait)
 	return c, nil
-}
-
-// withoutVariable drops every entry of name from an environment.
-func withoutVariable(environment []string, name string) []string {
-	return slices.DeleteFunc(slices.Clone(environment), func(entry string) bool {
-		return strings.HasPrefix(entry, name+"=")
-	})
 }
 
 // exitGrace is how long a process may go on after its output ended, so that

@@ -2,10 +2,12 @@ package integration
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -205,8 +207,12 @@ func TestCopilotWorkerRunsWithTheSwitchOpen(t *testing.T) {
 	h := newHarnessOf(t, http.NotFoundHandler(), binary)
 	session := connectSession(h, "Copilot worker")
 
+	readPath, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	receipt := mcpJSON[testReceipt](h, session, "start_worker", map[string]any{
-		"repository": h.repo, "runtime": "copilot", "model": "auto", "task": "Read the code.",
+		"repository": h.repo, "runtime": "copilot", "model": "auto", "task": "Read the code.", "read_paths": []string{readPath},
 	})
 	status := mcpJSON[core.RequestStatus](h, session, "wait_for_reply", map[string]any{"request_id": receipt.RequestID})
 	if status.Status != "completed" || !strings.Contains(status.Reply, "Answer: Read the code.") || status.EffectiveModel != copilottest.ReportedAutoModel {
@@ -224,7 +230,23 @@ func TestCopilotWorkerRunsWithTheSwitchOpen(t *testing.T) {
 		return os.IsNotExist(err)
 	})
 	data, err := os.ReadFile(log)
-	if err != nil || !strings.Contains(string(data), `"--acp","--no-auto-update","--disable-builtin-mcps"`) {
+	if err != nil || !strings.Contains(string(data), `"--acp","--no-auto-update","--disable-builtin-mcps","--sandbox"`) {
 		t.Fatalf("the fake saw no Copilot start with the pinned arguments: %v\n%s", err, data)
+	}
+	var start struct{ Settings string }
+	var settings struct {
+		Sandbox struct {
+			UserPolicy struct {
+				Filesystem struct{ ReadwritePaths, ReadonlyPaths []string }
+			}
+		}
+	}
+	first, _, _ := strings.Cut(string(data), "\n")
+	if err := errors.Join(json.Unmarshal([]byte(first), &start), json.Unmarshal([]byte(start.Settings), &settings)); err != nil {
+		t.Fatalf("the settings of the first start: %v\n%s", err, first)
+	}
+	files := settings.Sandbox.UserPolicy.Filesystem
+	if !slices.Contains(files.ReadonlyPaths, readPath) || slices.Contains(files.ReadwritePaths, readPath) {
+		t.Errorf("the sandbox policy does not open the read path %s for reading alone: %+v", readPath, files)
 	}
 }

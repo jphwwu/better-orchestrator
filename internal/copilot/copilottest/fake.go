@@ -1,6 +1,6 @@
 // Package copilottest is a fake Copilot CLI for tests: an ACP server that
-// replays the messages measured with Copilot CLI 1.0.124-3 on December 10,
-// 2026 (work-day-feedback-2026-12-10/sources/copilot-runtime.md), and the
+// replays the messages measured with Copilot CLI 1.0.124-3 on December 10
+// and 1.0.125 on December 14, 2026, and the
 // headless sign-in question of internal/copilotquota. A test binary becomes
 // the fake when its TestMain calls RunIfRequested and the test points
 // BETTER_ORCHESTRATOR_COPILOT at the test binary with the environment of
@@ -111,6 +111,11 @@ const (
 	// 09 checks them).
 	LoadNotFound = "load-not-found"
 	LoadFails    = "load-fails"
+
+	// IgnoreSettings drops settings.json as Copilot does with one it cannot
+	// use: the sandbox runs under its defaults and no message says so
+	// (measured).
+	IgnoreSettings = "ignore-settings"
 )
 
 // Timings of the assumed scenarios.
@@ -124,6 +129,12 @@ const (
 	// RunTestsTask asks for permission to run `go test ./...` (measured
 	// shape of session/request_permission).
 	RunTestsTask = "Run the tests."
+	// AskTwiceTask asks for permission to run the same command twice with
+	// one tool call ID, as Copilot does when the sandbox could not run it
+	// (measured with a policy it cannot apply).
+	AskTwiceTask = "Ask twice."
+	// ReadTask starts a task that reads the path behind it (readFile).
+	ReadTask = "Read the file "
 	// SessionErrorTask ends the turn with end_turn after a session.error
 	// event (measured, "configOptions" trap).
 	SessionErrorTask = "Fail with a session error."
@@ -174,7 +185,7 @@ func Environment(binary string) map[string]string {
 }
 
 // Pin is the release the fake reports unless a test changes it.
-const Pin = "1.0.124-3"
+const Pin = "1.0.125"
 
 // agentMode is the measured mode value's form: …/session-modes#agent.
 const modePrefix = "https://agentclientprotocol.com/protocol/session-modes"
@@ -302,13 +313,14 @@ type server struct {
 	// log shows when the client wrote it.
 	inbox   chan incoming
 	readErr error
+	sandbox sandboxSettings
 }
 
 func serveACP(input io.Reader, output io.Writer) error {
 	s := &server{
 		out:    json.NewEncoder(output),
 		config: map[string]string{"model": "gpt-6.2-sol", "reasoning_effort": "xhigh", "allow_all": "off", "mode": modePrefix + "#agent", "contextTier": "default"},
-		inbox:  make(chan incoming, 64),
+		inbox:  make(chan incoming, 64), sandbox: readSandbox(),
 	}
 	go s.read(json.NewDecoder(bufio.NewReader(input)))
 	if path := os.Getenv(ChildVariable); path != "" {
@@ -514,6 +526,9 @@ func (s *server) prompt(request incoming) error {
 		text = params.Prompt[0].Text
 	}
 	task := strings.TrimSpace(text[strings.LastIndex(text, "\n")+1:])
+	if task == PolicyCommand {
+		return s.answerPolicy(request.ID)
+	}
 	s.writeHome("prompt: " + task)
 
 	model := s.config["model"]
@@ -531,9 +546,19 @@ func (s *server) prompt(request incoming) error {
 		}
 	}
 
+	if path, found := strings.CutPrefix(task, ReadTask); found {
+		return s.readFile(request.ID, path)
+	}
 	switch task {
 	case RunTestsTask:
 		return s.runTests(request.ID)
+	case AskTwiceTask:
+		for range 2 {
+			if err := s.askPermission("tool-twice", "rm -rf build", "rm"); err != nil {
+				return err
+			}
+		}
+		return s.finish(request.ID, "end_turn")
 	case SessionErrorTask:
 		if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Error: Execution failed: Model \"gpt-5.6-sol\" is not available."}}); err != nil {
 			return err
@@ -735,13 +760,30 @@ func (s *server) askPermission(toolCallID, command, executable string) error {
 	if err := s.send(packet{"id": s.nextID, "method": "session/request_permission", "params": packet{
 		"sessionId": s.sessionID,
 		"toolCall":  packet{"toolCallId": toolCallID, "title": command, "kind": "execute", "rawInput": packet{"command": command, "commands": []string{executable}}},
-		"options":   []packet{{"optionId": "allow_once", "kind": "allow_once", "name": "Allow once"}, {"optionId": "reject_once", "kind": "reject_once", "name": "Deny"}},
+		"options":   permissionOptions(),
 	}}); err != nil {
 		return err
 	}
-	answer, err := s.awaitAnswer()
+	allowed, err := s.awaitPermission()
 	if err != nil {
 		return err
+	}
+	if allowed {
+		return fmt.Errorf("the fake was allowed to run %s", command)
+	}
+	return nil
+}
+
+func permissionOptions() []packet {
+	return []packet{{"optionId": "allow_once", "kind": "allow_once", "name": "Allow once"}, {"optionId": "reject_once", "kind": "reject_once", "name": "Deny"}}
+}
+
+// awaitPermission waits for the answer to a permission request and reports
+// whether it allows the operation.
+func (s *server) awaitPermission() (bool, error) {
+	answer, err := s.awaitAnswer()
+	if err != nil {
+		return false, err
 	}
 	var outcome struct {
 		Outcome struct {
@@ -749,10 +791,7 @@ func (s *server) askPermission(toolCallID, command, executable string) error {
 		} `json:"outcome"`
 	}
 	_ = json.Unmarshal(answer.Result, &outcome)
-	if outcome.Outcome.OptionID == "allow_once" {
-		return fmt.Errorf("the fake was allowed to run %s", command)
-	}
-	return nil
+	return outcome.Outcome.OptionID == "allow_once", nil
 }
 
 // askForm sends elicitation/create, a form that asks for a branch (assumed

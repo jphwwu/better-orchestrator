@@ -83,7 +83,7 @@ func TestReadOnlyWorkerStartsAnswersTakesAFollowUpAndClosesItsHome(t *testing.T)
 	if len(starts) != 1 || starts[0].Home != f.home {
 		t.Fatalf("Copilot starts = %+v, want one process with COPILOT_HOME %s", starts, f.home)
 	}
-	if !slices.Equal(starts[0].Args, []string{"--acp", "--no-auto-update", "--disable-builtin-mcps"}) {
+	if !slices.Equal(starts[0].Args, []string{"--acp", "--no-auto-update", "--disable-builtin-mcps", "--sandbox"}) {
 		t.Errorf("arguments = %v", starts[0].Args)
 	}
 
@@ -141,10 +141,14 @@ func TestSettingsAreSetAndCheckedBeforeTheFirstPrompt(t *testing.T) {
 			_ = json.Unmarshal(entry.Params, &params)
 			set = append(set, params.ConfigID+"="+params.Value[strings.LastIndex(params.Value, "#")+1:])
 		case "session/prompt":
-			set = append(set, "prompt")
+			if strings.Contains(string(entry.Params), copilottest.PolicyCommand) {
+				set = append(set, "sandbox policy")
+			} else {
+				set = append(set, "prompt")
+			}
 		}
 	}
-	want := []string{"model=claude-opus-5.5", "reasoning_effort=high", "allow_all=off", "mode=agent", "prompt"}
+	want := []string{"sandbox policy", "model=claude-opus-5.5", "reasoning_effort=high", "allow_all=off", "mode=agent", "prompt"}
 	if !slices.Equal(set, want) {
 		t.Fatalf("calls = %v, want %v", set, want)
 	}
@@ -357,7 +361,7 @@ func TestReleaseOtherThanThePinIsRefusedAtOpenNamingBoth(t *testing.T) {
 			t.Errorf("CheckVersion(%q) = %v", output, err)
 		}
 	}
-	if err := CheckVersion("GitHub Copilot CLI 1.0.124-3."); err != nil {
+	if err := CheckVersion("GitHub Copilot CLI 1.0.125."); err != nil {
 		t.Errorf("the pin was refused: %v", err)
 	}
 }

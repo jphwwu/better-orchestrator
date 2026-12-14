@@ -136,7 +136,8 @@ func (f *fixture) starts() []logEntry {
 	return slices.DeleteFunc(f.entries(), func(entry logEntry) bool { return entry.Args == nil })
 }
 
-// prompts are the texts of the prompts the fake received.
+// prompts are the texts of the prompts the fake received, without the
+// question for the sandbox policy that every open asks.
 func (f *fixture) prompts() []string {
 	var texts []string
 	for _, entry := range f.entries() {
@@ -150,6 +151,9 @@ func (f *fixture) prompts() []string {
 		}
 		if err := json.Unmarshal(entry.Params, &params); err != nil || len(params.Prompt) != 1 {
 			f.t.Fatalf("prompt %s", entry.Params)
+		}
+		if params.Prompt[0].Text == copilottest.PolicyCommand {
+			continue
 		}
 		texts = append(texts, params.Prompt[0].Text)
 	}

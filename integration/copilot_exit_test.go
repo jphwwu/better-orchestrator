@@ -58,7 +58,8 @@ func TestCopilotWorkerContinuesAfterItsProcessExitsAndClosesCleanly(t *testing.T
 				Prompt []struct{ Text string }
 			}
 		}
-		if json.Unmarshal([]byte(line), &entry) == nil && entry.Method == "session/prompt" && len(entry.Params.Prompt) == 1 {
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Method == "session/prompt" && len(entry.Params.Prompt) == 1 &&
+			entry.Params.Prompt[0].Text != copilottest.PolicyCommand {
 			prompts = append(prompts, entry.Params.Prompt[0].Text)
 		}
 	}

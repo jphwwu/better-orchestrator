@@ -164,7 +164,7 @@ const copilotScratch = "copilot-scratch"
 
 // copilotBackend is the Copilot CLI backend of the service.
 func (s *Service) copilotBackend() copilot.Backend {
-	return copilot.Backend{Scratch: filepath.Join(s.stateDir, copilotScratch)}
+	return copilot.Backend{Scratch: filepath.Join(s.stateDir, copilotScratch), StateDirectories: s.stateDirectories()}
 }
 
 // removeCopilotScratch removes the throwaway Copilot sessions a crashed

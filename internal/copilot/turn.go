@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -19,6 +20,13 @@ const readOnlyRule = "Copilot CLI ends your turn when Better Orchestrator refuse
 // readOnlyRefusal is the reason a read-only worker's permission request is
 // refused.
 const readOnlyRefusal = "a read-only Copilot CLI worker is refused every operation that needs a permission"
+
+// repeatedCommandRefusal is the reason the second request for one command is
+// refused.
+const repeatedCommandRefusal = "Copilot CLI asked again for a command it already had an answer for, which can mean it would run outside the sandbox"
+
+// refusal is one operation the service refused during a turn.
+type refusal struct{ operation, reason string }
 
 // sessionEventMethod carries the Copilot session events initialize
 // subscribed.
@@ -77,8 +85,8 @@ func (t *turn) reply() string {
 		return text
 	}
 	var notes strings.Builder
-	for _, operation := range t.refused {
-		fmt.Fprintf(&notes, "\nBetter Orchestrator refused %s: %s, and Copilot CLI ended the turn.", operation, readOnlyRefusal)
+	for _, refused := range t.refused {
+		fmt.Fprintf(&notes, "\nBetter Orchestrator refused %s: %s, and Copilot CLI ended the turn.", refused.operation, refused.reason)
 	}
 	return strings.TrimLeft(strings.TrimRight(text, "\n")+"\n"+notes.String(), "\n")
 }
@@ -122,7 +130,7 @@ func (t *turn) handle(event message) {
 			_ = t.session.conn.answer(event.ID, object{"outcome": object{"outcome": "cancelled"}})
 			return
 		}
-		t.refusePermission(event)
+		t.answerPermission(event)
 	case "elicitation/create":
 		if t.isCanceled() {
 			_ = t.session.conn.answer(event.ID, object{"action": "cancel"})
@@ -147,6 +155,7 @@ type toolUpdate struct {
 	RawInput      struct {
 		Command  string `json:"command"`
 		FileName string `json:"fileName"`
+		Path     string `json:"path"`
 	} `json:"rawInput"`
 	Used int64 `json:"used"`
 	Size int64 `json:"size"`
@@ -286,10 +295,47 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 	}
 }
 
-// refusePermission answers a permission request of a read-only worker with
-// reject_once and records which operation was refused. Copilot then ends
-// the turn.
-func (t *turn) refusePermission(event message) {
+// pathAccessTitle is the title of the request Copilot sends before a tool or
+// a command reads or writes outside the checkout, also for a path the
+// sandbox policy opens (measured). It covers the path alone: a command or an
+// edit that needs a permission still asks for its own.
+const pathAccessTitle = "Access paths outside trusted directories"
+
+// permission decides a permission request and returns why it is refused, or
+// "" when it is allowed.
+func (s *Session) permission(tool toolUpdate) string {
+	if tool.Kind == "execute" {
+		// Under a policy Copilot cannot apply it asks for the same command a
+		// second time, with the same ID and nothing else to tell the two
+		// apart, and runs it outside the sandbox when allowed (measured). So
+		// one command gets one answer, whatever the first one was.
+		if s.askedCommands[tool.ToolCallID] {
+			return repeatedCommandRefusal
+		}
+		s.askedCommands[tool.ToolCallID] = true
+	}
+	if tool.Kind == "read" && tool.Title == pathAccessTitle && s.readablePaths(tool.RawInput.Path) {
+		return ""
+	}
+	return readOnlyRefusal
+}
+
+// readablePaths reports whether the sandbox opens every path of a path
+// access request, which lists several separated by commas. A path that itself
+// contains the separator is refused, unless its parts are readable too.
+func (s *Session) readablePaths(list string) bool {
+	for _, path := range strings.Split(list, ", ") {
+		canonical, err := sandbox.CanonicalPath(path)
+		if err != nil || !s.policy.readable(canonical) {
+			return false
+		}
+	}
+	return true
+}
+
+// answerPermission answers a permission request and records which operation
+// was refused. Copilot ends the turn after a refusal.
+func (t *turn) answerPermission(event message) {
 	var request struct {
 		SessionID string     `json:"sessionId"`
 		ToolCall  toolUpdate `json:"toolCall"`
@@ -299,11 +345,19 @@ func (t *turn) refusePermission(event message) {
 		} `json:"options"`
 	}
 	_ = decode(event.Params, &request)
+	reason, kind := t.session.permission(request.ToolCall), "allow_once"
+	if reason != "" {
+		kind = "reject_once"
+	}
 	outcome := object{"outcome": "cancelled"}
 	for _, option := range request.Options {
-		if option.Kind == "reject_once" {
+		if option.Kind == kind {
 			outcome = object{"outcome": "selected", "optionId": option.ID}
 		}
+	}
+	if reason == "" {
+		_ = t.session.conn.answer(event.ID, object{"outcome": outcome})
+		return
 	}
 
 	tool := request.ToolCall
@@ -313,12 +367,14 @@ func (t *turn) refusePermission(event message) {
 		operation = "the command " + quote(operation)
 	case tool.RawInput.FileName != "":
 		operation = "an edit of " + quote(tool.RawInput.FileName)
+	case tool.RawInput.Path != "":
+		operation = "access to " + quote(tool.RawInput.Path)
 	case tool.Title != "":
 		operation = "the tool " + quote(tool.Title)
 	default:
 		operation = "an operation"
 	}
-	t.refused = append(t.refused, operation)
+	t.refused = append(t.refused, refusal{operation, reason})
 	if t.req.ObserveTool != nil && tool.ToolCallID != "" {
 		call := tool.RawInput.Command
 		if call == "" {
@@ -328,7 +384,7 @@ func (t *turn) refusePermission(event message) {
 			call = tool.Title
 		}
 		t.req.ObserveTool(runtime.ToolUpdate{
-			TurnID: t.id, ItemID: tool.ToolCallID, Kind: toolKind(tool.Kind), Call: call, Status: "declined", Refusal: readOnlyRefusal,
+			TurnID: t.id, ItemID: tool.ToolCallID, Kind: toolKind(tool.Kind), Call: call, Status: "declined", Refusal: reason,
 		})
 	}
 	_ = t.session.conn.answer(event.ID, object{"outcome": outcome})

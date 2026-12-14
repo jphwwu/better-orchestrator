@@ -1,14 +1,12 @@
 // Package copilot runs workers on GitHub's Copilot CLI over ACP
 // (`copilot --acp`): one process per worker session, newline-delimited
 // JSON-RPC 2.0 on its standard input and output, as measured with Copilot CLI
-// 1.0.124-3 (the pin) on December 10, 2026.
+// 1.0.124-3 on December 10 and 1.0.125 (the pin) on December 14, 2026.
 //
 // # The switch
 //
-// The runtime is complete for read-only workers but not released. A real
-// Copilot process runs without an operating system sandbox until ticket 03
-// adds Copilot's own (--sandbox), and a writer needs the Git rules of ticket
-// 04. Until ticket 09 lifts it, a switch keeps the runtime out of every build
+// The runtime is complete for read-only workers but not released: a writer
+// needs the Git rules of ticket 04. Until ticket 09 lifts it, a switch keeps the runtime out of every build
 // of main: Enabled is false, so the service refuses the runtime wherever a
 // start, a profile, a reviewer, a verifier or a restart names it, does not
 // register the backend, and lists it in no tool, help page or doctor count.
@@ -16,6 +14,17 @@
 // the integration suite through an unexported string it sets with -ldflags
 // when it builds its own CLI. Do not add an environment variable or a flag
 // for it, and do not document the runtime for users before ticket 09.
+//
+// # Sandbox
+//
+// Every process starts with --sandbox and a settings.json that open writes
+// into its home (docs/adr/0015). sandboxPolicy decides what commands reach,
+// from paths gatherPolicyInputs resolved; it is a pure function and covers
+// both roles. Copilot drops settings it cannot use without telling its
+// client, so verifySandbox asks every new and restored session for the policy
+// it applies, before any other prompt, and the open fails when the answer
+// differs. The answer is text for people: check its layout, and run
+// sandbox_real_test.go, whenever the pin changes.
 //
 // # Cancel, Send now and restart
 //
@@ -46,7 +55,10 @@
 //
 // # Tests
 //
-// Tests never run a real Copilot CLI. The fake ACP server of copilottest
+// Tests run no real Copilot CLI, except those of sandbox_real_test.go, which
+// are skipped unless BETTER_ORCHESTRATOR_TEST_REAL_COPILOT is 1. They check
+// the sandbox from outside, need a signed-in Copilot and cost about one AI
+// credit. The fake ACP server of copilottest
 // replays the measured protocol; the fixtures it adds without a measured
 // transcript are marked as assumed there, for ticket 09 to check.
 package copilot

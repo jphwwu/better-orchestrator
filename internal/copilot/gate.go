@@ -5,14 +5,15 @@ import (
 	"testing"
 )
 
-// The switch that keeps the runtime out of every build of main until the
-// sandbox of ticket 03 and the Git rules of ticket 04 hold (decision B-1 (a)
-// of December 11, 2026). It is closed in a normal build: no environment
+// The switch that keeps the runtime out of every build of main until the Git
+// rules of ticket 04 hold (decision B-1 (a) of December 11, 2026). It is closed in a normal build: no environment
 // variable, flag or configuration opens it, so no build of main ever starts a
 // real copilot process. Two hooks open it, both for tests only:
 //
 //   - openForTests, which EnableForTest sets from a test binary's _test.go
-//     files and which refuses outside a test binary;
+//     files and which refuses outside a test binary. The sandbox tests
+//     against a real Copilot CLI use it too, and skip themselves unless an
+//     environment variable asks for them (sandbox_real_test.go);
 //   - testGate, an unexported string that only the integration suite's
 //     TestMain sets, when it builds its own copy of the CLI with
 //     -ldflags "-X <this package>.testGate=open". It is the one way to open

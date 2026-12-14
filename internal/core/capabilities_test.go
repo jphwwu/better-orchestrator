@@ -76,7 +76,7 @@ func TestChooseMCPServersRequiresCodex(t *testing.T) {
 func TestStartValidatorsAndWorkerFlagsAgreeWithRuntimeCapabilities(t *testing.T) {
 	copilot.EnableForTest(t)
 	versions := map[Runtime]string{
-		RuntimeCodex: "codex-cli 0.9.0", RuntimeOpenCode: "2.5.1", RuntimeClaudeCode: "2.1.340 (Claude Code)", RuntimeCopilot: "1.0.124-3",
+		RuntimeCodex: "codex-cli 0.9.0", RuntimeOpenCode: "2.5.1", RuntimeClaudeCode: "2.1.340 (Claude Code)", RuntimeCopilot: "1.0.125",
 	}
 	for _, withCaches := range []bool{false, true} {
 		service := capabilityService(t, versions)
@@ -153,7 +153,7 @@ func TestClaudeCodeReaderSendNowFollowsTheDependencyCaches(t *testing.T) {
 // offers Send now and interrupt & send; its writers come with ticket 04.
 func TestCopilotReaderOffersSendNowAndInterruptAndKeepsItsSession(t *testing.T) {
 	copilot.EnableForTest(t)
-	service := capabilityService(t, map[Runtime]string{RuntimeCopilot: "1.0.124-3"})
+	service := capabilityService(t, map[Runtime]string{RuntimeCopilot: "1.0.125"})
 	for _, test := range []struct {
 		role string
 		want worker.Support

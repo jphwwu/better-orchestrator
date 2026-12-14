@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -51,6 +50,13 @@ type Session struct {
 	home      string
 	checkout  string
 	role      worker.Role
+
+	// policy is the file access of the sandbox the session's commands run
+	// in.
+	policy filesystemPolicy
+	// askedCommands are the tool call IDs of the commands Copilot asked a
+	// permission for (permission).
+	askedCommands map[string]bool
 
 	// model and effort are what the session confirmed; catalog is its model
 	// list.
@@ -125,6 +131,9 @@ type openOptions struct {
 	binary, home, checkout string
 	model, effort          string
 	role                   worker.Role
+	// access is what the sandbox policy opens and closes besides the
+	// checkout.
+	access sandboxAccess
 	// record persists the ownership of the session before anything else can
 	// fail; nil records nothing.
 	record func(string) error
@@ -133,8 +142,11 @@ type openOptions struct {
 	resume string
 }
 
-// open starts Copilot, creates the session and applies its settings. ctx
-// bounds the process's life and startup the handshake.
+// open starts Copilot in the worker's sandbox, creates or loads the session,
+// checks that the sandbox holds and applies its settings, so every session
+// passes here before its first prompt: a worker's new and restored ones and
+// the throwaway ones. ctx bounds the process's life and startup the
+// handshake.
 func open(ctx, startup context.Context, options openOptions) (*Session, error) {
 	if options.home == "" {
 		return nil, errors.New("the Copilot CLI worker has no home directory of its own")
@@ -142,10 +154,21 @@ func open(ctx, startup context.Context, options openOptions) (*Session, error) {
 	if err := os.MkdirAll(options.home, 0o700); err != nil {
 		return nil, fmt.Errorf("create the Copilot CLI home: %w", err)
 	}
-	if err := keepModelOnRateLimits(options.home); err != nil {
+	inputs, err := gatherPolicyInputs(options.home, options.checkout, options.role, options.access)
+	if err != nil {
 		return nil, err
 	}
-	session := &Session{home: options.home, checkout: options.checkout, role: options.role}
+	policy, err := sandboxPolicy(inputs)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeSettings(options.home, policy); err != nil {
+		return nil, err
+	}
+	session := &Session{
+		home: options.home, checkout: options.checkout, role: options.role,
+		policy: policy.UserPolicy.Filesystem, askedCommands: map[string]bool{},
+	}
 	// Two processes must not write one session: the load waits until the
 	// worker's previous process, which may have outlived a service, is gone.
 	if options.resume != "" && !previousProcessGone(startup, options.home) {
@@ -154,60 +177,22 @@ func open(ctx, startup context.Context, options openOptions) (*Session, error) {
 		session.note = "Copilot CLI could not restore its earlier session, because the worker's previous Copilot CLI process still ran; " +
 			"continuing in a new session with excerpts of the earlier requests."
 	}
-	conn, err := start(ctx, options.binary, options.checkout, options.home)
+	conn, err := start(ctx, options.binary, options.checkout, options.home, workerEnvironment(os.Environ(), options.home, inputs.files))
 	if err != nil {
 		return nil, err
 	}
 	session.conn = conn
-	if err := session.initialize(startup, options); err != nil {
+	if err := session.initialize(startup, options, inputs.home); err != nil {
 		conn.kill()
 		return nil, err
 	}
 	return session, nil
 }
 
-// settingsFile holds Copilot's settings in its home (the name is measured,
-// with the sandbox policy).
-const settingsFile = "settings.json"
-
-// continueOnAutoMode lets Copilot switch to the auto model when it hits a
-// rate limit. A worker keeps the model it was started with, so it is always
-// off. That it is a boolean at the top of settingsFile is assumed; ticket 09
-// checks it against the real CLI.
-const continueOnAutoMode = "continueOnAutoMode"
-
-// keepModelOnRateLimits turns continueOnAutoMode off in the settings of
-// home before Copilot starts, keeping the other settings. A settings file
-// that cannot be read as an object is replaced.
-func keepModelOnRateLimits(home string) error {
-	path := filepath.Join(home, settingsFile)
-	settings := map[string]any{}
-	data, err := os.ReadFile(path)
-	switch {
-	case err == nil:
-		if json.Unmarshal(data, &settings) != nil || settings == nil {
-			log.Printf("Copilot CLI home %s: replacing the unreadable %s", home, settingsFile)
-			settings = map[string]any{}
-		}
-	case !errors.Is(err, os.ErrNotExist):
-		return fmt.Errorf("read the Copilot CLI settings: %w", err)
-	}
-
-	settings[continueOnAutoMode] = false
-	data, err = json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode the Copilot CLI settings: %w", err)
-	}
-	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
-		return fmt.Errorf("write the Copilot CLI settings: %w", err)
-	}
-	return nil
-}
-
-// initialize runs the handshake: initialize, session/new and the config
-// options. Each step fails the open with a message when Copilot does not
-// answer before startup ends.
-func (s *Session) initialize(startup context.Context, options openOptions) error {
+// initialize runs the handshake: initialize, session/new or session/load, the
+// check of the sandbox and the config options. Each step fails the open with
+// a message when Copilot does not answer before startup ends.
+func (s *Session) initialize(startup context.Context, options openOptions, canonicalHome string) error {
 	var initialized struct {
 		ProtocolVersion int `json:"protocolVersion"`
 		AgentInfo       struct {
@@ -238,6 +223,9 @@ func (s *Session) initialize(startup context.Context, options openOptions) error
 			return err
 		}
 		if ok {
+			if err := s.verifySandbox(startup, canonicalHome); err != nil {
+				return err
+			}
 			return s.applySettings(startup, loaded.sessionConfig, options.model, options.effort)
 		}
 	}
@@ -259,6 +247,9 @@ func (s *Session) initialize(startup context.Context, options openOptions) error
 		s.catalog = append(s.catalog, model.ModelID)
 	}
 
+	if err := s.verifySandbox(startup, canonicalHome); err != nil {
+		return err
+	}
 	return s.applySettings(startup, created.sessionConfig, options.model, options.effort)
 }
 
