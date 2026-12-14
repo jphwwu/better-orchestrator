@@ -218,10 +218,9 @@ func TestWIPCommitStaysPublishedWhenGitCannotNameIt(t *testing.T) {
 	before := runGit(t, tree.checkout, "rev-parse", "HEAD")
 	writeTestFile(t, filepath.Join(tree.checkout, "new.txt"), "new\n")
 	var output bytes.Buffer
-	lock := filepath.Join(tree.metadata.GitDir, "index.lock")
 	b := gitBroker{
 		checkout: tree.checkout, metadata: tree.metadata, output: &limitedWriter{&output},
-		env: append(gitRunEnvironment(), "GIT_INDEX_FILE="+lock, "GIT_DIR="+tree.metadata.GitDir,
+		env: append(gitRunEnvironment(), "GIT_DIR="+tree.metadata.GitDir,
 			"GIT_COMMON_DIR="+tree.metadata.CommonDir, "GIT_WORK_TREE="+tree.checkout,
 			"GIT_CONFIG_NOSYSTEM=1", "HOME="+tree.private, "XDG_CONFIG_HOME="+tree.private),
 		command: func(_ string, args []string) *exec.Cmd {
@@ -232,7 +231,7 @@ func TestWIPCommitStaysPublishedWhenGitCannotNameIt(t *testing.T) {
 		},
 	}
 
-	code, err := b.runStep(brokerStep{kind: commitWIP, args: []string{"commit", "--message", "WIP: w (canceled)"}}, filepath.Join(tree.metadata.GitDir, "index"), lock)
+	code, err := b.runStep(brokerStep{kind: commitWIP, args: []string{"commit", "--message", "WIP: w (canceled)"}})
 
 	if code != 0 || err != nil || !b.wipCommitted || b.wipHeadErr == nil {
 		t.Fatalf("runStep = %d, %v; committed %v, head error %v", code, err, b.wipCommitted, b.wipHeadErr)

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -18,11 +19,12 @@ var errWorkerWorks = errors.New("the worker is working")
 // settleWorktree makes sure that nothing of the worker's earlier requests can
 // still change its worktree. It is the one place every use of the worktree goes
 // through: a request, a WIP commit after the session ended, a review, a
-// removal and a handover. Three things can still change it:
+// removal and a handover. These things can still change it:
 //
 //   - a process the runtime could not end after a request,
 //   - what a session left whose process ended since, for whatever reason,
-//   - what outlived the service that started it (run.leftovers).
+//   - runtime processes that outlived the service that started them,
+//   - an interrupted Git broker step.
 //
 // settleWorktree tries again to end them, and while it fails, the caller leaves
 // the worktree alone. One caller at a time looks, and none while a request of
@@ -34,6 +36,7 @@ func (s *Service) settleWorktree(ctx context.Context, run *workerRun, request *r
 	s.mu.Lock()
 	working := run.active != nil && run.active != request
 	holder, unconfirmed, leftovers := run.holder, run.unconfirmed, run.leftovers
+	w := run.worker
 	s.mu.Unlock()
 	if working {
 		return errWorkerWorks
@@ -50,6 +53,9 @@ func (s *Service) settleWorktree(ctx context.Context, run *workerRun, request *r
 			return heldWorktreeError(err)
 		}
 	}
+	if err := settleWorktreeGit(ctx, w); err != nil {
+		return heldWorktreeError(err)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -61,6 +67,16 @@ func (s *Service) settleWorktree(ctx context.Context, run *workerRun, request *r
 		}
 	}
 	return nil
+}
+
+func settleWorktreeGit(ctx context.Context, w Worker) error {
+	tree := w.Worktree
+	if w.Role != writing || tree == nil || w.WorktreeRemoved || w.WorktreeHandedTo != "" {
+		return nil
+	}
+	return sandbox.SettleGitBroker(ctx, tree.Path, sandbox.GitMetadata{
+		CommonDir: tree.CommonDir, GitDir: tree.GitDir, Branch: tree.Branch,
+	})
 }
 
 // endForHandover ends the session of a worker whose worktree another one gets,
@@ -159,12 +175,17 @@ func (s *Service) holdForStart(workerID string, start Worker) {
 // endLeftoversOf ends what a start that failed left, whose worktree goes.
 func (s *Service) endLeftoversOf(w Worker) error {
 	left := s.leftoversOf(w)
-	if w.Role != writing || left == nil {
+	if w.Role != writing {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.context), cleanupTimeout)
 	defer cancel()
-	if err := left(ctx); err != nil {
+	if left != nil {
+		if err := left(ctx); err != nil {
+			return heldWorktreeError(err)
+		}
+	}
+	if err := settleWorktreeGit(ctx, w); err != nil {
 		return heldWorktreeError(err)
 	}
 	return nil
@@ -195,7 +216,7 @@ func (s *Service) leftoversOf(w Worker) func(context.Context) error {
 func (s *Service) endLeftoversInBackground() {
 	left := make(map[string]*workerRun)
 	for _, run := range s.workers {
-		if run.leftovers != nil {
+		if run.leftovers != nil || run.worker.Role == writing && run.worker.Worktree != nil {
 			left[run.worker.ID] = run
 		}
 	}

@@ -123,7 +123,7 @@ func (m GitMetadata) Rules() (string, error) {
 
 	literal := func(path string) string { return "(literal " + strconv.Quote(path) + ")" }
 	var files []string
-	for _, name := range []string{"index.lock", "index.lock.lock", "HEAD.lock", "COMMIT_EDITMSG", filepath.Join("logs", "HEAD")} {
+	for _, name := range []string{brokerIndex, brokerIndex + ".lock", "HEAD.lock", "COMMIT_EDITMSG", filepath.Join("logs", "HEAD")} {
 		files = append(files, literal(filepath.Join(m.GitDir, name)))
 	}
 	refs := filepath.Join(m.CommonDir, "refs", "heads")
@@ -242,7 +242,7 @@ func (m GitMetadata) checkoutWriteRules(checkout string, kind brokerStepKind) (s
 		return rules + m.mergeCleanupRules() + m.worktreeFileRule("file-write*", "ORIG_HEAD.lock") + m.worktreeFileRule("file-write*", "ORIG_HEAD"), nil
 	}
 	rules += "(deny file-write* (subpath " + strconv.Quote(m.CommonDir) + "))\n"
-	names := []string{"index.lock", "index.lock.lock"}
+	names := []string{brokerIndex, brokerIndex + ".lock"}
 	if kind == mergeBase {
 		rules += m.objectRules()
 		names = append(names, "AUTO_MERGE", "AUTO_MERGE.lock")

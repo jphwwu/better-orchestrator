@@ -32,7 +32,7 @@ func fixtureGitTransaction(t *testing.T, tree testWorktree, command string) (Git
 func fixtureBroker(tree testWorktree, output *bytes.Buffer, start func(string, []string) *exec.Cmd) *gitBroker {
 	return &gitBroker{
 		checkout: tree.checkout, metadata: tree.metadata, output: &limitedWriter{output},
-		env: append(gitRunEnvironment(), "GIT_INDEX_FILE="+filepath.Join(tree.metadata.GitDir, "index.lock"), "GIT_DIR="+tree.metadata.GitDir,
+		env: append(gitRunEnvironment(), "GIT_DIR="+tree.metadata.GitDir,
 			"GIT_COMMON_DIR="+tree.metadata.CommonDir, "GIT_WORK_TREE="+tree.checkout,
 			"GIT_CONFIG_NOSYSTEM=1", "HOME="+tree.private, "XDG_CONFIG_HOME="+tree.private),
 		command: start,
@@ -46,12 +46,11 @@ func fixtureGitCommand(t *testing.T, tree testWorktree, command string, start fu
 	t.Helper()
 	var output bytes.Buffer
 	b := fixtureBroker(tree, &output, start)
-	lock := filepath.Join(tree.metadata.GitDir, "index.lock")
 	steps, err := validatedBrokerSteps(command, Scope{Checkout: tree.checkout, GitWritePolicy: tree.metadata.GitWritePolicy})
 	if err != nil {
 		return GitRun{}, err
 	}
-	code, err := b.runStep(steps[0], filepath.Join(tree.metadata.GitDir, "index"), lock)
+	code, err := b.runStep(steps[0])
 	return GitRun{Output: output.String(), ExitCode: code}, err
 }
 

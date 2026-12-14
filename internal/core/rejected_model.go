@@ -78,6 +78,9 @@ func (s *Service) removeReviewedWorktree(ctx context.Context, review cleanupRevi
 	if review.blocked != "" {
 		return review.blocked
 	}
+	if err := s.settleWorktree(ctx, review.run, review.running); err != nil {
+		return err.Error()
+	}
 
 	preview, err := s.inspectReview(ctx, review)
 	if err != nil {

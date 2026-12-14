@@ -38,7 +38,7 @@ func TestKilledGitLeavesNoLockAndLosesNoFile(t *testing.T) {
 			_, err := killedGit(t, tree, "git commit -m 'Add one'", test.script)
 			t.Logf("the killed step = %v", err)
 
-			for _, lock := range []string{"index.lock", "index.lock.lock"} {
+			for _, lock := range []string{"index.lock", brokerIndex + ".lock"} {
 				if _, err := os.Lstat(filepath.Join(tree.metadata.GitDir, lock)); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("%s stayed: %v", lock, err)
 				}
@@ -159,7 +159,7 @@ func TestKilledCommitLeavesTheIndexOfTheCommitItMade(t *testing.T) {
 			if test.notice != "" && !strings.Contains(run.Output, test.notice) || test.notice == "" && strings.Contains(run.Output, "Better Orchestrator") {
 				t.Errorf("output = %q, want %q in it", run.Output, test.notice)
 			}
-			for _, lock := range []string{"index.lock", "index.lock.lock"} {
+			for _, lock := range []string{"index.lock", brokerIndex + ".lock"} {
 				if _, err := os.Lstat(filepath.Join(tree.metadata.GitDir, lock)); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("%s stayed: %v", lock, err)
 				}
@@ -201,8 +201,7 @@ func TestKilledWIPCommitIsNamedAndRecorded(t *testing.T) {
 				}
 			}
 			b := fixtureBroker(tree, &output, git)
-			code, err := b.runStep(brokerStep{kind: commitWIP, args: []string{"commit", "--message", message}},
-				filepath.Join(tree.metadata.GitDir, "index"), filepath.Join(tree.metadata.GitDir, "index.lock"))
+			code, err := b.runStep(brokerStep{kind: commitWIP, args: []string{"commit", "--message", message}})
 			if code != 0 || err != nil {
 				t.Fatalf("step = %d, %v", code, err)
 			}

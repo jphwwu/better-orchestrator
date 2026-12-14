@@ -211,23 +211,11 @@ func runBrokerSteps(ctx, next context.Context, steps []brokerStep, checkout stri
 
 	ctx, cancel := context.WithTimeout(ctx, RunTimeout)
 	defer cancel()
-	git, profile, err := gitProfile(ctx, checkout, metadata)
+	broker, err := newGitBroker(ctx, checkout, metadata)
 	if err != nil {
 		return GitRun{}, nil, err
 	}
 
-	var output bytes.Buffer
-	commandIn := func(ctx context.Context) func(string, []string) *exec.Cmd {
-		return func(profile string, args []string) *exec.Cmd {
-			return exec.CommandContext(ctx, sandboxExecutable, append([]string{"-p", profile, git}, args...)...)
-		}
-	}
-	broker := &gitBroker{
-		checkout: checkout, metadata: metadata, profile: profile,
-		command: commandIn(ctx), commandIn: commandIn,
-		env:    append(gitRunEnvironment(), "GIT_DIR="+metadata.GitDir, "GIT_COMMON_DIR="+metadata.CommonDir, "GIT_WORK_TREE="+checkout),
-		output: &limitedWriter{&output},
-	}
 	if err := checkDriverConfig(broker.query); err != nil {
 		return GitRun{}, nil, err
 	}
@@ -236,9 +224,6 @@ func runBrokerSteps(ctx, next context.Context, steps []brokerStep, checkout stri
 		return GitRun{}, nil, err
 	}
 
-	index := filepath.Join(metadata.GitDir, "index")
-	lockPath := index + ".lock"
-	broker.env = append(broker.env, "GIT_INDEX_FILE="+lockPath)
 	result := GitRun{}
 	for i, step := range steps {
 		if i > 0 && steps[i-1].next == "&&" && result.ExitCode != 0 {
@@ -249,14 +234,32 @@ func runBrokerSteps(ctx, next context.Context, steps []brokerStep, checkout stri
 		}
 
 		duringStep()
-		result.ExitCode, err = broker.runStep(step, index, lockPath)
+		result.ExitCode, err = broker.runStep(step)
 		if err != nil {
 			return GitRun{}, nil, err
 		}
 	}
 
-	result.Output = output.String()
+	result.Output = broker.output.buffer.String()
 	return result, broker, nil
+}
+
+func newGitBroker(ctx context.Context, checkout string, metadata GitMetadata) (*gitBroker, error) {
+	git, profile, err := gitProfile(ctx, checkout, metadata)
+	if err != nil {
+		return nil, err
+	}
+	commandIn := func(ctx context.Context) func(string, []string) *exec.Cmd {
+		return func(profile string, args []string) *exec.Cmd {
+			return exec.CommandContext(ctx, sandboxExecutable, append([]string{"-p", profile, git}, args...)...)
+		}
+	}
+	return &gitBroker{
+		checkout: checkout, metadata: metadata, profile: profile,
+		command: commandIn(ctx), commandIn: commandIn,
+		env:    append(gitRunEnvironment(), "GIT_DIR="+metadata.GitDir, "GIT_COMMON_DIR="+metadata.CommonDir, "GIT_WORK_TREE="+checkout),
+		output: &limitedWriter{new(bytes.Buffer)},
+	}, nil
 }
 
 func validatedBrokerSteps(command string, scope Scope) ([]brokerStep, error) {
@@ -287,6 +290,7 @@ type gitBroker struct {
 	profile   string
 	env       []string
 	output    *limitedWriter
+	stepState *brokerStepState
 	// wipCommit is the commit a commitWIP step made, empty when it had nothing
 	// to commit. wipCommitted is set once Git committed, wipHeadErr when it
 	// could not name the commit afterwards.
@@ -327,31 +331,33 @@ func (b *gitBroker) allowConfiguredInputReads() error {
 	return nil
 }
 
-// Use Git's index.lock as the broker's private index. Ordinary Git writers
-// respect that lock, so discarding an invalid stage preserves concurrent work.
-func (b *gitBroker) runStep(step brokerStep, index, lockPath string) (int, error) {
-	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+// Ordinary Git writers respect index.lock while the broker works on its
+// private copy. The process record and lock outlast this service if needed.
+func (b *gitBroker) runStep(step brokerStep) (code int, err error) {
+	state, lease, err := beginBrokerStep(b.metadata.GitDir)
 	if err != nil {
-		return 0, fmt.Errorf("lock the worktree index: %w", err)
+		return 0, err
 	}
-
-	// Git locks the private index while it writes it, and nobody else does as
-	// long as the broker holds index.lock. Such a lock that appears from here
-	// on is left by a Git of this step that did not stop in time and was
-	// killed, and every later step would fail on it.
-	_, statErr := os.Lstat(lockPath + ".lock")
-	ownInnerLock := errors.Is(statErr, os.ErrNotExist)
-	published := false
+	defer lease.Close()
+	b.stepState = state
+	private := filepath.Join(b.metadata.GitDir, brokerIndex)
+	savedEnv := b.env
+	b.env = append(b.env, "GIT_INDEX_FILE="+private)
 	defer func() {
-		if ownInnerLock {
-			os.Remove(lockPath + ".lock")
-		}
-		if !published {
-			os.Remove(lockPath)
+		b.env, b.stepState = savedEnv, nil
+		if state.running != nil {
+			err = state.running
+		} else {
+			err = errors.Join(err, state.clear())
 		}
 	}()
 
-	if code, err := b.copyIndex(index, lock); err != nil || code != 0 {
+	index := filepath.Join(b.metadata.GitDir, "index")
+	file, err := os.OpenFile(private, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return 0, err
+	}
+	if code, err := b.copyIndex(index, file); err != nil || code != 0 {
 		return code, err
 	}
 
@@ -364,20 +370,25 @@ func (b *gitBroker) runStep(step brokerStep, index, lockPath string) (int, error
 	}
 
 	if step.kind == mergeBase {
-		return b.merge(index, lockPath)
+		return b.merge(index, private)
 	}
 
 	var expected expectedCommit
 	if step.commits() {
 		expected = b.expectCommit(step)
 	}
-	code, err := b.execute(step)
+	code, err = b.execute(step)
+	if state.running != nil {
+		return 0, state.running
+	}
 	if code != 0 || err != nil {
 		if !step.commits() {
 			return code, err
 		}
-		stopped := b.lookAfterStop(expected, index, lockPath)
-		published = stopped.published
+		stopped := b.lookAfterStop(expected, index, private)
+		if state.running != nil {
+			return 0, state.running
+		}
 		if step.kind == commitWIP && stopped.commit != "" {
 			b.keepWIPCommit(step, stopped)
 			return 0, nil
@@ -390,10 +401,9 @@ func (b *gitBroker) runStep(step brokerStep, index, lockPath string) (int, error
 		return code, err
 	}
 
-	if err := os.Rename(lockPath, index); err != nil {
+	if err := os.Rename(private, index); err != nil {
 		return 0, fmt.Errorf("publish the worktree index: %w", err)
 	}
-	published = true
 	return code, err
 }
 
@@ -717,6 +727,13 @@ func (b *gitBroker) commit(step brokerStep) (int, error) {
 	}
 
 	var stderr bytes.Buffer
+	if b.stepState != nil {
+		before, err := b.tip()
+		if err != nil {
+			return 0, err
+		}
+		b.stepState.process.Before = &before
+	}
 	committer := *b
 	committer.profile += b.metadata.mergeCleanupRules()
 	code, err := committer.run(step.args, message, b.output, &limitedWriter{&stderr})
@@ -770,7 +787,12 @@ func (b *gitBroker) run(args []string, stdin *os.File, stdout, stderr io.Writer)
 		process.Stdin = stdin
 	}
 	process.Stdout, process.Stderr = stdout, stderr
-	err := process.Run()
+	var err error
+	if b.stepState != nil {
+		err = b.stepState.run(process)
+	} else {
+		err = process.Run()
+	}
 	var exit *exec.ExitError
 	switch {
 	case errors.As(err, &exit):
