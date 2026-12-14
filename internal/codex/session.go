@@ -88,8 +88,11 @@ type Session struct {
 	ownProcesses map[int]bool
 	thread       string
 	settings     ModelSettings
-	turn         *turnResult
-	retired      bool
+	// selectsMCPServers is set for a worker with a selection of MCP servers.
+	// Codex's errors can then quote their configuration.
+	selectsMCPServers bool
+	turn              *turnResult
+	retired           bool
 
 	githubRead []string
 	// offersSimulatorTests is set for a writer started with
@@ -164,6 +167,7 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 	}
 
 	session.checkout, session.branch, session.git, session.private = checkout, git.Branch, git, private
+	session.selectsMCPServers = descriptor.MCPServers != nil
 	session.askApprovals = policy == WorkspaceWrite && descriptor.AskApprovals
 	session.offersSimulatorTests = policy == WorkspaceWrite && descriptor.SimulatorTests
 	session.githubRead = descriptor.GitHubRead
@@ -175,9 +179,6 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 	}
 	if err == nil && replacement.Model != "" {
 		settings, err = session.resolveModelChange(startup, settings, replacement)
-		if err != nil && descriptor.MCPServers != nil {
-			err = privateRPCError("model/list", err)
-		}
 	}
 	if err == nil {
 		err = session.startThread(startup, descriptor.Charter(checkout), policy, settings, descriptor.MCPServers, unconfigured)

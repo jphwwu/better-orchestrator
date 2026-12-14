@@ -47,6 +47,9 @@ func (s *Session) ResolveModelChange(ctx context.Context, change ModelSettings) 
 func (s *Session) resolveModelChange(ctx context.Context, current, change ModelSettings) (ModelSettings, error) {
 	options, err := s.modelOptions(ctx, true)
 	if err != nil {
+		if s.selectsMCPServers {
+			err = privateRPCError("model/list", err)
+		}
 		return ModelSettings{}, err
 	}
 

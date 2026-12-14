@@ -218,6 +218,12 @@ func serveSessionFixture() error {
 				return err
 			}
 		case "model/list":
+			if _, err := os.Stat(filepath.Join(mcpFixture, "models.json")); mcpFixture != "" && err == nil {
+				if err := respondMCP(nil, "models"); err != nil {
+					return err
+				}
+				continue
+			}
 			efforts := []packet{{"reasoningEffort": "low"}}
 			if inheritedModel {
 				efforts = append(efforts, packet{"reasoningEffort": "high"})

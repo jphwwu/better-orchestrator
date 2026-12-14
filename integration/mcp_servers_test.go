@@ -131,6 +131,7 @@ func TestCodexChosenMCPServersMustBeOnInTheThread(t *testing.T) {
 	for name, status := range map[string]string{
 		"missing":  `{"result":{"data":[]}}`,
 		"disabled": `{"result":{"data":[{"name":"plugin-off","runtimeStatus":"disabled"}]}}`,
+		"null":     `{"result":{"data":[{"name":"plugin-off","runtimeStatus":null}]}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := setupMCPServerFixture(t, mcpServerFixtureConfig)
@@ -157,6 +158,46 @@ func TestCodexChosenMCPServersRefuseAProjectServerWithTheNameOfAPluginServer(t *
 	if got := waitForMCPServerRequest(t, service, other.RequestID); got.Status != "completed" {
 		t.Fatalf("request = %+v, want completed without the project's server", got)
 	}
+}
+
+// A configured server can take the name of the built-in one. Only one of them
+// may run then.
+func TestCodexChosenMCPServersKeepTheBuiltInServerOffForAConfiguredOneOfItsName(t *testing.T) {
+	dir := setupMCPServerFixture(t, `{"result":{"config":{"mcp_servers":{"codex_apps":{}}}}}`)
+	service, _, repo, _ := openMCPServerService(t, dir)
+	receipt := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{"codex_apps"}})
+	if got := waitForMCPServerRequest(t, service, receipt.RequestID); got.Status != "completed" {
+		t.Fatalf("request = %+v, want completed", got)
+	}
+
+	threads, err := filepath.Glob(filepath.Join(dir, "thread.*"))
+	if err != nil || len(threads) != 1 {
+		t.Fatalf("threads = %v, %v, want one", threads, err)
+	}
+	var config mcpFixtureThread
+	if err := json.Unmarshal([]byte(readFile(t, threads[0])), &config); err != nil {
+		t.Fatal(err)
+	}
+	if config.Apps == nil || *config.Apps || !config.Servers["codex_apps"].or(false) {
+		t.Fatalf("thread = %+v, want only the configured server on", config)
+	}
+}
+
+func TestCodexChosenMCPServersRedactModelListErrorsInAFollowUp(t *testing.T) {
+	dir := setupMCPServerFixture(t, mcpServerFixtureConfig)
+	service, _, repo, state := openMCPServerService(t, dir)
+	receipt := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{"alpha"}})
+	if got := waitForMCPServerRequest(t, service, receipt.RequestID); got.Status != "completed" {
+		t.Fatalf("request = %+v, want completed", got)
+	}
+
+	writeMCPServerFixture(t, dir, "models", `{"error":{"code":-32603,"message":"fixture-private-models"}}`)
+	effort := "low"
+	next, err := service.Submit(core.SubmitInput{WorkerID: receipt.WorkerID, Task: independent, Effort: &effort}, core.Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertMCPServerRequestFailed(t, service, state, next.RequestID, "model/list: Codex App Server returned JSON-RPC error -32603")
 }
 
 func TestCodexChosenMCPServersRedactInitializeErrors(t *testing.T) {

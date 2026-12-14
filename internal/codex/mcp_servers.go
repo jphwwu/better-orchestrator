@@ -167,10 +167,7 @@ func (s *Session) selectMCPServers(ctx context.Context, unconfigured unconfigure
 			}
 		}
 	}
-	selection := &mcpServerSelection{
-		configured: make(map[string]bool, len(configured)), plugins: make(map[string]map[string]bool),
-		apps: slices.Contains(selected, codexAppsServer),
-	}
+	selection := &mcpServerSelection{configured: make(map[string]bool, len(configured)), plugins: make(map[string]map[string]bool)}
 	for name := range configured {
 		selection.configured[name] = slices.Contains(selected, name)
 	}
@@ -183,6 +180,11 @@ func (s *Session) selectMCPServers(ctx context.Context, unconfigured unconfigure
 			continue
 		}
 		if plugin == "" {
+			// A configured server can have the name of the built-in one.
+			// Then the name means that server, and the built-in one stays off.
+			if name == codexAppsServer {
+				selection.apps = slices.Contains(selected, name)
+			}
 			continue
 		}
 		if selection.plugins[plugin] == nil {
@@ -245,7 +247,10 @@ func (s *Session) verifyMCPServerSelection(ctx context.Context, thread string, s
 			return nil
 		}
 		if slices.Contains(selected, server.Name) {
-			enabled[server.Name] = struct{}{}
+			// Without a status Codex has not confirmed the server.
+			if server.RuntimeStatus != "" {
+				enabled[server.Name] = struct{}{}
+			}
 			return nil
 		}
 		plugin := "plugin"
