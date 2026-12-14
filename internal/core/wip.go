@@ -19,6 +19,11 @@ type wipOutcome struct {
 // wipReason is why a WIP commit was made, as its subject names it.
 type wipReason string
 
+// uncertainWIPMessage, like unnamedWIPMessage, leaves open which of the
+// branch's commits are the worker's (captureRequestWorktreeOutcome).
+const uncertainWIPMessage = "the WIP commit was stopped, and the branch has a new commit that is not certainly the WIP commit; " +
+	"check git log and git status in the worktree"
+
 const unnamedWIPMessage = "the WIP commit was made, but Git could not name it; it is the tip of the worker's branch"
 
 const (
@@ -76,6 +81,8 @@ func (s *Service) saveWIP(ctx context.Context, w Worker, why wipReason) wipOutco
 		return wipOutcome{Commit: commit, Message: err.Error()}
 	case errors.Is(err, sandbox.ErrWIPCommitUnnamed):
 		return wipOutcome{Message: unnamedWIPMessage}
+	case errors.Is(err, sandbox.ErrWIPUncertain):
+		return wipOutcome{Message: uncertainWIPMessage}
 	case errors.Is(err, sandbox.ErrWIPTimeout), errors.Is(err, sandbox.ErrWIPInterrupted):
 		return wipOutcome{Message: err.Error() + "; the changes stay uncommitted in the worktree"}
 	case err != nil:

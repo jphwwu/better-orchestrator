@@ -292,7 +292,13 @@ type gitBroker struct {
 	// could not name the commit afterwards.
 	wipCommit    string
 	wipCommitted bool
-	wipHeadErr   error
+	// wipAuthors are the author and the committer of the WIP commit, set right
+	// before its Git starts (keepWIPCommit).
+	wipAuthors string
+	wipHeadErr error
+	// wipUncertain is set when Git was stopped and the branch has a new tip that
+	// is not certainly the WIP commit.
+	wipUncertain bool
 	// wipRecordErr is why the commit could not be recorded for the worker to
 	// dissolve (dissolveWIPCommit).
 	wipRecordErr error
@@ -373,8 +379,7 @@ func (b *gitBroker) runStep(step brokerStep, index, lockPath string) (int, error
 		stopped := b.lookAfterStop(expected, index, lockPath)
 		published = stopped.published
 		if step.kind == commitWIP && stopped.commit != "" {
-			// The WIP commit is made, whatever became of Git.
-			b.keepWIPCommit(stopped)
+			b.keepWIPCommit(step, stopped)
 			return 0, nil
 		}
 		if stopped.notice != "" && err != nil {
@@ -446,6 +451,8 @@ type stoppedCommit struct {
 	commit    string
 	published bool
 	notice    string
+	// text is the commit's author, committer and message (commitText).
+	text string
 }
 
 // stopRepairLimit bounds lookAfterStop.
@@ -490,7 +497,31 @@ func (b *gitBroker) lookAfterStop(expected expectedCommit, index, lockPath strin
 		return stoppedCommit{commit: after, notice: "Git was stopped after the branch moved to " + after + ", and the index does not belong to that commit, " +
 			"so git status can show its changes as staged to be undone; run git add on the files of the commit before you commit again"}
 	}
-	return stoppedCommit{commit: after, published: true, notice: "Git was stopped after it had made the commit " + after + "; the index belongs to that commit"}
+	stopped = stoppedCommit{commit: after, published: true, notice: "Git was stopped after it had made the commit " + after + "; the index belongs to that commit"}
+	// Without it the commit only stays unclaimed.
+	stopped.text, _ = looker.query([]string{"log", "-1", "--no-show-signature", "--format=%an <%ae>%n%cn <%ce>%n%B", after}, 0)
+	return stopped
+}
+
+// commitText is what lookAfterStop reads of a commit with these authors (the
+// author and the committer, a line each) and message.
+func commitText(authors, message string) string {
+	return authors + "\n" + strings.TrimSpace(message)
+}
+
+// authors are the author and the committer of a commit Git makes now, a line
+// each, or "" when Git does not say.
+func (b *gitBroker) authors() string {
+	var lines []string
+	for _, name := range []string{"GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"} {
+		identity, err := b.query([]string{"var", name}, 0)
+		end := strings.LastIndex(identity, ">")
+		if err != nil || end < 0 {
+			return ""
+		}
+		lines = append(lines, identity[:end+1])
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (b *gitBroker) copyIndex(index string, lock *os.File) (int, error) {

@@ -27,7 +27,7 @@ func captureRequestWorktreeOutcome(ctx context.Context, w Worker, r Request, fin
 	dirty := finish.Changes != ""
 	outcome.Uncommitted = &dirty
 	start := r.Revision
-	if (start.Head == "" && !start.Unborn) || (start.Head != "" && finish.Unborn) || r.WIPMessage == unnamedWIPMessage {
+	if (start.Head == "" && !start.Unborn) || (start.Head != "" && finish.Unborn) || r.WIPMessage == unnamedWIPMessage || r.WIPMessage == uncertainWIPMessage {
 		return outcome
 	}
 	count := 0

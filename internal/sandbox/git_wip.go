@@ -25,6 +25,9 @@ var (
 	ErrWIPInterrupted = errors.New("the WIP commit was interrupted because the service is stopping")
 	// ErrWIPCommitUnnamed means the commit was made but Git could not name it.
 	ErrWIPCommitUnnamed = errors.New("the WIP commit was made, but Git could not name it; it is the tip of the branch")
+	// ErrWIPUncertain means that Git was stopped and the branch has a new tip
+	// that is not certainly the WIP commit.
+	ErrWIPUncertain = errors.New("the WIP commit was stopped, and the branch has a new commit that is not certainly the WIP commit")
 )
 
 // operationMarkers are the entries of a worktree's Git directory that show an
@@ -102,6 +105,8 @@ func CommitWIP(ctx context.Context, checkout string, recorded GitMetadata, messa
 		return "", err
 	case result.ExitCode != 0:
 		return "", fmt.Errorf("git exited with code %d: %s", result.ExitCode, strings.TrimSpace(result.Output))
+	case broker.wipUncertain:
+		return "", ErrWIPUncertain
 	case broker.wipCommitted && broker.wipHeadErr != nil:
 		return "", fmt.Errorf("%w: %v", ErrWIPCommitUnnamed, broker.wipHeadErr)
 	case broker.wipRecordErr != nil:
@@ -122,15 +127,18 @@ func refuseOperationInProgress(metadata GitMetadata) error {
 }
 
 // keepWIPCommit takes over a WIP commit whose Git was stopped after it had made
-// it, as commitWorktreeAsWIP does with any other. A tip that is not certainly
-// that commit counts as one Git could not name.
-func (b *gitBroker) keepWIPCommit(stopped stoppedCommit) {
-	b.wipCommitted = true
-	if !stopped.published {
-		b.wipHeadErr = errors.New(stopped.notice)
+// it, as commitWorktreeAsWIP does with any other. Holding the index lock does
+// not keep another process from moving the branch. So the new tip is this
+// step's only if the step had started its commit, and the tip is the expected
+// one (lookAfterStop) with this step's message, author and committer. Of any
+// other tip nobody knows whose it is, and the worker may not dissolve it.
+func (b *gitBroker) keepWIPCommit(step brokerStep, stopped stoppedCommit) {
+	message := step.args[len(step.args)-1]
+	if b.wipAuthors == "" || !stopped.published || strings.TrimSpace(stopped.text) != commitText(b.wipAuthors, message) {
+		b.wipUncertain = true
 		return
 	}
-	b.wipCommit = stopped.commit
+	b.wipCommitted, b.wipCommit = true, stopped.commit
 	b.wipRecordErr = b.recordWIPCommit(b.wipCommit)
 }
 
@@ -152,6 +160,7 @@ func (b *gitBroker) commitWorktreeAsWIP(step brokerStep) (int, error) {
 		return code, err
 	}
 
+	b.wipAuthors = b.authors()
 	if code, err := b.commit(step); err != nil || code != 0 {
 		return code, err
 	}

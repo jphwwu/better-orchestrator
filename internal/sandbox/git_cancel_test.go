@@ -170,38 +170,55 @@ func TestKilledCommitLeavesTheIndexOfTheCommitItMade(t *testing.T) {
 
 // A WIP commit whose Git was killed after it had made it is a WIP commit like
 // any other: named, recorded for the worker to dissolve, and its index is the
-// worktree's. One that is not certain counts as one Git could not name.
+// worktree's. A commit another process made meanwhile is not claimed, although
+// it has the same parent and the same files.
 func TestKilledWIPCommitIsNamedAndRecorded(t *testing.T) {
+	const message = "WIP: w (canceled)"
 	for name, test := range map[string]struct {
 		script string
 		named  bool
 	}{
-		"made":                 {`git "$@"`, true},
-		"made and another too": {`git "$@"; git commit -q --allow-empty -m other`, false},
+		"made":                          {`git "$@"`, true},
+		"made and another too":          {`git "$@"; git commit -q --allow-empty -m other`, false},
+		"another one's message":         {`git commit -q -m other`, false},
+		"another one's author":          {`GIT_AUTHOR_NAME=someone git "$@"`, false},
+		"another one's committer":       {`GIT_COMMITTER_EMAIL=someone@example.invalid git "$@"`, false},
+		"another one before the commit": {"", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tree := newTestWorktree(t)
 			writeTestFile(t, filepath.Join(tree.checkout, "a.txt"), "changed here\n")
 			var output bytes.Buffer
-			b := fixtureBroker(tree, &output, killingGit(t, test.script))
-			step := brokerStep{kind: commitWIP, args: []string{"commit", "--message", "WIP: w (canceled)"}}
-			code, err := b.runStep(step, filepath.Join(tree.metadata.GitDir, "index"), filepath.Join(tree.metadata.GitDir, "index.lock"))
-			if code != 0 || err != nil || !b.wipCommitted {
-				t.Fatalf("step = %d, %v, committed %v", code, err, b.wipCommitted)
+			git := killingGit(t, test.script)
+			if test.script == "" {
+				// Another process commits the same files while this step stages,
+				// and the step fails before it starts its own commit.
+				git = func(_ string, args []string) *exec.Cmd {
+					if args[0] != "diff" {
+						return exec.CommandContext(t.Context(), "git", args...)
+					}
+					return exec.CommandContext(t.Context(), "/bin/sh", "-c", `git commit -q -m "$0"; exit 7`, message)
+				}
+			}
+			b := fixtureBroker(tree, &output, git)
+			code, err := b.runStep(brokerStep{kind: commitWIP, args: []string{"commit", "--message", message}},
+				filepath.Join(tree.metadata.GitDir, "index"), filepath.Join(tree.metadata.GitDir, "index.lock"))
+			if code != 0 || err != nil {
+				t.Fatalf("step = %d, %v", code, err)
 			}
 			recorded, err := b.recordedWIPCommit()
 			if err != nil {
 				t.Fatal(err)
 			}
-			head := runGit(t, tree.checkout, "rev-parse", "HEAD")
 			if !test.named {
-				if b.wipCommit != "" || b.wipHeadErr == nil || recorded != "" {
-					t.Errorf("commit %q, recorded %q, %v; want it unnamed", b.wipCommit, recorded, b.wipHeadErr)
+				if b.wipCommit != "" || !b.wipUncertain || recorded != "" {
+					t.Errorf("commit %q, uncertain %v, recorded %q; want nothing claimed", b.wipCommit, b.wipUncertain, recorded)
 				}
 				return
 			}
-			if b.wipCommit != head || recorded != head || b.wipHeadErr != nil || b.wipRecordErr != nil {
-				t.Errorf("commit %q, recorded %q, want %q; %v, %v", b.wipCommit, recorded, head, b.wipHeadErr, b.wipRecordErr)
+			head := runGit(t, tree.checkout, "rev-parse", "HEAD")
+			if b.wipCommit != head || recorded != head || b.wipUncertain || b.wipRecordErr != nil {
+				t.Errorf("commit %q, recorded %q, want %q; uncertain %v, %v", b.wipCommit, recorded, head, b.wipUncertain, b.wipRecordErr)
 			}
 			if status := runGit(t, tree.checkout, "status", "--porcelain"); status != "" {
 				t.Errorf("status = %q", status)
