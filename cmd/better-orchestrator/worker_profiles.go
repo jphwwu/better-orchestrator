@@ -200,6 +200,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	noQuestionsFlag(flags, &input.NoQuestions)
 	simulatorTestsFlag(flags, &input.SimulatorTests)
 	stallAfterFlag(flags, &input.StallAfterSeconds, false)
+	maxCreditsFlag(flags, &input.MaxCredits, false)
 	flags.Func("runtime", "worker runtime: codex (default), opencode or claude-code", func(value string) error {
 		input.Runtime = core.Runtime(value)
 		return nil
@@ -329,6 +330,7 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 	noQuestionsFlag(flags, &input.NoQuestions)
 	simulatorTestsFlag(flags, &input.SimulatorTests)
 	stallAfterFlag(flags, &input.StallAfterSeconds, true)
+	maxCreditsFlag(flags, &input.MaxCredits, command == "edit")
 	if command == "edit" {
 		flags.BoolVar(&input.NoReview, "no-review", false, "remove the saved review block")
 	}
@@ -398,6 +400,21 @@ func profileFlags(command string, input *core.WorkerProfileInput) *flag.FlagSet 
 		return input.AllowLocalhost
 	})
 	return flags
+}
+
+func maxCreditsFlag(flags *flag.FlagSet, setting **int, edit bool) {
+	usage := "Copilot CLI only (workers not enabled yet): soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short"
+	if edit {
+		usage += "; -1 clears the saved cap"
+	}
+	flags.Func("max-credits", usage, func(value string) error {
+		credits, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("max-credits needs a whole number: %w", err)
+		}
+		*setting = &credits
+		return nil
+	})
 }
 
 // stallAfterFlag reads --stall-after DURATION into whole seconds; 0 turns

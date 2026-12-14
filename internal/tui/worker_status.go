@@ -89,6 +89,15 @@ func (m model) workerDetailLines(width int) []string {
 			lines = append(lines, statusLines(line, width, s.muted)...)
 		}
 	}
+	if latest := worker.LatestRequestCost; latest != nil && latest.Credits != nil {
+		lines = append(lines, statusLines("Latest request · "+latest.Credits.Summary(), width, s.muted)...)
+	}
+	if worker.CreditCap != nil {
+		lines = append(lines, statusLines(worker.CreditCap.Summary, width, s.muted)...)
+	}
+	if worker.ModelCall != nil {
+		lines = append(lines, statusLines(worker.ModelCall.Summary, width, s.muted)...)
+	}
 
 	for _, repo := range worker.GitHubRead {
 		lines = append(lines, statusLines("GitHub read "+oneLine(repo), width, s.muted)...)

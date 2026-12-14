@@ -12,7 +12,7 @@ func (input StartInput) Options() WorkerStartOptions {
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
 		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
 		ReadPaths: input.ReadPaths, GitHubRead: input.GitHubRead, MCPServers: input.MCPServers, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
-		EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests,
+		EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests, MaxCredits: input.MaxCredits,
 	}
 }
 
@@ -23,6 +23,7 @@ func (a askedStart) submission(input StartInput, target string) submission {
 		Commit: a.Commit, GitHubRead: a.GitHubRead, ReadPaths: a.ReadPaths, CheckCommands: a.CheckCommands, MCPServers: a.MCPServers,
 		EnvFile: a.EnvFile, AllowLocalhost: a.AllowLocalhost, SimulatorTests: a.SimulatorTests,
 		StallAfterSeconds: a.StallAfterSeconds, Reviewer: a.Reviewer, NoReview: a.NoReview,
+		MaxCredits:     clonePtr(a.MaxCredits),
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: a.Kind, RunLabel: input.RunLabel},
 	}
 	// Omitted commit and auto share the legacy key even for a profiled start.
@@ -41,7 +42,7 @@ func (r resolvedStart) preview() WorkerStartPreview {
 		Profile: r.Profile, Runtime: r.Runtime, Role: r.Role, Kind: r.Kind,
 		AskApprovals: r.AskApprovals, NoQuestions: r.NoQuestions, Commit: r.Commit, CommitConvention: r.CommitConvention,
 		BaseRef: r.baseRef, BaseCommit: r.base.Commit, DiffBase: r.DiffBase, GitHubRead: r.GitHubRead, ReadPaths: r.ReadPaths, MCPServers: r.MCPServers,
-		StallAfterSeconds: r.StallAfterSeconds, CheckCommands: r.CheckCommands, EnvFile: r.EnvFile,
+		StallAfterSeconds: r.StallAfterSeconds, MaxCredits: r.MaxCredits, CheckCommands: r.CheckCommands, EnvFile: r.EnvFile,
 		AllowLocalhost: r.AllowLocalhost, SimulatorTests: r.SimulatorTests, ModelSettings: r.ModelSettings,
 		ModelCheck: r.ModelCheck, Reviewer: r.Reviewer, ReviewerModelChecks: r.ReviewerModelChecks,
 	}
@@ -58,6 +59,7 @@ func (r resolvedStart) newWorker(id, repository string, input StartInput) Worker
 		WorkerIdentity: WorkerIdentity{Name: workerName(input.Name), Kind: r.Kind, RunLabel: workerLabel(input.RunLabel)},
 		ModelSettings:  r.ModelSettings, StartPolicy: r.StartPolicy, StartAccess: r.StartAccess.Clone(),
 		CommitConvention: r.CommitConvention, DiffBase: r.DiffBase, StallAfterSeconds: r.StallAfterSeconds,
+		MaxCredits: r.MaxCredits,
 	}
 }
 
@@ -67,7 +69,7 @@ func (w Worker) startSettings() startSettings {
 	return startSettings{
 		Profile: w.Profile, Runtime: w.Runtime.orDefault(), Role: w.Role, Kind: w.Kind, CommitConvention: w.CommitConvention,
 		ModelSettings: w.ModelSettings, StartPolicy: w.StartPolicy, StartAccess: w.StartAccess,
-		DiffBase: w.DiffBase, StallAfterSeconds: w.StallAfterSeconds,
+		DiffBase: w.DiffBase, StallAfterSeconds: w.StallAfterSeconds, MaxCredits: w.MaxCredits,
 	}
 }
 
@@ -102,10 +104,14 @@ func (r startSettings) descriptor() worker.Descriptor {
 		r.Commit, r.CommitConvention = "", ""
 		access.EnvFile, access.AllowLocalhost, access.SimulatorTests = "", nil, false
 	}
-	return worker.Descriptor{
+	descriptor := worker.Descriptor{
 		Runtime: worker.Runtime(r.Runtime), Role: worker.Role(r.Role), CommitConvention: r.CommitConvention,
 		ModelSettings: r.ModelSettings, StartPolicy: r.StartPolicy, StartAccess: access.Clone(),
 	}
+	if r.MaxCredits != nil {
+		descriptor.MaxCredits = *r.MaxCredits
+	}
+	return descriptor
 }
 
 // restartInput carries the worker's recorded settings, including the profile
@@ -121,6 +127,7 @@ func (r startSettings) restartInput(change RestartInput, reviewer ReviewerOption
 		Commit: r.Commit, ReadPaths: access.ReadPaths, GitHubRead: access.GitHubRead, CheckCommands: access.CheckCommands, MCPServers: access.MCPServers,
 		EnvFile: &access.EnvFile, AllowLocalhost: access.AllowLocalhost,
 		Reviewer: reviewer, NoReview: !reviewer.requested(), StallAfterSeconds: r.StallAfterSeconds,
+		MaxCredits:  clonePtr(r.MaxCredits),
 		profileName: r.Profile, commitConvention: r.CommitConvention,
 	}
 	if r.NoQuestions {
@@ -140,7 +147,7 @@ func (r startSettings) restartInput(change RestartInput, reviewer ReviewerOption
 	}
 	if change.Runtime != "" && change.Runtime.orDefault() != start.Runtime {
 		// Another runtime knows other models and efforts.
-		start.Runtime, start.Model, start.Effort = change.Runtime, "", nil
+		start.Runtime, start.Model, start.Effort, start.MaxCredits = change.Runtime, "", nil, nil
 	}
 	start.Model = cmp.Or(change.Model, start.Model)
 	if change.Effort != nil {

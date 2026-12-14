@@ -7,9 +7,25 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"sync/atomic"
+	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
+
+var testTemporaryParent atomic.Pointer[string]
+
+// SetTemporaryParentForTest lets a fake that runs no JVM use a test-owned
+// directory when /private/tmp is outside the test's writable roots.
+func SetTemporaryParentForTest(t testing.TB) {
+	t.Helper()
+	if !testing.Testing() {
+		panic("copilot: only tests can set the process temporary directory")
+	}
+	parent := t.TempDir()
+	previous := testTemporaryParent.Swap(&parent)
+	t.Cleanup(func() { testTemporaryParent.Store(previous) })
+}
 
 // temporaryDirectory is the TMPDIR of one Copilot process. It does not lie in
 // the worker's home, because a JVM binds its attach socket there and a Unix
@@ -32,13 +48,18 @@ func temporaryParent() string {
 }
 
 func newTemporaryDirectory() (temporaryDirectory, error) {
-	root, err := os.MkdirTemp(temporaryParent(), sandbox.RuntimeDirectoryPrefix+"copilot-")
+	parent := temporaryParent()
+	testParent := testTemporaryParent.Load()
+	if testParent != nil {
+		parent = *testParent
+	}
+	root, err := os.MkdirTemp(parent, sandbox.RuntimeDirectoryPrefix+"copilot-")
 	if err != nil {
 		return temporaryDirectory{}, fmt.Errorf("create the temporary directory of the Copilot CLI worker: %w", err)
 	}
 	t := temporaryDirectory{root: root}
 	t.dir, err = sandbox.NewPrivateDir(filepath.Join(root, "tmp"))
-	if err == nil && len(t.dir.Path()) > sandbox.MaxHostTempPath && goruntime.GOOS == "darwin" {
+	if err == nil && testParent == nil && len(t.dir.Path()) > sandbox.MaxHostTempPath && goruntime.GOOS == "darwin" {
 		err = fmt.Errorf("%s leaves no room for a JVM's attach socket", t.dir.Path())
 	}
 	if err != nil {

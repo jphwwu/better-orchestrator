@@ -330,6 +330,14 @@ The state of a **cost record** that holds counts but not the runtime's final tot
 
 The state of a **cost record** when the runtime reported nothing for the request, and of a request stored by an older build or served by an older service. Never shown as 0.
 
+**Copilot AI credits**
+
+The spending unit the **Copilot CLI** reports. A nano-AIU is one billionth of a credit. The **cost record** stores the change in the session's counter for one request in nano-AIU, with its own exact, partial or unavailable state. Credit amounts have their own unit in cost totals.
+
+**Copilot credit cap**
+
+An optional soft limit on AI credits for one **Copilot CLI** session (minimum 30). A fresh session starts at zero, and the final model call may overshoot. The model sees the budget. A session that reaches the cap refuses later prompts, including after the service reloads it.
+
 **Account quota** _(built December 11, 2026)_
 
 A plan limit of an account a runtime uses (Codex, Claude, Copilot), as `account_quotas` lists it: the limit, how much is used, the reset time and when it was read. Every service writes what it reads to `plan-limits.json` in the state root, so the shared service and every session service show the same values. Codex limits are read only while a Codex session is open (every 5 minutes), Claude limits only from running Claude Code workers; otherwise the last values show with their age. Copilot shows used, entitled and remaining with the snapshot key and unit the Copilot CLI named, and never its login name. _Avoid_: credits (Copilot's own unit), usage (the tokens of a request).

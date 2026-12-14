@@ -216,6 +216,7 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 
 	// The read directories are checked before the request's worker processes start.
 	descriptor := s.workerDescriptor(snapshot)
+	descriptor.CopilotSessionCredits = snapshot.copilotSessionCredits
 	if resumeStored {
 		descriptor.ResumeSessionID = snapshot.NativeSessionID
 		descriptor.ResumeMissesRequests = len(snapshot.AbandonedSessionIDs) != 0
@@ -252,6 +253,8 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 		ObserveEvent:   func() { s.noteModelEvent(run, request) },
 		HeavySlotGate:  s.heavySlotGate(run, request),
 		SimulatorTests: simulatorTests,
+
+		ObserveModelCall: func(open bool) { s.noteModelCall(run, request, open) },
 		ObserveTool: func(update runtime.ToolUpdate) {
 			if countCommands {
 				s.countRuntimeCommand(run, request, update)
@@ -303,6 +306,9 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 				return fmt.Errorf("record OpenCode session ownership: %w", err)
 			}
 			return nil
+		},
+		RecordCopilotCredits: func(sessionID string, state worker.SessionCredits, usage worker.RequestUsage) error {
+			return s.recordCopilotCredits(run, request, sessionID, state, usage)
 		},
 	}
 	req.Descriptor.RecordSession = req.RecordOpeningSession

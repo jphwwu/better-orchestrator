@@ -87,8 +87,7 @@ func (b Backend) SendNowUnavailable(_ worker.Session, d worker.Descriptor) strin
 }
 
 // Access says how a Copilot CLI worker is billed: in GitHub AI Credits of
-// the account the CLI is signed in with. The credits of a request come with
-// ticket 07.
+// the account the CLI is signed in with.
 func (s *Session) Access() worker.Access { return worker.Access{BillingMode: worker.BillingCopilot} }
 
 // AccessForPrompt is Access: the account cannot change during a session.
@@ -109,7 +108,7 @@ func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout,
 	}
 	session, err := open(ctx, startup, openOptions{
 		binary: path, home: d.RuntimeHome, checkout: checkout, model: d.Model, effort: d.Effort, role: d.Role, record: d.RecordSession,
-		resume: d.ResumeSessionID, access: accessOf(d),
+		resume: d.ResumeSessionID, access: accessOf(d), creditsBySession: d.CopilotSessionCredits, maxCredits: d.MaxCredits,
 	})
 	if err != nil {
 		return nil, worker.OpenInfo{}, err

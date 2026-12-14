@@ -98,6 +98,9 @@ var startOptionDecisions = []startOptionDecision{
 	{"commit", noStartHint, skipProfileComparison("retain follow-up receipts for the writer's recorded commit policy"), startStatusField("commit")},
 	{"commit_convention", noStartHint, skipProfileComparison("retain follow-up receipts for the writer's recorded convention"), omitStartStatus("the worker list and preview show the convention")},
 	{"stall_after_seconds", updateStartHint, skipProfileComparison("the worker keeps its override or follows the service's limit"), startStatusField("stall_after_seconds")},
+	{"max_credits", updateStartHint, compareProfile(func(o followUpOptions) bool {
+		return o.profile.MaxCredits != nil && (o.worker.MaxCredits == nil || *o.profile.MaxCredits != *o.worker.MaxCredits)
+	}), startStatusField("credit_cap")},
 	{"reviewer", noStartHint, skipProfileComparison("the profile's review can apply to this request"), startStatusField("reviewer")},
 	{"no_review", noStartHint, skipProfileComparison("controls review for this request"), omitStartStatus("the request shows the resulting review settings")},
 }

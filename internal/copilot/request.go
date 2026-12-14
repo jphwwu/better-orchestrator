@@ -29,6 +29,7 @@ type turn struct {
 	session *Session
 	req     worker.Request
 	id      string
+	credits *requestCredits
 
 	// Only the goroutine of run uses these.
 	text strings.Builder
@@ -40,9 +41,11 @@ type turn struct {
 	// also when another prompt of the request follows.
 	unanswered, cut *refusal
 	// sessionError is the message of a session.error event.
-	sessionError string
+	sessionError       string
+	creditCapExhausted bool
 	// model is the model Copilot reported for the last model call.
-	model string
+	model         string
+	modelCallOpen bool
 	// separate starts the text that follows on a new paragraph: a prompt
 	// of the request answered end_turn while another one is still open,
 	// whose turn follows.
@@ -50,7 +53,8 @@ type turn struct {
 	// closing is the answer that ended the request.
 	closing promptAnswer
 	// turnEnded is set once a prompt of the request answered end_turn.
-	turnEnded bool
+	turnEnded     bool
+	promptWritten bool
 
 	// steps are the tool calls of the turn.
 	steps steps
@@ -90,6 +94,10 @@ type promptAnswer struct {
 // every prompt of the request, or the process ends. A cancel sends
 // session/cancel and keeps the process (cancel).
 func (s *Session) run(req worker.Request) (string, error) {
+	s.drainIdle()
+	if err := s.exhaustedCreditsError(); err != nil {
+		return "", err
+	}
 	if req.ObserveUsage != nil && s.model != "" {
 		req.ObserveUsage(worker.UsageUpdate{
 			RequestedModel: req.Descriptor.Model, EffectiveModel: s.model, EffectiveEffort: s.effort, VerifiedModel: s.model,
@@ -97,9 +105,16 @@ func (s *Session) run(req worker.Request) (string, error) {
 	}
 
 	t := &turn{session: s, req: req, id: req.RequestID, open: map[string]bool{}, finished: make(chan struct{}), steps: steps{calls: map[string]*step{}}}
+	t.credits = &requestCredits{record: req.RecordCopilotCredits}
 	defer close(t.finished)
 	t.gitCalls = s.gitTool.begin(t.gitToolEnded)
 	reply, err := t.converse()
+	t.setModelCall(false)
+	if t.promptWritten {
+		t.credits.finish(s, req.Cancel.Err() != nil)
+		s.drainIdle()
+		err = errors.Join(err, t.credits.err)
+	}
 
 	// The request must not end while the broker still writes.
 	stop, cancel := context.WithCancel(req.Cancel)
@@ -131,6 +146,7 @@ func (t *turn) converse() (string, error) {
 		}
 		return "", fmt.Errorf("the Copilot CLI did not take the prompt: %w", err)
 	}
+	t.promptWritten = true
 	detach := req.Steering.Attach(t.sendNow)
 	defer detach()
 
@@ -139,6 +155,8 @@ func (t *turn) converse() (string, error) {
 	switch {
 	case req.Cancel.Err() != nil:
 		return reply, nil
+	case t.creditCapExhausted:
+		return reply, errors.New(t.sessionError)
 	case errors.Is(err, errDisconnected):
 		return reply, fmt.Errorf("the Copilot CLI process ended during the request (%s); the next request starts a new process", s.conn.exitReasonAfterExit())
 	case err != nil:
@@ -225,6 +243,7 @@ func (t *turn) cancel() bool {
 	})
 	answered := len(t.open) == 0
 	t.mu.Unlock()
+	t.setModelCall(false)
 
 	// No Git call may slip in behind the cancel. The running one is stopped,
 	// and run waits for its end.

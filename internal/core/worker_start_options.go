@@ -34,6 +34,7 @@ type WorkerStartOptions struct {
 	MCPServers []string `json:"mcp_servers,omitzero" jsonschema:"Codex only: names of MCP servers to select. Replaces a profile's selection; an empty list disables all MCP servers. The names are checked against the effective Codex configuration at start and again when the thread opens."`
 
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
+	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only (workers not enabled yet): soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short."`
 
 	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands run in the host sandbox after each request completes and before any review; overrides a profile's check commands, an empty list starts without them"`
 
@@ -74,6 +75,7 @@ type WorkerStartPreview struct {
 	// StallAfterSeconds is the worker's own stall limit; without it the
 	// service's applies.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
+	MaxCredits        *int `json:"max_credits,omitempty"`
 	// CheckCommands are the check commands the worker would start with.
 	CheckCommands []string `json:"check_commands,omitempty"`
 	// EnvFile is the resolved env file and AllowLocalhost the localhost
@@ -141,6 +143,7 @@ type startSettings struct {
 	worker.ModelSettings
 	DiffBase          *DiffBase
 	StallAfterSeconds *int
+	MaxCredits        *int
 }
 
 type resolvedStart struct {
@@ -273,6 +276,9 @@ func (options askedStart) withProfile(profile WorkerProfile) askedStart {
 		seconds := *profile.StallAfterSeconds
 		options.StallAfterSeconds = &seconds
 	}
+	if options.MaxCredits == nil {
+		options.MaxCredits = clonePtr(profile.MaxCredits)
+	}
 	if options.NoQuestions == nil && profile.NoQuestions {
 		options.NoQuestions = &profile.NoQuestions
 	}
@@ -335,6 +341,9 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 		return resolvedStart{}, fmt.Errorf("unsupported worker role %q: use read-only or writing", role)
 	}
 	runtime := options.Runtime.orDefault()
+	if err := validateMaxCredits(runtime, options.MaxCredits); err != nil {
+		return resolvedStart{}, err
+	}
 	var restrictions worker.StartRestrictions
 	if restricted, ok := s.backends.Registered(worker.Runtime(runtime)).(worker.StartRestrictor); ok {
 		restrictions = restricted.StartRestrictions(worker.Role(role))
@@ -414,6 +423,7 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 				MCPServers: options.MCPServers,
 			},
 			StallAfterSeconds: options.StallAfterSeconds,
+			MaxCredits:        clonePtr(options.MaxCredits),
 		},
 	}
 	if role == writing {

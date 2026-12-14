@@ -56,13 +56,15 @@ Pass an empty value (`--commit ""`, `--commit-convention ""`) to `profile edit` 
 
 | Tool | Arguments |
 |---|---|
-| `save_worker_profile` | `name` and any of `runtime`, `role`, `kind`, `model`, `effort`, `commit`, `commit_convention`, `read_paths`, `github_read`, `check_commands`, `mcp_servers`, `reviewer` |
+| `save_worker_profile` | `name` and any of `runtime`, `role`, `kind`, `model`, `effort`, `commit`, `commit_convention`, `read_paths`, `github_read`, `check_commands`, `mcp_servers`, `max_credits`, `reviewer` |
 | `list_worker_profiles` | None |
 | `inspect_worker_profile` | `name` |
 | `edit_worker_profile` | `name` and the settings to change. An empty string clears a worker setting, and `no_review: true` clears the review block. |
 | `remove_worker_profile` | `name` |
 | `preview_worker_start` | `profile` and any explicit overrides |
 | `start_worker` | `profile`, `repository`, `task` and any explicit overrides |
+
+For Copilot CLI workers, which are not enabled yet, `profile save NAME --max-credits N` sets the default soft cap for each session (minimum 30). An explicit cap at start takes precedence. Edit with `--max-credits -1` or set MCP `max_credits` to -1 to clear it.
 | `submit_request` | `profile`, `worker_id`, `task` and any explicit overrides |
 | `review_request` | `profile`, `request_id` and any explicit review overrides |
 

@@ -37,6 +37,7 @@ type submission struct {
 	SimulatorTests *bool   `json:"simulator_tests,omitempty"`
 	// StallAfterSeconds is the start's stall limit, when it set one.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
+	MaxCredits        *int `json:"max_credits,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 

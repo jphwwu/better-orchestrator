@@ -51,11 +51,13 @@ const AutoModel = "auto"
 
 // Session is one worker's Copilot process and ACP session.
 type Session struct {
-	conn      *connection
-	sessionID string
-	home      string
-	checkout  string
-	role      worker.Role
+	conn        *connection
+	sessionID   string
+	home        string
+	checkout    string
+	role        worker.Role
+	maxCredits  int
+	creditMeter creditMeter
 
 	// policy is the file access of the sandbox the session's commands run
 	// in.
@@ -156,7 +158,9 @@ type openOptions struct {
 	record func(string) error
 	// resume is the worker's stored session, which the open restores with
 	// session/load instead of creating one.
-	resume string
+	resume           string
+	creditsBySession map[string]worker.SessionCredits
+	maxCredits       int
 }
 
 // open starts Copilot in the worker's sandbox, creates or loads the session,
@@ -219,7 +223,7 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	// Copilot's report names the directory and the home as it was given them,
 	// so it gets the resolved ones the policy has.
 	session := &Session{
-		home: options.home, checkout: inputs.checkout, role: options.role,
+		home: options.home, checkout: inputs.checkout, role: options.role, maxCredits: options.maxCredits,
 		policy: policy.UserPolicy.Filesystem, askedCommands: map[string]bool{},
 	}
 	if options.role == worker.Writing {
@@ -227,8 +231,12 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 			return nil, err
 		}
 	}
+	args := arguments(options.role)
+	if options.maxCredits > 0 {
+		args = append(args, fmt.Sprintf("--max-ai-credits=%d", options.maxCredits))
+	}
 	conn, err := start(ctx, launch{
-		binary: options.binary, arguments: arguments(options.role), directory: inputs.checkout, home: options.home, temporary: temporary.root,
+		binary: options.binary, arguments: args, directory: inputs.checkout, home: options.home, temporary: temporary.root,
 		environment: workerEnvironment(inputs.home, inputs.files, inputs.environment),
 	})
 	if err != nil {
@@ -298,6 +306,13 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 			return err
 		}
 		if ok {
+			s.creditMeter.load(options.creditsBySession[s.sessionID])
+			if s.creditMeter.state.Exhausted != "" {
+				// Loading verifies the identity of the exhausted session.
+				// Run refuses it before the policy prompt or any task.
+				s.model, s.effort = loaded.current(modelOption), loaded.current(effortOption)
+				return nil
+			}
 			if err := s.awaitGitTool(startup); err != nil {
 				return err
 			}
@@ -316,6 +331,7 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 		return errors.New("the Copilot CLI created no ACP session")
 	}
 	s.sessionID = created.SessionID
+	s.creditMeter.fresh()
 	if options.record != nil {
 		if err := options.record(s.sessionID); err != nil {
 			return fmt.Errorf("record the Copilot CLI session: %w", err)
@@ -545,7 +561,7 @@ func (s *Session) Reusable() bool { return s.conn.running() }
 // RetainSpentSession lets Run report why it replaced the previous process.
 func (*Session) RetainSpentSession() bool { return true }
 
-// WaitForWork drops what Copilot sends between requests until work comes.
+// WaitForWork handles late checkpoints and drops other idle traffic.
 func (s *Session) WaitForWork(wake <-chan struct{}) bool {
 	for {
 		select {
@@ -555,7 +571,7 @@ func (s *Session) WaitForWork(wake <-chan struct{}) bool {
 			if !ok {
 				return false
 			}
-			s.ignore(event)
+			s.handleIdle(event)
 		}
 	}
 }

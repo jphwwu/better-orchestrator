@@ -35,7 +35,8 @@ type CostRecord struct {
 	// never the worker's session total (usage). Input includes the cached
 	// input; output includes the reasoning tokens where the runtime counts
 	// them separately.
-	Tokens *TokenCounts `json:"tokens,omitempty"`
+	Tokens  *TokenCounts    `json:"tokens,omitempty"`
+	Credits *worker.Credits `json:"credits,omitempty"`
 	// APIPriceEquivalentUSD is the dollar amount Claude Code reports
 	// (total_cost_usd): its tokens at API list prices. It is not a bill:
 	// with a subscription nothing is charged per request. Billing says how
@@ -61,6 +62,7 @@ func (c *CostRecord) clone() *CostRecord {
 
 	clone := *c
 	clone.Tokens = clonePtr(c.Tokens)
+	clone.Credits = c.Credits.Clone()
 	clone.APIPriceEquivalentUSD = clonePtr(c.APIPriceEquivalentUSD)
 	clone.RuntimeCostUSD = clonePtr(c.RuntimeCostUSD)
 	return &clone
@@ -91,6 +93,9 @@ func (c *CostRecord) add(runtime Runtime, usage worker.RequestUsage) {
 	}
 	c.APIPriceEquivalentUSD = addFloat(c.APIPriceEquivalentUSD, usage.APIPriceUSD)
 	c.RuntimeCostUSD = addFloat(c.RuntimeCostUSD, usage.RuntimeCostUSD)
+	if usage.Credits != nil {
+		c.Credits = usage.Credits.Clone()
+	}
 	if usage.Billing != "" {
 		c.Billing = usage.Billing
 	}
@@ -129,7 +134,7 @@ func costView(record *CostRecord) *CostRecord {
 }
 
 func (c CostRecord) summary() string {
-	if !c.reported() {
+	if !c.reported() && c.Credits == nil {
 		return "not reported"
 	}
 
@@ -138,6 +143,9 @@ func (c CostRecord) summary() string {
 	parts := []string{}
 	if c.Tokens != nil {
 		parts = append(parts, "tokens ("+string(c.State)+"): "+tokenSummary(*c.Tokens))
+	}
+	if c.Credits != nil {
+		parts = append(parts, c.Credits.Summary())
 	}
 	if c.APIPriceEquivalentUSD != nil {
 		text := dollars(*c.APIPriceEquivalentUSD) + " API-price equivalent"

@@ -222,6 +222,9 @@ func workerRowFor(data core.Snapshot, worker core.Worker, now time.Time) workerR
 	if slot := worker.HeavySlot; slot != nil && slot.Waiting {
 		state += fmt.Sprintf(" · slot wait (%d running)", slot.Running)
 	}
+	if cost := worker.LatestRequestCost; cost != nil && cost.Credits != nil {
+		state += " · " + cost.Credits.Summary()
+	}
 
 	return workerRow{
 		id:         orDash(shortWorkerID(worker.ID)),

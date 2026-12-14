@@ -233,6 +233,11 @@ request IDs for follow-ups and results.`,
 
 Launch
   --no-questions     Have the worker proceed on its own and report assumptions.
+  --max-credits N    Copilot CLI only (workers not enabled yet). Set a soft
+                     cap per session, minimum 30. A fresh session starts
+                     at zero. The last call may overshoot. The model sees
+                     the budget and may cut its task short. Without the
+                     flag or a profile setting, there is no cap.
   --stall-after DURATION
                      Stall limit, such as 15m: a request whose runtime sends
                      nothing this long, with no command running and nothing
@@ -434,6 +439,9 @@ requests. Use show or start --preview to see the review block.`,
                      --simulator-tests=false to clear it.
   --no-questions     Set the default for new workers using this profile.
                      Use --no-questions=false to clear it.
+  --max-credits N    Copilot CLI only (workers not enabled yet). Set the soft
+                     cap for each session (see start --max-credits).
+                     Edit with --max-credits -1 to clear it.
   --stall-after DURATION
                      Stall limit of the profile's workers, such as 15m; 0
                      turns stalls off, default removes the setting.

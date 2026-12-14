@@ -58,6 +58,7 @@ type WorkerProfile struct {
 	// StallAfterSeconds is the stall limit of the profile's workers; a
 	// profile without it saves no field.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
+	MaxCredits        *int `json:"max_credits,omitempty"`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
 }
@@ -90,6 +91,7 @@ type WorkerProfileInput struct {
 	AllowLocalhost *[]int  `json:"allow_localhost,omitempty" jsonschema:"TCP ports on localhost (1 to 65535) the commands the service runs itself for a writing worker may connect to; replaces the saved list, an empty list clears it"`
 
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Stall limit of the profile's workers in seconds: how long the runtime may stay silent before the request is shown as stalled; 0 turns stalls off, -1 removes the setting"`
+	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only (workers not enabled yet): soft AI credit cap per session, minimum 30. Use -1 on edit to clear the cap."`
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Review defaults for a writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Remove the saved review block (edit only)"`
@@ -161,7 +163,11 @@ func (s *Service) EditWorkerProfile(input WorkerProfileInput) (WorkerProfile, er
 			return nil, WorkerProfile{}, unknownWorkerProfile(input.Name)
 		}
 
-		profile, err := s.applyWorkerProfile(input, profiles[index])
+		current := profiles[index]
+		if input.MaxCredits != nil && *input.MaxCredits == -1 {
+			current.MaxCredits, input.MaxCredits = nil, nil
+		}
+		profile, err := s.applyWorkerProfile(input, current)
 		profiles[index] = profile
 		return profiles, profile, err
 	})
@@ -333,6 +339,9 @@ func (s *Service) applyWorkerProfile(input WorkerProfileInput, profile WorkerPro
 			profile.StallAfterSeconds = &seconds
 		}
 	}
+	if input.MaxCredits != nil {
+		profile.MaxCredits = clonePtr(input.MaxCredits)
+	}
 	if input.CommitConvention != nil {
 		profile.CommitConvention = collapseWhitespace(*input.CommitConvention)
 	}
@@ -401,7 +410,7 @@ func (s *Service) validateWorkerProfile(profile WorkerProfile) error {
 		}
 	}
 
-	options := askedStart{Runtime: profile.Runtime, Role: profile.Role, Model: profile.Model, GitHubRead: profile.GitHubRead, MCPServers: profile.MCPServers}
+	options := askedStart{Runtime: profile.Runtime, Role: profile.Role, Model: profile.Model, GitHubRead: profile.GitHubRead, MCPServers: profile.MCPServers, MaxCredits: profile.MaxCredits}
 	if profile.Effort != "" {
 		options.Effort = &profile.Effort
 	}

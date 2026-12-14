@@ -34,19 +34,19 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Fingerprints of the input and output schemas, including mcp_servers.
+	// Fingerprints of the input and output schemas, including worker options.
 	expected := map[string]string{
-		"start_worker":           "9a946e412eff1b81974bba05cb3051e9d408a3bf4fe2e2a30badb1a82efe5926",
-		"preview_worker_start":   "3854ecbe3faf0096eb07b41e711735476742f5bc9f73c8cf668957f723ce7e46",
-		"save_worker_profile":    "eaa5b89c58f0d5388720c863cdf7fd39d9249050427551866cc0b77830e4c5ba",
-		"edit_worker_profile":    "eaa5b89c58f0d5388720c863cdf7fd39d9249050427551866cc0b77830e4c5ba",
-		"inspect_worker_profile": "0973b3014e5aea45933f13a5cd700e2315a898ce121f5758ec87dad14b6c13bb",
-		"list_worker_profiles":   "a2d9ecdb546c75f358f2cc8b2d28cec7e1f597173c0bb93e05830c7cc0ae38cb",
-		"remove_worker_profile":  "0973b3014e5aea45933f13a5cd700e2315a898ce121f5758ec87dad14b6c13bb",
+		"start_worker":           "51dba76702737aac32d3069b09d3888d969fbeb684b2d5756859426cc07e3ad4",
+		"preview_worker_start":   "4620ff85353c6c0bdb473ef36b83a9b108125576f9a562ec5d1fc28d366b1faa",
+		"save_worker_profile":    "df92c5c269ac4a800d21567eac9fdd8722360ebfa98266f56454393754b7bfaa",
+		"edit_worker_profile":    "df92c5c269ac4a800d21567eac9fdd8722360ebfa98266f56454393754b7bfaa",
+		"inspect_worker_profile": "2cd340b4816e17ce4f3d999735de1b555aaa98be1efbd498756764d3c6190e6a",
+		"list_worker_profiles":   "8e81a2e27caa56db5fae4f4ed843dd64783ab71fbfa1221e5a5404d44cbfd823",
+		"remove_worker_profile":  "2cd340b4816e17ce4f3d999735de1b555aaa98be1efbd498756764d3c6190e6a",
 		"restart_request":        "59722f3d11cba0ccd2ba24acbf6787e0e1a562a36519a17676dddd362c6a55ba",
-		"list_workers":           "a7bfe38d14433379247d6427d6b5bb4665954422113bde655513b459767d539d",
-		"request_status":         "ec533ad80c3e44ce2505755652dbefb959cb85fd69795b2316bd3f3756349713",
-		"wait_for_reply":         "b01e2f65e6789c52909fbde71f1be49623e598e5c32b1f4bdb0acc9f2ea0aeac",
+		"list_workers":           "7df23fa9a871c615150b498b4666c860c4ff07512c49c3e1a831e60d5fc5ea5c",
+		"request_status":         "7453c68bec7c0e4e929a70c8fc1c08cd730720caabfbd6a5d97f95a5bdd77ea3",
+		"wait_for_reply":         "fc8d87a3a89fbf35888c9571434aec99a9c85652f0e46f7bab8d539f155e5217",
 	}
 	for _, tool := range tools.Tools {
 		want, ok := expected[tool.Name]

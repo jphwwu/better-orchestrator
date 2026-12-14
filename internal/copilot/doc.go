@@ -9,11 +9,11 @@
 // ticket 09 lifts it, a switch keeps the runtime out of every build of main:
 // Enabled is false, so the service refuses the runtime wherever a start, a
 // profile, a reviewer, a verifier or a restart names it, does not register
-// the backend, and lists it in no tool, help page or doctor count.
+// the backend, or includes it in the doctor count.
 // Only tests open the switch (gate.go): EnableForTest from a test binary, and
 // the integration suite through an unexported string it sets with -ldflags
 // when it builds its own CLI. Do not add an environment variable or a flag
-// for it, and do not document the runtime for users before ticket 09.
+// for it. Options documented before ticket 09 identify the runtime as gated.
 //
 // Writers have a second switch, ErrWriters. Their sandbox, Git tool and
 // permission table are built; cancel, WIP commits, the end of their other
@@ -38,8 +38,8 @@
 // into its home (docs/adr/0015). sandboxPolicy decides what commands reach,
 // from paths gatherPolicyInputs resolved; it is a pure function and covers
 // both roles. Copilot drops settings it cannot use without telling its
-// client, so verifySandbox asks every new and restored session for the policy
-// it applies, before any other prompt, and the open fails when the answer
+// client, so verifySandbox asks each usable session for the policy it applies,
+// before any task prompt, and the open fails when the answer
 // differs or anything but Copilot itself gave it. Commands inherit the
 // process's environment, so workerEnvironment lists what a worker gets: no
 // token, which is why SignedIn counts a stored login only. The answer is
@@ -59,6 +59,31 @@
 // with session/load. Every open first waits for the home's previous process
 // to end and fails while it runs. A guard on a pipe of the service ends the
 // process group when the service dies (process.go).
+//
+// # AI credits and model calls
+//
+// The measured session.usage_checkpoint totalNanoAiu is cumulative, also
+// after session/load. credits.go subtracts the starting counter for the
+// whole request, including prompts sent now. The service commits the
+// checkpoint and the request's measurement in one history write. A lower
+// first counter after load is treated as a reset. A missing baseline or an
+// uncheckpointed model call leaves an unknown share of the cumulative
+// counter. The earlier request can still take a late checkpoint until the
+// next model call opens. Checkpoints replayed during session/load are ignored.
+//
+// Copilot CLI 1.0.125 omitted aiCreditsStatus in every measurement. An
+// absent status means exact when there is a count. The documented partial
+// and unavailable statuses are exercised with assumed fixtures. Legacy
+// premium request counts contribute no cost.
+//
+// A configured cap passes --max-ai-credits=N to every worker process. The
+// ai_credit_soft_cap_exhausted session error fails the request even though
+// the prompt answers end_turn. The service records exhaustion against the
+// session ID. An exhausted session can be loaded to confirm its identity,
+// but sends neither a sandbox policy prompt nor a task prompt.
+//
+// The outer model.call_start and model.call_finished events drive the open
+// call age. They reach the same silence clock as the rest of the events.
 //
 // # Home and records
 //

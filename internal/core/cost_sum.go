@@ -3,12 +3,15 @@ package core
 import (
 	"slices"
 	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // Kinds of CostUnit. Counts of different runtimes, and tokens next to dollars,
 // are never added to each other: each is its own unit.
 const (
 	costTokens         = "tokens"
+	costCredits        = "credits"
 	costAPIPriceUSD    = "api_price_equivalent_usd"
 	costRuntimeFigure  = "runtime_cost_usd"
 	costKindReview     = "review"
@@ -21,8 +24,9 @@ type CostUnit struct {
 	Kind    string  `json:"kind"`
 	Runtime Runtime `json:"runtime"`
 	// Tokens is set for kind tokens, USD for the two dollar kinds.
-	Tokens *TokenCounts `json:"tokens,omitempty"`
-	USD    *float64     `json:"usd,omitempty"`
+	Tokens  *TokenCounts    `json:"tokens,omitempty"`
+	USD     *float64        `json:"usd,omitempty"`
+	Credits *worker.Credits `json:"credits,omitempty"`
 	// Parts is how many records contributed to this unit.
 	Parts int `json:"parts"`
 }
@@ -63,6 +67,7 @@ func (c *CostSum) clone() *CostSum {
 	for i := range clone.Units {
 		clone.Units[i].Tokens = clonePtr(clone.Units[i].Tokens)
 		clone.Units[i].USD = clonePtr(clone.Units[i].USD)
+		clone.Units[i].Credits = clone.Units[i].Credits.Clone()
 	}
 	clone.Includes = slices.Clone(c.Includes)
 	return &clone
@@ -217,14 +222,18 @@ func sumCosts(parts []costPart) CostSum {
 
 	for _, part := range parts {
 		record := costView(part.record)
-		switch record.State {
-		case CostNotReported:
+		switch {
+		case record.Credits == nil && record.State == CostNotReported:
 			sum.NotReported++
 			continue
-		case CostPartial:
+		case record.State == CostPartial || record.Credits != nil && record.Credits.State != worker.CreditsExact:
 			sum.Partial++
 		}
 
+		if record.Credits != nil {
+			u := unit(costCredits, record.Runtime)
+			u.Credits, u.Parts = sumCredits(u.Credits, record.Credits), u.Parts+1
+		}
 		if record.Tokens != nil {
 			u := unit(costTokens, record.Runtime)
 			total := TokenCounts{}
@@ -312,9 +321,33 @@ func (u CostUnit) summary() string {
 	switch u.Kind {
 	case costTokens:
 		return string(u.Runtime) + " " + tokenSummary(*u.Tokens) + " tokens"
+	case costCredits:
+		return string(u.Runtime) + " " + u.Credits.Summary()
 	case costAPIPriceUSD:
 		return string(u.Runtime) + " " + dollars(*u.USD) + " API-price equivalent"
 	default:
 		return string(u.Runtime) + " " + dollars(*u.USD) + " as the runtime reports it, not measured"
 	}
+}
+
+func sumCredits(total, part *worker.Credits) *worker.Credits {
+	if total == nil {
+		return part.Clone()
+	}
+	sum := total.Clone()
+	if sum.State != part.State {
+		sum.State = worker.CreditsPartial
+	}
+	if part.NanoAIU != nil {
+		amount := *part.NanoAIU
+		if sum.NanoAIU != nil {
+			amount += *sum.NanoAIU
+		}
+		sum.NanoAIU = &amount
+		sum.Measured = sum.Measured || part.Measured
+	}
+	if sum.State != worker.CreditsExact && sum.NanoAIU != nil && *sum.NanoAIU == 0 {
+		sum.NanoAIU, sum.Measured = nil, false
+	}
+	return sum
 }

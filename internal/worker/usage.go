@@ -36,7 +36,7 @@ type UsageUpdate struct {
 
 // RequestUsage is what a runtime reported about the usage of one request.
 // A backend sends it to Request.ObserveRequestUsage, which the core adds to
-// the request's cost record: every report is an increase, so a backend that
+// the request's cost record: token and dollar reports are increases, so a backend that
 // sees several turns of one request, or a late count, sends each part once.
 type RequestUsage struct {
 	// Tokens are the tokens of this report; HasTokens says the runtime
@@ -49,6 +49,9 @@ type RequestUsage struct {
 	// RuntimeCostUSD is the increase of the cost figure the runtime itself
 	// reports (OpenCode's usage_update); nil when not reported.
 	RuntimeCostUSD *float64
+	// Credits is the latest measurement for the whole request. A newer
+	// checkpoint can fill in or refine the earlier measurement.
+	Credits *Credits
 	// Billing is how the worker is billed, as the runtime reported it
 	// (BillingSubscription, BillingAPIKey or BillingOther); empty when unknown.
 	Billing string

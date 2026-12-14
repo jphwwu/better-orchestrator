@@ -179,6 +179,8 @@ type Descriptor struct {
 	StartPolicy
 	StartAccess
 	ModelSettings
+	// MaxCredits is the Copilot CLI session soft cap; zero leaves it unset.
+	MaxCredits int
 	// CommitConvention is the profile's free-text commit message convention,
 	// for a writer that commits.
 	CommitConvention string
@@ -215,6 +217,8 @@ type Descriptor struct {
 	// requests the resumed session never saw, so it still needs the excerpts.
 	ResumeSessionID      string
 	ResumeMissesRequests bool
+	// CopilotSessionCredits holds the durable checkpoints of owned sessions.
+	CopilotSessionCredits map[string]SessionCredits
 
 	// RecordSession, when set, persists ownership of the stored session Open
 	// creates before anything else can fail. An empty ID reports that Open
@@ -288,23 +292,27 @@ type Request struct {
 	// observers show. The core uses both to tell a silent model provider
 	// from a busy one: the silence clock starts at the prompt, so a slow
 	// open never counts as silence.
-	ObservePrompt   func()
-	ObserveEvent    func()
-	ObserveTool     func(runtime.ToolUpdate)
-	ObserveThinking func(runtime.ThinkingUpdate)
-	ObserveReply    func(string)
-	ObserveModel    func(string)
+	ObservePrompt    func()
+	ObserveEvent     func()
+	ObserveModelCall func(open bool)
+	ObserveTool      func(runtime.ToolUpdate)
+	ObserveThinking  func(runtime.ThinkingUpdate)
+	ObserveReply     func(string)
+	ObserveModel     func(string)
 	// ObserveProvider reports the provider and model of a session the backend
 	// reopened during the request, so status keeps what the new session verified.
 	ObserveProvider func(provider, model string)
 	ObserveAccess   func(provider, model string, access Access)
 	ObserveUsage    func(UsageUpdate)
-	// ObserveRequestUsage reports the usage of this request alone, as
-	// increases (RequestUsage). Unlike ObserveUsage, which feeds the worker's
+	// ObserveRequestUsage reports the usage of this request alone
+	// (RequestUsage). Unlike ObserveUsage, which feeds the worker's
 	// session total, a count reported after the request ended still reaches
 	// this request; a backend that can see late counts must keep the callback
 	// until they have arrived.
 	ObserveRequestUsage func(RequestUsage)
+	// RecordCopilotCredits commits a checkpoint and its request's credit
+	// measurement together. It can also be called after the request ended.
+	RecordCopilotCredits func(sessionID string, state SessionCredits, usage RequestUsage) error
 }
 
 // HeavySlotGate takes a slot for command when it is heavy (xcodebuild, simctl)

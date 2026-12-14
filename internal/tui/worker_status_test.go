@@ -9,7 +9,24 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
+
+func TestCopilotWorkerDetailsShowCreditsAndSessionCap(t *testing.T) {
+	m := flatTestModel(150, 30)
+	w := &m.data.Workers[0]
+	w.Runtime = core.RuntimeCopilot
+	nano := int64(430_000_000)
+	w.LatestRequestCost = &core.CostRecord{Credits: &worker.Credits{NanoAIU: &nano, State: worker.CreditsExact, Measured: true}}
+	w.CreditCap = &core.CreditCapStatus{Summary: "16.11/30 credits used"}
+	w.ModelCall = &core.ModelCallStatus{Summary: "model call open for 4 min"}
+	text := strings.Join(screen(shortcut(m, tea.KeyCtrlE)), "\n")
+	for _, want := range []string{"0.43 credits (measured)", "16.11/30 credits used", "model call open for 4 min"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("worker detail lacks %q:\n%s", want, text)
+		}
+	}
+}
 
 func TestWorkerDetailViewShowsEveryNumberOfTheOldHeader(t *testing.T) {
 	for _, width := range []int{150, 80, 50} {

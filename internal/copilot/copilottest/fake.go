@@ -409,7 +409,9 @@ type server struct {
 	// servers are the MCP servers the client named.
 	servers []mcpServer
 	// stepTurns counts the turns that took steps.
-	stepTurns int
+	stepTurns    int
+	totalNanoAIU int64
+	exhausted    bool
 }
 
 func serveACP(input io.Reader, output io.Writer) error {
@@ -627,6 +629,9 @@ func (s *server) writeHome(event string) {
 }
 
 func (s *server) prompt(request incoming) error {
+	if s.exhausted {
+		return s.refuseExhaustedPrompt(request.ID)
+	}
 	var params struct {
 		Prompt []struct {
 			Text string `json:"text"`
@@ -665,6 +670,8 @@ func (s *server) prompt(request incoming) error {
 		return s.runSteps(request.ID, steps)
 	}
 	switch task {
+	case ExhaustCreditsTask:
+		return s.exhaustCredits(request.ID)
 	case RunTestsTask:
 		return s.runTests(request.ID)
 	case AskTwiceTask:
@@ -963,6 +970,9 @@ func (s *server) load(request incoming) error {
 
 	s.sessionID, s.directory, s.loaded = params.SessionID, workingDirectory(request), true
 	s.writeHome("loaded")
+	if err := s.loadCredits(); err != nil {
+		return err
+	}
 	for _, update := range []packet{
 		{"sessionUpdate": "user_message_chunk", "content": packet{"type": "text", "text": "Earlier task"}},
 		{"sessionUpdate": "tool_call", "toolCallId": "replayed-tool", "title": "replayed step", "kind": "read", "status": "completed"},
@@ -1023,13 +1033,24 @@ func (s *server) finish(id json.RawMessage, stopReason string) error {
 		case "model.call_finished":
 			data = packet{"dispatchDurationMs": 1200, "outcome": "success"}
 		case "session.usage_checkpoint":
-			data = packet{"totalNanoAiu": 8200000000, "totalPremiumRequests": 1}
+			if scenario(CreditsAfterAnswer) {
+				continue
+			}
+			data = s.nextCheckpoint()
 		}
 		if err := s.event(event, data); err != nil {
 			return err
 		}
 	}
-	return s.answer(id, stopReason)
+	if err := s.answer(id, stopReason); err != nil {
+		return err
+	}
+	if scenario(CreditsAfterAnswer) {
+		// Assumed: a final checkpoint arrives after the prompt answer.
+		time.Sleep(100 * time.Millisecond)
+		return s.event("session.usage_checkpoint", s.nextCheckpoint())
+	}
+	return nil
 }
 
 // answer answers a prompt with its stop reason and the usage, and logs the

@@ -225,10 +225,13 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 		AgentID string `json:"agentId"`
 		Type    string `json:"type"`
 		Data    struct {
+			creditCheckpoint
 			ParentToolCallID string `json:"parentToolCallId"`
 
-			Message string `json:"message"`
-			Model   string `json:"model"`
+			Message   string `json:"message"`
+			Model     string `json:"model"`
+			ErrorType string `json:"errorType"`
+			ErrorCode string `json:"errorCode"`
 			// Content is the text of a user.message (assumed: the source
 			// records the event, not its fields; ticket 09 checks it).
 			Content string `json:"content"`
@@ -238,10 +241,20 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 		return
 	}
 	switch event.Type {
+	case "session.usage_checkpoint":
+		t.session.checkpoint(t.credits, event.Data.creditCheckpoint)
 	case "session.error":
+		if t.creditCapExhausted {
+			return
+		}
 		t.sessionError = strings.TrimSpace(event.Data.Message)
 		if t.sessionError == "" {
 			t.sessionError = "the session reported an error without a message"
+		}
+		if event.Data.ErrorType == "session_limits" && event.Data.ErrorCode == "ai_credit_soft_cap_exhausted" {
+			t.creditCapExhausted = true
+			t.session.creditMeter.state.Exhausted = t.sessionError
+			t.credits.save(t.session)
 		}
 	case "user.message":
 		t.userMessage(event.Data.Content)
@@ -250,6 +263,10 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 		// not: Copilot's own notices and a subagent's reply look the same.
 		if event.AgentID == "" && event.Data.ParentToolCallID == "" {
 			t.unanswered = nil
+			if !t.isCanceled() {
+				t.setModelCall(true)
+			}
+			t.credits.startCall(t.session)
 		}
 		if model := event.Data.Model; model != "" && model != t.model {
 			t.model = model
@@ -257,5 +274,19 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 				t.req.ObserveModel(model)
 			}
 		}
+	case "model.call_finished":
+		if event.AgentID == "" && event.Data.ParentToolCallID == "" {
+			t.setModelCall(false)
+		}
+	}
+}
+
+func (t *turn) setModelCall(open bool) {
+	if !open && !t.modelCallOpen {
+		return
+	}
+	t.modelCallOpen = open
+	if t.req.ObserveModelCall != nil {
+		t.req.ObserveModelCall(open)
 	}
 }

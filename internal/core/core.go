@@ -67,6 +67,7 @@ type StartInput struct {
 	SubmissionID   string `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 	// StallAfterSeconds is the worker's stall limit (stall.go).
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
+	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only (workers not enabled yet): soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short."`
 
 	ConversationLabel string      `json:"conversation_label,omitempty" jsonschema:"Label of your conversation in the TUI, for all its workers, old and new, until you set it again. Name the topic of the work, not the directory. Without it the label stays the directory name"`
 	WorkerOwner       WorkerOwner `json:"-"`
@@ -245,9 +246,11 @@ type RequestWorkerStatus struct {
 	EffectiveModel string             `json:"effective_model,omitempty"`
 	BillingMode    worker.BillingMode `json:"billing_mode,omitempty"`
 	AccountQuota   *AccountQuota      `json:"account_quota,omitempty"`
+	CreditCap      *CreditCapStatus   `json:"credit_cap,omitempty"`
 	// ModelSilence is set while the runtime has sent nothing for longer than
 	// the silence threshold, with no command running (docs/connection-loss.md).
-	ModelSilence *ModelSilence `json:"model_silence,omitempty"`
+	ModelSilence *ModelSilence    `json:"model_silence,omitempty"`
+	ModelCall    *ModelCallStatus `json:"model_call,omitempty"`
 	// Stalled is set while the request's runtime has been silent longer than
 	// its stall limit (stall.go). The request stays working.
 	Stalled *Stall `json:"stalled,omitempty"`
@@ -278,6 +281,8 @@ type Worker struct {
 	EffectiveModel string             `json:"effective_model,omitempty"`
 	BillingMode    worker.BillingMode `json:"billing_mode,omitempty"`
 	AccountQuota   *AccountQuota      `json:"account_quota,omitempty"`
+	MaxCredits     *int               `json:"max_credits,omitempty"`
+	CreditCap      *CreditCapStatus   `json:"credit_cap,omitempty"`
 	codex.ModelSettings
 	ID         string `json:"id"`
 	Repository string `json:"repository"`
@@ -296,7 +301,8 @@ type Worker struct {
 	// ModelSilence is set only on the copies returned by List, ListWorkers and
 	// Snapshot, while the worker's active request has been silent longer than
 	// the silence threshold, below its stall limit as well.
-	ModelSilence *ModelSilence `json:"model_silence,omitempty"`
+	ModelSilence *ModelSilence    `json:"model_silence,omitempty"`
+	ModelCall    *ModelCallStatus `json:"model_call,omitempty"`
 	// StallAfterSeconds is the worker's own stall limit (stall_after_seconds);
 	// without it the service's applies, and 0 turns stalls off.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
@@ -355,6 +361,7 @@ type Worker struct {
 	NativeSessionID       string   `json:"native_session_id,omitempty"`
 	AbandonedSessionIDs   []string `json:"abandoned_session_ids,omitempty"`
 	NativeSessionRevision uint64   `json:"native_session_revision,omitempty"`
+	copilotSessionCredits map[string]worker.SessionCredits
 
 	PendingModelSettings *codex.ModelSettings `json:"pending_model_settings,omitempty"`
 	Usage                *WorkerUsage         `json:"usage,omitempty"`
@@ -486,6 +493,7 @@ type requestRun struct {
 
 	// Retain the original capture until the panel can hand it to its verifier.
 	verificationSnapshot *reviewSnapshot
+	modelCallStarted     time.Time
 
 	// lastEvent is when the runtime last sent anything for this request.
 	// silent is set while the worker shows that the model provider stays
@@ -1257,6 +1265,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 		if run.active != nil {
 			worker.Stalled = s.stallLocked(run, run.active)
 			worker.ModelSilence = s.modelSilenceLocked(run, run.active)
+			worker.ModelCall = modelCallStatus(run, run.active)
 			worker.SendNowUnavailable = run.active.steering.Unavailable()
 			worker.InterruptUnavailable = s.stopEndsSession(run)
 		}
@@ -1288,6 +1297,8 @@ func (w Worker) snapshot() Worker {
 	w.DiffBase = w.DiffBase.clone()
 	w.StartAccess = w.StartAccess.Clone()
 	w.AccountQuota = w.accountQuotaSnapshot(time.Now())
+	w.CreditCap = w.creditCapStatus()
+	w.MaxCredits = clonePtr(w.MaxCredits)
 	if w.Runtime == RuntimeOpenCode && w.BillingMode == "" {
 		w.BillingMode = worker.BillingUnknown
 	}
@@ -1379,10 +1390,12 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 	status.EffectiveModel = snapshot.EffectiveModel
 	status.BillingMode = snapshot.BillingMode
 	status.AccountQuota = snapshot.AccountQuota
+	status.CreditCap = snapshot.CreditCap
 	status.WorkerClosed = snapshot.Closed
 	status.Usage = snapshot.Usage
 	status.CanRetry = worker.retryable(run.request)
 	status.ModelSilence = s.modelSilenceLocked(worker, run)
+	status.ModelCall = modelCallStatus(worker, run)
 	status.Stalled = s.stallLocked(worker, run)
 	status.HeavySlot = s.heavySlotStatusLocked(worker)
 	return status
