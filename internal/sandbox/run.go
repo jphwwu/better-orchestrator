@@ -338,7 +338,7 @@ func (b *gitBroker) runStep(step brokerStep) (code int, err error) {
 	if err != nil {
 		return 0, err
 	}
-	defer lease.Close()
+	defer func() { err = errors.Join(err, unlockBrokerState(lease)) }()
 	b.stepState = state
 	private := filepath.Join(b.metadata.GitDir, brokerIndex)
 	savedEnv := b.env

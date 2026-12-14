@@ -49,8 +49,7 @@ func beginBrokerStep(gitDir string) (*brokerStepState, *os.File, error) {
 	}
 	state := &brokerStepState{dir: dir}
 	fail := func(err error) (*brokerStepState, *os.File, error) {
-		lease.Close()
-		return nil, nil, err
+		return nil, nil, errors.Join(err, unlockBrokerState(lease))
 	}
 	// A partial setup also belongs to settlement, never to the next step.
 	for _, path := range []string{state.marker(), filepath.Join(dir, brokerJournal)} {
@@ -86,6 +85,28 @@ func lockBrokerState(gitDir string) (*os.File, error) {
 		return nil, fmt.Errorf("the Git broker still holds its worktree state: %w", err)
 	}
 	return dir, nil
+}
+
+// Closing alone leaves the flock in place if a concurrently forked child
+// still has the same open file description before its exec.
+func unlockBrokerState(lease *os.File) error {
+	return errors.Join(unix.Flock(int(lease.Fd()), unix.LOCK_UN), lease.Close())
+}
+
+func waitBrokerState(ctx context.Context, gitDir string) (*os.File, error) {
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		lease, err := lockBrokerState(gitDir)
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			return lease, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("waiting for the Git broker's worktree state: %w", ctx.Err())
+		case <-tick.C:
+		}
+	}
 }
 
 func (s *brokerStepState) marker() string { return filepath.Join(s.dir, "owner") }
@@ -252,15 +273,15 @@ func SettleGitBroker(ctx context.Context, checkout string, recorded GitMetadata)
 	})
 }
 
-func settleGitBroker(ctx context.Context, gitDir string, broker func() (*gitBroker, error)) error {
-	dir, err := lockBrokerState(gitDir)
+func settleGitBroker(ctx context.Context, gitDir string, broker func() (*gitBroker, error)) (err error) {
+	dir, err := waitBrokerState(ctx, gitDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
+	defer func() { err = errors.Join(err, unlockBrokerState(dir)) }()
 
 	s := brokerStepState{dir: dir.Name()}
 	path := filepath.Join(s.dir, brokerJournal)
