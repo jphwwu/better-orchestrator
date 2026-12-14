@@ -310,9 +310,18 @@ func (b *gitBroker) runStep(step brokerStep, index, lockPath string) (int, error
 		return 0, fmt.Errorf("lock the worktree index: %w", err)
 	}
 
+	// Git locks the private index while it writes it, and nobody else does as
+	// long as the broker holds index.lock. Such a lock that appears from here
+	// on is left by a Git of this step that did not stop in time and was
+	// killed, and every later step would fail on it.
+	_, statErr := os.Lstat(lockPath + ".lock")
+	ownInnerLock := errors.Is(statErr, os.ErrNotExist)
 	published := false
 	defer func() {
 		if !published {
+			if ownInnerLock {
+				os.Remove(lockPath + ".lock")
+			}
 			os.Remove(lockPath)
 		}
 	}()
