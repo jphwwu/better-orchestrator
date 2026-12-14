@@ -25,12 +25,19 @@ type policyInputs struct {
 	// worktree's .git pointer file; empty for a checkout that is no linked
 	// worktree.
 	gitMetadata []string
-	// readable are the dependency caches and the worker's read directories.
+	// agentSettings are the directories of a writer's worktree that hold
+	// agent settings (prepareAgentSettings).
+	agentSettings []string
+	// readable are the worker's read directories, the toolchains and the
+	// dependency caches.
 	readable []string
 	// stores are the secret stores and the service's state directories.
 	stores []sandbox.SecretStore
 	// systemReads are the directories Copilot opens for reading by itself.
 	systemReads []string
+	// environment are the variables of the worker's builds. The policy does
+	// not depend on them.
+	environment []string
 }
 
 // sandboxSettings is the "sandbox" part of Copilot's settings.json. Every
@@ -97,7 +104,7 @@ func sandboxPolicy(in policyInputs) (sandboxSettings, error) {
 	} else {
 		paths.ReadonlyPaths = append(paths.ReadonlyPaths, in.checkout)
 	}
-	paths.ReadonlyPaths = withoutDuplicates(append(append(paths.ReadonlyPaths, in.gitMetadata...), in.readable...))
+	paths.ReadonlyPaths = withoutDuplicates(slices.Concat(paths.ReadonlyPaths, in.gitMetadata, in.agentSettings, in.readable))
 
 	granted := slices.Concat(paths.ReadwritePaths, paths.ReadonlyPaths)
 	for _, path := range granted {
@@ -186,4 +193,12 @@ func (p filesystemPolicy) readable(path string) bool {
 	in := func(directory string) bool { return contains(directory, path) }
 	return !slices.ContainsFunc(p.DeniedPaths, in) &&
 		(slices.ContainsFunc(p.ReadwritePaths, in) || slices.ContainsFunc(p.ReadonlyPaths, in))
+}
+
+// writable reports whether the policy lets commands write path, which must be
+// canonical: a denied path wins over every grant, a read-only one over a
+// writable parent (both measured).
+func (p filesystemPolicy) writable(path string) bool {
+	in := func(directory string) bool { return contains(directory, path) }
+	return slices.ContainsFunc(p.ReadwritePaths, in) && !slices.ContainsFunc(p.ReadonlyPaths, in) && !slices.ContainsFunc(p.DeniedPaths, in)
 }

@@ -13,6 +13,7 @@ package copilottest
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -383,6 +384,7 @@ type incoming struct {
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
 	Result json.RawMessage `json:"result"`
+	Error  json.RawMessage `json:"error,omitempty"`
 }
 
 // server is one fake ACP process.
@@ -404,6 +406,8 @@ type server struct {
 	directory string
 	// loaded marks a session restored with session/load.
 	loaded bool
+	// servers are the MCP servers the client named.
+	servers []mcpServer
 }
 
 func serveACP(input io.Reader, output io.Writer) error {
@@ -527,11 +531,18 @@ func (s *server) handle(request incoming) error {
 		}
 		s.sessionID, s.directory = fmt.Sprintf("fake-session-%d", os.Getpid()), workingDirectory(request)
 		s.writeHome("created")
+		connected, err := s.connectServers(request)
+		if err != nil {
+			return err
+		}
 		available := []packet{}
 		for _, model := range Models {
 			available = append(available, packet{"modelId": model, "name": model, "_meta": packet{"copilotUsage": "1x"}})
 		}
 		if err := s.result(request.ID, packet{"sessionId": s.sessionID, "models": packet{"availableModels": available}, "configOptions": s.configOptions()}); err != nil {
+			return err
+		}
+		if err := connected(); err != nil {
 			return err
 		}
 		// Measured: a warning chunk and the slash commands arrive before the
@@ -647,6 +658,9 @@ func (s *server) prompt(request incoming) error {
 
 	if path, found := strings.CutPrefix(task, ReadTask); found {
 		return s.readFile(request.ID, path)
+	}
+	if steps, found := strings.CutPrefix(task, StepsTask); found {
+		return s.runSteps(request.ID, steps)
 	}
 	switch task {
 	case RunTestsTask:
@@ -855,15 +869,8 @@ func (s *server) cancelTurn(open []json.RawMessage) error {
 // for the answer, setting aside what else arrives meanwhile. The answer is
 // in the log. An answer that allows the command fails the fake.
 func (s *server) askPermission(toolCallID, command, executable string) error {
-	s.nextID++
-	if err := s.send(packet{"id": s.nextID, "method": "session/request_permission", "params": packet{
-		"sessionId": s.sessionID,
-		"toolCall":  packet{"toolCallId": toolCallID, "title": command, "kind": "execute", "rawInput": packet{"command": command, "commands": []string{executable}}},
-		"options":   permissionOptions(),
-	}}); err != nil {
-		return err
-	}
-	allowed, err := s.awaitPermission()
+	allowed, err := s.requestPermission(packet{"toolCallId": toolCallID, "title": command, "kind": "execute", "status": "pending",
+		"rawInput": packet{"command": command, "commands": []string{executable}}})
 	if err != nil {
 		return err
 	}
@@ -873,8 +880,20 @@ func (s *server) askPermission(toolCallID, command, executable string) error {
 	return nil
 }
 
+// requestPermission asks for a permission and reports whether it was given.
+func (s *server) requestPermission(toolCall packet) (bool, error) {
+	s.nextID++
+	if err := s.send(packet{"id": s.nextID, "method": "session/request_permission", "params": packet{
+		"sessionId": s.sessionID, "toolCall": toolCall, "options": permissionOptions(),
+	}}); err != nil {
+		return false, err
+	}
+	return s.awaitPermission()
+}
+
 func permissionOptions() []packet {
-	return []packet{{"optionId": "allow_once", "kind": "allow_once", "name": "Allow once"}, {"optionId": "reject_once", "kind": "reject_once", "name": "Deny"}}
+	return []packet{{"optionId": "allow_once", "kind": "allow_once", "name": "Allow once"},
+		{"optionId": "allow_always", "kind": "allow_always", "name": "Always allow"}, {"optionId": "reject_once", "kind": "reject_once", "name": "Deny"}}
 }
 
 // awaitPermission waits for the answer to a permission request and reports
@@ -954,15 +973,22 @@ func (s *server) load(request incoming) error {
 	if err := s.event("user.message", packet{"content": "Earlier task"}); err != nil {
 		return err
 	}
+	connected, err := s.connectServers(request)
+	if err != nil {
+		return err
+	}
 	available := []packet{}
 	for _, model := range Models {
 		available = append(available, packet{"modelId": model, "name": model, "_meta": packet{"copilotUsage": "1x"}})
 	}
-	return s.result(request.ID, packet{"models": packet{"availableModels": available}, "configOptions": s.configOptions()})
+	if err := s.result(request.ID, packet{"models": packet{"availableModels": available}, "configOptions": s.configOptions()}); err != nil {
+		return err
+	}
+	return connected()
 }
 
-// runTests asks to run go test and ends the turn after a refusal as Copilot
-// does (measured: "Info: Operation cancelled by user", end_turn).
+// runTests asks to run go test and goes on after a refusal as Copilot does
+// after a JSON-RPC error (measured).
 func (s *server) runTests(promptID json.RawMessage) error {
 	if err := s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "tool-test", "title": "go test ./...", "kind": "execute", "status": "pending",
 		"rawInput": packet{"command": "go test ./...", "commands": []string{"go"}}}); err != nil {
@@ -971,10 +997,18 @@ func (s *server) runTests(promptID json.RawMessage) error {
 	if err := s.askPermission("tool-test", "go test ./...", "go"); err != nil {
 		return err
 	}
-	if err := s.update(packet{"sessionUpdate": "tool_call_update", "toolCallId": "tool-test", "status": "failed"}); err != nil {
+	if err := s.deniedCall("tool-test", unansweredPermission); errors.Is(err, errTurnEnded) {
+		if err := s.say("Info: Operation cancelled by user"); err != nil {
+			return err
+		}
+		return s.finish(promptID, "end_turn")
+	} else if err != nil {
 		return err
 	}
-	if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Info: Operation cancelled by user"}}); err != nil {
+	if err := s.event("model.call_start", packet{"model": s.config["model"]}); err != nil {
+		return err
+	}
+	if err := s.say("I could not run the tests."); err != nil {
 		return err
 	}
 	return s.finish(promptID, "end_turn")

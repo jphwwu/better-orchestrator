@@ -295,7 +295,7 @@ func TestSessionErrorFailsARequestThatEndsWithEndTurn(t *testing.T) {
 	}
 }
 
-func TestReadOnlyWorkerThatAsksToRunGoTestEndsTheRequestNamingIt(t *testing.T) {
+func TestReadOnlyWorkerThatAsksToRunGoTestGoesOnAndTheReplyNamesIt(t *testing.T) {
 	f := newFixture(t)
 	d := f.descriptor("gpt-6.2-sol")
 	session, _, err := f.open(d, "")
@@ -308,8 +308,8 @@ func TestReadOnlyWorkerThatAsksToRunGoTestEndsTheRequestNamingIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(reply, "refused the command `go test ./...`") {
-		t.Errorf("the reply does not name the refused command: %q", reply)
+	if !strings.Contains(reply, "refused the command `go test ./...`") || !strings.Contains(reply, "I could not run the tests.") || strings.Contains(reply, "ended the turn") {
+		t.Errorf("the reply does not name the refused command or stops there: %q", reply)
 	}
 	refused := slices.ContainsFunc(seen.tools, func(update runtime.ToolUpdate) bool {
 		return update.Call == "go test ./..." && update.Refusal != "" && update.Kind == "exec"
@@ -318,14 +318,31 @@ func TestReadOnlyWorkerThatAsksToRunGoTestEndsTheRequestNamingIt(t *testing.T) {
 		t.Errorf("no step names go test as refused: %+v", seen.tools)
 	}
 
-	var answer string
+	// An error, not reject_once, which would end the turn.
+	var answers []string
 	for _, entry := range f.entries() {
-		if entry.Method == "" && entry.Result != nil && strings.Contains(string(entry.Result), "optionId") {
-			answer = string(entry.Result)
+		if entry.Method == "" && entry.Error != nil {
+			answers = append(answers, string(entry.Error))
+		}
+		if strings.Contains(string(entry.Result), "optionId") {
+			t.Errorf("the permission was answered with an option: %s", entry.Result)
 		}
 	}
-	if !strings.Contains(answer, `"reject_once"`) {
-		t.Errorf("permission answer = %s", answer)
+	if len(answers) != 1 || !strings.Contains(answers[0], readOnlyRefusal) {
+		t.Errorf("errors = %v, want the one answer to the request", answers)
+	}
+}
+
+// A read-only worker's turn that ends with the refusal all the same still
+// completes, and the reply says so.
+func TestReadOnlyTurnThatARefusalEndedCompletesAndSaysSo(t *testing.T) {
+	f := newFixture(t, copilottest.RefusalEndsTurn)
+	session, d := f.openWorker(t)
+	defer session.Close()
+	var seen observed
+	_, reply, err := Backend{}.Run(session, seen.request(f, d, copilottest.RunTestsTask, t.Context()))
+	if err != nil || !strings.Contains(reply, "refused the command `go test ./...`") || !strings.Contains(reply, "ended the turn after the last refusal") {
+		t.Fatalf("reply = %q, %v", reply, err)
 	}
 }
 

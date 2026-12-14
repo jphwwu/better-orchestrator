@@ -13,6 +13,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -23,8 +24,12 @@ var subscribedEvents = []string{
 	"assistant.turn_start", "assistant.idle", "session.idle",
 	"model.call_start", "model.call_finished", "session.error",
 	"session.usage_checkpoint", "tool.execution_start", "tool.execution_complete",
-	"session.warning", "user.message",
+	"session.warning", "user.message", mcpStatusEvent,
 }
+
+// mcpStatusEvent reports the connection of an MCP server. The one of the Git
+// tool arrives before the answer to session/new (measured).
+const mcpStatusEvent = "session.mcp_server_status_changed"
 
 // The config options a session sets before its first prompt.
 const (
@@ -58,6 +63,14 @@ type Session struct {
 	// askedCommands are the tool call IDs of the commands Copilot asked a
 	// permission for (permission).
 	askedCommands map[string]bool
+
+	// git is what a writer's Git commands may touch, and gitTool the MCP
+	// server Copilot hands them to. A read-only session has neither.
+	git     sandbox.GitMetadata
+	gitTool *gitTool
+	// gitToolStatus is Copilot's connection to it during the open, and
+	// gitToolError why it failed.
+	gitToolStatus, gitToolError string
 
 	// model and effort are what the session confirmed; catalog is its model
 	// list.
@@ -174,7 +187,22 @@ func openInHome(ctx, startup context.Context, options openOptions) (*Session, er
 	if err := waitForPreviousProcess(startup, options.home); err != nil {
 		return nil, err
 	}
-	inputs, err := gatherPolicyInputs(options.home, options.checkout, options.role, options.access)
+	temporary, err := newTemporaryDirectory()
+	if err != nil {
+		return nil, err
+	}
+	session, err := openWithTemporaryDirectory(ctx, startup, options, temporary)
+	if err != nil {
+		// Also when Copilot ran: by now it has ended.
+		temporary.remove()
+	}
+	return session, err
+}
+
+// openWithTemporaryDirectory is openInHome once the process's temporary
+// directory exists. The connection removes the directory with the process.
+func openWithTemporaryDirectory(ctx, startup context.Context, options openOptions, temporary temporaryDirectory) (*Session, error) {
+	inputs, err := gatherPolicyInputs(options.home, temporary, options.checkout, options.role, options.access)
 	if err != nil {
 		return nil, err
 	}
@@ -191,16 +219,46 @@ func openInHome(ctx, startup context.Context, options openOptions) (*Session, er
 		home: options.home, checkout: inputs.checkout, role: options.role,
 		policy: policy.UserPolicy.Filesystem, askedCommands: map[string]bool{},
 	}
-	conn, err := start(ctx, options.binary, inputs.checkout, options.home, workerEnvironment(inputs.home, inputs.files))
+	if options.role == worker.Writing {
+		if err := session.offerGitTool(options.access, temporary.dir); err != nil {
+			return nil, err
+		}
+	}
+	conn, err := start(ctx, launch{
+		binary: options.binary, arguments: arguments(options.role), directory: inputs.checkout, home: options.home, temporary: temporary.root,
+		environment: workerEnvironment(inputs.home, inputs.files, inputs.environment),
+	})
 	if err != nil {
+		session.gitTool.close()
 		return nil, err
 	}
 	session.conn = conn
+	if session.gitTool != nil {
+		// One server belongs to one process.
+		go func() { <-conn.exited; session.gitTool.close() }()
+	}
 	if err := session.initialize(startup, options, inputs); err != nil {
 		conn.kill()
 		return nil, err
 	}
 	return session, nil
+}
+
+// offerGitTool starts the Git tool of a writer's session, for its branch in
+// the recorded worktree. messages is where the worker's commands write commit
+// messages.
+func (s *Session) offerGitTool(access sandboxAccess, messages sandbox.PrivateDir) error {
+	git, err := sandbox.WorktreeMetadata(s.checkout, access.commonGitDir, access.gitDir, access.branch)
+	if err != nil {
+		return fmt.Errorf("the Git tool of the Copilot CLI worker cannot use its worktree: %w", err)
+	}
+	git.GitWritePolicy = sandbox.GitWritePolicy{MergeBase: access.mergeBase, MessageTemp: messages, KeepAgentSettings: true}
+	git.NoCommit = access.noCommit
+	s.git = git
+	if s.gitTool, err = startGitTool(s.runGit); err != nil {
+		return fmt.Errorf("start the Git tool of the Copilot CLI worker: %w", err)
+	}
+	return nil
 }
 
 // initialize runs the handshake: initialize, session/new or session/load, the
@@ -237,6 +295,9 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 			return err
 		}
 		if ok {
+			if err := s.awaitGitTool(startup); err != nil {
+				return err
+			}
 			if err := s.verifySandbox(startup, inputs); err != nil {
 				return err
 			}
@@ -245,7 +306,8 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 	}
 
 	var created newSession
-	if err := s.conn.call(startup, "session/new", object{"cwd": s.checkout, "mcpServers": []any{}}, &created, s.ignore); err != nil {
+	s.gitToolStatus, s.gitToolError = "", ""
+	if err := s.conn.call(startup, "session/new", object{"cwd": s.checkout, "mcpServers": s.gitTool.mcpServers()}, &created, s.opening); err != nil {
 		return s.startupError("session/new", startup, err)
 	}
 	if created.SessionID == "" {
@@ -261,10 +323,55 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 		s.catalog = append(s.catalog, model.ModelID)
 	}
 
+	if err := s.awaitGitTool(startup); err != nil {
+		return err
+	}
 	if err := s.verifySandbox(startup, inputs); err != nil {
 		return err
 	}
 	return s.applySettings(startup, created.sessionConfig, options.model, options.effort)
+}
+
+// opening takes the messages Copilot sends while it opens a session: the
+// connection of the Git tool counts, the rest is ignored.
+func (s *Session) opening(event message) {
+	var status struct {
+		Type string `json:"type"`
+		Data struct {
+			Server string `json:"serverName"`
+			Status string `json:"status"`
+			Error  string `json:"error"`
+		} `json:"data"`
+	}
+	if event.Method == sessionEventMethod && decode(event.Params, &status) && status.Type == mcpStatusEvent && status.Data.Server == gitToolServer {
+		s.gitToolStatus, s.gitToolError = status.Data.Status, status.Data.Error
+	}
+	s.ignore(event)
+}
+
+// awaitGitTool waits until Copilot connected to a writer's Git tool. Copilot
+// opens the session and runs prompts also without it (measured), and the
+// worker could then not commit.
+func (s *Session) awaitGitTool(startup context.Context) error {
+	for s.gitTool != nil && s.gitToolStatus != "connected" {
+		if s.gitToolStatus != "" && s.gitToolStatus != "pending" {
+			detail := s.gitToolStatus
+			if s.gitToolError != "" {
+				detail += ": " + s.gitToolError
+			}
+			return fmt.Errorf("the Copilot CLI did not connect to Better Orchestrator's Git tool (%s), so the worker could not commit", detail)
+		}
+		select {
+		case <-startup.Done():
+			return fmt.Errorf("the Copilot CLI did not connect to Better Orchestrator's Git tool in time, so the worker could not commit: %w", startup.Err())
+		case event, ok := <-s.conn.messages:
+			if !ok {
+				return s.startupError("the connection to the Git tool", startup, errDisconnected)
+			}
+			s.opening(event)
+		}
+	}
+	return nil
 }
 
 // load restores the worker's stored session with session/load. What Copilot
@@ -275,7 +382,7 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 // a process that exited fails it.
 func (s *Session) load(startup context.Context, id string) (newSession, bool, error) {
 	var loaded newSession
-	err := s.conn.call(startup, "session/load", object{"sessionId": id, "cwd": s.checkout, "mcpServers": []any{}}, &loaded, s.ignore)
+	err := s.conn.call(startup, "session/load", object{"sessionId": id, "cwd": s.checkout, "mcpServers": s.gitTool.mcpServers()}, &loaded, s.opening)
 	var refused *rpcError
 	switch {
 	case errors.As(err, &refused):

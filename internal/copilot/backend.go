@@ -26,13 +26,14 @@ type Backend struct {
 }
 
 // noWriters is why a Copilot CLI writer offers nothing that needs a running
-// turn: writers come with ticket 04.
+// turn: writers come with the second step of ticket 04.
 const noWriters = "Copilot CLI writing workers come with ticket 04 of the Copilot runtime (Git rules and sandbox)"
 
-// ErrWriters refuses a Copilot CLI writer: its sandbox is in place
-// (sandboxPolicy), but it could not commit without the Git broker, which
-// ticket 04 of the Copilot runtime connects. The start checks of the service
-// refuse with it too.
+// ErrWriters refuses a Copilot CLI writer. Its sandbox, its Git tool and the
+// answers to its permission requests are in place; what a cancel, a failure
+// and a restart do to its work is not (second step of ticket 04). The start
+// checks of the service refuse with it too. Only a test gets past it
+// (EnableWritersForTest).
 var ErrWriters = errors.New(noWriters + "; start a read-only worker or use another runtime")
 
 // ValidateModelName accepts a Copilot model ID such as gpt-6.2-sol or auto:
@@ -99,7 +100,7 @@ func (Backend) PreparesAtStart() bool { return true }
 
 // Open starts the worker's Copilot process and session.
 func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
-	if d.Role == worker.Writing {
+	if d.Role == worker.Writing && !writersEnabled() {
 		return nil, worker.OpenInfo{}, ErrWriters
 	}
 	path, err := binary()

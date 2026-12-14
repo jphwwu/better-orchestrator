@@ -101,6 +101,7 @@ type logEntry struct {
 	Method    string          `json:"method"`
 	Params    json.RawMessage `json:"params"`
 	Result    json.RawMessage `json:"result"`
+	Error     json.RawMessage `json:"error"`
 }
 
 func (f *fixture) entries() []logEntry {

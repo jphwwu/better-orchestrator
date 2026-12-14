@@ -27,21 +27,26 @@ type sandboxAccess struct {
 	stateDirectories     []string
 	// envFile is a writer's env file, which only the service reads.
 	envFile string
+	// branch, mergeBase and noCommit limit what a writer's Git tool does.
+	branch, mergeBase string
+	noCommit          bool
 }
 
 func accessOf(d worker.Descriptor) sandboxAccess {
 	return sandboxAccess{
 		commonGitDir: d.CommonGitDir, gitDir: d.GitDir, readDirectories: d.ReadDirectories,
 		stateDirectories: d.StateDirectories, envFile: d.EnvFile,
+		branch: d.Branch, mergeBase: d.MergeBase, noCommit: d.Commit.NoCommit(),
 	}
 }
 
-// privateFiles are the worker's own files for its commands, below its
-// Copilot home. The sandbox opens temp and cache one by one. Their parent is
-// not opened and not writable for anyone while Copilot runs, so no command
-// can remove one of them and put a link in its place: Copilot resolves the
-// paths again for every command, and the next one would write where the link
-// leads (measured).
+// privateFiles are the worker's own files for its commands: temp in the
+// process's temporaryDirectory, the others below the worker's Copilot home.
+// The sandbox opens temp and cache one by one. Their parents are not opened
+// and not writable for anyone while Copilot runs, so no command can remove
+// one of them and put a link in its place: Copilot resolves the paths again
+// for every command, and the next one would write where the link leads
+// (measured).
 type privateFiles struct {
 	temp, cache string
 	// gitConfig replaces the user's ~/.gitconfig, which the sandbox closes:
@@ -53,28 +58,29 @@ type privateFiles struct {
 // attributes files it reads by default and warns about.
 const workerGitConfig = "[core]\n\texcludesFile = /dev/null\n\tattributesFile = /dev/null\n"
 
-// commandsDirectory holds the privateFiles in a Copilot home.
+// commandsDirectory holds the privateFiles of a Copilot home.
 const commandsDirectory = "commands"
 
-// createPrivateFiles creates the private files in the canonical home. No
-// Copilot of this home may run. It refuses a file or directory that is not
-// what an earlier start left, such as a link.
-func createPrivateFiles(home string) (privateFiles, error) {
+// createPrivateFiles creates the private files in the canonical home, for a
+// process whose temporary directory is temp. No Copilot of this home may run.
+// It refuses a file or directory that is not what an earlier start left, such
+// as a link.
+func createPrivateFiles(home, temp string) (privateFiles, error) {
 	root := filepath.Join(home, commandsDirectory)
-	files := privateFiles{temp: filepath.Join(root, "tmp"), cache: filepath.Join(root, "cache"), gitConfig: filepath.Join(root, "gitconfig")}
+	files := privateFiles{temp: temp, cache: filepath.Join(root, "cache"), gitConfig: filepath.Join(root, "gitconfig")}
 	err := ensureDirectory(root)
 	if err == nil {
 		err = os.Chmod(root, 0o700)
 	}
 	if err == nil {
-		err = errors.Join(ensureDirectory(files.temp), ensureDirectory(files.cache), replaceFile(files.gitConfig, []byte(workerGitConfig)))
+		err = errors.Join(ensureDirectory(files.cache), replaceFile(files.gitConfig, []byte(workerGitConfig)))
 	}
 	if err == nil {
 		err = os.Chmod(root, 0o500)
 	}
-	// Again behind the closed parent, where nothing can replace them.
+	// Again behind the closed parent, where nothing can replace it.
 	if err == nil {
-		err = errors.Join(ensureDirectory(files.temp), ensureDirectory(files.cache))
+		err = ensureDirectory(files.cache)
 	}
 	if err != nil {
 		return privateFiles{}, fmt.Errorf("prepare the private files of the Copilot CLI worker: %w", err)
@@ -214,9 +220,10 @@ func removeCopilotHome(home string) error {
 	return os.RemoveAll(home)
 }
 
-// gatherPolicyInputs resolves the paths of a worker's policy and creates its
-// private files.
-func gatherPolicyInputs(home, checkout string, role worker.Role, access sandboxAccess) (policyInputs, error) {
+// gatherPolicyInputs resolves the paths of a worker's policy, creates its
+// private files and closes temporary, the process's temporary directory. A
+// writer's worktree gets its agent settings directories.
+func gatherPolicyInputs(home string, temporary temporaryDirectory, checkout string, role worker.Role, access sandboxAccess) (policyInputs, error) {
 	in := policyInputs{role: role}
 	var err error
 	if in.home, err = sandbox.CanonicalPath(home); err != nil {
@@ -225,22 +232,34 @@ func gatherPolicyInputs(home, checkout string, role worker.Role, access sandboxA
 	if in.checkout, err = sandbox.CanonicalPath(checkout); err != nil {
 		return policyInputs{}, fmt.Errorf("resolve the checkout of the Copilot CLI worker: %w", err)
 	}
-	if in.files, err = createPrivateFiles(in.home); err != nil {
+	temp, err := sandbox.CanonicalPath(temporary.dir.Path())
+	if err != nil {
+		return policyInputs{}, fmt.Errorf("resolve the temporary directory of the Copilot CLI worker: %w", err)
+	}
+	if in.files, err = createPrivateFiles(in.home, temp); err != nil {
 		return policyInputs{}, err
 	}
+	build, err := sandbox.NewBuildAccess(sandbox.BuildDirectories{
+		Temp: in.files.temp, Cache: in.files.cache, Settings: temporary.root, State: access.stateDirectories,
+	})
+	if err != nil {
+		return policyInputs{}, fmt.Errorf("find the toolchains for the Copilot CLI worker: %w", err)
+	}
+	in.environment = build.Environment
+	if err := temporary.close(); err != nil {
+		return policyInputs{}, fmt.Errorf("close the temporary directory of the Copilot CLI worker: %w", err)
+	}
+
 	if in.gitMetadata, err = gitMetadataPaths(in.checkout, role, access); err != nil {
 		return policyInputs{}, err
 	}
-	for _, path := range slices.Concat(access.readDirectories, sandbox.DependencyCaches(access.stateDirectories)) {
-		canonical, err := sandbox.CanonicalPath(path)
-		if err != nil {
-			return policyInputs{}, fmt.Errorf("resolve the readable directory %s: %w", path, err)
+	if role == worker.Writing {
+		if err := checkWorktreeParent(in.checkout); err != nil {
+			return policyInputs{}, err
 		}
-		// Copilot would only note that it cannot open it.
-		if _, err := os.Stat(canonical); errors.Is(err, fs.ErrNotExist) {
-			continue
+		if in.agentSettings, err = prepareAgentSettings(in.checkout); err != nil {
+			return policyInputs{}, err
 		}
-		in.readable = append(in.readable, canonical)
 	}
 	if in.systemReads, err = systemReads(); err != nil {
 		return policyInputs{}, err
@@ -249,9 +268,66 @@ func gatherPolicyInputs(home, checkout string, role worker.Role, access sandboxA
 	// sandbox opens only what is listed, so a writer never had them.
 	in.stores, err = sandbox.WorkerSecretStores(sandbox.WorkerReads{
 		StateDirectories: access.stateDirectories, Keychains: sandbox.DenyKeychains, ReadOnly: true,
-		DeniedFiles: append(userGitConfigFiles(), access.envFile),
+		DeniedFiles: slices.Concat(userGitConfigFiles(), build.Denied, []string{access.envFile}),
 	})
-	return in, err
+	if err != nil {
+		return policyInputs{}, err
+	}
+	for _, path := range access.readDirectories {
+		canonical, exists, err := existingPath(path)
+		if err != nil {
+			return policyInputs{}, fmt.Errorf("resolve the readable directory %s: %w", path, err)
+		}
+		if exists {
+			in.readable = append(in.readable, canonical)
+		}
+	}
+	in.readable = append(in.readable, buildPaths(build.Read, in)...)
+	return in, nil
+}
+
+// existingPath resolves a path. Copilot would only note that it cannot open
+// one that does not exist.
+func existingPath(path string) (canonical string, exists bool, err error) {
+	canonical, err = sandbox.CanonicalPath(path)
+	if err != nil {
+		return "", false, err
+	}
+	_, err = os.Stat(canonical)
+	return canonical, !errors.Is(err, fs.ErrNotExist), nil
+}
+
+// buildPaths are the toolchains and caches the policy can open. They come from
+// the user's environment, so one that would open more than itself is left out
+// instead of failing the start. One inside the checkout keeps the access the
+// checkout has.
+func buildPaths(paths []string, in policyInputs) []string {
+	userHome, err := os.UserHomeDir()
+	if err == nil {
+		userHome, err = sandbox.CanonicalPath(userHome)
+	}
+	if err != nil {
+		return nil
+	}
+	var usable []string
+	for _, path := range paths {
+		canonical, exists, err := existingPath(path)
+		if err == nil && (!exists || contains(in.checkout, canonical)) {
+			continue
+		}
+		if err == nil && (contains(canonical, userHome) || contains(canonical, in.checkout)) {
+			err = errors.New("it contains the home directory or the checkout")
+		}
+		if err == nil {
+			err = checkGrant(canonical, in)
+		}
+		if err != nil {
+			log.Printf("Copilot CLI worker in %s: its builds do not read %s: %v", in.checkout, path, err)
+			continue
+		}
+		usable = append(usable, canonical)
+	}
+	return usable
 }
 
 // userGitConfigFiles are the user's Git configuration files, which can hold
@@ -401,14 +477,14 @@ func inheritedEnvironment() []string {
 	return environment
 }
 
-// workerEnvironment is the environment of a worker's Copilot.
-func workerEnvironment(home string, files privateFiles) []string {
-	environment := inheritedEnvironment()
-	environment = append(environment, sandbox.CacheEnvironment(files.temp)...)
+// workerEnvironment is the environment of a worker's Copilot. build are the
+// variables of its builds (sandbox.BuildAccess).
+func workerEnvironment(home string, files privateFiles, build []string) []string {
+	environment := append(inheritedEnvironment(), "TMPDIR="+files.temp)
+	environment = append(environment, build...)
 	environment = append(environment, sandbox.ScopedGitEnvironment()...)
 	return append(environment,
 		homeVariable+"="+home,
-		"GOCACHE="+filepath.Join(files.cache, "go-build"),
 		"GIT_CONFIG_GLOBAL="+files.gitConfig, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0",
 		// The exports of a login shell would replace the variables above.
 		"COPILOT_DISABLE_LOGIN_SHELL_ENV=1",

@@ -5,15 +5,32 @@
 //
 // # The switch
 //
-// The runtime is complete for read-only workers but not released: a writer
-// needs the Git rules of ticket 04. Until ticket 09 lifts it, a switch keeps the runtime out of every build
-// of main: Enabled is false, so the service refuses the runtime wherever a
-// start, a profile, a reviewer, a verifier or a restart names it, does not
-// register the backend, and lists it in no tool, help page or doctor count.
+// The runtime is complete for read-only workers but not released. Until
+// ticket 09 lifts it, a switch keeps the runtime out of every build of main:
+// Enabled is false, so the service refuses the runtime wherever a start, a
+// profile, a reviewer, a verifier or a restart names it, does not register
+// the backend, and lists it in no tool, help page or doctor count.
 // Only tests open the switch (gate.go): EnableForTest from a test binary, and
 // the integration suite through an unexported string it sets with -ldflags
 // when it builds its own CLI. Do not add an environment variable or a flag
 // for it, and do not document the runtime for users before ticket 09.
+//
+// Writers have a second switch, ErrWriters. Their sandbox, Git tool and
+// permission table are built; cancel, WIP commits, the end of their other
+// processes, restarts and instructions are the second step of ticket 04. Only
+// EnableWritersForTest opens it.
+//
+// # Writers
+//
+// docs/adr/0015 has the reasons. gitTool is the MCP server through which a
+// writer's model reaches the Git broker (runGit); Session.run opens it for
+// the request and closes it again (begin). decidePermission answers every
+// permission request, by the form of the request and the policy, and
+// answerPermission refuses with a JSON-RPC error, which keeps the turn going.
+// steps.go turns refusals, rules of --deny-tool and Git results into the
+// request's steps. checkWorktreeParent and prepareAgentSettings refuse a
+// worktree the sandbox could not protect; the service makes it fit
+// (worker.ClosedWorktreeParent).
 //
 // # Sandbox
 //
@@ -26,8 +43,8 @@
 // differs or anything but Copilot itself gave it. Commands inherit the
 // process's environment, so workerEnvironment lists what a worker gets: no
 // token, which is why SignedIn counts a stored login only. The answer is
-// text for people: check its layout, and run sandbox_real_test.go, whenever
-// the pin changes.
+// text for people: check its layout, and run the tests of sandbox_real_test.go
+// and writer_real_test.go, whenever the pin changes.
 //
 // # Cancel, Send now and restart
 //
@@ -60,10 +77,10 @@
 //
 // # Tests
 //
-// Tests run no real Copilot CLI, except those of sandbox_real_test.go, which
-// are skipped unless BETTER_ORCHESTRATOR_TEST_REAL_COPILOT is 1. They check
-// the sandbox from outside, need a signed-in Copilot and cost about one AI
-// credit. The fake ACP server of copilottest
+// Tests run no real Copilot CLI, except those of sandbox_real_test.go and
+// writer_real_test.go, which are skipped unless
+// BETTER_ORCHESTRATOR_TEST_REAL_COPILOT is 1. They check the sandbox from
+// outside, need a signed-in Copilot and cost about four AI credits. The fake ACP server of copilottest
 // replays the measured protocol; the fixtures it adds without a measured
 // transcript are marked as assumed there, for ticket 09 to check.
 package copilot

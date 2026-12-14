@@ -35,12 +35,16 @@ func SignedIn(ctx context.Context, binary string) error {
 		return fmt.Errorf("create a home for the Copilot CLI sign-in check: %w", err)
 	}
 	defer func() { _ = removeCopilotHome(home) }()
-	files, err := createPrivateFiles(home)
+	files, err := createPrivateFiles(home, home)
+	if err != nil {
+		return err
+	}
+	build, err := sandbox.NewBuildAccess(sandbox.BuildDirectories{Temp: files.temp, Cache: files.cache, Settings: home})
 	if err != nil {
 		return err
 	}
 
-	err = copilotquota.SignedInWith(ctx, binary, workerEnvironment(home, files))
+	err = copilotquota.SignedInWith(ctx, binary, workerEnvironment(home, files, build.Environment))
 	if name := TokenVariable(); name != "" && errors.Is(err, copilotquota.ErrNotSignedIn) {
 		return fmt.Errorf("%w: a worker uses only the stored login, and the token in %s does not count, because the worker's commands would inherit it", err, name)
 	}

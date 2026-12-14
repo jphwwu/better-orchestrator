@@ -77,7 +77,7 @@ The OpenCode and Claude Code writing profiles protect the common Git directory a
 
 ## Agent settings of the repository
 
-A writing worker cannot create, change, move or remove `.codex` and `.agents` at the root of its worktree, in any letter case, also not through `git mv`. Codex starts the MCP servers and hooks configured in `.codex` outside every sandbox once the repository is trusted, so a worker that writes there could leave its own. Codex protects both folders from its own workers. The rule covers Claude Code and OpenCode workers, the host sandbox and the Git commands Better Orchestrator runs for a worker.
+A writing worker cannot create, change, move or remove `.codex` and `.agents` at the root of its worktree, in any letter case, also not through `git mv`. Codex starts the MCP servers and hooks configured in `.codex` outside every sandbox once the repository is trusted, so a worker that writes there could leave its own. Codex protects both folders from its own workers. The rule covers Claude Code, OpenCode and Copilot CLI workers, the host sandbox and the Git commands Better Orchestrator runs for a worker. A Copilot CLI writer's worktree always has both folders, empty when the repository has none.
 
 A merge of the worker's base and its abort may write both folders. Their content then comes from the repository. Check changes to these folders before you merge a branch, and edit them yourself. `git rm --cached` can still drop their files from the worker's commit; the diff shows it.
 
@@ -180,26 +180,36 @@ A foreground command with a `timeout` never runs in OpenCode without asking, bec
 
 ## Copilot CLI workers
 
-Not available yet: the runtime is behind a switch that only tests open. Measured with Copilot CLI 1.0.125 on December 14, 2026.
+Not available yet: the runtime is behind a switch that only tests open, and writing workers behind a second one until cancel, WIP commits and restarts are built for them. Measured with Copilot CLI 1.0.125 on December 14, 2026.
 
 Copilot runs a worker's commands in its own sandbox under a policy Better Orchestrator writes and checks before the first prompt ([ADR 0015](adr/0015-copilot-cli-sandbox.md)). Copilot's own file tools follow the same lists of paths.
 
 | Access | Paths |
 | --- | --- |
 | Read and write | The worker's private temporary and cache directories; for a writing worker its worktree |
-| Read only | The checkout of a read-only worker, the shared Git directory, the worktree's own Git folder and its `.git` pointer, `~/.m2/repository`, `~/.gradle/caches`, the diff snapshot, each `--read-path`, and the system directories Copilot always opens (`/usr/bin`, `/usr/local`, `/opt/homebrew`, Xcode) |
-| Denied, also inside a readable directory | The secret stores, Maven's and Gradle's credential files, the user's Git configuration (`~/.gitconfig`, `~/.config/git/config` and where their links lead), and a writer's env file |
+| Read only | The checkout of a read-only worker, the shared Git directory, the worktree's own Git folder and its `.git` pointer, `.codex` and `.agents` of a writing worker's worktree, the diff snapshot, each `--read-path`, the toolchains and caches below, and the system directories Copilot always opens (`/usr/bin`, `/usr/local`, `/opt/homebrew`, `/Library`, `/private/etc`, Xcode) |
+| Read only, for builds | The Go installation and module cache (also `GOROOT` and `GOMODCACHE`), the JDK `JAVA_HOME` names, `~/.m2/repository`, `~/.gradle/caches`, a copy of `~/.m2/settings.xml` without servers and proxies, and the Node.js installation on `PATH` |
+| Denied, also inside a readable directory | The secret stores, Maven's and Gradle's credential files, npm's global configuration in the Node.js installation, the user's Git configuration (`~/.gitconfig`, `~/.config/git/config` and where their links lead), and a writer's env file |
 | Closed because nothing opens it | Everything else, such as the rest of the home directory, `/tmp`, other workers' worktrees and homes, the service's records, logs and sockets, and the policy file itself |
 
-Commands have no network, neither outbound nor to localhost. `git status`, `git log` and `git diff` work; `git add` and `git commit` fail in the sandbox. Git reads a small configuration of the service instead of `~/.gitconfig`.
+Commands have no network, neither outbound nor to localhost. `git status`, `git log` and `git diff` work; `git add` and `git commit` fail in the sandbox. A writing worker stages, commits and merges its base with the tool `worktree_git` (`better_orchestrator-worktree_git` for the model), which runs the [Git broker](#git-metadata-of-the-own-branch) of the other runtimes. Git reads a small configuration of the service instead of `~/.gitconfig`.
 
 Commands see only listed environment variables: path, user, locale, proxy, certificates, toolchain paths, and those Better Orchestrator sets. Tokens never reach a worker, so it needs the login that `copilot login` stores; `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` alone do not start one.
 
-Better Orchestrator allows Copilot's request to access a path outside the checkout when the sandbox opens that path. It refuses everything else a read-only worker asks a permission for, and Copilot then ends the turn.
+Go, Maven and Node.js tests run offline, Mockito's inline mocks included. The tools get the variables of the host sandbox: Maven runs with `--offline`, Go without the user's `go env` file, npm without the user's `.npmrc`.
+
+Better Orchestrator allows Copilot's request to access a path outside the checkout when the sandbox opens that path. A writing worker may also edit files in its worktree and its private directories and run shell commands, except Git writes. Everything else is refused. A refused operation does not run, and Copilot goes on with its turn. Copilot's model reads only that a permission was denied; the request shows the step as `declined` with the reason, and the reply lists the refused operations. If Copilot ends the turn after a refusal all the same, a writing worker's request fails and names the operation.
+
+A writing worker's worktree lies in a directory of its own, `worktrees/<worker>/<worker>`, which is closed for writing, so that no command can put a link in the worktree's place. To remove such a worktree by hand, run `chmod 700` on that directory first. Better Orchestrator does that when it removes the worktree.
 
 Known limits:
 
-- **Toolchains in the home directory are closed**, such as `~/go`, `~/.cargo`, `~/.jenv`, `~/.sdkman` and `~/.nvm`, and so are the JDKs in `/Library/Java`. A Go build that needs downloaded modules fails.
+- **Other toolchains in the home directory are closed**, such as `~/.cargo`, `~/.rustup` and SwiftPM's caches. So are the launchers of version managers (`~/.jenv/shims`): Maven and Gradle find the JDK through `JAVA_HOME`, a bare `java` from a shim fails.
+- **No server in a test.** A command cannot open a TCP port, not even on localhost. Unix sockets work in the temporary directory.
+- **`cc` finds no SDK.** The developer tools stand before `/usr/bin` on `PATH`, so `cc` and `clang` run without the SDK that Apple's launcher adds. `xcrun cc` works.
+- **Agent settings must be directories.** A writing worker does not start in a repository whose `.codex` or `.agents` is a file or a link, nor in a worktree that a worker of another runtime had before.
+- **Nested repositories.** Copilot's sandbox cannot keep a worker from creating one in its worktree. Better Orchestrator moves it aside after each step, as for the other runtimes.
+- **Edits by other models.** The form of an edit request is measured with a Claude model. A request in another form, such as one that moves a file, is refused; the model can still use the shell.
 - **Hooks of the repository** (`.github/hooks`) run without a permission, inside the sandbox. `disableAllHooks` in the worker's settings did not stop them.
 - **Files a Git configuration includes** (`[include]`) are not denied. They stay closed unless they lie in a readable directory.
 - **Other installations.** The check before the first prompt knows the paths Copilot CLI 1.0.125 opens as installed on the Mac it was measured on. A Copilot that keeps its built-in skills elsewhere does not start.

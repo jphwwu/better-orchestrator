@@ -9,11 +9,15 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // Arguments starts Copilot CLI as an ACP agent. --no-auto-update keeps the
@@ -23,6 +27,24 @@ import (
 // --allow-all, --allow-all-tools or --yolo is ever passed: every permission
 // request reaches the service.
 var Arguments = []string{"--acp", "--no-auto-update", "--disable-builtin-mcps", "--sandbox"}
+
+// arguments are the arguments of a worker's Copilot. A writer may call the
+// Git tool without a permission request, and its shell refuses the Git writes
+// of the broker's list, also behind git -C and in a longer line (measured). A
+// refusal by these rules does not end the turn. They are only the first
+// barrier: a write that hides in a script or depends on its arguments is
+// refused by the permission table or fails in the sandbox.
+func arguments(role worker.Role) []string {
+	arguments := slices.Clone(Arguments)
+	if role != worker.Writing {
+		return arguments
+	}
+	arguments = append(arguments, "--allow-tool="+gitToolServer)
+	for _, command := range sandbox.GitWrites() {
+		arguments = append(arguments, "--deny-tool=shell(git "+command+")")
+	}
+	return arguments
+}
 
 // homeVariable is the environment variable of Copilot's state directory.
 const homeVariable = "COPILOT_HOME"
@@ -69,20 +91,33 @@ type connection struct {
 	endOnce sync.Once
 
 	// home is the worker's COPILOT_HOME, which notes the process group
-	// (processFile); lease keeps the guard that kills the group when the
+	// (processFile); temporary is the root of its temporary directory, which
+	// goes with the process. lease keeps the guard that ends both when the
 	// service dies (guardProcessGroup).
 	home        string
+	temporary   string
 	lease       *os.File
 	guardExited <-chan struct{}
 }
 
-// start runs Copilot in its own process group with environment
-// (workerEnvironment); home is its COPILOT_HOME. ctx bounds the process's
-// whole life, not only its start.
-func start(ctx context.Context, binary, directory, home string, environment []string) (*connection, error) {
-	process := exec.CommandContext(ctx, binary, Arguments...)
-	process.Dir = directory
-	process.Env = environment
+// launch is how one Copilot process starts. home is its COPILOT_HOME,
+// temporary the root of its temporary directory, and environment its whole
+// environment (workerEnvironment).
+type launch struct {
+	binary      string
+	arguments   []string
+	directory   string
+	home        string
+	temporary   string
+	environment []string
+}
+
+// start runs Copilot in its own process group. ctx bounds the process's whole
+// life, not only its start.
+func start(ctx context.Context, launch launch) (*connection, error) {
+	process := exec.CommandContext(ctx, launch.binary, launch.arguments...)
+	process.Dir = launch.directory
+	process.Env = launch.environment
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	process.Cancel = func() error { return syscall.Kill(-process.Process.Pid, syscall.SIGKILL) }
 	process.WaitDelay = time.Second
@@ -99,16 +134,16 @@ func start(ctx context.Context, binary, directory, home string, environment []st
 	}
 	if err := process.Start(); err != nil {
 		_ = input.Close()
-		return nil, fmt.Errorf("could not start the Copilot CLI %s: %w", binary, err)
+		return nil, fmt.Errorf("could not start the Copilot CLI %s: %w", launch.binary, err)
 	}
 	group := process.Process.Pid
-	lease, guardExited, err := guardProcessGroup(group)
+	lease, guardExited, err := guardProcessGroup(group, launch.temporary)
 	if err != nil {
 		_ = syscall.Kill(-group, syscall.SIGKILL)
 		_ = process.Wait()
 		return nil, err
 	}
-	if err := recordProcess(home, group); err != nil {
+	if err := recordProcess(launch.home, group); err != nil {
 		_ = syscall.Kill(-group, syscall.SIGKILL)
 		_ = process.Wait()
 		releaseGuard(lease)
@@ -118,7 +153,7 @@ func start(ctx context.Context, binary, directory, home string, environment []st
 
 	c := &connection{
 		process: process, input: input.(*os.File), messages: make(chan message, 64), exited: make(chan struct{}),
-		home: home, lease: lease, guardExited: guardExited,
+		home: launch.home, temporary: launch.temporary, lease: lease, guardExited: guardExited,
 	}
 	go c.read(output, afterProcessWait)
 	return c, nil
@@ -147,6 +182,7 @@ func (c *connection) read(output io.Reader, afterWait func()) {
 		// Nothing of the group may outlive Copilot, then the guard can go.
 		group := c.process.Process.Pid
 		c.endProcessGroup()
+		removeTemporary(c.temporary)
 		releaseGuard(c.lease)
 		<-c.guardExited
 		forgetProcess(c.home, group)

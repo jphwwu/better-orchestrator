@@ -26,9 +26,19 @@ var previousProcessLimit = 10 * time.Second
 // service dies without ending it, as OpenCode's runtime guard does: the
 // service alone holds the write end of the guard's input, which reaches
 // EOF when the service dies. Writing a line to the returned lease and
-// closing it lets the guard exit without a kill.
-func guardProcessGroup(group int) (*os.File, <-chan struct{}, error) {
-	lease, exited, err := processgroup.Guard(`IFS= read -r done || kill -KILL -- "-$1"`, "copilot-guard", strconv.Itoa(group))
+// closing it lets the guard exit without a kill. The guard also removes the
+// process's temporary directory, which lies outside the state directory, where
+// the next start would not find it.
+func guardProcessGroup(group int, temporary string) (*os.File, <-chan struct{}, error) {
+	const script = `if ! IFS= read -r done; then
+	kill -KILL -- "-$1"
+	if [ -n "$2" ] && [ ! -L "$2" ]; then
+		sleep 0.2
+		chmod 700 "$2"
+		exec rm -rf -- "$2"
+	fi
+fi`
+	lease, exited, err := processgroup.Guard(script, "copilot-guard", strconv.Itoa(group), temporary)
 	if err != nil {
 		return nil, nil, fmt.Errorf("could not start the Copilot CLI process guard: %w", err)
 	}

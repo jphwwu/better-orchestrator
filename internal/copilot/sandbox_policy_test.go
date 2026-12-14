@@ -46,14 +46,6 @@ func testPolicy(t *testing.T, in policyInputs) sandboxSettings {
 	return policy
 }
 
-// writable says whether Copilot's sandbox lets a command write path: a
-// denied path wins over every grant, a read-only one over a writable parent
-// (both measured).
-func (p filesystemPolicy) writable(path string) bool {
-	in := func(directory string) bool { return contains(directory, path) }
-	return slices.ContainsFunc(p.ReadwritePaths, in) && !slices.ContainsFunc(p.ReadonlyPaths, in) && !slices.ContainsFunc(p.DeniedPaths, in)
-}
-
 func TestSandboxPolicyOpensAWorkersOwnPathsPerRole(t *testing.T) {
 	for role, writesCheckout := range map[worker.Role]bool{worker.Writing: true, worker.ReadOnly: false} {
 		t.Run(string(role), func(t *testing.T) {
@@ -161,7 +153,7 @@ func TestSandboxPolicyRefusesAStateDirectoryThatCopilotOpensByItself(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, root := range []string{"/usr/local/var/bo", "/opt/homebrew/var/bo", "/opt/homebrew", "/USR/Local/bo", skills + "/bo"} {
+	for _, root := range []string{"/usr/local/var/bo", "/opt/homebrew/var/bo", "/opt/homebrew", "/USR/Local/bo", skills + "/bo", "/Library/bo", "/private/etc/bo", "/usr/share/bo"} {
 		in := testInputs(worker.ReadOnly)
 		in.systemReads, in.home, in.checkout = reads, root+"/copilot-home/worker_a", root+"/worktrees/worker_a"
 		in.files = privateFiles{temp: in.home + "/commands/tmp", cache: in.home + "/commands/cache", gitConfig: in.home + "/commands/gitconfig"}

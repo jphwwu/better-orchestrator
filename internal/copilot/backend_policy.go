@@ -15,7 +15,7 @@ var errGitHubRead = errors.New("github_read requires Codex, Claude Code or OpenC
 
 func (Backend) StartRestrictions(role worker.Role) worker.StartRestrictions {
 	restrictions := worker.StartRestrictions{GitHubRead: errGitHubRead}
-	if role == worker.Writing {
+	if role == worker.Writing && !writersEnabled() {
 		restrictions.Role = ErrWriters
 	}
 	return restrictions

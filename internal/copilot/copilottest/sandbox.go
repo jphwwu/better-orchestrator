@@ -213,20 +213,12 @@ func (s *server) answerPolicy(id json.RawMessage) error {
 // before a built-in read and before a command that names the path (measured),
 // and reports whether it was allowed.
 func (s *server) readFile(id json.RawMessage, path string) error {
-	s.nextID++
-	if err := s.send(packet{"id": s.nextID, "method": "session/request_permission", "params": packet{
-		"sessionId": s.sessionID,
-		"toolCall": packet{"toolCallId": "tool-read", "title": "Access paths outside trusted directories", "kind": "read", "status": "pending",
-			"rawInput": packet{"path": path}, "locations": []packet{{"path": path}}},
-		"options": permissionOptions(),
-	}}); err != nil {
-		return err
-	}
-	allowed, err := s.awaitPermission()
+	allowed, err := s.requestPermission(packet{"toolCallId": "tool-read", "title": "Access paths outside trusted directories", "kind": "read", "status": "pending",
+		"rawInput": packet{"path": path}, "locations": []packet{{"path": path}}})
 	if err != nil {
 		return err
 	}
-	text := "Info: Operation cancelled by user"
+	text := "I could not read it."
 	if allowed {
 		text = "Read " + path
 	}

@@ -26,21 +26,25 @@ func TestPrivateDirectoriesCannotBeReplacedWhileCopilotRuns(t *testing.T) {
 	f := newFixture(t)
 	session, d := f.openWorker(t)
 	defer session.Close()
-	commands := filepath.Join(f.home, commandsDirectory)
-	if err := os.Rename(filepath.Join(commands, "cache"), filepath.Join(commands, "tmp", "moved")); !errors.Is(err, fs.ErrPermission) {
-		t.Errorf("moving the cache = %v", err)
-	}
-	for _, name := range []string{"cache", "tmp", "gitconfig"} {
-		if err := os.Remove(filepath.Join(commands, name)); !errors.Is(err, fs.ErrPermission) {
-			t.Errorf("removing %s = %v", name, err)
+	commands, temporary := filepath.Join(f.home, commandsDirectory), session.(*Session).conn.temporary
+	for _, path := range []string{commands + "/cache", commands + "/gitconfig", temporary + "/tmp"} {
+		if err := os.Rename(path, filepath.Join(t.TempDir(), "moved")); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("moving %s = %v", path, err)
+		}
+		if err := os.Remove(path); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("removing %s = %v", path, err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(commands, "tmp", "file"), nil, 0o600); err != nil {
+	if err := os.WriteFile(temporary+"/tmp/file", nil, 0o600); err != nil {
 		t.Errorf("the temporary directory is not writable: %v", err)
 	}
 
-	// The home of a closed worker is removed all the same.
+	// The temporary directory goes with the process, and the home of a
+	// closed worker is removed all the same.
 	session.Close()
+	if _, err := os.Lstat(temporary); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the temporary directory stayed: %v", err)
+	}
 	removeHome(t.Context(), d.RuntimeHome, nil)
 	if _, err := os.Lstat(f.home); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the home stayed: %v", err)
@@ -48,7 +52,7 @@ func TestPrivateDirectoriesCannotBeReplacedWhileCopilotRuns(t *testing.T) {
 }
 
 func TestOpenRefusesALinkInPlaceOfAPrivateFile(t *testing.T) {
-	for _, name := range []string{commandsDirectory, "commands/tmp", "commands/cache", "commands/gitconfig", settingsFile} {
+	for _, name := range []string{commandsDirectory, "commands/cache", "commands/gitconfig", settingsFile} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			session, d := f.openWorker(t)
@@ -220,7 +224,9 @@ func TestProcessThatCannotBeRecordedIsEnded(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(f.home, processFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := start(t.Context(), path, f.checkout, f.home, append(os.Environ(), "COPILOT_HOME="+f.home)); err == nil || !strings.Contains(err.Error(), "record the Copilot CLI process") {
+	if _, err := start(t.Context(), launch{
+		binary: path, arguments: Arguments, directory: f.checkout, home: f.home, environment: append(os.Environ(), "COPILOT_HOME="+f.home),
+	}); err == nil || !strings.Contains(err.Error(), "record the Copilot CLI process") {
 		t.Fatalf("start = %v, want a failure", err)
 	}
 	if children, _ := exec.Command("/usr/bin/pgrep", "-P", strconv.Itoa(os.Getpid())).Output(); len(children) != 0 {
@@ -410,14 +416,22 @@ func TestUsersGitConfigurationIsDeniedWhereItsLinksLead(t *testing.T) {
 func TestReadPathThatNoLongerExistsIsLeftOut(t *testing.T) {
 	f := newFixture(t)
 	missing := filepath.Join(canonical(t, t.TempDir()), "gone")
-	in, err := gatherPolicyInputs(f.home, f.checkout, worker.ReadOnly, sandboxAccess{readDirectories: []string{missing}})
+	gather := func() (policyInputs, error) {
+		temporary, err := newTemporaryDirectory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(temporary.remove)
+		return gatherPolicyInputs(f.home, temporary, f.checkout, worker.ReadOnly, sandboxAccess{readDirectories: []string{missing}})
+	}
+	in, err := gather()
 	if err == nil {
 		t.Fatal("the inputs were gathered without a home")
 	}
 	if err := os.MkdirAll(f.home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if in, err = gatherPolicyInputs(f.home, f.checkout, worker.ReadOnly, sandboxAccess{readDirectories: []string{missing}}); err != nil || slices.Contains(in.readable, missing) {
+	if in, err = gather(); err != nil || slices.Contains(in.readable, missing) {
 		t.Fatalf("readable = %v, %v", in.readable, err)
 	}
 }

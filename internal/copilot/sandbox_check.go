@@ -133,7 +133,7 @@ func (a *policyAnswer) take(sessionID string, event message) {
 	case sessionEventMethod:
 		// A model call, a tool, a usage checkpoint and an error all show as
 		// session events. The command causes none (measured).
-		if params.Type != "session.warning" {
+		if params.Type != "session.warning" && params.Type != mcpStatusEvent {
 			refuse("the session event " + params.Type)
 		}
 	default:
@@ -169,6 +169,14 @@ func messageText(sessionID string, event message) (string, bool) {
 // reading on every Mac, each only where it exists. The list is in its binary.
 var pinnedSystemReads = []string{"/bin", "/usr/bin", "/usr/lib", "/usr/local", "/System", "/opt/homebrew", "/Applications/Xcode.app"}
 
+// unreportedReads are directories Copilot CLI 1.0.125 opens for reading in
+// every sandbox without listing them in the report. /Library and /private/etc
+// are measured, the others stand in its binary.
+var unreportedReads = []string{
+	"/sbin", "/usr/sbin", "/usr/libexec", "/usr/share", "/Library", "/private/etc",
+	"/private/var/db/timezone", "/private/var/db/dyld", "/private/var/select",
+}
+
 // bundledSkills is the directory of the skills that come with the pinned
 // release, which Copilot opens for reading too.
 func bundledSkills() (string, error) {
@@ -193,7 +201,7 @@ func systemReads() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	paths := append(slices.Clone(pinnedSystemReads), skills)
+	paths := append(slices.Concat(pinnedSystemReads, unreportedReads), skills)
 	for _, path := range paths {
 		canonical, err := sandbox.CanonicalPath(path)
 		if err != nil {

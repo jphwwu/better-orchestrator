@@ -26,6 +26,9 @@ import (
 var (
 	openForTests atomic.Int32
 	testGate     string
+	// writersForTests lets writers start while ErrWriters refuses them
+	// everywhere else.
+	writersForTests atomic.Int32
 )
 
 // gateOpenValue is the value of testGate that opens the switch.
@@ -51,4 +54,17 @@ func EnableForTest(t TestCleanup) {
 	t.Helper()
 	openForTests.Add(1)
 	t.Cleanup(func() { openForTests.Add(-1) })
+}
+
+// writersEnabled reports whether a writer may start (ErrWriters).
+func writersEnabled() bool { return writersForTests.Load() > 0 }
+
+// EnableWritersForTest opens the switch for writers too until the test ends.
+// Like EnableForTest it panics outside a test binary. The second step of
+// ticket 04 removes it together with ErrWriters.
+func EnableWritersForTest(t TestCleanup) {
+	t.Helper()
+	EnableForTest(t)
+	writersForTests.Add(1)
+	t.Cleanup(func() { writersForTests.Add(-1) })
 }

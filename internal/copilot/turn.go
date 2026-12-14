@@ -2,38 +2,15 @@ package copilot
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io/fs"
-	"maps"
-	"os"
-	"path/filepath"
-	"slices"
 	"strings"
-	"syscall"
 
-	"github.com/jphwwu/better-orchestrator/internal/runtime"
-	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-// readOnlyRule is added to a read-only worker's charter: Copilot ends the
-// whole turn when the service refuses an operation (measured), so the model
-// gets no second chance within the request.
-const readOnlyRule = "Copilot CLI ends your turn when Better Orchestrator refuses an operation, and this read-only worker's " +
-	"edits and commands that Copilot asks permission for are always refused. Do not try edits or commands that change anything; " +
-	"read and report instead."
-
-// readOnlyRefusal is the reason a read-only worker's permission request is
-// refused.
-const readOnlyRefusal = "a read-only Copilot CLI worker is refused every operation that needs a permission"
-
-// repeatedCommandRefusal is the reason the second request for one command is
-// refused.
-const repeatedCommandRefusal = "Copilot CLI asked again for a command it already had an answer for, which can mean it would run outside the sandbox"
-
-// refusal is one operation the service refused during a turn.
-type refusal struct{ operation, reason string }
+// readOnlyRule is added to a read-only worker's charter. Copilot tells its
+// model only that a permission was denied, never why.
+const readOnlyRule = "Better Orchestrator refuses every edit and command of this read-only worker that Copilot CLI asks a permission for; " +
+	"Copilot CLI shows that as a permission that was denied. Do not try edits or commands that change anything; read and report instead."
 
 // sessionEventMethod carries the Copilot session events initialize
 // subscribed.
@@ -75,7 +52,9 @@ func (s *Session) prompt(task string) string {
 // earlier requests, their excerpts.
 func sessionPrefix(d worker.Descriptor, checkout, history string) string {
 	charter := d.Charter(checkout)
-	if d.Role != worker.Writing {
+	if d.Role == worker.Writing {
+		charter += "\n\n" + gitRule
+	} else {
 		charter += "\n\n" + readOnlyRule
 	}
 	if strings.TrimSpace(history) == "" {
@@ -91,11 +70,7 @@ func (t *turn) reply() string {
 	if len(t.refused) == 0 {
 		return text
 	}
-	var notes strings.Builder
-	for _, refused := range t.refused {
-		fmt.Fprintf(&notes, "\nBetter Orchestrator refused %s: %s, and Copilot CLI ended the turn.", refused.operation, refused.reason)
-	}
-	return strings.TrimLeft(strings.TrimRight(text, "\n")+"\n"+notes.String(), "\n")
+	return strings.TrimLeft(strings.TrimRight(text, "\n")+"\n"+t.refusalNotes(), "\n")
 }
 
 // reportUsage hands the prompt's tokens to the request's cost record. final
@@ -152,6 +127,10 @@ func (t *turn) handle(event message) {
 	}
 }
 
+// noticePrefix starts a message Copilot writes itself into the reply, such
+// as "Info: Operation cancelled by user" (measured).
+const noticePrefix = "Info: "
+
 type toolUpdate struct {
 	SessionUpdate string          `json:"sessionUpdate"`
 	Content       json.RawMessage `json:"content"`
@@ -164,6 +143,8 @@ type toolUpdate struct {
 		FileName string `json:"fileName"`
 		Path     string `json:"path"`
 	} `json:"rawInput"`
+	RawOutput json.RawMessage `json:"rawOutput"`
+
 	Used int64 `json:"used"`
 	Size int64 `json:"size"`
 }
@@ -190,6 +171,9 @@ func (t *turn) update(raw json.RawMessage) {
 			}
 			t.separate = false
 			t.text.WriteString(block.Text)
+			if !strings.HasPrefix(block.Text, noticePrefix) {
+				t.unanswered = nil
+			}
 			if t.req.ObserveReply != nil {
 				t.req.ObserveReply(t.text.String())
 			}
@@ -201,36 +185,6 @@ func (t *turn) update(raw json.RawMessage) {
 			t.req.ObserveUsage(worker.UsageUpdate{Latest: &worker.TokenCounts{TotalTokens: update.Used}, ContextWindow: update.Size})
 		}
 	}
-}
-
-// tool maps a tool call: pending until completed or failed, so a running
-// tool pauses the silence clock.
-func (t *turn) tool(update toolUpdate) {
-	if update.ToolCallID == "" || t.req.ObserveTool == nil {
-		return
-	}
-	kind, call := toolKind(update.Kind), update.Title
-	if update.RawInput.Command != "" {
-		call = update.RawInput.Command
-	}
-	status := ""
-	switch update.Status {
-	case "pending", "in_progress":
-		status = "running"
-	case "completed", "failed":
-		status = update.Status
-	}
-	var output *string
-	if text := toolText(update.Content); text != "" {
-		output = &text
-	}
-	activity := ""
-	if call != "" && status == "running" {
-		activity = "Running " + call
-	}
-	t.req.ObserveTool(runtime.ToolUpdate{
-		TurnID: t.id, ItemID: update.ToolCallID, Kind: kind, Call: call, Status: status, Output: output, Activity: activity,
-	})
 }
 
 // toolKind maps ACP's tool kinds onto the kinds of the request's steps.
@@ -293,6 +247,7 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 	case "user.message":
 		t.userMessage(event.Data.Content)
 	case "model.call_start":
+		t.unanswered = nil
 		if model := event.Data.Model; model != "" && model != t.model {
 			t.model = model
 			if t.req.ObserveModel != nil {
@@ -301,220 +256,3 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 		}
 	}
 }
-
-// pathAccessTitle is the title of the request Copilot sends before a tool or
-// a command reads or writes outside the checkout, also for a path the
-// sandbox policy opens (measured). It covers the path alone: a command or an
-// edit that needs a permission still asks for its own.
-const pathAccessTitle = "Access paths outside trusted directories"
-
-// unreadableRefusal is the reason a permission request is refused that does
-// not have the form Copilot is known to send.
-const unreadableRefusal = "Better Orchestrator could not read Copilot CLI's permission request"
-
-// permissionRequest is the params of session/request_permission.
-type permissionRequest struct {
-	SessionID string     `json:"sessionId"`
-	ToolCall  toolUpdate `json:"toolCall"`
-	Options   []struct {
-		ID   string `json:"optionId"`
-		Kind string `json:"kind"`
-	} `json:"options"`
-}
-
-// answerable reports whether every option has an ID of its own, so that an
-// answer means one option.
-func (r permissionRequest) answerable() bool {
-	seen := map[string]bool{"": true}
-	for _, option := range r.Options {
-		if seen[option.ID] {
-			return false
-		}
-		seen[option.ID] = true
-	}
-	return true
-}
-
-// option is the ID of the one answer of a kind, or "".
-func (r permissionRequest) option(kind string) string {
-	id := ""
-	if !r.answerable() {
-		return ""
-	}
-	for _, option := range r.Options {
-		if option.Kind != kind {
-			continue
-		}
-		if id != "" {
-			return ""
-		}
-		id = option.ID
-	}
-	return id
-}
-
-// decidePermission decides a permission request and returns it, as far as it
-// could be read, with the reason it is refused, or "" when it is allowed.
-func (s *Session) decidePermission(params json.RawMessage) (permissionRequest, string) {
-	var request permissionRequest
-	if !decode(params, &request) || request.SessionID != s.sessionID || request.ToolCall.ToolCallID == "" {
-		return request, unreadableRefusal
-	}
-	reason := s.permission(request.ToolCall)
-	if reason == "" && (request.option("allow_once") == "" || !isPathRequest(params)) {
-		reason = unreadableRefusal
-	}
-	return request, reason
-}
-
-// permission decides about one operation and returns why it is refused, or
-// "" when it is allowed.
-func (s *Session) permission(tool toolUpdate) string {
-	if tool.Kind == "execute" {
-		// Under a policy Copilot cannot apply it asks for the same command a
-		// second time, with the same ID and nothing else to tell the two
-		// apart, and runs it outside the sandbox when allowed (measured). So
-		// one command gets one answer, whatever the first one was.
-		if s.askedCommands[tool.ToolCallID] {
-			return repeatedCommandRefusal
-		}
-		s.askedCommands[tool.ToolCallID] = true
-	}
-	if tool.Kind == "read" && tool.Title == pathAccessTitle && s.readablePaths(tool.RawInput.Path) {
-		return ""
-	}
-	return readOnlyRefusal
-}
-
-// isPathRequest reports whether the request has exactly the form measured for
-// a path request, with one location that repeats the path. A request with
-// anything else could ask for more than the path.
-func isPathRequest(params json.RawMessage) bool {
-	var fields struct {
-		ToolCall map[string]json.RawMessage `json:"toolCall"`
-	}
-	if !decode(params, &fields) || len(fields.ToolCall) != 6 {
-		return false
-	}
-	var status string
-	var input map[string]string
-	var locations []map[string]string
-	return decode(fields.ToolCall["status"], &status) && status == "pending" &&
-		decode(fields.ToolCall["rawInput"], &input) && len(input) == 1 && input["path"] != "" &&
-		decode(fields.ToolCall["locations"], &locations) && len(locations) == 1 && maps.Equal(locations[0], input)
-}
-
-// maxListedPaths bounds the paths of one request, and with them the names
-// readablePaths looks up.
-const maxListedPaths = 16
-
-// readablePaths reports whether the sandbox opens every path of a path
-// access request. Copilot joins several paths with commas and gives them in
-// no other form (measured), so any neighbors in the list can also be the name
-// of one file. That file must be readable too, unless it cannot be meant: its
-// directory does not exist, or no file can have so long a name. If one
-// appears after this check, the sandbox still decides about every access.
-func (s *Session) readablePaths(list string) bool {
-	const separator = ", "
-	paths := strings.Split(list, separator)
-	if len(paths) > maxListedPaths {
-		return false
-	}
-	for first := range paths {
-		for last := first; last < len(paths); last++ {
-			name := strings.Join(paths[first:last+1], separator)
-			resolved, err := resolveRequestedPath(name)
-			if err == nil && s.policy.readable(resolved) {
-				continue
-			}
-			if first == last || canBeAFile(name) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// canBeAFile reports whether name is a file or could become one in an
-// existing directory.
-func canBeAFile(name string) bool {
-	if _, err := os.Lstat(name); errors.Is(err, syscall.ENAMETOOLONG) {
-		return false
-	}
-	_, err := os.Lstat(filepath.Dir(name))
-	return !errors.Is(err, fs.ErrNotExist)
-}
-
-// resolveRequestedPath resolves a path Copilot asks for as the file system
-// does. It refuses "..", which after a link leads elsewhere than the text
-// says, and a path that does not resolve for another reason than a missing
-// name, such as a link to nowhere.
-func resolveRequestedPath(path string) (string, error) {
-	if !filepath.IsAbs(path) || slices.Contains(strings.Split(path, "/"), "..") {
-		return "", fmt.Errorf("%q is no plain absolute path", path)
-	}
-	existing := filepath.Clean(path)
-	for {
-		_, err := os.Lstat(existing)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return "", err
-		}
-		existing = filepath.Dir(existing)
-	}
-	if _, err := os.Stat(existing); err != nil {
-		return "", err
-	}
-	return sandbox.CanonicalPath(path)
-}
-
-// answerPermission answers a permission request and records which operation
-// was refused. Copilot ends the turn after a refusal.
-func (t *turn) answerPermission(event message) {
-	request, reason := t.session.decidePermission(event.Params)
-	kind := "allow_once"
-	if reason != "" {
-		kind = "reject_once"
-	}
-	outcome := object{"outcome": "cancelled"}
-	if option := request.option(kind); option != "" {
-		outcome = object{"outcome": "selected", "optionId": option}
-	}
-	if reason == "" {
-		_ = t.session.conn.answer(event.ID, object{"outcome": outcome})
-		return
-	}
-
-	tool := request.ToolCall
-	operation := tool.RawInput.Command
-	switch {
-	case operation != "":
-		operation = "the command " + quote(operation)
-	case tool.RawInput.FileName != "":
-		operation = "an edit of " + quote(tool.RawInput.FileName)
-	case tool.RawInput.Path != "":
-		operation = "access to " + quote(tool.RawInput.Path)
-	case tool.Title != "":
-		operation = "the tool " + quote(tool.Title)
-	default:
-		operation = "an operation"
-	}
-	t.refused = append(t.refused, refusal{operation, reason})
-	if t.req.ObserveTool != nil && tool.ToolCallID != "" {
-		call := tool.RawInput.Command
-		if call == "" {
-			call = tool.RawInput.FileName
-		}
-		if call == "" {
-			call = tool.Title
-		}
-		t.req.ObserveTool(runtime.ToolUpdate{
-			TurnID: t.id, ItemID: tool.ToolCallID, Kind: toolKind(tool.Kind), Call: call, Status: "declined", Refusal: reason,
-		})
-	}
-	_ = t.session.conn.answer(event.ID, object{"outcome": outcome})
-}
-
-func quote(text string) string { return "`" + strings.ReplaceAll(text, "`", "'") + "`" }

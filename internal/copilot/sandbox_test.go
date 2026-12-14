@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -87,8 +88,15 @@ func TestEveryCopilotStartCarriesTheSandboxAndItsPolicy(t *testing.T) {
 		if strings.Contains(start.Settings, `"env"`) {
 			t.Errorf("start %d keeps the variables of the old settings: %s", i, start.Settings)
 		}
-		if temp := canonical(t, start.Home) + "/commands/tmp"; i < 2 && !files.writable(temp+"/x") {
-			t.Errorf("start %d: %s is not writable: %+v", i, temp, files)
+		temp := files.ReadwritePaths[0]
+		if filepath.Base(temp) != "tmp" || !strings.HasPrefix(filepath.Base(filepath.Dir(temp)), sandbox.RuntimeDirectoryPrefix+"copilot-") {
+			t.Errorf("start %d: the temporary directory is not the first of %v", i, files.ReadwritePaths)
+		}
+		if goruntime.GOOS == "darwin" && len(temp) > sandbox.MaxHostTempPath {
+			t.Errorf("start %d: %s is too long for a JVM's attach socket", i, temp)
+		}
+		if cache := canonical(t, start.Home) + "/commands/cache"; i < 2 && !files.writable(cache+"/x") {
+			t.Errorf("start %d: %s is not writable: %+v", i, cache, files)
 		}
 		if checkout := canonical(t, f.checkout); i != 2 && (!slices.Contains(files.ReadonlyPaths, checkout) || files.writable(checkout)) {
 			t.Errorf("start %d: the checkout is not read-only: %+v", i, files)
@@ -344,8 +352,7 @@ func TestSecondRequestForOneCommandIsRefusedWhateverTheFirstAnswerWas(t *testing
 	}
 
 	// The ID stays taken in the turns that follow, also for another command.
-	again := toolUpdate{ToolCallID: "tool-twice", Kind: "execute", Title: "ls"}
-	if reason := session.(*Session).permission(again); reason != repeatedCommandRefusal {
+	if reason := decide("tool-twice"); reason != repeatedCommandRefusal {
 		t.Errorf("a later request with the same ID = %q", reason)
 	}
 }
@@ -368,7 +375,7 @@ func TestReadOutsideTheCheckoutIsAllowedWhereTheSandboxOpensIt(t *testing.T) {
 	for path, allowed := range map[string]bool{
 		readPath + "/spec.md":                                true,
 		readPath + "/a.md, " + readPath + "/b.md":            true,
-		f.home + "/commands/tmp/x":                           true,
+		session.(*Session).policy.ReadwritePaths[0] + "/x":   true,
 		outside + "/o.md":                                    false,
 		readPath + "/spec.md, " + outside + "/o.md":          false,
 		readPath + "/link/o.md":                              false,
@@ -392,7 +399,11 @@ func TestReadOutsideTheCheckoutIsAllowedWhereTheSandboxOpensIt(t *testing.T) {
 		{ToolCallID: "1", Kind: "edit", Title: pathAccessTitle}, {ToolCallID: "2", Kind: "execute", Title: pathAccessTitle}, {ToolCallID: "3", Kind: "read", Title: "Fetch"},
 	} {
 		tool.RawInput.Path = readPath + "/spec.md"
-		if session.(*Session).permission(tool) == "" {
+		params, _ := json.Marshal(object{"toolCall": object{
+			"toolCallId": tool.ToolCallID, "title": tool.Title, "kind": tool.Kind, "status": "pending",
+			"rawInput": object{"path": tool.RawInput.Path}, "locations": []object{{"path": tool.RawInput.Path}},
+		}})
+		if session.(*Session).permission(tool, params) == "" {
 			t.Errorf("%+v was allowed", tool)
 		}
 	}
@@ -432,7 +443,7 @@ func TestWorkerVariablesPointAtItsPrivateFiles(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", "/Users/me/.gitconfig")
 	files := privateFiles{temp: "/h/commands/tmp", cache: "/h/commands/cache", gitConfig: "/h/commands/gitconfig"}
 	command := exec.Command("/usr/bin/env")
-	command.Env = workerEnvironment("/h", files)
+	command.Env = workerEnvironment("/h", files, []string{"GOCACHE=/h/commands/cache/go-build", "TMPDIR=/h/commands/tmp"})
 	output, err := command.Output()
 	if err != nil {
 		t.Fatal(err)
