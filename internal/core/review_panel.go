@@ -99,9 +99,7 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 	for _, request := range requests {
 		id := request.RequestID
 
-		// A retry is the first delivery if the original could not start.
-		original := s.requests[request.RetryOf]
-		if request.CorrectionRootID == "" && (original == nil || !original.request.ranForReview()) {
+		if request.CorrectionRootID == "" && !s.repeatsDeliveredTaskLocked(request) {
 			if text.Len() > 0 {
 				text.WriteString(laterInstruction)
 				later = true
@@ -147,6 +145,18 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 		return parent.Task, false
 	}
 	return text.String(), later
+}
+
+// repeatsDeliveredTaskLocked reports whether an earlier run already delivered
+// the task of this retry. A retry that could not start passes the question on
+// to the request it repeats.
+func (s *Service) repeatsDeliveredTaskLocked(request Request) bool {
+	for original := s.requests[request.RetryOf]; original != nil; original = s.requests[original.request.RetryOf] {
+		if original.request.ranForReview() {
+			return true
+		}
+	}
+	return false
 }
 
 // A finish time alone can belong to a canceled queue entry or a failed

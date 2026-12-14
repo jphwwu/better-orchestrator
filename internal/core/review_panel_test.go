@@ -388,3 +388,43 @@ func TestPanelChecksEveryReviewerBeforeStarting(t *testing.T) {
 		}
 	}
 }
+
+// A retry that failed before its start does not hide that an earlier run
+// already delivered the task.
+func TestReviewCountsATaskOnceWhenARetryFailedBeforeItsStart(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		originalRan bool
+	}{
+		{"the original ran", true},
+		{"no earlier run started", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, run, original := questionService(t, WorkerOwner{})
+			original.request.Task, original.request.Status = "Build a tab.", failed
+			original.request.StartedAt, original.request.FinishedAt = time.Time{}, time.Now()
+			if tt.originalRan {
+				original.request.StartedAt = time.Now()
+			}
+			previous := &original.request
+			retry := func(status string) *Request {
+				r := s.newRequest(run.worker, previous.Task, User, submission{}, ReviewerOptions{})
+				t.Cleanup(r.cancel)
+				r.request.Status, r.request.RetryOf, r.request.FinishedAt = status, previous.RequestID, time.Now()
+				run.worker.RequestIDs = append(run.worker.RequestIDs, r.request.RequestID)
+				s.requests[r.request.RequestID] = r
+				previous = &r.request
+				return previous
+			}
+			retry(failed)
+			retry(failed)
+			last := retry(completed)
+			last.StartedAt = time.Now()
+
+			task, later := s.reviewTaskLocked(run.worker, *last)
+			if task != "Build a tab." || later {
+				t.Fatalf("review task = %q, later instruction = %t; want the task once and no later instruction", task, later)
+			}
+		})
+	}
+}
