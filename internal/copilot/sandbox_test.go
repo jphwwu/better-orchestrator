@@ -241,6 +241,13 @@ func TestPolicyReportMayLackOnlySectionsTheWrittenPolicyCloses(t *testing.T) {
 		if err := expected.check(report); err != nil {
 			t.Errorf("a report without the closed %q was refused: %v", section, err)
 		}
+		if section == home {
+			// Imported skills stay readable, so the section has to list them.
+			expected.importedSkills = "/s/home/skills"
+			if expected.check(report) == nil {
+				t.Error("a report without the home was accepted although the worker has skills")
+			}
+		}
 	}
 }
 

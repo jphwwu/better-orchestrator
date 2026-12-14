@@ -258,11 +258,7 @@ func (s *Session) expectedPolicy(in policyInputs) (expectedPolicy, error) {
 	expected := expectedPolicy{
 		checkout: in.checkout, policy: s.policy, temp: in.files.temp,
 		session: filepath.Join(in.home, sessionStateDirectory, s.sessionID), logs: filepath.Join(in.home, "logs"),
-		skills: skills,
-	}
-	imported := filepath.Join(in.home, "skills")
-	if info, err := os.Lstat(imported); err == nil && info.IsDir() {
-		expected.importedSkills = imported
+		skills: skills, importedSkills: in.importedSkills,
 	}
 	for _, name := range []string{".claude/settings.json", ".claude/settings.local.json", ".github/copilot/settings.json", ".github/copilot/settings.local.json"} {
 		path, err := sandbox.CanonicalPath(filepath.Join(in.checkout, name))
@@ -291,7 +287,7 @@ func (e expectedPolicy) closes(section string) bool {
 	case "Current session":
 		return e.closedBy(e.session) != ""
 	case "Copilot home":
-		return e.closedBy(e.logs) != ""
+		return e.closedBy(e.logs) != "" && e.importedSkills == ""
 	default:
 		return false
 	}

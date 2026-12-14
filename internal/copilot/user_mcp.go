@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -32,6 +31,7 @@ type userMCPServer struct {
 }
 
 type importedMCP struct {
+	installedImport
 	names   []string
 	skipped []worker.MCPServerStatus
 	secrets *strings.Replacer
@@ -342,8 +342,10 @@ func (m importedMCP) redact(value string) string {
 	return value
 }
 
+// protectPaths are the paths of a worker with imported servers that can hold
+// their credentials.
 func (m importedMCP) protectPaths(home string) []string {
-	if _, err := os.Lstat(filepath.Join(home, mcpConfigFile)); err != nil {
+	if !m.Servers {
 		return nil
 	}
 	return []string{filepath.Join(home, mcpConfigFile), filepath.Join(home, mcpWorkingDirectories), filepath.Join(home, "logs"), filepath.Join(home, sessionStateDirectory)}

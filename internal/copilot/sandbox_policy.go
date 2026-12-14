@@ -19,7 +19,10 @@ type policyInputs struct {
 	// home is the worker's COPILOT_HOME, which holds the policy itself.
 	home       string
 	privateMCP []string
-	checkout   string
+	// importedSkills is the worker's copy of the imported skills, or "".
+	// Copilot opens it for reading by itself.
+	importedSkills string
+	checkout       string
 	// files are the worker's private directories and its Git configuration.
 	files privateFiles
 	// gitMetadata are the Git directories outside the checkout and the

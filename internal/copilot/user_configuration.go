@@ -80,11 +80,23 @@ type userConfiguration struct {
 	imported importedMCP
 }
 
+// installedImport is what an import put into the worker's home. The receipt
+// keeps it, because a file that merely lies there proves no import.
+type installedImport struct {
+	// Servers is set for a server configuration, also one whose servers were
+	// all skipped, and SkillFiles for a skills directory.
+	Servers    bool `json:"servers,omitempty"`
+	SkillFiles bool `json:"skill_files,omitempty"`
+}
+
 type configurationReceipt struct {
+	installedImport
 	Skipped []worker.MCPServerStatus `json:"skipped"`
 }
 
-var userConfigurationEntries = []string{"skills", "copilot-instructions.md", "instructions"}
+const skillsDirectory = "skills"
+
+var userConfigurationEntries = []string{skillsDirectory, "copilot-instructions.md", "instructions"}
 
 // prepareConfiguration creates one snapshot per worker. Restoring or
 // replacing its session uses only that snapshot.
@@ -119,7 +131,7 @@ func prepareConfiguration(source string, access worker.StartAccess, paths mcpImp
 func restoreConfiguration(receipt configurationReceipt, access worker.StartAccess, paths mcpImportPaths) (importedMCP, error) {
 	data, err := readRegularFile(filepath.Join(paths.home, mcpConfigFile), maxConfigurationBytes)
 	if errors.Is(err, fs.ErrNotExist) {
-		return importedMCP{skipped: receipt.Skipped}, nil
+		return importedMCP{installedImport: receipt.installedImport, skipped: receipt.Skipped}, nil
 	}
 	if err != nil {
 		return importedMCP{}, errors.New("cannot read the worker's mcp-config.json")
@@ -156,7 +168,7 @@ func restoreConfiguration(receipt configurationReceipt, access worker.StartAcces
 			return importedMCP{}, err
 		}
 	}
-	imported.skipped = receipt.Skipped
+	imported.installedImport, imported.skipped = receipt.installedImport, receipt.Skipped
 	return imported, nil
 }
 
@@ -309,11 +321,17 @@ func (c *userConfiguration) install(paths mcpImportPaths) error {
 		return errors.New("cannot list the staged Copilot configuration")
 	}
 	for _, entry := range entries {
+		switch entry.Name() {
+		case mcpConfigFile:
+			c.imported.Servers = true
+		case skillsDirectory:
+			c.imported.SkillFiles = true
+		}
 		if err := os.Rename(filepath.Join(staging, entry.Name()), filepath.Join(paths.home, entry.Name())); err != nil {
 			return fmt.Errorf("cannot install Copilot configuration entry %q", entry.Name())
 		}
 	}
-	return writeConfigurationReceipt(paths.home, configurationReceipt{Skipped: c.imported.skipped})
+	return writeConfigurationReceipt(paths.home, configurationReceipt{installedImport: c.imported.installedImport, Skipped: c.imported.skipped})
 }
 
 func writeMCPConfiguration(home string, servers map[string]json.RawMessage) error {

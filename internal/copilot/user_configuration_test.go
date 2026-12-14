@@ -342,7 +342,7 @@ func TestCopilotImportPolicyExplicitlyDeniesCredentialPaths(t *testing.T) {
 	home := t.TempDir()
 	writeConfigFixture(t, home, "mcp-config.json", fixtureMCPConfig)
 	inputs := testInputs(worker.Writing)
-	inputs.privateMCP = (importedMCP{}).protectPaths(home)
+	inputs.privateMCP = (importedMCP{installedImport: installedImport{Servers: true}}).protectPaths(home)
 	policy := testPolicy(t, inputs).UserPolicy.Filesystem
 	for _, name := range []string{"mcp-config.json", "logs", "session-state"} {
 		path := filepath.Join(home, name)

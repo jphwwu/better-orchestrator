@@ -239,6 +239,9 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 		return nil, err
 	}
 	inputs.privateMCP = imported.protectPaths(inputs.home)
+	if imported.SkillFiles {
+		inputs.importedSkills = filepath.Join(inputs.home, skillsDirectory)
+	}
 	policy, err := sandboxPolicy(inputs)
 	if err != nil {
 		return nil, err

@@ -25,7 +25,8 @@ func TestCopilotStdioGetsAPrivateWorkingDirectoryForRelativeArguments(t *testing
 	}}}`)
 	writeConfigFixture(t, f.home, "service-file", "keep")
 	access := worker.StartAccess{MCPServers: []string{"package-server"}}
-	if _, err := prepareFixtureConfiguration(source, f, access); err != nil {
+	imported, err := prepareFixtureConfiguration(source, f, access)
+	if err != nil {
 		t.Fatal(err)
 	}
 	data := readConfigFixture(t, f.home, mcpConfigFile)
@@ -43,7 +44,7 @@ func TestCopilotStdioGetsAPrivateWorkingDirectoryForRelativeArguments(t *testing
 		t.Fatalf("private working directory entries = %v, %v", entries, err)
 	}
 	inputs := testInputs(worker.Writing)
-	inputs.privateMCP = (importedMCP{}).protectPaths(f.home)
+	inputs.privateMCP = imported.protectPaths(f.home)
 	policy := testPolicy(t, inputs).UserPolicy.Filesystem
 	if policy.readable(server.Cwd) || policy.writable(server.Cwd) {
 		t.Fatal("worker commands can access the private working directory")
@@ -135,6 +136,42 @@ func TestCopilotConfigurationRetriesAnImportWithoutAReceipt(t *testing.T) {
 	}
 	if readConfigFixture(t, f.home, "settings.json") != "service settings" {
 		t.Fatal("recovery altered service settings")
+	}
+}
+
+// What lies in the home decides nothing: only an import opens the skills and
+// closes the paths that can hold credentials, also when the session opens again.
+func TestCopilotHomeEntriesCountOnlyAfterAnImport(t *testing.T) {
+	for name, test := range map[string]struct {
+		access          worker.StartAccess
+		servers, skills bool
+	}{
+		"nothing": {},
+		"servers": {access: worker.StartAccess{MCPServers: []string{"alpha"}}, servers: true},
+		"skills":  {access: worker.StartAccess{Skills: []string{"one"}}, skills: true},
+		"both":    {access: worker.StartAccess{MCPServers: []string{"alpha"}, Skills: []string{"one"}}, servers: true, skills: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			source := userConfigFixture(t)
+			writeConfigFixture(t, f.home, mcpConfigFile, `{"mcpServers":{}}`)
+			writeConfigFixture(t, f.home, "skills/old/SKILL.md", "stale skill")
+			if !importsConfiguration(test.access) {
+				source = ""
+			}
+			for _, open := range []string{"first open", "next open"} {
+				imported, err := prepareFixtureConfiguration(source, f, test.access)
+				if err != nil {
+					t.Fatalf("%s: %v", open, err)
+				}
+				if got := len(imported.protectPaths(f.home)) != 0; got != test.servers {
+					t.Errorf("%s: credentials protected = %v, want %v", open, got, test.servers)
+				}
+				if imported.SkillFiles != test.skills {
+					t.Errorf("%s: skills imported = %v, want %v", open, imported.SkillFiles, test.skills)
+				}
+			}
+		})
 	}
 }
 
@@ -287,7 +324,7 @@ func TestCopilotConfigurationReopenCompletesAnInterruptedServerRemoval(t *testin
 	// The receipt was published, but the filtered MCP configuration was
 	// still present when the service stopped.
 	imported.skipped = append(imported.skipped, worker.MCPServerStatus{Name: "alpha", State: "failed", Detail: "Skipped before launch"})
-	if err := writeConfigurationReceipt(f.home, configurationReceipt{Skipped: imported.skipped}); err != nil {
+	if err := writeConfigurationReceipt(f.home, configurationReceipt{installedImport: imported.installedImport, Skipped: imported.skipped}); err != nil {
 		t.Fatal(err)
 	}
 	reopened, err := prepareFixtureConfiguration(source, f, access)
@@ -326,5 +363,14 @@ func TestCopilotAdmissionChecksTheDocumentedCommandKey(t *testing.T) {
 	err = (Backend{UserConfiguration: source}).ValidateConfiguration(worker.StartAccess{MCPServers: []string{"local"}}, f.checkout)
 	if err == nil {
 		t.Fatal("the differently cased key hid a worker-writable command")
+	}
+}
+
+func TestCopilotWithSkillsNobodyImportedDoesNotOpen(t *testing.T) {
+	f := newFixture(t)
+	d := f.descriptor(AutoModel)
+	writeConfigFixture(t, f.home, "skills/old/SKILL.md", "stale skill")
+	if _, _, err := f.open(d, ""); err == nil || !strings.Contains(err.Error(), "/skills among the read-only paths") {
+		t.Fatalf("open with foreign skills in the home = %v", err)
 	}
 }
