@@ -133,3 +133,15 @@ func checkCopilotConfigurationContinues(t *testing.T, scenario, state string) {
 		t.Fatal("status disclosed the imported token")
 	}
 }
+
+// A Copilot profile still works for a start that names another runtime.
+func TestCopilotImportsOfAProfileStayWithCopilot(t *testing.T) {
+	options := askedStart{Runtime: RuntimeClaudeCode}.withProfile(WorkerProfile{Runtime: RuntimeCopilot, Skills: []string{"a"}, CopilotConfig: "user"})
+	if options.Skills != nil || options.CopilotConfig != "" {
+		t.Errorf("another runtime got the skills %q and the configuration %q", options.Skills, options.CopilotConfig)
+	}
+	options = askedStart{}.withProfile(WorkerProfile{Runtime: RuntimeCopilot, Skills: []string{"a"}})
+	if len(options.Skills) != 1 {
+		t.Error("the profile's own runtime lost its skills")
+	}
+}

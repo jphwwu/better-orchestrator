@@ -103,9 +103,11 @@ func TestCopilotUserImportSkipsUnusableServersAndReportsWhy(t *testing.T) {
 	assertConfigServers(t, f.home, "allowed")
 	s := Session{imported: imported}
 	statuses := s.MCPServerStatuses()
-	if len(statuses) != 3 || statuses[0].Name != "invalid" || !strings.Contains(statuses[0].Detail, "transport") ||
-		statuses[1].Name != "login" || statuses[1].State != "needs-auth" || statuses[2].Name != "shell" ||
-		!strings.Contains(statuses[2].Detail, "reserved") {
+	// The usable server has not reported yet.
+	if len(statuses) != 4 || statuses[0].Name != "allowed" || statuses[0].State != "pending" ||
+		statuses[1].Name != "invalid" || !strings.Contains(statuses[1].Detail, "transport") ||
+		statuses[2].Name != "login" || statuses[2].State != "needs-auth" || statuses[3].Name != "shell" ||
+		!strings.Contains(statuses[3].Detail, "reserved") {
 		t.Fatalf("skipped server status = %+v", statuses)
 	}
 	for _, name := range []string{"shell", "invalid", "login"} {
