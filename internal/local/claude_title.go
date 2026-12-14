@@ -3,6 +3,7 @@ package local
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,7 +35,10 @@ type transcriptStamp struct {
 
 type cachedTitle struct {
 	stamp transcriptStamp
-	title string
+	// scanned ends the last complete line searched for a custom title. A
+	// transcript only grows, so the next search starts there.
+	scanned int64
+	title   string
 }
 
 var titleCache = struct {
@@ -59,7 +63,9 @@ func conversationTranscript(event claudeSubagentEvent) string {
 }
 
 // claudeConversationTitle names a conversation from its transcript. It reads
-// the transcript again only when its size or modification time changed.
+// the transcript again only when its size or modification time changed, and
+// then only what was added: the transcript of a running conversation changes
+// about once a second and can be 100 MB long.
 func claudeConversationTitle(path string) string {
 	if path == "" || !filepath.IsAbs(path) || filepath.Ext(path) != ".jsonl" {
 		return ""
@@ -85,54 +91,78 @@ func claudeConversationTitle(path string) string {
 		return cached.title
 	}
 
-	title := lastCustomTitle(file, stamp.size)
-	if title == "" {
-		title = firstPromptTitle(file, stamp.size)
+	var title string
+	var scanned int64
+	if added := stamp.size - cached.scanned; found && cached.title != "" && stamp.size > cached.stamp.size && added <= titleTailLimit {
+		title, scanned = customTitleIn(file, cached.scanned, added)
+		scanned += cached.scanned
+		title = cleanTitle(title)
+		if title == "" {
+			title = cached.title
+		}
+	} else {
+		title, scanned = lastCustomTitle(file, stamp.size)
+		if title == "" {
+			title = firstPromptTitle(file, stamp.size)
+		}
+		title = cleanTitle(title)
 	}
-	title = cleanTitle(title)
 
 	titleCache.Lock()
 	if len(titleCache.titles) >= titleCacheLimit {
 		clear(titleCache.titles)
 	}
-	titleCache.titles[path] = cachedTitle{stamp: stamp, title: title}
+	titleCache.titles[path] = cachedTitle{stamp: stamp, scanned: scanned, title: title}
 	titleCache.Unlock()
 
 	return title
 }
 
-// lastCustomTitle finds the newest custom-title line, reading from the end in growing windows.
-func lastCustomTitle(file *os.File, size int64) string {
+// lastCustomTitle finds the newest custom-title line, reading from the end in
+// growing windows, and where the last complete line ends.
+func lastCustomTitle(file *os.File, size int64) (string, int64) {
 	for window := int64(titleTailWindow); ; window *= 2 {
 		offset := max(0, size-window)
-		data, err := readSection(file, offset, size-offset)
-		if err != nil {
-			return ""
-		}
-
-		lines := bytes.Split(data, []byte("\n"))
-		if offset > 0 {
-			// The first line starts before the window.
-			lines = lines[1:]
-		}
-		for i := len(lines) - 1; i >= 0; i-- {
-			if !bytes.Contains(lines[i], customTitleMarker) {
-				continue
-			}
-
-			var entry struct {
-				Type  string `json:"type"`
-				Title string `json:"customTitle"`
-			}
-			if json.Unmarshal(lines[i], &entry) == nil && entry.Type == "custom-title" && entry.Title != "" {
-				return entry.Title
-			}
-		}
-
-		if offset == 0 || window >= titleTailLimit {
-			return ""
+		title, scanned := customTitleIn(file, offset, size-offset)
+		if title != "" || offset == 0 || window >= titleTailLimit {
+			return title, offset + scanned
 		}
 	}
+}
+
+// customTitleIn finds the newest custom-title line of a section, and how many
+// of its bytes end with the last complete line. A line cut off at either end
+// of the section does not parse.
+func customTitleIn(file *os.File, offset, length int64) (string, int64) {
+	data := make([]byte, length)
+	read, err := file.ReadAt(data, offset)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", 0
+	}
+	data = data[:read]
+	scanned := int64(bytes.LastIndexByte(data, '\n') + 1)
+
+	for end := len(data); end > 0; {
+		marker := bytes.LastIndex(data[:end], customTitleMarker)
+		if marker < 0 {
+			break
+		}
+		start := bytes.LastIndexByte(data[:marker], '\n') + 1
+		line := data[start:]
+		if stop := bytes.IndexByte(line, '\n'); stop >= 0 {
+			line = line[:stop]
+		}
+		var entry struct {
+			Type  string `json:"type"`
+			Title string `json:"customTitle"`
+		}
+		if json.Unmarshal(line, &entry) == nil && entry.Type == "custom-title" && entry.Title != "" {
+			return entry.Title, scanned
+		}
+		end = start
+	}
+
+	return "", scanned
 }
 
 // firstPromptTitle is the first words of the first prompt the user typed. It

@@ -173,3 +173,41 @@ func TestTitleIsFoundFromTheSubagentTranscriptOfAnOlderLog(t *testing.T) {
 		t.Fatalf("sessions = %+v, %v", sessions, err)
 	}
 }
+
+// A running conversation grows by the second: only the added part is searched,
+// so a title further back than the first search looks stays.
+func TestTabTitleOfAGrowingTranscriptNeedsOnlyTheAddedPart(t *testing.T) {
+	path := transcriptFixture(t, titleLine("Alpha"))
+	add := func(text string) string {
+		t.Helper()
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.WriteString(text); err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return sessionWithTranscript(t, path).Title
+	}
+
+	if got := sessionWithTranscript(t, path).Title; got != "Alpha" {
+		t.Fatalf("title = %q", got)
+	}
+	for range 3 {
+		if got := add(filler(titleTailLimit/2) + "\n"); got != "Alpha" {
+			t.Fatalf("title after more of the conversation = %q", got)
+		}
+	}
+
+	// A read can end in the middle of a line.
+	line := titleLine("Omega") + "\n"
+	if got := add(line[:20]); got != "Alpha" {
+		t.Fatalf("title with half a line = %q", got)
+	}
+	if got := add(line[20:]); got != "Omega" {
+		t.Fatalf("title with the whole line = %q", got)
+	}
+}
