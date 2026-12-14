@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 	"golang.org/x/sys/unix"
@@ -67,4 +68,49 @@ func removeWorktreeAt(path string, remove func() error) error {
 		err = errors.Join(err, os.Chmod(parent, 0o500))
 	}
 	return err
+}
+
+// reconcileWorktreeParent puts the directory around a worker's worktree back
+// into the state a crash interrupted: closed around a worktree that is there,
+// and gone when it holds nothing. It leaves a directory with anything else in
+// it as it is.
+func (s *Service) reconcileWorktreeParent(w Worker) error {
+	root, err := s.worktreeRoot()
+	if err != nil {
+		return err
+	}
+	parent := ""
+	switch {
+	case w.Worktree != nil:
+		parent = ownWorktreeParent(w.Worktree.Path)
+	case w.Role == writing && s.closesWorktreeParent(w.Runtime):
+		// The start stopped before it recorded the worktree.
+		parent = workerCheckoutPath(root, w.ID)
+	}
+	if parent == "" || filepath.Dir(parent) != root {
+		return nil
+	}
+
+	info, err := os.Lstat(parent)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || !ok || int(owner.Uid) != os.Getuid() {
+		return fmt.Errorf("%s is not a directory of the service", parent)
+	}
+	entries, err := os.ReadDir(parent)
+	switch {
+	case err != nil:
+		return err
+	case len(entries) == 0:
+		return unix.Rmdir(parent)
+	case len(entries) == 1 && entries[0].Name() == filepath.Base(parent) && entries[0].IsDir():
+		return os.Chmod(parent, 0o500)
+	default:
+		return fmt.Errorf("%s holds more than a worktree", parent)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 )
@@ -14,7 +15,8 @@ type worktreeRemoval struct {
 }
 
 // restoreWorktreeRemovals marks the workers whose worktree removal was
-// recorded. A removal record that cannot be read goes to unreadable; the
+// recorded, and completes what a crash left of the directories around the
+// worktrees (reconcileWorktreeParent). A removal record that cannot be read goes to unreadable; the
 // restore stops when it returns an error.
 func (s *Service) restoreWorktreeRemovals(unreadable func(*workerRun, error) error) error {
 	for _, run := range s.workers {
@@ -31,6 +33,12 @@ func (s *Service) restoreWorktreeRemovals(unreadable func(*workerRun, error) err
 
 		if removed {
 			run.markWorktreeRemoved()
+		}
+		// The history check changes nothing on disk.
+		if !s.historyCheck {
+			if err := s.reconcileWorktreeParent(run.worker); err != nil {
+				log.Printf("the directory around the worktree of worker %s: %v", run.worker.ID, err)
+			}
 		}
 	}
 

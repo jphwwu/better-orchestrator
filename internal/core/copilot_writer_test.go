@@ -213,3 +213,125 @@ func TestOtherWritersKeepTheirWorktreeInTheRoot(t *testing.T) {
 		t.Errorf("root = %s", got)
 	}
 }
+
+// reopen ends the service as a crash would leave its files, after change, and
+// starts it again.
+func (f *copilotFixture) reopen(t *testing.T, change func()) {
+	t.Helper()
+	f.stop()
+	f.service.WaitForShutdown()
+	change()
+	f.service = f.open(t)
+}
+
+// A crash during a removal leaves the directory around the worktree open, with
+// the worktree or empty.
+func TestRestartClosesOrRemovesTheDirectoryAroundACopilotWorktree(t *testing.T) {
+	f := newCopilotWriterFixture(t)
+	var trees []Worktree
+	for range 3 {
+		receipt := f.startWriter(t, copilottest.Step{Run: "true"})
+		f.wait(t, receipt.RequestID)
+		trees = append(trees, f.worktree(t, receipt.WorkerID))
+	}
+	parent := func(i int) string { return filepath.Dir(trees[i].Path) }
+	f.reopen(t, func() {
+		for i := range trees {
+			if err := os.Chmod(parent(i), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Git had removed the second one, and the third has a neighbor.
+		if _, err := gitOutput(t.Context(), f.repo, "worktree", "remove", "--force", trees[1].Path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(parent(2), "zz-foreign"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	if info, err := os.Stat(parent(0)); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("the directory around a worktree = %v, %v; want it closed", info, err)
+	}
+	if _, err := os.Lstat(parent(1)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the empty directory stayed: %v", err)
+	}
+	if info, err := os.Stat(parent(2)); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("the directory with a foreign file = %v, %v; want it untouched", info, err)
+	}
+}
+
+// The directory of a start that crashed before it recorded its worktree.
+func TestReconcileFindsTheDirectoryOfAnUnrecordedWorktree(t *testing.T) {
+	f := newCopilotWriterFixture(t)
+	root, err := f.service.worktreeRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := Worker{ID: "worker_crashed", Role: writing, Runtime: RuntimeCopilot, Repository: f.repo}
+	parent := filepath.Join(root, record.ID)
+	if err := os.MkdirAll(filepath.Join(parent, record.ID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.reconcileWorktreeParent(record); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(parent); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("the directory = %v, %v; want it closed", info, err)
+	}
+
+	// Another runtime's worktree lies there itself and stays as it is.
+	record.Runtime = RuntimeCodex
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.reconcileWorktreeParent(record); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(parent); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("a Codex worktree = %v, %v; want it untouched", info, err)
+	}
+}
+
+// A test Copilot's shell ran in another directory says nothing about the
+// worktree.
+func TestTestRunElsewhereDoesNotCountForTheCopilotWorktree(t *testing.T) {
+	f := newCopilotWriterFixture(t)
+	receipt := f.startWriter(t, copilottest.Step{Run: "go test ./here"}, copilottest.Step{Run: "go test ./there", Directory: t.TempDir()})
+	status := f.wait(t, receipt.RequestID)
+	f.service.mu.Lock()
+	defer f.service.mu.Unlock()
+	for _, group := range f.service.requests[status.RequestID].request.ToolGroups {
+		if counted := group.TestedRevision.Head != ""; counted != (group.Call == "go test ./here") {
+			t.Errorf("%s counts for the worktree: %v", group.Call, counted)
+		}
+	}
+}
+
+// A refusal that ended the turn leaves the work unfinished, so nobody reviews
+// it. The same writer's finished request gets its review.
+func TestNoReviewStartsAfterARefusalEndedACopilotWritersTurn(t *testing.T) {
+	for scenario, reviewed := range map[string]bool{copilottest.RefusalEndsTurn: false, "": true} {
+		t.Run("ends-turn-"+scenario, func(t *testing.T) {
+			f := newCopilotWriterFixture(t, scenario)
+			receipt, err := f.service.Start(StartInput{
+				Repository: f.repo, Runtime: RuntimeCopilot, Role: writing, Model: "gpt-6.2-sol",
+				Task:     copilottest.Steps(copilottest.Step{Run: "echo x > x.txt"}, copilottest.Step{Run: "git tag v1"}),
+				Reviewer: ReviewerOptions{Runtime: RuntimeCopilot, Model: "gpt-6.2-sol"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			status := f.wait(t, receipt.RequestID)
+			if failed := status.Status == "failed"; failed == reviewed {
+				t.Errorf("request = %s %s", status.Status, status.Error)
+			}
+			f.service.mu.Lock()
+			review, workers := f.service.requests[receipt.RequestID].request.Review, len(f.service.workers)
+			f.service.mu.Unlock()
+			if started := review != nil || workers > 1; started != reviewed {
+				t.Errorf("review = %+v with %d workers, want one: %v", review, workers, reviewed)
+			}
+		})
+	}
+}
