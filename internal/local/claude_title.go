@@ -38,6 +38,7 @@ type cachedTitle struct {
 	// scanned ends the last complete line searched for a custom title. A
 	// transcript only grows, so the next search starts there.
 	scanned int64
+	file    os.FileInfo
 	title   string
 }
 
@@ -93,7 +94,7 @@ func claudeConversationTitle(path string) string {
 
 	var title string
 	var scanned int64
-	if added := stamp.size - cached.scanned; found && cached.title != "" && stamp.size > cached.stamp.size && added <= titleTailLimit {
+	if added := stamp.size - cached.scanned; found && cached.title != "" && os.SameFile(cached.file, info) && stamp.size > cached.stamp.size && added <= titleTailLimit {
 		title, scanned = customTitleIn(file, cached.scanned, added)
 		scanned += cached.scanned
 		title = cleanTitle(title)
@@ -112,7 +113,7 @@ func claudeConversationTitle(path string) string {
 	if len(titleCache.titles) >= titleCacheLimit {
 		clear(titleCache.titles)
 	}
-	titleCache.titles[path] = cachedTitle{stamp: stamp, scanned: scanned, title: title}
+	titleCache.titles[path] = cachedTitle{stamp: stamp, scanned: scanned, file: info, title: title}
 	titleCache.Unlock()
 
 	return title

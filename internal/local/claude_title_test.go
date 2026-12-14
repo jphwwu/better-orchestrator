@@ -210,4 +210,16 @@ func TestTabTitleOfAGrowingTranscriptNeedsOnlyTheAddedPart(t *testing.T) {
 	if got := add(line[20:]); got != "Omega" {
 		t.Fatalf("title with the whole line = %q", got)
 	}
+
+	// Another file at the same path is read from its start.
+	replacement := path + ".new"
+	if err := os.WriteFile(replacement, []byte(titleLine("Sigma")+"\n"+strings.Repeat(filler(titleTailLimit/4)+"\n", 7)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionWithTranscript(t, path).Title; got == "Omega" {
+		t.Fatal("the title of the replaced transcript stayed")
+	}
 }
