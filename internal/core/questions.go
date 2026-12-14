@@ -150,7 +150,7 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 			s.pendingQuestions[question.ID] = pending
 			s.updateBlockingStatus(run)
 
-			if err := s.persist(run.worker, request.request); err != nil {
+			if err := s.checkpoint(&request.request); err != nil {
 				log.Printf("record pending question %s: %v", question.ID, err)
 				// A decline lets the worker continue. An empty answer is
 				// refused by forms with a required field and would leave
@@ -185,7 +185,7 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 			}
 			ids[serverID] = question.ID
 			request.request.Questions = append(slices.Clone(request.request.Questions), question)
-			s.persistProgress(run, request)
+			s.persistProgress(request)
 		},
 		Resolved: func(serverID string) {
 			s.mu.Lock()
@@ -572,7 +572,7 @@ func (s *Service) finishQuestion(pending pendingQuestion, state, reason, source,
 	question.Answers = answers
 
 	s.updateBlockingStatus(pending.worker)
-	s.persistProgress(pending.worker, pending.request)
+	s.persistProgress(pending.request)
 }
 
 func (s *Service) updateBlockingStatus(worker *workerRun) {

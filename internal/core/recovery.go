@@ -475,7 +475,7 @@ func (s *Service) restoreWorker(run *workerRun) error {
 			return err
 		}
 		if changed {
-			if err := s.persist(*worker, *r); err != nil {
+			if err := s.checkpoint(r); err != nil {
 				return err
 			}
 		}

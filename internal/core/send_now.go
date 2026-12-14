@@ -231,7 +231,7 @@ func (s *Service) recordSentNowLocked(run *workerRun, target *requestRun, messag
 		delete(s.unknownNow, message.SubmissionID)
 		s.submissions[message.SubmissionID] = target
 	}
-	s.persistProgress(run, target)
+	s.persistProgress(target)
 }
 
 // confirmSentNowLate records a message whose Send now reported the outcome

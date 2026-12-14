@@ -1324,7 +1324,7 @@ func (s *Service) statusLocked(requestID string, deliver bool) (RequestStatus, e
 			return RequestStatus{}, err
 		}
 		if deliver {
-			if err := s.recordDeliveryLocked(dropped, &run.request); err != nil {
+			if err := s.recordDeliveryLocked(&run.request); err != nil {
 				return RequestStatus{}, err
 			}
 		}
@@ -1336,7 +1336,7 @@ func (s *Service) statusLocked(requestID string, deliver bool) (RequestStatus, e
 	}
 
 	if deliver {
-		if err := s.recordDeliveryLocked(worker.worker, &run.request); err != nil {
+		if err := s.recordDeliveryLocked(&run.request); err != nil {
 			return RequestStatus{}, err
 		}
 	}
@@ -1399,11 +1399,7 @@ func (s *Service) wait(ctx context.Context, requestID string, deliver bool) (Req
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if deliver && !run.request.delivered {
-		worker := s.failedStarts[run.request.WorkerID]
-		if active, err := s.workerLocked(run.request.WorkerID); err == nil {
-			worker = active.worker
-		}
-		if err := s.recordDeliveryLocked(worker, &run.request); err != nil {
+		if err := s.recordDeliveryLocked(&run.request); err != nil {
 			return Request{}, err
 		}
 	}
@@ -1565,7 +1561,7 @@ func (s *Service) leaveInterrupted(run *workerRun, request *requestRun) {
 		request.progressTimer.Stop()
 	}
 	stopSilenceWatchLocked(run, request)
-	s.persistProgress(run, request)
+	s.persistProgress(request)
 }
 
 func (s *Service) completeLocked(run *workerRun, request *requestRun, reply string, runError error, evidence finishEvidence) {

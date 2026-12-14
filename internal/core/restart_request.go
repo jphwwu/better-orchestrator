@@ -379,16 +379,17 @@ func (s *Service) finishRestartLocked(old *workerRun, request *requestRun, recei
 	request.request.RestartedAs = link
 	request.restart.pending = false
 	old.restarting = nil
-	worker := old.worker
+	// Ownership has already moved to the new worker. A failed checkpoint
+	// must never let the old worker use or remove that checkout again.
+	worker := &old.worker
 	if worker.Role == writing && worker.Worktree != nil {
 		worker.WorktreeHandedTo = receipt.WorkerID
 		worker.Worktree = nil
 	}
 	var problems []string
-	if err := s.persist(worker, request.request); err != nil {
+	if err := s.checkpoint(&request.request); err != nil {
 		problems = append(problems, "record the restart: "+err.Error())
 	}
-	old.worker = worker
 
 	reason := "restarted as " + receipt.WorkerID + "/" + receipt.RequestID
 	actor := by.actor
@@ -396,7 +397,7 @@ func (s *Service) finishRestartLocked(old *workerRun, request *requestRun, recei
 		problems = append(problems, "close the old worker: "+err.Error())
 	}
 	if by.deliver {
-		if err := s.recordDeliveryLocked(old.worker, &request.request); err != nil {
+		if err := s.recordDeliveryLocked(&request.request); err != nil {
 			problems = append(problems, err.Error())
 		}
 	}

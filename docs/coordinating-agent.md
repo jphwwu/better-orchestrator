@@ -50,6 +50,8 @@ The status of an accepted start that fails includes the recorded options shown f
 
 The closed worker list returns up to 50 matches, newest close first. The omitted field counts additional matches after applying the conversation and run filters. Each worker includes its name, run_label, request_ids and latest_request_status. The closed_at field is present when the close time was recorded. Older closures without a recorded time sort last. Use `status REQUEST_ID` or `request_status` to read a reply. In a private session, use its own `list_workers` to find closed workers. The run cost shown by `ps --run LABEL` is the full total for that label in each service with matching workers. The `--mine` and `--repo` filters narrow the shown workers and the closed worker count. The closed-list hint includes `--all` unless you pass `--mine`.
 
+A failed save leaves the in-memory state as it was before the save. An unrecorded delivery remains available. Progress already streamed and cancellation already sent to the runtime stay visible and can be saved with the next update.
+
 If the service cannot save a final result, it still releases waiters and reports the recording error with the reply. A completed request then counts as failed. Canceled requests stay canceled. After a crash, recovery works from the last successful save.
 
 A request starts only once the service has saved its start. If this fails for an accepted queued request, the request fails without a start time and the worker moves on to the next one.

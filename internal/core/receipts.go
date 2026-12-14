@@ -95,7 +95,8 @@ func (s *Service) newRequest(worker Worker, task string, sender Sender, submissi
 		done:    make(chan struct{}), cancelContext: cancelContext, cancel: cancel, steering: newSteering(),
 	}
 	if reviewer.CorrectionRounds > 0 {
-		request.enableCorrection(worker, reviewer)
+		request.request.enableCorrection(reviewer)
+		request.correctionOwner = worker.OwnerID
 	}
 	if submission.ID != "" {
 		submission.Reviewer = submission.Reviewer.snapshot()

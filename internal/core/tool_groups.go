@@ -103,7 +103,7 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 	}
 
 	if update.Status != "" {
-		s.persistProgress(run, request)
+		s.persistProgress(request)
 		return
 	}
 
@@ -119,14 +119,14 @@ func (s *Service) scheduleProgressSave(run *workerRun, request *requestRun) {
 			defer s.mu.Unlock()
 			request.progressTimer = nil
 			if run.active == request {
-				s.persistProgress(run, request)
+				s.persistProgress(request)
 			}
 		})
 	}
 }
 
-func (s *Service) persistProgress(run *workerRun, request *requestRun) {
-	if err := s.persist(run.worker, request.request); err != nil {
+func (s *Service) persistProgress(request *requestRun) {
+	if err := s.checkpoint(&request.request); err != nil {
 		log.Printf("record progress for %s: %v", request.request.RequestID, err)
 	}
 }

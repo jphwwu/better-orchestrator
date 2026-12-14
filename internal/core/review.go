@@ -676,18 +676,18 @@ func (s *Service) restoreWriterReviews(writer Worker) error {
 	for _, id := range writer.RequestIDs {
 		parent := &s.requests[id].request
 		for i := range parent.ReviewHistory {
-			if err := s.restoreReview(writer, parent, &parent.ReviewHistory[i]); err != nil {
+			if err := s.restoreReview(parent, &parent.ReviewHistory[i]); err != nil {
 				return err
 			}
 		}
-		if err := s.restoreReview(writer, parent, parent.Review); err != nil {
+		if err := s.restoreReview(parent, parent.Review); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Service) restoreReview(writer Worker, parent *Request, review *Review) error {
+func (s *Service) restoreReview(parent *Request, review *Review) error {
 	id := parent.RequestID
 	if review == nil || review.WriterRequestID != id {
 		return nil
@@ -706,7 +706,7 @@ func (s *Service) restoreReview(writer Worker, parent *Request, review *Review) 
 	if reflect.DeepEqual(before, review) {
 		return nil
 	}
-	return s.persist(writer, *parent)
+	return s.checkpoint(parent)
 }
 
 func (s *Service) restoreLegacyReviewer(r *Review, options ReviewerOptions, workers map[string]*workerRun) {
@@ -789,5 +789,5 @@ func (s *Service) restoreReviewer(writerID string, member *ReviewerResult) error
 	if !closed && reflect.DeepEqual(before, r.Review) {
 		return nil
 	}
-	return s.persist(w, *r)
+	return s.checkpoint(r)
 }

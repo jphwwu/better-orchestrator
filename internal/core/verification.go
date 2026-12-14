@@ -47,7 +47,7 @@ func (s *Service) startVerificationLocked(writer Worker, parent *requestRun, roo
 	}
 
 	// Record the link first so recovery never schedules a second verifier.
-	if err := s.persist(writer, parent.request); err != nil {
+	if err := s.checkpoint(&parent.request); err != nil {
 		request.cancel()
 		panel.verificationIncomplete(err.Error())
 		return err
@@ -55,7 +55,7 @@ func (s *Service) startVerificationLocked(writer Worker, parent *requestRun, roo
 	if err := s.recordStartLocked(run, request); err != nil {
 		v.WorkerID, v.RequestID = "", ""
 		panel.verificationIncomplete(err.Error())
-		return s.persist(writer, parent.request)
+		return s.checkpoint(&parent.request)
 	}
 	go s.startWorker(run, run.worker, request, nil, snapshot)
 	return nil
@@ -109,7 +109,7 @@ func (s *Service) restoreVerification(panel *Review) error {
 		} else {
 			s.failedStarts[w.ID] = w
 		}
-		if err := s.persist(w, *r); err != nil {
+		if err := s.checkpoint(r); err != nil {
 			return err
 		}
 	}

@@ -169,7 +169,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 				request.progressTimer.Stop()
 			}
 			stopSilenceWatchLocked(run, request)
-			s.persistProgress(run, request)
+			s.persistProgress(request)
 			s.mu.Unlock()
 			return session
 		}

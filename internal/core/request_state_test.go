@@ -183,3 +183,33 @@ func TestWaitReturnsTheSaveErrorWhenTheResultCannotBeRecorded(t *testing.T) {
 		t.Fatalf("wait = %s, reply %q, error %q, %v", got.Status, got.Reply, got.Error, err)
 	}
 }
+
+func TestFailedRequestSaveDoesNotDeliverTheReply(t *testing.T) {
+	state, run := admittedWorker(t)
+	first := run.active
+	if err := state.startRequest(run, run.worker, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.endRequest(run, first, run.ending(first, completed, nil)); err != nil {
+		t.Fatal(err)
+	}
+	next := first.request
+	next.delivered = true
+	defer blockStateWrites(state)()
+	if err := state.saveRequest(&first.request, next); err == nil || first.request.delivered {
+		t.Fatalf("failed delivery = %v, error %v", first.request.delivered, err)
+	}
+}
+
+func TestFailedCheckpointKeepsTheLivePartialReply(t *testing.T) {
+	state, run := admittedWorker(t)
+	first := run.active
+	if err := state.startRequest(run, run.worker, first); err != nil {
+		t.Fatal(err)
+	}
+	first.request.Reply = "Partial"
+	defer blockStateWrites(state)()
+	if err := state.checkpoint(&first.request); err == nil || first.request.Reply != "Partial" {
+		t.Fatalf("partial reply = %q, error %v", first.request.Reply, err)
+	}
+}

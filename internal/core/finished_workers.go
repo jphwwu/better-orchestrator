@@ -133,7 +133,7 @@ func (m finishedWorkerMonitor) record(run *workerRun, w Worker, reason string, m
 		if removed {
 			run.markWorktreeRemoved()
 		}
-		if err := s.persist(run.worker, *latest); err != nil {
+		if err := s.checkpoint(latest); err != nil {
 			log.Printf("record finished state for %s: %v", w.ID, err)
 			return
 		}

@@ -25,11 +25,18 @@ func (s *Service) preparePanelLocked(writer Worker, parent *Request, options Rev
 	}
 
 	panel.BinaryFilesNotRead = snapshot.BinaryFiles
-	root := s.activeCorrectionLocked(*parent)
+	// A newly requested correction loop lives only on the proposed
+	// request until its panel has been saved.
+	var rootID string
+	if parent.Correction != nil && parent.Correction.StopReason == "" && parent.Correction.current().WriterRequestID == parent.RequestID {
+		rootID = parent.RequestID
+	} else if root := s.activeCorrectionLocked(*parent); root != nil {
+		rootID = root.request.RequestID
+	}
 	var runs []*workerRun
 	for _, spec := range options.panel() {
 		spec.Focus = cmp.Or(spec.Focus, "general")
-		run := s.prepareReviewerLocked(writer, parent, spec, panel, root)
+		run := s.prepareReviewerLocked(writer, parent, spec, panel, rootID)
 		reviewer := run.active.request.Review
 		panel.Reviewers = append(panel.Reviewers, reviewer.Reviewers[0])
 		runs = append(runs, run)
@@ -43,9 +50,9 @@ func (s *Service) preparePanelLocked(writer Worker, parent *Request, options Rev
 		panel.Verification = &FindingVerification{VerifierSpec: spec, Status: "waiting for panel"}
 	}
 	panel.ReviewerRequestID, panel.ReviewerWorkerID = first.RequestID, first.WorkerID
-	if root != nil {
-		root.reviewedCode = snapshot.codeDigest
-		root.request.Correction.current().ReviewerRequestID = first.RequestID
+	if rootID == parent.RequestID {
+		parent.Correction = parent.Correction.snapshot()
+		parent.Correction.current().ReviewerRequestID = first.RequestID
 	}
 	return runs
 }
@@ -158,7 +165,7 @@ func ranAt(request Request) time.Time {
 	return time.Unix(1<<62, 0)
 }
 
-func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options ReviewerSpec, panel *Review, root *requestRun) *workerRun {
+func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options ReviewerSpec, panel *Review, rootID string) *workerRun {
 	run := s.newReviewWorker(writer, parent.RequestID, options, "reviewer", "Review of ")
 	scope := "Review only this snapshot."
 	if len(run.worker.ReadPaths) > 0 {
@@ -178,9 +185,7 @@ func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options 
 	review := *panel
 	review.ReviewerRequestID, review.ReviewerWorkerID, review.Reviewers = member.RequestID, member.WorkerID, []ReviewerResult{member}
 	r.request.Review = &review
-	if root != nil {
-		r.request.CorrectionRootID = root.request.RequestID
-	}
+	r.request.CorrectionRootID = rootID
 	run.active = r
 	return run
 }
@@ -239,8 +244,12 @@ func (s *Service) launchPanelLocked(writer Worker, parent *requestRun, runs []*w
 		parent.verificationSnapshot = snapshot
 	}
 	var rootError, launchError error
-	if root != nil && root != parent {
-		rootError = s.persistCorrectionLocked(root)
+	if root != nil {
+		root.reviewedCode = snapshot.codeDigest
+		if root != parent {
+			root.request.Correction.current().ReviewerRequestID = parent.request.Review.ReviewerRequestID
+			rootError = s.checkpoint(&root.request)
+		}
 	}
 	for i, run := range runs {
 		request := run.active
@@ -264,7 +273,7 @@ func (s *Service) launchPanelLocked(writer Worker, parent *requestRun, runs []*w
 			parent.request.Review.noteNotVerified(parent.request.Review.Verification != nil)
 			parent.request.Review.Verification = nil
 		}
-		if err := s.persist(writer, parent.request); err != nil {
+		if err := s.checkpoint(&parent.request); err != nil {
 			log.Printf("record incomplete review: %v", err)
 		}
 		s.stopCorrectionLocked(root, "review failed: "+launchError.Error())
@@ -301,7 +310,7 @@ func (s *Service) updateReviewedRequestLocked(parent *requestRun, child Request)
 		dismissals := panel.Dismissals
 		parent.request.Review = child.Review.snapshot()
 		parent.request.Review.Dismissals = dismissals
-		return s.persist(writer.worker, parent.request)
+		return s.checkpoint(&parent.request)
 	}
 	index := panel.index(child.RequestID)
 	if index < 0 || len(child.Review.Reviewers) != 1 {
@@ -322,7 +331,7 @@ func (s *Service) updateReviewedRequestLocked(parent *requestRun, child Request)
 		panel.Verification = nil
 		panel.noteNotVerified(verifies)
 	}
-	return s.persist(writer.worker, parent.request)
+	return s.checkpoint(&parent.request)
 }
 
 func (r *Review) index(requestID string) int {

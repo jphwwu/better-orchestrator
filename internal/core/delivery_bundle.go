@@ -244,7 +244,7 @@ func (s *Service) confirmBundleLocked(bundle *deliveryBundle) error {
 			// previous owner's ack leaves it undelivered.
 			continue
 		}
-		if err := s.recordDeliveryLocked(requestWorker, &run.request); err != nil {
+		if err := s.recordDeliveryLocked(&run.request); err != nil {
 			return err
 		}
 	}
@@ -275,15 +275,6 @@ func (s *Service) confirmBundleLocked(bundle *deliveryBundle) error {
 	// A delivered reply lets its finished read-only worker be archived.
 	s.notifyDeliveryLocked()
 	return nil
-}
-
-// requestWorkerLocked returns the worker of a request, also of a failed
-// start.
-func (s *Service) requestWorkerLocked(request Request) Worker {
-	if run, err := s.workerLocked(request.WorkerID); err == nil {
-		return run.worker
-	}
-	return s.failedStarts[request.WorkerID]
 }
 
 // singleAckLocked issues the ack ID of a single wait's return: it covers the

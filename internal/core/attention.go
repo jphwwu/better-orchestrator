@@ -242,16 +242,11 @@ func (s *Service) MarkResultRead(id string) error {
 		return nil
 	}
 
-	worker, err := s.workerLocked(result.WorkerID)
+	_, err := s.workerLocked(result.WorkerID)
 	if err != nil {
 		return err
 	}
 
 	result.ResultRead = true
-	if err := s.persist(worker.worker, result); err != nil {
-		return err
-	}
-
-	run.request.ResultRead = true
-	return nil
+	return s.saveRequest(&run.request, result)
 }

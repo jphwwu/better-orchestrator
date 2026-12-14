@@ -148,9 +148,10 @@ func (s *Service) dismissFinding(input DismissFindingInput, source FindingDismis
 	}
 
 	source.DismissedAt = time.Now()
-	panel.Dismissals = append(panel.Dismissals, source)
-	if err := s.persist(writer.worker, parent.request); err != nil {
-		panel.Dismissals = panel.Dismissals[:len(panel.Dismissals)-1]
+	next := parent.request
+	next.Review = panel.snapshot()
+	next.Review.Dismissals = append(next.Review.Dismissals, source)
+	if err := s.saveRequest(&parent.request, next); err != nil {
 		return FindingDismissal{}, fmt.Errorf("record dismissal: %w", err)
 	}
 	return source, nil

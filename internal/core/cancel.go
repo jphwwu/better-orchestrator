@@ -174,7 +174,7 @@ func (s *Service) cancelActiveLocked(run *workerRun, source CancelSource) error 
 	run.worker.Status = canceling
 	run.worker.LatestActivity = "Stopping request"
 	request.recordCancel(source)
-	if err := s.persist(run.worker, request.request); err != nil {
+	if err := s.checkpoint(&request.request); err != nil {
 		return fmt.Errorf("record canceled request %s: %w", request.request.RequestID, err)
 	}
 	return nil

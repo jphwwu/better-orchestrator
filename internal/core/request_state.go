@@ -87,6 +87,37 @@ func (s *requestState) saveWorkerRecord(next Worker) error {
 	return s.persist(next, latest.request)
 }
 
+// requestWorkerLocked returns the worker of a request, also of a failed
+// start.
+func (s *requestState) requestWorkerLocked(request Request) Worker {
+	if run, err := s.workerLocked(request.WorkerID); err == nil {
+		return run.worker
+	}
+	return s.failedStarts[request.WorkerID]
+}
+
+// saveRequest publishes a proposed request change only after the save.
+// In particular an unrecorded delivery is still available to the receiver.
+func (s *requestState) saveRequest(current *Request, next Request) error {
+	if err := s.checkpoint(&next); err != nil {
+		return err
+	}
+	*current = next
+	return nil
+}
+
+// checkpoint records facts already observed, such as a streamed reply or
+// a cancel sent to the runtime. As with every save, failure leaves memory
+// exactly as it was on entry. A subsequent checkpoint includes these facts.
+// Always resolve the current worker, even for an older request.
+func (s *requestState) checkpoint(request *Request) error {
+	w := s.requestWorkerLocked(*request)
+	if w.ID == "" {
+		return ErrWorkerNotFound
+	}
+	return s.persist(w, *request)
+}
+
 // admitWorker records the receipt before the service starts provisioning.
 func (s *requestState) admitWorker(run *workerRun, first *requestRun) error {
 	w := run.worker
