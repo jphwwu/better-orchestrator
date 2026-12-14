@@ -202,6 +202,7 @@ type Request struct {
 	RestartOf   string       `json:"restart_of,omitempty"`
 
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
+	RequestWorktreeOutcome
 	// Check is the outcome of the worker's check commands, run after the
 	// request's turn and before any review (check.go).
 	Check    *CheckRun       `json:"check,omitempty"`
@@ -1294,6 +1295,7 @@ func (w Worker) snapshot() Worker {
 }
 
 func (r Request) snapshot() Request {
+	r.RequestWorktreeOutcome = r.RequestWorktreeOutcome.snapshot()
 	r.Reviewer = r.Reviewer.snapshot()
 	r.IgnoredProfileFields = slices.Clone(r.IgnoredProfileFields)
 	r.ToolGroups, _, _ = r.outcomes()
@@ -1550,7 +1552,7 @@ func (s *Service) complete(run *workerRun, request *requestRun, reply string, ru
 		return
 	}
 	s.mu.Lock()
-	checked := request.request.Check != nil && request.isCanceled()
+	checked := request.request.Check != nil && request.isCanceled() && request.wipBlocked == ""
 	s.mu.Unlock()
 	if checked {
 		// A cancel during the check ended its commands, so the worktree is
@@ -1560,9 +1562,37 @@ func (s *Service) complete(run *workerRun, request *requestRun, reply string, ru
 		s.saveCanceledWIP(run, request)
 		revision.revision = s.finishedRevision(run)
 	}
+	s.completeWithEvidence(run, request, reply, runError, revision, nil)
+}
+
+// completeWithEvidence captures the worktree outcome outside the service lock.
+// For a session being kept, a cancel can still win the race to finish. In that
+// case finishTurn stops the background work and saves WIP before it tries again.
+func (s *Service) completeWithEvidence(run *workerRun, request *requestRun, reply string, runError error, evidence finishEvidence, keepSession worker.Session) bool {
+	s.mu.Lock()
+	if keepSession != nil && request.isCanceled() {
+		s.mu.Unlock()
+		return false
+	}
+	w, r, blocked := run.worker, request.request, request.wipBlocked != ""
+	s.mu.Unlock()
+
+	ctx := s.context
+	if keepSession != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		defer context.AfterFunc(request.cancelContext, cancel)()
+	}
+	evidence.worktreeOutcome = captureRequestWorktreeOutcome(ctx, w, r, evidence.revision, blocked)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.completeLocked(run, request, reply, runError, revision)
+	if keepSession != nil && (request.isCanceled() || !keepSession.Reusable()) {
+		return false
+	}
+	s.completeLocked(run, request, reply, runError, evidence)
+	return true
 }
 
 // leaveInterrupted keeps a request whose check a service stop cut short in
@@ -1597,6 +1627,7 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 	}
 	end := run.ending(request, status, nil)
 	end.request.FinishedRevision, end.request.Reply = evidence.revision, reply
+	end.request.RequestWorktreeOutcome = evidence.worktreeOutcome
 	if runError != nil {
 		end.request.Error = runError.Error()
 	} else if status == canceled && request.wip && !request.wipDone {

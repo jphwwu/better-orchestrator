@@ -64,6 +64,7 @@ func TestCancelWriterSavesOneWIPCommitAfterTheRuntimeStops(t *testing.T) {
 	if contents := gitFixture(t, tree.Path, "show", "HEAD:tracked.txt"); contents != "final" {
 		t.Errorf("committed tracked file = %q, want final contents", contents)
 	}
+	assertWorktreeOutcome(t, f.recorded(), "0", "false", "")
 	if report := wipReport(t, f.recorded()); report.Commit != head {
 		t.Errorf("recorded cancellation = %+v, want commit %s", report, head)
 	}
@@ -108,6 +109,7 @@ func TestCancelWriterWithCommitNeverKeepsDirtyFiles(t *testing.T) {
 	if result != (cancelWIPReport{}) || status != result || gitFixture(t, tree.Path, "rev-parse", "HEAD") != head {
 		t.Errorf("cancel = %+v, status = %+v, want no WIP commit", result, status)
 	}
+	assertWorktreeOutcome(t, f.recorded(), "0", "true", "")
 	if got := gitFixture(t, tree.Path, "status", "--porcelain"); got != "?? untracked.txt" {
 		t.Errorf("worktree status = %q", got)
 	}

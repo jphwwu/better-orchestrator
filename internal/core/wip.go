@@ -19,6 +19,8 @@ type wipOutcome struct {
 // wipReason is why a WIP commit was made, as its subject names it.
 type wipReason string
 
+const unnamedWIPMessage = "the WIP commit was made, but Git could not name it; it is the tip of the worker's branch"
+
 const (
 	wipCanceled  wipReason = "canceled"
 	wipFailed    wipReason = "failed"
@@ -73,7 +75,7 @@ func (s *Service) saveWIP(ctx context.Context, w Worker, why wipReason) wipOutco
 	case errors.Is(err, sandbox.ErrWIPCommitUnrecorded):
 		return wipOutcome{Commit: commit, Message: err.Error()}
 	case errors.Is(err, sandbox.ErrWIPCommitUnnamed):
-		return wipOutcome{Message: "the WIP commit was made, but Git could not name it; it is the tip of the worker's branch"}
+		return wipOutcome{Message: unnamedWIPMessage}
 	case errors.Is(err, sandbox.ErrWIPTimeout), errors.Is(err, sandbox.ErrWIPInterrupted):
 		return wipOutcome{Message: err.Error() + "; the changes stay uncommitted in the worktree"}
 	case err != nil:

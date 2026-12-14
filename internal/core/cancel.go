@@ -190,13 +190,9 @@ func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker
 			s.leaveInterrupted(run, request)
 			return true
 		}
-		s.mu.Lock()
-		if !request.isCanceled() && session.Reusable() {
-			s.completeLocked(run, request, reply, err, revision)
-			s.mu.Unlock()
+		if s.completeWithEvidence(run, request, reply, err, revision, session) {
 			return true
 		}
-		s.mu.Unlock()
 	}
 
 	// Keep this request active until the runtime has stopped background work.
@@ -229,18 +225,17 @@ func (s *Service) finishTurn(run *workerRun, request *requestRun, session worker
 	s.saveCanceledWIP(run, request)
 	s.saveFailedWIP(run, request, err)
 	revision := s.captureFinish(run, request, err)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if cleanupError != nil {
 		warning := fmt.Errorf("unable to confirm termination of worker background terminals: %w", cleanupError)
 		if err == nil {
+			s.mu.Lock()
 			request.request.Error = warning.Error()
+			s.mu.Unlock()
 		} else {
 			err = errors.Join(err, warning)
 		}
 	}
-	s.completeLocked(run, request, reply, err, revision)
+	s.completeWithEvidence(run, request, reply, err, revision, nil)
 	return reusable
 }
 

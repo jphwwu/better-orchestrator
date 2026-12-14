@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 	"github.com/muesli/termenv"
 )
 
@@ -602,5 +604,37 @@ func TestALongBranchLeavesRoomForTheRuntimeAndTheNameKeepsItsWidth(t *testing.T)
 	m.data.Workers[1].Name = "project-two-worker"
 	if text := strings.Join(screen(m), "\n"); !strings.Contains(text, "project-two-worker") {
 		t.Errorf("the state word cut the worker's name:\n%s", text)
+	}
+}
+
+func TestFinishedWriterCardsMarkOnlyKnownZeroCommitsInAutoMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, commit, fields string
+		marked                     bool
+	}{
+		{"auto", "writing", "auto", `"commits":0,"uncommitted":true`, true},
+		{"never", "writing", "never", `"commits":0,"uncommitted":true`, false},
+		{"read-only", "read-only", "auto", `"commits":0,"uncommitted":true`, false},
+		{"committed", "writing", "auto", `"commits":1,"uncommitted":false`, false},
+		{"unknown", "writing", "auto", `"worktree_outcome":"unknown"`, false},
+		{"old history", "writing", "auto", `"finished_revision":{"head":"older"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := cardStateModel()
+			m.data.Workers = m.data.Workers[4:]
+			w := &m.data.Workers[0]
+			w.Role, w.Commit = tc.role, worker.CommitMode(tc.commit)
+			request := m.data.Requests[w.LatestRequestID]
+			if err := json.Unmarshal([]byte(`{`+tc.fields+`}`), &request); err != nil {
+				t.Fatal(err)
+			}
+			m.data.Requests[w.LatestRequestID] = request
+			if got := strings.Contains(strings.Join(screen(m), "\n"), "no commit"); got != tc.marked {
+				t.Fatalf("no commit marker = %t, want %t", got, tc.marked)
+			}
+			if got := strings.Contains(strings.Join(screen(m), "\n"), "commit unknown"); got != (tc.name == "unknown") {
+				t.Fatalf("commit unknown marker = %t", got)
+			}
+		})
 	}
 }

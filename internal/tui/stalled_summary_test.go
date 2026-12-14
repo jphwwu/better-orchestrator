@@ -16,7 +16,7 @@ func TestStalledWorkerReadsStalledInEveryStateWordAndWorkingAgainAfterNewOutput(
 	if summary.Word != "stalled" || summary.Glyph != stateWorking.glyph() || summary.Silence != "15 min" {
 		t.Fatalf("summary of a stalled worker = %q %q silent %q, want ● stalled silent 15 min", summary.Glyph, summary.Word, summary.Silence)
 	}
-	if word := stateWord(worker, stateWorking); word != "stalled" {
+	if word := stateWord(data, worker, stateWorking); word != "stalled" {
 		t.Fatalf("card state word = %q, want stalled", word)
 	}
 

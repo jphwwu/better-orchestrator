@@ -43,7 +43,7 @@ func SummarizeWorker(data core.Snapshot, worker core.Worker, now time.Time) Work
 	state := classify(data, worker, counts)
 
 	summary := WorkerSummary{
-		Glyph: state.glyph(), Word: stateWord(worker, state), Color: state.color(&themes[0]),
+		Glyph: state.glyph(), Word: stateWord(data, worker, state), Color: state.color(&themes[0]),
 		Runtime: worker.Runtime.Label(), Model: effectiveWorkerModel(worker),
 	}
 	switch {

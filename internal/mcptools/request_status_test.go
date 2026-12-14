@@ -20,6 +20,12 @@ func TestRequestStatusToolsDescribeAndHonorToolGroupOptIn(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "request_old.json"), []byte(record), 0600); err != nil {
 		t.Fatal(err)
 	}
+	writer := strings.NewReplacer("worker_old", "worker_writer", "request_old", "request_writer",
+		`"role":"read-only"`, `"role":"writing","closed":true,"worktree_removed":true,"worktree":{}`,
+		`"status":"completed","reply"`, `"status":"completed","commits":0,"uncommitted":true,"reply"`).Replace(record)
+	if err := os.WriteFile(filepath.Join(dir, "request_writer.json"), []byte(writer), 0600); err != nil {
+		t.Fatal(err)
+	}
 	service, err := core.NewService(t.Context(), dir, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -56,22 +62,26 @@ func TestRequestStatusToolsDescribeAndHonorToolGroupOptIn(t *testing.T) {
 				}
 			}
 
-			for _, include := range []bool{false, true} {
-				input := map[string]any{"request_id": "request_old", "include_tool_groups": include}
-				result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: toolName, Arguments: input})
-				if err != nil || result.IsError {
-					t.Fatalf("MCP request with include_tool_groups = %t: %+v, %v", include, result, err)
-				}
+			for _, id := range []string{"request_old", "request_writer"} {
+				for _, include := range []bool{false, true} {
+					input := map[string]any{"request_id": id, "include_tool_groups": include}
+					result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: toolName, Arguments: input})
+					if err != nil || result.IsError {
+						t.Fatalf("MCP request with include_tool_groups = %t: %+v, %v", include, result, err)
+					}
 
-				data, err := json.Marshal(result.StructuredContent)
-				if err != nil {
-					t.Fatal(err)
-				}
-				content := string(data)
-				if !strings.Contains(content, `"model":"fixture"`) ||
-					strings.Contains(content, "TEST OUTPUT") != include ||
-					strings.Contains(content, "ARCHIVED FINDING") != include {
-					t.Fatalf("result with include_tool_groups = %t: %s", include, content)
+					data, err := json.Marshal(result.StructuredContent)
+					if err != nil {
+						t.Fatal(err)
+					}
+					content := string(data)
+					if !strings.Contains(content, `"model":"fixture"`) ||
+						strings.Contains(content, "TEST OUTPUT") != include ||
+						strings.Contains(content, "ARCHIVED FINDING") != include ||
+						strings.Contains(content, `"commits":0`) != (id == "request_writer") ||
+						strings.Contains(content, `"uncommitted":true`) != (id == "request_writer") {
+						t.Fatalf("result with include_tool_groups = %t: %s", include, content)
+					}
 				}
 			}
 		})

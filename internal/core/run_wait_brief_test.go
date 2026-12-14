@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -216,4 +217,28 @@ func TestBriefRunAckConfirmsQuestionButWorkerStaysBusy(t *testing.T) {
 	next := f.returned(waiting)
 	requireRunBundle(t, next, WokeForTimeout)
 	requireRunBusy(t, next, RunBusy{WorkerID: "questioner", WorkerName: "questioner", RequestID: "request_question", Reasons: []string{"question"}})
+}
+
+func TestRunWaitShowsWriterWorktreeOutcomeAndWIPCommit(t *testing.T) {
+	f := newRunFixture(t)
+	f.addWorker("worker_1", bundleOwner, runLabel).worker.Role = writing
+	f.work("worker_1", "request_1")
+	f.end("worker_1", failed)
+	request := &f.requests["request_1"].request
+	if err := json.Unmarshal([]byte(`{"commits":0,"uncommitted":false,"wip_commit":"0123456789abcdef"}`), request); err != nil {
+		t.Fatal(err)
+	}
+	full := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, UntilQuiescent: true}))
+	requireRunBundle(t, full, WokeForFailure, "request_1")
+	assertWorktreeOutcome(t, full.Entries[0], "0", "false", "")
+	if data, err := json.Marshal(full.Entries[0]); err != nil || !strings.Contains(string(data), `"wip_commit":"0123456789abcdef"`) {
+		t.Errorf("run entry = %s (%v), want a WIP commit", data, err)
+	}
+
+	brief := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, UntilQuiescent: true, Brief: true}))
+	for _, want := range []string{"commits: 0", "uncommitted: false", "WIP commit 0123456789ab"} {
+		if line := brief.BriefLines()[0]; !strings.Contains(line, want) {
+			t.Errorf("brief run line = %q, want %q", line, want)
+		}
+	}
 }

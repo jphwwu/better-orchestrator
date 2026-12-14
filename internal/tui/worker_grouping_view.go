@@ -137,9 +137,14 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 	if lipgloss.Width(prefix+glyph+name+" "+text+attention) > width {
 		text = info.word
 	}
-	if short := firstWord(text); lipgloss.Width(prefix+glyph+name+" "+text+attention) > width {
-		// The name outranks the state word; the glyph already shows the state.
-		text = short
+	if lipgloss.Width(prefix+glyph+name+" "+text+attention) > width {
+		// Keep the worktree note when present. The glyph already shows the state.
+		note, _, hasNote := strings.Cut(text, partSeparator)
+		if hasNote {
+			text = note
+		} else {
+			text = firstWord(text)
+		}
 	}
 
 	status := stateStyle.Render(text)

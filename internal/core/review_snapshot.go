@@ -37,15 +37,23 @@ type reviewFile struct {
 }
 
 type finishEvidence struct {
-	reviewCheckout RequestRevision
-	revision       RequestRevision
-	snapshot       *reviewSnapshot
+	worktreeOutcome RequestWorktreeOutcome
+	reviewCheckout  RequestRevision
+	revision        RequestRevision
+	snapshot        *reviewSnapshot
 	// interrupted: the service stopped during the request's check, so the
 	// request must stay unfinished for recovery.
 	interrupted bool
 }
 
 func (s *Service) captureFinish(run *workerRun, request *requestRun, runError error) finishEvidence {
+	s.mu.Lock()
+	blocked := request.wipBlocked != ""
+	s.mu.Unlock()
+	if blocked {
+		return finishEvidence{}
+	}
+
 	// The check comes first. A check that left the worktree as it was gives
 	// the revision from before it, so what changed meanwhile still shows.
 	checked := s.runChecks(run, request, runError)

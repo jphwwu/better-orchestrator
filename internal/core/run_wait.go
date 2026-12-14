@@ -91,6 +91,7 @@ type RunBundle struct {
 // ends after the writer's entry went out, as an update entry of its own
 // (UpdateOf names the writer's request).
 type RunEntry struct {
+	RequestWorktreeOutcome
 	RequestID  string `json:"request_id"`
 	WorkerID   string `json:"worker_id"`
 	WorkerName string `json:"worker_name,omitempty"`
@@ -103,6 +104,8 @@ type RunEntry struct {
 	ReplyTruncated bool       `json:"reply_truncated,omitempty"`
 	Error          string     `json:"error,omitempty"`
 	Incomplete     bool       `json:"incomplete,omitempty"`
+	WIPCommit      string     `json:"wip_commit,omitempty"`
+	WIPMessage     string     `json:"wip_message,omitempty"`
 	Check          string     `json:"check,omitempty"`
 	Review         *RunReview `json:"review,omitempty"`
 	ReviewOutcome  string     `json:"review_outcome,omitempty"`
@@ -672,7 +675,8 @@ func compactEntry(status RequestStatus) RunEntry {
 	diagnostic, _, _ := strings.Cut(result.Error, "\n")
 	entry := RunEntry{RequestID: result.RequestID, WorkerID: result.WorkerID, WorkerName: result.Name, RunLabel: result.RunLabel,
 		Status: result.Status, Error: diagnostic, Incomplete: result.Incomplete, ReviewOutcome: result.ReviewOutcome,
-		AwaitingAnswer: result.AwaitingAnswer, Questions: result.Questions, Stalled: result.Stalled}
+		AwaitingAnswer: result.AwaitingAnswer, Questions: result.Questions, Stalled: result.Stalled,
+		WIPCommit: result.WIPCommit, WIPMessage: shortRunLine(result.WIPMessage), RequestWorktreeOutcome: result.RequestWorktreeOutcome}
 	entry.Reply, entry.ReplyTruncated = replyExcerpt(result.Reply, runReplyExcerpt)
 	entry.Cost = costLine(result.Cost, result.CostTotal)
 	if len(result.StepSummary.Failures) > 0 {

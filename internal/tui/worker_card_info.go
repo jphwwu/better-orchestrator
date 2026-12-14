@@ -42,7 +42,7 @@ type cardInfo struct {
 
 func (m model) cardInfo(worker core.Worker) cardInfo {
 	state := m.workerState(worker)
-	info := cardInfo{state: state, word: stateWord(worker, state)}
+	info := cardInfo{state: state, word: stateWord(m.data, worker, state)}
 	if elapsed, ok := m.stateDuration(worker, state); ok {
 		info.elapsed = formatElapsed(elapsed)
 	}
@@ -56,7 +56,7 @@ func (m model) cardInfo(worker core.Worker) cardInfo {
 
 // stateWord is the state in words. A worker that waits keeps the status word
 // the service reported.
-func stateWord(worker core.Worker, state workerState) string {
+func stateWord(data core.Snapshot, worker core.Worker, state workerState) string {
 	switch state {
 	case stateNeedsYou:
 		if worker.Status == "awaiting approval" || worker.Status == "awaiting answer" {
@@ -71,7 +71,19 @@ func stateWord(worker core.Worker, state workerState) string {
 		}
 	}
 
-	return state.label()
+	word := state.label()
+	if worker.Status == "ready" && !worker.Closed && worker.Role == writingRole && !worker.Commit.NoCommit() {
+		latest := data.Requests[worker.LatestRequestID]
+		if core.RequestFinished(latest.Status) {
+			switch {
+			case latest.Commits != nil && *latest.Commits == 0:
+				return "no commit · " + word
+			case latest.Commits == nil && latest.WorktreeOutcome == "unknown":
+				return "commit unknown · " + word
+			}
+		}
+	}
+	return word
 }
 
 // conversationStatus is the state at the head of a conversation, with the

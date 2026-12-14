@@ -66,7 +66,8 @@ type CoordinatorRequest struct {
 	AwaitingAnswer bool        `json:"awaiting_answer,omitempty"`
 
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
-	Reviewer         ReviewerOptions `json:"reviewer,omitzero"`
+	RequestWorktreeOutcome
+	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
 	// Check is the outcome of the worker's check commands, which run before
 	// any review.
 	Check         *CheckRun `json:"check,omitempty"`
@@ -187,6 +188,7 @@ func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) Coordi
 		AlsoStalled:          slices.Clone(s.AlsoStalled),
 		AckID:                s.AckID,
 	}
+	result.RequestWorktreeOutcome = r.RequestWorktreeOutcome.snapshot()
 	for i, question := range result.Questions {
 		result.Questions[i] = question.coordinatorView()
 	}

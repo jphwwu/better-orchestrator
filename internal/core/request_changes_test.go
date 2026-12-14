@@ -40,13 +40,14 @@ type changesFixture struct {
 	service *Service
 	receipt Receipt
 	req     worker.Request
+	started <-chan worker.Request
 	finish  chan struct{}
 }
 
 func startChangesFixture(t *testing.T) (*changesFixture, *Worktree) {
 	t.Helper()
 	backend := changesBackend{started: make(chan worker.Request), finish: make(chan struct{})}
-	f := &changesFixture{service: newStartupTestService(t, t.TempDir(), startupTestBackend{}), finish: backend.finish}
+	f := &changesFixture{service: newStartupTestService(t, t.TempDir(), startupTestBackend{}), started: backend.started, finish: backend.finish}
 	f.service.backends.Register(worker.Codex, backend)
 	receipt, err := f.service.Start(StartInput{Repository: initStartupTestRepository(t), Role: writing, Task: "Run tests", WorkerOwner: WorkerOwner{OwnerID: "owner"}})
 	if err != nil {

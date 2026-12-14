@@ -317,7 +317,7 @@ func psColumns(rows []workerRow) []psColumn {
 		column("RUNTIME", 4, 4, false, func(row workerRow) string { return row.runtime }),
 		column("MODEL", 10, 3, false, func(row workerRow) string { return row.model }),
 		column("REPOSITORY", 10, 2, false, func(row workerRow) string { return row.repository }),
-		column("STATE", 7, 5, true, func(row workerRow) string { return row.state }),
+		column("STATE", 11, 5, true, func(row workerRow) string { return row.state }),
 		column("TIME", 7, 0, false, func(row workerRow) string { return row.elapsed }),
 		column("NEEDS", 4, 6, true, func(row workerRow) string { return row.needs }),
 	}

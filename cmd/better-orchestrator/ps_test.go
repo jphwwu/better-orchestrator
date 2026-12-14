@@ -579,3 +579,25 @@ func TestPSRunShowsClosedWorkersAndCostWithOrWithoutOpenWorkers(t *testing.T) {
 		t.Errorf("ps --mine lacks %q:\n%s", want, mine)
 	}
 }
+
+func TestPSMarksFinishedAutoWriterWithoutACommit(t *testing.T) {
+	data := psSnapshot()
+	writer := &data.Workers[1]
+	writer.Role, writer.Commit, writer.LatestRequestID = "writing", "auto", "r3"
+	var request core.Request
+	if err := json.Unmarshal([]byte(`{"status":"completed","commits":0,"uncommitted":true}`), &request); err != nil {
+		t.Fatal(err)
+	}
+	data.Requests["r3"] = request
+	var out bytes.Buffer
+	renderWorkerTable(&out, psRows(data), false)
+	for _, row := range strings.Split(out.String(), "\n") {
+		if strings.Contains(row, "net-probe") {
+			if !strings.Contains(row, "no commit") {
+				t.Fatal(row)
+			}
+			return
+		}
+	}
+	t.Fatal(out.String())
+}

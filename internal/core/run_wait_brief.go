@@ -25,6 +25,22 @@ func (entry RunEntry) briefLine() string {
 		fields = append(fields, "steps: unavailable")
 	}
 	fields = append(fields, "cost: "+cmp.Or(firstRunLine(entry.Cost), "not reported"))
+	if entry.Commits != nil {
+		fields = append(fields, fmt.Sprintf("commits: %d", *entry.Commits))
+	} else if entry.WorktreeOutcome == "unknown" {
+		fields = append(fields, "commits: unknown")
+	}
+	if entry.Uncommitted != nil {
+		fields = append(fields, fmt.Sprintf("uncommitted: %t", *entry.Uncommitted))
+	} else if entry.WorktreeOutcome == "unknown" {
+		fields = append(fields, "uncommitted: unknown")
+	}
+	if entry.WIPCommit != "" {
+		fields = append(fields, "WIP commit "+shortCommit(entry.WIPCommit))
+	}
+	if entry.WIPMessage != "" {
+		fields = append(fields, entry.WIPMessage)
+	}
 	if entry.UpdateOf != "" {
 		fields = append(fields, entry.Kind+" of "+entry.UpdateOf)
 	}
