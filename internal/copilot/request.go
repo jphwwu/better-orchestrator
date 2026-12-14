@@ -141,8 +141,6 @@ func (s *Session) run(req worker.Request) (string, error) {
 	}
 
 	if err != nil || req.Cancel.Err() != nil {
-		// A Git step that runs may still finish, as after a cancel.
-		cancel()
 		t.endCopilot()
 	}
 	// The request must not end while the broker still writes.

@@ -255,6 +255,7 @@ func failToEndCommands(t *testing.T) (restore func()) {
 	t.Helper()
 	previous := endCommands
 	endCommands = func(*sandbox.ProcessMarker) error { return errors.New("2 processes still run") }
+	orderBeforeTheEnd(t)
 	restore = func() { endCommands = previous }
 	t.Cleanup(restore)
 	return restore
@@ -542,7 +543,7 @@ func TestModelCallBetweenRequestsEndsCopilotAndTheNextRequestLoadsTheSession(t *
 		t.Fatal(err)
 	}
 	params, _ := json.Marshal(object{"sessionId": session.(*Session).sessionID, "type": "model.call_start", "data": object{"model": "auto"}})
-	session.(*Session).conn.messages <- message{Method: sessionEventMethod, Params: params}
+	inject(t, session.(*Session), message{Method: sessionEventMethod, Params: params})
 	if session.WaitForWork(nil) || session.Reusable() {
 		t.Fatal("Copilot goes on without a request")
 	}
@@ -573,6 +574,24 @@ func TestWriterTakesAMessageSentNow(t *testing.T) {
 	}
 }
 
+// inject puts a message behind what Copilot has sent so far. The session must
+// still run.
+func inject(t *testing.T, session *Session, event message) {
+	t.Helper()
+	session.conn.messages <- event
+	orderBeforeTheEnd(t)
+}
+
+// orderBeforeTheEnd tells the race detector that what the test did so far comes
+// before the end of Copilot's output. The reader learns of the end from a read,
+// and the detector orders a read only after a write.
+func orderBeforeTheEnd(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(os.DevNull, []byte("x"), 0); err != nil {
+		t.Error(err)
+	}
+}
+
 // capReached is Copilot's message that the session reached its credit cap.
 func capReached(session *Session) message {
 	params, _ := json.Marshal(object{"sessionId": session.sessionID, "type": "session.error",
@@ -590,7 +609,7 @@ func TestEndedProcessLosesNoCreditCap(t *testing.T) {
 	defer cancel()
 	request := seen.request(f, d, strings.Repeat("a", 1<<20), ctx)
 	// Called once the messages from before the request are read.
-	request.ObserveUsage = func(worker.UsageUpdate) { session.conn.messages <- capReached(session) }
+	request.ObserveUsage = func(worker.UsageUpdate) { inject(t, session, capReached(session)) }
 	time.AfterFunc(50*time.Millisecond, cancel)
 	if _, _, err := (Backend{}).Run(session, request); err != nil {
 		t.Fatal(err)
@@ -606,7 +625,7 @@ func TestPermissionOutsideOfARequestIsRefused(t *testing.T) {
 	session := w.open(t, w.descriptor())
 	request := commandRequest("touch late.txt")
 	params, _ := json.Marshal(object{"sessionId": session.sessionID, "toolCall": request, "options": []object{{"optionId": "allow_once", "kind": "allow_once"}}})
-	session.conn.messages <- message{ID: json.RawMessage("77"), Method: "session/request_permission", Params: params}
+	inject(t, session, message{ID: json.RawMessage("77"), Method: "session/request_permission", Params: params})
 	if _, _, err := w.run(t, session, copilottest.Step{Run: "true"}); err != nil {
 		t.Fatal(err)
 	}
@@ -739,7 +758,7 @@ func TestEventThatArrivesDuringTheDrainDoesNotReachTheNextRequest(t *testing.T) 
 			request.RecordCopilotCredits = func(string, worker.SessionCredits, worker.RequestUsage) error {
 				if armed {
 					armed = false
-					session.conn.messages <- test.late(session)
+					inject(t, session, test.late(session))
 				}
 				return nil
 			}
@@ -748,7 +767,7 @@ func TestEventThatArrivesDuringTheDrainDoesNotReachTheNextRequest(t *testing.T) 
 			}
 			armed = true
 			params, _ := json.Marshal(object{"sessionId": session.sessionID, "type": "session.usage_checkpoint", "data": object{"totalNanoAiu": 14 * worker.NanoAIUPerCredit}})
-			session.conn.messages <- message{Method: sessionEventMethod, Params: params}
+			inject(t, session, message{Method: sessionEventMethod, Params: params})
 
 			next, reply, err := Backend{}.Run(session, seen.request(f, d, "Continue.", t.Context()))
 			if next != nil {
@@ -779,6 +798,7 @@ func TestFailedReopenHoldsTheWorktree(t *testing.T) {
 			fail := func(*sandbox.ProcessMarker) error { return errors.New("2 processes still run") }
 			if name == "commands of the ended process" {
 				endCommands = fail
+				orderBeforeTheEnd(t)
 			}
 			if err := processgroup.Kill(session.conn.process.Process.Pid); err != nil {
 				t.Fatal(err)
@@ -818,7 +838,7 @@ func TestOwnTurnBeforeTheFirstRequestLosesNoCharter(t *testing.T) {
 	f := newFixture(t)
 	session, d := f.openWorker(t)
 	params, _ := json.Marshal(object{"sessionId": session.(*Session).sessionID, "type": "model.call_start", "data": object{"model": "auto"}})
-	session.(*Session).conn.messages <- message{Method: sessionEventMethod, Params: params}
+	inject(t, session.(*Session), message{Method: sessionEventMethod, Params: params})
 	var seen observed
 	next, _, err := Backend{}.Run(session, seen.request(f, d, "Begin.", t.Context()))
 	if err != nil {
@@ -879,7 +899,7 @@ func TestLateCreditCapEndsCopilot(t *testing.T) {
 	// The final usage comes with the last answer.
 	request.ObserveRequestUsage = func(usage worker.RequestUsage) {
 		if usage.Final {
-			session.conn.messages <- capReached(session)
+			inject(t, session, capReached(session))
 		}
 	}
 	if _, _, err := (Backend{}).Run(session, request); err == nil || session.creditMeter.state.Exhausted == "" {
