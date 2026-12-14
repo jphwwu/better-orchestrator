@@ -22,21 +22,25 @@ import (
 )
 
 // Arguments starts Copilot CLI as an ACP agent. --no-auto-update keeps the
-// binary at the pin while a worker runs; --disable-builtin-mcps starts no MCP
-// server, not even the built-in GitHub one; --sandbox runs every command in
+// binary at the pin while a worker runs; --disable-builtin-mcps disables
+// every built-in server, including GitHub; --sandbox runs every command in
 // Copilot's sandbox under the policy of settings.json (sandboxPolicy). No
 // --allow-all, --allow-all-tools or --yolo is ever passed: every permission
-// request reaches the service.
+// operation outside the allow list asks the service.
 var Arguments = []string{"--acp", "--no-auto-update", "--disable-builtin-mcps", "--sandbox"}
 
-// arguments are the arguments of a worker's Copilot. A writer may call the
+// arguments allow tools of installed MCP servers without a permission
+// request. A writer may also call the
 // Git tool without a permission request, and its shell refuses the Git writes
 // of the broker's list, also behind git -C and in a longer line (measured). A
 // refusal by these rules does not end the turn. They are only the first
 // barrier: a write that hides in a script or depends on its arguments is
 // refused by the permission table or fails in the sandbox.
-func arguments(role worker.Role) []string {
+func arguments(role worker.Role, imported importedMCP) []string {
 	arguments := slices.Clone(Arguments)
+	for _, name := range imported.names {
+		arguments = append(arguments, "--allow-tool="+name)
+	}
 	if role != worker.Writing {
 		return arguments
 	}

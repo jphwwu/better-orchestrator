@@ -79,8 +79,8 @@ Copilot configuration
 Repeat --mcp-server for each owner-configured MCP server needed.
   --skill NAME       Repeat for each owner-configured skill needed.
   --copilot-config isolated|user
-                     Import the owner's configuration in user mode.
-                     User mode excludes --mcp-server and --skill.`
+                     Import the owner's servers, skills and instructions.
+                     User mode requires empty server and skill lists.`
 		case "status":
 			page.description += "\n\nmcp_server_statuses shows the reported state of each Copilot MCP server."
 		}

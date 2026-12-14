@@ -53,10 +53,10 @@ type sandboxSettings struct {
 	// AllowDevToolAccess would open credentials such as ~/.npmrc for reading
 	// and the user's own build caches and ~/.cargo for writing.
 	AllowDevToolAccess bool `json:"allowDevToolAccess"`
-	// SandboxMCPServers is off for the service's own Git tool, which must
-	// reach the shared Git metadata (ticket 04). No other MCP server starts:
-	// the built-in ones are disabled, and Copilot loads none from the
-	// checkout over ACP (measured).
+	// SandboxMCPServers is off for the Git tool, which must reach the
+	// shared Git metadata. Explicitly imported MCP servers also run
+	// with the owner's rights. Built-in servers stay disabled, and
+	// Copilot loads none from the checkout over ACP (measured).
 	SandboxMCPServers bool               `json:"sandboxMcpServers"`
 	SandboxLSPServers bool               `json:"sandboxLspServers"`
 	SandboxExtensions bool               `json:"sandboxExtensions"`

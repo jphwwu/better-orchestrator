@@ -25,10 +25,12 @@ func userConfigFixture(t *testing.T) string {
 	t.Helper()
 	source := filepath.Join(os.Getenv("HOME"), ".copilot")
 	for name, data := range map[string]string{
-		"mcp-config.json":     fixtureMCPConfig,
-		"settings.json":       `{"theme":"dark","env":{"TMPDIR":"/untrusted"},"sandbox":{"enabled":false}}`,
-		"skills/one/SKILL.md": "# One",
-		"skills/two/SKILL.md": "# Two",
+		"mcp-config.json":                   fixtureMCPConfig,
+		"copilot-instructions.md":           "# Owner instructions",
+		"instructions/docs.instructions.md": "# Documentation",
+		"settings.json":                     `{"theme":"dark","env":{"TMPDIR":"/untrusted"},"sandbox":{"enabled":false}}`,
+		"skills/one/SKILL.md":               "# One",
+		"skills/two/SKILL.md":               "# Two",
 	} {
 		writeConfigFixture(t, source, name, data)
 	}
@@ -122,7 +124,7 @@ func TestCopilotImportPreparesAPrivateConfigurationSnapshot(t *testing.T) {
 	if err := os.MkdirAll(f.home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareConfiguration(source, f.home, f.checkout, d.StartAccess); err != nil {
+	if _, err := prepareFixtureConfiguration(source, f, d.StartAccess); err != nil {
 		t.Fatal(err)
 	}
 	assertConfigServers(t, f.home, "alpha")
@@ -149,7 +151,7 @@ func TestCopilotConfigurationRefusesUnknownNamesAtAdmission(t *testing.T) {
 	}
 }
 
-func TestCopilotConfigurationCopiesUserSettingsAndKeepsItsOwnSnapshot(t *testing.T) {
+func TestCopilotConfigurationCopiesOnlyAllowedFilesAndKeepsItsOwnSnapshot(t *testing.T) {
 	f := newFixture(t)
 	source := userConfigFixture(t)
 	d := configDescriptor(t, f, `{"copilot_config":"user"}`)
@@ -158,29 +160,32 @@ func TestCopilotConfigurationCopiesUserSettingsAndKeepsItsOwnSnapshot(t *testing
 	}
 	writeConfigFixture(t, source, "session-state/existing/events.jsonl", "user session")
 	writeConfigFixture(t, source, "logs/user.log", "user log")
+	for _, name := range []string{"hooks", "permissions", "plugins", "agents", "extensions", "providers", "logins", "history"} {
+		writeConfigFixture(t, source, name+"/fixture", "owner state")
+	}
 	whole := userMCPFixtureSnapshot(t, source)
-	imported, err := prepareConfiguration(source, f.home, f.checkout, d.StartAccess)
+	imported, err := prepareFixtureConfiguration(source, f, d.StartAccess)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertConfigServers(t, f.home, "alpha", "beta")
-	if len(imported.skipped) != 1 || imported.skipped[0] != "login" {
+	if len(imported.skipped) != 1 || imported.skipped[0].Name != "login" {
 		t.Fatalf("credentials check = %v, want login skipped", imported.skipped)
 	}
-	for _, path := range []string{"skills/one/SKILL.md", "skills/two/SKILL.md", "settings.json"} {
+	for _, path := range []string{"skills/one/SKILL.md", "skills/two/SKILL.md", "copilot-instructions.md", "instructions/docs.instructions.md"} {
 		if readConfigFixture(t, f.home, path) != readConfigFixture(t, source, path) {
 			t.Errorf("worker does not have the owner's %s", path)
 		}
 	}
-	for _, path := range []string{"session-state", "logs"} {
+	for _, path := range []string{"session-state", "logs", "settings.json", "hooks", "permissions", "plugins", "agents", "extensions", "providers", "logins", "history"} {
 		if _, err := os.Lstat(filepath.Join(f.home, path)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("owner runtime state %q was imported: %v", path, err)
 		}
 	}
 	// A replacement process uses the imported files even if the owner source
 	// is unavailable. The actual session/load is covered by the fake CLI tests.
-	resumed, err := prepareConfiguration(filepath.Join(source, "missing"), f.home, f.checkout, d.StartAccess)
-	if err != nil || len(resumed.skipped) != 1 || resumed.skipped[0] != "login" {
+	resumed, err := prepareFixtureConfiguration(filepath.Join(source, "missing"), f, d.StartAccess)
+	if err != nil || len(resumed.skipped) != 1 || resumed.skipped[0].Name != "login" {
 		t.Fatalf("reopened configuration = %v, %v", resumed.skipped, err)
 	}
 	if err := (Backend{UserConfiguration: source}).ValidateConfiguration(configDescriptor(t, f, `{"copilot_config":"user","mcp_servers":["alpha"]}`).StartAccess, f.checkout); err == nil {
@@ -246,10 +251,19 @@ func TestCopilotConfigurationRefusesStdioPathsAndTheGitServerName(t *testing.T) 
 		name, server, command, argument string
 	}{
 		{"reserved name", gitToolServer, "/bin/echo", ""},
-		{"relative command", "unsafe", "./server", ""},
-		{"relative script", "unsafe", "/bin/sh", "script.sh"},
+		{"reserved name case", strings.ToUpper(gitToolServer), "/bin/echo", ""},
+		{"shell name", "sHeLl", "/bin/echo", ""},
+		{"write name", "WRITE", "/bin/echo", ""},
+		{"read name", "READ", "/bin/echo", ""},
+		{"memory name", "memory", "/bin/echo", ""},
+		{"url name", "url", "/bin/echo", ""},
+		{"wildcard name", "server*", "/bin/echo", ""},
+		{"delimiter name", "server(other)", "/bin/echo", ""},
 		{"checkout command", "unsafe", executable, ""},
 		{"checkout script", "unsafe", "/bin/sh", executable},
+		{"attached include", "unsafe", "/bin/sh", "-I" + executable},
+		{"attached require", "unsafe", "/bin/sh", "-r" + executable},
+		{"option value", "unsafe", "/bin/sh", "--path=" + executable},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			entry := map[string]any{"type": "local", "command": test.command}
@@ -275,7 +289,7 @@ func TestCopilotConfigurationRedactsImportedSecretsInRecords(t *testing.T) {
 	if err := os.MkdirAll(f.home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	imported, err := prepareConfiguration(source, f.home, f.checkout, configDescriptor(t, f, `{"copilot_config":"user"}`).StartAccess)
+	imported, err := prepareFixtureConfiguration(source, f, configDescriptor(t, f, `{"copilot_config":"user"}`).StartAccess)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,11 +305,12 @@ func TestCopilotConfigurationRedactsImportedSecretsInRecords(t *testing.T) {
 }
 
 func TestCopilotConfigurationReportsOnlySafeStatesOfTheCurrentSession(t *testing.T) {
-	s := Session{sessionID: "current", imported: importedMCP{skipped: []string{"login"}}}
+	s := Session{sessionID: "current", imported: importedMCP{skipped: []worker.MCPServerStatus{{Name: "login", State: "needs-auth", Detail: "Skipped before launch"}}}}
 	s.opening(testMCPStatusEvent(t, "previous", "other", "connected"))
 	s.opening(testMCPStatusEvent(t, "current", "alpha", "needs-auth"))
 	s.opening(testMCPStatusEvent(t, "current", "beta", "failed"))
 	s.opening(testMCPStatusEvent(t, "current", "gamma", "connected"))
+	s.opening(testMCPStatusEvent(t, "current", gitToolServer, "connected"))
 	states := s.MCPServerStatuses()
 	var got []string
 	for _, status := range states {
@@ -337,20 +352,21 @@ func TestCopilotImportPolicyExplicitlyDeniesCredentialPaths(t *testing.T) {
 	}
 }
 
-func TestCopilotConfigurationRedactsCredentialsAcrossReplyChunks(t *testing.T) {
+func TestCopilotConfigurationLeavesRepliesAndStepsVerbatim(t *testing.T) {
 	f := newFixture(t)
 	source := userConfigFixture(t)
 	if err := os.MkdirAll(f.home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	imported, err := prepareConfiguration(source, f.home, f.checkout, configDescriptor(t, f, `{"mcp_servers":["alpha"]}`).StartAccess)
+	imported, err := prepareFixtureConfiguration(source, f, configDescriptor(t, f, `{"mcp_servers":["alpha"]}`).StartAccess)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var reply string
+	var step runtime.ToolUpdate
 	turn := turn{
 		session: &Session{sessionID: "current", imported: imported},
-		req:     worker.Request{ObserveReply: func(text string) { reply = text }},
+		req:     worker.Request{ObserveReply: func(text string) { reply = text }, ObserveTool: func(update runtime.ToolUpdate) { step = update }},
 	}
 	for _, chunk := range []string{"A server printed fixture-private-", "header here."} {
 		data, err := json.Marshal(object{"sessionId": "current", "update": object{
@@ -361,8 +377,13 @@ func TestCopilotConfigurationRedactsCredentialsAcrossReplyChunks(t *testing.T) {
 		}
 		turn.update(data)
 	}
-	if reply != "A server printed [redacted] here." {
-		t.Fatal("the streamed reply exposed the imported token")
+	want := "A server printed fixture-private-header here."
+	if reply != want {
+		t.Errorf("streamed reply = %q, want %q", reply, want)
+	}
+	turn.observeTool(runtime.ToolUpdate{Output: &want})
+	if step.Output == nil || *step.Output != want {
+		t.Error("the step's output was rewritten")
 	}
 }
 
@@ -398,8 +419,27 @@ func TestCopilotWorkerShellCannotReadImportedMCPConfiguration(t *testing.T) {
 	seen.mu.Lock()
 	defer seen.mu.Unlock()
 	if !slices.ContainsFunc(seen.tools, func(update runtime.ToolUpdate) bool {
-		return update.Output != nil && strings.TrimSpace(*update.Output) == "read-denied"
+		return update.Output != nil && reportsDeniedMCPRead(*update.Output)
 	}) {
 		t.Fatal("the worker command did not report a denied read")
 	}
+}
+
+func reportsDeniedMCPRead(output string) bool {
+	for line := range strings.Lines(output) {
+		if strings.TrimSpace(line) == "read-denied" {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCopilotMCPReadDenialAllowsTheShellCompletionMarker(t *testing.T) {
+	if !reportsDeniedMCPRead("read-denied\n<shellId: 1 completed with exit code 0>") || reportsDeniedMCPRead("can-read\n<shellId: 1 completed with exit code 0>") {
+		t.Fatal("the shell completion marker obscured the denied line")
+	}
+}
+
+func prepareFixtureConfiguration(source string, f *fixture, access worker.StartAccess) (importedMCP, error) {
+	return prepareConfiguration(source, access, mcpImportPaths{home: f.home, checkout: f.checkout, writesCheckout: true})
 }

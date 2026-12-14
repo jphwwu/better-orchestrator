@@ -20,6 +20,7 @@ import (
 const (
 	mcpConfigFile         = "mcp-config.json"
 	importReceiptFile     = "bo-configuration.json"
+	importStageDirectory  = ".bo-configuration-stage"
 	maxConfigurationBytes = 64 << 20
 )
 
@@ -29,7 +30,7 @@ func CheckConfigurationOptions(access worker.StartAccess) error {
 	switch access.CopilotConfig {
 	case "", "isolated":
 	case "user":
-		if access.MCPServers != nil || access.Skills != nil {
+		if len(access.MCPServers) != 0 || len(access.Skills) != 0 {
 			return errors.New("copilot_config user cannot be combined with mcp_servers or skills")
 		}
 	default:
@@ -63,50 +64,100 @@ func (b Backend) ValidateConfiguration(access worker.StartAccess, repository str
 	if err != nil {
 		return err
 	}
-	config, err := readUserConfiguration(source, access, repository)
-	if config != nil {
-		config.root.Close()
+	config, err := readUserConfiguration(source, access, mcpImportPaths{checkout: repository, writesCheckout: true})
+	if err != nil {
+		return err
 	}
-	return err
+	defer config.root.Close()
+	// Inspect the same files at admission and when installing the copy.
+	return config.walk("")
 }
 
 type userConfiguration struct {
-	root    *os.Root
-	entries []string
-	mcp     json.RawMessage
-	skipped []string
+	root     *os.Root
+	entries  []string
+	mcp      map[string]json.RawMessage
+	imported importedMCP
 }
+
+type configurationReceipt struct {
+	Skipped []worker.MCPServerStatus `json:"skipped"`
+}
+
+var userConfigurationEntries = []string{"skills", "copilot-instructions.md", "instructions"}
 
 // prepareConfiguration creates one snapshot per worker. Restoring or
 // replacing its session uses only that snapshot.
-func prepareConfiguration(source, home, checkout string, access worker.StartAccess) (importedMCP, error) {
+func prepareConfiguration(source string, access worker.StartAccess, paths mcpImportPaths) (importedMCP, error) {
 	if source == "" {
 		return importedMCP{}, nil
 	}
-	receipt := filepath.Join(home, importReceiptFile)
+	receipt := filepath.Join(paths.home, importReceiptFile)
 	data, err := readRegularFile(receipt, maxConfigurationBytes)
 	if err == nil {
-		var m importedMCP
-		if json.Unmarshal(data, &m.skipped) != nil {
-			return importedMCP{}, errors.New("invalid Copilot configuration import receipt")
+		var saved *configurationReceipt
+		if json.Unmarshal(data, &saved) != nil || saved == nil {
+			return importedMCP{}, errors.New("invalid Copilot configuration import receipt; start a new worker")
 		}
-		m.secrets, err = importedMCPSecrets(home, checkout)
-		return m, err
+		return restoreConfiguration(*saved, access, paths)
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return importedMCP{}, errors.New("cannot read the Copilot configuration import receipt")
 	}
 
-	config, err := readUserConfiguration(source, access, checkout)
+	config, err := readUserConfiguration(source, access, paths)
 	if err != nil {
 		return importedMCP{}, err
 	}
 	defer config.root.Close()
-	if err := config.install(home); err != nil {
+	if err := config.install(paths); err != nil {
 		return importedMCP{}, err
 	}
-	secrets, err := importedMCPSecrets(home, checkout)
-	return importedMCP{skipped: config.skipped, secrets: secrets}, err
+	return config.imported, nil
+}
+
+func restoreConfiguration(receipt configurationReceipt, access worker.StartAccess, paths mcpImportPaths) (importedMCP, error) {
+	data, err := readRegularFile(filepath.Join(paths.home, mcpConfigFile), maxConfigurationBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		return importedMCP{skipped: receipt.Skipped}, nil
+	}
+	if err != nil {
+		return importedMCP{}, errors.New("cannot read the worker's mcp-config.json")
+	}
+	servers, err := decodeMCPServers(data)
+	if err != nil {
+		return importedMCP{}, err
+	}
+	removed := false
+	for _, skipped := range receipt.Skipped {
+		if _, found := servers[skipped.Name]; found {
+			delete(servers, skipped.Name)
+			removed = true
+		}
+	}
+	imported, err := configureMCPServers(servers, paths, access.CopilotConfig == "user")
+	if err != nil {
+		return importedMCP{}, err
+	}
+	if err := prepareMCPWorkingDirectories(servers, paths.home, paths); err != nil {
+		return importedMCP{}, err
+	}
+	if len(imported.skipped) != 0 {
+		// Record removals first. If the service stops before replacing
+		// mcp-config.json, the next open finishes removing those entries.
+		receipt.Skipped = append(receipt.Skipped, imported.skipped...)
+		if err := writeConfigurationReceipt(paths.home, receipt); err != nil {
+			return importedMCP{}, err
+		}
+		removed = true
+	}
+	if removed {
+		if err := writeMCPConfiguration(paths.home, servers); err != nil {
+			return importedMCP{}, err
+		}
+	}
+	imported.skipped = receipt.Skipped
+	return imported, nil
 }
 
 // checkConfigurationHome protects the source even if the state or source
@@ -130,7 +181,7 @@ func containsPath(directory, path string) bool {
 	return contains(strings.ToLower(directory), strings.ToLower(path))
 }
 
-func readUserConfiguration(source string, access worker.StartAccess, checkout string) (_ *userConfiguration, err error) {
+func readUserConfiguration(source string, access worker.StartAccess, paths mcpImportPaths) (_ *userConfiguration, err error) {
 	info, err := os.Lstat(source)
 	if err != nil || !info.IsDir() {
 		if errors.Is(err, fs.ErrNotExist) && access.CopilotConfig != "user" {
@@ -148,41 +199,13 @@ func readUserConfiguration(source string, access worker.StartAccess, checkout st
 		}
 	}()
 	config := &userConfiguration{root: root}
-	// Inspect link targets only within the configuration root. Runtime
-	// state is never imported. Internal relative links are copied as files
-	// or directories, and stay within their configuration tree.
-	if err := fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return errors.New("cannot inspect the owner's Copilot configuration")
-		}
-		if name != "." && isRuntimeConfigurationPath(name) {
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if entry.Type()&fs.ModeSymlink != 0 {
-			target, err := root.Readlink(name)
-			if err != nil || !sameConfigurationTree(name, target) {
-				return errors.New("the owner's Copilot configuration has a link outside its import tree")
-			}
-			if _, err := root.Stat(name); err != nil {
-				return errors.New("the owner's Copilot configuration has a link outside its import tree or an unreadable link")
-			}
-		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-
-	var servers map[string]json.RawMessage
 	if access.CopilotConfig == "user" || len(access.MCPServers) > 0 {
 		data, err := readConfigurationFile(root, mcpConfigFile, maxConfigurationBytes)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, errors.New("cannot read the owner's mcp-config.json")
+			return nil, fmt.Errorf("cannot import %s: %w", mcpConfigFile, err)
 		}
 		if err == nil {
-			servers, err = decodeMCPServers(data)
+			config.mcp, err = decodeMCPServers(data)
 			if err != nil {
 				return nil, err
 			}
@@ -195,46 +218,29 @@ func readUserConfiguration(source string, access worker.StartAccess, checkout st
 			return nil, err
 		}
 	}
-	if err := unknownConfigurationName(access, slices.Sorted(maps.Keys(servers)), skills); err != nil {
+	if err := unknownConfigurationName(access, slices.Sorted(maps.Keys(config.mcp)), skills); err != nil {
 		return nil, err
 	}
 	if access.CopilotConfig == "user" {
-		entries, err := fs.ReadDir(root.FS(), ".")
-		if err != nil {
-			return nil, errors.New("cannot list the owner's Copilot configuration")
-		}
-		for _, entry := range entries {
-			if name := entry.Name(); name != mcpConfigFile && !isRuntimeConfigurationPath(name) {
-				config.entries = append(config.entries, name)
+		for _, name := range userConfigurationEntries {
+			if _, err := root.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return nil, fmt.Errorf("cannot inspect Copilot configuration entry %q", name)
 			}
+			config.entries = append(config.entries, name)
 		}
 	} else {
 		for _, name := range access.Skills {
 			config.entries = append(config.entries, filepath.Join("skills", name))
 		}
-		servers = selectServers(servers, access.MCPServers)
+		config.mcp = selectServers(config.mcp, access.MCPServers)
 	}
-	if servers != nil {
-		config.skipped, err = filterMCPServers(servers, checkout)
-		if err != nil {
-			return nil, err
-		}
-		config.mcp, err = json.Marshal(struct {
-			Servers map[string]json.RawMessage `json:"mcpServers"`
-		}{servers})
-		if err != nil {
-			return nil, errors.New("cannot encode imported MCP servers")
-		}
+	config.imported, err = configureMCPServers(config.mcp, paths, access.CopilotConfig == "user")
+	if err != nil {
+		return nil, err
 	}
 	return config, nil
-}
-
-func isRuntimeConfigurationPath(name string) bool {
-	switch strings.ToLower(name) {
-	case sessionStateDirectory, processFile, commandsDirectory, importReceiptFile, "logs", "history", "history.jsonl", "command-history-state.json", "session-store.db", "session-store.db-shm", "session-store.db-wal":
-		return true
-	}
-	return false
 }
 
 // A skill is assumed to be a directory named by the option and to contain
@@ -276,114 +282,188 @@ func unknownConfigurationName(access worker.StartAccess, servers, skills []strin
 	return errors.Join(failures...)
 }
 
-func (c *userConfiguration) install(home string) error {
-	staging, err := os.MkdirTemp(home, ".bo-configuration-")
-	if err != nil {
+func (c *userConfiguration) install(paths mcpImportPaths) error {
+	// No committed receipt means an earlier import may have stopped
+	// partway through publication. Remove only its known destinations.
+	for _, name := range slices.Concat(userConfigurationEntries, []string{mcpConfigFile, mcpWorkingDirectories, importStageDirectory}) {
+		if err := removeTree(filepath.Join(paths.home, name)); err != nil {
+			return fmt.Errorf("cannot clear incomplete Copilot configuration entry %q", name)
+		}
+	}
+	staging := filepath.Join(paths.home, importStageDirectory)
+	if err := os.Mkdir(staging, 0o700); err != nil {
 		return errors.New("cannot stage the worker's Copilot configuration")
 	}
 	defer os.RemoveAll(staging)
-	left := int64(maxConfigurationBytes)
-	for _, name := range c.entries {
-		if err := c.copyEntry(name, staging, &left, 0); err != nil {
-			return err
-		}
+	if err := c.walk(staging); err != nil {
+		return err
 	}
-	if c.mcp != nil {
-		if err := os.WriteFile(filepath.Join(staging, mcpConfigFile), c.mcp, 0o600); err != nil {
-			return errors.New("cannot write the worker's mcp-config.json")
-		}
+	if err := writeMCPConfiguration(staging, c.mcp); err != nil {
+		return err
+	}
+	if err := prepareMCPWorkingDirectories(c.mcp, staging, paths); err != nil {
+		return err
 	}
 	entries, err := os.ReadDir(staging)
 	if err != nil {
 		return errors.New("cannot list the staged Copilot configuration")
 	}
-	var installed []string
-	defer func() {
-		if err != nil {
-			for _, name := range installed {
-				_ = os.RemoveAll(filepath.Join(home, name))
-			}
-		}
-	}()
 	for _, entry := range entries {
-		dest := filepath.Join(home, entry.Name())
-		if _, exists := os.Lstat(dest); !errors.Is(exists, fs.ErrNotExist) {
-			err = errors.New("a Copilot configuration entry already exists in the worker's home")
-			return err
+		if err := os.Rename(filepath.Join(staging, entry.Name()), filepath.Join(paths.home, entry.Name())); err != nil {
+			return fmt.Errorf("cannot install Copilot configuration entry %q", entry.Name())
 		}
-		if err = os.Rename(filepath.Join(staging, entry.Name()), dest); err != nil {
-			return errors.New("cannot install the worker's Copilot configuration")
-		}
-		installed = append(installed, entry.Name())
 	}
-	receipt, err := json.Marshal(c.skipped)
-	if err == nil {
-		err = replaceFile(filepath.Join(home, importReceiptFile), receipt)
+	return writeConfigurationReceipt(paths.home, configurationReceipt{Skipped: c.imported.skipped})
+}
+
+func writeMCPConfiguration(home string, servers map[string]json.RawMessage) error {
+	if servers == nil {
+		return nil
 	}
-	if err != nil {
+	data, err := json.Marshal(struct {
+		Servers map[string]json.RawMessage `json:"mcpServers"`
+	}{servers})
+	if err != nil || replaceFile(filepath.Join(home, mcpConfigFile), data) != nil {
+		return errors.New("cannot write the worker's mcp-config.json")
+	}
+	return nil
+}
+
+func writeConfigurationReceipt(home string, receipt configurationReceipt) error {
+	data, err := json.Marshal(receipt)
+	if err != nil || replaceFile(filepath.Join(home, importReceiptFile), data) != nil {
 		return errors.New("cannot record the worker's Copilot configuration import")
 	}
 	return nil
 }
 
-func (c *userConfiguration) copyEntry(name, staging string, left *int64, depth int) error {
-	if depth > 32 {
-		return errors.New("the owner's Copilot configuration is too deeply nested")
-	}
-	info, err := c.root.Lstat(name)
-	if err == nil && info.Mode()&fs.ModeSymlink != 0 {
-		target, linkErr := c.root.Readlink(name)
-		// In particular no skill may include a link to mcp-config.json.
-		if linkErr != nil || !sameConfigurationTree(name, target) {
-			return errors.New("the owner's Copilot configuration has a link outside its import tree")
+// Start each server with a fresh empty directory if the import supplied
+// its cwd. The service denies the entire parent to worker commands.
+func prepareMCPWorkingDirectories(servers map[string]json.RawMessage, destination string, paths mcpImportPaths) error {
+	for name, data := range servers {
+		server, err := decodeUserMCPServer(data)
+		if err != nil {
+			return err
 		}
-		info, err = c.root.Stat(name)
+		if server.URL != "" || server.Cwd != paths.serverDirectory(name) {
+			continue
+		}
+		parent := filepath.Join(destination, mcpWorkingDirectories)
+		if err := ensureDirectory(parent); err != nil {
+			return errors.New("cannot prepare the private MCP working directories")
+		}
+		directory := filepath.Join(parent, filepath.Base(server.Cwd))
+		if removeTree(directory) != nil || os.Mkdir(directory, 0o700) != nil {
+			return fmt.Errorf("cannot prepare the private working directory for MCP server %q", name)
+		}
+	}
+	return nil
+}
+
+func (c *userConfiguration) walk(staging string) error {
+	left := int64(maxConfigurationBytes)
+	for _, name := range c.entries {
+		top, rest, _ := strings.Cut(name, string(filepath.Separator))
+		if top == "copilot-instructions.md" {
+			if err := visitConfigurationEntry(c.root, name, "", staging, &left, 0); err != nil {
+				return err
+			}
+			continue
+		}
+		info, err := c.root.Lstat(top)
+		if err != nil || !info.IsDir() {
+			return fmt.Errorf("Copilot configuration entry %q must be a directory without a link", top)
+		}
+		// Keep links in a skill or instruction from reaching other
+		// configuration files, including through another link.
+		tree, err := c.root.OpenRoot(top)
+		if err != nil {
+			return fmt.Errorf("cannot open Copilot configuration directory %q", top)
+		}
+		if rest == "" {
+			rest = "."
+		}
+		err = visitConfigurationEntry(tree, rest, top, staging, &left, 0)
+		tree.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func visitConfigurationEntry(root *os.Root, name, tree, staging string, left *int64, depth int) error {
+	display := filepath.Join(tree, name)
+	if depth > 32 {
+		return fmt.Errorf("Copilot configuration entry %q is too deeply nested", display)
+	}
+	info, err := root.Lstat(name)
+	if err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		target, linkErr := root.Readlink(name)
+		if tree == "" || linkErr != nil || filepath.IsAbs(target) || !filepath.IsLocal(filepath.Join(filepath.Dir(name), target)) {
+			return fmt.Errorf("Copilot configuration entry %q has a link outside its import tree", display)
+		}
+		info, err = root.Stat(name)
+		if err != nil {
+			return fmt.Errorf("Copilot configuration entry %q has an unreadable link or a link outside its import tree", display)
+		}
 	}
 	if err != nil {
-		return errors.New("cannot inspect an entry of the owner's Copilot configuration")
+		return fmt.Errorf("cannot inspect Copilot configuration entry %q", display)
 	}
-	dest := filepath.Join(staging, name)
-	if info.IsDir() {
-		entries, err := fs.ReadDir(c.root.FS(), name)
-		if err != nil || os.MkdirAll(dest, 0o700) != nil {
-			return errors.New("cannot copy a directory of the owner's Copilot configuration")
+	if info.IsDir() && tree != "" {
+		entries, err := fs.ReadDir(root.FS(), name)
+		if err != nil || staging != "" && os.MkdirAll(filepath.Join(staging, display), 0o700) != nil {
+			return fmt.Errorf("cannot import Copilot configuration directory %q", display)
 		}
 		for _, entry := range entries {
-			if err := c.copyEntry(filepath.Join(name, entry.Name()), staging, left, depth+1); err != nil {
+			if err := visitConfigurationEntry(root, filepath.Join(name, entry.Name()), tree, staging, left, depth+1); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	if err := copyConfigurationFile(c.root, name, dest, info.Mode(), left); err != nil {
-		return errors.New("cannot copy a file of the owner's Copilot configuration")
+	if err := checkConfigurationFile(info, *left); err != nil {
+		return fmt.Errorf("cannot import Copilot configuration file %q: %w", display, err)
+	}
+	if staging == "" {
+		*left -= info.Size()
+		return nil
+	}
+	data, err := readConfigurationFile(root, name, *left)
+	dest := filepath.Join(staging, display)
+	if err != nil || os.MkdirAll(filepath.Dir(dest), 0o700) != nil || os.WriteFile(dest, data, 0o600|info.Mode()&0o100) != nil {
+		return fmt.Errorf("cannot copy Copilot configuration file %q", display)
+	}
+	*left -= int64(len(data))
+	return nil
+}
+
+func checkConfigurationFile(info fs.FileInfo, limit int64) error {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	switch {
+	case !info.Mode().IsRegular():
+		return errors.New("expected a regular file")
+	case !ok || stat.Nlink != 1:
+		return errors.New("hard links are refused")
+	case info.Size() > limit:
+		return errors.New("configuration exceeds the size limit")
 	}
 	return nil
 }
 
-func sameConfigurationTree(name, target string) bool {
-	resolved := filepath.Join(filepath.Dir(name), target)
-	if filepath.IsAbs(target) || !filepath.IsLocal(resolved) {
-		return false
-	}
-	group, _, _ := strings.Cut(name, string(filepath.Separator))
-	other, _, _ := strings.Cut(resolved, string(filepath.Separator))
-	return group == other
-}
-
-func copyConfigurationFile(root *os.Root, name, dest string, mode fs.FileMode, left *int64) error {
-	data, err := readConfigurationFile(root, name, *left)
-	if err != nil {
-		return err
-	}
-	*left -= int64(len(data))
-	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(dest, data, 0o600|mode&0o100)
-}
-
 func readConfigurationFile(root *os.Root, name string, limit int64) ([]byte, error) {
+	// mcp-config.json is at the import root, outside the trees that may
+	// contain internal links. Refuse any alias for it.
+	if name == mcpConfigFile {
+		info, err := root.Lstat(name)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkConfigurationFile(info, limit); err != nil {
+			return nil, err
+		}
+	}
 	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -393,13 +473,12 @@ func readConfigurationFile(root *os.Root, name string, limit int64) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || !ok || stat.Nlink != 1 || info.Size() > limit {
-		return nil, errors.New("the configuration file must be regular, private to its tree and within the size limit")
+	if err := checkConfigurationFile(info, limit); err != nil {
+		return nil, err
 	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if int64(len(data)) > limit {
-		return nil, errors.New("the configuration exceeds the size limit")
+		return nil, errors.New("configuration exceeds the size limit")
 	}
 	return data, err
 }

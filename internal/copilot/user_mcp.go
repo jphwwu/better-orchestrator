@@ -1,23 +1,25 @@
 package copilot
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-// The documented config is an object containing mcpServers. Preserve server
-// entries as given, while looking at the transport, executable and credentials
-// needed for admission. Copilot reads this file itself during session/new/load.
+// The documented config contains mcpServers. Keep each server entry so
+// injecting its working directory preserves Copilot-specific fields.
+// Copilot reads the copied file during session/new or session/load.
 type userMCPServer struct {
 	Type    string            `json:"type"`
 	URL     string            `json:"url"`
@@ -26,11 +28,29 @@ type userMCPServer struct {
 	Cwd     string            `json:"cwd"`
 	Headers map[string]string `json:"headers"`
 	Env     map[string]string `json:"env"`
+	entry   map[string]json.RawMessage
 }
 
 type importedMCP struct {
-	skipped []string
+	names   []string
+	skipped []worker.MCPServerStatus
 	secrets *strings.Replacer
+}
+
+// mcpImportPaths distinguishes the directory Copilot starts in from the
+// paths its sandbox grants to the worker's commands.
+type mcpImportPaths struct {
+	home, checkout, temporary string
+	writesCheckout            bool
+}
+
+const mcpWorkingDirectories = "mcp-cwd"
+
+func (p mcpImportPaths) serverDirectory(name string) string {
+	if p.home == "" {
+		return ""
+	}
+	return filepath.Join(p.home, mcpWorkingDirectories, fmt.Sprintf("%x", sha256.Sum256([]byte(name))))
 }
 
 func decodeMCPServers(data []byte) (map[string]json.RawMessage, error) {
@@ -52,47 +72,101 @@ func selectServers(servers map[string]json.RawMessage, names []string) map[strin
 	return selected
 }
 
-func filterMCPServers(servers map[string]json.RawMessage, protected ...string) ([]string, error) {
-	var skipped []string
+func configureMCPServers(servers map[string]json.RawMessage, paths mcpImportPaths, userMode bool) (importedMCP, error) {
+	var imported importedMCP
+	var secrets []string
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
-		if strings.EqualFold(name, gitToolServer) {
-			return nil, fmt.Errorf("MCP server name %q is reserved for Better Orchestrator's Git tool", name)
-		}
-		server, err := decodeUserMCPServer(name, servers[name])
+		config := servers[name]
+		server, state, err := checkMCPServer(name, config, paths)
 		if err != nil {
-			return nil, err
-		}
-		if server.URL != "" {
-			if !server.hasStoredCredentials() {
-				delete(servers, name)
-				skipped = append(skipped, name)
+			if !userMode {
+				return importedMCP{}, fmt.Errorf("MCP server %q: %w", name, err)
 			}
+			delete(servers, name)
+			imported.skipped = append(imported.skipped, worker.MCPServerStatus{
+				Name: name, State: state, Detail: "Skipped before launch: " + err.Error(),
+			})
 			continue
 		}
-		if err := server.checkCommand(protected...); err != nil {
-			return nil, fmt.Errorf("MCP server %q: %w", name, err)
+		if server.Cwd != "" && server.URL == "" {
+			server.entry["cwd"], _ = json.Marshal(server.Cwd)
+			servers[name], _ = json.Marshal(server.entry)
 		}
+		imported.names = append(imported.names, name)
+		secrets = append(secrets, server.credentialValues()...)
 	}
-	return skipped, nil
+	imported.secrets = secretReplacer(secrets)
+	return imported, nil
 }
 
-func decodeUserMCPServer(name string, data json.RawMessage) (userMCPServer, error) {
+func checkMCPServer(name string, data json.RawMessage, paths mcpImportPaths) (userMCPServer, string, error) {
+	if name == "" || strings.ContainsFunc(name, func(r rune) bool {
+		return r != '_' && r != '-' && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9')
+	}) {
+		return userMCPServer{}, "failed", errors.New("server names may contain only ASCII letters, digits, underscores and hyphens")
+	}
+	switch strings.ToLower(name) {
+	case gitToolServer, "shell", "write", "url", "memory", "read":
+		return userMCPServer{}, "failed", errors.New("the server name is reserved")
+	}
+	server, err := decodeUserMCPServer(data)
+	if err != nil {
+		return server, "failed", err
+	}
+	if server.URL != "" {
+		if !server.hasStoredCredentials() {
+			return server, "needs-auth", errors.New("the configuration has no stored credentials")
+		}
+		return server, "", nil
+	}
+
+	// Copilot's mcp-config.json is assumed to honor cwd for stdio launches.
+	// Resolve an explicit relative cwd against the checkout, where Copilot
+	// itself starts. With no cwd, give the server its own private directory.
+	if server.Cwd == "" {
+		server.Cwd = paths.serverDirectory(name)
+	} else if !filepath.IsAbs(server.Cwd) && paths.checkout != "" {
+		server.Cwd = paths.checkout + string(filepath.Separator) + server.Cwd
+	}
+	protected := []string{paths.temporary}
+	if paths.writesCheckout {
+		protected = append(protected, paths.checkout)
+	}
+	return server, "failed", server.checkCommand(protected...)
+}
+
+func decodeUserMCPServer(data json.RawMessage) (userMCPServer, error) {
 	var server userMCPServer
+	if json.Unmarshal(data, &server.entry) != nil || server.entry == nil {
+		return server, errors.New("invalid server configuration")
+	}
+	for name := range server.entry {
+		lower := strings.ToLower(name)
+		if lower == name {
+			continue
+		}
+		switch lower {
+		case "type", "url", "command", "args", "cwd", "headers", "env":
+			// Go's struct decoder folds case, but the imported JSON
+			// must mean the same thing to Copilot as it does here.
+			return server, errors.New("use the documented lowercase MCP field names")
+		}
+	}
 	if json.Unmarshal(data, &server) != nil {
-		return server, fmt.Errorf("MCP server %q has an invalid configuration", name)
+		return server, errors.New("invalid server configuration")
 	}
 	switch server.Type {
 	case "http", "sse":
 		address, err := url.Parse(server.URL)
 		if err != nil || (address.Scheme != "https" && address.Scheme != "http") || address.Host == "" || server.Command != "" {
-			return server, fmt.Errorf("MCP server %q needs a valid HTTP(S) URL", name)
+			return server, errors.New("a remote server needs a valid HTTP(S) URL")
 		}
 	case "", "local", "stdio":
 		if server.URL != "" || server.Command == "" {
-			return server, fmt.Errorf("MCP server %q needs a local command", name)
+			return server, errors.New("a stdio server needs a local command")
 		}
 	default:
-		return server, fmt.Errorf("MCP server %q has an unsupported transport", name)
+		return server, errors.New("unsupported server transport")
 	}
 	return server, nil
 }
@@ -114,52 +188,9 @@ func (s userMCPServer) hasStoredCredentials() bool {
 	return false
 }
 
-// A stdio server runs as the owner. Its executable and file arguments must
-// have absolute paths outside the checkout. Positional arguments are
-// conservative: an opaque token can be the basename of a script. An option
-// containing a path must use --option=/absolute/path or a separate absolute
-// argument. Inline interpreter code and command lookup through env are refused.
+// Examine literal values, including path lists and option arguments. Arbitrary
+// interpreter code and expansion are the responsibility of the trusted server.
 func (s userMCPServer) checkCommand(protected ...string) error {
-	if err := outsideWorkerPaths(s.Command, protected); err != nil {
-		return err
-	}
-	if s.Cwd != "" {
-		if err := outsideWorkerPaths(s.Cwd, protected); err != nil {
-			return err
-		}
-	}
-	if strings.EqualFold(filepath.Base(s.Command), "env") {
-		return errors.New("a stdio server must name its executable directly")
-	}
-	for _, arg := range s.Args {
-		switch {
-		case strings.HasPrefix(arg, "-c") || strings.HasPrefix(arg, "-e") || strings.HasPrefix(arg, "-m") || arg == "--eval" || strings.HasPrefix(arg, "--eval="):
-			return errors.New("a stdio server must name a script file instead of inline code or a module")
-		case filepath.IsAbs(arg):
-			if err := outsideWorkerPaths(arg, protected); err != nil {
-				return err
-			}
-		case strings.HasPrefix(arg, "-"):
-			option, path, set := strings.Cut(arg, "=")
-			if strings.ContainsAny(option, "/\\ \t") {
-				return errors.New("a stdio server has an unsafe command argument")
-			}
-			if set {
-				if err := outsideWorkerPaths(path, protected); err != nil {
-					return err
-				}
-			}
-		default:
-			return errors.New("stdio server script and file arguments must use absolute paths outside the checkout")
-		}
-	}
-	return nil
-}
-
-func outsideWorkerPaths(path string, protected []string) error {
-	if !filepath.IsAbs(path) {
-		return errors.New("stdio server commands and files must use absolute paths outside the checkout")
-	}
 	var roots []string
 	for _, directory := range protected {
 		if directory == "" {
@@ -167,89 +198,139 @@ func outsideWorkerPaths(path string, protected []string) error {
 		}
 		root, err := sandbox.CanonicalPath(directory)
 		if err != nil {
-			return errors.New("cannot resolve a protected directory for the stdio server")
+			return errors.New("cannot resolve a worker-writable directory")
 		}
 		roots = append(roots, root)
 	}
 	if len(roots) == 0 {
 		return nil
 	}
-	// Check the entry and each ancestor: a link in the checkout to an
-	// external executable could be replaced by a worker.
-	for path = filepath.Clean(path); ; path = filepath.Dir(path) {
-		canonical, err := sandbox.CanonicalPath(path)
-		if err != nil {
-			return errors.New("cannot resolve a stdio server command or file")
-		}
-		if slices.ContainsFunc(roots, func(root string) bool { return containsPath(root, canonical) }) {
-			return errors.New("stdio server commands and files must be outside the checkout and worker home")
-		}
-		if filepath.Dir(path) == path {
-			break
+	if err := outsideMCPWritablePaths(s.Cwd, roots); err != nil {
+		return err
+	}
+	values := slices.Concat([]string{s.Command}, s.Args, slices.Collect(maps.Values(s.Env)))
+	for _, value := range values {
+		for _, path := range mcpPathCandidates(value) {
+			if !filepath.IsAbs(path) {
+				if !filepath.IsAbs(s.Cwd) {
+					continue
+				}
+				path = s.Cwd + string(filepath.Separator) + path
+			}
+			if err := outsideMCPWritablePaths(path, roots); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// importedMCPSecrets reads only the installed file. Keep these literals in
-// memory for output redaction, never in the worker or submission record.
-func importedMCPSecrets(home, checkout string) (*strings.Replacer, error) {
-	data, err := readRegularFile(filepath.Join(home, mcpConfigFile), maxConfigurationBytes)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+func mcpPathCandidates(value string) []string {
+	// Keep literal values with spaces as well as words in environment options
+	// such as NODE_OPTIONS. Use the existing parser for quoted paths.
+	words, ok := sandbox.LiteralCommandWords(value)
+	if !ok {
+		words = strings.Fields(value)
 	}
-	if err != nil {
-		return nil, errors.New("cannot read the worker's mcp-config.json")
-	}
-	servers, err := decodeMCPServers(data)
-	if err != nil {
-		return nil, err
-	}
-	if skipped, err := filterMCPServers(servers, checkout, home); err != nil || len(skipped) != 0 {
-		return nil, errors.Join(err, errors.New("the worker's imported MCP configuration is unsafe"))
-	}
-	var secrets []string
-	for name, data := range servers {
-		server, err := decodeUserMCPServer(name, data)
-		if err != nil {
-			return nil, err
-		}
-		for value := range maps.Values(server.Env) {
-			secrets = append(secrets, value)
-		}
-		for name, value := range server.Headers {
-			secrets = append(secrets, value)
-			if strings.EqualFold(name, "authorization") {
-				if _, token, split := strings.Cut(strings.TrimSpace(value), " "); split {
-					secrets = append(secrets, strings.TrimSpace(token))
-				}
+	var paths []string
+	for _, word := range append(words, value) {
+		paths = append(paths, word)
+		paths = append(paths, filepath.SplitList(word)...)
+		if strings.HasPrefix(word, "--") {
+			if _, option, set := strings.Cut(word, "="); set {
+				paths = append(paths, filepath.SplitList(option)...)
 			}
-		}
-		if server.URL != "" {
-			address, _ := url.Parse(server.URL)
-			password, _ := address.User.Password()
-			secrets = append(secrets, password)
-			for _, values := range address.Query() {
-				secrets = append(secrets, values...)
+		} else if len(word) > 2 && word[0] == '-' {
+			option := strings.TrimPrefix(word[2:], "=")
+			if strings.ContainsRune(option, filepath.Separator) {
+				paths = append(paths, option)
 			}
 		}
 	}
-	return secretReplacer(secrets), nil
+	return paths
+}
+
+func outsideMCPWritablePaths(path string, roots []string) error {
+	if !filepath.IsAbs(path) {
+		return nil
+	}
+	// Check ancestors too: a symlink inside the worktree to an external
+	// executable is still an entry the worker could replace.
+	for path != "" {
+		// Resolve links before cleaning "..". If a suffix is missing,
+		// inspect its existing ancestors without cleaning them first.
+		resolved, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			canonical, err := sandbox.CanonicalPath(resolved)
+			if err != nil {
+				return errors.New("cannot resolve a stdio server path")
+			}
+			if slices.ContainsFunc(roots, func(root string) bool { return containsPath(root, canonical) }) {
+				return errors.New("a stdio server names a worker-writable path")
+			}
+		}
+		parentEnd := strings.LastIndexByte(path, filepath.Separator)
+		if parentEnd < 0 {
+			break
+		}
+		path = path[:parentEnd]
+	}
+	return nil
+}
+
+func looksLikeCredential(name string) bool {
+	name = strings.ToLower(name)
+	for _, marker := range []string{"token", "key", "secret", "password", "authorization", "cookie", "credential"} {
+		if strings.Contains(name, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s userMCPServer) credentialValues() []string {
+	var values []string
+	for name, value := range s.Env {
+		if looksLikeCredential(name) {
+			values = append(values, value)
+		}
+	}
+	for name, value := range s.Headers {
+		if looksLikeCredential(name) {
+			values = append(values, value)
+		}
+		if strings.HasSuffix(strings.ToLower(name), "authorization") {
+			if _, token, split := strings.Cut(strings.TrimSpace(value), " "); split {
+				values = append(values, strings.TrimSpace(token))
+			}
+		}
+	}
+	if s.URL != "" {
+		address, _ := url.Parse(s.URL)
+		password, _ := address.User.Password()
+		values = append(values, password)
+		for name, query := range address.Query() {
+			if looksLikeCredential(name) {
+				values = append(values, query...)
+			}
+		}
+	}
+	return values
 }
 
 func secretReplacer(secrets []string) *strings.Replacer {
-	if len(secrets) == 0 {
-		return nil
-	}
 	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
 	var pairs []string
 	for _, value := range secrets {
-		if value == "" {
+		if utf8.RuneCountInString(value) < 8 {
 			continue
 		}
 		pairs = append(pairs, value, "[redacted]")
 		escaped, _ := json.Marshal(value)
 		pairs = append(pairs, string(escaped[1:len(escaped)-1]), "[redacted]")
+	}
+	if len(pairs) == 0 {
+		return nil
 	}
 	return strings.NewReplacer(pairs...)
 }
@@ -265,7 +346,7 @@ func (m importedMCP) protectPaths(home string) []string {
 	if _, err := os.Lstat(filepath.Join(home, mcpConfigFile)); err != nil {
 		return nil
 	}
-	return []string{filepath.Join(home, mcpConfigFile), filepath.Join(home, "logs"), filepath.Join(home, sessionStateDirectory)}
+	return []string{filepath.Join(home, mcpConfigFile), filepath.Join(home, mcpWorkingDirectories), filepath.Join(home, "logs"), filepath.Join(home, sessionStateDirectory)}
 }
 
 func (m importedMCP) redactError(err error) error {

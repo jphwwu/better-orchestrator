@@ -167,7 +167,6 @@ type openOptions struct {
 	access              sandboxAccess
 	configurationSource string
 	configuration       worker.StartAccess
-	imported            importedMCP
 	// record persists the ownership of the session before anything else can
 	// fail; nil records nothing.
 	record func(string) error
@@ -212,11 +211,6 @@ func openInHome(ctx, startup context.Context, options openOptions) (*Session, er
 	if err := endPreviousProcess(startup, options.home); err != nil {
 		return nil, err
 	}
-	imported, err := prepareConfiguration(options.configurationSource, options.home, options.checkout, options.configuration)
-	if err != nil {
-		return nil, err
-	}
-	options.imported = imported
 	temporary, err := newTemporaryDirectory()
 	if err != nil {
 		return nil, err
@@ -234,11 +228,17 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 			temporary.remove()
 		}
 	}()
+	imported, err := prepareConfiguration(options.configurationSource, options.configuration, mcpImportPaths{
+		home: options.home, checkout: options.checkout, temporary: temporary.dir.Path(), writesCheckout: options.role == worker.Writing,
+	})
+	if err != nil {
+		return nil, err
+	}
 	inputs, err := gatherPolicyInputs(options.home, temporary, options.checkout, options.role, options.access)
 	if err != nil {
 		return nil, err
 	}
-	inputs.privateMCP = options.imported.protectPaths(inputs.home)
+	inputs.privateMCP = imported.protectPaths(inputs.home)
 	policy, err := sandboxPolicy(inputs)
 	if err != nil {
 		return nil, err
@@ -250,14 +250,14 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	// so it gets the resolved ones the policy has.
 	session := &Session{
 		home: options.home, checkout: inputs.checkout, role: options.role, maxCredits: options.maxCredits,
-		policy: policy.UserPolicy.Filesystem, askedCommands: map[string]bool{}, imported: options.imported,
+		policy: policy.UserPolicy.Filesystem, askedCommands: map[string]bool{}, imported: imported,
 	}
 	if options.role == worker.Writing {
 		if err := session.offerGitTool(options.access, temporary.dir); err != nil {
 			return nil, err
 		}
 	}
-	args := arguments(options.role)
+	args := arguments(options.role, imported)
 	if options.maxCredits > 0 {
 		args = append(args, fmt.Sprintf("--max-ai-credits=%d", options.maxCredits))
 	}
@@ -277,7 +277,7 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	}
 	if err := session.initialize(startup, options, inputs); err != nil {
 		conn.kill()
-		return nil, options.imported.redactError(err)
+		return nil, imported.redactError(err)
 	}
 	return session, nil
 }

@@ -199,7 +199,7 @@ func (r *requestCredits) finish(s *Session, canceled bool) {
 }
 
 func (s *Session) markCreditsExhausted(r *requestCredits, detail string) {
-	s.creditMeter.state.Exhausted = detail
+	s.creditMeter.state.Exhausted = s.imported.redact(detail)
 	if r != nil {
 		r.save(s)
 	}

@@ -104,3 +104,13 @@ func mcpToolNames(t *testing.T) map[string]bool {
 	}
 	return names
 }
+
+func TestCopilotSandboxDecisionDocumentsImportedMCPServers(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/adr/0015-copilot-cli-sandbox.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(doc), "No other MCP server starts.") || !strings.Contains(string(doc), "imported MCP servers") {
+		t.Fatal("the sandbox decision still treats the Git tool as the only possible MCP server")
+	}
+}

@@ -37,6 +37,7 @@ func (s *Session) captureMCPStatus(event message) {
 			s.gitToolStatus = map[string]gitToolStatus{}
 		}
 		s.gitToolStatus[status.SessionID] = gitToolStatus{state, s.imported.redact(status.Data.Error)}
+		return
 	}
 	switch state {
 	case "connected", "needs-auth", "failed", "pending":
@@ -62,11 +63,7 @@ func (s *Session) MCPServerStatuses() []worker.MCPServerStatus {
 	for name, state := range reported {
 		statuses = append(statuses, worker.MCPServerStatus{Name: name, State: state})
 	}
-	for _, name := range s.imported.skipped {
-		statuses = append(statuses, worker.MCPServerStatus{
-			Name: name, State: "needs-auth", Detail: "Skipped before launch because the configuration has no stored credentials",
-		})
-	}
+	statuses = append(statuses, s.imported.skipped...)
 	slices.SortFunc(statuses, func(a, b worker.MCPServerStatus) int { return strings.Compare(a.Name, b.Name) })
 	return statuses
 }

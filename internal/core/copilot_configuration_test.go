@@ -47,6 +47,15 @@ func TestCopilotConfigurationUsesProfileSettingsAndValidatesAdmission(t *testing
 	if _, err := service.Start(input); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
 		t.Fatalf("start with user import and a profile selection = %v", err)
 	}
+	edited, err := service.EditWorkerProfile(WorkerProfileInput{Name: profile.Name, CopilotConfig: profilePointer("user"),
+		MCPServers: profilePointer([]string{}), Skills: profilePointer([]string{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err = service.PreviewWorkerStart(WorkerStartOptions{Profile: edited.Name, Repository: input.Repository})
+	if err != nil || preview.CopilotConfig != "user" || len(preview.MCPServers) != 0 || len(preview.Skills) != 0 {
+		t.Fatalf("profile switched to user mode = %+v, %v", preview, err)
+	}
 	input = StartInput{Runtime: RuntimeCodex, Skills: []string{"one"}}
 	if _, err := service.PreviewWorkerStart(input.Options()); err == nil || !strings.Contains(err.Error(), "unavailable") {
 		t.Fatalf("Codex preview with a skill selection = %v", err)
@@ -92,7 +101,7 @@ func TestCopilotConfigurationReportsAuthFailureAndStillAnswers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "mcp-config.json"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := f.service.Start(StartInput{Runtime: RuntimeCopilot, Repository: f.repo, Task: "Read with MCP.", MCPServers: []string{"runtime", "skipped"}})
+	receipt, err := f.service.Start(StartInput{Runtime: RuntimeCopilot, Repository: f.repo, Task: "Read with MCP.", CopilotConfig: "user"})
 	if err != nil {
 		t.Fatal(err)
 	}

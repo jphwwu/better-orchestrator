@@ -704,6 +704,9 @@ func (s *server) prompt(request incoming) error {
 	if credits, found := strings.CutPrefix(task, SpendTask); found {
 		return s.spend(request.ID, credits)
 	}
+	if name, found := strings.CutPrefix(task, ImportedMCPToolTask); found {
+		return s.importedMCPTool(request.ID, name)
+	}
 	if steps, found := strings.CutPrefix(task, StepsTask); found {
 		return s.runSteps(request.ID, steps)
 	}

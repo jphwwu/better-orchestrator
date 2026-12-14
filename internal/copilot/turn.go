@@ -164,7 +164,7 @@ func (t *turn) update(raw json.RawMessage) {
 			t.separate = false
 			t.text.WriteString(block.Text)
 			if t.req.ObserveReply != nil {
-				t.req.ObserveReply(t.session.imported.redact(t.text.String()))
+				t.req.ObserveReply(t.text.String())
 			}
 		}
 	case "tool_call", "tool_call_update":
