@@ -2,6 +2,8 @@ package copilot
 
 import (
 	"fmt"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -52,12 +54,37 @@ func (t temporaryDirectory) close() error { return os.Chmod(t.root, 0o500) }
 // remove deletes the directory once no Copilot uses it.
 func (t temporaryDirectory) remove() { removeTemporary(t.root) }
 
-// removeTemporary deletes a directory newTemporaryDirectory created. It
-// follows no link.
+// removeTemporary deletes a directory newTemporaryDirectory created.
 func removeTemporary(root string) {
 	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
 		return
 	}
-	_ = os.Chmod(root, 0o700)
-	_ = os.RemoveAll(root)
+	if err := removeTree(root); err != nil {
+		log.Printf("the temporary directory %s of a Copilot CLI worker stays: %v", root, err)
+	}
+}
+
+// removeTree deletes a directory a worker wrote in, also where the worker
+// closed directories of its own. It follows no link: os.Root changes nothing
+// outside of the directory.
+func removeTree(path string) error {
+	if os.RemoveAll(path) == nil {
+		return nil
+	}
+	if err := os.Chmod(path, 0o700); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return err
+	}
+	_ = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+		// Called before the directory is read, which this makes possible.
+		if err == nil && entry.IsDir() {
+			_ = root.Chmod(name, 0o700)
+		}
+		return nil
+	})
+	_ = root.Close()
+	return os.RemoveAll(path)
 }

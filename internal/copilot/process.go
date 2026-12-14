@@ -34,8 +34,10 @@ func guardProcessGroup(group int, temporary string) (*os.File, <-chan struct{}, 
 	kill -KILL -- "-$1"
 	if [ -n "$2" ] && [ ! -L "$2" ]; then
 		sleep 0.2
-		chmod 700 "$2"
-		exec rm -rf -- "$2"
+		# -R follows no link it meets.
+		chmod -R u+rwx "$2" 2>/dev/null
+		rm -rf -- "$2"
+		[ ! -e "$2" ] || logger -t better-orchestrator "the temporary directory $2 of a Copilot CLI worker stays"
 	fi
 fi`
 	lease, exited, err := processgroup.Guard(script, "copilot-guard", strconv.Itoa(group), temporary)

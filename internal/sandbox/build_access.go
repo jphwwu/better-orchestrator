@@ -28,8 +28,6 @@ type BuildAccess struct {
 	// Read are the toolchains, dependency caches and the Maven settings copy.
 	// None of them is ever writable.
 	Read []string
-	// Denied are credential files inside them.
-	Denied []string
 	// Environment makes the tools work offline with read-only caches.
 	Environment []string
 }
@@ -51,17 +49,13 @@ func NewBuildAccess(directories BuildDirectories) (BuildAccess, error) {
 	paths := hostPaths{home: home, temp: directories.Temp, cache: directories.Cache, state: directories.State, env: RuntimeEnvironment("")}
 	paths.mavenSettings = writeMavenSettings(home, directories.Settings)
 	java, settings := javaReadPaths(paths)
-	node, npmConfiguration := nodeDirectories(paths)
 
 	environment := slices.Concat(buildEnvironment(paths.temp, paths.cache), mavenEnvironment(paths.mavenSettings),
 		// npm stops at a configuration it may not read, and the user's can
 		// hold registry tokens. It also stops at one file for both, so the
 		// second is one that does not exist.
 		[]string{"NPM_CONFIG_USERCONFIG=" + os.DevNull, "NPM_CONFIG_GLOBALCONFIG=" + filepath.Join(paths.temp, "npmrc")})
-	return BuildAccess{
-		Read:   slices.Concat(goDirectories(paths), java, settings, node),
-		Denied: npmConfiguration, Environment: environment,
-	}, nil
+	return BuildAccess{Read: slices.Concat(goDirectories(paths), java, settings, nodePaths(paths)), Environment: environment}, nil
 }
 
 // buildEnvironment points a build's temporary files and caches at the
@@ -90,28 +84,79 @@ func buildEnvironment(temp, cache string) []string {
 	}
 }
 
-// nodeDirectories returns the Node.js installation on PATH, such as one of
-// nvm below the home directory, and npm's global configuration in it. A
-// directory counts only with the headers or the npm every installation
-// brings, so a node program elsewhere opens nothing.
-func nodeDirectories(paths hostPaths) (read, denied []string) {
+// nodePaths returns what a build needs of the Node.js installation on PATH,
+// such as one of nvm below the home directory: the program, its own library,
+// its headers and the global packages with npm. It never returns the
+// installation's prefix, which can be a shared one such as ~/.local, with the
+// credentials of other programs in it. A part that is a link out of the
+// prefix stays closed.
+func nodePaths(paths hostPaths) []string {
 	program, err := exec.LookPath("node")
 	if err != nil {
-		return nil, nil
+		return nil
 	}
 	resolved, err := filepath.EvalSymlinks(program)
 	if err != nil {
-		return nil, nil
+		return nil
 	}
-	root := filepath.Dir(filepath.Dir(resolved))
-	if filepath.Join(root, "bin", "node") != resolved || !expressibleToolchainDir(root, paths) {
-		return nil, nil
+	prefix := filepath.Dir(filepath.Dir(resolved))
+	if filepath.Join(prefix, "bin", "node") != resolved {
+		return nil
 	}
-	if !slices.ContainsFunc([]string{"include/node/node_version.h", "lib/node_modules/npm/package.json"}, func(name string) bool {
-		info, err := os.Stat(filepath.Join(root, name))
-		return err == nil && info.Mode().IsRegular()
-	}) {
-		return nil, nil
+
+	parts := []string{resolved, filepath.Join(prefix, "include", "node"), filepath.Join(prefix, "lib", "node_modules")}
+	libraries, _ := filepath.Glob(filepath.Join(prefix, "lib", "libnode.*"))
+	var usable []string
+	for _, part := range append(parts, libraries...) {
+		target, err := filepath.EvalSymlinks(part)
+		if err == nil && target != prefix && within(prefix, target) && expressibleToolchainDir(target, paths) {
+			usable = append(usable, target)
+		}
 	}
-	return []string{root}, []string{filepath.Join(root, "etc", "npmrc")}
+	return usable
+}
+
+// loginStores are where the runtimes and package managers keep logins,
+// relative to the home directory. homeSecretStores leaves them out, because a
+// runtime needs its own.
+var loginStores = []string{
+	".codex", ".claude", ".claude.json", ".copilot", ".local/share/opencode", ".npmrc", ".yarnrc.yml", ".pypirc",
+	".cargo/credentials", ".cargo/credentials.toml", ".config/gcloud", ".azure", ".config/git", ".gitconfig",
+}
+
+// CredentialStores lists every place known to hold credentials, with its links
+// resolved and whether it exists or not. No toolchain or cache a build reads
+// may contain one or lie in one.
+func CredentialStores() ([]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	known, err := WorkerSecretStores(WorkerReads{Keychains: DenyKeychains, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	var stores, paths []string
+	for _, store := range known {
+		stores = append(stores, store.Path)
+	}
+	for _, name := range loginStores {
+		paths = append(paths, filepath.Join(home, name))
+	}
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_DB"} {
+		if path := os.Getenv(name); filepath.IsAbs(path) {
+			paths = append(paths, path)
+		}
+	}
+	if data := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(data) {
+		paths = append(paths, filepath.Join(data, "opencode"))
+	}
+	for _, path := range paths {
+		canonical, err := canonicalPath(path)
+		if err != nil {
+			return nil, err
+		}
+		stores = append(stores, canonical)
+	}
+	return stores, nil
 }

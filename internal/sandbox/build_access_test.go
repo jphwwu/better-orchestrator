@@ -59,6 +59,7 @@ func TestBuildAccessOpensToolchainsBelowTheHomeAndNoCredentials(t *testing.T) {
 		"sdk/go/src/runtime/runtime.go": "", "sdk/go/bin/go": "#!/bin/sh\n",
 		"mods/example.com/m/go.mod": "", "jdk/release": "", "jdk/bin/java": "",
 		".nvm/versions/node/v26/bin/node": "#!/bin/sh\n", ".nvm/versions/node/v26/include/node/node_version.h": "",
+		".nvm/versions/node/v26/lib/node_modules/npm/package.json": "", ".nvm/versions/node/v26/lib/libnode.1.dylib": "",
 		".nvm/versions/node/v26/etc/npmrc": "//registry/:_authToken=x\n",
 		".m2/repository/a.jar":             "", ".gradle/caches/a.jar": "", ".npmrc": "", ".gradle/gradle.properties": "",
 		".m2/settings.xml": "<settings><servers><server><password>secret</password></server></servers><profiles/></settings>",
@@ -70,7 +71,10 @@ func TestBuildAccessOpensToolchainsBelowTheHomeAndNoCredentials(t *testing.T) {
 	t.Setenv("JAVA_HOME", f.home+"/jdk")
 
 	access := f.access(t)
-	for _, name := range []string{"sdk/go", "mods", "jdk", ".m2/repository", ".gradle/caches", ".nvm/versions/node/v26"} {
+	for _, name := range []string{
+		"sdk/go", "mods", "jdk", ".m2/repository", ".gradle/caches", ".nvm/versions/node/v26/bin/node",
+		".nvm/versions/node/v26/include/node", ".nvm/versions/node/v26/lib/node_modules", ".nvm/versions/node/v26/lib/libnode.1.dylib",
+	} {
 		if !slices.Contains(access.Read, filepath.Join(f.home, name)) {
 			t.Errorf("%s is missing in %v", name, access.Read)
 		}
@@ -82,15 +86,11 @@ func TestBuildAccessOpensToolchainsBelowTheHomeAndNoCredentials(t *testing.T) {
 	if data, err := os.ReadFile(settings); err != nil || strings.Contains(string(data), "secret") {
 		t.Errorf("sanitized settings = %q, %v", data, err)
 	}
-	for _, name := range []string{"", ".m2", ".m2/settings.xml", ".gradle", ".gradle/gradle.properties", ".npmrc", ".nvm"} {
+	for _, name := range []string{"", ".m2", ".m2/settings.xml", ".gradle", ".gradle/gradle.properties", ".npmrc", ".nvm", ".nvm/versions/node/v26", ".nvm/versions/node/v26/lib", ".nvm/versions/node/v26/etc/npmrc"} {
 		if slices.Contains(access.Read, filepath.Join(f.home, name)) {
 			t.Errorf("%q is readable", name)
 		}
 	}
-	if !slices.Contains(access.Denied, f.home+"/.nvm/versions/node/v26/etc/npmrc") {
-		t.Errorf("npm's global configuration is not denied: %v", access.Denied)
-	}
-
 	env := access.Environment
 	for name, want := range map[string]string{
 		"TMPDIR": f.temp, "GOTMPDIR": f.temp, "GOCACHE": f.cache + "/go-build", "GOENV": "off", "OPENSSL_CONF": os.DevNull, "MAVEN_SKIP_RC": "1",
@@ -102,19 +102,56 @@ func TestBuildAccessOpensToolchainsBelowTheHomeAndNoCredentials(t *testing.T) {
 	}
 }
 
-// A directory that only looks like a toolchain opens nothing: a program in
-// the home directory itself would open all of it.
-func TestBuildAccessOpensNothingForAProgramOutsideAToolchain(t *testing.T) {
+// A toolchain can share its prefix with everything else of the user, as
+// ~/.local does. Node opens its own parts of it only, never a link out of it.
+func TestBuildAccessOpensOnlyNodesPartsOfASharedPrefix(t *testing.T) {
 	f := newBuildFixture(t)
-	f.write(t, "bin/node", "#!/bin/sh\n")
-	f.write(t, "bin/go", "#!/bin/sh\n")
-	f.write(t, "tools/bin/node", "#!/bin/sh\n")
-	for _, path := range []string{f.home + "/bin", f.home + "/tools/bin"} {
-		t.Setenv("PATH", path+":/usr/bin:/bin")
-		for _, read := range f.access(t).Read {
-			if within(read, f.home) || within(f.home+"/tools", read) || within(f.home+"/bin", read) {
-				t.Errorf("PATH %s opens %s", path, read)
-			}
+	for _, name := range []string{
+		".local/bin/node", ".local/bin/other", ".local/include/node/node_version.h", ".local/share/opencode/auth.json", ".local/share/opencode/opencode.db",
+		".local/lib/other/secret", "secrets/key",
+	} {
+		f.write(t, name, "#!/bin/sh\n")
+	}
+	if err := os.Symlink(f.home+"/secrets", f.home+"/.local/lib/node_modules"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", f.home+"/.local/bin:/usr/bin:/bin")
+	var opened []string
+	for _, path := range f.access(t).Read {
+		if within(f.home+"/.local", path) || within(f.home+"/secrets", path) || within(path, f.home+"/.local") {
+			opened = append(opened, path)
+		}
+	}
+	if want := []string{f.home + "/.local/bin/node", f.home + "/.local/include/node"}; !slices.Equal(opened, want) {
+		t.Errorf("opened = %v, want %v", opened, want)
+	}
+}
+
+// The stores count whether they exist or not.
+func TestCredentialStoresNameTheRuntimesLogins(t *testing.T) {
+	f := newBuildFixture(t)
+	for _, name := range []string{"XDG_DATA_HOME", "OPENCODE_DB", "CODEX_HOME", "CLAUDE_CONFIG_DIR"} {
+		t.Setenv(name, "")
+	}
+	stores, err := CredentialStores()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".local/share/opencode", ".codex", ".claude", ".copilot", ".npmrc", ".m2/settings.xml", ".ssh"} {
+		if !slices.Contains(stores, filepath.Join(f.home, name)) {
+			t.Errorf("%s is missing in %v", name, stores)
+		}
+	}
+
+	t.Setenv("XDG_DATA_HOME", f.home+"/data")
+	t.Setenv("OPENCODE_DB", f.home+"/elsewhere/opencode.db")
+	t.Setenv("CODEX_HOME", f.home+"/codex")
+	if stores, err = CredentialStores(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"data/opencode", "elsewhere/opencode.db", "codex", ".local/share/opencode", ".codex"} {
+		if !slices.Contains(stores, filepath.Join(f.home, name)) {
+			t.Errorf("%s is missing in %v", name, stores)
 		}
 	}
 }

@@ -217,7 +217,7 @@ func removeCopilotHome(home string) error {
 			return err
 		}
 	}
-	return os.RemoveAll(home)
+	return removeTree(home)
 }
 
 // gatherPolicyInputs resolves the paths of a worker's policy, creates its
@@ -268,7 +268,7 @@ func gatherPolicyInputs(home string, temporary temporaryDirectory, checkout stri
 	// sandbox opens only what is listed, so a writer never had them.
 	in.stores, err = sandbox.WorkerSecretStores(sandbox.WorkerReads{
 		StateDirectories: access.stateDirectories, Keychains: sandbox.DenyKeychains, ReadOnly: true,
-		DeniedFiles: slices.Concat(userGitConfigFiles(), build.Denied, []string{access.envFile}),
+		DeniedFiles: append(userGitConfigFiles(), access.envFile),
 	})
 	if err != nil {
 		return policyInputs{}, err
@@ -299,15 +299,24 @@ func existingPath(path string) (canonical string, exists bool, err error) {
 
 // buildPaths are the toolchains and caches the policy can open. They come from
 // the user's environment, so one that would open more than itself is left out
-// instead of failing the start. One inside the checkout keeps the access the
-// checkout has.
+// instead of failing the start: one that contains or lies in a credential
+// store or a state directory, also where the policy would deny the store. One
+// inside the checkout keeps the access the checkout has.
 func buildPaths(paths []string, in policyInputs) []string {
 	userHome, err := os.UserHomeDir()
 	if err == nil {
 		userHome, err = sandbox.CanonicalPath(userHome)
 	}
+	var closed []string
+	if err == nil {
+		closed, err = sandbox.CredentialStores()
+	}
 	if err != nil {
+		log.Printf("Copilot CLI worker in %s: its builds read no toolchain: %v", in.checkout, err)
 		return nil
+	}
+	for _, store := range in.stores {
+		closed = append(closed, store.Path)
 	}
 	var usable []string
 	for _, path := range paths {
@@ -320,6 +329,11 @@ func buildPaths(paths []string, in policyInputs) []string {
 		}
 		if err == nil {
 			err = checkGrant(canonical, in)
+		}
+		for _, store := range closed {
+			if err == nil && (contains(canonical, store) || contains(store, canonical)) {
+				err = fmt.Errorf("it overlaps %s", store)
+			}
 		}
 		if err != nil {
 			log.Printf("Copilot CLI worker in %s: its builds do not read %s: %v", in.checkout, path, err)
