@@ -135,10 +135,12 @@ fi
 
 # The new build names the busy workers with the rule update and doctor use:
 # a worker is idle when it is ready, failed or closed and belongs to no
-# active correction loop. A worker list that cannot be read counts as busy.
+# active correction loop. Plain list names only the workers of the calling
+# conversation, and the restart interrupts those of every conversation. A
+# worker list that cannot be read counts as busy.
 busy_workers() {
 	local list
-	list=$("$bin" list) || return 1
+	list=$("$bin" list --all) || return 1
 	"$bin" serve --busy-workers <<<"$list"
 }
 

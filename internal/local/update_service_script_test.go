@@ -118,8 +118,9 @@ func TestUpdateScriptInstallsANewBuildThatRestoresTheHistory(t *testing.T) {
 
 // A worker that is ready but belongs to an active correction loop keeps the
 // script from restarting the service, as it keeps update from it: the script
-// asks the new build, which applies the same rule (local.BusyWorkers).
-func TestUpdateScriptCountsAWorkerInACorrectionLoopAsBusy(t *testing.T) {
+// asks the new build, which applies the same rule (local.BusyWorkers). The
+// workers of every conversation count, also when the script's own has none.
+func TestUpdateScriptCountsTheBusyWorkersOfEveryConversation(t *testing.T) {
 	root := scriptCheckout(t)
 	fake := filepath.Join(t.TempDir(), "fakeservice")
 	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", fake, "./testdata/fakeservice").CombinedOutput(); err != nil {
@@ -153,15 +154,16 @@ func TestUpdateScriptCountsAWorkerInACorrectionLoopAsBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	workers := `{"workers":[{"id":"worker_IDLE","status":"ready"},{"id":"worker_LOOP","name":"looping","status":"ready","in_correction_loop":true}]}`
+	// All workers belong to another conversation than the script's.
+	workers := `{"workers":[{"id":"worker_OTHER","name":"elsewhere","status":"working"},{"id":"worker_IDLE","status":"ready"},{"id":"worker_LOOP","name":"looping","status":"ready","in_correction_loop":true}]}`
 	output, code := runUpdateScriptOn(t, root, goDir, state, "FAKE_WORKERS="+workers)
 
-	if code != 2 || !strings.Contains(output, "looping: ready, in an active correction loop") || strings.Contains(output, "worker_IDLE") {
+	if code != 2 || !strings.Contains(output, "elsewhere: working") || !strings.Contains(output, "looping: ready, in an active correction loop") || strings.Contains(output, "worker_IDLE") {
 		t.Fatalf("update script = exit %d:\n%s", code, output)
 	}
 	select {
 	case <-exited:
-		t.Fatal("the script stopped the service while a correction loop was active")
+		t.Fatal("the script stopped the service while workers were busy")
 	default:
 	}
 }
