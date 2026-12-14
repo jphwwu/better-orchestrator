@@ -20,13 +20,13 @@ func TestRunSubmitQueuesAndAddressesOnlyItsConversationWorkers(t *testing.T) {
 		workers = append(workers, id)
 	}
 	busy := workers[0]
-	f.work(busy, "running_request")
+	f.work(busy, "request_running")
 	addRunSubmitWorker(f, "foreign", otherOwner, runLabel)
 	addRunSubmitWorker(f, "unowned", "", runLabel)
 	addRunSubmitWorker(f, "other_run", bundleOwner, "run-b")
-	addRunSubmitWorker(f, "reviewer", bundleOwner, runLabel).worker.ReviewOf = "running_request"
+	addRunSubmitWorker(f, "reviewer", bundleOwner, runLabel).worker.ReviewOf = "request_running"
 	verifier := addRunSubmitWorker(f, "verifier", bundleOwner, runLabel)
-	verifier.worker.ReviewOf = "running_request"
+	verifier.worker.ReviewOf = "request_running"
 	verifier.worker.Kind = "verifier"
 
 	result, err := f.SubmitRun(t.Context(), runFollowUpInput(), false)

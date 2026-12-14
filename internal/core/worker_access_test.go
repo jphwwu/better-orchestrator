@@ -146,8 +146,6 @@ type workerAccessFixture struct {
 func newWorkerAccessFixture(t *testing.T, ownerID string, idle bool) workerAccessFixture {
 	t.Helper()
 	service, run, request := questionService(t, WorkerOwner{OwnerID: ownerID, OwnerLabel: "Owner"})
-	run.worker.LatestRequestID = request.request.RequestID
-	run.worker.Status = working
 	// Exercise admission and persistence without a request loop or runtime process.
 	run.stopped = make(chan struct{})
 	close(run.stopped)

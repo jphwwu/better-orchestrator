@@ -1,6 +1,7 @@
 package core
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -61,6 +62,21 @@ func stateRequest(id string, sequence int) *requestRun {
 	}, done: make(chan struct{})}
 }
 
+// Fixtures without a runtime loop still need both records before the
+// first question, approval or delivery checkpoints the request alone.
+func addFixtureRequest(t *testing.T, s *Service, run *workerRun, request *requestRun) {
+	t.Helper()
+	r := &request.request
+	r.Sequence = len(run.worker.RequestIDs) + 1
+	r.Sender = Coordinator
+	run.worker.RequestIDs = append(run.worker.RequestIDs, r.RequestID)
+	run.worker.LatestRequestID = r.RequestID
+	if err := s.writeRecord(run.worker, *r); err != nil {
+		t.Fatal(err)
+	}
+	s.indexRequestLocked(request)
+}
+
 func TestFailedAdmissionDoesNotPublishWorkerOrReceipt(t *testing.T) {
 	state := newRequestState(t.TempDir())
 	run := &workerRun{worker: Worker{ID: "worker", Role: readOnly, StartupPending: true}}
@@ -72,6 +88,44 @@ func TestFailedAdmissionDoesNotPublishWorkerOrReceipt(t *testing.T) {
 	}
 	if len(state.workers)+len(state.requests)+len(state.submissions) != 0 || run.active != nil || run.worker.LatestRequestID != "" {
 		t.Fatal("failed admission published a worker or receipt")
+	}
+}
+
+func TestCheckpointWaitsForTheWorkerRecordOfACommittedAdmission(t *testing.T) {
+	state := newRequestState(t.TempDir())
+	run := &workerRun{worker: Worker{ID: "worker", Role: readOnly, StartupPending: true}}
+	first := stateRequest("first", 1)
+	// Block only the final worker rename, after the batch commit and
+	// the publication of the request. The worker stays in .history-pending.
+	path := filepath.Join(state.stateDir, workerFilename(run.worker.ID))
+	state.afterHistoryWrite = func() {
+		if _, err := os.Stat(filepath.Join(state.stateDir, "request_first.json")); err == nil {
+			state.afterHistoryWrite = nil
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := state.admitWorker(run, first); err != nil {
+		t.Fatal(err)
+	}
+	first.request.Reply = "partial"
+	if err := state.checkpoint(&first.request); err == nil {
+		t.Fatal("checkpoint bypassed a pending worker record")
+	}
+	after := reopenState(t, &state)
+	if !after.failedStarts["worker"].StartupPending || after.requests["request_first"].request.Reply != "" {
+		t.Fatal("the committed pair was not readable or the failed checkpoint was published")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.checkpoint(&first.request); err != nil {
+		t.Fatal(err)
+	}
+	after = reopenState(t, &state)
+	if !after.failedStarts["worker"].StartupPending || after.requests["request_first"].request.Reply != "partial" {
+		t.Fatal("the next checkpoint lost the admission or reply")
 	}
 }
 

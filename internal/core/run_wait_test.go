@@ -91,15 +91,12 @@ func (f *runFixture) work(workerID, requestID string) *requestRun {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	request := &requestRun{request: Request{Receipt: Receipt{WorkerID: workerID, RequestID: requestID}, Sequence: len(run.worker.RequestIDs) + 1,
-		Sender: Coordinator, Status: working}, done: make(chan struct{})}
+	request := &requestRun{request: Request{Receipt: Receipt{WorkerID: workerID, RequestID: requestID}, Status: working}, done: make(chan struct{})}
 	request.cancelContext, request.cancel = context.WithCancel(f.t.Context())
 	f.t.Cleanup(request.cancel)
-	f.requests[requestID] = request
-	run.worker.RequestIDs = append(run.worker.RequestIDs, requestID)
-	run.worker.LatestRequestID = requestID
 	run.worker.Status = working
 	run.active = request
+	addFixtureRequest(f.t, f.Service, run, request)
 	f.notifyDeliveryLocked()
 	return request
 }
@@ -116,6 +113,9 @@ func (f *runFixture) end(workerID, status string) {
 	request.request.Status, request.request.FinishedAt = status, f.clock
 	request.request.Reply = "Reply of " + request.request.RequestID
 	run.active, run.worker.Status = nil, ready
+	if err := f.writeRecord(run.worker, request.request); err != nil {
+		f.t.Fatal(err)
+	}
 	f.notifyDeliveryLocked()
 }
 

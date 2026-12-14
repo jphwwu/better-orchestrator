@@ -16,11 +16,13 @@ func questionService(t *testing.T, owner WorkerOwner) (*Service, *workerRun, *re
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	request := &requestRun{request: Request{Receipt: Receipt{RequestID: "request_one", WorkerID: "worker_one"}, Status: working},
+	request := &requestRun{request: Request{Receipt: Receipt{RequestID: "request_one", WorkerID: "worker_one"}, Sequence: 1, Sender: Coordinator, Status: working},
 		cancelContext: ctx, cancel: cancel, done: make(chan struct{})}
-	run := &workerRun{worker: Worker{ID: "worker_one", WorkerOwner: owner, Role: readOnly, RequestIDs: []string{"request_one"}}, active: request}
-	service := &Service{context: ctx, requestState: requestState{stateDir: t.TempDir(), workers: []*workerRun{run},
-		requests: map[string]*requestRun{"request_one": request}}, pendingQuestions: make(map[string]pendingQuestion)}
+	run := &workerRun{worker: Worker{ID: "worker_one", WorkerOwner: owner, Role: readOnly, Status: working}}
+	service := newService(ctx, t.TempDir(), "", "")
+	if err := service.admitWorker(run, request); err != nil {
+		t.Fatal(err)
+	}
 	return service, run, request
 }
 
@@ -348,8 +350,7 @@ func TestWaitAnyReturnsPendingQuestionsAndFinishedRepliesTogether(t *testing.T) 
 	owner := WorkerOwner{OwnerID: "owner"}
 	service, run, request := questionService(t, owner)
 	finished := Request{Receipt: Receipt{RequestID: "request_finished", WorkerID: run.worker.ID}, Status: completed, Reply: "Done."}
-	service.requests[finished.RequestID] = &requestRun{request: finished}
-	run.worker.RequestIDs = append(run.worker.RequestIDs, finished.RequestID)
+	addFixtureRequest(t, service, run, &requestRun{request: finished})
 	service.questionObserver(run, request).Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "What now?"}},
 		func(worker.QuestionAnswers) error { return nil }, nil)
 

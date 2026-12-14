@@ -72,10 +72,8 @@ func (f *bundleFixture) finish(workerID, requestID string) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	request := Request{Receipt: Receipt{WorkerID: workerID, RequestID: requestID}, Sequence: len(run.worker.RequestIDs) + 1, Sender: Coordinator,
-		Status: completed, Reply: "Reply of " + requestID}
-	f.requests[requestID] = &requestRun{request: request, done: make(chan struct{})}
-	run.worker.RequestIDs = append(run.worker.RequestIDs, requestID)
+	request := Request{Receipt: Receipt{WorkerID: workerID, RequestID: requestID}, Status: completed, Reply: "Reply of " + requestID}
+	addFixtureRequest(f.t, f.Service, run, &requestRun{request: request, done: make(chan struct{})})
 	f.notifyDeliveryLocked()
 }
 

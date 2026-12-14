@@ -42,7 +42,7 @@ func newGrantFixture(t *testing.T) *grantFixture {
 }
 
 func (f *grantFixture) worker(repository string) *workerRun {
-	run := &workerRun{worker: Worker{ID: "worker_" + filepath.Base(f.t.TempDir()), Repository: repository}}
+	run := &workerRun{worker: Worker{ID: "worker_" + filepath.Base(f.t.TempDir()), Repository: repository, Role: readOnly}}
 	f.service.workers = append(f.service.workers, run)
 	return run
 }
@@ -50,7 +50,8 @@ func (f *grantFixture) worker(repository string) *workerRun {
 func (f *grantFixture) request(run *workerRun) *requestRun {
 	cancelContext, cancel := context.WithCancel(context.Background())
 	f.t.Cleanup(cancel)
-	request := &requestRun{request: Request{Receipt: Receipt{WorkerID: run.worker.ID, RequestID: "request_" + filepath.Base(f.t.TempDir())}}, cancelContext: cancelContext}
+	request := &requestRun{request: Request{Receipt: Receipt{WorkerID: run.worker.ID, RequestID: "request_" + filepath.Base(f.t.TempDir())}, Status: working}, cancelContext: cancelContext}
+	addFixtureRequest(f.t, f.service, run, request)
 	run.active = request
 	return request
 }

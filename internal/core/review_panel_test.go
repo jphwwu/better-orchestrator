@@ -32,14 +32,12 @@ func TestReviewFollowsWriterInstructionsInOrder(t *testing.T) {
 	neverRan := s.newRequest(run.worker, "Discard the tab.", Coordinator, submission{}, ReviewerOptions{})
 	defer neverRan.cancel()
 	neverRan.request.Status, neverRan.request.FinishedAt = canceled, time.Now()
-	run.worker.RequestIDs = append(run.worker.RequestIDs, neverRan.request.RequestID)
-	s.requests[neverRan.request.RequestID] = neverRan
+	addFixtureRequest(t, s, run, neverRan)
 
 	next := s.newRequest(run.worker, "Use a folded section.", Coordinator, submission{}, ReviewerOptions{})
 	defer next.cancel()
 	next.request.StartedAt = time.Now()
-	run.worker.RequestIDs = append(run.worker.RequestIDs, next.request.RequestID)
-	s.requests[next.request.RequestID] = next
+	addFixtureRequest(t, s, run, next)
 	s.questionObserver(run, next).Pending("second", []worker.QuestionPrompt{{ID: "open", Question: "Expanded initially?"}}, respond, nil)
 	if err := s.AnswerOwnedQuestion(AnswerQuestionInput{RequestID: next.request.RequestID, Answers: worker.QuestionAnswers{"open": {"Collapsed"}}}, owner); err != nil {
 		t.Fatal(err)
