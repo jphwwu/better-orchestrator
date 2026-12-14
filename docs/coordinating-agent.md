@@ -52,6 +52,8 @@ The closed worker list returns up to 50 matches, newest close first. The omitted
 
 A failed save leaves the in-memory state as it was before the save. An unrecorded delivery remains available. Progress already streamed, a cancellation already sent to the runtime and a Send now message the runtime confirmed stay visible and can be saved with the next update. If saving the confirmation fails, an unowned worker stays unowned.
 
+Stopping a correction loop takes effect immediately, even if saving the stop fails. The service keeps the stop reason and clears the hold time in memory so a scheduled correction cannot run after cancellation. If the service cannot save a new hold time, it stops the loop without scheduling the correction.
+
 If the service cannot save a final result, it still releases waiters and reports the recording error with the reply. A completed request then counts as failed. Canceled requests stay canceled. After a crash, recovery works from the last successful save.
 
 A request starts only once the service has saved its start. If this fails for an accepted queued request, the request fails without a start time and the worker moves on to the next one.

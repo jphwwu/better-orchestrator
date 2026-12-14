@@ -125,6 +125,29 @@ func TestCorrectionWaitsForDismissalsWhenLaterInstructionsExist(t *testing.T) {
 	}
 }
 
+func TestCancelStopsAHeldCorrectionEvenWhenSavingTheStopFails(t *testing.T) {
+	state, run := admittedWorker(t)
+	root := run.active
+	if err := state.startRequest(run, run.worker, root); err != nil {
+		t.Fatal(err)
+	}
+	end := run.ending(root, completed, nil)
+	end.request.enableCorrection(ReviewerOptions{CorrectionRounds: 1})
+	end.request.Correction.StartsAt = time.Now().Add(DefaultCorrectionHold)
+	if err := state.endRequest(run, root, end); err != nil {
+		t.Fatal(err)
+	}
+	s := Service{context: t.Context(), requestState: *state}
+	defer blockStateWrites(&s.requestState)()
+	if _, err := s.Cancel(run.worker.ID, CancelOptions{}); err == nil {
+		t.Fatal("cancel did not report the failed save")
+	}
+	status, err := s.Status(root.request.RequestID)
+	if err != nil || status.Correction.StopReason != canceled || !status.Correction.StartsAt.IsZero() {
+		t.Fatalf("correction after cancel = %+v, %v", status.Correction, err)
+	}
+}
+
 func TestHeldCorrectionEndsDismissedWhenNothingIsLeft(t *testing.T) {
 	f, clock, verdict := startFollowUpCorrection(t)
 	clock.delay(t)

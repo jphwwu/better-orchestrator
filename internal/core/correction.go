@@ -198,6 +198,8 @@ func correctionTestReport(r Request) string {
 	return "No test report from the writer."
 }
 
+// A stop must prevent dispatch even when the save fails. In particular a
+// hold timer may still fire after the user canceled the loop.
 func (s *Service) stopCorrectionLocked(root *requestRun, reason string) error {
 	if root == nil || root.request.Correction.StopReason != "" {
 		return nil
@@ -281,8 +283,10 @@ func (s *Service) holdCorrectionLocked(root *requestRun, writer *workerRun, revi
 		return false
 	}
 
-	loop.StartsAt = s.currentTime().Add(s.correctionHold)
-	if err := s.checkpoint(&root.request); err != nil {
+	next := root.request
+	next.Correction = loop.snapshot()
+	next.Correction.StartsAt = s.currentTime().Add(s.correctionHold)
+	if err := s.saveRequest(&root.request, next); err != nil {
 		s.stopCorrectionLocked(root, "could not record the correction hold: "+err.Error())
 		return true
 	}
