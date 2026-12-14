@@ -42,6 +42,8 @@ type Step struct {
 	// answers the prompt once the command ended. It outlives session/cancel,
 	// and once it ends Copilot starts a turn of its own (measured).
 	Background bool `json:"background,omitempty"`
+	// Exhaust ends the turn at the credit cap, as ExhaustCreditsTask does.
+	Exhaust bool `json:"exhaust,omitempty"`
 	// Git is a command for the service's Git tool.
 	Git string `json:"git,omitempty"`
 	// Together are calls of the Git tool in one step.
@@ -236,6 +238,9 @@ func (s *server) takeSteps(id json.RawMessage, list string) error {
 		prefix = fmt.Sprintf("turn-%d-", s.stepTurns)
 	}
 	for i, step := range steps {
+		if step.Exhaust {
+			return s.exhaustCredits(id)
+		}
 		err := s.runStep(fmt.Sprintf("%sstep-%d", prefix, i+1), step)
 		if errors.Is(err, errTurnEnded) {
 			if err := s.cancelNotice(); err != nil {
@@ -422,6 +427,9 @@ func (s *server) writeProfile() string {
 		"(deny file-write*" + rules(append(files.ReadonlyPaths, files.DeniedPaths...)) + ` (literal "/nowhere"))`
 }
 
+// OwnTurnText is what the model says in ownTurn.
+const OwnTurnText = "The background command ended."
+
 // ownTurn is the turn Copilot starts by itself after a background command
 // that outlived its request ended: no session/prompt asked for it (measured).
 func (s *server) ownTurn() error {
@@ -432,7 +440,9 @@ func (s *server) ownTurn() error {
 			return s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "own-turn", "title": "Reading shell output", "kind": "read", "status": "pending"})
 		},
 		func() error { return s.event("model.call_start", packet{"model": s.config["model"]}) },
-		func() error { return s.say("The background command ended.") },
+		func() error { return s.modelFinished("") },
+		func() error { return s.event("session.usage_checkpoint", s.nextCheckpoint()) },
+		func() error { return s.say(OwnTurnText) },
 		func() error { return s.event("assistant.idle", packet{}) },
 		func() error { return s.event("session.idle", packet{"mode": "interactive"}) },
 	} {

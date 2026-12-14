@@ -579,22 +579,34 @@ func (s *Session) WaitForWork(wake <-chan struct{}) bool {
 			if !ok {
 				return false
 			}
-			s.handleIdle(event)
-			if startsModelCall(event) {
-				log.Printf("Copilot CLI session %s works without a request; ending its process", s.sessionID)
-				s.restores = true
-				s.conn.kill()
-				return false
+			if s.handleIdle(event) {
+				s.stopWorking()
 			}
 		}
 	}
 }
 
-func startsModelCall(event message) bool {
-	var notice struct {
-		Type string `json:"type"`
+// stopWorking ends a Copilot that works although no request runs. The session
+// itself is fine, so the next request restores it. Whoever reads the messages
+// goes on until they end.
+func (s *Session) stopWorking() {
+	if !s.conn.running() {
+		return
 	}
-	return event.Method == sessionEventMethod && decode(event.Params, &notice) && notice.Type == "model.call_start"
+	log.Printf("Copilot CLI session %s works without a request; ending its process", s.sessionID)
+	s.restores = true
+	s.conn.endProcessGroup()
+}
+
+// endProcess ends the process and takes what it still sent, such as the last
+// credits. The caller holds receiveMu.
+func (s *Session) endProcess() {
+	s.conn.endProcessGroup()
+	for event := range s.conn.messages {
+		s.handleIdle(event)
+	}
+	_ = s.retryExhaustionWrite()
+	<-s.conn.exited
 }
 
 // EndWorkerProcesses ends every command of a writer that still runs, and
@@ -604,11 +616,25 @@ func (s *Session) EndWorkerProcesses() error {
 	if s.role != worker.Writing {
 		return nil
 	}
-	err := s.conn.endCommands()
+	err := s.endCommands()
 	if s.gitTool.stillRuns() {
-		err = errors.Join(err, errors.New("a Git command of the worker did not end in time, and it may still change the worktree"))
+		err = errors.Join(err, errors.New("a Git command of the worker still runs and may change the worktree"))
 	}
 	return err
+}
+
+// endCommands ends every command Copilot started. When Copilot is gone too, it
+// waits for the cleanup of the process and repeats one that failed.
+func (s *Session) endCommands() error {
+	if s.conn.running() {
+		err := endCommands(s.conn.commands)
+		if err == nil || s.conn.running() {
+			return err
+		}
+		// Copilot exited meanwhile, and its directory may be gone.
+	}
+	s.Close()
+	return s.conn.finish()
 }
 
 // HoldsWorktree makes the service wait for EndWorkerProcesses before anything
@@ -616,7 +642,7 @@ func (s *Session) EndWorkerProcesses() error {
 func (*Session) HoldsWorktree() {}
 
 // RestoresAfterStop reports that the service ended the process after a stopped
-// turn although Copilot kept the session (endLeftoverTurn).
+// turn although Copilot kept the session (stopWorking).
 func (s *Session) RestoresAfterStop() bool { return s.restores }
 
 // StopBackgroundTerminals ends a process that a stopped turn left spent. A
@@ -634,11 +660,7 @@ func (s *Session) Close() {
 	s.conn.endProcessGroup()
 	s.receiveMu.Lock()
 	defer s.receiveMu.Unlock()
-	for event := range s.conn.messages {
-		s.handleIdle(event)
-	}
-	s.retryExhaustionWrite()
-	<-s.conn.exited
+	s.endProcess()
 }
 
 // DeleteStoredSessions removes the worker's home, which holds every session

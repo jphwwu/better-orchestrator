@@ -47,8 +47,10 @@
 // session/cancel and waits up to cancelAnswerLimit for Copilot to answer its
 // open prompts (request.go); everything until then belongs to the canceled
 // request, since Copilot's notifications carry no turn ID. A Copilot that is
-// not idle afterwards would go on working without a request, so its process
-// ends and the next request restores the session (endLeftoverTurn). Send now
+// not idle afterwards, or calls a model after the last answer, works without a
+// request, so its process ends and the next request restores the session
+// (windDown, stopWorking). Whoever ends a process reads what it still sent
+// (endProcess), since a credit cap can be in it. Send now
 // writes a further session/prompt into the running request and counts it as
 // taken by the user.message with its text (send_now.go); the request ends only
 // once Copilot answered every prompt it wrote. After a service restart the
@@ -62,7 +64,8 @@
 // What finds them, the temporary directory and the note in the home, stays
 // until they are known to have ended. Every open first waits for the home's
 // previous process to end and fails while it runs. A guard on a pipe of the
-// service ends Copilot when the service dies (process.go).
+// service ends Copilot when the service dies, and leaves the rest to the next
+// start (process.go).
 //
 // # AI credits and model calls
 //

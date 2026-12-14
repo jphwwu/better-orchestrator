@@ -108,6 +108,9 @@ func (s *Session) run(req worker.Request) (string, error) {
 	if err := exhaustedCreditsError(s.creditMeter.state, s.maxCredits); err != nil {
 		return "", errors.Join(err, s.retryExhaustionWrite())
 	}
+	if !s.conn.running() && req.Cancel.Err() == nil {
+		return "", errUnsent
+	}
 	if req.ObserveUsage != nil && s.model != "" {
 		req.ObserveUsage(worker.UsageUpdate{
 			RequestedModel: req.Descriptor.Model, EffectiveModel: s.model, EffectiveEffort: s.effort, VerifiedModel: s.model,
@@ -127,13 +130,8 @@ func (s *Session) run(req worker.Request) (string, error) {
 		t.credits.finish(s, req.Cancel.Err() != nil)
 	}
 
-	// The request must not end while the broker still writes. For a command
-	// that does not end EndWorkerProcesses fails the request.
-	if !s.gitTool.end(t.gitCalls) {
-		s.conn.kill()
-	}
-	if err != nil || req.Cancel.Err() != nil {
-		t.endLeftoverTurn()
+	if !t.windDown(err == nil && req.Cancel.Err() == nil) {
+		err = errors.Join(err, errors.New("a Git command of the worker did not end in time, so Better Orchestrator ended Copilot CLI"))
 	}
 	if t.promptWritten {
 		s.drainIdle()
@@ -150,30 +148,56 @@ func (s *Session) run(req worker.Request) (string, error) {
 	return reply, err
 }
 
-// endLeftoverTurn ends the process when Copilot is not idle after a canceled
-// or failed turn. A background command outlives session/cancel, and once it
-// ends, also when the service ends it, Copilot starts a turn of its own to look
-// at the result. That turn runs commands outside of any request, and
-// session/cancel does not stop it (all measured). The session itself is fine,
-// so the next request restores it.
-func (t *turn) endLeftoverTurn() {
-	conn := t.session.conn
+// windDown waits until the Git calls of the request ended, since it must not
+// end while the broker still writes, and reports whether they did in time.
+// Meanwhile it takes what Copilot sends after its last answer.
+//
+// Copilot must not go on working then. A background command outlives
+// session/cancel, and once it ends, also when the service ends it, Copilot
+// starts a turn of its own to look at the result. That turn runs commands
+// outside of any request, and session/cancel does not stop it (all measured).
+// So the first model call ends the process, and unless the request completed,
+// so does a session that is not idle within idleLimit.
+func (t *turn) windDown(completed bool) (gitEnded bool) {
+	s := t.session
+	ended := make(chan bool, 1)
+	go func() { ended <- s.gitTool.end(t.gitCalls) }()
 	limit := time.NewTimer(idleLimit)
 	defer limit.Stop()
-	for !t.idle && conn.running() {
+	idle, messages := completed || t.idle, s.conn.messages
+	for waiting := true; waiting || !idle && messages != nil; {
 		select {
-		case event, ok := <-conn.messages:
-			if !ok {
-				return
+		case gitEnded = <-ended:
+			if waiting = false; !gitEnded {
+				s.conn.endProcessGroup()
 			}
-			t.handle(event)
+		case event, ok := <-messages:
+			if !ok {
+				messages = nil
+				continue
+			}
+			idle = idle || sessionEventType(event) == "session.idle"
+			if s.handleIdle(event) {
+				s.stopWorking()
+			}
 		case <-limit.C:
-			log.Printf("Copilot CLI session %s still works after its request ended; ending its process", t.session.sessionID)
-			t.session.restores = true
-			conn.kill()
-			return
+			if !idle {
+				s.stopWorking()
+			}
 		}
 	}
+	return gitEnded
+}
+
+// sessionEventType is the type of a Copilot session event, or "".
+func sessionEventType(event message) string {
+	var params struct {
+		Type string `json:"type"`
+	}
+	if event.Method != sessionEventMethod || !decode(event.Params, &params) {
+		return ""
+	}
+	return params.Type
 }
 
 // converse sends the request's prompt and returns its reply.
@@ -190,7 +214,7 @@ func (t *turn) converse() (string, error) {
 		if req.Cancel.Err() != nil {
 			// The canceled prompt could not be written: Copilot stopped
 			// reading, and its process is ended.
-			s.conn.kill()
+			s.endProcess()
 			return "", nil
 		}
 		return "", fmt.Errorf("the Copilot CLI did not take the prompt: %w", err)
@@ -261,8 +285,8 @@ func (t *turn) await() error {
 			limit = timer.C
 		case <-limit:
 			log.Printf("Copilot CLI session %s: no answer to session/cancel within %s; ending its process", t.session.sessionID, cancelAnswerLimit)
-			conn.kill()
-			return nil
+			// What it still sent belongs to the request; then the output ends.
+			conn.endProcessGroup()
 		case event, ok := <-conn.messages:
 			if !ok {
 				return errDisconnected

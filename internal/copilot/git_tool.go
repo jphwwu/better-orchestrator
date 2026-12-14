@@ -71,9 +71,11 @@ type gitOutcome struct {
 type gitTool struct {
 	url, token string
 	// host is the authority of url, the only one a request may name.
-	host      string
-	limits    gitToolLimits
-	run       func(ctx context.Context, command string) gitOutcome
+	host   string
+	limits gitToolLimits
+	// run runs a command line: the step of it that runs until ctx ends, and a
+	// further one only until next does.
+	run       func(ctx, next context.Context, command string) gitOutcome
 	server    *http.Server
 	closeOnce sync.Once
 
@@ -92,6 +94,8 @@ type gitTool struct {
 type gitToolRequest struct {
 	context context.Context
 	cancel  context.CancelFunc
+	// next ends when nothing further may start.
+	next context.Context
 	// observe receives the outcome of a call before Copilot does.
 	observe func(callID, command string, outcome gitOutcome)
 	// open counts the admitted calls that are not answered yet, and idle
@@ -100,7 +104,7 @@ type gitToolRequest struct {
 	idle chan struct{}
 }
 
-func startGitTool(run func(ctx context.Context, command string) gitOutcome) (*gitTool, error) {
+func startGitTool(run func(ctx, next context.Context, command string) gitOutcome) (*gitTool, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -135,16 +139,17 @@ func (t *gitTool) close() {
 	})
 }
 
-// begin lets calls run for one request of the worker. Once stop ends, the
-// command that runs may finish within a bound and is stopped then: Git that is
-// stopped after it moved the branch leaves the index behind.
+// begin lets calls run for one request of the worker. Once stop ends, the Git
+// step that runs may finish within a bound and is stopped then, because Git
+// that is stopped after it moved the branch leaves the index behind. No other
+// step starts, also not of the same line.
 func (t *gitTool) begin(stop context.Context, observe func(callID, command string, outcome gitOutcome)) *gitToolRequest {
 	if t == nil {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	context.AfterFunc(stop, func() { time.AfterFunc(t.limits.canceled, cancel) })
-	request := &gitToolRequest{context: ctx, cancel: cancel, observe: observe, idle: make(chan struct{})}
+	request := &gitToolRequest{context: ctx, cancel: cancel, next: stop, observe: observe, idle: make(chan struct{})}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.request = request
@@ -406,17 +411,17 @@ func (t *gitTool) runInTurn(client context.Context, request *gitToolRequest, com
 	if over || client.Err() != nil {
 		return gitOutcome{report: gitCallStopped, exitCode: 1, refusal: gitCallStopped}
 	}
-	return t.run(request.context, command)
+	return t.run(request.context, request.next, command)
 }
 
 // runGit runs a command of the Git tool through the service's broker, which
 // alone decides what is allowed.
-func (s *Session) runGit(ctx context.Context, command string) gitOutcome {
+func (s *Session) runGit(ctx, next context.Context, command string) gitOutcome {
 	if len(command) > maxGitCommand {
 		reason := "the Git broker refused the command: it is too long; write the commit message to a file in $TMPDIR and use git commit -F"
 		return gitOutcome{report: reason, exitCode: 1, refusal: reason}
 	}
-	result, err := sandbox.RunGit(ctx, command, s.checkout, s.git)
+	result, err := sandbox.RunGitUntil(ctx, next, command, s.checkout, s.git)
 	report, exitCode := sandbox.GitBrokerReport(command, result, err)
 	outcome := gitOutcome{report: report, exitCode: exitCode}
 

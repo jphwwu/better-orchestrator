@@ -65,7 +65,7 @@ func callGitTool(t *testing.T, tool *gitTool, token string, header http.Header, 
 func countingTool(t *testing.T, hold <-chan struct{}) (*gitTool, *atomic.Int32) {
 	t.Helper()
 	var runs atomic.Int32
-	tool, err := startGitTool(func(ctx context.Context, command string) gitOutcome {
+	tool, err := startGitTool(func(ctx, _ context.Context, command string) gitOutcome {
 		runs.Add(1)
 		if hold != nil {
 			select {
@@ -282,7 +282,7 @@ func TestGitToolRunsNothingForAnUnfinishedMessage(t *testing.T) {
 func TestGitCallMayTakeLongerThanTheLimitsOfItsMessages(t *testing.T) {
 	shorten(t, &defaultGitToolLimits.read, 100*time.Millisecond)
 	shorten(t, &defaultGitToolLimits.write, 100*time.Millisecond)
-	tool, err := startGitTool(func(ctx context.Context, command string) gitOutcome {
+	tool, err := startGitTool(func(ctx, _ context.Context, command string) gitOutcome {
 		time.Sleep(600 * time.Millisecond)
 		return gitOutcome{report: fmt.Sprint("ran, stopped: ", ctx.Err())}
 	})
@@ -340,7 +340,9 @@ func TestEndOfARequestNeverWaitsWithoutABound(t *testing.T) {
 	shorten(t, &defaultGitToolLimits.write, 200*time.Millisecond)
 	shorten(t, &defaultGitToolLimits.finish, 5*time.Second)
 	shorten(t, &defaultGitToolLimits.stop, 200*time.Millisecond)
-	large, err := startGitTool(func(context.Context, string) gitOutcome { return gitOutcome{report: strings.Repeat("x", 64<<20)} })
+	large, err := startGitTool(func(context.Context, context.Context, string) gitOutcome {
+		return gitOutcome{report: strings.Repeat("x", 64<<20)}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +359,7 @@ func TestEndOfARequestNeverWaitsWithoutABound(t *testing.T) {
 
 	shorten(t, &defaultGitToolLimits.finish, 200*time.Millisecond)
 	release := make(chan struct{})
-	stubborn, err := startGitTool(func(context.Context, string) gitOutcome { <-release; return gitOutcome{} })
+	stubborn, err := startGitTool(func(context.Context, context.Context, string) gitOutcome { <-release; return gitOutcome{} })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +477,7 @@ func TestCancelLetsTheRunningGitCallFinishWithinABound(t *testing.T) {
 
 func TestGitCallsOfAWorkerRunOneAfterTheOther(t *testing.T) {
 	var active, most atomic.Int32
-	tool, err := startGitTool(func(context.Context, string) gitOutcome {
+	tool, err := startGitTool(func(context.Context, context.Context, string) gitOutcome {
 		most.Store(max(most.Load(), active.Add(1)))
 		time.Sleep(20 * time.Millisecond)
 		active.Add(-1)

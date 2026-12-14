@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -75,36 +77,69 @@ func (s *Session) KeepRecord(_ context.Context, directory, name string) (worker.
 	return record, nil
 }
 
+// maxRecordEntries bounds how many files and directories one copy looks at.
+const maxRecordEntries = 20_000
+
 // sessionStateFiles reads the allowed files below the home's session state.
+// The worker's commands write in parts of it, so nothing in there is trusted:
+// no link is followed, nothing but a regular file with one name is read, and no
+// more than maxRecordBytes of all of them.
 func sessionStateFiles(home string) ([]recordedFile, error) {
-	root := filepath.Join(home, sessionStateDirectory)
+	root, err := os.OpenRoot(filepath.Join(home, sessionStateDirectory))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the Copilot CLI session state: %w", err)
+	}
+	defer root.Close()
+
 	var files []recordedFile
-	total := 0
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	entries, left := 0, int64(maxRecordBytes)
+	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) && path == root {
-				return fs.SkipAll
-			}
 			return err
+		}
+		if entries++; entries > maxRecordEntries {
+			return fmt.Errorf("the Copilot CLI session state has more than %d entries", maxRecordEntries)
 		}
 		if !entry.Type().IsRegular() || !recordable(entry.Name()) {
 			return nil
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
+		data, regular, err := readRecordedFile(root, name, left)
+		if err != nil || !regular {
 			return err
 		}
-		if total += len(data); total > maxRecordBytes {
+		if left -= int64(len(data)); left < 0 {
 			return fmt.Errorf("the Copilot CLI session state is larger than %d MiB", maxRecordBytes>>20)
 		}
-		relative, _ := filepath.Rel(home, path)
-		files = append(files, recordedFile{Path: relative, Content: string(data)})
+		files = append(files, recordedFile{Path: filepath.Join(sessionStateDirectory, name), Content: string(data)})
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the Copilot CLI session state: %w", err)
 	}
 	return files, nil
+}
+
+// readRecordedFile reads at most one byte more than limit. A file that became
+// something else since the directory was read is left out, and so is another
+// name of a file elsewhere.
+func readRecordedFile(root *os.Root, name string, limit int64) (data []byte, regular bool, err error) {
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); !info.Mode().IsRegular() || !ok || stat.Nlink != 1 {
+		return nil, false, nil
+	}
+	data, err = io.ReadAll(io.LimitReader(file, limit+1))
+	return data, true, err
 }
 
 // recordable reports whether a file of the session state may be copied.

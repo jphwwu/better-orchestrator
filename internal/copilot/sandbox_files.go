@@ -197,8 +197,8 @@ func RemoveScratch(scratch string) error {
 }
 
 // removeCopilotHome removes a home with its private files, whose directory
-// createPrivateFiles closed. It refuses while the home's Copilot runs, which
-// could otherwise swap those files. A link in place of the home is removed
+// createPrivateFiles closed. It refuses while the home's Copilot or a command of
+// it runs, which could otherwise swap those files. A link in place of the home is removed
 // and not followed.
 func removeCopilotHome(home string) error {
 	if info, err := os.Lstat(home); err == nil && !info.IsDir() {
@@ -210,6 +210,9 @@ func removeCopilotHome(home string) error {
 	}
 	if record.running() {
 		return fmt.Errorf("the Copilot CLI process group %d still uses %s", record.group, home)
+	}
+	if err := endLeftCommands(record.temporary); err != nil {
+		return err
 	}
 	root := filepath.Join(home, commandsDirectory)
 	if info, err := os.Lstat(root); err == nil && info.IsDir() {

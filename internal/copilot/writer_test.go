@@ -400,12 +400,12 @@ func TestCommitStandsWhenCopilotExitsBeforeItReadsTheResult(t *testing.T) {
 				}
 				<-session.conn.exited
 			}
-			session.gitTool.run = func(ctx context.Context, command string) gitOutcome {
+			session.gitTool.run = func(ctx, next context.Context, command string) gitOutcome {
 				runs++
 				if !afterCommit {
 					exitHere()
 				}
-				outcome := session.runGit(ctx, command)
+				outcome := session.runGit(ctx, next, command)
 				if afterCommit {
 					if got := w.commits(t); got[0] != "once" {
 						t.Errorf("the branch has not moved: %q", got)
@@ -578,20 +578,14 @@ func TestWriterIsRefusedWhereItsSandboxCannotProtectTheWorktree(t *testing.T) {
 	}
 }
 
-// Nobody else removes the temporary directory when the service dies.
-func TestGuardRemovesTheTemporaryDirectoryWhenTheServiceDies(t *testing.T) {
+// Commands outlive the Copilot the guard kills, so it opens nothing they could
+// swap. The next start removes the directory.
+func TestGuardLeavesTheTemporaryDirectoryClosedWhenTheServiceDies(t *testing.T) {
 	temporary, err := newTemporaryDirectory()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(temporary.remove)
-	outside := filepath.Join(t.TempDir(), "kept")
-	if err := os.WriteFile(outside, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Dir(outside), temporary.dir.Path()+"/link"); err != nil {
-		t.Fatal(err)
-	}
 	closeNested(t, temporary.dir.Path())
 	if err := temporary.close(); err != nil {
 		t.Fatal(err)
@@ -605,7 +599,11 @@ func TestGuardRemovesTheTemporaryDirectoryWhenTheServiceDies(t *testing.T) {
 	go func() { _ = running.Wait(); close(ended) }()
 	t.Cleanup(func() { _ = processgroup.Kill(running.Process.Pid); <-ended })
 
-	lease, exited, err := guardProcessGroup(running.Process.Pid, temporary.root)
+	home := t.TempDir()
+	if err := recordProcess(home, running.Process.Pid, temporary.root); err != nil {
+		t.Fatal(err)
+	}
+	lease, exited, err := guardProcessGroup(running.Process.Pid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,11 +611,18 @@ func TestGuardRemovesTheTemporaryDirectoryWhenTheServiceDies(t *testing.T) {
 	_ = lease.Close()
 	<-exited
 	<-ended
+	if info, err := os.Lstat(temporary.root); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("the temporary directory = %v, %v; want it closed", info, err)
+	}
+	if info, err := os.Lstat(temporary.dir.Path() + "/closed"); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("a directory in it = %v, %v; want it as it was", info, err)
+	}
+
+	if err := endPreviousProcess(t.Context(), home); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Lstat(temporary.root); !os.IsNotExist(err) {
 		t.Errorf("the temporary directory stayed: %v", err)
-	}
-	if _, err := os.Lstat(outside); err != nil {
-		t.Errorf("a file behind a link was removed: %v", err)
 	}
 }
 
@@ -655,47 +660,28 @@ func TestPolicyDeniesGlobalCredentialFilesInReadablePlaces(t *testing.T) {
 }
 
 // A hard link in the temporary directory is another name of a file elsewhere,
-// whose mode the cleanup must not touch.
-func TestCleanupKeepsTheModeOfAHardLinkedFile(t *testing.T) {
-	for name, clean := range map[string]func(t *testing.T, temporary temporaryDirectory){
-		"process end": func(_ *testing.T, temporary temporaryDirectory) { temporary.remove() },
-		"guard": func(t *testing.T, temporary temporaryDirectory) {
-			running := exec.Command("sleep", "60")
-			running.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-			if err := running.Start(); err != nil {
-				t.Fatal(err)
-			}
-			lease, exited, err := guardProcessGroup(running.Process.Pid, temporary.root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = lease.Close()
-			<-exited
-			_ = running.Wait()
-		},
-	} {
-		t.Run(strings.ReplaceAll(name, " ", "-"), func(t *testing.T) {
-			temporary, err := newTemporaryDirectory()
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(temporary.remove)
-			tracked := filepath.Join(t.TempDir(), "tracked")
-			if err := errors.Join(os.WriteFile(tracked, nil, 0o600), os.Chmod(tracked, 0o440), os.Link(tracked, temporary.dir.Path()+"/linked")); err != nil {
-				t.Fatal(err)
-			}
-			closeNested(t, temporary.dir.Path())
-			if err := temporary.close(); err != nil {
-				t.Fatal(err)
-			}
-			clean(t, temporary)
-			if _, err := os.Lstat(temporary.root); !os.IsNotExist(err) {
-				t.Errorf("the temporary directory stayed: %v", err)
-			}
-			if info, err := os.Stat(tracked); err != nil || info.Mode().Perm() != 0o440 {
-				t.Errorf("the linked file = %v, %v; want its mode kept", info, err)
-			}
-		})
+// whose mode the cleanup must not touch, and a link leads out of it.
+func TestCleanupTouchesNoFileOutsideTheTemporaryDirectory(t *testing.T) {
+	temporary, err := newTemporaryDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(temporary.remove)
+	tracked := filepath.Join(t.TempDir(), "tracked")
+	if err := errors.Join(os.WriteFile(tracked, nil, 0o600), os.Chmod(tracked, 0o440), os.Link(tracked, temporary.dir.Path()+"/linked"),
+		os.Symlink(filepath.Dir(tracked), temporary.dir.Path()+"/link")); err != nil {
+		t.Fatal(err)
+	}
+	closeNested(t, temporary.dir.Path())
+	if err := temporary.close(); err != nil {
+		t.Fatal(err)
+	}
+	temporary.remove()
+	if _, err := os.Lstat(temporary.root); !os.IsNotExist(err) {
+		t.Errorf("the temporary directory stayed: %v", err)
+	}
+	if info, err := os.Stat(tracked); err != nil || info.Mode().Perm() != 0o440 {
+		t.Errorf("the linked file = %v, %v; want its mode kept", info, err)
 	}
 }
 

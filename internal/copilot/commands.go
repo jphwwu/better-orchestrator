@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"syscall"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
@@ -47,78 +46,57 @@ var endCommands = func(marker *sandbox.ProcessMarker) error {
 	return nil
 }
 
-// endCommands ends every command Copilot started. When Copilot is gone too,
-// it waits for the cleanup of the process and repeats one that failed.
-func (c *connection) endCommands() error {
-	if c.running() {
-		err := endCommands(c.commands)
-		if err == nil || c.running() {
-			return err
-		}
-		// Copilot exited meanwhile, and its directory may be gone.
-	}
-	c.kill()
-	return c.finish()
-}
-
 // finish ends what the commands of an ended Copilot left running and removes
 // its temporary directory and its note. While a command may still run, both
-// stay: they are what it is found by.
+// stay, the directory closed: they are what it is found by.
 func (c *connection) finish() error {
 	c.finishMu.Lock()
 	defer c.finishMu.Unlock()
 	if c.finished {
 		return nil
 	}
+	// The note goes only once nothing is left, so another cleanup of the home
+	// was here (endPreviousProcess, removeCopilotHome).
+	if record, err := recordedProcess(c.home); err == nil && record != c.record {
+		c.finished = true
+		return nil
+	}
 	if err := endCommands(c.commands); err != nil {
 		return err
 	}
 	removeTemporary(c.temporary)
-	forgetProcess(c.home, c.process.Process.Pid)
+	forgetProcess(c.home, c.record)
 	c.finished = true
 	return nil
 }
 
-// guardLimit bounds how long the next start waits for the guard of a dead
-// service to remove the temporary directory.
-const guardLimit = 2 * time.Second
-
 // endPreviousProcess waits until the Copilot recorded in home has ended and
 // ends the commands it left. The service that started it may have died.
 func endPreviousProcess(ctx context.Context, home string) error {
-	if err := waitForPreviousProcess(ctx, home); err != nil {
-		return err
-	}
 	record, err := recordedProcess(home)
 	if err != nil || record.group == 0 {
+		return err
+	}
+	if err := record.wait(ctx); err != nil {
 		return err
 	}
 	if err := endLeftCommands(record.temporary); err != nil {
 		return err
 	}
-	forgetProcess(home, record.group)
+	forgetProcess(home, record)
 	return nil
 }
 
 // endLeftCommands ends the commands of the sandbox that had the temporary
-// directory root. The guard has usually removed the directory by now; the
-// kernel judges a path by its name alone, so empty directories in its place do.
+// directory root, and removes the directory once they have ended. After a
+// restart of the Mac it may be gone; the kernel judges a path by its name
+// alone, so empty directories in its place do.
 func endLeftCommands(root string) error {
 	if root == "" || goruntime.GOOS != "darwin" {
 		return nil
 	}
-	for deadline := time.Now().Add(guardLimit); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
-			break
-		}
-	}
-	if err := makeOwnDirectory(root); err != nil {
+	if err := ownDirectory(root); err != nil {
 		return fmt.Errorf("look for the commands of the worker's previous Copilot CLI process: %w", err)
-	}
-	for _, name := range []string{writableDirectory, protectedDirectory} {
-		if err := os.Mkdir(filepath.Join(root, name), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("look for the commands of the worker's previous Copilot CLI process: %w", err)
-		}
 	}
 	marker, err := commandsOf(root)
 	if err != nil {
@@ -131,18 +109,21 @@ func endLeftCommands(root string) error {
 	return nil
 }
 
-// makeOwnDirectory makes path a directory only this user can open. Others can
-// write where it lies, so one of theirs or a link is refused.
-func makeOwnDirectory(path string) error {
-	if err := os.Mkdir(path, 0o700); err == nil || !errors.Is(err, fs.ErrExist) {
-		return err
+// ownDirectory checks that root is a directory of this user, and makes a
+// missing one with the directories of the marker. It opens none: a command may
+// still run. Others can write where root lies, so one of theirs or a link is
+// refused.
+func ownDirectory(root string) error {
+	info, err := os.Lstat(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return errors.Join(os.Mkdir(root, 0o700),
+			os.Mkdir(filepath.Join(root, writableDirectory), 0o700), os.Mkdir(filepath.Join(root, protectedDirectory), 0o700))
 	}
-	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
 	if owner, ok := info.Sys().(*syscall.Stat_t); !info.IsDir() || !ok || int(owner.Uid) != os.Getuid() {
-		return fmt.Errorf("%s is not a directory of this user", path)
+		return fmt.Errorf("%s is not a directory of this user", root)
 	}
-	return os.Chmod(path, 0o700)
+	return nil
 }

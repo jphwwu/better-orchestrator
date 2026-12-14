@@ -100,9 +100,11 @@ type connection struct {
 	lease       *os.File
 	guardExited <-chan struct{}
 
-	// commands finds the commands Copilot started. finished is set once
-	// nothing of the ended process is left (finish).
+	// commands finds the commands Copilot started, and record is the note in
+	// the home. finished is set once nothing of the ended process is left
+	// (finish).
 	commands *sandbox.ProcessMarker
+	record   processRecord
 	finishMu sync.Mutex
 	finished bool
 }
@@ -148,13 +150,18 @@ func start(ctx context.Context, launch launch) (*connection, error) {
 		return nil, fmt.Errorf("could not start the Copilot CLI %s: %w", launch.binary, err)
 	}
 	group := process.Process.Pid
-	lease, guardExited, err := guardProcessGroup(group, launch.temporary)
+	lease, guardExited, err := guardProcessGroup(group)
 	if err != nil {
 		_ = syscall.Kill(-group, syscall.SIGKILL)
 		_ = process.Wait()
 		return nil, err
 	}
-	if err := recordProcess(launch.home, group, launch.temporary); err != nil {
+	err = recordProcess(launch.home, group, launch.temporary)
+	var record processRecord
+	if err == nil {
+		record, err = recordedProcess(launch.home)
+	}
+	if err != nil {
 		_ = syscall.Kill(-group, syscall.SIGKILL)
 		_ = process.Wait()
 		releaseGuard(lease)
@@ -165,7 +172,7 @@ func start(ctx context.Context, launch launch) (*connection, error) {
 	c := &connection{
 		process: process, input: input.(*os.File), messages: make(chan message, 64), exited: make(chan struct{}),
 		home: launch.home, temporary: launch.temporary, lease: lease, guardExited: guardExited,
-		commands: commands,
+		commands: commands, record: record,
 	}
 	go c.read(output, afterProcessWait)
 	return c, nil
@@ -229,7 +236,9 @@ func (c *connection) exitReason() string {
 	return "exited"
 }
 
-// kill ends Copilot's whole process group at once and waits for cleanup.
+// kill ends Copilot's whole process group at once and waits for cleanup. It
+// drops what Copilot still sent: only for a process whose session did not open
+// (Session.endProcess).
 func (c *connection) kill() {
 	c.endProcessGroup()
 	// Drain what is still buffered so the reader can finish.
@@ -291,8 +300,8 @@ func (c *connection) sendWithin(ctx context.Context, event message, guard func()
 	writing.Unlock()
 	stop()
 	if err != nil {
-		c.killed.Store(true)
-		go c.kill()
+		// Who reads the messages goes on until the output ends.
+		c.endProcessGroup()
 		if written == 0 && (errors.Is(err, os.ErrClosed) || errors.Is(err, syscall.EPIPE)) {
 			return fmt.Errorf("%w: %w", errUnsent, err)
 		}

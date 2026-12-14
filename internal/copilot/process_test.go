@@ -37,7 +37,7 @@ func TestPreviousProcessWhoseLeaderExitedUnreapedCountsAsGone(t *testing.T) {
 	t.Cleanup(func() { previousProcessLimit = previous })
 
 	began := time.Now()
-	if err := waitForPreviousProcess(t.Context(), home); err != nil {
+	if err := endPreviousProcess(t.Context(), home); err != nil {
 		t.Fatalf("the exited, unreaped process counts as running: %v", err)
 	}
 	if waited := time.Since(began); waited > time.Second {
@@ -71,7 +71,7 @@ func TestProcessGroupWithAnotherStartTimeIsNotThePreviousCopilot(t *testing.T) {
 	if err := recordProcess(home, stranger.Process.Pid, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitForPreviousProcess(t.Context(), home); err == nil || !strings.Contains(err.Error(), "still runs") {
+	if err := endPreviousProcess(t.Context(), home); err == nil || !strings.Contains(err.Error(), "still runs") {
 		t.Errorf("the recorded process = %v, want it to count as running", err)
 	}
 
@@ -83,7 +83,7 @@ func TestProcessGroupWithAnotherStartTimeIsNotThePreviousCopilot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, processFile), []byte(earlier), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitForPreviousProcess(t.Context(), home); err != nil {
+	if err := endPreviousProcess(t.Context(), home); err != nil {
 		t.Errorf("another program with the number = %v", err)
 	}
 	if !processExists(stranger.Process.Pid) {
@@ -98,7 +98,7 @@ func TestGroupWhoseLeaderExitedStillRunsWhileAChildLives(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = process.Wait()
-	if err := waitForPreviousProcess(t.Context(), home); err == nil || !strings.Contains(err.Error(), "still runs") {
+	if err := endPreviousProcess(t.Context(), home); err == nil || !strings.Contains(err.Error(), "still runs") {
 		t.Errorf("wait = %v, want the child to count as running", err)
 	}
 }
@@ -110,7 +110,7 @@ func TestCanceledWaitForThePreviousProcessSaysSo(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := waitForPreviousProcess(ctx, home); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "still runs") {
+	if err := endPreviousProcess(ctx, home); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "still runs") {
 		t.Errorf("wait = %v, want the cancellation", err)
 	}
 }

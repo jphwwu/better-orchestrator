@@ -27,22 +27,13 @@ var previousProcessLimit = 10 * time.Second
 // service dies without ending it, as OpenCode's runtime guard does: the
 // service alone holds the write end of the guard's input, which reaches
 // EOF when the service dies. Writing a line to the returned lease and
-// closing it lets the guard exit without a kill. The guard also removes the
-// process's temporary directory, which lies outside the state directory, where
-// the next start would not find it.
-func guardProcessGroup(group int, temporary string) (*os.File, <-chan struct{}, error) {
-	const script = `if ! IFS= read -r done; then
-	kill -KILL -- "-$1"
-	if [ -n "$2" ] && [ ! -L "$2" ]; then
-		sleep 0.2
-		# Directories only: a file can be a hard link to one elsewhere. find
-		# follows no link, and -h changes none that takes a name meanwhile.
-		find -P "$2" -type d -exec chmod -h u+rwx {} \; 2>/dev/null
-		rm -rf -- "$2"
-		[ ! -e "$2" ] || logger -t better-orchestrator "the temporary directory $2 of a Copilot CLI worker stays"
-	fi
-fi`
-	lease, exited, err := processgroup.Guard(script, "copilot-guard", strconv.Itoa(group), temporary)
+// closing it lets the guard exit without a kill. The commands of Copilot
+// outlive that kill, and the guard cannot tell when they ended. So it leaves
+// the process's temporary directory closed, and whoever uses the home next
+// removes it (endPreviousProcess).
+func guardProcessGroup(group int) (*os.File, <-chan struct{}, error) {
+	const script = `IFS= read -r done || kill -KILL -- "-$1"`
+	lease, exited, err := processgroup.Guard(script, "copilot-guard", strconv.Itoa(group))
 	if err != nil {
 		return nil, nil, fmt.Errorf("could not start the Copilot CLI process guard: %w", err)
 	}
@@ -80,10 +71,10 @@ func recordProcess(home string, group int, temporary string) error {
 	return nil
 }
 
-// forgetProcess removes the note once that process group is gone, unless a
-// newer process replaced it.
-func forgetProcess(home string, group int) {
-	if recorded, err := recordedProcess(home); err == nil && recorded.group == group {
+// forgetProcess removes the note once nothing of that process is left, unless
+// a newer process replaced it.
+func forgetProcess(home string, record processRecord) {
+	if recorded, err := recordedProcess(home); err == nil && recorded == record {
 		_ = os.Remove(filepath.Join(home, processFile))
 	}
 }
@@ -126,23 +117,19 @@ func (r processRecord) running() bool {
 	return err != nil || started == 0 || started == r.started
 }
 
-// waitForPreviousProcess waits until the Copilot recorded in home has ended,
-// at most previousProcessLimit.
-func waitForPreviousProcess(ctx context.Context, home string) error {
-	record, err := recordedProcess(home)
-	if err != nil {
-		return err
-	}
+// wait waits until the recorded Copilot has ended, at most
+// previousProcessLimit.
+func (r processRecord) wait(ctx context.Context) error {
 	deadline := time.NewTimer(previousProcessLimit)
 	defer deadline.Stop()
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
-	for record.running() {
+	for r.running() {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for the worker's previous Copilot CLI process was stopped: %w", ctx.Err())
 		case <-deadline.C:
-			return fmt.Errorf("the worker's previous Copilot CLI process group %d still runs; try again when it has ended", record.group)
+			return fmt.Errorf("the worker's previous Copilot CLI process group %d still runs; try again when it has ended", r.group)
 		case <-tick.C:
 		}
 	}

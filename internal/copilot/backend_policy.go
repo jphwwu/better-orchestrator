@@ -54,7 +54,7 @@ func (Backend) ClosesWorktreeParent() bool { return true }
 // the service that started them died.
 func (Backend) EndLeftoverProcesses(ctx context.Context, d worker.Descriptor) error {
 	if d.RuntimeHome == "" {
-		return nil
+		return errors.New("the home of the Copilot CLI worker is unknown")
 	}
 	return endPreviousProcess(ctx, d.RuntimeHome)
 }

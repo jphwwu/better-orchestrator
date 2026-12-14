@@ -227,19 +227,23 @@ func (r *requestCredits) save(s *Session) {
 	}
 }
 
-func (s *Session) handleIdle(event message) {
+// handleIdle takes an event that belongs to no prompt: late credits of the
+// request before. It refuses what Copilot asks for, and reports whether Copilot
+// started a model call, which no request asked for (stopWorking). The credits
+// of such a call belong to the request before too, or leave them partial.
+func (s *Session) handleIdle(event message) (works bool) {
 	if event.Method == sessionEventMethod {
 		var params sessionEvent
 		if decode(event.Params, &params) && params.SessionID == s.sessionID {
 			switch {
 			case params.Type == "session.usage_checkpoint":
 				s.checkpoint(nil, params.Data.creditCheckpoint)
-			case params.Type == "model.call_start" && s.creditMeter.previous != nil:
-				// Only a subagent can still work here. The request that
-				// started it stays the one a checkpoint belongs to.
-				previous := s.creditMeter.previous
-				previous.startCall(s, params.modelAgent())
-				s.creditMeter.previous = previous
+			case params.Type == "model.call_start":
+				works = true
+				if previous := s.creditMeter.previous; previous != nil {
+					previous.startCall(s, params.modelAgent())
+					s.creditMeter.previous = previous
+				}
 			case params.Type == "model.call_finished" && s.creditMeter.previous != nil:
 				s.creditMeter.previous.finishCall(params.modelAgent())
 			case params.Type == "session.error" && params.isCreditCapError():
@@ -248,12 +252,23 @@ func (s *Session) handleIdle(event message) {
 		}
 	}
 	s.ignore(event)
+	return works
 }
 
 // drainIdle handles buffered traffic even when the worker already has
-// another request queued and never entered its idle wait.
+// another request queued and never entered its idle wait. A Copilot that works
+// without a request is ended.
 func (s *Session) drainIdle() {
 	for range len(s.conn.messages) {
-		s.handleIdle(<-s.conn.messages)
+		event, ok := <-s.conn.messages
+		if !ok {
+			return
+		}
+		if s.handleIdle(event) {
+			s.stopWorking()
+		}
+	}
+	if !s.conn.running() {
+		s.endProcess()
 	}
 }
