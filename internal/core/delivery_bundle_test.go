@@ -40,7 +40,9 @@ func newBundleFixture(t *testing.T, finished ...string) *bundleFixture {
 	records.workers = []*workerRun{{worker: worker}}
 	for i, id := range finished {
 		request := Request{Receipt: Receipt{WorkerID: worker.ID, RequestID: id}, Sequence: i + 1, Sender: Coordinator, Status: completed, Reply: "Reply of " + id}
-		if err := records.checkpoint(&request); err != nil {
+		worker.RequestIDs = append(worker.RequestIDs, id)
+		worker.LatestRequestID = id
+		if err := records.writeRecord(worker, request); err != nil {
 			t.Fatal(err)
 		}
 	}

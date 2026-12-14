@@ -642,12 +642,19 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 // fail. It takes no lock, writes nothing and acts on no checkout, so it can
 // run beside the service that owns stateDir.
 func CheckHistory(stateDir string) ([]HistoryProblem, error) {
+	problems, _, err := CheckHistoryMigration(stateDir)
+	return problems, err
+}
+
+// CheckHistoryMigration also reports where the next start will back up
+// combined records. An empty path means no migration is planned.
+func CheckHistoryMigration(stateDir string) ([]HistoryProblem, string, error) {
 	s := newService(context.Background(), stateDir, "", "")
 	s.historyCheck = true
 	if err := s.restore(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return s.historyProblems, nil
+	return s.historyProblems, s.migrationBackup, nil
 }
 
 // restore loads the recorded history into a new service.
@@ -660,6 +667,9 @@ func (s *Service) restore() error {
 		s.setWorkerAside(run, err)
 		return nil
 	})
+	if s.historyCheck {
+		return s.planMigration()
+	}
 	return nil
 }
 

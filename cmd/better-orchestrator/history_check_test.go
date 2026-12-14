@@ -52,3 +52,26 @@ func TestServeTakesOnlyTheHistoryCheckOption(t *testing.T) {
 		t.Fatalf("serve --other = %v, want a usage error", err)
 	}
 }
+
+func TestServeCheckHistoryAnnouncesMigrationWithoutWriting(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", state)
+	record := []byte(`{"worker":{"id":"worker_old","role":"read-only"},"request":{"worker_id":"worker_old","request_id":"request_old","status":"completed"}}`)
+	file := filepath.Join(state, "request_old.json")
+	if err := os.WriteFile(file, record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := runHistoryCheck(t.Context(), &out)
+	want := "Every record restores.\nThe next service start will migrate the history and back up the original records to " + filepath.Join(state, "history-v1-backup") + ".\n"
+	if err != nil || out.String() != want {
+		t.Fatalf("history check = %q, %v", out.String(), err)
+	}
+	entries, err := os.ReadDir(state)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("directory changed: %v, %v", entries, err)
+	}
+	if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, record) {
+		t.Fatalf("original changed: %q, %v", got, err)
+	}
+}

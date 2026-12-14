@@ -77,7 +77,7 @@ func TestCLICorrectionRoundAndLaterEdit(t *testing.T) {
 	}
 
 	for _, request := range []core.Request{original, first, fix, final} {
-		data, err := os.ReadFile(filepath.Join(h.stateDir, request.RequestID+".json"))
+		data, err := os.ReadFile(filepath.Join(h.stateDir, "worker."+request.WorkerID+".json"))
 		if err != nil {
 			t.Fatal(err)
 		}

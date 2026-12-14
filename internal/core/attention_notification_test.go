@@ -2,8 +2,6 @@ package core
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -79,17 +77,7 @@ func TestWaitingWorkerAnnouncesEachPendingItemOnce(t *testing.T) {
 
 func checkAttentionRecovery(t *testing.T, journal, requestID string) {
 	t.Helper()
-	record := requestID + ".json"
-	data, err := os.ReadFile(filepath.Join(journal, record))
-	if err != nil {
-		t.Fatal(err)
-	}
-	recoveredJournal := t.TempDir()
-	if err := os.WriteFile(filepath.Join(recoveredJournal, record), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	restarted := restartService(t, recoveredJournal)
+	restarted := restartService(t, copyReviewRecords(t, journal))
 	status, err := restarted.Status(requestID)
 	if err != nil || len(status.Approvals) != 1 || status.Approvals[0].State != "expired" ||
 		len(status.Questions) != 1 || status.Questions[0].State != "expired" {

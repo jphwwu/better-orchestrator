@@ -95,19 +95,11 @@ func TestStartReturnsDurableReceiptBeforeBackendAndCanBeCanceled(t *testing.T) {
 	}
 	<-backend.entered
 
-	path := filepath.Join(stateDir, receipt.RequestID+".json")
-	record, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if archive, err := ReadArchive(stateDir); err != nil || len(archive) != 0 {
 		t.Fatalf("archive showed a pending start: %+v, %v", archive, err)
 	}
 
-	restartedDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(restartedDir, filepath.Base(path)), record, 0600); err != nil {
-		t.Fatal(err)
-	}
+	restartedDir := copyReviewRecords(t, stateDir)
 	restarted := newStartupTestService(t, restartedDir, startupTestBackend{})
 	if status, err := restarted.Status(receipt.RequestID); err != nil || status.Status != interrupted {
 		t.Fatalf("interrupted startup status = %+v, %v", status, err)
@@ -193,7 +185,7 @@ func TestStartReplaysAfterCheckoutMovesAndAcceptsHistoricalSymlinkReceipts(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	var record historyRecord
+	var record requestRecord
 	if err := json.Unmarshal(data, &record); err != nil {
 		t.Fatal(err)
 	}

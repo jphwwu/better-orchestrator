@@ -98,7 +98,12 @@ func (s *Service) restoreVerification(panel *Review) error {
 	if w.ReviewOf != panel.WriterRequestID || w.Role != readOnly {
 		return fmt.Errorf("invalid verifier for %s", panel.WriterRequestID)
 	}
-	s.removeReviewSnapshot(w)
+	if s.setAside[w.ID] {
+		return nil
+	}
+	if !s.historyCheck {
+		s.removeReviewSnapshot(w)
+	}
 	if r.Review.Verification.Status == reviewPending {
 		r.Review.verificationIncomplete("Finding verification was interrupted.")
 		// The snapshot is gone, so the verifier is closed even when the
@@ -109,7 +114,7 @@ func (s *Service) restoreVerification(panel *Review) error {
 		} else {
 			s.failedStarts[w.ID] = w
 		}
-		if err := s.checkpoint(r); err != nil {
+		if err := s.writeRecord(w, *r); err != nil {
 			return err
 		}
 	}

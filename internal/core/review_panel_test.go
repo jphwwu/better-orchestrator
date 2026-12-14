@@ -222,7 +222,11 @@ func copyReviewRecords(t *testing.T, source string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range records {
+	workers, err := filepath.Glob(filepath.Join(source, "worker.*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range append(records, workers...) {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

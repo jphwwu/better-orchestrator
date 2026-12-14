@@ -51,7 +51,7 @@ func TestLegacyWorkerStartRecordsLoadAndKeepTheirJSON(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(replayed, record.Request.Receipt) {
 		t.Fatalf("replayed receipt = %+v, %v, want %+v", replayed, err, record.Request.Receipt)
 	}
-	for file, want := range map[string][]byte{path: history, profilesPath: profile} {
+	for file, want := range map[string][]byte{filepath.Join(dir, historyBackup, "request_legacy.json"): history, profilesPath: profile} {
 		got, err := os.ReadFile(file)
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("loaded record changed at %s: %s (%v)", file, got, err)

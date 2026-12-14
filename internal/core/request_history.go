@@ -1,32 +1,26 @@
 package core
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
 
-type historyRecord struct {
-	// WorkerRevision orders saves of the worker across all its request files.
-	WorkerRevision uint64 `json:"worker_revision,omitempty"`
-	// WorkerRequests is the highest request sequence the worker had at this
-	// save. A build without these fields can add requests after a downgrade,
-	// and then this save is out of date.
-	WorkerRequests int `json:"worker_requests,omitempty"`
+type requestRecord struct {
+	FinishedSince time.Time       `json:"finished_since,omitzero"`
+	Request       Request         `json:"request"`
+	Submission    *submission     `json:"submission,omitempty"`
+	Delivered     *bool           `json:"delivered,omitempty"`
+	Thinking      []ThinkingBlock `json:"thinking,omitempty"`
+}
 
-	FinishedSince time.Time   `json:"finished_since,omitzero"`
-	Worker        Worker      `json:"worker"`
-	Request       Request     `json:"request"`
-	Submission    *submission `json:"submission,omitempty"`
-	Delivered     *bool       `json:"delivered,omitempty"`
-
-	Thinking []ThinkingBlock `json:"thinking,omitempty"`
-
+type workerRecord struct {
+	Worker Worker `json:"worker"`
 	recordedWorkerOwner
 }
 
@@ -39,30 +33,41 @@ type recordedWorkerOwner struct {
 	OwnerLabelRev int64 `json:"worker_owner_label_rev,omitempty"`
 }
 
-func (s *requestState) writeRecord(worker Worker, request Request) error {
-	if s.setAside[worker.ID] || s.setAside[request.WorkerID] {
-		return fmt.Errorf("worker %s was not restored; its records stay unchanged", request.WorkerID)
-	}
-	// The sequence identifies the conversation order without duplicating its ID list across records.
-	requests := max(len(worker.RequestIDs), request.Sequence)
-	worker.RequestIDs = nil
-	worker.Usage = nil
+func workerFilename(id string) string { return "worker." + id + ".json" }
 
-	// Keep ownership in the history record's existing fields.
-	owner := worker.WorkerOwner
-	worker.WorkerOwner = WorkerOwner{}
-	// The service lock serializes saves. Even a late delivery of an old
-	// request writes the current worker, independently of request sequence.
-	record := historyRecord{
-		WorkerRevision: s.workerRevision + 1, WorkerRequests: requests,
-		Worker: worker, Request: request, Submission: request.submission, Delivered: &request.delivered,
-		FinishedSince: request.finishedSince, Thinking: request.thinking, recordedWorkerOwner: recordedWorkerOwner(owner),
+func recordWorker(w Worker) workerRecord {
+	owner := w.WorkerOwner
+	w.WorkerOwner = WorkerOwner{}
+	w.Usage = nil
+	w.NativeSessionRevision = 0
+	return workerRecord{w, recordedWorkerOwner(owner)}
+}
+
+func recordRequest(r Request) requestRecord {
+	return requestRecord{Request: r, Submission: r.submission, Delivered: &r.delivered, FinishedSince: r.finishedSince, Thinking: r.thinking}
+}
+
+func (s *requestState) canSave(id string) error {
+	if s.setAside[id] {
+		return fmt.Errorf("worker %s was not restored; its records stay unchanged", id)
 	}
-	if err := s.writeState(request.RequestID+".json", record); err != nil {
+	if s.pendingWrites {
+		return s.finishHistoryWrite()
+	}
+	return nil
+}
+
+func (s *requestState) writeRecord(w Worker, r Request) error {
+	if w.ID == "" || w.ID != r.WorkerID {
+		return errors.New("request and worker identities do not match")
+	}
+	if err := s.canSave(w.ID); err != nil {
 		return err
 	}
-	s.workerRevision = record.WorkerRevision
-	return nil
+	if s.historyCheck {
+		return nil
+	}
+	return s.commitHistory(map[string]any{workerFilename(w.ID): recordWorker(w), r.RequestID + ".json": recordRequest(r)}, nil)
 }
 
 func (s *requestState) writeState(filename string, record any) error {
@@ -88,74 +93,142 @@ func (s *requestState) writeState(filename string, record any) error {
 	return os.Rename(file.Name(), filepath.Join(s.stateDir, filename))
 }
 
-// readHistoryRecords reads the request records of the state directory. It
-// fails only when the directory cannot be read.
+func isRequestFile(name string) bool {
+	return strings.HasPrefix(name, "request_") && strings.HasSuffix(name, ".json")
+}
+
+func isWorkerFile(name string) bool {
+	return strings.HasPrefix(name, "worker.") && strings.HasSuffix(name, ".json")
+}
+
+// Load workers before attaching requests, but keep the order of the first
+// request file for each conversation. A worker lists its requests so even
+// a missing file or an empty one can be attributed to the right worker.
 func (s *requestState) readHistoryRecords() ([]unreadableRecord, error) {
-	entries, err := os.ReadDir(s.stateDir)
+	files, err := historyFiles(s.stateDir)
 	if err != nil {
 		return nil, err
 	}
-
-	histories := make(map[string]*workerHistory)
-	var unreadable []unreadableRecord
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasPrefix(name, "request_") || !strings.HasSuffix(name, ".json") {
+	workers, byRequest, unreadable := readWorkerFiles(files)
+	s.legacyWorkers = make(map[string]bool)
+	runs := map[string]*workerRun{}
+	legacy := map[string]*workerHistory{}
+	for _, file := range files {
+		name := file.name
+		if !isRequestFile(name) {
 			continue
 		}
+		var record historyRecord
+		data, err := file.read(&record)
+		id := strings.TrimSuffix(name, ".json")
+		expected := byRequest[id]
+		delete(byRequest, id)
 
-		if workerIDs, err := s.readHistoryRecord(histories, entry); err != nil {
-			unreadable = append(unreadable, unreadableRecord{name: name, err: err, workerIDs: workerIDs})
+		var w Worker
+		if err == nil {
+			w, err = record.owner(workers, expected)
+		}
+		if err == nil {
+			err = s.restoreRequest(runs, legacy, record, w, name)
+		}
+		if err == nil && record.Worker.ID != "" {
+			s.legacyWorkers[w.ID] = true
+		}
+		if err != nil {
+			ids := recordWorkerIDs(data)
+			if expected != "" && !slices.Contains(ids, expected) {
+				ids = append(ids, expected)
+			}
+			unreadable = append(unreadable, unreadableRecord{name, err, ids})
 		}
 	}
-
-	// Validate the stored latest request only once all its worker's files are in.
-	workers := make(map[string]*workerRun, len(histories))
-	for id, history := range histories {
-		history.restore()
-		workers[id] = history.run
+	for id, owner := range byRequest {
+		unreadable = append(unreadable, unreadableRecord{id + ".json", errors.New("missing request record"), []string{owner}})
 	}
-
+	for _, h := range legacy {
+		h.restore()
+	}
+	// A broken latest request will set the worker aside. Keep a readable
+	// latest request for its in-memory, closed view.
+	for _, run := range runs {
+		if !slices.Contains(run.worker.RequestIDs, run.worker.LatestRequestID) {
+			run.worker.LatestRequestID = run.worker.RequestIDs[0]
+		}
+	}
 	// Both the running service and the read-only archive expose old reviews as panels.
 	for _, run := range s.requests {
 		r := &run.request
-		s.restoreLegacyReviewer(r.Review, r.Reviewer, workers)
+		s.restoreLegacyReviewer(r.Review, r.Reviewer, runs)
 		for i := range r.ReviewHistory {
-			s.restoreLegacyReviewer(&r.ReviewHistory[i], r.Reviewer, workers)
+			s.restoreLegacyReviewer(&r.ReviewHistory[i], r.Reviewer, runs)
 		}
 	}
 	return unreadable, nil
 }
 
-// readHistoryRecord restores one request record. When it fails, it returns
-// the workers the record names, as far as it can be read.
-func (s *requestState) readHistoryRecord(histories map[string]*workerHistory, entry os.DirEntry) ([]string, error) {
-	if !entry.Type().IsRegular() {
-		return nil, errors.New("not a regular history file")
+func readWorkerFiles(files []historyFile) (map[string]Worker, map[string]string, []unreadableRecord) {
+	var unreadable []unreadableRecord
+	workers := map[string]Worker{}
+	byRequest := map[string]string{}
+	for _, file := range files {
+		name := file.name
+		if !isWorkerFile(name) {
+			continue
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(name, "worker."), ".json")
+		var record workerRecord
+		_, err := file.read(&record)
+		if err == nil && (id == "" || record.Worker.ID != id) {
+			err = errors.New("worker identity does not match filename")
+		}
+		if err != nil {
+			unreadable = append(unreadable, unreadableRecord{name, err, []string{id}})
+			continue
+		}
+		w := record.Worker
+		w.WorkerOwner = WorkerOwner(record.recordedWorkerOwner).normalized()
+		if len(w.RequestIDs) == 0 || !slices.Contains(w.RequestIDs, w.LatestRequestID) || ((w.StartupFailed || w.StartupPending) && len(w.RequestIDs) != 1) {
+			unreadable = append(unreadable, unreadableRecord{name, errors.New("invalid request list"), []string{id}})
+			continue
+		}
+		for _, rid := range w.RequestIDs {
+			if other := byRequest[rid]; other != "" {
+				unreadable = append(unreadable, unreadableRecord{name, errors.New("duplicate request ID"), []string{id, other}})
+			}
+			byRequest[rid] = id
+		}
+		w.RequestIDs = nil
+		workers[id] = w
 	}
 
-	name := entry.Name()
-	data, err := os.ReadFile(filepath.Join(s.stateDir, name))
-	if err != nil {
-		return nil, err
-	}
-
-	var record historyRecord
-	if err := json.Unmarshal(data, &record); err != nil {
-		return recordWorkerIDs(data), err
-	}
-
-	if err := s.restoreRequest(histories, record, name); err != nil {
-		return recordWorkerIDs(data), err
-	}
-	return nil, nil
+	return workers, byRequest, unreadable
 }
 
-func (s *requestState) restoreRequest(histories map[string]*workerHistory, record historyRecord, name string) error {
-	r, worker := record.Request, record.Worker
+// A combined record is a migration input. A separate request must
+// have exactly one matching entry in its worker's request list.
+func (record historyRecord) owner(workers map[string]Worker, expected string) (Worker, error) {
+	w, separate := workers[record.Request.WorkerID]
+	if record.Worker.ID != "" {
+		if separate || expected != "" {
+			return Worker{}, errors.New("both combined and separate worker records")
+		}
+		w = record.Worker
+		w.WorkerOwner = WorkerOwner(record.recordedWorkerOwner).normalized()
+		return w, nil
+	}
+	if !separate {
+		return Worker{}, errors.New("missing worker record")
+	}
+	if expected != w.ID {
+		return Worker{}, errors.New("worker and request list disagree")
+	}
+	return w, nil
+}
+
+func (s *requestState) restoreRequest(runs map[string]*workerRun, legacy map[string]*workerHistory, record historyRecord, worker Worker, name string) error {
+	r := record.Request
 	r.thinking = record.Thinking
 	worker.RunLabel = workerLabel(worker.RunLabel)
-	worker.WorkerOwner = WorkerOwner(record.recordedWorkerOwner).normalized()
 	// Records from before delivery existed stay delivered even if recovery interrupts them.
 	r.finishedSince = record.FinishedSince
 	r.delivered = record.Delivered == nil || *record.Delivered
@@ -194,100 +267,31 @@ func (s *requestState) restoreRequest(histories map[string]*workerHistory, recor
 		return nil
 	}
 
-	s.workerRevision = max(s.workerRevision, record.WorkerRevision)
 	if worker.StartupPending || worker.StartupFailed {
 		worker.LatestRequestID = r.RequestID
+		worker.RequestIDs = []string{r.RequestID}
 		s.failedStarts[worker.ID] = worker
-		request := &requestRun{request: r, done: make(chan struct{})}
-		close(request.done)
-		s.indexRequestLocked(request)
-		return nil
+	} else {
+		run := runs[worker.ID]
+		if run == nil {
+			run = &workerRun{wake: make(chan struct{}, 1), resumeStoredSession: true}
+			runs[worker.ID] = run
+			s.workers = append(s.workers, run)
+			if record.Worker.ID != "" {
+				legacy[worker.ID] = &workerHistory{run: run, saves: make(map[string]workerSave)}
+			} else {
+				run.worker = worker
+			}
+		}
+		if h := legacy[worker.ID]; h != nil {
+			h.add(r.RequestID, workerSave{worker: worker, sequence: r.Sequence, queued: r.Status == queued, revision: record.WorkerRevision, requests: record.WorkerRequests})
+		} else {
+			run.worker.RequestIDs = append(run.worker.RequestIDs, r.RequestID)
+		}
 	}
-
-	history := histories[worker.ID]
-	if history == nil {
-		history = &workerHistory{run: &workerRun{wake: make(chan struct{}, 1), resumeStoredSession: true}, saves: make(map[string]workerSave)}
-		histories[worker.ID] = history
-		s.workers = append(s.workers, history.run)
-	}
-	history.add(r.RequestID, workerSave{
-		worker: worker, sequence: r.Sequence, queued: record.Request.Status == queued,
-		revision: record.WorkerRevision, requests: record.WorkerRequests,
-	})
-
 	request := &requestRun{request: r, done: make(chan struct{})}
 	close(request.done)
 	s.indexRequestLocked(request)
 
 	return nil
-}
-
-// workerSave is the worker as one of its request records holds it.
-type workerSave struct {
-	worker   Worker
-	sequence int
-	queued   bool
-	revision uint64
-	requests int
-}
-
-// workerHistory collects the saves of one worker by request ID until all its
-// records are read. An interrupt can have the highest sequence and still run
-// before the worker's latest request.
-type workerHistory struct {
-	run             *workerRun
-	saves           map[string]workerSave
-	newest, highest string
-}
-
-func (h *workerHistory) add(id string, save workerSave) {
-	h.run.worker.RequestIDs = append(h.run.worker.RequestIDs, id)
-	h.run.worker.keepClosureAndSessions(save.worker)
-	h.saves[id] = save
-	if h.newest == "" || save.revision > h.saves[h.newest].revision {
-		h.newest = id
-	}
-	if h.highest == "" || save.sequence > h.saves[h.highest].sequence {
-		h.highest = id
-	}
-}
-
-func (h *workerHistory) restore() {
-	save, highest := h.saves[h.newest], h.saves[h.highest]
-	if save.revision == 0 || save.requests < highest.sequence {
-		// A build without revisions wrote the newest requests. The highest
-		// sequence names the request that ends the queue, whose record
-		// carries later changes such as a model, a name or a claim. Only
-		// while that one is queued can an interrupt ahead of it have given
-		// the worker to another conversation; a claim waits for its end.
-		save = highest
-		if last, ok := h.saves[highest.worker.LatestRequestID]; ok {
-			save = last
-			if owner := highest.worker.OwnerID; last.queued && owner != "" && owner != last.worker.OwnerID {
-				save.worker.WorkerOwner = highest.worker.WorkerOwner
-			}
-		}
-	}
-
-	latest := save.worker.LatestRequestID
-	if _, ok := h.saves[latest]; !ok {
-		latest = h.highest
-	}
-	w := save.worker
-	w.LatestRequestID, w.RequestIDs = latest, h.run.worker.RequestIDs
-	w.keepClosureAndSessions(h.run.worker)
-	h.run.worker, h.saves = w, nil
-}
-
-func (w *Worker) keepClosureAndSessions(other Worker) {
-	// Closure is permanent, even if an archive read spans several request replacements.
-	w.Closed = w.Closed || other.Closed
-	w.CloseReason = cmp.Or(w.CloseReason, other.CloseReason)
-	w.ClosedBy = cmp.Or(w.ClosedBy, other.ClosedBy)
-	w.ClosedAt = cmp.Or(w.ClosedAt, other.ClosedAt)
-	if other.NativeSessionRevision > w.NativeSessionRevision {
-		w.NativeSessionRevision = other.NativeSessionRevision
-		w.NativeSessionID = other.NativeSessionID
-		w.AbandonedSessionIDs = other.AbandonedSessionIDs
-	}
 }

@@ -387,7 +387,7 @@ func (s *Service) finishRestartLocked(old *workerRun, request *requestRun, recei
 		worker.Worktree = nil
 	}
 	var problems []string
-	if err := s.checkpoint(&request.request); err != nil {
+	if err := s.writeRecord(*worker, request.request); err != nil {
 		problems = append(problems, "record the restart: "+err.Error())
 	}
 

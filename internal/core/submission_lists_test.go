@@ -149,7 +149,7 @@ func TestARecordWithoutTheListFieldsReplaysAStartThatGaveNoList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restored := t.TempDir()
+	restored := copyReviewRecords(t, stateDir)
 	if err := os.WriteFile(filepath.Join(restored, first.RequestID+".json"), beforeTheFix, 0600); err != nil {
 		t.Fatal(err)
 	}

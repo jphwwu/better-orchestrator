@@ -51,7 +51,7 @@ func TestWorkerOwnerLabelFollowsTransferAndSurvivesRecovery(t *testing.T) {
 	stop()
 	service.WaitForShutdown()
 
-	record, err := os.ReadFile(filepath.Join(state, userRequest.RequestID+".json"))
+	record, err := os.ReadFile(filepath.Join(state, workerFilename(userRequest.WorkerID)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestWorkerOwnerLabelFollowsTransferAndSurvivesRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(persisted["worker_owner"]) != `"new-owner"` || string(persisted["worker_owner_label"]) != `"Next project"` {
-		t.Fatalf("request history did not persist the owner ID and label: %s", record)
+		t.Fatalf("worker record did not persist the owner ID and label: %s", record)
 	}
 
 	restored := restartService(t, state)

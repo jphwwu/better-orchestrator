@@ -153,7 +153,15 @@ func readWorkerRecord(t *testing.T, stateDir, requestID string) Worker {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var record historyRecord
+	var request requestRecord
+	if err := json.Unmarshal(data, &request); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(filepath.Join(stateDir, workerFilename(request.Request.WorkerID)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record workerRecord
 	if err := json.Unmarshal(data, &record); err != nil {
 		t.Fatal(err)
 	}
@@ -204,14 +212,7 @@ func TestStoredSessionsLeftByAnInterruptedStartAreRemovedAfterRestart(t *testing
 
 	// A crash right after the backend created its session leaves only the
 	// pending record behind.
-	restartedDir := t.TempDir()
-	record, err := os.ReadFile(filepath.Join(stateDir, receipt.RequestID+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(restartedDir, receipt.RequestID+".json"), record, 0600); err != nil {
-		t.Fatal(err)
-	}
+	restartedDir := copyReviewRecords(t, stateDir)
 
 	storage := &storedSessionBackend{}
 	restarted := newStoredSessionService(t, restartedDir, storage)
@@ -286,14 +287,7 @@ func TestClosingARestoredWorkerRemovesItsStoredSessionsWithoutALiveSession(t *te
 	}
 
 	// The restarted service has no live session for the open worker.
-	restartedDir := t.TempDir()
-	record, err := os.ReadFile(filepath.Join(stateDir, receipt.RequestID+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(restartedDir, receipt.RequestID+".json"), record, 0600); err != nil {
-		t.Fatal(err)
-	}
+	restartedDir := copyReviewRecords(t, stateDir)
 
 	storage := &storedSessionBackend{}
 	restarted := newStoredSessionService(t, restartedDir, storage)
@@ -320,14 +314,7 @@ func TestClosingARestoredWorkerReturnsBeforeItsStoredSessionsAreRemoved(t *testi
 		t.Fatal(err)
 	}
 
-	restartedDir := t.TempDir()
-	record, err := os.ReadFile(filepath.Join(stateDir, receipt.RequestID+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(restartedDir, receipt.RequestID+".json"), record, 0600); err != nil {
-		t.Fatal(err)
-	}
+	restartedDir := copyReviewRecords(t, stateDir)
 
 	// The storage removal blocks until the test releases it.
 	storage := &storedSessionBackend{removing: make(chan struct{}), releaseRemoval: make(chan struct{})}
@@ -378,14 +365,7 @@ func TestFollowUpRecordsAReopenedStoredSessionBeforeRetiringTheOldOne(t *testing
 		t.Fatal(err)
 	}
 
-	restartedDir := t.TempDir()
-	record, err := os.ReadFile(filepath.Join(stateDir, receipt.RequestID+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(restartedDir, receipt.RequestID+".json"), record, 0600); err != nil {
-		t.Fatal(err)
-	}
+	restartedDir := copyReviewRecords(t, stateDir)
 
 	// The restarted service has no live session, so the follow-up reopens one.
 	storage := &storedSessionBackend{nextID: 1, opened: make(chan struct{}), release: make(chan struct{})}

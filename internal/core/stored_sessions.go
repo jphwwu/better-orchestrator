@@ -45,7 +45,6 @@ func (r sessionDeletion) forget(w *Worker) bool {
 	if len(w.AbandonedSessionIDs) == 0 {
 		w.AbandonedSessionIDs = nil
 	}
-	w.NativeSessionRevision++
 	return true
 }
 
@@ -108,7 +107,6 @@ func (s *Service) recordSessionOwnership(run *workerRun, id string, abandoned []
 	pending := run.worker
 	pending.NativeSessionID = id
 	pending.AbandonedSessionIDs = slices.Clone(abandoned)
-	pending.NativeSessionRevision++
 	return s.saveWorker(run, pending)
 }
 

@@ -115,7 +115,7 @@ func TestRepeatedRunBundleAfterRestartUsesLiveStateWithOlderOnDiskMetadata(t *te
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.finishNow("worker_1", "request_1")
-	if err := f.checkpoint(&f.requests["request_1"].request); err != nil {
+	if err := f.writeRecord(f.workers[0].worker, f.requests["request_1"].request); err != nil {
 		t.Fatal(err)
 	}
 	input := RunWaitInput{RunLabel: runLabel, UntilQuiescent: true}

@@ -10,12 +10,16 @@ import (
 // both the records and the runtime handles that refer to them. The archive
 // leaves failedStarts nil to skip workers that never finished startup.
 type requestState struct {
-	stateDir       string
-	workers        []*workerRun
-	failedStarts   map[string]Worker
-	requests       map[string]*requestRun
-	submissions    map[string]*requestRun
-	workerRevision uint64
+	stateDir        string
+	workers         []*workerRun
+	failedStarts    map[string]Worker
+	requests        map[string]*requestRun
+	submissions     map[string]*requestRun
+	legacyWorkers   map[string]bool
+	migrationBackup string
+	pendingWrites   bool
+	// Tests take a crash snapshot after each filesystem change.
+	afterHistoryWrite func()
 
 	// Restoring a broken worker leaves its records untouched.
 	setAside map[string]bool
@@ -57,9 +61,8 @@ func (s *requestState) indexRequestLocked(run *requestRun) {
 	}
 }
 
-// A failed save publishes none of the proposed changes, including the
-// revision. Callers prepare values off to the side and clone any slices
-// they change. Only this module chooses which request carries a worker.
+// A failed save publishes none of the proposed changes. Callers prepare
+// values off to the side and clone any slices they change.
 func (s *requestState) saveWorker(run *workerRun, next Worker) error {
 	if err := s.saveWorkerRecord(next); err != nil {
 		return err
@@ -81,7 +84,10 @@ func (s *requestState) saveWorkerRecord(next Worker) error {
 	if latest == nil || latest.request.WorkerID != next.ID {
 		return fmt.Errorf("worker %s has no latest request", next.ID)
 	}
-	return s.writeRecord(next, latest.request)
+	if err := s.canSave(next.ID); err != nil {
+		return err
+	}
+	return s.writeState(workerFilename(next.ID), recordWorker(next))
 }
 
 // The archive clock belongs to the last request. Its save also commits
@@ -91,17 +97,16 @@ func (s *requestState) saveFinishedState(run *workerRun, since time.Time, remove
 	latest := &s.requests[w.LatestRequestID].request
 	next := *latest
 	next.finishedSince = since
-	if removed {
-		w.markWorktreeRemoved()
+	if !removed {
+		return s.saveRequest(latest, next)
 	}
+	w.markWorktreeRemoved()
 	if err := s.writeRecord(w, next); err != nil {
 		return err
 	}
 	latest.finishedSince = since
-	if removed {
-		run.worker = w
-		run.wakeAfterRemoval()
-	}
+	run.worker = w
+	run.wakeAfterRemoval()
 	return nil
 }
 
@@ -127,13 +132,16 @@ func (s *requestState) saveRequest(current *Request, next Request) error {
 // checkpoint records facts already observed, such as a streamed reply or
 // a cancel sent to the runtime. As with every save, failure leaves memory
 // exactly as it was on entry. A subsequent checkpoint includes these facts.
-// Always resolve the current worker, even for an older request.
+// A late delivery must never write the worker.
 func (s *requestState) checkpoint(request *Request) error {
 	w := s.requestWorkerLocked(*request)
 	if w.ID == "" {
 		return ErrWorkerNotFound
 	}
-	return s.writeRecord(w, *request)
+	if err := s.canSave(w.ID); err != nil {
+		return err
+	}
+	return s.writeState(request.RequestID+".json", recordRequest(*request))
 }
 
 // The runtime already took the message. Only ownership depends on saving

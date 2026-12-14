@@ -294,6 +294,21 @@ func TestRecoveredVerifierHasAStableCloseTime(t *testing.T) {
 			writeArchiveFixture(t, filepath.Join(dir, parent.RequestID+".json"), historyRecord{Worker: writer, Request: parent})
 			writeArchiveFixture(t, filepath.Join(dir, child.RequestID+".json"), historyRecord{Worker: verifier, Request: child})
 
+			snapshot := filepath.Join(dir, ".review-"+verifier.ID)
+			if err := os.Mkdir(snapshot, 0700); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(snapshot, ".owned-by-"+verifier.ID)
+			if err := os.WriteFile(marker, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if problems, err := CheckHistory(dir); err != nil || len(problems) != 0 {
+				t.Fatalf("check = %v, %v", problems, err)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("check removed verifier snapshot: %v", err)
+			}
+
 			closed := restartService(t, dir).ListClosedWorkers("", true, "").Workers
 			if len(closed) != 1 || closed[0].ID != verifier.ID || closed[0].ClosedAt.IsZero() {
 				t.Fatalf("closed list = %+v, want the recovered verifier with a close time", closed)

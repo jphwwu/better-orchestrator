@@ -16,6 +16,7 @@ import (
 // HistoryReport is what the history check of this build found in a state
 // directory.
 type HistoryReport struct {
+	MigrationBackup string `json:"migration_backup,omitempty"`
 	// Failure says why a service start on this build would fail.
 	Failure string `json:"failure,omitempty"`
 	// Problems is what a start on this build would not restore.
@@ -49,11 +50,11 @@ func checkHistory(ctx context.Context, dir string, running func(context.Context,
 		// A start creates the state directory and has no history to restore.
 		return HistoryReport{}, nil
 	}
-	problems, err := core.CheckHistory(dir)
+	problems, backup, err := core.CheckHistoryMigration(dir)
 	if err != nil {
 		return HistoryReport{Failure: err.Error()}, nil
 	}
-	report := HistoryReport{}
+	report := HistoryReport{MigrationBackup: backup}
 	for _, problem := range problems {
 		report.Problems = append(report.Problems, HistoryReportProblem{HistoryProblem: problem})
 	}
@@ -116,6 +117,9 @@ func (r HistoryReport) Write(out io.Writer) {
 	}
 	if len(r.Problems) == 0 {
 		fmt.Fprintln(out, "Every record restores.")
+	}
+	if r.MigrationBackup != "" {
+		fmt.Fprintf(out, "The next service start will migrate the history and back up the original records to %s.\n", r.MigrationBackup)
 	}
 	for _, problem := range r.Problems {
 		if problem.RunningWorker != "" {

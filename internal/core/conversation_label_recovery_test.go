@@ -34,7 +34,7 @@ func TestConversationLabelsAgreeAfterACrashHalfwayThroughARelabel(t *testing.T) 
 	first := startLabelTestWorker(t, service, owner, "Old topic")
 	second := startLabelTestWorker(t, service, owner, "")
 
-	secondRecord := filepath.Join(state, second.RequestID+".json")
+	secondRecord := filepath.Join(state, workerFilename(second.WorkerID))
 	stale, err := os.ReadFile(secondRecord)
 	if err != nil {
 		t.Fatal(err)

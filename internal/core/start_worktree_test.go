@@ -219,12 +219,12 @@ func TestStartThatLeftNoCheckoutIsRecordedAsRemoved(t *testing.T) {
 
 func forgetWorktree(t *testing.T, stateDir, requestID string) {
 	t.Helper()
-	file := filepath.Join(stateDir, requestID+".json")
+	file := filepath.Join(stateDir, workerFilename(readWorkerRecord(t, stateDir, requestID).ID))
 	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var record historyRecord
+	var record workerRecord
 	if err := json.Unmarshal(data, &record); err != nil {
 		t.Fatal(err)
 	}

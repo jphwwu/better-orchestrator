@@ -375,7 +375,7 @@ func TestOpenCodeRecoveryDeletesItsAbandonedNativeSession(t *testing.T) {
 		}
 		return true
 	})
-	recordPath := filepath.Join(info.StateDir, follow.RequestID+".json")
+	recordPath := filepath.Join(info.StateDir, "worker."+follow.WorkerID+".json")
 	editHistorySection(t, recordPath, "worker", func(worker map[string]json.RawMessage) {
 		worker["native_session_id"] = json.RawMessage(`"fixture-session-removed-elsewhere"`)
 	})
@@ -401,11 +401,11 @@ func TestOpenCodeRecoveryKeepsReplacementWhenDeletionFails(t *testing.T) {
 	const sessionID = "retry-native-cleanup"
 	session := connectSession(h, "Native cleanup retries", "--session", sessionID)
 
-	readOwned := func(requestID string) core.Worker {
+	readOwned := func(workerID string) core.Worker {
 		t.Helper()
 		info := mcpJSON[sessionInfo](h, session, "session_info", struct{}{})
 		var record struct{ Worker core.Worker }
-		data, err := os.ReadFile(filepath.Join(info.StateDir, requestID+".json"))
+		data, err := os.ReadFile(filepath.Join(info.StateDir, "worker."+workerID+".json"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -437,7 +437,7 @@ func TestOpenCodeRecoveryKeepsReplacementWhenDeletionFails(t *testing.T) {
 		"repository": h.repo, "runtime": "opencode", "task": "Start the original session.",
 	})
 	wait(first)
-	original := readOwned(first.RequestID).NativeSessionID
+	original := readOwned(first.WorkerID).NativeSessionID
 	if original == "" {
 		t.Fatal("the original native session ID was not recorded")
 	}
@@ -448,7 +448,7 @@ func TestOpenCodeRecoveryKeepsReplacementWhenDeletionFails(t *testing.T) {
 		"worker_id": first.WorkerID, "task": "Continue while cleanup is blocked.",
 	})
 	wait(next)
-	replacement := readOwned(next.RequestID)
+	replacement := readOwned(next.WorkerID)
 	if replacement.NativeSessionID == "" || replacement.NativeSessionID == original ||
 		!slices.Equal(replacement.AbandonedSessionIDs, []string{original}) {
 		t.Fatalf("expected ownership of both sessions, got %+v", replacement)
@@ -465,7 +465,7 @@ func TestOpenCodeRecoveryKeepsReplacementWhenDeletionFails(t *testing.T) {
 			t.Errorf("session %s was not removed: %q", id, reply)
 		}
 	}
-	if remaining := readOwned(last.RequestID).AbandonedSessionIDs; len(remaining) != 0 {
+	if remaining := readOwned(last.WorkerID).AbandonedSessionIDs; len(remaining) != 0 {
 		t.Fatalf("removed sessions still marked for retry: %v", remaining)
 	}
 }
@@ -598,7 +598,7 @@ func TestInstalledOpenCodeRetiresAnUnresumableNativeSessionAfterRestart(t *testi
 
 	// A session id that another client already removed still retires
 	// cleanly: deleting a session that does not exist succeeds.
-	recordPath := filepath.Join(h.stateDir, follow.RequestID+".json")
+	recordPath := filepath.Join(h.stateDir, "worker."+follow.WorkerID+".json")
 	editHistorySection(t, recordPath, "worker", func(worker map[string]json.RawMessage) {
 		worker["native_session_id"] = json.RawMessage(`"ses_removed_by_another_client"`)
 	})
@@ -1576,8 +1576,8 @@ func TestCodexRetryWorksWithAReceiptThatPredatesRuntimeSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	path := filepath.Join(info.StateDir, original.RequestID+".json")
-	for _, section := range []string{"worker", "submission"} {
+	for section, name := range map[string]string{"worker": "worker." + original.WorkerID, "submission": original.RequestID} {
+		path := filepath.Join(info.StateDir, name+".json")
 		editHistorySection(t, path, section, func(fields map[string]json.RawMessage) {
 			delete(fields, "runtime")
 		})

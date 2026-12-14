@@ -271,7 +271,7 @@ func TestRunSubmitRetriesAfterACanceledPartialSubmissionAndServiceRestart(t *tes
 	for _, run := range []*workerRun{first, blocked} {
 		id := "request_start_" + run.worker.ID
 		f.finishNow(run.worker.ID, id)
-		if err := f.checkpoint(&f.requests[id].request); err != nil {
+		if err := f.writeRecord(run.worker, f.requests[id].request); err != nil {
 			t.Fatal(err)
 		}
 	}

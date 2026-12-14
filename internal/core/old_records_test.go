@@ -27,7 +27,7 @@ func TestRequestsRecordedBeforeTheRuntimeFieldReportTheirWorkersRuntime(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	var record historyRecord
+	var record requestRecord
 	if err := json.Unmarshal(data, &record); err != nil {
 		t.Fatal(err)
 	}

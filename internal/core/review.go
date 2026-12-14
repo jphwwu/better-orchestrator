@@ -789,5 +789,5 @@ func (s *Service) restoreReviewer(writerID string, member *ReviewerResult) error
 	if !closed && reflect.DeepEqual(before, r.Review) {
 		return nil
 	}
-	return s.checkpoint(r)
+	return s.writeRecord(w, *r)
 }

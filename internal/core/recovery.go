@@ -21,28 +21,31 @@ const interrupted = "interrupted"
 // Restore only committed records. A crash during atomic replacement can leave
 // a temporary state file beside the previous complete request.
 //
-// Only a state directory that cannot be read stops the restore. A record file
+// A directory or migration failure stops the restore. A record file
 // that cannot be read is skipped, and a worker whose records disagree is
 // loaded closed and left as it is; both are reported (history_problems.go).
 // A worker that a skipped record names is loaded closed too: without the
 // record its history would look complete when the record was its latest.
 func (s *Service) restoreHistory() error {
+	if !s.historyCheck {
+		if err := s.finishHistoryWrite(); err != nil {
+			return err
+		}
+	}
 	unreadable, err := s.readHistoryRecords()
 	if err != nil {
 		return err
 	}
-	// Read every revision before saving anything. The archive only reads
+	excluded, err := s.migrateHistory()
+	if err != nil {
+		return err
+	}
+	// Read every file before saving anything. The archive only reads
 	// committed files and never reaches this recovery step.
 	// Keep the directory's record order when resuming interrupted starts.
 	starts := slices.SortedFunc(maps.Keys(s.failedStarts), func(a, b string) int {
 		return cmp.Compare(s.failedStarts[a].LatestRequestID, s.failedStarts[b].LatestRequestID)
 	})
-	for _, id := range starts {
-		w := s.failedStarts[id]
-		if w.StartupPending {
-			s.restoreInterruptedStart(w)
-		}
-	}
 	broken := make(map[string][]unreadableRecord)
 	for _, record := range unreadable {
 		owners := 0
@@ -57,18 +60,25 @@ func (s *Service) restoreHistory() error {
 		}
 	}
 
+	for _, id := range starts {
+		w := s.failedStarts[id]
+		if records := broken[id]; len(records) > 0 {
+			s.setFailedStartAside(w, brokenRecordsError(records), brokenRecordNames(records)...)
+		} else if w.StartupPending {
+			s.restoreInterruptedStart(w)
+		}
+	}
 	for _, run := range s.workers {
 		if records := broken[run.worker.ID]; len(records) > 0 {
 			s.setWorkerAside(run, brokenRecordsError(records), brokenRecordNames(records)...)
 			continue
 		}
+		if err := excluded[run.worker.ID]; err != nil {
+			s.setWorkerAside(run, err)
+			continue
+		}
 		if err := s.restoreWorker(run); err != nil {
 			s.setWorkerAside(run, err)
-		}
-	}
-	for _, id := range starts {
-		if records := broken[id]; len(records) != 0 && !s.setAside[id] {
-			s.setFailedStartAside(s.failedStarts[id], brokenRecordsError(records), brokenRecordNames(records)...)
 		}
 	}
 

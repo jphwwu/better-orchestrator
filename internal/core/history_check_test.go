@@ -191,7 +191,7 @@ func TestAnInterruptedStartWhoseRecordsDisagreeKeepsItsCheckout(t *testing.T) {
 	if owner, err := os.ReadFile(filepath.Join(tree.GitDir, worktreeOwnerFile)); err != nil || string(owner) != receipt.WorkerID {
 		t.Fatalf("the worktree owner = %q, %v", owner, err)
 	}
-	if data, err := os.ReadFile(filepath.Join(stateDir, receipt.RequestID+".json")); err != nil || !bytes.Equal(data, recorded) {
+	if data, err := os.ReadFile(filepath.Join(stateDir, workerFilename(receipt.WorkerID))); err != nil || !bytes.Equal(data, recorded) {
 		t.Fatalf("the interrupted start's record changed: %v", err)
 	}
 }

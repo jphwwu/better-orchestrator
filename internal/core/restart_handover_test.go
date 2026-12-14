@@ -279,6 +279,7 @@ func TestCrashDuringARestartHandOverGivesTheWorktreeBackToTheOldWorker(t *testin
 			t.Fatal(err)
 		}
 		if record.Request.RestartOf == f.receipt.RequestID {
+			record.Worker = readWorkerRecord(t, crashed, record.Request.RequestID)
 			failedStart = &record
 		}
 	}

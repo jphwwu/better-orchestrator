@@ -183,12 +183,12 @@ func TestDeliverySurvivesRestartAndIncludesTheInterruptedRequest(t *testing.T) {
 
 	h.crash()
 	for _, receipt := range []testReceipt{finished, active} {
-		data, err := os.ReadFile(filepath.Join(h.stateDir, receipt.RequestID+".json"))
+		data, err := os.ReadFile(filepath.Join(h.stateDir, "worker."+receipt.WorkerID+".json"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(string(data), deliveryOwnerSession) || !strings.Contains(string(data), ownerHash) {
-			t.Fatalf("stored request %s should contain only the hashed owner ID", receipt.RequestID)
+			t.Fatalf("stored worker %s should contain only the hashed owner ID", receipt.WorkerID)
 		}
 	}
 	h.startService()

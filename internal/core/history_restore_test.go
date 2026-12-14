@@ -114,11 +114,11 @@ func finishedWriter(t *testing.T, service *Service, task string) RequestStatus {
 	return status
 }
 
-// rewriteRecord changes the worker of a request record the way a bug or a
+// rewriteRecord changes a worker record the way a bug or a
 // hand edit would, and returns the record's new bytes.
 func rewriteRecord(t *testing.T, stateDir, requestID string, change func(worker map[string]any)) []byte {
 	t.Helper()
-	path := filepath.Join(stateDir, requestID+".json")
+	path := filepath.Join(stateDir, workerFilename(readWorkerRecord(t, stateDir, requestID).ID))
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +171,7 @@ func TestAWorkerWhoseRecordsDisagreeIsLoadedClosedAndTheOthersRestore(t *testing
 		t.Fatalf("service log = %q", text)
 	}
 
-	if data, err := os.ReadFile(filepath.Join(service.stateDir, bad.RequestID+".json")); err != nil || !bytes.Equal(data, recorded) {
+	if data, err := os.ReadFile(filepath.Join(service.stateDir, workerFilename(bad.WorkerID))); err != nil || !bytes.Equal(data, recorded) {
 		t.Fatalf("the inconsistent worker's record changed: %v", err)
 	}
 	if _, err := os.Stat(bad.Worktree.Path); err != nil {

@@ -656,7 +656,7 @@ func TestRunWaitBudgetsStoredToolOutputAndReplaysAfterRestart(t *testing.T) {
 				}
 				request := &f.requests[id].request
 				request.ToolGroups = []ToolGroup{{Kind: "exec", Status: completed, Output: strings.Repeat("<", size)}}
-				if err := f.checkpoint(request); err != nil {
+				if err := f.writeRecord(f.requestWorkerLocked(*request), *request); err != nil {
 					t.Fatal(err)
 				}
 			}
