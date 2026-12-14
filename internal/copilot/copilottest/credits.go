@@ -5,9 +5,20 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 )
 
-const ExhaustCreditsTask = "Use up the credits."
+const (
+	ExhaustCreditsTask = "Use up the credits."
+	// These tasks arrange unmeasured event sequences to exercise how the
+	// service handles ambiguous or incomplete credit reports.
+	DuplicateDuringCallTask      = "Repeat a checkpoint during a call."
+	LateDuringCallTask           = "Delay a checkpoint until the next call."
+	CheckpointDuringSubagentTask = "Exit during a subagent call."
+	CreditWaitBeforeModelTask    = "Wait before calling the model."
+	CreditFollowUpWaitTask       = "Hold the next model call open."
+	CreditCapNoticeTask          = "Refuse without starting the model."
+)
 
 const exhaustedMessage = "Session limit reached (30.04/30 AI credits used). Increase or remove the session limit to continue."
 
@@ -15,14 +26,21 @@ func (s *server) exhaustCredits(id json.RawMessage) error {
 	if !slices.Contains(os.Args, "--max-ai-credits=30") {
 		return s.finish(id, "end_turn")
 	}
-	if err := s.event("model.call_finished", packet{"dispatchDurationMs": 1200, "outcome": "success"}); err != nil {
+	if err := s.modelFinished(""); err != nil {
 		return err
 	}
 	// Measured error and checkpoint. Their relative order is assumed.
-	if err := s.event("session.error", packet{
-		"errorType": "session_limits", "errorCode": "ai_credit_soft_cap_exhausted", "message": exhaustedMessage,
-	}); err != nil {
-		return err
+	capError := func() error {
+		return s.event("session.error", packet{
+			"errorType": "session_limits", "errorCode": "ai_credit_soft_cap_exhausted", "message": exhaustedMessage,
+		})
+	}
+	late := scenario(CreditErrorAfterAnswer)
+	afterCheckpoint := scenario(CreditErrorAfterCheckpoint)
+	if !late && !afterCheckpoint {
+		if err := capError(); err != nil {
+			return err
+		}
 	}
 	s.totalNanoAIU = 30_040_000_000
 	s.exhausted = true
@@ -34,7 +52,25 @@ func (s *server) exhaustCredits(id json.RawMessage) error {
 	if err := s.event("session.usage_checkpoint", packet{"totalNanoAiu": s.totalNanoAIU}); err != nil {
 		return err
 	}
-	return s.answer(id, "end_turn")
+	if afterCheckpoint {
+		if err := capError(); err != nil {
+			return err
+		}
+	}
+	if err := s.idle(); err != nil {
+		return err
+	}
+	if err := s.answer(id, "end_turn"); err != nil {
+		return err
+	}
+	if late {
+		time.Sleep(300 * time.Millisecond)
+		return capError()
+	}
+	if scenario(ExitAfterCreditCap) {
+		os.Exit(0)
+	}
+	return nil
 }
 
 func (s *server) exhaustedFile() string {
@@ -55,11 +91,60 @@ const (
 	CreditsPartial     = "credits-partial"
 	CreditsUnavailable = "credits-unavailable"
 	CreditsAfterAnswer = "credits-after-answer"
+	// The relative position of a cap error and an ensuing process exit
+	// are assumed. The notice for later prompts at the cap is measured.
+	CreditErrorAfterCheckpoint = "credit-error-after-checkpoint"
+	CreditErrorAfterAnswer     = "credit-error-after-answer"
+	ExitAfterCreditCap         = "exit-after-credit-cap"
 	// Replaying checkpoints during load, and a counter starting over
 	// instead of continuing, are assumed. Continuation was measured.
 	CreditsReplayOnLoad = "credits-replay-on-load"
 	CreditsResetOnLoad  = "credits-reset-on-load"
 )
+
+func (s *server) modelEvent(kind, agent string, data packet) error {
+	if agent == "" {
+		return s.event(kind, data)
+	}
+	return s.send(packet{"method": "github.com/copilot/sessionEvent", "params": packet{
+		"sessionId": s.sessionID, "agentId": agent, "type": kind, "data": data,
+	}})
+}
+
+func (s *server) modelFinished(agent string) error {
+	return s.modelEvent("model.call_finished", agent, packet{"dispatchDurationMs": 1200, "outcome": "success"})
+}
+
+func (s *server) idle() error {
+	if err := s.event("assistant.idle", packet{}); err != nil {
+		return err
+	}
+	return s.event("session.idle", packet{})
+}
+
+func (s *server) interleaveCredits(id json.RawMessage, task string) error {
+	if task == CheckpointDuringSubagentTask {
+		if err := s.modelFinished(""); err != nil {
+			return err
+		}
+		if err := s.modelEvent("model.call_start", "subagent", packet{"model": s.config["model"]}); err != nil {
+			return err
+		}
+	}
+	if task == LateDuringCallTask {
+		s.totalNanoAIU += 100_000_000
+	}
+	if err := s.event("session.usage_checkpoint", packet{"totalNanoAiu": s.totalNanoAIU}); err != nil {
+		return err
+	}
+	if task == CheckpointDuringSubagentTask {
+		os.Exit(3)
+	}
+	if err := s.say("Waiting after the checkpoint."); err != nil {
+		return err
+	}
+	return s.hold(id)
+}
 
 func (s *server) nextCheckpoint() packet {
 	// Measured cumulative counts for the first two turns. Further turns'

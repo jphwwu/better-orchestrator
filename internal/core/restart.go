@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -102,6 +103,16 @@ func (s *Service) RestartWithModel(ctx context.Context, workerID string, setting
 	}
 
 	runtime := run.worker.Runtime.orDefault()
+	if runtime == RuntimeCopilot {
+		maxCredits := 0
+		if run.worker.MaxCredits != nil {
+			maxCredits = *run.worker.MaxCredits
+		}
+		if err := copilot.ExhaustedWorkerError(run.copilotCreditsForRequest(), maxCredits); err != nil {
+			s.mu.Unlock()
+			return Receipt{}, err
+		}
+	}
 	s.mu.Unlock()
 
 	change := s.runtimeModelChange(runtime)

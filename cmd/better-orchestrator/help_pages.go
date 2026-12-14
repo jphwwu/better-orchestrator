@@ -236,7 +236,8 @@ Launch
   --max-credits N    Copilot CLI only (workers not enabled yet). Set a soft
                      cap per session, minimum 30. A fresh session starts
                      at zero. The last call may overshoot. The model sees
-                     the budget and may cut its task short. Without the
+                     the budget and may cut its task short. A worker that
+                     reaches the cap takes no further requests. Without the
                      flag or a profile setting, there is no cap.
   --stall-after DURATION
                      Stall limit, such as 15m: a request whose runtime sends

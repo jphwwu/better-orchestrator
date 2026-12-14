@@ -276,7 +276,7 @@ func (options askedStart) withProfile(profile WorkerProfile) askedStart {
 		seconds := *profile.StallAfterSeconds
 		options.StallAfterSeconds = &seconds
 	}
-	if options.MaxCredits == nil {
+	if options.MaxCredits == nil && options.Runtime == RuntimeCopilot {
 		options.MaxCredits = clonePtr(profile.MaxCredits)
 	}
 	if options.NoQuestions == nil && profile.NoQuestions {

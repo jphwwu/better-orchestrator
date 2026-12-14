@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
@@ -58,6 +59,9 @@ type Session struct {
 	role        worker.Role
 	maxCredits  int
 	creditMeter creditMeter
+	// receiveMu lets Close handle buffered idle events after the active
+	// turn or idle wait has handed back the connection's reader.
+	receiveMu sync.Mutex
 
 	// policy is the file access of the sandbox the session's commands run
 	// in.
@@ -307,12 +311,6 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 		}
 		if ok {
 			s.creditMeter.load(options.creditsBySession[s.sessionID])
-			if s.creditMeter.state.Exhausted != "" {
-				// Loading verifies the identity of the exhausted session.
-				// Run refuses it before the policy prompt or any task.
-				s.model, s.effort = loaded.current(modelOption), loaded.current(effortOption)
-				return nil
-			}
 			if err := s.awaitGitTool(startup); err != nil {
 				return err
 			}
@@ -331,7 +329,7 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 		return errors.New("the Copilot CLI created no ACP session")
 	}
 	s.sessionID = created.SessionID
-	s.creditMeter.fresh()
+	s.creditMeter.state = worker.FreshSessionCredits()
 	if options.record != nil {
 		if err := options.record(s.sessionID); err != nil {
 			return fmt.Errorf("record the Copilot CLI session: %w", err)
@@ -563,6 +561,8 @@ func (*Session) RetainSpentSession() bool { return true }
 
 // WaitForWork handles late checkpoints and drops other idle traffic.
 func (s *Session) WaitForWork(wake <-chan struct{}) bool {
+	s.receiveMu.Lock()
+	defer s.receiveMu.Unlock()
 	for {
 		select {
 		case <-wake:
@@ -581,19 +581,28 @@ func (s *Session) WaitForWork(wake <-chan struct{}) bool {
 // running process has none left.
 func (s *Session) StopBackgroundTerminals() error {
 	if !s.Reusable() {
-		s.conn.kill()
+		s.Close()
 	}
 	return nil
 }
 
 // Close ends the process group. The home stays for the worker's next
 // session and its records; DeleteStoredSessions removes it.
-func (s *Session) Close() { s.conn.kill() }
+func (s *Session) Close() {
+	s.conn.endProcessGroup()
+	s.receiveMu.Lock()
+	defer s.receiveMu.Unlock()
+	for event := range s.conn.messages {
+		s.handleIdle(event)
+	}
+	s.retryExhaustionWrite()
+	<-s.conn.exited
+}
 
 // DeleteStoredSessions removes the worker's home, which holds every session
 // the worker owns; nothing remains when it is gone.
 func (s *Session) DeleteStoredSessions(ctx context.Context, ids []string) []string {
-	s.conn.kill()
+	s.Close()
 	return removeHome(ctx, s.home, ids)
 }
 

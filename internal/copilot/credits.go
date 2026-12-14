@@ -1,10 +1,9 @@
 package copilot
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -32,54 +31,94 @@ func (c creditCheckpoint) state() worker.CreditState {
 // the previous request's credit callback until the next model call, because
 // Copilot's checkpoints name the session and can follow the prompt answer.
 type creditMeter struct {
-	state          worker.SessionCredits
-	firstAfterLoad bool
-	previous       *requestCredits
-}
-
-func (m *creditMeter) fresh() {
-	zero := int64(0)
-	m.state = worker.SessionCredits{LastNanoAIU: &zero, State: worker.CreditsExact}
+	state              worker.SessionCredits
+	firstAfterLoad     bool
+	previous           *requestCredits
+	exhaustionSaved    bool
+	exhaustionWriteErr error
 }
 
 func (m *creditMeter) load(state worker.SessionCredits) {
 	m.state = state
 	m.firstAfterLoad = true
+	m.exhaustionSaved = state.Exhausted != ""
 }
 
-func (s *Session) exhaustedCreditsError() error {
-	state := s.creditMeter.state
+// ExhaustedWorkerError reports a cap reached by any session the worker ran.
+func ExhaustedWorkerError(sessions map[string]worker.SessionCredits, maxCredits int) error {
+	for _, state := range sessions {
+		if state.Exhausted != "" {
+			return exhaustedCreditsError(state, maxCredits)
+		}
+	}
+	return nil
+}
+
+func exhaustedCreditsError(state worker.SessionCredits, maxCredits int) error {
 	if state.Exhausted == "" {
 		return nil
 	}
 	detail := state.Exhausted
-	if state.State == worker.CreditsExact && !state.Gap && state.LastNanoAIU != nil && s.maxCredits > 0 {
-		detail = fmt.Sprintf("Copilot CLI session limit reached (%s/%d AI credits used).", worker.FormatCredits(*state.LastNanoAIU), s.maxCredits)
+	if maxCredits > 0 && state.State == worker.CreditsExact && !state.Gap && state.LastNanoAIU != nil &&
+		*state.LastNanoAIU/worker.NanoAIUPerCredit >= int64(maxCredits) {
+		detail = fmt.Sprintf("Copilot CLI session limit reached (%s/%d AI credits used).", worker.FormatCredits(*state.LastNanoAIU), maxCredits)
+	} else if maxCredits > 0 && !strings.Contains(detail, "AI credits used") {
+		if state.LastNanoAIU != nil && *state.LastNanoAIU > 0 && state.State != worker.CreditsUnavailable {
+			detail += fmt.Sprintf(" Last checkpoint: %s/%d AI credits used.", worker.FormatCredits(*state.LastNanoAIU), maxCredits)
+		} else {
+			detail += fmt.Sprintf(" AI credits used unknown (cap %d).", maxCredits)
+		}
 	}
-	return fmt.Errorf("%s To continue, restart with a higher cap using start --runtime copilot --max-credits N", detail)
+	return fmt.Errorf("%s To continue, restart with a higher cap by starting a new worker with start --runtime copilot --max-credits N", detail)
 }
 
 type requestCredits struct {
 	record             func(string, worker.SessionCredits, worker.RequestUsage) error
+	openCalls          map[string]int
 	baseline           *int64
 	baselineSet        bool
 	awaitingCheckpoint bool
 	reading            *worker.Credits
 	canceled           bool
-	err                error
 }
 
-func (r *requestCredits) startCall(s *Session) {
+func (r *requestCredits) startCall(s *Session, agent string) {
 	m := &s.creditMeter
 	m.previous = nil
 	r.setBaseline(m.state)
+	if r.openCalls == nil {
+		r.openCalls = make(map[string]int)
+	}
+	r.openCalls[agent]++
 	r.awaitingCheckpoint = true
-	if !m.state.Gap {
+	changed := r.makePartial()
+	if changed || !m.state.Gap {
 		// Record that the counter may advance as soon as the model runs.
 		// A service restart before the checkpoint retains that uncertainty.
 		m.state.Gap = true
 		r.save(s)
 	}
+}
+
+func (r *requestCredits) finishCall(agent string) {
+	if r.openCalls[agent] > 1 {
+		r.openCalls[agent]--
+	} else {
+		delete(r.openCalls, agent)
+	}
+}
+
+func (r *requestCredits) makePartial() bool {
+	if r.reading == nil || r.reading.State != worker.CreditsExact {
+		return false
+	}
+	reading := *r.reading
+	reading.State = worker.CreditsPartial
+	if reading.NanoAIU != nil && *reading.NanoAIU == 0 {
+		reading.NanoAIU, reading.Measured = nil, false
+	}
+	r.reading = &reading
+	return true
 }
 
 func (r *requestCredits) setBaseline(state worker.SessionCredits) {
@@ -118,12 +157,13 @@ func (s *Session) checkpoint(current *requestCredits, checkpoint creditCheckpoin
 		m.state.LastNanoAIU = total
 	}
 	m.state.State = state
-	m.state.Gap = state == worker.CreditsUnavailable
-	request.awaitingCheckpoint = false
+	callOpen := len(request.openCalls) != 0
+	m.state.Gap = callOpen || state == worker.CreditsUnavailable
+	request.awaitingCheckpoint = callOpen
 
 	reading := &worker.Credits{State: state}
 	if state != worker.CreditsUnavailable {
-		if request.baseline == nil || request.canceled {
+		if request.baseline == nil || request.canceled || callOpen {
 			reading.State = worker.CreditsPartial
 		}
 		if request.baseline != nil {
@@ -141,42 +181,64 @@ func (r *requestCredits) finish(s *Session, canceled bool) {
 	r.canceled = canceled
 	m := &s.creditMeter
 	m.previous = r
-	switch {
-	case r.reading == nil:
+	gap := r.reading == nil || r.awaitingCheckpoint || len(r.openCalls) != 0
+	changed := gap && !m.state.Gap
+	if r.reading == nil {
 		r.setBaseline(m.state)
 		r.reading = &worker.Credits{State: worker.CreditsPartial}
-		m.state.Gap = true
-	case (canceled || r.awaitingCheckpoint) && r.reading.State == worker.CreditsExact:
-		reading := *r.reading
-		reading.State = worker.CreditsPartial
-		if reading.NanoAIU != nil && *reading.NanoAIU == 0 {
-			reading.NanoAIU, reading.Measured = nil, false
-		}
-		r.reading = &reading
-	default:
-		return
+		changed = true
+	} else if gap || canceled {
+		changed = r.makePartial() || changed
 	}
-	r.save(s)
+	if gap {
+		m.state.Gap = true
+	}
+	if changed {
+		r.save(s)
+	}
+}
+
+func (s *Session) markCreditsExhausted(r *requestCredits, detail string) {
+	s.creditMeter.state.Exhausted = detail
+	if r != nil {
+		r.save(s)
+	}
+}
+
+func (s *Session) retryExhaustionWrite() error {
+	m := &s.creditMeter
+	if m.exhaustionWriteErr != nil && m.previous != nil {
+		m.previous.save(s)
+	}
+	return m.exhaustionWriteErr
 }
 
 func (r *requestCredits) save(s *Session) {
-	if r.record != nil {
-		if err := r.record(s.sessionID, s.creditMeter.state, worker.RequestUsage{Credits: r.reading}); err != nil {
-			r.err = errors.Join(r.err, err)
-			log.Printf("Copilot CLI session %s: %v", s.sessionID, err)
-		}
+	if r.record == nil {
+		return
+	}
+	m := &s.creditMeter
+	err := r.record(s.sessionID, m.state, worker.RequestUsage{Credits: r.reading})
+	if err != nil {
+		log.Printf("Copilot CLI session %s: %v", s.sessionID, err)
+	}
+	if m.state.Exhausted != "" && !m.exhaustionSaved {
+		m.exhaustionSaved, m.exhaustionWriteErr = err == nil, err
 	}
 }
 
 func (s *Session) handleIdle(event message) {
 	if event.Method == sessionEventMethod {
-		var params struct {
-			SessionID string           `json:"sessionId"`
-			Type      string           `json:"type"`
-			Data      creditCheckpoint `json:"data"`
-		}
-		if json.Unmarshal(event.Params, &params) == nil && params.SessionID == s.sessionID && params.Type == "session.usage_checkpoint" {
-			s.checkpoint(nil, params.Data)
+		var params sessionEvent
+		if decode(event.Params, &params) && params.SessionID == s.sessionID {
+			switch {
+			case params.Type == "session.usage_checkpoint":
+				s.checkpoint(nil, params.Data.creditCheckpoint)
+			case params.Type == "model.call_finished" && s.creditMeter.previous != nil:
+				s.creditMeter.previous.finishCall(params.modelAgent())
+			case params.Type == "session.error" && params.isCreditCapError():
+				s.markCreditsExhausted(s.creditMeter.previous, params.errorText())
+			}
 		}
 	}
 	s.ignore(event)

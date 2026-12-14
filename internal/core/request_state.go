@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // requestState owns the service's workers and requests. Service.mu protects
@@ -126,6 +128,48 @@ func (s *requestState) saveRequest(current *Request, next Request) error {
 		return err
 	}
 	*current = next
+	return nil
+}
+
+// recordCopilotCredits commits both sides of a checkpoint together. Only
+// the changed fields are published, so an observation cannot rewrite the
+// worker or request identities while they are in use.
+func (s *Service) recordCopilotCredits(run *workerRun, request *requestRun, sessionID string, state worker.SessionCredits, usage worker.RequestUsage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	nextWorker := run.worker
+	owned := nextWorker.ownedSessions()
+	sessions := make(map[string]worker.SessionCredits, len(owned))
+	for id, previous := range nextWorker.copilotSessionCredits {
+		if previous.Exhausted != "" || slices.Contains(owned, id) {
+			sessions[id] = previous
+		}
+	}
+	sessions[sessionID] = state
+	nextWorker.copilotSessionCredits = sessions
+	nextRequest := request.request
+	if usage.Credits != nil {
+		nextRequest.Cost = nextRequest.Cost.clone()
+		if nextRequest.Cost == nil {
+			nextRequest.Cost = &CostRecord{}
+		}
+		nextRequest.Cost.add(RuntimeCopilot, usage)
+	}
+	if err := s.writeRecord(nextWorker, nextRequest); err != nil {
+		if state.Exhausted != "" && run.worker.copilotSessionCredits[sessionID].Exhausted == "" {
+			if run.unsavedCopilotCap == nil {
+				run.unsavedCopilotCap = make(map[string]worker.SessionCredits)
+			}
+			run.unsavedCopilotCap[sessionID] = state
+		}
+		return fmt.Errorf("record Copilot CLI credits: %w", err)
+	}
+	delete(run.unsavedCopilotCap, sessionID)
+	run.worker.copilotSessionCredits = sessions
+	if usage.Credits != nil {
+		request.request.Cost = nextRequest.Cost
+	}
 	return nil
 }
 

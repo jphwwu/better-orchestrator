@@ -646,6 +646,15 @@ func (s *server) prompt(request incoming) error {
 	if task == PolicyCommand {
 		return s.answerPolicy(request.ID)
 	}
+	switch task {
+	case CreditWaitBeforeModelTask:
+		if err := s.say("Waiting before the first call."); err != nil {
+			return err
+		}
+		return s.hold(request.ID)
+	case CreditCapNoticeTask:
+		return s.refuseExhaustedPrompt(request.ID)
+	}
 	s.writeHome("prompt: " + task)
 
 	model := s.config["model"]
@@ -670,6 +679,13 @@ func (s *server) prompt(request incoming) error {
 		return s.runSteps(request.ID, steps)
 	}
 	switch task {
+	case DuplicateDuringCallTask, LateDuringCallTask, CheckpointDuringSubagentTask:
+		return s.interleaveCredits(request.ID, task)
+	case CreditFollowUpWaitTask:
+		if err := s.say("Waiting on the next call."); err != nil {
+			return err
+		}
+		return s.hold(request.ID)
 	case ExhaustCreditsTask:
 		return s.exhaustCredits(request.ID)
 	case RunTestsTask:
@@ -1017,6 +1033,9 @@ func (s *server) runTests(promptID json.RawMessage) error {
 	} else if err != nil {
 		return err
 	}
+	if err := s.modelFinished(""); err != nil {
+		return err
+	}
 	if err := s.event("model.call_start", packet{"model": s.config["model"]}); err != nil {
 		return err
 	}
@@ -1027,20 +1046,18 @@ func (s *server) runTests(promptID json.RawMessage) error {
 }
 
 func (s *server) finish(id json.RawMessage, stopReason string) error {
-	for _, event := range []string{"model.call_finished", "session.usage_checkpoint", "assistant.idle", "session.idle"} {
-		data := packet{}
-		switch event {
-		case "model.call_finished":
-			data = packet{"dispatchDurationMs": 1200, "outcome": "success"}
-		case "session.usage_checkpoint":
-			if scenario(CreditsAfterAnswer) {
-				continue
-			}
-			data = s.nextCheckpoint()
-		}
-		if err := s.event(event, data); err != nil {
+	// Measured for one through five calls: the last call closes, one
+	// checkpoint follows, then assistant.idle, session.idle and the answer.
+	if err := s.modelFinished(""); err != nil {
+		return err
+	}
+	if !scenario(CreditsAfterAnswer) {
+		if err := s.event("session.usage_checkpoint", s.nextCheckpoint()); err != nil {
 			return err
 		}
+	}
+	if err := s.idle(); err != nil {
+		return err
 	}
 	if err := s.answer(id, stopReason); err != nil {
 		return err

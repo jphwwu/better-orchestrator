@@ -213,61 +213,78 @@ func toolText(raw json.RawMessage) string {
 	return strings.Join(text, "\n")
 }
 
+type sessionEvent struct {
+	SessionID string `json:"sessionId"`
+	// AgentID names the subagent an event comes from, and ParentToolCallID
+	// the call that started it. The worker's own model has neither
+	// (measured).
+	AgentID string `json:"agentId"`
+	Type    string `json:"type"`
+	Data    struct {
+		creditCheckpoint
+		ParentToolCallID string `json:"parentToolCallId"`
+
+		Message   string `json:"message"`
+		Model     string `json:"model"`
+		ErrorType string `json:"errorType"`
+		ErrorCode string `json:"errorCode"`
+		// Content is the text of a user.message (assumed: the source
+		// records the event, not its fields; ticket 09 checks it).
+		Content string `json:"content"`
+	} `json:"data"`
+}
+
+func (event sessionEvent) isCreditCapError() bool {
+	return event.Data.ErrorType == "session_limits" && event.Data.ErrorCode == "ai_credit_soft_cap_exhausted"
+}
+
+func (event sessionEvent) errorText() string {
+	if detail := strings.TrimSpace(event.Data.Message); detail != "" {
+		return detail
+	}
+	return "the session reported an error without a message"
+}
+
+func (event sessionEvent) modelAgent() string {
+	if event.AgentID != "" {
+		return event.AgentID
+	}
+	return event.Data.ParentToolCallID
+}
+
 // sessionEvent reads the Copilot events the turn needs: an error fails the
 // request, a model call names the model Copilot took (for auto), and a
 // user.message confirms a message sent now.
 func (t *turn) sessionEvent(raw json.RawMessage) {
-	var event struct {
-		SessionID string `json:"sessionId"`
-		// AgentID names the subagent an event comes from, and ParentToolCallID
-		// the call that started it. The worker's own model has neither
-		// (measured).
-		AgentID string `json:"agentId"`
-		Type    string `json:"type"`
-		Data    struct {
-			creditCheckpoint
-			ParentToolCallID string `json:"parentToolCallId"`
-
-			Message   string `json:"message"`
-			Model     string `json:"model"`
-			ErrorType string `json:"errorType"`
-			ErrorCode string `json:"errorCode"`
-			// Content is the text of a user.message (assumed: the source
-			// records the event, not its fields; ticket 09 checks it).
-			Content string `json:"content"`
-		} `json:"data"`
-	}
+	var event sessionEvent
 	if !decode(raw, &event) || event.SessionID != t.session.sessionID {
 		return
 	}
 	switch event.Type {
 	case "session.usage_checkpoint":
-		t.session.checkpoint(t.credits, event.Data.creditCheckpoint)
+		t.session.checkpoint(&t.credits, event.Data.creditCheckpoint)
 	case "session.error":
 		if t.creditCapExhausted {
 			return
 		}
-		t.sessionError = strings.TrimSpace(event.Data.Message)
-		if t.sessionError == "" {
-			t.sessionError = "the session reported an error without a message"
-		}
-		if event.Data.ErrorType == "session_limits" && event.Data.ErrorCode == "ai_credit_soft_cap_exhausted" {
-			t.creditCapExhausted = true
-			t.session.creditMeter.state.Exhausted = t.sessionError
-			t.credits.save(t.session)
+		t.sessionError = event.errorText()
+		if event.isCreditCapError() {
+			t.markCreditsExhausted(t.sessionError)
 		}
 	case "user.message":
 		t.userMessage(event.Data.Content)
 	case "model.call_start":
+		agent := event.modelAgent()
+		t.modelStartedInPrompt = true
 		// Only this shows that the model went on after a refusal. Text does
 		// not: Copilot's own notices and a subagent's reply look the same.
-		if event.AgentID == "" && event.Data.ParentToolCallID == "" {
+		if agent == "" {
 			t.unanswered = nil
 			if !t.isCanceled() {
 				t.setModelCall(true)
 			}
-			t.credits.startCall(t.session)
 		}
+		t.credits.startCall(t.session, agent)
 		if model := event.Data.Model; model != "" && model != t.model {
 			t.model = model
 			if t.req.ObserveModel != nil {
@@ -275,10 +292,17 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 			}
 		}
 	case "model.call_finished":
-		if event.AgentID == "" && event.Data.ParentToolCallID == "" {
+		agent := event.modelAgent()
+		t.credits.finishCall(agent)
+		if agent == "" {
 			t.setModelCall(false)
 		}
 	}
+}
+
+func (t *turn) markCreditsExhausted(detail string) {
+	t.creditCapExhausted, t.sessionError = true, detail
+	t.session.markCreditsExhausted(&t.credits, detail)
 }
 
 func (t *turn) setModelCall(open bool) {

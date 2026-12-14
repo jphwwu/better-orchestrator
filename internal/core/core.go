@@ -416,6 +416,8 @@ type workerRun struct {
 	queue   []*requestRun
 	wake    chan struct{}
 	stopped chan struct{}
+	// A Copilot cap still blocks this worker if writing the history failed.
+	unsavedCopilotCap map[string]worker.SessionCredits
 	// cleanupDone closes when the background cleanup of a close that found the
 	// request loop already ended has finished.
 	cleanupDone    chan struct{}

@@ -64,6 +64,23 @@ func TestReferenceToolListNamesEveryMCPTool(t *testing.T) {
 	}
 }
 
+func TestWorkerProfileToolTableIncludesFollowUpAndReview(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/worker-profiles.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, afterHeader, found := strings.Cut(string(doc), "| Tool | Arguments |\n")
+	if !found {
+		t.Fatal("no worker profile tool table")
+	}
+	table, _, _ := strings.Cut(afterHeader, "\n\n")
+	for _, tool := range []string{"submit_request", "review_request"} {
+		if !strings.Contains(table, "| \x60"+tool+"\x60 |") {
+			t.Errorf("%s is outside the profile tool table", tool)
+		}
+	}
+}
+
 // mcpToolNames lists the tools an in-process MCP server offers.
 func mcpToolNames(t *testing.T) map[string]bool {
 	t.Helper()

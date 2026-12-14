@@ -226,7 +226,7 @@ func sumCosts(parts []costPart) CostSum {
 		case record.Credits == nil && record.State == CostNotReported:
 			sum.NotReported++
 			continue
-		case record.State == CostPartial || record.Credits != nil && record.Credits.State != worker.CreditsExact:
+		case record.State == CostPartial || record.Credits != nil && (record.Tokens == nil || record.Credits.State != worker.CreditsExact):
 			sum.Partial++
 		}
 

@@ -45,6 +45,12 @@ type SessionCredits struct {
 	Exhausted   string      `json:"exhausted,omitempty"`
 }
 
+// FreshSessionCredits is the known balance of a newly created session.
+func FreshSessionCredits() SessionCredits {
+	zero := int64(0)
+	return SessionCredits{LastNanoAIU: &zero, State: CreditsExact}
+}
+
 func (c Credits) Summary() string {
 	if c.State == CreditsUnavailable || c.NanoAIU == nil {
 		return "credits (" + string(c.State) + ")"

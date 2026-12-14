@@ -336,7 +336,7 @@ The spending unit the **Copilot CLI** reports. A nano-AIU is one billionth of a 
 
 **Copilot credit cap**
 
-An optional soft limit on AI credits for one **Copilot CLI** session (minimum 30). A fresh session starts at zero, and the final model call may overshoot. The model sees the budget. A session that reaches the cap refuses later prompts, including after the service reloads it.
+An optional soft limit on AI credits for each **Copilot CLI** session (minimum 30). A fresh session starts at zero, and the final model call may overshoot. The model sees the budget. When a worker reaches the cap, further requests for that worker fail before Copilot starts, including after a service restart.
 
 **Account quota** _(built December 11, 2026)_
 

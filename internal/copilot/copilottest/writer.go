@@ -202,6 +202,9 @@ func (s *server) runSteps(id json.RawMessage, list string) error {
 			return err
 		}
 		// The model sees the result and goes on.
+		if err := s.modelFinished(""); err != nil {
+			return err
+		}
 		if err := s.event("model.call_start", packet{"model": s.config["model"]}); err != nil {
 			return err
 		}
@@ -226,7 +229,7 @@ func (s *server) cancelNotice() error {
 			return err
 		}
 	}
-	return nil
+	return s.modelFinished("subagent")
 }
 
 func (s *server) runStep(id string, step Step) error {

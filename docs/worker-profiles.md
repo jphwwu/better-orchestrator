@@ -63,10 +63,10 @@ Pass an empty value (`--commit ""`, `--commit-convention ""`) to `profile edit` 
 | `remove_worker_profile` | `name` |
 | `preview_worker_start` | `profile` and any explicit overrides |
 | `start_worker` | `profile`, `repository`, `task` and any explicit overrides |
-
-For Copilot CLI workers, which are not enabled yet, `profile save NAME --max-credits N` sets the default soft cap for each session (minimum 30). An explicit cap at start takes precedence. Edit with `--max-credits -1` or set MCP `max_credits` to -1 to clear it.
 | `submit_request` | `profile`, `worker_id`, `task` and any explicit overrides |
 | `review_request` | `profile`, `request_id` and any explicit review overrides |
+
+For Copilot CLI workers, which are not enabled yet, `profile save NAME --max-credits N` sets the default soft cap for each session (minimum 30). An explicit cap at start takes precedence. A start on another runtime leaves out the profile's cap. Edit with `--max-credits -1` or set MCP `max_credits` to -1 to clear it.
 
 The `mcp_servers` field takes an array of names. Save or edit with `[]` to disable all servers for workers started with the profile.
 

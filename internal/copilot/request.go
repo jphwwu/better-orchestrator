@@ -29,7 +29,7 @@ type turn struct {
 	session *Session
 	req     worker.Request
 	id      string
-	credits *requestCredits
+	credits requestCredits
 
 	// Only the goroutine of run uses these.
 	text strings.Builder
@@ -44,8 +44,10 @@ type turn struct {
 	sessionError       string
 	creditCapExhausted bool
 	// model is the model Copilot reported for the last model call.
-	model         string
-	modelCallOpen bool
+	model                string
+	modelCallOpen        bool
+	modelStartedInPrompt bool
+	promptReplyStart     int
 	// separate starts the text that follows on a new paragraph: a prompt
 	// of the request answered end_turn while another one is still open,
 	// whose turn follows.
@@ -94,9 +96,11 @@ type promptAnswer struct {
 // every prompt of the request, or the process ends. A cancel sends
 // session/cancel and keeps the process (cancel).
 func (s *Session) run(req worker.Request) (string, error) {
+	s.receiveMu.Lock()
+	defer s.receiveMu.Unlock()
 	s.drainIdle()
-	if err := s.exhaustedCreditsError(); err != nil {
-		return "", err
+	if err := exhaustedCreditsError(s.creditMeter.state, s.maxCredits); err != nil {
+		return "", errors.Join(err, s.retryExhaustionWrite())
 	}
 	if req.ObserveUsage != nil && s.model != "" {
 		req.ObserveUsage(worker.UsageUpdate{
@@ -105,15 +109,13 @@ func (s *Session) run(req worker.Request) (string, error) {
 	}
 
 	t := &turn{session: s, req: req, id: req.RequestID, open: map[string]bool{}, finished: make(chan struct{}), steps: steps{calls: map[string]*step{}}}
-	t.credits = &requestCredits{record: req.RecordCopilotCredits}
+	t.credits.record = req.RecordCopilotCredits
 	defer close(t.finished)
 	t.gitCalls = s.gitTool.begin(t.gitToolEnded)
 	reply, err := t.converse()
 	t.setModelCall(false)
 	if t.promptWritten {
 		t.credits.finish(s, req.Cancel.Err() != nil)
-		s.drainIdle()
-		err = errors.Join(err, t.credits.err)
 	}
 
 	// The request must not end while the broker still writes.
@@ -123,6 +125,18 @@ func (s *Session) run(req worker.Request) (string, error) {
 	if !s.gitTool.end(stop, t.gitCalls) {
 		s.conn.kill()
 		err = errors.Join(err, errors.New("a Git command of the worker did not end in time, and it may still change the worktree"))
+	}
+	if t.promptWritten {
+		s.drainIdle()
+		saveErr := s.retryExhaustionWrite()
+		if detail := s.creditMeter.state.Exhausted; detail != "" && req.Cancel.Err() == nil {
+			if !t.creditCapExhausted {
+				err = errors.Join(errors.New(detail), err)
+			}
+			if saveErr != nil {
+				err = errors.Join(err, saveErr)
+			}
+		}
 	}
 	return reply, err
 }
@@ -317,6 +331,12 @@ func (t *turn) takeAnswer(event message) bool {
 	t.answeredPrompt(id, answer)
 
 	if answer.err == nil && answer.StopReason == "end_turn" {
+		notice := strings.TrimSpace(t.text.String()[t.promptReplyStart:])
+		if !t.creditCapExhausted && !t.modelStartedInPrompt && strings.HasPrefix(notice, "Info: Session limit reached.") {
+			t.markCreditsExhausted(notice)
+		}
+		t.promptReplyStart = t.text.Len()
+		t.modelStartedInPrompt = false
 		t.turnEnded = true
 		if t.unanswered != nil {
 			t.cut, t.unanswered = t.unanswered, nil

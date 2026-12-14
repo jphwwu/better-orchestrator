@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -102,6 +103,9 @@ func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout,
 	if d.Role == worker.Writing && !writersEnabled() {
 		return nil, worker.OpenInfo{}, ErrWriters
 	}
+	if err := ExhaustedWorkerError(d.CopilotSessionCredits, d.MaxCredits); err != nil {
+		return nil, worker.OpenInfo{}, err
+	}
 	path, err := binary()
 	if err != nil {
 		return nil, worker.OpenInfo{}, err
@@ -129,6 +133,9 @@ func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout,
 // carries the history excerpts, and the request says so. Run returns the
 // session also after its process ended, so the service can keep its record.
 func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
+	if err := ExhaustedWorkerError(req.Descriptor.CopilotSessionCredits, req.Descriptor.MaxCredits); err != nil {
+		return session, "", err
+	}
 	if session != nil && session.Reusable() {
 		source, ok := session.(*Session)
 		if !ok {
@@ -144,6 +151,9 @@ func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session
 
 	source, err := b.replaceSession(session, req)
 	if err != nil {
+		if source != nil {
+			return source, "", err
+		}
 		return nil, "", err
 	}
 	reply, err := source.run(req)
@@ -155,6 +165,13 @@ func (b Backend) replaceSession(session worker.Session, req worker.Request) (*Se
 	if session != nil {
 		session.Close()
 		if ended, ok := session.(*Session); ok {
+			ended.receiveMu.Lock()
+			capErr := exhaustedCreditsError(ended.creditMeter.state, ended.maxCredits)
+			saveErr := ended.creditMeter.exhaustionWriteErr
+			ended.receiveMu.Unlock()
+			if capErr != nil {
+				return ended, errors.Join(capErr, saveErr)
+			}
 			notes = append(notes, fmt.Sprintf("The worker's earlier Copilot CLI process ended (%s); this request runs in a new process.", ended.conn.exitReasonAfterExit()))
 		}
 	}
@@ -167,6 +184,11 @@ func (b Backend) replaceSession(session worker.Session, req worker.Request) (*Se
 	if err := req.ReplaceStoredSession(info.SessionID, source.keptSessionID, nil, nil); err != nil {
 		opened.Close()
 		return nil, worker.MarkInterrupted(req, err)
+	}
+	if !source.resumed && source.maxCredits > 0 && req.RecordCopilotCredits != nil {
+		if err := req.RecordCopilotCredits(info.SessionID, source.creditMeter.state, worker.RequestUsage{}); err != nil {
+			log.Printf("Copilot CLI session %s: %v", info.SessionID, err)
+		}
 	}
 	switch {
 	case source.resumed:

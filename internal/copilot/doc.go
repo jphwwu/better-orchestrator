@@ -62,28 +62,38 @@
 //
 // # AI credits and model calls
 //
-// The measured session.usage_checkpoint totalNanoAiu is cumulative, also
-// after session/load. credits.go subtracts the starting counter for the
-// whole request, including prompts sent now. The service commits the
-// checkpoint and the request's measurement in one history write. A lower
-// first counter after load is treated as a reset. A missing baseline or an
-// uncheckpointed model call leaves an unknown share of the cumulative
-// counter. The earlier request can still take a late checkpoint until the
-// next model call opens. Checkpoints replayed during session/load are ignored.
+// In 13 measured prompts on Copilot CLI 1.0.125, each call sent
+// model.call_start and model.call_finished. One session.usage_checkpoint
+// followed the final model.call_finished, about 2 ms later, also in a prompt
+// with five calls. Next came assistant.idle, session.idle and the answer to
+// session/prompt. Subagent calls carry agentId. Whether a subagent sends
+// a checkpoint of its own is unmeasured.
+//
+// The measured totalNanoAiu is cumulative, also after session/load. The
+// service subtracts the starting counter for the whole request, including
+// prompts sent now, and commits the counter and measurement together. A
+// lower first counter after load starts at zero. An open call of any agent
+// leaves the counter uncertain until a checkpoint after the call closes.
+// A checkpoint during that gap can update the partial count. The previous
+// request can take a late checkpoint until the next model call opens.
+// Checkpoints replayed during session/load are ignored.
 //
 // Copilot CLI 1.0.125 omitted aiCreditsStatus in every measurement. An
 // absent status means exact when there is a count. The documented partial
 // and unavailable statuses are exercised with assumed fixtures. Legacy
 // premium request counts contribute no cost.
 //
-// A configured cap passes --max-ai-credits=N to every worker process. The
-// ai_credit_soft_cap_exhausted session error fails the request even though
-// the prompt answers end_turn. The service records exhaustion against the
-// session ID. An exhausted session can be loaded to confirm its identity,
-// but sends neither a sandbox policy prompt nor a task prompt.
+// A configured cap passes --max-ai-credits=N to each worker process and
+// counts per session. The order of the ai_credit_soft_cap_exhausted error,
+// checkpoint and answer at the cap is unmeasured. An error that arrives
+// during the request fails it. A late error still records exhaustion of
+// the worker. A prompt refused after the cap sends only the Info notice
+// and an end_turn answer, with no model call, checkpoint or session.error
+// (measured). Once the service knows the worker reached its cap, further
+// requests fail before Copilot starts, including after a service restart.
 //
-// The outer model.call_start and model.call_finished events drive the open
-// call age. They reach the same silence clock as the rest of the events.
+// The main agent's model.call_start and model.call_finished events drive the
+// open call age. They reach the same silence clock as the rest of the events.
 //
 // # Home and records
 //

@@ -3,11 +3,25 @@ package core
 import (
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 const minimumCopilotCredits = 30
+
+// copilotCreditsForRequest is called with the service lock held. An unsaved
+// cap can block work in this process without claiming it was saved.
+func (run *workerRun) copilotCreditsForRequest() map[string]worker.SessionCredits {
+	sessions := run.worker.copilotSessionCredits
+	if len(run.unsavedCopilotCap) == 0 {
+		return sessions
+	}
+	all := make(map[string]worker.SessionCredits, len(sessions)+len(run.unsavedCopilotCap))
+	maps.Copy(all, sessions)
+	maps.Copy(all, run.unsavedCopilotCap)
+	return all
+}
 
 func validateMaxCredits(runtime Runtime, cap *int) error {
 	if cap == nil {
@@ -42,6 +56,14 @@ func (w Worker) creditCapStatus() *CreditCapStatus {
 		sessionID = w.AbandonedSessionIDs[n-1]
 	}
 	state := w.copilotSessionCredits[sessionID]
+	if state.Exhausted == "" {
+		for _, session := range w.copilotSessionCredits {
+			if session.Exhausted != "" {
+				state = session
+				break
+			}
+		}
+	}
 	status := &CreditCapStatus{MaxCredits: *w.MaxCredits, State: state.State, Exhausted: state.Exhausted != ""}
 	if status.State == "" || state.Gap && status.State != worker.CreditsUnavailable {
 		status.State = worker.CreditsPartial
@@ -62,33 +84,4 @@ func (w Worker) creditCapStatus() *CreditCapStatus {
 		status.Summary += " · cap reached"
 	}
 	return status
-}
-
-func (s *Service) recordCopilotCredits(run *workerRun, request *requestRun, sessionID string, state worker.SessionCredits, usage worker.RequestUsage) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	nextWorker := run.worker
-	owned := nextWorker.ownedSessions()
-	sessions := make(map[string]worker.SessionCredits, len(owned))
-	for _, id := range owned {
-		if previous, ok := nextWorker.copilotSessionCredits[id]; ok {
-			sessions[id] = previous
-		}
-	}
-	sessions[sessionID] = state
-	nextWorker.copilotSessionCredits = sessions
-	nextRequest := request.request
-	if usage.Credits != nil {
-		nextRequest.Cost = nextRequest.Cost.clone()
-		if nextRequest.Cost == nil {
-			nextRequest.Cost = &CostRecord{}
-		}
-		nextRequest.Cost.add(RuntimeCopilot, usage)
-	}
-	if err := s.writeRecord(nextWorker, nextRequest); err != nil {
-		return fmt.Errorf("record Copilot CLI credits: %w", err)
-	}
-	run.worker, request.request = nextWorker, nextRequest
-	return nil
 }

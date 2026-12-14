@@ -8,12 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
+	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 func TestCopilotReportsSeparateCreditsForTwoPrompts(t *testing.T) {
-	f := newCopilotCreditsFixture(t)
+	f := newCopilotFixture(t)
 	first := f.start(t, "", "First question.")
 	requireCreditSummary(t, f.wait(t, first.RequestID), "15.68 credits (measured)")
 
@@ -26,7 +27,7 @@ func TestCopilotReportsSeparateCreditsForTwoPrompts(t *testing.T) {
 }
 
 func TestCopilotCreditSummariesReachWorkerListRunSumAndBriefEntry(t *testing.T) {
-	f := newCopilotCreditsFixture(t)
+	f := newCopilotFixture(t)
 	first, err := f.service.Start(StartInput{Repository: f.repo, Runtime: RuntimeCopilot, RunLabel: "credits", Task: "First question."})
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +54,7 @@ func TestCopilotCreditSummariesReachWorkerListRunSumAndBriefEntry(t *testing.T) 
 func TestCopilotCreditsOfSendNowCountOnce(t *testing.T) {
 	for _, scenario := range []string{"default", copilottest.EndTurnFirst} {
 		t.Run(scenario, func(t *testing.T) {
-			f := newCopilotCreditsFixture(t, scenario)
+			f := newCopilotFixture(t, scenario)
 			first := f.start(t, "", copilottest.WaitTask)
 			waitForReply(t, f.service, first.RequestID)
 			_, err := f.service.Submit(SubmitInput{WorkerID: first.WorkerID, Task: copilottest.FinishMessage, Delivery: DeliveryNow}, Coordinator)
@@ -72,7 +73,7 @@ func TestCopilotReportsCheckpointStates(t *testing.T) {
 		{copilottest.CreditsUnavailable, "credits (unavailable)"},
 	} {
 		t.Run(test.scenario, func(t *testing.T) {
-			f := newCopilotCreditsFixture(t, test.scenario)
+			f := newCopilotFixture(t, test.scenario)
 			first := f.start(t, "", "First question.")
 			requireCreditSummary(t, f.wait(t, first.RequestID), test.want)
 		})
@@ -80,7 +81,7 @@ func TestCopilotReportsCheckpointStates(t *testing.T) {
 }
 
 func TestCopilotCreditsArrivingAfterAnAnswerBelongToThatRequest(t *testing.T) {
-	f := newCopilotCreditsFixture(t, copilottest.CreditsAfterAnswer)
+	f := newCopilotFixture(t, copilottest.CreditsAfterAnswer)
 	first := f.start(t, "", "First question.")
 	f.wait(t, first.RequestID)
 	next, err := f.service.Submit(SubmitInput{WorkerID: first.WorkerID, Task: copilottest.WaitTask}, Coordinator)
@@ -97,7 +98,7 @@ func TestCopilotCreditsArrivingAfterAnAnswerBelongToThatRequest(t *testing.T) {
 
 func TestCopilotMissingCheckpointsCannotChargeTheNextRequest(t *testing.T) {
 	t.Run("cancel", func(t *testing.T) {
-		f := newCopilotCreditsFixture(t)
+		f := newCopilotFixture(t)
 		f.service.SetStallLimit(0)
 		first := f.start(t, "", copilottest.WaitTask)
 		waitForReply(t, f.service, first.RequestID)
@@ -112,7 +113,7 @@ func TestCopilotMissingCheckpointsCannotChargeTheNextRequest(t *testing.T) {
 		requireCreditSummary(t, f.wait(t, next.RequestID), "credits (partial)")
 	})
 	t.Run("process exit", func(t *testing.T) {
-		f := newCopilotCreditsFixture(t)
+		f := newCopilotFixture(t)
 		first := f.start(t, "", copilottest.ExitTask)
 		requireCreditSummary(t, f.wait(t, first.RequestID), "credits (partial)")
 		next, err := f.service.Submit(SubmitInput{WorkerID: first.WorkerID, Task: "Second question."}, Coordinator)
@@ -129,7 +130,7 @@ func TestCopilotCreditsAfterLoadingIgnoreReplaysAndUseTheRightBaseline(t *testin
 		{copilottest.CreditsReplayOnLoad + "," + copilottest.CreditsResetOnLoad, "0.333 credits (measured)"},
 	} {
 		t.Run(test.scenario, func(t *testing.T) {
-			f := newCopilotCreditsFixture(t, test.scenario)
+			f := newCopilotFixture(t, test.scenario)
 			first := f.start(t, "", "First question.")
 			requireCreditSummary(t, f.wait(t, first.RequestID), "15.68 credits (measured)")
 			reopenCreditsService(t, f)
@@ -147,7 +148,7 @@ func TestCopilotCreditsAfterLoadingIgnoreReplaysAndUseTheRightBaseline(t *testin
 }
 
 func TestCopilotLoadsHistoryFromBeforeCreditMeasurements(t *testing.T) {
-	f := newCopilotCreditsFixture(t, copilottest.CreditsReplayOnLoad)
+	f := newCopilotFixture(t, copilottest.CreditsReplayOnLoad)
 	first := f.start(t, "", "First question.")
 	initial := f.wait(t, first.RequestID)
 	if initial.Status != "completed" || initial.Cost == nil || initial.Cost.Tokens == nil {
@@ -202,7 +203,7 @@ func reopenCreditsService(t *testing.T, f *copilotFixture) {
 func TestCopilotCreditCapStartAndProfile(t *testing.T) {
 	for _, name := range []string{"direct", "profile", "below minimum", "other runtime"} {
 		t.Run(name, func(t *testing.T) {
-			f := newCopilotCreditsFixture(t)
+			f := newCopilotFixture(t)
 			input := map[string]any{"runtime": "copilot", "repository": f.repo, "task": "First question.", "max_credits": 30}
 			switch name {
 			case "profile":
@@ -253,7 +254,16 @@ func TestCopilotCreditCapStartAndProfile(t *testing.T) {
 }
 
 func TestCopilotExhaustedSessionRefusesLaterPromptsAcrossServiceRestart(t *testing.T) {
-	f := newCopilotCreditsFixture(t)
+	for _, scenario := range []string{"default", copilottest.CreditErrorAfterCheckpoint, copilottest.ExitAfterCreditCap} {
+		t.Run(scenario, func(t *testing.T) {
+			checkCapRefusal(t, scenario)
+		})
+	}
+}
+
+func checkCapRefusal(t *testing.T, scenario string) {
+	t.Helper()
+	f := newCopilotFixture(t, scenario)
 	var input StartInput
 	if err := json.Unmarshal([]byte(`{"runtime":"copilot","max_credits":30}`), &input); err != nil {
 		t.Fatal(err)
@@ -272,6 +282,7 @@ func TestCopilotExhaustedSessionRefusesLaterPromptsAcrossServiceRestart(t *testi
 	}
 	requireCreditSummary(t, hit, "30.04 credits (measured)")
 
+	starts := f.starts(t)
 	before := fakeLogLines(t, f.log)
 	for _, afterRestart := range []bool{false, true} {
 		if afterRestart {
@@ -290,15 +301,244 @@ func TestCopilotExhaustedSessionRefusesLaterPromptsAcrossServiceRestart(t *testi
 		if indexOf(lines, len(before), `"session/prompt"`) >= 0 {
 			t.Fatal("sent a prompt to the exhausted session")
 		}
-		if afterRestart && (indexOf(lines, len(before), `"session/load"`) < 0 ||
-			indexOf(lines, len(before), `"args"`, `"--max-ai-credits=30"`) < 0) {
-			t.Fatal("the capped session was not loaded with the same soft cap")
+		if f.starts(t) != starts || indexOf(lines, len(before), `"session/load"`) >= 0 {
+			t.Fatal("the exhausted worker opened or loaded a session")
 		}
+		workers := f.service.List().Workers
+		if len(workers) != 1 || workers[0].ID != first.WorkerID || workers[0].StartupFailed || workers[0].NativeSessionID == "" {
+			t.Fatalf("the existing worker did not keep its session: %+v", workers)
+		}
+	}
+	if _, err := f.service.RestartWithModel(t.Context(), first.WorkerID, codex.ModelSettings{Model: "gpt-6.2-sol"}); err == nil ||
+		!strings.Contains(err.Error(), used+" AI credits used") || f.starts(t) != starts {
+		t.Fatalf("same-worker model retry began opening Copilot: %v", err)
 	}
 }
 
+func TestCopilotLateCapErrorLeavesCompletedRequestAndBlocksNextPrompt(t *testing.T) {
+	f := newCopilotFixture(t, copilottest.CreditErrorAfterAnswer)
+	first, err := f.service.Start(StartInput{Runtime: RuntimeCopilot, MaxCredits: profilePointer(30), Repository: f.repo, Task: copilottest.ExhaustCreditsTask})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := f.wait(t, first.RequestID); result.Status != completed {
+		t.Fatalf("first request = %s (%s)", result.Status, result.Error)
+	}
+	waitForCopilotCreditStatus(t, f, first.RequestID, func(status RequestStatus) bool {
+		return status.CreditCap != nil && status.CreditCap.Exhausted
+	})
+	reopenCreditsService(t, f)
+	if result := f.wait(t, first.RequestID); result.Status != completed {
+		t.Fatalf("late cap error changed the finished request: %s (%s)", result.Status, result.Error)
+	}
+	follow := submitAndWait(t, f.service, first.WorkerID, "Must not be sent.")
+	if follow.Status != failed || !strings.Contains(follow.Error, "30.04/30 AI credits used") {
+		t.Fatalf("late cap was not saved: %s (%s)", follow.Status, follow.Error)
+	}
+}
+
+func TestCopilotCapNoticeWithoutAModelCallFailsTheRequest(t *testing.T) {
+	f := newCopilotFixture(t)
+	first, err := f.service.Start(StartInput{Runtime: RuntimeCopilot, MaxCredits: profilePointer(30), Repository: f.repo, Task: copilottest.CreditCapNoticeTask})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := f.wait(t, first.RequestID); result.Status != failed || !strings.Contains(result.Error, "Session limit reached") ||
+		result.CreditCap == nil || !result.CreditCap.Exhausted {
+		t.Fatalf("cap notice = %s (%s), cap %+v", result.Status, result.Error, result.CreditCap)
+	}
+	next := submitAndWait(t, f.service, first.WorkerID, "Must not be sent.")
+	if next.Status != failed || !strings.Contains(next.Error, "AI credits used unknown (cap 30)") {
+		t.Fatalf("follow-up after a cap notice without a checkpoint = %s (%s)", next.Status, next.Error)
+	}
+}
+
+func TestCopilotUnstoredCapStillBlocksTheWorkerInMemory(t *testing.T) {
+	f := newCopilotFixture(t, copilottest.ExitAfterCreditCap)
+	f.service.backends.Register(worker.Runtime(RuntimeCopilot), observedCopilotBackend{
+		Backend: f.service.copilotBackend(),
+		dispatched: func(_ worker.Session, req *worker.Request) {
+			original := req.RecordCopilotCredits
+			req.RecordCopilotCredits = func(id string, state worker.SessionCredits, usage worker.RequestUsage) error {
+				if state.Exhausted != "" {
+					f.service.mu.Lock()
+					if f.service.setAside == nil {
+						f.service.setAside = make(map[string]bool)
+					}
+					f.service.setAside[req.WorkerID] = true
+					f.service.mu.Unlock()
+					defer func() {
+						f.service.mu.Lock()
+						delete(f.service.setAside, req.WorkerID)
+						f.service.mu.Unlock()
+					}()
+				}
+				return original(id, state, usage)
+			}
+		},
+	})
+	first, err := f.service.Start(StartInput{Runtime: RuntimeCopilot, MaxCredits: profilePointer(30), Repository: f.repo, Task: copilottest.ExhaustCreditsTask})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := f.wait(t, first.RequestID); result.Status != failed || !strings.Contains(result.Error, "record Copilot CLI credits") {
+		t.Fatalf("unsaved cap = %s (%s)", result.Status, result.Error)
+	}
+	starts := f.starts(t)
+	if _, err := f.service.RestartWithModel(t.Context(), first.WorkerID, codex.ModelSettings{Model: "gpt-6.2-sol"}); err == nil ||
+		!strings.Contains(err.Error(), "30.04/30 AI credits used") || f.starts(t) != starts {
+		t.Fatalf("same-worker retry tried to reopen Copilot despite its unsaved cap: %v", err)
+	}
+	next := submitAndWait(t, f.service, first.WorkerID, "Must not be sent.")
+	if next.Status != failed || !strings.Contains(next.Error, "30.04/30 AI credits used") || f.starts(t) != starts {
+		t.Fatalf("follow-up after unsaved cap = %s (%s); Copilot starts = %d, want %d", next.Status, next.Error, f.starts(t), starts)
+	}
+}
+
+func TestCopilotCheckpointsDuringCallsLeaveTheNextBaselineUnknown(t *testing.T) {
+	for _, task := range []string{copilottest.DuplicateDuringCallTask, copilottest.LateDuringCallTask, copilottest.CheckpointDuringSubagentTask} {
+		t.Run(task, func(t *testing.T) {
+			f := newCopilotFixture(t, copilottest.CreditsReplayOnLoad)
+			first := f.start(t, "", "First question.")
+			requireCreditSummary(t, f.wait(t, first.RequestID), "15.68 credits (measured)")
+			next, err := f.service.Submit(SubmitInput{WorkerID: first.WorkerID, Task: task}, Coordinator)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var interrupted RequestStatus
+			if task == copilottest.CheckpointDuringSubagentTask {
+				interrupted = f.wait(t, next.RequestID)
+				reopenCreditsService(t, f)
+			} else {
+				waitForReply(t, f.service, next.RequestID)
+				if _, err := f.service.Cancel(first.WorkerID, CancelOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				interrupted = f.wait(t, next.RequestID)
+			}
+			if task != copilottest.LateDuringCallTask {
+				requireCreditSummary(t, interrupted, "credits (partial)")
+			}
+			result := submitAndWait(t, f.service, first.WorkerID, "Continue.")
+			if c := result.Cost.Credits; c == nil || c.State != worker.CreditsPartial || c.NanoAIU != nil {
+				t.Fatalf("next request credits = %+v, want unknown partial amount", c)
+			}
+		})
+	}
+}
+
+func TestCopilotFurtherCallPersistsPartialUntilTheNextCheckpoint(t *testing.T) {
+	f := newCopilotFixture(t, copilottest.TakeLate)
+	first := f.start(t, "", copilottest.WaitTask)
+	waitForReply(t, f.service, first.RequestID)
+	if _, err := f.service.Submit(SubmitInput{WorkerID: first.WorkerID, Delivery: DeliveryNow, Task: copilottest.CreditFollowUpWaitTask}, Coordinator); err != nil {
+		t.Fatal(err)
+	}
+	status := waitForCopilotCreditStatus(t, f, first.RequestID, func(status RequestStatus) bool {
+		return strings.Contains(status.Reply, "Waiting on the next call.")
+	})
+	requireCreditSummary(t, status, "15.68 credits (partial)")
+	data, err := os.ReadFile(filepath.Join(f.stateDir, first.RequestID+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted requestRecord
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Request.Cost.Credits.State != worker.CreditsPartial {
+		t.Fatalf("persisted credits = %+v", persisted.Request.Cost.Credits)
+	}
+	if _, err := f.service.Submit(SubmitInput{WorkerID: first.WorkerID, Delivery: DeliveryNow, Task: "Conclude."}, Coordinator); err != nil {
+		t.Fatal(err)
+	}
+	requireCreditSummary(t, f.wait(t, first.RequestID), "16.54 credits (measured)")
+}
+
+func TestCopilotFreshCappedSessionShowsZeroBeforeItsFirstCall(t *testing.T) {
+	f := newCopilotFixture(t)
+	first, err := f.service.Start(StartInput{Runtime: RuntimeCopilot, MaxCredits: profilePointer(30), Repository: f.repo, Task: copilottest.CreditWaitBeforeModelTask})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForReply(t, f.service, first.RequestID)
+	status, err := f.service.Status(first.RequestID)
+	if err != nil || status.CreditCap == nil || status.CreditCap.Summary != "0/30 credits used" {
+		t.Fatalf("fresh cap = %+v (%v)", status.CreditCap, err)
+	}
+}
+
+func waitForCopilotCreditStatus(t *testing.T, f *copilotFixture, id string, ready func(RequestStatus) bool) RequestStatus {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		status, err := f.service.Status(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ready(status) {
+			return status
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("request %s (%s), reply %q, cap %+v", status.Status, status.Error, status.Reply, status.CreditCap)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestCostSumWithOnlyCreditsReportsMissingTokens(t *testing.T) {
+	nano := int64(430_000_000)
+	part := costPart{record: &CostRecord{Runtime: RuntimeCopilot, Credits: &worker.Credits{
+		NanoAIU: &nano, State: worker.CreditsExact, Measured: true,
+	}}}
+	sum := sumCosts([]costPart{part})
+	if !sum.Incomplete || sum.Partial != 1 || sum.NotReported != 0 || !strings.Contains(sum.summary(), "0.43 credits (measured)") {
+		t.Fatalf("credit-only sum = %+v (%s)", sum, sum.summary())
+	}
+}
+
+func TestCopilotProfileCapIsInheritedOnlyByCopilot(t *testing.T) {
+	f := newCopilotFixture(t)
+	if _, err := f.service.SaveWorkerProfile(WorkerProfileInput{Name: "capped", Runtime: profilePointer(RuntimeCopilot), MaxCredits: profilePointer(30)}); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := f.service.resolveStart(askedStart{Profile: "capped", Runtime: RuntimeCodex}, nil)
+	if err != nil || launch.MaxCredits != nil {
+		t.Fatalf("profile with overridden runtime = %+v (%v)", launch, err)
+	}
+	if _, err := f.service.resolveStart(askedStart{Profile: "capped", Runtime: RuntimeCodex, MaxCredits: profilePointer(30)}, nil); err == nil {
+		t.Fatal("Codex took an explicit cap")
+	}
+}
+
+// The restart path can read these identities after it releases the service
+// lock. Taking a checkpoint must not write them even when their values agree.
+func TestCopilotCreditCheckpointDoesNotRewriteImmutableIdentities(t *testing.T) {
+	s := &Service{requestState: newRequestState(t.TempDir())}
+	run := &workerRun{worker: Worker{ID: "worker", Runtime: RuntimeCopilot, NativeSessionID: "session"}}
+	req := &requestRun{request: Request{Receipt: Receipt{RequestID: "request_fixture", WorkerID: "worker"}}}
+	read := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-read
+		if run.worker.ID != "worker" || req.request.RequestID != "request_fixture" {
+			t.Error("credit checkpoint changed an immutable identity")
+		}
+	}()
+	s.afterHistoryWrite = func() {
+		s.afterHistoryWrite = nil
+		close(read)
+	}
+	credits := &worker.Credits{State: worker.CreditsPartial}
+	if err := s.recordCopilotCredits(run, req, "session", worker.SessionCredits{Gap: true}, worker.RequestUsage{Credits: credits}); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+}
+
 func TestCopilotOpenModelCallAgesAndCanStall(t *testing.T) {
-	f := newCopilotCreditsFixture(t)
+	f := newCopilotFixture(t)
 	f.service.SetStallLimit(100 * time.Millisecond)
 	first := f.start(t, "", copilottest.WaitTask)
 	waitForReply(t, f.service, first.RequestID)
@@ -322,7 +562,7 @@ func TestCopilotOpenModelCallAgesAndCanStall(t *testing.T) {
 func TestCopilotModelCallClosesOnCancelAndProcessExit(t *testing.T) {
 	for _, action := range []string{"cancel", "exit"} {
 		t.Run(action, func(t *testing.T) {
-			f := newCopilotCreditsFixture(t, copilottest.ExitAfterMessage)
+			f := newCopilotFixture(t, copilottest.ExitAfterMessage)
 			first := f.start(t, "", copilottest.WaitTask)
 			waitForReply(t, f.service, first.RequestID)
 			status, err := f.service.Status(first.RequestID)
@@ -378,10 +618,4 @@ func requireCreditSummary(t *testing.T, status RequestStatus, want string) {
 		status.Cost.RuntimeCostUSD != nil || status.Cost.APIPriceEquivalentUSD != nil {
 		t.Fatalf("request %s (%s) cost = %+v, want %q alongside tokens", status.Status, status.Error, status.Cost, want)
 	}
-}
-
-func newCopilotCreditsFixture(t *testing.T, scenarios ...string) *copilotFixture {
-	t.Helper()
-	copilot.SetTemporaryParentForTest(t)
-	return newCopilotFixture(t, scenarios...)
 }

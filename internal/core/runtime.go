@@ -212,11 +212,12 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 	snapshot := run.worker
 	retire := run.worker.ownedSessions()
 	resumeStored := run.resumeStoredSession
+	copilotCredits := run.copilotCreditsForRequest()
 	s.mu.Unlock()
 
 	// The read directories are checked before the request's worker processes start.
 	descriptor := s.workerDescriptor(snapshot)
-	descriptor.CopilotSessionCredits = snapshot.copilotSessionCredits
+	descriptor.CopilotSessionCredits = copilotCredits
 	if resumeStored {
 		descriptor.ResumeSessionID = snapshot.NativeSessionID
 		descriptor.ResumeMissesRequests = len(snapshot.AbandonedSessionIDs) != 0

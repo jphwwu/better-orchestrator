@@ -152,10 +152,10 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 	// As cancel: the correction loop stops, the active request is canceled
 	// with a WIP commit, and queued follow-ups are canceled too.
 	cancelResult, err := s.cancelLocked(old, by.source, old.worker.savesWIP())
-	s.mu.Unlock()
 	result := RestartResult{CanceledWorkerID: old.worker.ID, CanceledRequestID: request.request.RequestID}
+	s.mu.Unlock()
 	for _, id := range cancelResult.RequestIDs {
-		if id != request.request.RequestID {
+		if id != result.CanceledRequestID {
 			result.CanceledQueuedRequestIDs = append(result.CanceledQueuedRequestIDs, id)
 		}
 	}
@@ -197,7 +197,7 @@ func (s *Service) restartRequest(_ context.Context, input RestartInput, by resta
 	if err != nil {
 		s.endRestart(old, request)
 		result.Message = fmt.Sprintf("the request %s is canceled, but the new worker did not start: %v. "+
-			"The old worker %s keeps its worktree and branch", request.request.RequestID, err, snapshot.ID)
+			"The old worker %s keeps its worktree and branch", result.CanceledRequestID, err, snapshot.ID)
 		if result.WIPCommit != "" {
 			result.Message += " with WIP commit " + shortCommit(result.WIPCommit)
 		}
