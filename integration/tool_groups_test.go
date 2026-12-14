@@ -121,6 +121,8 @@ func TestInspectToolGroupsWhileSwitchingWorkers(t *testing.T) {
 	press("\x1b[B", secondTask)
 
 	// A finished request is folded into one summary line; open it before its groups.
+	// A key pressed while the request still runs finds no such line.
+	terminal.expect(h.context, t, "▸ 1 step")
 	press(nextGroup, "› ▸ 1 step")
 	press(toggle, "› ▾ 1 step")
 	press(nextGroup, "› ▸ exec printf")
