@@ -592,26 +592,34 @@ func TestCopilotWorkerRecordsSurviveABuildWithoutTheRuntime(t *testing.T) {
 	}
 	startsBefore := f.starts(t)
 
-	run(t, func(service *Service) {
-		service.backends.Register(worker.Runtime(RuntimeCopilot), nil)
-		if workers := service.List().Workers; len(workers) != 1 || workers[0].ID != workerID || workers[0].Runtime != RuntimeCopilot {
-			t.Fatalf("restored workers = %+v", workers)
+	t.Run("without the runtime", func(t *testing.T) {
+		previous := newBackends
+		t.Cleanup(func() { newBackends = previous })
+		newBackends = func(s *Service) *worker.Registry {
+			backends := previous(s)
+			backends.Register(worker.Runtime(RuntimeCopilot), nil)
+			return backends
 		}
-		receipt, err := service.Submit(SubmitInput{WorkerID: workerID, Task: "Read again."}, Coordinator)
-		if err == nil {
-			f.service = service
-			status := f.wait(t, receipt.RequestID)
-			if status.Status != "failed" {
-				t.Fatalf("next request = %s, want it to fail", status.Status)
+		run(t, func(service *Service) {
+			if workers := service.List().Workers; len(workers) != 1 || workers[0].ID != workerID || workers[0].Runtime != RuntimeCopilot {
+				t.Fatalf("restored workers = %+v", workers)
 			}
-			err = errors.New(status.Error)
-		}
-		if err == nil || !strings.Contains(err.Error(), `unsupported worker runtime "copilot"`) {
-			t.Fatalf("next request = %v, want it to name the unknown runtime", err)
-		}
-		if err := service.CloseWorker(t.Context(), workerID); err != nil {
-			t.Fatal(err)
-		}
+			receipt, err := service.Submit(SubmitInput{WorkerID: workerID, Task: "Read again."}, Coordinator)
+			if err == nil {
+				f.service = service
+				status := f.wait(t, receipt.RequestID)
+				if status.Status != "failed" {
+					t.Fatalf("next request = %s, want it to fail", status.Status)
+				}
+				err = errors.New(status.Error)
+			}
+			if err == nil || !strings.Contains(err.Error(), `unsupported worker runtime "copilot"`) {
+				t.Fatalf("next request = %v, want it to name the unknown runtime", err)
+			}
+			if err := service.CloseWorker(t.Context(), workerID); err != nil {
+				t.Fatal(err)
+			}
+		})
 	})
 	if starts := f.starts(t); starts != startsBefore {
 		t.Fatalf("a build without the runtime ran Copilot %d times", starts-startsBefore)
