@@ -338,13 +338,7 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 		}
 		if ok {
 			s.creditMeter.load(options.creditsBySession[s.sessionID])
-			if err := s.awaitGitTool(startup); err != nil {
-				return err
-			}
-			if err := s.verifySandbox(startup, inputs); err != nil {
-				return err
-			}
-			return s.applySettings(startup, loaded.sessionConfig, options.model, options.effort)
+			return s.finishSessionOpen(startup, options, inputs, loaded.sessionConfig)
 		}
 	}
 
@@ -366,13 +360,21 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 		s.catalog = append(s.catalog, model.ModelID)
 	}
 
+	return s.finishSessionOpen(startup, options, inputs, created.sessionConfig)
+}
+
+func (s *Session) finishSessionOpen(startup context.Context, options openOptions, inputs policyInputs, config sessionConfig) error {
 	if err := s.awaitGitTool(startup); err != nil {
+		return err
+	}
+	s.awaitImportedMCP(startup)
+	if err := startup.Err(); err != nil {
 		return err
 	}
 	if err := s.verifySandbox(startup, inputs); err != nil {
 		return err
 	}
-	return s.applySettings(startup, created.sessionConfig, options.model, options.effort)
+	return s.applySettings(startup, config, options.model, options.effort)
 }
 
 // opening takes messages that can arrive before session/new names the session.

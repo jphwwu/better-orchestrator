@@ -120,7 +120,7 @@ func checkMCPServer(name string, data json.RawMessage, paths mcpImportPaths) (us
 		return server, "", nil
 	}
 
-	// Copilot's mcp-config.json is assumed to honor cwd for stdio launches.
+	// Copilot 1.0.125 honors cwd for stdio launches (measured).
 	// Resolve an explicit relative cwd against the checkout, where Copilot
 	// itself starts. With no cwd, give the server its own private directory.
 	if server.Cwd == "" {

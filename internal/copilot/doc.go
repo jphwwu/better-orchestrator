@@ -41,6 +41,27 @@
 // text for people: check its layout, and run the tests of sandbox_real_test.go
 // and writer_real_test.go, whenever the pin changes.
 //
+// # Imported MCP servers
+//
+// Measured with Copilot CLI 1.0.125: an imported stdio server honors cwd
+// from mcp-config.json and otherwise starts in the session directory. It
+// runs outside the sandbox and inherits the Copilot process environment.
+// Better Orchestrator supplies a private cwd when the server has none.
+//
+// --allow-tool=server skips all permission requests for that server's
+// tools, and --allow-tool=server(tool) skips requests for the named tool
+// (measured). An unallowed call sends one permission request with kind
+// "other", the bare tool name in title and its arguments in rawInput. It
+// does not identify the server. The permission table refuses such a
+// request. Only the launch arguments allow imported tools.
+//
+// Copilot opens a session before the servers connect and continues when a
+// server fails to start (measured). Before the first ACP prompt, the
+// service gives installed servers up to ten seconds to report connected,
+// failed or needs-auth. A server with no final report still shows pending.
+// The Git tool keeps its own required connection check, because a writer
+// needs it to commit.
+//
 // # Questions, cancel, Send now and restart
 //
 // The client advertises ACP form elicitation with interactive false unless
@@ -123,8 +144,8 @@
 // When a request is canceled, fails or is restarted, KeepRecord copies the
 // session state files of the home into runtime-records, from an allow list
 // that leaves out configuration, settings and anything named like a token.
-// The copy is not sanitized: it holds the tool output of the session as
-// Copilot wrote it, command output and file contents included.
+// The export masks recognized imported MCP credentials. It can still hold
+// command output and file contents that Copilot wrote to the session.
 //
 // # Tests
 //

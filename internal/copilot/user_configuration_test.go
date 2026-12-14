@@ -305,8 +305,8 @@ func TestCopilotConfigurationRedactsImportedSecretsInRecords(t *testing.T) {
 }
 
 func TestCopilotConfigurationReportsOnlySafeStatesOfTheCurrentSession(t *testing.T) {
-	s := Session{sessionID: "current", imported: importedMCP{skipped: []worker.MCPServerStatus{{Name: "login", State: "needs-auth", Detail: "Skipped before launch"}}}}
-	s.opening(testMCPStatusEvent(t, "previous", "other", "connected"))
+	s := Session{sessionID: "current", imported: importedMCP{names: []string{"alpha", "beta", "gamma"}, skipped: []worker.MCPServerStatus{{Name: "login", State: "needs-auth", Detail: "Skipped before launch"}}}}
+	s.opening(testMCPStatusEvent(t, "previous", "alpha", "connected"))
 	s.opening(testMCPStatusEvent(t, "current", "alpha", "needs-auth"))
 	s.opening(testMCPStatusEvent(t, "current", "beta", "failed"))
 	s.opening(testMCPStatusEvent(t, "current", "gamma", "connected"))

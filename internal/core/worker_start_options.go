@@ -277,11 +277,15 @@ func (options askedStart) withProfile(profile WorkerProfile) askedStart {
 	if options.MCPServers == nil {
 		options.MCPServers = profile.MCPServers
 	}
-	if options.Skills == nil {
-		options.Skills = profile.Skills
-	}
-	if options.CopilotConfig == "" {
-		options.CopilotConfig = profile.CopilotConfig
+	// Like the credit cap, they mean nothing to the runtime an explicit
+	// --runtime chose over the profile's.
+	if options.Runtime == RuntimeCopilot {
+		if options.Skills == nil {
+			options.Skills = profile.Skills
+		}
+		if options.CopilotConfig == "" {
+			options.CopilotConfig = profile.CopilotConfig
+		}
 	}
 	if options.StallAfterSeconds == nil && profile.StallAfterSeconds != nil {
 		seconds := *profile.StallAfterSeconds

@@ -1,9 +1,11 @@
 package copilot
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -39,6 +41,9 @@ func (s *Session) captureMCPStatus(event message) {
 		s.gitToolStatus[status.SessionID] = gitToolStatus{state, s.imported.redact(status.Data.Error)}
 		return
 	}
+	if !slices.Contains(s.imported.names, name) {
+		return
+	}
 	switch state {
 	case "connected", "needs-auth", "failed", "pending":
 	default:
@@ -52,7 +57,48 @@ func (s *Session) captureMCPStatus(event message) {
 	if s.mcpStatus.bySession[status.SessionID] == nil {
 		s.mcpStatus.bySession[status.SessionID] = map[string]string{}
 	}
-	s.mcpStatus.bySession[status.SessionID][s.imported.redact(name)] = state
+	s.mcpStatus.bySession[status.SessionID][name] = state
+}
+
+// awaitImportedMCP gives optional servers time to report before the first
+// prompt. Copilot 1.0.125 opens sessions before these servers finish starting
+// and can work after a server fails. Keep half of a short remaining startup
+// budget for the mandatory sandbox probe and settings.
+func (s *Session) awaitImportedMCP(startup context.Context) {
+	if s.importedMCPSettled() {
+		return
+	}
+	wait := 10 * time.Second
+	if deadline, ok := startup.Deadline(); ok {
+		wait = min(wait, time.Until(deadline)/2)
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for !s.importedMCPSettled() {
+		select {
+		case <-timer.C:
+			return
+		case <-startup.Done():
+			return
+		case event, ok := <-s.conn.messages:
+			if !ok {
+				return
+			}
+			s.opening(event)
+		}
+	}
+}
+
+func (s *Session) importedMCPSettled() bool {
+	s.mcpStatus.mu.Lock()
+	defer s.mcpStatus.mu.Unlock()
+	reported := s.mcpStatus.bySession[s.sessionID]
+	for _, name := range s.imported.names {
+		if state := reported[name]; state == "" || state == "pending" {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Session) MCPServerStatuses() []worker.MCPServerStatus {
@@ -60,8 +106,12 @@ func (s *Session) MCPServerStatuses() []worker.MCPServerStatus {
 	defer s.mcpStatus.mu.Unlock()
 	reported := s.mcpStatus.bySession[s.sessionID]
 	var statuses []worker.MCPServerStatus
-	for name, state := range reported {
-		statuses = append(statuses, worker.MCPServerStatus{Name: name, State: state})
+	for _, name := range s.imported.names {
+		state := reported[name]
+		if state == "" {
+			state = "pending"
+		}
+		statuses = append(statuses, worker.MCPServerStatus{Name: s.imported.redact(name), State: state})
 	}
 	statuses = append(statuses, s.imported.skipped...)
 	slices.SortFunc(statuses, func(a, b worker.MCPServerStatus) int { return strings.Compare(a.Name, b.Name) })

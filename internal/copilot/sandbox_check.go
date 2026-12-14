@@ -112,7 +112,13 @@ func (a *policyAnswer) take(sessionID string, event message) {
 			Kind string `json:"sessionUpdate"`
 		} `json:"update"`
 	}
-	if !decode(event.Params, &params) || params.SessionID != sessionID {
+	readable := decode(event.Params, &params)
+	if readable && event.Method == sessionEventMethod && params.Type == mcpStatusEvent {
+		// An optional server can finish starting after the bounded wait.
+		// Events from a load that fell back to a new session can also arrive here.
+		return
+	}
+	if !readable || params.SessionID != sessionID {
 		refuse("a message " + event.Method + " that names another session or none")
 		return
 	}
@@ -133,7 +139,7 @@ func (a *policyAnswer) take(sessionID string, event message) {
 	case sessionEventMethod:
 		// A model call, a tool, a usage checkpoint and an error all show as
 		// session events. The command causes none (measured).
-		if params.Type != "session.warning" && params.Type != mcpStatusEvent {
+		if params.Type != "session.warning" {
 			refuse("the session event " + params.Type)
 		}
 	default:

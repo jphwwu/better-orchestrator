@@ -67,9 +67,12 @@ const (
 	// ToolNeedsAuth reports the server as needs-auth, as Copilot does with a
 	// refused token: the session opens all the same (measured).
 	ToolNeedsAuth = "tool-needs-auth"
-	// ImportedMCPNeedsAuth reports needs-auth for entries read from the
-	// fixture's private configuration. It does not open a connection.
+	// ImportedMCPNeedsAuth reports an authentication failure after the
+	// session opens, as measured with Copilot CLI 1.0.125.
 	ImportedMCPNeedsAuth = "imported-mcp-needs-auth"
+	// ImportedMCPFails reports failed starts without failing the session,
+	// as measured with Copilot CLI 1.0.125.
+	ImportedMCPFails = "imported-mcp-fails"
 	// ToolNeverConnects leaves the server pending (assumed).
 	ToolNeverConnects = "tool-never-connects"
 	// ToolConnectsLate reports the connection only after the answer to
@@ -102,23 +105,11 @@ func (s *server) connectServers(request incoming) (late func() error, err error)
 	}
 	_ = json.Unmarshal(request.Params, &params)
 	s.servers = params.Servers
-	if scenario(ImportedMCPNeedsAuth) {
-		data, err := os.ReadFile(filepath.Join(os.Getenv("COPILOT_HOME"), "mcp-config.json"))
-		if err != nil {
-			return nil, err
-		}
-		var config struct{ MCPServers map[string]json.RawMessage }
-		if err := json.Unmarshal(data, &config); err != nil {
-			return nil, err
-		}
-		for name := range config.MCPServers {
-			event := packet{"serverName": name, "status": "needs-auth", "configSource": "user", "error": "fixture-runtime-secret"}
-			if err := s.event("session.mcp_server_status_changed", event); err != nil {
-				return nil, err
-			}
-		}
+	imported, err := s.connectImportedMCPServers()
+	if err != nil {
+		return nil, err
 	}
-	late = func() error { return nil }
+	afterOpen := []func() error{imported}
 	for _, server := range params.Servers {
 		report := func(status string) error {
 			return s.event("session.mcp_server_status_changed", packet{"serverName": server.Name, "status": status, "configSource": "user"})
@@ -135,7 +126,7 @@ func (s *server) connectServers(request incoming) (late func() error, err error)
 		switch {
 		case scenario(ToolNeverConnects):
 		case scenario(ToolConnectsLate):
-			late = func() error { return report(status) }
+			afterOpen = append(afterOpen, func() error { return report(status) })
 		case scenario(ToolNeedsAuth):
 			err = report("needs-auth")
 		default:
@@ -145,7 +136,14 @@ func (s *server) connectServers(request incoming) (late func() error, err error)
 			return nil, err
 		}
 	}
-	return late, nil
+	return func() error {
+		for _, report := range afterOpen {
+			if err := report(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
 }
 
 // postAndExit sends a tools/call, waits for the file and ends the process

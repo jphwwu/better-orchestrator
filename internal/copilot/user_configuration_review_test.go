@@ -197,8 +197,14 @@ func TestCopilotInstalledToolRunsOnlyWithTheServerAllowance(t *testing.T) {
 	for _, role := range []worker.Role{worker.Writing, worker.ReadOnly} {
 		t.Run(string(role), func(t *testing.T) {
 			withAllow := arguments(role, imported)
-			for _, allowed := range []bool{false, true} {
-				args := slices.DeleteFunc(slices.Clone(withAllow), func(arg string) bool { return !allowed && arg == "--allow-tool=alpha" })
+			for _, rule := range []struct {
+				flag   string
+				allows bool
+			}{{"", false}, {"alpha", true}, {"alpha(fixture)", true}, {"alpha(other-tool)", false}} {
+				args := slices.DeleteFunc(slices.Clone(withAllow), func(arg string) bool { return arg == "--allow-tool=alpha" })
+				if rule.flag != "" {
+					args = append(args, "--allow-tool="+rule.flag)
+				}
 				process := exec.CommandContext(t.Context(), os.Getenv("BETTER_ORCHESTRATOR_COPILOT"), args...)
 				process.Env = append(os.Environ(), "COPILOT_HOME="+f.home)
 				process.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":91,"method":"session/new","params":{"mcpServers":[]}}
@@ -209,14 +215,61 @@ func TestCopilotInstalledToolRunsOnlyWithTheServerAllowance(t *testing.T) {
 				if err != nil {
 					t.Fatalf("fake CLI: %v: %s", err, output)
 				}
-				if asked := strings.Contains(string(output), "session/request_permission"); asked == allowed {
-					t.Errorf("permission request = %v, with selected server allowance = %v", asked, allowed)
+				var permissionRequests int
+				var sessionOpened, connectedAfterOpen bool
+				for line := range strings.Lines(string(output)) {
+					var event message
+					if json.Unmarshal([]byte(line), &event) != nil {
+						continue
+					}
+					if string(event.ID) == "91" {
+						sessionOpened = true
+					}
+					if sessionOpened && event.Method == sessionEventMethod &&
+						strings.Contains(string(event.Params), `"serverName":"alpha"`) && strings.Contains(string(event.Params), `"status":"connected"`) {
+						connectedAfterOpen = true
+					}
+					if event.Method == "session/request_permission" {
+						permissionRequests++
+						checkImportedMCPPermission(t, role, event.Params)
+					}
 				}
-				if ran := strings.Contains(string(output), "Imported MCP tool ran"); ran != allowed {
-					t.Errorf("tool ran = %v, with selected server allowance = %v", ran, allowed)
+				if !connectedAfterOpen {
+					t.Error("the fake did not report the imported server connected after opening the session")
+				}
+				wantPermissions := 1
+				if rule.allows {
+					wantPermissions = 0
+				}
+				if permissionRequests != wantPermissions {
+					t.Errorf("rule %q sent %d permission requests, want %d", rule.flag, permissionRequests, wantPermissions)
+				}
+				if ran := strings.Contains(string(output), "Imported MCP tool ran"); ran != rule.allows {
+					t.Errorf("tool ran = %v with rule %q, want %v", ran, rule.flag, rule.allows)
 				}
 			}
 		})
+	}
+}
+
+func checkImportedMCPPermission(t *testing.T, role worker.Role, params json.RawMessage) {
+	t.Helper()
+	var request struct {
+		SessionID string
+		ToolCall  struct {
+			Kind     string
+			Title    string
+			RawInput map[string]string
+		}
+	}
+	if err := json.Unmarshal(params, &request); err != nil || request.ToolCall.Kind != "other" ||
+		request.ToolCall.Title != "fixture" || request.ToolCall.RawInput["query"] != "fixture" ||
+		strings.Contains(string(params), "serverName") || strings.Contains(string(params), "alpha") {
+		t.Errorf("unrecognized imported tool permission request: %s", params)
+	}
+	session := Session{sessionID: request.SessionID, role: role}
+	if _, reason := session.decidePermission(params); reason == "" {
+		t.Error("the permission table allowed an unidentified MCP tool")
 	}
 }
 

@@ -88,8 +88,23 @@ func TestCopilotMCPStatusesReachRequestStatusAndWorkerSnapshots(t *testing.T) {
 	}
 }
 
-func TestCopilotConfigurationReportsAuthFailureAndStillAnswers(t *testing.T) {
-	f := newCopilotFixture(t, copilottest.ImportedMCPNeedsAuth)
+func TestCopilotConfigurationReportsUnusableServerAndStillAnswers(t *testing.T) {
+	for _, test := range []struct {
+		scenario string
+		state    string
+	}{
+		{copilottest.ImportedMCPNeedsAuth, "needs-auth"},
+		{copilottest.ImportedMCPFails, "failed"},
+	} {
+		t.Run(test.state, func(t *testing.T) {
+			checkCopilotConfigurationContinues(t, test.scenario, test.state)
+		})
+	}
+}
+
+func checkCopilotConfigurationContinues(t *testing.T, scenario, state string) {
+	t.Helper()
+	f := newCopilotFixture(t, scenario)
 	source := filepath.Join(os.Getenv("HOME"), ".copilot")
 	if err := os.Mkdir(source, 0o700); err != nil {
 		t.Fatal(err)
@@ -110,7 +125,7 @@ func TestCopilotConfigurationReportsAuthFailureAndStillAnswers(t *testing.T) {
 		t.Fatalf("request = %s, %q, %q", status.Status, status.Reply, status.Error)
 	}
 	got := status.MCPServerStatuses
-	if len(got) != 2 || got[0].Name != "runtime" || got[0].State != "needs-auth" ||
+	if len(got) != 2 || got[0].Name != "runtime" || got[0].State != state ||
 		got[1].Name != "skipped" || got[1].State != "needs-auth" || !strings.Contains(got[1].Detail, "Skipped before launch") {
 		t.Fatalf("MCP statuses = %v", got)
 	}
