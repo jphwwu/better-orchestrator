@@ -38,7 +38,7 @@ func (m model) conversationLoading() bool {
 
 func (m model) actionNeedsConversation(action string) bool {
 	switch action {
-	case "copy-reply", "dismiss-finding", "fold", "group-prev", "group-next", "toggle-group", "test-source", "changes", "model-picker":
+	case "copy-reply", "dismiss-finding", "fold", "group-prev", "group-next", "toggle-group", "test-source", "changes":
 		return true
 	case "pgup", "pgdown":
 		return m.changes == nil && !m.detailOpen()

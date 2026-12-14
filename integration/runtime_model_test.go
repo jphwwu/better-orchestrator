@@ -136,8 +136,6 @@ func TestWorkerModelPickerAppliesToTheNextTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(h.context, 10*time.Second)
 	defer cancel()
 	terminal.expectConversation(ctx, t, h.repo)
-	// The key needs the conversation, which loads after its header shows.
-	terminal.expect(h.context, t, "gpt-6.2-sol/low")
 	terminal.typeKeys(t, "\x1b[19~")
 	terminal.expect(h.context, t, "Current gpt-6.2-sol · low")
 	terminal.expect(h.context, t, "Next gpt-6.2-sol · low")
