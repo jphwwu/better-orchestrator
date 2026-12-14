@@ -82,8 +82,8 @@ type gitTool struct {
 	mu sync.Mutex
 	// request is the worker's running request, nil between two.
 	request *gitToolRequest
-	// unfinished is a request that ended while a command of it still ran.
-	unfinished *gitToolRequest
+	// last is the request that runs or the one before (stillRuns).
+	last *gitToolRequest
 	// seen are the tool call IDs that arrived in the life of the session.
 	seen map[string]bool
 	// running lets one call run at a time.
@@ -152,7 +152,7 @@ func (t *gitTool) begin(stop context.Context, observe func(callID, command strin
 	request := &gitToolRequest{context: ctx, cancel: cancel, next: stop, observe: observe, idle: make(chan struct{})}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.request = request
+	t.request, t.last = request, request
 	return request
 }
 
@@ -200,28 +200,18 @@ func (t *gitTool) end(request *gitToolRequest) bool {
 		return true
 	case <-stop.C:
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.unfinished = request
 	return false
 }
 
-// stillRuns reports whether a command outlived the end of its request.
+// stillRuns reports whether a command of the last request still runs, also
+// after its end gave up waiting.
 func (t *gitTool) stillRuns() bool {
 	if t == nil {
 		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.unfinished == nil {
-		return false
-	}
-	select {
-	case <-t.unfinished.idle:
-		return false
-	default:
-		return true
-	}
+	return t.last != nil && t.last.open > 0
 }
 
 // answered counts a call of the request as answered.

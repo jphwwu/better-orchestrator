@@ -249,7 +249,7 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	launched = true
 	conn, err := start(ctx, launch{
 		binary: options.binary, arguments: args, directory: inputs.checkout, home: options.home, temporary: temporary.root,
-		environment: workerEnvironment(inputs.home, inputs.files, inputs.environment),
+		environment: workerEnvironment(inputs.home, inputs.files, inputs.environment), gitRuns: session.gitTool.stillRuns,
 	})
 	if err != nil {
 		session.gitTool.close()
@@ -620,8 +620,8 @@ func (s *Session) EndWorkerProcesses() error {
 		return nil
 	}
 	err := s.endCommands()
-	if s.gitTool.stillRuns() {
-		err = errors.Join(err, errors.New("a Git command of the worker still runs and may change the worktree"))
+	if s.gitTool.stillRuns() && !errors.Is(err, errGitRuns) {
+		err = errors.Join(err, errGitRuns)
 	}
 	return err
 }

@@ -81,7 +81,7 @@ type connection struct {
 	input    *os.File
 	messages chan message
 	// outputEnded makes the connection unavailable before Wait closes
-	// stdin. exited closes after process cleanup is complete.
+	// stdin. exited closes after process cleanup (finish).
 	outputEnded atomic.Bool
 	exited      chan struct{}
 	exitStatus  atomic.Value
@@ -106,6 +106,8 @@ type connection struct {
 	commands *sandbox.ProcessMarker
 	record   processRecord
 	finished bool
+	// gitRuns is launch.gitRuns.
+	gitRuns func() bool
 }
 
 // launch is how one Copilot process starts. home is its COPILOT_HOME,
@@ -118,6 +120,9 @@ type launch struct {
 	home        string
 	temporary   string
 	environment []string
+	// gitRuns reports whether a command of the Git tool still runs, which may
+	// read its message from the temporary directory.
+	gitRuns func() bool
 }
 
 // start runs Copilot in its own process group. ctx bounds the process's whole
@@ -179,7 +184,7 @@ func start(ctx context.Context, launch launch) (_ *connection, err error) {
 	c := &connection{
 		process: process, input: input.(*os.File), messages: make(chan message, 64), exited: make(chan struct{}),
 		home: launch.home, temporary: launch.temporary, lease: lease, guardExited: guardExited,
-		commands: commands, record: record,
+		commands: commands, record: record, gitRuns: launch.gitRuns,
 	}
 	go c.read(output, afterProcessWait)
 	return c, nil
@@ -208,7 +213,7 @@ func (c *connection) read(output io.Reader, afterWait func()) {
 		// Nothing of Copilot and its commands may outlive it, then the guard
 		// can go.
 		c.endProcessGroup()
-		if err := c.finish(); err != nil {
+		if err := c.finish(); err != nil && !errors.Is(err, errGitRuns) {
 			log.Printf("Copilot CLI process %d: %v", c.process.Process.Pid, err)
 		}
 		releaseGuard(c.lease)

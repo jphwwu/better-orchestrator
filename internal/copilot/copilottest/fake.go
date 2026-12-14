@@ -103,6 +103,9 @@ const (
 	// background command). Then it ends the step late-tool, and one of a turn
 	// of its own, own-tool (assumed).
 	SaveAfterCancel = "save-after-cancel"
+	// OwnTurnGoesOn makes a turn of Copilot's own run a command, OwnTurnDelay
+	// after its model call started, as an "own_command" line in the log.
+	OwnTurnGoesOn = "own-turn-goes-on"
 	// IgnoreCancel never answers session/cancel.
 	IgnoreCancel = "ignore-cancel"
 	// CloseOutputAfterCancel answers session/cancel, then closes its
@@ -148,6 +151,7 @@ const (
 	LateUserMessageDelay = time.Second
 	CancelDelay          = 300 * time.Millisecond
 	SaveDelay            = 100 * time.Millisecond
+	OwnTurnDelay         = 200 * time.Millisecond
 )
 
 // Tasks the fake reacts to; a prompt ends with the task.

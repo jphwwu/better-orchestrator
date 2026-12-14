@@ -58,9 +58,14 @@ func lockHome(home string) (unlock func()) {
 	return lock.(*sync.Mutex).Unlock
 }
 
+// errGitRuns says that a command of the Git tool outlived its Copilot so far.
+var errGitRuns = errors.New("a Git command of the worker still runs and may change the worktree")
+
 // finish ends what the commands of an ended Copilot left running and removes
 // its temporary directory and its note. While a command may still run, both
-// stay, the directory closed: they are what it is found by.
+// stay, the directory closed: they are what it is found by. They stay for a
+// Git step too, which may read its message there; the service calls finish
+// again after every request (Session.EndWorkerProcesses).
 func (c *connection) finish() error {
 	defer lockHome(c.home)()
 	if c.finished {
@@ -74,6 +79,9 @@ func (c *connection) finish() error {
 	}
 	if err := endCommands(c.commands); err != nil {
 		return err
+	}
+	if c.gitRuns != nil && c.gitRuns() {
+		return errGitRuns
 	}
 	removeTemporary(c.temporary)
 	forgetProcess(c.home, c.record)

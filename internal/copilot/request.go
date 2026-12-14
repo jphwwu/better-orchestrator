@@ -178,8 +178,9 @@ func (t *turn) endCopilot() {
 	for event := range conn.messages {
 		if t.endsStep(event) {
 			t.handle(event)
-		} else {
-			t.session.handleIdle(event)
+		} else if t.session.handleIdle(event) {
+			// A turn of its own, after a background command ended.
+			conn.endProcessGroup()
 		}
 	}
 	t.session.endProcess()

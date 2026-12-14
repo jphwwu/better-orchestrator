@@ -251,6 +251,30 @@ func TestCanceledBackgroundCommandEndsCopilotAndTheNextRequestLoadsTheSession(t 
 	}
 }
 
+// The background command can also end while Copilot still has time to save the
+// session. The turn it starts then ends at once.
+func TestOwnTurnInTheTimeToSaveEndsCopilot(t *testing.T) {
+	w := newWriter(t, copilottest.OwnTurnGoesOn)
+	session := w.open(t, w.descriptor())
+	started := w.checkout + "/started"
+	if _, err := w.cancelSteps(t, session, started,
+		copilottest.Step{Run: "until grep -q '\"stop_reason\":\"cancelled\"' " + w.log + "; do sleep 0.02; done", Background: true},
+		copilottest.Step{Run: "echo x > started; sleep 60"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(w.log)
+	if err != nil || !strings.Contains(string(log), "own_turn") {
+		t.Fatalf("Copilot started no turn of its own, so the test shows nothing: %v", err)
+	}
+	if strings.Contains(string(log), "own_command") {
+		t.Error("the turn went on")
+	}
+	if session.Reusable() || !session.RestoresAfterStop() {
+		t.Error("the process goes on, or its session is given up")
+	}
+}
+
 func failToEndCommands(t *testing.T) (restore func()) {
 	t.Helper()
 	previous := endCommands
@@ -377,6 +401,42 @@ func TestCancelDuringAGitStepLetsItFinish(t *testing.T) {
 	}
 	if locks, _ := filepath.Glob(w.repository + "/.git/worktrees/worker-1/*.lock"); len(locks) != 0 {
 		t.Errorf("locks stayed: %q", locks)
+	}
+}
+
+// A step that runs at the cancel can take longer than Copilot gets to save the
+// session, and can read its message from the temporary directory only then.
+func TestGitStepFindsItsMessageAfterCopilotHasEnded(t *testing.T) {
+	w := newWriter(t)
+	session := w.open(t, w.descriptor())
+	temporary := session.conn.temporary
+	messageFile := temporary + "/" + writableDirectory + "/message"
+	w.write(t, messageFile, "From a file\n")
+	w.write(t, w.checkout+"/a.txt", "changed\n")
+	started := filepath.Join(t.TempDir(), "started")
+	session.gitTool.run = func(ctx, _ context.Context, command string) gitOutcome {
+		w.write(t, started, "x")
+		for session.conn.exitStatus.Load() == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(300 * time.Millisecond)
+		// The step itself started before the cancel.
+		return session.runGit(ctx, context.Background(), command)
+	}
+	if _, err := w.cancelSteps(t, session, started, copilottest.Step{Git: "git commit -a -F " + messageFile}); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.commits(t); !slices.Equal(got, []string{"From a file", "start"}) {
+		t.Errorf("commits = %q, want the one that ran", got)
+	}
+	if err := session.EndWorkerProcesses(); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Lstat(temporary); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the temporary directory stayed: %v", err)
+	}
+	if record, err := recordedProcess(w.home); err != nil || record.group != 0 {
+		t.Errorf("record = %+v, %v; want none", record, err)
 	}
 }
 

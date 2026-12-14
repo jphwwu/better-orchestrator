@@ -440,6 +440,13 @@ func (s *server) ownTurn() error {
 			return s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "own-turn", "title": "Reading shell output", "kind": "read", "status": "pending"})
 		},
 		func() error { return s.event("model.call_start", packet{"model": s.config["model"]}) },
+		func() error {
+			if scenario(OwnTurnGoesOn) {
+				time.Sleep(OwnTurnDelay)
+				appendLog(packet{"own_command": true})
+			}
+			return nil
+		},
 		func() error { return s.modelFinished("") },
 		func() error { return s.event("session.usage_checkpoint", s.nextCheckpoint()) },
 		func() error { return s.say(OwnTurnText) },
