@@ -10,27 +10,76 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
-// refresh captures the selection on the update loop before the command runs.
-func (m model) refresh() tea.Cmd {
-	client, parent, session := m.client, m.ctx, m.current
-	if client == nil {
-		return func() tea.Msg { return snapshotMessage{} }
+const loadingConversation = "Loading conversation…"
+
+type liveRefresh struct {
+	tick    uint64
+	cancel  context.CancelFunc
+	pending bool
+}
+
+type refreshTarget struct {
+	session string
+	client  *local.Client
+	worker  string
+}
+
+func (m model) refreshTarget() refreshTarget {
+	target := refreshTarget{session: m.current, client: m.client}
+	if m.hasSelectedWorker() {
+		target.worker = m.data.Workers[m.selected].ID
 	}
+	return target
+}
+
+func (m model) conversationLoading() bool {
+	return m.hasSelectedWorker() && m.liveView != nil && !m.liveView.HasConversation(m.data.Workers[m.selected].ID)
+}
+
+func (m model) actionNeedsConversation(action string) bool {
+	switch action {
+	case "copy-reply", "dismiss-finding", "fold", "group-prev", "group-next", "toggle-group", "test-source", "changes", "model-picker":
+		return true
+	case "pgup", "pgdown":
+		return m.changes == nil && !m.detailOpen()
+	default:
+		return false
+	}
+}
+
+// startRefresh invalidates the waiting poll. If a request is already in
+// flight, its answer starts the refresh for the new selection.
+func (m *model) startRefresh() tea.Cmd {
+	m.liveRefresh.tick++
+	if m.liveRefresh.cancel != nil {
+		m.liveRefresh.pending = true
+		m.liveRefresh.cancel()
+		return nil
+	}
+	target := m.refreshTarget()
+	if target.client == nil {
+		return nil
+	}
+
+	parent, cancel := context.WithCancel(m.ctx)
+	m.liveRefresh.cancel = cancel
 	var previous local.SnapshotView
 	if m.liveView != nil {
 		previous = *m.liveView
-	}
-	var worker string
-	if m.hasSelectedWorker() {
-		worker = m.data.Workers[m.selected].ID
 	}
 	outputs := m.openToolOutputs()
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 		defer cancel()
-		view, changed, err := client.RefreshSnapshot(ctx, previous, worker, outputs)
-		return snapshotMessage{sessionID: session, client: client, view: &view, data: view.Data, unchanged: !changed, err: err}
+		view, changed, err := target.client.RefreshSnapshot(ctx, previous, target.worker, outputs)
+		return snapshotMessage{sessionID: target.session, client: target.client, view: &view, data: view.Data, unchanged: !changed, err: err}
 	}
+}
+
+func (m *model) scheduleRefresh() tea.Cmd {
+	m.liveRefresh.tick++
+	tick := m.liveRefresh.tick
+	return tea.Tick(refreshInterval, func(time.Time) tea.Msg { return refreshMessage{tick: tick} })
 }
 
 func (m model) openToolOutputs() []core.TUIToolKey {
@@ -54,7 +103,17 @@ func (m model) openToolOutputs() []core.TUIToolKey {
 }
 
 func (m model) updateLiveSnapshot(msg snapshotMessage) (tea.Model, tea.Cmd) {
-	next := tea.Tick(refreshInterval, func(time.Time) tea.Msg { return refreshMessage{} })
+	if m.liveRefresh.cancel != nil {
+		m.liveRefresh.cancel()
+		m.liveRefresh.cancel = nil
+	}
+	if m.liveRefresh.pending {
+		m.liveRefresh.pending = false
+		refresh := m.startRefresh()
+		m.unchangedUI = true
+		return m, refresh
+	}
+	next := m.scheduleRefresh()
 	if msg.sessionID != m.current || msg.sessionID == "" || msg.client != m.client {
 		m.unchangedUI = true
 		return m, next

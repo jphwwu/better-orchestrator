@@ -85,6 +85,7 @@ type model struct {
 	client        *local.Client
 	data          core.Snapshot
 	liveView      *local.SnapshotView
+	liveRefresh   liveRefresh
 	frame         *terminalFrame
 	historyCache  *liveHistoryCache
 	unchangedUI   bool
@@ -191,7 +192,7 @@ type discoveryMessage struct {
 	err      error
 }
 
-type refreshMessage struct{}
+type refreshMessage struct{ tick uint64 }
 
 type discoverMessage struct{}
 
@@ -249,7 +250,7 @@ func (m model) Init() tea.Cmd {
 		return nil
 	}
 
-	return tea.Batch(m.discover, m.refresh(), m.attention.listen())
+	return tea.Batch(m.discover, m.attention.listen())
 }
 
 func (m model) discover() tea.Msg {
@@ -343,8 +344,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	notice := updated.attentionNotice
 	updated.showNextClosureNotice()
 	updated.unchangedUI = updated.unchangedUI && updated.attentionNotice == notice
+	var refresh tea.Cmd
+	if m.refreshTarget() != updated.refreshTarget() && (updated.liveView != nil || m.liveRefresh.cancel != nil) {
+		refresh = updated.startRefresh()
+	}
 	watch := updated.updateConversationWatch()
-	return updated, tea.Batch(cmd, watch)
+	return updated, tea.Batch(cmd, refresh, watch)
 }
 
 func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -383,7 +388,11 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.finishChangeCount(msg)
 	case refreshMessage:
 		m.unchangedUI = true
-		return m, m.refresh()
+		if msg.tick != m.liveRefresh.tick {
+			return m, nil
+		}
+		refresh := m.startRefresh()
+		return m, refresh
 	case attentionMessage:
 		claim := m.noticeWorkerAttention(msg)
 		return m, tea.Batch(claim, m.attention.listen())
@@ -932,6 +941,10 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 	if m.review != nil && action != "cancel" && action != "quit" {
 		return m.updateReview(action)
 	}
+	if m.conversationLoading() && m.actionNeedsConversation(action) {
+		m.attentionNotice = loadingConversation
+		return m, nil
+	}
 
 	switch action {
 	case "quit":
@@ -1297,7 +1310,7 @@ func (m model) renderHistory(width int) historyView {
 
 	worker := m.data.Workers[m.selected]
 	if m.archive == nil && m.liveView != nil && !m.liveView.HasConversation(worker.ID) {
-		view.add(lineTarget{}, s.muted.Render("Loading conversation…"))
+		view.add(lineTarget{}, s.muted.Render(loadingConversation))
 		return view
 	}
 	roots, raw := workerMarkdownRoots(worker), m.rawConversations[worker.ID]
