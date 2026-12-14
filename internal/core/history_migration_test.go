@@ -143,6 +143,9 @@ func TestMigrationRestartsAtEveryWriteBoundary(t *testing.T) {
 			if _, err := os.Lstat(filepath.Join(copy, pendingHistory)); !os.IsNotExist(err) {
 				t.Fatalf("write %d left pending files: %v", i, err)
 			}
+			if stages, err := filepath.Glob(filepath.Join(copy, ".history-stage-*")); err != nil || len(stages) != 0 {
+				t.Fatalf("write %d left staging directories: %v, %v", i, stages, err)
+			}
 			for name, data := range original {
 				if saved, err := os.ReadFile(filepath.Join(copy, historyBackup, name)); err != nil || !bytes.Equal(saved, data) {
 					t.Fatalf("write %d lost original %s", i, name)
@@ -152,6 +155,35 @@ func TestMigrationRestartsAtEveryWriteBoundary(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestMigrationCleansOnlyStagingDirectoriesEvenWithoutCombinedRecords(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{".history-stage-first", ".history-stage-second"} {
+		stage := filepath.Join(dir, name, historyBackup)
+		if err := os.MkdirAll(stage, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stage, "request_old.json"), []byte("partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(dir, historyBackup)
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, ".history-stage-link")); err != nil {
+		t.Fatal(err)
+	}
+	before := stateTree(t, dir)
+	if _, err := CheckHistory(dir); err != nil || !reflect.DeepEqual(before, stateTree(t, dir)) {
+		t.Fatalf("probe failed or removed staging files: %v", err)
+	}
+	restartService(t, dir)
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 2 || entries[0].Name() != ".history-stage-link" || entries[1].Name() != historyBackup {
+		t.Fatalf("entries after start = %v, %v", entries, err)
 	}
 }
 

@@ -9,13 +9,35 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
+	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
+const historyStagePrefix = ".history-stage-"
 const pendingHistory = ".history-pending"
 const historyBackup = "history-v1-backup"
 
 var historyBackupName = regexp.MustCompile("^" + historyBackup + "(-[0-9]+)?$")
+
+// Run only on startup under service.lock. Until the rename to
+// .history-pending a stage contains no committed changes.
+func (s *requestState) discardHistoryStages() error {
+	entries, err := os.ReadDir(s.stateDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), historyStagePrefix) {
+			if err := os.RemoveAll(filepath.Join(s.stateDir, entry.Name())); err != nil {
+				log.Printf("Remove abandoned history stage: %v", err)
+			}
+		}
+	}
+	return nil
+}
 
 func (s *requestState) historyWritten() {
 	if s.afterHistoryWrite != nil {
@@ -28,7 +50,7 @@ func (s *requestState) historyWritten() {
 // nothing. Afterwards the pending files are authoritative, even if moving
 // them to their final names must wait for the next start.
 func (s *requestState) commitHistory(records map[string]any, backup *migrationBackup) error {
-	stage, err := os.MkdirTemp(s.stateDir, ".history-stage-")
+	stage, err := os.MkdirTemp(s.stateDir, historyStagePrefix)
 	if err != nil {
 		return err
 	}
@@ -50,7 +72,7 @@ func (s *requestState) commitHistory(records map[string]any, backup *migrationBa
 			if err != nil {
 				return err
 			}
-			if err := s.writeHistoryFile(dir, file.name, data); err != nil {
+			if err := s.writeHistoryFile(dir, file.name, data, false); err != nil {
 				return err
 			}
 		}
@@ -58,7 +80,7 @@ func (s *requestState) commitHistory(records map[string]any, backup *migrationBa
 			return err
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(records)) {
+	for i, name := range slices.Sorted(maps.Keys(records)) {
 		if !filepath.IsLocal(name) || filepath.Base(name) != name {
 			return fmt.Errorf("invalid history filename %q", name)
 		}
@@ -74,7 +96,8 @@ func (s *requestState) commitHistory(records map[string]any, backup *migrationBa
 		if err != nil {
 			return err
 		}
-		if err := s.writeHistoryFile(stage, name, append(data, '\n')); err != nil {
+		fullSync := backup == nil || i == len(records)-1
+		if err := s.writeHistoryFile(stage, name, append(data, '\n'), fullSync); err != nil {
 			return err
 		}
 	}
@@ -96,7 +119,7 @@ func (s *requestState) commitHistory(records map[string]any, backup *migrationBa
 	return nil
 }
 
-func (s *requestState) writeHistoryFile(dir, name string, data []byte) error {
+func (s *requestState) writeHistoryFile(dir, name string, data []byte, fullSync bool) error {
 	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
@@ -107,10 +130,25 @@ func (s *requestState) writeHistoryFile(dir, name string, data []byte) error {
 		return err
 	}
 	s.historyWritten()
-	if err = f.Sync(); err != nil {
+	if err := syncHistoryFile(f, fullSync); err != nil {
 		return err
 	}
 	return f.Close()
+}
+
+// On macOS File.Sync also flushes the drive cache (F_FULLFSYNC).
+// During migration fsync every file, then flush the drive with the
+// last replacement on the same filesystem before publishing the stage.
+func syncHistoryFile(f *os.File, fullSync bool) error {
+	if runtime.GOOS != "darwin" || fullSync {
+		return f.Sync()
+	}
+	for {
+		err := unix.Fsync(int(f.Fd()))
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
 }
 
 func syncHistoryDir(dir string) error {

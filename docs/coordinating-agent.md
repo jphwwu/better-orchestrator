@@ -64,11 +64,13 @@ A worker change such as a claim, rename, model change or closure takes effect on
 
 ### Worker records and rollback
 
+**For the upgrade from combined records, use `scripts/update-service.sh` from the main checkout or stop the old service and start the new binary with `serve`.** The older build’s `better-orchestrator update` gives the new service ten seconds to answer, then kills it and restarts the previous binary. Migrating a large history can take longer. Wait for the new service to answer before submitting work.
+
 Each worker has one `worker.<worker_id>.json` file with its owner, request IDs, worktree and native session. Each `request_*.json` file holds a single request, including its submission and delivery state. When both change together, a directory rename commits the pair. A service start finishes any pending replacements before recovery.
 
 The first start on combined records takes the existing `service.lock`, writes a private backup of the readable record files to `history-v1-backup/` inside that state directory and logs the path. It then replaces the records of workers it can restore. Unreadable records and workers set aside stay in place. The migration never moves a worktree or changes a branch. Normal recovery follows, including the usual handling of interrupted starts. Private sessions migrate independently when next opened, with their own backup under `sessions/<session-id>/`. The archive and `serve --check-history` read either format without migrating it. The check names the backup path before an upgrade.
 
-If migration stops, restart **the new build** on the same directory. It can start over while the originals are intact or finish moving the committed files from `.history-pending/`. Keep the backup private. Allow space for both the original records and their replacements.
+If migration stops, restart **the new build** on the same directory. Under the service lock it removes abandoned `.history-stage-*/` directories. It can start over while the originals are intact or finish moving the committed files from `.history-pending/`. Keep the backup private. Allow space for both the original records and their replacements.
 
 If a worker was set aside, stop the service before repairing its records or permissions. Run the new or fixed build’s `serve --check-history` and restart it once the worker restores. That start backs up the combined records it replaces in a new directory (`history-v1-backup-2/`, then `history-v1-backup-3/` and so on). It leaves earlier backups intact. Each numbered backup covers only that migration.
 

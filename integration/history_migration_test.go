@@ -57,6 +57,10 @@ func TestMigrateCombinedHistoryFromPreviousBuild(t *testing.T) {
 		}
 	}
 	run("")
+	stage, err := os.MkdirTemp(dir, ".history-stage-")
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Both binaries must take the same service lock before any migration.
 	lock, err := os.OpenFile(filepath.Join(dir, "service.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -122,6 +126,9 @@ func TestMigrateCombinedHistoryFromPreviousBuild(t *testing.T) {
 	if _, err := os.Lstat(backup); !os.IsNotExist(err) {
 		t.Fatalf("probe wrote backup: %v", err)
 	}
+	if _, err := os.Stat(stage); err != nil {
+		t.Fatalf("a losing start or a probe removed the active stage: %v", err)
+	}
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -136,6 +143,9 @@ func TestMigrateCombinedHistoryFromPreviousBuild(t *testing.T) {
 		delivery, err := service.WaitAnyBundle(ctx, "owner-writing", "", 0)
 		cancel()
 		service.WaitForShutdown()
+		if _, err := os.Stat(stage); !os.IsNotExist(err) {
+			t.Fatalf("stale stage survived restart: %v", err)
+		}
 		if err != nil || !delivery.Repeat || len(delivery.Statuses) != 1 || delivery.Statuses[0].RequestID != writer.LatestRequestID || delivery.Statuses[0].Reply != "done" {
 			t.Fatalf("delivery = %+v, %v", delivery, err)
 		}

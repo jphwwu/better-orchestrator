@@ -28,6 +28,9 @@ const interrupted = "interrupted"
 // record its history would look complete when the record was its latest.
 func (s *Service) restoreHistory() error {
 	if !s.historyCheck {
+		if err := s.discardHistoryStages(); err != nil {
+			return err
+		}
 		if err := s.finishHistoryWrite(); err != nil {
 			return err
 		}
