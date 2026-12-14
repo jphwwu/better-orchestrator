@@ -8,6 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -27,8 +31,11 @@ const (
 type brokerProcess struct {
 	Group   int
 	Started int64
+	Kind    brokerStepKind
+	Boot    string
 	// Before is the tip before a Git commit starts, including an unborn tip.
 	Before *string
+	Merge  *brokerMergeRecord
 }
 
 type brokerStepState struct {
@@ -137,13 +144,16 @@ func (s *brokerStepState) releaseIndexLock() error {
 	return removeBrokerFile(s.indexLock())
 }
 
-// Keep the journal until all cleanup is complete, including the lock
-// release. A restart during recovery can do the same work again.
+// The step and any repair have ended. Forget them before releasing the
+// index lock so a crash during cleanup only has to finish removing files.
 func (s *brokerStepState) clear() error {
+	if err := removeBrokerFile(filepath.Join(s.dir, brokerJournal)); err != nil {
+		return err
+	}
 	if err := s.releaseIndexLock(); err != nil {
 		return err
 	}
-	for _, name := range []string{"index.lock", "index", "owner", brokerJournal + ".tmp", brokerJournal} {
+	for _, name := range []string{"index.lock", "index", "owner", brokerJournal + ".tmp"} {
 		if err := removeBrokerFile(filepath.Join(s.dir, name)); err != nil {
 			return err
 		}
@@ -183,6 +193,7 @@ func (s *brokerStepState) run(cmd *exec.Cmd) error {
 	}
 
 	s.process.Group = cmd.Process.Pid
+	s.process.Boot = brokerBootStamp()
 	start, err := processgroup.LeaderStart(s.process.Group)
 	if err == nil && start == 0 {
 		err = errors.New("the Git broker process has no start time")
@@ -213,13 +224,48 @@ func (s *brokerStepState) record() error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path+".tmp", data, 0600); err != nil {
+	file, err := os.OpenFile(path+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(path+".tmp", path)
+	// Flush the complete replacement before renaming it over the old
+	// record. A power loss can leave either version, with valid contents.
+	if _, err = file.Write(data); err == nil {
+		err = file.Sync()
+	}
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(path+".tmp", path); err != nil {
+		return err
+	}
+	dir, err := os.Open(s.dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(unix.Fsync(int(dir.Fd())), dir.Close())
 }
 
+// On macOS, launchd's start time identifies the boot and stays fixed when
+// the wall clock is adjusted later. Linux provides a boot ID directly.
+// Where the host hides this information, keep checking the process group.
+var brokerBootStamp = sync.OnceValue(func() string {
+	switch runtime.GOOS {
+	case "darwin":
+		if started, err := processgroup.LeaderStart(1); err == nil && started > 0 {
+			return strconv.FormatInt(started, 10)
+		}
+	case "linux":
+		data, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		return strings.TrimSpace(string(data))
+	}
+	return ""
+})
+
 func (p brokerProcess) running() (bool, error) {
+	if boot := brokerBootStamp(); p.Boot != "" && boot != "" && boot != p.Boot {
+		return false, nil
+	}
 	if processgroup.Gone(p.Group) {
 		return false, nil
 	}
@@ -263,7 +309,7 @@ func SettleGitBroker(ctx context.Context, checkout string, recorded GitMetadata)
 	return settleGitBroker(ctx, recorded.GitDir, func() (*gitBroker, error) {
 		metadata, err := WorktreeMetadata(checkout, recorded.CommonDir, recorded.GitDir, recorded.Branch)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("restore the checkout at %q on branch %q, then try again: %w", checkout, recorded.Branch, err)
 		}
 		b, err := newGitBroker(ctx, checkout, metadata)
 		if err == nil {
@@ -287,52 +333,67 @@ func settleGitBroker(ctx context.Context, gitDir string, broker func() (*gitBrok
 	path := filepath.Join(s.dir, brokerJournal)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return s.clear() // The crash was before any Git could run.
+		return s.clear() // Git either never ran or was already settled.
 	}
 	if err != nil {
 		return fmt.Errorf("read the Git broker's record: %w", err)
 	}
 	p := &s.process
-	if err := json.Unmarshal(data, p); err != nil || p.Group <= 1 || p.Started <= 0 ||
-		p.Before != nil && *p.Before != "" && !objectID.MatchString(*p.Before) {
-		return fmt.Errorf("the Git broker's process record at %s is damaged", path)
+	if err := json.Unmarshal(data, p); err != nil || p.Group <= 1 || p.Started <= 0 || p.Kind < 0 || p.Kind > resetWIP ||
+		p.Before != nil && *p.Before != "" && !objectID.MatchString(*p.Before) ||
+		p.Merge != nil && (!objectID.MatchString(p.Merge.Ours) || !objectID.MatchString(p.Merge.Theirs)) {
+		return fmt.Errorf("the Git broker's process record at %s is damaged. Check the index and refs. To release the hold, if no Git runs in this worktree, remove this file", path)
 	}
 	if err := p.wait(ctx); err != nil {
 		return err
 	}
-	if p.Before != nil {
-		if err := s.recoverCommit(broker); err != nil {
-			return errors.Join(err, s.releaseIndexLock())
+	if p.Before != nil || p.Merge != nil {
+		if err := s.recoverStep(broker); err != nil {
+			return err
 		}
 	}
 	return s.clear()
 }
 
-func (s *brokerStepState) recoverCommit(broker func() (*gitBroker, error)) error {
+func (s *brokerStepState) recoverStep(broker func() (*gitBroker, error)) error {
 	b, err := broker()
 	if err != nil {
-		return fmt.Errorf("check the Git broker's interrupted commit: %w", err)
+		return fmt.Errorf("check the Git broker's interrupted step: %w", err)
 	}
-	ref, err := b.query([]string{"symbolic-ref", "HEAD"}, 0)
-	if err != nil || ref != "refs/heads/"+b.metadata.Branch+"\n" {
-		return errors.New("could not check the Git broker's interrupted commit on the assigned branch")
+	ref, err := b.query([]string{"symbolic-ref", "--quiet", "HEAD"}, 0, 1)
+	if err != nil {
+		return fmt.Errorf("check the Git broker's interrupted step on the assigned branch: %w", err)
+	}
+	if strings.TrimSpace(ref) != "refs/heads/"+b.metadata.Branch {
+		return errors.Join(fmt.Errorf("the Git broker's interrupted step belongs to branch %q. Return the checkout to that branch with git -C %q switch %s, then try again",
+			b.metadata.Branch, b.checkout, b.metadata.Branch), s.releaseIndexLock())
 	}
 	head, err := b.tip()
 	if err != nil {
-		return fmt.Errorf("check the Git broker's interrupted commit: %w", err)
+		return fmt.Errorf("check the Git broker's interrupted step: %w", err)
+	}
+	if s.process.Merge != nil {
+		return s.recoverMerge(b, head)
 	}
 	if head == *s.process.Before {
 		return nil
 	}
-	diff := []string{"diff-index", "--cached", "--quiet", "--ignore-submodules=none", head}
-	if _, err := b.query(diff, 0); err == nil {
+	if err := s.recoverCommitIndex(b, head); err != nil {
+		return errors.Join(err, s.releaseIndexLock())
+	}
+	return nil
+}
+
+func (s *brokerStepState) recoverCommitIndex(b *gitBroker, head string) error {
+	if err := b.compareIndex(head); err == nil {
 		return nil
 	}
 	owned, err := s.ownsIndexLock()
 	if err == nil && owned {
 		private := filepath.Join(s.dir, "index")
-		b.env = append(b.env, "GIT_INDEX_FILE="+private)
-		if _, err := b.query(diff, 0); err == nil {
+		looker := *b
+		looker.env = append(b.env, "GIT_INDEX_FILE="+private)
+		if err := looker.compareIndex(head); err == nil {
 			if err := os.Rename(private, filepath.Join(b.metadata.GitDir, "index")); err == nil {
 				return nil
 			}

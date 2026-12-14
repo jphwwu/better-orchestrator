@@ -345,6 +345,7 @@ func branchListing(args []string) bool {
 
 type brokerStepKind int
 
+// These numbers also identify steps in the Git broker's crash journal.
 const (
 	stagePaths brokerStepKind = iota + 1
 	stageWorktreePaths

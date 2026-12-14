@@ -41,20 +41,20 @@ func acceptsMergeBase(recorded, requested string) bool {
 // It binds a conflict to its original parents even if the base advances.
 const mergeParentsFile = "better-orchestrator-merge-parents"
 
-func (b *gitBroker) checkMerge() error {
+func (b *gitBroker) checkMerge() (*brokerMergeRecord, error) {
 	ours, err := b.query([]string{"rev-parse", "--verify", "HEAD"}, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	theirs, err := os.ReadFile(filepath.Join(b.metadata.GitDir, "MERGE_HEAD"))
 	if err != nil {
-		return errors.New("no brokered merge in progress")
+		return nil, errors.New("no brokered merge in progress")
 	}
 	parents, err := os.ReadFile(filepath.Join(b.metadata.GitDir, mergeParentsFile))
 	if err != nil || !objectID.MatchString(strings.TrimSpace(string(theirs))) || string(parents) != ours+string(theirs) {
-		return errors.New("the merge in progress does not match the broker's recorded parents")
+		return nil, errors.New("the merge in progress does not match the broker's recorded parents")
 	}
-	return nil
+	return &brokerMergeRecord{Ours: strings.TrimSpace(ours), Theirs: strings.TrimSpace(string(theirs))}, nil
 }
 
 // merge performs the same three-way file merge without starting Git's
@@ -112,6 +112,7 @@ func (b *gitBroker) merge(index, lockPath string) (int, error) {
 
 	args := append([]string{"merge-recursive"}, bases...)
 	args = append(args, "--", ours, theirs)
+	b.stepState.process.Merge = &brokerMergeRecord{Ours: ours, Theirs: theirs, Base: base, Paths: []byte(recoveryPaths)}
 	code, err := writer.run(args, nil, b.output, b.output)
 	interrupted := code > 128
 	if err != nil || (code > 1 && !interrupted) {

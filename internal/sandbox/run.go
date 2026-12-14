@@ -339,6 +339,7 @@ func (b *gitBroker) runStep(step brokerStep) (code int, err error) {
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, unlockBrokerState(lease)) }()
+	state.process.Kind = step.kind
 	b.stepState = state
 	private := filepath.Join(b.metadata.GitDir, brokerIndex)
 	savedEnv := b.env
@@ -401,6 +402,11 @@ func (b *gitBroker) runStep(step brokerStep) (code int, err error) {
 		return code, err
 	}
 
+	if step.kind == abortMerge {
+		// Keep the private index until the journal is cleared. Recovery can
+		// repeat publication if the service dies after installing the copy.
+		return code, publishMergeIndex(index, private)
+	}
 	if err := os.Rename(private, index); err != nil {
 		return 0, fmt.Errorf("publish the worktree index: %w", err)
 	}
@@ -498,7 +504,7 @@ func (b *gitBroker) lookAfterStop(expected expectedCommit, index, lockPath strin
 		err = errors.New("it has other parents")
 	}
 	if err == nil {
-		_, err = looker.query([]string{"diff-index", "--cached", "--quiet", "--ignore-submodules=none", after}, 0)
+		err = looker.compareIndex(after)
 	}
 	if err == nil {
 		err = os.Rename(lockPath, index)
@@ -511,6 +517,11 @@ func (b *gitBroker) lookAfterStop(expected expectedCommit, index, lockPath strin
 	// Without it the commit only stays unclaimed.
 	stopped.text, _ = looker.query([]string{"log", "-1", "--no-show-signature", "--format=%an <%ae>%n%cn <%ce>%n%B", after}, 0)
 	return stopped
+}
+
+func (b *gitBroker) compareIndex(head string) error {
+	_, err := b.query([]string{"diff-index", "--cached", "--quiet", "--ita-invisible-in-index", "--ignore-submodules=none", head}, 0)
+	return err
 }
 
 // commitText is what lookAfterStop reads of a commit with these authors (the
@@ -558,7 +569,7 @@ func (b *gitBroker) copyIndex(index string, lock *os.File) (int, error) {
 func (b *gitBroker) execute(step brokerStep) (int, error) {
 	switch step.kind {
 	case finishMerge:
-		if err := b.checkMerge(); err != nil {
+		if _, err := b.checkMerge(); err != nil {
 			return 0, err
 		}
 		return b.commit(brokerStep{args: []string{"commit", "--no-edit"}})
@@ -570,12 +581,14 @@ func (b *gitBroker) execute(step brokerStep) (int, error) {
 		writer := *b
 		writer.profile += rules
 		if step.kind == abortMerge {
-			if err := writer.checkMerge(); err != nil {
+			merge, err := writer.checkMerge()
+			if err != nil {
 				return 0, err
 			}
 			if err := writer.prepareInterruptedAbort(); err != nil {
 				return 0, err
 			}
+			writer.stepState.process.Merge = merge
 			code, err := writer.run([]string{"merge", "--abort"}, nil, writer.output, writer.output)
 			if err == nil && code == 0 {
 				writer.removeMergeParents()
@@ -704,8 +717,10 @@ func (b *gitBroker) gitlinks() ([]string, error) {
 
 func (b *gitBroker) commit(step brokerStep) (int, error) {
 	_, statErr := os.Lstat(filepath.Join(b.metadata.GitDir, "MERGE_HEAD"))
+	var merge *brokerMergeRecord
 	if statErr == nil {
-		if err := b.checkMerge(); err != nil {
+		var err error
+		if merge, err = b.checkMerge(); err != nil {
 			return 0, err
 		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
@@ -733,6 +748,9 @@ func (b *gitBroker) commit(step brokerStep) (int, error) {
 			return 0, err
 		}
 		b.stepState.process.Before = &before
+		if b.stepState.process.Merge == nil {
+			b.stepState.process.Merge = merge
+		}
 	}
 	committer := *b
 	committer.profile += b.metadata.mergeCleanupRules()
