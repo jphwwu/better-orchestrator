@@ -15,6 +15,8 @@ var (
 	_ worker.ModelValidator      = Backend{}
 	_ worker.Describer           = Backend{}
 
+	_ worker.ClosedWorktreeParent = Backend{}
+
 	_ worker.SessionDeleter       = (*Session)(nil)
 	_ worker.AccessSession        = (*Session)(nil)
 	_ worker.RecordKeeper         = (*Session)(nil)

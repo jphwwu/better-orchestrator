@@ -47,3 +47,8 @@ func (Backend) SessionHome(stateDir, workerID string) string {
 func (Backend) ModelChecks() worker.ModelChecks {
 	return worker.ModelChecks{AtStart: true, BeforeRestart: true}
 }
+
+// ClosesWorktreeParent: Copilot resolves the sandbox's paths again for every
+// command, so a link in the worktree's place would open where it leads
+// (docs/adr/0015).
+func (Backend) ClosesWorktreeParent() bool { return true }

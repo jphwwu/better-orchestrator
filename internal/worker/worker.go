@@ -135,6 +135,14 @@ type ProcessEnder interface {
 	EndWorkerProcesses() error
 }
 
+// ClosedWorktreeParent is a backend whose sandbox cannot keep a writer from
+// moving its worktree away and leaving a link in its place. The service puts
+// each of its worktrees into a directory of its own that is closed for
+// writing.
+type ClosedWorktreeParent interface {
+	ClosesWorktreeParent() bool
+}
+
 // StopObserver is a session that can tell, after a stopped turn ended it,
 // whether its runtime ended the session or process itself.
 type StopObserver interface {

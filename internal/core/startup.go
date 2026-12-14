@@ -97,7 +97,7 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 			tree = &adopted
 			provisioned.AdoptedFrom = run.adopt.from
 		} else {
-			tree, err = s.createWorktree(context.WithoutCancel(ctx), checkout, provisioned.ID, run.base)
+			tree, err = s.createWorktreeWithParent(context.WithoutCancel(ctx), checkout, provisioned.ID, run.base, s.closesWorktreeParent(provisioned.Runtime))
 		}
 		if err != nil {
 			return provisioned, nil, worker.OpenInfo{}, err

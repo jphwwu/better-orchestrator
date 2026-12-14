@@ -17,7 +17,12 @@ Every Copilot process of a worker, also one that restores a session or only list
 - **Stored sign-in only.** Copilot could also sign in with `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, but every command of the worker could read the token. So a worker uses the login `copilot login` stored, and the sign-in check before a start asks under the same conditions: a setup that has only a token is refused there. The quota display still follows Copilot's own order, because it runs no worker; while one of the variables is set, a Copilot CLI worker shows no quota, since it may be another account's.
 - **One answer per command.** When Copilot could not sandbox a command, it asked for the same command again with the same tool call ID and ran it unconfined once allowed. The second request for an ID is refused, whatever the first answer was.
 
-**Open for writers (ticket #12).** A writer can move its own worktree away and put a link in its place, because the directory above holds every worktree and must stay writable for the service. The next command then writes in a subdirectory of a readable path the link leads to (measured); a target that is not readable stays closed. Writers do not start before this is solved.
+**The worktree cannot be replaced.** A writer could move its worktree away and leave a link in its place, and the next command would write where it leads (measured). Every worktree of a Copilot writer therefore lies in a directory of its own, `worktrees/<worker>/<worker>`, which is closed for writing (mode 0500) and which the sandbox does not let the worker open. Only the service opens it, to remove the worktree. With that, moving, removing and replacing the worktree or its directory fail, and a later command, an edit and the Git tool write in the real one (measured). Considered and rejected:
+
+- *Closing the shared `worktrees` directory:* every start and removal of any worker would have to open it, and a background command of a Copilot writer could use that moment.
+- *Comparing device and inode before every answer:* commands that run at the same time slip through.
+
+A worktree that another runtime's writer had before, directly in `worktrees`, has no such directory, so a Copilot writer does not start in it.
 
 The check reads text made for people, so it holds for the pinned release only. The pin refuses every other release, and the boundary test (`internal/copilot/sandbox_real_test.go`) belongs to every change of the pin.
 

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const worktreeOwnerFile = "better-orchestrator-owner"
@@ -78,6 +80,12 @@ func resolveWorktreeBase(ctx context.Context, repository, ref string) (worktreeB
 }
 
 func (s *Service) createWorktree(ctx context.Context, repository, workerID string, chosen worktreeBase) (*Worktree, error) {
+	return s.createWorktreeWithParent(ctx, repository, workerID, chosen, false)
+}
+
+// createWorktreeWithParent is createWorktree. closedParent puts the worktree
+// into a closed directory of its own (worktree_parent.go).
+func (s *Service) createWorktreeWithParent(ctx context.Context, repository, workerID string, chosen worktreeBase, closedParent bool) (*Worktree, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
@@ -139,7 +147,17 @@ func (s *Service) createWorktree(ctx context.Context, repository, workerID strin
 		}
 		return nil, err
 	}
+	if closedParent {
+		if err := os.Mkdir(tree.Path, 0700); err != nil {
+			return nil, err
+		}
+		tree.Path = filepath.Join(tree.Path, workerID)
+	}
 	if _, err := gitOutput(ctx, repository, "worktree", "add", "--no-track", "-b", tree.Branch, tree.Path, tree.BaseCommit); err != nil {
+		if closedParent {
+			// It stays when Git left something in it.
+			_ = unix.Rmdir(filepath.Dir(tree.Path))
+		}
 		return nil, err
 	}
 
@@ -149,6 +167,11 @@ func (s *Service) createWorktree(ctx context.Context, repository, workerID strin
 	}
 	if err := os.WriteFile(filepath.Join(tree.GitDir, worktreeOwnerFile), []byte(workerID), 0600); err != nil {
 		return nil, errors.Join(err, rollbackNewWorktree(repository, tree))
+	}
+	if closedParent {
+		if err := os.Chmod(filepath.Dir(tree.Path), 0500); err != nil {
+			return nil, errors.Join(err, rollbackNewWorktree(repository, tree))
+		}
 	}
 
 	return tree, nil
@@ -182,7 +205,11 @@ func rollbackNewWorktree(repository string, tree *Worktree) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if _, err := gitOutput(ctx, repository, "worktree", "remove", tree.Path); err != nil {
+	err := removeWorktreeAt(tree.Path, func() error {
+		_, err := gitOutput(ctx, repository, "worktree", "remove", tree.Path)
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	return deleteStartBranch(ctx, repository, tree)
@@ -271,6 +298,11 @@ func (s *Service) leftoverStartWorktree(w Worker) (tree *Worktree, gone bool) {
 		return nil, false
 	}
 	path := workerCheckoutPath(root, w.ID)
+	if s.closesWorktreeParent(w.Runtime) {
+		// A crash can also leave the directory around the checkout alone.
+		_ = unix.Rmdir(path)
+		path = filepath.Join(path, w.ID)
+	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, true
@@ -355,7 +387,11 @@ func (s *Service) rollBackStart(w *Worker) error {
 	if err != nil {
 		return err
 	}
-	if tree.Path != workerCheckoutPath(root, w.ID) || tree.Branch != workerBranch(w.ID) {
+	path := tree.Path
+	if parent := ownWorktreeParent(path); parent != "" {
+		path = parent
+	}
+	if path != workerCheckoutPath(root, w.ID) || tree.Branch != workerBranch(w.ID) {
 		return fmt.Errorf("checkout %s is not the one created for worker %s", tree.Path, w.ID)
 	}
 

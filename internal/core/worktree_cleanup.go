@@ -109,7 +109,7 @@ func (c *ArchivedCleanup) load(ctx context.Context) (*Service, error) {
 	}
 	// A restart hands a worktree over under its first worker's ID; the owner
 	// file, which the preview verifies, names the worker that holds it now.
-	if filepath.Base(worker.ID) != worker.ID || filepath.Dir(worker.Worktree.Path) != filepath.Join(stateDir, "worktrees") {
+	if filepath.Base(worker.ID) != worker.ID || worktreeRootOf(worker.Worktree.Path) != filepath.Join(stateDir, "worktrees") {
 		return nil, errors.New("archived worktree is outside its recorded session")
 	}
 	if err := history.restoreWorktreeRemovals(func(_ *workerRun, err error) error { return err }); err != nil {
@@ -225,7 +225,11 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 		return CleanupResult{}, fmt.Errorf("record worktree removal: %w", err)
 	}
 
-	if _, err := gitOutput(ctx, tree.CommonDir, "--git-dir=.", "worktree", "remove", "--", tree.Path); err != nil && !worktreeWasRemoved(tree) {
+	err = removeWorktreeAt(tree.Path, func() error {
+		_, err := gitOutput(ctx, tree.CommonDir, "--git-dir=.", "worktree", "remove", "--", tree.Path)
+		return err
+	})
+	if err != nil && !worktreeWasRemoved(tree) {
 		return CleanupResult{}, err
 	}
 
