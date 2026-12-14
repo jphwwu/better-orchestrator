@@ -27,7 +27,6 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 	"golang.org/x/sys/unix"
 )
 
@@ -189,7 +188,7 @@ type processList struct {
 	// first.
 	newestFirst []int
 	// parents maps each PID to its parent's PID, and started to the time it
-	// started, as processStart gives it.
+	// started, as processState gives it.
 	parents map[int]int
 	started map[int]int64
 }
@@ -241,7 +240,7 @@ func userProcesses() (processList, error) {
 			pid := int(process.Proc.P_pid)
 			processes.newestFirst = append(processes.newestFirst, pid)
 			processes.parents[pid] = int(process.Eproc.Ppid)
-			processes.started[pid] = process.Proc.P_starttime.Sec*1_000_000 + int64(process.Proc.P_starttime.Usec)
+			processes.started[pid] = startTime(process.Proc.P_starttime)
 		}
 	}
 	// The kernel lists the newest process first today, but does not promise
@@ -267,37 +266,69 @@ const (
 	quietTimeout = 30 * time.Second
 )
 
-// listProcesses, processStart and signalProcess are seams for tests.
-// processStart is 0 for a process that is gone.
+// listProcesses, processState and signalProcess are seams for tests.
 var (
 	listProcesses = userProcesses
-	processStart  = processgroup.LeaderStart
+	processState  = kernelProcessState
 	signalProcess = syscall.Kill
 )
+
+// kernelProcessState reads when a process started, 0 for one that is gone, and
+// whether it is suspended.
+func kernelProcessState(pid int) (started int64, suspended bool, err error) {
+	found, err := unix.SysctlKinfoProcSlice("kern.proc.pid", pid)
+	if err != nil || len(found) == 0 {
+		return 0, false, err
+	}
+	// SSTOP of <sys/proc.h>.
+	const stoppedState = 4
+	process := found[0].Proc
+	return startTime(process.P_starttime), process.P_stat == stoppedState, nil
+}
+
+func startTime(started unix.Timeval) int64 { return started.Sec*1_000_000 + int64(started.Usec) }
 
 // stopMatching stops the process a look found and returns when it started. A
 // PID can pass to another program at any moment, so the process is known by its
 // start time too: the one listed, or for a PID the list lacks one that is read
-// before the process is matched again. What was stopped and is not that process
-// goes on. gone says that the process ended first.
+// before the process is matched again. It is read right before the signal and
+// right after it. Between a look and its signal a tiny gap remains, which the
+// system gives no means to close; what got the PID in it goes on again. gone
+// says that the process ended first, and err that nobody knows what it does.
 func stopMatching(pid int, processes processList, match func(pid int, parents map[int]int) bool) (started int64, gone bool, err error) {
 	started, listed := processes.started[pid]
 	if !listed {
-		if started, err = processStart(pid); err != nil {
-			return 0, false, err
+		if started, _, err = processState(pid); err != nil {
+			return 0, false, fmt.Errorf("identify process %d: %w", pid, err)
 		}
 		if started == 0 || !match(pid, processes.parents) {
 			return 0, true, nil
 		}
 	}
+	now, suspended, err := processState(pid)
+	if err != nil {
+		return 0, false, fmt.Errorf("identify process %d: %w", pid, err)
+	}
+	if now != started {
+		return 0, true, nil
+	}
 	if err := signalProcess(pid, syscall.SIGSTOP); err != nil {
-		return 0, errors.Is(err, syscall.ESRCH), err
+		if errors.Is(err, syscall.ESRCH) {
+			return 0, true, nil
+		}
+		return 0, false, fmt.Errorf("stop process %d: %w", pid, err)
 	}
-	if now, err := processStart(pid); err != nil || now != started {
+	now, _, err = processState(pid)
+	if err == nil && now == started {
+		return started, false, nil
+	}
+	if !suspended {
 		_ = signalProcess(pid, syscall.SIGCONT)
-		return 0, err == nil, err
 	}
-	return started, false, nil
+	if err != nil {
+		return 0, false, fmt.Errorf("identify process %d: %w", pid, err)
+	}
+	return 0, true, nil
 }
 
 // endProcesses stops every matching process of the user until quietRounds
@@ -306,6 +337,8 @@ func stopMatching(pid int, processes processList, match func(pid int, parents ma
 func endProcesses(match func(pid int, parents map[int]int) bool, follow bool) (int, error) {
 	self := os.Getpid()
 	stopped := make(map[int]int64)
+	// unresolved are the processes the last look matched and could not stop.
+	var unresolved error
 	start := time.Now()
 	quiet := 0
 	for quiet < quietRounds {
@@ -327,19 +360,19 @@ func endProcesses(match func(pid int, parents map[int]int) bool, follow bool) (i
 		// still alive is gone before its turn in nearly every look, and 25
 		// quiet looks prove nothing (ticket 16 of the hardening run).
 		found := false
+		unresolved = nil
 		processes.visit(follow, func(pid int) bool {
 			if pid <= 1 || pid == self || stopped[pid] != 0 || !match(pid, processes.parents) {
 				return false
 			}
 			started, gone, err := stopMatching(pid, processes, match)
-			if err != nil && !gone {
-				// The last look of EndProcesses reports one that stays.
-				return false
-			}
-			if !gone {
+			switch {
+			case err != nil:
+				unresolved = errors.Join(unresolved, err)
+			case !gone:
 				stopped[pid] = started
 			}
-			// One that ended by itself can have left a child.
+			// Also one that ended by itself: it can have left a child.
 			found = true
 			return true
 		})
@@ -350,9 +383,9 @@ func endProcesses(match func(pid int, parents map[int]int) bool, follow bool) (i
 		}
 	}
 
-	var errs error
+	errs := unresolved
 	for pid, started := range stopped {
-		now, err := processStart(pid)
+		now, _, err := processState(pid)
 		if err == nil && now != started {
 			// It ended, and the PID may be another program's.
 			continue
@@ -365,7 +398,7 @@ func endProcesses(match func(pid int, parents map[int]int) bool, follow bool) (i
 		}
 	}
 	switch {
-	case quiet >= quietRounds:
+	case quiet >= quietRounds || unresolved != nil:
 	case quiet == 0:
 		errs = errors.Join(errs, errors.New("processes kept appearing while ending them"))
 	default:

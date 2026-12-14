@@ -371,15 +371,15 @@ func TestSlowQuietScanIsNotReportedAsProcessChurn(t *testing.T) {
 func TestProcessChurnUntilTheTimeLimitIsReported(t *testing.T) {
 	// PIDs above the system's limit: no real process is touched.
 	next := 1 << 30
-	originalList, originalStart, originalSignal := listProcesses, processStart, signalProcess
+	originalList, originalState, originalSignal := listProcesses, processState, signalProcess
 	listProcesses = func() (processList, error) {
 		time.Sleep(time.Millisecond)
 		next++
 		return processList{newestFirst: []int{next}, parents: map[int]int{next: 1}}, nil
 	}
-	processStart = func(int) (int64, error) { return 1, nil }
+	processState = func(int) (int64, bool, error) { return 1, false, nil }
 	signalProcess = func(int, syscall.Signal) error { return nil }
-	t.Cleanup(func() { listProcesses, processStart, signalProcess = originalList, originalStart, originalSignal })
+	t.Cleanup(func() { listProcesses, processState, signalProcess = originalList, originalState, originalSignal })
 
 	start := time.Now()
 	_, err := endProcesses(func(int, map[int]int) bool { return true }, false)
@@ -421,42 +421,97 @@ func TestEndProcessesReportsALastLookThatFailed(t *testing.T) {
 	}
 }
 
-// The PID of a process can pass to another program before it is stopped or
-// killed. That program goes on.
-func TestEndProcessesSparesAProgramThatGotThePID(t *testing.T) {
+// fakeProcess lets one look find a process that started at 5, with an
+// impossible PID, and answers for it. It returns the signals sent to it.
+func fakeProcess(t *testing.T, always bool, state func(read int) (int64, bool, error), signal func(syscall.Signal) error) *[]syscall.Signal {
+	t.Helper()
 	const pid = 1 << 30
+	originalList, originalState, originalSignal := listProcesses, processState, signalProcess
+	t.Cleanup(func() { listProcesses, processState, signalProcess = originalList, originalState, originalSignal })
+	looks, reads := 0, 0
+	listProcesses = func() (processList, error) {
+		time.Sleep(time.Millisecond)
+		if looks++; looks > 1 && !always {
+			return processList{}, nil
+		}
+		return processList{newestFirst: []int{pid}, parents: map[int]int{pid: 7}, started: map[int]int64{pid: 5}}, nil
+	}
+	processState = func(int) (int64, bool, error) { reads++; return state(reads) }
+	var signals []syscall.Signal
+	signalProcess = func(_ int, sent syscall.Signal) error {
+		signals = append(signals, sent)
+		if signal == nil {
+			return nil
+		}
+		return signal(sent)
+	}
+	return &signals
+}
+
+// The PID of a process can pass to another program at any moment. That program
+// goes on, and one that was suspended stays so.
+func TestEndProcessesSparesAProgramThatGotThePID(t *testing.T) {
 	for name, test := range map[string]struct {
 		// starts are the start times read for the PID, the last one for good.
-		starts  []int64
-		signals []syscall.Signal
+		starts    []int64
+		suspended bool
+		signals   []syscall.Signal
 	}{
-		"nobody got it":      {[]int64{5}, []syscall.Signal{syscall.SIGSTOP, syscall.SIGKILL}},
-		"before the stop":    {[]int64{6}, []syscall.Signal{syscall.SIGSTOP, syscall.SIGCONT}},
-		"before the kill":    {[]int64{5, 6}, []syscall.Signal{syscall.SIGSTOP}},
-		"gone, nobody there": {[]int64{5, 0}, []syscall.Signal{syscall.SIGSTOP}},
+		"nobody got it":                    {[]int64{5}, false, []syscall.Signal{syscall.SIGSTOP, syscall.SIGKILL}},
+		"before the stop":                  {[]int64{6}, false, nil},
+		"before the stop, suspended":       {[]int64{6}, true, nil},
+		"gone before the stop":             {[]int64{0}, false, nil},
+		"right before the stop":            {[]int64{5, 6}, false, []syscall.Signal{syscall.SIGSTOP, syscall.SIGCONT}},
+		"right before the stop, suspended": {[]int64{5, 6}, true, []syscall.Signal{syscall.SIGSTOP}},
+		"before the kill":                  {[]int64{5, 5, 6}, false, []syscall.Signal{syscall.SIGSTOP}},
+		"gone before the kill":             {[]int64{5, 5, 0}, false, []syscall.Signal{syscall.SIGSTOP}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			originalList, originalStart, originalSignal := listProcesses, processStart, signalProcess
-			t.Cleanup(func() { listProcesses, processStart, signalProcess = originalList, originalStart, originalSignal })
-			looks, reads := 0, 0
-			listProcesses = func() (processList, error) {
-				if looks++; looks > 1 {
-					return processList{}, nil
-				}
-				return processList{newestFirst: []int{pid}, parents: map[int]int{pid: 1}, started: map[int]int64{pid: 5}}, nil
-			}
-			processStart = func(int) (int64, error) {
-				reads++
-				return test.starts[min(reads, len(test.starts))-1], nil
-			}
-			var signals []syscall.Signal
-			signalProcess = func(_ int, signal syscall.Signal) error { signals = append(signals, signal); return nil }
-
+			signals := fakeProcess(t, false, func(read int) (int64, bool, error) {
+				return test.starts[min(read, len(test.starts))-1], test.suspended, nil
+			}, nil)
 			if _, err := endProcesses(func(int, map[int]int) bool { return true }, false); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(signals, test.signals) {
-				t.Errorf("signals = %v, want %v", signals, test.signals)
+			if !slices.Equal(*signals, test.signals) {
+				t.Errorf("signals = %v, want %v", *signals, test.signals)
+			}
+		})
+	}
+}
+
+// A process that matches and cannot be stopped is no quiet look, also for a
+// search without a last one. One that merely ended is no failure.
+func TestProcessThatCannotBeStoppedIsReported(t *testing.T) {
+	broken := errors.New("no answer from the kernel")
+	here := func(int) (int64, bool, error) { return 5, false, nil }
+	for name, test := range map[string]struct {
+		state  func(read int) (int64, bool, error)
+		signal func(syscall.Signal) error
+		always bool
+		want   error
+	}{
+		"no identity before the stop": {func(int) (int64, bool, error) { return 0, false, broken }, nil, true, broken},
+		"no identity after the stop": {func(read int) (int64, bool, error) {
+			if read%2 == 0 {
+				return 0, false, broken
+			}
+			return 5, false, nil
+		}, nil, true, broken},
+		"no right to stop it": {here, func(syscall.Signal) error { return syscall.EPERM }, true, syscall.EPERM},
+		"ended meanwhile":     {here, func(syscall.Signal) error { return syscall.ESRCH }, false, nil},
+		"no answer once": {func(read int) (int64, bool, error) {
+			if read == 1 {
+				return 0, false, broken
+			}
+			return 5, false, nil
+		}, nil, false, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeProcess(t, test.always, test.state, test.signal)
+			_, err := EndDescendants(7, nil)
+			if !errors.Is(err, test.want) || test.want == nil && err != nil {
+				t.Errorf("end = %v, want %v", err, test.want)
 			}
 		})
 	}

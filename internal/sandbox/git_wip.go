@@ -121,6 +121,19 @@ func refuseOperationInProgress(metadata GitMetadata) error {
 	return nil
 }
 
+// keepWIPCommit takes over a WIP commit whose Git was stopped after it had made
+// it, as commitWorktreeAsWIP does with any other. A tip that is not certainly
+// that commit counts as one Git could not name.
+func (b *gitBroker) keepWIPCommit(stopped stoppedCommit) {
+	b.wipCommitted = true
+	if !stopped.published {
+		b.wipHeadErr = errors.New(stopped.notice)
+		return
+	}
+	b.wipCommit = stopped.commit
+	b.wipRecordErr = b.recordWIPCommit(b.wipCommit)
+}
+
 // commitWorktreeAsWIP stages every change that is not ignored and commits it.
 // The caller holds the index lock, so a failure publishes no index. The merge
 // check repeats under the lock: another process can start a merge after

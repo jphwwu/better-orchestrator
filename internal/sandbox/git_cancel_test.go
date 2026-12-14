@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -77,14 +78,20 @@ func TestStepKeepsALockItDidNotMake(t *testing.T) {
 	}
 }
 
-// killedGit runs a commit command whose Git runs script instead, ignores the
-// cancel that then comes, leaves its lock and is killed.
+// killedGit runs a commit command whose Git is killed (killingGit).
 func killedGit(t *testing.T, tree testWorktree, command, script string) (GitRun, error) {
 	t.Helper()
+	return fixtureGitCommand(t, tree, command, killingGit(t, script))
+}
+
+// killingGit runs script in place of git commit, which then ignores the cancel
+// that comes, leaves its lock and is killed.
+func killingGit(t *testing.T, script string) func(string, []string) *exec.Cmd {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	t.Cleanup(cancel)
 	ready := filepath.Join(t.TempDir(), "ready")
-	return fixtureGitCommand(t, tree, command, func(_ string, args []string) *exec.Cmd {
+	return func(_ string, args []string) *exec.Cmd {
 		if args[0] != "commit" {
 			return exec.CommandContext(ctx, "git", args...)
 		}
@@ -98,29 +105,55 @@ func killedGit(t *testing.T, tree testWorktree, command, script string) (GitRun,
 		}()
 		script := `trap "" TERM; ` + script + `; : > "$GIT_INDEX_FILE.lock"; : > "$0"; exec sleep 30`
 		return exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", script, ready}, args...)...)
-	})
+	}
 }
 
 // git commit -a stages in the broker's private index. Without it the index of
 // the worktree would undo the commit that was made, and the next plain commit
 // would do that.
 func TestKilledCommitLeavesTheIndexOfTheCommitItMade(t *testing.T) {
+	plain, amend := "git commit -am 'Change a'", "git commit -a --amend --no-edit"
 	for name, test := range map[string]struct {
-		script, staged, notice string
+		command, script, staged, notice string
+		// prepare changes the branch before the step.
+		prepare func(t *testing.T, tree testWorktree)
 	}{
-		"its own commit": {`git "$@"`, "", "it had made the commit"},
+		"its own commit": {plain, `git "$@"`, "", "it had made the commit", nil},
 		// Not what the step alone does, so nobody knows what the index holds.
-		"another commit too": {`git "$@"; git commit -q --allow-empty -m other`, "a.txt", "does not belong to that commit"},
-		"no commit":          {`:`, "", ""},
+		"another commit too":   {plain, `git "$@"; git commit -q --allow-empty -m other`, "a.txt", "does not belong to that commit", nil},
+		"no commit":            {plain, `:`, "", "", nil},
+		"amended first commit": {amend, `git "$@"`, "", "it had made the commit", nil},
+		"amended later commit": {amend, `git "$@"`, "", "it had made the commit", func(t *testing.T, tree testWorktree) {
+			runGit(t, tree.checkout, "commit", "-q", "--allow-empty", "-m", "Later")
+		}},
+		"amended merge": {amend, `git "$@"`, "", "it had made the commit", func(t *testing.T, tree testWorktree) {
+			runGit(t, tree.repository, "commit", "-q", "--allow-empty", "-m", "Base change")
+			runGit(t, tree.checkout, "merge", "-q", "--no-ff", "-m", "Merge the base", "main")
+		}},
+		// Looks like an amendment from the old tip's side only.
+		"plain commit in place of the amendment": {amend, `git commit -q -m other`, "a.txt", "does not belong to that commit", nil},
+		"merge without its second parent": {"git commit -am 'Merge'", `rm "$GIT_DIR/MERGE_HEAD"; git "$@"`, "a.txt", "does not belong to that commit", func(t *testing.T, tree testWorktree) {
+			writeTestFile(t, filepath.Join(tree.repository, "b.txt"), "b\n")
+			runGit(t, tree.repository, "add", "b.txt")
+			runGit(t, tree.repository, "commit", "-q", "-m", "Base change")
+			runGit(t, tree.checkout, "merge", "-q", "--no-ff", "--no-commit", "main")
+			ours, theirs := runGit(t, tree.checkout, "rev-parse", "HEAD"), runGit(t, tree.repository, "rev-parse", "main")
+			writeTestFile(t, filepath.Join(tree.metadata.GitDir, mergeParentsFile), ours+"\n"+theirs+"\n")
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tree := newTestWorktree(t)
+			tree.metadata.MergeBase = "refs/heads/main"
+			if test.prepare != nil {
+				test.prepare(t, tree)
+			}
 			writeTestFile(t, filepath.Join(tree.checkout, "a.txt"), "changed here\n")
-			run, err := killedGit(t, tree, "git commit -am 'Change a'", test.script)
+			run, err := killedGit(t, tree, test.command, test.script)
 			if err != nil || run.ExitCode == 0 {
 				t.Fatalf("the killed commit = %+v, %v", run, err)
 			}
-			if staged := runGit(t, tree.checkout, "diff", "--cached", "--name-only"); staged != test.staged {
+			staged := runGit(t, tree.checkout, "diff", "--cached", "--name-only")
+			if (staged == "") != (test.staged == "") || !strings.Contains(staged, test.staged) {
 				t.Errorf("staged = %q, want %q", staged, test.staged)
 			}
 			if test.notice != "" && !strings.Contains(run.Output, test.notice) || test.notice == "" && strings.Contains(run.Output, "Better Orchestrator") {
@@ -130,6 +163,48 @@ func TestKilledCommitLeavesTheIndexOfTheCommitItMade(t *testing.T) {
 				if _, err := os.Lstat(filepath.Join(tree.metadata.GitDir, lock)); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("%s stayed: %v", lock, err)
 				}
+			}
+		})
+	}
+}
+
+// A WIP commit whose Git was killed after it had made it is a WIP commit like
+// any other: named, recorded for the worker to dissolve, and its index is the
+// worktree's. One that is not certain counts as one Git could not name.
+func TestKilledWIPCommitIsNamedAndRecorded(t *testing.T) {
+	for name, test := range map[string]struct {
+		script string
+		named  bool
+	}{
+		"made":                 {`git "$@"`, true},
+		"made and another too": {`git "$@"; git commit -q --allow-empty -m other`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tree := newTestWorktree(t)
+			writeTestFile(t, filepath.Join(tree.checkout, "a.txt"), "changed here\n")
+			var output bytes.Buffer
+			b := fixtureBroker(tree, &output, killingGit(t, test.script))
+			step := brokerStep{kind: commitWIP, args: []string{"commit", "--message", "WIP: w (canceled)"}}
+			code, err := b.runStep(step, filepath.Join(tree.metadata.GitDir, "index"), filepath.Join(tree.metadata.GitDir, "index.lock"))
+			if code != 0 || err != nil || !b.wipCommitted {
+				t.Fatalf("step = %d, %v, committed %v", code, err, b.wipCommitted)
+			}
+			recorded, err := b.recordedWIPCommit()
+			if err != nil {
+				t.Fatal(err)
+			}
+			head := runGit(t, tree.checkout, "rev-parse", "HEAD")
+			if !test.named {
+				if b.wipCommit != "" || b.wipHeadErr == nil || recorded != "" {
+					t.Errorf("commit %q, recorded %q, %v; want it unnamed", b.wipCommit, recorded, b.wipHeadErr)
+				}
+				return
+			}
+			if b.wipCommit != head || recorded != head || b.wipHeadErr != nil || b.wipRecordErr != nil {
+				t.Errorf("commit %q, recorded %q, want %q; %v, %v", b.wipCommit, recorded, head, b.wipHeadErr, b.wipRecordErr)
+			}
+			if status := runGit(t, tree.checkout, "status", "--porcelain"); status != "" {
+				t.Errorf("status = %q", status)
 			}
 		})
 	}

@@ -364,6 +364,8 @@ type brokerStep struct {
 	args        []string
 	messageFile string
 	next        string
+	// amend replaces the tip instead of adding a commit.
+	amend bool
 }
 
 func brokerSteps(segments []segment, scope Scope) ([]brokerStep, bool) {
@@ -593,7 +595,7 @@ func (c *classifier) gitCommit(args []string) (brokerStep, bool) {
 		return brokerStep{}, false
 	}
 
-	return brokerStep{kind: kind, args: argv, messageFile: messageFile}, true
+	return brokerStep{kind: kind, args: argv, messageFile: messageFile, amend: amend}, true
 }
 
 const driverKeys = `^(include(if)?\.|filter\.|diff\..*\.(command|textconv)$|diff\.external$|gpg\..*program$|core\.alternaterefscommand$|commit\.gpgsign$|log\.showsignature$)`

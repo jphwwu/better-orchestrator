@@ -361,20 +361,26 @@ func (b *gitBroker) runStep(step brokerStep, index, lockPath string) (int, error
 		return b.merge(index, lockPath)
 	}
 
-	before := ""
+	var expected expectedCommit
 	if step.commits() {
-		before = b.tip()
+		expected = b.expectCommit(step)
 	}
 	code, err := b.execute(step)
 	if code != 0 || err != nil {
-		if step.commits() {
-			var notice string
-			published, notice = b.publishAfterStop(before, index, lockPath)
-			if notice != "" && err != nil {
-				err = fmt.Errorf("%w; %s", err, notice)
-			} else if notice != "" {
-				b.output.appendNotice("Better Orchestrator: " + notice)
-			}
+		if !step.commits() {
+			return code, err
+		}
+		stopped := b.lookAfterStop(expected, index, lockPath)
+		published = stopped.published
+		if step.kind == commitWIP && stopped.commit != "" {
+			// The WIP commit is made, whatever became of Git.
+			b.keepWIPCommit(stopped)
+			return 0, nil
+		}
+		if stopped.notice != "" && err != nil {
+			err = fmt.Errorf("%w; %s", err, stopped.notice)
+		} else if stopped.notice != "" {
+			b.output.appendNotice("Better Orchestrator: " + stopped.notice)
 		}
 		return code, err
 	}
@@ -397,24 +403,61 @@ func (s brokerStep) commits() bool {
 }
 
 // tip is the commit of HEAD, or "" on a branch without one.
-func (b *gitBroker) tip() string {
-	tip, err := b.query([]string{"rev-parse", "--verify", "--quiet", "HEAD^{commit}"}, 0)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(tip)
+func (b *gitBroker) tip() (string, error) {
+	tip, err := b.query([]string{"rev-parse", "--verify", "--quiet", "HEAD^{commit}"}, 0, 1)
+	return strings.TrimSpace(tip), err
 }
 
-// stopRepairLimit bounds publishAfterStop.
+// parents are the parents of a commit, in their order.
+func (b *gitBroker) parents(commit string) ([]string, error) {
+	parents, err := b.query([]string{"rev-parse", commit + "^@"}, 0)
+	return strings.Fields(parents), err
+}
+
+// expectedCommit is what a commit step does to the branch: from the tip before
+// to a commit with exactly these parents. err is why that is not known.
+type expectedCommit struct {
+	before  string
+	parents []string
+	err     error
+}
+
+func (b *gitBroker) expectCommit(step brokerStep) (expected expectedCommit) {
+	if expected.before, expected.err = b.tip(); expected.err != nil || expected.before == "" {
+		return expected
+	}
+	if step.amend {
+		expected.parents, expected.err = b.parents(expected.before)
+		return expected
+	}
+	expected.parents = []string{expected.before}
+	merged, err := os.ReadFile(filepath.Join(b.metadata.GitDir, "MERGE_HEAD"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		expected.err = err
+	}
+	expected.parents = append(expected.parents, strings.Fields(string(merged))...)
+	return expected
+}
+
+// stoppedCommit is what a commit step left that did not succeed: the new tip
+// if it moved the branch, whether the index of that commit is the worktree's
+// now, and what the caller should know.
+type stoppedCommit struct {
+	commit    string
+	published bool
+	notice    string
+}
+
+// stopRepairLimit bounds lookAfterStop.
 const stopRepairLimit = 10 * time.Second
 
-// publishAfterStop handles a commit step that did not succeed although Git
-// moved the branch: a Git that is killed right after that. Without the private
-// index, the worktree's own would show the commit's changes as staged to be
-// undone. It becomes the worktree's index if the branch moved by one commit of
-// this very content, from the tip the step started on; otherwise the notice
-// says what to do. The caller holds index.lock.
-func (b *gitBroker) publishAfterStop(before, index, lockPath string) (published bool, notice string) {
+// lookAfterStop handles a commit step that did not succeed although Git moved
+// the branch: a Git that is killed right after that. Without the private index,
+// the worktree's own would show the commit's changes as staged to be undone. It
+// becomes the worktree's index if the new tip is the commit the step makes, by
+// all its parents and its content; otherwise the notice says what to do. The
+// caller holds index.lock.
+func (b *gitBroker) lookAfterStop(expected expectedCommit, index, lockPath string) (stopped stoppedCommit) {
 	looker := *b
 	if b.commandIn != nil {
 		// The context of the step has usually ended.
@@ -422,16 +465,20 @@ func (b *gitBroker) publishAfterStop(before, index, lockPath string) (published 
 		defer cancel()
 		looker.command = b.commandIn(ctx)
 	}
-	after := looker.tip()
-	if after == "" || after == before {
-		return false, ""
+	after, err := looker.tip()
+	if err == nil {
+		err = expected.err
+	}
+	if err != nil {
+		return stoppedCommit{notice: "Git did not finish, and the Git broker could not look whether the commit was made; check git log and git status before you commit again"}
+	}
+	if after == "" || after == expected.before {
+		return stoppedCommit{}
 	}
 
-	parents, err := looker.query([]string{"rev-parse", after + "^@"}, 0)
-	if err == nil {
-		if parent, _, _ := strings.Cut(strings.TrimSpace(parents), "\n"); parent != before {
-			err = errors.New("it has another parent")
-		}
+	parents, err := looker.parents(after)
+	if err == nil && !slices.Equal(parents, expected.parents) {
+		err = errors.New("it has other parents")
 	}
 	if err == nil {
 		_, err = looker.query([]string{"diff-index", "--cached", "--quiet", "--ignore-submodules=none", after}, 0)
@@ -440,10 +487,10 @@ func (b *gitBroker) publishAfterStop(before, index, lockPath string) (published 
 		err = os.Rename(lockPath, index)
 	}
 	if err != nil {
-		return false, "Git was stopped after the branch moved to " + after + ", and the index does not belong to that commit, " +
-			"so git status can show its changes as staged to be undone; run git add on the files of the commit before you commit again"
+		return stoppedCommit{commit: after, notice: "Git was stopped after the branch moved to " + after + ", and the index does not belong to that commit, " +
+			"so git status can show its changes as staged to be undone; run git add on the files of the commit before you commit again"}
 	}
-	return true, "Git was stopped after it had made the commit " + after + "; the index belongs to that commit"
+	return stoppedCommit{commit: after, published: true, notice: "Git was stopped after it had made the commit " + after + "; the index belongs to that commit"}
 }
 
 func (b *gitBroker) copyIndex(index string, lock *os.File) (int, error) {
