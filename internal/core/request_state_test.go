@@ -213,3 +213,109 @@ func TestFailedCheckpointKeepsTheLivePartialReply(t *testing.T) {
 		t.Fatalf("partial reply = %q, error %v", first.request.Reply, err)
 	}
 }
+
+// Read only the committed files, with no service, runtime or cleanup.
+func reopenState(t *testing.T, before *requestState) *requestState {
+	t.Helper()
+	after := newRequestState(before.stateDir)
+	if skipped, err := after.readHistoryRecords(); err != nil || len(skipped) != 0 {
+		t.Fatalf("reload: %v, skipped %v", err, skipped)
+	}
+	return &after
+}
+
+func TestCrashAfterInterruptAdmissionBeforeCancelKeepsQueueAndOwner(t *testing.T) {
+	state, run := admittedWorker(t)
+	first := run.active
+	if err := state.startRequest(run, run.worker, first); err != nil {
+		t.Fatal(err)
+	}
+	last := stateRequest("last", 2)
+	if _, err := state.acceptRequest(run, run.worker, last, false); err != nil {
+		t.Fatal(err)
+	}
+	urgent := stateRequest("urgent", 3)
+	urgent.request.InterruptedRequestID = first.request.RequestID
+	w := run.worker
+	w.OwnerID = "new-owner"
+	if _, err := state.acceptRequest(run, w, urgent, true); err != nil {
+		t.Fatal(err)
+	}
+	after := reopenState(t, state)
+	got := after.workers[0].worker
+	if got.LatestRequestID != "request_last" || got.OwnerID != "new-owner" || len(got.RequestIDs) != 3 {
+		t.Fatalf("worker after crash = %+v", got)
+	}
+	if after.requests["request_first"].request.Status != working || after.requests["request_urgent"].request.Status != queued {
+		t.Fatal("restart lost a receipt or invented a cancellation")
+	}
+}
+
+func TestCrashBetweenQueuedCancellationsKeepsOnlyTheSavedOutcome(t *testing.T) {
+	state, run := admittedWorker(t)
+	if err := state.startRequest(run, run.worker, run.active); err != nil {
+		t.Fatal(err)
+	}
+	second, third := stateRequest("second", 2), stateRequest("third", 3)
+	for _, next := range []*requestRun{second, third} {
+		if _, err := state.acceptRequest(run, run.worker, next, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := &CancelSource{Source: CancelFromTUI}
+	if err := state.endRequest(run, second, run.ending(second, canceled, source)); err != nil {
+		t.Fatal(err)
+	}
+	restore := blockStateWrites(state)
+	if err := state.endRequest(run, third, run.ending(third, canceled, source)); err == nil {
+		t.Fatal("second cancellation unexpectedly saved")
+	}
+	if len(run.queue) != 1 || run.queue[0] != third || third.request.Status != queued {
+		t.Fatal("failed save consumed the queue")
+	}
+	restore()
+	after := reopenState(t, state)
+	saved := after.requests["request_second"].request
+	if saved.Status != canceled || saved.FinishedAt.IsZero() || !saved.StartedAt.IsZero() || saved.CanceledBy == nil || after.requests["request_third"].request.Status != queued {
+		t.Fatal("recovered more or less than the first cancellation")
+	}
+}
+
+func TestCrashAfterWorkerChangeBeforeLateDeliveryKeepsTheNewestRevision(t *testing.T) {
+	state, run := admittedWorker(t)
+	first := run.active
+	if err := state.startRequest(run, run.worker, first); err != nil {
+		t.Fatal(err)
+	}
+	second := stateRequest("second", 2)
+	if _, err := state.acceptRequest(run, run.worker, second, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.endRequest(run, first, run.ending(first, completed, nil)); err != nil {
+		t.Fatal(err)
+	}
+	// The first request's end is the newest save. Reload, then change
+	// only the worker while its latest request is still queued.
+	state = reopenState(t, state)
+	run = state.workers[0]
+	w := run.worker
+	w.Name, w.Model = "Renamed", "new-model"
+	if err := state.saveWorker(run, w); err != nil {
+		t.Fatal(err)
+	}
+	state = reopenState(t, state)
+	r := state.requests["request_first"]
+	if r.request.delivered || state.workers[0].worker.Name != "Renamed" {
+		t.Fatal("rename lost or old result already delivered")
+	}
+	next := r.request
+	next.delivered = true
+	if err := state.saveRequest(&r.request, next); err != nil {
+		t.Fatal(err)
+	}
+	after := reopenState(t, state)
+	got := after.workers[0].worker
+	if got.Name != "Renamed" || got.Model != "new-model" || got.LatestRequestID != "request_second" || !after.requests["request_first"].request.delivered {
+		t.Fatalf("late delivery lost worker state: %+v", got)
+	}
+}

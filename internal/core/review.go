@@ -709,7 +709,7 @@ func (s *Service) restoreReview(parent *Request, review *Review) error {
 	return s.checkpoint(parent)
 }
 
-func (s *Service) restoreLegacyReviewer(r *Review, options ReviewerOptions, workers map[string]*workerRun) {
+func (s *requestState) restoreLegacyReviewer(r *Review, options ReviewerOptions, workers map[string]*workerRun) {
 	if r == nil || len(r.Reviewers) != 0 || r.ReviewerRequestID == "" {
 		return
 	}

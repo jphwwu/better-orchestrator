@@ -1,10 +1,7 @@
 package core
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"time"
 )
@@ -262,81 +259,4 @@ func (s *requestState) publishEnd(run *workerRun, request *requestRun, end reque
 		s.removeWorkerLocked(run)
 		s.failedStarts[end.worker.ID] = end.worker
 	}
-}
-
-type historyRecord struct {
-	// WorkerRevision orders saves of the worker across all its request files.
-	WorkerRevision uint64 `json:"worker_revision,omitempty"`
-	// WorkerRequests is the highest request sequence the worker had at this
-	// save. A build without these fields can add requests after a downgrade,
-	// and then this save is out of date.
-	WorkerRequests int `json:"worker_requests,omitempty"`
-
-	FinishedSince time.Time   `json:"finished_since,omitzero"`
-	Worker        Worker      `json:"worker"`
-	Request       Request     `json:"request"`
-	Submission    *submission `json:"submission,omitempty"`
-	Delivered     *bool       `json:"delivered,omitempty"`
-
-	Thinking []ThinkingBlock `json:"thinking,omitempty"`
-
-	recordedWorkerOwner
-}
-
-// Keep the top-level field names used in request history.
-type recordedWorkerOwner struct {
-	OwnerID    string `json:"worker_owner,omitempty"`
-	OwnerLabel string `json:"worker_owner_label,omitempty"`
-	// Records from before explicit labels leave it false: their labels are directory names.
-	OwnerLabelSet bool  `json:"worker_owner_label_set,omitempty"`
-	OwnerLabelRev int64 `json:"worker_owner_label_rev,omitempty"`
-}
-
-func (s *requestState) persist(worker Worker, request Request) error {
-	if s.setAside[worker.ID] || s.setAside[request.WorkerID] {
-		return fmt.Errorf("worker %s was not restored; its records stay unchanged", request.WorkerID)
-	}
-	// The sequence identifies the conversation order without duplicating its ID list across records.
-	requests := max(len(worker.RequestIDs), request.Sequence)
-	worker.RequestIDs = nil
-	worker.Usage = nil
-
-	// Keep ownership in the history record's existing fields.
-	owner := worker.WorkerOwner
-	worker.WorkerOwner = WorkerOwner{}
-	// The service lock serializes saves. Even a late delivery of an old
-	// request writes the current worker, independently of request sequence.
-	record := historyRecord{
-		WorkerRevision: s.workerRevision + 1, WorkerRequests: requests,
-		Worker: worker, Request: request, Submission: request.submission, Delivered: &request.delivered,
-		FinishedSince: request.finishedSince, Thinking: request.thinking, recordedWorkerOwner: recordedWorkerOwner(owner),
-	}
-	if err := s.writeState(request.RequestID+".json", record); err != nil {
-		return err
-	}
-	s.workerRevision = record.WorkerRevision
-	return nil
-}
-
-func (s *requestState) writeState(filename string, record any) error {
-	if s.historyCheck {
-		return nil
-	}
-	file, err := os.CreateTemp(s.stateDir, ".state-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	defer file.Close()
-
-	if err := json.NewEncoder(file).Encode(record); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), filepath.Join(s.stateDir, filename))
 }
