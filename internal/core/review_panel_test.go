@@ -29,6 +29,12 @@ func TestReviewFollowsWriterInstructionsInOrder(t *testing.T) {
 	first.request.Questions = append(first.request.Questions, Question{ID: "auto", State: "answered", AnsweredBy: questionAnsweredAutomatically,
 		AnsweredAt: time.Now(), Prompts: []worker.QuestionPrompt{{ID: "lang", Question: "Which language?"}}, Answers: worker.QuestionAnswers{"lang": {"Go"}}})
 
+	neverRan := s.newRequest(run.worker, "Discard the tab.", Coordinator, submission{}, ReviewerOptions{})
+	defer neverRan.cancel()
+	neverRan.request.Status, neverRan.request.FinishedAt = canceled, time.Now()
+	run.worker.RequestIDs = append(run.worker.RequestIDs, neverRan.request.RequestID)
+	s.requests[neverRan.request.RequestID] = neverRan
+
 	next := s.newRequest(run.worker, "Use a folded section.", Coordinator, submission{}, ReviewerOptions{})
 	defer next.cancel()
 	next.request.StartedAt = time.Now()
@@ -49,7 +55,7 @@ func TestReviewFollowsWriterInstructionsInOrder(t *testing.T) {
 	panel := s.preparePanelLocked(run.worker, &next.request, ReviewerOptions{Runtime: RuntimeCodex}, &reviewSnapshot{})
 	defer panel[0].active.cancel()
 	task := panel[0].active.request.Task
-	for _, absent := range []string{"hunter-secret", "API key?", "Which language?", "Later follow-up."} {
+	for _, absent := range []string{"hunter-secret", "API key?", "Which language?", "Discard the tab.", "Later follow-up."} {
 		if strings.Contains(task, absent) {
 			t.Errorf("reviewer task contains %q: %s", absent, task)
 		}

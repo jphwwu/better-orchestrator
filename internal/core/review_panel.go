@@ -92,7 +92,9 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 		}
 
 		request := run.request
-		if id != parent.RequestID && request.StartedAt.IsZero() && !request.finished() {
+		// A queued cancellation has a finish time, but the writer never
+		// received its instructions.
+		if id != parent.RequestID && request.StartedAt.IsZero() && (!request.finished() || request.Status == canceled) {
 			continue
 		}
 		requests = append(requests, request)
