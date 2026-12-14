@@ -105,7 +105,6 @@ type connection struct {
 	// (finish).
 	commands *sandbox.ProcessMarker
 	record   processRecord
-	finishMu sync.Mutex
 	finished bool
 }
 

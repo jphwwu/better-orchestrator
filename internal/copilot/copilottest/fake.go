@@ -898,6 +898,10 @@ func (s *server) cancelTurn(open []json.RawMessage) error {
 			return err
 		}
 	}
+	if scenario(CreditErrorAfterCancel) {
+		time.Sleep(100 * time.Millisecond)
+		return s.creditCapError()
+	}
 	if scenario(ExitAfterCancel) {
 		time.Sleep(100 * time.Millisecond)
 		os.Exit(0)

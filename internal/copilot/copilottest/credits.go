@@ -30,11 +30,7 @@ func (s *server) exhaustCredits(id json.RawMessage) error {
 		return err
 	}
 	// Measured error and checkpoint. Their relative order is assumed.
-	capError := func() error {
-		return s.event("session.error", packet{
-			"errorType": "session_limits", "errorCode": "ai_credit_soft_cap_exhausted", "message": exhaustedMessage,
-		})
-	}
+	capError := s.creditCapError
 	late := scenario(CreditErrorAfterAnswer)
 	afterCheckpoint := scenario(CreditErrorAfterCheckpoint)
 	if !late && !afterCheckpoint {
@@ -73,6 +69,12 @@ func (s *server) exhaustCredits(id json.RawMessage) error {
 	return nil
 }
 
+func (s *server) creditCapError() error {
+	return s.event("session.error", packet{
+		"errorType": "session_limits", "errorCode": "ai_credit_soft_cap_exhausted", "message": exhaustedMessage,
+	})
+}
+
 func (s *server) exhaustedFile() string {
 	return filepath.Join(os.Getenv("COPILOT_HOME"), "session-state", s.sessionID, "fake-exhausted")
 }
@@ -96,6 +98,9 @@ const (
 	CreditErrorAfterCheckpoint = "credit-error-after-checkpoint"
 	CreditErrorAfterAnswer     = "credit-error-after-answer"
 	ExitAfterCreditCap         = "exit-after-credit-cap"
+	// CreditErrorAfterCancel reports the cap a moment after the answer to
+	// session/cancel (assumed).
+	CreditErrorAfterCancel = "credit-error-after-cancel"
 	// Replaying checkpoints during load, and a counter starting over
 	// instead of continuing, are assumed. Continuation was measured.
 	CreditsReplayOnLoad = "credits-replay-on-load"

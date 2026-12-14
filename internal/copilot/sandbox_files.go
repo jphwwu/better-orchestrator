@@ -204,6 +204,7 @@ func removeCopilotHome(home string) error {
 	if info, err := os.Lstat(home); err == nil && !info.IsDir() {
 		return os.Remove(home)
 	}
+	defer lockHome(home)()
 	record, err := recordedProcess(home)
 	if err != nil {
 		return err

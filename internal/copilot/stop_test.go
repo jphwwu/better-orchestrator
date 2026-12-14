@@ -591,15 +591,12 @@ func TestEndedProcessLosesNoCreditCap(t *testing.T) {
 	t.Run("Git command that does not end", func(t *testing.T) {
 		shorten(t, &defaultGitToolLimits.canceled, 300*time.Millisecond)
 		shorten(t, &defaultGitToolLimits.stop, 300*time.Millisecond)
-		w := newWriter(t)
+		w := newWriter(t, copilottest.CreditErrorAfterCancel)
 		session := w.open(t, w.descriptor())
 		started, release := filepath.Join(t.TempDir(), "started"), make(chan struct{})
 		defer close(release)
-		session.gitTool.run = func(ctx, _ context.Context, _ string) gitOutcome {
+		session.gitTool.run = func(context.Context, context.Context, string) gitOutcome {
 			w.write(t, started, "x")
-			// Copilot has answered the cancel by now.
-			<-ctx.Done()
-			session.conn.messages <- capReached(session)
 			<-release
 			return gitOutcome{}
 		}
@@ -624,5 +621,32 @@ func TestPermissionOutsideOfARequestIsRefused(t *testing.T) {
 	}
 	if !slices.ContainsFunc(w.entries(), func(entry logEntry) bool { return strings.Contains(string(entry.Error), "-32601") }) {
 		t.Error("the late permission request was not refused")
+	}
+}
+
+// The start of the service and a request can clean up after the same process
+// at once.
+func TestCleanupsOfOneHomeDoNotGetInEachOthersWay(t *testing.T) {
+	for range 5 {
+		home := t.TempDir()
+		temporary, err := newTemporaryDirectory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(temporary.remove)
+		ended := groupOf(t, "exec sleep 60")
+		if err := errors.Join(recordProcess(home, ended.Process.Pid, temporary.root), temporary.close(), processgroup.Kill(ended.Process.Pid)); err != nil {
+			t.Fatal(err)
+		}
+		_ = ended.Wait()
+		results := make(chan error, 3)
+		for range cap(results) {
+			go func() { results <- endPreviousProcess(t.Context(), home) }()
+		}
+		for range cap(results) {
+			if err := <-results; err != nil {
+				t.Error(err)
+			}
+		}
 	}
 }

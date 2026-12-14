@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"sync"
 	"syscall"
 
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -46,12 +47,22 @@ var endCommands = func(marker *sandbox.ProcessMarker) error {
 	return nil
 }
 
+// homeLocks holds a lock per home. The start of the service, a request and a
+// removal can clean up after the same process at once, and the first one
+// removes what the others would look for commands by.
+var homeLocks sync.Map
+
+func lockHome(home string) (unlock func()) {
+	lock, _ := homeLocks.LoadOrStore(home, &sync.Mutex{})
+	lock.(*sync.Mutex).Lock()
+	return lock.(*sync.Mutex).Unlock
+}
+
 // finish ends what the commands of an ended Copilot left running and removes
 // its temporary directory and its note. While a command may still run, both
 // stay, the directory closed: they are what it is found by.
 func (c *connection) finish() error {
-	c.finishMu.Lock()
-	defer c.finishMu.Unlock()
+	defer lockHome(c.home)()
 	if c.finished {
 		return nil
 	}
@@ -78,6 +89,11 @@ func endPreviousProcess(ctx context.Context, home string) error {
 		return err
 	}
 	if err := record.wait(ctx); err != nil {
+		return err
+	}
+	defer lockHome(home)()
+	// Another cleanup can have come first, and a new process after it.
+	if current, err := recordedProcess(home); err != nil || current != record {
 		return err
 	}
 	if err := endLeftCommands(record.temporary); err != nil {
