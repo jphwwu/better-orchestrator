@@ -14,7 +14,7 @@ type outputSubscription struct {
 
 func serveSnapshot(service *core.Service, w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	if query.Get("view") != "1" {
+	if view := query.Get("view"); view != "1" && view != "2" {
 		writeJSON(w, http.StatusOK, service.SnapshotForRun(query.Get("run")))
 		return
 	}

@@ -27,7 +27,7 @@ func (m *model) jumpToTestSource() {
 		return
 	}
 
-	key := toolGroupKey{workerID: m.changes.workerID, turnID: run.TurnID, itemID: run.ItemID}
+	key := toolGroupKey{workerID: m.changes.workerID, requestID: run.RequestID, turnID: run.TurnID, itemID: run.ItemID}
 	m.changes = nil
 	m.focusedGroups[key.workerID] = key
 	m.expandedGroups[key] = true

@@ -205,7 +205,7 @@ func TestMouseSelectsWorkersTogglesGroupsAndSwitchesSessions(t *testing.T) {
 	m = click(m, x, y)
 	x, y = find(t, m, "▸ exec go test")
 	m = click(m, x, y)
-	if !m.expandedGroups[toolGroupKey{workerID: "w1", turnID: "t", itemID: "i"}] {
+	if !m.expandedGroups[toolGroupKey{workerID: "w1", requestID: "r1", turnID: "t", itemID: "i"}] {
 		t.Fatal("click did not expand the tool group")
 	}
 	if text := strings.Join(screen(m), "\n"); !strings.Contains(text, "Result completed (exit 0)") {
@@ -397,8 +397,8 @@ func TestDumpScreens(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	lipgloss.SetHasDarkBackground(true)
 	m := testModel(120, 32)
-	m.expandedGroups[toolGroupKey{workerID: "w1", turnID: "t", itemID: "i"}] = true
-	m.focusedGroups["w1"] = toolGroupKey{workerID: "w1", turnID: "t", itemID: "i"}
+	m.expandedGroups[toolGroupKey{workerID: "w1", requestID: "r1", turnID: "t", itemID: "i"}] = true
+	m.focusedGroups["w1"] = toolGroupKey{workerID: "w1", requestID: "r1", turnID: "t", itemID: "i"}
 	m.data.Workers[0].Status = "awaiting approval"
 	m.data.Workers = append(m.data.Workers, core.Worker{ID: "w3", Repository: "/src/web", Status: "failed", LatestActivity: "Request failed"})
 	request := m.data.Requests["r2"]

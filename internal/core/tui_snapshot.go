@@ -17,8 +17,13 @@ type TUISnapshotQuery struct {
 }
 
 type TUIToolKey struct {
-	TurnID string `json:"turn_id"`
-	ItemID string `json:"item_id"`
+	RequestID string `json:"request_id,omitempty"`
+	TurnID    string `json:"turn_id"`
+	ItemID    string `json:"item_id"`
+}
+
+func (group ToolGroup) TUIKey(requestID string) TUIToolKey {
+	return TUIToolKey{RequestID: requestID, TurnID: group.TurnID, ItemID: group.ItemID}
 }
 
 type TUIToolOutput struct {
@@ -242,18 +247,26 @@ func (s *Service) observeTUIOutputs(state *tuiSnapshotState, delta *TUISnapshotD
 		rows = make(map[TUIToolKey]tuiRow[string])
 		state.outputs[query.WorkerID] = rows
 	}
+	sent := make(map[TUIToolKey]bool)
 	for _, group := range request.ToolGroups {
-		key := TUIToolKey{TurnID: group.TurnID, ItemID: group.ItemID}
-		token, requested := query.Outputs[key]
+		key := group.TUIKey(request.RequestID)
+		wireKey := key
+		token, requested := query.Outputs[wireKey]
 		if !requested {
+			// A view=1 client identifies a step by its turn and item.
+			wireKey.RequestID = ""
+			token, requested = query.Outputs[wireKey]
+		}
+		if !requested || sent[key] {
 			continue
 		}
+		sent[key] = true
 		row := rows[key]
 		row.observe(group.Output, next)
 		rows[key] = row
 		since := state.since(token)
 		if delta.Reset || row.version > since {
-			delta.Outputs = append(delta.Outputs, TUIToolOutput{TUIToolKey: key, Text: row.value})
+			delta.Outputs = append(delta.Outputs, TUIToolOutput{TUIToolKey: wireKey, Text: row.value})
 		}
 	}
 }

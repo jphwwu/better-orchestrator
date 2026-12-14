@@ -13,15 +13,16 @@ import (
 
 // toolGroupKey names an expandable tool group, thinking block or request summary.
 type toolGroupKey struct {
-	workerID string
-	turnID   string
-	itemID   string
-	summary  string
-	thinking string // request ID for a thinking block
+	workerID  string
+	requestID string
+	turnID    string
+	itemID    string
+	summary   string
+	thinking  string // request ID for a thinking block
 }
 
-func groupKey(workerID string, group core.ToolGroup) toolGroupKey {
-	return toolGroupKey{workerID: workerID, turnID: group.TurnID, itemID: group.ItemID}
+func groupKey(workerID, requestID string, group core.ToolGroup) toolGroupKey {
+	return toolGroupKey{workerID: workerID, requestID: requestID, turnID: group.TurnID, itemID: group.ItemID}
 }
 
 func summaryKey(workerID, requestID string) toolGroupKey {
@@ -216,7 +217,7 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 			group.Outcome, group.OutcomeReason = "", ""
 		}
 
-		view.add(target, m.groupLines(worker.ID, group, width)...)
+		view.add(target, m.groupLines(entry.key, group, width)...)
 	}
 }
 
@@ -250,12 +251,11 @@ func joinUnits(major int, majorUnit string, minor int, minorUnit string) string 
 	return fmt.Sprintf("%d%s %d%s", major, majorUnit, minor, minorUnit)
 }
 
-func (m model) groupLines(workerID string, group core.ToolGroup, width int) []string {
+func (m model) groupLines(key toolGroupKey, group core.ToolGroup, width int) []string {
 	s := m.theme()
 
-	key := groupKey(workerID, group)
 	marker := "  "
-	if m.focusedGroups[workerID] == key {
+	if m.focusedGroups[key.workerID] == key {
 		marker = s.accent.Render("›") + " "
 	}
 
@@ -290,7 +290,7 @@ func (m model) groupLines(workerID string, group core.ToolGroup, width int) []st
 		add("Call "+clean(group.Call), s.bold)
 	}
 
-	if m.archive == nil && m.liveView != nil && !m.liveView.HasOutput(core.TUIToolKey{TurnID: group.TurnID, ItemID: group.ItemID}) {
+	if m.archive == nil && m.liveView != nil && !m.liveView.HasOutput(group.TUIKey(key.requestID)) {
 		add("Loading output…", s.muted)
 	} else if group.Output == "" {
 		add("No output", s.muted)

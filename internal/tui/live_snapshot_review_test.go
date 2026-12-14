@@ -58,7 +58,7 @@ func TestRefreshCommandCanRunWhileCtrlOTogglesToolOutput(t *testing.T) {
 	request := m.data.Requests["r2"]
 	request.ToolGroups = []core.ToolGroup{group}
 	m.data.Requests["r2"] = request
-	key := groupKey("w1", group)
+	key := groupKey("w1", "r2", group)
 	m.focusedGroups["w1"], m.expandedGroups[key] = key, true
 
 	next, cmd := m.Update(refreshMessage{})

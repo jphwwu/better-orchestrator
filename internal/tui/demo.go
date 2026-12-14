@@ -103,7 +103,7 @@ func newDemoModel(ctx context.Context) model {
 	m.changeCounts = map[string]changeCount{
 		writer.ID: countChanges(worktrees[writer.ID]), finished.ID: countChanges(worktrees[finished.ID]),
 	}
-	focus := toolGroupKey{workerID: writer.ID, turnID: "turn_demo", itemID: "read"}
+	focus := toolGroupKey{workerID: writer.ID, requestID: writer.LatestRequestID, turnID: "turn_demo", itemID: "read"}
 	m.focusedGroups[writer.ID], m.expandedGroups[focus] = focus, true
 
 	return m

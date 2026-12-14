@@ -94,8 +94,8 @@ func (m model) openToolOutputs() []core.TUIToolKey {
 			continue
 		}
 		for _, group := range request.ToolGroups {
-			if m.expandedGroups[groupKey(worker.ID, group)] {
-				keys = append(keys, core.TUIToolKey{TurnID: group.TurnID, ItemID: group.ItemID})
+			if m.expandedGroups[groupKey(worker.ID, id, group)] {
+				keys = append(keys, group.TUIKey(id))
 			}
 		}
 	}

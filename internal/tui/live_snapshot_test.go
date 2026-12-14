@@ -64,11 +64,11 @@ func TestToolOutputSubscriptionsFollowTheSelectedExpandedGroups(t *testing.T) {
 		},
 	}
 	m.expandedGroups = map[toolGroupKey]bool{
-		{workerID: "a", turnID: "old", itemID: "tool"}:   true,
-		{workerID: "a", turnID: "new", itemID: "tool"}:   true,
-		{workerID: "b", turnID: "other", itemID: "tool"}: true,
+		{workerID: "a", requestID: "old", turnID: "old", itemID: "tool"}:     true,
+		{workerID: "a", requestID: "new", turnID: "new", itemID: "tool"}:     true,
+		{workerID: "b", requestID: "other", turnID: "other", itemID: "tool"}: true,
 	}
-	if got := m.openToolOutputs(); !slices.Equal(got, []core.TUIToolKey{{TurnID: "new", ItemID: "tool"}}) {
+	if got := m.openToolOutputs(); !slices.Equal(got, []core.TUIToolKey{{RequestID: "new", TurnID: "new", ItemID: "tool"}}) {
 		t.Fatalf("tool subscriptions = %+v, want only the unfolded group of the selected worker", got)
 	}
 }

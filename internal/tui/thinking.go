@@ -22,7 +22,7 @@ func (m model) historyEntries(workerID, requestID string, request core.Request) 
 	addTools := func(end int) {
 		for toolIndex < end {
 			group := &request.ToolGroups[toolIndex]
-			entries = append(entries, historyEntry{key: groupKey(workerID, *group), tool: group})
+			entries = append(entries, historyEntry{key: groupKey(workerID, requestID, *group), tool: group})
 			toolIndex++
 		}
 	}

@@ -41,10 +41,10 @@ type snapshotViewResponse struct {
 }
 
 // RefreshSnapshot asks for changes to the worker list, the selected
-// conversation and its open tool groups. An older service ignores view=1 and
+// conversation and its open tool groups. An older service ignores view=2 and
 // replies with the original snapshot, which is still readable.
 func (c *Client) RefreshSnapshot(ctx context.Context, previous SnapshotView, worker string, outputs []core.TUIToolKey) (SnapshotView, bool, error) {
-	query := url.Values{"view": {"1"}}
+	query := url.Values{"view": {"2"}}
 	if previous.revision != "" {
 		query.Set("since", previous.revision)
 	}
@@ -54,10 +54,18 @@ func (c *Client) RefreshSnapshot(ctx context.Context, previous SnapshotView, wor
 			query.Set("details_since", previous.revision)
 		}
 	}
+	requested := make(map[core.TUIToolKey]bool, len(outputs))
+	allLoaded := true
 	for _, key := range outputs {
+		if requested[key] {
+			continue
+		}
+		requested[key] = true
 		subscription := outputSubscription{Key: key}
 		if _, loaded := previous.outputs[key]; worker == previous.worker && loaded {
 			subscription.Since = previous.revision
+		} else {
+			allLoaded = false
 		}
 		value, err := json.Marshal(subscription)
 		if err != nil {
@@ -73,17 +81,17 @@ func (c *Client) RefreshSnapshot(ctx context.Context, previous SnapshotView, wor
 	if response != nil && response.Revision == "" {
 		return SnapshotView{Data: response.Snapshot, legacy: true}, true, nil
 	}
-	if response == nil && worker == previous.worker && len(outputs) == len(previous.outputs) {
+	if response == nil && worker == previous.worker && allLoaded && len(requested) == len(previous.outputs) {
 		return previous, false, nil
 	}
 	var update core.TUISnapshotDelta
 	if response != nil {
 		update = response.TUISnapshotDelta
 	}
-	return previous.apply(update, worker, outputs), true, nil
+	return previous.apply(update, worker, requested), true, nil
 }
 
-func (view SnapshotView) apply(update core.TUISnapshotDelta, worker string, outputs []core.TUIToolKey) SnapshotView {
+func (view SnapshotView) apply(update core.TUISnapshotDelta, worker string, outputs map[core.TUIToolKey]bool) SnapshotView {
 	if update.Reset {
 		view = SnapshotView{}
 	}
@@ -125,7 +133,7 @@ func (view SnapshotView) apply(update core.TUISnapshotDelta, worker string, outp
 	view.replies = applySnapshotRows(view.replies, update.Replies, requests)
 
 	nextOutputs := make(map[core.TUIToolKey]string, len(outputs))
-	for _, key := range outputs {
+	for key := range outputs {
 		if text, ok := view.outputs[key]; ok {
 			nextOutputs[key] = text
 		}
@@ -151,7 +159,7 @@ func (view SnapshotView) apply(update core.TUISnapshotDelta, worker string, outp
 			r.ToolGroups = slices.Clone(r.ToolGroups)
 			for i := range r.ToolGroups {
 				group := &r.ToolGroups[i]
-				group.Output = nextOutputs[core.TUIToolKey{TurnID: group.TurnID, ItemID: group.ItemID}]
+				group.Output = nextOutputs[group.TUIKey(id)]
 			}
 		}
 		view.Data.Requests[id] = r

@@ -35,7 +35,7 @@ func TestTUISnapshotObservesLiveRequestChanges(t *testing.T) {
 		t.Fatal("stream update did not include the reply, thinking and tool metadata without its folded output")
 	}
 
-	key := TUIToolKey{TurnID: "turn", ItemID: "tool"}
+	key := TUIToolKey{RequestID: id, TurnID: "turn", ItemID: "tool"}
 	query.Outputs = map[TUIToolKey]string{key: ""}
 	expanded := read()
 	if len(expanded.Outputs) != 1 || expanded.Outputs[0].Text != "partial" {

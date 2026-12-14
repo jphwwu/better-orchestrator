@@ -32,6 +32,46 @@ func TestTUISnapshotKeepsTheFailureCauseInTheWorkerList(t *testing.T) {
 	}
 }
 
+func TestTUISnapshotKeepsSendNowOutputsDistinctAndStopsResendingThem(t *testing.T) {
+	const first, second = "request_first", "request_second"
+	request := func(id, output string) core.Request {
+		return core.Request{Receipt: core.Receipt{RequestID: id}, Status: "completed",
+			ToolGroups: []core.ToolGroup{{Kind: "message sent now", ItemID: "sent-now-1", Output: output}},
+		}
+	}
+	client := reviewSnapshotClient(t, request(first, "First message"), request(second, "Second message"))
+	handler := client.http.Transport.(handlerTransport).handler
+	var subscriptions int
+	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		subscriptions = len(r.URL.Query()["output"])
+		handler.ServeHTTP(w, r)
+	})}
+	firstKey := core.TUIToolKey{RequestID: first, ItemID: "sent-now-1"}
+	secondKey := core.TUIToolKey{RequestID: second, ItemID: "sent-now-1"}
+	keys := []core.TUIToolKey{firstKey, secondKey, firstKey}
+	view, _, err := client.RefreshSnapshot(t.Context(), SnapshotView{}, "worker", keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("contents", func(t *testing.T) {
+		for id, want := range map[string]string{first: "First message", second: "Second message"} {
+			if got := view.Data.Requests[id].ToolGroups[0].Output; got != want {
+				t.Errorf("output for %s = %q, want %q", id, got, want)
+			}
+		}
+	})
+	t.Run("unique subscriptions", func(t *testing.T) {
+		if subscriptions != 2 {
+			t.Fatalf("sent %d subscriptions for two distinct steps", subscriptions)
+		}
+	})
+	t.Run("unchanged", func(t *testing.T) {
+		if _, changed, err := client.RefreshSnapshot(t.Context(), view, "worker", keys); err != nil || changed {
+			t.Fatalf("unchanged outputs reported changed = %v, err = %v", changed, err)
+		}
+	})
+}
+
 func reviewSnapshotClient(t *testing.T, requests ...core.Request) *Client {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
