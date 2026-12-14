@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,9 @@ func fixtureGitCommand(t *testing.T, tree testWorktree, command string, start fu
 			"GIT_COMMON_DIR="+tree.metadata.CommonDir, "GIT_WORK_TREE="+tree.checkout,
 			"GIT_CONFIG_NOSYSTEM=1", "HOME="+tree.private, "XDG_CONFIG_HOME="+tree.private),
 		command: start,
+		commandIn: func(ctx context.Context) func(string, []string) *exec.Cmd {
+			return func(_ string, args []string) *exec.Cmd { return exec.CommandContext(ctx, "git", args...) }
+		},
 	}
 	steps, err := validatedBrokerSteps(command, Scope{Checkout: tree.checkout, GitWritePolicy: tree.metadata.GitWritePolicy})
 	if err != nil {

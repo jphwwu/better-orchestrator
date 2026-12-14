@@ -91,7 +91,7 @@ func CommitWIP(ctx context.Context, checkout string, recorded GitMetadata, messa
 
 	steps := []brokerStep{{kind: commitWIP, args: []string{"commit", "--message", message}}}
 	start := time.Now()
-	result, broker, err := runBrokerSteps(ctx, steps, checkout, recorded)
+	result, broker, err := runBrokerSteps(ctx, ctx, steps, checkout, recorded)
 	if err != nil || result.ExitCode != 0 {
 		if interruption := wipInterruption(ctx.Err(), time.Since(start)); interruption != nil {
 			return "", interruption

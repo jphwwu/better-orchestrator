@@ -29,6 +29,9 @@ const outputLimit = 8 << 10
 // and its git commands, as a concurrent process of the worker could.
 var afterNestedCheck = func() {}
 
+// duringStep lets a test act while a step of a line runs.
+var duringStep = func() {}
+
 // GitRun is the outcome of RunGit.
 type GitRun struct {
 	Output   string
@@ -168,6 +171,12 @@ func GitBrokerReport(command string, result GitRun, err error) (string, int) {
 // Git executes, without network access, with writes limited to the assigned
 // branch metadata. The runtime cannot supply an executable or environment.
 func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata) (GitRun, error) {
+	return RunGitUntil(ctx, ctx, command, checkout, recorded)
+}
+
+// RunGitUntil is RunGit that starts no further step of the line once next
+// ended. The step that runs goes on until ctx ends.
+func RunGitUntil(ctx, next context.Context, command, checkout string, recorded GitMetadata) (GitRun, error) {
 	// A worker with commit: never keeps staging, but no line that commits
 	// runs, not even its staging steps.
 	if recorded.NoCommit && refusesCommit(command) {
@@ -182,13 +191,13 @@ func RunGit(ctx context.Context, command, checkout string, recorded GitMetadata)
 		return GitRun{}, err
 	}
 
-	result, _, err := runBrokerSteps(ctx, steps, checkout, recorded)
+	result, _, err := runBrokerSteps(ctx, next, steps, checkout, recorded)
 	return result, err
 }
 
 // runBrokerSteps runs validated steps in the worktree and returns the broker
 // that ran them, for the results a step keeps.
-func runBrokerSteps(ctx context.Context, steps []brokerStep, checkout string, recorded GitMetadata) (GitRun, *gitBroker, error) {
+func runBrokerSteps(ctx, next context.Context, steps []brokerStep, checkout string, recorded GitMetadata) (GitRun, *gitBroker, error) {
 	metadata, err := WorktreeMetadata(checkout, recorded.CommonDir, recorded.GitDir, recorded.Branch)
 	if err != nil {
 		return GitRun{}, nil, err
@@ -208,11 +217,14 @@ func runBrokerSteps(ctx context.Context, steps []brokerStep, checkout string, re
 	}
 
 	var output bytes.Buffer
+	commandIn := func(ctx context.Context) func(string, []string) *exec.Cmd {
+		return func(profile string, args []string) *exec.Cmd {
+			return exec.CommandContext(ctx, sandboxExecutable, append([]string{"-p", profile, git}, args...)...)
+		}
+	}
 	broker := &gitBroker{
 		checkout: checkout, metadata: metadata, profile: profile,
-		command: func(profile string, args []string) *exec.Cmd {
-			return exec.CommandContext(ctx, sandboxExecutable, append([]string{"-p", profile, git}, args...)...)
-		},
+		command: commandIn(ctx), commandIn: commandIn,
 		env:    append(gitRunEnvironment(), "GIT_DIR="+metadata.GitDir, "GIT_COMMON_DIR="+metadata.CommonDir, "GIT_WORK_TREE="+checkout),
 		output: &limitedWriter{&output},
 	}
@@ -232,7 +244,11 @@ func runBrokerSteps(ctx context.Context, steps []brokerStep, checkout string, re
 		if i > 0 && steps[i-1].next == "&&" && result.ExitCode != 0 {
 			continue
 		}
+		if next.Err() != nil && ctx.Err() == nil {
+			return GitRun{}, nil, fmt.Errorf("the request was stopped, so the Git broker ran %d of the %d commands of this line", i, len(steps))
+		}
 
+		duringStep()
 		result.ExitCode, err = broker.runStep(step, index, lockPath)
 		if err != nil {
 			return GitRun{}, nil, err
@@ -265,9 +281,12 @@ type gitBroker struct {
 	checkout string
 	metadata GitMetadata
 	command  func(profile string, args []string) *exec.Cmd
-	profile  string
-	env      []string
-	output   *limitedWriter
+	// commandIn makes command for another context: what a stopped step leaves
+	// is looked at after its own ended.
+	commandIn func(ctx context.Context) func(profile string, args []string) *exec.Cmd
+	profile   string
+	env       []string
+	output    *limitedWriter
 	// wipCommit is the commit a commitWIP step made, empty when it had nothing
 	// to commit. wipCommitted is set once Git committed, wipHeadErr when it
 	// could not name the commit afterwards.
@@ -318,10 +337,10 @@ func (b *gitBroker) runStep(step brokerStep, index, lockPath string) (int, error
 	ownInnerLock := errors.Is(statErr, os.ErrNotExist)
 	published := false
 	defer func() {
+		if ownInnerLock {
+			os.Remove(lockPath + ".lock")
+		}
 		if !published {
-			if ownInnerLock {
-				os.Remove(lockPath + ".lock")
-			}
 			os.Remove(lockPath)
 		}
 	}()
@@ -342,8 +361,21 @@ func (b *gitBroker) runStep(step brokerStep, index, lockPath string) (int, error
 		return b.merge(index, lockPath)
 	}
 
+	before := ""
+	if step.commits() {
+		before = b.tip()
+	}
 	code, err := b.execute(step)
 	if code != 0 || err != nil {
+		if step.commits() {
+			var notice string
+			published, notice = b.publishAfterStop(before, index, lockPath)
+			if notice != "" && err != nil {
+				err = fmt.Errorf("%w; %s", err, notice)
+			} else if notice != "" {
+				b.output.appendNotice("Better Orchestrator: " + notice)
+			}
+		}
 		return code, err
 	}
 
@@ -352,6 +384,66 @@ func (b *gitBroker) runStep(step brokerStep, index, lockPath string) (int, error
 	}
 	published = true
 	return code, err
+}
+
+// commits reports whether the step makes a commit of the index.
+func (s brokerStep) commits() bool {
+	switch s.kind {
+	case finishMerge, stageTrackedAndCommit, commitIndex, commitWIP:
+		return true
+	default:
+		return false
+	}
+}
+
+// tip is the commit of HEAD, or "" on a branch without one.
+func (b *gitBroker) tip() string {
+	tip, err := b.query([]string{"rev-parse", "--verify", "--quiet", "HEAD^{commit}"}, 0)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(tip)
+}
+
+// stopRepairLimit bounds publishAfterStop.
+const stopRepairLimit = 10 * time.Second
+
+// publishAfterStop handles a commit step that did not succeed although Git
+// moved the branch: a Git that is killed right after that. Without the private
+// index, the worktree's own would show the commit's changes as staged to be
+// undone. It becomes the worktree's index if the branch moved by one commit of
+// this very content, from the tip the step started on; otherwise the notice
+// says what to do. The caller holds index.lock.
+func (b *gitBroker) publishAfterStop(before, index, lockPath string) (published bool, notice string) {
+	looker := *b
+	if b.commandIn != nil {
+		// The context of the step has usually ended.
+		ctx, cancel := context.WithTimeout(context.Background(), stopRepairLimit)
+		defer cancel()
+		looker.command = b.commandIn(ctx)
+	}
+	after := looker.tip()
+	if after == "" || after == before {
+		return false, ""
+	}
+
+	parents, err := looker.query([]string{"rev-parse", after + "^@"}, 0)
+	if err == nil {
+		if parent, _, _ := strings.Cut(strings.TrimSpace(parents), "\n"); parent != before {
+			err = errors.New("it has another parent")
+		}
+	}
+	if err == nil {
+		_, err = looker.query([]string{"diff-index", "--cached", "--quiet", "--ignore-submodules=none", after}, 0)
+	}
+	if err == nil {
+		err = os.Rename(lockPath, index)
+	}
+	if err != nil {
+		return false, "Git was stopped after the branch moved to " + after + ", and the index does not belong to that commit, " +
+			"so git status can show its changes as staged to be undone; run git add on the files of the commit before you commit again"
+	}
+	return true, "Git was stopped after it had made the commit " + after + "; the index belongs to that commit"
 }
 
 func (b *gitBroker) copyIndex(index string, lock *os.File) (int, error) {

@@ -34,24 +34,7 @@ func TestKilledGitLeavesNoLockAndLosesNoFile(t *testing.T) {
 			runGit(t, tree.checkout, "add", "one.txt")
 			writeTestFile(t, filepath.Join(tree.checkout, "two.txt"), "two\n")
 
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			ready := filepath.Join(t.TempDir(), "ready")
-			_, err := fixtureGitCommand(t, tree, "git commit -m 'Add one'", func(_ string, args []string) *exec.Cmd {
-				if !slices.Contains(args, "commit") {
-					return exec.CommandContext(ctx, "git", args...)
-				}
-				go func() {
-					for ctx.Err() == nil {
-						if _, err := os.Stat(ready); err == nil {
-							cancel()
-						}
-						time.Sleep(5 * time.Millisecond)
-					}
-				}()
-				script := `trap "" TERM; ` + test.script + `; : > "$GIT_INDEX_FILE.lock"; : > "$0"; exec sleep 30`
-				return exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", script, ready}, args...)...)
-			})
+			_, err := killedGit(t, tree, "git commit -m 'Add one'", test.script)
 			t.Logf("the killed step = %v", err)
 
 			for _, lock := range []string{"index.lock", "index.lock.lock"} {
@@ -91,5 +74,88 @@ func TestStepKeepsALockItDidNotMake(t *testing.T) {
 				t.Errorf("the lock of another process is gone: %v", err)
 			}
 		})
+	}
+}
+
+// killedGit runs a commit command whose Git runs script instead, ignores the
+// cancel that then comes, leaves its lock and is killed.
+func killedGit(t *testing.T, tree testWorktree, command, script string) (GitRun, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ready := filepath.Join(t.TempDir(), "ready")
+	return fixtureGitCommand(t, tree, command, func(_ string, args []string) *exec.Cmd {
+		if args[0] != "commit" {
+			return exec.CommandContext(ctx, "git", args...)
+		}
+		go func() {
+			for ctx.Err() == nil {
+				if _, err := os.Stat(ready); err == nil {
+					cancel()
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+		script := `trap "" TERM; ` + script + `; : > "$GIT_INDEX_FILE.lock"; : > "$0"; exec sleep 30`
+		return exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", script, ready}, args...)...)
+	})
+}
+
+// git commit -a stages in the broker's private index. Without it the index of
+// the worktree would undo the commit that was made, and the next plain commit
+// would do that.
+func TestKilledCommitLeavesTheIndexOfTheCommitItMade(t *testing.T) {
+	for name, test := range map[string]struct {
+		script, staged, notice string
+	}{
+		"its own commit": {`git "$@"`, "", "it had made the commit"},
+		// Not what the step alone does, so nobody knows what the index holds.
+		"another commit too": {`git "$@"; git commit -q --allow-empty -m other`, "a.txt", "does not belong to that commit"},
+		"no commit":          {`:`, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tree := newTestWorktree(t)
+			writeTestFile(t, filepath.Join(tree.checkout, "a.txt"), "changed here\n")
+			run, err := killedGit(t, tree, "git commit -am 'Change a'", test.script)
+			if err != nil || run.ExitCode == 0 {
+				t.Fatalf("the killed commit = %+v, %v", run, err)
+			}
+			if staged := runGit(t, tree.checkout, "diff", "--cached", "--name-only"); staged != test.staged {
+				t.Errorf("staged = %q, want %q", staged, test.staged)
+			}
+			if test.notice != "" && !strings.Contains(run.Output, test.notice) || test.notice == "" && strings.Contains(run.Output, "Better Orchestrator") {
+				t.Errorf("output = %q, want %q in it", run.Output, test.notice)
+			}
+			for _, lock := range []string{"index.lock", "index.lock.lock"} {
+				if _, err := os.Lstat(filepath.Join(tree.metadata.GitDir, lock)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s stayed: %v", lock, err)
+				}
+			}
+		})
+	}
+}
+
+// The step that runs may finish, and the rest of the line does not start.
+func TestStopLetsTheRunningStepFinishAndStartsNoOther(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the Git broker requires macOS")
+	}
+	tree := newTestWorktree(t)
+	before := runGit(t, tree.checkout, "rev-parse", "HEAD")
+	writeTestFile(t, filepath.Join(tree.checkout, "one.txt"), "one\n")
+	next, stop := context.WithCancel(t.Context())
+	defer stop()
+	t.Cleanup(func() { duringStep = func() {} })
+	duringStep = stop
+
+	_, err := RunGitUntil(t.Context(), next, "git add one.txt && git commit -m 'Add one'", tree.checkout, tree.metadata)
+	if err == nil || !strings.Contains(err.Error(), "ran 1 of the 2 commands") {
+		t.Errorf("error = %v, want how far the line got", err)
+	}
+	if staged := runGit(t, tree.checkout, "diff", "--cached", "--name-only"); staged != "one.txt" {
+		t.Errorf("staged = %q, want the result of the step that ran", staged)
+	}
+	if after := runGit(t, tree.checkout, "rev-parse", "HEAD"); after != before {
+		t.Error("the commit started after the stop")
 	}
 }
