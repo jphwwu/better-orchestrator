@@ -7,7 +7,7 @@ func (m model) workerHasCancelableWork(workerID string) bool {
 		if worker.ID != workerID {
 			continue
 		}
-		if worker.Status == "working" || worker.Status == "awaiting approval" {
+		if worker.InCorrectionLoop || worker.Status == "working" || worker.Status == "awaiting approval" {
 			return true
 		}
 		for _, requestID := range worker.RequestIDs {

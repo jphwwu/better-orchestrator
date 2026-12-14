@@ -249,7 +249,7 @@ func (m model) Init() tea.Cmd {
 		return nil
 	}
 
-	return tea.Batch(m.discover, m.refresh, m.attention.listen())
+	return tea.Batch(m.discover, m.refresh(), m.attention.listen())
 }
 
 func (m model) discover() tea.Msg {
@@ -383,7 +383,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.finishChangeCount(msg)
 	case refreshMessage:
 		m.unchangedUI = true
-		return m, m.refresh
+		return m, m.refresh()
 	case attentionMessage:
 		claim := m.noticeWorkerAttention(msg)
 		return m, tea.Batch(claim, m.attention.listen())

@@ -172,6 +172,9 @@ func tuiRequestSummary(r Request) Request {
 		ResultRead: r.ResultRead, RestartedAs: r.RestartedAs,
 	}
 	summary.Commits, summary.WorktreeOutcome = clonePtr(r.Commits), r.WorktreeOutcome
+	if r.Status == failed {
+		summary.Error, _, _ = strings.Cut(strings.TrimSpace(r.Error), "\n")
+	}
 	for _, approval := range r.Approvals {
 		if approval.State == "pending" {
 			summary.Approvals = append(summary.Approvals, approval)

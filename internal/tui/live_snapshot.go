@@ -10,12 +10,12 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
-func (m model) refresh() tea.Msg {
-	if m.client == nil {
-		return snapshotMessage{}
+// refresh captures the selection on the update loop before the command runs.
+func (m model) refresh() tea.Cmd {
+	client, parent, session := m.client, m.ctx, m.current
+	if client == nil {
+		return func() tea.Msg { return snapshotMessage{} }
 	}
-	ctx, cancel := context.WithTimeout(m.ctx, 2*time.Second)
-	defer cancel()
 	var previous local.SnapshotView
 	if m.liveView != nil {
 		previous = *m.liveView
@@ -24,8 +24,13 @@ func (m model) refresh() tea.Msg {
 	if m.hasSelectedWorker() {
 		worker = m.data.Workers[m.selected].ID
 	}
-	view, changed, err := m.client.RefreshSnapshot(ctx, previous, worker, m.openToolOutputs())
-	return snapshotMessage{sessionID: m.current, client: m.client, view: &view, data: view.Data, unchanged: !changed, err: err}
+	outputs := m.openToolOutputs()
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+		defer cancel()
+		view, changed, err := client.RefreshSnapshot(ctx, previous, worker, outputs)
+		return snapshotMessage{sessionID: session, client: client, view: &view, data: view.Data, unchanged: !changed, err: err}
+	}
 }
 
 func (m model) openToolOutputs() []core.TUIToolKey {
@@ -65,7 +70,7 @@ func (m model) updateLiveSnapshot(msg snapshotMessage) (tea.Model, tea.Cmd) {
 		rescoped := m.refreshScope()
 		opened := openOldest && m.openOldestApproval()
 		m.unchangedUI = !hadError && !rescoped && !opened
-		return m, next
+		return m, tea.Batch(m.refreshChangeCounts(), next)
 	}
 	m.liveView = msg.view
 	m.noticeClosedWorkers(m.data.Workers, msg.data)
