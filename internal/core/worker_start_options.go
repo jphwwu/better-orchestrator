@@ -341,6 +341,9 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 		return resolvedStart{}, fmt.Errorf("unsupported worker role %q: use read-only or writing", role)
 	}
 	runtime := options.Runtime.orDefault()
+	if err := s.checkStartApprovals(runtime, role, options.AskApprovals); err != nil {
+		return resolvedStart{}, err
+	}
 	if err := validateMaxCredits(runtime, options.MaxCredits); err != nil {
 		return resolvedStart{}, err
 	}

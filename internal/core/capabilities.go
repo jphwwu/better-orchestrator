@@ -72,6 +72,20 @@ func (s *Service) checkMCPServerSelection(runtime Runtime, role worker.Role) err
 	return nil
 }
 
+// checkStartApprovals preserves the approval defaults of the other runtimes.
+// Copilot refuses the explicit option for either role.
+func (s *Service) checkStartApprovals(runtime Runtime, role string, ask bool) error {
+	if !ask || runtime != RuntimeCopilot {
+		return nil
+	}
+	if describer, ok := s.describerOf(runtime); ok {
+		if reason := describer.Describe("", worker.Role(role), worker.Host{}).Approvals.Refusal(); reason != "" {
+			return errors.New(reason)
+		}
+	}
+	return nil
+}
+
 // RuntimeCapabilitiesInput selects what runtime_capabilities describes; an
 // empty field selects everything.
 type RuntimeCapabilitiesInput struct {

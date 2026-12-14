@@ -159,6 +159,7 @@ type openOptions struct {
 	binary, home, checkout string
 	model, effort          string
 	role                   worker.Role
+	noQuestions            bool
 	// access is what the sandbox policy opens and closes besides the
 	// checkout.
 	access sandboxAccess
@@ -294,13 +295,17 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 			Version string `json:"version"`
 		} `json:"agentInfo"`
 	}
+	capabilities := object{
+		"fs": object{"readTextFile": false, "writeTextFile": false}, "terminal": false,
+		"_meta": object{"github.com/copilot": object{"interactive": false, "events": subscribedEvents}},
+	}
+	if !options.noQuestions {
+		capabilities["elicitation"] = object{"form": object{}}
+	}
 	params := object{
-		"protocolVersion": 1,
-		"clientInfo":      object{"name": "better-orchestrator", "version": buildinfo.Current().Version},
-		"clientCapabilities": object{
-			"fs": object{"readTextFile": false, "writeTextFile": false}, "terminal": false,
-			"_meta": object{"github.com/copilot": object{"interactive": false, "events": subscribedEvents}},
-		},
+		"protocolVersion":    1,
+		"clientInfo":         object{"name": "better-orchestrator", "version": buildinfo.Current().Version},
+		"clientCapabilities": capabilities,
 	}
 	if err := s.conn.call(startup, "initialize", params, &initialized, s.ignore); err != nil {
 		return s.startupError("initialize", startup, err)
@@ -551,6 +556,10 @@ func (s *Session) setOption(ctx context.Context, id, value string) (sessionConfi
 // request is refused.
 func (s *Session) ignore(event message) {
 	if event.Method != "" && len(event.ID) != 0 {
+		if event.Method == "elicitation/create" {
+			_ = s.conn.answer(event.ID, object{"action": "decline"})
+			return
+		}
 		_ = s.conn.refuse(event.ID, -32601, "unsupported client operation")
 	}
 }

@@ -19,9 +19,9 @@
 //
 // docs/adr/0015 has the reasons. gitTool is the MCP server through which a
 // writer's model reaches the Git broker (runGit); Session.run opens it for
-// the request and closes it again (begin, end). decidePermission answers every
-// permission request, by the form of the request and the policy, and
-// answerPermission refuses with a JSON-RPC error, which keeps the turn going.
+// the request and closes it again (begin, end). The permission table answers
+// every request. An answer to an approval could not change what the sandbox
+// allows, so worker starts and restarts refuse the approval opt-in.
 // steps.go turns refusals, rules of --deny-tool and Git results into the
 // request's steps. checkWorktreeParent and prepareAgentSettings refuse a
 // worktree the sandbox could not protect; the service makes it fit
@@ -41,16 +41,24 @@
 // text for people: check its layout, and run the tests of sandbox_real_test.go
 // and writer_real_test.go, whenever the pin changes.
 //
-// # Cancel, Send now and restart
+// # Questions, cancel, Send now and restart
+//
+// The client advertises ACP form elicitation with interactive false unless
+// the worker has no_questions. The form becomes a worker question through
+// the service's QuestionObserver. Accept returns content typed by the schema
+// and decline lets Copilot continue. Unsupported forms and forms received
+// with no_questions are recorded as declined. The service persists questions
+// with the request, keeps them pending while Copilot waits, and expires
+// unanswered ones when the request ends or is recovered after a restart.
+// The ACP adapter adds no form or answer content to the service log.
 //
 // A worker keeps its session across a cancel: the request sends
-// session/cancel and waits up to cancelAnswerLimit for Copilot to answer its
-// open prompts (request.go); everything until then belongs to the canceled
-// request, since Copilot's notifications carry no turn ID. A Copilot that is
-// not idle afterwards, or calls a model after the last answer, works without a
-// request, so its process ends and the next request restores the session
-// (windDown, stopWorking, and beforeItsPrompt for a turn that meets the next
-// prompt). Whoever ends a process reads what it still sent
+// cancel to each open form before session/cancel, then waits up to
+// cancelAnswerLimit for Copilot to answer its open prompts (request.go).
+// Everything until then belongs to the canceled request, since Copilot's
+// notifications carry no turn ID. The process ends after a canceled or failed
+// request. The next request can restore the session. Whoever ends a process
+// reads what it still sent
 // (endProcess), since a credit cap can be in it. Send now
 // writes a further session/prompt into the running request and counts it as
 // taken by the user.message with its text (send_now.go); the request ends only

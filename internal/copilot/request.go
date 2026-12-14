@@ -89,6 +89,11 @@ type turn struct {
 
 	// gitCalls are the calls of the Git tool.
 	gitCalls *gitToolRequest
+
+	// forms tracks the callback IDs of this turn, true while unanswered.
+	// The coordinator or TUI can answer from a different goroutine.
+	formsMu sync.Mutex
+	forms   map[string]bool
 }
 
 // promptAnswer is Copilot's answer to a session/prompt.
@@ -224,6 +229,7 @@ func (t *turn) converse(stop context.Context) (string, error) {
 	defer detach()
 
 	err := t.await()
+	t.endForms("decline")
 	reply := t.reply()
 	switch {
 	case req.Cancel.Err() != nil:
@@ -322,6 +328,9 @@ func (t *turn) cancel() bool {
 	// No Git call may slip in behind the cancel. The running one may finish
 	// within a bound (gitTool.begin), and run waits for its end.
 	t.session.gitTool.refuseFurther(t.gitCalls)
+	// Copilot can wait on an open form even after session/cancel. Release
+	// its callbacks before sending that notification.
+	t.endForms("cancel")
 	params, _ := json.Marshal(object{"sessionId": t.session.sessionID})
 	if err := t.session.conn.send(message{Method: "session/cancel", Params: params}); err != nil {
 		log.Printf("Copilot CLI session %s: could not send session/cancel: %v", t.session.sessionID, err)

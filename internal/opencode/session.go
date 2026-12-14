@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jphwwu/better-orchestrator/internal/elicitation"
 	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -1039,6 +1040,8 @@ func (s *Session) handle(ctx context.Context, event message, turn *turnUpdates) 
 	return s.send(ctx, message{ID: event.ID, Error: &rpcError{Code: -32601, Message: "Unsupported client operation"}})
 }
 
+const customSuffix = "_custom"
+
 // handleElicitation answers an ACP form elicitation through the question
 // flow. The user's answers become the accepted content; declining tells the
 // model to continue without an answer.
@@ -1070,7 +1073,7 @@ func (s *Session) handleElicitation(ctx context.Context, event message, turn *tu
 	}
 	turn.callbackIDs[callbackID] = true
 
-	form, err := elicitationPrompts(request.Message, request.RequestedSchema)
+	form, err := elicitation.Parse(request.Message, request.RequestedSchema, customSuffix)
 	if err != nil {
 		// A form the user cannot be shown is declined and stays visible as such.
 		if turn.questions.Rejected != nil {
@@ -1081,8 +1084,8 @@ func (s *Session) handleElicitation(ctx context.Context, event message, turn *tu
 		return answer("decline", nil)
 	}
 
-	turn.questions.Pending(callbackID, form.prompts(), func(answers worker.QuestionAnswers) error {
-		content, err := form.content(answers)
+	turn.questions.Pending(callbackID, form.Prompts(), func(answers worker.QuestionAnswers) error {
+		content, err := form.Content(answers)
 		if err != nil {
 			return err
 		}

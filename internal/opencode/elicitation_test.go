@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jphwwu/better-orchestrator/internal/elicitation"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -21,9 +22,9 @@ const questionToolSchema = `{"type":"object","properties":{
 	"q1_custom":{"type":"string","title":"Extras (other)","description":"Add your own answer"}},
 	"required":[]}`
 
-func mapForm(t *testing.T, schema string) elicitationForm {
+func mapForm(t *testing.T, schema string) elicitation.Form {
 	t.Helper()
-	form, err := elicitationPrompts("Questions", json.RawMessage(schema))
+	form, err := elicitation.Parse("Questions", json.RawMessage(schema), customSuffix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,9 +32,9 @@ func mapForm(t *testing.T, schema string) elicitationForm {
 	return form
 }
 
-func contentJSON(t *testing.T, form elicitationForm, answers worker.QuestionAnswers) string {
+func contentJSON(t *testing.T, form elicitation.Form, answers worker.QuestionAnswers) string {
 	t.Helper()
-	content, err := form.content(answers)
+	content, err := form.Content(answers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func contentJSON(t *testing.T, form elicitationForm, answers worker.QuestionAnsw
 }
 
 func TestQuestionToolFormBecomesOptionalPromptsWithAnOtherAnswer(t *testing.T) {
-	prompts := mapForm(t, questionToolSchema).prompts()
+	prompts := mapForm(t, questionToolSchema).Prompts()
 	if len(prompts) != 2 {
 		t.Fatalf("prompts = %+v", prompts)
 	}
@@ -85,7 +86,7 @@ func TestQuestionToolAnswersUseTheOptionOrTheCustomProperty(t *testing.T) {
 		})
 	}
 
-	if _, err := form.content(worker.QuestionAnswers{"q1": {"Own", "Another"}}); !errors.Is(err, worker.ErrInvalidAnswer) {
+	if _, err := form.Content(worker.QuestionAnswers{"q1": {"Own", "Another"}}); !errors.Is(err, worker.ErrInvalidAnswer) {
 		t.Fatalf("two own answers = %v", err)
 	}
 }
@@ -98,14 +99,14 @@ func TestFormFieldsKeepTheirOrderAndTypes(t *testing.T) {
 		"required":["q2","ok"]}`)
 
 	var ids []string
-	for _, prompt := range form.prompts() {
+	for _, prompt := range form.Prompts() {
 		ids = append(ids, prompt.ID)
 	}
 	if !slices.Equal(ids, []string{"q10", "q2", "ratio", "ok", "mode"}) {
 		t.Fatalf("prompt order = %v", ids)
 	}
 
-	prompts := form.prompts()
+	prompts := form.Prompts()
 	if prompts[0].Kind != "" || len(prompts[0].Options) != 0 || !prompts[0].Optional {
 		t.Fatalf("text prompt = %+v", prompts[0])
 	}
@@ -158,7 +159,7 @@ func TestFormAnswersAreCheckedAgainstTheSchema(t *testing.T) {
 		{"several answers for one value", worker.QuestionAnswers{"mode": {"fast", "slow"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := form.content(test.answers); !errors.Is(err, worker.ErrInvalidAnswer) {
+			if _, err := form.Content(test.answers); !errors.Is(err, worker.ErrInvalidAnswer) {
 				t.Fatalf("error = %v, want an invalid answer", err)
 			}
 		})
@@ -171,7 +172,7 @@ func TestIntegerBoundsAreCheckedWithoutLosingPrecision(t *testing.T) {
 	form := mapForm(t, `{"type":"object","properties":{
 		"big":{"type":"integer","maximum":9007199254740992}}}`)
 
-	_, err := form.content(worker.QuestionAnswers{"big": {"9007199254740993"}})
+	_, err := form.Content(worker.QuestionAnswers{"big": {"9007199254740993"}})
 
 	if !errors.Is(err, worker.ErrInvalidAnswer) {
 		t.Fatalf("error = %v, want 2^53+1 refused above a maximum of 2^53", err)
@@ -179,7 +180,7 @@ func TestIntegerBoundsAreCheckedWithoutLosingPrecision(t *testing.T) {
 	if err != nil && !strings.Contains(err.Error(), "9007199254740992") {
 		t.Fatalf("error = %v, want the bound written without exponent", err)
 	}
-	if _, err := form.content(worker.QuestionAnswers{"big": {"9007199254740992"}}); err != nil {
+	if _, err := form.Content(worker.QuestionAnswers{"big": {"9007199254740992"}}); err != nil {
 		t.Fatalf("the maximum itself is refused: %v", err)
 	}
 }
@@ -192,17 +193,17 @@ func TestBoundsAboveTwoToThe53AreReadExactly(t *testing.T) {
 		"low":{"type":"integer","minimum":9007199254740993},
 		"ratio":{"type":"number","minimum":0.1,"maximum":1e3}}}`)
 
-	if _, err := form.content(worker.QuestionAnswers{"high": {"9007199254740993"}}); err != nil {
+	if _, err := form.Content(worker.QuestionAnswers{"high": {"9007199254740993"}}); err != nil {
 		t.Errorf("the exact maximum is refused: %v", err)
 	}
-	_, err := form.content(worker.QuestionAnswers{"low": {"9007199254740992"}})
+	_, err := form.Content(worker.QuestionAnswers{"low": {"9007199254740992"}})
 	if !errors.Is(err, worker.ErrInvalidAnswer) || !strings.Contains(err.Error(), "9007199254740993") {
 		t.Errorf("error = %v, want 2^53 refused below a minimum of 2^53+1, named exactly", err)
 	}
-	if _, err := form.content(worker.QuestionAnswers{"ratio": {"0.1"}}); err != nil {
+	if _, err := form.Content(worker.QuestionAnswers{"ratio": {"0.1"}}); err != nil {
 		t.Errorf("a decimal minimum refuses itself: %v", err)
 	}
-	if _, err := form.content(worker.QuestionAnswers{"ratio": {"1000.5"}}); !errors.Is(err, worker.ErrInvalidAnswer) ||
+	if _, err := form.Content(worker.QuestionAnswers{"ratio": {"1000.5"}}); !errors.Is(err, worker.ErrInvalidAnswer) ||
 		!strings.Contains(err.Error(), "1000") {
 		t.Errorf("error = %v, want 1000.5 refused above a maximum of 1e3", err)
 	}
@@ -210,13 +211,13 @@ func TestBoundsAboveTwoToThe53AreReadExactly(t *testing.T) {
 
 func TestRequiredFormPropertiesMustBeAnswered(t *testing.T) {
 	form := mapForm(t, `{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}`)
-	if _, err := form.content(worker.QuestionAnswers{}); !errors.Is(err, worker.ErrInvalidAnswer) {
+	if _, err := form.Content(worker.QuestionAnswers{}); !errors.Is(err, worker.ErrInvalidAnswer) {
 		t.Fatalf("error = %v, want an invalid answer", err)
 	}
 }
 
 func TestCustomPropertyWithoutAChoiceStaysAnOrdinaryField(t *testing.T) {
-	prompts := mapForm(t, `{"type":"object","properties":{"name":{"type":"string"},"name_custom":{"type":"string"}}}`).prompts()
+	prompts := mapForm(t, `{"type":"object","properties":{"name":{"type":"string"},"name_custom":{"type":"string"}}}`).Prompts()
 	if len(prompts) != 2 || prompts[0].IsOther {
 		t.Fatalf("prompts = %+v", prompts)
 	}
@@ -239,7 +240,7 @@ func TestUnsupportedFormSchemasAreRefused(t *testing.T) {
 		"required unknown property": `{"type":"object","properties":{"a":{"type":"string"}},"required":["b"]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := elicitationPrompts("Questions", json.RawMessage(schema)); err == nil {
+			if _, err := elicitation.Parse("Questions", json.RawMessage(schema), customSuffix); err == nil {
 				t.Fatal("the schema was mapped")
 			}
 		})

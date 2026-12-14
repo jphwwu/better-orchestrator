@@ -169,7 +169,9 @@ const (
 	// event (measured, "configOptions" trap).
 	SessionErrorTask = "Fail with a session error."
 	// ExitTask makes the process exit in the middle of the turn.
-	ExitTask = "Exit in the middle."
+	ExitTask         = "Exit in the middle."
+	QuestionTask     = "Ask which branch to use."
+	EnumQuestionTask = "Ask which branch to use with enum."
 	// WaitTask streams a chunk and then holds the turn: it takes messages
 	// sent now (a second session/prompt, folded into the turn as measured)
 	// until one ends with FinishMessage, and answers session/cancel as
@@ -735,6 +737,20 @@ func (s *server) prompt(request incoming) error {
 	case ExitTask:
 		_ = s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Starting."}})
 		os.Exit(3)
+	case QuestionTask, EnumQuestionTask:
+		action, err := s.askForm(task)
+		if err != nil {
+			return err
+		}
+		if action == "cancel" {
+			// This fixture holds the prompt for session/cancel to check
+			// the ordering of the two messages.
+			return s.hold(request.ID)
+		}
+		if err := s.say("Continuing after the form."); err != nil {
+			return err
+		}
+		return s.finish(request.ID, "end_turn")
 	case WaitTask:
 		if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Waiting."}}); err != nil {
 			return err
@@ -896,7 +912,7 @@ func (s *server) cancelTurn(open []json.RawMessage) error {
 		}
 	}
 	if scenario(ElicitationAfterCancel) {
-		if err := s.askForm(); err != nil {
+		if _, err := s.askForm(QuestionTask); err != nil {
 			return err
 		}
 	}
@@ -980,19 +996,28 @@ func (s *server) awaitPermission() (bool, error) {
 	return outcome.Outcome.OptionID == "allow_once", nil
 }
 
-// askForm sends elicitation/create, a form that asks for a branch (assumed
-// shape), and waits for the answer, setting aside what else arrives
-// meanwhile. The answer is in the log.
-func (s *server) askForm() error {
+// askForm uses the measured form, enum and oneOf shapes with assumed branch
+// choices and property metadata. It sends a form even without the capability
+// so tests can check that fallback.
+func (s *server) askForm(task string) (string, error) {
+	field := packet{"type": "string", "oneOf": []packet{{"const": "main", "title": "Main branch"}, {"const": "dev", "title": "Development branch"}}}
+	if task == EnumQuestionTask {
+		field = packet{"type": "string", "enum": []string{"main", "dev"}}
+	}
 	s.nextID++
 	if err := s.send(packet{"id": s.nextID, "method": "elicitation/create", "params": packet{
-		"sessionId": s.sessionID, "message": "Which branch should I use?",
-		"requestedSchema": packet{"type": "object", "properties": packet{"branch": packet{"type": "string"}}},
+		"sessionId": s.sessionID, "mode": "form", "message": "Which branch should I use?", "toolCallId": "ask-branch",
+		"requestedSchema": packet{"type": "object", "properties": packet{"branch": field}, "required": []string{"branch"}},
 	}}); err != nil {
-		return err
+		return "", err
 	}
-	_, err := s.awaitAnswer()
-	return err
+	answer, err := s.awaitAnswer()
+	if err != nil {
+		return "", err
+	}
+	var result struct{ Action string }
+	_ = json.Unmarshal(answer.Result, &result)
+	return result.Action, nil
 }
 
 // awaitAnswer returns the next answer to a request of the fake, setting

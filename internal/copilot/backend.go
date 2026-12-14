@@ -40,8 +40,7 @@ func ValidateModelName(model string) error {
 	return nil
 }
 
-// Describe says what a Copilot CLI worker offers. Tickets 06 and 08 change
-// the values they build.
+// Describe says what a Copilot CLI worker offers.
 func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabilities {
 	unanswered := ""
 	if role == worker.Writing {
@@ -53,8 +52,8 @@ func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabi
 		SendNow:            worker.Yes("a message goes into the running turn as a further session/prompt, confirmed by its user.message"),
 		InterruptAndSend:   keeps,
 		CancelKeepsSession: keeps,
-		Questions:          worker.No("Copilot CLI workers cannot ask questions yet: Better Orchestrator does not offer Copilot's forms"),
-		Approvals:          worker.AskApprovals(role),
+		Questions:          worker.Yes("Copilot CLI asks through ACP form elicitation"),
+		Approvals:          worker.No("Copilot CLI workers cannot ask for approvals because an answer cannot change what the sandbox allows"),
 		SimulatorTests:     worker.SimulatorTestsOfCodexWriters(false, role),
 		TestDatabase:       worker.TestDatabase(role),
 		Network:            worker.No("the sandbox of a Copilot CLI worker gives its commands no network"),
@@ -101,6 +100,7 @@ func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout,
 	session, err := open(ctx, startup, openOptions{
 		binary: path, home: d.RuntimeHome, checkout: checkout, model: d.Model, effort: d.Effort, role: d.Role, record: d.RecordSession,
 		resume: d.ResumeSessionID, access: accessOf(d), creditsBySession: d.CopilotSessionCredits, maxCredits: d.MaxCredits,
+		noQuestions: d.NoQuestions,
 	})
 	if err != nil {
 		return nil, worker.OpenInfo{}, err

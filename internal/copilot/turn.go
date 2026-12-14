@@ -114,12 +114,7 @@ func (t *turn) handle(event message) {
 		}
 		t.answerPermission(event)
 	case "elicitation/create":
-		if t.isCanceled() {
-			_ = t.session.conn.answer(event.ID, object{"action": "cancel"})
-			return
-		}
-		// Better Orchestrator does not offer Copilot's forms yet (ticket 06).
-		_ = t.session.conn.refuse(event.ID, -32601, "unsupported client operation")
+		t.handleElicitation(event)
 	default:
 		if len(event.ID) != 0 && event.Method != "" {
 			_ = t.session.conn.refuse(event.ID, -32601, "unsupported client operation")

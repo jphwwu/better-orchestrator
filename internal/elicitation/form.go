@@ -1,4 +1,5 @@
-package opencode
+// Package elicitation maps ACP forms to worker questions and back.
+package elicitation
 
 import (
 	"bytes"
@@ -13,10 +14,10 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-// elicitationForm is an ACP form schema mapped onto question prompts. Its
-// content method maps the user's answers back onto the JSON types the schema
+// Form is an ACP form schema mapped onto question prompts. Its
+// Content method maps the user's answers back onto the JSON types the schema
 // asks for.
-type elicitationForm []formEntry
+type Form []formEntry
 
 // formEntry is one prompt and the schema property (and optional custom-answer
 // property) behind it.
@@ -41,7 +42,7 @@ type formItems struct {
 	AnyOf []formChoice      `json:"anyOf"`
 }
 
-// formField holds the schema keywords OpenCode builds its forms from. The
+// formField holds the supported schema keywords. The
 // length and count constraints are floats because JSON does not tell 1 from
 // 1.0. The value bounds keep their JSON text, so a bound above 2^53 is
 // compared exactly instead of rounded.
@@ -63,7 +64,7 @@ type formField struct {
 }
 
 // formFields decodes the properties object in document order, because the
-// order of OpenCode's questions is the order of its keys.
+// order of the questions is the order of their keys.
 type formFields []formField
 
 func (f *formFields) UnmarshalJSON(data []byte) error {
@@ -90,12 +91,10 @@ func (f *formFields) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-const customSuffix = "_custom"
-
-// elicitationPrompts maps a form schema onto the shared question prompts. A
-// schema it cannot map completely is an error: the caller declines it rather
-// than send an answer OpenCode would reject.
-func elicitationPrompts(message string, schema json.RawMessage) (elicitationForm, error) {
+// Parse maps a form schema onto question prompts. An unsupported schema
+// returns an error so the caller can decline the form. A nonempty customSuffix
+// enables the caller's convention for pairing choices with a text field.
+func Parse(message string, schema json.RawMessage, customSuffix string) (Form, error) {
 	var form struct {
 		Type       string     `json:"type"`
 		Properties formFields `json:"properties"`
@@ -118,10 +117,10 @@ func elicitationPrompts(message string, schema json.RawMessage) (elicitationForm
 		}
 	}
 
-	// OpenCode pairs a choice or multiselect property with an optional
-	// "<key>_custom" text property for the user's own answer.
+	// A provider may pair a choice or multiselect with a text property
+	// for the user's own answer.
 	claimed := make(map[string]bool)
-	var entries elicitationForm
+	var entries Form
 	for _, field := range form.Properties {
 		if claimed[field.key] {
 			continue
@@ -132,7 +131,7 @@ func elicitationPrompts(message string, schema json.RawMessage) (elicitationForm
 			return nil, err
 		}
 
-		if entry.valueType == "choice" || entry.valueType == "multiple" {
+		if customSuffix != "" && (entry.valueType == "choice" || entry.valueType == "multiple") {
 			if custom, found := byKey[field.key+customSuffix]; found && custom.Type == "string" && custom.Enum == nil && custom.OneOf == nil {
 				entry.custom = custom.key
 				entry.prompt.IsOther = true
@@ -267,7 +266,8 @@ func (f formField) defaultText() string {
 	return string(f.Default)
 }
 
-func (f elicitationForm) prompts() []worker.QuestionPrompt {
+// Prompts returns the questions in schema order.
+func (f Form) Prompts() []worker.QuestionPrompt {
 	prompts := make([]worker.QuestionPrompt, len(f))
 	for i, entry := range f {
 		prompts[i] = entry.prompt
@@ -276,9 +276,9 @@ func (f elicitationForm) prompts() []worker.QuestionPrompt {
 	return prompts
 }
 
-// content maps the answers onto the form's properties in their schema types.
+// Content maps the answers onto the form's properties in their schema types.
 // A refused answer wraps worker.ErrInvalidAnswer.
-func (f elicitationForm) content(answers worker.QuestionAnswers) (map[string]any, error) {
+func (f Form) Content(answers worker.QuestionAnswers) (map[string]any, error) {
 	content := make(map[string]any, len(f))
 	for _, entry := range f {
 		values := slices.DeleteFunc(slices.Clone(answers[entry.prompt.ID]), func(value string) bool { return value == "" })

@@ -5,15 +5,31 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// callTool runs an MCP tool against a private session's service, which no
-// runtime program backs: the version reader and the sign-in check are fakes.
 func callTool[T any](t *testing.T, name string, arguments map[string]any) T {
+	t.Helper()
+	result := callToolResult(t, name, arguments)
+	if result.IsError {
+		t.Fatalf("%s = %+v", name, result)
+	}
+	data, _ := json.Marshal(result.StructuredContent)
+	var got T
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// callToolResult runs an MCP tool against a private session's service, which no
+// runtime program backs: the version reader and the sign-in check are fakes.
+func callToolResult(t *testing.T, name string, arguments map[string]any) *mcp.CallToolResult {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	config := t.TempDir()
@@ -45,15 +61,21 @@ func callTool[T any](t *testing.T, name string, arguments map[string]any) T {
 	defer caller.Close()
 
 	result, err := caller.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: arguments})
-	if err != nil || result.IsError {
+	if err != nil {
 		t.Fatalf("%s = %+v, %v", name, result, err)
 	}
-	data, _ := json.Marshal(result.StructuredContent)
-	var got T
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatal(err)
+	return result
+}
+
+func TestStartWorkerToolRefusesCopilotApprovals(t *testing.T) {
+	copilot.EnableForTest(t)
+	result := callToolResult(t, "start_worker", map[string]any{
+		"repository": t.TempDir(), "runtime": "copilot", "role": "writing", "task": "Write.", "ask_approvals": true,
+	})
+	content, _ := json.Marshal(result.Content)
+	if !result.IsError || !strings.Contains(string(content), "an answer cannot change what the sandbox allows") {
+		t.Fatalf("start_worker with ask_approvals = %s", content)
 	}
-	return got
 }
 
 func TestRuntimeCapabilitiesToolDescribesTheRuntimeForTheRole(t *testing.T) {
