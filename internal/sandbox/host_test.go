@@ -426,12 +426,66 @@ let package = Package(
 	if run.ExitCode != 0 || !strings.Contains(run.Stdout+run.Stderr, "Test addsTwoNumbers() passed") {
 		t.Fatalf("exit code %d\n%s%s", run.ExitCode, run.Stdout, run.Stderr)
 	}
-	// xcrun asks xcodebuild for the tools, and xcodebuild sometimes looks
-	// for the simulator service, which stays denied.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, denial := range run.Denials {
-		if denial.Process != "xcodebuild" || !strings.HasPrefix(denial.Target, "com.apple.CoreSimulator.") {
+		if !isExpectedSwiftTestDenial(denial, home) {
 			t.Errorf("swift test hit the denial %v", denial)
 		}
+	}
+}
+
+func isExpectedSwiftTestDenial(denial Denial, home string) bool {
+	if denial.Process != "xcodebuild" {
+		return false
+	}
+	// xcrun asks xcodebuild for the tools, and xcodebuild sometimes looks
+	// for the simulator service or its logs, which stay denied.
+	if strings.HasPrefix(denial.Target, "com.apple.CoreSimulator.") {
+		return true
+	}
+	target := denial.Target
+	if path, ok := strings.CutPrefix(target, "~/"); ok {
+		target = home + "/" + path
+	}
+	logs := filepath.Join(home, "Library", "Logs", "CoreSimulator")
+	return (denial.Operation == "file-read-data" && target == logs) ||
+		(denial.Operation == "file-write-create" && target == filepath.Join(logs, "CoreSimulator.com.apple.dt.xcodebuild.log"))
+}
+
+func TestIsExpectedSwiftTestDenial(t *testing.T) {
+	const home = "/Users/test-user"
+	const logs = home + "/Library/Logs/CoreSimulator"
+	const logFile = logs + "/CoreSimulator.com.apple.dt.xcodebuild.log"
+	for _, tt := range []struct {
+		name   string
+		denial Denial
+		want   bool
+	}{
+		{"simulator service lookup", Denial{"xcodebuild", "mach-lookup", "com.apple.CoreSimulator.CoreSimulatorService"}, true},
+		{"read simulator logs directory", Denial{"xcodebuild", "file-read-data", logs}, true},
+		{"create xcodebuild simulator log", Denial{"xcodebuild", "file-write-create", logFile}, true},
+		{"read home-relative simulator logs directory", Denial{"xcodebuild", "file-read-data", "~/Library/Logs/CoreSimulator"}, true},
+		{"create home-relative xcodebuild simulator log", Denial{"xcodebuild", "file-write-create", "~/Library/Logs/CoreSimulator/CoreSimulator.com.apple.dt.xcodebuild.log"}, true},
+		{"another process", Denial{"swift", "file-write-create", logFile}, false},
+		{"another logs directory", Denial{"xcodebuild", "file-read-data", home + "/Library/Logs/Other"}, false},
+		{"similarly named logs directory", Denial{"xcodebuild", "file-read-data", logs + "X"}, false},
+		{"another simulator log", Denial{"xcodebuild", "file-write-create", logs + "/other.log"}, false},
+		{"write existing xcodebuild simulator log", Denial{"xcodebuild", "file-write-data", logFile}, false},
+		{"read xcodebuild simulator log", Denial{"xcodebuild", "file-read-data", logFile}, false},
+		{"create simulator logs directory", Denial{"xcodebuild", "file-write-create", logs}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isExpectedSwiftTestDenial(tt.denial, home); got != tt.want {
+				t.Errorf("isExpectedSwiftTestDenial(%v) = %t, want %t", tt.denial, got, tt.want)
+			}
+		})
 	}
 }
 
