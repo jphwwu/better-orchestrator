@@ -51,15 +51,15 @@ func (r *requestRun) recordCancel(source CancelSource) {
 	r.request.CanceledBy = &source
 }
 
-// recordServiceCancel names the service as the source of a request that
+// serviceCancelSource names the service as the source of a request that
 // ended canceled without a cancel from the user or a coordinating agent,
 // such as a reviewer of a stopped correction loop or one that timed out.
-func (r *requestRun) recordServiceCancel() {
+func (r *requestRun) serviceCancelSource() *CancelSource {
 	reason := ""
 	if errors.Is(r.cancelContext.Err(), context.DeadlineExceeded) {
 		reason = "review timeout"
 	}
-	r.recordCancel(CancelSource{Source: CancelFromService, Reason: reason})
+	return &CancelSource{Source: CancelFromService, Reason: reason}
 }
 
 // cancelSource returns the recorded source of a canceled request, unknown

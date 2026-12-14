@@ -680,7 +680,6 @@ func newService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 
 		workerProfilesDirectory: stateDir,
 	}
-	s.failedStarts = make(map[string]Worker)
 	s.afterFunc = func(delay time.Duration, run func()) {
 		timer := time.AfterFunc(delay, run)
 		// A stopped service leaves the hold to recovery, which records interrupted.
@@ -1527,7 +1526,6 @@ func (s *Service) nextRequest(run *workerRun) (*requestRun, bool) {
 	for run.active == nil && len(run.queue) != 0 && s.context.Err() == nil {
 		request := run.queue[0]
 		if err := s.startRequest(run, run.worker, request); err != nil {
-			run.dequeue(request)
 			s.completeLocked(run, request, "", fmt.Errorf("record request start: %w", err), finishEvidence{})
 		}
 	}
@@ -1580,102 +1578,60 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 	stopSilenceWatchLocked(run, request)
 
 	s.expireQuestionsLocked(request)
-	run.active = nil
-	run.worker.Status = ready
-	request.request.FinishedRevision = evidence.revision
-	request.request.FinishedAt = time.Now()
-	request.request.finishThinking(request.request.FinishedAt)
-	request.request.Reply = reply
+	status := completed
 	switch {
 	case runError != nil:
-		request.request.Status = failed
-		request.request.Error = runError.Error()
+		status = failed
 	case request.isCanceled():
-		request.request.Status = canceled
-		request.recordServiceCancel()
-		if request.wip && !request.wipDone {
-			request.request.WIPMessage = "no WIP commit was made: the request ended before its runtime stopped; " +
-				"any changes stay uncommitted in the worktree"
-		}
-		for i := range request.request.ToolGroups {
-			group := &request.request.ToolGroups[i]
-			if group.Status == toolRunning {
-				group.Status = canceled
-			}
-		}
-	default:
-		request.request.Status = completed
+		status = canceled
 	}
-
-	run.worker.LatestActivity = finishedRequestActivity(request.request.Status)
+	end := run.ending(request, status, nil)
+	end.request.FinishedRevision, end.request.Reply = evidence.revision, reply
+	if runError != nil {
+		end.request.Error = runError.Error()
+	} else if status == canceled && request.wip && !request.wipDone {
+		end.request.WIPMessage = "no WIP commit was made: the request ended before its runtime stopped; " +
+			"any changes stay uncommitted in the worktree"
+	}
 	s.refreshCopilotQuota(run)
-	if len(run.queue) != 0 && s.context.Err() == nil {
-		run.worker.Status = working
-		run.worker.LatestActivity = "Starting next request"
+	if s.context.Err() != nil {
+		end.worker.Status, end.worker.LatestActivity = ready, finishedRequestActivity(status)
 	}
-	if run.worker.ReviewOf != "" {
-		if !run.worker.Closed {
-			run.worker.Closed = true
-			run.worker.ClosedAt = request.request.FinishedAt
-		}
-		request.recordReviewerOutcome(run.worker)
-		request.request.Reply = s.reviewReplyLocked(request.request)
+	if end.worker.ReviewOf != "" {
+		end.request.recordReviewerOutcome(end.worker, request.cancelContext)
+		end.request.Reply = s.reviewReplyLocked(end.request)
 	}
 	var reviewers []*workerRun
-	root := s.activeCorrectionLocked(request.request)
+	root := s.activeCorrectionLocked(end.request)
 	// A check that did not pass keeps the review from starting; inside a
 	// correction loop the writer gets the failure instead.
-	checkBlocked := request.request.Status == completed && request.request.Check.blocksReview()
-	reviewing := request.request.Status == completed && !checkBlocked && shouldReviewChanges(request.request.Reviewer, root, evidence.snapshot)
+	checkBlocked := status == completed && end.request.Check.blocksReview()
+	reviewing := status == completed && !checkBlocked && shouldReviewChanges(end.request.Reviewer, root, evidence.snapshot)
 	if reviewing {
-		reviewers = s.preparePanelLocked(run.worker, request, request.request.Reviewer, evidence.snapshot)
+		reviewers = s.preparePanelLocked(end.worker, &end.request, end.request.Reviewer, evidence.snapshot)
 	}
-	if err := s.persist(run.worker, request.request); err != nil {
-		log.Printf("record request %s: %v", request.request.RequestID, err)
-		run.worker.LatestActivity = "Could not record result"
-		request.request.Status = failed
-		// Keep an earlier outcome, such as a cleanup warning, next to the persistence failure.
-		recordError := fmt.Sprintf("record result: %v", err)
-		if request.request.Error != "" {
-			recordError = request.request.Error + "\n" + recordError
+	s.finishRequestLocked(run, request, end, func() {
+		if checkBlocked && request.request.Status == completed && root != nil {
+			s.failedCheckLocked(run, request, root)
+		} else if root != nil && !reviewing && run.worker.ReviewOf == "" {
+			reason := request.request.Status
+			if reason == completed {
+				reason = "unchanged code"
+			}
+			s.stopCorrectionLocked(root, reason)
 		}
-		request.request.Error = recordError
-		if request.request.Review != nil {
-			review := request.request.Review
-			if review.verifies(request.request.RequestID) {
-				review = s.reviewPanelLocked(request.request).snapshot()
-				review.verificationIncomplete(recordError)
-				request.request.Review = review
+		if reviewing {
+			if request.request.Status == completed {
+				_ = s.launchPanelLocked(run.worker, request, reviewers, evidence.snapshot)
 			} else {
-				review.fail(recordError)
-			}
-			if run.worker.ReviewOf != "" {
-				request.request.Reply = review.Report()
+				cancelUnlaunchedReviewers(reviewers, request.request.Status)
+				s.stopCorrectionLocked(root, failed)
 			}
 		}
-	}
-
-	if checkBlocked && request.request.Status == completed && root != nil {
-		s.failedCheckLocked(run, request, root)
-	} else if root != nil && !reviewing && run.worker.ReviewOf == "" {
-		reason := request.request.Status
-		if reason == completed {
-			reason = "unchanged code"
+		if run.worker.ReviewOf != "" {
+			s.finishReviewLocked(request, evidence.reviewCheckout)
 		}
-		s.stopCorrectionLocked(root, reason)
-	}
-	if reviewing {
-		if request.request.Status == completed {
-			_ = s.launchPanelLocked(run.worker, request, reviewers, evidence.snapshot)
-		} else {
-			cancelUnlaunchedReviewers(reviewers, request.request.Status)
-			s.stopCorrectionLocked(root, failed)
-		}
-	}
-	if run.worker.ReviewOf != "" {
-		s.finishReviewLocked(request, evidence.reviewCheckout)
-	}
-	s.finishRequestLocked(request)
+	})
 	s.announceFinishedLocked(run.worker, request.request)
 }
 

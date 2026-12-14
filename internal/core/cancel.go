@@ -139,24 +139,18 @@ func (s *Service) cancelLocked(run *workerRun, source CancelSource, saveWIP bool
 		persistenceError = errors.Join(persistenceError, s.cancelActiveLocked(run, source))
 		result.RequestIDs = append(result.RequestIDs, request.request.RequestID)
 		result.Requests = append(result.Requests, s.canceledRequestLocked(request.request))
-	} else if len(run.queue) > 0 {
-		run.worker.Status = ready
-		run.worker.LatestActivity = "Queued requests canceled"
 	}
 
-	for _, request := range run.queue {
-		request.request.Status = canceled
-		request.recordCancel(source)
-		if err := s.persist(run.worker, request.request); err != nil {
+	for len(run.queue) > 0 {
+		request := run.queue[0]
+		end := run.ending(request, canceled, &source)
+		if err := s.finishRequestLocked(run, request, end, nil); err != nil {
 			persistenceError = errors.Join(persistenceError, fmt.Errorf("record canceled request %s: %w", request.request.RequestID, err))
 		}
-
-		s.finishRequestLocked(request)
 		result.RequestIDs = append(result.RequestIDs, request.request.RequestID)
 		result.Requests = append(result.Requests, s.canceledRequestLocked(request.request))
 	}
 
-	run.queue = nil
 	return result, persistenceError
 }
 

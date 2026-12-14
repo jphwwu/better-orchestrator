@@ -15,6 +15,7 @@ type ArchivedConversation struct {
 // Unreadable records are reported alongside the conversations that could be loaded.
 func ReadArchive(stateDir string) ([]ArchivedConversation, error) {
 	history := Service{requestState: newRequestState(stateDir)}
+	history.failedStarts = nil
 	historyErrors := []error{history.readHistory()}
 
 	var conversations []ArchivedConversation

@@ -133,11 +133,6 @@ func RequestFinished(status string) bool {
 	}
 }
 
-func (s *Service) finishRequestLocked(request *requestRun) {
-	close(request.done)
-	s.notifyDeliveryLocked()
-}
-
 func (s *Service) notifyDeliveryLocked() {
 	if s.deliveryChanged != nil {
 		close(s.deliveryChanged)

@@ -16,16 +16,16 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-func (s *Service) preparePanelLocked(writer Worker, parent *requestRun, options ReviewerOptions, snapshot *reviewSnapshot) []*workerRun {
-	panel := &Review{WriterRequestID: parent.request.RequestID, BaseCommit: snapshot.Changes.BaseCommit, Revision: snapshot.Changes.Revision, Status: reviewPending, CaptureError: snapshot.Incomplete}
-	parent.request.Review = panel
+func (s *Service) preparePanelLocked(writer Worker, parent *Request, options ReviewerOptions, snapshot *reviewSnapshot) []*workerRun {
+	panel := &Review{WriterRequestID: parent.RequestID, BaseCommit: snapshot.Changes.BaseCommit, Revision: snapshot.Changes.Revision, Status: reviewPending, CaptureError: snapshot.Incomplete}
+	parent.Review = panel
 	if snapshot.tooLarge {
 		panel.Status = reviewIncomplete
 		return nil
 	}
 
 	panel.BinaryFilesNotRead = snapshot.BinaryFiles
-	root := s.activeCorrectionLocked(parent.request)
+	root := s.activeCorrectionLocked(*parent)
 	var runs []*workerRun
 	for _, spec := range options.panel() {
 		spec.Focus = cmp.Or(spec.Focus, "general")
@@ -158,21 +158,21 @@ func ranAt(request Request) time.Time {
 	return time.Unix(1<<62, 0)
 }
 
-func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, options ReviewerSpec, panel *Review, root *requestRun) *workerRun {
-	run := s.newReviewWorker(writer, parent.request.RequestID, options, "reviewer", "Review of ")
+func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options ReviewerSpec, panel *Review, root *requestRun) *workerRun {
+	run := s.newReviewWorker(writer, parent.RequestID, options, "reviewer", "Review of ")
 	scope := "Review only this snapshot."
 	if len(run.worker.ReadPaths) > 0 {
 		scope = "Review the implementation captured in this snapshot."
 	}
 
-	reviewTask, _ := s.reviewTaskLocked(writer, parent.request)
+	reviewTask, _ := s.reviewTaskLocked(writer, *parent)
 	task := fmt.Sprintf("Independently review the implementation of the task below. Read changes.json in this directory. "+
 		"It lists the changes from comparison base %s. Read committed.patch, staged.patch and unstaged.patch, and the snapshot_file for each untracked file. "+
 		"Changed binary files are listed by path, size and type. Their contents are unavailable. You may report findings about their use. "+
 		"%s Reply with only the JSON object, without Markdown or any other text. "+
 		"The object has verdict (clean, findings, or incomplete) and findings "+
 		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason.\n\nReviewer focus: %s. %s You may report any actionable finding.%s\n\nOriginal task:\n%s",
-		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), passedCheckNote(writer, parent.request.Check), reviewTask)
+		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), passedCheckNote(writer, parent.Check), reviewTask)
 	r := s.newRequest(run.worker, reviewReadPathsPrompt(run.worker.ReadPaths)+task, Coordinator, submission{}, ReviewerOptions{})
 	member := ReviewerResult{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort, Focus: options.Focus, RequestID: r.request.RequestID, WorkerID: run.worker.ID, Status: reviewPending}
 	review := *panel

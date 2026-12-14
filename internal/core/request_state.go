@@ -27,7 +27,7 @@ type requestState struct {
 }
 
 func newRequestState(dir string) requestState {
-	return requestState{stateDir: dir, requests: make(map[string]*requestRun), submissions: make(map[string]*requestRun)}
+	return requestState{stateDir: dir, failedStarts: make(map[string]Worker), requests: make(map[string]*requestRun), submissions: make(map[string]*requestRun)}
 }
 
 func (s *requestState) workerLocked(workerID string) (*workerRun, error) {
@@ -157,6 +157,79 @@ func (run *workerRun) dequeue(request *requestRun) {
 	if len(run.queue) > 0 && run.queue[0] == request {
 		run.queue[0] = nil
 		run.queue = run.queue[1:]
+	}
+}
+
+// requestEnd is the proposed outcome. The service can attach a reply,
+// checkout or panel before the one save that makes the request terminal.
+type requestEnd struct {
+	worker  Worker
+	request Request
+}
+
+func (run *workerRun) ending(request *requestRun, status string, source *CancelSource) requestEnd {
+	w, r := run.worker, request.request
+	// A queued cancellation has a known end even though it never started.
+	// Keep StartedAt zero so no execution time is attributed to it.
+	at := time.Now()
+	r.Status, r.FinishedAt = status, at
+	r.thinking = slices.Clone(r.thinking)
+	r.finishThinking(at)
+	if status == canceled {
+		if r.CanceledBy == nil {
+			if source == nil {
+				source = request.serviceCancelSource()
+			}
+			cancel := *source
+			cancel.At = at
+			r.CanceledBy = &cancel
+		}
+		r.ToolGroups = slices.Clone(r.ToolGroups)
+		for i := range r.ToolGroups {
+			if r.ToolGroups[i].Status == toolRunning {
+				r.ToolGroups[i].Status = canceled
+			}
+		}
+	}
+	switch {
+	case w.StartupPending:
+		w.StartupPending, w.StartupFailed = false, true
+		w.Status, w.LatestActivity = status, "Runtime startup failed"
+		if status == canceled || status == interrupted {
+			w.LatestActivity = "Start " + status
+		}
+	case run.active == request || status != canceled:
+		w.Status, w.LatestActivity = ready, finishedRequestActivity(status)
+		// A request whose start failed can still be at the head.
+		if len(run.queue) > 0 && run.queue[len(run.queue)-1] != request {
+			w.Status, w.LatestActivity = working, "Starting next request"
+		}
+		if w.ReviewOf != "" && !w.Closed {
+			w.Closed, w.ClosedAt = true, at
+		}
+	case run.active == nil:
+		w.Status, w.LatestActivity = ready, "Queued requests canceled"
+	}
+	return requestEnd{worker: w, request: r}
+}
+
+func (s *requestState) endRequest(run *workerRun, request *requestRun, end requestEnd) error {
+	if err := s.persist(end.worker, end.request); err != nil {
+		return err
+	}
+	s.publishEnd(run, request, end)
+	return nil
+}
+
+func (s *requestState) publishEnd(run *workerRun, request *requestRun, end requestEnd) {
+	run.worker, request.request = end.worker, end.request
+	if run.active == request {
+		run.active = nil
+	}
+	run.dequeue(request)
+	if end.worker.StartupFailed {
+		s.removeWorkerLocked(run)
+		s.failedStarts[end.worker.ID] = end.worker
 	}
 }
 

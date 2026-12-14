@@ -46,7 +46,7 @@ func TestReviewFollowsWriterInstructionsInOrder(t *testing.T) {
 	run.worker.RequestIDs = append(run.worker.RequestIDs, after.request.RequestID)
 	s.requests[after.request.RequestID] = after
 
-	panel := s.preparePanelLocked(run.worker, next, ReviewerOptions{Runtime: RuntimeCodex}, &reviewSnapshot{})
+	panel := s.preparePanelLocked(run.worker, &next.request, ReviewerOptions{Runtime: RuntimeCodex}, &reviewSnapshot{})
 	defer panel[0].active.cancel()
 	task := panel[0].active.request.Task
 	for _, absent := range []string{"hunter-secret", "API key?", "Which language?", "Later follow-up."} {

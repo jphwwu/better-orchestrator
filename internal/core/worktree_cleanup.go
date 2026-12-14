@@ -89,6 +89,7 @@ func (c *ArchivedCleanup) load(ctx context.Context) (*Service, error) {
 		context: ctx, requestState: newRequestState(c.stateDir), cleanupKey: c.key,
 		removing: make(map[string]bool),
 	}
+	history.failedStarts = nil
 	if err := history.readHistory(); err != nil {
 		return nil, fmt.Errorf("read archive history: %w", err)
 	}

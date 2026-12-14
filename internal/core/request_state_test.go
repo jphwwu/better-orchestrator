@@ -2,6 +2,7 @@ package core
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -120,12 +121,65 @@ func TestFailedFollowUpKeepsOwnerQueueAndReceipts(t *testing.T) {
 	if _, err := state.acceptRequest(run, next, second, false); err != nil {
 		t.Fatal(err)
 	}
-	run.active = nil
+	first := run.active
+	if err := state.endRequest(run, first, run.ending(first, completed, nil)); err != nil {
+		t.Fatal(err)
+	}
 	defer blockStateWrites(state)()
 	if err := state.startRequest(run, run.worker, second); err == nil {
 		t.Fatal("queued start succeeded without a state directory")
 	}
 	if run.active != nil || len(run.queue) != 1 || run.queue[0] != second || second.request.Status != queued || !second.request.StartedAt.IsZero() {
 		t.Fatal("failed start consumed the queued request")
+	}
+}
+
+func TestFailedEndDoesNotPublishTheOutcome(t *testing.T) {
+	state, run := admittedWorker(t)
+	first := run.active
+	if err := state.startRequest(run, run.worker, first); err != nil {
+		t.Fatal(err)
+	}
+	first.request.thinking = []ThinkingBlock{{Text: "partial"}}
+	first.request.ToolGroups = []ToolGroup{{Status: toolRunning}}
+	defer blockStateWrites(state)()
+	end := run.ending(first, canceled, &CancelSource{Source: CancelFromTUI})
+	if err := state.endRequest(run, first, end); err == nil {
+		t.Fatal("end succeeded without a state directory")
+	}
+	r := first.request
+	if run.active != first || run.worker.Status != working || r.Status != working || !r.FinishedAt.IsZero() || r.CanceledBy != nil || !r.thinking[0].FinishedAt.IsZero() || r.ToolGroups[0].Status != toolRunning {
+		t.Fatal("failed end leaked a partial outcome")
+	}
+}
+
+func TestFailedStartupOutcomeLeavesAdmissionIntact(t *testing.T) {
+	state, run := admittedWorker(t)
+	first := run.active
+	defer blockStateWrites(state)()
+	if err := state.endRequest(run, first, run.ending(first, failed, nil)); err == nil {
+		t.Fatal("startup failure saved without a state directory")
+	}
+	if len(state.workers) != 1 || len(state.failedStarts) != 0 || !run.worker.StartupPending || run.active != first || first.request.Status != queued {
+		t.Fatal("failed save moved the worker out of provisioning")
+	}
+}
+
+func TestWaitReturnsTheSaveErrorWhenTheResultCannotBeRecorded(t *testing.T) {
+	state, run := admittedWorker(t)
+	first := run.active
+	if err := state.startRequest(run, run.worker, first); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{context: t.Context(), requestState: *state}
+	defer blockStateWrites(&s.requestState)()
+	end := run.ending(first, completed, nil)
+	end.request.Reply = "Done"
+	if err := s.finishRequestLocked(run, first, end, nil); err == nil {
+		t.Fatal("expected a save error")
+	}
+	got, err := s.Wait(t.Context(), first.request.RequestID)
+	if err != nil || got.Status != failed || got.Reply != "Done" || !strings.Contains(got.Error, "record result") || run.active != nil {
+		t.Fatalf("wait = %s, reply %q, error %q, %v", got.Status, got.Reply, got.Error, err)
 	}
 }

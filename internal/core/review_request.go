@@ -91,7 +91,7 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 	if prior != nil {
 		parent.request.ReviewHistory = append(parent.request.ReviewHistory, *prior)
 	}
-	reviewers := s.preparePanelLocked(writer.worker, parent, input.Reviewer, snapshot)
+	reviewers := s.preparePanelLocked(writer.worker, &parent.request, input.Reviewer, snapshot)
 	if err := s.persist(writer.worker, parent.request); err != nil {
 		parent.request = original
 		for _, reviewer := range reviewers {

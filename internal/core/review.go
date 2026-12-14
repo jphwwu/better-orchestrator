@@ -490,17 +490,18 @@ func stripVerdictFence(reply string) string {
 	return body
 }
 
-func (r *requestRun) recordReviewerOutcome(w Worker) {
-	if r.request.Review.verifies(r.request.RequestID) {
-		r.request.Review.readVerification(r.request, r.cancelContext)
-		v := r.request.Review.Verification
+func (r *Request) recordReviewerOutcome(w Worker, ctx context.Context) {
+	if r.Review.verifies(r.RequestID) {
+		r.Review = r.Review.snapshot()
+		r.Review.readVerification(*r, ctx)
+		v := r.Review.Verification
 		v.Model = cmp.Or(w.EffectiveModel, v.Model)
 		return
 	}
-	review := reviewOutcome(r.request, r.cancelContext)
+	review := reviewOutcome(*r, ctx)
 	member := &review.Reviewers[0]
 	member.Model = cmp.Or(w.EffectiveModel, member.Model)
-	r.request.Review = review
+	r.Review = review
 }
 
 func reviewOutcome(request Request, ctx context.Context) *Review {

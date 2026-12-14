@@ -405,10 +405,10 @@ func (s *Service) restoreInterruptedStart(worker *Worker, request *Request) erro
 	if worker.AdoptedFrom != "" && worker.Worktree != nil {
 		// A restart was handing this worktree over; it stays the old worker's.
 		if err := giveBackAdoptedWorktree(worker); err != nil {
-			appendStartupError(request, fmt.Errorf("give the worktree back to worker %s: %w", worker.AdoptedFrom, err))
+			appendRequestError(request, fmt.Errorf("give the worktree back to worker %s: %w", worker.AdoptedFrom, err))
 		}
 	} else if err := s.rollBackStart(worker); err != nil {
-		appendStartupError(request, fmt.Errorf("roll back interrupted checkout: %w", err))
+		appendRequestError(request, fmt.Errorf("roll back interrupted checkout: %w", err))
 	}
 
 	return s.persist(*worker, *request)

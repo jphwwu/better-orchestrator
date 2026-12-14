@@ -3,10 +3,8 @@ package core
 import (
 	"context"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -212,56 +210,32 @@ func (s *Service) finishStartupFailure(run *workerRun, provisioned Worker, reque
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.removeWorkerLocked(run)
-	failedWorker := run.worker
-	removal.forget(&failedWorker)
-	failedWorker.StartupPending, failedWorker.StartupFailed = false, true
-	failedWorker.Worktree, failedWorker.WorktreeRemoved = provisioned.Worktree, provisioned.WorktreeRemoved
-
+	status := failed
 	switch {
 	case request.isCanceled():
-		failedWorker.Status, failedWorker.LatestActivity = canceled, "Start canceled"
-		request.request.Status = canceled
-		request.recordServiceCancel()
+		status = canceled
 	case s.context.Err() != nil:
-		failedWorker.Status, failedWorker.LatestActivity = interrupted, "Start interrupted"
-		request.request.Status = interrupted
-	default:
-		failedWorker.Status, failedWorker.LatestActivity = failed, "Runtime startup failed"
-		request.request.Status = failed
-		request.request.Error = cause.Error()
+		status = interrupted
 	}
-
-	request.request.FinishedAt = time.Now()
-	s.failedStarts[failedWorker.ID] = failedWorker
-	// A close that waits for this start reads what became of the worktree here.
-	run.worker = failedWorker
+	end := run.ending(request, status, nil)
+	removal.forget(&end.worker)
+	end.worker.Worktree, end.worker.WorktreeRemoved = provisioned.Worktree, provisioned.WorktreeRemoved
+	if status == failed {
+		end.request.Error = cause.Error()
+	}
 	if rollbackErr != nil {
-		appendStartupError(&request.request, fmt.Errorf("roll back assigned checkout: %w", rollbackErr))
+		appendRequestError(&end.request, fmt.Errorf("roll back assigned checkout: %w", rollbackErr))
 	}
-	if failedWorker.ReviewOf != "" {
-		request.recordReviewerOutcome(failedWorker)
+	if end.worker.ReviewOf != "" {
+		end.request.recordReviewerOutcome(end.worker, request.cancelContext)
 	}
-	if err := s.persist(failedWorker, request.request); err != nil {
-		log.Printf("record failed start for worker %s: %v", failedWorker.ID, err)
-		appendStartupError(&request.request, fmt.Errorf("record failed start: %w", err))
-	}
-
-	request.cancel()
-	close(run.startupDone)
-	if failedWorker.ReviewOf != "" {
-		s.finishReviewLocked(request, checkout)
-	} else {
-		s.stopCorrectionLocked(s.activeCorrectionLocked(request.request), request.request.Status)
-	}
-	s.finishRequestLocked(request)
-}
-
-func appendStartupError(request *Request, err error) {
-	if request.Error == "" {
-		request.Error = err.Error()
-		return
-	}
-
-	request.Error += "\n" + err.Error()
+	s.finishRequestLocked(run, request, end, func() {
+		request.cancel()
+		close(run.startupDone)
+		if end.worker.ReviewOf != "" {
+			s.finishReviewLocked(request, checkout)
+		} else {
+			s.stopCorrectionLocked(s.activeCorrectionLocked(request.request), request.request.Status)
+		}
+	})
 }
