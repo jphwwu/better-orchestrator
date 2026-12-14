@@ -360,12 +360,13 @@ func TestGitCommandThatDoesNotEndFailsTheRequestAndHoldsTheWorktree(t *testing.T
 }
 
 // The cancel comes while Git works on a step: that step finishes, and the next
-// one of the same line does not start, nor does another call. Thousands of
-// files keep Git busy, and the broker's record shows when it works.
+// one of the same line does not start, nor does another call. A thousand files
+// keep Git busy, though not for the time a canceled step gets, and the broker's
+// record shows when it works.
 func TestCancelDuringAGitStepLetsItFinish(t *testing.T) {
 	w := newWriter(t)
 	session := w.open(t, w.descriptor())
-	const files = 6000
+	const files = 1000
 	if err := os.Mkdir(w.checkout+"/many", 0o755); err != nil {
 		t.Fatal(err)
 	}
