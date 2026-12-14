@@ -19,7 +19,6 @@ import (
 // input. The replay enters no request, and the first prompt after the load
 // carries no excerpts.
 func TestCopilotWorkerRestoresItsSessionAfterAServiceCrash(t *testing.T) {
-	binary := copilotSuiteBinary(t)
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +29,7 @@ func TestCopilotWorkerRestoresItsSessionAfterAServiceCrash(t *testing.T) {
 	copilottest.Set(t, copilottest.ScenarioVariable, copilottest.IgnoreEOF)
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_CODEX", executable)
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_SESSION_FIXTURE", "1")
-	h := newHarnessOf(t, http.NotFoundHandler(), binary)
+	h := newHarness(t, http.NotFoundHandler())
 
 	receipt := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--runtime", "copilot", "--model", "gpt-6.2-sol", "--task", "Read the code.")
 	if status := cliJSON[core.RequestStatus](h, "wait", receipt.RequestID); status.Status != "completed" {

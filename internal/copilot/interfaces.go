@@ -4,7 +4,6 @@ import "github.com/jphwwu/better-orchestrator/internal/worker"
 
 var (
 	_ worker.ModelCheckSupport   = Backend{}
-	_ worker.Availability        = Backend{}
 	_ worker.StartRestrictor     = Backend{}
 	_ worker.StartModelValidator = Backend{}
 	_ worker.ModelChangeSupport  = Backend{}

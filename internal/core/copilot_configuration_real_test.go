@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -50,7 +49,7 @@ func TestRealCopilotUsesSelectedServersAndSkills(t *testing.T) {
 	if err != nil {
 		t.Skip("no python3")
 	}
-	copilot.EnableForTest(t)
+	copilottest.RestoreRealCLI(t)
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)

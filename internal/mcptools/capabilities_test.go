@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -68,7 +67,6 @@ func callToolResult(t *testing.T, name string, arguments map[string]any) *mcp.Ca
 }
 
 func TestStartWorkerToolRefusesCopilotApprovals(t *testing.T) {
-	copilot.EnableForTest(t)
 	result := callToolResult(t, "start_worker", map[string]any{
 		"repository": t.TempDir(), "runtime": "copilot", "role": "writing", "task": "Write.", "ask_approvals": true,
 	})
@@ -91,12 +89,19 @@ func TestRuntimeCapabilitiesToolDescribesTheRuntimeForTheRole(t *testing.T) {
 func TestRuntimeCapabilitiesToolWithoutArgumentsDescribesEveryRuntimeAndRole(t *testing.T) {
 	report := callTool[core.RuntimeCapabilityReport](t, "runtime_capabilities", map[string]any{})
 
-	if len(report.Runtimes) != 3 {
+	if len(report.Runtimes) != 4 {
 		t.Fatalf("report = %+v", report)
 	}
+	runtimes := map[core.Runtime]bool{}
 	for _, entry := range report.Runtimes {
+		runtimes[entry.Runtime] = true
 		if len(entry.Roles) != 2 {
 			t.Errorf("%s has %d roles", entry.Runtime, len(entry.Roles))
+		}
+	}
+	for _, runtime := range []core.Runtime{core.RuntimeCodex, core.RuntimeOpenCode, core.RuntimeClaudeCode, core.RuntimeCopilot} {
+		if !runtimes[runtime] {
+			t.Errorf("%s is missing", runtime)
 		}
 	}
 }

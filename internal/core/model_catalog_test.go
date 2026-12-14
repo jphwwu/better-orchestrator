@@ -53,17 +53,20 @@ func TestListModelsReturnsCodexAndOpenCodeModelsWithTheirSource(t *testing.T) {
 	fixture := newCatalogFixture(t)
 
 	report, err := fixture.service.ListModels(t.Context(), ModelCatalogInput{})
-	if err != nil || len(report.Runtimes) != 3 {
+	if err != nil || len(report.Runtimes) != 4 {
 		t.Fatalf("report = %+v, %v", report, err)
 	}
 
-	codex, openCode := report.Runtimes[0], report.Runtimes[1]
+	codex, openCode, copilot := report.Runtimes[0], report.Runtimes[1], report.Runtimes[3]
 	if codex.Runtime != RuntimeCodex || codex.Source != "codex fake" || !codex.Catalog || len(codex.Models) != 1 ||
 		codex.Models[0].Model != "gpt-fixture" || codex.Models[0].Efforts[1] != "medium" || codex.Cached {
 		t.Errorf("codex = %+v", codex)
 	}
 	if openCode.Runtime != RuntimeOpenCode || openCode.Source != "opencode fake" || openCode.Models[0].Model != "provider/model" {
 		t.Errorf("opencode = %+v", openCode)
+	}
+	if copilot.Runtime != RuntimeCopilot || !copilot.Catalog || !strings.Contains(copilot.Source, "copilot --acp") {
+		t.Errorf("copilot = %+v", copilot)
 	}
 }
 
@@ -201,7 +204,7 @@ func TestListModelsListsARuntimeThatIsNotSignedInWithTheReason(t *testing.T) {
 }
 
 func TestListModelsRefusesAnUnknownRuntime(t *testing.T) {
-	if _, err := newCatalogFixture(t).service.ListModels(t.Context(), ModelCatalogInput{Runtime: "copilot"}); err == nil {
+	if _, err := newCatalogFixture(t).service.ListModels(t.Context(), ModelCatalogInput{Runtime: "gemini"}); err == nil {
 		t.Error("an unknown runtime was accepted")
 	}
 }

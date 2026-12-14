@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -55,7 +54,7 @@ func TestRealCopilotWriterSurvivesCancelAndRestart(t *testing.T) {
 	if goruntime.GOOS != "darwin" {
 		t.Skip("the Git broker requires macOS")
 	}
-	copilot.EnableForTest(t)
+	copilottest.RestoreRealCLI(t)
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
-	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/signin"
@@ -87,11 +86,8 @@ type Environment struct {
 	Run func(ctx context.Context, env []string, name string, args ...string) (string, error)
 	// Process looks up a process; an error means it is not running.
 	Process func(ctx context.Context, pid int) (Process, error)
-	// CopilotSignedIn asks the Copilot CLI whether it is signed in; nil skips
-	// the question.
-	CopilotSignedIn func(ctx context.Context, binary string) error
-	// CopilotWorkerSignedIn asks the same for a Copilot CLI worker, which
-	// gets no token variable; nil means the probe of package signin.
+	// CopilotWorkerSignedIn checks whether a Copilot CLI worker has a stored
+	// login. Nil uses the worker sign-in probe from package signin.
 	CopilotWorkerSignedIn func(ctx context.Context, binary string) error
 	// History reads the state directory the way a service start of this
 	// build would, without writing; nil skips the check.
@@ -117,9 +113,8 @@ func DefaultEnvironment(stateDir string) (Environment, error) {
 	return Environment{
 		Executable: executable, Build: buildinfo.Current(), Home: home, StateDir: stateDir, WorkDir: workDir,
 		Getenv: os.Getenv, LookPath: exec.LookPath, Run: signin.RunCommand, Process: lookupProcess,
-		CopilotSignedIn: copilotquota.SignedIn,
-		History:         func(ctx context.Context) (local.HistoryReport, error) { return local.CheckHistory(ctx, stateDir) },
-		Workers:         func(ctx context.Context) (core.WorkerList, error) { return local.RunningWorkers(ctx, stateDir) },
+		History: func(ctx context.Context) (local.HistoryReport, error) { return local.CheckHistory(ctx, stateDir) },
+		Workers: func(ctx context.Context) (core.WorkerList, error) { return local.RunningWorkers(ctx, stateDir) },
 	}, nil
 }
 
@@ -143,9 +138,6 @@ func Run(ctx context.Context, env Environment) Report {
 	found := readRegistrations(env)
 	checks = append(checks, checkRegistrations(env, own, found)...)
 	checks = append(checks, checkRuntimes(ctx, env)...)
-	if check := checkCopilot(ctx, env); check.ID != "" {
-		checks = append(checks, check)
-	}
 
 	report := Report{OK: true, Checks: checks, Reconnect: buildinfo.HarnessHints(found.harnesses())}
 	for _, check := range checks {

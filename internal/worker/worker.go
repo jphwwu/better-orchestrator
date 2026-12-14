@@ -437,8 +437,7 @@ func (r *Registry) Register(runtime Runtime, backend Backend) {
 	r.backends[runtime] = backend
 }
 
-// Registered returns the adapter before its availability check. Start
-// validation can still need its option restrictions when it is unavailable.
+// Registered returns the adapter, or nil for an unknown runtime.
 func (r *Registry) Registered(runtime Runtime) Backend {
 	if r == nil {
 		return nil
@@ -448,8 +447,7 @@ func (r *Registry) Registered(runtime Runtime) Backend {
 
 func (r *Registry) Lookup(runtime Runtime) (Backend, error) {
 	backend := r.Registered(runtime)
-	availability, gated := backend.(Availability)
-	if backend == nil || gated && !availability.Available() {
+	if backend == nil {
 		return nil, fmt.Errorf("unsupported worker runtime %q", string(runtime))
 	}
 

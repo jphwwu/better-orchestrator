@@ -71,7 +71,7 @@ type modelsOptions struct {
 func modelsFlags(options *modelsOptions) *flag.FlagSet {
 	flags := flag.NewFlagSet("models", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	flags.StringVar(&options.runtime, "runtime", "", "runtime whose models to show: opencode, codex or claude-code")
+	flags.StringVar(&options.runtime, "runtime", "", "runtime whose models to show: opencode, codex, claude-code or copilot")
 	flags.StringVar(&options.provider, "provider", "", "list only the models of this provider")
 	flags.StringVar(&options.check, "check", "", "check this provider/model over ACP and show its effort variants")
 	flags.BoolVar(&options.asJSON, "json", false, "print JSON")
@@ -80,8 +80,8 @@ func modelsFlags(options *modelsOptions) *flag.FlagSet {
 
 // runModels lists the models OpenCode offers or checks one of them. It talks
 // to OpenCode directly in the read-only sandbox, so it needs no service and
-// starts none. The models of Codex and Claude Code come from the shared
-// service, the source of the MCP tool list_models.
+// starts none. The other runtimes use the shared service,
+// the source of the MCP tool list_models.
 func runModels(ctx context.Context, args []string, out io.Writer, catalog modelCatalog) error {
 	var options modelsOptions
 	flags := modelsFlags(&options)
@@ -93,13 +93,13 @@ func runModels(ctx context.Context, args []string, out io.Writer, catalog modelC
 	}
 	switch options.runtime {
 	case "opencode":
-	case "codex", "claude-code":
+	case "codex", "claude-code", "copilot":
 		if options.check != "" || options.provider != "" {
 			return fmt.Errorf("--check and --provider apply to --runtime opencode only, not %q", options.runtime)
 		}
 		return listServiceModels(ctx, out, catalog, options)
 	default:
-		return fmt.Errorf("models lists models for --runtime opencode, codex or claude-code, not %q", options.runtime)
+		return fmt.Errorf("models lists models for --runtime opencode, codex, claude-code or copilot, not %q", options.runtime)
 	}
 
 	if options.check != "" {

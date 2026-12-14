@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox/sandboxtest"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -70,10 +69,8 @@ func TestChooseMCPServersRefusesUnsupportedRuntimes(t *testing.T) {
 
 // For every runtime and role, what the start validators refuse, what the
 // unavailability flags of list_workers say and what runtime_capabilities
-// reports are one answer: all of them read the backend's description. The
-// Copilot runtime, behind its switch, is part of the table.
+// reports are one answer: all of them read the backend's description.
 func TestStartValidatorsAndWorkerFlagsAgreeWithRuntimeCapabilities(t *testing.T) {
-	copilot.EnableForTest(t)
 	versions := map[Runtime]string{
 		RuntimeCodex: "codex-cli 0.9.0", RuntimeOpenCode: "2.5.1", RuntimeClaudeCode: "2.1.340 (Claude Code)", RuntimeCopilot: "1.0.125",
 	}
@@ -151,10 +148,12 @@ func TestClaudeCodeReaderSendNowFollowsTheDependencyCaches(t *testing.T) {
 // A Copilot CLI worker keeps its session across a cancel, so it offers Send
 // now and interrupt & send in both roles.
 func TestCopilotWorkersOfferSendNowAndInterruptAndKeepTheirSession(t *testing.T) {
-	copilot.EnableForTest(t)
 	service := capabilityService(t, map[Runtime]string{RuntimeCopilot: "1.0.125"})
 	for _, role := range []string{readOnly, writing} {
 		capabilities := capabilitiesOf(t, service, RuntimeCopilot, role)
+		if reason := capabilities.SendNow.Reason; !strings.Contains(reason, "user_abort") || !strings.Contains(reason, "Queue the message") {
+			t.Errorf("%s send_now reason = %q", role, reason)
+		}
 		for name, capability := range map[string]worker.Capability{
 			"send now": capabilities.SendNow, "interrupt and send": capabilities.InterruptAndSend, "cancel keeps session": capabilities.CancelKeepsSession,
 		} {
@@ -220,12 +219,12 @@ func TestRuntimeCapabilitiesStartNoRuntimeSession(t *testing.T) {
 
 	for range 2 {
 		report, err := service.RuntimeCapabilities(t.Context(), RuntimeCapabilitiesInput{})
-		if err != nil || len(report.Runtimes) != 3 {
+		if err != nil || len(report.Runtimes) != 4 {
 			t.Fatalf("report = %+v, %v", report, err)
 		}
 	}
-	if got := reads.Load(); got != 3 {
-		t.Errorf("--version was read %d times for three runtimes and two calls, want 3", got)
+	if got := reads.Load(); got != 4 {
+		t.Errorf("--version was read %d times for four runtimes and two calls, want 4", got)
 	}
 }
 
@@ -292,7 +291,7 @@ func (*unchecked) SignInUnknown() bool { return true }
 
 func TestRuntimeCapabilitiesRefuseAnUnknownRuntimeOrRole(t *testing.T) {
 	service := capabilityService(t, nil)
-	if _, err := service.RuntimeCapabilities(t.Context(), RuntimeCapabilitiesInput{Runtime: "copilot"}); err == nil {
+	if _, err := service.RuntimeCapabilities(t.Context(), RuntimeCapabilitiesInput{Runtime: "gemini"}); err == nil {
 		t.Error("an unknown runtime was accepted")
 	}
 	if _, err := service.RuntimeCapabilities(t.Context(), RuntimeCapabilitiesInput{Role: "admin"}); err == nil {

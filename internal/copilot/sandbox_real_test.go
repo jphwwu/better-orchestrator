@@ -25,8 +25,6 @@ import (
 // outside another sandbox:
 //
 //	BETTER_ORCHESTRATOR_TEST_REAL_COPILOT=1 go test -count=1 -v -run RealCopilot ./internal/copilot
-//
-// It opens the runtime's switch (gate.go) for these tests and nothing else.
 const realCopilotVariable = "BETTER_ORCHESTRATOR_TEST_REAL_COPILOT"
 
 // realModel is the cheapest model of the catalog.
@@ -37,7 +35,7 @@ func requireRealCopilot(t *testing.T) {
 	if os.Getenv(realCopilotVariable) != "1" {
 		t.Skipf("runs a real Copilot CLI and costs credits; set %s=1", realCopilotVariable)
 	}
-	EnableForTest(t)
+	copilottest.RestoreRealCLI(t)
 }
 
 // boundaryScript tries one access per line and writes what happened to

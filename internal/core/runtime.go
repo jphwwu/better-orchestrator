@@ -18,8 +18,7 @@ const (
 	RuntimeCodex      Runtime = "codex"
 	RuntimeOpenCode   Runtime = "opencode"
 	RuntimeClaudeCode Runtime = "claude-code"
-	// RuntimeCopilot is GitHub's Copilot CLI over ACP. It is offered only
-	// while copilot.Enabled, which no build of main is (internal/copilot).
+	// RuntimeCopilot is GitHub's Copilot CLI over ACP.
 	RuntimeCopilot Runtime = "copilot"
 )
 
@@ -100,8 +99,6 @@ func (s *Service) describeWorker(w Worker, readDirectories []string) worker.Desc
 		descriptor.GitDir = w.Worktree.GitDir
 		descriptor.Branch = w.Worktree.Branch
 	}
-	// Also while the runtime is switched off: what is left of the worker lies
-	// there.
 	if home, ok := s.backends.Registered(worker.Runtime(w.Runtime.orDefault())).(worker.SessionHome); ok {
 		descriptor.RuntimeHome = home.SessionHome(s.stateDir, w.ID)
 	}

@@ -3,18 +3,6 @@
 // JSON-RPC 2.0 on its standard input and output, as measured with Copilot CLI
 // 1.0.124-3 on December 10 and 1.0.125 (the pin) on December 14, 2026.
 //
-// # The switch
-//
-// The runtime is built for both roles but not released. Until ticket 09 lifts
-// it, a switch keeps the runtime out of every build of main:
-// Enabled is false, so the service refuses the runtime wherever a start, a
-// profile, a reviewer, a verifier or a restart names it, does not register
-// the backend, or includes it in the doctor count.
-// Only tests open the switch (gate.go): EnableForTest from a test binary, and
-// the integration suite through an unexported string it sets with -ldflags
-// when it builds its own CLI. Do not add an environment variable or a flag
-// for it. Options documented before ticket 09 identify the runtime as gated.
-//
 // # Writers
 //
 // docs/adr/0015 has the reasons. gitTool is the MCP server through which a

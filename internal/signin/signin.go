@@ -122,10 +122,9 @@ type Runtime struct {
 	signedIn func(ctx context.Context, env Environment, binary, provider string) (State, string)
 }
 
-// Runtimes lists the runtimes in the order doctor reports them. The Copilot
-// CLI is one only while its switch is open (copilot.Enabled).
+// Runtimes lists the runtimes in the order doctor reports them.
 func Runtimes() []Runtime {
-	runtimes := []Runtime{
+	return []Runtime{
 		{
 			ID: "codex", Name: "Codex", EnvVar: "BETTER_ORCHESTRATOR_CODEX", DefaultBinary: "codex",
 			Install: "npm install -g @openai/codex", Login: "codex login",
@@ -160,16 +159,12 @@ func Runtimes() []Runtime {
 			Install: "https://opencode.ai", Login: "opencode auth login",
 			signedIn: openCodeSignedIn,
 		},
-	}
-	// The Copilot switch (copilot.Enabled): removed by copilot-runtime 09.
-	if copilot.Enabled() {
-		runtimes = append(runtimes, Runtime{
+		{
 			ID: "copilot", Name: "Copilot CLI", EnvVar: copilotquota.BinaryEnv, DefaultBinary: "copilot",
 			Install: "https://docs.github.com/copilot/how-tos/copilot-cli", Login: "copilot login",
 			signedIn: copilotSignedIn,
-		})
+		},
 	}
-	return runtimes
 }
 
 // copilotSignedIn asks the Copilot CLI for its account as a worker would run

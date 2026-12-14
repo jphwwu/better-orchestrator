@@ -9,9 +9,6 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-// Available is removed by copilot-runtime 09, when the switch opens for good.
-func (Backend) Available() bool { return Enabled() }
-
 var errGitHubRead = errors.New("github_read requires Codex, Claude Code or OpenCode")
 
 func (Backend) StartRestrictions(worker.Role) worker.StartRestrictions {

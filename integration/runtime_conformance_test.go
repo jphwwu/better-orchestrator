@@ -100,7 +100,6 @@ func TestWorkerRuntimeConformance(t *testing.T) {
 		{
 			runtime: "copilot",
 			backend: func(t *testing.T, executable string) worker.Backend {
-				copilot.EnableForTest(t)
 				copilottest.Install(t, executable)
 				return copilot.Backend{}
 			},
@@ -365,10 +364,6 @@ func TestWorkerRuntimePolicyConformance(t *testing.T) {
 	if provider, note := opencodeBackend.(worker.ProviderSignIn).SignInProvider("opencode/default-reviewer"); provider != "opencode" || note == "" {
 		t.Errorf("OpenCode sign-in provider = %q, note = %q", provider, note)
 	}
-	if _, err := registry.Lookup(copilotRuntime); err == nil {
-		t.Fatal("registry offered Copilot CLI with the switch closed")
-	}
-	copilot.EnableForTest(t)
 	copilotBackend, err := registry.Lookup(copilotRuntime)
 	if err != nil {
 		t.Fatal(err)

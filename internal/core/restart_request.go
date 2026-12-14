@@ -16,7 +16,7 @@ type RestartInput struct {
 	RequestID string  `json:"request_id" jsonschema:"ID of the working or stalled request to restart"`
 	Model     string  `json:"model,omitempty" jsonschema:"Prefer a Codex family such as astra for its newest catalog version, or give a full ID to pin a version. An effort without a model keeps the worker's model"`
 	Effort    *string `json:"effort,omitempty" jsonschema:"Reasoning effort of the new worker; without model the model stays"`
-	Runtime   Runtime `json:"runtime,omitempty" jsonschema:"Runtime of the new worker: codex, opencode or claude-code; defaults to the worker's runtime"`
+	Runtime   Runtime `json:"runtime,omitempty" jsonschema:"Runtime of the new worker: codex, opencode, claude-code or copilot; defaults to the worker's runtime"`
 }
 
 // RestartLink names the worker and request a restart started.

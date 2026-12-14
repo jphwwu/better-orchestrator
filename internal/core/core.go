@@ -43,7 +43,7 @@ type StartInput struct {
 	RunLabel     string            `json:"run_label,omitempty" jsonschema:"Optional label shared by workers on the same run"`
 	Repository   string            `json:"repository" jsonschema:"Path to the Git repository"`
 	Task         string            `json:"task" jsonschema:"Task for the worker"`
-	Runtime      Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex (default), opencode or claude-code"`
+	Runtime      Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex (default), opencode, claude-code or copilot"`
 	Model        string            `json:"model,omitempty" jsonschema:"Prefer a Codex model family such as astra for its newest catalog version. Use a full ID to pin a version, or provider/model for OpenCode. Omit for the runtime default"`
 	Effort       *string           `json:"effort,omitempty" jsonschema:"Reasoning effort: low, medium, high, xhigh, max, or ultra (defaults to the Codex configuration)"`
 	Role         string            `json:"role,omitempty" jsonschema:"Worker role: read-only (default) or writing (dedicated Git worktree)"`
@@ -70,7 +70,7 @@ type StartInput struct {
 	SubmissionID   string `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 	// StallAfterSeconds is the worker's stall limit (stall.go).
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
-	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only (workers not enabled yet): soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short."`
+	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only: soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short."`
 
 	ConversationLabel string      `json:"conversation_label,omitempty" jsonschema:"Label of your conversation in the TUI, for all its workers, old and new, until you set it again. Name the topic of the work, not the directory. Without it the label stays the directory name"`
 	WorkerOwner       WorkerOwner `json:"-"`

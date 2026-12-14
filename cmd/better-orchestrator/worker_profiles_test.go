@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
@@ -294,15 +293,8 @@ func TestCLIParsesSavedReviewOptions(t *testing.T) {
 func TestCLICopilotConfigurationOptionsInStartPreviewAndProfiles(t *testing.T) {
 	for _, command := range []string{"start", "profile"} {
 		page := callHelp(t, "help", command)
-		if strings.Contains(page, "--copilot-config") || strings.Contains(page, "--skill ") {
-			t.Fatalf("normal help %s offers Copilot configuration options", command)
-		}
-	}
-	copilot.EnableForTest(t)
-	for _, command := range []string{"start", "profile"} {
-		page := callHelp(t, "help", command)
 		if !strings.Contains(page, "--copilot-config") || !strings.Contains(page, "--skill ") {
-			t.Fatalf("help %s omits Copilot configuration options with the gate open", command)
+			t.Fatalf("help %s omits Copilot configuration options", command)
 		}
 	}
 	starter := &profileTestStarter{}

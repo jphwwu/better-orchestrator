@@ -14,8 +14,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-// Backend implements the Copilot CLI runtime behind the worker boundary. It
-// is registered only while the switch is open (Enabled).
+// Backend runs workers on Copilot CLI.
 type Backend struct {
 	// UserConfiguration is the source directory for explicit imports. Its
 	// default is .copilot in the owner's home.
@@ -52,7 +51,7 @@ func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabi
 	keeps := worker.Yes("Copilot CLI answers session/cancel and keeps the session; " +
 		"the service ends the process, and the next request loads the session in a new one" + unanswered)
 	return worker.Capabilities{
-		SendNow:            worker.Yes("a message goes into the running turn as a further session/prompt, confirmed by its user.message"),
+		SendNow:            worker.Yes("Copilot CLI stops a running tool call when it takes the message (abort reason user_abort). The model decides whether to run the command again. Queue the message during a long build or test."),
 		InterruptAndSend:   keeps,
 		CancelKeepsSession: keeps,
 		Questions:          worker.Yes("Copilot CLI asks through ACP form elicitation"),
