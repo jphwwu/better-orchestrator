@@ -86,13 +86,13 @@ func (s *Service) createWorktree(ctx context.Context, repository, workerID strin
 // createWorktreeWithParent is createWorktree. closedParent puts the worktree
 // into a closed directory of its own (worktree_parent.go).
 func (s *Service) createWorktreeWithParent(ctx context.Context, repository, workerID string, chosen worktreeBase, closedParent bool) (*Worktree, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
+	queryCtx, cancelQueries := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelQueries()
 
 	baseRef, base := chosen.Ref, chosen.Commit
 	if base == "" {
 		var err error
-		baseRef, err = symbolicHead(ctx, repository)
+		baseRef, err = symbolicHead(queryCtx, repository)
 		if err != nil {
 			return nil, err
 		}
@@ -100,12 +100,12 @@ func (s *Service) createWorktreeWithParent(ctx context.Context, repository, work
 		if baseRef != "" {
 			baseRevision = baseRef
 		}
-		base, err = gitOutput(ctx, repository, "rev-parse", "--verify", baseRevision+"^{commit}")
+		base, err = gitOutput(queryCtx, repository, "rev-parse", "--verify", baseRevision+"^{commit}")
 		if err != nil {
 			return nil, fmt.Errorf("writing workers need a committed repository HEAD: %w", err)
 		}
 	}
-	commonDir, err := gitOutput(ctx, repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	commonDir, err := gitOutput(queryCtx, repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return nil, err
 	}
@@ -141,27 +141,33 @@ func (s *Service) createWorktreeWithParent(ctx context.Context, repository, work
 	}
 	path, branch := workerCheckoutPath(root, workerID), workerBranch(workerID)
 	tree := &Worktree{Path: path, Branch: branch, MergeBaseRef: chosen.Ref, BaseRef: baseRef, BaseCommit: base, CommonDir: commonDir}
-	if _, err := os.Lstat(tree.Path); !errors.Is(err, os.ErrNotExist) {
-		if err == nil {
-			err = fmt.Errorf("%s already exists", tree.Path)
-		}
+	if closedParent {
+		tree.Path = filepath.Join(path, workerID)
+	}
+	if err := checkNewWorktree(queryCtx, repository, tree); err != nil {
+		return nil, err
+	}
+	cancelQueries()
+
+	if err := os.Mkdir(path, 0700); err != nil {
 		return nil, err
 	}
 	if closedParent {
 		if err := os.Mkdir(tree.Path, 0700); err != nil {
+			_ = unix.Rmdir(path)
 			return nil, err
 		}
-		tree.Path = filepath.Join(tree.Path, workerID)
 	}
-	if _, err := gitOutput(ctx, repository, "worktree", "add", "--no-track", "-b", tree.Branch, tree.Path, tree.BaseCommit); err != nil {
-		if closedParent {
-			// It stays when Git left something in it.
-			_ = unix.Rmdir(filepath.Dir(tree.Path))
+	if err := addWorkerWorktree(ctx, repository, tree); err != nil {
+		if rollbackErr := removeIncompleteWorktree(repository, tree); rollbackErr != nil {
+			err = errors.Join(err, fmt.Errorf("roll back incomplete checkout: %w", rollbackErr))
 		}
 		return nil, err
 	}
 
-	tree.GitDir, err = gitOutput(ctx, tree.Path, "rev-parse", "--absolute-git-dir")
+	gitDirCtx, cancelGitDir := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelGitDir()
+	tree.GitDir, err = gitOutput(gitDirCtx, tree.Path, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return nil, errors.Join(err, rollbackNewWorktree(repository, tree))
 	}
@@ -244,7 +250,10 @@ func deleteStartBranch(ctx context.Context, repository string, tree *Worktree) e
 }
 
 func gitOutput(ctx context.Context, checkout string, args ...string) (string, error) {
-	command := gitCommand(ctx, checkout, args...)
+	return readGitOutput(gitCommand(ctx, checkout, args...), checkout, args)
+}
+
+func readGitOutput(command *exec.Cmd, checkout string, args []string) (string, error) {
 	output, err := command.Output()
 	if err != nil {
 		var exit *exec.ExitError
