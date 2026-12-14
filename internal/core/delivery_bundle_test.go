@@ -771,22 +771,6 @@ func TestSingleAckRetiresAQuestionOnlyBundle(t *testing.T) {
 	f.requireBlocks(bundleOwner, first.ID)
 }
 
-func TestRecoveryRetiresAnEmptyBundleWrittenByThePreviousBuild(t *testing.T) {
-	f := newBundleFixture(t)
-	const id = "bundle_previously_trimmed"
-	legacy := deliveryBundle{ID: id, Owner: bundleOwner, Sequence: 1, CreatedAt: f.clock}
-	if err := f.writeBundleFile(id+".json", &legacy); err != nil {
-		t.Fatal(err)
-	}
-	f.restart()
-	if _, err := os.Stat(filepath.Join(f.bundleDirectoryPath(), id+".json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("empty bundle file still exists after recovery: stat = %v", err)
-	}
-	if _, err := f.WaitAnyBundle(t.Context(), bundleOwner, id, 0); !errors.Is(err, ErrNoOwnedWorkers) {
-		t.Fatalf("wait with the retired bundle's ack = %v, want the no-workers error", err)
-	}
-}
-
 func TestAStallComesBackOnTheNextSingleWaitUntilItsAck(t *testing.T) {
 	f := startStallFixture(t, stallLimit, 0)
 	f.do(func(req worker.Request) { req.PromptSent() })

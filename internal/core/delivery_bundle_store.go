@@ -137,13 +137,6 @@ func (s *Service) restoreBundles() {
 			}
 			continue
 		}
-		// The previous build could leave a bundle it had trimmed to nothing.
-		if !bundle.Single && len(bundle.Content) == 0 && bundle.ackEntries.empty() {
-			if err := s.confirmBundleLocked(&bundle); err != nil {
-				log.Printf("retire empty delivery bundle %s: %v", bundle.ID, err)
-			}
-			continue
-		}
 		s.bundles[bundle.ID] = &bundle
 	}
 	s.pruneSingleAcksLocked()
