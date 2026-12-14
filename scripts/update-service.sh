@@ -160,7 +160,9 @@ while true; do
 done
 
 echo "== Restart the shared service (pid $pid)"
-kill "$pid"
+# Another session's update may have stopped it in the meantime. The checks
+# below then look at the service that runs now.
+kill "$pid" 2>/dev/null || true
 for _ in $(seq 1 "$stop_attempts"); do
 	kill -0 "$pid" 2>/dev/null || break
 	sleep 0.5
