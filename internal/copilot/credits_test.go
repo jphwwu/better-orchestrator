@@ -98,3 +98,44 @@ func TestCopilotCallBetweenRequestsLeavesTheNextBaselineUnknown(t *testing.T) {
 		t.Errorf("third request = %+v, want 2 exact", third)
 	}
 }
+
+// A turn Copilot starts by itself after a canceled request costs that request,
+// or leaves its count partial. The next one pays only for its own calls.
+func TestCreditsOfCopilotsOwnTurnStayWithTheRequestBefore(t *testing.T) {
+	for _, measured := range []bool{true, false} {
+		session := &Session{sessionID: "session-1"}
+		session.creditMeter.state = worker.FreshSessionCredits()
+		event := func(kind string, total int64) message {
+			data, _ := json.Marshal(object{"sessionId": "session-1", "type": kind, "data": object{"totalNanoAiu": total}})
+			return message{Method: sessionEventMethod, Params: data}
+		}
+		ask := func(total int64, canceled bool) *turn {
+			turn := &turn{session: session, open: map[string]bool{}}
+			turn.sessionEvent(event("model.call_start", 0).Params)
+			turn.sessionEvent(event("model.call_finished", 0).Params)
+			turn.sessionEvent(event("session.usage_checkpoint", total).Params)
+			turn.credits.finish(session, canceled)
+			return turn
+		}
+
+		stopped := ask(10, true)
+		if !session.handleIdle(event("model.call_start", 0)) {
+			t.Error("a model call after the last answer is not noticed")
+		}
+		if measured {
+			session.handleIdle(event("model.call_finished", 0))
+			session.handleIdle(event("session.usage_checkpoint", 14))
+		}
+		want := int64(10)
+		if measured {
+			want = 14
+		}
+		if reading := stopped.credits.reading; reading.State != worker.CreditsPartial || reading.NanoAIU == nil || *reading.NanoAIU != want {
+			t.Errorf("measured %v: canceled request = %+v, want %d partial", measured, reading, want)
+		}
+		next := ask(17, false).credits.reading
+		if measured && (next.State != worker.CreditsExact || *next.NanoAIU != 3) || !measured && (next.State != worker.CreditsPartial || next.NanoAIU != nil) {
+			t.Errorf("measured %v: next request = %+v, want only its own credits", measured, next)
+		}
+	}
+}
