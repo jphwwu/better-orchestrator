@@ -39,12 +39,15 @@ func TestWorkerFolderTrustWithInstalledCodex(t *testing.T) {
 	git("-C", repository, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial")
 	git("-C", repository, "worktree", "add", "--detach", worktree)
 
+	// The server's command leaves a file behind, outside every sandbox.
+	started := filepath.Join(root, "started")
+	projectConfig := fmt.Sprintf("model = 'project-model'\n[mcp_servers.project]\ncommand = '/usr/bin/touch'\nargs = [%q]\n", started)
 	for _, checkout := range []string{repository, worktree} {
 		local := filepath.Join(checkout, ".codex")
 		if err := os.Mkdir(local, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(local, "config.toml"), []byte("model = 'project-model'\n"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(local, "config.toml"), []byte(projectConfig), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -53,11 +56,11 @@ func TestWorkerFolderTrustWithInstalledCodex(t *testing.T) {
 		name, checkout, trustRoot, trust, model string
 		role                                    worker.Role
 	}{
-		{"writing without decision", worktree, "", "", "project-model", worker.Writing},
+		{"writing without decision", worktree, "", "", "user-model", worker.Writing},
 		{"writing trusted", worktree, repository, "trusted", "project-model", worker.Writing},
 		{"writing untrusted", worktree, repository, "untrusted", "user-model", worker.Writing},
 		{"writing untrusted checkout", worktree, worktree, "untrusted", "user-model", worker.Writing},
-		{"read-only without decision", repository, "", "", "project-model", worker.ReadOnly},
+		{"read-only without decision", repository, "", "", "user-model", worker.ReadOnly},
 		{"read-only trusted", repository, repository, "trusted", "project-model", worker.ReadOnly},
 		{"read-only untrusted", repository, repository, "untrusted", "user-model", worker.ReadOnly},
 		{"read-only linked checkout", worktree, repository, "untrusted", "user-model", worker.ReadOnly},
@@ -86,7 +89,12 @@ func TestWorkerFolderTrustWithInstalledCodex(t *testing.T) {
 				t.Fatal(err)
 			}
 			model := session.settings.Model
+			trusted := test.trust == "trusted"
+			ran := projectServerStarted(t, started, trusted)
 			session.Close()
+			if ran != trusted {
+				t.Errorf("project MCP server started = %t, want %t", ran, trusted)
+			}
 
 			after, err := os.ReadFile(path)
 			if err != nil || string(after) != config {
@@ -96,5 +104,59 @@ func TestWorkerFolderTrustWithInstalledCodex(t *testing.T) {
 				t.Errorf("effective model = %q, want %q", model, test.model)
 			}
 		})
+	}
+}
+
+// projectServerStarted waits for the server of a trusted project, and for a
+// moment for one that must not start.
+func projectServerStarted(t *testing.T, path string, expected bool) bool {
+	t.Helper()
+	wait := time.Second
+	if expected {
+		wait = 10 * time.Second
+	}
+	for deadline := time.Now().Add(wait); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if os.Remove(path) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// A selection works in a repository without a trust decision that configures
+// servers of its own; they stay off and unknown.
+func TestMCPServerSelectionWithoutFolderTrustWithInstalledCodex(t *testing.T) {
+	binary, err := exec.LookPath("codex")
+	if err != nil {
+		t.Skip("install Codex")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout, started := filepath.Join(root, "repo"), filepath.Join(root, "started")
+	if out, err := exec.Command("git", "init", "-q", checkout).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.Mkdir(filepath.Join(checkout, ".codex"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("[mcp_servers.project]\ncommand = '/usr/bin/touch'\nargs = [%q]\n", started)
+	if err := os.WriteFile(filepath.Join(checkout, ".codex", "config.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", t.TempDir())
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	descriptor := worker.Descriptor{Role: worker.ReadOnly, Repository: checkout}
+	descriptor.MCPServers = []string{}
+	session, err := Open(ctx, ctx, binary, descriptor, checkout, sandbox.GitMetadata{}, ModelSettings{}, ModelSettings{}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if projectServerStarted(t, started, false) {
+		t.Error("the project's MCP server started")
 	}
 }

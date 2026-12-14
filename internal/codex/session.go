@@ -325,19 +325,12 @@ func (s *Session) startThread(ctx context.Context, charter string, policy Worker
 		Effort                  string `json:"reasoningEffort"`
 	}
 	approvalPolicy := policy.approvalPolicy(s.askApprovals)
-	var project string
-	var selection *mcpServerSelection
-	var err error
-	if mcpServers == nil {
-		project, err = s.projectToTrust(ctx)
-	} else {
-		project, selection, err = s.selectMCPServers(ctx, unconfigured, mcpServers)
-	}
-	if err != nil {
-		return err
-	}
-	options := policy.threadOptions(s.checkout, charter, s.private, s.environmentPath(), approvalPolicy, settings, project, s.offersSimulatorTests)
-	if selection != nil {
+	options := policy.threadOptions(s.checkout, charter, s.private, s.environmentPath(), approvalPolicy, settings, s.offersSimulatorTests)
+	if mcpServers != nil {
+		selection, err := s.selectMCPServers(ctx, unconfigured, mcpServers)
+		if err != nil {
+			return err
+		}
 		selection.apply(options["config"].(map[string]any))
 	}
 	if err := s.configureGitHubRead(options, policy); err != nil {

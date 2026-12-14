@@ -126,57 +126,29 @@ type mcpServerSelection struct {
 	apps       bool
 }
 
-func (s *Session) selectMCPServers(ctx context.Context, unconfigured unconfiguredMCPServers, selected []string) (string, *mcpServerSelection, error) {
+func (s *Session) selectMCPServers(ctx context.Context, unconfigured unconfiguredMCPServers, selected []string) (*mcpServerSelection, error) {
 	var current struct {
 		Config *struct {
-			Projects   configuredProjects `json:"projects"`
-			MCPServers mcpServerNames     `json:"mcp_servers"`
+			MCPServers mcpServerNames `json:"mcp_servers"`
 		} `json:"config"`
-		Layers []struct {
-			Name   struct{ Type string }
-			Config struct {
-				MCPServers mcpServerNames `json:"mcp_servers"`
-			}
-		} `json:"layers"`
 	}
-	params := map[string]any{"cwd": s.checkout, "includeLayers": true}
-	if err := s.readMCPConfig(ctx, params, &current); err != nil {
-		return "", nil, err
+	if err := s.readMCPConfig(ctx, map[string]any{"cwd": s.checkout}, &current); err != nil {
+		return nil, err
 	}
 	if current.Config == nil {
-		return "", nil, errMissingMCPConfig
+		return nil, errMissingMCPConfig
 	}
-	project, err := s.trustOverride(ctx, current.Config.Projects)
-	if err != nil {
-		return "", nil, err
-	}
-
-	effective := current.Config.MCPServers
-	if err := validateMCPServerNames(effective, unconfigured, selected); err != nil {
-		return "", nil, err
+	configured := current.Config.MCPServers
+	if err := validateMCPServerNames(configured, unconfigured, selected); err != nil {
+		return nil, err
 	}
 
-	configured := make(mcpServerNames, len(effective))
-	maps.Copy(configured, effective)
-	// The thread's trust override can activate project layers omitted from
-	// the effective config returned by config/read. Disable those servers too.
-	if project != "" {
-		for _, layer := range current.Layers {
-			if layer.Name.Type == "project" {
-				maps.Copy(configured, layer.Config.MCPServers)
-			}
-		}
-	}
 	selection := &mcpServerSelection{configured: make(map[string]bool, len(configured)), plugins: make(map[string]map[string]bool)}
 	for name := range configured {
 		selection.configured[name] = slices.Contains(selected, name)
 	}
 	for name, plugin := range unconfigured {
 		if _, ok := configured[name]; ok {
-			// The name meant another server when it was listed.
-			if slices.Contains(selected, name) {
-				return "", nil, fmt.Errorf("Codex MCP server %q is ambiguous: the project configuration defines a server with the name of one that Codex or a plugin adds", name)
-			}
 			continue
 		}
 		if plugin == "" {
@@ -192,7 +164,7 @@ func (s *Session) selectMCPServers(ctx context.Context, unconfigured unconfigure
 		}
 		selection.plugins[plugin][name] = slices.Contains(selected, name)
 	}
-	return project, selection, nil
+	return selection, nil
 }
 
 func validateMCPServerNames(configured mcpServerNames, unconfigured unconfiguredMCPServers, selected []string) error {

@@ -25,7 +25,7 @@ To start the worker from the command line, run the following in the shell where 
 
 The receipt includes a `worker_id` for the worker and a `request_id` for this task.
 
-**What a Codex worker can reach.** It changes files only in its worktree, but it can read every file that you can read, also outside the repository. It also gets the MCP servers from your Codex configuration and can use their tools. Give it only tasks and repositories you trust. [Known limits](worktree-commands.md)
+**What a Codex worker can reach.** It changes files only in its worktree, but it can read every file that you can read, also outside the repository. It also gets the MCP servers from your Codex configuration and can use their tools. A repository's own Codex settings apply only if you trusted the repository in Codex. Give it only tasks and repositories you trust. [Known limits](worktree-commands.md)
 
 ## 3. Watch
 

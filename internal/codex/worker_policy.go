@@ -1,10 +1,7 @@
 package codex
 
 import (
-	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -45,7 +42,7 @@ const noApprovalInstructions = ` Approvals are disabled. If a command fails beca
 // own directory for temporary files and the Go build cache, writable in the
 // sandbox; environment is the path the command environment names for it
 // (workerEnvironment).
-func (p WorkerPolicy) threadOptions(checkout, charter, private, environment, approvalPolicy string, settings ModelSettings, projectToTrust string, simulatorTests bool) map[string]any {
+func (p WorkerPolicy) threadOptions(checkout, charter, private, environment, approvalPolicy string, settings ModelSettings, simulatorTests bool) map[string]any {
 	simulatorTests = simulatorTests && p == WorkspaceWrite
 	if p == WorkspaceWrite {
 		charter += sandboxInstructions
@@ -59,9 +56,16 @@ func (p WorkerPolicy) threadOptions(checkout, charter, private, environment, app
 		}
 	}
 
+	// The thread runs in the App Server's working directory, the checkout
+	// (verify checks it). Naming it as cwd makes Codex trust a folder without
+	// a decision for a writing thread, save that in the user's configuration
+	// and start the MCP servers and hooks of the project's .codex directory
+	// outside the sandbox. An explicit "untrusted" would also drop the
+	// project's AGENTS.md (measured with codex-cli 0.177.4).
+	//
 	// A developer message outranks branch rules in the repository's AGENTS.md.
 	options := map[string]any{
-		"cwd": checkout, "sandbox": p, "approvalPolicy": approvalPolicy,
+		"sandbox": p, "approvalPolicy": approvalPolicy,
 		"approvalsReviewer": "user", "ephemeral": true, "developerInstructions": charter,
 	}
 	// The simulator test tool works whatever the approval policy: an
@@ -81,9 +85,6 @@ func (p WorkerPolicy) threadOptions(checkout, charter, private, environment, app
 	}
 
 	config := map[string]any{"features.default_mode_request_user_input": true}
-	if projectToTrust != "" {
-		config["projects"] = map[string]any{projectToTrust: map[string]string{"trust_level": "trusted"}}
-	}
 	if p == WorkspaceWrite {
 		config["sandbox_workspace_write"] = map[string]any{
 			"writable_roots": []string{checkout, private}, "network_access": false,
@@ -114,67 +115,6 @@ func (p WorkerPolicy) approvalPolicy(askApprovals bool) string {
 		return "on-request"
 	}
 	return "never"
-}
-
-type configuredProjects map[string]struct {
-	TrustLevel string `json:"trust_level"`
-}
-
-func (s *Session) projectToTrust(ctx context.Context) (string, error) {
-	var current struct {
-		Config *struct {
-			Projects configuredProjects
-		}
-	}
-	if err := s.call(ctx, "config/read", map[string]any{}, &current, nil); err != nil {
-		return "", err
-	}
-	if current.Config == nil {
-		return "", fmt.Errorf("Codex did not return the effective configuration")
-	}
-	return s.trustOverride(ctx, current.Config.Projects)
-}
-
-func (s *Session) trustOverride(ctx context.Context, projects configuredProjects) (string, error) {
-	if projects[s.checkout].TrustLevel != "" {
-		return "", nil
-	}
-
-	project, err := s.trustRoot(ctx)
-	if err != nil || projects[project].TrustLevel != "" {
-		return "", err
-	}
-	return project, nil
-}
-
-// Codex also consults the main checkout's trust decision for linked worktrees.
-func (s *Session) trustRoot(ctx context.Context) (string, error) {
-	common := s.git.CommonDir
-	if common == "" {
-		info, err := os.Stat(filepath.Join(s.checkout, ".git"))
-		if os.IsNotExist(err) || (err == nil && info.IsDir()) {
-			return s.checkout, nil
-		}
-		if err != nil {
-			return "", err
-		}
-
-		cmd := exec.CommandContext(ctx, "git", "-C", s.checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
-		cmd.Env = sandbox.RuntimeEnvironment("")
-		out, err := cmd.Output()
-		if err != nil {
-			return "", fmt.Errorf("locate the worker's Git directory: %w", err)
-		}
-		common, err = filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
-		if err != nil {
-			return "", err
-		}
-	}
-
-	if filepath.Base(common) == ".git" {
-		return filepath.Dir(common), nil
-	}
-	return s.checkout, nil
 }
 
 func (p WorkerPolicy) verify(checkout, private, approvalPolicy string, effective effectiveWorkerPolicy) error {

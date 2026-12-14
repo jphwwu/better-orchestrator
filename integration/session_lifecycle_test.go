@@ -104,7 +104,7 @@ func serveSessionFixture() error {
 	}
 	var githubTool bool
 	var totalUsage int64
-	mcpFixture := os.Getenv("BETTER_ORCHESTRATOR_TEST_MCP_FIXTURE")
+	mcpFixture, mcpConfig := os.Getenv("BETTER_ORCHESTRATOR_TEST_MCP_FIXTURE"), "config"
 	var mcpThread mcpFixtureThread
 	if mcpFixture != "" {
 		path := filepath.Join(mcpFixture, fmt.Sprintf("process.%d", os.Getpid()))
@@ -123,7 +123,6 @@ func serveSessionFixture() error {
 				Model          string
 				Effort         string
 				IncludeHidden  bool
-				IncludeLayers  bool
 				CWD            string
 				ThreadID       string
 				Detail         string
@@ -211,8 +210,12 @@ func serveSessionFixture() error {
 					return fmt.Errorf("config/read cwd = %q, want %q (%v)", request.Params.CWD, cwd, err)
 				}
 			}
-			if request.Params.IncludeLayers {
-				names = []string{"thread-config", "config"}
+			if mcpFixture != "" {
+				name, err := mcpFixtureConfig(mcpFixture)
+				if err != nil {
+					return err
+				}
+				names, mcpConfig = []string{name}, name
 			}
 			if err := respondMCP(packet{"config": packet{}}, names...); err != nil {
 				return err
@@ -267,7 +270,7 @@ func serveSessionFixture() error {
 				return err
 			}
 			if mcpFixture != "" {
-				mcpThread = mcpFixtureThread{}
+				mcpThread = mcpFixtureThread{Config: mcpConfig}
 				if err := json.Unmarshal(request.Params.Config, &mcpThread); err != nil {
 					return err
 				}

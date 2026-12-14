@@ -143,23 +143,6 @@ func TestCodexChosenMCPServersMustBeOnInTheThread(t *testing.T) {
 	}
 }
 
-// A project that becomes trusted with the worker's thread cannot put its own
-// server in the place of the selected one.
-func TestCodexChosenMCPServersRefuseAProjectServerWithTheNameOfAPluginServer(t *testing.T) {
-	dir := setupMCPServerFixture(t, `{"result":{"config":{"mcp_servers":{"alpha":{}}},"layers":[
-		{"name":{"type":"project"},"disabledReason":"project trust is unset","config":{"mcp_servers":{"plugin-on":{}}}}
-	]}}`)
-	service, _, repo, state := openMCPServerService(t, dir)
-	chosen := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{"plugin-on"}})
-	assertMCPServerRequestFailed(t, service, state, chosen.RequestID, `Codex MCP server "plugin-on" is ambiguous`)
-	assertMCPThreadOpen(t, dir, nil)
-
-	other := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{"alpha"}})
-	if got := waitForMCPServerRequest(t, service, other.RequestID); got.Status != "completed" {
-		t.Fatalf("request = %+v, want completed without the project's server", got)
-	}
-}
-
 // A configured server can take the name of the built-in one. Only one of them
 // may run then.
 func TestCodexChosenMCPServersKeepTheBuiltInServerOffForAConfiguredOneOfItsName(t *testing.T) {
@@ -369,18 +352,6 @@ func TestCodexChosenMCPServersUseNestedKeysForLiteralNames(t *testing.T) {
 	assertMCPThreadOpen(t, dir, map[string]bool{"a.b": false, "c": true})
 }
 
-func TestCodexChosenMCPServersAlsoDisableServersFromNewlyTrustedProjectLayers(t *testing.T) {
-	dir := setupMCPServerFixture(t, `{"result":{"config":{"mcp_servers":{"alpha":{}}},"layers":[
-		{"name":{"type":"project"},"disabledReason":"project trust is unset","config":{"mcp_servers":{"project-server":{}}}}
-	]}}`)
-	service, _, repo, _ := openMCPServerService(t, dir)
-	receipt := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Task: independent, MCPServers: []string{"alpha"}})
-	if got := waitForMCPServerRequest(t, service, receipt.RequestID); got.Status != "completed" {
-		t.Fatalf("start: %+v", got)
-	}
-	assertMCPThreadOpen(t, dir, map[string]bool{"alpha": true, "project-server": false})
-}
-
 // Exercise the real service and its stdio runtime without opening sockets.
 func openMCPServerService(t *testing.T, dir string) (*core.Service, func() *core.Service, string, string) {
 	t.Helper()
@@ -506,7 +477,6 @@ func assertMCPThreadOpen(t *testing.T, dir string, want map[string]bool) {
 	if err := json.Unmarshal([]byte(wire), &got); err != nil {
 		t.Fatal(err)
 	}
-	got.Projects = nil
 	// A thread without a selection leaves every server to Codex. A selection
 	// turns each server on or off, also those Codex adds to the configured ones.
 	var expected mcpFixtureThread

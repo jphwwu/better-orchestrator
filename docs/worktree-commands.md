@@ -75,6 +75,12 @@ The broker takes Git's index lock and checks that HEAD resolves to the assigned 
 
 The OpenCode and Claude Code writing profiles protect the common Git directory against writes and hard links into a writable directory. Git reads in those profiles also have hooks, fsmonitor, automatic maintenance, submodule recursion and lazy fetches disabled.
 
+## Agent settings of the repository
+
+A writing worker cannot create, change, move or remove `.codex` and `.agents` at the root of its worktree, in any letter case, also not through `git mv`. Codex starts the MCP servers and hooks configured in `.codex` outside every sandbox once the repository is trusted, so a worker that writes there could leave its own. Codex protects both folders from its own workers. The rule covers Claude Code and OpenCode workers, the host sandbox and the Git commands Better Orchestrator runs for a worker.
+
+A merge of the worker's base and its abort may write both folders. Their content then comes from the repository. One gap remains: if the base renames a file into `.codex` that the worker changed under its old name, Git carries the worker's change along. Check changes to these folders before you merge a branch, and edit them yourself.
+
 ## Workers that do not commit (`commit: never`)
 
 A writing worker started with `--commit never` (MCP `commit: "never"`, or the profile's `commit`) keeps the broker for staging and loses it for commits (work-day feedback, ticket 05). Three layers enforce it, so no runtime depends on the others:

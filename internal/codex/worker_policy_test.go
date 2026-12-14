@@ -178,8 +178,17 @@ func scriptWorkerPolicy() error {
 				}
 			}
 
+			// Codex trusts a folder that a writing thread names.
+			if request.Params.Cwd != "" {
+				return fmt.Errorf("thread/start names the folder %q", request.Params.Cwd)
+			}
+			cwd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+
 			result = map[string]any{
-				"thread": map[string]string{"id": "thread"}, "cwd": request.Params.Cwd,
+				"thread": map[string]string{"id": "thread"}, "cwd": cwd,
 				"approvalPolicy": effective, "approvalsReviewer": "user",
 				"sandbox": map[string]any{"type": sandboxType, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true},
 			}

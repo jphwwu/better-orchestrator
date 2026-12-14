@@ -15,7 +15,7 @@ func TestGitHubReadCodexToolRequiresOptionAndActiveTurn(t *testing.T) {
 	t.Setenv("GH_CONFIG_DIR", t.TempDir())
 	for _, role := range []WorkerPolicy{ReadOnly, WorkspaceWrite} {
 		s := neverSession(t, worker.Descriptor{})
-		options := role.threadOptions(s.checkout, "", s.private, "", "never", ModelSettings{}, "", false)
+		options := role.threadOptions(s.checkout, "", s.private, "", "never", ModelSettings{}, false)
 		if slices.Contains(toolNames(options), "github_read") {
 			t.Fatal("unrequested tool")
 		}

@@ -55,7 +55,7 @@ func TestSimulatorTestToolIsOfferedOnlyWithTheOptionWhateverTheApprovalPolicy(t 
 		{WorkspaceWrite, "on-request", true, "worktree_simulator_test"},
 		{ReadOnly, "never", true, ""},
 	} {
-		options := test.policy.threadOptions("/w", "Charter.", "/p", "/e", test.approvalPolicy, ModelSettings{}, "", test.simulatorTests)
+		options := test.policy.threadOptions("/w", "Charter.", "/p", "/e", test.approvalPolicy, ModelSettings{}, test.simulatorTests)
 		if got := strings.Join(toolNames(options), ","); got != test.want {
 			t.Errorf("%s %s option %t: tools %q, want %q", test.policy, test.approvalPolicy, test.simulatorTests, got, test.want)
 		}

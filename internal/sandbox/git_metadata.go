@@ -168,6 +168,18 @@ func (m GitMetadata) objectRules() string {
 		`(allow file-write* (require-all (vnode-type REGULAR-FILE) (regex #"^` + objects + `/tmp_obj_[A-Za-z0-9]+$")))` + "\n"
 }
 
+// agentSettingsRules keep a worker from writing the .codex and .agents
+// directories at the root of its worktree. Codex starts the MCP servers and
+// hooks configured there outside of any sandbox once the folder is trusted,
+// and protects the same names from its own workers. file-link covers a second
+// name for an existing file, through which it could be changed. The patterns
+// spell out every letter case, which the file system does not distinguish;
+// \u017f is the long s, which it takes for an s.
+func agentSettingsRules(checkout string) string {
+	return `(deny file-write* file-link (regex #"^` + regexPath(checkout) +
+		`/[.]([cC][oO][dD][eE][xX]|[aA][gG][eE][nN][tT]([sS]|` + "\u017f" + `))(/|$)"))` + "\n"
+}
+
 // WorkerGitRules protects the worktree root and its Git pointer, including
 // nested repositories. A hard link out of the common directory would expose
 // the same inode through a writable worktree name.
@@ -182,7 +194,8 @@ func WorkerGitRules(checkout, private, common string) (string, error) {
 		") (subpath " + strconv.Quote(private) + "))))\n" +
 		"(deny file-write-unlink (literal " + strconv.Quote(checkout) + "))\n" +
 		"(deny file-write* file-link (literal " + strconv.Quote(filepath.Join(checkout, ".git")) + "))\n" +
-		`(deny file-write* (regex #"^` + regexPath(checkout) + `/.+/[.][gG][iI][tT](/|$)"))` + "\n"
+		`(deny file-write* (regex #"^` + regexPath(checkout) + `/.+/[.][gG][iI][tT](/|$)"))` + "\n" +
+		agentSettingsRules(checkout)
 	if common != "" {
 		resolved, err := filepath.EvalSymlinks(common)
 		if err != nil {
@@ -197,7 +210,9 @@ func WorkerGitRules(checkout, private, common string) (string, error) {
 }
 
 // Limit Git's checkout edits to the same files a writer may edit. Keep the
-// root, the worktree pointer and nested Git metadata protected.
+// root, the worktree pointer and nested Git metadata protected. A merge of
+// the base and its abort may write agent settings, which are then the
+// repository's own.
 func (m GitMetadata) checkoutWriteRules(checkout string, kind brokerStepKind) (string, error) {
 	if !safePath.MatchString(checkout) {
 		return "", errors.New("invalid worktree path")
@@ -216,7 +231,7 @@ func (m GitMetadata) checkoutWriteRules(checkout string, kind brokerStepKind) (s
 		rules += m.objectRules()
 		names = append(names, "AUTO_MERGE", "AUTO_MERGE.lock")
 	} else {
-		rules += "(deny file-link)\n"
+		rules += "(deny file-link)\n" + agentSettingsRules(checkout)
 	}
 	for _, name := range names {
 		rules += "(allow file-write* (require-all (vnode-type REGULAR-FILE) (literal " +

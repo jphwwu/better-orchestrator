@@ -4,7 +4,15 @@
 
 Use Go 1.25 or newer to build the executable from the repository root. Codex workers run on macOS or Linux with a signed-in Codex CLI and App Server support. OpenCode and Claude Code workers use their own installations and require macOS.
 
-Read-only and writing Codex workers respect your existing folder trust decisions. When a repository has no decision yet, the worker trusts its project-local Codex settings for that thread only. Starting a worker leaves the project entries in your Codex `config.toml` unchanged.
+Read-only and writing Codex workers follow your folder trust decisions and never add one. The project entries in your Codex `config.toml` stay as they are:
+
+| Your decision for the repository | `.codex` of the repository (settings, MCP servers, hooks) | `AGENTS.md` |
+|---|---|---|
+| none | off | read |
+| `trusted` | on; Codex starts its MCP servers outside the worker's sandbox | read |
+| `untrusted` | off | not read |
+
+To use a repository's own Codex settings, open Codex there once and trust the folder.
 
 On macOS, when the service adds the selected Xcode developer tools to `PATH`, read-only Codex workers run a non-login shell. They inherit the service’s `PATH` with the developer tool directories inserted before `/usr/bin`. Their login profile’s `PATH` settings do not apply.
 
