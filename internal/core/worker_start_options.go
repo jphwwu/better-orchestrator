@@ -348,12 +348,6 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 	if restricted, ok := s.backends.Registered(worker.Runtime(runtime)).(worker.StartRestrictor); ok {
 		restrictions = restricted.StartRestrictions(worker.Role(role))
 	}
-	if restrictions.Role != nil {
-		if _, err := s.backendFor(runtime); err != nil {
-			return resolvedStart{}, err
-		}
-		return resolvedStart{}, restrictions.Role
-	}
 	if options.Base != "" && role != writing {
 		return resolvedStart{}, errors.New("base applies only to writing workers; a read-only worker reviews a change with diff_base")
 	}

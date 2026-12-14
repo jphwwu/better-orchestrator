@@ -12,7 +12,6 @@ type StartRestrictor interface {
 }
 
 type StartRestrictions struct {
-	Role       error
 	GitHubRead error
 }
 

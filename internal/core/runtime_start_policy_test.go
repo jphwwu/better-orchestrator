@@ -1,7 +1,7 @@
 package core
 
 import (
-	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot"
@@ -16,7 +16,7 @@ func TestRuntimeStartRefusalOrder(t *testing.T) {
 		options WorkerStartOptions
 		want    string
 	}{
-		{"disabled writer before invalid commit", WorkerStartOptions{Runtime: RuntimeCopilot, Role: writing, Commit: "invalid"}, copilotRefusal},
+		{"disabled writer", WorkerStartOptions{Runtime: RuntimeCopilot, Role: writing}, copilotRefusal},
 		{"disabled writer with simulator tests", WorkerStartOptions{Runtime: RuntimeCopilot, Role: writing, SimulatorTests: on()}, copilotRefusal},
 		{"disabled reader with simulator tests", WorkerStartOptions{Runtime: RuntimeCopilot, SimulatorTests: on()}, copilotRefusal},
 		{"disabled reader with an env file", WorkerStartOptions{Runtime: RuntimeCopilot, EnvFile: &envFile}, copilotRefusal},
@@ -34,7 +34,7 @@ func TestRuntimeStartRefusalOrder(t *testing.T) {
 
 	copilot.EnableForTest(t)
 	_, err := s.PreviewWorkerStart(WorkerStartOptions{Runtime: RuntimeCopilot, Role: writing, Model: "provider/model"})
-	if !errors.Is(err, copilot.ErrWriters) {
-		t.Fatalf("preview error = %v, want ErrWriters before the model check", err)
+	if err == nil || !strings.Contains(err.Error(), "bare model ID") {
+		t.Fatalf("preview error = %v, want the model check of a writer", err)
 	}
 }

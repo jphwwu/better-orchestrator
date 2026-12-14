@@ -424,16 +424,11 @@ func TestDescribeGivesEveryCapabilityAnAnswerForBothRoles(t *testing.T) {
 				t.Errorf("%s %s = %+v", role, name, capability)
 			}
 		}
-		want := worker.Supported
-		if role == worker.Writing {
-			// Copilot CLI writers come with ticket 04.
-			want = worker.Unsupported
-		}
 		for name, capability := range map[string]worker.Capability{
 			"send now": capabilities.SendNow, "interrupt and send": capabilities.InterruptAndSend, "cancel keeps session": capabilities.CancelKeepsSession,
 		} {
-			if capability.Support != want {
-				t.Errorf("%s %s = %+v, want %s", role, name, capability, want)
+			if capability.Support != worker.Supported {
+				t.Errorf("%s %s = %+v, want it supported", role, name, capability)
 			}
 		}
 	}

@@ -186,7 +186,7 @@ A foreground command with a `timeout` never runs in OpenCode without asking, bec
 
 ## Copilot CLI workers
 
-Not available yet: the runtime is behind a switch that only tests open, and writing workers behind a second one until cancel, WIP commits and restarts are built for them. Measured with Copilot CLI 1.0.125 on December 14, 2026.
+Not available yet: the runtime is behind a switch that only tests open. Measured with Copilot CLI 1.0.125 on December 14, 2026.
 
 Copilot runs a worker's commands in its own sandbox under a policy Better Orchestrator writes and checks before the first prompt ([ADR 0015](adr/0015-copilot-cli-sandbox.md)). Copilot's own file tools follow the same lists of paths.
 
@@ -208,13 +208,18 @@ Better Orchestrator allows Copilot's request to access a path outside the checko
 
 A writing worker's worktree lies in a directory of its own, `worktrees/<worker>/<worker>`, which is closed for writing, so that no command can put a link in the worktree's place. To remove such a worktree by hand, run `chmod 700` on that directory first. Better Orchestrator does that when it removes the worktree.
 
+After each request of a writing worker, Better Orchestrator ends every command the worker left running, also one that left its process group. If it cannot confirm that, or if a Git command does not stop, the request fails with the reason. The worktree is then held: no WIP commit, no check, no review, no further request, no removal and no handover until everything has ended. A cancel and a failure leave a WIP commit as for the other runtimes. A Git command that runs during a cancel gets 10 seconds to finish.
+
+A canceled worker goes on in the same session. When a background command was still running, Better Orchestrator ends Copilot too, because Copilot would otherwise start a turn of its own once the command ended; the next request restores the session. A writer whose Copilot did not answer the cancel within 5 seconds starts a new session with excerpts.
+
 Known limits:
 
+- **Instructions can be the worker's own.** Copilot reads `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.github/instructions` and `.claude/rules` from the worktree whenever its process starts, not from the base commit as the other runtimes do with `AGENTS.md`. A writer that changes them follows its own version after its process was replaced, for example by a service restart. No option of Copilot prevents that over ACP. Review such a change before you send a follow-up.
 - **Other toolchains in the home directory are closed**, such as `~/.cargo`, `~/.rustup` and SwiftPM's caches. So are the launchers of version managers (`~/.jenv/shims`): Maven and Gradle find the JDK through `JAVA_HOME`, a bare `java` from a shim fails.
 - **Toolchains in a shared prefix.** A Go installation or JDK whose directory also holds credentials, such as `~/.local` with OpenCode's login, stays closed, and so does a `GOMODCACHE` that contains or lies in such a place. The service log names what was left out.
 - **No server in a test.** A command cannot open a TCP port, not even on localhost. Unix sockets work in the temporary directory.
 - **`cc` finds no SDK.** The developer tools stand before `/usr/bin` on `PATH`, so `cc` and `clang` run without the SDK that Apple's launcher adds. `xcrun cc` works.
-- **Agent settings must be directories.** A writing worker does not start in a repository whose `.codex` or `.agents` is a file or a link, nor in a worktree that a worker of another runtime had before.
+- **Agent settings must be directories.** A writing worker does not start in a repository whose `.codex` or `.agents` is a file or a link. It also cannot take over the worktree of another runtime's worker: `restart_request` with `runtime: copilot` is refused for such a writer before anything is canceled. Cancel it and start a Copilot writer with the old branch as `base`.
 - **Nested repositories.** Copilot's sandbox cannot keep a worker from creating one in its worktree. Better Orchestrator moves it aside after each step, as for the other runtimes.
 - **Edits by other models.** The form of an edit request is measured with a Claude model. A request in another form, such as one that moves a file, is refused; the model can still use the shell.
 - **Hooks of the repository** (`.github/hooks`) run without a permission, inside the sandbox. `disableAllHooks` in the worker's settings did not stop them.

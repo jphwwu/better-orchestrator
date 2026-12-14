@@ -37,7 +37,7 @@ func newWriter(t *testing.T, scenario ...string) *writerFixture {
 		t.Skip("the Git broker requires macOS")
 	}
 	f := newFixture(t, scenario...)
-	EnableWritersForTest(t)
+	EnableForTest(t)
 	for _, name := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
 		t.Setenv(name, "fixture")
 	}
@@ -139,19 +139,6 @@ func (o *observed) final() map[string]runtime.ToolUpdate {
 		last[update.ItemID] = merged
 	}
 	return last
-}
-
-func TestWriterStaysRefusedWithoutTheTestSwitch(t *testing.T) {
-	f := newFixture(t)
-	EnableForTest(t)
-	d := f.descriptor("gpt-6.2-sol")
-	d.Role = worker.Writing
-	if _, _, err := f.open(d, ""); err != ErrWriters {
-		t.Errorf("open = %v, want ErrWriters", err)
-	}
-	if restrictions := (Backend{}).StartRestrictions(worker.Writing); restrictions.Role != ErrWriters {
-		t.Errorf("start restriction = %v, want ErrWriters", restrictions.Role)
-	}
 }
 
 func TestWriterEditsRunsATestAndCommitsOnceWhileTheTurnGoesOn(t *testing.T) {

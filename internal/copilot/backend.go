@@ -26,17 +26,6 @@ type Backend struct {
 	StateDirectories []string
 }
 
-// noWriters is why a Copilot CLI writer offers nothing that needs a running
-// turn: writers come with the second step of ticket 04.
-const noWriters = "Copilot CLI writing workers come with ticket 04 of the Copilot runtime (Git rules and sandbox)"
-
-// ErrWriters refuses a Copilot CLI writer. Its sandbox, its Git tool and the
-// answers to its permission requests are in place; what a cancel, a failure
-// and a restart do to its work is not (second step of ticket 04). The start
-// checks of the service refuse with it too. Only a test gets past it
-// (EnableWritersForTest).
-var ErrWriters = errors.New(noWriters + "; start a read-only worker or use another runtime")
-
 // ValidateModelName accepts a Copilot model ID such as gpt-6.2-sol or auto:
 // a bare ID, no provider prefix. Whether the catalog has it is checked when
 // the session opens.
@@ -51,16 +40,17 @@ func ValidateModelName(model string) error {
 }
 
 // Describe says what a Copilot CLI worker offers. Tickets 06 and 08 change
-// the values they build; ticket 04 those of writers.
+// the values they build.
 func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabilities {
-	keeps := worker.Yes("Copilot CLI answers session/cancel and takes the next prompt in the same session; " +
-		"a cancel it does not answer in time ends the process, and the next request loads the session again")
-	sendNow := worker.Yes("a message goes into the running turn as a further session/prompt, confirmed by its user.message")
+	unanswered := "and the next request loads the session again"
 	if role == worker.Writing {
-		keeps, sendNow = worker.No(noWriters), worker.No(noWriters)
+		unanswered = "and the next request opens a new session with excerpts of the earlier ones"
 	}
+	keeps := worker.Yes("Copilot CLI answers session/cancel and takes the next prompt in the same session; " +
+		"while a background command still runs, the service ends the process and the next request loads the session again; " +
+		"a cancel it does not answer in time ends the process too, " + unanswered)
 	return worker.Capabilities{
-		SendNow:            sendNow,
+		SendNow:            worker.Yes("a message goes into the running turn as a further session/prompt, confirmed by its user.message"),
 		InterruptAndSend:   keeps,
 		CancelKeepsSession: keeps,
 		Questions:          worker.No("Copilot CLI workers cannot ask questions yet: Better Orchestrator does not offer Copilot's forms"),
@@ -73,16 +63,16 @@ func (Backend) Describe(_ string, role worker.Role, _ worker.Host) worker.Capabi
 	}
 }
 
-// StopEndsSession reports that a stopped turn keeps a read-only worker's
-// Copilot session: Copilot answers session/cancel with stopReason cancelled
+// StopEndsSession reports that a stopped turn keeps the worker's Copilot
+// session: Copilot answers session/cancel with stopReason cancelled
 // and takes the next prompt (measured). Only a cancel it does not answer in
 // time, a blocked input or a stalled request end the process.
 func (b Backend) StopEndsSession(d worker.Descriptor) string {
 	return b.Describe("", d.Role, worker.Host{}).CancelKeepsSession.Refusal()
 }
 
-// SendNowUnavailable says that only Copilot CLI writers, which come with
-// ticket 04, take no message mid-turn.
+// SendNowUnavailable reports that a Copilot CLI worker takes a message
+// mid-turn.
 func (b Backend) SendNowUnavailable(_ worker.Session, d worker.Descriptor) string {
 	return b.Describe("", d.Role, worker.Host{}).SendNow.Refusal()
 }
@@ -100,9 +90,6 @@ func (Backend) PreparesAtStart() bool { return true }
 
 // Open starts the worker's Copilot process and session.
 func (Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
-	if d.Role == worker.Writing && !writersEnabled() {
-		return nil, worker.OpenInfo{}, ErrWriters
-	}
 	if err := ExhaustedWorkerError(d.CopilotSessionCredits, d.MaxCredits); err != nil {
 		return nil, worker.OpenInfo{}, err
 	}
@@ -173,6 +160,9 @@ func (b Backend) replaceSession(session worker.Session, req worker.Request) (*Se
 				return ended, errors.Join(capErr, saveErr)
 			}
 			notes = append(notes, fmt.Sprintf("The worker's earlier Copilot CLI process ended (%s); this request runs in a new process.", ended.conn.exitReasonAfterExit()))
+			if ended.restores && req.Descriptor.ResumeSessionID == "" {
+				req.Descriptor.ResumeSessionID = ended.sessionID
+			}
 		}
 	}
 	opened, info, err := worker.OpenDuringRequest(b, req)

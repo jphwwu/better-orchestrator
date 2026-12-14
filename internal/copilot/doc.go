@@ -5,8 +5,8 @@
 //
 // # The switch
 //
-// The runtime is complete for read-only workers but not released. Until
-// ticket 09 lifts it, a switch keeps the runtime out of every build of main:
+// The runtime is built for both roles but not released. Until ticket 09 lifts
+// it, a switch keeps the runtime out of every build of main:
 // Enabled is false, so the service refuses the runtime wherever a start, a
 // profile, a reviewer, a verifier or a restart names it, does not register
 // the backend, or includes it in the doctor count.
@@ -15,16 +15,11 @@
 // when it builds its own CLI. Do not add an environment variable or a flag
 // for it. Options documented before ticket 09 identify the runtime as gated.
 //
-// Writers have a second switch, ErrWriters. Their sandbox, Git tool and
-// permission table are built; cancel, WIP commits, the end of their other
-// processes, restarts and instructions are the second step of ticket 04. Only
-// EnableWritersForTest opens it.
-//
 // # Writers
 //
 // docs/adr/0015 has the reasons. gitTool is the MCP server through which a
 // writer's model reaches the Git broker (runGit); Session.run opens it for
-// the request and closes it again (begin). decidePermission answers every
+// the request and closes it again (begin, end). decidePermission answers every
 // permission request, by the form of the request and the policy, and
 // answerPermission refuses with a JSON-RPC error, which keeps the turn going.
 // steps.go turns refusals, rules of --deny-tool and Git results into the
@@ -48,17 +43,26 @@
 //
 // # Cancel, Send now and restart
 //
-// A read-only worker keeps its session across a cancel: the request sends
+// A worker keeps its session across a cancel: the request sends
 // session/cancel and waits up to cancelAnswerLimit for Copilot to answer its
 // open prompts (request.go); everything until then belongs to the canceled
-// request, since Copilot's notifications carry no turn ID. Send now writes a
-// further session/prompt into the running request and counts it as taken by
-// the user.message with its text (send_now.go); the request ends only once
-// Copilot answered every prompt it wrote. After a service restart, or a
-// cancel Copilot did not answer, the next open restores the stored session
-// with session/load. Every open first waits for the home's previous process
-// to end and fails while it runs. A guard on a pipe of the service ends the
-// process group when the service dies (process.go).
+// request, since Copilot's notifications carry no turn ID. A Copilot that is
+// not idle afterwards would go on working without a request, so its process
+// ends and the next request restores the session (endLeftoverTurn). Send now
+// writes a further session/prompt into the running request and counts it as
+// taken by the user.message with its text (send_now.go); the request ends only
+// once Copilot answered every prompt it wrote. After a service restart the
+// next open restores the stored session with session/load, for a read-only
+// worker also after a cancel Copilot did not answer.
+//
+// Every command runs in a process group of its own and can outlive Copilot.
+// commands.go finds them by their sandbox and ends them when a writer's
+// request ends (EndWorkerProcesses), when Copilot ends (connection.finish) and,
+// after the service died, before the home is used again (endPreviousProcess).
+// What finds them, the temporary directory and the note in the home, stays
+// until they are known to have ended. Every open first waits for the home's
+// previous process to end and fails while it runs. A guard on a pipe of the
+// service ends Copilot when the service dies (process.go).
 //
 // # AI credits and model calls
 //

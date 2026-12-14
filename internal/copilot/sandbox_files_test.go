@@ -144,7 +144,7 @@ func TestOpenWritesNothingWhileAnEarlierCopilotOfTheHomeRuns(t *testing.T) {
 	if err := os.MkdirAll(f.home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordProcess(f.home, running.Process.Pid); err != nil {
+	if err := recordProcess(f.home, running.Process.Pid, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -194,7 +194,10 @@ func TestProcessRecordThatCannotBeReadIsNotTakenForNoProcess(t *testing.T) {
 		"link":      func(path string) error { return os.Symlink("/dev/null", path) },
 		"empty":     func(path string) error { return os.WriteFile(path, nil, 0o600) },
 		"half":      func(path string) error { return os.WriteFile(path, []byte("123\n"), 0o600) },
-		"own group": func(path string) error { return os.WriteFile(path, []byte("0 5\n"), 0o600) },
+		"own group": func(path string) error { return os.WriteFile(path, []byte("0 5 \n"), 0o600) },
+		"another directory": func(path string) error {
+			return os.WriteFile(path, []byte("99999 5 "+os.TempDir()+"\n"), 0o600)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)

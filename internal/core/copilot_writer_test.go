@@ -10,18 +10,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 )
 
-// newCopilotWriterFixture is newCopilotFixture with writers, which only tests
-// can start yet.
+// newCopilotWriterFixture is newCopilotFixture for writers.
 func newCopilotWriterFixture(t *testing.T, scenario ...string) *copilotFixture {
 	t.Helper()
 	if runtime.GOOS != "darwin" {
 		t.Skip("the Git broker requires macOS")
 	}
-	copilot.EnableWritersForTest(t)
 	for _, name := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
 		t.Setenv(name, "fixture")
 	}

@@ -271,11 +271,14 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 		if event.isCreditCapError() {
 			t.markCreditsExhausted(t.sessionError)
 		}
+	case "session.idle":
+		t.idle = true
 	case "user.message":
 		t.userMessage(event.Data.Content)
 	case "model.call_start":
 		agent := event.modelAgent()
 		t.modelStartedInPrompt = true
+		t.idle = false
 		// Only this shows that the model went on after a refusal. Text does
 		// not: Copilot's own notices and a subagent's reply look the same.
 		if agent == "" {

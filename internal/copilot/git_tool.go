@@ -45,14 +45,16 @@ type gitToolLimits struct {
 	// take the answer. The time a Git command takes counts for neither.
 	read, write time.Duration
 	// finish is how long the end of a request waits for a command that may
-	// finish, which has the broker's own limit, and stop how long for one that
-	// was stopped.
-	finish, stop time.Duration
+	// finish, which has the broker's own limit. canceled is how long a command
+	// may go on after a cancel or while the service stops, and stop how long
+	// the end waits for one that was stopped.
+	finish, canceled, stop time.Duration
 }
 
 // defaultGitToolLimits are the limits of a new tool. Tests shorten them.
 var defaultGitToolLimits = gitToolLimits{
-	read: 10 * time.Second, write: 10 * time.Second, finish: sandbox.RunTimeout + 15*time.Second, stop: 20 * time.Second,
+	read: 10 * time.Second, write: 10 * time.Second, finish: sandbox.RunTimeout + 15*time.Second,
+	canceled: 10 * time.Second, stop: 20 * time.Second,
 }
 
 // gitOutcome is what became of one call. refusal is why the broker ran
@@ -78,6 +80,8 @@ type gitTool struct {
 	mu sync.Mutex
 	// request is the worker's running request, nil between two.
 	request *gitToolRequest
+	// unfinished is a request that ended while a command of it still ran.
+	unfinished *gitToolRequest
 	// seen are the tool call IDs that arrived in the life of the session.
 	seen map[string]bool
 	// running lets one call run at a time.
@@ -131,12 +135,15 @@ func (t *gitTool) close() {
 	})
 }
 
-// begin lets calls run for one request of the worker.
-func (t *gitTool) begin(observe func(callID, command string, outcome gitOutcome)) *gitToolRequest {
+// begin lets calls run for one request of the worker. Once stop ends, the
+// command that runs may finish within a bound and is stopped then: Git that is
+// stopped after it moved the branch leaves the index behind.
+func (t *gitTool) begin(stop context.Context, observe func(callID, command string, outcome gitOutcome)) *gitToolRequest {
 	if t == nil {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	context.AfterFunc(stop, func() { time.AfterFunc(t.limits.canceled, cancel) })
 	request := &gitToolRequest{context: ctx, cancel: cancel, observe: observe, idle: make(chan struct{})}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -162,30 +169,53 @@ func (t *gitTool) refuseFurther(request *gitToolRequest) {
 }
 
 // end ends the calls of the request and reports whether every one is
-// answered. The command that runs may finish, unless ctx ends: one that is
-// stopped after it moved the branch leaves the index behind. Either way end
-// waits for a bounded time.
-func (t *gitTool) end(ctx context.Context, request *gitToolRequest) bool {
+// answered. The command that runs may finish, unless it takes too long or its
+// request was stopped (begin). Either way end waits for a bounded time; what
+// it could not wait for, stillRuns tells.
+func (t *gitTool) end(request *gitToolRequest) bool {
 	if t == nil || request == nil {
 		return true
 	}
 	t.refuseFurther(request)
 	defer request.cancel()
-	if request.waitIdle(ctx, t.limits.finish) {
+	finish := time.NewTimer(t.limits.finish)
+	defer finish.Stop()
+	select {
+	case <-request.idle:
 		return true
+	case <-finish.C:
+	case <-request.context.Done():
 	}
+
 	request.cancel()
-	return request.waitIdle(context.Background(), t.limits.stop)
+	stop := time.NewTimer(t.limits.stop)
+	defer stop.Stop()
+	select {
+	case <-request.idle:
+		return true
+	case <-stop.C:
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.unfinished = request
+	return false
 }
 
-func (r *gitToolRequest) waitIdle(ctx context.Context, limit time.Duration) bool {
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	select {
-	case <-r.idle:
-		return true
-	case <-ctx.Done():
+// stillRuns reports whether a command outlived the end of its request.
+func (t *gitTool) stillRuns() bool {
+	if t == nil {
 		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.unfinished == nil {
+		return false
+	}
+	select {
+	case <-t.unfinished.idle:
+		return false
+	default:
+		return true
 	}
 }
 

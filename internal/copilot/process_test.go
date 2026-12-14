@@ -29,7 +29,7 @@ func TestPreviousProcessWhoseLeaderExitedUnreapedCountsAsGone(t *testing.T) {
 	waitUntilZombie(t, process.Process.Pid)
 
 	home := t.TempDir()
-	if err := recordProcess(home, process.Process.Pid); err != nil {
+	if err := recordProcess(home, process.Process.Pid, ""); err != nil {
 		t.Fatal(err)
 	}
 	previous := previousProcessLimit
@@ -68,7 +68,7 @@ func shortProcessLimit(t *testing.T) {
 func TestProcessGroupWithAnotherStartTimeIsNotThePreviousCopilot(t *testing.T) {
 	shortProcessLimit(t)
 	home, stranger := t.TempDir(), groupOf(t, "sleep 60")
-	if err := recordProcess(home, stranger.Process.Pid); err != nil {
+	if err := recordProcess(home, stranger.Process.Pid, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := waitForPreviousProcess(t.Context(), home); err == nil || !strings.Contains(err.Error(), "still runs") {
@@ -79,7 +79,7 @@ func TestProcessGroupWithAnotherStartTimeIsNotThePreviousCopilot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	earlier := fmt.Sprintf("%d %d\n", record.group, record.started-1)
+	earlier := fmt.Sprintf("%d %d \n", record.group, record.started-1)
 	if err := os.WriteFile(filepath.Join(home, processFile), []byte(earlier), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestProcessGroupWithAnotherStartTimeIsNotThePreviousCopilot(t *testing.T) {
 func TestGroupWhoseLeaderExitedStillRunsWhileAChildLives(t *testing.T) {
 	shortProcessLimit(t)
 	home, process := t.TempDir(), groupOf(t, "sleep 60 & exec sleep 0.5")
-	if err := recordProcess(home, process.Process.Pid); err != nil {
+	if err := recordProcess(home, process.Process.Pid, ""); err != nil {
 		t.Fatal(err)
 	}
 	_ = process.Wait()
@@ -105,7 +105,7 @@ func TestGroupWhoseLeaderExitedStillRunsWhileAChildLives(t *testing.T) {
 
 func TestCanceledWaitForThePreviousProcessSaysSo(t *testing.T) {
 	home, process := t.TempDir(), groupOf(t, "sleep 60")
-	if err := recordProcess(home, process.Process.Pid); err != nil {
+	if err := recordProcess(home, process.Process.Pid, ""); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

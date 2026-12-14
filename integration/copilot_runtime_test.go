@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -188,9 +189,8 @@ func copilotSuiteBinary(t *testing.T) string {
 	return copilotBuild.binary
 }
 
-// With the switch open, a read-only Copilot worker runs against the fake
-// Copilot CLI through the CLI and MCP, and a writer is refused naming ticket
-// 04.
+// With the switch open, a read-only Copilot worker and a writer run against
+// the fake Copilot CLI through the CLI and MCP.
 func TestCopilotWorkerRunsWithTheSwitchOpen(t *testing.T) {
 	binary := copilotSuiteBinary(t)
 	executable, err := os.Executable()
@@ -217,9 +217,26 @@ func TestCopilotWorkerRunsWithTheSwitchOpen(t *testing.T) {
 		t.Fatalf("Copilot request = %s %q, model %q (%s)", status.Status, status.Reply, status.EffectiveModel, status.Error)
 	}
 
-	message := mcpRefusal(h, session, "start_worker", map[string]any{"repository": h.repo, "runtime": "copilot", "role": "writing", "task": "Edit."})
-	if !strings.Contains(message, "ticket 04") {
-		t.Errorf("a Copilot writer = %q", message)
+	if goruntime.GOOS == "darwin" {
+		gitInCheckout(h, h.repo, "config", "user.name", "Fixture")
+		gitInCheckout(h, h.repo, "config", "user.email", "fixture@example.invalid")
+		gitInCheckout(h, h.repo, "commit", "--allow-empty", "-qm", "Start")
+		writer := mcpJSON[testReceipt](h, session, "start_worker", map[string]any{
+			"repository": h.repo, "runtime": "copilot", "role": "writing", "model": "auto",
+			"task": copilottest.Steps(copilottest.Step{Run: "echo new > new.txt"}, copilottest.Step{Git: "git add new.txt"}, copilottest.Step{Git: "git commit -m 'feat: add a file'"}),
+		})
+		status := mcpJSON[core.RequestStatus](h, session, "wait_for_reply", map[string]any{"request_id": writer.RequestID})
+		changes := mcpJSON[map[string]any](h, session, "request_changes", map[string]any{"request_id": writer.RequestID})
+		if shown, _ := json.Marshal(changes); status.Status != "completed" || !strings.Contains(string(shown), "new.txt") {
+			t.Errorf("Copilot writer = %s %q (%s), changes %s", status.Status, status.Reply, status.Error, shown)
+		}
+		mcpJSON[map[string]any](h, session, "close_worker", map[string]any{"worker_id": writer.WorkerID})
+		t.Cleanup(func() {
+			parents, _ := filepath.Glob(filepath.Join(h.stateDir, "worktrees", "*"))
+			for _, parent := range parents {
+				_ = os.Chmod(parent, 0o700)
+			}
+		})
 	}
 
 	mcpJSON[map[string]any](h, session, "close_worker", map[string]any{"worker_id": receipt.WorkerID})

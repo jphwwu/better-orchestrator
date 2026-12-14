@@ -85,22 +85,15 @@ func TestUnknownRuntimeIsRefusedWithTheRuntimesTheBuildOffers(t *testing.T) {
 	}
 }
 
-// With the switch open, a read-only Copilot worker passes the start checks
-// and a writer is refused until ticket 04 brings the Git rules.
-func TestCopilotWriterIsRefusedNamingTicket04(t *testing.T) {
+// With the switch open, a Copilot worker of either role passes the start
+// checks.
+func TestCopilotWorkersPassTheStartChecksWithTheSwitchOpen(t *testing.T) {
 	copilot.EnableForTest(t)
 	service := capabilityService(t, nil)
-
-	if _, err := service.PreviewWorkerStart(WorkerStartOptions{Runtime: RuntimeCopilot, Model: "gpt-6.2-sol"}); err != nil {
-		t.Fatalf("a read-only Copilot worker was refused: %v", err)
-	}
-	_, err := service.PreviewWorkerStart(WorkerStartOptions{Runtime: RuntimeCopilot, Role: writing})
-	if err == nil || !strings.Contains(err.Error(), "ticket 04") {
-		t.Fatalf("a Copilot writer = %v, want a refusal naming ticket 04", err)
-	}
-	if _, err := service.Start(StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeCopilot, Role: writing, Task: "Edit."}); err == nil ||
-		!strings.Contains(err.Error(), "ticket 04") {
-		t.Fatalf("start of a Copilot writer = %v", err)
+	for _, role := range []string{readOnly, writing} {
+		if _, err := service.PreviewWorkerStart(WorkerStartOptions{Runtime: RuntimeCopilot, Role: role, Model: "gpt-6.2-sol"}); err != nil {
+			t.Errorf("a %s Copilot worker was refused: %v", role, err)
+		}
 	}
 }
 

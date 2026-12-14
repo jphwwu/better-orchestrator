@@ -149,21 +149,18 @@ func TestClaudeCodeReaderSendNowFollowsTheDependencyCaches(t *testing.T) {
 	}
 }
 
-// A read-only Copilot CLI worker keeps its session across a cancel, so it
-// offers Send now and interrupt & send; its writers come with ticket 04.
-func TestCopilotReaderOffersSendNowAndInterruptAndKeepsItsSession(t *testing.T) {
+// A Copilot CLI worker keeps its session across a cancel, so it offers Send
+// now and interrupt & send in both roles.
+func TestCopilotWorkersOfferSendNowAndInterruptAndKeepTheirSession(t *testing.T) {
 	copilot.EnableForTest(t)
 	service := capabilityService(t, map[Runtime]string{RuntimeCopilot: "1.0.125"})
-	for _, test := range []struct {
-		role string
-		want worker.Support
-	}{{readOnly, worker.Supported}, {writing, worker.Unsupported}} {
-		capabilities := capabilitiesOf(t, service, RuntimeCopilot, test.role)
+	for _, role := range []string{readOnly, writing} {
+		capabilities := capabilitiesOf(t, service, RuntimeCopilot, role)
 		for name, capability := range map[string]worker.Capability{
 			"send now": capabilities.SendNow, "interrupt and send": capabilities.InterruptAndSend, "cancel keeps session": capabilities.CancelKeepsSession,
 		} {
-			if capability.Support != test.want || capability.Reason == "" {
-				t.Errorf("%s %s = %+v, want %s with a reason", test.role, name, capability, test.want)
+			if capability.Support != worker.Supported || capability.Reason == "" {
+				t.Errorf("%s %s = %+v, want it supported with a reason", role, name, capability)
 			}
 		}
 	}

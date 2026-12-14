@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/processgroup"
@@ -54,21 +55,24 @@ func releaseGuard(lease *os.File) {
 	_ = lease.Close()
 }
 
-// processRecord is what processFile holds: the process group and when its
-// leader started (processgroup.LeaderStart).
+// processRecord is what processFile holds: the process group, when its leader
+// started (processgroup.LeaderStart), and the temporary directory its commands
+// are found by.
 type processRecord struct {
-	group   int
-	started int64
+	group     int
+	started   int64
+	temporary string
 }
 
-// recordProcess notes the process group of the worker's running Copilot.
-func recordProcess(home string, group int) error {
+// recordProcess notes the process group of the worker's running Copilot and
+// its temporary directory, if it has one.
+func recordProcess(home string, group int, temporary string) error {
 	started, err := processgroup.LeaderStart(group)
 	if err == nil && started == 0 {
 		err = errors.New("it has no start time")
 	}
 	if err == nil {
-		err = replaceFile(filepath.Join(home, processFile), fmt.Appendf(nil, "%d %d\n", group, started))
+		err = replaceFile(filepath.Join(home, processFile), fmt.Appendf(nil, "%d %d %s\n", group, started, temporary))
 	}
 	if err != nil {
 		return fmt.Errorf("record the Copilot CLI process: %w", err)
@@ -88,7 +92,7 @@ func forgetProcess(home string, group int) {
 // note that cannot be read is an error, since a process may still run.
 func recordedProcess(home string) (processRecord, error) {
 	path := filepath.Join(home, processFile)
-	data, err := readRegularFile(path, 256)
+	data, err := readRegularFile(path, 1024)
 	if errors.Is(err, fs.ErrNotExist) {
 		return processRecord{}, nil
 	}
@@ -96,7 +100,15 @@ func recordedProcess(home string) (processRecord, error) {
 		return processRecord{}, fmt.Errorf("read the record of the worker's Copilot CLI process: %w", err)
 	}
 	var record processRecord
-	if n, err := fmt.Sscanf(string(data), "%d %d\n", &record.group, &record.started); n != 2 || err != nil || record.group <= 1 || record.started <= 0 {
+	fields := strings.SplitN(strings.TrimSuffix(string(data), "\n"), " ", 3)
+	if len(fields) == 3 {
+		record.group, _ = strconv.Atoi(fields[0])
+		record.started, _ = strconv.ParseInt(fields[1], 10, 64)
+		record.temporary = fields[2]
+	}
+	ownTemporary := record.temporary == "" ||
+		filepath.Dir(record.temporary) == temporaryParent() && strings.HasPrefix(filepath.Base(record.temporary), temporaryPrefix)
+	if record.group <= 1 || record.started <= 0 || !ownTemporary {
 		return processRecord{}, fmt.Errorf("the record of the worker's Copilot CLI process in %s is damaged; remove it once no Copilot CLI process uses this home", path)
 	}
 	return record, nil

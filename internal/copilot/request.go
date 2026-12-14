@@ -20,6 +20,10 @@ import (
 // not answer in time is ended. Tests shorten it.
 var cancelAnswerLimit = 5 * time.Second
 
+// idleLimit bounds how long a request that did not complete waits for Copilot's
+// session.idle, which arrived within milliseconds of the answer (measured).
+var idleLimit = time.Second
+
 // turn maps what Copilot streams during one request onto it. A request
 // writes one prompt, and one more for every message sent now; it ends once
 // Copilot answered all of them. Copilot's notifications carry no prompt or
@@ -57,6 +61,8 @@ type turn struct {
 	// turnEnded is set once a prompt of the request answered end_turn.
 	turnEnded     bool
 	promptWritten bool
+	// idle is set while Copilot reports that nothing of the session runs.
+	idle bool
 
 	// steps are the tool calls of the turn.
 	steps steps
@@ -111,20 +117,23 @@ func (s *Session) run(req worker.Request) (string, error) {
 	t := &turn{session: s, req: req, id: req.RequestID, open: map[string]bool{}, finished: make(chan struct{}), steps: steps{calls: map[string]*step{}}}
 	t.credits.record = req.RecordCopilotCredits
 	defer close(t.finished)
-	t.gitCalls = s.gitTool.begin(t.gitToolEnded)
+	stop, cancel := context.WithCancel(req.Cancel)
+	defer cancel()
+	defer context.AfterFunc(req.Service, cancel)()
+	t.gitCalls = s.gitTool.begin(stop, t.gitToolEnded)
 	reply, err := t.converse()
 	t.setModelCall(false)
 	if t.promptWritten {
 		t.credits.finish(s, req.Cancel.Err() != nil)
 	}
 
-	// The request must not end while the broker still writes.
-	stop, cancel := context.WithCancel(req.Cancel)
-	defer cancel()
-	defer context.AfterFunc(req.Service, cancel)()
-	if !s.gitTool.end(stop, t.gitCalls) {
+	// The request must not end while the broker still writes. For a command
+	// that does not end EndWorkerProcesses fails the request.
+	if !s.gitTool.end(t.gitCalls) {
 		s.conn.kill()
-		err = errors.Join(err, errors.New("a Git command of the worker did not end in time, and it may still change the worktree"))
+	}
+	if err != nil || req.Cancel.Err() != nil {
+		t.endLeftoverTurn()
 	}
 	if t.promptWritten {
 		s.drainIdle()
@@ -139,6 +148,32 @@ func (s *Session) run(req worker.Request) (string, error) {
 		}
 	}
 	return reply, err
+}
+
+// endLeftoverTurn ends the process when Copilot is not idle after a canceled
+// or failed turn. A background command outlives session/cancel, and once it
+// ends, also when the service ends it, Copilot starts a turn of its own to look
+// at the result. That turn runs commands outside of any request, and
+// session/cancel does not stop it (all measured). The session itself is fine,
+// so the next request restores it.
+func (t *turn) endLeftoverTurn() {
+	conn := t.session.conn
+	limit := time.NewTimer(idleLimit)
+	defer limit.Stop()
+	for !t.idle && conn.running() {
+		select {
+		case event, ok := <-conn.messages:
+			if !ok {
+				return
+			}
+			t.handle(event)
+		case <-limit.C:
+			log.Printf("Copilot CLI session %s still works after its request ended; ending its process", t.session.sessionID)
+			t.session.restores = true
+			conn.kill()
+			return
+		}
+	}
 }
 
 // converse sends the request's prompt and returns its reply.
@@ -259,12 +294,9 @@ func (t *turn) cancel() bool {
 	t.mu.Unlock()
 	t.setModelCall(false)
 
-	// No Git call may slip in behind the cancel. The running one is stopped,
-	// and run waits for its end.
+	// No Git call may slip in behind the cancel. The running one may finish
+	// within a bound (gitTool.begin), and run waits for its end.
 	t.session.gitTool.refuseFurther(t.gitCalls)
-	if t.gitCalls != nil {
-		t.gitCalls.cancel()
-	}
 	params, _ := json.Marshal(object{"sessionId": t.session.sessionID})
 	if err := t.session.conn.send(message{Method: "session/cancel", Params: params}); err != nil {
 		log.Printf("Copilot CLI session %s: could not send session/cancel: %v", t.session.sessionID, err)

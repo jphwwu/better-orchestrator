@@ -22,6 +22,17 @@ type temporaryDirectory struct {
 	dir  sandbox.PrivateDir
 }
 
+// writableDirectory is the name of dir in root. protectedDirectory lies next
+// to it and no policy opens it: the sandbox that may write the one and not the
+// other is this process's (commandsOf).
+const (
+	writableDirectory  = "tmp"
+	protectedDirectory = "protected"
+)
+
+// temporaryPrefix begins the name of every root.
+const temporaryPrefix = sandbox.RuntimeDirectoryPrefix + "copilot-"
+
 // temporaryParent is the directory of the temporary directories. The user's
 // own one on macOS has too long a path.
 func temporaryParent() string {
@@ -32,12 +43,15 @@ func temporaryParent() string {
 }
 
 func newTemporaryDirectory() (temporaryDirectory, error) {
-	root, err := os.MkdirTemp(temporaryParent(), sandbox.RuntimeDirectoryPrefix+"copilot-")
+	root, err := os.MkdirTemp(temporaryParent(), temporaryPrefix)
 	if err != nil {
 		return temporaryDirectory{}, fmt.Errorf("create the temporary directory of the Copilot CLI worker: %w", err)
 	}
 	t := temporaryDirectory{root: root}
-	t.dir, err = sandbox.NewPrivateDir(filepath.Join(root, "tmp"))
+	t.dir, err = sandbox.NewPrivateDir(filepath.Join(root, writableDirectory))
+	if err == nil {
+		err = os.Mkdir(filepath.Join(root, protectedDirectory), 0o700)
+	}
 	if err == nil && len(t.dir.Path()) > sandbox.MaxHostTempPath && goruntime.GOOS == "darwin" {
 		err = fmt.Errorf("%s leaves no room for a JVM's attach socket", t.dir.Path())
 	}

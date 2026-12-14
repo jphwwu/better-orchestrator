@@ -2,6 +2,7 @@ package copilottest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -34,6 +36,12 @@ type Step struct {
 	// Run is a command for Copilot's shell tool. The fake runs it without a
 	// sandbox, so it comes from the test alone.
 	Run string `json:"run,omitempty"`
+	// Sandboxed runs it in a sandbox that may write what the policy opens.
+	Sandboxed bool `json:"sandboxed,omitempty"`
+	// Background makes it a background command: the turn goes on, and Copilot
+	// answers the prompt once the command ended. It outlives session/cancel,
+	// and once it ends Copilot starts a turn of its own (measured).
+	Background bool `json:"background,omitempty"`
 	// Git is a command for the service's Git tool.
 	Git string `json:"git,omitempty"`
 	// Together are calls of the Git tool in one step.
@@ -99,7 +107,7 @@ func (s *server) connectServers(request incoming) (late func() error, err error)
 		}
 		status := "connected"
 		for _, method := range []string{"initialize", "notifications/initialized", "tools/list"} {
-			if _, err := server.post(method, packet{"protocolVersion": "2025-11-25"}); err != nil {
+			if _, err := server.post(context.Background(), method, packet{"protocolVersion": "2025-11-25"}); err != nil {
 				status = "needs-auth"
 			}
 		}
@@ -143,13 +151,13 @@ func (m mcpServer) postAndExit(arguments packet, file string) {
 }
 
 // post sends one message to the server and returns its result.
-func (m mcpServer) post(method string, params packet) (json.RawMessage, error) {
+func (m mcpServer) post(ctx context.Context, method string, params packet) (json.RawMessage, error) {
 	body := packet{"jsonrpc": "2.0", "method": method, "params": params}
 	if !strings.HasPrefix(method, "notifications/") {
 		body["id"] = 1
 	}
 	data, _ := json.Marshal(body)
-	request, err := http.NewRequest(http.MethodPost, m.URL, bytes.NewReader(data))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, m.URL, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
@@ -178,8 +186,45 @@ func (m mcpServer) post(method string, params packet) (json.RawMessage, error) {
 // errTurnEnded stops the steps of a turn that a refusal ended.
 var errTurnEnded = errors.New("the turn ended")
 
-// runSteps does the steps of a StepsTask and ends the turn.
+// errTurnCanceled stops the steps of a canceled turn.
+var errTurnCanceled = errors.New("the turn was canceled")
+
+// await waits for done and returns errTurnCanceled when session/cancel comes
+// first. Everything else that arrives is set aside.
+func (s *server) await(done <-chan struct{}) error {
+	for i, request := range s.pending {
+		if request.Method == "session/cancel" {
+			s.pending = slices.Delete(s.pending, i, i+1)
+			return errTurnCanceled
+		}
+	}
+	for {
+		select {
+		case <-done:
+			return nil
+		case request, ok := <-s.inbox:
+			if !ok {
+				return s.readErr
+			}
+			if request.Method == "session/cancel" {
+				return errTurnCanceled
+			}
+			s.pending = append(s.pending, request)
+		}
+	}
+}
+
+// runSteps does the steps of a StepsTask and ends the turn, or answers the
+// cancel that arrives meanwhile.
 func (s *server) runSteps(id json.RawMessage, list string) error {
+	err := s.takeSteps(id, list)
+	if errors.Is(err, errTurnCanceled) {
+		return s.cancelTurn([]json.RawMessage{id})
+	}
+	return err
+}
+
+func (s *server) takeSteps(id json.RawMessage, list string) error {
 	var steps []Step
 	if err := json.Unmarshal([]byte(list), &steps); err != nil {
 		return err
@@ -211,6 +256,12 @@ func (s *server) runSteps(id json.RawMessage, list string) error {
 	}
 	if err := s.say("Done."); err != nil {
 		return err
+	}
+	for len(s.background) != 0 {
+		if err := s.await(s.background[0]); err != nil {
+			return err
+		}
+		s.background = s.background[1:]
 	}
 	return s.finish(id, "end_turn")
 }
@@ -318,12 +369,78 @@ func (s *server) shell(id string, step Step) error {
 		return errors.Join(err, s.deniedCall(id, unansweredPermission))
 	}
 	process := exec.Command("/bin/sh", "-c", command)
+	if step.Sandboxed {
+		process = exec.Command("/usr/bin/sandbox-exec", "-p", s.writeProfile(), "/bin/sh", "-c", command)
+	}
 	process.Dir = s.directory
-	output, _ := process.CombinedOutput()
+	// A group of its own, as Copilot gives every command (measured).
+	process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	var output bytes.Buffer
+	ended := make(chan struct{})
+	if step.Background {
+		if err := process.Start(); err != nil {
+			return err
+		}
+		s.background = append(s.background, ended)
+		go func() {
+			_ = process.Wait()
+			close(ended)
+			s.backgroundEnds <- struct{}{}
+		}()
+		return s.update(packet{"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
+			"content": textContent("<command started in background with shellId: 1>")})
+	}
+	process.Stdout, process.Stderr = &output, &output
+	// What a command leaves running must not hold the fake up.
+	process.WaitDelay = 100 * time.Millisecond
+	if err := process.Start(); err != nil {
+		return err
+	}
+	go func() { _ = process.Wait(); close(ended) }()
+	if err := s.await(ended); err != nil {
+		_ = syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
+		<-ended
+		return err
+	}
 	code := process.ProcessState.ExitCode()
-	text := fmt.Sprintf("%s\n<shellId: 1 completed with exit code %d>", output, code)
+	text := fmt.Sprintf("%s\n<shellId: 1 completed with exit code %d>", output.Bytes(), code)
 	return s.update(packet{"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "content": textContent(text),
 		"rawOutput": packet{"content": text, "contents": []packet{{"type": "shell_exit", "shellId": "1", "exitCode": code, "cwd": directory}}}})
+}
+
+// writeProfile is a sandbox that writes what the policy opens, as Copilot's.
+func (s *server) writeProfile() string {
+	files := s.sandbox.Sandbox.UserPolicy.Filesystem
+	rules := func(paths []string) string {
+		rules := ""
+		for _, path := range paths {
+			rules += fmt.Sprintf(" (subpath %q)", path)
+		}
+		return rules
+	}
+	return `(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null")` + rules(files.ReadwritePaths) + ")" +
+		"(deny file-write*" + rules(append(files.ReadonlyPaths, files.DeniedPaths...)) + ` (literal "/nowhere"))`
+}
+
+// ownTurn is the turn Copilot starts by itself after a background command
+// that outlived its request ended: no session/prompt asked for it (measured).
+func (s *server) ownTurn() error {
+	s.background = nil
+	appendLog(packet{"own_turn": true})
+	for _, step := range []func() error{
+		func() error {
+			return s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "own-turn", "title": "Reading shell output", "kind": "read", "status": "pending"})
+		},
+		func() error { return s.event("model.call_start", packet{"model": s.config["model"]}) },
+		func() error { return s.say("The background command ended.") },
+		func() error { return s.event("assistant.idle", packet{}) },
+		func() error { return s.event("session.idle", packet{"mode": "interactive"}) },
+	} {
+		if err := step(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // deniedBy is the --deny-tool rule that names a Git command of a line, or "".
@@ -376,6 +493,8 @@ func (s *server) callGitTool(calls map[string]Step) error {
 	results := map[string]json.RawMessage{}
 	var mu sync.Mutex
 	var all sync.WaitGroup
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
 	var failure error
 	for id, call := range calls {
 		all.Go(func() {
@@ -384,13 +503,19 @@ func (s *server) callGitTool(calls map[string]Step) error {
 			if call.ExitWhen != "" {
 				s.servers[0].postAndExit(arguments, call.ExitWhen)
 			}
-			result, err := s.servers[0].post("tools/call", arguments)
+			result, err := s.servers[0].post(ctx, "tools/call", arguments)
 			mu.Lock()
 			defer mu.Unlock()
 			results[id], failure = result, errors.Join(failure, err)
 		})
 	}
-	all.Wait()
+	answered := make(chan struct{})
+	go func() { all.Wait(); close(answered) }()
+	if err := s.await(answered); err != nil {
+		// Copilot waits no longer for the server.
+		stop()
+		return err
+	}
 	if failure != nil {
 		return failure
 	}

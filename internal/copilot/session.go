@@ -96,6 +96,11 @@ type Session struct {
 	resumed       bool
 	keptSessionID string
 	note          string
+
+	// restores is set when the service ended the process because Copilot
+	// worked outside of a request. The session itself is fine, so the next
+	// request loads it again (RestoresAfterStop).
+	restores bool
 }
 
 // gitToolStatus is a connection state of the Git tool and why it failed.
@@ -194,8 +199,8 @@ func open(ctx, startup context.Context, options openOptions) (*Session, error) {
 func openInHome(ctx, startup context.Context, options openOptions) (*Session, error) {
 	// Nothing may write in the home while its files are checked and written,
 	// and two processes must not write one session. The previous process may
-	// have outlived a service.
-	if err := waitForPreviousProcess(startup, options.home); err != nil {
+	// have outlived a service, and its commands the process.
+	if err := endPreviousProcess(startup, options.home); err != nil {
 		return nil, err
 	}
 	temporary, err := newTemporaryDirectory()
@@ -559,7 +564,10 @@ func (s *Session) Reusable() bool { return s.conn.running() }
 // RetainSpentSession lets Run report why it replaced the previous process.
 func (*Session) RetainSpentSession() bool { return true }
 
-// WaitForWork handles late checkpoints and drops other idle traffic.
+// WaitForWork handles late checkpoints and drops other idle traffic. A
+// model call there belongs to no request: it costs credits and can run
+// commands nobody asked for, so it ends the process, and the next request
+// restores the session.
 func (s *Session) WaitForWork(wake <-chan struct{}) bool {
 	s.receiveMu.Lock()
 	defer s.receiveMu.Unlock()
@@ -572,13 +580,47 @@ func (s *Session) WaitForWork(wake <-chan struct{}) bool {
 				return false
 			}
 			s.handleIdle(event)
+			if startsModelCall(event) {
+				log.Printf("Copilot CLI session %s works without a request; ending its process", s.sessionID)
+				s.restores = true
+				s.conn.kill()
+				return false
+			}
 		}
 	}
 }
 
-// StopBackgroundTerminals ends a process that a stopped turn left spent.
-// Copilot waits for its background shells before it answers a prompt, so a
-// running process has none left.
+func startsModelCall(event message) bool {
+	var notice struct {
+		Type string `json:"type"`
+	}
+	return event.Method == sessionEventMethod && decode(event.Params, &notice) && notice.Type == "model.call_start"
+}
+
+// EndWorkerProcesses ends every command of a writer that still runs, and
+// reports what may still change the worktree: a command it could not end or a
+// command of the Git tool that outlived its request. Copilot stays.
+func (s *Session) EndWorkerProcesses() error {
+	if s.role != worker.Writing {
+		return nil
+	}
+	err := s.conn.endCommands()
+	if s.gitTool.stillRuns() {
+		err = errors.Join(err, errors.New("a Git command of the worker did not end in time, and it may still change the worktree"))
+	}
+	return err
+}
+
+// HoldsWorktree makes the service wait for EndWorkerProcesses before anything
+// else happens in the worktree.
+func (*Session) HoldsWorktree() {}
+
+// RestoresAfterStop reports that the service ended the process after a stopped
+// turn although Copilot kept the session (endLeftoverTurn).
+func (s *Session) RestoresAfterStop() bool { return s.restores }
+
+// StopBackgroundTerminals ends a process that a stopped turn left spent. A
+// running one has no background command left: run ends the process otherwise.
 func (s *Session) StopBackgroundTerminals() error {
 	if !s.Reusable() {
 		s.Close()
@@ -620,7 +662,7 @@ func removeHome(ctx context.Context, home string, ids []string) []string {
 		err = fmt.Errorf("%s is not a directory", filepath.Dir(home))
 	}
 	if err == nil {
-		err = waitForPreviousProcess(ctx, home)
+		err = endPreviousProcess(ctx, home)
 	}
 	if err == nil {
 		err = removeCopilotHome(home)

@@ -374,11 +374,10 @@ func TestWorkerRuntimePolicyConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	restrictor := copilotBackend.(worker.StartRestrictor)
-	if restrictions := restrictor.StartRestrictions(worker.ReadOnly); restrictions.Role != nil || restrictions.GitHubRead == nil {
-		t.Errorf("Copilot CLI read-only restrictions = %+v", restrictions)
-	}
-	if restrictions := restrictor.StartRestrictions(worker.Writing); !errors.Is(restrictions.Role, copilot.ErrWriters) {
-		t.Errorf("Copilot CLI writer refusal = %v", restrictions.Role)
+	for _, role := range []worker.Role{worker.ReadOnly, worker.Writing} {
+		if restrictions := restrictor.StartRestrictions(role); restrictions.GitHubRead == nil {
+			t.Errorf("Copilot CLI %s restrictions = %+v", role, restrictions)
+		}
 	}
 	if home := copilotBackend.(worker.SessionHome).SessionHome("state", "worker-a"); home != filepath.Join("state", "copilot-home", "worker-a") {
 		t.Errorf("Copilot CLI session home = %q", home)

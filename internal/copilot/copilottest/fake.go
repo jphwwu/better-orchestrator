@@ -412,13 +412,17 @@ type server struct {
 	stepTurns    int
 	totalNanoAIU int64
 	exhausted    bool
+	// background closes for each background command once it ended, and
+	// backgroundEnds gets a value for each.
+	background     []chan struct{}
+	backgroundEnds chan struct{}
 }
 
 func serveACP(input io.Reader, output io.Writer) error {
 	s := &server{
 		out:    json.NewEncoder(output),
 		config: map[string]string{"model": "gpt-6.2-sol", "reasoning_effort": "xhigh", "allow_all": "off", "mode": modePrefix + "#agent", "contextTier": "default"},
-		inbox:  make(chan incoming, 64), sandbox: readSandbox(),
+		inbox:  make(chan incoming, 64), sandbox: readSandbox(), backgroundEnds: make(chan struct{}, 64),
 	}
 	go s.read(json.NewDecoder(bufio.NewReader(input)))
 	if path := os.Getenv(ChildVariable); path != "" {
@@ -468,11 +472,23 @@ func (s *server) receive() (incoming, error) {
 
 // next returns the next message from standard input.
 func (s *server) next() (incoming, error) {
-	request, ok := <-s.inbox
-	if !ok {
-		return incoming{}, s.readErr
+	for {
+		select {
+		case request, ok := <-s.inbox:
+			if !ok {
+				return incoming{}, s.readErr
+			}
+			return request, nil
+		case <-s.backgroundEnds:
+			if len(s.background) == 0 {
+				// Its turn waited for it.
+				continue
+			}
+			if err := s.ownTurn(); err != nil {
+				return incoming{}, err
+			}
+		}
 	}
-	return request, nil
 }
 
 func (s *server) send(value packet) error {
@@ -839,8 +855,8 @@ func (s *server) foldIn(open []json.RawMessage) error {
 	return s.finish(last, "end_turn")
 }
 
-// cancelTurn answers session/cancel: assistant.idle with aborted, then every
-// open prompt with stopReason cancelled (measured).
+// cancelTurn answers session/cancel: assistant.idle with aborted, session.idle,
+// then every open prompt with stopReason cancelled (measured).
 func (s *server) cancelTurn(open []json.RawMessage) error {
 	if scenario(IgnoreCancel) {
 		for {
@@ -870,6 +886,12 @@ func (s *server) cancelTurn(open []json.RawMessage) error {
 	}
 	if err := s.event("assistant.idle", packet{"aborted": true}); err != nil {
 		return err
+	}
+	// Measured: while a background command still runs, this does not come.
+	if len(s.background) == 0 {
+		if err := s.event("session.idle", packet{"mode": "interactive"}); err != nil {
+			return err
+		}
 	}
 	for _, id := range open {
 		if err := s.answer(id, "cancelled"); err != nil {

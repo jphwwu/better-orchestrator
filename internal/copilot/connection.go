@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"slices"
@@ -98,6 +99,12 @@ type connection struct {
 	temporary   string
 	lease       *os.File
 	guardExited <-chan struct{}
+
+	// commands finds the commands Copilot started. finished is set once
+	// nothing of the ended process is left (finish).
+	commands *sandbox.ProcessMarker
+	finishMu sync.Mutex
+	finished bool
 }
 
 // launch is how one Copilot process starts. home is its COPILOT_HOME,
@@ -115,6 +122,10 @@ type launch struct {
 // start runs Copilot in its own process group. ctx bounds the process's whole
 // life, not only its start.
 func start(ctx context.Context, launch launch) (*connection, error) {
+	commands, err := commandsOf(launch.temporary)
+	if err != nil {
+		return nil, err
+	}
 	process := exec.CommandContext(ctx, launch.binary, launch.arguments...)
 	process.Dir = launch.directory
 	process.Env = launch.environment
@@ -143,7 +154,7 @@ func start(ctx context.Context, launch launch) (*connection, error) {
 		_ = process.Wait()
 		return nil, err
 	}
-	if err := recordProcess(launch.home, group); err != nil {
+	if err := recordProcess(launch.home, group, launch.temporary); err != nil {
 		_ = syscall.Kill(-group, syscall.SIGKILL)
 		_ = process.Wait()
 		releaseGuard(lease)
@@ -154,6 +165,7 @@ func start(ctx context.Context, launch launch) (*connection, error) {
 	c := &connection{
 		process: process, input: input.(*os.File), messages: make(chan message, 64), exited: make(chan struct{}),
 		home: launch.home, temporary: launch.temporary, lease: lease, guardExited: guardExited,
+		commands: commands,
 	}
 	go c.read(output, afterProcessWait)
 	return c, nil
@@ -179,13 +191,14 @@ func (c *connection) read(output io.Reader, afterWait func()) {
 			status = err.Error()
 		}
 		c.exitStatus.Store(status)
-		// Nothing of the group may outlive Copilot, then the guard can go.
-		group := c.process.Process.Pid
+		// Nothing of Copilot and its commands may outlive it, then the guard
+		// can go.
 		c.endProcessGroup()
-		removeTemporary(c.temporary)
+		if err := c.finish(); err != nil {
+			log.Printf("Copilot CLI process %d: %v", c.process.Process.Pid, err)
+		}
 		releaseGuard(c.lease)
 		<-c.guardExited
-		forgetProcess(c.home, group)
 		close(c.exited)
 	}()
 

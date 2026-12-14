@@ -1,6 +1,7 @@
 package copilot
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -13,12 +14,8 @@ func (Backend) Available() bool { return Enabled() }
 
 var errGitHubRead = errors.New("github_read requires Codex, Claude Code or OpenCode")
 
-func (Backend) StartRestrictions(role worker.Role) worker.StartRestrictions {
-	restrictions := worker.StartRestrictions{GitHubRead: errGitHubRead}
-	if role == worker.Writing && !writersEnabled() {
-		restrictions.Role = ErrWriters
-	}
-	return restrictions
+func (Backend) StartRestrictions(worker.Role) worker.StartRestrictions {
+	return worker.StartRestrictions{GitHubRead: errGitHubRead}
 }
 
 func (Backend) ValidateStartModel(model string, effort *string) error {
@@ -52,3 +49,12 @@ func (Backend) ModelChecks() worker.ModelChecks {
 // command, so a link in the worktree's place would open where it leads
 // (docs/adr/0015).
 func (Backend) ClosesWorktreeParent() bool { return true }
+
+// EndLeftoverProcesses ends what Copilot and its commands left running when
+// the service that started them died.
+func (Backend) EndLeftoverProcesses(ctx context.Context, d worker.Descriptor) error {
+	if d.RuntimeHome == "" {
+		return nil
+	}
+	return endPreviousProcess(ctx, d.RuntimeHome)
+}

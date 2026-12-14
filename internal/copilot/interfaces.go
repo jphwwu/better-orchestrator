@@ -16,9 +16,12 @@ var (
 	_ worker.Describer           = Backend{}
 
 	_ worker.ClosedWorktreeParent = Backend{}
+	_ worker.LeftoverEnder        = Backend{}
 
 	_ worker.SessionDeleter       = (*Session)(nil)
 	_ worker.AccessSession        = (*Session)(nil)
 	_ worker.RecordKeeper         = (*Session)(nil)
 	_ worker.SpentSessionRetainer = (*Session)(nil)
+	_ worker.WorktreeHolder       = (*Session)(nil)
+	_ worker.StopRestorer         = (*Session)(nil)
 )
