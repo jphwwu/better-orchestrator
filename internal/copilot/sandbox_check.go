@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
 // policyCommand is the slash command that prints the policy Copilot applies.
@@ -16,34 +20,115 @@ import (
 const policyCommand = "/sandbox policy"
 
 // verifySandbox asks Copilot which sandbox policy the session runs with and
-// fails unless it is the one the service wrote.
+// fails unless it is the one the service wrote, plus what the pinned release
+// is known to add.
 //
 // Copilot drops a settings file it cannot use and runs commands under its
 // defaults, which make the checkout writable for every role. It tells its
 // client nothing: for an invalid value it writes a warning to its log, for
 // broken JSON or an unknown key not even that (measured). So the check asks
 // for what applies instead of looking for a warning.
-func (s *Session) verifySandbox(ctx context.Context, canonicalHome string) error {
-	var report strings.Builder
-	collect := func(event message) {
-		if text, ok := s.messageText(event); ok {
-			report.WriteString(text)
-			return
-		}
-		s.ignore(event)
+//
+// The report names paths as they are configured, also one that has become a
+// link meanwhile. That the private directories are no links is up to
+// createPrivateFiles.
+func (s *Session) verifySandbox(ctx context.Context, inputs policyInputs) error {
+	expected, err := s.expectedPolicy(inputs)
+	if err != nil {
+		return err
+	}
+
+	var answer policyAnswer
+	var result struct {
+		StopReason string `json:"stopReason"`
 	}
 	params := object{"sessionId": s.sessionID, "prompt": []object{{"type": "text", "text": policyCommand}}}
-	if err := s.conn.call(ctx, "session/prompt", params, nil, collect); err != nil {
+	err = s.conn.call(ctx, "session/prompt", params, &result, func(event message) {
+		answer.take(s.sessionID, event)
+		s.ignore(event)
+	})
+	if err != nil {
 		return s.startupError(policyCommand, ctx, err)
 	}
-	if err := s.policy.check(parsePolicyReport(report.String()), canonicalHome); err != nil {
+
+	if err := answer.unexpected; err != nil {
+		return fmt.Errorf("the Copilot CLI did not answer %s by itself: %w", policyCommand, err)
+	}
+	if result.StopReason != "end_turn" {
+		return fmt.Errorf("the Copilot CLI ended %s with %q", policyCommand, result.StopReason)
+	}
+	report, err := parsePolicyReport(answer.report.String())
+	if err == nil {
+		err = expected.check(report)
+	}
+	if err != nil {
 		return fmt.Errorf("the Copilot CLI does not apply the worker's sandbox policy: %w", err)
 	}
 	return nil
 }
 
+// policyReportStart begins the report. Warnings of the session's start can
+// arrive as messages before it.
+const policyReportStart = "Effective sandbox policy for "
+
+// policyAnswer collects the report from what Copilot sends while
+// policyCommand runs. unexpected is the first sign that something else than
+// the command answers: a model, a tool or a question.
+type policyAnswer struct {
+	report     strings.Builder
+	unexpected error
+}
+
+func (a *policyAnswer) take(sessionID string, event message) {
+	refuse := func(what string) {
+		if a.unexpected == nil {
+			a.unexpected = errors.New("it sent " + what)
+		}
+	}
+	if len(event.ID) != 0 {
+		refuse("the request " + event.Method)
+		return
+	}
+	var params struct {
+		SessionID string `json:"sessionId"`
+		Type      string `json:"type"`
+		Update    struct {
+			Kind string `json:"sessionUpdate"`
+		} `json:"update"`
+	}
+	if !decode(event.Params, &params) || params.SessionID != sessionID {
+		refuse("a message " + event.Method + " that names another session or none")
+		return
+	}
+
+	switch event.Method {
+	case "session/update":
+		switch params.Update.Kind {
+		case "agent_message_chunk":
+			text, ok := messageText(sessionID, event)
+			if !ok {
+				refuse("a message without text")
+			}
+			if a.report.Len() != 0 || strings.HasPrefix(text, policyReportStart) {
+				a.report.WriteString(text)
+			}
+		case "available_commands_update", "config_option_update", "current_mode_update", "session_info_update":
+		default:
+			refuse("the update " + params.Update.Kind)
+		}
+	case sessionEventMethod:
+		// A model call, a tool, a usage checkpoint and an error all show as
+		// session events. The command causes none (measured).
+		if params.Type != "session.warning" {
+			refuse("the session event " + params.Type)
+		}
+	default:
+		refuse("the notification " + event.Method)
+	}
+}
+
 // messageText is the text of an agent_message_chunk of the session.
-func (s *Session) messageText(event message) (string, bool) {
+func messageText(sessionID string, event message) (string, bool) {
 	if event.Method != "session/update" {
 		return "", false
 	}
@@ -58,88 +143,151 @@ func (s *Session) messageText(event message) (string, bool) {
 	}
 	// The content of other updates has other shapes, so a failed decode is
 	// no message.
-	if json.Unmarshal(event.Params, &chunk) != nil || chunk.SessionID != s.sessionID || chunk.Update.SessionUpdate != "agent_message_chunk" {
+	if json.Unmarshal(event.Params, &chunk) != nil || chunk.SessionID != sessionID || chunk.Update.SessionUpdate != "agent_message_chunk" {
 		return "", false
 	}
 	return chunk.Update.Content.Text, true
 }
 
-// policyReport is the answer to policyCommand.
-type policyReport struct {
-	// paths are the listed paths of all sections by access, such as "Denied
-	// paths". Copilot lists a path once: the temporary directory under
-	// "System", though the policy names it too.
-	paths map[string][]string
-	// facts are the "Section: name" pairs with their values, such as
-	// "Network: Outbound".
-	facts map[string]string
-	// statements are the sections with a bare sentence, such as "Dev tools".
-	statements map[string]string
+// pinnedSystemReads are the directories Copilot CLI 1.0.125 opens for
+// reading on every Mac, each only where it exists. The list is in its binary.
+var pinnedSystemReads = []string{"/bin", "/usr/bin", "/usr/lib", "/usr/local", "/System", "/opt/homebrew", "/Applications/Xcode.app"}
+
+// pinnedStatements are the lines of the sections without paths.
+var pinnedStatements = map[string][]string{
+	"Dev tools": {"Not granted."},
+	"Network":   {"Outbound: blocked", "Local network: blocked"},
+	"Capabilities": {
+		"Allow sandbox bypass: no", "Sandbox MCP servers: not sandboxed", "Sandbox LSP servers: sandboxed", "Sandbox extensions: sandboxed",
+		"Authenticate git (sandbox setting): off", "Authenticate gh (sandbox setting): off", "Allow keychain access: off", "Denial capture: off",
+	},
+	"Notes": {
+		"- sandbox: developer tool access is off, so the tool directories (PATH entries and toolchain env locations such as " +
+			"CARGO_HOME/GOROOT/VIRTUAL_ENV) and the user-profile tool directories were not granted; grant the ones a command needs in the sandbox policy",
+	},
+	"Authentication": {"GitHub credentials for gh: none"},
 }
 
-var (
-	ansiStyle  = regexp.MustCompile("\x1b\\[[0-9;]*m")
-	pathsLabel = regexp.MustCompile(`^(Read-only paths|Read-write paths|Denied paths) \(\d+\):$`)
-)
-
-// parsePolicyReport reads the report: sections start in the first column,
-// their entries are indented by two columns and listed paths by four. The
-// first section repeats settings.json one level deeper and is left out.
-func parsePolicyReport(text string) policyReport {
-	report := policyReport{paths: map[string][]string{}, facts: map[string]string{}, statements: map[string]string{}}
-	section, access := "", ""
-	for _, line := range strings.Split(ansiStyle.ReplaceAllString(text, ""), "\n") {
-		entry := strings.TrimLeft(line, " ")
-		switch indent := len(line) - len(entry); {
-		case entry == "":
-		case indent == 0:
-			section, access = strings.TrimSuffix(entry, ":"), ""
-		case indent == 2:
-			access = ""
-			if label := pathsLabel.FindStringSubmatch(entry); label != nil {
-				access = label[1]
-			} else if name, value, found := strings.Cut(entry, ": "); found {
-				report.facts[section+": "+name] = value
-			} else {
-				report.statements[section] = entry
-			}
-		case indent == 4 && access != "":
-			report.paths[access] = append(report.paths[access], entry)
-		}
-	}
-	return report
+// expectedPolicy is what the report must show for one session.
+type expectedPolicy struct {
+	checkout string
+	policy   filesystemPolicy
+	// temp is the temporary directory, which Copilot lists under System
+	// alone, though the policy names it too.
+	temp string
+	// repositorySettings are Copilot's settings files in the checkout, which
+	// it protects from commands by itself.
+	repositorySettings []string
+	// session is the session's own directory, and logs that of the home.
+	session, logs string
+	// skills holds the skills that come with the pinned release.
+	skills string
 }
 
-// check compares the policy Copilot reports with the written one. home is
-// the canonical Copilot home, where Copilot opens the session's files.
-func (p filesystemPolicy) check(report policyReport, home string) error {
-	for access, wanted := range map[string][]string{
-		"Read-write paths": p.ReadwritePaths, "Read-only paths": p.ReadonlyPaths, "Denied paths": p.DeniedPaths,
+func (s *Session) expectedPolicy(in policyInputs) (expectedPolicy, error) {
+	userHome, err := os.UserHomeDir()
+	if err == nil {
+		userHome, err = sandbox.CanonicalPath(userHome)
+	}
+	if err != nil {
+		return expectedPolicy{}, fmt.Errorf("find the home directory of Copilot's own files: %w", err)
+	}
+	architecture := goruntime.GOARCH
+	if architecture == "amd64" {
+		architecture = "x64"
+	}
+	expected := expectedPolicy{
+		checkout: in.checkout, policy: s.policy, temp: in.files.temp,
+		session: filepath.Join(in.home, sessionStateDirectory, s.sessionID), logs: filepath.Join(in.home, "logs"),
+		skills: filepath.Join(userHome, "Library/Caches/copilot/pkg/darwin-"+architecture, Pin, "builtin"),
+	}
+	for _, name := range []string{".claude/settings.json", ".claude/settings.local.json", ".github/copilot/settings.json", ".github/copilot/settings.local.json"} {
+		path, err := sandbox.CanonicalPath(filepath.Join(in.checkout, name))
+		if err != nil {
+			return expectedPolicy{}, fmt.Errorf("resolve the repository's Copilot settings: %w", err)
+		}
+		expected.repositorySettings = append(expected.repositorySettings, path)
+	}
+	return expected, nil
+}
+
+// check compares the report section by section, so a path is accepted only
+// where it belongs, and anything the pinned release is not known to add fails.
+func (e expectedPolicy) check(report policyReport) error {
+	if report.checkout != e.checkout {
+		return fmt.Errorf("it names the directory %s instead of %s", report.checkout, e.checkout)
+	}
+	for _, name := range reportSections {
+		if _, ok := report.sections[name]; !ok {
+			return fmt.Errorf("its report lacks %q", name)
+		}
+	}
+
+	effective, system := report.sections["Effective configured paths"], report.sections["System"]
+	writableCheckout := slices.Contains(e.policy.ReadwritePaths, e.checkout)
+	// Copilot denies its settings files in the checkout, or only their
+	// writing where they exist.
+	var protectedReads []string
+	if writableCheckout {
+		protectedReads = e.repositorySettings
+		for _, path := range e.repositorySettings {
+			if !slices.Contains(effective.paths[denied], path) && !slices.Contains(effective.paths[readOnly], path) {
+				return fmt.Errorf("it leaves %s writable", path)
+			}
+		}
+	}
+	// Copilot lists a path the system section has as well only there.
+	except := func(paths, others []string) []string {
+		return slices.DeleteFunc(slices.Clone(paths), func(path string) bool { return slices.Contains(others, path) })
+	}
+
+	for _, part := range []struct {
+		section string
+		// required must be listed, optional may be.
+		required, optional map[string][]string
+	}{
+		{section: configuredSection, required: map[string][]string{
+			readOnly: e.policy.ReadonlyPaths, readWrite: e.policy.ReadwritePaths, denied: e.policy.DeniedPaths,
+		}},
+		{
+			section: "Effective configured paths",
+			required: map[string][]string{
+				readOnly: except(e.policy.ReadonlyPaths, system.paths[readOnly]), readWrite: except(e.policy.ReadwritePaths, []string{e.temp}), denied: e.policy.DeniedPaths,
+			},
+			optional: map[string][]string{readOnly: protectedReads, denied: e.repositorySettings},
+		},
+		{section: "System", required: map[string][]string{readWrite: {e.temp}}, optional: map[string][]string{readOnly: pinnedSystemReads}},
+		// A new session has no events yet, and a directory that was removed
+		// or replaced by a link is not opened (measured).
+		{section: "Current session", optional: map[string][]string{
+			readOnly: {e.session + "/events.jsonl"}, readWrite: {e.session + "/files", e.session + "/research"},
+		}},
+		{section: "Copilot home", optional: map[string][]string{readOnly: {e.logs}}},
+		{section: "Personal skill roots", optional: map[string][]string{readOnly: {e.skills}}},
 	} {
-		for _, path := range wanted {
-			if !slices.Contains(report.paths[access], path) {
-				return fmt.Errorf("%s is missing among its %s", path, strings.ToLower(access))
+		listed := report.sections[part.section]
+		if len(listed.statements) != 0 {
+			return fmt.Errorf("it says %q under %q", listed.statements[0], part.section)
+		}
+		for _, access := range []string{readOnly, readWrite, denied} {
+			for _, path := range part.required[access] {
+				if !slices.Contains(listed.paths[access], path) {
+					return fmt.Errorf("%s is missing among the %s paths under %q", path, strings.ToLower(access), part.section)
+				}
+			}
+			for _, path := range listed.paths[access] {
+				if !slices.Contains(part.required[access], path) && !slices.Contains(part.optional[access], path) {
+					return fmt.Errorf("it lists %s among the %s paths under %q", path, strings.ToLower(access), part.section)
+				}
 			}
 		}
 	}
 
-	for _, path := range report.paths["Read-write paths"] {
-		if !contains(home+"/session-state", path) && !slices.Contains(p.ReadwritePaths, path) {
-			return fmt.Errorf("it opens %s for writing", path)
+	for name, wanted := range pinnedStatements {
+		section := report.sections[name]
+		if len(section.paths) != 0 || !slices.Equal(section.statements, wanted) {
+			return fmt.Errorf("it reports %q under %q", strings.Join(section.statements, "; "), name)
 		}
-	}
-
-	for name, wanted := range map[string]string{
-		"Network: Outbound": "blocked", "Network: Local network": "blocked",
-		"Capabilities: Allow sandbox bypass": "no", "Capabilities: Allow keychain access": "off",
-		"Capabilities: Authenticate git (sandbox setting)": "off", "Capabilities: Authenticate gh (sandbox setting)": "off",
-	} {
-		if value := report.facts[name]; value != wanted {
-			return fmt.Errorf("it reports %q for %q instead of %q", value, name, wanted)
-		}
-	}
-	if report.statements["Dev tools"] != "Not granted." {
-		return errors.New("it opens the user's developer tool directories")
 	}
 	return nil
 }

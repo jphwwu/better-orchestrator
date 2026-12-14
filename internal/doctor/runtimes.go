@@ -55,7 +55,7 @@ func checkRuntimes(ctx context.Context, env Environment) []Check {
 }
 
 func checkRuntime(ctx context.Context, env Environment, p signin.Runtime) (Check, runtimeState) {
-	probeEnv := signin.Environment{Getenv: env.Getenv, LookPath: env.LookPath, Run: env.Run, CopilotSignedIn: env.CopilotSignedIn}
+	probeEnv := signin.Environment{Getenv: env.Getenv, LookPath: env.LookPath, Run: env.Run, CopilotSignedIn: env.CopilotWorkerSignedIn}
 	path, err := p.Binary(probeEnv)
 	if err != nil {
 		return Check{ID: p.ID, Status: Note, Summary: p.Name + ": not found (optional; set " + p.EnvVar + " if it lives elsewhere)", Fix: "install: " + p.Install}, missing

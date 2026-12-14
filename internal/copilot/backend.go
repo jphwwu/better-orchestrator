@@ -19,8 +19,8 @@ type Backend struct {
 	// puts it below its state directory and empties it when it starts, so
 	// nothing a crash left stays.
 	Scratch string
-	// StateDirectories are the service's, which the sandbox of a throwaway
-	// session keeps closed; a worker's descriptor names its own.
+	// StateDirectories are the service's, which the sandbox of Models keeps
+	// closed. A worker's descriptor and ValidateModel's caller name their own.
 	StateDirectories []string
 }
 
@@ -196,8 +196,8 @@ func (Backend) DeleteStoredSessions(_ context.Context, d worker.Descriptor, _ st
 // ValidateModel checks settings against the live catalog of a throwaway
 // session in a fresh home, without a prompt: initialize, session/new and the
 // config options cost nothing.
-func (b Backend) ValidateModel(ctx context.Context, checkout string, _ []string, settings worker.ModelSettings) error {
-	session, err := b.throwawaySession(ctx, checkout, settings)
+func (b Backend) ValidateModel(ctx context.Context, checkout string, stateDirectories []string, settings worker.ModelSettings) error {
+	session, err := b.throwawaySession(ctx, checkout, stateDirectories, settings)
 	if err != nil {
 		return err
 	}
@@ -213,7 +213,7 @@ func (b Backend) Models(ctx context.Context) ([]string, error) {
 	}
 	defer os.RemoveAll(directory)
 
-	session, err := b.throwawaySession(ctx, directory, worker.ModelSettings{})
+	session, err := b.throwawaySession(ctx, directory, b.StateDirectories, worker.ModelSettings{})
 	if err != nil {
 		return nil, err
 	}
@@ -244,10 +244,10 @@ type throwaway struct {
 
 func (t throwaway) close() {
 	t.session.Close()
-	_ = os.RemoveAll(t.home)
+	_ = removeCopilotHome(t.home)
 }
 
-func (b Backend) throwawaySession(ctx context.Context, checkout string, settings worker.ModelSettings) (throwaway, error) {
+func (b Backend) throwawaySession(ctx context.Context, checkout string, stateDirectories []string, settings worker.ModelSettings) (throwaway, error) {
 	path, err := binary()
 	if err != nil {
 		return throwaway{}, err
@@ -258,10 +258,10 @@ func (b Backend) throwawaySession(ctx context.Context, checkout string, settings
 	}
 	session, err := open(ctx, ctx, openOptions{
 		binary: path, home: home, checkout: checkout, model: settings.Model, effort: settings.Effort, role: worker.ReadOnly,
-		access: sandboxAccess{stateDirectories: b.StateDirectories},
+		access: sandboxAccess{stateDirectories: stateDirectories},
 	})
 	if err != nil {
-		_ = os.RemoveAll(home)
+		_ = removeCopilotHome(home)
 		return throwaway{}, err
 	}
 	return throwaway{session: session, home: home}, nil

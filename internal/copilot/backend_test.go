@@ -80,7 +80,7 @@ func TestReadOnlyWorkerStartsAnswersTakesAFollowUpAndClosesItsHome(t *testing.T)
 	}
 
 	starts := f.starts()
-	if len(starts) != 1 || starts[0].Home != f.home {
+	if len(starts) != 1 || starts[0].Home != canonical(t, f.home) {
 		t.Fatalf("Copilot starts = %+v, want one process with COPILOT_HOME %s", starts, f.home)
 	}
 	if !slices.Equal(starts[0].Args, []string{"--acp", "--no-auto-update", "--disable-builtin-mcps", "--sandbox"}) {
@@ -220,7 +220,7 @@ func TestCopilotThatDoesNotAnswerAStartStepFailsTheStart(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			f := newFixture(t, flag)
 			child := filepath.Join(t.TempDir(), "child")
-			t.Setenv(copilottest.ChildVariable, child)
+			copilottest.Set(t, copilottest.ChildVariable, child)
 
 			startup, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
@@ -350,7 +350,7 @@ func TestCompletedRequestReportsTheTokensAsFinal(t *testing.T) {
 func TestReleaseOtherThanThePinIsRefusedAtOpenNamingBoth(t *testing.T) {
 	for _, release := range []string{"1.0.122-1", "1.0.125-0"} {
 		f := newFixture(t)
-		t.Setenv(copilottest.AgentVersionVariable, release)
+		copilottest.Set(t, copilottest.AgentVersionVariable, release)
 		_, _, err := f.open(f.descriptor("gpt-6.2-sol"), "")
 		if err == nil || !strings.Contains(err.Error(), release) || !strings.Contains(err.Error(), Pin) {
 			t.Errorf("open with %s = %v", release, err)

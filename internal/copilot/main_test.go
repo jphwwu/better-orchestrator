@@ -38,13 +38,13 @@ func newFixture(t *testing.T, scenario ...string) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, value := range copilottest.Environment(executable) {
-		t.Setenv(name, value)
-	}
+	copilottest.Install(t, executable)
 	t.Setenv("HOME", t.TempDir())
 	f := &fixture{t: t, log: filepath.Join(t.TempDir(), "fake.log"), home: filepath.Join(t.TempDir(), "copilot-home", "worker-1"), checkout: t.TempDir()}
-	t.Setenv(copilottest.LogVariable, f.log)
-	t.Setenv(copilottest.ScenarioVariable, strings.Join(scenario, ","))
+	// An open can fail before the fake notes its home.
+	t.Cleanup(func() { copilottest.Unlock(f.home) })
+	copilottest.Set(t, copilottest.LogVariable, f.log)
+	copilottest.Set(t, copilottest.ScenarioVariable, strings.Join(scenario, ","))
 	return f
 }
 
@@ -91,10 +91,12 @@ type logEntry struct {
 	Home string   `json:"home"`
 	PID  int      `json:"pid"`
 	// Settings is the home's settings.json when the process started.
-	Settings string          `json:"settings"`
-	Method   string          `json:"method"`
-	Params   json.RawMessage `json:"params"`
-	Result   json.RawMessage `json:"result"`
+	Settings string `json:"settings"`
+	// Variables are the names of its environment.
+	Variables []string        `json:"variables"`
+	Method    string          `json:"method"`
+	Params    json.RawMessage `json:"params"`
+	Result    json.RawMessage `json:"result"`
 }
 
 func (f *fixture) entries() []logEntry {

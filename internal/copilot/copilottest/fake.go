@@ -3,8 +3,7 @@
 // and 1.0.125 on December 14, 2026, and the
 // headless sign-in question of internal/copilotquota. A test binary becomes
 // the fake when its TestMain calls RunIfRequested and the test points
-// BETTER_ORCHESTRATOR_COPILOT at the test binary with the environment of
-// Environment. It never runs, reads or writes a real Copilot CLI or
+// BETTER_ORCHESTRATOR_COPILOT at it with Install. It never runs, reads or writes a real Copilot CLI or
 // ~/.copilot: everything it writes goes into the COPILOT_HOME it was given.
 //
 // Fixtures marked "assumed" below have no measured transcript; ticket 09
@@ -22,18 +21,19 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"testing"
 	"time"
 )
 
-// Variables of the fake. The test sets them; the backend passes its own
-// environment on to Copilot, so the fake sees them.
+// Variables of the fake. A test sets them with Set: the backend passes only
+// the variables on it knows, so Install's wrapper script brings these.
 const (
 	// EnableVariable makes a test binary act as the fake (RunIfRequested).
 	EnableVariable = "BO_FAKE_COPILOT"
 	// LogVariable names a file the fake appends one JSON line to per
 	// message it receives, and one line with its arguments, home and the
-	// home's settings.json per start
-	// ({"args":[...],"home":"...","settings":"..."}).
+	// home's settings.json and the names of its variables per start
+	// ({"args":[...],"home":"...","settings":"...","variables":[...]}).
 	LogVariable = "BO_FAKE_COPILOT_LOG"
 	// ScenarioVariable holds comma-separated scenario flags (the
 	// constants below).
@@ -56,6 +56,9 @@ const (
 	SilentConfig     = "silent-config"
 	// AllowAllOn answers set_config_option allow_all with allow_all on.
 	AllowAllOn = "allow-all-on"
+	// SignedInByToken answers the sign-in question with an account only if a
+	// token variable reaches the process.
+	SignedInByToken = "signed-in-by-token"
 	// NotSignedIn answers the headless sign-in question with no account
 	// (assumed shape: authInfo null).
 	NotSignedIn = "not-signed-in"
@@ -116,7 +119,20 @@ const (
 	// use: the sandbox runs under its defaults and no message says so
 	// (measured).
 	IgnoreSettings = "ignore-settings"
+	// WidenedPolicy reports WidenedPath as readable next to the policy.
+	WidenedPolicy = "widened-policy"
+	// The Policy scenarios answer PolicyCommand with the right report, but
+	// as only a model call could (see answerPolicy).
+	PolicyFromModel      = "policy-from-model"
+	PolicyWithTool       = "policy-with-tool"
+	PolicyWithPermission = "policy-with-permission"
+	PolicyWithUsage      = "policy-with-usage"
+	PolicyWithError      = "policy-with-error"
+	PolicyCutShort       = "policy-cut-short"
 )
+
+// WidenedPath is the path WidenedPolicy adds.
+const WidenedPath = "/Users/Shared"
 
 // Timings of the assumed scenarios.
 const (
@@ -178,10 +194,54 @@ var Usage = map[string]int64{
 	"inputTokens": 1200, "outputTokens": 300, "totalTokens": 29700, "thoughtTokens": 200, "cachedReadTokens": 28000, "cachedWriteTokens": 0,
 }
 
-// Environment is what a test sets to run binary (normally os.Executable())
-// as the fake Copilot CLI.
-func Environment(binary string) map[string]string {
-	return map[string]string{"BETTER_ORCHESTRATOR_COPILOT": binary, EnableVariable: "1"}
+// Install makes the service start binary (normally os.Executable()) as the
+// fake Copilot CLI until the test ends. It starts through a script that sets
+// the fake's variables.
+func Install(t testing.TB, binary string) {
+	t.Helper()
+	directory := t.TempDir()
+	script := `#!/bin/sh
+for file in "${0%/*}"/variables/*; do
+	IFS= read -r value <"$file"
+	export "${file##*/}=$value"
+done
+exec '` + binary + `' "$@"
+`
+	if err := os.Mkdir(filepath.Join(directory, "variables"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "copilot"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BETTER_ORCHESTRATOR_COPILOT", filepath.Join(directory, "copilot"))
+	Set(t, EnableVariable, "1")
+	homes := filepath.Join(directory, "homes")
+	Set(t, homesVariable, homes)
+	t.Cleanup(func() {
+		data, _ := os.ReadFile(homes)
+		for _, home := range strings.Fields(string(data)) {
+			Unlock(home)
+		}
+	})
+}
+
+// Set sets a variable of the installed fake for the processes that start from
+// now on.
+func Set(t testing.TB, name, value string) {
+	t.Helper()
+	file := filepath.Join(filepath.Dir(os.Getenv("BETTER_ORCHESTRATOR_COPILOT")), "variables", name)
+	if err := os.WriteFile(file, []byte(value+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// homesVariable names a file that collects the homes of the fake processes.
+const homesVariable = "BO_FAKE_COPILOT_HOMES"
+
+// Unlock makes a Copilot home removable: the service keeps the directory of
+// the worker's private files closed for writing.
+func Unlock(home string) {
+	_ = os.Chmod(filepath.Join(home, "commands"), 0o700)
 }
 
 // Pin is the release the fake reports unless a test changes it.
@@ -258,7 +318,18 @@ func appendLog(entry any) {
 func logStart() {
 	home := os.Getenv("COPILOT_HOME")
 	settings, _ := os.ReadFile(filepath.Join(home, "settings.json"))
-	appendLog(map[string]any{"args": os.Args[1:], "home": home, "pid": os.Getpid(), "settings": string(settings)})
+	variables := []string{}
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if !strings.HasPrefix(name, EnableVariable) {
+			variables = append(variables, name)
+		}
+	}
+	appendLog(map[string]any{"args": os.Args[1:], "home": home, "pid": os.Getpid(), "settings": string(settings), "variables": variables})
+	if file, err := os.OpenFile(os.Getenv(homesVariable), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		defer file.Close()
+		_, _ = fmt.Fprintln(file, home)
+	}
 }
 
 // notePID appends this process's PID to PIDsFile in its home.
@@ -314,6 +385,10 @@ type server struct {
 	inbox   chan incoming
 	readErr error
 	sandbox sandboxSettings
+	// directory is the cwd of session/new or session/load.
+	directory string
+	// loaded marks a session restored with session/load.
+	loaded bool
 }
 
 func serveACP(input io.Reader, output io.Writer) error {
@@ -435,7 +510,7 @@ func (s *server) handle(request incoming) error {
 		if scenario(SilentSessionNew) {
 			return nil
 		}
-		s.sessionID = fmt.Sprintf("fake-session-%d", os.Getpid())
+		s.sessionID, s.directory = fmt.Sprintf("fake-session-%d", os.Getpid()), workingDirectory(request)
 		s.writeHome("created")
 		available := []packet{}
 		for _, model := range Models {
@@ -462,6 +537,15 @@ func (s *server) handle(request incoming) error {
 		}
 		return nil
 	}
+}
+
+// workingDirectory is the cwd of a session/new or session/load.
+func workingDirectory(request incoming) string {
+	var params struct {
+		Directory string `json:"cwd"`
+	}
+	_ = json.Unmarshal(request.Params, &params)
+	return params.Directory
 }
 
 func (s *server) setOption(request incoming) error {
@@ -841,7 +925,7 @@ func (s *server) load(request incoming) error {
 		return s.send(packet{"id": request.ID, "error": packet{"code": -32603, "message": "Internal error: the session store is busy"}})
 	}
 
-	s.sessionID = params.SessionID
+	s.sessionID, s.directory, s.loaded = params.SessionID, workingDirectory(request), true
 	s.writeHome("loaded")
 	for _, update := range []packet{
 		{"sessionUpdate": "user_message_chunk", "content": packet{"type": "text", "text": "Earlier task"}},
@@ -936,7 +1020,8 @@ func serveHeadless(input io.Reader, output io.Writer) error {
 		case "connect":
 			result = packet{"protocolVersion": 1}
 		case "account.getCurrentAuth":
-			if scenario(NotSignedIn) {
+			token := os.Getenv("COPILOT_GITHUB_TOKEN") + os.Getenv("GH_TOKEN") + os.Getenv("GITHUB_TOKEN")
+			if scenario(NotSignedIn) || scenario(SignedInByToken) && token == "" {
 				result = packet{"authInfo": nil}
 			} else {
 				result = packet{"authInfo": packet{"login": "fixture-user"}}

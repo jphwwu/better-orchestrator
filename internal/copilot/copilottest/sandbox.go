@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -54,8 +55,11 @@ func readSandbox() sandboxSettings {
 	return settings
 }
 
-// policyReport is the answer to PolicyCommand in the measured layout, without
-// the sections the runtime does not read.
+// systemReads are the directories Copilot CLI 1.0.125 opens on a Mac that has
+// them all (measured).
+var systemReads = []string{"/Applications/Xcode.app", "/bin", "/opt/homebrew", "/System", "/usr/bin", "/usr/lib", "/usr/local"}
+
+// policyReport is the answer to PolicyCommand in the measured layout.
 func (s *server) policyReport() string {
 	sandbox := s.sandbox.Sandbox
 	on := func(value *bool) bool { return value == nil || *value }
@@ -65,65 +69,130 @@ func (s *server) policyReport() string {
 		}
 		return no
 	}
-	checkout, _ := os.Getwd()
-	if resolved, err := filepath.EvalSymlinks(checkout); err == nil {
-		checkout = resolved
+	resolved := func(path string) string {
+		if physical, err := filepath.EvalSymlinks(path); err == nil {
+			return physical
+		}
+		return path
 	}
+	// Copilot names the directory as the client did (measured).
+	checkout := s.directory
+	home, temp := resolved(os.Getenv("COPILOT_HOME")), resolved(strings.TrimSuffix(os.Getenv("TMPDIR"), "/"))
 
 	var report strings.Builder
-	section := func(name string) { fmt.Fprintf(&report, "\x1b[1m%s:\x1b[22m\n", name) }
-	list := func(access string, paths []string) {
+	section := func(name string) { fmt.Fprintf(&report, "\n\x1b[1m%s:\x1b[22m\n", name) }
+	list := func(indent, access string, paths []string) {
 		if len(paths) == 0 {
 			return
 		}
-		fmt.Fprintf(&report, "  %s paths (%d):\n", access, len(paths))
+		fmt.Fprintf(&report, "%s%s paths (%d):\n", indent, access, len(paths))
 		for _, path := range paths {
-			fmt.Fprintf(&report, "    %s\n", path)
+			fmt.Fprintf(&report, "%s  %s\n", indent, path)
 		}
 	}
-	fmt.Fprintf(&report, "Effective sandbox policy for %s\n  Execution OS: macOS\n\n", checkout)
+	without := func(paths []string, others ...string) []string {
+		return slices.DeleteFunc(slices.Clone(paths), func(path string) bool { return slices.Contains(others, path) })
+	}
+	fmt.Fprintf(&report, "Effective sandbox policy for %s\n  Execution OS: macOS\n", checkout)
 	files := sandbox.UserPolicy.Filesystem
+	section("Configured filesystem (session configuration)")
+	report.WriteString("  All OSes (common):\n")
+	list("    ", "Read-only", files.ReadonlyPaths)
+	list("    ", "Read-write", files.ReadwritePaths)
+	list("    ", "Denied", files.DeniedPaths)
 	section("Effective configured paths")
-	list("Read-only", files.ReadonlyPaths)
-	temp := strings.TrimSuffix(os.Getenv("TMPDIR"), "/")
-	// Measured: the temporary directory shows under System only.
-	list("Read-write", slices.DeleteFunc(slices.Clone(files.ReadwritePaths), func(path string) bool { return path == temp }))
-	list("Denied", append(files.DeniedPaths, filepath.Join(checkout, ".claude", "settings.json")))
-	report.WriteString("\n")
+	// A path the system section has as well shows only there.
+	effective := without(files.ReadonlyPaths, systemReads...)
+	if scenario(WidenedPolicy) {
+		effective = append(effective, WidenedPath)
+	}
+	list("  ", "Read-only", effective)
+	list("  ", "Read-write", without(files.ReadwritePaths, temp))
+	closed := slices.Clone(files.DeniedPaths)
+	for _, name := range []string{".claude/settings.json", ".claude/settings.local.json", ".github/copilot/settings.json", ".github/copilot/settings.local.json"} {
+		closed = append(closed, filepath.Join(checkout, name))
+	}
+	list("  ", "Denied", closed)
 	section("System")
-	list("Read-only", []string{"/bin", "/System", "/usr/bin"})
-	list("Read-write", []string{temp})
-	report.WriteString("\n")
+	list("  ", "Read-only", systemReads)
+	list("  ", "Read-write", []string{temp})
 	if on(sandbox.AddCurrentWorkingDirectory) {
 		section("Working directory")
-		list("Read-write", []string{checkout})
-		report.WriteString("\n")
+		list("  ", "Read-write", []string{checkout})
 	}
+	section("Current session")
+	session := filepath.Join(home, "session-state", s.sessionID)
+	if s.loaded {
+		list("  ", "Read-only", []string{session + "/events.jsonl"})
+	}
+	list("  ", "Read-write", []string{session + "/files", session + "/research"})
+	section("Copilot home")
+	list("  ", "Read-only", []string{home + "/logs"})
+	section("Personal skill roots")
+	architecture := runtime.GOARCH
+	if architecture == "amd64" {
+		architecture = "x64"
+	}
+	list("  ", "Read-only", []string{filepath.Join(resolved(os.Getenv("HOME")), "Library/Caches/copilot/pkg/darwin-"+architecture, Pin, "builtin")})
 	section("Dev tools")
 	if on(sandbox.AllowDevToolAccess) {
-		report.WriteString("  Tools detected in this directory: (none)\n\n")
+		report.WriteString("  Tools detected in this directory: (none)\n")
 	} else {
-		report.WriteString("  Not granted.\n\n")
+		report.WriteString("  Not granted.\n")
 	}
 	network := sandbox.UserPolicy.Network
 	section("Network")
 	fmt.Fprintf(&report, "  Outbound: %s\n", say(network.AllowOutbound, "allowed", "blocked"))
-	fmt.Fprintf(&report, "  Local network: %s\n\n", say(network.AllowLocalNetwork, "allowed", "blocked"))
+	fmt.Fprintf(&report, "  Local network: %s\n", say(network.AllowLocalNetwork, "allowed", "blocked"))
 	section("Capabilities")
 	fmt.Fprintf(&report, "  Allow sandbox bypass: %s\n", say(sandbox.AllowBypass, "yes", "no"))
+	report.WriteString("  Sandbox MCP servers: not sandboxed\n  Sandbox LSP servers: sandboxed\n  Sandbox extensions: sandboxed\n")
 	fmt.Fprintf(&report, "  Authenticate git (sandbox setting): %s\n", say(on(sandbox.Auth.Git), "on", "off"))
 	fmt.Fprintf(&report, "  Authenticate gh (sandbox setting): %s\n", say(on(sandbox.Auth.GH), "on", "off"))
 	fmt.Fprintf(&report, "  Allow keychain access: %s\n", say(sandbox.UserPolicy.Seatbelt.KeychainAccess, "on", "off"))
+	report.WriteString("  Denial capture: off\n")
+	section("Notes")
+	report.WriteString("  - sandbox: developer tool access is off, so the tool directories (PATH entries and toolchain env locations such as " +
+		"CARGO_HOME/GOROOT/VIRTUAL_ENV) and the user-profile tool directories were not granted; grant the ones a command needs in the sandbox policy\n")
+	section("Authentication")
+	report.WriteString("  GitHub credentials for gh: none\n")
 	return report.String()
 }
 
 // answerPolicy answers PolicyCommand. Copilot sends no session events for it
-// and stores nothing (measured).
+// and stores nothing (measured). The scenarios answer as a model would that
+// takes the command for a task and writes the report itself.
 func (s *server) answerPolicy(id json.RawMessage) error {
+	if scenario(PolicyFromModel) {
+		if err := s.event("model.call_start", packet{"model": s.config["model"]}); err != nil {
+			return err
+		}
+	}
+	if scenario(PolicyWithTool) {
+		if err := s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "tool-policy", "title": "cat", "kind": "execute", "status": "pending"}); err != nil {
+			return err
+		}
+	}
+	if scenario(PolicyWithPermission) {
+		if err := s.askPermission("tool-policy", "cat settings.json", "cat"); err != nil {
+			return err
+		}
+	}
 	if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": s.policyReport()}}); err != nil {
 		return err
 	}
-	return s.result(id, packet{"stopReason": "end_turn"})
+	for flag, event := range map[string]string{PolicyWithUsage: "session.usage_checkpoint", PolicyWithError: "session.error"} {
+		if scenario(flag) {
+			if err := s.event(event, packet{}); err != nil {
+				return err
+			}
+		}
+	}
+	reason := "end_turn"
+	if scenario(PolicyCutShort) {
+		reason = "max_tokens"
+	}
+	return s.result(id, packet{"stopReason": reason})
 }
 
 // readFile asks for access to a path outside the checkout as Copilot does

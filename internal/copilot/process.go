@@ -16,10 +16,9 @@ import (
 // Copilot, so the next open can wait until it is gone.
 const processFile = "copilot-process.pid"
 
-// previousProcessLimit bounds how long an open that loads the worker's
-// stored session waits for the worker's previous Copilot process to end.
-// The guard ends it within moments of the service's death; tests shorten
-// the limit.
+// previousProcessLimit bounds how long an open waits for the worker's
+// previous Copilot process to end before it fails. The guard ends that
+// process within moments of the service's death; tests shorten the limit.
 var previousProcessLimit = 10 * time.Second
 
 // guardProcessGroup starts a guard that kills the process group when this

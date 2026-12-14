@@ -2,7 +2,13 @@ package copilot
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -301,7 +307,50 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 // edit that needs a permission still asks for its own.
 const pathAccessTitle = "Access paths outside trusted directories"
 
-// permission decides a permission request and returns why it is refused, or
+// unreadableRefusal is the reason a permission request is refused that does
+// not have the form Copilot is known to send.
+const unreadableRefusal = "Better Orchestrator could not read Copilot CLI's permission request"
+
+// permissionRequest is the params of session/request_permission.
+type permissionRequest struct {
+	SessionID string     `json:"sessionId"`
+	ToolCall  toolUpdate `json:"toolCall"`
+	Options   []struct {
+		ID   string `json:"optionId"`
+		Kind string `json:"kind"`
+	} `json:"options"`
+}
+
+// option is the ID of the one answer of a kind, or "".
+func (r permissionRequest) option(kind string) string {
+	id := ""
+	for _, option := range r.Options {
+		if option.Kind != kind {
+			continue
+		}
+		if id != "" {
+			return ""
+		}
+		id = option.ID
+	}
+	return id
+}
+
+// decidePermission decides a permission request and returns it, as far as it
+// could be read, with the reason it is refused, or "" when it is allowed.
+func (s *Session) decidePermission(params json.RawMessage) (permissionRequest, string) {
+	var request permissionRequest
+	if !decode(params, &request) || request.SessionID != s.sessionID || request.ToolCall.ToolCallID == "" {
+		return request, unreadableRefusal
+	}
+	reason := s.permission(request.ToolCall)
+	if reason == "" && (request.option("allow_once") == "" || !isPathRequest(params)) {
+		reason = unreadableRefusal
+	}
+	return request, reason
+}
+
+// permission decides about one operation and returns why it is refused, or
 // "" when it is allowed.
 func (s *Session) permission(tool toolUpdate) string {
 	if tool.Kind == "execute" {
@@ -320,40 +369,73 @@ func (s *Session) permission(tool toolUpdate) string {
 	return readOnlyRefusal
 }
 
+// isPathRequest reports whether the request has exactly the form measured for
+// a path request, with one location that repeats the path. A request with
+// anything else could ask for more than the path.
+func isPathRequest(params json.RawMessage) bool {
+	var fields struct {
+		ToolCall map[string]json.RawMessage `json:"toolCall"`
+	}
+	if !decode(params, &fields) || len(fields.ToolCall) != 6 {
+		return false
+	}
+	var status string
+	var input map[string]string
+	var locations []map[string]string
+	return decode(fields.ToolCall["status"], &status) && status == "pending" &&
+		decode(fields.ToolCall["rawInput"], &input) && len(input) == 1 && input["path"] != "" &&
+		decode(fields.ToolCall["locations"], &locations) && len(locations) == 1 && maps.Equal(locations[0], input)
+}
+
 // readablePaths reports whether the sandbox opens every path of a path
 // access request, which lists several separated by commas. A path that itself
 // contains the separator is refused, unless its parts are readable too.
 func (s *Session) readablePaths(list string) bool {
 	for _, path := range strings.Split(list, ", ") {
-		canonical, err := sandbox.CanonicalPath(path)
-		if err != nil || !s.policy.readable(canonical) {
+		resolved, err := resolveRequestedPath(path)
+		if err != nil || !s.policy.readable(resolved) {
 			return false
 		}
 	}
 	return true
 }
 
+// resolveRequestedPath resolves a path Copilot asks for as the file system
+// does. It refuses "..", which after a link leads elsewhere than the text
+// says, and a path that does not resolve for another reason than a missing
+// name, such as a link to nowhere.
+func resolveRequestedPath(path string) (string, error) {
+	if !filepath.IsAbs(path) || slices.Contains(strings.Split(path, "/"), "..") {
+		return "", fmt.Errorf("%q is no plain absolute path", path)
+	}
+	existing := filepath.Clean(path)
+	for {
+		_, err := os.Lstat(existing)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		existing = filepath.Dir(existing)
+	}
+	if _, err := os.Stat(existing); err != nil {
+		return "", err
+	}
+	return sandbox.CanonicalPath(path)
+}
+
 // answerPermission answers a permission request and records which operation
 // was refused. Copilot ends the turn after a refusal.
 func (t *turn) answerPermission(event message) {
-	var request struct {
-		SessionID string     `json:"sessionId"`
-		ToolCall  toolUpdate `json:"toolCall"`
-		Options   []struct {
-			Kind string `json:"kind"`
-			ID   string `json:"optionId"`
-		} `json:"options"`
-	}
-	_ = decode(event.Params, &request)
-	reason, kind := t.session.permission(request.ToolCall), "allow_once"
+	request, reason := t.session.decidePermission(event.Params)
+	kind := "allow_once"
 	if reason != "" {
 		kind = "reject_once"
 	}
 	outcome := object{"outcome": "cancelled"}
-	for _, option := range request.Options {
-		if option.Kind == kind {
-			outcome = object{"outcome": "selected", "optionId": option.ID}
-		}
+	if option := request.option(kind); option != "" {
+		outcome = object{"outcome": "selected", "optionId": option}
 	}
 	if reason == "" {
 		_ = t.session.conn.answer(event.ID, object{"outcome": outcome})

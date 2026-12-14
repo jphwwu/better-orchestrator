@@ -28,7 +28,8 @@ const (
 // framing, the framing of the Language Server Protocol, on stdin and stdout
 // when started with --headless --stdio. It signs in by itself (its stored
 // login or gh auth); this code passes no token and reads no credential file.
-func callMethod(ctx context.Context, binary, method string) (json.RawMessage, error) {
+// A nil environment is this process's own.
+func callMethod(ctx context.Context, binary string, environment []string, method string) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 
@@ -36,6 +37,7 @@ func callMethod(ctx context.Context, binary, method string) (json.RawMessage, er
 	// A fresh directory keeps the CLI from loading the project instructions
 	// of whatever directory the service was started in.
 	command.Dir = os.TempDir()
+	command.Env = environment
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
 	command.WaitDelay = waitDelay

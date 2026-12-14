@@ -23,8 +23,11 @@
 // both roles. Copilot drops settings it cannot use without telling its
 // client, so verifySandbox asks every new and restored session for the policy
 // it applies, before any other prompt, and the open fails when the answer
-// differs. The answer is text for people: check its layout, and run
-// sandbox_real_test.go, whenever the pin changes.
+// differs or anything but Copilot itself gave it. Commands inherit the
+// process's environment, so workerEnvironment lists what a worker gets: no
+// token, which is why SignedIn counts a stored login only. The answer is
+// text for people: check its layout, and run sandbox_real_test.go, whenever
+// the pin changes.
 //
 // # Cancel, Send now and restart
 //
@@ -36,9 +39,9 @@
 // the user.message with its text (send_now.go); the request ends only once
 // Copilot answered every prompt it wrote. After a service restart, or a
 // cancel Copilot did not answer, the next open restores the stored session
-// with session/load, once the worker's previous process is gone. A guard on
-// a pipe of the service ends the process group when the service dies
-// (process.go).
+// with session/load. Every open first waits for the home's previous process
+// to end and fails while it runs. A guard on a pipe of the service ends the
+// process group when the service dies (process.go).
 //
 // # Home and records
 //

@@ -101,9 +101,7 @@ func TestWorkerRuntimeConformance(t *testing.T) {
 			runtime: "copilot",
 			backend: func(t *testing.T, executable string) worker.Backend {
 				copilot.EnableForTest(t)
-				for name, value := range copilottest.Environment(executable) {
-					t.Setenv(name, value)
-				}
+				copilottest.Install(t, executable)
 				return copilot.Backend{}
 			},
 			model: "gpt-6.2-sol", task: "Review the checkout.", firstReply: "Answer: Review the checkout.", nextReply: "Answer: Review the checkout.",

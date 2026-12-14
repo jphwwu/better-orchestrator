@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -35,9 +37,11 @@ func accessOf(d worker.Descriptor) sandboxAccess {
 }
 
 // privateFiles are the worker's own files for its commands, below its
-// Copilot home. The sandbox opens temp and cache one by one and nothing
-// above them, so no command can replace one of them with a link and have the
-// next command write where the link leads.
+// Copilot home. The sandbox opens temp and cache one by one. Their parent is
+// not opened and not writable for anyone while Copilot runs, so no command
+// can remove one of them and put a link in its place: Copilot resolves the
+// paths again for every command, and the next one would write where the link
+// leads (measured).
 type privateFiles struct {
 	temp, cache string
 	// gitConfig replaces the user's ~/.gitconfig, which the sandbox closes:
@@ -49,19 +53,101 @@ type privateFiles struct {
 // attributes files it reads by default and warns about.
 const workerGitConfig = "[core]\n\texcludesFile = /dev/null\n\tattributesFile = /dev/null\n"
 
-// createPrivateFiles creates the private files in the canonical home.
+// commandsDirectory holds the privateFiles in a Copilot home.
+const commandsDirectory = "commands"
+
+// createPrivateFiles creates the private files in the canonical home. No
+// Copilot of this home may run. It refuses a file or directory that is not
+// what an earlier start left, such as a link.
 func createPrivateFiles(home string) (privateFiles, error) {
-	root := filepath.Join(home, "commands")
+	root := filepath.Join(home, commandsDirectory)
 	files := privateFiles{temp: filepath.Join(root, "tmp"), cache: filepath.Join(root, "cache"), gitConfig: filepath.Join(root, "gitconfig")}
-	for _, directory := range []string{files.temp, files.cache} {
-		if err := os.MkdirAll(directory, 0o700); err != nil {
-			return privateFiles{}, fmt.Errorf("create the private directories of the Copilot CLI worker: %w", err)
-		}
+	err := ensureDirectory(root)
+	if err == nil {
+		err = os.Chmod(root, 0o700)
 	}
-	if err := os.WriteFile(files.gitConfig, []byte(workerGitConfig), 0o600); err != nil {
-		return privateFiles{}, fmt.Errorf("write the Git configuration of the Copilot CLI worker: %w", err)
+	if err == nil {
+		err = errors.Join(ensureDirectory(files.temp), ensureDirectory(files.cache), replaceFile(files.gitConfig, []byte(workerGitConfig)))
+	}
+	if err == nil {
+		err = os.Chmod(root, 0o500)
+	}
+	// Again behind the closed parent, where nothing can replace them.
+	if err == nil {
+		err = errors.Join(ensureDirectory(files.temp), ensureDirectory(files.cache))
+	}
+	if err != nil {
+		return privateFiles{}, fmt.Errorf("prepare the private files of the Copilot CLI worker: %w", err)
 	}
 	return files, nil
+}
+
+// ensureDirectory creates a directory and accepts an existing one, but no
+// link to one.
+func ensureDirectory(path string) error {
+	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		// A closed parent refuses the call before it looks for path.
+		if _, missing := os.Lstat(path); missing != nil {
+			return err
+		}
+	}
+	info, err := os.Lstat(path)
+	if err == nil && !info.IsDir() {
+		err = fmt.Errorf("%s is not a directory of the worker's own", path)
+	}
+	return err
+}
+
+// replaceFile writes a file of the service in one step. An existing one must
+// be a regular file.
+func replaceFile(path string, data []byte) error {
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-")
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if err = errors.Join(err, file.Close()); err == nil {
+		err = os.Rename(file.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+	}
+	return err
+}
+
+// readRegularFile reads at most limit bytes of a regular file. It follows no
+// link and does not wait for a writer of a pipe.
+func readRegularFile(path string, limit int64) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, fmt.Errorf("%s is not a regular file of at most %d bytes", path, limit)
+	}
+	return io.ReadAll(io.LimitReader(file, limit))
+}
+
+// removeCopilotHome removes a home with its private files, whose directory
+// createPrivateFiles closed.
+func removeCopilotHome(home string) error {
+	root := filepath.Join(home, commandsDirectory)
+	if info, err := os.Lstat(root); err == nil && info.IsDir() {
+		if err := os.Chmod(root, 0o700); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(home)
 }
 
 // gatherPolicyInputs resolves the paths of a worker's policy and creates its
@@ -86,14 +172,38 @@ func gatherPolicyInputs(home, checkout string, role worker.Role, access sandboxA
 		if err != nil {
 			return policyInputs{}, fmt.Errorf("resolve the readable directory %s: %w", path, err)
 		}
+		// Copilot would only note that it cannot open it.
+		if _, err := os.Stat(canonical); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		in.readable = append(in.readable, canonical)
 	}
 	// ReadOnly adds the build credentials, for writers too: Copilot's
 	// sandbox opens only what is listed, so a writer never had them.
 	in.stores, err = sandbox.WorkerSecretStores(sandbox.WorkerReads{
-		StateDirectories: access.stateDirectories, Keychains: sandbox.DenyKeychains, ReadOnly: true, DeniedFiles: []string{access.envFile},
+		StateDirectories: access.stateDirectories, Keychains: sandbox.DenyKeychains, ReadOnly: true,
+		DeniedFiles: append(userGitConfigFiles(), access.envFile),
 	})
 	return in, err
+}
+
+// userGitConfigFiles are the user's Git configuration files, which can hold
+// credentials. The denial follows a link, so a file kept in a dotfiles
+// directory is denied there. Files a configuration includes are not found.
+func userGitConfigFiles() []string {
+	var files []string
+	if path := os.Getenv("GIT_CONFIG_GLOBAL"); filepath.IsAbs(path) && path != os.DevNull {
+		files = append(files, path)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return files
+	}
+	config := os.Getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(config) {
+		config = filepath.Join(home, ".config")
+	}
+	return append(files, filepath.Join(home, ".gitconfig"), filepath.Join(config, "git", "config"), filepath.Join(config, "git", "credentials"))
 }
 
 // gitMetadataPaths are the Git paths a worker reads and never writes: the
@@ -132,9 +242,10 @@ func linkedGitDirectories(checkout string) (common, own string) {
 	if info, err := os.Lstat(pointer); err != nil || !info.Mode().IsRegular() {
 		return "", ""
 	}
-	own = pathIn(pointer, "gitdir: ")
-	common, back := pathIn(filepath.Join(own, "commondir"), ""), pathIn(filepath.Join(own, "gitdir"), "")
-	if own == "" || common == "" || back != pointer || filepath.Dir(own) != filepath.Join(common, "worktrees") {
+	if own = pathIn(pointer, "gitdir: "); own != "" {
+		common = pathIn(filepath.Join(own, "commondir"), "")
+	}
+	if common == "" || filepath.Dir(own) != filepath.Join(common, "worktrees") || pathIn(filepath.Join(own, "gitdir"), "") != pointer {
 		log.Printf("Copilot CLI worker in %s: its .git file names no worktree Git knows, so git commands will not work", checkout)
 		return "", ""
 	}
@@ -144,8 +255,8 @@ func linkedGitDirectories(checkout string) (common, own string) {
 // pathIn reads the path a Git pointer file holds behind prefix, resolved
 // against the file's directory, or "".
 func pathIn(file, prefix string) string {
-	data, err := os.ReadFile(file)
-	if err != nil || len(data) > 8192 {
+	data, err := readRegularFile(file, 8192)
+	if err != nil {
 		return ""
 	}
 	path, found := strings.CutPrefix(strings.TrimSpace(string(data)), prefix)
@@ -172,12 +283,12 @@ const settingsFile = "settings.json"
 const continueOnAutoMode = "continueOnAutoMode"
 
 // writeSettings writes what a worker needs into the settings of home before
-// Copilot starts and keeps the other settings. A settings file that cannot
-// be read as an object is replaced.
+// Copilot starts and keeps the other settings. A settings file that holds no
+// object is replaced; one that is no regular file is refused.
 func writeSettings(home string, policy sandboxSettings) error {
 	path := filepath.Join(home, settingsFile)
 	settings := map[string]any{}
-	data, err := os.ReadFile(path)
+	data, err := readRegularFile(path, 1<<20)
 	switch {
 	case err == nil:
 		if json.Unmarshal(data, &settings) != nil || settings == nil {
@@ -199,26 +310,18 @@ func writeSettings(home string, policy sandboxSettings) error {
 	if err := encoder.Encode(settings); err != nil {
 		return fmt.Errorf("encode the Copilot CLI settings: %w", err)
 	}
-	if err := os.WriteFile(path, encoded.Bytes(), 0o600); err != nil {
+	if err := replaceFile(path, encoded.Bytes()); err != nil {
 		return fmt.Errorf("write the Copilot CLI settings: %w", err)
 	}
 	return nil
 }
 
-// signInVariable is the one COPILOT_ variable of the service a worker's
-// Copilot keeps: a token some users sign in with.
-const signInVariable = "COPILOT_GITHUB_TOKEN"
-
-// workerEnvironment is the environment of a worker's Copilot, made from the
-// service's. Its commands inherit it.
-func workerEnvironment(service []string, home string, files privateFiles) []string {
-	// COPILOT_ALLOW_ALL approves every tool, others add plugins, skills and
-	// instructions; GIT_CONFIG_ variables would name configuration files the
-	// commands cannot read.
-	environment := slices.DeleteFunc(sandbox.WithoutWorkerCredentials(service), func(entry string) bool {
-		name, _, _ := strings.Cut(entry, "=")
-		return strings.HasPrefix(name, "COPILOT_") && name != signInVariable || strings.HasPrefix(name, "GIT_CONFIG")
-	})
+// inheritedEnvironment is what a worker's Copilot takes from the service's
+// environment. Its commands inherit all of it, so the list is the one of the
+// other runtimes: no token, no Git variable and no COPILOT_ variable, of
+// which one approves every tool and others add plugins and instructions.
+func inheritedEnvironment() []string {
+	environment := sandbox.RuntimeEnvironment("")
 	for i, entry := range environment {
 		// Without its cache (CacheEnvironment) every git through Apple's
 		// launcher takes half a second, and Copilot runs many when it starts.
@@ -226,6 +329,12 @@ func workerEnvironment(service []string, home string, files privateFiles) []stri
 			environment[i] = "PATH=" + sandbox.PathWithDeveloperTools(path)
 		}
 	}
+	return environment
+}
+
+// workerEnvironment is the environment of a worker's Copilot.
+func workerEnvironment(home string, files privateFiles) []string {
+	environment := inheritedEnvironment()
 	environment = append(environment, sandbox.CacheEnvironment(files.temp)...)
 	environment = append(environment, sandbox.ScopedGitEnvironment()...)
 	return append(environment,

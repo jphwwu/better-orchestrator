@@ -52,8 +52,8 @@ type Environment struct {
 	// returns an *opencode.NotConnectedError only when the provider is
 	// certainly missing. Nil means opencode.CheckProvider.
 	OpenCodeProvider func(ctx context.Context, binary, provider string) error
-	// CopilotSignedIn asks the Copilot CLI whether it is signed in. Nil means
-	// copilotquota.SignedIn.
+	// CopilotSignedIn asks whether the Copilot CLI of a worker is signed in.
+	// Nil means copilot.SignedIn.
 	CopilotSignedIn func(ctx context.Context, binary string) error
 }
 
@@ -172,19 +172,19 @@ func Runtimes() []Runtime {
 	return runtimes
 }
 
-// copilotSignedIn asks the Copilot CLI for its account, the question the
-// quota asks too. It runs the CLI and reads no credential itself.
+// copilotSignedIn asks the Copilot CLI for its account as a worker would run
+// it. It reads no credential itself.
 func copilotSignedIn(ctx context.Context, env Environment, binary, _ string) (State, string) {
 	check := env.CopilotSignedIn
 	if check == nil {
-		check = copilotquota.SignedIn
+		check = copilot.SignedIn
 	}
 	err := check(ctx, binary)
 	switch {
 	case err == nil:
 		return SignedIn, "signed in"
 	case errors.Is(err, copilotquota.ErrNotSignedIn):
-		return SignedOut, "not signed in"
+		return SignedOut, err.Error()
 	default:
 		return Failed, err.Error()
 	}

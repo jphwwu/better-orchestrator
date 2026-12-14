@@ -134,7 +134,7 @@ func TestClosingCopilotWaitsForExitCleanup(t *testing.T) {
 	defer release()
 	f := newFixture(t)
 	child := filepath.Join(t.TempDir(), "child")
-	t.Setenv(copilottest.ChildVariable, child)
+	copilottest.Set(t, copilottest.ChildVariable, child)
 	session, _ := f.openWorker(t)
 	if _, err := os.Stat(child); err != nil {
 		t.Fatalf("the fake did not start a child: %v", err)

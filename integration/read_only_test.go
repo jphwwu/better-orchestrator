@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 )
 
 const reply = "Read-only worker finished."
@@ -240,7 +242,13 @@ func newHarnessOf(t *testing.T, handler http.Handler, binary string) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(root) })
+	t.Cleanup(func() {
+		homes, _ := filepath.Glob(root + "/*/copilot-home/*")
+		for _, home := range homes {
+			copilottest.Unlock(home)
+		}
+		os.RemoveAll(root)
+	})
 
 	model := httptest.NewServer(handler)
 	t.Cleanup(model.Close)

@@ -20,11 +20,9 @@ func TestCopilotWorkerContinuesAfterItsProcessExitsAndClosesCleanly(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, value := range copilottest.Environment(executable) {
-		t.Setenv(name, value)
-	}
+	copilottest.Install(t, executable)
 	log := filepath.Join(t.TempDir(), "fake.log")
-	t.Setenv(copilottest.LogVariable, log)
+	copilottest.Set(t, copilottest.LogVariable, log)
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_CODEX", executable)
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_SESSION_FIXTURE", "1")
 	h := inClaudeConversation(newHarnessOf(t, http.NotFoundHandler(), binary), deliveryOwnerSession)

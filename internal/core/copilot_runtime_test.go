@@ -45,12 +45,10 @@ func setFakeCopilot(t *testing.T, log string, scenario ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, value := range copilottest.Environment(executable) {
-		t.Setenv(name, value)
-	}
+	copilottest.Install(t, executable)
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(copilottest.LogVariable, log)
-	t.Setenv(copilottest.ScenarioVariable, strings.Join(scenario, ","))
+	copilottest.Set(t, copilottest.LogVariable, log)
+	copilottest.Set(t, copilottest.ScenarioVariable, strings.Join(scenario, ","))
 }
 
 func (f *copilotFixture) open(t *testing.T) *Service {
@@ -212,7 +210,7 @@ func TestCopilotThrowawaySessionsLiveBelowTheStateDirectoryAndGoAfterUse(t *test
 		}
 		if len(entry.Args) != 0 && entry.Args[0] == "--acp" {
 			homes++
-			if !strings.HasPrefix(entry.Home, scratch+string(filepath.Separator)) {
+			if !strings.HasPrefix(entry.Home, filepath.Join(mustEvalSymlinks(t, f.stateDir), copilotScratch)+string(filepath.Separator)) {
 				t.Errorf("COPILOT_HOME %s is not below %s", entry.Home, scratch)
 			}
 		}

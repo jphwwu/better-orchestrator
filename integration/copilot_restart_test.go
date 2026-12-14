@@ -25,11 +25,9 @@ func TestCopilotWorkerRestoresItsSessionAfterAServiceCrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := filepath.Join(t.TempDir(), "fake.log")
-	for name, value := range copilottest.Environment(executable) {
-		t.Setenv(name, value)
-	}
-	t.Setenv(copilottest.LogVariable, log)
-	t.Setenv(copilottest.ScenarioVariable, copilottest.IgnoreEOF)
+	copilottest.Install(t, executable)
+	copilottest.Set(t, copilottest.LogVariable, log)
+	copilottest.Set(t, copilottest.ScenarioVariable, copilottest.IgnoreEOF)
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_CODEX", executable)
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_SESSION_FIXTURE", "1")
 	h := newHarnessOf(t, http.NotFoundHandler(), binary)

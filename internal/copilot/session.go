@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -154,6 +155,12 @@ func open(ctx, startup context.Context, options openOptions) (*Session, error) {
 	if err := os.MkdirAll(options.home, 0o700); err != nil {
 		return nil, fmt.Errorf("create the Copilot CLI home: %w", err)
 	}
+	// Nothing may write in the home while its files are checked and written,
+	// and two processes must not write one session. The previous process may
+	// have outlived a service.
+	if !previousProcessGone(startup, options.home) {
+		return nil, fmt.Errorf("the worker's previous Copilot CLI process still runs; end the process group noted in %s, or remove that file if the number belongs to another program by now", filepath.Join(options.home, processFile))
+	}
 	inputs, err := gatherPolicyInputs(options.home, options.checkout, options.role, options.access)
 	if err != nil {
 		return nil, err
@@ -165,24 +172,18 @@ func open(ctx, startup context.Context, options openOptions) (*Session, error) {
 	if err := writeSettings(options.home, policy); err != nil {
 		return nil, err
 	}
+	// Copilot's report names the directory and the home as it was given them,
+	// so it gets the resolved ones the policy has.
 	session := &Session{
-		home: options.home, checkout: options.checkout, role: options.role,
+		home: options.home, checkout: inputs.checkout, role: options.role,
 		policy: policy.UserPolicy.Filesystem, askedCommands: map[string]bool{},
 	}
-	// Two processes must not write one session: the load waits until the
-	// worker's previous process, which may have outlived a service, is gone.
-	if options.resume != "" && !previousProcessGone(startup, options.home) {
-		log.Printf("Copilot CLI home %s: the worker's previous process still runs; session %s is not loaded", options.home, options.resume)
-		session.keptSessionID, options.resume = options.resume, ""
-		session.note = "Copilot CLI could not restore its earlier session, because the worker's previous Copilot CLI process still ran; " +
-			"continuing in a new session with excerpts of the earlier requests."
-	}
-	conn, err := start(ctx, options.binary, options.checkout, options.home, workerEnvironment(os.Environ(), options.home, inputs.files))
+	conn, err := start(ctx, options.binary, inputs.checkout, options.home, workerEnvironment(inputs.home, inputs.files))
 	if err != nil {
 		return nil, err
 	}
 	session.conn = conn
-	if err := session.initialize(startup, options, inputs.home); err != nil {
+	if err := session.initialize(startup, options, inputs); err != nil {
 		conn.kill()
 		return nil, err
 	}
@@ -192,7 +193,7 @@ func open(ctx, startup context.Context, options openOptions) (*Session, error) {
 // initialize runs the handshake: initialize, session/new or session/load, the
 // check of the sandbox and the config options. Each step fails the open with
 // a message when Copilot does not answer before startup ends.
-func (s *Session) initialize(startup context.Context, options openOptions, canonicalHome string) error {
+func (s *Session) initialize(startup context.Context, options openOptions, inputs policyInputs) error {
 	var initialized struct {
 		ProtocolVersion int `json:"protocolVersion"`
 		AgentInfo       struct {
@@ -223,7 +224,7 @@ func (s *Session) initialize(startup context.Context, options openOptions, canon
 			return err
 		}
 		if ok {
-			if err := s.verifySandbox(startup, canonicalHome); err != nil {
+			if err := s.verifySandbox(startup, inputs); err != nil {
 				return err
 			}
 			return s.applySettings(startup, loaded.sessionConfig, options.model, options.effort)
@@ -247,7 +248,7 @@ func (s *Session) initialize(startup context.Context, options openOptions, canon
 		s.catalog = append(s.catalog, model.ModelID)
 	}
 
-	if err := s.verifySandbox(startup, canonicalHome); err != nil {
+	if err := s.verifySandbox(startup, inputs); err != nil {
 		return err
 	}
 	return s.applySettings(startup, created.sessionConfig, options.model, options.effort)
@@ -455,7 +456,7 @@ func removeHome(home string, ids []string) []string {
 	if home == "" {
 		return ids
 	}
-	if err := os.RemoveAll(home); err != nil {
+	if err := removeCopilotHome(home); err != nil {
 		return ids
 	}
 	return nil

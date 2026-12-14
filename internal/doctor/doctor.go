@@ -90,6 +90,9 @@ type Environment struct {
 	// CopilotSignedIn asks the Copilot CLI whether it is signed in; nil skips
 	// the question.
 	CopilotSignedIn func(ctx context.Context, binary string) error
+	// CopilotWorkerSignedIn asks the same for a Copilot CLI worker, which
+	// gets no token variable; nil means the probe of package signin.
+	CopilotWorkerSignedIn func(ctx context.Context, binary string) error
 	// History reads the state directory the way a service start of this
 	// build would, without writing; nil skips the check.
 	History func(ctx context.Context) (local.HistoryReport, error)

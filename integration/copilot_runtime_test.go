@@ -198,10 +198,8 @@ func TestCopilotWorkerRunsWithTheSwitchOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := filepath.Join(t.TempDir(), "fake.log")
-	for name, value := range copilottest.Environment(executable) {
-		t.Setenv(name, value)
-	}
-	t.Setenv(copilottest.LogVariable, log)
+	copilottest.Install(t, executable)
+	copilottest.Set(t, copilottest.LogVariable, log)
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_CODEX", executable)
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_SESSION_FIXTURE", "1")
 	h := newHarnessOf(t, http.NotFoundHandler(), binary)
@@ -248,5 +246,33 @@ func TestCopilotWorkerRunsWithTheSwitchOpen(t *testing.T) {
 	files := settings.Sandbox.UserPolicy.Filesystem
 	if !slices.Contains(files.ReadonlyPaths, readPath) || slices.Contains(files.ReadwritePaths, readPath) {
 		t.Errorf("the sandbox policy does not open the read path %s for reading alone: %+v", readPath, files)
+	}
+}
+
+// The quota display accepts a token, but a worker never gets one: a setup
+// without a stored login is refused before a worker exists.
+func TestCopilotWorkerWithATokenButNoStoredLoginIsRefusedAtStart(t *testing.T) {
+	binary := copilotSuiteBinary(t)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(t.TempDir(), "fake.log")
+	copilottest.Install(t, executable)
+	copilottest.Set(t, copilottest.LogVariable, log)
+	copilottest.Set(t, copilottest.ScenarioVariable, copilottest.SignedInByToken)
+	t.Setenv("COPILOT_GITHUB_TOKEN", "dummy-value")
+	t.Setenv("BETTER_ORCHESTRATOR_NO_SIGNIN_CHECK", "")
+	t.Setenv("BETTER_ORCHESTRATOR_TEST_CODEX", executable)
+	t.Setenv("BETTER_ORCHESTRATOR_TEST_SESSION_FIXTURE", "1")
+	h := newHarnessOf(t, http.NotFoundHandler(), binary)
+
+	message := mcpRefusal(h, connectSession(h, "Copilot worker"), "start_worker", map[string]any{"repository": h.repo, "runtime": "copilot", "task": "Read the code."})
+	if !strings.Contains(message, "copilot login") || !strings.Contains(message, "COPILOT_GITHUB_TOKEN") || strings.Contains(message, "dummy-value") {
+		t.Errorf("start with a token only = %q", message)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil || strings.Contains(string(data), `"--acp"`) {
+		t.Errorf("a worker's Copilot started: %v\n%s", err, data)
 	}
 }

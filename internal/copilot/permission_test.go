@@ -1,0 +1,117 @@
+package copilot
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// permissionFixture is a session whose sandbox opens one directory, and the
+// measured request for a file in it.
+func permissionFixture(t *testing.T) (*Session, string, func(change func(params, tool object)) json.RawMessage) {
+	t.Helper()
+	open := canonical(t, t.TempDir())
+	session := &Session{sessionID: "session-1", policy: filesystemPolicy{ReadonlyPaths: []string{open}}, askedCommands: map[string]bool{}}
+	return session, open, func(change func(params, tool object)) json.RawMessage {
+		tool := object{
+			"toolCallId": "tool-1", "title": pathAccessTitle, "kind": "read", "status": "pending",
+			"rawInput": object{"path": open + "/a.md"}, "locations": []object{{"path": open + "/a.md"}},
+		}
+		params := object{"sessionId": "session-1", "toolCall": tool, "options": []object{
+			{"optionId": "once", "kind": "allow_once"}, {"optionId": "always", "kind": "allow_always"}, {"optionId": "no", "kind": "reject_once"},
+		}}
+		change(params, tool)
+		data, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+}
+
+func TestPathRequestIsAllowedOnlyInItsMeasuredForm(t *testing.T) {
+	session, open, request := permissionFixture(t)
+	paths := func(tool object, path string) {
+		tool["rawInput"], tool["locations"] = object{"path": path}, []object{{"path": path}}
+	}
+	for name, change := range map[string]func(params, tool object){
+		"one path":  func(_, _ object) {},
+		"two paths": func(_, tool object) { paths(tool, open+"/a.md, "+open+"/b.md") },
+	} {
+		if _, reason := session.decidePermission(request(change)); reason != "" {
+			t.Errorf("%s: refused: %s", name, reason)
+		}
+	}
+
+	for name, change := range map[string]func(params, tool object){
+		"another session":    func(params, _ object) { params["sessionId"] = "session-2" },
+		"no session":         func(params, _ object) { delete(params, "sessionId") },
+		"no tool call ID":    func(_, tool object) { tool["toolCallId"] = "" },
+		"wrong type":         func(_, tool object) { tool["rawInput"] = "text" },
+		"path of two types":  func(_, tool object) { tool["rawInput"] = object{"path": []string{open}} },
+		"no option to allow": func(params, _ object) { params["options"] = []object{{"optionId": "no", "kind": "reject_once"}} },
+		"only always":        func(params, _ object) { params["options"] = []object{{"optionId": "always", "kind": "allow_always"}} },
+		"option twice": func(params, _ object) {
+			params["options"] = []object{{"optionId": "a", "kind": "allow_once"}, {"optionId": "b", "kind": "allow_once"}}
+		},
+		"no locations":        func(_, tool object) { delete(tool, "locations") },
+		"another location":    func(_, tool object) { tool["locations"] = []object{{"path": "/etc/passwd"}} },
+		"further location":    func(_, tool object) { tool["locations"] = []object{{"path": open + "/a.md"}, {"path": "/etc/passwd"}} },
+		"location with more":  func(_, tool object) { tool["locations"] = []object{{"path": open + "/a.md", "line": "1"}} },
+		"command in the same": func(_, tool object) { tool["rawInput"] = object{"path": open + "/a.md", "command": "rm"} },
+		"further field":       func(_, tool object) { tool["content"] = []string{} },
+		"another state":       func(_, tool object) { tool["status"] = "completed" },
+	} {
+		if _, reason := session.decidePermission(request(change)); reason == "" {
+			t.Errorf("%s: allowed", name)
+		}
+	}
+	if _, reason := session.decidePermission(json.RawMessage(`{"sessionId":`)); reason == "" {
+		t.Error("a broken request was allowed")
+	}
+}
+
+func TestRequestedPathIsResolvedAsTheFileSystemDoes(t *testing.T) {
+	session, open, request := permissionFixture(t)
+	outside := canonical(t, t.TempDir())
+	if err := os.MkdirAll(filepath.Join(outside, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(open, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		"out": outside, "deep": outside + "/sub", "nowhere": outside + "/missing", "loop": open + "/loop", "inside": open + "/file",
+	} {
+		if err := os.Symlink(target, filepath.Join(open, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for path, allowed := range map[string]bool{
+		open + "/file":            true,
+		open + "/inside":          true,
+		open + "/new/later.md":    true,
+		open + "/out/o.md":        false,
+		open + "/nowhere":         false,
+		open + "/nowhere/o.md":    false,
+		open + "/loop":            false,
+		open + "/file/below":      false,
+		open + "/../" + "x":       false,
+		open + "/sub/../file":     false,
+		open + "/deep/../file":    false,
+		"file":                    false,
+		"":                        false,
+		open + "/file, ":          false,
+		open + "/file, relative":  false,
+		open + "/file," + outside: true, // One odd name below the open directory.
+	} {
+		params := request(func(_, tool object) {
+			tool["rawInput"], tool["locations"] = object{"path": path}, []object{{"path": path}}
+		})
+		if _, reason := session.decidePermission(params); (reason == "") != allowed {
+			t.Errorf("%q: refused with %q, want allowed %v", path, reason, allowed)
+		}
+	}
+}

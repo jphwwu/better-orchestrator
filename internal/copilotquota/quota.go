@@ -77,7 +77,7 @@ const Unit = "requests"
 // Fetch asks the Copilot CLI for the remaining AI credits. It returns ErrNone
 // when the CLI reports none for this user.
 func Fetch(ctx context.Context, binary string) (Quota, error) {
-	result, err := callMethod(ctx, binary, "account.getQuota")
+	result, err := callMethod(ctx, binary, nil, "account.getQuota")
 	if err != nil {
 		return Quota{}, err
 	}
@@ -91,7 +91,13 @@ var ErrNotSignedIn = errors.New("not signed in")
 // SignedIn reports whether the CLI is signed in, by asking it for the current
 // account. It runs the CLI like Fetch and reads no credential itself.
 func SignedIn(ctx context.Context, binary string) error {
-	result, err := callMethod(ctx, binary, "account.getCurrentAuth")
+	return SignedInWith(ctx, binary, nil)
+}
+
+// SignedInWith is SignedIn for a CLI that runs with environment; nil means
+// this process's own.
+func SignedInWith(ctx context.Context, binary string, environment []string) error {
+	result, err := callMethod(ctx, binary, environment, "account.getCurrentAuth")
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package copilot
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
+	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -65,13 +67,17 @@ func TestEveryCopilotStartCarriesTheSandboxAndItsPolicy(t *testing.T) {
 	if _, err := backend.Models(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := backend.ValidateModel(t.Context(), f.checkout, nil, worker.ModelSettings{Model: "gpt-6.2-sol"}); err != nil {
+	otherState := t.TempDir()
+	if err := backend.ValidateModel(t.Context(), f.checkout, []string{otherState}, worker.ModelSettings{Model: "gpt-6.2-sol"}); err != nil {
 		t.Fatal(err)
 	}
 
 	starts := f.starts()
 	if len(starts) != 4 {
 		t.Fatalf("starts = %d, want the new, the restored and two throwaway sessions", len(starts))
+	}
+	if files := startPolicy(t, starts[3]); !slices.Contains(files.DeniedPaths, canonical(t, otherState)) {
+		t.Errorf("the model check does not deny its caller's state directory: %v", files.DeniedPaths)
 	}
 	for i, start := range starts {
 		if !slices.Contains(start.Args, "--sandbox") {
@@ -103,7 +109,7 @@ func TestCopilotThatIgnoresItsSettingsFailsTheOpenBeforeAnyTask(t *testing.T) {
 	d.ResumeSessionID = session.(*Session).ID()
 	session.Close()
 
-	t.Setenv(copilottest.ScenarioVariable, copilottest.IgnoreSettings)
+	copilottest.Set(t, copilottest.ScenarioVariable, copilottest.IgnoreSettings)
 	for name, resume := range map[string]string{"new session": "", "restored session": d.ResumeSessionID} {
 		d.ResumeSessionID = resume
 		if _, _, err := f.open(d, ""); err == nil || !strings.Contains(err.Error(), "does not apply the worker's sandbox policy") {
@@ -139,53 +145,158 @@ func TestPathTheSandboxCannotExpressFailsTheOpenBeforeCopilotStarts(t *testing.T
 }
 
 // measuredReport is what Copilot CLI 1.0.125 printed on December 14, 2026,
-// for a writer's policy, with shorter paths.
-const measuredReport = "Run /login again to use ConnectorsEffective sandbox policy for /s/wt/a\n" +
+// for a writer's restored session, with shorter paths.
+const measuredReport = "Effective sandbox policy for /s/wt/a\n" +
 	"  Execution OS: macOS\n\n" +
-	"\x1b[1mConfigured filesystem (session configuration):\x1b[22m\n  All OSes (common):\n    Read-only paths (1):\n      /r/.git\n" +
-	"    Read-write paths (1):\n      /s/wt/a\n    Denied paths (1):\n      /h/.ssh\n\n" +
-	"\x1b[1mEffective configured paths:\x1b[22m\n  Read-only paths (1):\n    /r/.git\n  Read-write paths (1):\n    /s/wt/a\n" +
-	"  Denied paths (2):\n    /h/.ssh\n    /s/wt/a/.claude/settings.json\n\n" +
-	"\x1b[1mSystem:\x1b[22m\n  Read-only paths (2):\n    /bin\n    /usr/lib\n  Read-write paths (1):\n    /s/home/commands/tmp\n\n" +
-	"\x1b[1mCurrent session:\x1b[22m\n  Read-write paths (1):\n    /s/home/session-state/1/files\n\n" +
+	"\x1b[1mConfigured filesystem (session configuration):\x1b[22m\n  All OSes (common):\n    Read-only paths (2):\n      /opt/homebrew\n      /r/.git\n" +
+	"    Read-write paths (2):\n      /s/home/commands/tmp\n      /s/wt/a\n    Denied paths (1):\n      /h/.ssh\n\n" +
+	"\x1b[1mEffective configured paths:\x1b[22m\n  Read-only paths (2):\n    /r/.git\n    /s/wt/a/.claude/settings.json\n  Read-write paths (1):\n    /s/wt/a\n" +
+	"  Denied paths (4):\n    /h/.ssh\n    /s/wt/a/.claude/settings.local.json\n    /s/wt/a/.github/copilot/settings.json\n    /s/wt/a/.github/copilot/settings.local.json\n\n" +
+	"\x1b[1mSystem:\x1b[22m\n  Read-only paths (3):\n    /bin\n    /opt/homebrew\n    /usr/lib\n  Read-write paths (1):\n    /s/home/commands/tmp\n\n" +
+	"\x1b[1mCurrent session:\x1b[22m\n  Read-only paths (1):\n    /s/home/session-state/1/events.jsonl\n" +
+	"  Read-write paths (2):\n    /s/home/session-state/1/files\n    /s/home/session-state/1/research\n\n" +
+	"\x1b[1mCopilot home:\x1b[22m\n  Read-only paths (1):\n    /s/home/logs\n\n" +
+	"\x1b[1mPersonal skill roots:\x1b[22m\n  Read-only paths (1):\n    /h/builtin\n\n" +
 	"\x1b[1mDev tools:\x1b[22m\n  Not granted.\n\n" +
 	"\x1b[1mNetwork:\x1b[22m\n  Outbound: blocked\n  Local network: blocked\n\n" +
-	"\x1b[1mCapabilities:\x1b[22m\n  Allow sandbox bypass: no\n  Sandbox MCP servers: sandboxed\n" +
-	"  Authenticate git (sandbox setting): off\n  Authenticate gh (sandbox setting): off\n  Allow keychain access: off\n  Denial capture: off\n"
+	"\x1b[1mCapabilities:\x1b[22m\n  Allow sandbox bypass: no\n  Sandbox MCP servers: not sandboxed\n  Sandbox LSP servers: sandboxed\n" +
+	"  Sandbox extensions: sandboxed\n  Authenticate git (sandbox setting): off\n  Authenticate gh (sandbox setting): off\n" +
+	"  Allow keychain access: off\n  Denial capture: off\n\n" +
+	"\x1b[1mNotes:\x1b[22m\n  - sandbox: developer tool access is off, so the tool directories (PATH entries and toolchain env locations such as " +
+	"CARGO_HOME/GOROOT/VIRTUAL_ENV) and the user-profile tool directories were not granted; grant the ones a command needs in the sandbox policy\n\n" +
+	"\x1b[1mAuthentication:\x1b[22m\n  GitHub credentials for gh: none\n"
 
-func TestPolicyReportMustShowThePolicyTheServiceWrote(t *testing.T) {
-	policy := filesystemPolicy{
-		ReadwritePaths: []string{"/s/home/commands/tmp", "/s/wt/a"}, ReadonlyPaths: []string{"/r/.git"}, DeniedPaths: []string{"/h/.ssh"},
+// reportedPolicy is the policy measuredReport shows.
+func reportedPolicy() expectedPolicy {
+	return expectedPolicy{
+		checkout: "/s/wt/a", temp: "/s/home/commands/tmp", session: "/s/home/session-state/1", logs: "/s/home/logs", skills: "/h/builtin",
+		policy: filesystemPolicy{
+			ReadwritePaths: []string{"/s/home/commands/tmp", "/s/wt/a"}, ReadonlyPaths: []string{"/r/.git", "/opt/homebrew"}, DeniedPaths: []string{"/h/.ssh"},
+		},
+		repositorySettings: []string{
+			"/s/wt/a/.claude/settings.json", "/s/wt/a/.claude/settings.local.json", "/s/wt/a/.github/copilot/settings.json", "/s/wt/a/.github/copilot/settings.local.json",
+		},
 	}
-	check := func(report string) error {
-		return policy.check(parsePolicyReport(report), "/s/home")
+}
+
+func checkReport(text string) error {
+	report, err := parsePolicyReport(text)
+	if err != nil {
+		return err
 	}
-	if err := check(measuredReport); err != nil {
+	return reportedPolicy().check(report)
+}
+
+func TestMeasuredPolicyReportIsAccepted(t *testing.T) {
+	if err := checkReport(measuredReport); err != nil {
 		t.Fatalf("the measured report was refused: %v", err)
 	}
-
-	for name, change := range map[string][2]string{
-		"missing grant":        {"    /s/wt/a\n  Denied", "  Denied"},
-		"missing read-only":    {"Read-only paths (1):\n    /r/.git", "Read-only paths (1):\n    /r/other"},
-		"missing denial":       {"    /h/.ssh\n    /s/wt", "    /s/wt"},
-		"another writable":     {"System:\x1b[22m\n  Read-only paths (2):\n    /bin\n    /usr/lib\n  Read-write paths (1):\n    /s/home/commands/tmp", "System:\x1b[22m\n  Read-write paths (1):\n    /private/tmp"},
-		"writable home":        {"/s/home/session-state/1/files", "/s/home"},
-		"outbound":             {"Outbound: blocked", "Outbound: allowed"},
-		"local network":        {"Local network: blocked", "Local network: allowed"},
-		"bypass":               {"Allow sandbox bypass: no", "Allow sandbox bypass: yes"},
-		"keychain":             {"Allow keychain access: off", "Allow keychain access: on"},
-		"GitHub login for git": {"Authenticate git (sandbox setting): off", "Authenticate git (sandbox setting): on"},
-		"developer tools":      {"  Not granted.", "  Read-only paths (1):\n    /Users/me/go/bin"},
-		"nothing":              {measuredReport, ""},
-		"an error":             {measuredReport, "Failed to run /sandbox: Error: Invalid sandbox filesystem readonlyPaths[0]"},
+	// A new session has no events, and other Macs lack some directories.
+	for _, change := range [][2]string{
+		{"  Read-only paths (1):\n    /s/home/session-state/1/events.jsonl\n", ""},
+		{"Read-only paths (3):\n    /bin", "Read-only paths (4):\n    /Applications/Xcode.app\n    /bin"},
 	} {
-		changed := strings.Replace(measuredReport, change[0], change[1], 1)
-		if changed == measuredReport {
-			t.Fatalf("%s changes nothing", name)
+		if err := checkReport(changedReport(t, change)); err != nil {
+			t.Errorf("%q: %v", change[1], err)
 		}
-		if check(changed) == nil {
+	}
+}
+
+func changedReport(t *testing.T, change [2]string) string {
+	t.Helper()
+	changed := strings.Replace(measuredReport, change[0], change[1], 1)
+	if changed == measuredReport {
+		t.Fatalf("%q changes nothing", change[0])
+	}
+	return changed
+}
+
+// Every report here keeps the counts and the layout right, so the comparison
+// of the sections has to find the difference.
+func TestPolicyReportWithOtherAccessThanWrittenIsRefused(t *testing.T) {
+	const session = "Read-write paths (2):\n    /s/home/session-state/1/files\n    /s/home/session-state/1/research"
+	for name, change := range map[string][2]string{
+		"additional read in effect":       {"Read-only paths (2):\n    /r/.git", "Read-only paths (3):\n    /Users/Shared\n    /r/.git"},
+		"additional read in the settings": {"Read-only paths (2):\n      /opt", "Read-only paths (3):\n      /Users/Shared\n      /opt"},
+		"additional write":                {"Read-write paths (1):\n    /s/wt/a", "Read-write paths (2):\n    /s/wt/a\n    /s/wt/b"},
+		"additional system read":          {"Read-only paths (3):\n    /bin", "Read-only paths (4):\n    /Users\n    /bin"},
+		"additional system write":         {"Read-write paths (1):\n    /s/home/commands/tmp", "Read-write paths (2):\n    /private/tmp\n    /s/home/commands/tmp"},
+		"another temporary directory":     {"Read-write paths (1):\n    /s/home/commands/tmp", "Read-write paths (1):\n    /private/tmp"},
+		"another session":                 {session, strings.ReplaceAll(session, "state/1", "state/2")},
+		"every session":                   {session, "Read-write paths (1):\n    /s/home/session-state"},
+		"writable home":                   {session, "Read-write paths (1):\n    /s/home"},
+		"readable home":                   {"Read-only paths (1):\n    /s/home/logs", "Read-only paths (1):\n    /s/home"},
+		"writable logs":                   {"Read-only paths (1):\n    /s/home/logs", "Read-write paths (1):\n    /s/home/logs"},
+		"other skills":                    {"/h/builtin", "/h/skills"},
+		"missing grant":                   {"  Read-write paths (1):\n    /s/wt/a\n", ""},
+		"missing read":                    {"Read-only paths (2):\n    /r/.git\n", "Read-only paths (1):\n"},
+		"missing denial":                  {"Denied paths (4):\n    /h/.ssh\n", "Denied paths (3):\n"},
+		"writable repository settings":    {"Denied paths (4):\n    /h/.ssh\n    /s/wt/a/.claude/settings.local.json\n", "Denied paths (3):\n    /h/.ssh\n"},
+		"another checkout":                {"policy for /s/wt/a", "policy for /s/wt/b"},
+		"outbound":                        {"Outbound: blocked", "Outbound: allowed"},
+		"local network":                   {"Local network: blocked", "Local network: allowed"},
+		"bypass":                          {"Allow sandbox bypass: no", "Allow sandbox bypass: yes"},
+		"keychain":                        {"Allow keychain access: off", "Allow keychain access: on"},
+		"GitHub login for git":            {"Authenticate git (sandbox setting): off", "Authenticate git (sandbox setting): on"},
+		"GitHub login for gh":             {"GitHub credentials for gh: none", "GitHub credentials for gh: token"},
+		"developer tools":                 {"  Not granted.", "  Read-only paths (1):\n    /Users/me/go/bin"},
+	} {
+		changed := changedReport(t, change)
+		report, err := parsePolicyReport(changed)
+		if err != nil {
+			t.Errorf("%s: the layout was refused, not the access: %v", name, err)
+			continue
+		}
+		if reportedPolicy().check(report) == nil {
 			t.Errorf("%s: the report was accepted", name)
 		}
+	}
+}
+
+func TestPolicyReportWithAnUnknownLayoutIsRefused(t *testing.T) {
+	const network = "\x1b[1mNetwork:\x1b[22m\n  Outbound: blocked\n  Local network: blocked\n\n"
+	for name, change := range map[string][2]string{
+		"count too low":       {"Denied paths (4)", "Denied paths (3)"},
+		"count too high":      {"Denied paths (4)", "Denied paths (5)"},
+		"count beyond it":     {"Denied paths (4)", "Denied paths (400)"},
+		"path twice":          {"    /bin\n    /opt", "    /bin\n    /bin"},
+		"list twice":          {"  Read-only paths (2):\n    /r/.git", "  Read-only paths (1):\n    /Users/Shared\n  Read-only paths (2):\n    /r/.git"},
+		"unknown line":        {"  Outbound", "  Loopback: allowed\n  Outbound"},
+		"fact twice":          {"  Outbound: blocked\n", "  Outbound: blocked\n  Outbound: allowed\n"},
+		"missing fact":        {"  Denial capture: off\n", ""},
+		"deeper indentation":  {"  Outbound", "      Outbound"},
+		"no indentation":      {"  Outbound", "Outbound"},
+		"unknown section":     {network, network + "\x1b[1mManaged filesystem floor (locked):\x1b[22m\n  Read-write paths (1):\n    /\n\n"},
+		"section twice":       {network, network + network},
+		"missing section":     {network, ""},
+		"settings per system": {"  All OSes (common):", "  macOS:"},
+		"line before":         {"Effective sandbox policy", "!! Learning mode\nEffective sandbox policy"},
+		"another system":      {"macOS", "Linux"},
+		"line after":          {"gh: none\n", "gh: none\n\nLearning mode is on\n"},
+		"relative path":       {"    /h/builtin", "    builtin"},
+		"nothing":             {measuredReport, ""},
+		"an error":            {measuredReport, "Failed to run /sandbox: Error: Invalid sandbox filesystem readonlyPaths[0]"},
+	} {
+		if checkReport(changedReport(t, change)) == nil {
+			t.Errorf("%s: the report was accepted", name)
+		}
+	}
+}
+
+// A model that takes the question for a task can write any report, so
+// nothing but Copilot's own answer counts.
+func TestPolicyReportThatCopilotDidNotAnswerItselfFailsTheOpen(t *testing.T) {
+	for flag, want := range map[string]string{
+		copilottest.WidenedPolicy: copilottest.WidenedPath, copilottest.PolicyFromModel: "model.call_start", copilottest.PolicyWithTool: "tool_call",
+		copilottest.PolicyWithPermission: "session/request_permission", copilottest.PolicyWithUsage: "session.usage_checkpoint",
+		copilottest.PolicyWithError: "session.error", copilottest.PolicyCutShort: "max_tokens",
+	} {
+		t.Run(flag, func(t *testing.T) {
+			f := newFixture(t, flag)
+			if _, _, err := f.open(f.descriptor("gpt-6.2-sol"), ""); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("open = %v, want a refusal that names %s", err, want)
+			}
+		})
 	}
 }
 
@@ -206,6 +317,23 @@ func TestSecondRequestForOneCommandIsRefusedWhateverTheFirstAnswerWas(t *testing
 	}
 	if !slices.Equal(reasons, []string{readOnlyRefusal, repeatedCommandRefusal}) {
 		t.Errorf("refused steps = %q", reasons)
+	}
+
+	// So does a first request the user allowed: Copilot asks for the same
+	// command again to run it outside the sandbox.
+	opened := session.(*Session)
+	decide := func(id string) string {
+		params, _ := json.Marshal(object{
+			"sessionId": opened.sessionID,
+			"toolCall":  object{"toolCallId": id, "title": "ls", "kind": "execute", "status": "pending", "rawInput": object{"command": "ls", "commands": []string{"ls"}}},
+			"options":   []object{{"optionId": "allow_once", "kind": "allow_once"}, {"optionId": "reject_once", "kind": "reject_once"}},
+		})
+		_, reason := opened.decidePermission(params)
+		return reason
+	}
+	// The test plays the user who overrules the read-only refusal here.
+	if first, second := decide("allowed"), decide("allowed"); first != readOnlyRefusal || second != repeatedCommandRefusal {
+		t.Errorf("a command asked for twice = %q, then %q", first, second)
 	}
 
 	// The ID stays taken in the turns that follow, also for another command.
@@ -263,31 +391,78 @@ func TestReadOutsideTheCheckoutIsAllowedWhereTheSandboxOpensIt(t *testing.T) {
 	}
 }
 
-func TestWorkerEnvironmentKeepsCredentialsAndCopilotSwitchesOut(t *testing.T) {
+func TestWorkerGetsOnlyTheVariablesOnTheList(t *testing.T) {
+	f := newFixture(t)
+	kept := []string{"HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "LANG", "LC_ALL", "DEVELOPER_DIR", "GOPRIVATE"}
+	dropped := []string{
+		"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "COPILOT_ALLOW_ALL", "SSH_AUTH_SOCK", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+		"GIT_CONFIG_COUNT", "GIT_SSH_COMMAND", "ANTHROPIC_API_KEY", "CLAUDE_CODE_MESSAGING_TOKEN", "AWS_SECRET_ACCESS_KEY", "NODE_OPTIONS", "NPM_TOKEN",
+	}
+	for _, name := range append(slices.Clone(kept), dropped...) {
+		t.Setenv(name, "/fixture")
+	}
+	session, _, err := f.open(f.descriptor("gpt-6.2-sol"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Close()
+
+	variables := f.starts()[0].Variables
+	for _, name := range append(kept, "PATH", "HOME", "COPILOT_HOME", "TMPDIR", "GIT_CONFIG_GLOBAL") {
+		if !slices.Contains(variables, name) {
+			t.Errorf("the worker lacks %s", name)
+		}
+	}
+	for _, name := range dropped {
+		if slices.Contains(variables, name) {
+			t.Errorf("the worker has %s", name)
+		}
+	}
+}
+
+func TestWorkerVariablesPointAtItsPrivateFiles(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin")
+	t.Setenv("GIT_CONFIG_GLOBAL", "/Users/me/.gitconfig")
 	files := privateFiles{temp: "/h/commands/tmp", cache: "/h/commands/cache", gitConfig: "/h/commands/gitconfig"}
-	environment := workerEnvironment([]string{
-		"PATH=/usr/bin", "COPILOT_ALLOW_ALL=1", "COPILOT_HOME=/Users/me/.copilot", "COPILOT_GITHUB_TOKEN=kept", "SSH_AUTH_SOCK=/agent",
-		"GH_TOKEN=secret", "GITHUB_TOKEN=secret", "GIT_CONFIG_GLOBAL=/Users/me/.gitconfig", "GIT_CONFIG_COUNT=1", "TMPDIR=/var/folders/x",
-	}, "/h", files)
 	command := exec.Command("/usr/bin/env")
-	command.Env = environment
+	command.Env = workerEnvironment("/h", files)
 	output, err := command.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
 	for _, want := range []string{
-		"PATH=" + sandbox.PathWithDeveloperTools("/usr/bin"), "COPILOT_HOME=/h", "COPILOT_GITHUB_TOKEN=kept", "TMPDIR=/h/commands/tmp", "GOCACHE=/h/commands/cache/go-build",
+		"PATH=" + sandbox.PathWithDeveloperTools("/usr/bin"), "COPILOT_HOME=/h", "TMPDIR=/h/commands/tmp", "GOCACHE=/h/commands/cache/go-build",
 		"GIT_CONFIG_GLOBAL=/h/commands/gitconfig", "COPILOT_DISABLE_LOGIN_SHELL_ENV=1", "NODE_DISABLE_COMPILE_CACHE=1",
 	} {
 		if !slices.Contains(lines, want) {
 			t.Errorf("the environment lacks %s: %q", want, lines)
 		}
 	}
-	for _, name := range []string{"COPILOT_ALLOW_ALL=", "SSH_AUTH_SOCK=", "GH_TOKEN=", "GITHUB_TOKEN=", "GIT_CONFIG_COUNT="} {
-		if slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, name) }) {
-			t.Errorf("the environment has %s", name)
-		}
+}
+
+// A worker never gets a token, so a token alone is no sign-in for it.
+func TestTokenWithoutAStoredLoginIsNoSignInForAWorker(t *testing.T) {
+	newFixture(t, copilottest.SignedInByToken)
+	path, err := binary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range tokenVariables {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "dummy-value")
+			if err := copilotquota.SignedIn(t.Context(), path); err != nil {
+				t.Fatalf("the quota's question = %v, want it to keep the token", err)
+			}
+			err := SignedIn(t.Context(), path)
+			if !errors.Is(err, copilotquota.ErrNotSignedIn) || !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), "dummy-value") {
+				t.Fatalf("worker sign-in = %v, want a refusal that names %s", err, name)
+			}
+		})
+	}
+	copilottest.Set(t, copilottest.ScenarioVariable, "")
+	if err := SignedIn(t.Context(), path); err != nil {
+		t.Errorf("stored login = %v", err)
 	}
 }
 

@@ -31,7 +31,7 @@ func copilotRuntimeFixture(t *testing.T, release string) (*fixture, *string) {
 		return run(ctx, env, name, args...)
 	}
 	asked := new(string)
-	f.env.CopilotSignedIn = func(_ context.Context, binary string) error {
+	f.env.CopilotWorkerSignedIn = func(_ context.Context, binary string) error {
 		*asked = binary
 		return nil
 	}
@@ -77,7 +77,7 @@ func TestDoctorReportsTheCopilotRuntimeAtTheConfiguredPath(t *testing.T) {
 func TestDoctorReportsACopilotThatIsNotSignedInAsANoteWithTheLogin(t *testing.T) {
 	copilot.EnableForTest(t)
 	f, _ := copilotRuntimeFixture(t, copilot.Pin)
-	f.env.CopilotSignedIn = func(context.Context, string) error { return copilotquota.ErrNotSignedIn }
+	f.env.CopilotWorkerSignedIn = func(context.Context, string) error { return copilotquota.ErrNotSignedIn }
 
 	report := Run(context.Background(), f.env)
 	if check := f.check(report, "copilot"); check.Status != Note || check.Fix != "copilot login" || !report.OK {
@@ -96,7 +96,7 @@ func TestDoctorReportsACopilotReleaseOtherThanThePinNamingBoth(t *testing.T) {
 	}
 
 	f, _ := copilotRuntimeFixture(t, copilot.Pin)
-	f.env.CopilotSignedIn = func(context.Context, string) error { return errors.New("probe broke") }
+	f.env.CopilotWorkerSignedIn = func(context.Context, string) error { return errors.New("probe broke") }
 	if check := f.check(Run(context.Background(), f.env), "copilot"); check.Fix != "" {
 		t.Errorf("a failed probe names a login: %+v", check)
 	}
