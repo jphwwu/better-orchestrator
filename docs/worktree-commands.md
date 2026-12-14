@@ -188,10 +188,12 @@ Copilot runs a worker's commands in its own sandbox under a policy Better Orches
 | --- | --- |
 | Read and write | The worker's private temporary and cache directories; for a writing worker its worktree |
 | Read only | The checkout of a read-only worker, the shared Git directory, the worktree's own Git folder and its `.git` pointer, `~/.m2/repository`, `~/.gradle/caches`, the diff snapshot, each `--read-path`, and the system directories Copilot always opens (`/usr/bin`, `/usr/local`, `/opt/homebrew`, Xcode) |
-| Denied, also inside a readable directory | The secret stores, Maven's and Gradle's credential files, and a writer's env file |
+| Denied, also inside a readable directory | The secret stores, Maven's and Gradle's credential files, the user's Git configuration (`~/.gitconfig`, `~/.config/git/config` and where their links lead), and a writer's env file |
 | Closed because nothing opens it | Everything else, such as the rest of the home directory, `/tmp`, other workers' worktrees and homes, the service's records, logs and sockets, and the policy file itself |
 
 Commands have no network, neither outbound nor to localhost. `git status`, `git log` and `git diff` work; `git add` and `git commit` fail in the sandbox. Git reads a small configuration of the service instead of `~/.gitconfig`.
+
+Commands see only listed environment variables: path, user, locale, proxy, certificates, toolchain paths, and those Better Orchestrator sets. Tokens never reach a worker, so it needs the login that `copilot login` stores; `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` alone do not start one.
 
 Better Orchestrator allows Copilot's request to access a path outside the checkout when the sandbox opens that path. It refuses everything else a read-only worker asks a permission for, and Copilot then ends the turn.
 
@@ -199,6 +201,9 @@ Known limits:
 
 - **Toolchains in the home directory are closed**, such as `~/go`, `~/.cargo`, `~/.jenv`, `~/.sdkman` and `~/.nvm`, and so are the JDKs in `/Library/Java`. A Go build that needs downloaded modules fails.
 - **Hooks of the repository** (`.github/hooks`) run without a permission, inside the sandbox. `disableAllHooks` in the worker's settings did not stop them.
+- **Files a Git configuration includes** (`[include]`) are not denied. They stay closed unless they lie in a readable directory.
+- **Other installations.** The check before the first prompt knows the paths Copilot CLI 1.0.125 opens as installed on the Mac it was measured on. A Copilot that keeps its built-in skills elsewhere does not start.
+- **Removing a home by hand.** `commands` in a worker's Copilot home is closed for writing; run `chmod 700` on it first. Better Orchestrator does that when it removes a home.
 - **Only commands are confined by the operating system.** Copilot's own process is not: it needs the network and its login.
 - **Paths** may only contain the characters the other sandboxes accept. A worker whose checkout has another one, such as `$` or an umlaut, does not start.
 
