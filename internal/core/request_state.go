@@ -81,7 +81,7 @@ func (s *requestState) saveWorkerRecord(next Worker) error {
 	if latest == nil || latest.request.WorkerID != next.ID {
 		return fmt.Errorf("worker %s has no latest request", next.ID)
 	}
-	return s.persist(next, latest.request)
+	return s.writeRecord(next, latest.request)
 }
 
 // The archive clock belongs to the last request. Its save also commits
@@ -94,7 +94,7 @@ func (s *requestState) saveFinishedState(run *workerRun, since time.Time, remove
 	if removed {
 		w.markWorktreeRemoved()
 	}
-	if err := s.persist(w, next); err != nil {
+	if err := s.writeRecord(w, next); err != nil {
 		return err
 	}
 	latest.finishedSince = since
@@ -133,7 +133,7 @@ func (s *requestState) checkpoint(request *Request) error {
 	if w.ID == "" {
 		return ErrWorkerNotFound
 	}
-	return s.persist(w, *request)
+	return s.writeRecord(w, *request)
 }
 
 // admitWorker records the receipt before the service starts provisioning.
@@ -141,7 +141,7 @@ func (s *requestState) admitWorker(run *workerRun, first *requestRun) error {
 	w := run.worker
 	w.LatestRequestID = first.request.RequestID
 	w.RequestIDs = []string{w.LatestRequestID}
-	if err := s.persist(w, first.request); err != nil {
+	if err := s.writeRecord(w, first.request); err != nil {
 		return err
 	}
 	run.worker, run.active = w, first
@@ -174,7 +174,7 @@ func (s *requestState) acceptRequest(run *workerRun, w Worker, request *requestR
 			return false, err
 		}
 	} else {
-		if err := s.persist(w, request.request); err != nil {
+		if err := s.writeRecord(w, request.request); err != nil {
 			return false, err
 		}
 		run.worker = w
@@ -193,7 +193,7 @@ func (s *requestState) startRequest(run *workerRun, w Worker, request *requestRu
 	w.Status, w.LatestActivity = working, "Starting request"
 	r := request.request
 	r.Status, r.StartedAt = working, time.Now()
-	if err := s.persist(w, r); err != nil {
+	if err := s.writeRecord(w, r); err != nil {
 		return err
 	}
 	run.worker, request.request = w, r
@@ -263,7 +263,7 @@ func (run *workerRun) ending(request *requestRun, status string, source *CancelS
 }
 
 func (s *requestState) endRequest(run *workerRun, request *requestRun, end requestEnd) error {
-	if err := s.persist(end.worker, end.request); err != nil {
+	if err := s.writeRecord(end.worker, end.request); err != nil {
 		return err
 	}
 	s.publishEnd(run, request, end)

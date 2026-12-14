@@ -39,7 +39,7 @@ type recordedWorkerOwner struct {
 	OwnerLabelRev int64 `json:"worker_owner_label_rev,omitempty"`
 }
 
-func (s *requestState) persist(worker Worker, request Request) error {
+func (s *requestState) writeRecord(worker Worker, request Request) error {
 	if s.setAside[worker.ID] || s.setAside[request.WorkerID] {
 		return fmt.Errorf("worker %s was not restored; its records stay unchanged", request.WorkerID)
 	}

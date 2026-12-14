@@ -113,9 +113,9 @@ func TestRepeatedRunBundleReportsTheCallingWaitsScope(t *testing.T) {
 
 func TestRepeatedRunBundleAfterRestartUsesLiveStateWithOlderOnDiskMetadata(t *testing.T) {
 	f := newRunFixture(t)
-	run := f.addWorker("worker_1", bundleOwner, runLabel)
+	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.finishNow("worker_1", "request_1")
-	if err := f.persist(run.worker, f.requests["request_1"].request); err != nil {
+	if err := f.checkpoint(&f.requests["request_1"].request); err != nil {
 		t.Fatal(err)
 	}
 	input := RunWaitInput{RunLabel: runLabel, UntilQuiescent: true}
