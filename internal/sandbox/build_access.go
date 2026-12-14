@@ -55,8 +55,9 @@ func NewBuildAccess(directories BuildDirectories) (BuildAccess, error) {
 
 	environment := slices.Concat(buildEnvironment(paths.temp, paths.cache), mavenEnvironment(paths.mavenSettings),
 		// npm stops at a configuration it may not read, and the user's can
-		// hold registry tokens.
-		[]string{"NPM_CONFIG_USERCONFIG=" + os.DevNull, "NPM_CONFIG_GLOBALCONFIG=" + os.DevNull})
+		// hold registry tokens. It also stops at one file for both, so the
+		// second is one that does not exist.
+		[]string{"NPM_CONFIG_USERCONFIG=" + os.DevNull, "NPM_CONFIG_GLOBALCONFIG=" + filepath.Join(paths.temp, "npmrc")})
 	return BuildAccess{
 		Read:   slices.Concat(goDirectories(paths), java, settings, node),
 		Denied: npmConfiguration, Environment: environment,

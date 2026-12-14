@@ -43,6 +43,14 @@ const CommitGuidance = "The Git broker requires foreground commands at the workt
 const ResetGuidance = "The only reset the broker runs is git reset --soft HEAD~1, as a command of its own, " +
 	"and only while HEAD is the WIP commit the service made on your branch: it drops that commit and keeps its changes staged."
 
+// The descriptions of the tool through which a runtime's model hands the
+// broker a command, and of the tool's one argument.
+const (
+	GitToolDescription = "Stage, rename, remove or commit files on your assigned branch, or merge your assigned base when the task requests it. " +
+		"It also dissolves the WIP commit Better Orchestrator made when it stopped an earlier run: git reset --soft HEAD~1, once and only while HEAD is that commit, keeps its changes staged."
+	GitToolCommandDescription = "A git add, mv, rm, commit or assigned-base merge command at the worktree root, or git reset --soft HEAD~1 for the service's WIP commit."
+)
+
 // The reasons the request history gives for a Git write the broker did not run.
 const (
 	GitWriteDeclinedReason = "The Git broker declined this Git write."
