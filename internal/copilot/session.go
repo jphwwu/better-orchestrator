@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -468,7 +470,15 @@ func removeHome(ctx context.Context, home string, ids []string) []string {
 	if home == "" {
 		return ids
 	}
-	err := waitForPreviousProcess(ctx, home)
+	// With a link in place of the directory of the homes, home is not the
+	// worker's.
+	var err error
+	if info, missing := os.Lstat(filepath.Dir(home)); missing == nil && !info.IsDir() {
+		err = fmt.Errorf("%s is not a directory", filepath.Dir(home))
+	}
+	if err == nil {
+		err = waitForPreviousProcess(ctx, home)
+	}
 	if err == nil {
 		err = removeCopilotHome(home)
 	}

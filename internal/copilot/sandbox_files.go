@@ -156,19 +156,24 @@ func prepareHome(home string, stateDirectories []string) (created bool, err erro
 	if err := os.MkdirAll(filepath.Dir(filepath.Dir(home)), 0o700); err != nil {
 		return false, fmt.Errorf("create the Copilot CLI home: %w", err)
 	}
-	_, missing := os.Lstat(home)
 	if err := ensureDirectory(filepath.Dir(home)); err != nil {
 		return false, fmt.Errorf("create the Copilot CLI home: %w", err)
 	}
+	// Only the open whose call made the home may remove it again.
+	created = os.Mkdir(home, 0o700) == nil
 	if err := ensureDirectory(home); err != nil {
 		return false, fmt.Errorf("create the Copilot CLI home: %w", err)
 	}
-	return errors.Is(missing, fs.ErrNotExist), nil
+	return created, nil
 }
 
 // RemoveScratch removes the throwaway homes and checkouts a crash left in
-// the scratch directory. A home whose Copilot still runs stays.
+// the scratch directory. A home whose Copilot still runs stays. A link in
+// place of the scratch directory is removed and not followed.
 func RemoveScratch(scratch string) error {
+	if info, err := os.Lstat(scratch); err == nil && !info.IsDir() {
+		return os.Remove(scratch)
+	}
 	entries, err := os.ReadDir(scratch)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -218,11 +220,65 @@ func TestProcessThatCannotBeRecordedIsEnded(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(f.home, processFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := start(t.Context(), path, f.checkout, f.home, os.Environ()); err == nil || !strings.Contains(err.Error(), "record the Copilot CLI process") {
+	if _, err := start(t.Context(), path, f.checkout, f.home, append(os.Environ(), "COPILOT_HOME="+f.home)); err == nil || !strings.Contains(err.Error(), "record the Copilot CLI process") {
 		t.Fatalf("start = %v, want a failure", err)
 	}
 	if children, _ := exec.Command("/usr/bin/pgrep", "-P", strconv.Itoa(os.Getpid())).Output(); len(children) != 0 {
 		t.Errorf("processes still run: %s", children)
+	}
+}
+
+// A link in place of a directory of the service never leads a removal to
+// files outside.
+func TestRemovalFollowsNoLinkOutOfTheState(t *testing.T) {
+	state, outside := t.TempDir(), t.TempDir()
+	sentinel := filepath.Join(outside, "worker-1", "file")
+	if err := errors.Join(os.Mkdir(filepath.Dir(sentinel), 0o700), os.WriteFile(sentinel, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	scratch, homes := filepath.Join(state, "copilot-scratch"), Homes(state)
+	if err := errors.Join(os.Symlink(outside, scratch), os.Symlink(outside, homes)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RemoveScratch(scratch); err != nil {
+		t.Errorf("scratch cleanup = %v", err)
+	}
+	if _, err := os.Lstat(scratch); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the link in place of the scratch directory stayed: %v", err)
+	}
+	d := worker.Descriptor{RuntimeHome: filepath.Join(homes, "worker-1")}
+	if left := (Backend{}).DeleteStoredSessions(t.Context(), d, "", []string{"id"}); len(left) != 1 {
+		t.Errorf("sessions left = %v, want the one whose home was not reached", left)
+	}
+	if _, err := os.Lstat(sentinel); err != nil {
+		t.Errorf("a file outside the state directory was removed: %v", err)
+	}
+}
+
+// Of several opens at once, only one may take the home for its own and roll
+// it back.
+func TestOnlyOneOpenCreatesAHome(t *testing.T) {
+	state := t.TempDir()
+	for round := range 200 {
+		home := filepath.Join(Homes(state), strconv.Itoa(round))
+		var creators atomic.Int32
+		var all sync.WaitGroup
+		for range 8 {
+			all.Go(func() {
+				created, err := prepareHome(home, []string{state})
+				if err != nil {
+					t.Error(err)
+				}
+				if created {
+					creators.Add(1)
+				}
+			})
+		}
+		all.Wait()
+		if count := creators.Load(); count != 1 {
+			t.Fatalf("%d opens created the home", count)
+		}
 	}
 }
 

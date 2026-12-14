@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -403,25 +404,45 @@ func isPathRequest(params json.RawMessage) bool {
 		decode(fields.ToolCall["locations"], &locations) && len(locations) == 1 && maps.Equal(locations[0], input)
 }
 
+// maxListedPaths bounds the paths of one request, and with them the names
+// readablePaths looks up.
+const maxListedPaths = 16
+
 // readablePaths reports whether the sandbox opens every path of a path
 // access request. Copilot joins several paths with commas and gives them in
-// no other form (measured), so the list can also be the name of one file.
-// That file must be readable too, unless its directory does not exist and no
-// such file can be meant. If one appears after this check, the sandbox still
-// decides about every access.
+// no other form (measured), so any neighbors in the list can also be the name
+// of one file. That file must be readable too, unless it cannot be meant: its
+// directory does not exist, or no file can have so long a name. If one
+// appears after this check, the sandbox still decides about every access.
 func (s *Session) readablePaths(list string) bool {
-	if resolved, err := resolveRequestedPath(list); err != nil || !s.policy.readable(resolved) {
-		if _, err := os.Lstat(filepath.Dir(list)); !errors.Is(err, fs.ErrNotExist) {
-			return false
-		}
+	const separator = ", "
+	paths := strings.Split(list, separator)
+	if len(paths) > maxListedPaths {
+		return false
 	}
-	for _, path := range strings.Split(list, ", ") {
-		resolved, err := resolveRequestedPath(path)
-		if err != nil || !s.policy.readable(resolved) {
-			return false
+	for first := range paths {
+		for last := first; last < len(paths); last++ {
+			name := strings.Join(paths[first:last+1], separator)
+			resolved, err := resolveRequestedPath(name)
+			if err == nil && s.policy.readable(resolved) {
+				continue
+			}
+			if first == last || canBeAFile(name) {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+// canBeAFile reports whether name is a file or could become one in an
+// existing directory.
+func canBeAFile(name string) bool {
+	if _, err := os.Lstat(name); errors.Is(err, syscall.ENAMETOOLONG) {
+		return false
+	}
+	_, err := os.Lstat(filepath.Dir(name))
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // resolveRequestedPath resolves a path Copilot asks for as the file system

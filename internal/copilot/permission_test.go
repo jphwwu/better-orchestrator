@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -106,6 +108,35 @@ func TestListOfPathsIsRefusedWhenItNamesOneUnreadableFile(t *testing.T) {
 	}
 	if session.readablePaths(open + "/a, " + outside) {
 		t.Error("a list with an unreadable path was allowed")
+	}
+}
+
+// Any neighbors in the list can be one name, not only all of them.
+func TestListOfPathsIsCheckedInEveryGrouping(t *testing.T) {
+	session, open, _ := permissionFixture(t)
+	outside := canonical(t, t.TempDir())
+	if err := os.MkdirAll(outside+open, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	list := open + "/first, " + open + "/second, " + open + "/third"
+	if !session.readablePaths(list) {
+		t.Fatal("three readable paths were refused")
+	}
+	if err := os.Symlink(outside, open+"/second, "); err != nil {
+		t.Fatal(err)
+	}
+	for _, wider := range []string{list, list + ", " + open + "/fourth"} {
+		if session.readablePaths(wider) {
+			t.Errorf("%q was allowed although two of its parts name a file outside", wider)
+		}
+	}
+
+	parts := slices.Repeat([]string{open + "/file"}, maxListedPaths)
+	if !session.readablePaths(strings.Join(parts, ", ")) {
+		t.Errorf("%d readable paths were refused", len(parts))
+	}
+	if session.readablePaths(strings.Join(append(parts, open+"/file"), ", ")) {
+		t.Error("a longer list was allowed")
 	}
 }
 
