@@ -103,6 +103,11 @@ func (m model) openToolOutputs() []core.TUIToolKey {
 }
 
 func (m model) updateLiveSnapshot(msg snapshotMessage) (tea.Model, tea.Cmd) {
+	current := msg.sessionID != "" && msg.sessionID == m.current && msg.client == m.client
+	openOldest := current && m.openOldest
+	if current {
+		m.openOldest = false
+	}
 	if m.liveRefresh.cancel != nil {
 		m.liveRefresh.cancel()
 		m.liveRefresh.cancel = nil
@@ -114,13 +119,11 @@ func (m model) updateLiveSnapshot(msg snapshotMessage) (tea.Model, tea.Cmd) {
 		return m, refresh
 	}
 	next := m.scheduleRefresh()
-	if msg.sessionID != m.current || msg.sessionID == "" || msg.client != m.client {
+	if !current {
 		m.unchangedUI = true
 		return m, next
 	}
 	hadError := m.err != nil
-	openOldest := m.openOldest
-	m.openOldest = false
 	m.err = msg.err
 	if msg.err != nil {
 		return m, next

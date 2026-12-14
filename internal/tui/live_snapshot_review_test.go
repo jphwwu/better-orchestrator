@@ -34,6 +34,31 @@ func TestOldestApprovalExpiresOnTheFirstUnchangedAnswer(t *testing.T) {
 	}
 }
 
+func TestOldestApprovalExpiresWhenAnEarlierRefreshOfTheSameSessionWasCanceled(t *testing.T) {
+	m := oldestApprovalInOtherSession(false)
+	m.ctx = t.Context()
+	m.client = local.UserClientFor(local.SessionInfo{StateDir: t.TempDir()})
+	m.liveView = &local.SnapshotView{Data: m.data}
+	m.sessions[0].client, m.sessions[0].data, m.sessions[0].view = m.client, m.data, m.liveView
+	m.sessions[1].client = local.UserClientFor(local.SessionInfo{StateDir: t.TempDir()})
+	m.sessions[1].view = &local.SnapshotView{Data: m.sessions[1].data}
+
+	next, first := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if first == nil {
+		t.Fatal("switching to the other session did not start a refresh")
+	}
+	next, _ = next.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	next, _ = next.Update(tea.KeyMsg{Type: tea.KeyF5})
+	next, _ = next.Update(first())
+	m = next.(model)
+
+	data := oldestApprovalInOtherSession(true).sessions[1].data
+	next, _ = m.Update(snapshotMessage{sessionID: "b", client: m.client, data: data})
+	if next.(model).review != nil {
+		t.Fatal("F5 opened a review after the first answer from its session was canceled")
+	}
+}
+
 func oldestApprovalInOtherSession(cached bool) model {
 	m := testModel(160, 24)
 	m.tabSelections = map[string]sessionSelection{
