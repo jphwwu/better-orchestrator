@@ -48,7 +48,10 @@ func recordRequest(r Request) requestRecord {
 }
 
 func (s *requestState) canSave(id string) error {
-	if s.setAside[id] {
+	// A checkpoint would discard the worker embedded in a combined
+	// record. Only migration may replace it, even before recovery has
+	// marked the worker as set aside. The read-only probe simulates saves.
+	if s.setAside[id] || (!s.historyCheck && s.legacyWorkers[id]) {
 		return fmt.Errorf("worker %s was not restored; its records stay unchanged", id)
 	}
 	if s.pendingWrites {

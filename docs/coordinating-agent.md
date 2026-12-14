@@ -80,6 +80,8 @@ If a worker was set aside, stop the service before repairing its records or perm
 
 For a worker loaded closed, check all files in the history problem. These include `worker.<worker_id>.json` when the worker has a separate record, along with its request files and any skipped records that name it.
 
+Only migration may replace a combined record. If the history check sets an interrupted start aside, recovery leaves its records and checkout untouched. Reading a result or confirming delivery cannot rewrite the combined record.
+
 If an older build did add workers, stop it and preserve a private copy of the state. Run the new build’s `serve --check-history` on the mixed directory and review any reported conflicts. Restart the new build there. It keeps the separate records and migrates the additional workers with the same numbered backup procedure. Check worktrees, native sessions and delivery bundles before resuming work.
 
 To go back, repeat these steps for each affected state directory.

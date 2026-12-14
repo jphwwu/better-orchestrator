@@ -88,6 +88,68 @@ func TestMigrationPreservesOriginalsAndLeavesBrokenWorkersAlone(t *testing.T) {
 	}
 }
 
+func TestCheckpointCannotReplaceACombinedRecordBeforeMigration(t *testing.T) {
+	dir := t.TempDir()
+	w := Worker{ID: "worker", Role: readOnly}
+	r := Request{Receipt: Receipt{WorkerID: w.ID, RequestID: "request_one"}, Status: completed}
+	path := filepath.Join(dir, r.RequestID+".json")
+	original := writeArchiveFixture(t, path, historyRecord{Worker: w, Request: r})
+	state := newRequestState(dir)
+	if skipped, err := state.readHistoryRecords(); err != nil || len(skipped) != 0 {
+		t.Fatalf("read = %v, %v", skipped, err)
+	}
+	if err := state.checkpoint(&state.requests[r.RequestID].request); err == nil {
+		t.Error("checkpoint accepted an unmigrated request")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("checkpoint replaced the combined record: %v", err)
+	}
+}
+
+func TestMigrationLeavesSetAsideRecordsIntactThroughDeliveryAndCheckpoints(t *testing.T) {
+	for _, w := range []Worker{
+		{ID: "worker", Role: "unknown"},
+		{ID: "failed", Role: readOnly, StartupFailed: true},
+		{ID: "starting", Role: readOnly, StartupPending: true},
+	} {
+		t.Run(w.ID, func(t *testing.T) {
+			dir := t.TempDir()
+			delivered := false
+			r := Request{Receipt: Receipt{WorkerID: w.ID, RequestID: "request_bad"}, Status: completed}
+			if w.StartupFailed || w.StartupPending {
+				// Recovery detects a corrupt correction loop after it checks
+				// the start. Migration must still leave that start alone.
+				r.Correction = &CorrectionLoop{Limit: 1}
+				r.Status = failed
+				if w.StartupPending {
+					r.Status = queued
+				}
+			}
+			path := filepath.Join(dir, r.RequestID+".json")
+			original := writeArchiveFixture(t, path, historyRecord{Worker: w, Request: r, Delivered: &delivered})
+			service := restartService(t, dir)
+			if problems := service.HistoryProblems(); len(problems) != 1 || problems[0].WorkerID != w.ID {
+				t.Fatalf("problems = %v", problems)
+			}
+			if _, err := service.DeliveryStatus(r.RequestID); err != nil {
+				t.Fatal(err)
+			}
+			if err := service.MarkResultRead(r.RequestID); err == nil {
+				t.Error("recorded a read on a set-aside worker")
+			}
+			if err := service.checkpoint(&r); err == nil {
+				t.Error("checkpoint accepted a set-aside worker")
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
+				t.Errorf("the combined record changed: %s, %v", got, err)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, workerFilename(w.ID))); !os.IsNotExist(err) {
+				t.Errorf("unexpected separate worker file: %v", err)
+			}
+		})
+	}
+}
+
 func TestMigrationRestartsAtEveryWriteBoundary(t *testing.T) {
 	dir := t.TempDir()
 	original := map[string][]byte{}

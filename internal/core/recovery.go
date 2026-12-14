@@ -68,7 +68,9 @@ func (s *Service) restoreHistory() error {
 		if records := broken[id]; len(records) > 0 {
 			s.setFailedStartAside(w, brokenRecordsError(records), brokenRecordNames(records)...)
 		} else if w.StartupPending {
-			s.restoreInterruptedStart(w)
+			s.restoreInterruptedStart(w, excluded[id])
+		} else if err := excluded[id]; err != nil {
+			s.setFailedStartAside(w, err)
 		}
 	}
 	for _, run := range s.workers {
@@ -207,14 +209,19 @@ func recordWorkerIDs(data []byte) []string {
 // A start whose records disagree is only marked failed: its checkout and its
 // record stay as they are, and a history problem says why. The history
 // check acts on no checkout either.
-func (s *Service) restoreInterruptedStart(w Worker) {
+func (s *Service) restoreInterruptedStart(w Worker, excluded error) {
 	request := s.requests[w.LatestRequestID]
 	run := &workerRun{worker: w, active: request}
 	end := run.ending(request, interrupted, nil)
 	end.request.Error = "Startup was interrupted before the worker became available."
 	// No turn ran, so this time adds no downtime to a duration.
 	end.request.FinishedAt = time.Now()
-	err := validateStartingWorker(w)
+	// The migration probe checks more than startup itself, including
+	// correction loops. Respect its decision before touching a checkout.
+	err := excluded
+	if err == nil {
+		err = validateStartingWorker(w)
+	}
 	if err == nil && !s.historyCheck {
 		if w.AdoptedFrom != "" && w.Worktree != nil {
 			// A restart was handing this worktree over; it stays the old worker's.
