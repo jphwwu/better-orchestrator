@@ -178,6 +178,30 @@ A foreground command with a `timeout` never runs in OpenCode without asking, bec
 - **No environment secrets.** OpenCode 2.5 added the opt-in flag `env_secrets`: a `request_secret` tool, secrets stored in plain text in the `env_secret` table of `opencode.db`, and their injection into every shell command OpenCode runs. No OpenCode worker uses it, whatever the user configured. Every worker's `OPENCODE_FLAGS` ends with `-env_secrets`, which OpenCode applies above every configuration document (`OPENCODE_FLAGS` is a comma-separated list; a leading `-` turns a flag off). A read-only worker keeps the user's other flags with any `env_secrets` entry removed; a writer gets no other flag, as before. A writer's own configuration also sets `experimental.env_secrets: false` and keeps the rest of the user's `experimental` block. A read-only worker's configuration sets it only in an `experimental` block it inherited through `OPENCODE_CONFIG_CONTENT`: OpenCode takes the whole block from the highest-priority document that has one, so an added block would hide the user's other experimental settings. The host sandbox passes no OpenCode variable to a command. Checked against the source of OpenCode 2.5.1 (`packages/core/src/flag/resolve.ts`); OpenCode 2.4.6 parses `OPENCODE_FLAGS` the same way (same file, `packages/core/src/flag/resolve.ts`) and has no `env_secrets` in its flag registry (`packages/schema/src/config/flag.ts`), so it ignores the key (`TestWorkersNeverSeeTheEnvSecretsFlag`, `TestWriterConfigTurnsOffEnvSecretsAndKeepsOtherExperimentalSettings`).
 - **Lifetime.** OpenCode withdrawing the permission request (`$/cancel_request`), the end of the prompt and cancellation end the run; a withdrawn run opens no approval afterwards. If OpenCode changes the call's input while the command runs, the call is declined without an approval or host result, and the follow-up prompt says that only the original command ran; no approval ever shows the old command for a changed call. Better Orchestrator waits for every run of the turn before the request ends.
 
+## Copilot CLI workers
+
+Not available yet: the runtime is behind a switch that only tests open. Measured with Copilot CLI 1.0.125 on December 14, 2026.
+
+Copilot runs a worker's commands in its own sandbox under a policy Better Orchestrator writes and checks before the first prompt ([ADR 0015](adr/0015-copilot-cli-sandbox.md)). Copilot's own file tools follow the same lists of paths.
+
+| Access | Paths |
+| --- | --- |
+| Read and write | The worker's private temporary and cache directories; for a writing worker its worktree |
+| Read only | The checkout of a read-only worker, the shared Git directory, the worktree's own Git folder and its `.git` pointer, `~/.m2/repository`, `~/.gradle/caches`, the diff snapshot, each `--read-path`, and the system directories Copilot always opens (`/usr/bin`, `/usr/local`, `/opt/homebrew`, Xcode) |
+| Denied, also inside a readable directory | The secret stores, Maven's and Gradle's credential files, and a writer's env file |
+| Closed because nothing opens it | Everything else, such as the rest of the home directory, `/tmp`, other workers' worktrees and homes, the service's records, logs and sockets, and the policy file itself |
+
+Commands have no network, neither outbound nor to localhost. `git status`, `git log` and `git diff` work; `git add` and `git commit` fail in the sandbox. Git reads a small configuration of the service instead of `~/.gitconfig`.
+
+Better Orchestrator allows Copilot's request to access a path outside the checkout when the sandbox opens that path. It refuses everything else a read-only worker asks a permission for, and Copilot then ends the turn.
+
+Known limits:
+
+- **Toolchains in the home directory are closed**, such as `~/go`, `~/.cargo`, `~/.jenv`, `~/.sdkman` and `~/.nvm`, and so are the JDKs in `/Library/Java`. A Go build that needs downloaded modules fails.
+- **Hooks of the repository** (`.github/hooks`) run without a permission, inside the sandbox. `disableAllHooks` in the worker's settings did not stop them.
+- **Only commands are confined by the operating system.** Copilot's own process is not: it needs the network and its login.
+- **Paths** may only contain the characters the other sandboxes accept. A worker whose checkout has another one, such as `$` or an umlaut, does not start.
+
 ## Heavy commands
 
 Built on December 10, 2026 (worker-environment ticket 01). At most `heavy_command_limit` heavy commands (1 to 8, default 2, F9) run at a time on the whole machine; the rules for coordinating agents are in [the coordinating agent guide](coordinating-agent.md#heavy-commands).
