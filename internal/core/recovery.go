@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -198,6 +199,8 @@ func (s *Service) restoreInterruptedStart(w Worker) {
 	run := &workerRun{worker: w, active: request}
 	end := run.ending(request, interrupted, nil)
 	end.request.Error = "Startup was interrupted before the worker became available."
+	// No turn ran, so this time adds no downtime to a duration.
+	end.request.FinishedAt = time.Now()
 	err := validateStartingWorker(w)
 	if err == nil && !s.historyCheck {
 		if w.AdoptedFrom != "" && w.Worktree != nil {
