@@ -3,7 +3,12 @@
 package copilot
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,17 +29,89 @@ func TestPreviousProcessWhoseLeaderExitedUnreapedCountsAsGone(t *testing.T) {
 	waitUntilZombie(t, process.Process.Pid)
 
 	home := t.TempDir()
-	recordProcess(home, process.Process.Pid)
+	if err := recordProcess(home, process.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
 	previous := previousProcessLimit
 	previousProcessLimit = 3 * time.Second
 	t.Cleanup(func() { previousProcessLimit = previous })
 
 	began := time.Now()
-	if !previousProcessGone(t.Context(), home) {
-		t.Fatal("the exited, unreaped process counts as running")
+	if err := waitForPreviousProcess(t.Context(), home); err != nil {
+		t.Fatalf("the exited, unreaped process counts as running: %v", err)
 	}
 	if waited := time.Since(began); waited > time.Second {
 		t.Fatalf("waited %s for a process that had exited", waited)
+	}
+}
+
+// groupOf starts a shell command in a process group of its own.
+func groupOf(t *testing.T, command string) *exec.Cmd {
+	t.Helper()
+	process := exec.Command("/bin/sh", "-c", command)
+	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-process.Process.Pid, syscall.SIGKILL); _ = process.Wait() })
+	return process
+}
+
+func shortProcessLimit(t *testing.T) {
+	previous := previousProcessLimit
+	previousProcessLimit = 200 * time.Millisecond
+	t.Cleanup(func() { previousProcessLimit = previous })
+}
+
+// The number of an ended group can belong to another program later. It is
+// neither waited for nor signaled.
+func TestProcessGroupWithAnotherStartTimeIsNotThePreviousCopilot(t *testing.T) {
+	shortProcessLimit(t)
+	home, stranger := t.TempDir(), groupOf(t, "sleep 60")
+	if err := recordProcess(home, stranger.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForPreviousProcess(t.Context(), home); err == nil || !strings.Contains(err.Error(), "still runs") {
+		t.Errorf("the recorded process = %v, want it to count as running", err)
+	}
+
+	record, err := recordedProcess(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := fmt.Sprintf("%d %d\n", record.group, record.started-1)
+	if err := os.WriteFile(filepath.Join(home, processFile), []byte(earlier), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForPreviousProcess(t.Context(), home); err != nil {
+		t.Errorf("another program with the number = %v", err)
+	}
+	if !processExists(stranger.Process.Pid) {
+		t.Error("the other program was ended")
+	}
+}
+
+func TestGroupWhoseLeaderExitedStillRunsWhileAChildLives(t *testing.T) {
+	shortProcessLimit(t)
+	home, process := t.TempDir(), groupOf(t, "sleep 60 & exec sleep 0.5")
+	if err := recordProcess(home, process.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
+	_ = process.Wait()
+	if err := waitForPreviousProcess(t.Context(), home); err == nil || !strings.Contains(err.Error(), "still runs") {
+		t.Errorf("wait = %v, want the child to count as running", err)
+	}
+}
+
+func TestCanceledWaitForThePreviousProcessSaysSo(t *testing.T) {
+	home, process := t.TempDir(), groupOf(t, "sleep 60")
+	if err := recordProcess(home, process.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := waitForPreviousProcess(ctx, home); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "still runs") {
+		t.Errorf("wait = %v, want the cancellation", err)
 	}
 }
 

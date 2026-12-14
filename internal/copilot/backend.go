@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -189,8 +190,8 @@ func (b Backend) replaceSession(session worker.Session, req worker.Request) (*Se
 
 // DeleteStoredSessions removes a worker's home without a live session: it
 // holds every session the worker owns. Starting Copilot is not needed.
-func (Backend) DeleteStoredSessions(_ context.Context, d worker.Descriptor, _ string, ids []string) []string {
-	return removeHome(d.RuntimeHome, ids)
+func (Backend) DeleteStoredSessions(ctx context.Context, d worker.Descriptor, _ string, ids []string) []string {
+	return removeHome(ctx, d.RuntimeHome, ids)
 }
 
 // ValidateModel checks settings against the live catalog of a throwaway
@@ -258,7 +259,7 @@ func (b Backend) throwawaySession(ctx context.Context, checkout string, stateDir
 	}
 	session, err := open(ctx, ctx, openOptions{
 		binary: path, home: home, checkout: checkout, model: settings.Model, effort: settings.Effort, role: worker.ReadOnly,
-		access: sandboxAccess{stateDirectories: stateDirectories},
+		access: sandboxAccess{stateDirectories: append(slices.Clone(stateDirectories), b.Scratch)},
 	})
 	if err != nil {
 		_ = removeCopilotHome(home)

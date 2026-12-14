@@ -121,6 +121,8 @@ The same tools work in every client; registration, reloading and waiting differ.
 
 When a Copilot CLI worker's process exits between requests, the next request starts a new process and reports the exit in its activity. The first prompt in the new session carries excerpts of earlier requests. If Copilot may have received a prompt and exits before answering it, the request reports a failure. The coordinating agent can read that result and decide whether to send a follow-up.
 
+**Copilot CLI workers are not available yet.** The runtime is behind a switch that only tests open, so `start_worker` refuses it. Once it is released, this holds: a worker's commands run in Copilot's own sandbox without network, under a policy the service checks before the first prompt. A start needs a login stored by `copilot login`; a token in the service's environment does not count, and while one is set the worker shows no account quota. A read-only worker that asks for anything but a path its sandbox already opens is refused, and Copilot then ends the turn: read the reply for what was refused and run that step yourself. Details: [What a Copilot CLI worker may do](worktree-commands.md#copilot-cli-workers).
+
 **A second opinion from another model family.** Save a read-only reviewer profile once, on a runtime other than your own, and start it per change with `--diff-base`, because profiles do not store it:
 
 ```bash

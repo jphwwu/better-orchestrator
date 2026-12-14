@@ -7,12 +7,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
+	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -37,7 +39,7 @@ func TestPrivateDirectoriesCannotBeReplacedWhileCopilotRuns(t *testing.T) {
 
 	// The home of a closed worker is removed all the same.
 	session.Close()
-	removeHome(d.RuntimeHome, nil)
+	removeHome(t.Context(), d.RuntimeHome, nil)
 	if _, err := os.Lstat(f.home); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the home stayed: %v", err)
 	}
@@ -136,7 +138,9 @@ func TestOpenWritesNothingWhileAnEarlierCopilotOfTheHomeRuns(t *testing.T) {
 	if err := os.MkdirAll(f.home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	recordProcess(f.home, running.Process.Pid)
+	if err := recordProcess(f.home, running.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, _, err := f.open(f.descriptor("gpt-6.2-sol"), ""); err == nil || !strings.Contains(err.Error(), "still runs") {
 		t.Fatalf("open = %v, want a refusal", err)
@@ -146,12 +150,176 @@ func TestOpenWritesNothingWhileAnEarlierCopilotOfTheHomeRuns(t *testing.T) {
 	}
 }
 
+func TestOpenRefusesAHomeThatIsALinkOrLiesOutsideTheState(t *testing.T) {
+	for name, change := range map[string]func(f *fixture, target string) string{
+		"the home":  func(f *fixture, _ string) string { return f.home },
+		"the homes": func(f *fixture, _ string) string { return filepath.Dir(f.home) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			// Also a target in the state directory is another worker's.
+			target := filepath.Join(f.state(), "other")
+			link := change(f, target)
+			if err := errors.Join(os.MkdirAll(target, 0o700), os.MkdirAll(filepath.Dir(link), 0o700), os.Symlink(target, link)); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := f.open(f.descriptor("gpt-6.2-sol"), ""); err == nil || !strings.Contains(err.Error(), "not a directory") {
+				t.Errorf("open = %v, want a refusal", err)
+			}
+			if entries, _ := os.ReadDir(target); len(entries) != 0 {
+				t.Errorf("the open wrote into the link's target: %v", entries)
+			}
+		})
+	}
+	f := newFixture(t)
+	d := f.descriptor("gpt-6.2-sol")
+	d.StateDirectories = []string{t.TempDir()}
+	if _, _, err := f.open(d, ""); err == nil || !strings.Contains(err.Error(), "state directory") {
+		t.Errorf("open outside the state directory = %v, want a refusal", err)
+	}
+	if _, err := os.Lstat(f.home); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the home was created: %v", err)
+	}
+}
+
+func TestProcessRecordThatCannotBeReadIsNotTakenForNoProcess(t *testing.T) {
+	for name, write := range map[string]func(path string) error{
+		"pipe":      func(path string) error { return syscall.Mkfifo(path, 0o600) },
+		"link":      func(path string) error { return os.Symlink("/dev/null", path) },
+		"empty":     func(path string) error { return os.WriteFile(path, nil, 0o600) },
+		"half":      func(path string) error { return os.WriteFile(path, []byte("123\n"), 0o600) },
+		"own group": func(path string) error { return os.WriteFile(path, []byte("0 5\n"), 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			path := filepath.Join(f.home, processFile)
+			if err := errors.Join(os.MkdirAll(f.home, 0o700), write(path)); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := f.open(f.descriptor("gpt-6.2-sol"), ""); err == nil || !strings.Contains(err.Error(), processFile) {
+				t.Errorf("open = %v, want a refusal that names %s", err, processFile)
+			}
+			if left := (Backend{}).DeleteStoredSessions(t.Context(), f.descriptor(""), "", []string{"id"}); len(left) != 1 {
+				t.Errorf("sessions left = %v, want the one for a retry", left)
+			}
+			if _, err := os.Lstat(path); err != nil {
+				t.Errorf("the home was removed: %v", err)
+			}
+		})
+	}
+}
+
+func TestProcessThatCannotBeRecordedIsEnded(t *testing.T) {
+	f := newFixture(t)
+	path, err := binary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.home, processFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := start(t.Context(), path, f.checkout, f.home, os.Environ()); err == nil || !strings.Contains(err.Error(), "record the Copilot CLI process") {
+		t.Fatalf("start = %v, want a failure", err)
+	}
+	if children, _ := exec.Command("/usr/bin/pgrep", "-P", strconv.Itoa(os.Getpid())).Output(); len(children) != 0 {
+		t.Errorf("processes still run: %s", children)
+	}
+}
+
+func TestHomeStaysWhileItsCopilotRuns(t *testing.T) {
+	f := newFixture(t)
+	previous := previousProcessLimit
+	previousProcessLimit = 200 * time.Millisecond
+	t.Cleanup(func() { previousProcessLimit = previous })
+	session, d := f.openWorker(t)
+	defer session.Close()
+
+	if left := (Backend{}).DeleteStoredSessions(t.Context(), d, "", []string{"id"}); !slices.Equal(left, []string{"id"}) {
+		t.Errorf("sessions left = %v, want them for a retry", left)
+	}
+	if err := RemoveScratch(filepath.Dir(f.home)); err == nil {
+		t.Error("the crash cleanup removed the home of a running Copilot")
+	}
+	if info, err := os.Stat(filepath.Join(f.home, commandsDirectory)); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("the private files were opened: %v, %v", info, err)
+	}
+
+	session.Close()
+	if err := RemoveScratch(filepath.Dir(f.home)); err != nil {
+		t.Errorf("cleanup after the end = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Dir(f.home)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the scratch directory stayed: %v", err)
+	}
+}
+
+func TestFailedOpenRemovesOnlyAHomeItCreated(t *testing.T) {
+	f := newFixture(t, copilottest.WidenedPolicy)
+	d := f.descriptor("gpt-6.2-sol")
+	if _, _, err := f.open(d, ""); err == nil {
+		t.Fatal("the open succeeded")
+	}
+	if _, err := os.Lstat(f.home); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the new home stayed: %v", err)
+	}
+
+	kept := filepath.Join(f.home, "kept")
+	if err := errors.Join(os.MkdirAll(f.home, 0o700), os.WriteFile(kept, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.open(d, ""); err == nil {
+		t.Fatal("the open succeeded")
+	}
+	if _, err := os.Lstat(kept); err != nil {
+		t.Errorf("the existing home was removed: %v", err)
+	}
+}
+
+// The fake's cleanup makes homes removable, but only those of the workers it
+// was started for.
+func TestFakeUnlocksOnlyTheHomesOfItsWorkers(t *testing.T) {
+	root := t.TempDir()
+	closed := func(home string) string {
+		commands := filepath.Join(home, commandsDirectory)
+		if err := errors.Join(os.MkdirAll(commands, 0o700), os.Chmod(commands, 0o500)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { copilottest.Unlock(home) })
+		return commands
+	}
+	// The home's path up to its space, and the user's own home.
+	others := []string{closed(root + "/state/copilot-home/worker"), closed(root + "/user")}
+	t.Run("workers", func(t *testing.T) {
+		f := newFixture(t)
+		f.home = root + "/state/copilot-home/worker 1"
+		session, _ := f.openWorker(t)
+		session.Close()
+		t.Setenv("COPILOT_HOME", root+"/user")
+		path, err := binary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := copilotquota.SignedIn(t.Context(), path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, commands := range others {
+		if info, err := os.Stat(commands); err != nil || info.Mode().Perm() != 0o500 {
+			t.Errorf("%s was opened: %v, %v", commands, info, err)
+		}
+	}
+	if info, err := os.Stat(root + "/state/copilot-home/worker 1/commands"); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("the worker's own home stayed closed: %v, %v", info, err)
+	}
+}
+
 func TestUsersGitConfigurationIsDeniedWhereItsLinksLead(t *testing.T) {
 	f := newFixture(t)
 	home, readPath := os.Getenv("HOME"), canonical(t, t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", home+"/xdg")
 	for link, target := range map[string]string{
 		home + "/.gitconfig": readPath + "/gitconfig", home + "/.config/git/config": readPath + "/config", home + "/elsewhere": readPath + "/global",
+		home + "/.config/git/credentials": readPath + "/credentials", home + "/xdg/git/config": readPath + "/xdg-config", home + "/xdg/git/credentials": readPath + "/xdg-credentials",
 	} {
 		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 			t.Fatal(err)
@@ -173,7 +341,7 @@ func TestUsersGitConfigurationIsDeniedWhereItsLinksLead(t *testing.T) {
 	}
 	session.Close()
 	files := startPolicy(t, f.starts()[0])
-	for _, name := range []string{"gitconfig", "config", "global"} {
+	for _, name := range []string{"gitconfig", "config", "global", "credentials", "xdg-config", "xdg-credentials"} {
 		if files.readable(readPath + "/" + name) {
 			t.Errorf("%s is readable", name)
 		}

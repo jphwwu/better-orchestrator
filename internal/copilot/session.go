@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -152,14 +150,27 @@ func open(ctx, startup context.Context, options openOptions) (*Session, error) {
 	if options.home == "" {
 		return nil, errors.New("the Copilot CLI worker has no home directory of its own")
 	}
-	if err := os.MkdirAll(options.home, 0o700); err != nil {
-		return nil, fmt.Errorf("create the Copilot CLI home: %w", err)
+	created, err := prepareHome(options.home, options.access.stateDirectories)
+	if err != nil {
+		return nil, err
 	}
+	session, err := openInHome(ctx, startup, options)
+	if err != nil && created {
+		// No session is on record yet that would remove the home later.
+		if removeErr := removeCopilotHome(options.home); removeErr != nil {
+			log.Printf("remove the home of a Copilot CLI worker that did not start: %v", removeErr)
+		}
+	}
+	return session, err
+}
+
+// openInHome is open once the home exists.
+func openInHome(ctx, startup context.Context, options openOptions) (*Session, error) {
 	// Nothing may write in the home while its files are checked and written,
 	// and two processes must not write one session. The previous process may
 	// have outlived a service.
-	if !previousProcessGone(startup, options.home) {
-		return nil, fmt.Errorf("the worker's previous Copilot CLI process still runs; end the process group noted in %s, or remove that file if the number belongs to another program by now", filepath.Join(options.home, processFile))
+	if err := waitForPreviousProcess(startup, options.home); err != nil {
+		return nil, err
 	}
 	inputs, err := gatherPolicyInputs(options.home, options.checkout, options.role, options.access)
 	if err != nil {
@@ -445,18 +456,24 @@ func (s *Session) Close() { s.conn.kill() }
 
 // DeleteStoredSessions removes the worker's home, which holds every session
 // the worker owns; nothing remains when it is gone.
-func (s *Session) DeleteStoredSessions(_ context.Context, ids []string) []string {
+func (s *Session) DeleteStoredSessions(ctx context.Context, ids []string) []string {
 	s.conn.kill()
-	return removeHome(s.home, ids)
+	return removeHome(ctx, s.home, ids)
 }
 
-// removeHome deletes a worker's Copilot home and returns the IDs that stay
-// owned: all of them when the home could not be removed.
-func removeHome(home string, ids []string) []string {
+// removeHome deletes a worker's Copilot home once no Copilot of it runs, and
+// returns the IDs that stay owned: all of them when the home could not be
+// removed, so a later start tries again.
+func removeHome(ctx context.Context, home string, ids []string) []string {
 	if home == "" {
 		return ids
 	}
-	if err := removeCopilotHome(home); err != nil {
+	err := waitForPreviousProcess(ctx, home)
+	if err == nil {
+		err = removeCopilotHome(home)
+	}
+	if err != nil {
+		log.Printf("Copilot CLI home %s stays: %v", home, err)
 		return ids
 	}
 	return nil

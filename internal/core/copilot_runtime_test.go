@@ -171,9 +171,13 @@ func TestCopilotThrowawaySessionsLiveBelowTheStateDirectoryAndGoAfterUse(t *test
 	f.repo = initStartupTestRepository(t)
 	scratch := filepath.Join(f.stateDir, "copilot-scratch")
 	leftover := filepath.Join(scratch, "home-of-a-crashed-service")
-	if err := os.MkdirAll(leftover, 0o700); err != nil {
+	// As the service leaves a home: its private files lie in a closed
+	// directory.
+	private := filepath.Join(leftover, "commands")
+	if err := errors.Join(os.MkdirAll(filepath.Join(private, "tmp"), 0o700), os.Chmod(private, 0o500)); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { copilottest.Unlock(leftover) })
 	f.service = f.open(t)
 	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the leftover of a crashed service is still there: %v", err)

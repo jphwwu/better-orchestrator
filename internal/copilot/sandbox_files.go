@@ -138,9 +138,68 @@ func readRegularFile(path string, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(file, limit))
 }
 
+// prepareHome creates a worker's home if it is missing and reports whether
+// it did. The home is a directory below one of the state directories, and
+// neither it nor the directory of the homes may be a link.
+func prepareHome(home string, stateDirectories []string) (created bool, err error) {
+	canonical, err := sandbox.CanonicalPath(home)
+	if err != nil {
+		return false, fmt.Errorf("resolve the Copilot CLI home: %w", err)
+	}
+	if !slices.ContainsFunc(stateDirectories, func(directory string) bool {
+		root, err := sandbox.CanonicalPath(directory)
+		return err == nil && root != canonical && contains(root, canonical)
+	}) {
+		return false, fmt.Errorf("the Copilot CLI home %s does not lie in the service's state directory", home)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(filepath.Dir(home)), 0o700); err != nil {
+		return false, fmt.Errorf("create the Copilot CLI home: %w", err)
+	}
+	_, missing := os.Lstat(home)
+	if err := ensureDirectory(filepath.Dir(home)); err != nil {
+		return false, fmt.Errorf("create the Copilot CLI home: %w", err)
+	}
+	if err := ensureDirectory(home); err != nil {
+		return false, fmt.Errorf("create the Copilot CLI home: %w", err)
+	}
+	return errors.Is(missing, fs.ErrNotExist), nil
+}
+
+// RemoveScratch removes the throwaway homes and checkouts a crash left in
+// the scratch directory. A home whose Copilot still runs stays.
+func RemoveScratch(scratch string) error {
+	entries, err := os.ReadDir(scratch)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		err = errors.Join(err, removeCopilotHome(filepath.Join(scratch, entry.Name())))
+	}
+	if err != nil {
+		return err
+	}
+	return os.Remove(scratch)
+}
+
 // removeCopilotHome removes a home with its private files, whose directory
-// createPrivateFiles closed.
+// createPrivateFiles closed. It refuses while the home's Copilot runs, which
+// could otherwise swap those files. A link in place of the home is removed
+// and not followed.
 func removeCopilotHome(home string) error {
+	if info, err := os.Lstat(home); err == nil && !info.IsDir() {
+		return os.Remove(home)
+	}
+	record, err := recordedProcess(home)
+	if err != nil {
+		return err
+	}
+	if record.running() {
+		return fmt.Errorf("the Copilot CLI process group %d still uses %s", record.group, home)
+	}
 	root := filepath.Join(home, commandsDirectory)
 	if info, err := os.Lstat(root); err == nil && info.IsDir() {
 		if err := os.Chmod(root, 0o700); err != nil {
@@ -178,6 +237,9 @@ func gatherPolicyInputs(home, checkout string, role worker.Role, access sandboxA
 		}
 		in.readable = append(in.readable, canonical)
 	}
+	if in.systemReads, err = systemReads(); err != nil {
+		return policyInputs{}, err
+	}
 	// ReadOnly adds the build credentials, for writers too: Copilot's
 	// sandbox opens only what is listed, so a writer never had them.
 	in.stores, err = sandbox.WorkerSecretStores(sandbox.WorkerReads{
@@ -199,11 +261,13 @@ func userGitConfigFiles() []string {
 	if err != nil {
 		return files
 	}
-	config := os.Getenv("XDG_CONFIG_HOME")
-	if !filepath.IsAbs(config) {
-		config = filepath.Join(home, ".config")
+	files = append(files, filepath.Join(home, ".gitconfig"))
+	for _, config := range []string{filepath.Join(home, ".config"), os.Getenv("XDG_CONFIG_HOME")} {
+		if filepath.IsAbs(config) {
+			files = append(files, filepath.Join(config, "git", "config"), filepath.Join(config, "git", "credentials"))
+		}
 	}
-	return append(files, filepath.Join(home, ".gitconfig"), filepath.Join(config, "git", "config"), filepath.Join(config, "git", "credentials"))
+	return files
 }
 
 // gitMetadataPaths are the Git paths a worker reads and never writes: the

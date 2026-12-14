@@ -40,7 +40,8 @@ func (s *Session) verifySandbox(ctx context.Context, inputs policyInputs) error 
 
 	var answer policyAnswer
 	var result struct {
-		StopReason string `json:"stopReason"`
+		StopReason string           `json:"stopReason"`
+		Usage      map[string]int64 `json:"usage"`
 	}
 	params := object{"sessionId": s.sessionID, "prompt": []object{{"type": "text", "text": policyCommand}}}
 	err = s.conn.call(ctx, "session/prompt", params, &result, func(event message) {
@@ -57,7 +58,12 @@ func (s *Session) verifySandbox(ctx context.Context, inputs policyInputs) error 
 	if result.StopReason != "end_turn" {
 		return fmt.Errorf("the Copilot CLI ended %s with %q", policyCommand, result.StopReason)
 	}
-	report, err := parsePolicyReport(answer.report.String())
+	for name, count := range result.Usage {
+		if count != 0 {
+			return fmt.Errorf("the Copilot CLI did not answer %s by itself: it used %d %s", policyCommand, count, name)
+		}
+	}
+	report, err := parsePolicyReport(answer.report())
 	if err == nil {
 		err = expected.check(report)
 	}
@@ -71,12 +77,22 @@ func (s *Session) verifySandbox(ctx context.Context, inputs policyInputs) error 
 // arrive as messages before it.
 const policyReportStart = "Effective sandbox policy for "
 
-// policyAnswer collects the report from what Copilot sends while
-// policyCommand runs. unexpected is the first sign that something else than
-// the command answers: a model, a tool or a question.
+// policyAnswer collects what Copilot sends while policyCommand runs.
+// unexpected is the first sign that something else than the command answers:
+// a model, a tool or a question.
 type policyAnswer struct {
-	report     strings.Builder
+	chunks     []string
 	unexpected error
+}
+
+// report is the text from the first chunk that begins the report.
+func (a *policyAnswer) report() string {
+	for i := range a.chunks {
+		if text := strings.Join(a.chunks[i:], ""); strings.HasPrefix(text, policyReportStart) {
+			return text
+		}
+	}
+	return ""
 }
 
 func (a *policyAnswer) take(sessionID string, event message) {
@@ -107,11 +123,9 @@ func (a *policyAnswer) take(sessionID string, event message) {
 		case "agent_message_chunk":
 			text, ok := messageText(sessionID, event)
 			if !ok {
-				refuse("a message without text")
+				refuse("a message that is not text")
 			}
-			if a.report.Len() != 0 || strings.HasPrefix(text, policyReportStart) {
-				a.report.WriteString(text)
-			}
+			a.chunks = append(a.chunks, text)
 		case "available_commands_update", "config_option_update", "current_mode_update", "session_info_update":
 		default:
 			refuse("the update " + params.Update.Kind)
@@ -137,13 +151,15 @@ func messageText(sessionID string, event message) (string, bool) {
 		Update    struct {
 			SessionUpdate string `json:"sessionUpdate"`
 			Content       struct {
+				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"content"`
 		} `json:"update"`
 	}
 	// The content of other updates has other shapes, so a failed decode is
 	// no message.
-	if json.Unmarshal(event.Params, &chunk) != nil || chunk.SessionID != sessionID || chunk.Update.SessionUpdate != "agent_message_chunk" {
+	if json.Unmarshal(event.Params, &chunk) != nil || chunk.SessionID != sessionID || chunk.Update.SessionUpdate != "agent_message_chunk" ||
+		chunk.Update.Content.Type != "text" {
 		return "", false
 	}
 	return chunk.Update.Content.Text, true
@@ -152,6 +168,41 @@ func messageText(sessionID string, event message) (string, bool) {
 // pinnedSystemReads are the directories Copilot CLI 1.0.125 opens for
 // reading on every Mac, each only where it exists. The list is in its binary.
 var pinnedSystemReads = []string{"/bin", "/usr/bin", "/usr/lib", "/usr/local", "/System", "/opt/homebrew", "/Applications/Xcode.app"}
+
+// bundledSkills is the directory of the skills that come with the pinned
+// release, which Copilot opens for reading too.
+func bundledSkills() (string, error) {
+	home, err := os.UserHomeDir()
+	if err == nil {
+		home, err = sandbox.CanonicalPath(home)
+	}
+	if err != nil {
+		return "", fmt.Errorf("find the home directory of Copilot's own files: %w", err)
+	}
+	architecture := goruntime.GOARCH
+	if architecture == "amd64" {
+		architecture = "x64"
+	}
+	return filepath.Join(home, "Library/Caches/copilot/pkg/darwin-"+architecture, Pin, "builtin"), nil
+}
+
+// systemReads are all directories outside its home that Copilot opens for
+// reading by itself, with the targets of those that are links.
+func systemReads() ([]string, error) {
+	skills, err := bundledSkills()
+	if err != nil {
+		return nil, err
+	}
+	paths := append(slices.Clone(pinnedSystemReads), skills)
+	for _, path := range paths {
+		canonical, err := sandbox.CanonicalPath(path)
+		if err != nil {
+			return nil, fmt.Errorf("resolve Copilot's own directory %s: %w", path, err)
+		}
+		paths = append(paths, canonical)
+	}
+	return withoutDuplicates(paths), nil
+}
 
 // pinnedStatements are the lines of the sections without paths.
 var pinnedStatements = map[string][]string{
@@ -185,21 +236,14 @@ type expectedPolicy struct {
 }
 
 func (s *Session) expectedPolicy(in policyInputs) (expectedPolicy, error) {
-	userHome, err := os.UserHomeDir()
-	if err == nil {
-		userHome, err = sandbox.CanonicalPath(userHome)
-	}
+	skills, err := bundledSkills()
 	if err != nil {
-		return expectedPolicy{}, fmt.Errorf("find the home directory of Copilot's own files: %w", err)
-	}
-	architecture := goruntime.GOARCH
-	if architecture == "amd64" {
-		architecture = "x64"
+		return expectedPolicy{}, err
 	}
 	expected := expectedPolicy{
 		checkout: in.checkout, policy: s.policy, temp: in.files.temp,
 		session: filepath.Join(in.home, sessionStateDirectory, s.sessionID), logs: filepath.Join(in.home, "logs"),
-		skills: filepath.Join(userHome, "Library/Caches/copilot/pkg/darwin-"+architecture, Pin, "builtin"),
+		skills: skills,
 	}
 	for _, name := range []string{".claude/settings.json", ".claude/settings.local.json", ".github/copilot/settings.json", ".github/copilot/settings.local.json"} {
 		path, err := sandbox.CanonicalPath(filepath.Join(in.checkout, name))

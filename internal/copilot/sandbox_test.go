@@ -290,6 +290,7 @@ func TestPolicyReportThatCopilotDidNotAnswerItselfFailsTheOpen(t *testing.T) {
 		copilottest.WidenedPolicy: copilottest.WidenedPath, copilottest.PolicyFromModel: "model.call_start", copilottest.PolicyWithTool: "tool_call",
 		copilottest.PolicyWithPermission: "session/request_permission", copilottest.PolicyWithUsage: "session.usage_checkpoint",
 		copilottest.PolicyWithError: "session.error", copilottest.PolicyCutShort: "max_tokens",
+		copilottest.PolicyWithTokens: "it used", copilottest.PolicyWithImage: "not text",
 	} {
 		t.Run(flag, func(t *testing.T) {
 			f := newFixture(t, flag)
@@ -298,6 +299,12 @@ func TestPolicyReportThatCopilotDidNotAnswerItselfFailsTheOpen(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPolicyReportMayArriveInPartsAfterAnotherMessage(t *testing.T) {
+	f := newFixture(t, copilottest.PolicyInChunks)
+	session, _ := f.openWorker(t)
+	session.Close()
 }
 
 func TestSecondRequestForOneCommandIsRefusedWhateverTheFirstAnswerWas(t *testing.T) {
@@ -443,7 +450,7 @@ func TestWorkerVariablesPointAtItsPrivateFiles(t *testing.T) {
 
 // A worker never gets a token, so a token alone is no sign-in for it.
 func TestTokenWithoutAStoredLoginIsNoSignInForAWorker(t *testing.T) {
-	newFixture(t, copilottest.SignedInByToken)
+	f := newFixture(t, copilottest.SignedInByToken)
 	path, err := binary()
 	if err != nil {
 		t.Fatal(err)
@@ -463,6 +470,18 @@ func TestTokenWithoutAStoredLoginIsNoSignInForAWorker(t *testing.T) {
 	copilottest.Set(t, copilottest.ScenarioVariable, "")
 	if err := SignedIn(t.Context(), path); err != nil {
 		t.Errorf("stored login = %v", err)
+	}
+
+	// The question runs with the environment a worker gets.
+	asked := f.starts()
+	session, _ := f.openWorker(t)
+	session.Close()
+	started := f.starts()
+	probe, worker := asked[len(asked)-1], started[len(started)-1]
+	slices.Sort(probe.Variables)
+	slices.Sort(worker.Variables)
+	if !slices.Contains(probe.Variables, "COPILOT_DISABLE_LOGIN_SHELL_ENV") || !slices.Equal(probe.Variables, worker.Variables) {
+		t.Errorf("the sign-in question has the variables\n%v, a worker\n%v", probe.Variables, worker.Variables)
 	}
 }
 

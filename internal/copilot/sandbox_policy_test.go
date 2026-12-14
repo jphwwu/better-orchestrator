@@ -149,6 +149,36 @@ func TestReadPathAddsItselfToTheSandboxPolicyAndNothingElse(t *testing.T) {
 	}
 }
 
+// Copilot opens some system directories for reading by itself, and a state
+// directory that holds the worker's own directories cannot be denied.
+func TestSandboxPolicyRefusesAStateDirectoryThatCopilotOpensByItself(t *testing.T) {
+	newFixture(t)
+	reads, err := systemReads()
+	if err != nil {
+		t.Fatal(err)
+	}
+	skills, err := bundledSkills()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{"/usr/local/var/bo", "/opt/homebrew/var/bo", "/opt/homebrew", "/USR/Local/bo", skills + "/bo"} {
+		in := testInputs(worker.ReadOnly)
+		in.systemReads, in.home, in.checkout = reads, root+"/copilot-home/worker_a", root+"/worktrees/worker_a"
+		in.files = privateFiles{temp: in.home + "/commands/tmp", cache: in.home + "/commands/cache", gitConfig: in.home + "/commands/gitconfig"}
+		in.gitMetadata, in.readable, in.stores = nil, nil, []sandbox.SecretStore{{Path: root, State: true}}
+		if _, err := sandboxPolicy(in); err == nil || !strings.Contains(err.Error(), "state directory "+root+":") {
+			t.Errorf("state directory %s: %v, want a refusal that names it", root, err)
+		}
+	}
+
+	// One beside them, or another service's that the policy denies, is fine.
+	in := testInputs(worker.ReadOnly)
+	in.systemReads, in.stores = reads, append(in.stores, sandbox.SecretStore{Path: "/usr/local/var/other", State: true})
+	if files := testPolicy(t, in).UserPolicy.Filesystem; !slices.Contains(files.DeniedPaths, "/usr/local/var/other") {
+		t.Errorf("the other state directory is not denied: %v", files.DeniedPaths)
+	}
+}
+
 func TestSandboxPolicyRefusesInputsThatWouldOpenTooMuchOrCannotBeExpressed(t *testing.T) {
 	tests := map[string]struct {
 		change func(*policyInputs)

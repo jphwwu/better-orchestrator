@@ -129,6 +129,11 @@ const (
 	PolicyWithUsage      = "policy-with-usage"
 	PolicyWithError      = "policy-with-error"
 	PolicyCutShort       = "policy-cut-short"
+	PolicyWithTokens     = "policy-with-tokens"
+	PolicyWithImage      = "policy-with-image"
+	// PolicyInChunks is harmless: a message before the report, whose first
+	// line arrives in two parts (assumed).
+	PolicyInChunks = "policy-in-chunks"
 )
 
 // WidenedPath is the path WidenedPolicy adds.
@@ -219,8 +224,8 @@ exec '` + binary + `' "$@"
 	Set(t, homesVariable, homes)
 	t.Cleanup(func() {
 		data, _ := os.ReadFile(homes)
-		for _, home := range strings.Fields(string(data)) {
-			Unlock(home)
+		for home := range strings.Lines(string(data)) {
+			Unlock(strings.TrimSuffix(home, "\n"))
 		}
 	})
 }
@@ -261,6 +266,7 @@ func RunIfRequested() {
 		fmt.Println("GitHub Copilot CLI " + release(VersionVariable) + ".")
 	case "--acp":
 		logStart()
+		noteHome()
 		notePID()
 		err := serveACP(os.Stdin, os.Stdout)
 		if err == io.EOF && scenario(IgnoreEOF) {
@@ -326,6 +332,15 @@ func logStart() {
 		}
 	}
 	appendLog(map[string]any{"args": os.Args[1:], "home": home, "pid": os.Getpid(), "settings": string(settings), "variables": variables})
+}
+
+// noteHome records the home of a worker's process for Install's cleanup. The
+// headless question does not come here: it can run with the user's own home.
+func noteHome() {
+	home := os.Getenv("COPILOT_HOME")
+	if !filepath.IsAbs(home) {
+		return
+	}
 	if file, err := os.OpenFile(os.Getenv(homesVariable), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		defer file.Close()
 		_, _ = fmt.Fprintln(file, home)

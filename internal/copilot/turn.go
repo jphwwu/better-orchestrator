@@ -321,9 +321,25 @@ type permissionRequest struct {
 	} `json:"options"`
 }
 
+// answerable reports whether every option has an ID of its own, so that an
+// answer means one option.
+func (r permissionRequest) answerable() bool {
+	seen := map[string]bool{"": true}
+	for _, option := range r.Options {
+		if seen[option.ID] {
+			return false
+		}
+		seen[option.ID] = true
+	}
+	return true
+}
+
 // option is the ID of the one answer of a kind, or "".
 func (r permissionRequest) option(kind string) string {
 	id := ""
+	if !r.answerable() {
+		return ""
+	}
 	for _, option := range r.Options {
 		if option.Kind != kind {
 			continue
@@ -388,9 +404,17 @@ func isPathRequest(params json.RawMessage) bool {
 }
 
 // readablePaths reports whether the sandbox opens every path of a path
-// access request, which lists several separated by commas. A path that itself
-// contains the separator is refused, unless its parts are readable too.
+// access request. Copilot joins several paths with commas and gives them in
+// no other form (measured), so the list can also be the name of one file.
+// That file must be readable too, unless its directory does not exist and no
+// such file can be meant. If one appears after this check, the sandbox still
+// decides about every access.
 func (s *Session) readablePaths(list string) bool {
+	if resolved, err := resolveRequestedPath(list); err != nil || !s.policy.readable(resolved) {
+		if _, err := os.Lstat(filepath.Dir(list)); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
 	for _, path := range strings.Split(list, ", ") {
 		resolved, err := resolveRequestedPath(path)
 		if err != nil || !s.policy.readable(resolved) {

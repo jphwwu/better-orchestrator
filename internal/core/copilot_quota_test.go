@@ -264,3 +264,33 @@ func TestCopilotWorkerWithoutASourceShowsNoQuota(t *testing.T) {
 		t.Fatalf("quota = %+v, want none without a source", quota)
 	}
 }
+
+// The quota is asked with the token of the service's environment, which no
+// Copilot CLI worker uses, so it can belong to another account.
+func TestCopilotCLIWorkerShowsNoQuotaWhileATokenIsSet(t *testing.T) {
+	source := newQuotaSource()
+	source.answer = copilotquota.Quota{RemainingPercent: 62}
+	service := newCopilotService(t, worker.BillingCopilot, source)
+	startCopilotWorker(t, service)
+	<-source.called
+	waitIdle(t, service)
+
+	shown := func(runtime Runtime) bool {
+		run := &workerRun{worker: Worker{Runtime: runtime, BillingMode: worker.BillingCopilot}}
+		service.applyCopilotQuota(run)
+		return run.worker.AccountQuota != nil
+	}
+	for _, name := range []string{"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
+		t.Setenv(name, "")
+	}
+	if !shown(RuntimeCopilot) || !shown(RuntimeOpenCode) {
+		t.Error("a worker shows no quota without a token")
+	}
+	t.Setenv("GH_TOKEN", "dummy-value")
+	if shown(RuntimeCopilot) {
+		t.Error("a Copilot CLI worker shows the quota of the token's account")
+	}
+	if !shown(RuntimeOpenCode) {
+		t.Error("an OpenCode worker lost its quota")
+	}
+}

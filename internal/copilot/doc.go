@@ -48,7 +48,9 @@
 // Every worker runs with its own COPILOT_HOME, Descriptor.RuntimeHome, which
 // the service owns; the owner's ~/.copilot is never a worker's home. The
 // home goes when the worker's stored sessions are deleted (SessionDeleter and
-// SessionStore), so a removal that failed is retried by the next start.
+// SessionStore), so a removal that failed is retried by the next start. It
+// stays while the process group noted in it runs (processRecord). An open
+// that fails removes the home only if it created it.
 //
 // When a request is canceled, fails or is restarted, KeepRecord copies the
 // session state files of the home into runtime-records, from an allow list

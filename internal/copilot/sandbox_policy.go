@@ -29,6 +29,8 @@ type policyInputs struct {
 	readable []string
 	// stores are the secret stores and the service's state directories.
 	stores []sandbox.SecretStore
+	// systemReads are the directories Copilot opens for reading by itself.
+	systemReads []string
 }
 
 // sandboxSettings is the "sandbox" part of Copilot's settings.json. Every
@@ -109,8 +111,14 @@ func sandboxPolicy(in policyInputs) (sandboxSettings, error) {
 		}
 		// A state directory that holds the worker's own directories cannot
 		// be denied, since a denial wins over every grant. It stays closed
-		// because nothing grants it (checkGrant).
+		// because nothing grants it: neither the policy (checkGrant) nor
+		// Copilot itself.
 		if store.State && slices.ContainsFunc(granted, func(path string) bool { return contains(store.Path, path) }) {
+			for _, open := range in.systemReads {
+				if contains(strings.ToLower(open), strings.ToLower(store.Path)) {
+					return sandboxSettings{}, fmt.Errorf("a Copilot CLI worker cannot run with the state directory %s: Copilot opens %s for reading by itself; move the state directory out of it", store.Path, open)
+				}
+			}
 			continue
 		}
 		paths.DeniedPaths = append(paths.DeniedPaths, store.Path)

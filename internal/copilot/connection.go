@@ -108,7 +108,13 @@ func start(ctx context.Context, binary, directory, home string, environment []st
 		_ = process.Wait()
 		return nil, err
 	}
-	recordProcess(home, group)
+	if err := recordProcess(home, group); err != nil {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		_ = process.Wait()
+		releaseGuard(lease)
+		<-guardExited
+		return nil, err
+	}
 
 	c := &connection{
 		process: process, input: input.(*os.File), messages: make(chan message, 64), exited: make(chan struct{}),

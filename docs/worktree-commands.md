@@ -203,6 +203,8 @@ Known limits:
 - **Hooks of the repository** (`.github/hooks`) run without a permission, inside the sandbox. `disableAllHooks` in the worker's settings did not stop them.
 - **Files a Git configuration includes** (`[include]`) are not denied. They stay closed unless they lie in a readable directory.
 - **Other installations.** The check before the first prompt knows the paths Copilot CLI 1.0.125 opens as installed on the Mac it was measured on. A Copilot that keeps its built-in skills elsewhere does not start.
+- **State directory.** A worker does not start when the state directory lies in a directory Copilot opens by itself, such as `/usr/local` or `/opt/homebrew`.
+- **Several paths in one request.** Copilot joins them with commas, so a path that itself contains a comma and a space is usually refused.
 - **Removing a home by hand.** `commands` in a worker's Copilot home is closed for writing; run `chmod 700` on it first. Better Orchestrator does that when it removes a home.
 - **Only commands are confined by the operating system.** Copilot's own process is not: it needs the network and its login.
 - **Paths** may only contain the characters the other sandboxes accept. A worker whose checkout has another one, such as `$` or an umlaut, does not start.

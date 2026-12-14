@@ -55,6 +55,12 @@ func TestPathRequestIsAllowedOnlyInItsMeasuredForm(t *testing.T) {
 		"option twice": func(params, _ object) {
 			params["options"] = []object{{"optionId": "a", "kind": "allow_once"}, {"optionId": "b", "kind": "allow_once"}}
 		},
+		"option without ID": func(params, _ object) {
+			params["options"] = []object{{"optionId": "once", "kind": "allow_once"}, {"optionId": "", "kind": "reject_once"}}
+		},
+		"one ID for two options": func(params, _ object) {
+			params["options"] = []object{{"optionId": "a", "kind": "allow_once"}, {"optionId": "a", "kind": "allow_always"}}
+		},
 		"no locations":        func(_, tool object) { delete(tool, "locations") },
 		"another location":    func(_, tool object) { tool["locations"] = []object{{"path": "/etc/passwd"}} },
 		"further location":    func(_, tool object) { tool["locations"] = []object{{"path": open + "/a.md"}, {"path": "/etc/passwd"}} },
@@ -69,6 +75,37 @@ func TestPathRequestIsAllowedOnlyInItsMeasuredForm(t *testing.T) {
 	}
 	if _, reason := session.decidePermission(json.RawMessage(`{"sessionId":`)); reason == "" {
 		t.Error("a broken request was allowed")
+	}
+}
+
+// A list of paths can be the name of one file as well. Here "first, " is a
+// link out of the open directory, so the one file lies outside.
+func TestListOfPathsIsRefusedWhenItNamesOneUnreadableFile(t *testing.T) {
+	session, open, _ := permissionFixture(t)
+	outside := canonical(t, t.TempDir())
+	if err := os.MkdirAll(outside+open, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	list := open + "/first, " + open + "/second"
+	if !session.readablePaths(list) {
+		t.Fatal("two readable paths were refused")
+	}
+	if err := os.Symlink(outside, open+"/first, "); err != nil {
+		t.Fatal(err)
+	}
+	if session.readablePaths(list) {
+		t.Error("the list was allowed although it names a file outside")
+	}
+
+	// The measured request also names paths of two directories, whose names
+	// together lead nowhere.
+	other := canonical(t, t.TempDir())
+	session.policy.ReadonlyPaths = append(session.policy.ReadonlyPaths, other)
+	if !session.readablePaths(open + ", " + other) {
+		t.Error("two readable directories were refused")
+	}
+	if session.readablePaths(open + "/a, " + outside) {
+		t.Error("a list with an unreadable path was allowed")
 	}
 }
 

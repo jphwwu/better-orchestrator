@@ -170,7 +170,7 @@ func (s *Service) copilotBackend() copilot.Backend {
 // removeCopilotScratch removes the throwaway Copilot sessions a crashed
 // service left behind.
 func (s *Service) removeCopilotScratch() {
-	if err := os.RemoveAll(filepath.Join(s.stateDir, copilotScratch)); err != nil {
+	if err := copilot.RemoveScratch(filepath.Join(s.stateDir, copilotScratch)); err != nil {
 		log.Printf("remove leftover throwaway Copilot CLI sessions: %v", err)
 	}
 }

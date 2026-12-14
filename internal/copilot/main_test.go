@@ -48,9 +48,13 @@ func newFixture(t *testing.T, scenario ...string) *fixture {
 	return f
 }
 
+// state is the state directory that holds the home.
+func (f *fixture) state() string { return filepath.Dir(filepath.Dir(f.home)) }
+
 func (f *fixture) descriptor(model string) worker.Descriptor {
 	return worker.Descriptor{
 		Runtime: "copilot", Role: worker.ReadOnly, Repository: f.checkout, ModelSettings: worker.ModelSettings{Model: model}, RuntimeHome: f.home,
+		StateDirectories: []string{f.state()},
 	}
 }
 

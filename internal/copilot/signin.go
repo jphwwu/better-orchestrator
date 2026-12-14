@@ -14,6 +14,18 @@ import (
 // none of them, because its commands would inherit the token.
 var tokenVariables = []string{"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"}
 
+// TokenVariable names the first token variable set in the service's
+// environment, or "". With one set, Copilot CLI outside a worker may use
+// another account than a worker does.
+func TokenVariable() string {
+	for _, name := range tokenVariables {
+		if os.Getenv(name) != "" {
+			return name
+		}
+	}
+	return ""
+}
+
 // SignedIn reports whether a worker's Copilot CLI will be signed in. It asks
 // the CLI as a worker runs it, with the worker's environment and an empty
 // home, so only a sign-in stored outside both counts.
@@ -22,16 +34,15 @@ func SignedIn(ctx context.Context, binary string) error {
 	if err != nil {
 		return fmt.Errorf("create a home for the Copilot CLI sign-in check: %w", err)
 	}
-	defer os.RemoveAll(home)
-
-	err = copilotquota.SignedInWith(ctx, binary, append(inheritedEnvironment(), homeVariable+"="+home))
-	if !errors.Is(err, copilotquota.ErrNotSignedIn) {
+	defer func() { _ = removeCopilotHome(home) }()
+	files, err := createPrivateFiles(home)
+	if err != nil {
 		return err
 	}
-	for _, name := range tokenVariables {
-		if os.Getenv(name) != "" {
-			return fmt.Errorf("%w: a worker uses only the stored login, and the token in %s does not count, because the worker's commands would inherit it", err, name)
-		}
+
+	err = copilotquota.SignedInWith(ctx, binary, workerEnvironment(home, files))
+	if name := TokenVariable(); name != "" && errors.Is(err, copilotquota.ErrNotSignedIn) {
+		return fmt.Errorf("%w: a worker uses only the stored login, and the token in %s does not count, because the worker's commands would inherit it", err, name)
 	}
 	return err
 }

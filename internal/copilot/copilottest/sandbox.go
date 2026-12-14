@@ -178,8 +178,19 @@ func (s *server) answerPolicy(id json.RawMessage) error {
 			return err
 		}
 	}
-	if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": s.policyReport()}}); err != nil {
-		return err
+	if scenario(PolicyWithImage) {
+		if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "image", "data": "", "mimeType": "image/png"}}); err != nil {
+			return err
+		}
+	}
+	chunks := []string{s.policyReport()}
+	if scenario(PolicyInChunks) {
+		chunks = []string{"Run /login again to use Connectors.", chunks[0][:9], chunks[0][9:]}
+	}
+	for _, text := range chunks {
+		if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": text}}); err != nil {
+			return err
+		}
 	}
 	for flag, event := range map[string]string{PolicyWithUsage: "session.usage_checkpoint", PolicyWithError: "session.error"} {
 		if scenario(flag) {
@@ -191,6 +202,9 @@ func (s *server) answerPolicy(id json.RawMessage) error {
 	reason := "end_turn"
 	if scenario(PolicyCutShort) {
 		reason = "max_tokens"
+	}
+	if scenario(PolicyWithTokens) {
+		return s.result(id, packet{"stopReason": reason, "usage": Usage})
 	}
 	return s.result(id, packet{"stopReason": reason})
 }

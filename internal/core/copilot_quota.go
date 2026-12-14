@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -189,9 +190,15 @@ func answerQuota(answer copilotquota.Quota, at time.Time) *AccountQuota {
 }
 
 // applyCopilotQuota gives a worker billed through Copilot AI credits the
-// cached quota, or none: a worker on another path never shows it.
+// cached quota, or none: a worker on another path never shows it. Nor does a
+// Copilot CLI worker while a token variable is set: the quota is then the
+// token's, and the worker uses the stored login.
 func (s *Service) applyCopilotQuota(run *workerRun) {
 	if run.worker.BillingMode != worker.BillingCopilot {
+		return
+	}
+	if run.worker.Runtime == RuntimeCopilot && copilot.TokenVariable() != "" {
+		run.worker.AccountQuota = nil
 		return
 	}
 

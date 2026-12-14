@@ -2,11 +2,12 @@ package copilot
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/processgroup"
@@ -40,52 +41,85 @@ func releaseGuard(lease *os.File) {
 	_ = lease.Close()
 }
 
+// processRecord is what processFile holds: the process group and when its
+// leader started (processgroup.LeaderStart).
+type processRecord struct {
+	group   int
+	started int64
+}
+
 // recordProcess notes the process group of the worker's running Copilot.
-func recordProcess(home string, group int) {
-	_ = os.WriteFile(filepath.Join(home, processFile), []byte(strconv.Itoa(group)+"\n"), 0o600)
+func recordProcess(home string, group int) error {
+	started, err := processgroup.LeaderStart(group)
+	if err == nil && started == 0 {
+		err = errors.New("it has no start time")
+	}
+	if err == nil {
+		err = replaceFile(filepath.Join(home, processFile), fmt.Appendf(nil, "%d %d\n", group, started))
+	}
+	if err != nil {
+		return fmt.Errorf("record the Copilot CLI process: %w", err)
+	}
+	return nil
 }
 
 // forgetProcess removes the note once that process group is gone, unless a
 // newer process replaced it.
 func forgetProcess(home string, group int) {
+	if recorded, err := recordedProcess(home); err == nil && recorded.group == group {
+		_ = os.Remove(filepath.Join(home, processFile))
+	}
+}
+
+// recordedProcess reads the note; a home without one has the zero record. A
+// note that cannot be read is an error, since a process may still run.
+func recordedProcess(home string) (processRecord, error) {
 	path := filepath.Join(home, processFile)
-	if recorded, ok := recordedProcess(path); ok && recorded == group {
-		_ = os.Remove(path)
+	data, err := readRegularFile(path, 256)
+	if errors.Is(err, fs.ErrNotExist) {
+		return processRecord{}, nil
 	}
-}
-
-func recordedProcess(path string) (int, bool) {
-	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, false
+		return processRecord{}, fmt.Errorf("read the record of the worker's Copilot CLI process: %w", err)
 	}
-	group, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	return group, err == nil && group > 1
+	var record processRecord
+	if n, err := fmt.Sscanf(string(data), "%d %d\n", &record.group, &record.started); n != 2 || err != nil || record.group <= 1 || record.started <= 0 {
+		return processRecord{}, fmt.Errorf("the record of the worker's Copilot CLI process in %s is damaged; remove it once no Copilot CLI process uses this home", path)
+	}
+	return record, nil
 }
 
-// previousProcessGone waits until the process group recorded in home has
-// no process left, at most previousProcessLimit or until ctx ends, and
-// reports whether it is gone. A group that never ran or exited counts as
-// gone, also while its exited leader waits to be reaped.
-func previousProcessGone(ctx context.Context, home string) bool {
-	group, ok := recordedProcess(filepath.Join(home, processFile))
-	if !ok {
-		return true
+// running reports whether something of the recorded group still runs. A
+// leader with another start time belongs to another program that got the
+// number later. Without its leader a group counts as running as long as any
+// member does. Nothing here signals the group.
+func (r processRecord) running() bool {
+	if r.group == 0 || processgroup.Gone(r.group) {
+		return false
+	}
+	started, err := processgroup.LeaderStart(r.group)
+	return err != nil || started == 0 || started == r.started
+}
+
+// waitForPreviousProcess waits until the Copilot recorded in home has ended,
+// at most previousProcessLimit.
+func waitForPreviousProcess(ctx context.Context, home string) error {
+	record, err := recordedProcess(home)
+	if err != nil {
+		return err
 	}
 	deadline := time.NewTimer(previousProcessLimit)
 	defer deadline.Stop()
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
-	for {
-		if processgroup.Gone(group) {
-			return true
-		}
+	for record.running() {
 		select {
 		case <-ctx.Done():
-			return false
+			return fmt.Errorf("waiting for the worker's previous Copilot CLI process was stopped: %w", ctx.Err())
 		case <-deadline.C:
-			return false
+			return fmt.Errorf("the worker's previous Copilot CLI process group %d still runs; try again when it has ended", record.group)
 		case <-tick.C:
 		}
 	}
+	return nil
 }
