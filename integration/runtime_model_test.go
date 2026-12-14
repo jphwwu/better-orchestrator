@@ -136,6 +136,8 @@ func TestWorkerModelPickerAppliesToTheNextTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(h.context, 10*time.Second)
 	defer cancel()
 	terminal.expectConversation(ctx, t, h.repo)
+	// The key needs the conversation, which loads after its header shows.
+	terminal.expect(h.context, t, "gpt-6.2-sol/low")
 	terminal.typeKeys(t, "\x1b[19~")
 	terminal.expect(h.context, t, "Current gpt-6.2-sol · low")
 	terminal.expect(h.context, t, "Next gpt-6.2-sol · low")
@@ -150,6 +152,12 @@ func TestWorkerModelPickerAppliesToTheNextTurn(t *testing.T) {
 
 	followUp := cliJSON[testReceipt](h, "submit", "--worker", worker.WorkerID, "--task", "Apply the selection.")
 	expectWorkerTurnSettings(h, followUp, "gpt-6.2-sol/medium")
+	// While a terminal still shows the turn as running, the key opens the
+	// restart dialog, and its notice moves the rows the clicks below aim at.
+	// A new one starts with the finished turn.
+	terminal.detach(h.context, t)
+	terminal = openTerminalAt(h, 20, 50)
+	terminal.expect(h.context, t, "gpt-6.2-sol/medium")
 
 	offset := len(terminal.contents())
 	terminal.typeKeys(t, "\x1b[19~")
