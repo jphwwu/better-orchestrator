@@ -35,11 +35,12 @@ type bundleFixture struct {
 func newBundleFixture(t *testing.T, finished ...string) *bundleFixture {
 	t.Helper()
 	f := &bundleFixture{t: t, state: t.TempDir(), clock: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)}
-	records := Service{stateDir: f.state}
+	records := newRequestState(f.state)
 	worker := Worker{ID: "worker_a", Role: readOnly, Repository: t.TempDir(), WorkerOwner: WorkerOwner{OwnerID: bundleOwner}}
+	records.workers = []*workerRun{{worker: worker}}
 	for i, id := range finished {
 		request := Request{Receipt: Receipt{WorkerID: worker.ID, RequestID: id}, Sequence: i + 1, Sender: Coordinator, Status: completed, Reply: "Reply of " + id}
-		if err := records.persist(worker, request); err != nil {
+		if err := records.checkpoint(&request); err != nil {
 			t.Fatal(err)
 		}
 	}

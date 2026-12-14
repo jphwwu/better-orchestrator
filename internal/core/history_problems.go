@@ -53,7 +53,7 @@ func (s *Service) reportHistoryProblem(problem HistoryProblem) {
 }
 
 // setWorkerAside loads a worker whose records disagree as closed. Nothing
-// records it again (persist refuses), no cleanup acts on its worktree, branch
+// records it again (writeRecord refuses), no cleanup acts on its worktree, branch
 // or stored sessions, and no wait delivers its requests. skipped names
 // records of the worker that could not be read.
 func (s *Service) setWorkerAside(run *workerRun, reason error, skipped ...string) {

@@ -80,8 +80,16 @@ func worktreeWasRemoved(tree *Worktree) bool {
 }
 
 func (run *workerRun) markWorktreeRemoved() {
-	run.worker.WorktreeRemoved = true
-	run.worker.LatestActivity = "Worktree removed"
+	run.worker.markWorktreeRemoved()
+	run.wakeAfterRemoval()
+}
+
+func (w *Worker) markWorktreeRemoved() {
+	w.WorktreeRemoved = true
+	w.LatestActivity = "Worktree removed"
+}
+
+func (run *workerRun) wakeAfterRemoval() {
 	select {
 	case run.wake <- struct{}{}:
 	default:

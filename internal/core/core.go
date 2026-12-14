@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -518,15 +517,11 @@ type requestRun struct {
 }
 
 type Service struct {
-	context      context.Context
-	binary       string
-	stateDir     string
-	backends     *worker.Registry
-	mu           sync.Mutex
-	workers      []*workerRun
-	failedStarts map[string]Worker
-	requests     map[string]*requestRun
-	submissions  map[string]*requestRun
+	context context.Context
+	binary  string
+	requestState
+	backends *worker.Registry
+	mu       sync.Mutex
 	// sendingNow are the submission IDs of messages that are being handed
 	// to a running turn (delivery now) outside the service lock.
 	sendingNow map[string]bool
@@ -539,7 +534,6 @@ type Service struct {
 	pendingApprovals map[string]pendingApproval
 	pendingQuestions map[string]pendingQuestion
 	approvalSequence uint64
-	workerRevision   uint64
 	deliveryChanged  chan struct{}
 	// bundles are the issued, unconfirmed ack IDs by ID; confirmedAcks the
 	// confirmed ones of the last seven days (delivery_bundle.go).
@@ -560,14 +554,8 @@ type Service struct {
 	cleanupKey        string
 	autoClosed        []string
 
-	// historyProblems is what the restore could not restore; setAside holds
-	// the IDs of the workers it loaded closed for that, whose records
-	// nothing changes (history_problems.go).
+	// historyProblems is what the restore could not restore.
 	historyProblems []HistoryProblem
-	setAside        map[string]bool
-	// historyCheck marks the read-only probe of CheckHistory: it records
-	// nothing and acts on no checkout.
-	historyCheck bool
 
 	notifyAttention   func(WorkerAttention)
 	notifyFinished    func(WorkerFinished)
@@ -677,10 +665,7 @@ func (s *Service) restore() error {
 
 func newService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string) *Service {
 	s := &Service{
-		context: ctx, stateDir: stateDir, binary: codexBinary, providerQuotaPath: providerQuotaPath, cleanupKey: rand.Text(),
-		failedStarts:     make(map[string]Worker),
-		requests:         make(map[string]*requestRun),
-		submissions:      make(map[string]*requestRun),
+		context: ctx, requestState: newRequestState(stateDir), binary: codexBinary, providerQuotaPath: providerQuotaPath, cleanupKey: rand.Text(),
 		sendingNow:       make(map[string]bool),
 		unknownNow:       make(map[string]unknownSendNow),
 		startingFrom:     make(map[string]int),
@@ -822,27 +807,15 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 }
 
 func (s *Service) recordStartLocked(run *workerRun, request *requestRun) error {
-	run.worker.LatestRequestID = request.request.RequestID
-	run.worker.RequestIDs = []string{request.request.RequestID}
-	if err := s.persist(run.worker, request.request); err != nil {
+	if err := s.admitWorker(run, request); err != nil {
 		request.cancel()
 		return fmt.Errorf("record accepted start: %w", err)
 	}
 
-	run.active = request
 	run.stopped = make(chan struct{})
 	s.startingFrom[run.worker.Repository]++
-	s.workers = append(s.workers, run)
-	s.indexRequestLocked(request)
 	s.active.Add(1)
 	return nil
-}
-
-// removeWorkerLocked takes a worker out of the addressable worker list.
-func (s *Service) removeWorkerLocked(run *workerRun) {
-	if index := slices.Index(s.workers, run); index >= 0 {
-		s.workers = slices.Delete(s.workers, index, index+1)
-	}
 }
 
 func (s *Service) Submit(input SubmitInput, sender Sender) (Receipt, error) {
@@ -1082,25 +1055,10 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 		request.request.CarriedSentNow = append(request.request.CarriedSentNow, stopped.request.SentNow...)
 	}
 	receipt := request.request.Receipt.withReview(request.request.Reviewer)
-	isIdle := run.active == nil && len(run.queue) == 0
-	if isIdle {
-		worker.Status = working
-		if worker.LatestRequestID != "" {
-			worker.LatestActivity = "Starting request"
-		}
-		request.request.Status = working
-		request.request.StartedAt = time.Now()
-	}
-	// A message ahead of queued ones is not the latest request: the last
-	// queued one is, because it ends the worker's work. Rules that ask
-	// whether a request is the latest (a correction loop, a restart, a
-	// finished worker) must see the end of the queue.
-	endsQueue := !plan.front || !slices.ContainsFunc(run.queue, func(queued *requestRun) bool { return !queued.front })
-	if endsQueue {
-		worker.LatestRequestID = receipt.RequestID
-	}
-	worker.RequestIDs = append(worker.RequestIDs, receipt.RequestID)
-	if err := s.persist(worker, request.request); err != nil {
+	ownerChanged := run.worker.OwnerID != worker.OwnerID
+	previous := s.requests[run.worker.LatestRequestID]
+	endsQueue, err := s.acceptRequest(run, worker, request, plan.front)
+	if err != nil {
 		request.cancel()
 		if sourceUse != nil {
 			sourceUse.Close()
@@ -1108,10 +1066,7 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 		return Receipt{}, fmt.Errorf("record accepted request: %w", err)
 	}
 
-	ownerChanged := run.worker.OwnerID != worker.OwnerID
-	previous := s.requests[run.worker.LatestRequestID]
-	run.worker = worker
-	s.indexRequestLocked(request)
+	worker = run.worker
 	if stopped != nil {
 		// Before the correction loop below stops its round for the
 		// intervening request: the first source recorded is the one kept.
@@ -1140,23 +1095,11 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 	if ownerChanged {
 		s.notifyDeliveryLocked()
 	}
-	if isIdle {
-		run.active = request
+	if run.active == request {
 		select {
 		case run.wake <- struct{}{}:
 		default:
 		}
-	} else if plan.front {
-		// Behind the messages that were put ahead before it, so that two
-		// interrupts run in the order they were sent.
-		request.front = true
-		ahead := slices.IndexFunc(run.queue, func(queued *requestRun) bool { return !queued.front })
-		if ahead < 0 {
-			ahead = len(run.queue)
-		}
-		run.queue = slices.Insert(run.queue, ahead, request)
-	} else {
-		run.queue = append(run.queue, request)
 	}
 
 	if run.stopped == nil {
@@ -1381,7 +1324,7 @@ func (s *Service) statusLocked(requestID string, deliver bool) (RequestStatus, e
 			return RequestStatus{}, err
 		}
 		if deliver {
-			if err := s.recordDeliveryLocked(dropped, &run.request); err != nil {
+			if err := s.recordDeliveryLocked(&run.request); err != nil {
 				return RequestStatus{}, err
 			}
 		}
@@ -1393,7 +1336,7 @@ func (s *Service) statusLocked(requestID string, deliver bool) (RequestStatus, e
 	}
 
 	if deliver {
-		if err := s.recordDeliveryLocked(worker.worker, &run.request); err != nil {
+		if err := s.recordDeliveryLocked(&run.request); err != nil {
 			return RequestStatus{}, err
 		}
 	}
@@ -1458,11 +1401,7 @@ func (s *Service) wait(ctx context.Context, requestID string, deliver bool) (Req
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if deliver && !run.request.delivered {
-		worker := s.failedStarts[run.request.WorkerID]
-		if active, err := s.workerLocked(run.request.WorkerID); err == nil {
-			worker = active.worker
-		}
-		if err := s.recordDeliveryLocked(worker, &run.request); err != nil {
+		if err := s.recordDeliveryLocked(&run.request); err != nil {
 			return Request{}, err
 		}
 	}
@@ -1584,14 +1523,7 @@ func (s *Service) nextRequest(run *workerRun) (*requestRun, bool) {
 
 	for run.active == nil && len(run.queue) != 0 && s.context.Err() == nil {
 		request := run.queue[0]
-		run.queue[0] = nil
-		run.queue = run.queue[1:]
-		run.active = request
-		run.worker.Status = working
-		run.worker.LatestActivity = "Starting request"
-		request.request.Status = working
-		request.request.StartedAt = time.Now()
-		if err := s.persist(run.worker, request.request); err != nil {
+		if err := s.startRequest(run, run.worker, request); err != nil {
 			s.completeLocked(run, request, "", fmt.Errorf("record request start: %w", err), finishEvidence{})
 		}
 	}
@@ -1631,7 +1563,7 @@ func (s *Service) leaveInterrupted(run *workerRun, request *requestRun) {
 		request.progressTimer.Stop()
 	}
 	stopSilenceWatchLocked(run, request)
-	s.persistProgress(run, request)
+	s.persistProgress(request)
 }
 
 func (s *Service) completeLocked(run *workerRun, request *requestRun, reply string, runError error, evidence finishEvidence) {
@@ -1644,102 +1576,60 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 	stopSilenceWatchLocked(run, request)
 
 	s.expireQuestionsLocked(request)
-	run.active = nil
-	run.worker.Status = ready
-	request.request.FinishedRevision = evidence.revision
-	request.request.FinishedAt = time.Now()
-	request.request.finishThinking(request.request.FinishedAt)
-	request.request.Reply = reply
+	status := completed
 	switch {
 	case runError != nil:
-		request.request.Status = failed
-		request.request.Error = runError.Error()
+		status = failed
 	case request.isCanceled():
-		request.request.Status = canceled
-		request.recordServiceCancel()
-		if request.wip && !request.wipDone {
-			request.request.WIPMessage = "no WIP commit was made: the request ended before its runtime stopped; " +
-				"any changes stay uncommitted in the worktree"
-		}
-		for i := range request.request.ToolGroups {
-			group := &request.request.ToolGroups[i]
-			if group.Status == toolRunning {
-				group.Status = canceled
-			}
-		}
-	default:
-		request.request.Status = completed
+		status = canceled
 	}
-
-	run.worker.LatestActivity = finishedRequestActivity(request.request.Status)
+	end := run.ending(request, status, nil)
+	end.request.FinishedRevision, end.request.Reply = evidence.revision, reply
+	if runError != nil {
+		end.request.Error = runError.Error()
+	} else if status == canceled && request.wip && !request.wipDone {
+		end.request.WIPMessage = "no WIP commit was made: the request ended before its runtime stopped; " +
+			"any changes stay uncommitted in the worktree"
+	}
 	s.refreshCopilotQuota(run)
-	if len(run.queue) != 0 && s.context.Err() == nil {
-		run.worker.Status = working
-		run.worker.LatestActivity = "Starting next request"
+	if s.context.Err() != nil {
+		end.worker.Status, end.worker.LatestActivity = ready, finishedRequestActivity(status)
 	}
-	if run.worker.ReviewOf != "" {
-		if !run.worker.Closed {
-			run.worker.Closed = true
-			run.worker.ClosedAt = request.request.FinishedAt
-		}
-		request.recordReviewerOutcome(run.worker)
-		request.request.Reply = s.reviewReplyLocked(request.request)
+	if end.worker.ReviewOf != "" {
+		end.request.recordReviewerOutcome(end.worker, request.cancelContext)
+		end.request.Reply = s.reviewReplyLocked(end.request)
 	}
 	var reviewers []*workerRun
-	root := s.activeCorrectionLocked(request.request)
+	root := s.activeCorrectionLocked(end.request)
 	// A check that did not pass keeps the review from starting; inside a
 	// correction loop the writer gets the failure instead.
-	checkBlocked := request.request.Status == completed && request.request.Check.blocksReview()
-	reviewing := request.request.Status == completed && !checkBlocked && shouldReviewChanges(request.request.Reviewer, root, evidence.snapshot)
+	checkBlocked := status == completed && end.request.Check.blocksReview()
+	reviewing := status == completed && !checkBlocked && shouldReviewChanges(end.request.Reviewer, root, evidence.snapshot)
 	if reviewing {
-		reviewers = s.preparePanelLocked(run.worker, request, request.request.Reviewer, evidence.snapshot)
+		reviewers = s.preparePanelLocked(end.worker, &end.request, end.request.Reviewer, evidence.snapshot)
 	}
-	if err := s.persist(run.worker, request.request); err != nil {
-		log.Printf("record request %s: %v", request.request.RequestID, err)
-		run.worker.LatestActivity = "Could not record result"
-		request.request.Status = failed
-		// Keep an earlier outcome, such as a cleanup warning, next to the persistence failure.
-		recordError := fmt.Sprintf("record result: %v", err)
-		if request.request.Error != "" {
-			recordError = request.request.Error + "\n" + recordError
+	s.finishRequestLocked(run, request, end, func() {
+		if checkBlocked && request.request.Status == completed && root != nil {
+			s.failedCheckLocked(run, request, root)
+		} else if root != nil && !reviewing && run.worker.ReviewOf == "" {
+			reason := request.request.Status
+			if reason == completed {
+				reason = "unchanged code"
+			}
+			s.stopCorrectionLocked(root, reason)
 		}
-		request.request.Error = recordError
-		if request.request.Review != nil {
-			review := request.request.Review
-			if review.verifies(request.request.RequestID) {
-				review = s.reviewPanelLocked(request.request).snapshot()
-				review.verificationIncomplete(recordError)
-				request.request.Review = review
+		if reviewing {
+			if request.request.Status == completed {
+				_ = s.launchPanelLocked(run.worker, request, reviewers, evidence.snapshot)
 			} else {
-				review.fail(recordError)
-			}
-			if run.worker.ReviewOf != "" {
-				request.request.Reply = review.Report()
+				cancelUnlaunchedReviewers(reviewers, request.request.Status)
+				s.stopCorrectionLocked(root, failed)
 			}
 		}
-	}
-
-	if checkBlocked && request.request.Status == completed && root != nil {
-		s.failedCheckLocked(run, request, root)
-	} else if root != nil && !reviewing && run.worker.ReviewOf == "" {
-		reason := request.request.Status
-		if reason == completed {
-			reason = "unchanged code"
+		if run.worker.ReviewOf != "" {
+			s.finishReviewLocked(request, evidence.reviewCheckout)
 		}
-		s.stopCorrectionLocked(root, reason)
-	}
-	if reviewing {
-		if request.request.Status == completed {
-			_ = s.launchPanelLocked(run.worker, request, reviewers, evidence.snapshot)
-		} else {
-			cancelUnlaunchedReviewers(reviewers, request.request.Status)
-			s.stopCorrectionLocked(root, failed)
-		}
-	}
-	if run.worker.ReviewOf != "" {
-		s.finishReviewLocked(request, evidence.reviewCheckout)
-	}
-	s.finishRequestLocked(request)
+	})
 	s.announceFinishedLocked(run.worker, request.request)
 }
 
@@ -1769,50 +1659,4 @@ func finishedRequestActivity(status string) string {
 	default:
 		return ""
 	}
-}
-
-func (s *Service) persist(worker Worker, request Request) error {
-	if s.setAside[worker.ID] || s.setAside[request.WorkerID] {
-		return fmt.Errorf("worker %s was not restored; its records stay unchanged", request.WorkerID)
-	}
-	// The sequence identifies the conversation order without duplicating its ID list across records.
-	requests := max(len(worker.RequestIDs), request.Sequence)
-	worker.RequestIDs = nil
-	worker.Usage = nil
-
-	// Keep ownership in the history record's existing fields.
-	owner := worker.WorkerOwner
-	worker.WorkerOwner = WorkerOwner{}
-	// The service lock serializes saves. Even a late delivery of an old
-	// request writes the current worker, independently of request sequence.
-	s.workerRevision++
-	record := historyRecord{
-		WorkerRevision: s.workerRevision, WorkerRequests: requests,
-		Worker: worker, Request: request, Submission: request.submission, Delivered: &request.delivered,
-		FinishedSince: request.finishedSince, Thinking: request.thinking, recordedWorkerOwner: recordedWorkerOwner(owner),
-	}
-	return s.writeState(request.RequestID+".json", record)
-}
-
-func (s *Service) writeState(filename string, record any) error {
-	if s.historyCheck {
-		return nil
-	}
-	file, err := os.CreateTemp(s.stateDir, ".state-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	defer file.Close()
-
-	if err := json.NewEncoder(file).Encode(record); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), filepath.Join(s.stateDir, filename))
 }

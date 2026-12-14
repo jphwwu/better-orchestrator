@@ -43,10 +43,9 @@ func (s *Service) ClaimWorker(id string, owner WorkerOwner) (WorkerIdentity, err
 	}
 
 	w.WorkerOwner = adopted
-	if err := s.persist(w, latest.request); err != nil {
+	if err := s.saveWorker(run, w); err != nil {
 		return WorkerIdentity{}, err
 	}
-	run.worker = w
 	s.notifyDeliveryLocked()
 	return w.displayIdentity(), nil
 }

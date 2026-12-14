@@ -34,7 +34,7 @@ func newGrantFixture(t *testing.T) *grantFixture {
 		}
 	}
 	service := &Service{
-		stateDir: state, pendingApprovals: make(map[string]pendingApproval),
+		requestState: newRequestState(state), pendingApprovals: make(map[string]pendingApproval),
 		trustedCommandsFile: filepath.Join(state, "trusted-commands.json"),
 	}
 	return &grantFixture{t: t, service: service, checkout: checkout,
@@ -42,13 +42,15 @@ func newGrantFixture(t *testing.T) *grantFixture {
 }
 
 func (f *grantFixture) worker(repository string) *workerRun {
-	return &workerRun{worker: Worker{ID: "worker_" + filepath.Base(f.t.TempDir()), Repository: repository}}
+	run := &workerRun{worker: Worker{ID: "worker_" + filepath.Base(f.t.TempDir()), Repository: repository}}
+	f.service.workers = append(f.service.workers, run)
+	return run
 }
 
 func (f *grantFixture) request(run *workerRun) *requestRun {
 	cancelContext, cancel := context.WithCancel(context.Background())
 	f.t.Cleanup(cancel)
-	request := &requestRun{request: Request{Receipt: Receipt{RequestID: "request_" + filepath.Base(f.t.TempDir())}}, cancelContext: cancelContext}
+	request := &requestRun{request: Request{Receipt: Receipt{WorkerID: run.worker.ID, RequestID: "request_" + filepath.Base(f.t.TempDir())}}, cancelContext: cancelContext}
 	run.active = request
 	return request
 }

@@ -383,3 +383,29 @@ func TestRestartPreservesTheFinishedIntervalAndClosesOnlyOnce(t *testing.T) {
 		t.Fatal("restart closed the worker a second time")
 	}
 }
+
+func TestFailedFinishedIntervalSaveDoesNotStartTheArchiveClock(t *testing.T) {
+	f := newFinishedFixture(t, readOnly)
+	if _, err := f.service.DeliveryStatus(f.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	// A directory at the destination makes atomic replacement fail.
+	path := filepath.Join(f.service.stateDir, f.RequestID+".json")
+	if err := os.Rename(path, path+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.scan()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".bak", path); err != nil {
+		t.Fatal(err)
+	}
+	f.advance(f.wait)
+	f.assertClosed(false)
+	f.advance(f.wait)
+	f.assertClosed(true)
+}

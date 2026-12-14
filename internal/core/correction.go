@@ -73,10 +73,9 @@ func (loop *CorrectionLoop) snapshot() *CorrectionLoop {
 	return &copy
 }
 
-func (r *requestRun) enableCorrection(w Worker, options ReviewerOptions) {
-	r.correctionOwner = w.OwnerID
-	r.request.Correction = &CorrectionLoop{Limit: options.CorrectionRounds, Rounds: []CorrectionRound{{WriterRequestID: r.request.RequestID}}}
-	r.request.Reviewer = options.snapshot()
+func (r *Request) enableCorrection(options ReviewerOptions) {
+	r.Correction = &CorrectionLoop{Limit: options.CorrectionRounds, Rounds: []CorrectionRound{{WriterRequestID: r.RequestID}}}
+	r.Reviewer = options.snapshot()
 }
 
 func (s *Service) correctionRootLocked(r Request) *requestRun {
@@ -199,24 +198,13 @@ func correctionTestReport(r Request) string {
 	return "No test report from the writer."
 }
 
-func (s *Service) persistCorrectionLocked(root *requestRun) error {
-	writer, err := s.workerLocked(root.request.WorkerID)
-	if err == nil {
-		return s.persist(writer.worker, root.request)
-	}
-	if dropped, ok := s.failedStarts[root.request.WorkerID]; ok {
-		return s.persist(dropped, root.request)
-	}
-	return err
-}
-
 func (s *Service) stopCorrectionLocked(root *requestRun, reason string) error {
 	if root == nil || root.request.Correction.StopReason != "" {
 		return nil
 	}
 	root.request.Correction.StopReason = reason
 	root.request.Correction.StartsAt = time.Time{}
-	if err := s.persistCorrectionLocked(root); err != nil {
+	if err := s.checkpoint(&root.request); err != nil {
 		log.Printf("record stopped correction loop: %v", err)
 		return err
 	}
@@ -294,7 +282,7 @@ func (s *Service) holdCorrectionLocked(root *requestRun, writer *workerRun, revi
 	}
 
 	loop.StartsAt = s.currentTime().Add(s.correctionHold)
-	if err := s.persistCorrectionLocked(root); err != nil {
+	if err := s.checkpoint(&root.request); err != nil {
 		s.stopCorrectionLocked(root, "could not record the correction hold: "+err.Error())
 		return true
 	}
@@ -349,7 +337,7 @@ func (s *Service) dispatchCorrectionLocked(root *requestRun, writer *workerRun, 
 	loop := root.request.Correction
 	loop.Rounds = append(loop.Rounds, CorrectionRound{WriterRequestID: request.request.RequestID})
 	loop.Round++
-	err := s.persistCorrectionLocked(root)
+	err := s.checkpoint(&root.request)
 	if err == nil {
 		_, err = s.acceptLocked(writer, writer.worker, request, deliveryPlan{})
 	}
@@ -420,7 +408,7 @@ func (s *Service) interruptCorrectionLoops() {
 			step.ReviewerRequestID = writer.request.Review.ReviewerRequestID
 		}
 		loop.StopReason, loop.StartsAt = interrupted, time.Time{}
-		if err := s.persistCorrectionLocked(root); err != nil {
+		if err := s.checkpoint(&root.request); err != nil {
 			log.Printf("record the interrupted correction loop of %s: %v", root.request.RequestID, err)
 		}
 	}

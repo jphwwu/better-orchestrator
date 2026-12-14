@@ -317,3 +317,18 @@ func TestCancelSummaryNamesTheSource(t *testing.T) {
 		t.Errorf("completed request summary = %q", got)
 	}
 }
+
+func TestQueuedCancellationRecordsWhenTheRequestEndedWithoutStarting(t *testing.T) {
+	f := startCancelFixture(t, WorkerOwner{})
+	second, err := f.service.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Next"}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.Cancel(f.receipt.WorkerID, CancelOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.service.Wait(t.Context(), second.RequestID)
+	if err != nil || got.Status != canceled || got.CanceledBy == nil || !got.StartedAt.IsZero() || got.FinishedAt.Before(got.CanceledBy.At) {
+		t.Fatalf("queued request = %s, started %v, finished %v, canceled by %+v, error %v", got.Status, got.StartedAt, got.FinishedAt, got.CanceledBy, err)
+	}
+}

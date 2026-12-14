@@ -86,10 +86,10 @@ func (c *ArchivedCleanup) Remove(ctx context.Context, token string) (CleanupResu
 
 func (c *ArchivedCleanup) load(ctx context.Context) (*Service, error) {
 	history := &Service{
-		context: ctx, stateDir: c.stateDir, cleanupKey: c.key,
-		requests: make(map[string]*requestRun), submissions: make(map[string]*requestRun),
+		context: ctx, requestState: newRequestState(c.stateDir), cleanupKey: c.key,
 		removing: make(map[string]bool),
 	}
+	history.failedStarts = nil
 	if err := history.readHistory(); err != nil {
 		return nil, fmt.Errorf("read archive history: %w", err)
 	}
@@ -268,16 +268,6 @@ func (s *Service) releaseRemoval(path string) {
 
 	delete(s.removing, path)
 	s.active.Done()
-}
-
-func (s *Service) workerLocked(workerID string) (*workerRun, error) {
-	for _, run := range s.workers {
-		if run.worker.ID == workerID {
-			return run, nil
-		}
-	}
-
-	return nil, ErrWorkerNotFound
 }
 
 // cleanupBlockerLocked says why the worktree of run cannot be removed now, or

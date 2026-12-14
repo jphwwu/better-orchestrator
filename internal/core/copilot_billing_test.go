@@ -11,7 +11,7 @@ func TestCopilotBillingReachesWorkerSnapshotAndRequestStatus(t *testing.T) {
 	run := &workerRun{worker: Worker{ID: "worker", Runtime: RuntimeOpenCode, Status: ready}}
 	run.setOpenCodeAccess("github-copilot", "gpt-5", worker.Access{BillingMode: worker.BillingCopilot}, filepath.Join(t.TempDir(), "missing.json"))
 
-	service := &Service{context: t.Context(), workers: []*workerRun{run}}
+	service := &Service{context: t.Context(), requestState: requestState{workers: []*workerRun{run}}}
 
 	snapshots := service.workerSnapshotsLocked()
 	if len(snapshots) != 1 || snapshots[0].BillingMode != worker.BillingCopilot || snapshots[0].AccountQuota != nil {

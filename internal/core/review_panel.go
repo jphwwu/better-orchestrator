@@ -16,20 +16,27 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-func (s *Service) preparePanelLocked(writer Worker, parent *requestRun, options ReviewerOptions, snapshot *reviewSnapshot) []*workerRun {
-	panel := &Review{WriterRequestID: parent.request.RequestID, BaseCommit: snapshot.Changes.BaseCommit, Revision: snapshot.Changes.Revision, Status: reviewPending, CaptureError: snapshot.Incomplete}
-	parent.request.Review = panel
+func (s *Service) preparePanelLocked(writer Worker, parent *Request, options ReviewerOptions, snapshot *reviewSnapshot) []*workerRun {
+	panel := &Review{WriterRequestID: parent.RequestID, BaseCommit: snapshot.Changes.BaseCommit, Revision: snapshot.Changes.Revision, Status: reviewPending, CaptureError: snapshot.Incomplete}
+	parent.Review = panel
 	if snapshot.tooLarge {
 		panel.Status = reviewIncomplete
 		return nil
 	}
 
 	panel.BinaryFilesNotRead = snapshot.BinaryFiles
-	root := s.activeCorrectionLocked(parent.request)
+	// A newly requested correction loop lives only on the proposed
+	// request until its panel has been saved.
+	var rootID string
+	if parent.Correction != nil && parent.Correction.StopReason == "" && parent.Correction.current().WriterRequestID == parent.RequestID {
+		rootID = parent.RequestID
+	} else if root := s.activeCorrectionLocked(*parent); root != nil {
+		rootID = root.request.RequestID
+	}
 	var runs []*workerRun
 	for _, spec := range options.panel() {
 		spec.Focus = cmp.Or(spec.Focus, "general")
-		run := s.prepareReviewerLocked(writer, parent, spec, panel, root)
+		run := s.prepareReviewerLocked(writer, parent, spec, panel, rootID)
 		reviewer := run.active.request.Review
 		panel.Reviewers = append(panel.Reviewers, reviewer.Reviewers[0])
 		runs = append(runs, run)
@@ -43,9 +50,9 @@ func (s *Service) preparePanelLocked(writer Worker, parent *requestRun, options 
 		panel.Verification = &FindingVerification{VerifierSpec: spec, Status: "waiting for panel"}
 	}
 	panel.ReviewerRequestID, panel.ReviewerWorkerID = first.RequestID, first.WorkerID
-	if root != nil {
-		root.reviewedCode = snapshot.codeDigest
-		root.request.Correction.current().ReviewerRequestID = first.RequestID
+	if rootID == parent.RequestID {
+		parent.Correction = parent.Correction.snapshot()
+		parent.Correction.current().ReviewerRequestID = first.RequestID
 	}
 	return runs
 }
@@ -85,7 +92,9 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 		}
 
 		request := run.request
-		if id != parent.RequestID && request.StartedAt.IsZero() && !request.finished() {
+		// A queued cancellation has a finish time, but the writer never
+		// received its instructions.
+		if id != parent.RequestID && request.StartedAt.IsZero() && (!request.finished() || request.Status == canceled) {
 			continue
 		}
 		requests = append(requests, request)
@@ -158,29 +167,27 @@ func ranAt(request Request) time.Time {
 	return time.Unix(1<<62, 0)
 }
 
-func (s *Service) prepareReviewerLocked(writer Worker, parent *requestRun, options ReviewerSpec, panel *Review, root *requestRun) *workerRun {
-	run := s.newReviewWorker(writer, parent.request.RequestID, options, "reviewer", "Review of ")
+func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options ReviewerSpec, panel *Review, rootID string) *workerRun {
+	run := s.newReviewWorker(writer, parent.RequestID, options, "reviewer", "Review of ")
 	scope := "Review only this snapshot."
 	if len(run.worker.ReadPaths) > 0 {
 		scope = "Review the implementation captured in this snapshot."
 	}
 
-	reviewTask, _ := s.reviewTaskLocked(writer, parent.request)
+	reviewTask, _ := s.reviewTaskLocked(writer, *parent)
 	task := fmt.Sprintf("Independently review the implementation of the task below. Read changes.json in this directory. "+
 		"It lists the changes from comparison base %s. Read committed.patch, staged.patch and unstaged.patch, and the snapshot_file for each untracked file. "+
 		"Changed binary files are listed by path, size and type. Their contents are unavailable. You may report findings about their use. "+
 		"%s Reply with only the JSON object, without Markdown or any other text. "+
 		"The object has verdict (clean, findings, or incomplete) and findings "+
 		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason.\n\nReviewer focus: %s. %s You may report any actionable finding.%s\n\nOriginal task:\n%s",
-		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), passedCheckNote(writer, parent.request.Check), reviewTask)
+		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), passedCheckNote(writer, parent.Check), reviewTask)
 	r := s.newRequest(run.worker, reviewReadPathsPrompt(run.worker.ReadPaths)+task, Coordinator, submission{}, ReviewerOptions{})
 	member := ReviewerResult{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort, Focus: options.Focus, RequestID: r.request.RequestID, WorkerID: run.worker.ID, Status: reviewPending}
 	review := *panel
 	review.ReviewerRequestID, review.ReviewerWorkerID, review.Reviewers = member.RequestID, member.WorkerID, []ReviewerResult{member}
 	r.request.Review = &review
-	if root != nil {
-		r.request.CorrectionRootID = root.request.RequestID
-	}
+	r.request.CorrectionRootID = rootID
 	run.active = r
 	return run
 }
@@ -239,8 +246,12 @@ func (s *Service) launchPanelLocked(writer Worker, parent *requestRun, runs []*w
 		parent.verificationSnapshot = snapshot
 	}
 	var rootError, launchError error
-	if root != nil && root != parent {
-		rootError = s.persistCorrectionLocked(root)
+	if root != nil {
+		root.reviewedCode = snapshot.codeDigest
+		if root != parent {
+			root.request.Correction.current().ReviewerRequestID = parent.request.Review.ReviewerRequestID
+			rootError = s.checkpoint(&root.request)
+		}
 	}
 	for i, run := range runs {
 		request := run.active
@@ -264,7 +275,7 @@ func (s *Service) launchPanelLocked(writer Worker, parent *requestRun, runs []*w
 			parent.request.Review.noteNotVerified(parent.request.Review.Verification != nil)
 			parent.request.Review.Verification = nil
 		}
-		if err := s.persist(writer, parent.request); err != nil {
+		if err := s.checkpoint(&parent.request); err != nil {
 			log.Printf("record incomplete review: %v", err)
 		}
 		s.stopCorrectionLocked(root, "review failed: "+launchError.Error())
@@ -301,7 +312,7 @@ func (s *Service) updateReviewedRequestLocked(parent *requestRun, child Request)
 		dismissals := panel.Dismissals
 		parent.request.Review = child.Review.snapshot()
 		parent.request.Review.Dismissals = dismissals
-		return s.persist(writer.worker, parent.request)
+		return s.checkpoint(&parent.request)
 	}
 	index := panel.index(child.RequestID)
 	if index < 0 || len(child.Review.Reviewers) != 1 {
@@ -322,7 +333,7 @@ func (s *Service) updateReviewedRequestLocked(parent *requestRun, child Request)
 		panel.Verification = nil
 		panel.noteNotVerified(verifies)
 	}
-	return s.persist(writer.worker, parent.request)
+	return s.checkpoint(&parent.request)
 }
 
 func (r *Review) index(requestID string) int {

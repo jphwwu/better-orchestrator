@@ -14,7 +14,8 @@ type ArchivedConversation struct {
 // ReadArchive reads closed conversations without starting a session or writing its history.
 // Unreadable records are reported alongside the conversations that could be loaded.
 func ReadArchive(stateDir string) ([]ArchivedConversation, error) {
-	history := Service{stateDir: stateDir, requests: make(map[string]*requestRun), submissions: make(map[string]*requestRun)}
+	history := Service{requestState: newRequestState(stateDir)}
+	history.failedStarts = nil
 	historyErrors := []error{history.readHistory()}
 
 	var conversations []ArchivedConversation

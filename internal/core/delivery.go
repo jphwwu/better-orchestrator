@@ -104,18 +104,17 @@ func (s *Service) deliveryStatusLocked(delivery pendingDelivery) RequestStatus {
 	return status
 }
 
-func (s *Service) recordDeliveryLocked(worker Worker, request *Request) error {
+func (s *Service) recordDeliveryLocked(request *Request) error {
 	if request.delivered || !request.finished() {
 		return nil
 	}
 
 	delivered := *request
 	delivered.delivered = true
-	if err := s.persist(worker, delivered); err != nil {
+	if err := s.saveRequest(request, delivered); err != nil {
 		return fmt.Errorf("record delivery of request %s: %w", request.RequestID, err)
 	}
 
-	request.delivered = true
 	return nil
 }
 
@@ -131,11 +130,6 @@ func RequestFinished(status string) bool {
 	default:
 		return false
 	}
-}
-
-func (s *Service) finishRequestLocked(request *requestRun) {
-	close(request.done)
-	s.notifyDeliveryLocked()
 }
 
 func (s *Service) notifyDeliveryLocked() {

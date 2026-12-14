@@ -647,7 +647,7 @@ func TestRunWaitBudgetsStoredToolOutputAndReplaysAfterRestart(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newRunFixture(t)
-			worker := f.addWorker("worker_1", bundleOwner, runLabel)
+			f.addWorker("worker_1", bundleOwner, runLabel)
 			for i, id := range []string{"request_a", "request_b", "request_c"} {
 				f.finishNow("worker_1", id)
 				size := 500
@@ -656,7 +656,7 @@ func TestRunWaitBudgetsStoredToolOutputAndReplaysAfterRestart(t *testing.T) {
 				}
 				request := &f.requests[id].request
 				request.ToolGroups = []ToolGroup{{Kind: "exec", Status: completed, Output: strings.Repeat("<", size)}}
-				if err := f.persist(worker.worker, *request); err != nil {
+				if err := f.checkpoint(request); err != nil {
 					t.Fatal(err)
 				}
 			}

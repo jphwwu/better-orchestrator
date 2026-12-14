@@ -169,7 +169,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 				request.progressTimer.Stop()
 			}
 			stopSilenceWatchLocked(run, request)
-			s.persistProgress(run, request)
+			s.persistProgress(request)
 			s.mu.Unlock()
 			return session
 		}
@@ -297,7 +297,7 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 		ObserveRequestUsage: func(usage worker.RequestUsage) { s.recordRequestUsage(run, request, usage) },
 		RetireSessions:      retire,
 		RecordSession: func(opened string, abandoned []string) error {
-			if err := s.recordSessionOwnership(run, request, opened, abandoned); err != nil {
+			if err := s.recordSessionOwnership(run, opened, abandoned); err != nil {
 				// Keep the established refusal text for a failed ownership write.
 				return fmt.Errorf("record OpenCode session ownership: %w", err)
 			}

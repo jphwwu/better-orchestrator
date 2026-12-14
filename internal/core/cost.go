@@ -208,7 +208,7 @@ func (s *Service) recordRequestUsage(run *workerRun, request *requestRun, usage 
 		return
 	}
 	if request.request.finished() {
-		if err := s.persist(run.worker, request.request); err != nil {
+		if err := s.checkpoint(&request.request); err != nil {
 			log.Printf("record cost of %s: %v", request.request.RequestID, err)
 		}
 	}

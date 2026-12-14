@@ -3,10 +3,8 @@ package core
 import (
 	"context"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -17,7 +15,7 @@ func (s *Service) startWorker(run *workerRun, admitted Worker, request *requestR
 	defer s.removeReviewSnapshot(admitted)
 	startup, cancel := context.WithCancel(s.context)
 	stop := context.AfterFunc(request.cancelContext, cancel)
-	provisioned, session, info, err := s.provisionWorker(startup, run, admitted, request, snapshot)
+	provisioned, session, info, err := s.provisionWorker(startup, run, admitted, snapshot)
 	if err == nil {
 		err = s.activateStart(startup, run, provisioned, request, session, info)
 	}
@@ -64,7 +62,7 @@ func (s *Service) startWorker(run *workerRun, admitted Worker, request *requestR
 	s.finishStartupFailure(run, provisioned, request, err, rollbackErr, removal)
 }
 
-func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provisioned Worker, request *requestRun, snapshot *reviewSnapshot) (Worker, worker.Session, worker.OpenInfo, error) {
+func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provisioned Worker, snapshot *reviewSnapshot) (Worker, worker.Session, worker.OpenInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return provisioned, nil, worker.OpenInfo{}, err
 	}
@@ -110,10 +108,7 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 		s.mu.Lock()
 		pending := run.worker
 		pending.Worktree, pending.AdoptedFrom = tree, provisioned.AdoptedFrom
-		err = s.persist(pending, request.request)
-		if err == nil {
-			run.worker = pending
-		}
+		err = s.saveWorker(run, pending)
 		s.mu.Unlock()
 		if err != nil {
 			return provisioned, nil, worker.OpenInfo{}, fmt.Errorf("record assigned checkout: %w", err)
@@ -144,7 +139,7 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 	startup, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
 	defer cancel()
 
-	descriptor.RecordSession = func(id string) error { return s.recordSessionOwnership(run, request, id, nil) }
+	descriptor.RecordSession = func(id string) error { return s.recordSessionOwnership(run, id, nil) }
 	session, info, err := backend.Open(s.context, startup, descriptor, checkout, "")
 	return provisioned, session, info, err
 }
@@ -188,16 +183,10 @@ func (s *Service) activateStart(ctx context.Context, run *workerRun, provisioned
 	started.DiffBase = provisioned.DiffBase
 	started.Provider, started.EffectiveModel = info.Provider, info.Model
 	started.NativeSessionID = info.SessionID
-	started.StartupPending = false
-	started.Status, started.LatestActivity = working, "Starting request"
-
-	outcome := request.request
-	outcome.Status, outcome.StartedAt = working, time.Now()
-	if err := s.persist(started, outcome); err != nil {
+	if err := s.startRequest(run, started, request); err != nil {
 		return fmt.Errorf("record provisioned worker: %w", err)
 	}
 
-	run.worker, request.request = started, outcome
 	if info.VerifiedModel != "" {
 		s.recordWorkerUsageLocked(run, worker.UsageUpdate{
 			RequestedModel: started.ModelSettings.Model, EffectiveModel: info.VerifiedModel,
@@ -221,56 +210,32 @@ func (s *Service) finishStartupFailure(run *workerRun, provisioned Worker, reque
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.removeWorkerLocked(run)
-	failedWorker := run.worker
-	removal.forget(&failedWorker)
-	failedWorker.StartupPending, failedWorker.StartupFailed = false, true
-	failedWorker.Worktree, failedWorker.WorktreeRemoved = provisioned.Worktree, provisioned.WorktreeRemoved
-
+	status := failed
 	switch {
 	case request.isCanceled():
-		failedWorker.Status, failedWorker.LatestActivity = canceled, "Start canceled"
-		request.request.Status = canceled
-		request.recordServiceCancel()
+		status = canceled
 	case s.context.Err() != nil:
-		failedWorker.Status, failedWorker.LatestActivity = interrupted, "Start interrupted"
-		request.request.Status = interrupted
-	default:
-		failedWorker.Status, failedWorker.LatestActivity = failed, "Runtime startup failed"
-		request.request.Status = failed
-		request.request.Error = cause.Error()
+		status = interrupted
 	}
-
-	request.request.FinishedAt = time.Now()
-	s.failedStarts[failedWorker.ID] = failedWorker
-	// A close that waits for this start reads what became of the worktree here.
-	run.worker = failedWorker
+	end := run.ending(request, status, nil)
+	removal.forget(&end.worker)
+	end.worker.Worktree, end.worker.WorktreeRemoved = provisioned.Worktree, provisioned.WorktreeRemoved
+	if status == failed {
+		end.request.Error = cause.Error()
+	}
 	if rollbackErr != nil {
-		appendStartupError(&request.request, fmt.Errorf("roll back assigned checkout: %w", rollbackErr))
+		appendRequestError(&end.request, fmt.Errorf("roll back assigned checkout: %w", rollbackErr))
 	}
-	if failedWorker.ReviewOf != "" {
-		request.recordReviewerOutcome(failedWorker)
+	if end.worker.ReviewOf != "" {
+		end.request.recordReviewerOutcome(end.worker, request.cancelContext)
 	}
-	if err := s.persist(failedWorker, request.request); err != nil {
-		log.Printf("record failed start for worker %s: %v", failedWorker.ID, err)
-		appendStartupError(&request.request, fmt.Errorf("record failed start: %w", err))
-	}
-
-	request.cancel()
-	close(run.startupDone)
-	if failedWorker.ReviewOf != "" {
-		s.finishReviewLocked(request, checkout)
-	} else {
-		s.stopCorrectionLocked(s.activeCorrectionLocked(request.request), request.request.Status)
-	}
-	s.finishRequestLocked(request)
-}
-
-func appendStartupError(request *Request, err error) {
-	if request.Error == "" {
-		request.Error = err.Error()
-		return
-	}
-
-	request.Error += "\n" + err.Error()
+	s.finishRequestLocked(run, request, end, func() {
+		request.cancel()
+		close(run.startupDone)
+		if end.worker.ReviewOf != "" {
+			s.finishReviewLocked(request, checkout)
+		} else {
+			s.stopCorrectionLocked(s.activeCorrectionLocked(request.request), request.request.Status)
+		}
+	})
 }

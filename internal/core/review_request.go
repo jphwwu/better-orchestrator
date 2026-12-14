@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -75,7 +76,7 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 		return Receipt{}, errors.New("writer request or review changed during capture. Request a new review again")
 	}
 
-	original := parent.request
+	next := parent.request
 	if input.Reviewer.CorrectionRounds > 0 {
 		if writer.worker.OwnerID != input.WorkerOwner.OwnerID {
 			return Receipt{}, errors.New("only the current writer owner can enable corrections")
@@ -83,21 +84,23 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 		if latest != input.RequestID || writer.worker.Closed {
 			return Receipt{}, errors.New("corrections require the latest request of an open writer")
 		}
-		if s.correctionRootLocked(original) != nil {
+		if s.correctionRootLocked(next) != nil {
 			return Receipt{}, errors.New("this writing request already belongs to a correction loop; use a new writing request")
 		}
-		parent.enableCorrection(writer.worker, input.Reviewer)
+		next.enableCorrection(input.Reviewer)
 	}
 	if prior != nil {
-		parent.request.ReviewHistory = append(parent.request.ReviewHistory, *prior)
+		next.ReviewHistory = append(slices.Clip(next.ReviewHistory), *prior)
 	}
-	reviewers := s.preparePanelLocked(writer.worker, parent, input.Reviewer, snapshot)
-	if err := s.persist(writer.worker, parent.request); err != nil {
-		parent.request = original
+	reviewers := s.preparePanelLocked(writer.worker, &next, input.Reviewer, snapshot)
+	if err := s.saveRequest(&parent.request, next); err != nil {
 		for _, reviewer := range reviewers {
 			reviewer.active.cancel()
 		}
 		return Receipt{}, fmt.Errorf("record requested review: %w", err)
+	}
+	if input.Reviewer.CorrectionRounds > 0 {
+		parent.correctionOwner = writer.worker.OwnerID
 	}
 	if err := s.launchPanelLocked(writer.worker, parent, reviewers, snapshot); err != nil {
 		return Receipt{}, err

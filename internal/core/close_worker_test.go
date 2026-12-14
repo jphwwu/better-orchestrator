@@ -19,7 +19,7 @@ func TestCloseOwnedWorkerRefusesBusyWorkerWithoutChangingItsState(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			run := &workerRun{worker: Worker{ID: "worker", Status: ready, WorkerOwner: WorkerOwner{OwnerID: "owner"}}}
 			request := &requestRun{}
-			service := &Service{context: t.Context(), workers: []*workerRun{run}}
+			service := &Service{context: t.Context(), requestState: requestState{workers: []*workerRun{run}}}
 			switch tc.name {
 			case "status working":
 				run.worker.Status = working
@@ -85,7 +85,7 @@ func TestCloseOwnedWorkerRefusesMissingOrDifferentOwnership(t *testing.T) {
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			run := &workerRun{worker: Worker{ID: "worker", Status: ready, WorkerOwner: WorkerOwner{OwnerID: tc.owner}}}
-			service := &Service{context: t.Context(), workers: []*workerRun{run}}
+			service := &Service{context: t.Context(), requestState: requestState{workers: []*workerRun{run}}}
 			before := run.worker.snapshot()
 			err := service.CloseOwnedWorker(t.Context(), run.worker.ID, tc.caller)
 			if !errors.Is(err, ErrWorkerCloseRefused) || !strings.Contains(err.Error(), tc.reason) {
@@ -100,7 +100,7 @@ func TestCloseOwnedWorkerRefusesMissingOrDifferentOwnership(t *testing.T) {
 
 func TestCloseOwnedWorkerChecksOwnershipEvenAfterClosure(t *testing.T) {
 	run := &workerRun{worker: Worker{ID: "worker", Closed: true, ClosedBy: User, WorkerOwner: WorkerOwner{OwnerID: "owner"}}}
-	service := &Service{context: t.Context(), workers: []*workerRun{run}}
+	service := &Service{context: t.Context(), requestState: requestState{workers: []*workerRun{run}}}
 	for _, caller := range []string{"", "foreign"} {
 		if err := service.CloseOwnedWorker(t.Context(), run.worker.ID, caller); !errors.Is(err, ErrWorkerCloseRefused) {
 			t.Fatalf("caller %q close returned %v", caller, err)
@@ -113,7 +113,7 @@ func TestCloseOwnedWorkerChecksOwnershipEvenAfterClosure(t *testing.T) {
 
 func TestCloseOwnedWorkerAsksToWaitForARunningCancel(t *testing.T) {
 	run := &workerRun{worker: Worker{ID: "worker", Status: canceling, WorkerOwner: WorkerOwner{OwnerID: "owner"}}}
-	service := &Service{context: t.Context(), workers: []*workerRun{run}}
+	service := &Service{context: t.Context(), requestState: requestState{workers: []*workerRun{run}}}
 
 	err := service.CloseOwnedWorker(t.Context(), run.worker.ID, "owner")
 	if !errors.Is(err, ErrWorkerCloseRefused) || !IsWorkerCanceling(err) || !strings.Contains(err.Error(), "close --wait") || strings.Contains(err.Error(), "use cancel") {
@@ -128,8 +128,8 @@ func TestCloseOwnedWorkerRefusesBothWorkersOfAnActiveCorrectionLoop(t *testing.T
 	owner := WorkerOwner{OwnerID: "owner"}
 	writer := &workerRun{worker: Worker{ID: "writer", Status: ready, LatestRequestID: "written", WorkerOwner: owner}}
 	reviewer := &workerRun{worker: Worker{ID: "reviewer", Status: ready, LatestRequestID: "reviewed", WorkerOwner: owner}}
-	service := &Service{context: t.Context(), workers: []*workerRun{writer, reviewer},
-		requests: map[string]*requestRun{"written": root, "reviewed": review}}
+	service := &Service{context: t.Context(), requestState: requestState{workers: []*workerRun{writer, reviewer},
+		requests: map[string]*requestRun{"written": root, "reviewed": review}}}
 
 	for _, run := range service.workers {
 		err := service.CloseOwnedWorker(t.Context(), run.worker.ID, "owner")

@@ -70,7 +70,8 @@ func (s *Service) recordRequestRevision(run *workerRun, request *requestRun, che
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	request.request.Revision = revision
+	next := request.request
+	next.Revision = revision
 	if correction {
 		root := s.activeCorrectionLocked(request.request)
 		if root == nil {
@@ -96,7 +97,7 @@ func (s *Service) recordRequestRevision(run *workerRun, request *requestRun, che
 			return errors.New("worktree changed before correction dispatch")
 		}
 	}
-	return s.persist(run.worker, request.request)
+	return s.saveRequest(&request.request, next)
 }
 
 func (s *Service) finishedRevision(run *workerRun) RequestRevision {

@@ -101,7 +101,7 @@ func workerCheckout(w Worker) string {
 
 // recordSessionOwnership persists the adapter's account of its owned sessions
 // before a start or replacement can proceed.
-func (s *Service) recordSessionOwnership(run *workerRun, request *requestRun, id string, abandoned []string) error {
+func (s *Service) recordSessionOwnership(run *workerRun, id string, abandoned []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -109,12 +109,7 @@ func (s *Service) recordSessionOwnership(run *workerRun, request *requestRun, id
 	pending.NativeSessionID = id
 	pending.AbandonedSessionIDs = slices.Clone(abandoned)
 	pending.NativeSessionRevision++
-	if err := s.persist(pending, request.request); err != nil {
-		return err
-	}
-
-	run.worker = pending
-	return nil
+	return s.saveWorker(run, pending)
 }
 
 // deleteClosedWorkerSessions removes a closed worker's stored sessions and
@@ -133,12 +128,10 @@ func (s *Service) deleteClosedWorkerSessions(run *workerRun, session worker.Sess
 	if !removal.forget(&updated) {
 		return
 	}
-	if err := s.persist(updated, s.requests[updated.LatestRequestID].request); err != nil {
+	if err := s.saveWorker(run, updated); err != nil {
 		log.Printf("record removed sessions of worker %s: %v", updated.ID, err)
 		return
 	}
-
-	run.worker = updated
 }
 
 // deleteFailedStartSessions removes the stored sessions a failed start still
@@ -157,12 +150,10 @@ func (s *Service) deleteFailedStartSessions(workerID string) {
 	if !removal.forget(&updated) {
 		return
 	}
-	if err := s.persist(updated, s.requests[updated.LatestRequestID].request); err != nil {
+	if err := s.saveFailedStart(updated); err != nil {
 		log.Printf("record removed sessions of failed start %s: %v", workerID, err)
 		return
 	}
-
-	s.failedStarts[workerID] = updated
 }
 
 // retireFailedStartCheckout retries removing the checkout and branch a failed
@@ -186,12 +177,10 @@ func (s *Service) retireFailedStartCheckout(workerID string) {
 		return
 	}
 	updated.Worktree, updated.WorktreeRemoved = failedStart.Worktree, failedStart.WorktreeRemoved
-	if err := s.persist(updated, s.requests[updated.LatestRequestID].request); err != nil {
+	if err := s.saveFailedStart(updated); err != nil {
 		log.Printf("record removed checkout of failed start %s: %v", workerID, err)
 		return
 	}
-
-	s.failedStarts[workerID] = updated
 }
 
 // retryLeftoverCleanup retries, one worker at a time in the background,

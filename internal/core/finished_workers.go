@@ -129,11 +129,7 @@ func (m finishedWorkerMonitor) record(run *workerRun, w Worker, reason string, m
 	removed := missing && finishable && !run.worker.WorktreeRemoved &&
 		now.Sub(run.missingSince) >= missingWorktreeGrace && checkoutMissing(w.Worktree.Path)
 	if since != latest.finishedSince || removed {
-		latest.finishedSince = since
-		if removed {
-			run.markWorktreeRemoved()
-		}
-		if err := s.persist(run.worker, *latest); err != nil {
+		if err := s.saveFinishedState(run, since, removed); err != nil {
 			log.Printf("record finished state for %s: %v", w.ID, err)
 			return
 		}

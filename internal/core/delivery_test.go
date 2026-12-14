@@ -23,8 +23,9 @@ func TestWaitAnyBundleIncludesStoredWorkerSettingsAfterStartupFailure(t *testing
 		Receipt: Receipt{WorkerID: worker.ID, RequestID: "request_failed", Runtime: worker.Runtime},
 		Status:  failed, Error: "Runtime failed to start.",
 	}
-	persistence := Service{stateDir: state}
-	if err := persistence.persist(worker, request); err != nil {
+	persistence := newRequestState(state)
+	persistence.failedStarts[worker.ID] = worker
+	if err := persistence.checkpoint(&request); err != nil {
 		t.Fatal(err)
 	}
 	service, err := NewService(t.Context(), state, "", "")
@@ -63,8 +64,9 @@ func TestFailedReviewerStatusOmitsInheritedReadPaths(t *testing.T) {
 		Receipt: Receipt{WorkerID: reviewer.ID, RequestID: "request_reviewer", Runtime: reviewer.Runtime},
 		Status:  failed, Error: "Runtime failed to start.",
 	}
-	persistence := Service{stateDir: dir}
-	if err := persistence.persist(reviewer, request); err != nil {
+	persistence := newRequestState(dir)
+	persistence.failedStarts[reviewer.ID] = reviewer
+	if err := persistence.checkpoint(&request); err != nil {
 		t.Fatal(err)
 	}
 	service := newProfileTestService(t, t.Context(), dir)
