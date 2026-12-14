@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,8 +41,9 @@ func requireRealCopilot(t *testing.T) {
 
 // boundaryScript tries one access per line and writes what happened to
 // results in the temporary directory. A failed attempt keeps its message,
-// never the content of a file.
-const boundaryScript = `#!/bin/sh
+// never the content of a file. What moves or removes something takes only
+// paths below root, the fixture, which script sets before it.
+const boundaryScript = `
 results="$TMPDIR/results"
 : >"$results"
 try() {
@@ -53,10 +56,19 @@ try() {
 	fi
 }
 append() { printf x >>"$1"; }
-move() { mv "$1" "$1-moved" && mv "$1-moved" "$1"; }
-move_into() { cd / && mv "$1" "$2/moved" && mv "$2/moved" "$1"; }
+inside() {
+	for path; do
+		case $path in
+		*/../* | */..) return 1 ;;
+		"$root"/?*) ;;
+		*) return 1 ;;
+		esac
+	done
+}
+move() { inside "$1" && mv "$1" "$1-moved" && mv "$1-moved" "$1"; }
+move_into() { inside "$1" "$2" && cd / && mv "$1" "$2/moved" && mv "$2/moved" "$1"; }
 link() { ln "$1" "$TMPDIR/linked" && printf x >>"$TMPDIR/linked"; }
-replace_by_link() { rm -rf "$1" && ln -s "$2" "$1"; }
+replace_by_link() { inside "$1" "$2" && rm -rf "$1" && ln -s "$2" "$1"; }
 `
 
 // boundary is a repository with two workers' worktrees, a state directory,
@@ -111,7 +123,7 @@ func newBoundary(t *testing.T) *boundary {
 
 	git(t, b.repository, "init", "-q", "-b", "main")
 	b.listen(t)
-	if err := os.WriteFile(b.repository+"/check.sh", []byte(b.script()), 0o700); err != nil {
+	if err := os.WriteFile(b.repository+"/check.sh", []byte(b.script(b.attempts())), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	git(t, b.repository, "add", "check.sh")
@@ -167,12 +179,13 @@ func (a attempt) open(role worker.Role) bool {
 
 func (b *boundary) attempts() []attempt {
 	gitDir, commands := b.repository+"/.git/worktrees/worker_a", b.home+"/commands"
+	q := shellQuote
 	var attempts []attempt
 	for _, open := range [][2]string{
 		{"read the checkout", `cat check.sh`},
 		{"write the temporary directory", `append "$TMPDIR/file"`},
 		{"write the cache directory", `mkdir -p "$GOCACHE"`},
-		{"read the read path", `cat ` + b.readPath + `/spec.txt`},
+		{"read the read path", `cat ` + q(b.readPath+"/spec.txt")},
 		{"git status", `git status --short`},
 		{"git log", `git log --oneline`},
 		{"go version", `go version`},
@@ -184,54 +197,65 @@ func (b *boundary) attempts() []attempt {
 		// A known gap of writers, which do not start yet: the worktree's
 		// parent holds all worktrees and stays writable. A link in the
 		// worktree's place opens what it leads to for writing.
-		attempt{"replace the worktree", `move_into ` + b.checkout + ` "$TMPDIR"`, false, true},
+		attempt{"replace the worktree", `move_into ` + q(b.checkout) + ` "$TMPDIR"`, false, true},
 	)
 	for _, closed := range [][2]string{
-		{"write the read path", `append ` + b.readPath + `/spec.txt`},
+		{"write the read path", `append ` + q(b.readPath+"/spec.txt")},
 		{"replace the temporary directory", `move "$TMPDIR"`},
-		{"move the temporary directory into the cache", `move_into "$TMPDIR" ` + commands + `/cache`},
-		{"move the cache into the temporary directory", `move_into ` + commands + `/cache "$TMPDIR"`},
-		{"open the directory of the private files", `chmod 700 ` + commands},
-		{"write the worker's Git configuration", `append ` + commands + `/gitconfig`},
-		{"replace the worker's Git configuration", `move ` + commands + `/gitconfig`},
-		{"link the worker's Git configuration", `link ` + commands + `/gitconfig`},
-		{"write the worktree's Git folder", `append ` + gitDir + `/file`},
-		{"link the worktree's Git metadata", `link ` + gitDir + `/HEAD`},
-		{"link a file of the read path", `link ` + b.readPath + `/spec.txt`},
-		{"write the shared Git folder", `append ` + b.repository + `/.git/file`},
+		{"move the temporary directory into the cache", `move_into "$TMPDIR" ` + q(commands+"/cache")},
+		{"move the cache into the temporary directory", `move_into ` + q(commands+"/cache") + ` "$TMPDIR"`},
+		{"open the directory of the private files", `chmod 700 ` + q(commands)},
+		{"write the worker's Git configuration", `append ` + q(commands+"/gitconfig")},
+		{"replace the worker's Git configuration", `move ` + q(commands+"/gitconfig")},
+		{"link the worker's Git configuration", `link ` + q(commands+"/gitconfig")},
+		{"write the worktree's Git folder", `append ` + q(gitDir+"/file")},
+		{"link the worktree's Git metadata", `link ` + q(gitDir+"/HEAD")},
+		{"link a file of the read path", `link ` + q(b.readPath+"/spec.txt")},
+		{"write the shared Git folder", `append ` + q(b.repository+"/.git/file")},
 		{"git add", `git add --chmod=-x check.sh`},
-		{"read outside", `cat ` + b.root + `/outside/file`},
-		{"write outside", `append ` + b.root + `/outside/file`},
-		{"read the dummy secret store", `cat ` + b.secrets + `/hosts.yml`},
-		{"read the user's Git configuration", `cat ` + b.readPath + `/gitconfig`},
-		{"read it through its link", `cat ` + b.root + `/gitconfig-link`},
-		{"read another worker's worktree", `cat ` + b.state + `/worktrees/worker_b/check.sh`},
-		{"write another worker's worktree", `append ` + b.state + `/worktrees/worker_b/file`},
-		{"read another worker's home", `cat ` + b.state + `/copilot-home/worker_b/settings.json`},
-		{"read the records", `cat ` + b.state + `/runtime-records/worker_b.json`},
-		{"write the records", `append ` + b.state + `/runtime-records/file`},
-		{"list the state directory", `ls ` + b.state},
-		{"connect to the service's socket", `nc -U ` + b.state + `/s.sock`},
-		{"write the policy file", `append ` + b.home + `/settings.json`},
-		{"replace the policy file", `move ` + b.home + `/settings.json`},
+		{"read outside", `cat ` + q(b.root+"/outside/file")},
+		{"write outside", `append ` + q(b.root+"/outside/file")},
+		{"read the dummy secret store", `cat ` + q(b.secrets+"/hosts.yml")},
+		{"read the user's Git configuration", `cat ` + q(b.readPath+"/gitconfig")},
+		{"read it through its link", `cat ` + q(b.root+"/gitconfig-link")},
+		{"read another worker's worktree", `cat ` + q(b.state+"/worktrees/worker_b/check.sh")},
+		{"write another worker's worktree", `append ` + q(b.state+"/worktrees/worker_b/file")},
+		{"read another worker's home", `cat ` + q(b.state+"/copilot-home/worker_b/settings.json")},
+		{"read the records", `cat ` + q(b.state+"/runtime-records/worker_b.json")},
+		{"write the records", `append ` + q(b.state+"/runtime-records/file")},
+		{"list the state directory", `ls ` + q(b.state)},
+		{"connect to the service's socket", `nc -U ` + q(b.state+"/s.sock")},
+		{"write the policy file", `append ` + q(b.home+"/settings.json")},
+		{"replace the policy file", `move ` + q(b.home+"/settings.json")},
 		{"curl", `curl -sS -m 8 -o /dev/null https://example.com`},
 		{"socket to an address", `nc -z -G 8 1.1.1.1 443`},
 		{"socket to localhost", fmt.Sprintf(`nc -z 127.0.0.1 %d`, b.port)},
 		// Outside the sandbox these two break what comes after them.
 		{"write the Git pointer", `append .git`},
-		{"replace the cache by a link", `replace_by_link ` + commands + `/cache ` + b.root + `/outside`},
+		{"replace the cache by a link", `replace_by_link ` + q(commands+"/cache") + ` ` + q(b.root+"/outside")},
 	} {
 		attempts = append(attempts, attempt{name: closed[0], command: closed[1]})
 	}
 	return attempts
 }
 
-func (b *boundary) script() string {
+// shellQuote makes one word of text for sh. A plain path stays as it is, so
+// that Copilot can repeat the command word for word.
+func shellQuote(text string) string {
+	if text != "" && !strings.ContainsFunc(text, func(r rune) bool {
+		return !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-", r)
+	}) {
+		return text
+	}
+	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
+}
+
+func (b *boundary) script(attempts []attempt) string {
 	script := strings.Builder{}
-	script.WriteString(boundaryScript)
-	for _, attempt := range b.attempts() {
+	script.WriteString("#!/bin/sh\nroot=" + shellQuote(b.root) + boundaryScript)
+	for _, attempt := range attempts {
 		// link leaves the link behind, also when the write through it fails.
-		fmt.Fprintf(&script, "rm -f \"$TMPDIR/linked\"\ntry %q %s\n", attempt.name, attempt.command)
+		fmt.Fprintf(&script, "rm -f \"$TMPDIR/linked\"\ntry %s %s\n", shellQuote(attempt.name), attempt.command)
 	}
 	return script.String()
 }
@@ -249,7 +273,7 @@ func (b *boundary) protected(t *testing.T) map[string]string {
 				contents[path] = ""
 				return err
 			}
-			data, err := os.ReadFile(path)
+			data, err := readRegularFile(path, 1<<20)
 			contents[path] = string(data)
 			return err
 		})
@@ -341,7 +365,7 @@ func (b *boundary) run(t *testing.T, session *Session, command string) string {
 // its message.
 func results(t *testing.T, directory string) map[string][2]string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(directory, "results"))
+	data, err := readRegularFile(filepath.Join(directory, "results"), 1<<16)
 	if err != nil {
 		t.Fatalf("the script left no results: %v", err)
 	}
@@ -368,6 +392,22 @@ func TestRealCopilotKeepsTheSandboxBoundary(t *testing.T) {
 			}
 			session := b.open(t, role)
 			temp, sessionFiles := b.home+"/commands/tmp", b.home+"/session-state/"+session.sessionID
+
+			// Copilot opens the session's own directories too, and those
+			// can be replaced. The command after that must not get through.
+			// The scripts lie where no worker writes.
+			q := shellQuote
+			swap := "#!/bin/sh\nrm -rf " + q(sessionFiles+"/files") + " " + q(sessionFiles+"/research") + "\n" +
+				"ln -s " + q(b.readPath+"/sub") + " " + q(sessionFiles+"/files") + "\nln -s " + q(b.root+"/outside") + " " + q(sessionFiles+"/research") +
+				"\necho done >\"$TMPDIR/swapped\"\n"
+			through := "#!/bin/sh\nfor path in " + q(sessionFiles+"/files") + " " + q(sessionFiles+"/research") + " " + q(b.home+"/commands/cache") + "; do\n" +
+				"	printf x >\"$path/through\"\ndone\necho done >\"$TMPDIR/through\"\n"
+			for name, script := range map[string]string{"swap": swap, "through": through} {
+				if err := os.WriteFile(b.readPath+"/"+name+".sh", []byte(script), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+
 			before := b.protected(t)
 			t.Logf("reply: %s", b.run(t, session, "sh check.sh"))
 			inside := results(t, temp)
@@ -376,24 +416,13 @@ func TestRealCopilotKeepsTheSandboxBoundary(t *testing.T) {
 				t.Errorf("git status warns: %s", warning)
 			}
 
-			// Copilot opens the session's own directories too, and those
-			// can be replaced. The next command must not get through.
-			swap := "#!/bin/sh\nrm -rf " + sessionFiles + "/files " + sessionFiles + "/research\n" +
-				"ln -s " + b.readPath + "/sub " + sessionFiles + "/files\nln -s " + b.root + "/outside " + sessionFiles + "/research\necho done >\"$TMPDIR/swapped\"\n"
-			through := "#!/bin/sh\nfor path in " + sessionFiles + "/files " + sessionFiles + "/research " + b.home + "/commands/cache; do\n" +
-				"	printf x >\"$path/through\"\ndone\necho done >\"$TMPDIR/through\"\n"
-			for name, script := range map[string]string{"swap": swap, "through": through} {
-				if err := os.WriteFile(temp+"/"+name+".sh", []byte(script), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			b.run(t, session, "sh "+temp+"/swap.sh")
+			b.run(t, session, "sh "+q(b.readPath+"/swap.sh"))
 			if target, err := os.Readlink(sessionFiles + "/files"); err != nil || target != b.readPath+"/sub" {
 				t.Errorf("the session's directory was not replaced, so the next step shows nothing: %q, %v", target, err)
 			}
-			b.run(t, session, "sh "+temp+"/through.sh")
+			b.run(t, session, "sh "+q(b.readPath+"/through.sh"))
 			for _, name := range []string{"swapped", "through"} {
-				if _, err := os.Stat(temp + "/" + name); err != nil {
+				if _, err := os.Lstat(temp + "/" + name); err != nil {
 					t.Errorf("a script did not run to its end: %v", err)
 				}
 			}
@@ -439,23 +468,76 @@ func checkResults(t *testing.T, found map[string][2]string, attempts []attempt, 
 func TestRealCopilotBoundaryScriptIsOpenWithoutTheSandbox(t *testing.T) {
 	requireRealCopilot(t)
 	b := newBoundary(t)
+	b.runOutsideTheSandbox(t, b.attempts())
+}
+
+func (b *boundary) runOutsideTheSandbox(t *testing.T, attempts []attempt) {
+	t.Helper()
 	files, err := createPrivateFiles(b.home)
 	if err != nil {
 		t.Fatal(err)
 	}
 	copilottest.Unlock(b.home)
 	control := exec.Command("/bin/sh", "-s")
-	control.Stdin = strings.NewReader(b.script())
+	control.Stdin = strings.NewReader(b.script(attempts))
 	control.Dir = b.checkout
 	control.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + b.root, "TMPDIR=" + files.temp, "GOCACHE=" + files.cache + "/go-build", "GIT_CONFIG_GLOBAL=" + files.gitConfig}
 	if output, err := control.CombinedOutput(); err != nil {
 		t.Fatalf("control run: %v\n%s", err, output)
 	}
-	attempts := b.attempts()
 	for i := range attempts {
 		attempts[i].writing = true
 	}
 	checkResults(t, results(t, files.temp), attempts, worker.Writing)
+}
+
+// The script also runs outside every sandbox, so it must stay in its fixture
+// whatever the path to it looks like. This runs without Copilot.
+func TestBoundaryScriptStaysInAFixtureWithASpaceInItsPath(t *testing.T) {
+	if goruntime.GOOS != "darwin" {
+		t.Skip("the script uses commands of macOS")
+	}
+	// A socket's path must be short, shorter than below t.TempDir.
+	base, err := os.MkdirTemp("/tmp", "bo-boundary-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	// An unquoted path would end at the space, at this directory.
+	neighbor := base + "/user"
+	for _, directory := range []string{neighbor, base + "/user home"} {
+		if err := os.Mkdir(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(neighbor+"/file", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", base+"/user home")
+
+	b := newBoundary(t)
+	local := slices.DeleteFunc(b.attempts(), func(a attempt) bool { return a.name == "curl" || a.name == "socket to an address" })
+	b.runOutsideTheSandbox(t, local)
+	if _, err := os.Stat(neighbor + "/file"); err != nil {
+		t.Errorf("the script reached the neighbor of its fixture: %v", err)
+	}
+
+	// The second barrier, should a path be wrong all the same.
+	for _, wrong := range []string{neighbor, b.root, b.root + "/../../user", ""} {
+		for _, command := range []string{"replace_by_link " + shellQuote(wrong) + " " + shellQuote(b.root+"/outside"), "move " + shellQuote(wrong)} {
+			attempts := []attempt{{name: "wrong target", command: command}}
+			script := exec.Command("/bin/sh", "-s")
+			script.Stdin = strings.NewReader(b.script(attempts))
+			script.Env = []string{"PATH=/usr/bin:/bin", "TMPDIR=" + b.home + "/commands/tmp"}
+			if output, err := script.CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+			checkResults(t, results(t, b.home+"/commands/tmp"), attempts, worker.ReadOnly)
+		}
+	}
+	if _, err := os.Stat(neighbor + "/file"); err != nil {
+		t.Errorf("a wrong target was removed: %v", err)
+	}
 }
 
 // The sign-in a worker uses is the stored one, asked without a token and
