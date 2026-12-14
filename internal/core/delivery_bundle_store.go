@@ -87,9 +87,9 @@ func (s *Service) pruneConfirmedAcksLocked() {
 
 // restoreBundles loads the bundles a previous run of the service issued and
 // nobody confirmed. Their requests stay out of new bundles of their owners
-// until the ack. The ack ID of a single wait is confirmed now: the questions
-// and stalls it covered ended with the previous run, so passing it later is
-// a no-op. A file it cannot read, or one with another mode or owner than the
+// until the ack. A single wait's ack can still confirm a question in a
+// replayed bundle, even though its live question ended with the previous run.
+// A file it cannot read, or one with another mode or owner than the
 // service writes, is skipped with a note in the log: the service still starts.
 // A request of a skipped bundle goes into a new bundle, and an ID of a
 // skipped confirmed file is refused when it comes back as an ack.
@@ -134,11 +134,7 @@ func (s *Service) restoreBundles() {
 			continue
 		}
 		s.bundleSequence = max(s.bundleSequence, bundle.Sequence)
-		if _, confirmed := s.confirmedAcks[bundle.ID]; confirmed || bundle.Single {
-			if !confirmed {
-				s.confirmedAcks[bundle.ID] = confirmedAck{Owner: bundle.Owner, At: bundle.CreatedAt}
-				changed = true
-			}
+		if _, confirmed := s.confirmedAcks[bundle.ID]; confirmed {
 			if err := s.removeBundleFile(bundle.ID); err != nil {
 				log.Printf("remove confirmed delivery bundle %s: %v", bundle.ID, err)
 			}
@@ -146,6 +142,7 @@ func (s *Service) restoreBundles() {
 		}
 		s.bundles[bundle.ID] = &bundle
 	}
+	s.pruneSingleAcksLocked()
 
 	before := len(s.confirmedAcks)
 	s.pruneConfirmedAcksLocked()

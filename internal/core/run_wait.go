@@ -234,8 +234,8 @@ func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (de
 		if err := s.waitContextError(ctx); err != nil {
 			return deliveryReturn{}, err
 		}
-		if bundle := s.unconfirmedBundleLocked(owner, wait.scope.label); bundle != nil {
-			returned := deliveryReturn{id: bundle.ID, repeat: true, brief: bundle.Brief, statuses: slices.Clone(bundle.Content), more: bundle.More, wokeFor: WokeForRepeat}
+		if bundle, statuses := s.unconfirmedBundleLocked(owner, wait.scope.label); bundle != nil {
+			returned := deliveryReturn{id: bundle.ID, repeat: true, brief: bundle.Brief, statuses: statuses, more: bundle.More, wokeFor: WokeForRepeat}
 			if wait.run {
 				verdict := quiescence(s.runStateLocked(wait.scope, nil))
 				returned.quiescent, returned.busy = verdict.Quiet, verdict.Busy

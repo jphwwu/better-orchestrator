@@ -331,7 +331,7 @@ func (p InProcess) ListClosedWorkers(_ context.Context, _ bool, label string) (c
 }
 
 func (p InProcess) Status(_ context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
-	status, err := p.Service.Status(requestID)
+	status, err := p.Service.DeliveryStatus(requestID)
 	return status.CoordinatorResult(includeToolGroups), err
 }
 

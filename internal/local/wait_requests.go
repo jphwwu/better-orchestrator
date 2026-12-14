@@ -32,7 +32,7 @@ var ErrStallLimit = errors.New("the stall limit of a wait must be between 0 (no 
 
 // WaitForRequests waits like WaitFirst. A positive timeout that expires first
 // returns the first request's status with WaitTimedOut set, and no error; the
-// deadline lives on the caller's side, and the ack was applied all the same.
+// caller's deadline can expire before the service receives the ack.
 func WaitForRequests(ctx context.Context, waiter EventWaiter, requestIDs []string, includeToolGroups bool, stall *time.Duration, timeout time.Duration, ack string) (core.CoordinatorRequest, error) {
 	if len(requestIDs) == 0 {
 		return core.CoordinatorRequest{}, errors.New("name at least one request to wait for")

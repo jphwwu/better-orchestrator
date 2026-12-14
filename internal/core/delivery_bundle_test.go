@@ -489,6 +489,87 @@ func TestAQuestionInAnUnconfirmedBundleComesBackWithTheBundle(t *testing.T) {
 	}
 }
 
+func TestSingleWaitAckRemovesQuestionFromAnUnconfirmedBundle(t *testing.T) {
+	for _, name := range []string{"live", "after_restart", "ack_after_restart"} {
+		t.Run(name, func(t *testing.T) {
+			f := newRunFixture(t)
+			f.addWorker("questioner", bundleOwner, runLabel)
+			f.addWorker("finished", bundleOwner, runLabel)
+			f.ask(f.work("questioner", "request_question"))
+			f.finishNow("finished", "request_done")
+
+			ids := []string{"request_question"}
+			single, err := f.WaitRequests(t.Context(), ids, bundleOwner, false, WaitOptions{})
+			if err != nil || len(single.Questions) != 1 || single.AckID == "" {
+				t.Fatalf("single wait = %+v, %v; want the question and its ack ID", single, err)
+			}
+			bundle := f.wait(bundleOwner, "")
+			requireBundle(t, bundle, false, "request_done", "request_question")
+
+			// Confirm only the single wait. The unanswered question still
+			// keeps the request running.
+			ack := ""
+			if name == "ack_after_restart" {
+				f.restartRun()
+				ack = single.AckID
+			} else {
+				ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+				defer cancel()
+				if status, err := f.WaitRequests(ctx, ids, bundleOwner, false, WaitOptions{Ack: single.AckID}); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("single wait after its ack = %+v, %v; want it to block", status, err)
+				}
+			}
+			if name == "after_restart" {
+				f.restartRun()
+			}
+
+			replay := f.wait(bundleOwner, ack)
+			requireBundle(t, replay, true, "request_done")
+			if replay.ID != bundle.ID {
+				t.Fatalf("replayed bundle ID = %q, want %q", replay.ID, bundle.ID)
+			}
+			if name != "live" {
+				// Recovery interrupted the request that had asked the question.
+				// Its final result is a separate event and follows the old bundle.
+				next := f.wait(bundleOwner, bundle.ID)
+				requireBundle(t, next, false, "request_question")
+				if next.Statuses[0].AwaitingAnswer || next.Statuses[0].Status != interrupted {
+					t.Fatalf("next bundle = %+v, want the interruption without a question event", next.Statuses[0])
+				}
+			} else {
+				f.requireBlocks(bundleOwner, bundle.ID)
+			}
+		})
+	}
+}
+
+func TestFailedAlsoStalledAckSaveLeavesFinishedReplyAvailable(t *testing.T) {
+	f := newRunFixture(t)
+	f.addWorker("finished", bundleOwner, runLabel)
+	f.addWorker("silent", bundleOwner, runLabel)
+	f.finishNow("finished", "request_done")
+	f.stall(f.work("silent", "request_stall"))
+
+	// A file at the bundle directory path blocks ack writes, while request
+	// history in the parent directory stays writable.
+	path := f.bundleDirectoryPath()
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"request_done", "request_stall"}
+	_, err := f.WaitRequests(t.Context(), ids, bundleOwner, false, WaitOptions{Stalls: true})
+	if err == nil || !strings.Contains(err.Error(), "record delivery bundle") {
+		t.Fatalf("wait with an unwritable ack path = %v, want an ack save error", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := f.Status("request_done"); err != nil || status.Reply != "Reply of request_done" {
+		t.Fatalf("stored reply = %q, %v; want the finished reply", status.Reply, err)
+	}
+	requireBundle(t, f.wait(bundleOwner, ""), false, "request_done", "request_stall")
+}
+
 func TestAStallComesBackOnTheNextSingleWaitUntilItsAck(t *testing.T) {
 	f := startStallFixture(t, stallLimit, 0)
 	f.do(func(req worker.Request) { req.PromptSent() })

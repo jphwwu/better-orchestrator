@@ -11,7 +11,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestWaitForRunWorksInAPrivateSessionUnderItsSessionID(t *testing.T) {
+func privateRunToolFixture(t *testing.T) func(string, map[string]any) []byte {
+	t.Helper()
 	dir := t.TempDir()
 	record, err := json.Marshal(map[string]any{
 		"worker": map[string]any{"id": "worker_one", "name": "First worker", "role": "read-only", "run_label": "run-a", "repository": t.TempDir()},
@@ -31,6 +32,10 @@ func TestWaitForRunWorksInAPrivateSessionUnderItsSessionID(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "request_one.json"), record, 0600); err != nil {
 		t.Fatal(err)
 	}
+	other := `{"worker":{"id":"worker_other","role":"read-only","run_label":"run-b"},"request":{"worker_id":"worker_other","request_id":"request_other","sequence":1,"sender":"coordinating agent","status":"completed"},"delivered":true}`
+	if err := os.WriteFile(filepath.Join(dir, "request_other.json"), []byte(other), 0600); err != nil {
+		t.Fatal(err)
+	}
 	service, err := core.NewService(t.Context(), dir, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -40,23 +45,31 @@ func TestWaitForRunWorksInAPrivateSessionUnderItsSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer server.Close()
+	t.Cleanup(func() { _ = server.Close() })
 	client, err := mcp.NewClient(&mcp.Implementation{Name: "run-fixture", Version: "1"}, nil).Connect(t.Context(), clientTransport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
-	callWait := func(arguments map[string]any) []byte {
+	t.Cleanup(func() { _ = client.Close() })
+	return func(tool string, arguments map[string]any) []byte {
 		t.Helper()
-		result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "wait_for_run", Arguments: arguments})
+		result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: arguments})
 		if err != nil || result.IsError {
-			t.Fatalf("wait_for_run %v = %+v, %v", arguments, result, err)
+			t.Fatalf("%s %v = %+v, %v", tool, arguments, result, err)
 		}
 		data, err := json.Marshal(result.StructuredContent)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return data
+	}
+}
+
+func TestWaitForRunWorksInAPrivateSessionUnderItsSessionID(t *testing.T) {
+	call := privateRunToolFixture(t)
+	callWait := func(arguments map[string]any) []byte {
+		t.Helper()
+		return call("wait_for_run", arguments)
 	}
 	wait := func(arguments map[string]any) core.RunBundle {
 		t.Helper()
@@ -89,6 +102,64 @@ func TestWaitForRunWorksInAPrivateSessionUnderItsSessionID(t *testing.T) {
 	if empty := wait(map[string]any{"run_label": "run-a", "until_quiescent": true, "ack": brief.BundleID}); empty.BundleID != "" ||
 		!empty.Quiescent || len(empty.Entries) != 0 {
 		t.Fatalf("wait after the ack = %+v, want an empty quiescent return", empty)
+	}
+}
+
+func TestPrivateTargetedReadsDeliverFinishedRequestsToRunWait(t *testing.T) {
+	for _, read := range []struct {
+		name string
+		tool string
+		args map[string]any
+	}{
+		{"status", "request_status", map[string]any{"request_id": "request_one"}},
+		{"wait_one", "wait_for_reply", map[string]any{"request_id": "request_one"}},
+		{"wait_several", "wait_for_reply", map[string]any{"request_ids": []string{"request_one", "request_other"}}},
+	} {
+		for _, order := range []string{"read_first", "run_first"} {
+			t.Run(read.name+"/"+order, func(t *testing.T) {
+				call := privateRunToolFixture(t)
+				wait := func(ack string) core.RunBundle {
+					t.Helper()
+					var bundle core.RunBundle
+					if err := json.Unmarshal(call("wait_for_run", map[string]any{"run_label": "run-a", "until_quiescent": true,
+						"debounce_seconds": 0, "ack": ack}), &bundle); err != nil {
+						t.Fatal(err)
+					}
+					return bundle
+				}
+				var oldID string
+				if order == "run_first" {
+					first := wait("")
+					if first.BundleID == "" || len(first.Entries) != 1 || first.Entries[0].RequestID != "request_one" {
+						t.Fatalf("first run wait = %+v, want request_one in a bundle", first)
+					}
+					oldID = first.BundleID
+				}
+				readReply := func(tool string, args map[string]any) {
+					t.Helper()
+					var reply core.CoordinatorRequest
+					if err := json.Unmarshal(call(tool, args), &reply); err != nil {
+						t.Fatal(err)
+					}
+					if reply.RequestID != "request_one" || reply.Status != "completed" || reply.Reply != "Done.\r\nMore detail." {
+						t.Fatalf("%s = %+v, want the finished reply", tool, reply)
+					}
+				}
+				readReply(read.tool, read.args)
+				if again := wait(""); len(again.Entries) != 0 {
+					t.Fatalf("run wait after %s returned %d entries, want no delivered reply", read.tool, len(again.Entries))
+				}
+				// The finished reply remains readable through either targeted tool.
+				args := map[string]any{"request_id": "request_one"}
+				readReply("request_status", args)
+				readReply("wait_for_reply", args)
+				if oldID != "" {
+					if again := wait(oldID); len(again.Entries) != 0 {
+						t.Fatalf("run wait after acknowledging %s = %+v, want no delivered reply", oldID, again)
+					}
+				}
+			})
+		}
 	}
 }
 

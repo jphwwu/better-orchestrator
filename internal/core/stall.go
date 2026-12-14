@@ -221,8 +221,13 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 			return status, err
 		}
 		status.AlsoStalled = s.alsoStalledLocked(main, requests, owner, private, options)
-		err = s.singleAckLocked(owner, &status, main.quietEpisode)
-		return status, err
+		if err := s.singleAckLocked(owner, &status, main.quietEpisode); err != nil {
+			return RequestStatus{}, err
+		}
+		if err := s.recordDeliveryLocked(&main.request); err != nil {
+			return RequestStatus{}, err
+		}
+		return status, nil
 	}
 
 	for {
@@ -233,7 +238,7 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 			// A restart that is handing the request over names its
 			// successor only once the new worker started.
 			if request.request.finished() && !request.restartPending() {
-				status, err := s.statusLocked(request.request.RequestID, !private)
+				status, err := s.statusLocked(request.request.RequestID, false)
 				return returned(request, status, err)
 			}
 		}
