@@ -167,7 +167,7 @@ func waitScriptedTurn(t *testing.T, backend scriptedReviewRuntime) worker.Reques
 	case request := <-backend.started:
 		return request
 	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for a scripted turn")
+		fatalWithStacks(t, "timed out waiting for a scripted turn")
 	}
 	return worker.Request{}
 }

@@ -129,7 +129,7 @@ func (f *stopFixture) run() stopRun {
 	case run := <-f.backend.runs:
 		return run
 	case <-time.After(10 * time.Second):
-		f.Fatal("timed out waiting for a request to run")
+		fatalWithStacks(f, "timed out waiting for a request to run")
 	}
 	return stopRun{}
 }
