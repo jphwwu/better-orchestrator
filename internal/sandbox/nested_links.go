@@ -52,14 +52,74 @@ type repositoryLinks struct {
 	// orchestrator relies on them for the checkout itself, so a path
 	// through them back into the checkout does not count.
 	pathToCheckout []os.FileInfo
-	writable       []os.FileInfo
+	writable       []writablePlace
 	// known caches whether Git's discovery stops at a directory.
 	known map[string]bool
 }
 
+// writablePlace is a directory where workers can write. Below existing, the
+// nearest directory there is, planned holds the names that lead to a place
+// that does not exist yet. A name "*" stands for any one.
+type writablePlace struct {
+	existing os.FileInfo
+	planned  []string
+}
+
+func planWritablePlace(path string) (writablePlace, error) {
+	var place writablePlace
+	for {
+		name := filepath.Base(path)
+		if name != "*" {
+			info, err := os.Stat(path)
+			if err == nil {
+				place.existing = info
+				return place, nil
+			}
+			if !missing(err) {
+				return writablePlace{}, err
+			}
+		}
+		place.planned = append([]string{name}, place.planned...)
+		path = filepath.Dir(path)
+	}
+}
+
+// leadsTo reports whether names, a path below existing, starts with the
+// planned ones. They are compared without their letter case.
+func (p writablePlace) leadsTo(names []string) bool {
+	if len(names) < len(p.planned) {
+		return false
+	}
+	for i, name := range p.planned {
+		if name != "*" && !strings.EqualFold(name, names[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// inWritablePlace reports whether path is a writable place or lies below
+// one. Like withinAny it compares directories, not paths.
+func (l *repositoryLinks) inWritablePlace(path string) bool {
+	var below []string
+	for ; ; path = filepath.Dir(path) {
+		if info, err := os.Stat(path); err == nil {
+			for _, place := range l.writable {
+				if os.SameFile(info, place.existing) && place.leadsTo(below) {
+					return true
+				}
+			}
+		}
+		if path == filepath.Dir(path) {
+			return false
+		}
+		below = append([]string{filepath.Base(path)}, below...)
+	}
+}
+
 // newRepositoryLinks returns nil and the error when checkout cannot be
-// checked. Writable places that do not exist are skipped.
-func newRepositoryLinks(checkout string, writable []string) (*repositoryLinks, error) {
+// checked. Writable places that do not exist are skipped, planned ones not.
+func newRepositoryLinks(checkout string, writable, planned []string) (*repositoryLinks, error) {
 	physical, err := filepath.EvalSymlinks(checkout)
 	var info os.FileInfo
 	if err == nil {
@@ -79,8 +139,15 @@ func newRepositoryLinks(checkout string, writable []string) (*repositoryLinks, e
 	}
 	for _, place := range writable {
 		if info, err := os.Stat(place); err == nil {
-			links.writable = append(links.writable, info)
+			links.writable = append(links.writable, writablePlace{existing: info})
 		}
+	}
+	for _, path := range planned {
+		place, err := planWritablePlace(path)
+		if err != nil {
+			return nil, fmt.Errorf("check the symbolic links in %s: %w", checkout, err)
+		}
+		links.writable = append(links.writable, place)
 	}
 	return links, nil
 }
@@ -98,7 +165,7 @@ func (l *repositoryLinks) targetToReplace(name string) (string, bool) {
 		if withinAny(directory, l.checkoutInfo) || l.onPathToCheckout(entry) || entry == "" && l.onPathToCheckout(directory) {
 			return
 		}
-		if withinAny(directory, l.writable) {
+		if l.inWritablePlace(directory) {
 			throughWritable = true
 		}
 	})
@@ -114,7 +181,7 @@ func (l *repositoryLinks) targetToReplace(name string) (string, bool) {
 	if withinAny(target, l.checkoutInfo) {
 		return "", false
 	}
-	if withinAny(target, l.writable) {
+	if l.inWritablePlace(target) {
 		return target, true
 	}
 	if info, err := os.Stat(target); err != nil || !info.IsDir() {

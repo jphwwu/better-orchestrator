@@ -60,7 +60,9 @@ type nestedEntry struct {
 // directory Git would take for a repository although nothing in it is named
 // .git (see gitDirectoryHead). A symbolic link that leads out of checkout to
 // a repository, or to a place where workers can write (WorkerWritablePlaces
-// and the further places the caller names), is replaced by an ignored directory containing a note (repositoryLinks).
+// and the further absolute places the caller names, which count before they
+// exist and in which a name "*" stands for any one), is replaced by an
+// ignored directory containing a note (repositoryLinks).
 // It returns the slash-separated paths it moved or replaced, relative to
 // checkout. A worker sandbox that
 // cannot forbid nested repositories (Codex), or a directory moved into the
@@ -69,10 +71,10 @@ type nestedEntry struct {
 // the worker swaps a directory for a symbolic link meanwhile; only resolving
 // links reads outside it.
 func QuarantineNestedRepositories(checkout string, places ...string) ([]string, error) {
-	return quarantineNestedRepositories(checkout, append(WorkerWritablePlaces(), places...))
+	return quarantineNestedRepositories(checkout, WorkerWritablePlaces(), places...)
 }
 
-func quarantineNestedRepositories(checkout string, writable []string) ([]string, error) {
+func quarantineNestedRepositories(checkout string, writable []string, planned ...string) ([]string, error) {
 	root, err := os.OpenRoot(checkout)
 	if err != nil {
 		return nil, err
@@ -80,7 +82,7 @@ func quarantineNestedRepositories(checkout string, writable []string) ([]string,
 	defer root.Close()
 
 	var found []nestedEntry
-	links, setupErr := newRepositoryLinks(checkout, writable)
+	links, setupErr := newRepositoryLinks(checkout, writable, planned)
 	walkErrors := setupErr
 	err = walkNestedRepositories(root, scanQuarantine, links, func(entry nestedEntry) error {
 		found = append(found, entry)

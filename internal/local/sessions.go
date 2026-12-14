@@ -29,7 +29,7 @@ import (
 const SharedSessionID = "shared"
 
 const (
-	sessionsDirectory = "sessions"
+	sessionsDirectory = core.SessionsDirectory
 	sessionFile       = "session.json"
 	autostartEnv      = "BETTER_ORCHESTRATOR_NO_AUTOSTART"
 	sessionHashBytes  = 11

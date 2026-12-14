@@ -141,6 +141,10 @@ func (s *Service) readPathRules(repository string) (readPathRules, error) {
 	return rules, nil
 }
 
+// SessionsDirectory is the directory below the user state root that holds
+// the state directory of each private service.
+const SessionsDirectory = "sessions"
+
 // stateDirectories are the service's state directories as absolute paths:
 // the session's, with the writing workers' worktrees, and the user state
 // root, which holds every session's. Read paths must stay clear of them,

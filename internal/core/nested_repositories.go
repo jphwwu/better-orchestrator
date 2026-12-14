@@ -2,6 +2,7 @@ package core
 
 import (
 	"log"
+	"path/filepath"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -43,7 +44,7 @@ func (s *Service) quarantineNestedRepositories(run *workerRun, request *requestR
 		return nil
 	}
 
-	moved, err := sandbox.QuarantineNestedRepositories(tree.Path, copilot.Homes(s.stateDir))
+	moved, err := sandbox.QuarantineNestedRepositories(tree.Path, s.copilotHomes()...)
 	observer := s.approvalObserver(run, request)
 	for _, path := range moved {
 		observer.Denied("", runtime.Operation{
@@ -53,4 +54,15 @@ func (s *Service) quarantineNestedRepositories(run *workerRun, request *requestR
 		}, nestedRepositoryReason)
 	}
 	return err
+}
+
+// copilotHomes are the directories of the Copilot homes of every service of
+// the user, also of one that starts later: a worktree of one service can
+// hold a link into a home of another.
+func (s *Service) copilotHomes() []string {
+	var homes []string
+	for _, directory := range s.stateDirectories() {
+		homes = append(homes, copilot.Homes(directory), copilot.Homes(filepath.Join(directory, SessionsDirectory, "*")))
+	}
+	return homes
 }

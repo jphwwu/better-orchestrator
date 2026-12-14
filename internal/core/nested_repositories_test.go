@@ -114,24 +114,55 @@ func TestWritingWorkerBareRepositoryIsQuarantinedAfterToolCallsAndAtTheEnd(t *te
 // there could lead git into a repository it plants later.
 func TestLinkIntoACopilotHomeIsReplaced(t *testing.T) {
 	f, tree := startChangesFixture(t)
-	private := filepath.Join(copilot.Homes(f.service.stateDir), "worker-b", "commands", "cache")
-	if err := os.MkdirAll(private, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	// The test's state directory must not count as a temporary directory,
-	// which workers write anyway.
+	// A private service below the user state root.
+	root := t.TempDir()
+	f.service.stateDir = filepath.Join(root, SessionsDirectory, "own")
+	f.service.workerProfilesDirectory = root
+	// The test's directories must not count as temporary directories, which
+	// workers write anyway.
 	t.Setenv("TMPDIR", t.TempDir())
-	link := filepath.Join(tree.Path, "data")
-	if err := os.Symlink(private, link); err != nil {
-		t.Fatal(err)
+	private := filepath.Join("worker-b", "commands", "cache")
+	existing := filepath.Join(copilot.Homes(filepath.Join(root, SessionsDirectory, "running")), private)
+	for _, directory := range []string{existing, filepath.Join(root, SessionsDirectory, "quiet")} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replaced := map[string]string{
+		"own":                     filepath.Join(copilot.Homes(f.service.stateDir), private),
+		"shared-service":          filepath.Join(copilot.Homes(root), private),
+		"session-with-homes":      existing,
+		"session-without-homes":   filepath.Join(copilot.Homes(filepath.Join(root, SessionsDirectory, "quiet")), private),
+		"session-that-comes-late": filepath.Join(copilot.Homes(filepath.Join(root, SessionsDirectory, "later")), private),
+		"in-other-letters":        filepath.Join(root, SessionsDirectory, "later", "Copilot-Home", private),
+	}
+	// What has nothing to do with Copilot stays as it was.
+	kept := map[string]string{
+		"missing-elsewhere": filepath.Join(root, "other", "missing"),
+		"session-itself":    filepath.Join(root, SessionsDirectory, "quiet"),
+	}
+	for _, links := range []map[string]string{replaced, kept} {
+		for name, target := range links {
+			if err := os.Symlink(target, filepath.Join(tree.Path, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 
 	f.testEvent("completed", "true", nil)
 
-	if _, err := os.Lstat(link); !os.IsNotExist(err) {
-		t.Errorf("the link into the Copilot home stayed: %v", err)
+	for name := range replaced {
+		link := filepath.Join(tree.Path, name)
+		if _, err := os.Lstat(link); !os.IsNotExist(err) {
+			t.Errorf("%s: the link into the Copilot home stayed: %v", name, err)
+		}
+		if _, err := os.Stat(link + sandbox.QuarantineSuffix); err != nil {
+			t.Errorf("%s: the link left no note: %v", name, err)
+		}
 	}
-	if _, err := os.Stat(link + sandbox.QuarantineSuffix); err != nil {
-		t.Errorf("the link left no note: %v", err)
+	for name := range kept {
+		if _, err := os.Lstat(filepath.Join(tree.Path, name)); err != nil {
+			t.Errorf("%s: the link was replaced: %v", name, err)
+		}
 	}
 }
