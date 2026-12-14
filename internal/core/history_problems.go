@@ -66,7 +66,8 @@ func (s *Service) setWorkerAside(run *workerRun, reason error, skipped ...string
 		files = append(files, id+".json")
 		if request := s.requests[id]; request != nil {
 			// Only in memory: a wait sees an ended request, not a running one.
-			_, _ = recoverOutcome(&request.request)
+			end, _, _ := run.recoverOutcome(request)
+			request.request = end.request
 			request.request.delivered = true
 		}
 	}

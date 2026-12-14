@@ -266,17 +266,17 @@ func (s *Service) restoreWorker(run *workerRun) error {
 
 	worker.Status = ready
 	for _, id := range worker.RequestIDs {
-		r := &s.requests[id].request
-		for _, approval := range r.Approvals {
+		request := s.requests[id]
+		for _, approval := range request.request.Approvals {
 			s.approvalSequence = max(s.approvalSequence, approval.Sequence)
 		}
 
-		changed, err := recoverOutcome(r)
+		end, changed, err := run.recoverOutcome(request)
 		if err != nil {
 			return err
 		}
 		if changed {
-			if err := s.checkpoint(r); err != nil {
+			if err := s.endRequest(run, request, end); err != nil {
 				return err
 			}
 		}
@@ -365,41 +365,47 @@ func checkRecoverableStatus(r Request) error {
 	return fmt.Errorf("unknown status %q for request %s", r.Status, r.RequestID)
 }
 
-func recoverOutcome(r *Request) (bool, error) {
-	if err := checkRecoverableStatus(*r); err != nil {
-		return false, err
+// The archive and set-aside workers use the same proposed end as a
+// service restart, without saving it.
+func (run *workerRun) recoverOutcome(request *requestRun) (requestEnd, bool, error) {
+	end := requestEnd{worker: run.worker, request: request.request}
+	if err := checkRecoverableStatus(end.request); err != nil {
+		return end, false, err
 	}
 
-	changed := false
-	switch r.Status {
-	case queued:
-		r.Error = "No start or outcome was recorded for this queued request."
-		r.Status = interrupted
-		changed = true
-	case working, "awaiting approval", "awaiting answer", canceling:
-		r.Error = "No final outcome was recorded. Inspect partial changes before retrying."
-		r.Status = interrupted
-		changed = true
+	changed := !end.request.finished()
+	if changed {
+		end = run.ending(request, interrupted, nil)
 	}
 
+	// Even a finished request can still have pending activity in an old
+	// record. Avoid copying the steps of every completed request.
+	r := &end.request
+	if !slices.ContainsFunc(r.ToolGroups, func(g ToolGroup) bool { return g.Status == toolRunning }) &&
+		!slices.ContainsFunc(r.Approvals, func(a Approval) bool { return a.State == "pending" }) &&
+		!slices.ContainsFunc(r.Questions, func(q Question) bool { return q.State == "pending" }) &&
+		(r.Check == nil || r.Check.Status != checkRunning) {
+		return end, changed, nil
+	}
+	r.ToolGroups = slices.Clone(r.ToolGroups)
+	r.Approvals = slices.Clone(r.Approvals)
+	r.Questions = slices.Clone(r.Questions)
 	for i := range r.ToolGroups {
 		g := &r.ToolGroups[i]
 		if g.Status == toolRunning {
 			g.Status = interrupted
-			changed = true
 		}
 	}
 
 	if r.Check != nil && r.Check.Status == checkRunning {
+		r.Check = r.Check.snapshot()
 		r.Check.Status = interrupted
-		changed = true
 	}
 
 	for i := range r.Approvals {
 		a := &r.Approvals[i]
 		if a.State == "pending" {
 			a.State = "expired"
-			changed = true
 		}
 	}
 
@@ -407,11 +413,10 @@ func recoverOutcome(r *Request) (bool, error) {
 		if r.Questions[i].State == "pending" {
 			r.Questions[i].State = "expired"
 			r.Questions[i].EndReason = questionRequestEnded
-			changed = true
 		}
 	}
 
-	return changed, nil
+	return end, true, nil
 }
 
 // A new ephemeral thread receives prior outcomes as a historical message.

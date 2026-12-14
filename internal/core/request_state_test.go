@@ -134,6 +134,23 @@ func TestFailedFollowUpKeepsOwnerQueueAndReceipts(t *testing.T) {
 	}
 }
 
+func TestInterruptedEndKeepsTheTimeOfTheCrashUnknown(t *testing.T) {
+	state, run := admittedWorker(t)
+	first, second := run.active, stateRequest("second", 2)
+	if err := state.startRequest(run, run.worker, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.acceptRequest(run, run.worker, second, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, pending := range []*requestRun{first, second} {
+		end := run.ending(pending, interrupted, nil)
+		if !end.request.FinishedAt.IsZero() || !end.request.StartedAt.Equal(pending.request.StartedAt) {
+			t.Errorf("%s request ended with times %v to %v", pending.request.Status, end.request.StartedAt, end.request.FinishedAt)
+		}
+	}
+}
+
 func TestFailedEndDoesNotPublishTheOutcome(t *testing.T) {
 	state, run := admittedWorker(t)
 	first := run.active

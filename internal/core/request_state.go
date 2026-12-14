@@ -230,19 +230,28 @@ type requestEnd struct {
 
 func (run *workerRun) ending(request *requestRun, status string, source *CancelSource) requestEnd {
 	w, r := run.worker, request.request
-	// A queued cancellation has a known end even though it never started.
-	// Keep StartedAt zero so no execution time is attributed to it.
-	at := time.Now()
-	r.Status, r.FinishedAt = status, at
-	r.thinking = slices.Clone(r.thinking)
-	r.finishThinking(at)
+	r.Status = status
+	if status == interrupted {
+		// The restart time would include downtime in the duration.
+		r.FinishedAt = time.Time{}
+		if request.request.Status == queued {
+			r.Error = "No start or outcome was recorded for this queued request."
+		} else {
+			r.Error = "No final outcome was recorded. Inspect partial changes before retrying."
+		}
+	} else {
+		// A queued cancellation has a known end even though it never started.
+		r.FinishedAt = time.Now()
+		r.thinking = slices.Clone(r.thinking)
+		r.finishThinking(r.FinishedAt)
+	}
 	if status == canceled {
 		if r.CanceledBy == nil {
 			if source == nil {
 				source = request.serviceCancelSource()
 			}
 			cancel := *source
-			cancel.At = at
+			cancel.At = r.FinishedAt
 			r.CanceledBy = &cancel
 		}
 		r.ToolGroups = slices.Clone(r.ToolGroups)
@@ -265,8 +274,9 @@ func (run *workerRun) ending(request *requestRun, status string, source *CancelS
 		if len(run.queue) > 0 && run.queue[len(run.queue)-1] != request {
 			w.Status, w.LatestActivity = working, "Starting next request"
 		}
-		if w.ReviewOf != "" && !w.Closed {
-			w.Closed, w.ClosedAt = true, at
+		// Recovery closes interrupted reviewers when restoring the panel.
+		if w.ReviewOf != "" && !w.Closed && status != interrupted {
+			w.Closed, w.ClosedAt = true, r.FinishedAt
 		}
 	case run.active == nil:
 		w.Status, w.LatestActivity = ready, "Queued requests canceled"

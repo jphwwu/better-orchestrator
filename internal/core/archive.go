@@ -46,9 +46,11 @@ func (s *Service) archiveConversation(run *workerRun) (ArchivedConversation, err
 	var thinking map[string][]ThinkingBlock
 	for _, id := range worker.RequestIDs {
 		request := &s.requests[id].request
-		if _, err := recoverOutcome(request); err != nil {
+		end, _, err := run.recoverOutcome(s.requests[id])
+		if err != nil {
 			return ArchivedConversation{}, err
 		}
+		*request = end.request
 		requests[id] = s.resultLocked(*request)
 		if len(request.thinking) != 0 {
 			if thinking == nil {

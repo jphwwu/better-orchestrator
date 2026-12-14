@@ -56,7 +56,7 @@ Stopping a correction loop takes effect immediately, even if saving the stop fai
 
 If the service cannot save a final result, it still releases waiters and reports the recording error with the reply. A completed request then counts as failed. Canceled requests stay canceled. After a crash, recovery works from the last successful save.
 
-A request starts only once the service has saved its start. If this fails for an accepted queued request, the request fails without a start time and the worker moves on to the next one.
+A request starts only once the service has saved its start. If this fails for an accepted queued request, the request fails without a start time and the worker moves on to the next one. After a restart, queued and running requests end as interrupted. Their finish time and duration remain unknown because the service cannot tell when work stopped.
 
 A worker change such as a claim, rename, model change or closure takes effect once its record is saved. If the save fails, the worker keeps its previous settings. The automatic archive delay starts only once the service has saved when the worker became idle. Each worker is saved separately. After a restart the service reconciles a conversation rename that reached only some workers using the newest saved label.
 

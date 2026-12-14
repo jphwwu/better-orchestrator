@@ -506,8 +506,10 @@ func TestOutputTailKeepsTheLastLines(t *testing.T) {
 
 func TestInterruptedServiceRecordsARunningCheckAsInterrupted(t *testing.T) {
 	r := Request{Status: working, Check: &CheckRun{Status: checkRunning}}
-	if changed, err := recoverOutcome(&r); err != nil || !changed || r.Check.Status != interrupted {
-		t.Fatalf("recovered check = %+v, %v, %v", r.Check, changed, err)
+	run := &workerRun{}
+	end, changed, err := run.recoverOutcome(&requestRun{request: r})
+	if err != nil || !changed || end.request.Check.Status != interrupted || r.Check.Status != checkRunning {
+		t.Fatalf("recovered check = %+v, %v, %v", end.request.Check, changed, err)
 	}
 }
 
