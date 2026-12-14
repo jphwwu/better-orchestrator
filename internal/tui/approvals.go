@@ -53,6 +53,15 @@ func (m model) oldestPendingApproval(workers []core.Worker) (int, core.Approval)
 	return workerIndex, oldest
 }
 
+func (m *model) openOldestApproval() bool {
+	index, approval := m.oldestPendingApproval(m.data.Workers)
+	if index < 0 {
+		return false
+	}
+	m.openApproval(index, approval)
+	return true
+}
+
 func (m model) approvalStillPending() bool {
 	if len(m.data.Workers) == 0 || m.data.Workers[m.selected].ID != m.review.workerID {
 		return false

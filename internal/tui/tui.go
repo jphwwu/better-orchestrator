@@ -525,8 +525,12 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.cancelWork(msg.workerID)
 		}
 	case tea.MouseMsg:
+		if msg.Action == tea.MouseActionPress {
+			m.openOldest = false
+		}
 		return m.mouse(msg)
 	case tea.KeyMsg:
+		m.openOldest = false
 		return m.key(msg)
 	}
 
@@ -574,12 +578,6 @@ func (m *model) applySnapshot(data core.Snapshot) {
 		m.review = nil
 	}
 	m.refreshQuestion()
-	if m.openOldest {
-		m.openOldest = false
-		if index, approval := m.oldestPendingApproval(m.data.Workers); index >= 0 {
-			m.openApproval(index, approval)
-		}
-	}
 }
 
 func (m *model) updateSessions(tabs []sessionTab) {
@@ -948,13 +946,11 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 			m.openQuestion(question.requestID, question.id)
 		}
 	case "oldest":
-		if index, approval := m.oldestPendingApproval(m.data.Workers); index >= 0 {
-			m.openApproval(index, approval)
-		} else {
+		if !m.openOldestApproval() {
 			for _, tab := range m.sessions {
 				if tab.info.ID != m.current && tab.approvals > 0 {
 					m.switchSession(tab.info.ID)
-					m.openOldest = true
+					m.openOldest = !m.openOldestApproval()
 					break
 				}
 			}
