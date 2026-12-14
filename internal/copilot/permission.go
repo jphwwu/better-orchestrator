@@ -309,22 +309,61 @@ const maxListedPaths = 16
 // of one file. That file must be readable too, unless it cannot be meant: its
 // directory does not exist, or no file can have so long a name. If one
 // appears after this check, the sandbox still decides about every access.
+//
+// For "cd DIRECTORY && cat FILE" Copilot lists the directory and the plain
+// name of the file (measured). Such a name counts in every listed path and in
+// the checkout, and needs at least one listed path.
 func (s *Session) readablePaths(list string) bool {
 	const separator = ", "
 	paths := strings.Split(list, separator)
 	if len(paths) > maxListedPaths {
 		return false
 	}
+	bases := []string{s.checkout}
+	for _, path := range paths {
+		if filepath.IsAbs(path) {
+			bases = append(bases, path)
+		}
+	}
+
 	for first := range paths {
 		for last := first; last < len(paths); last++ {
 			name := strings.Join(paths[first:last+1], separator)
+			if !filepath.IsAbs(name) {
+				if len(bases) == 1 || !s.readableIn(bases, name) {
+					return false
+				}
+				continue
+			}
 			resolved, err := resolveRequestedPath(name)
 			if err == nil && s.policy.readable(resolved) {
 				continue
 			}
-			if first == last || canBeAFile(name) {
+			// Beside a listed directory "DIRECTORY, FILE" could always become
+			// a file, so there only one that exists counts.
+			meant := canBeAFile(name)
+			if !filepath.IsAbs(paths[last]) {
+				_, err := os.Lstat(name)
+				meant = !errors.Is(err, fs.ErrNotExist)
+			}
+			if first == last || meant {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+// readableIn reports whether the sandbox opens name in each of the
+// directories. A name the shell would expand is refused.
+func (s *Session) readableIn(directories []string, name string) bool {
+	if name == "" || strings.HasPrefix(name, "~") || strings.ContainsAny(name, "$`") || slices.Contains(strings.Split(name, "/"), "..") {
+		return false
+	}
+	for _, directory := range directories {
+		resolved, err := resolveRequestedPath(filepath.Join(directory, name))
+		if err != nil || !s.policy.readable(resolved) {
+			return false
 		}
 	}
 	return true

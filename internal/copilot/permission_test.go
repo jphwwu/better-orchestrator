@@ -111,6 +111,52 @@ func TestListOfPathsIsRefusedWhenItNamesOneUnreadableFile(t *testing.T) {
 	}
 }
 
+// "cd DIRECTORY && cat commits.txt committed.patch" names the directory and
+// then the plain names (measured on December 14, 2026).
+func TestPlainNamesAreReadInTheListedDirectory(t *testing.T) {
+	session, open, _ := permissionFixture(t)
+	session.checkout = open
+	parent, outside := canonical(t, t.TempDir()), canonical(t, t.TempDir())
+	review := parent + "/review"
+	if err := os.Mkdir(review, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	session.policy.ReadonlyPaths = append(session.policy.ReadonlyPaths, review)
+	for path, target := range map[string]string{review + "/link": outside, open + "/checkout-link": outside} {
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if list := review + ", commits.txt, committed.patch"; !session.readablePaths(list) {
+		t.Errorf("%q was refused", list)
+	}
+	for _, list := range []string{
+		"commits.txt",
+		"commits.txt, committed.patch",
+		outside + ", commits.txt",
+		review + ", " + outside + ", commits.txt",
+		review + ", ../other",
+		review + ", sub/../../other",
+		review + ", ~/.ssh/config",
+		review + ", $HOME/file",
+		review + ", link/file",
+		review + ", checkout-link/file",
+		review + ", ",
+	} {
+		if session.readablePaths(list) {
+			t.Errorf("%q was allowed", list)
+		}
+	}
+
+	if err := os.Symlink(outside, review+", commits.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if session.readablePaths(review + ", commits.txt") {
+		t.Error("the list was allowed although it names a file beside the directory")
+	}
+}
+
 // Any neighbors in the list can be one name, not only all of them.
 func TestListOfPathsIsCheckedInEveryGrouping(t *testing.T) {
 	session, open, _ := permissionFixture(t)
