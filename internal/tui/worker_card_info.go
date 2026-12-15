@@ -123,6 +123,9 @@ func (m model) conversationStatus(worker core.Worker) string {
 		}
 
 		word = oneLine(worker.Status)
+		if worker.Closed && info.state == stateFailed {
+			word = info.word + partSeparator + word
+		}
 	}
 
 	return info.state.styled(s) + " " + lipgloss.NewStyle().Foreground(info.state.color(s)).Render(word)

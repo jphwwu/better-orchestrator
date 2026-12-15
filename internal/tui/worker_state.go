@@ -94,10 +94,9 @@ func (m model) workerState(worker core.Worker) workerState {
 	return m.stateOf(m.current, m.data, worker)
 }
 
-// latestRequestFailed reports a ready worker whose latest request failed,
-// including one the user has read.
+// latestRequestFailed includes a failure the user has read or archived.
 func latestRequestFailed(data core.Snapshot, worker core.Worker) bool {
-	return worker.Status == "ready" && !worker.Closed && data.Requests[worker.LatestRequestID].Status == "failed"
+	return (worker.Status == "ready" || worker.Closed) && data.Requests[worker.LatestRequestID].Status == "failed"
 }
 
 // stateCounts counts the workers of a session per state.

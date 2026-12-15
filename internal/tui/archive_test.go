@@ -347,3 +347,18 @@ func TestWorkerCloseNoticeSaysWhatBecameOfTheWorktree(t *testing.T) {
 		})
 	}
 }
+
+func TestArchivedConversationShowsTheLatestFailureEvenAfterReading(t *testing.T) {
+	for _, read := range []bool{false, true} {
+		m := failedWorkerModel(90, 30, core.RuntimeCodex)
+		worker := m.data.Workers[0]
+		worker.Closed, worker.Status, worker.LatestActivity = true, "closed", ""
+		latest := m.data.Requests[worker.LatestRequestID]
+		latest.ResultRead = read
+		m.data.Requests[worker.LatestRequestID] = latest
+		m.archive = &archiveView{reading: true, workers: []local.ArchivedWorker{{
+			ArchivedConversation: core.ArchivedConversation{Worker: worker, Requests: m.data.Requests},
+		}}}
+		find(t, m, "✕ failed · closed")
+	}
+}
