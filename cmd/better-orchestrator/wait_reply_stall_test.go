@@ -13,7 +13,7 @@ import (
 
 func TestWaitReplyOnAStalledRequestPrintsOneLineAndExitsWithTheStallCode(t *testing.T) {
 	since := time.Date(2026, 12, 10, 14, 5, 0, 0, time.Local)
-	result := local.WaitReplyResult{Status: "working", Stalled: &core.Stall{Since: since, Seconds: 750, LimitSeconds: 600}}
+	result := local.WaitReplyResult{Status: "working", Stalled: &core.Stall{Since: since, Seconds: 750, LimitSeconds: 600}, AckID: "stall_ack"}
 
 	var stdout, stderr bytes.Buffer
 	err := printReplyOrStall(&stdout, &stderr, "request_42", result)
@@ -28,7 +28,7 @@ func TestWaitReplyOnAStalledRequestPrintsOneLineAndExitsWithTheStallCode(t *test
 	if strings.Contains(line, "\n") {
 		t.Fatalf("message has several lines: %q", stderr.String())
 	}
-	for _, want := range []string{"request_42", "stalled", "since 14:05", "12 min", "limit 10 min", "wait again", "cancel", "follow-up", "restart"} {
+	for _, want := range []string{"request_42", "stalled", "since 14:05", "12 min", "limit 10 min", "wait again", "cancel", "follow-up", "restart", "--ack stall_ack"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("message %q lacks %q", line, want)
 		}

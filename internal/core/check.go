@@ -249,8 +249,7 @@ func (c *CheckRun) Describe() string {
 	return fmt.Sprintf("Check %s", c.Status)
 }
 
-// ReplyNotice is what wait --reply appends to a reply when the check did not
-// pass, so a reader of the reply alone sees it.
+// ReplyNotice is the extra text for a check that failed or did not run.
 func (c *CheckRun) ReplyNotice() string {
 	if !c.blocksReview() {
 		return ""

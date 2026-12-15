@@ -13,6 +13,7 @@ import (
 )
 
 type checkedRequest struct {
+	Reply         string               `json:"reply"`
 	Status        string               `json:"status"`
 	ReviewOutcome string               `json:"review_outcome"`
 	Check         *core.CheckRun       `json:"check"`
@@ -115,6 +116,12 @@ func TestCLIFailedCheckWithoutRoundsEndsWithoutAReview(t *testing.T) {
 	if want := "stopped: check failed, the review did not run"; request.ReviewOutcome != want {
 		t.Fatalf("review_outcome = %q, want %q", request.ReviewOutcome, want)
 	}
+
+	if request.Reply != "Implemented." {
+		t.Fatalf("structured reply = %q, want only the worker's reply", request.Reply)
+	}
+	want := "Implemented.\n\n[Check failed: echo compiling; echo broken >&2; exit 3, exit 3\n" + request.Check.Commands[0].Output + "\n]"
+	checkTextReplies(t, h, writer.RequestID, want)
 
 	status := cliJSON[checkedRequest](h, "status", writer.RequestID)
 	if status.ReviewOutcome != request.ReviewOutcome || status.Check == nil || status.Check.Status != "failed" || calls.Load() != int32(len(steps)) {

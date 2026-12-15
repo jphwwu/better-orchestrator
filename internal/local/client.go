@@ -222,41 +222,6 @@ func (c *Client) requestResult(ctx context.Context, path string, includeToolGrou
 	return decodeRequestResult(raw, includeToolGroups, false)
 }
 
-type WaitReplyResult struct {
-	Status string `json:"status"`
-	Reply  string `json:"reply,omitempty"`
-	Error  string `json:"error,omitempty"`
-	// Incomplete and CanceledBy are as in core.CoordinatorRequest. An older
-	// service sends neither; the status tells an incomplete reply then.
-	Incomplete bool               `json:"incomplete,omitempty"`
-	CanceledBy *core.CancelSource `json:"canceled_by,omitempty"`
-	// WIPCommit and WIPMessage are as in core.CoordinatorRequest.
-	WIPCommit  string `json:"wip_commit,omitempty"`
-	WIPMessage string `json:"wip_message,omitempty"`
-	// InterruptedBy is as in core.CoordinatorRequest.
-	InterruptedBy string `json:"interrupted_by,omitempty"`
-	// Stalled is set when the wait returned because the request stalled; the
-	// status is working then. An older service never sets it.
-	Stalled *core.Stall `json:"stalled,omitempty"`
-	// AckID confirms the returned stall when the next wait passes it as its
-	// ack; until then the stall comes back. An older service never sets it.
-	AckID string `json:"ack_id,omitempty"`
-}
-
-// WaitReply waits for the end of the request. A service that returns stalls
-// answers a stalled request earlier, with Stalled set; an older one keeps
-// waiting until the request ends. ack confirms what an earlier wait returned.
-func (c *Client) WaitReply(ctx context.Context, requestID string, stall *time.Duration, ack string) (WaitReplyResult, error) {
-	// Older daemons ignore reply_only and stall_events. Request their original diagnostic as well.
-	query := url.Values{"reply_only": {"true"}, "include_tool_groups": {"true"}, "stall_events": {"true"}}
-	if stall != nil {
-		query.Set("stall", stall.String())
-	}
-	confirmQuery(query, ack)
-
-	return call[WaitReplyResult](ctx, c, http.MethodGet, "/wait/"+url.PathEscape(requestID)+"?"+query.Encode(), nil)
-}
-
 // WaitAnyResult is one delivery bundle. BundleID is empty when an older
 // service delivered the results on send instead.
 type WaitAnyResult struct {

@@ -502,7 +502,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	}
 	mux.HandleFunc("GET /status/{requestID}", func(w http.ResponseWriter, r *http.Request) {
 		result, err := status(r.PathValue("requestID"))
-		writeRequest(w, result.CoordinatorResult(includeToolGroups(r)), err)
+		writeTargetedResult(w, r, result, err)
 	})
 	mux.HandleFunc("GET /wait/{requestID}", func(w http.ResponseWriter, r *http.Request) {
 		var result core.RequestStatus
@@ -530,17 +530,8 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			result, err = service.WaitRequests(r.Context(), []string{r.PathValue("requestID")}, requestWorkerOwner(r).OwnerID, false,
 				ackOptions(r, core.WaitOptions{}))
 		}
-		if r.URL.Query().Get("reply_only") == "true" {
-			diagnostic, _, _ := strings.Cut(result.Error, "\n")
-			coordinator := result.CoordinatorResult(false)
-			writeRequest(w, WaitReplyResult{Status: result.Status, Reply: result.Reply + coordinator.Check.ReplyNotice(), Error: diagnostic,
-				Incomplete: coordinator.Incomplete, CanceledBy: coordinator.CanceledBy,
-				WIPCommit: coordinator.WIPCommit, WIPMessage: coordinator.WIPMessage, InterruptedBy: coordinator.InterruptedBy,
-				Stalled: stalledReturn(result), AckID: result.AckID}, err)
-			return
-		}
 
-		writeRequest(w, result.CoordinatorResult(includeToolGroups(r)), err)
+		writeTargetedResult(w, r, result, err)
 	})
 	mux.HandleFunc("GET /waits", func(w http.ResponseWriter, r *http.Request) {
 		if !confirms(r) {
@@ -630,13 +621,12 @@ func bundleResponse(bundle core.DeliveryBundle, includeToolGroups bool) BundleRe
 	return response
 }
 
-// stalledReturn is the stall a wait --reply returned: the request is still
-// working and its stall is reported. A finished request has none.
-func stalledReturn(status core.RequestStatus) *core.Stall {
-	if core.RequestFinished(status.Status) {
-		return nil
+func writeTargetedResult(w http.ResponseWriter, r *http.Request, result core.RequestStatus, err error) {
+	if r.URL.Query().Get("reply_only") == "true" {
+		writeRequest(w, textReply(result), err)
+		return
 	}
-	return status.Stalled
+	writeRequest(w, result.CoordinatorResult(includeToolGroups(r)), err)
 }
 
 func includeToolGroups(r *http.Request) bool {

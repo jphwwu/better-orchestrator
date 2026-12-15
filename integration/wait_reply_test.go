@@ -101,3 +101,15 @@ func TestWaitReplyReportsTheFailedRequestOnStderr(t *testing.T) {
 		t.Fatalf("wait --reply stderr = %q, want the failed status and fixture error", message)
 	}
 }
+
+// checkTextReplies reads the same finished request twice by ID, through
+// both CLI routes, comparing stdout, stderr and the exit status.
+func checkTextReplies(t *testing.T, h *harness, id, want string) {
+	t.Helper()
+	for _, args := range [][]string{{"wait", id, "--reply"}, {"reply", id}} {
+		stdout, stderr, err := cliOutput(h, args...)
+		if err != nil || stderr != "" || stdout != want {
+			t.Errorf("%v = stdout %q, stderr %q, error %v; want stdout %q and exit 0", args, stdout, stderr, err, want)
+		}
+	}
+}

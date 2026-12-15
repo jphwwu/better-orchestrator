@@ -315,12 +315,12 @@ func runReply(ctx context.Context, args []string) error {
 		return err
 	}
 
-	request, err := client.Status(ctx, requestID, false)
+	result, err := client.ReadReply(ctx, requestID)
 	if err != nil {
 		return err
 	}
 
-	return printReply(os.Stdout, replyFromStatus(request))
+	return printReply(os.Stdout, result)
 }
 
 // stalledExitCode ends a wait that returned a stalled request, so a script
@@ -379,7 +379,19 @@ func runWait(ctx context.Context, args []string) error {
 		return nil
 	}
 	requestID := requestIDs[0]
+	result, err := waitForTextReply(ctx, client, requestID, options, timeout)
+	if err != nil {
+		return err
+	}
+	return printReplyOrStall(os.Stdout, os.Stderr, requestID, result)
+}
 
+type textReplyClient interface {
+	WaitReply(context.Context, string, *time.Duration, string) (local.WaitReplyResult, error)
+	ReadReply(context.Context, string) (local.WaitReplyResult, error)
+}
+
+func waitForTextReply(ctx context.Context, client textReplyClient, requestID string, options waitOptions, timeout time.Duration) (local.WaitReplyResult, error) {
 	waitCtx, cancel := context.WithCancel(ctx)
 	if timeout > 0 {
 		cancel()
@@ -388,23 +400,19 @@ func runWait(ctx context.Context, args []string) error {
 	defer cancel()
 
 	result, err := client.WaitReply(waitCtx, requestID, options.stall, options.ack)
-	if err != nil {
-		if ctx.Err() != nil || !errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-			return err
-		}
-
-		// Re-read status so a reply that arrived at the deadline is printed.
-		request, err := client.Status(ctx, requestID, false)
-		if err != nil {
-			return err
-		}
-		if !core.RequestFinished(request.Status) {
-			return fmt.Errorf("%w after %d seconds: request %s is still running; wait again later", local.ErrWaitTimeout, options.timeoutSeconds, requestID)
-		}
-		result = replyFromStatus(request)
+	if err == nil || ctx.Err() != nil || !errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+		return result, err
 	}
 
-	return printReplyOrStall(os.Stdout, os.Stderr, requestID, result)
+	// Re-read the reply so a request that finished at the deadline is printed.
+	result, err = client.ReadReply(ctx, requestID)
+	if err != nil {
+		return result, err
+	}
+	if !core.RequestFinished(result.Status) {
+		return result, fmt.Errorf("%w after %d seconds: request %s is still running; wait again later", local.ErrWaitTimeout, options.timeoutSeconds, requestID)
+	}
+	return result, nil
 }
 
 // bundledRequest is one line of wait --any: a result with the bundle it
@@ -498,12 +506,6 @@ func silenceLength(seconds int) string {
 		return fmt.Sprintf("%d s", seconds)
 	}
 	return fmt.Sprintf("%d min", seconds/60)
-}
-
-func replyFromStatus(request core.CoordinatorRequest) local.WaitReplyResult {
-	return local.WaitReplyResult{Status: request.Status, Reply: request.Reply, Error: request.Error,
-		Incomplete: request.Incomplete, CanceledBy: request.CanceledBy,
-		WIPCommit: request.WIPCommit, WIPMessage: request.WIPMessage, InterruptedBy: request.InterruptedBy}
 }
 
 // incompleteReplyMarker ends the partial reply of a canceled or interrupted

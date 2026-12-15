@@ -2,18 +2,68 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
-func TestWaitReplyTimeoutFallbackKeepsTheWIPNote(t *testing.T) {
-	result := replyFromStatus(core.CoordinatorRequest{Status: "canceled", Reply: "Partial.", Incomplete: true,
-		WIPCommit: "0123456789abcdef", WIPMessage: "saved later"})
-	if result.WIPCommit != "0123456789abcdef" || result.WIPMessage != "saved later" {
-		t.Fatalf("reply from status = %+v, want the WIP commit and message", result)
+type replyAtDeadline struct {
+	t      *testing.T
+	result local.WaitReplyResult
+}
+
+func (fixture replyAtDeadline) WaitReply(ctx context.Context, requestID string, _ *time.Duration, ack string) (local.WaitReplyResult, error) {
+	if requestID != "request_one" || ack != "stall_ack" {
+		fixture.t.Fatalf("wait got request %q, ack %q", requestID, ack)
+	}
+	<-ctx.Done()
+	return local.WaitReplyResult{}, ctx.Err()
+}
+
+func (fixture replyAtDeadline) ReadReply(ctx context.Context, requestID string) (local.WaitReplyResult, error) {
+	if ctx.Err() != nil || requestID != "request_one" {
+		fixture.t.Fatalf("fallback read got request %q, context error %v", requestID, ctx.Err())
+	}
+	return fixture.result, nil
+}
+
+func TestWaitReplyTimeoutFallbackPrintsTheSameFinishedResult(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		result    local.WaitReplyResult
+		wantReply string
+		wantError string
+	}{
+		{"failed check", local.WaitReplyResult{
+			Status: "completed", Reply: "Implemented.\n\n[Check failed: make test, exit 3\nbroken\n]",
+		}, "Implemented.\n\n[Check failed: make test, exit 3\nbroken\n]", ""},
+		{"canceled with WIP", local.WaitReplyResult{
+			Status: "canceled", Reply: "Partial.", Incomplete: true,
+			CanceledBy: &core.CancelSource{Source: core.CancelFromTUI, Action: "cancel"},
+			WIPCommit:  "0123456789abcdef", Error: "Stopped.\nMore detail.",
+		}, "Partial." + incompleteReplyMarker,
+			"request canceled (canceled in the TUI); its reply is incomplete; WIP commit 0123456789ab saved the partial changes; git reset --soft HEAD~1 in the worktree drops it and keeps them: Stopped."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := waitForTextReply(t.Context(), replyAtDeadline{t: t, result: test.result}, "request_one",
+				waitOptions{timeoutSeconds: 1, ack: "stall_ack"}, time.Nanosecond)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			err = printReplyOrStall(&stdout, &stderr, "request_one", result)
+			var message string
+			if err != nil {
+				message = err.Error()
+			}
+			if stdout.String() != test.wantReply || stderr.Len() != 0 || message != test.wantError {
+				t.Fatalf("fallback = stdout %q, stderr %q, error %v", stdout.String(), stderr.String(), err)
+			}
+		})
 	}
 }
 

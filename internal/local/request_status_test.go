@@ -110,7 +110,7 @@ func TestWaitAnyBoundsFailuresWhenProjectingAnOlderServiceResponse(t *testing.T)
 	}
 }
 
-func TestWaitReplyPreservesTheFirstLineWhenFindingsExhaustTheMetadataBudget(t *testing.T) {
+func TestTextRepliesPreserveTheFirstLineWhenFindingsExhaustTheMetadataBudget(t *testing.T) {
 	const requestID = "request_failed"
 	const diagnostic = "The worker failed to finish."
 	findings := []core.ReviewFinding{{Message: strings.Repeat("x", 21_000)}}
@@ -152,11 +152,16 @@ func TestWaitReplyPreservesTheFirstLineWhenFindingsExhaustTheMetadataBudget(t *t
 		handler.ServeHTTP(response, req)
 		return response.Result(), nil
 	})
-	reply, err := client.WaitReply(t.Context(), requestID, nil, "")
+	waited, err := client.WaitReply(t.Context(), requestID, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reply.Status != "failed" || reply.Error != diagnostic || reply.Reply != "" {
-		t.Fatalf("wait reply = %+v", reply)
+	read, err := client.ReadReply(t.Context(), requestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := WaitReplyResult{Status: "failed", Error: diagnostic}
+	if waited != want || read != want {
+		t.Fatalf("wait = %+v, read = %+v, want %+v", waited, read, want)
 	}
 }
