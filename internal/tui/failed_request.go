@@ -93,12 +93,11 @@ func (m *model) retrySelected() tea.Cmd {
 
 func (m *model) finishRetry(msg retryMessage) {
 	delete(m.retrying, msg.workerID)
-	if m.retryNotice.workerID != msg.workerID || m.attentionNotice != "" {
-		return
-	}
 	switch {
 	case msg.err != nil:
 		m.attentionNotice = "Retry: " + oneLine(msg.err.Error())
+	case m.retryNotice.workerID != msg.workerID || m.attentionNotice != "":
+		return
 	case msg.requestID == "":
 		m.retryNotice = retryTarget{}
 	default:

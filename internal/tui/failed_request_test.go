@@ -268,3 +268,15 @@ func TestEmptySnapshotClearsTheRetryNoticeWhenItsWorkerIsGone(t *testing.T) {
 		t.Fatal("still announcing a retry for a worker that left")
 	}
 }
+
+func TestRetryRefusalIsShownAfterAnInterveningNotice(t *testing.T) {
+	m := shortcut(failedWorkerModel(80, 24, core.RuntimeCodex), tea.KeyCtrlR)
+	m = deliver(m, copyResultMessage{label: "Reply"})
+	find(t, m, "Reply copied")
+
+	m = deliver(m, retryMessage{workerID: "w9", err: errTest("worker was closed")})
+	find(t, m, "Retry: worker was closed")
+	if m.retrying["w9"] {
+		t.Fatal("the refused retry is still pending")
+	}
+}
