@@ -12,6 +12,8 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
+const noAttentionNotice = "No items need attention"
+
 type attentionKind int
 
 const (
@@ -124,7 +126,7 @@ func (m *model) jumpToAttention() tea.Cmd {
 	}
 
 	if len(items) == 0 {
-		m.attentionNotice = "No items need attention"
+		m.attentionNotice = noAttentionNotice
 		m.attentionVisited = nil
 		return nil
 	}
@@ -183,6 +185,30 @@ func (m *model) jumpToAttention() tea.Cmd {
 	}
 
 	return nil
+}
+
+// reconcileAttentionNotice removes notices whose conditions no longer hold
+// in the data the next frame and the F3 action use.
+func (m *model) reconcileAttentionNotice() {
+	switch m.attentionNotice {
+	case "":
+		if m.retryNotice.requestID == "" {
+			return // The retry command is still waiting for its receipt.
+		}
+	case noAttentionNotice:
+		for _, tab := range m.sessions {
+			if len(m.sessionAttention(tab)) > 0 {
+				m.attentionNotice = ""
+				break
+			}
+		}
+	case retryingNotice:
+		if !m.retryNoticeFinished() {
+			return
+		}
+		m.attentionNotice = ""
+	}
+	m.retryNotice = retryTarget{}
 }
 
 type resultReadMessage struct {

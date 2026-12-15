@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 const (
 	failedRequestTimeout = 10 * time.Second
 	restartNotice        = "Request restarted"
+	retryingNotice       = "Retrying the failed request"
 )
 
 // failedRequest returns the worker's latest request when it failed and the
@@ -51,8 +53,16 @@ func (m model) selectedFailedWorker() (core.Worker, core.Request, bool) {
 }
 
 type retryMessage struct {
-	workerID string
-	err      error
+	workerID  string
+	requestID string
+	err       error
+}
+
+// retryTarget links the notice to the request the service accepted.
+type retryTarget struct {
+	sessionID string
+	workerID  string
+	requestID string
 }
 
 // retrySelected runs the selected worker's failed request again.
@@ -70,24 +80,51 @@ func (m *model) retrySelected() tea.Cmd {
 		m.retrying = make(map[string]bool)
 	}
 	m.retrying[worker.ID] = true
+	m.retryNotice = retryTarget{sessionID: m.current, workerID: worker.ID}
 	client, baseCtx := m.client, m.ctx
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(baseCtx, failedRequestTimeout)
 		defer cancel()
 
-		_, err := client.RetryFailedRequest(ctx, worker.ID)
-		return retryMessage{workerID: worker.ID, err: err}
+		receipt, err := client.RetryFailedRequest(ctx, worker.ID)
+		return retryMessage{workerID: worker.ID, requestID: receipt.RequestID, err: err}
 	}
 }
 
 func (m *model) finishRetry(msg retryMessage) {
 	delete(m.retrying, msg.workerID)
-	if msg.err != nil {
-		m.attentionNotice = "Retry: " + oneLine(msg.err.Error())
+	if m.retryNotice.workerID != msg.workerID || m.attentionNotice != "" {
 		return
 	}
+	switch {
+	case msg.err != nil:
+		m.attentionNotice = "Retry: " + oneLine(msg.err.Error())
+	case msg.requestID == "":
+		m.retryNotice = retryTarget{}
+	default:
+		m.retryNotice.requestID = msg.requestID
+		m.attentionNotice = retryingNotice
+	}
+}
 
-	m.attentionNotice = "Retrying the failed request"
+func (m model) retryNoticeFinished() bool {
+	target := m.retryNotice
+	data := m.data
+	if target.sessionID != m.current {
+		index := slices.IndexFunc(m.sessions, func(tab sessionTab) bool { return tab.info.ID == target.sessionID })
+		if index < 0 {
+			return true
+		}
+		data = m.sessions[index].snapshot()
+	}
+	request := data.Requests[target.requestID]
+	if core.RequestFinished(request.Status) {
+		return true
+	}
+
+	// An older snapshot can still contain only the original failed request.
+	// Keep the notice in that case, as long as its worker is still present.
+	return !slices.ContainsFunc(data.Workers, func(worker core.Worker) bool { return worker.ID == target.workerID })
 }
 
 // failureLines are shown at the top of the history of a worker whose latest

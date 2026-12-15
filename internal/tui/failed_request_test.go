@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,11 +105,11 @@ func TestRetryRunsTheFailedRequestAgain(t *testing.T) {
 		t.Fatal("retry started twice")
 	}
 
-	done, _ := next.(model).Update(retryMessage{workerID: "w9", err: nil})
+	done, _ := next.(model).Update(retryMessage{workerID: "w9", requestID: "retry"})
 	if done.(model).retrying["w9"] {
 		t.Fatal("retry still pending after the result")
 	}
-	failed, _ := next.(model).Update(retryMessage{workerID: "w9", err: errTest("worker was closed")})
+	failed, _ := shortcut(m, tea.KeyCtrlR).Update(retryMessage{workerID: "w9", err: errTest("worker was closed")})
 	if !strings.Contains(failed.(model).attentionNotice, "worker was closed") {
 		t.Fatalf("notice = %q", failed.(model).attentionNotice)
 	}
@@ -192,5 +193,78 @@ func TestEmptyOpenCodeModelIsNotSent(t *testing.T) {
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd != nil || next.(model).restart.err == nil {
 		t.Fatalf("empty model returned cmd %v, dialog %+v", cmd, next.(model).restart)
+	}
+}
+
+func TestRetryNoticeEndsWithItsRequest(t *testing.T) {
+	for _, test := range []struct {
+		name                  string
+		status                string
+		finishedBeforeReceipt bool
+	}{
+		{name: "success", status: "completed"},
+		{name: "failure", status: "failed"},
+		{name: "cancellation", status: "canceled"},
+		{name: "finished before the receipt", status: "completed", finishedBeforeReceipt: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := failedWorkerModel(80, 24, core.RuntimeCodex)
+			m = shortcut(m, tea.KeyCtrlR)
+			done := withRequests(m)
+			done.Workers[0].LatestRequestID = "retry"
+			done.Workers[0].RequestIDs = []string{"r9", "retry"}
+			done.Requests["retry"] = core.Request{Receipt: core.Receipt{RequestID: "retry", WorkerID: "w9"}, Status: test.status}
+			receipt := retryMessage{workerID: "w9", requestID: "retry"}
+			if test.finishedBeforeReceipt {
+				m = deliver(m, snapshot(m, done))
+				if strings.Contains(strings.Join(screen(m), "\n"), "Retrying the failed request") {
+					t.Fatal("the retry notice appeared before the service receipt")
+				}
+				m = deliver(m, receipt)
+			} else {
+				m = deliver(m, receipt)
+				find(t, m, "Retrying the failed request")
+				m = deliver(m, snapshotMessage{sessionID: m.current, unchanged: true})
+				find(t, m, "Retrying the failed request")
+
+				active := done
+				active.Workers = slices.Clone(done.Workers)
+				active.Workers[0].Status = "working"
+				active.Requests = maps(done.Requests)
+				request := active.Requests["retry"]
+				request.Status = "working"
+				active.Requests["retry"] = request
+				m = deliver(m, snapshot(m, active))
+				find(t, m, "Retrying the failed request")
+				m = deliver(m, snapshot(m, done))
+			}
+			if strings.Contains(strings.Join(screen(m), "\n"), "Retrying the failed request") {
+				t.Fatal("the retry notice stayed after the request ended")
+			}
+		})
+	}
+}
+
+func TestRetryReceiptLeavesANewerNoticeInItsWindow(t *testing.T) {
+	m := shortcut(failedWorkerModel(80, 24, core.RuntimeCodex), tea.KeyCtrlR)
+	other := failedWorkerModel(80, 24, core.RuntimeCodex)
+
+	m = deliver(m, copyResultMessage{label: "Reply"})
+	other = deliver(other, copyResultMessage{label: "Command"})
+	m = deliver(m, retryMessage{workerID: "w9", requestID: "retry"})
+	find(t, m, "Reply copied")
+	m = deliver(m, snapshot(m, core.Snapshot{}))
+	other = deliver(other, snapshotMessage{sessionID: other.current, unchanged: true})
+	find(t, m, "Reply copied")
+	find(t, other, "Command copied")
+}
+
+func TestEmptySnapshotClearsTheRetryNoticeWhenItsWorkerIsGone(t *testing.T) {
+	m := shortcut(failedWorkerModel(80, 24, core.RuntimeCodex), tea.KeyCtrlR)
+	m = deliver(m, retryMessage{workerID: "w9", requestID: "retry"})
+	find(t, m, "Retrying the failed request")
+	m = deliver(m, snapshot(m, core.Snapshot{}))
+	if strings.Contains(strings.Join(screen(m), "\n"), "Retrying the failed request") {
+		t.Fatal("still announcing a retry for a worker that left")
 	}
 }

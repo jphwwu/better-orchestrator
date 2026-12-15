@@ -74,6 +74,7 @@ type model struct {
 	restart       *restartDialog
 	dismiss       *dismissDialog
 	retrying      map[string]bool
+	retryNotice   retryTarget
 	modelPicker   *modelPicker
 	modelNotice   string
 	approvalError string
@@ -346,6 +347,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	updated := next.(model)
 	notice := updated.attentionNotice
 	updated.showNextClosureNotice()
+	if !updated.unchangedUI || updated.attentionNotice != notice {
+		updated.reconcileAttentionNotice()
+	}
 	updated.unchangedUI = updated.unchangedUI && updated.attentionNotice == notice
 	var refresh tea.Cmd
 	if m.refreshTarget() != updated.refreshTarget() && (updated.liveView != nil || m.liveRefresh.cancel != nil) {

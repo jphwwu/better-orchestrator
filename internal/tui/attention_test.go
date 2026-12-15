@@ -71,3 +71,94 @@ func TestAttentionShowsTheEmptyState(t *testing.T) {
 	next := shortcut(m, tea.KeyF3)
 	find(t, next, "No items need attention")
 }
+
+func TestAttentionEmptyNoticeClearsAsTheDecisionBecomesVisible(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		inbox    bool
+		otherTab bool
+		approval bool
+	}{
+		{name: "question on main"},
+		{name: "approval on main", approval: true},
+		{name: "question in Inbox", inbox: true},
+		{name: "approval in Inbox", inbox: true, approval: true},
+		{name: "question in another session", otherTab: true},
+		{name: "approval in another session from Inbox", inbox: true, otherTab: true, approval: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := testModel(80, 24)
+			m.inboxOpen = test.inbox
+			m.frame = &terminalFrame{}
+			m.readResults = map[string]bool{"r1": true, "r3": true}
+			m = typeText(m, "Keep this draft")
+			m = shortcut(m, tea.KeyF3)
+			find(t, m, "No items need attention")
+
+			m = deliver(m, snapshot(m, withRequests(m)))
+			m = deliver(m, snapshotMessage{sessionID: m.current, unchanged: true})
+			find(t, m, "No items need attention")
+
+			data := withRequests(m)
+			waiting := data.Requests["r2"]
+			decision := "Which output format?"
+			if test.approval {
+				waiting.Approvals = []core.Approval{shortApproval("approval-new", 1)}
+				decision = "approval-new"
+			} else {
+				waiting.Questions = []core.Question{{ID: "question-new", State: "pending",
+					Prompts: []codex.QuestionPrompt{{ID: "format", Question: decision}}}}
+			}
+			data.Requests["r2"] = waiting
+			if test.otherTab {
+				m.sessions[0].data = m.data
+				tabs := append([]sessionTab(nil), m.sessions...)
+				tabs[1].data = data
+				m = deliver(m, discoveryMessage{sessions: tabs})
+			} else {
+				m = deliver(m, snapshot(m, data))
+			}
+			if text := strings.Join(screen(m), "\n"); strings.Contains(text, "No items need attention") {
+				t.Errorf("the decision arrived under the old notice:\n%s", text)
+			}
+			if m.review != nil || m.question != nil {
+				t.Fatal("a snapshot opened a decision without F3")
+			}
+			m = shortcut(m, tea.KeyF3)
+			if test.otherTab && m.current != "b" {
+				t.Fatalf("F3 selected %q, want the session with the decision", m.current)
+			}
+			find(t, m, decision)
+			if string(m.drafts["w1"].text) != "Keep this draft" || len(m.readResults) != 2 || !m.readResults["r1"] || !m.readResults["r3"] {
+				t.Fatal("the snapshot or F3 changed the draft or read state")
+			}
+		})
+	}
+}
+
+func TestAttentionEmptyNoticeStaysGoneAcrossTwoFastUpdates(t *testing.T) {
+	m := testModel(80, 24)
+	m.readResults = map[string]bool{"r1": true, "r3": true}
+	m = shortcut(m, tea.KeyF3)
+	find(t, m, "No items need attention")
+
+	data := withRequests(m)
+	waiting := data.Requests["r2"]
+	waiting.Questions = []core.Question{{ID: "question-new", State: "pending", RequestedAt: time.Unix(1, 0),
+		Prompts: []codex.QuestionPrompt{{ID: "format", Question: "Which output format?"}}}}
+	data.Requests["r2"] = waiting
+	m = deliver(m, snapshot(m, data))
+
+	data = withRequests(m)
+	waiting.Approvals = []core.Approval{shortApproval("approval-new", 2)}
+	data.Requests["r2"] = waiting
+	m = deliver(m, snapshot(m, data))
+	if strings.Contains(strings.Join(screen(m), "\n"), "No items need attention") {
+		t.Fatal("the empty notice came back on the next update")
+	}
+
+	m = shortcut(m, tea.KeyF3)
+	find(t, m, "Which output format?")
+	m = shortcut(m, tea.KeyF3)
+	find(t, m, "approval-new")
+}
