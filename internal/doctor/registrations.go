@@ -87,17 +87,19 @@ func copilotFix(own string, found *registration) string {
 	return "copilot mcp remove " + serverName + " && " + add
 }
 
-// claudeFix returns the commands that replace a broken registration, or add a
-// missing one. The scope of a new registration is user.
+// ClaudeSharedRegistration gives the shell command for a new shared registration.
+func ClaudeSharedRegistration(executable, scope string) string {
+	return "claude mcp add --scope " + scope + " " + serverName + " -- " + shellQuote(executable) + " mcp --shared"
+}
+
+// claudeFix gives the commands to replace a broken registration or add a
+// missing one at user scope.
 func claudeFix(own string, found *registration) string {
-	add := func(scope string) string {
-		return "claude mcp add --scope " + scope + " " + serverName + " -- " + shellQuote(own) + " mcp --shared"
-	}
 	if found == nil {
-		return add("user")
+		return ClaudeSharedRegistration(own, "user")
 	}
 
-	return "claude mcp remove --scope " + found.scope + " " + serverName + " && " + add(found.scope)
+	return "claude mcp remove --scope " + found.scope + " " + serverName + " && " + ClaudeSharedRegistration(own, found.scope)
 }
 
 func codexFix(own string, found *registration) string {

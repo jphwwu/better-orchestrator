@@ -62,7 +62,9 @@ codex mcp add better-orchestrator -- "$BO_BIN" mcp --shared
 
 Then check the setup with `better-orchestrator doctor`. To refresh an existing registration, use **/mcp → Reconnect** in Claude Code or restart the session in other clients ([per client](docs/coordinating-agent.md#your-client)). `doctor` prints one line per check (the binary, the shared service, the MCP registrations of Claude Code and Codex, the installed runtimes) and, for a problem, the command that fixes it. It only reads; it changes nothing. See the [reference](docs/reference.md#check-the-setup-with-doctor).
 
-For a private service per conversation, see the [private session setup](docs/reference.md#give-each-conversation-its-own-workers).
+Open a conversation in your coordinating agent and give it the first task there. Workers appear in the TUI as the agent starts them.
+
+For a private service per conversation, register with `mcp` alone. Only its owning conversation can address those workers. The TUI can supervise them, and they stop when the conversation disconnects. An intentional private registration can stay in place when `doctor` recommends the shared setup. See the [private session setup](docs/reference.md#give-each-conversation-its-own-workers).
 
 ### Open the TUI
 
@@ -72,7 +74,7 @@ There is nothing to start by hand. The shared service starts in the background t
 better-orchestrator
 ```
 
-If you built from a clone, use the absolute path to `bin/better-orchestrator`. To run the service in the foreground and see its log, use `"$BO_BIN" serve` instead.
+If you built from a clone, use the absolute path to `bin/better-orchestrator`. Run `better-orchestrator demo` to explore the TUI offline with fictional workers. To run the service in the foreground and see its log, use `"$BO_BIN" serve` instead.
 
 ### Update
 
@@ -134,7 +136,7 @@ Use it with `start --profile panel-review`, and preview it with `start --preview
 
 ## Workers, conversations and the archive
 
-**Shared or private.** The registrations above end in `mcp --shared`, so every conversation that uses them talks to one shared service. Each worker remembers the conversation that started it. In the shared service, `list_workers` and `better-orchestrator list` show only your conversation's workers; pass `all: true` or `list --all` to see everyone's. For a private session, register the executable with `mcp` alone, for example `claude mcp add better-orchestrator -- "$BO_BIN" mcp`. Its process hosts its own workers, and no other conversation or the CLI can reach them. `session_info` tells which one a conversation has.
+**Shared or private.** The registrations above end in `mcp --shared`, so every conversation that uses them talks to one shared service. Each worker remembers the conversation that started it. In a recognized conversation, `list_workers` and `better-orchestrator list` default to its workers. Use `all: true` or `list --all` to see every worker in the shared service. For a private session, register the executable with `mcp` alone, for example `claude mcp add --scope user better-orchestrator -- "$BO_BIN" mcp`. Only the owning conversation can address those workers through MCP. The CLI can show them in `ps`, and its worker commands reach only the shared service. `session_info` tells which one a conversation has.
 
 **Grouping.** The TUI shows the workers of all conversations. Press **F2** to group them by conversation, run or state, or to show a flat list.
 

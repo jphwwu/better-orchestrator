@@ -108,8 +108,10 @@ The TUI fetches changes to the worker list and requests conversation details as 
 
 The same tools work in every client; registration, reloading and waiting differ. After a `better-orchestrator update`, the first reconnect or restart loads the new MCP code; the text for your client in reconnect_hint and in the output of `update` and `doctor` therefore appears from the second update on.
 
+The TUI’s first screen and `doctor` recommend a shared registration for Claude Code and Codex. After setup, give the coordinating agent its first task in the chat. The TUI discovers its workers as they start. With no running session, the TUI shows how to copy the Claude Code registration command and where to find the Codex command. It also points to the offline `demo`.
+
 **Claude Code** (client name claude-code, measured with 2.1.341)
-- Register: `claude mcp add --scope user better-orchestrator -- /path/to/better-orchestrator mcp`, or with `mcp --shared` for the shared service.
+- Register: `claude mcp add --scope user better-orchestrator -- /path/to/better-orchestrator mcp --shared`. For an intentional private session, use `mcp` alone and keep that registration if `doctor` recommends the shared setup.
 - Reconnect after an update: **/mcp → Reconnect**.
 - Waiting: the conversation is recognized, so it owns its workers. With the shared service, run `wait --any` in a background shell to be woken by a result; `wait_for_run` (CLI `wait --run`) works there too. A private session is not reachable by CLI wait: call `wait_for_run`, which blocks the conversation until it returns.
 

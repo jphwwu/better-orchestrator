@@ -28,6 +28,7 @@ type clipboardFunc func(ctx context.Context, text string) (viaTerminal bool, err
 
 // copyResultMessage reports a finished copy.
 type copyResultMessage struct {
+	label       string
 	viaTerminal bool
 	err         error
 }
@@ -83,6 +84,10 @@ func (m *model) copyLastReply() tea.Cmd {
 		return nil
 	}
 
+	return m.copyText("Reply", reply)
+}
+
+func (m model) copyText(label, text string) tea.Cmd {
 	copyText := m.clipboard
 	if copyText == nil {
 		copyText = systemClipboard(m.terminal)
@@ -92,19 +97,19 @@ func (m *model) copyLastReply() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), copyTimeout)
 		defer cancel()
 
-		viaTerminal, err := copyText(ctx, reply)
-		return copyResultMessage{viaTerminal: viaTerminal, err: err}
+		viaTerminal, err := copyText(ctx, text)
+		return copyResultMessage{label: label, viaTerminal: viaTerminal, err: err}
 	}
 }
 
 func (m *model) finishCopy(msg copyResultMessage) {
 	switch {
 	case msg.err != nil:
-		m.attentionNotice = "Copy reply: " + oneLine(msg.err.Error())
+		m.attentionNotice = "Copy " + strings.ToLower(msg.label) + ": " + oneLine(msg.err.Error())
 	case msg.viaTerminal:
-		m.attentionNotice = "Reply sent to the terminal clipboard"
+		m.attentionNotice = msg.label + " sent to the terminal clipboard"
 	default:
-		m.attentionNotice = "Reply copied"
+		m.attentionNotice = msg.label + " copied"
 	}
 }
 

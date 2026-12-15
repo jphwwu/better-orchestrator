@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/doctor"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
@@ -49,8 +50,9 @@ func (t sessionTab) snapshot() core.Snapshot {
 
 type model struct {
 	// keys is the on-screen notation for Control shortcuts, chosen at startup.
-	keys keyNotation
-	demo *demoSession
+	keys       keyNotation
+	demo       *demoSession
+	executable string
 	// closedWorkers is how many closed workers the archive holds in the
 	// current scope, for the empty worker list.
 	closedWorkers int
@@ -163,7 +165,7 @@ type model struct {
 	attentionVisited map[string]bool
 	attentionNotice  string
 	// mouseFree is true while mouse capture is off, so that the terminal's own
-	// text selection works. clipboard receives the text of "copy reply".
+	// text selection works. clipboard receives text copied from the TUI.
 	mouseFree         bool
 	clipboard         clipboardFunc
 	announcedClosures map[string]bool
@@ -225,6 +227,7 @@ func runTerminal(initial model) error {
 func startModel(ctx context.Context, sessionID string, scope *local.RepositoryScope) model {
 	initial := newTerminalModel(ctx)
 	initial.requested, initial.scope = sessionID, scope
+	initial.executable = executable()
 	initial.conversation = &conversationWatch{}
 	initial.attention, initial.terminal = newAttentionWatches(terminalShowsNotifications(os.Getenv)), os.Stdout
 	initial.frame = &terminalFrame{}
@@ -911,6 +914,9 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		m.openConversationRename()
 		return m, nil
 	}
+	if action == "copy-reply" && m.discovered && m.current == "" && m.discoverErr == nil {
+		return m, m.copyText("Claude Code command", m.claudeRegistration())
+	}
 	if !m.hasSelectedWorker() {
 		switch action {
 		case "cancel", "review", "model-picker", "changes", "test-source",
@@ -1162,6 +1168,10 @@ func executable() string {
 	return path
 }
 
+func (m model) claudeRegistration() string {
+	return doctor.ClaudeSharedRegistration(m.executable, "user")
+}
+
 func (m model) emptyState(width int) []string {
 	s := m.theme()
 
@@ -1169,20 +1179,26 @@ func (m model) emptyState(width int) []string {
 		"",
 		s.accent.Render("No running sessions yet"),
 		"",
-		s.text.Render("Each coordinating agent session gets its own private service."),
-		s.text.Render("Register the MCP server once, for example in Claude Code:"),
+		s.text.Render("Give your first task in the coordinating agent’s chat after setup."),
 		"",
-		s.bold.Render("  claude mcp add better-orchestrator -- " + executable() + " mcp"),
+		s.text.Render("Shared setup · " + m.keys.ctrl("W") + " Copy Claude Code command"),
+		s.bold.Render(clean(m.claudeRegistration())),
 		"",
-		s.muted.Render("Workers that the session starts appear here automatically."),
-		s.muted.Render("Agents using the CLI start the shared service on first use."),
+		s.text.Render("Check setup or find the Codex command: better-orchestrator doctor"),
+		s.text.Render("Explore offline: better-orchestrator demo"),
+		"",
+		s.muted.Render("The CLI reaches the shared service. Workers appear here as they start."),
+		s.muted.Render("In a recognized chat, list shows its workers. list --all shows all."),
+		"",
+		s.muted.Render("For a private session, use mcp alone. Its workers stop on disconnect."),
+		s.muted.Render("The TUI can supervise them. The CLI cannot control private workers."),
 	}
 	if m.scopeActive() {
 		lines = append([]string{"", s.accent.Render("Showing " + m.scope.Name + " only"), s.muted.Render("No session has a worker of this repository. Press F12 to show all repositories.")}, lines...)
 	}
 	var wrapped []string
 	for _, line := range lines {
-		wrapped = append(wrapped, strings.Split(ansi.Hardwrap(line, max(1, width), true), "\n")...)
+		wrapped = append(wrapped, strings.Split(ansi.Wrap(line, max(1, width), ""), "\n")...)
 	}
 	return wrapped
 }
