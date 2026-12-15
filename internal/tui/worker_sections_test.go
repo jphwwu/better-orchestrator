@@ -421,6 +421,7 @@ func TestSingleWorkerSectionSortsRowsByAttentionWithoutChangingSelection(t *test
 		t.Fatal("ready rows should return to start order and keep the same selected worker")
 	}
 
+	m.data.Workers[1].LatestRequestID = "r3"
 	m.data.Requests["r3"] = core.Request{Status: "failed", Error: "Unread failure"}
 	m.settings = &local.TUISettings{WorkerGrouping: local.GroupFlat}
 	_, first := find(t, m, "╭─ ▌ ○ api")

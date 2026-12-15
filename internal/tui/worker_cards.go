@@ -44,11 +44,12 @@ func (m model) workerList(width int, g geometry) []string {
 			worker.LatestActivity = "✕ " + cause
 		}
 		counts := countAttention(m.workerAttention(m.current, m.data, worker))
+		info := m.cardInfo(worker)
 		marker := ""
-		if counts[replyAttention] > 0 {
+		if counts[replyAttention] > 0 && !info.completedAfterFailure {
 			marker += "•"
 		}
-		if counts[failureAttention] > 0 {
+		if counts[failureAttention] > info.olderUnreadFailures {
 			marker += "✕"
 		}
 		if counts[questionAttention] > 0 && worker.Status != "awaiting answer" {
@@ -61,7 +62,6 @@ func (m model) workerList(width int, g geometry) []string {
 		if marker != "" {
 			marker = " " + marker
 		}
-		info := m.cardInfo(worker)
 		switch {
 		case m.showsSectionHeaders():
 			lines = append(lines, m.groupedWorkerEntry(worker, info, width, entry.selected, marker)...)
@@ -102,6 +102,9 @@ func (s *theme) workerCard(worker core.Worker, info cardInfo, width int, selecte
 	bodyWidth := width - 4
 
 	body := []string{info.styledText(s, lipgloss.NewStyle())}
+	if note := info.olderFailuresText(); note != "" {
+		body = append(body, s.warning.Render(note))
+	}
 	switch branch := s.branchRow(info, bodyWidth, lipgloss.NewStyle()); {
 	case branch != "":
 		body = append(body, branch)
@@ -163,6 +166,11 @@ func (s *theme) workerEntry(worker core.Worker, info cardInfo, width int, select
 		nameStyle = s.bold
 	}
 
+	info, resultDetail := info.compactResult()
+	resultPrefix := ""
+	if resultDetail != "" {
+		resultPrefix = s.warning.Render(resultDetail) + " · "
+	}
 	name := oneLine(worker.DisplayName())
 	glyph := info.state.styled(s) + " "
 	status := s.entryState(info, width-lipgloss.Width(marker+glyph)-lipgloss.Width(name)-2-lipgloss.Width(attentionMarker)) + attentionMarker
@@ -179,7 +187,7 @@ func (s *theme) workerEntry(worker core.Worker, info cardInfo, width int, select
 		if worker.Usage != nil && worker.Usage.ContextPercent != nil {
 			parts = append(parts, rowPart{text: contextPercentLabel(*worker.Usage.ContextPercent)})
 		}
-		second := marker + s.branchThen(info, width-lipgloss.Width(marker), parts, activity, lipgloss.NewStyle(), s.muted)
+		second := marker + resultPrefix + s.branchThen(info, width-lipgloss.Width(marker+resultPrefix), parts, activity, lipgloss.NewStyle(), s.muted)
 		return []string{fit(title, width), fit(second, width)}
 	}
 
@@ -190,7 +198,7 @@ func (s *theme) workerEntry(worker core.Worker, info cardInfo, width int, select
 			runtime += " · " + approval
 		}
 	}
-	detailWidth := max(0, width-lipgloss.Width(marker+runtime)-3)
+	detailWidth := max(0, width-lipgloss.Width(marker+resultPrefix+runtime)-3)
 	summary := workerModelSummary(worker, min(width/2, detailWidth))
 	reserveSummary := effectiveWorkerModel(worker) != "" || (worker.Usage != nil && worker.Usage.ContextPercent != nil)
 	if reserveSummary {
@@ -214,7 +222,7 @@ func (s *theme) workerEntry(worker core.Worker, info cardInfo, width int, select
 	}
 	summary = runtime + " · " + summary
 
-	second := marker + s.muted.Render(summary)
+	second := marker + resultPrefix + s.muted.Render(summary)
 
 	return []string{fit(title, width), fit(second, width)}
 }

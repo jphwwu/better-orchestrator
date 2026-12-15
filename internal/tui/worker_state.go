@@ -81,7 +81,7 @@ func classify(data core.Snapshot, worker core.Worker, counts attentionCounts) wo
 		return stateNeedsYou
 	case workingStatus(worker.Status):
 		return stateWorking
-	case counts[failureAttention] > 0, latestRequestFailed(data, worker):
+	case latestRequestFailed(data, worker):
 		return stateFailed
 	case counts[replyAttention] > 0:
 		return stateReplyUnread

@@ -130,6 +130,7 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 		}
 	}
 
+	info, resultDetail := info.compactResult()
 	stateStyle := base.Foreground(info.state.color(s))
 	glyph := stateStyle.Render(info.state.glyph() + " ")
 	marker := base.Foreground(s.palette.warning).Render(attention)
@@ -159,8 +160,23 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 		// A narrow row has no room for the branch.
 		info.branch = ""
 	}
-	parts, activity := m.groupedWorkerParts(worker, detailWidth)
-	detail := s.branchThen(info, detailWidth, parts, activity, base, muted)
+	detail := ""
+	if resultDetail != "" {
+		detail = base.Foreground(s.palette.warning).Render(resultDetail)
+	}
+	room := detailWidth - lipgloss.Width(detail)
+	if detail != "" {
+		room -= lipgloss.Width(partSeparator)
+	}
+	if room > 0 {
+		parts, activity := m.groupedWorkerParts(worker, room)
+		if metadata := s.branchThen(info, room, parts, activity, base, muted); metadata != "" {
+			if detail != "" {
+				detail += base.Render(partSeparator)
+			}
+			detail += metadata
+		}
+	}
 
 	// The padding carries the background of a selected row to the border.
 	detail = ansi.Truncate(detail, detailWidth, "…")

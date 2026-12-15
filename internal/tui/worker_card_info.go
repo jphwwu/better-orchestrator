@@ -33,16 +33,35 @@ const (
 // glyph and color, how long it has lasted, and for a writing worker its branch
 // and the files it changed. The four grouping views draw it the same way.
 type cardInfo struct {
-	state   workerState
-	word    string
-	elapsed string
-	branch  string
-	counts  changeCount
+	state                 workerState
+	word                  string
+	elapsed               string
+	branch                string
+	counts                changeCount
+	completedAfterFailure bool
+	olderUnreadFailures   int
 }
 
 func (m model) cardInfo(worker core.Worker) cardInfo {
 	state := m.workerState(worker)
 	info := cardInfo{state: state, word: stateWord(m.data, worker, state)}
+	hasEarlierFailure := false
+	for _, id := range worker.RequestIDs {
+		request := m.data.Requests[id]
+		if id == worker.LatestRequestID || request.Status != "failed" {
+			continue
+		}
+		hasEarlierFailure = true
+		if !request.ResultRead && !m.readResults[id] {
+			info.olderUnreadFailures++
+		}
+	}
+	// Keep the successful outcome visible after the earlier failure is read.
+	if hasEarlierFailure && worker.Status == "ready" && !worker.Closed &&
+		(state == stateReady || state == stateReplyUnread) && m.data.Requests[worker.LatestRequestID].Status == "completed" {
+		info.completedAfterFailure = true
+		info.word = worktreeStateWord(m.data, worker, "completed")
+	}
 	if elapsed, ok := m.stateDuration(worker, state); ok {
 		info.elapsed = formatElapsed(elapsed)
 	}
@@ -71,7 +90,10 @@ func stateWord(data core.Snapshot, worker core.Worker, state workerState) string
 		}
 	}
 
-	word := state.label()
+	return worktreeStateWord(data, worker, state.label())
+}
+
+func worktreeStateWord(data core.Snapshot, worker core.Worker, word string) string {
 	if worker.Status == "ready" && !worker.Closed && worker.Role == writingRole && !worker.Commit.NoCommit() {
 		latest := data.Requests[worker.LatestRequestID]
 		if core.RequestFinished(latest.Status) {
@@ -104,6 +126,34 @@ func (m model) conversationStatus(worker core.Worker) string {
 	}
 
 	return info.state.styled(s) + " " + lipgloss.NewStyle().Foreground(info.state.color(s)).Render(word)
+}
+
+func (info cardInfo) olderFailuresText() string {
+	switch info.olderUnreadFailures {
+	case 0:
+		return ""
+	case 1:
+		return "1 older failure"
+	default:
+		return fmt.Sprintf("%d older failures", info.olderUnreadFailures)
+	}
+}
+
+// compactResult moves the retry's worktree note onto the detail row so the
+// title has room for the name and the completed result.
+func (info cardInfo) compactResult() (cardInfo, string) {
+	detail := info.olderFailuresText()
+	if info.completedAfterFailure {
+		if note, ok := strings.CutSuffix(info.word, partSeparator+"completed"); ok {
+			info.word = "completed"
+			if detail == "" {
+				detail = note
+			} else {
+				detail += "  " + note
+			}
+		}
+	}
+	return info, detail
 }
 
 // text is "awaiting approval · 2:05", or the word alone.

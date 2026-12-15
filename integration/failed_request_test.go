@@ -1,9 +1,13 @@
 package integration
 
 import (
+	"net/http"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
 type failedRequestStatus struct {
@@ -101,6 +105,42 @@ func TestFailedCodexRequestRestartsWithAnotherModelInTheSameWorker(t *testing.T)
 	expectWorkerTurnSettings(h, testReceipt{WorkerID: worker.WorkerID, RequestID: listed.LatestRequestID}, "other-fixture-model/low")
 	if len(listedWorkers(h)) != 1 || listed.ID != worker.WorkerID {
 		t.Fatalf("the restart replaced the worker: %+v", listedWorkers(h))
+	}
+}
+
+func TestSuccessfulRetryKeepsTheOldFailureUnreadInTheTUI(t *testing.T) {
+	var succeed atomic.Bool
+	h := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !succeed.Load() && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/responses") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Intentional fixture failure.","type":"invalid_request_error"}}`))
+			return
+		}
+		scriptedReply(w, r)
+	}))
+
+	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", "Inspect this repository.")
+	if result := cliJSON[core.CoordinatorRequest](h, "wait", first.RequestID); result.Status != "failed" || result.ResultRead {
+		t.Fatalf("first request = %+v, want an unread failure", result)
+	}
+	terminal := openTerminalAt(h, 28, 80)
+	terminal.expect(h.context, t, ctrlLabel("R")+" retry")
+	succeed.Store(true)
+	terminal.typeKeys(t, "\x12")
+	terminal.expect(h.context, t, "1 older failure")
+	terminal.expect(h.context, t, "◐ completed")
+
+	latest := listedWorkers(h)[0].LatestRequestID
+	if latest == first.RequestID {
+		t.Fatal("retry did not record a new request")
+	}
+	terminal.typeKeys(t, "\x1bOR") // F3
+	pollUntil(t, func() bool {
+		return cliJSON[core.CoordinatorRequest](h, "status", first.RequestID).ResultRead
+	})
+	if result := cliJSON[core.CoordinatorRequest](h, "status", latest); result.Status != "completed" || result.ResultRead || result.Reply != reply {
+		t.Fatalf("latest request = %+v, want the unread successful retry", result)
 	}
 }
 

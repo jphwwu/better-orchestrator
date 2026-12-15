@@ -104,8 +104,15 @@ func (m model) workerColumns() []tableColumn {
 	s := m.theme()
 	workers, agents := m.data.Workers, m.claudeSubagents()
 	infos := make([]cardInfo, len(workers))
+	stateLeast := 9
+	var olderFailures bool
 	for index, worker := range workers {
-		infos[index] = m.cardInfo(worker)
+		info := m.cardInfo(worker)
+		infos[index] = info
+		if info.completedAfterFailure && !m.isNarrow() {
+			stateLeast = max(stateLeast, lipgloss.Width(info.word))
+		}
+		olderFailures = olderFailures || info.olderUnreadFailures > 0
 	}
 
 	selectedRow := m.selectedTableRow()
@@ -150,7 +157,13 @@ func (m model) workerColumns() []tableColumn {
 
 				return s.text.Render(text)
 			}),
-		column(tableColumn{title: "STATE", least: 9, yields: 4, stays: true}, func(_ core.Worker, info cardInfo) string { return info.word }, stateStyle),
+		column(tableColumn{title: "STATE", least: stateLeast, yields: 4, stays: true}, func(_ core.Worker, info cardInfo) string { return info.word }, stateStyle),
+	}
+
+	if olderFailures {
+		columns = append(columns, column(tableColumn{title: "UNREAD", stays: true},
+			func(_ core.Worker, info cardInfo) string { return info.olderFailuresText() },
+			func(_ int, text string) string { return s.warning.Render(text) }))
 	}
 
 	// The cells of a hidden column are never built.

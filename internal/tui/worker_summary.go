@@ -9,11 +9,9 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
-// WorkerSummary is what the interface's own classifier and labels say about
-// one worker, for a consumer outside the TUI such as the CLI's worker table.
+// WorkerSummary describes one worker in the CLI's worker table.
 type WorkerSummary struct {
-	// Glyph and Word are the worker's state, as the cards and the Inbox table
-	// show it.
+	// Glyph and Word describe the worker's state and unread failure indicator.
 	Glyph string
 	Word  string
 	// Color is the state's color in the default theme.
@@ -36,11 +34,15 @@ type WorkerSummary struct {
 }
 
 // SummarizeWorker describes one worker of a session's snapshot at now. Its
-// state comes from the one classifier the TUI uses, so a worker reads the same
-// in the CLI's table as on a card.
+// state uses the TUI classifier and preserves the CLI's unread failure marker.
 func SummarizeWorker(data core.Snapshot, worker core.Worker, now time.Time) WorkerSummary {
 	counts := countAttention(attentionItems("", data, worker, nil))
 	state := classify(data, worker, counts)
+	// The CLI table has historically shown an unread failure in the state
+	// column. The TUI has room for a separate marker.
+	if counts[failureAttention] > 0 && (state == stateReady || state == stateReplyUnread) {
+		state = stateFailed
+	}
 
 	summary := WorkerSummary{
 		Glyph: state.glyph(), Word: stateWord(data, worker, state), Color: state.color(&themes[0]),

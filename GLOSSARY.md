@@ -36,7 +36,7 @@ Only the TUI sees owner IDs, through its snapshot. The coordinator socket serves
 
 **Worker state**
 
-What a worker is doing from the user's point of view, one of five, each with its own glyph so the states stay apart without color: `◉` needs you (a pending **approval** or **worker question**), `●` working (a request queued or active, or the worker canceling or closing), `✕` failed (its latest request failed), `◐` ready, unread (a reply the user has not read), `○` ready, read. When several apply, the first in this list wins: a working worker with an unread reply is working. Cards, the **Inbox** table, the session tabs' counts and the worker sections all take a worker's state from one classifier (`stateOf` in `internal/tui/worker_state.go`).
+What a worker is doing from the user's point of view, one of five, each with its own glyph so the states stay apart without color: `◉` needs you (a pending **approval** or **worker question**), `●` working (a request queued or active, or the worker canceling or closing), `✕` failed (its latest request failed), `◐` ready, unread (a reply the user has not read), `○` ready, read. When several apply, the first in this list wins: a working worker with an unread reply is working. Cards, the **Inbox** table and the worker sections take the current state from one classifier (`stateOf` in `internal/tui/worker_state.go`). An earlier unread failure is shown separately on the row, contributes to the session and section attention counts, and stays reachable with F3 until read. A completed request after a failure shows `completed` even after the earlier failure is read.
 
 **Finished worker**
 
