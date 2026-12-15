@@ -57,7 +57,7 @@ func (f *acpFixture) withShellTool(t *testing.T) *shellTool {
 // MCP client does, with the given token.
 func postShellTool(ctx context.Context, tool *shellTool, token string, body any) (shellToolReply, error) {
 	data, _ := json.Marshal(body)
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, tool.url, bytes.NewReader(data))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, tool.URL, bytes.NewReader(data))
 	if err != nil {
 		return shellToolReply{}, err
 	}
@@ -97,7 +97,7 @@ func (f *acpFixture) callShellTool(t *testing.T, input map[string]any) shellTool
 	tool := f.session.shellTool
 	answered := make(chan shellToolReply, 1)
 	go func() {
-		reply, err := postShellTool(t.Context(), tool, tool.token, shellToolCallMessage(f.session.sessionID, input))
+		reply, err := postShellTool(t.Context(), tool, tool.Token, shellToolCallMessage(f.session.sessionID, input))
 		if err != nil {
 			t.Error(err)
 		}
@@ -176,7 +176,7 @@ done
 				t.Fatal(err)
 			}
 			requests, _ := os.ReadFile(log)
-			offered := strings.Contains(string(requests), `"mcpServers":[{"headers":[{"name":"Authorization","value":"Bearer `+tool.token+`"}],"name":"`+shellToolServer+`","type":"http","url":"`+tool.url+`"}]`)
+			offered := strings.Contains(string(requests), `"mcpServers":[{"headers":[{"name":"Authorization","value":"Bearer `+tool.Token+`"}],"name":"`+shellToolServer+`","type":"http","url":"`+tool.URL+`"}]`)
 			if offered != http || (session.shellTool != nil) != http || (tool.session() == "ses_tool") != http {
 				t.Fatalf("offered=%v kept=%v session=%q\n%s", offered, session.shellTool != nil, tool.session(), requests)
 			}
@@ -510,7 +510,7 @@ func TestShellToolStopsTheCommandWhenOpenCodeStopsWaiting(t *testing.T) {
 			defer cancel()
 			answered := make(chan error, 1)
 			go func() {
-				_, err := postShellTool(ctx, tool, tool.token,
+				_, err := postShellTool(ctx, tool, tool.Token,
 					shellToolCallMessage(f.session.sessionID, map[string]any{"command": "sleep 2; touch " + marker}))
 				answered <- err
 			}()
@@ -561,15 +561,15 @@ func TestShellToolAnswersOnlyItsOwnSession(t *testing.T) {
 		}
 	}
 	data, _ := json.Marshal(call)
-	request, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, tool.url, bytes.NewReader(data))
-	request.Header.Set("Authorization", "Bearer "+tool.token)
+	request, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, tool.URL, bytes.NewReader(data))
+	request.Header.Set("Authorization", "Bearer "+tool.Token)
 	request.Header.Set("Origin", "https://example.com")
 	if response, err := http.DefaultClient.Do(request); err != nil || response.StatusCode != http.StatusForbidden {
 		t.Errorf("a web page's request: %v %v", response, err)
 	} else {
 		_ = response.Body.Close()
 	}
-	reply, err := postShellTool(t.Context(), tool, tool.token, shellToolCallMessage("other-session", map[string]any{"command": "touch " + marker}))
+	reply, err := postShellTool(t.Context(), tool, tool.Token, shellToolCallMessage("other-session", map[string]any{"command": "touch " + marker}))
 	if err != nil || reply.err == nil {
 		t.Errorf("another session's call: %+v, %v", reply, err)
 	}

@@ -3,19 +3,13 @@ package copilot
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
-	"net"
-	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/localmcp"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
@@ -25,19 +19,14 @@ import (
 // client names in session/new and session/load, also with the sandbox on, and
 // the result is the tool call's own.
 const (
-	gitToolServer = "better_orchestrator"
+	gitToolServer = localmcp.Name
 	gitToolName   = "worktree_git"
 	// gitToolTitle is the name the model sees and the tool call's title
 	// (measured).
 	gitToolTitle = gitToolServer + "-" + gitToolName
 )
 
-// gitToolRequestLimit bounds one JSON-RPC message, maxGitCommand the command
-// in it.
-const (
-	gitToolRequestLimit = 1 << 20
-	maxGitCommand       = 4096
-)
+const maxGitCommand = 4096
 
 // gitToolLimits bound everything the Git tool waits for.
 type gitToolLimits struct {
@@ -69,14 +58,11 @@ type gitOutcome struct {
 // loopback port of its own and takes only requests with its random token,
 // which reaches Copilot over the ACP pipe and is written nowhere else.
 type gitTool struct {
-	url, token string
-	// host is the authority of url, the only one a request may name.
-	host   string
+	localmcp.Server
 	limits gitToolLimits
 	// run runs a command line: the step of it that runs until ctx ends, and a
 	// further one only until next does.
 	run       func(ctx, next context.Context, command string) gitOutcome
-	server    *http.Server
 	closeOnce sync.Once
 
 	mu sync.Mutex
@@ -105,23 +91,26 @@ type gitToolRequest struct {
 }
 
 func startGitTool(run func(ctx, next context.Context, command string) gitOutcome) (*gitTool, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
+	tool := newGitTool(run)
+	if err := tool.Start(); err != nil {
 		return nil, err
 	}
-	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
-		_ = listener.Close()
-		return nil, err
-	}
-
-	tool := &gitTool{
-		url: "http://" + listener.Addr().String() + "/mcp", host: listener.Addr().String(), limits: defaultGitToolLimits,
-		token: base64.RawURLEncoding.EncodeToString(secret), run: run, seen: map[string]bool{},
-	}
-	tool.server = &http.Server{Handler: tool, ReadHeaderTimeout: 10 * time.Second}
-	go func() { _ = tool.server.Serve(listener) }()
 	return tool, nil
+}
+
+func newGitTool(run func(ctx, next context.Context, command string) gitOutcome) *gitTool {
+	tool := &gitTool{limits: defaultGitToolLimits, run: run, seen: map[string]bool{}}
+	tool.Server = localmcp.Server{
+		Bind: tool.bindCall, ReadTimeout: tool.limits.read, WriteTimeout: tool.limits.write,
+		Tools: []any{object{
+			"name": gitToolName, "description": sandbox.GitToolDescription,
+			"inputSchema": object{
+				"type": "object", "required": []string{"command"}, "additionalProperties": false,
+				"properties": object{"command": object{"type": "string", "description": sandbox.GitToolCommandDescription}},
+			},
+		}},
+	}
+	return tool
 }
 
 // close stops the server. A command that runs goes on until its request ends.
@@ -135,7 +124,7 @@ func (t *gitTool) close() {
 		request := t.request
 		t.mu.Unlock()
 		t.refuseFurther(request)
-		_ = t.server.Close()
+		t.Server.Close()
 	})
 }
 
@@ -229,111 +218,17 @@ func (t *gitTool) mcpServers() []any {
 	if t == nil {
 		return []any{}
 	}
-	return []any{object{
-		"type": "http", "name": gitToolServer, "url": t.url,
-		"headers": []object{{"name": "Authorization", "value": "Bearer " + t.token}},
-	}}
+	return []any{t.Entry()}
 }
 
-func (t *gitTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// A call belongs to the request that runs when it arrives, not to one
-	// that starts while its body is still on the way. Headers stretched over
-	// two requests are not told apart: only Copilot's own process holds the
-	// token, and the commands in its sandbox cannot reach localhost.
+func (t *gitTool) bindCall() localmcp.Call {
 	t.mu.Lock()
-	arrivedIn := t.request
+	request := t.request
 	t.mu.Unlock()
-	connection := http.NewResponseController(w)
-	// The connection may still carry the limit of its last answer. The limit
-	// for reading also holds for a body nobody wants, which the server reads
-	// to its end before it answers; with the end of the body the server lifts
-	// it.
-	_ = connection.SetWriteDeadline(time.Time{})
-	_ = connection.SetReadDeadline(time.Now().Add(t.limits.read))
-
-	// A browser page could reach a loopback port. It names its origin, and
-	// through a name of its own another host.
-	if len(r.Header.Values("Origin")) != 0 || r.Host != t.host {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
+	return func(ctx context.Context, raw json.RawMessage) localmcp.Result {
+		text, failed, answered := t.call(ctx, request, raw)
+		return localmcp.Result{Text: text, Failed: failed, Answered: answered}
 	}
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+t.token)) != 1 {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if r.Method != http.MethodPost {
-		// No server-initiated stream: every answer goes with its request.
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	var request struct {
-		ID     json.RawMessage `json:"id"`
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}
-	// The whole body, so that nothing runs for a message that goes on.
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, gitToolRequestLimit))
-	if err != nil || json.Unmarshal(body, &request) != nil {
-		t.writeMessage(w, message{Error: &rpcError{Code: -32700, Message: "parse error"}})
-		return
-	}
-	if len(request.ID) == 0 {
-		// A notification: nothing to answer.
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-
-	response := message{ID: request.ID}
-	var result any
-	switch request.Method {
-	case "initialize":
-		var params struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		_ = json.Unmarshal(request.Params, &params)
-		if params.ProtocolVersion == "" {
-			params.ProtocolVersion = "2025-06-18"
-		}
-		result = object{
-			"protocolVersion": params.ProtocolVersion, "capabilities": object{"tools": object{}},
-			"serverInfo": object{"name": "better-orchestrator", "version": "1"},
-		}
-	case "ping":
-		result = object{}
-	case "tools/list":
-		result = object{"tools": []object{{
-			"name": gitToolName, "description": sandbox.GitToolDescription,
-			"inputSchema": object{
-				"type": "object", "required": []string{"command"}, "additionalProperties": false,
-				"properties": object{"command": object{"type": "string", "description": sandbox.GitToolCommandDescription}},
-			},
-		}}}
-	case "tools/call":
-		text, failed, answered := t.call(r.Context(), arrivedIn, request.Params)
-		defer answered()
-		result = object{"content": []object{{"type": "text", "text": text}}, "isError": failed}
-	default:
-		response.Error = &rpcError{Code: -32601, Message: "method not found"}
-	}
-	if response.Error == nil {
-		response.Result, _ = json.Marshal(result)
-	}
-	t.writeMessage(w, response)
-}
-
-func (t *gitTool) writeMessage(w http.ResponseWriter, response message) {
-	response.JSONRPC = "2.0"
-	data, _ := json.Marshal(response)
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	// A peer that takes no answer must not hold up the end of the request.
-	connection := http.NewResponseController(w)
-	_ = connection.SetWriteDeadline(time.Now().Add(t.limits.write))
-	_, _ = w.Write(data)
-	// The request of the worker may end right after the answer.
-	_ = connection.Flush()
 }
 
 // The answers to a call that runs nothing.
@@ -398,7 +293,7 @@ func (t *gitTool) runInTurn(client context.Context, request *gitToolRequest, com
 	t.mu.Lock()
 	over := t.request != request
 	t.mu.Unlock()
-	if over || client.Err() != nil {
+	if over || client.Err() != nil || request.next.Err() != nil {
 		return gitOutcome{report: gitCallStopped, exitCode: 1, refusal: gitCallStopped}
 	}
 	return t.run(request.context, request.next, command)

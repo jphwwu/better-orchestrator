@@ -173,7 +173,7 @@ func TestGitToolRunsNothingBeforeThePromptGoesOut(t *testing.T) {
 	request := (&observed{}).request(w.fixture, w.descriptor(), copilottest.Steps(copilottest.Step{Git: "git add ."}), t.Context())
 	// Called after the messages from before the request are read.
 	early := sync.OnceFunc(func() {
-		if _, body := callGitTool(t, session.gitTool, session.gitTool.token, nil, "git add .", "early"); !strings.Contains(body, gitCallBetween) {
+		if _, body := callGitTool(t, session.gitTool, session.gitTool.Token, nil, "git add .", "early"); !strings.Contains(body, gitCallBetween) {
 			t.Errorf("a call before the prompt = %s", body)
 		}
 	})
@@ -584,10 +584,10 @@ func TestWriterWhoseProcessEndedBetweenRequestsGoesOnInANewOne(t *testing.T) {
 	if prompts := w.prompts(); !strings.Contains(prompts[len(prompts)-1], "Earlier request: Add a file.") || !strings.Contains(prompts[len(prompts)-1], gitToolName) {
 		t.Errorf("the new session got neither charter nor excerpts: %q", prompts[len(prompts)-1])
 	}
-	if status, _ := callGitTool(t, session.gitTool, session.gitTool.token, nil, "git add .", "old"); status != 0 {
+	if status, _ := callGitTool(t, session.gitTool, session.gitTool.Token, nil, "git add .", "old"); status != 0 {
 		t.Errorf("the Git tool of the ended process still answers: %d", status)
 	}
-	if status, _ := callGitTool(t, next.(*Session).gitTool, session.gitTool.token, nil, "git add .", "old"); status != 401 {
+	if status, _ := callGitTool(t, next.(*Session).gitTool, session.gitTool.Token, nil, "git add .", "old"); status != 401 {
 		t.Errorf("the new Git tool takes the old token with status %d, want 401", status)
 	}
 	if !slices.ContainsFunc(seen.tools, func(update runtime.ToolUpdate) bool { return strings.Contains(update.Activity, "process ended") }) {

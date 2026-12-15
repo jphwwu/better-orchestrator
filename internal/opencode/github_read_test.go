@@ -11,7 +11,8 @@ import (
 
 func TestGitHubReadOnlyOpenCodeWorkerGetsNoShellTool(t *testing.T) {
 	for _, repos := range [][]string{nil, {"org/repo"}} {
-		server := shellTool{token: "worker", githubRead: repos, noShell: true}
+		server := newWorkerTool(false, repos)
+		server.Token, server.Host = "worker", "example.com"
 		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 		req.Header.Set("Authorization", "Bearer worker")
 		w := httptest.NewRecorder()
@@ -31,7 +32,9 @@ echo '{"data":{"repository":{"nameWithOwner":"org/repo","issue":{"repository":{"
 		t.Fatal(err)
 	}
 	t.Setenv("BETTER_ORCHESTRATOR_GH", gh)
-	server := &shellTool{token: "worker", sessionID: "session", githubRead: []string{"org/repo"}, noShell: true, calls: make(chan shellToolCall)}
+	server := newWorkerTool(false, []string{"org/repo"})
+	server.Token, server.Host = "worker", "example.com"
+	server.setSession("session")
 	session := &Session{shellTool: server}
 	turn := &turnUpdates{shellToolTurn: server.beginTurn()}
 	defer turn.endHostRuns()

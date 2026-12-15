@@ -32,7 +32,7 @@ func postGitTool(t *testing.T, tool *gitTool, token string, header http.Header, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, tool.url, bytes.NewReader(data))
+	request, err := http.NewRequest(http.MethodPost, tool.URL, bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func ignoreOutcome(string, string, gitOutcome) {}
 
 func TestGitToolRunsNothingForACallItMustNotTake(t *testing.T) {
 	tool, runs := countingTool(t, nil)
-	if _, body := callGitTool(t, tool, tool.token, nil, "git add .", "before"); !strings.Contains(body, gitCallBetween) || !strings.Contains(body, `"isError":true`) {
+	if _, body := callGitTool(t, tool, tool.Token, nil, "git add .", "before"); !strings.Contains(body, gitCallBetween) || !strings.Contains(body, `"isError":true`) {
 		t.Errorf("a call before the first request = %s", body)
 	}
 	request := tool.begin(t.Context(), ignoreOutcome)
@@ -99,9 +99,9 @@ func TestGitToolRunsNothingForACallItMustNotTake(t *testing.T) {
 	}{
 		"wrong token":        {"wrong", nil, http.StatusUnauthorized},
 		"no token":           {"", nil, http.StatusUnauthorized},
-		"web page":           {tool.token, http.Header{"Origin": {"https://example.com"}}, http.StatusForbidden},
-		"page without a URL": {tool.token, http.Header{"Origin": {""}}, http.StatusForbidden},
-		"another host":       {tool.token, http.Header{"Host": {"rebound.example.com"}}, http.StatusForbidden},
+		"web page":           {tool.Token, http.Header{"Origin": {"https://example.com"}}, http.StatusForbidden},
+		"page without a URL": {tool.Token, http.Header{"Origin": {""}}, http.StatusForbidden},
+		"another host":       {tool.Token, http.Header{"Host": {"rebound.example.com"}}, http.StatusForbidden},
 	} {
 		if status, _ := callGitTool(t, tool, test.token, test.header, "git add .", name); status != test.status {
 			t.Errorf("%s = status %d, want %d", name, status, test.status)
@@ -119,7 +119,7 @@ func TestGitToolRunsNothingForACallItMustNotTake(t *testing.T) {
 		"command of a list": call(object{"name": gitToolName, "arguments": object{"command": []string{"git"}}, "_meta": meta}),
 		"no tool call ID":   call(object{"name": gitToolName, "arguments": object{"command": "git add ."}}),
 	} {
-		if status, text := postGitTool(t, tool, tool.token, nil, body); status != http.StatusOK || !strings.Contains(text, `"isError":true`) {
+		if status, text := postGitTool(t, tool, tool.Token, nil, body); status != http.StatusOK || !strings.Contains(text, `"isError":true`) {
 			t.Errorf("%s = %d %s, want an error result", name, status, text)
 		}
 	}
@@ -129,18 +129,18 @@ func TestGitToolRunsNothingForACallItMustNotTake(t *testing.T) {
 
 	// The same call arrives twice, such as after a lost connection.
 	for _, want := range []string{"ran git add .", gitCallRepeated} {
-		if _, body := callGitTool(t, tool, tool.token, nil, "git add .", "twice"); !strings.Contains(body, want) {
+		if _, body := callGitTool(t, tool, tool.Token, nil, "git add .", "twice"); !strings.Contains(body, want) {
 			t.Errorf("answer = %s, want %q", body, want)
 		}
 	}
 	endRequest(t, tool, request)
-	if _, body := callGitTool(t, tool, tool.token, nil, "git add .", "after"); !strings.Contains(body, gitCallBetween) {
+	if _, body := callGitTool(t, tool, tool.Token, nil, "git add .", "after"); !strings.Contains(body, gitCallBetween) {
 		t.Errorf("a call after the request = %s", body)
 	}
 	// No call runs again in a later request, whether it ran or not.
 	next := tool.begin(t.Context(), ignoreOutcome)
 	for _, id := range []string{"twice", "before", "after"} {
-		if _, body := callGitTool(t, tool, tool.token, nil, "git add .", id); !strings.Contains(body, gitCallRepeated) {
+		if _, body := callGitTool(t, tool, tool.Token, nil, "git add .", id); !strings.Contains(body, gitCallRepeated) {
 			t.Errorf("the call %q in the next request = %s", id, body)
 		}
 	}
@@ -149,7 +149,7 @@ func TestGitToolRunsNothingForACallItMustNotTake(t *testing.T) {
 		t.Errorf("the broker ran %d times, want once", runs.Load())
 	}
 	tool.close()
-	if status, _ := callGitTool(t, tool, tool.token, nil, "git add .", "closed"); status != 0 {
+	if status, _ := callGitTool(t, tool, tool.Token, nil, "git add .", "closed"); status != 0 {
 		t.Errorf("a closed tool answered with status %d", status)
 	}
 }
@@ -190,13 +190,13 @@ func rawCall(t *testing.T, tool *gitTool, id string, further int) (net.Conn, str
 	body, _ := json.Marshal(object{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": object{
 		"name": gitToolName, "arguments": object{"command": "git add ."}, "_meta": object{"com.github.copilot/toolCallId": id},
 	}})
-	connection, err := net.Dial("tcp", tool.host)
+	connection, err := net.Dial("tcp", tool.Host)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = connection.Close() })
 	_, err = fmt.Fprintf(connection, "POST /mcp HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s",
-		tool.host, tool.token, len(body)+further, body[:len(body)-1])
+		tool.Host, tool.Token, len(body)+further, body[:len(body)-1])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,12 @@ func (b *slowBody) Read(data []byte) (int, error) {
 // its body during the later one, to which it does not belong.
 func TestGitCallDoesNotRunInARequestThatStartedAfterItArrived(t *testing.T) {
 	for _, duringEarlier := range []bool{false, true} {
-		tool, runs := countingTool(t, nil)
+		var runs atomic.Int32
+		tool := newGitTool(func(context.Context, context.Context, string) gitOutcome {
+			runs.Add(1)
+			return gitOutcome{}
+		})
+		tool.Host, tool.Token = "example.com", "worker"
 		var earlier *gitToolRequest
 		if duringEarlier {
 			earlier = tool.begin(t.Context(), ignoreOutcome)
@@ -232,8 +237,8 @@ func TestGitCallDoesNotRunInARequestThatStartedAfterItArrived(t *testing.T) {
 			"name": gitToolName, "arguments": object{"command": "git add ."}, "_meta": object{"com.github.copilot/toolCallId": "late"},
 		}})
 		body := &slowBody{reached: make(chan struct{}), release: make(chan struct{}), Reader: bytes.NewReader(data)}
-		call := httptest.NewRequest(http.MethodPost, tool.url, body)
-		call.Header.Set("Authorization", "Bearer "+tool.token)
+		call := httptest.NewRequest(http.MethodPost, "/mcp", body)
+		call.Header.Set("Authorization", "Bearer "+tool.Token)
 		answer, done := httptest.NewRecorder(), make(chan struct{})
 		go func() { tool.ServeHTTP(answer, call); close(done) }()
 		<-body.reached
@@ -293,14 +298,14 @@ func TestGitCallMayTakeLongerThanTheLimitsOfItsMessages(t *testing.T) {
 	request := tool.begin(t.Context(), ignoreOutcome)
 	// Both calls use one connection, which keeps the limits of the first.
 	for _, id := range []string{"a", "b"} {
-		if _, body := callGitTool(t, tool, tool.token, nil, "git add .", id); !strings.Contains(body, "ran, stopped: ") || !strings.Contains(body, "nil") {
+		if _, body := callGitTool(t, tool, tool.Token, nil, "git add .", id); !strings.Contains(body, "ran, stopped: ") || !strings.Contains(body, "nil") {
 			t.Errorf("answer = %q", body)
 		}
 	}
 	// Nor does a call that waits behind a long one count as given up.
 	answers := make(chan string, 2)
 	for _, id := range []string{"c", "d"} {
-		go func() { _, body := callGitTool(t, tool, tool.token, nil, "git add .", id); answers <- body }()
+		go func() { _, body := callGitTool(t, tool, tool.Token, nil, "git add .", id); answers <- body }()
 	}
 	for range 2 {
 		if body := <-answers; !strings.Contains(body, "ran, stopped: ") {
@@ -316,7 +321,7 @@ func TestGitCallThatWasGivenUpInTheQueueDoesNotRun(t *testing.T) {
 	tool, runs := countingTool(t, hold)
 	request := tool.begin(t.Context(), ignoreOutcome)
 	first := make(chan struct{})
-	go func() { callGitTool(t, tool, tool.token, nil, "git add a", "a"); close(first) }()
+	go func() { callGitTool(t, tool, tool.Token, nil, "git add a", "a"); close(first) }()
 	for runs.Load() == 0 {
 		time.Sleep(time.Millisecond)
 	}
@@ -367,7 +372,7 @@ func TestEndOfARequestNeverWaitsWithoutABound(t *testing.T) {
 	finish := sync.OnceFunc(func() { close(release) })
 	defer finish()
 	request = stubborn.begin(t.Context(), ignoreOutcome)
-	go callGitTool(t, stubborn, stubborn.token, nil, "git add .", "stubborn")
+	go callGitTool(t, stubborn, stubborn.Token, nil, "git add .", "stubborn")
 	waitForCalls(t, stubborn, 1)
 	if stubborn.end(request) || !stubborn.stillRuns() {
 		t.Error("a command that still runs counts as ended")
@@ -396,7 +401,7 @@ func TestCancelAdmitsNoGitCallOnceItIsOnItsWay(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	time.Sleep(50 * time.Millisecond)
-	if _, body := callGitTool(t, tool, tool.token, nil, "git add .", "late"); !strings.Contains(body, gitCallBetween) {
+	if _, body := callGitTool(t, tool, tool.Token, nil, "git add .", "late"); !strings.Contains(body, gitCallBetween) {
 		t.Errorf("a call during the cancel = %s", body)
 	}
 	connection.sendMu.Unlock()
@@ -447,7 +452,7 @@ func TestCancelLetsTheRunningGitCallFinishWithinABound(t *testing.T) {
 			answers := make(chan string, 2)
 			for _, id := range []string{"a", "b"} {
 				go func() {
-					_, body := callGitTool(t, tool, tool.token, nil, "git add "+id, id)
+					_, body := callGitTool(t, tool, tool.Token, nil, "git add "+id, id)
 					answers <- body
 				}()
 			}
@@ -490,7 +495,7 @@ func TestGitCallsOfAWorkerRunOneAfterTheOther(t *testing.T) {
 	request := tool.begin(t.Context(), ignoreOutcome)
 	done := make(chan struct{})
 	for _, id := range []string{"a", "b", "c"} {
-		go func() { callGitTool(t, tool, tool.token, nil, "git add .", id); done <- struct{}{} }()
+		go func() { callGitTool(t, tool, tool.Token, nil, "git add .", id); done <- struct{}{} }()
 	}
 	for range 3 {
 		<-done
@@ -506,12 +511,57 @@ func TestGitToolListsOneTool(t *testing.T) {
 	for method, want := range map[string]string{
 		"initialize": `"protocolVersion":"2025-11-25"`, "tools/list": `"name":"worktree_git"`, "server/discover": "method not found", "ping": `"result":{}`,
 	} {
-		status, body := postGitTool(t, tool, tool.token, nil, object{"jsonrpc": "2.0", "id": 1, "method": method, "params": object{"protocolVersion": "2025-11-25"}})
+		status, body := postGitTool(t, tool, tool.Token, nil, object{"jsonrpc": "2.0", "id": 1, "method": method, "params": object{"protocolVersion": "2025-11-25"}})
 		if status != http.StatusOK || !strings.Contains(body, want) {
 			t.Errorf("%s = %d %s", method, status, body)
 		}
 	}
-	if status, _ := postGitTool(t, tool, tool.token, nil, object{"jsonrpc": "2.0", "method": "notifications/initialized"}); status != http.StatusAccepted {
+	if status, _ := postGitTool(t, tool, tool.Token, nil, object{"jsonrpc": "2.0", "method": "notifications/initialized"}); status != http.StatusAccepted {
 		t.Errorf("a notification = status %d", status)
+	}
+}
+
+func TestGitToolBindsConcurrentCallsAndRefusesIncompleteBodies(t *testing.T) {
+	const call = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"worktree_git","arguments":{"command":"git add ."},"_meta":{"com.github.copilot/toolCallId":"once"}}}`
+	for _, name := range []string{"first", "second"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var runs atomic.Int32
+			tool := newGitTool(func(context.Context, context.Context, string) gitOutcome {
+				runs.Add(1)
+				return gitOutcome{report: name}
+			})
+			tool.Host, tool.Token = "example.com", name
+			request := tool.begin(t.Context(), ignoreOutcome)
+			post := func(body string) string {
+				req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+name)
+				w := httptest.NewRecorder()
+				tool.ServeHTTP(w, req)
+				return w.Body.String()
+			}
+			for _, invalid := range []string{call[:len(call)-1], call + "{}"} {
+				if answer := post(invalid); !strings.Contains(answer, "parse error") || runs.Load() != 0 {
+					t.Fatalf("invalid message ran: %s", answer)
+				}
+			}
+			replies := make(chan string, 2)
+			for range 2 {
+				go func() { replies <- post(call) }()
+			}
+			var answers string
+			for range 2 {
+				select {
+				case answer := <-replies:
+					answers += answer
+				case <-time.After(time.Second):
+					t.Fatal("the Git tool did not answer")
+				}
+			}
+			if runs.Load() != 1 || strings.Count(answers, `"text":"`+name+`"`) != 1 || strings.Count(answers, gitCallRepeated) != 1 {
+				t.Errorf("duplicate call ran %d times, answers %s", runs.Load(), answers)
+			}
+			endRequest(t, tool, request)
+		})
 	}
 }

@@ -2,13 +2,8 @@ package opencode
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/http"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/githubread"
+	"github.com/jphwwu/better-orchestrator/internal/localmcp"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
@@ -31,7 +27,7 @@ import (
 const (
 	// shellToolServer is the MCP server's name; OpenCode prefixes it to
 	// the tool name the model sees (shellToolName).
-	shellToolServer = "better_orchestrator"
+	shellToolServer = localmcp.Name
 	shellToolName   = shellToolServer + "_shell"
 )
 
@@ -44,9 +40,6 @@ const shellToolDescription = "Run a shell command in the worktree, in the foregr
 	"Better Orchestrator runs it in its host sandbox (no network, no iOS Simulator), stages and commits through its Git broker, " +
 	"or says that the command needs the user's approval; then run it with OpenCode's own shell tool, which asks."
 
-// shellToolRequestLimit bounds one JSON-RPC message from OpenCode.
-const shellToolRequestLimit = 1 << 20
-
 // shellTool is the MCP server of one worker session. It listens on a
 // loopback port of its own and accepts only requests that carry its random
 // token, which reaches OpenCode in session/new over the ACP pipe and is
@@ -56,11 +49,10 @@ const shellToolRequestLimit = 1 << 20
 type shellTool struct {
 	githubRead []string
 	noShell    bool
-	url, token string
-	calls      chan shellToolCall
-	server     *http.Server
-	closed     chan struct{}
-	closeOnce  sync.Once
+	localmcp.Server
+	calls     chan shellToolCall
+	closed    chan struct{}
+	closeOnce sync.Once
 
 	mu        sync.Mutex
 	sessionID string
@@ -91,25 +83,39 @@ type shellToolResult struct {
 }
 
 func startWorkerTool(shell bool, repositories []string) (*shellTool, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
+	tool := newWorkerTool(shell, repositories)
+	if err := tool.Start(); err != nil {
 		return nil, err
 	}
-	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
-		_ = listener.Close()
-		return nil, err
-	}
-
-	tool := &shellTool{githubRead: repositories, noShell: !shell,
-		url:    "http://" + listener.Addr().String() + "/mcp",
-		token:  base64.RawURLEncoding.EncodeToString(secret),
-		calls:  make(chan shellToolCall),
-		closed: make(chan struct{}),
-	}
-	tool.server = &http.Server{Handler: tool, ReadHeaderTimeout: 10 * time.Second}
-	go func() { _ = tool.server.Serve(listener) }()
 	return tool, nil
+}
+
+func newWorkerTool(shell bool, repositories []string) *shellTool {
+	t := &shellTool{githubRead: repositories, noShell: !shell, calls: make(chan shellToolCall), closed: make(chan struct{})}
+	tools := []any{}
+	if !t.noShell {
+		tools = append(tools, object{
+			"name": "shell", "description": shellToolDescription,
+			"inputSchema": object{
+				"type": "object", "required": []string{"command"}, "additionalProperties": false,
+				"properties": object{
+					"command":     object{"type": "string", "description": "The command, run by /bin/sh"},
+					"workdir":     object{"type": "string", "description": "Absolute directory inside the worktree; the worktree by default"},
+					"description": object{"type": "string", "description": "What the command is for, in a few words"},
+				},
+			},
+		})
+	}
+	if len(t.githubRead) > 0 {
+		tools = append(tools, githubread.Tool(t.githubRead))
+	}
+	// Allow OpenCode longer transfers than Copilot. Neither limit includes
+	// the time the command spends in the host sandbox.
+	t.Server = localmcp.Server{
+		Bind: t.bindCall, Instructions: t.instructions(), Tools: tools,
+		ReadTimeout: time.Minute, WriteTimeout: time.Minute,
+	}
+	return t
 }
 
 // Close stops the server. Calls in progress see their context end.
@@ -119,7 +125,7 @@ func (t *shellTool) Close() {
 	}
 	t.closeOnce.Do(func() {
 		close(t.closed)
-		_ = t.server.Close()
+		t.Server.Close()
 	})
 }
 
@@ -156,14 +162,6 @@ func (t *shellTool) currentTurn() uint64 {
 	return t.turn
 }
 
-// mcpServer is the tool's entry in ACP's mcpServers.
-func (t *shellTool) mcpServer() object {
-	return object{
-		"type": "http", "name": shellToolServer, "url": t.url,
-		"headers": []object{{"name": "Authorization", "value": "Bearer " + t.token}},
-	}
-}
-
 func (t *shellTool) instructions() string {
 	if t.noShell {
 		return "Read the named GitHub repositories with github_read."
@@ -171,94 +169,27 @@ func (t *shellTool) instructions() string {
 	return shellToolInstructions
 }
 
-func (t *shellTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// A browser page could reach a loopback port; it cannot set the token,
-	// and a request that names an origin is refused before the token is
-	// even looked at.
-	if r.Header.Get("Origin") != "" {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+t.token)) != 1 {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if r.Method != http.MethodPost {
-		// No server-initiated stream: every answer goes with its request.
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	var request struct {
-		ID     json.RawMessage `json:"id"`
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, shellToolRequestLimit)).Decode(&request); err != nil {
-		writeShellToolMessage(w, message{Error: &rpcError{Code: -32700, Message: "parse error"}})
-		return
-	}
-	if len(request.ID) == 0 {
-		// A notification: nothing to answer.
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-
-	response := message{ID: request.ID}
-	switch request.Method {
-	case "initialize":
-		var params struct {
-			ProtocolVersion string `json:"protocolVersion"`
+func (t *shellTool) bindCall() localmcp.Call {
+	t.mu.Lock()
+	turn, session := t.turn, t.sessionID
+	t.mu.Unlock()
+	return func(ctx context.Context, raw json.RawMessage) localmcp.Result {
+		if turn != t.currentTurn() {
+			return localmcp.Result{Text: earlierRequest, Failed: true}
 		}
-		_ = json.Unmarshal(request.Params, &params)
-		version := params.ProtocolVersion
-		if version == "" {
-			version = "2025-06-18"
+		if session == "" || session != t.session() {
+			return localmcp.Result{Error: &localmcp.Error{Code: -32602, Message: "the call does not belong to this worker's session"}}
 		}
-		response.Result = marshal(object{
-			"protocolVersion": version, "capabilities": object{"tools": object{}},
-			"serverInfo":   object{"name": "better-orchestrator", "version": "1"},
-			"instructions": t.instructions(),
-		})
-	case "ping":
-		response.Result = marshal(object{})
-	case "tools/list":
-		tools := []any{}
-		if !t.noShell {
-			tools = append(tools, object{
-				"name": "shell", "description": shellToolDescription,
-				"inputSchema": object{
-					"type": "object", "required": []string{"command"}, "additionalProperties": false,
-					"properties": object{
-						"command":     object{"type": "string", "description": "The command, run by /bin/sh"},
-						"workdir":     object{"type": "string", "description": "Absolute directory inside the worktree; the worktree by default"},
-						"description": object{"type": "string", "description": "What the command is for, in a few words"},
-					},
-				},
-			})
-		}
-		if len(t.githubRead) > 0 {
-			tools = append(tools, githubread.Tool(t.githubRead))
-		}
-		response.Result = marshal(object{"tools": tools})
-	case "tools/call":
-		result, failure := t.call(r.Context(), request.Params)
-		if failure != nil {
-			response.Error = failure
-			break
-		}
-		response.Result = marshal(object{
-			"content": []object{{"type": "text", "text": result.text}}, "isError": result.isError,
-		})
-	default:
-		response.Error = &rpcError{Code: -32601, Message: "method not found"}
+		// A prompt can outlive a peer that silently stops taking calls.
+		ctx, cancel := context.WithTimeout(ctx, sandbox.HostTimeout+time.Minute)
+		defer cancel()
+		result, failure := t.call(ctx, turn, session, raw)
+		return localmcp.Result{Text: result.text, Failed: result.isError, Error: failure}
 	}
-	writeShellToolMessage(w, response)
 }
 
 // call hands one tools/call to the session and waits for its result.
-func (t *shellTool) call(ctx context.Context, raw json.RawMessage) (shellToolResult, *rpcError) {
+func (t *shellTool) call(ctx context.Context, turn uint64, session string, raw json.RawMessage) (shellToolResult, *localmcp.Error) {
 	var params struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -267,10 +198,10 @@ func (t *shellTool) call(ctx context.Context, raw json.RawMessage) (shellToolRes
 		} `json:"_meta"`
 	}
 	if json.Unmarshal(raw, &params) != nil || !(params.Name == "shell" && !t.noShell || params.Name == githubread.ToolName && len(t.githubRead) > 0) {
-		return shellToolResult{}, &rpcError{Code: -32602, Message: "unknown tool"}
+		return shellToolResult{}, &localmcp.Error{Code: -32602, Message: "unknown tool"}
 	}
-	if session := t.session(); session == "" || params.Meta.SessionID != session {
-		return shellToolResult{}, &rpcError{Code: -32602, Message: "the call does not belong to this worker's session"}
+	if params.Meta.SessionID != session {
+		return shellToolResult{}, &localmcp.Error{Code: -32602, Message: "the call does not belong to this worker's session"}
 	}
 	var arguments struct {
 		Command     string `json:"command"`
@@ -286,7 +217,7 @@ func (t *shellTool) call(ctx context.Context, raw json.RawMessage) (shellToolRes
 	call := shellToolCall{
 		ctx:   ctx,
 		input: shellInput{Command: arguments.Command, Workdir: arguments.Workdir, Description: arguments.Description},
-		turn:  t.currentTurn(),
+		turn:  turn,
 		answer: func(result shellToolResult) {
 			once.Do(func() { answers <- result })
 		},
@@ -300,24 +231,18 @@ func (t *shellTool) call(ctx context.Context, raw json.RawMessage) (shellToolRes
 	select {
 	case t.calls <- call:
 	case <-ctx.Done():
-		return shellToolResult{}, &rpcError{Code: -32603, Message: "the call ended before it ran"}
+		return shellToolResult{}, &localmcp.Error{Code: -32603, Message: "the call ended before it ran"}
 	case <-t.closed:
-		return shellToolResult{}, &rpcError{Code: -32603, Message: "the worker session ended"}
+		return shellToolResult{}, &localmcp.Error{Code: -32603, Message: "the worker session ended"}
 	}
 	select {
 	case result := <-answers:
 		return result, nil
 	case <-ctx.Done():
-		return shellToolResult{}, &rpcError{Code: -32603, Message: "the call ended before its command finished"}
+		return shellToolResult{}, &localmcp.Error{Code: -32603, Message: "the call ended before its command finished"}
 	case <-t.closed:
-		return shellToolResult{}, &rpcError{Code: -32603, Message: "the worker session ended"}
+		return shellToolResult{}, &localmcp.Error{Code: -32603, Message: "the worker session ended"}
 	}
-}
-
-func writeShellToolMessage(w http.ResponseWriter, response message) {
-	response.JSONRPC = "2.0"
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(response)
 }
 
 // shellToolCalls delivers the tool's calls to the event loop; nil, which
@@ -338,10 +263,12 @@ const shellToolMissingNote = "This OpenCode gets the results of commands Better 
 // session/resume, when this OpenCode calls it.
 func (s *Session) offerShellTool(params object) object {
 	if s.shellTool != nil {
-		params["mcpServers"] = []any{s.shellTool.mcpServer()}
+		params["mcpServers"] = []any{s.shellTool.Entry()}
 	}
 	return params
 }
+
+const earlierRequest = "Better Orchestrator did not run the command: it belongs to an earlier request of this worker, which has ended."
 
 // runShellTool answers one call of the shell tool. It runs in the event
 // loop, routes the command like OpenCode's own shell permission requests,
@@ -358,7 +285,11 @@ func (s *Session) runShellTool(ctx context.Context, turn *turnUpdates, call shel
 	if call.turn != turn.shellToolTurn {
 		// The call arrived before this request started: it belongs to an
 		// earlier one, a canceled one among them, and nothing of it runs.
-		call.answer(shellToolResult{text: "Better Orchestrator did not run the command: it belongs to an earlier request of this worker, which has ended.", isError: true})
+		call.answer(shellToolResult{text: earlierRequest, isError: true})
+		return
+	}
+	if call.ctx.Err() != nil || ctx.Err() != nil {
+		call.answer(shellToolResult{text: "The call ended before it ran.", isError: true})
 		return
 	}
 	if call.githubArgs != nil {

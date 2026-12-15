@@ -440,16 +440,16 @@ func TestRestoredWriterGetsANewToolAndTheOldTokenIsRefused(t *testing.T) {
 	first := w.open(t, d)
 	before := first.gitTool
 	first.Close()
-	if status, _ := callGitTool(t, before, before.token, nil, "git add a.txt", "late"); status != 0 {
+	if status, _ := callGitTool(t, before, before.Token, nil, "git add a.txt", "late"); status != 0 {
 		t.Errorf("the closed tool answered with status %d", status)
 	}
 
 	d.ResumeSessionID = first.ID()
 	second := w.open(t, d)
-	if !second.resumed || second.gitTool.token == before.token {
-		t.Fatalf("resumed %v, new token %v", second.resumed, second.gitTool.token != before.token)
+	if !second.resumed || second.gitTool.Token == before.Token {
+		t.Fatalf("resumed %v, new token %v", second.resumed, second.gitTool.Token != before.Token)
 	}
-	if status, _ := callGitTool(t, second.gitTool, before.token, nil, "git add a.txt", "old"); status != 401 {
+	if status, _ := callGitTool(t, second.gitTool, before.Token, nil, "git add a.txt", "old"); status != 401 {
 		t.Errorf("the old token = status %d, want 401", status)
 	}
 	w.write(t, w.checkout+"/a.txt", "changed\n")
@@ -461,7 +461,7 @@ func TestRestoredWriterGetsANewToolAndTheOldTokenIsRefused(t *testing.T) {
 	}
 
 	// Neither token is in a file of the home.
-	for _, token := range []string{before.token, second.gitTool.token} {
+	for _, token := range []string{before.Token, second.gitTool.Token} {
 		if output, err := exec.Command("grep", "-rl", "-e", token, w.home).Output(); err == nil {
 			t.Errorf("the token is in %s", output)
 		}

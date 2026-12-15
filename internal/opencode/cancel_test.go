@@ -301,7 +301,7 @@ func TestShellToolCallOfACanceledTurnDoesNotRunInTheFollowUp(t *testing.T) {
 	marker := filepath.Join(checkout, "late")
 	answered := make(chan shellToolReply, 1)
 	go func() {
-		reply, err := postShellTool(t.Context(), tool, tool.token,
+		reply, err := postShellTool(t.Context(), tool, tool.Token,
 			shellToolCallMessage(f.session.sessionID, map[string]any{"command": "touch " + marker}))
 		if err != nil {
 			t.Error(err)
