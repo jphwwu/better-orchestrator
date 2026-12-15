@@ -587,8 +587,12 @@ func (m *model) applySnapshot(data core.Snapshot) {
 		}
 	}
 	m.reconcileWorkerSections()
-	if m.changes != nil && (len(m.data.Workers) == 0 || m.data.Workers[m.selected].ID != m.changes.workerID) {
-		m.changes = nil
+	if m.changes != nil {
+		if !m.hasSelectedWorker() {
+			m.changes = nil
+		} else if worker := m.data.Workers[m.selected]; worker.ID != m.changes.workerID || worker.Closed || worker.WorktreeRemoved {
+			m.changes = nil
+		}
 	}
 	if m.review != nil && !m.approvalStillPending() {
 		m.review = nil

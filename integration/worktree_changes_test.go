@@ -71,8 +71,17 @@ func TestReviewWorkerChangesAndReturnToConversation(t *testing.T) {
 	press("\x1b[21~", "No assigned worktree")
 	press("\x1b", "Review the other worker")
 	press("\x1b[A", "Can you explain the staged change?")
-	press("\x1b[21~", "Worktree changes")
-	press("\x1b", "Can you explain the staged change?")
+	press("\x0c", "WORKERS · all", "F10 changes")
+	press("\x1b[21~", "Worktree changes · Writer", tree.Path, "+committed content", "+staged content")
+	press("\x1b", "WORKERS · all", "Can you explain the staged change?")
+	if got := cliJSON[core.CoordinatorRequest](h, "status", worker.RequestID); got.ResultRead {
+		t.Fatal("opening changes marked the writer's result read")
+	}
+	if !slices.ContainsFunc(listedWorkers(h), func(w listedWorker) bool {
+		return w.ID == worker.WorkerID && w.LatestRequestID == worker.RequestID
+	}) {
+		t.Fatal("opening changes sent the writer's draft")
+	}
 	press("\r", "User · completed")
 
 	conversation := cliJSON[core.WorkerList](h, "list")

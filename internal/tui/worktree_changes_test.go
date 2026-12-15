@@ -42,8 +42,16 @@ func TestCorrectionLoopConversationShowsLinksLimitAndTestLimitations(t *testing.
 }
 
 func TestF10RefreshesLocalEvidenceAlongsideGitHub(t *testing.T) {
+	for name, inbox := range map[string]bool{"main": false, "Inbox": true} {
+		t.Run(name, func(t *testing.T) { testWorktreeEvidence(t, inbox) })
+	}
+}
+
+func testWorktreeEvidence(t *testing.T, inbox bool) {
+	t.Helper()
 	m := testModel(120, 45)
 	m.client = &local.Client{}
+	m.inboxOpen = inbox
 	m.data.Workers[0].Worktree = &core.Worktree{Path: "/src/api", Branch: "worker", BaseCommit: "base"}
 	original := core.RequestRevision{Head: "head", Changes: "original"}
 	edited := core.RequestRevision{Head: "head", Changes: "edited"}
@@ -54,11 +62,17 @@ func TestF10RefreshesLocalEvidenceAlongsideGitHub(t *testing.T) {
 
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyF10})
 	m = next.(model)
+	if cmd == nil || m.changes == nil || m.changes.workerID != "w1" {
+		t.Fatal("F10 did not open the selected worker's changes")
+	}
 	first, github := m.changes.load, m.changes.github.load
-	if cmd == nil || first == nil || github == nil {
+	if first == nil || github == nil {
 		t.Fatal("F10 did not start both inspections")
 	}
-	next, _ = m.Update(worktreeChangesMessage{load: first, data: core.WorktreeChanges{Revision: original}})
+	find(t, m, "Inspecting worktree…")
+	next, _ = m.Update(worktreeChangesMessage{load: first, data: core.WorktreeChanges{
+		Revision: original, Unstaged: core.ChangeSet{Patch: "+updated file"},
+	}})
 	next, _ = next.Update(githubPRMessage{load: github, summary: core.GitHubPRSummary{
 		Status: githubpr.Observed, Observation: &githubpr.Observation{
 			Head: "head", State: "OPEN", URL: "https://github.com/org/repo/pull/12", ObservedAt: time.Now(),
@@ -68,6 +82,7 @@ func TestF10RefreshesLocalEvidenceAlongsideGitHub(t *testing.T) {
 	find(t, m, "Test applies to current checkout")
 	find(t, m, "Review applies to current checkout")
 	find(t, m, "https://github.com/org/repo/pull/12")
+	find(t, m, "+updated file")
 
 	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
 	m = next.(model)
@@ -144,22 +159,132 @@ func TestWorktreeReviewKeepsTheLastTestRunAfterInspectionCommands(t *testing.T) 
 }
 
 func TestEscapeFromWorktreeReviewKeepsScrolledConversationAndDraft(t *testing.T) {
-	m := testModel(100, 24)
-	m.data.Workers[0].Worktree = &core.Worktree{Path: "/src/api", Branch: "worker", BaseCommit: "base"}
-	request := m.data.Requests["r1"]
-	request.Reply = "First passage\n" + strings.Repeat("More conversation\n", 40) + "End of conversation"
-	m.data.Requests["r1"] = request
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Draft for this worker")})
-	m = next.(model)
+	for name, inbox := range map[string]bool{"main": false, "Inbox": true} {
+		t.Run(name, func(t *testing.T) {
+			m := testModel(100, 24)
+			m.client = &local.Client{}
+			m.settings = &local.TUISettings{WorkerGrouping: local.GroupByState}
+			m.inboxOpen, m.inboxNeedsReading = inbox, inbox
+			m.data.Workers[0].Worktree = &core.Worktree{Path: "/src/api", Branch: "worker", BaseCommit: "base"}
+			request := m.data.Requests["r1"]
+			request.Reply = "First passage\n" + strings.Repeat("More conversation\n", 40) + "End of conversation"
+			m.data.Requests["r1"] = request
+			m = typeText(m, "Draft for this worker")
+			m = shortcut(m, tea.KeyPgUp)
+			m = shortcut(m, tea.KeyPgUp)
+			if m.offset == 0 {
+				t.Fatal("the test did not scroll the conversation")
+			}
+			before := m
+			beforeScreen := strings.Join(screen(m), "\n")
 
-	m = shortcut(m, tea.KeyCtrlU)
-	m = shortcut(m, tea.KeyCtrlU)
-	before := strings.Join(screen(m), "\n")
+			m = shortcut(m, tea.KeyF10)
+			find(t, m, "Worktree changes")
+			find(t, m, "Inspecting worktree…")
+			load := m.changes.load
+			m = shortcut(m, tea.KeyEsc)
+			m = deliver(m, worktreeChangesMessage{load: load, data: core.WorktreeChanges{Path: "/late/diff"}})
+			if m.inboxShown() != inbox || m.inboxNeedsReading != before.inboxNeedsReading || m.workerGrouping() != before.workerGrouping() ||
+				m.currentListSelection() != before.currentListSelection() || m.offset != before.offset {
+				t.Fatal("returning changed the screen, filter, grouping, selection or scroll position")
+			}
+			if m.changes != nil || m.data.Requests["r1"].ResultRead || len(m.readingResults) != 0 || len(m.readResults) != 0 ||
+				m.drafts["w1"].pending || string(m.drafts["w1"].text) != "Draft for this worker" {
+				t.Fatal("opening changes read a result, sent a request or accepted a late result")
+			}
+			if after := strings.Join(screen(m), "\n"); after != beforeScreen {
+				t.Fatalf("conversation changed after review:\n%s", after)
+			}
+		})
+	}
+}
+
+func TestInboxF10AndHelpClickReviewTheSameDemoWorker(t *testing.T) {
+	m := newDemoModel(t.Context())
+	m = shortcut(m, tea.KeyCtrlL)
+	m.selectWorker(2) // The second writer has a committed patch.
+	worker := m.data.Workers[m.selected]
+	find(t, m, "Docs update")
+	find(t, m, "F10 changes")
+
+	help, x, y := scrollHelpTo(t, typeText(m, "?"), "Changes in the worktree")
+	direct := shortcut(shortcut(help, tea.KeyEsc), tea.KeyF10)
+	clicked := click(help, x, y)
+	for _, reviewed := range []model{direct, clicked} {
+		if reviewed.changes == nil || reviewed.changes.workerID != worker.ID || reviewed.help != nil {
+			t.Fatal("F10 and the help click should open the same worker's changes")
+		}
+		find(t, reviewed, "+## Quick Start")
+	}
+	if direct.View() != clicked.View() {
+		t.Fatal("F10 and the help click showed different changes")
+	}
+}
+
+func TestInboxF10WithNoWorktreeOrWithASectionSelected(t *testing.T) {
+	m := newDemoModel(t.Context())
+	m = shortcut(m, tea.KeyCtrlL)
+	m.selectWorker(1)
+	if strings.Contains(footerText(m), "F10 changes") {
+		t.Fatal("the footer offered changes for the worker without a worktree")
+	}
 	m = shortcut(m, tea.KeyF10)
-	find(t, m, "Worktree changes")
+	find(t, m, "No assigned worktree")
+	if m.changes.workerID != "worker_demo_tests" || m.changes.data.Path != "" {
+		t.Fatal("the read-only worker showed another worker's worktree")
+	}
+
 	m = shortcut(m, tea.KeyEsc)
-	after := strings.Join(screen(m), "\n")
-	if after != before {
-		t.Fatalf("conversation changed after review:\n%s", after)
+	m.settings = &local.TUISettings{WorkerGrouping: local.GroupByState}
+	m.focusSection(m.sectionKey(m.selected))
+	m = shortcut(m, tea.KeyF10)
+	if !m.inboxShown() || m.changes != nil || m.focusedSection == nil {
+		t.Fatal("F10 opened a worktree while a section header was focused")
+	}
+}
+
+func TestInboxIgnoresTheDiffOfAWorkerThatClosedDuringLoading(t *testing.T) {
+	for name, closeWorker := range map[string]func(core.Snapshot) core.Snapshot{
+		"removed from list": func(data core.Snapshot) core.Snapshot {
+			data.Workers = data.Workers[1:]
+			return data
+		},
+		"still in snapshot": func(data core.Snapshot) core.Snapshot {
+			data.Workers[0].Closed = true
+			return data
+		},
+		"worktree removed": func(data core.Snapshot) core.Snapshot {
+			data.Workers[0].WorktreeRemoved = true
+			return data
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := testModel(80, 24)
+			m.inboxOpen = true
+			m.client = &local.Client{}
+			m.data.Workers[0].Worktree = &core.Worktree{Path: "/src/api"}
+			m.data.Workers[1].Worktree = &core.Worktree{Path: "/src/docs"}
+			m = shortcut(m, tea.KeyF10)
+			if m.changes == nil || m.changes.load == nil {
+				t.Fatal("F10 did not start loading")
+			}
+			oldLoad := m.changes.load
+
+			m = deliver(m, snapshot(m, closeWorker(withRequests(m))))
+			if !m.inboxShown() || m.changes != nil {
+				t.Fatal("closing the selected worker left a diff over the Inbox")
+			}
+
+			m.selectWorker(len(m.data.Workers) - 1)
+			m = shortcut(m, tea.KeyF10)
+			if m.changes == nil || m.changes.workerID != "w2" {
+				t.Fatal("F10 did not open the newly selected worker's worktree")
+			}
+			newLoad := m.changes.load
+			m = deliver(m, worktreeChangesMessage{load: oldLoad, data: core.WorktreeChanges{Path: "/src/api"}})
+			if m.changes.load != newLoad || m.changes.data.Path != "" {
+				t.Fatal("the late result replaced the newly selected worker's diff")
+			}
+		})
 	}
 }

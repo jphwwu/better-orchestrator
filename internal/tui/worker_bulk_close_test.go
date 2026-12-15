@@ -170,7 +170,7 @@ func TestFooterKeepsChangesAndMainWhenCloseIsOffered(t *testing.T) {
 	}
 
 	m.inboxOpen = true
-	for _, want := range []string{"Ctrl+L main", "Ctrl+F"} {
+	for _, want := range []string{"Ctrl+L main", "Ctrl+F", "F10 changes"} {
 		if !strings.Contains(footerText(m), want) {
 			t.Errorf("Inbox footer lacks %q: %s", want, footerText(m))
 		}

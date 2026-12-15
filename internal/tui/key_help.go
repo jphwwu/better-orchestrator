@@ -73,7 +73,7 @@ func helpGroups() []helpGroup {
 			bound("Close all failed workers of the section or tab", "ctrl+x"),
 			bound("Close all finished workers of the section or tab", "alt+x"),
 			bound("Clean up the worktree", "f6"),
-			bound("Changes in the worktree", "f10"),
+			bound("Changes in the worktree (main screen or Inbox)", "f10"),
 			bound("Change how workers are grouped", "f2"),
 			bound("Fold or unfold a section or refuted findings", "ctrl+g"),
 			bound("Dismiss a finding of the latest review", "alt+d"),

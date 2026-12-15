@@ -28,7 +28,7 @@ var inboxKeyActions = map[string]string{
 	"ctrl+l": "inbox", "ctrl+f": "inbox-filter", "up": "inbox-up", "down": "inbox-down", "f4": "inbox-review",
 	"pgup": "pgup", "pgdown": "pgdown", "ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group",
 	"alt+up": "group-prev", "alt+down": "group-next", "alt+enter": "toggle-group",
-	"ctrl+t": "toggle-raw", "f5": "oldest", "f7": "rename", "f8": "model-picker", "f9": "settings", "f12": "scope",
+	"ctrl+t": "toggle-raw", "f5": "oldest", "f7": "rename", "f8": "model-picker", "f9": "settings", "f10": "changes", "f12": "scope",
 	"ctrl+r": "retry", "ctrl+x": "close-failed", "alt+x": "close-finished", "ctrl+w": "copy-reply", "ctrl+c": "quit", "tab": "next-session", "shift+tab": "previous-session",
 	// The table folds its sections like the main list. left and right only run
 	// these while a section header is focused; with a worker selected they move
@@ -562,6 +562,9 @@ func (m model) inboxFooterButtons() []button {
 	// Attention, close, the way back to the main screen and "?" are in the
 	// fixed second row.
 	buttons = append(buttons, m.filterButton())
+	if m.showsChangesButton() {
+		buttons = append(buttons, m.changesButton())
+	}
 	if len(buttons) > footerKeyLimit {
 		buttons = buttons[:footerKeyLimit]
 	}

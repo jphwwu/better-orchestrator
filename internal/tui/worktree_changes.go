@@ -30,12 +30,27 @@ type worktreeChangesMessage struct {
 	err  error
 }
 
+func (m model) showsChangesButton() bool {
+	if !m.hasSelectedWorker() {
+		return false
+	}
+	worker := m.data.Workers[m.selected]
+	return worker.Worktree != nil && !worker.Closed && !worker.WorktreeRemoved
+}
+
+func (m model) changesButton() button {
+	return button{key: "F10", label: "changes", action: "changes", compact: m.isNarrow()}
+}
+
 func (m *model) openWorktreeChanges() tea.Cmd {
-	if len(m.data.Workers) == 0 {
+	if !m.hasSelectedWorker() {
 		return nil
 	}
 
 	worker := m.data.Workers[m.selected]
+	if worker.Closed || worker.WorktreeRemoved {
+		return nil
+	}
 	m.detail = nil
 	m.changes = &worktreeReview{workerID: worker.ID,
 		github: githubPRReview{selection: m.githubPRSelections[worker.ID]}}

@@ -168,8 +168,8 @@ func (m model) footerCandidates() []button {
 	}
 
 	buttons = append(buttons, m.attentionIfNeeded()...)
-	if worker.Worktree != nil {
-		buttons = append(buttons, button{key: "F10", label: "changes", action: "changes", compact: m.isNarrow()})
+	if m.showsChangesButton() {
+		buttons = append(buttons, m.changesButton())
 	}
 	// Close comes after changes, which the user reads before removing a
 	// failed worker, and is the first key the footer drops when it is full.
