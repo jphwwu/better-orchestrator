@@ -256,31 +256,21 @@ func realDescriber(t *testing.T, service *Service, runtime Runtime) worker.Backe
 	return backend
 }
 
-// A runtime that is not signed in is reported so, with the reason; a check
-// that could not run says unknown, not signed out.
-func TestRuntimeCapabilitiesReportTheSignInState(t *testing.T) {
+func TestRuntimeCapabilitiesDoesNotProbeSignIn(t *testing.T) {
 	service := capabilityService(t, map[Runtime]string{RuntimeCodex: "1", RuntimeOpenCode: "2.5.1", RuntimeClaudeCode: "2.1.340"})
 	service.SetSignInCheck(func(_ context.Context, runtime, _ string) error {
-		switch runtime {
-		case "codex":
-			return errors.New("Codex is not signed in; sign in with: codex login")
-		case "claude-code":
-			return &unchecked{}
-		}
-		return nil
+		t.Errorf("runtime_capabilities probed the %s sign-in", runtime)
+		return errors.New("unexpected sign-in probe")
 	})
 
 	report, err := service.RuntimeCapabilities(t.Context(), RuntimeCapabilitiesInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[Runtime]SignIn{}
 	for _, entry := range report.Runtimes {
-		got[entry.Runtime] = entry.SignedIn
-	}
-	if got[RuntimeCodex].State != SignInNo || !strings.Contains(got[RuntimeCodex].Reason, "codex login") ||
-		got[RuntimeClaudeCode].State != SignInUnknown || got[RuntimeOpenCode].State != SignInYes {
-		t.Errorf("sign-in = %+v", got)
+		if entry.SignedIn.State != SignInUnknown || !strings.Contains(entry.SignedIn.Reason, "doctor") {
+			t.Errorf("%s sign-in = %+v, want unknown with the diagnostic command", entry.Runtime, entry.SignedIn)
+		}
 	}
 }
 

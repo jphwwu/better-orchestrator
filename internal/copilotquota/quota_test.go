@@ -262,6 +262,16 @@ func TestSignedInReadsTheCurrentAccount(t *testing.T) {
 	}
 }
 
+func TestSignedInTreatsAnUnusableAccountResponseAsUnknown(t *testing.T) {
+	for _, response := range []string{`[]`, `{}`, `{"authErrors":["keychain unavailable"]}`} {
+		binary, _ := fakeCLI(t, "ok", []byte(response))
+		err := SignedIn(t.Context(), binary)
+		if err == nil || errors.Is(err, ErrNotSignedIn) {
+			t.Errorf("response %s: %v, want an account probe error", response, err)
+		}
+	}
+}
+
 func TestParseKeepsUsedEntitledAndTheSnapshotKeyItCameFrom(t *testing.T) {
 	quota, err := Parse(recordedResult(t))
 

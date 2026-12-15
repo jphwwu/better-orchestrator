@@ -103,10 +103,24 @@ func SignedInWith(ctx context.Context, binary string, environment []string) erro
 	}
 
 	var auth struct {
-		AuthInfo json.RawMessage `json:"authInfo"`
+		AuthInfo   json.RawMessage `json:"authInfo"`
+		AuthErrors []string        `json:"authErrors"`
 	}
-	if json.Unmarshal(result, &auth) != nil || len(auth.AuthInfo) == 0 || string(auth.AuthInfo) == "null" {
+	if err := json.Unmarshal(result, &auth); err != nil {
+		return fmt.Errorf("could not read the Copilot CLI account answer: %w", err)
+	}
+	if len(auth.AuthErrors) > 0 {
+		if len(auth.AuthErrors) == 1 && auth.AuthErrors[0] == "no login" {
+			return ErrNotSignedIn
+		}
+		return errors.New("Copilot CLI reported an account error")
+	}
+	if string(auth.AuthInfo) == "null" {
 		return ErrNotSignedIn
+	}
+	var account map[string]json.RawMessage
+	if json.Unmarshal(auth.AuthInfo, &account) != nil || len(account) == 0 {
+		return errors.New("Copilot CLI returned no usable account status")
 	}
 
 	return nil

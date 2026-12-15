@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
+	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
 )
 
 // fakeRuntimes answers the sign-in commands of the runtimes from canned output;
@@ -78,7 +81,7 @@ func TestCheckPassesWhenSignedIn(t *testing.T) {
 
 func TestCheckRefusesWhenSignedOutWithTheDoctorsFix(t *testing.T) {
 	fake := signedInRuntimes()
-	fake.outputs["codex login status"] = fakeAnswer{err: errors.New("exit status 1")}
+	fake.outputs["codex login status"] = fakeAnswer{output: "Not logged in", err: errors.New("exit status 1")}
 	fake.outputs["claude auth status --json"] = fakeAnswer{output: `{"loggedIn": false}`, err: errors.New("exit status 1")}
 	fake.outputs["opencode auth list --format json"] = fakeAnswer{output: `[]`}
 	env := fake.environment()
@@ -139,7 +142,7 @@ func TestCheckSaysWhenTheProbeCannotRunInsteadOfNotSignedIn(t *testing.T) {
 func TestVersionRunsTheProgramWithVersionAndNothingElse(t *testing.T) {
 	fake := signedInRuntimes()
 	fake.outputs["opencode --version"] = fakeAnswer{output: "2.5.1\n"}
-	fake.outputs["claude --version"] = fakeAnswer{err: errors.New("exit status 1")}
+	fake.outputs["claude --version"] = fakeAnswer{output: "Not logged in", err: errors.New("exit status 1")}
 	fake.installed["codex"] = false
 	env := fake.environment()
 
@@ -202,7 +205,7 @@ func TestCheckerCachesSuccessBrieflyAndNeverFailure(t *testing.T) {
 
 	// The sign-in expires: the probe runs again once the entry is old, and a
 	// failure leaves nothing behind that lets the next check pass.
-	fake.outputs["codex login status"] = fakeAnswer{err: errors.New("exit status 1")}
+	fake.outputs["codex login status"] = fakeAnswer{output: "Not logged in", err: errors.New("exit status 1")}
 	now = now.Add(CacheTTL + time.Second)
 	for range 2 {
 		before := fake.calls
@@ -308,5 +311,51 @@ func TestCheckerReturnsPromptlyForACanceledCallerAndKeepsTheProbe(t *testing.T) 
 	close(release)
 	if err := checker.Check(context.Background(), "codex", ""); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCheckRefusesAnUnprovenSignOutWithoutALoginFix(t *testing.T) {
+	for _, test := range []struct{ runtime, command, output, login string }{
+		{"claude-code", "claude auth status --json", `{"error":"broken"}`, "claude auth login"},
+		{"codex", "codex login status", "configuration invalid", "codex login"},
+	} {
+		fake := signedInRuntimes()
+		fake.outputs[test.command] = fakeAnswer{output: test.output, err: errors.New("exit status 1")}
+		runtime, _ := Lookup(test.runtime)
+		err := runtime.Check(t.Context(), fake.environment(), "")
+		var unknown *CouldNotCheckError
+		if !errors.As(err, &unknown) || strings.Contains(err.Error(), test.login) {
+			t.Errorf("%s check = %v, want an unknown sign-in with no login fix", test.runtime, err)
+		}
+	}
+}
+
+func TestCheckReadsTheCopilotPinBeforeItsStoredLogin(t *testing.T) {
+	runtime, _ := Lookup("copilot")
+	for _, test := range []struct {
+		version, want string
+		signIn        error
+		probed        bool
+	}{
+		{version: "0.1.2", want: "built for Copilot CLI"},
+		{version: "unknown", want: "could not read the Copilot CLI release"},
+		{version: copilot.Pin, signIn: copilotquota.ErrNotSignedIn, want: "copilot login", probed: true},
+		{version: copilot.Pin, probed: true},
+	} {
+		fake := &fakeRuntimes{installed: map[string]bool{"copilot": true},
+			outputs: map[string]fakeAnswer{"copilot --version": {output: test.version}}}
+		env := fake.environment()
+		logins := 0
+		env.CopilotSignedIn = func(context.Context, string) error {
+			logins++
+			return test.signIn
+		}
+		err := runtime.Check(t.Context(), env, "")
+		if fake.calls != 1 || (logins == 1) != test.probed || logins > 1 {
+			t.Errorf("release %q: version reads %d, sign-in probes %d", test.version, fake.calls, logins)
+		}
+		if (test.want == "" && err != nil) || (test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want))) {
+			t.Errorf("release %q: got %v, want %q", test.version, err, test.want)
+		}
 	}
 }

@@ -110,9 +110,20 @@ const (
 	SignedIn State = iota
 	// SignedOut means the runtime answered that the user is not.
 	SignedOut
-	// Failed means the probe could not run, so nothing is known.
+	// Failed means the probe did not give a usable sign-in answer.
 	Failed
+	Missing
+	VersionUnreadable
+	WrongRelease
+	signInNotRequired
 )
+
+// Finding keeps the reason for the runtime's availability with the version
+// observation used to check its pin.
+type Finding struct {
+	Path, Version, Detail string
+	State                 State
+}
 
 // Runtime is one worker runtime and how to probe it.
 type Runtime struct {
@@ -128,13 +139,7 @@ func Runtimes() []Runtime {
 		{
 			ID: "codex", Name: "Codex", EnvVar: "BETTER_ORCHESTRATOR_CODEX", DefaultBinary: "codex",
 			Install: "npm install -g @openai/codex", Login: "codex login",
-			signedIn: func(ctx context.Context, env Environment, binary, _ string) (State, string) {
-				if _, err := env.Run(ctx, nil, binary, "login", "status"); err != nil {
-					return answer(err, "not signed in")
-				}
-
-				return SignedIn, "signed in"
-			},
+			signedIn: codexSignedIn,
 		},
 		{
 			ID: "claude-code", Name: "Claude Code", EnvVar: "BETTER_ORCHESTRATOR_CLAUDE", DefaultBinary: "claude",
@@ -145,10 +150,16 @@ func Runtimes() []Runtime {
 					return Failed, err.Error()
 				}
 				var status struct {
-					LoggedIn bool `json:"loggedIn"`
+					LoggedIn *bool `json:"loggedIn"`
 				}
-				if json.Unmarshal([]byte(output), &status) != nil || !status.LoggedIn {
+				if json.Unmarshal([]byte(output), &status) != nil || status.LoggedIn == nil {
+					return Failed, probeFailure(err, "Claude Code returned no login status")
+				}
+				if !*status.LoggedIn {
 					return SignedOut, "not signed in"
+				}
+				if err != nil {
+					return Failed, err.Error()
 				}
 
 				return SignedIn, "signed in"
@@ -185,19 +196,6 @@ func copilotSignedIn(ctx context.Context, env Environment, binary, _ string) (St
 	}
 }
 
-// CheckRelease runs a runtime's --version and refuses a release its backend
-// is not built for. Only the Copilot CLI has a pinned release.
-func (r Runtime) CheckRelease(ctx context.Context, env Environment, path string) error {
-	if r.ID != "copilot" {
-		return nil
-	}
-	output, err := env.Run(ctx, nil, path, "--version")
-	if err != nil {
-		return &CouldNotCheckError{err: fmt.Errorf("could not read the %s release: %v", r.Name, err)}
-	}
-	return copilot.CheckVersion(output)
-}
-
 // Lookup finds a runtime by its ID.
 func Lookup(id string) (Runtime, bool) {
 	for _, runtime := range Runtimes() {
@@ -215,14 +213,31 @@ func failed(err error) bool {
 	return errors.As(err, &notRun)
 }
 
-// answer turns an error of a probe command into a state: a program that ran
-// and failed says the user is signed out, one that could not run says nothing.
-func answer(err error, signedOut string) (State, string) {
+func codexSignedIn(ctx context.Context, env Environment, binary, _ string) (State, string) {
+	output, err := env.Run(ctx, nil, binary, "login", "status")
 	if failed(err) {
 		return Failed, err.Error()
 	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		output += "\n" + string(exit.Stderr)
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		if strings.EqualFold(strings.TrimSpace(line), "Not logged in") {
+			return SignedOut, "not signed in"
+		}
+	}
+	if err != nil {
+		return Failed, err.Error()
+	}
+	return SignedIn, "signed in"
+}
 
-	return SignedOut, signedOut
+func probeFailure(err error, detail string) string {
+	if err != nil {
+		return detail + ": " + err.Error()
+	}
+	return detail
 }
 
 // authProvider is one entry of `opencode auth list --format json`.
@@ -249,12 +264,15 @@ func openCodeSignedIn(ctx context.Context, env Environment, binary, provider str
 	// Doctor's advisory question: is any provider connected? An in-memory
 	// database keeps the probe from writing OpenCode's own.
 	output, err := env.Run(ctx, []string{opencode.InMemoryDatabaseEnv}, binary, "auth", "list", "--format", "json")
-	if failed(err) {
+	if err != nil {
 		return Failed, err.Error()
 	}
 
 	var providers []authProvider
-	if err != nil || json.Unmarshal([]byte(output), &providers) != nil || len(providers) == 0 {
+	if json.Unmarshal([]byte(output), &providers) != nil || providers == nil {
+		return Failed, "OpenCode returned no provider list"
+	}
+	if len(providers) == 0 {
 		return SignedOut, "no provider connected"
 	}
 
@@ -295,34 +313,61 @@ func (r Runtime) Version(ctx context.Context, env Environment, binary string) (s
 	return strings.TrimSpace(output), nil
 }
 
-// SignedIn asks the program at path whether the user is signed in. For OpenCode
-// a non-empty provider asks about that provider; otherwise any provider counts.
-// The detail is a short phrase for a report.
-func (r Runtime) SignedIn(ctx context.Context, env Environment, path, provider string) (State, string) {
-	return r.signedIn(ctx, env, path, provider)
+// Diagnose reads the version and sign-in for a report without starting a worker.
+func (r Runtime) Diagnose(ctx context.Context, env Environment) Finding {
+	return r.probe(ctx, env, "", true)
 }
 
-// Check returns nil when the user is signed in, else what a start must refuse
-// with. A program that is missing or cannot be probed is refused with its own
-// message, never as signed out.
-func (r Runtime) Check(ctx context.Context, env Environment, provider string) error {
+func (r Runtime) probe(ctx context.Context, env Environment, provider string, diagnose bool) Finding {
 	path, err := r.Binary(env)
 	if err != nil {
+		return Finding{State: Missing}
+	}
+
+	finding := Finding{Path: path}
+	pinned := r.ID == "copilot"
+	if diagnose || pinned {
+		output, err := env.Run(ctx, nil, path, "--version")
+		line, _, _ := strings.Cut(strings.TrimSpace(output), "\n")
+		if err == nil {
+			finding.Version = line
+		}
+		if pinned && err != nil {
+			finding.State = VersionUnreadable
+			finding.Detail = fmt.Sprintf("could not read the %s release: %v", r.Name, err)
+			return finding
+		}
+		if pinned {
+			if err := copilot.CheckVersion(output); err != nil {
+				finding.State, finding.Detail = WrongRelease, err.Error()
+				if copilot.ReleaseOf(output) == "" {
+					finding.State = VersionUnreadable
+				}
+				return finding
+			}
+		}
+	}
+
+	if !diagnose && r.ID == "opencode" && provider == "" {
+		// Workers can use OpenCode's free models without a connection.
+		finding.State = signInNotRequired
+	} else {
+		finding.State, finding.Detail = r.signedIn(ctx, env, path, provider)
+	}
+	return finding
+}
+
+// Check reports the refusal, if any, for a worker start.
+func (r Runtime) Check(ctx context.Context, env Environment, provider string) error {
+	finding := r.probe(ctx, env, provider, false)
+	detail := finding.Detail
+	switch finding.State {
+	case Missing:
 		return fmt.Errorf("%s is not installed or not found (set %s if it lives elsewhere); install: %s", r.Name, r.EnvVar, r.Install)
-	}
-
-	if err := r.CheckRelease(ctx, env, path); err != nil {
-		return err
-	}
-
-	if r.ID == "opencode" && provider == "" {
-		// A worker without a model starts with whatever OpenCode has, even no
-		// connection (the free models), so there is nothing to refuse.
-		return nil
-	}
-
-	state, detail := r.SignedIn(ctx, env, path, provider)
-	switch state {
+	case VersionUnreadable:
+		return &CouldNotCheckError{err: errors.New(detail)}
+	case WrongRelease:
+		return errors.New(detail)
 	case SignedOut:
 		if r.ID == "opencode" {
 			// The detail already names the provider and what to run.

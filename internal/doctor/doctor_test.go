@@ -394,7 +394,12 @@ func TestProbeThatCannotRunNamesNoLoginFix(t *testing.T) {
 		return "1.2.3\n", nil
 	}
 
-	check := f.check(Run(context.Background(), f.env), "codex")
+	report := Run(context.Background(), f.env)
+	check := f.check(report, "codex")
+	summary := f.check(report, "runtimes")
+	if report.OK || summary.Status != Fail || summary.Fix != "" || !strings.Contains(summary.Summary, "timed out") {
+		t.Errorf("summary = %+v, want the failed probe with no login command", summary)
+	}
 
 	if check.Status != Note || check.Fix != "" || !strings.Contains(check.Summary, "sign-in check failed") {
 		t.Errorf("check = %+v, want a note that the check failed, with no login fix", check)

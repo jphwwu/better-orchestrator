@@ -333,7 +333,7 @@ a cancel that keeps the session, questions, approvals, simulator tests, a test
 database, network, MCP servers and skills. Each is supported, unsupported or
 unknown, with a reason where it is not a plain yes. unknown with "known after
 the first request" is a value only an open session knows. The output also
-carries the installed version of each runtime and whether it is signed in.
+carries the installed version of each runtime. Use doctor to check sign-in.
 mcp_servers describes selection with start --mcp-server and is supported
 for Codex workers.
 
@@ -350,7 +350,7 @@ update the service.`,
 		examples: []string{
 			"capabilities",
 			"capabilities --runtime opencode --role writing",
-			"capabilities | jq '.runtimes[] | {runtime, signed_in}'",
+			"capabilities | jq '.runtimes[] | {runtime, version}'",
 		},
 		guide: coordinatingHelp,
 	},

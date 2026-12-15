@@ -106,7 +106,7 @@ type RuntimeCapabilities struct {
 	// it is empty.
 	Version     string `json:"version,omitempty"`
 	VersionNote string `json:"version_note,omitempty"`
-	// SignedIn is whether a start would pass the sign-in check.
+	// SignedIn is kept for compatibility. Capabilities does not probe sign-in.
 	SignedIn SignIn             `json:"signed_in"`
 	Roles    []RoleCapabilities `json:"roles,omitempty"`
 	// Note says why the runtime has no roles.
@@ -134,7 +134,7 @@ type SignIn struct {
 
 // RuntimeCapabilities describes what each runtime offers each role, from the
 // backends' descriptions. It starts no runtime session: the version comes
-// from --version, the sign-in from the start's own check.
+// from --version. A worker start checks sign-in separately.
 func (s *Service) RuntimeCapabilities(ctx context.Context, input RuntimeCapabilitiesInput) (RuntimeCapabilityReport, error) {
 	selected, err := s.selectRuntimes(input.Runtime)
 	if err != nil {
@@ -179,11 +179,11 @@ func (s *Service) selectRuntimes(requested Runtime) ([]worker.Runtime, error) {
 }
 
 func (s *Service) describeRuntime(ctx context.Context, runtime Runtime, roles []string) RuntimeCapabilities {
-	entry := RuntimeCapabilities{Runtime: runtime, Name: runtime.Label()}
-	var group sync.WaitGroup
-	group.Go(func() { entry.Version, entry.VersionNote = s.runtimeVersion(ctx, runtime) })
-	group.Go(func() { entry.SignedIn = s.signInOf(ctx, runtime) })
-	group.Wait()
+	entry := RuntimeCapabilities{
+		Runtime: runtime, Name: runtime.Label(),
+		SignedIn: SignIn{State: SignInUnknown, Reason: "capabilities does not check sign-in; run doctor"},
+	}
+	entry.Version, entry.VersionNote = s.runtimeVersion(ctx, runtime)
 
 	describer, ok := s.describerOf(runtime)
 	if !ok {

@@ -85,3 +85,59 @@ func TestDoctorReportsACopilotReleaseOtherThanThePinNamingBoth(t *testing.T) {
 		t.Errorf("a failed probe names a login: %+v", check)
 	}
 }
+
+func TestDoctorDistinguishesBlockedCopilotFromAConfirmedSignOut(t *testing.T) {
+	for _, test := range []struct {
+		name, version, reason string
+		versionErr, loginErr  error
+		wantLogin             bool
+	}{
+		{name: "unreadable", versionErr: errors.New("exit status 1"), reason: "could not read the Copilot CLI release"},
+		{name: "wrong pin", version: "GitHub Copilot CLI 1.0.122-1", reason: "built for Copilot CLI " + copilot.Pin},
+		{name: "failed probe", version: copilot.Pin, loginErr: errors.New("account probe failed"), reason: "account probe failed", wantLogin: true},
+		{name: "signed out", version: copilot.Pin, loginErr: copilotquota.ErrNotSignedIn, reason: copilotquota.ErrNotSignedIn.Error(), wantLogin: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, _ := copilotRuntimeFixture(t, test.version)
+			delete(f.binaries, "claude")
+			versions, logins := 0, 0
+			f.env.Run = func(context.Context, []string, string, ...string) (string, error) {
+				versions++
+				return test.version, test.versionErr
+			}
+			f.env.CopilotWorkerSignedIn = func(context.Context, string) error {
+				logins++
+				return test.loginErr
+			}
+			report := Run(t.Context(), f.env)
+			summary := f.check(report, "runtimes")
+			if versions != 1 || (logins == 1) != test.wantLogin || logins > 1 {
+				t.Errorf("probes: %d versions, %d logins", versions, logins)
+			}
+			wantFix := ""
+			if errors.Is(test.loginErr, copilotquota.ErrNotSignedIn) {
+				wantFix = "copilot login"
+			}
+			if report.OK || summary.Status != Fail || summary.Fix != wantFix || !strings.Contains(summary.Summary, test.reason) {
+				t.Errorf("summary = %+v, want reason %q and fix %q", summary, test.reason, wantFix)
+			}
+		})
+	}
+}
+
+func TestDoctorSummaryOffersLoginOnlyForTheRuntimeThatAnsweredSignedOut(t *testing.T) {
+	f, asked := copilotRuntimeFixture(t, "")
+	f.env.Run = func(_ context.Context, _ []string, name string, args ...string) (string, error) {
+		if name == "/usr/bin/claude" && strings.Join(args, " ") == "auth status --json" {
+			return `{"loggedIn": false}`, errors.New("exit status 1")
+		}
+		return "", errors.New("exit status 1")
+	}
+	report := Run(t.Context(), f.env)
+	summary := f.check(report, "runtimes")
+	if report.OK || summary.Fix != "claude auth login" ||
+		!strings.Contains(summary.Summary, "Claude Code: not signed in") ||
+		!strings.Contains(summary.Summary, "could not read the Copilot CLI release") || *asked != "" {
+		t.Fatalf("summary = %+v, Copilot sign-in probed at %q", summary, *asked)
+	}
+}
