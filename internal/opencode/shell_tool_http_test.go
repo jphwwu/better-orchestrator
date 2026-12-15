@@ -29,43 +29,49 @@ func (b *heldBody) Read(p []byte) (int, error) {
 }
 
 func TestOpenCodeBindsTheCallBeforeReadingTheBody(t *testing.T) {
-	for _, earlier := range []bool{false, true} {
-		tool := newWorkerTool(true, nil)
-		tool.Token, tool.Host = "worker", "example.com"
-		tool.setSession("session")
-		if earlier {
-			tool.beginTurn()
-		}
-		body := &heldBody{Reader: strings.NewReader(shellMessage), started: make(chan struct{}), release: make(chan struct{})}
-		req := httptest.NewRequest(http.MethodPost, "/mcp", body)
-		req.Header.Set("Authorization", "Bearer worker")
-		w := httptest.NewRecorder()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			tool.ServeHTTP(w, req)
-		}()
-		select {
-		case <-body.started:
-		case <-time.After(time.Second):
-			t.Fatal("body was never read")
-		}
-		later := tool.beginTurn()
-		close(body.release)
-		select {
-		case call := <-tool.calls:
-			if call.turn == later {
-				t.Errorf("call during earlier turn %v was admitted to turn %d", earlier, later)
+	for name, message := range map[string]string{
+		"shell":       shellMessage,
+		"github_read": `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"github_read","arguments":{"operation":"issue_view","repository":"org/repo","number":1},"_meta":{"ai.opencode/sessionID":"session"}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, earlier := range []bool{false, true} {
+				tool := newWorkerTool(true, []string{"org/repo"})
+				tool.Token, tool.Host = "worker", "example.com"
+				tool.setSession("session")
+				if earlier {
+					tool.beginTurn()
+				}
+				body := &heldBody{Reader: strings.NewReader(message), started: make(chan struct{}), release: make(chan struct{})}
+				req := httptest.NewRequest(http.MethodPost, "/mcp", body)
+				req.Header.Set("Authorization", "Bearer worker")
+				done := make(chan string, 1)
+				go func() {
+					w := httptest.NewRecorder()
+					tool.ServeHTTP(w, req)
+					done <- w.Body.String()
+				}()
+				select {
+				case <-body.started:
+				case <-time.After(time.Second):
+					close(body.release)
+					t.Fatal("body was never read")
+				}
+				tool.beginTurn()
+				close(body.release)
+				select {
+				case call := <-tool.calls:
+					tool.Close()
+					t.Fatalf("call from earlier turn %v reached the new event loop with turn %d", earlier, call.turn)
+				case answer := <-done:
+					if !strings.Contains(answer, "earlier request") {
+						t.Errorf("the call was not refused: %s", answer)
+					}
+				case <-time.After(time.Second):
+					tool.Close()
+					t.Fatal("the late call hung")
+				}
 			}
-			call.answer(shellToolResult{text: "earlier request", isError: true})
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("the late call hung")
-		}
-		<-done
-		if !strings.Contains(w.Body.String(), "earlier request") {
-			t.Errorf("the call was not refused: %s", w.Body.String())
-		}
+		})
 	}
 }
 

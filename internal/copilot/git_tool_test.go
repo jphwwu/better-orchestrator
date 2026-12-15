@@ -565,3 +565,50 @@ func TestGitToolBindsConcurrentCallsAndRefusesIncompleteBodies(t *testing.T) {
 		})
 	}
 }
+
+func TestGitToolCancellationStopsOnlyAfterTheRunningStepsGracePeriod(t *testing.T) {
+	started := make(chan struct{})
+	var runs atomic.Int32
+	tool := newGitTool(func(ctx, next context.Context, command string) gitOutcome {
+		if runs.Add(1) != 1 {
+			t.Error("a second step started after cancellation")
+			return gitOutcome{}
+		}
+		close(started)
+		<-next.Done()
+		<-ctx.Done()
+		return gitOutcome{report: "running step stopped", exitCode: 1}
+	})
+	tool.limits.canceled = 50 * time.Millisecond
+	tool.Host, tool.Token = "example.com", "worker"
+	stop, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	request := tool.begin(stop, ignoreOutcome)
+	replies := make(chan string, 2)
+	post := func(id string) {
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"worktree_git","arguments":{"command":"git add ."},"_meta":{"com.github.copilot/toolCallId":%q}}}`, id)
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer worker")
+		w := httptest.NewRecorder()
+		tool.ServeHTTP(w, req)
+		replies <- w.Body.String()
+	}
+	go post("running")
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("the first Git step never started")
+	}
+	go post("waiting")
+	waitForCalls(t, tool, 2)
+	start := time.Now()
+	cancel()
+	endRequest(t, tool, request)
+	if elapsed := time.Since(start); elapsed < tool.limits.canceled || elapsed > 2*time.Second {
+		t.Errorf("the Git step stopped after %s, expected the configured grace period", elapsed)
+	}
+	answers := <-replies + <-replies
+	if !strings.Contains(answers, "running step stopped") || !strings.Contains(answers, gitCallStopped) || runs.Load() != 1 {
+		t.Errorf("canceled calls = %s, runs = %d", answers, runs.Load())
+	}
+}
