@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -90,6 +91,22 @@ type Store struct {
 	backend Backend
 	// readTimeout and writeTimeout; a test shortens them.
 	readTimeout, writeTimeout time.Duration
+
+	mu sync.Mutex
+	// finding holds, by service name, the backend read that has not returned
+	// yet, also after its caller gave up. A later Key waits for it instead of
+	// starting another: each read could open one more prompt and block one
+	// more thread in SecItemCopyMatching.
+	finding map[string]*findCall
+}
+
+// findCall is one backend read of a service. done closes when it returned;
+// key and err are its result. abandoned says a caller gave up waiting for it.
+type findCall struct {
+	done      chan struct{}
+	key       string
+	err       error
+	abandoned bool
 }
 
 // New returns a store on this platform's Keychain.
@@ -157,26 +174,70 @@ func describe(action string, err error) error {
 
 // Key returns the password of the generic Keychain entry service, or
 // ErrNotFound. It waits at most 30 seconds.
+// While an earlier read of service still waits in the Keychain after its
+// caller gave up, for example on a prompt nobody answered, Key starts no
+// other one and reports the same timeout at once. A read that runs for
+// another caller and has not timed out yet is shared.
 func (s *Store) Key(ctx context.Context, service string) (string, error) {
-	secret, err := bounded(ctx, s.readTimeout, func() ([]byte, error) { return s.backend.Find(service, Account) })
-	var timeout *TimeoutError
+	call, abandoned := s.find(service)
+	if abandoned {
+		return "", &TimeoutError{cause: context.DeadlineExceeded}
+	}
+	timer := time.NewTimer(s.readTimeout)
+	defer timer.Stop()
+	var cause error
+	select {
+	case <-call.done:
+	case <-timer.C:
+		cause = context.DeadlineExceeded
+	case <-ctx.Done():
+		cause = ctx.Err()
+	}
+	if cause != nil {
+		s.mu.Lock()
+		call.abandoned = true
+		s.mu.Unlock()
+		return "", &TimeoutError{cause: cause}
+	}
+
 	var status Status
-	switch {
+	switch err := call.err; {
 	case err == nil:
-	case errors.As(err, &timeout):
-		return "", err
 	case errors.Is(err, ErrNotFound) || errors.As(err, &status) && status == statusItemNotFound:
 		return "", ErrNotFound
 	default:
 		return "", describe("read the key", err)
 	}
-
-	key := string(trimLineEnd(secret))
-	clear(secret)
-	if key == "" {
+	if call.key == "" {
 		return "", ErrNotFound
 	}
-	return key, nil
+	return call.key, nil
+}
+
+// find returns the backend read of service that runs, or starts one, and
+// whether a caller already gave up on it.
+func (s *Store) find(service string) (*findCall, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if call, running := s.finding[service]; running {
+		return call, call.abandoned
+	}
+
+	call := &findCall{done: make(chan struct{})}
+	if s.finding == nil {
+		s.finding = map[string]*findCall{}
+	}
+	s.finding[service] = call
+	go func() {
+		secret, err := s.backend.Find(service, Account)
+		call.key, call.err = string(trimLineEnd(secret)), err
+		clear(secret)
+		s.mu.Lock()
+		delete(s.finding, service)
+		s.mu.Unlock()
+		close(call.done)
+	}()
+	return call, false
 }
 
 // SetKey creates the entry service with key, or replaces it.

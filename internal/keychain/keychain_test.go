@@ -145,6 +145,51 @@ func TestReadThatNeverAnswersEndsAtTheTimeoutAndDropsTheLateResult(t *testing.T)
 	}
 }
 
+// While a read still waits in the Keychain after its caller gave up, the
+// next Key starts no other and reports the same timeout at once; once the
+// read returns, the next Key reads anew.
+func TestKeyStartsNoSecondReadWhileATimedOutOneStillWaits(t *testing.T) {
+	release := make(chan struct{})
+	backend := &fakeBackend{block: release, items: map[string][]byte{OpenCodeGoService + "/" + Account: []byte(secretKey)}}
+	store := NewWithBackend(backend)
+	store.readTimeout = 20 * time.Millisecond
+
+	_, first := store.Key(t.Context(), OpenCodeGoService)
+	store.readTimeout = time.Hour
+	began := time.Now()
+	_, second := store.Key(t.Context(), OpenCodeGoService)
+
+	var timeout *TimeoutError
+	if !errors.As(first, &timeout) || !errors.As(second, &timeout) || first.Error() != second.Error() || time.Since(began) > 5*time.Second {
+		t.Fatalf("first = %v, second = %v after %s", first, second, time.Since(began))
+	}
+	store.mu.Lock()
+	running := len(store.finding)
+	store.mu.Unlock()
+	if running != 1 {
+		t.Fatalf("%d reads wait in the Keychain, want 1", running)
+	}
+
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for {
+		store.mu.Lock()
+		running = len(store.finding)
+		store.mu.Unlock()
+		if running == 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	key, err := store.Key(t.Context(), OpenCodeGoService)
+	backend.mu.Lock()
+	finds := backend.finds
+	backend.mu.Unlock()
+	if key != secretKey || err != nil || finds != 2 {
+		t.Fatalf("after the read returned: Key = %v, finds = %d", err, finds)
+	}
+}
+
 func TestCallerDeadlineEndsTheRead(t *testing.T) {
 	store := NewWithBackend(&fakeBackend{block: make(chan struct{})})
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)

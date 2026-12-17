@@ -494,3 +494,72 @@ func TestUnreadableKeychainShowsItsReasonButNoForeignErrorText(t *testing.T) {
 		}
 	}
 }
+
+// A Keychain read that was denied or timed out, for example on a prompt
+// nobody answered, counts as an attempt: within five minutes no call reads
+// again and opens another prompt; after them the next call does.
+func TestDeniedOrTimedOutKeychainReadsAreNotRepeatedWithinFiveMinutes(t *testing.T) {
+	for name, err := range map[string]error{
+		"denied":    errors.New("read the key: the Keychain prompt was canceled"),
+		"timed out": &keychain.TimeoutError{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			keys := &fakeKeys{err: err}
+			service := quotaServiceWithProviders(t, t.TempDir(), keys, &fakeProviders{})
+
+			reportOf(t, service)
+			service.now = func() time.Time { return quotaClock.Add(4 * time.Minute) }
+			report := reportOf(t, service)
+
+			if reads := keys.reads.Load(); reads != 2 {
+				t.Fatalf("the Keychain was read %d times, want once per provider", reads)
+			}
+			if source := sourceOf(t, report, QuotaSourceOpenRouter); source.Status != QuotaNoData ||
+				!strings.Contains(source.Reason, "could not be read from the Keychain") {
+				t.Errorf("openrouter = %+v", source)
+			}
+			service.now = func() time.Time { return quotaClock.Add(5 * time.Minute) }
+			reportOf(t, service)
+			if reads := keys.reads.Load(); reads != 4 {
+				t.Errorf("after five minutes the Keychain was read %d times in all, want 4", reads)
+			}
+		})
+	}
+}
+
+// blockingKeychain is a Keychain backend whose reads wait until release
+// closes, like a prompt nobody answers.
+type blockingKeychain struct {
+	release chan struct{}
+	finds   atomic.Int32
+}
+
+func (b *blockingKeychain) Find(string, string) ([]byte, error) {
+	b.finds.Add(1)
+	<-b.release
+	return nil, keychain.ErrNotFound
+}
+
+func (b *blockingKeychain) Store(string, string, []byte) error { return errors.New("not used") }
+func (b *blockingKeychain) Delete(string, string) error        { return errors.New("not used") }
+
+// While a timed-out Keychain read still waits on its prompt, a call after the
+// five minutes starts no second one and reports the same timeout.
+func TestQuotaCallDuringABlockedKeychainReadStartsNoSecondOne(t *testing.T) {
+	backend := &blockingKeychain{release: make(chan struct{})}
+	t.Cleanup(func() { close(backend.release) })
+	service := quotaService(t, t.TempDir())
+	service.SetQuotaKeyStore(keychain.NewWithBackend(backend), &fakeProviders{})
+	service.quotaReads.timeout = 50 * time.Millisecond
+
+	first := sourceOf(t, reportOf(t, service), QuotaSourceOpenRouter)
+	service.now = func() time.Time { return quotaClock.Add(6 * time.Minute) }
+	second := sourceOf(t, reportOf(t, service), QuotaSourceOpenRouter)
+
+	if finds := backend.finds.Load(); finds != 2 {
+		t.Fatalf("the Keychain was asked %d times, want once per provider", finds)
+	}
+	if !strings.Contains(first.Reason, "did not answer in time") || second.Reason != first.Reason {
+		t.Errorf("first = %q, second = %q", first.Reason, second.Reason)
+	}
+}

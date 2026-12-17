@@ -169,7 +169,8 @@ func (s *storedOpenRouter) readAt() time.Time   { return s.ReadAt }
 
 // recentlyAttempted reports whether a read of name ran in the last five
 // minutes. A missing key does not count: no provider was asked, and a key the
-// user just added is read at once.
+// user just added is read at once. A Keychain that refused, timed out or
+// failed otherwise counts, so it opens at most one prompt in five minutes.
 func recentlyAttempted(doc planLimitsDocument, name string, now time.Time) bool {
 	read, found := doc.Reads[name]
 	return found && !read.NoKey && now.Sub(read.AttemptedAt) < quotaReadInterval
@@ -368,7 +369,8 @@ func providerFailure(provider string, err error) storedRead {
 }
 
 // providerKey reads the key of a provider. The second value is the outcome
-// to record when there is none.
+// to record when there is none. Only a missing entry is NoKey; any other
+// Keychain error is a failed attempt and waits the five minutes.
 func providerKey(ctx context.Context, keys QuotaKeyStore, service, provider string) (string, *storedRead) {
 	key, err := keys.Key(ctx, service)
 	switch {
@@ -382,7 +384,7 @@ func providerKey(ctx context.Context, keys QuotaKeyStore, service, provider stri
 		if errors.Is(err, keychain.ErrUnavailable) || errors.As(err, &timeout) {
 			reason += ": " + err.Error()
 		}
-		return "", &storedRead{NoKey: true, Failure: reason}
+		return "", &storedRead{Failure: reason}
 	}
 	return key, nil
 }
