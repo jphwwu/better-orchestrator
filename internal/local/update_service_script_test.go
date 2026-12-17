@@ -33,8 +33,9 @@ func fakeGoBuild(t *testing.T, checkOutput string, checkExit int) string {
 // fakeSigningTools puts security and codesign into dir, so no test reaches
 // the user's Keychain or signs with a real identity. security lists the
 // identities of FAKE_IDENTITIES; codesign records its arguments in
-// FAKE_CODESIGN_LOG, fails with FAKE_CODESIGN_EXIT, and reports the hash of a
-// file's content as its CDHash.
+// FAKE_CODESIGN_LOG, fails with FAKE_CODESIGN_EXIT, sleeps FAKE_CODESIGN_SLEEP
+// seconds instead of signing, and reports the hash of a file's content as its
+// CDHash.
 func fakeSigningTools(t *testing.T, dir string) {
 	t.Helper()
 	tools := map[string]string{
@@ -50,6 +51,7 @@ if [ "$1" = -d ]; then
 	echo "CDHash=$(cksum < "$last" | cut -d' ' -f1)" >&2
 	exit 0
 fi
+[ -n "$FAKE_CODESIGN_SLEEP" ] && exec sleep "$FAKE_CODESIGN_SLEEP"
 exit "${FAKE_CODESIGN_EXIT:-0}"
 `,
 	}
@@ -214,7 +216,8 @@ func codesignCalls(t *testing.T, log string) string {
 }
 
 // The new build is signed with the first Apple Development identity, by its
-// hash, under the fixed identifier, and the output never names the person.
+// hash, under the fixed identifier and with the hardened runtime, and the
+// output never names the person.
 func TestUpdateScriptSignsWithTheFirstAppleDevelopmentIdentity(t *testing.T) {
 	root := scriptCheckout(t)
 	goDir := fakeGoBuild(t, "Every record restores.", 0)
@@ -226,7 +229,7 @@ func TestUpdateScriptSignsWithTheFirstAppleDevelopmentIdentity(t *testing.T) {
 		strings.Contains(output, "ABCDEF0123") {
 		t.Fatalf("update script = exit %d:\n%s", code, output)
 	}
-	if calls := codesignCalls(t, log); !strings.Contains(calls, "--force --sign ABCDEF0123456789ABCDEF0123456789ABCDEF01 --identifier com.jphwwu.better-orchestrator "+filepath.Join(root, "bin", ".bo-new")) {
+	if calls := codesignCalls(t, log); !strings.Contains(calls, "--force --sign ABCDEF0123456789ABCDEF0123456789ABCDEF01 --options runtime --identifier com.jphwwu.better-orchestrator "+filepath.Join(root, "bin", ".bo-new")) {
 		t.Errorf("codesign calls:\n%s", calls)
 	}
 }
@@ -254,7 +257,7 @@ func TestUpdateScriptSignsAdHocWithoutAnIdentityAndSaysTheKeychainAsksAgain(t *t
 	if code != 0 || !strings.Contains(output, "ad-hoc") || !strings.Contains(output, "the Keychain asks again") {
 		t.Fatalf("update script = exit %d:\n%s", code, output)
 	}
-	if calls := codesignCalls(t, log); !strings.Contains(calls, "--force --sign - --identifier com.jphwwu.better-orchestrator ") {
+	if calls := codesignCalls(t, log); !strings.Contains(calls, "--force --sign - --options runtime --identifier com.jphwwu.better-orchestrator ") {
 		t.Errorf("codesign calls:\n%s", calls)
 	}
 }
@@ -269,6 +272,30 @@ func TestUpdateScriptKeepsTheInstalledBinaryWhenCodesignFails(t *testing.T) {
 
 	if code != 1 || !strings.Contains(output, "codesign could not sign") || strings.Contains(output, "Jane") || strings.Contains(output, "check-history") {
 		t.Fatalf("update script = exit %d:\n%s", code, output)
+	}
+	if installed, err := os.ReadFile(filepath.Join(root, "bin", "better-orchestrator")); err != nil || string(installed) != "#!/bin/sh\necho installed\n" {
+		t.Fatalf("installed binary = %q, %v", installed, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "bin", ".bo-new")); !os.IsNotExist(err) {
+		t.Fatalf("the unsigned build was left behind: %v", err)
+	}
+}
+
+// A codesign that waits, for example on a prompt for the private key, is
+// stopped after the time limit like a failed one: nothing is replaced.
+func TestUpdateScriptStopsACodesignThatDoesNotFinish(t *testing.T) {
+	root := scriptCheckout(t)
+	goDir := fakeGoBuild(t, "Every record restores.", 0)
+	began := time.Now()
+
+	output, code := runUpdateScriptOn(t, root, goDir, t.TempDir(), "FAKE_IDENTITIES="+fakeIdentities, "FAKE_CODESIGN_SLEEP=30",
+		"BETTER_ORCHESTRATOR_CODESIGN_SECONDS=1")
+
+	if code != 1 || !strings.Contains(output, "codesign did not finish within 1 seconds") || strings.Contains(output, "check-history") {
+		t.Fatalf("update script = exit %d:\n%s", code, output)
+	}
+	if took := time.Since(began); took > 15*time.Second {
+		t.Errorf("the script waited %s for codesign", took)
 	}
 	if installed, err := os.ReadFile(filepath.Join(root, "bin", "better-orchestrator")); err != nil || string(installed) != "#!/bin/sh\necho installed\n" {
 		t.Fatalf("installed binary = %q, %v", installed, err)

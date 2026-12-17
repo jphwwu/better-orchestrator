@@ -7,7 +7,8 @@
 #           instead of stopping with exit code 2.
 #
 # On macOS the new build is signed before it is installed (see
-# sign_new_build); BETTER_ORCHESTRATOR_SIGN_IDENTITY names the identity.
+# sign_new_build); BETTER_ORCHESTRATOR_SIGN_IDENTITY names the identity, and
+# codesign gets at most 60 seconds (BETTER_ORCHESTRATOR_CODESIGN_SECONDS).
 #
 # Exit codes: 0 the service runs the current build (or none runs; the next
 # command starts it), 1 an error (including a service that runs another
@@ -23,6 +24,8 @@ set -euo pipefail
 readonly wait_poll_seconds=30
 readonly wait_limit_seconds=7200
 readonly stop_attempts=60 # at 0.5 seconds each
+# How long codesign may take; BETTER_ORCHESTRATOR_CODESIGN_SECONDS overrides it.
+readonly codesign_limit_seconds="${BETTER_ORCHESTRATOR_CODESIGN_SECONDS:-60}"
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 bin="$root/bin/better-orchestrator"
@@ -65,7 +68,8 @@ trap 'rm -f "$new_bin"' EXIT
 # identity comes from BETTER_ORCHESTRATOR_SIGN_IDENTITY, else it is the first
 # valid Apple Development identity of the login Keychain; without one the
 # build is signed ad-hoc. The identity's name names a person, so it is never
-# printed. A failed signature stops the update before anything is replaced.
+# printed. A failed or timed-out signature stops the update before anything
+# is replaced.
 sign_new_build() {
 	[ "$(uname -s)" = Darwin ] || return 0
 	local identity="${BETTER_ORCHESTRATOR_SIGN_IDENTITY:-}" kind="signed with Apple Development identity"
@@ -76,7 +80,26 @@ sign_new_build() {
 	if [ -z "$identity" ]; then
 		identity=- kind=ad-hoc
 	fi
-	if ! codesign --force --sign "$identity" --identifier com.jphwwu.better-orchestrator "$new_bin" >/dev/null 2>&1; then
+	# The hardened runtime (--options runtime, without entitlements) makes dyld
+	# ignore DYLD_INSERT_LIBRARIES and the like, so a worker cannot load its own
+	# library into the binary the Keychain trusts and read the keys through it.
+	# codesign may wait for a prompt about the identity's private key, and
+	# agents run this script unattended, so it gets a time limit.
+	codesign --force --sign "$identity" --options runtime --identifier com.jphwwu.better-orchestrator "$new_bin" >/dev/null 2>&1 &
+	local signer=$! ticks=0 limit_ticks=$((codesign_limit_seconds * 10))
+	while kill -0 "$signer" 2>/dev/null; do
+		if [ "$ticks" -ge "$limit_ticks" ]; then
+			kill "$signer" 2>/dev/null || true
+			sleep 1
+			kill -KILL "$signer" 2>/dev/null || true
+			wait "$signer" 2>/dev/null || true
+			echo "Not updated; codesign did not finish within $codesign_limit_seconds seconds ($kind), perhaps waiting for a Keychain prompt. The installed binary and the running service stay as they are." >&2
+			exit 1
+		fi
+		sleep 0.1
+		ticks=$((ticks + 1))
+	done
+	if ! wait "$signer"; then
 		echo "Not updated; codesign could not sign the new build ($kind). The installed binary and the running service stay as they are." >&2
 		exit 1
 	fi
