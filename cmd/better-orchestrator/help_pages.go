@@ -110,7 +110,17 @@ request IDs for follow-ups and results.`,
                      it the worker starts with a note that the diff is
                      incomplete. The directory is removed when the worker
                      closes. Not allowed for writing workers, which use
-                     --base. Not saved in profiles.
+                     --base. Not saved in profiles. The untracked files that
+                     Git does not ignore are in the diff. Past the 8 MiB the
+                     note names the largest directories and files with their
+                     size; leave them out with --diff-paths.
+  --diff-paths SPEC  Git pathspec that narrows the --diff-base diff, tracked
+                     and untracked files alike. Repeat it: *.py includes,
+                     ':(exclude)data' excludes, and exclusions alone leave
+                     everything else in. Needs --diff-base. The preview and
+                     status show the filter under diff_base.paths, and the
+                     task names it. Kept when a worker is restarted. Not
+                     saved in profiles.
   --commit MODE      auto or never. Writing workers only; defaults to the
                      profile's commit or auto. auto: the worker commits its
                      work on its branch, unless the task tells it not to.

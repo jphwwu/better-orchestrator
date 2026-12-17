@@ -134,7 +134,7 @@ func githubCheckoutState(ctx context.Context, path string) (string, *bool) {
 	}
 
 	if !dirty {
-		submodules, err := reviewDirtySubmodules(ctx, path, env)
+		submodules, err := reviewDirtySubmodules(ctx, path, env, nil)
 		if err != nil {
 			return head, nil
 		}

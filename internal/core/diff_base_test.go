@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -42,7 +43,7 @@ func TestPreviewShowsTheResolvedDiffBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := DiffBase{Ref: "HEAD~1", BaseCommit: base, MergeBase: base, HeadCommit: head}
-	if preview.DiffBase == nil || *preview.DiffBase != want {
+	if preview.DiffBase == nil || !reflect.DeepEqual(*preview.DiffBase, want) {
 		t.Fatalf("preview diff_base = %+v, want %+v", preview.DiffBase, want)
 	}
 

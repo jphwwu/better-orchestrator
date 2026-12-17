@@ -22,6 +22,7 @@ type submission struct {
 	NoQuestions  *bool             `json:"no_questions,omitempty"`
 	Base         string            `json:"base,omitempty"`
 	DiffBase     string            `json:"diff_base,omitempty"`
+	DiffPaths    []string          `json:"diff_paths,omitzero"`
 	Commit       worker.CommitMode `json:"commit,omitempty"`
 	// Delivery is the follow-up's delivery mode when it is not the default.
 	Delivery      DeliveryMode `json:"delivery,omitempty"`

@@ -101,6 +101,7 @@ var startOptionDecisions = []startOptionDecision{
 	{"ask_approvals", noStartHint, skipProfileComparison("a profile has no approval default"), startStatusField("ask_approvals")},
 	{"base", noStartHint, skipProfileComparison("a profile has no Git base"), startStatusField("worktree")},
 	{"diff_base", noStartHint, skipProfileComparison("a profile has no diff base"), startStatusField("diff_base")},
+	{"diff_paths", noStartHint, skipProfileComparison("a profile has no diff base"), startStatusField("diff_base")},
 	{"commit", noStartHint, skipProfileComparison("retain follow-up receipts for the writer's recorded commit policy"), startStatusField("commit")},
 	{"commit_convention", noStartHint, skipProfileComparison("retain follow-up receipts for the writer's recorded convention"), omitStartStatus("the worker list and preview show the convention")},
 	{"stall_after_seconds", updateStartHint, skipProfileComparison("the worker keeps its override or follows the service's limit"), startStatusField("stall_after_seconds")},

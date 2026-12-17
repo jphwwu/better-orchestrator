@@ -24,6 +24,8 @@ type DiffBase struct {
 	HeadCommit string `json:"head_commit"`
 	Snapshot   string `json:"snapshot,omitempty"`
 	Incomplete string `json:"incomplete,omitempty"`
+	// Paths are the Git pathspecs that narrow the capture; empty means the whole change.
+	Paths []string `json:"paths,omitempty"`
 }
 
 func (d *DiffBase) clone() *DiffBase {
@@ -31,6 +33,7 @@ func (d *DiffBase) clone() *DiffBase {
 		return nil
 	}
 	clone := *d
+	clone.Paths = slices.Clone(d.Paths)
 	return &clone
 }
 
@@ -106,6 +109,7 @@ func captureDiffSnapshot(ctx context.Context, checkout string, diff DiffBase) *r
 	case revision.Head != "" && revision.Head != diff.HeadCommit:
 		changes.Unavailable = "HEAD of the checkout moved from " + diff.HeadCommit + " to " + revision.Head + " after the start resolved it."
 	default:
+		capture.pathspecs = diff.Paths
 		tree := &Worktree{Path: checkout, BaseCommit: diff.MergeBase}
 		// The log comes first so that a change over the budget still has it.
 		var err error
@@ -129,6 +133,11 @@ func captureDiffSnapshot(ctx context.Context, checkout string, diff DiffBase) *r
 		snapshot = finishSnapshot(ctx, capture, changes, revision, source, ReviewerOptions{})
 	})
 	snapshot.Diff, snapshot.CommitLog = diff.clone(), commitLog
+	if snapshot.tooLarge {
+		captureStep(ctx, func(ctx context.Context) {
+			snapshot.Incomplete += largestPathsNote(ctx, checkout, diff, capture.untrackedSizes)
+		})
+	}
 
 	return snapshot
 }
@@ -179,6 +188,9 @@ func (d *DiffBase) preamble() string {
 	text.WriteString("- commits.txt: the log of the commits after " + d.BaseCommit + " up to HEAD.\n")
 	text.WriteString("- changes.json: the changed files and the copies of untracked files (snapshot_file). " +
 		"Changed binary files appear there by path, size and type; their contents are unavailable.\n")
+	if len(d.Paths) > 0 {
+		text.WriteString("The capture is narrowed to the Git pathspecs " + strings.Join(d.Paths, " ") + "; changes elsewhere are not in these files.\n")
+	}
 	if d.Incomplete != "" {
 		text.WriteString("The capture is incomplete: " + d.Incomplete + " Say so wherever it limits your answer.\n")
 	}

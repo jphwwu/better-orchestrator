@@ -35,6 +35,10 @@ type reviewCapture struct {
 	binaries   map[string]ReviewBinaryFile
 	submodules bool
 	partial    error
+	// pathspecs narrow every diff and the untracked file list.
+	pathspecs []string
+	// untrackedSizes records the bytes each untracked file adds to the budget.
+	untrackedSizes map[string]int64
 }
 
 func (capture *reviewCapture) patch() *limitedPatch {
@@ -48,7 +52,7 @@ func (capture *reviewCapture) incomplete(err error) {
 }
 
 func (capture *reviewCapture) inspectDiff(ctx context.Context, path string, env, comparison []string, changes *ChangeSet) error {
-	list, err := reviewGit(ctx, path, env, changeDiffArgs(comparison, "--raw", "--no-abbrev", "-z")...)
+	list, err := reviewGit(ctx, path, env, append(changeDiffArgs(comparison, "--raw", "--no-abbrev", "-z"), capture.pathspecs...)...)
 	if err != nil {
 		return err
 	}
@@ -68,7 +72,7 @@ func (capture *reviewCapture) inspectDiff(ctx context.Context, path string, env,
 	}
 
 	patch := capture.patch()
-	if err := writeReviewGitPatches(ctx, path, env, comparison, patch, textPaths, len(entries)); err != nil {
+	if err := writeReviewGitPatches(ctx, path, env, comparison, patch, textPaths, len(entries), capture.pathspecs); err != nil {
 		return err
 	}
 	for _, side := range textSides {
@@ -90,9 +94,9 @@ func (capture *reviewCapture) inspectDiff(ctx context.Context, path string, env,
 	return nil
 }
 
-func writeReviewGitPatches(ctx context.Context, path string, env, comparison []string, patch *limitedPatch, textPaths []string, totalPaths int) error {
+func writeReviewGitPatches(ctx context.Context, path string, env, comparison []string, patch *limitedPatch, textPaths []string, totalPaths int, filter []string) error {
 	if len(textPaths) == totalPaths {
-		return writeGitPatch(ctx, path, env, comparison, patch)
+		return writeGitPatch(ctx, path, env, comparison, patch, filter...)
 	}
 
 	// Leave room for Git's fixed arguments, the environment and argv pointers.

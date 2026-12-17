@@ -137,7 +137,7 @@ func (s *Service) reviewCheckout(reviewer *requestRun) RequestRevision {
 }
 
 func newReviewCapture() *reviewCapture {
-	return &reviewCapture{binaries: make(map[string]ReviewBinaryFile)}
+	return &reviewCapture{binaries: make(map[string]ReviewBinaryFile), untrackedSizes: make(map[string]int64)}
 }
 
 func captureReviewSnapshot(ctx context.Context, w Worker, revision RequestRevision, options ReviewerOptions) *reviewSnapshot {
@@ -289,6 +289,7 @@ func (capture *reviewCapture) untrackedFile(ctx context.Context, root *os.Root, 
 	}
 
 	capture.bytes += content.size
+	capture.untrackedSizes[name] = content.size
 	if content.truncated() {
 		return nil, nil
 	}
