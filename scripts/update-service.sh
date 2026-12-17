@@ -6,11 +6,15 @@
 #   --wait  poll every 30 seconds until no worker is busy (at most 2 hours)
 #           instead of stopping with exit code 2.
 #
+# On macOS the new build is signed before it is installed (see
+# sign_new_build); BETTER_ORCHESTRATOR_SIGN_IDENTITY names the identity.
+#
 # Exit codes: 0 the service runs the current build (or none runs; the next
 # command starts it), 1 an error (including a service that runs another
 # executable than this checkout's bin/better-orchestrator, which is never
-# stopped, and a new build that cannot restore the history, which is never
-# installed), 2 workers are busy and nothing was restarted.
+# stopped, and a new build that cannot be signed or cannot restore the
+# history, which is never installed), 2 workers are busy and nothing was
+# restarted.
 #
 # A worker can still start between the last check and the restart; the
 # restart then interrupts it like any other service restart.
@@ -55,6 +59,34 @@ echo "== Build $(git -C "$root" log --oneline -1)"
 trap 'rm -f "$new_bin"' EXIT
 (cd "$root" && go build -o "$new_bin" ./cmd/better-orchestrator)
 
+# The Keychain recognizes a program by its code signature. Sign the new build
+# with a stable identity, so the service reads the OpenCode Go and OpenRouter
+# keys that set-key stored without asking again after each update. The
+# identity comes from BETTER_ORCHESTRATOR_SIGN_IDENTITY, else it is the first
+# valid Apple Development identity of the login Keychain; without one the
+# build is signed ad-hoc. The identity's name names a person, so it is never
+# printed. A failed signature stops the update before anything is replaced.
+sign_new_build() {
+	[ "$(uname -s)" = Darwin ] || return 0
+	local identity="${BETTER_ORCHESTRATOR_SIGN_IDENTITY:-}" kind="signed with Apple Development identity"
+	if [ -z "$identity" ]; then
+		identity=$(security find-identity -v -p codesigning 2>/dev/null |
+			sed -n 's/^ *[0-9][0-9]*) \([0-9A-Fa-f]\{40\}\) "Apple Development: .*/\1/p' | head -n 1) || identity=""
+	fi
+	if [ -z "$identity" ]; then
+		identity=- kind=ad-hoc
+	fi
+	if ! codesign --force --sign "$identity" --identifier com.jphwwu.better-orchestrator "$new_bin" >/dev/null 2>&1; then
+		echo "Not updated; codesign could not sign the new build ($kind). The installed binary and the running service stay as they are." >&2
+		exit 1
+	fi
+	echo "== Signature: $kind"
+	if [ "$kind" = ad-hoc ]; then
+		echo "Signed ad-hoc: the Keychain asks again for the OpenCode Go and OpenRouter keys after each rebuild; set BETTER_ORCHESTRATOR_SIGN_IDENTITY or install an Apple Development certificate to avoid it."
+	fi
+}
+sign_new_build
+
 # The new build reads the history the way its service start would, before
 # anything replaces the binary or stops the service. The check takes no lock
 # and writes nothing. It fails when a start would fail or would close a worker
@@ -65,10 +97,31 @@ if ! BETTER_ORCHESTRATOR_STATE_DIR="$state" "$new_bin" serve --check-history; th
 	exit 1
 fi
 
+# The hash of a binary's code as its signature records it. A signature with an
+# identity carries its signing time, so two signatures of the same build
+# differ as files while this hash stays the same.
+code_hash() {
+	codesign -d -vvv "$1" 2>&1 | sed -n 's/^CDHash=//p'
+}
+
+# Reports whether the new build is the installed one: the same code under the
+# same signature on macOS, the same bytes elsewhere.
+same_build() {
+	[ -e "$bin" ] || return 1
+	if [ "$(uname -s)" = Darwin ]; then
+		local new old
+		new=$(code_hash "$new_bin") || return 1
+		old=$(code_hash "$bin") || return 1
+		[ -n "$new" ] && [ "$new" = "$old" ]
+	else
+		cmp -s "$new_bin" "$bin"
+	fi
+}
+
 # An unchanged build keeps the old file and its time, so a service started
 # after it counts as current. The rename leaves a replaced file to the
 # processes that still run it.
-if ! cmp -s "$new_bin" "$bin"; then
+if ! same_build; then
 	mv -f "$new_bin" "$bin"
 fi
 

@@ -26,7 +26,38 @@ func fakeGoBuild(t *testing.T, checkOutput string, checkExit int) string {
 	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
+	fakeSigningTools(t, dir)
 	return dir
+}
+
+// fakeSigningTools puts security and codesign into dir, so no test reaches
+// the user's Keychain or signs with a real identity. security lists the
+// identities of FAKE_IDENTITIES; codesign records its arguments in
+// FAKE_CODESIGN_LOG, fails with FAKE_CODESIGN_EXIT, and reports the hash of a
+// file's content as its CDHash.
+func fakeSigningTools(t *testing.T, dir string) {
+	t.Helper()
+	tools := map[string]string{
+		"security": `#!/bin/sh
+[ "$1" = find-identity ] || exit 1
+printf '%s\n' "$FAKE_IDENTITIES"
+echo "     0 valid identities found"
+`,
+		"codesign": `#!/bin/sh
+[ -n "$FAKE_CODESIGN_LOG" ] && echo "$*" >> "$FAKE_CODESIGN_LOG"
+if [ "$1" = -d ]; then
+	for last; do :; done
+	echo "CDHash=$(cksum < "$last" | cut -d' ' -f1)" >&2
+	exit 0
+fi
+exit "${FAKE_CODESIGN_EXIT:-0}"
+`,
+	}
+	for name, script := range tools {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // scriptCheckout lays out a main checkout on main with the update script and
@@ -135,6 +166,7 @@ func TestUpdateScriptCountsTheBusyWorkersOfEveryConversation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(goDir, "go"), []byte(build), 0700); err != nil {
 		t.Fatal(err)
 	}
+	fakeSigningTools(t, goDir)
 
 	service := exec.Command(installed, "serve")
 	if err := service.Start(); err != nil {
@@ -165,5 +197,83 @@ func TestUpdateScriptCountsTheBusyWorkersOfEveryConversation(t *testing.T) {
 	case <-exited:
 		t.Fatal("the script stopped the service while workers were busy")
 	default:
+	}
+}
+
+const fakeIdentities = `  1) 1111111111111111111111111111111111111111 "Developer ID Application: Jane Example (TEAM000001)"
+  2) ABCDEF0123456789ABCDEF0123456789ABCDEF01 "Apple Development: Jane Example (TEAM000002)"
+  3) 2222222222222222222222222222222222222222 "Apple Development: Other Example (TEAM000003)"`
+
+func codesignCalls(t *testing.T, log string) string {
+	t.Helper()
+	content, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
+}
+
+// The new build is signed with the first Apple Development identity, by its
+// hash, under the fixed identifier, and the output never names the person.
+func TestUpdateScriptSignsWithTheFirstAppleDevelopmentIdentity(t *testing.T) {
+	root := scriptCheckout(t)
+	goDir := fakeGoBuild(t, "Every record restores.", 0)
+	log := filepath.Join(t.TempDir(), "codesign.log")
+
+	output, code := runUpdateScriptOn(t, root, goDir, t.TempDir(), "FAKE_IDENTITIES="+fakeIdentities, "FAKE_CODESIGN_LOG="+log)
+
+	if code != 0 || !strings.Contains(output, "signed with Apple Development identity") || strings.Contains(output, "Jane") ||
+		strings.Contains(output, "ABCDEF0123") {
+		t.Fatalf("update script = exit %d:\n%s", code, output)
+	}
+	if calls := codesignCalls(t, log); !strings.Contains(calls, "--force --sign ABCDEF0123456789ABCDEF0123456789ABCDEF01 --identifier com.jphwwu.better-orchestrator "+filepath.Join(root, "bin", ".bo-new")) {
+		t.Errorf("codesign calls:\n%s", calls)
+	}
+}
+
+func TestUpdateScriptSignsWithTheIdentityOfTheEnvironment(t *testing.T) {
+	root := scriptCheckout(t)
+	goDir := fakeGoBuild(t, "Every record restores.", 0)
+	log := filepath.Join(t.TempDir(), "codesign.log")
+
+	output, code := runUpdateScriptOn(t, root, goDir, t.TempDir(), "FAKE_IDENTITIES="+fakeIdentities, "FAKE_CODESIGN_LOG="+log,
+		"BETTER_ORCHESTRATOR_SIGN_IDENTITY=3333333333333333333333333333333333333333")
+
+	if code != 0 || !strings.Contains(codesignCalls(t, log), "--sign 3333333333333333333333333333333333333333 ") {
+		t.Fatalf("update script = exit %d:\n%s\n%s", code, output, codesignCalls(t, log))
+	}
+}
+
+func TestUpdateScriptSignsAdHocWithoutAnIdentityAndSaysTheKeychainAsksAgain(t *testing.T) {
+	root := scriptCheckout(t)
+	goDir := fakeGoBuild(t, "Every record restores.", 0)
+	log := filepath.Join(t.TempDir(), "codesign.log")
+
+	output, code := runUpdateScriptOn(t, root, goDir, t.TempDir(), "FAKE_IDENTITIES=", "FAKE_CODESIGN_LOG="+log)
+
+	if code != 0 || !strings.Contains(output, "ad-hoc") || !strings.Contains(output, "the Keychain asks again") {
+		t.Fatalf("update script = exit %d:\n%s", code, output)
+	}
+	if calls := codesignCalls(t, log); !strings.Contains(calls, "--force --sign - --identifier com.jphwwu.better-orchestrator ") {
+		t.Errorf("codesign calls:\n%s", calls)
+	}
+}
+
+// A failed signature stops the update: the installed binary stays, and the
+// unsigned build is removed.
+func TestUpdateScriptKeepsTheInstalledBinaryWhenCodesignFails(t *testing.T) {
+	root := scriptCheckout(t)
+	goDir := fakeGoBuild(t, "Every record restores.", 0)
+
+	output, code := runUpdateScriptOn(t, root, goDir, t.TempDir(), "FAKE_IDENTITIES="+fakeIdentities, "FAKE_CODESIGN_EXIT=1")
+
+	if code != 1 || !strings.Contains(output, "codesign could not sign") || strings.Contains(output, "Jane") || strings.Contains(output, "check-history") {
+		t.Fatalf("update script = exit %d:\n%s", code, output)
+	}
+	if installed, err := os.ReadFile(filepath.Join(root, "bin", "better-orchestrator")); err != nil || string(installed) != "#!/bin/sh\necho installed\n" {
+		t.Fatalf("installed binary = %q, %v", installed, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "bin", ".bo-new")); !os.IsNotExist(err) {
+		t.Fatalf("the unsigned build was left behind: %v", err)
 	}
 }
