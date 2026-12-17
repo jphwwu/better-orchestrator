@@ -39,7 +39,17 @@ type turn struct {
 	credits requestCredits
 
 	// Only the goroutine of run uses these.
-	text strings.Builder
+	//
+	// text is everything Copilot streamed as text during the request,
+	// messages separated by blank lines. The reply is only its last message
+	// (reply): messageStart is where that message begins in text, and
+	// earlier is the last message before it that had text, the reply's
+	// fallback while the last one is still empty.
+	text         strings.Builder
+	messageStart int
+	earlier      string
+	// observedReply is the reply last passed to ObserveReply.
+	observedReply string
 	// refused are the operations refused during the turn, for the reply.
 	refused []refusal
 	// unanswered is the last refusal while the model has not gone on after
@@ -235,6 +245,7 @@ func (t *turn) converse(stop context.Context) (string, error) {
 	err := t.await()
 	t.endForms("decline")
 	reply := t.reply()
+	t.observeReply(reply)
 	switch {
 	case req.Cancel.Err() != nil:
 		return reply, nil

@@ -14,10 +14,18 @@ import (
 )
 
 type turnUpdates struct {
-	id    string
-	text  strings.Builder
-	tool  func(runtime.ToolUpdate)
-	reply func(string)
+	id string
+	// text is the model's last message, and earlier the last message before
+	// it that had text: the reply is the last message (replyText), as
+	// Codex's is. messageID is the message the last chunk belongs to, and
+	// messageEnded is set once a tool call or reasoning followed it, so the
+	// next text chunk starts a new message.
+	text         strings.Builder
+	earlier      string
+	messageID    string
+	messageEnded bool
+	tool         func(runtime.ToolUpdate)
+	reply        func(string)
 
 	thinking         func(runtime.ThinkingUpdate)
 	thoughtID        string
@@ -93,6 +101,24 @@ type contentBlock struct {
 	Content *contentBlock `json:"content"`
 }
 
+// replyText is the model's last message. A last message without text leaves
+// the one before it, so no answer is lost.
+func (turn *turnUpdates) replyText() string {
+	if last := turn.text.String(); strings.TrimSpace(last) != "" {
+		return last
+	}
+	return turn.earlier
+}
+
+// startMessage ends the message so far; the next text is a new message.
+func (turn *turnUpdates) startMessage() {
+	if last := turn.text.String(); strings.TrimSpace(last) != "" {
+		turn.earlier = last
+	}
+	turn.text.Reset()
+	turn.messageEnded = false
+}
+
 func (turn *turnUpdates) usageUpdates() <-chan time.Time {
 	if turn == nil || turn.usage.pending == nil {
 		return nil
@@ -139,14 +165,22 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 
 	switch update.Type {
 	case "agent_thought_chunk":
+		turn.messageEnded = true
 		turn.observeThought(update.MessageID, update.Content)
 	case "agent_message_chunk":
 		var block contentBlock
 		if err := json.Unmarshal(update.Content, &block); err == nil && block.Type == "text" {
+			if turn.messageEnded || update.MessageID != turn.messageID {
+				turn.startMessage()
+			}
+			turn.messageID = update.MessageID
 			turn.text.WriteString(block.Text)
-			turn.reply(turn.text.String())
+			turn.reply(turn.replyText())
 		}
 	case "tool_call", "tool_call_update":
+		if update.Type == "tool_call" {
+			turn.messageEnded = true
+		}
 		if update.ID == "" {
 			return
 		}

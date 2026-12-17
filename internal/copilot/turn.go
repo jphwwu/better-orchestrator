@@ -76,10 +76,41 @@ func sessionPrefix(d worker.Descriptor, checkout, history string) string {
 	return charter + "\n\n" + strings.TrimRight(history, "\n")
 }
 
-// reply is the streamed text, followed by the operations the service
+// lastMessage is the text of the model's last message of the request, as
+// Codex's reply is. The messages before it, such as "I'll now check ...",
+// are not part of the reply. A last message without text leaves the one
+// before it, so no answer is lost.
+func (t *turn) lastMessage() string {
+	if last := t.text.String()[t.messageStart:]; strings.TrimSpace(last) != "" {
+		return last
+	}
+	return t.earlier
+}
+
+// startMessage ends the message so far and starts the next one in text.
+func (t *turn) startMessage() {
+	if last := t.text.String()[t.messageStart:]; strings.TrimSpace(last) != "" {
+		t.earlier = last
+	}
+	if t.text.Len() != 0 {
+		t.text.WriteString("\n\n")
+	}
+	t.messageStart = t.text.Len()
+}
+
+// observeReply passes the reply to ObserveReply once it changed, so the live
+// reply and the stored one agree.
+func (t *turn) observeReply(reply string) {
+	if t.req.ObserveReply != nil && reply != t.observedReply {
+		t.observedReply = reply
+		t.req.ObserveReply(reply)
+	}
+}
+
+// reply is the last message, followed by the operations the service
 // refused, so the coordinating agent learns what was not done and why.
 func (t *turn) reply() string {
-	text := t.text.String()
+	text := t.lastMessage()
 	if len(t.refused) == 0 {
 		return text
 	}
@@ -183,14 +214,12 @@ func (t *turn) update(raw json.RawMessage) {
 		if decode(update.Content, &block) && block.Type == "text" {
 			// The model's messages between its steps, and Copilot's notices,
 			// each have an ID; the chunks of one message share it.
-			if (t.separate || update.MessageID != t.messageID) && t.text.Len() != 0 {
-				t.text.WriteString("\n\n")
+			if t.separate || update.MessageID != t.messageID {
+				t.startMessage()
 			}
 			t.separate, t.messageID = false, update.MessageID
 			t.text.WriteString(block.Text)
-			if t.req.ObserveReply != nil {
-				t.req.ObserveReply(t.text.String())
-			}
+			t.observeReply(t.reply())
 		}
 	case "tool_call", "tool_call_update":
 		t.tool(update)

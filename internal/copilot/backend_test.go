@@ -394,15 +394,67 @@ func TestEachRequestReportsItsOwnTokensAndKeepsTheContext(t *testing.T) {
 	}
 }
 
-func TestMessagesBetweenTheStepsAreParagraphsOfTheReply(t *testing.T) {
-	turn := &turn{session: &Session{sessionID: "s"}}
-	for _, chunk := range [][2]string{{"1", "I look"}, {"1", " first."}, {"2", "Tests pass."}, {"3", "DONE"}} {
-		raw, _ := json.Marshal(object{"sessionId": "s", "update": object{
-			"sessionUpdate": "agent_message_chunk", "messageId": chunk[0], "content": object{"type": "text", "text": chunk[1]},
-		}})
-		turn.update(raw)
+// chunk streams one agent_message_chunk of the message messageID to turn.
+func chunk(t *testing.T, turn *turn, messageID, text string) {
+	t.Helper()
+	raw, err := json.Marshal(object{"sessionId": "s", "update": object{
+		"sessionUpdate": "agent_message_chunk", "messageId": messageID, "content": object{"type": "text", "text": text},
+	}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got, want := turn.reply(), "I look first.\n\nTests pass.\n\nDONE"; got != want {
+	turn.update(raw)
+}
+
+func TestReplyIsTheLastMessageNotTheOnesBetweenTheSteps(t *testing.T) {
+	var live []string
+	turn := &turn{session: &Session{sessionID: "s"}, req: worker.Request{ObserveReply: func(text string) { live = append(live, text) }}}
+	for _, part := range [][2]string{{"1", "I'll look"}, {"1", " first."}, {"2", "Tests pass."}, {"3", "DO"}, {"3", "NE"}} {
+		chunk(t, turn, part[0], part[1])
+	}
+	if got, want := turn.reply(), "DONE"; got != want {
+		t.Errorf("reply = %q, want %q", got, want)
+	}
+	turn.observeReply(turn.reply())
+	if len(live) == 0 || live[len(live)-1] != turn.reply() {
+		t.Errorf("live replies = %q, want the last to be the stored reply %q", live, turn.reply())
+	}
+	if got := turn.text.String(); got != "I'll look first.\n\nTests pass.\n\nDONE" {
+		t.Errorf("text = %q, want every message kept for the notices", got)
+	}
+}
+
+func TestLastMessageWithoutTextLeavesTheOneBeforeAsTheReply(t *testing.T) {
+	turn := &turn{session: &Session{sessionID: "s"}}
+	chunk(t, turn, "1", "I'll look.")
+	chunk(t, turn, "2", "The result is DONE.")
+	chunk(t, turn, "3", " \n")
+	if got, want := turn.reply(), "The result is DONE."; got != want {
+		t.Errorf("reply = %q, want %q", got, want)
+	}
+}
+
+func TestRefusalNotesStillFollowTheLastMessage(t *testing.T) {
+	var live string
+	turn := &turn{session: &Session{sessionID: "s"}, req: worker.Request{ObserveReply: func(text string) { live = text }}}
+	chunk(t, turn, "1", "I'll run the tests.")
+	turn.refused = []refusal{{"the command `go test`", "this worker is read-only"}}
+	chunk(t, turn, "2", "I could not run them.")
+	want := "I could not run them.\n\nBetter Orchestrator refused the command `go test`: this worker is read-only."
+	if got := turn.reply(); got != want {
+		t.Errorf("reply = %q, want %q", got, want)
+	}
+	if live != want {
+		t.Errorf("live reply = %q, want the stored reply %q", live, want)
+	}
+}
+
+func TestMessageAfterAPromptEndedIsTheReplyEvenWithTheSameMessageID(t *testing.T) {
+	turn := &turn{session: &Session{sessionID: "s"}}
+	chunk(t, turn, "1", "First turn done.")
+	turn.separate = true
+	chunk(t, turn, "1", "Answer: Second question.")
+	if got, want := turn.reply(), "Answer: Second question."; got != want {
 		t.Errorf("reply = %q, want %q", got, want)
 	}
 }
