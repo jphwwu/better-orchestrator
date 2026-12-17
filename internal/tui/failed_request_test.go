@@ -280,3 +280,14 @@ func TestRetryRefusalIsShownAfterAnInterveningNotice(t *testing.T) {
 		t.Fatal("the refused retry is still pending")
 	}
 }
+
+func TestFailedRequestTheModelRefusedShowsTheRetryNote(t *testing.T) {
+	m := failedWorkerModel(120, 30, core.RuntimeOpenCode)
+	request := m.data.Requests["r9"]
+	request.Error, request.ModelRefused = "the model github-copilot/x refused the request (ACP stop reason refusal)", true
+	m.data.Requests["r9"] = request
+	text := strings.Join(screen(m), "\n")
+	if !strings.Contains(text, "The model refused this request, not Better Orchestrator") {
+		t.Errorf("screen lacks the retry note:\n%s", text)
+	}
+}

@@ -693,7 +693,7 @@ func (s *Session) Run(
 	case "end_turn", "stop_sequence":
 		return reply, nil
 	case "refusal":
-		return reply, errors.New("OpenCode refused the request")
+		return reply, &worker.ModelRefusedError{Model: s.modelID}
 	case "cancelled":
 		return reply, turn.stopError()
 	case "max_tokens", "max_turn_requests":

@@ -528,3 +528,22 @@ func TestDescribeGivesEveryCapabilityAnAnswerForBothRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestRefusalStopReasonNamesTheModelAndKeepsTheTextWrittenSoFar(t *testing.T) {
+	f := newFixture(t)
+	d := f.descriptor("gpt-6.2-sol")
+	session, _, err := f.open(d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	var seen observed
+	_, reply, err := Backend{}.Run(session, seen.request(f, d, copilottest.RefuseTask, t.Context()))
+	var refused *worker.ModelRefusedError
+	if !errors.As(err, &refused) || refused.Model == "" || !strings.Contains(err.Error(), "the model "+refused.Model+" refused the request (ACP stop reason refusal)") {
+		t.Fatalf("request error = %v, want a ModelRefusedError naming the model", err)
+	}
+	if !strings.Contains(reply, "I started, but") {
+		t.Errorf("reply = %q, want the text written before the refusal", reply)
+	}
+}

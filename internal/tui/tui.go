@@ -1457,6 +1457,9 @@ func (m model) renderHistory(width int) historyView {
 			}
 
 			view.add(target, wrapStyled(label+clean(request.Error), width, s.failure)...)
+			if request.ModelRefused {
+				view.add(lineTarget{}, wrapStyled(core.RefusalRetryNote, width, s.muted)...)
+			}
 		}
 	}
 

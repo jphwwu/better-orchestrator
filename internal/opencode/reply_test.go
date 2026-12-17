@@ -3,10 +3,12 @@ package opencode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 	"time"
 )
 
@@ -25,6 +27,12 @@ func toolDone(id string) string {
 // replyFixture answers the first prompt with lines, a script of ACP messages.
 func replyFixture(t *testing.T, lines ...string) *Session {
 	t.Helper()
+	return replyFixtureStopping(t, "end_turn", lines...)
+}
+
+// replyFixtureStopping is replyFixture with another ACP stop reason.
+func replyFixtureStopping(t *testing.T, stopReason string, lines ...string) *Session {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	script := ""
@@ -37,7 +45,7 @@ while IFS= read -r line; do
   case "$line" in
   *'"session/prompt"'*)
 `+script+`
-    printf '{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}\n';;
+    printf '{"jsonrpc":"2.0","id":1,"result":{"stopReason":"`+stopReason+`"}}\n';;
   esac
 done
 `)
@@ -134,5 +142,19 @@ func TestOpenCodeReplyOfATurnWithASendNowMessageIsItsAnswer(t *testing.T) {
 	result := <-done
 	if result.err != nil || result.reply != "Did the second approach." || result.live != result.reply {
 		t.Fatalf("Run = %q (live %q), %v; want the answer to the message", result.reply, result.live, result.err)
+	}
+}
+
+func TestOpenCodeRefusalNamesTheModelAndKeepsTheTextWrittenSoFar(t *testing.T) {
+	session := replyFixtureStopping(t, "refusal", messageChunk("", "I started, but"))
+	session.modelID = "github-copilot/gpt-5.6-luna"
+	reply, err := session.Run(t.Context(), "Do it.", func(runtime.ToolUpdate) {}, func(string) {})
+	var refused *worker.ModelRefusedError
+	if !errors.As(err, &refused) || refused.Model != session.modelID {
+		t.Fatalf("Run error = %v, want a ModelRefusedError for %s", err, session.modelID)
+	}
+	want := "the model github-copilot/gpt-5.6-luna refused the request (ACP stop reason refusal)"
+	if err.Error() != want || reply != "I started, but" {
+		t.Errorf("Run = %q, %v; want %q and the text before the refusal", reply, err, want)
 	}
 }

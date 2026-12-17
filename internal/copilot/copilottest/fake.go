@@ -168,6 +168,8 @@ const (
 	// SessionErrorTask ends the turn with end_turn after a session.error
 	// event (measured, "configOptions" trap).
 	SessionErrorTask = "Fail with a session error."
+	// RefuseTask writes a message and ends the turn with stop reason refusal.
+	RefuseTask = "Refuse this."
 	// ExitTask makes the process exit in the middle of the turn.
 	ExitTask         = "Exit in the middle."
 	QuestionTask     = "Ask which branch to use."
@@ -742,6 +744,11 @@ func (s *server) prompt(request incoming) error {
 			return err
 		}
 		return s.finish(request.ID, "end_turn")
+	case RefuseTask:
+		if err := s.say("I started, but"); err != nil {
+			return err
+		}
+		return s.finish(request.ID, "refusal")
 	case ExitTask:
 		_ = s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Starting."}})
 		os.Exit(3)

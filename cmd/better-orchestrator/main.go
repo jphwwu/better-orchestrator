@@ -521,6 +521,9 @@ func printReply(stdout io.Writer, result local.WaitReplyResult) error {
 	}
 
 	message, _, _ := strings.Cut(result.Error, "\n")
+	if result.ModelRefused && message != "" {
+		message += ". " + core.RefusalRetryNote
+	}
 	if result.Status == "completed" && result.Reply != "" {
 		_, err := io.WriteString(stdout, result.Reply)
 		return err

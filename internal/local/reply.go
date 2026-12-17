@@ -16,6 +16,8 @@ type WaitReplyResult struct {
 	Status string `json:"status"`
 	Reply  string `json:"reply,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// ModelRefused is as in core.CoordinatorRequest.
+	ModelRefused bool `json:"model_refused,omitempty"`
 	// Incomplete and CanceledBy are as in core.CoordinatorRequest. An older
 	// service sends neither; the status tells an incomplete reply then.
 	Incomplete bool               `json:"incomplete,omitempty"`
@@ -75,7 +77,7 @@ func textReply(status core.RequestStatus) WaitReplyResult {
 	// shorten the diagnostic or omit it.
 	diagnostic, _, _ := strings.Cut(status.Error, "\n")
 	result := WaitReplyResult{
-		Status: request.Status, Reply: request.Reply, Error: diagnostic,
+		Status: request.Status, Reply: request.Reply, Error: diagnostic, ModelRefused: request.ModelRefused,
 		Incomplete: request.Incomplete, CanceledBy: request.CanceledBy, InterruptedBy: request.InterruptedBy,
 		WIPCommit: request.WIPCommit, WIPMessage: request.WIPMessage,
 		Stalled: stalledReturn(status), AckID: status.AckID,

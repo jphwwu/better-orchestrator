@@ -268,7 +268,7 @@ func (t *turn) converse(stop context.Context) (string, error) {
 		s.prefix = ""
 		return reply, nil
 	case "refusal":
-		return reply, errors.New("the Copilot CLI refused the request")
+		return reply, &worker.ModelRefusedError{Model: s.model}
 	case "max_tokens", "max_turn_requests":
 		return reply, errors.New("the Copilot CLI reached its turn limit; send a follow-up to continue")
 	default:
