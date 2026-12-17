@@ -107,14 +107,24 @@ func (t *turn) observeReply(reply string) {
 	}
 }
 
-// reply is the last message, followed by the operations the service
-// refused, so the coordinating agent learns what was not done and why.
-func (t *turn) reply() string {
-	text := t.lastMessage()
+// failedReply is the whole text of a turn that ends with an error, with the
+// refusal notes: nothing the worker wrote before the failure is lost, and a
+// last message that is only a runtime status line does not hide it.
+func (t *turn) failedReply() string {
+	return t.withRefusalNotes(t.text.String())
+}
+
+func (t *turn) withRefusalNotes(text string) string {
 	if len(t.refused) == 0 {
 		return text
 	}
 	return strings.TrimLeft(strings.TrimRight(text, "\n")+"\n"+t.refusalNotes(), "\n")
+}
+
+// reply is the last message, followed by the operations the service
+// refused, so the coordinating agent learns what was not done and why.
+func (t *turn) reply() string {
+	return t.withRefusalNotes(t.lastMessage())
 }
 
 // reportUsage hands the tokens since the process's last answer to the

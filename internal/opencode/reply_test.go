@@ -158,3 +158,13 @@ func TestOpenCodeRefusalNamesTheModelAndKeepsTheTextWrittenSoFar(t *testing.T) {
 		t.Errorf("Run = %q, %v; want %q and the text before the refusal", reply, err, want)
 	}
 }
+
+// A turn that ends with an error keeps the whole text, not only its last message.
+func TestOpenCodeFailedTurnKeepsEveryMessage(t *testing.T) {
+	session := replyFixtureStopping(t, "max_tokens", messageChunk("", "OK."), toolStart("1"), toolDone("1"), messageChunk("", "Info: cancelled."))
+	var live string
+	reply, err := session.Run(t.Context(), "Do it.", func(runtime.ToolUpdate) {}, func(text string) { live = text })
+	if err == nil || reply != "OK.Info: cancelled." || live != reply {
+		t.Fatalf("Run = %q (live %q), %v; want every message of the failed turn", reply, live, err)
+	}
+}

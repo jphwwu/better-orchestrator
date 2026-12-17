@@ -20,7 +20,10 @@ type turnUpdates struct {
 	// Codex's is. messageID is the message the last chunk belongs to, and
 	// messageEnded is set once a tool call or reasoning followed it, so the
 	// next text chunk starts a new message.
-	text         strings.Builder
+	text strings.Builder
+	// all is every text chunk of the turn, kept for a turn that ends with an
+	// error: then nothing the model wrote is lost (failedReply).
+	all          strings.Builder
 	earlier      string
 	messageID    string
 	messageEnded bool
@@ -110,6 +113,16 @@ func (turn *turnUpdates) replyText() string {
 	return turn.earlier
 }
 
+// failedReply is the whole text of a turn that ends with an error, and the
+// live reply follows it, so both agree with the stored one.
+func (turn *turnUpdates) failedReply() string {
+	all := turn.all.String()
+	if all != turn.replyText() {
+		turn.reply(all)
+	}
+	return all
+}
+
 // startMessage ends the message so far; the next text is a new message.
 func (turn *turnUpdates) startMessage() {
 	if last := turn.text.String(); strings.TrimSpace(last) != "" {
@@ -175,6 +188,7 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 			}
 			turn.messageID = update.MessageID
 			turn.text.WriteString(block.Text)
+			turn.all.WriteString(block.Text)
 			turn.reply(turn.replyText())
 		}
 	case "tool_call", "tool_call_update":
