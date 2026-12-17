@@ -28,7 +28,7 @@ func TestArchiveShowsWhoClosedWorkerAndOmitsUnknownActor(t *testing.T) {
 func TestArchiveAndWorkerActionsFitInNarrowTerminal(t *testing.T) {
 	for _, status := range []string{"working", "awaiting approval"} {
 		t.Run(status, func(t *testing.T) {
-			m := testModel(54, 22)
+			m := testModel(50, 22)
 			worker := &m.data.Workers[0]
 			worker.Status = status
 			worker.Worktree = &core.Worktree{Path: "/state/worktrees/w1", Branch: "worker/w1", BaseRef: "refs/heads/main"}

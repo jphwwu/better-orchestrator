@@ -28,7 +28,7 @@ func threeSessionModel(width, height int) model {
 }
 
 func TestNarrowHeaderKeepsTheMarkersOfEveryTab(t *testing.T) {
-	m := threeSessionModel(54, 24)
+	m := threeSessionModel(50, 24)
 	m.sessions[0].approvals = 1
 	m.sessions[1].working = 2
 	m.sessions[2].approvals = 3

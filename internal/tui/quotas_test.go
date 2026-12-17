@@ -182,3 +182,29 @@ func TestAnotherHeaderButtonLeavesTheQuotasView(t *testing.T) {
 		t.Errorf("quotas = %v, current = %s", m.quotas, m.current)
 	}
 }
+
+// In a narrow header the quotas button gives way before a session tab does:
+// at 50 columns with three sessions it is left out, every tab stays, and
+// Ctrl+A still opens the view. Where the tabs fit, the button is back.
+func TestQuotasButtonGivesWayBeforeTheSessionTabs(t *testing.T) {
+	m := threeSessionModel(50, 24)
+	m.quotaReader = &fakeQuotaReader{report: quotaReport()}
+
+	header := screen(m)[0]
+	if strings.Contains(header, "%") {
+		t.Errorf("the quotas button pushed into a full header:\n%s", header)
+	}
+	for _, want := range []string{"Sh", "App", "Ret", "inbox", "archive"} {
+		if !strings.Contains(header, want) {
+			t.Errorf("header lacks %q:\n%s", want, header)
+		}
+	}
+	if opened, cmd := pressKeyType(m, tea.KeyCtrlA); opened.quotas == nil || cmd == nil {
+		t.Error("Ctrl+A did not open the view without the button")
+	}
+
+	wide := threeSessionModel(120, 24)
+	if header := screen(wide)[0]; !strings.Contains(header, "quotas") || !strings.Contains(header, "Ret") {
+		t.Errorf("a wide header lacks the quotas button or a tab:\n%s", header)
+	}
+}

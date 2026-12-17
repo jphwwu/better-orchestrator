@@ -13,7 +13,7 @@ import (
 
 func TestPlanLimitsHeaderKeepsSessionTabsAndFitsTheTerminal(t *testing.T) {
 	now := time.Now()
-	for _, width := range []int{120, 80, 54} {
+	for _, width := range []int{120, 80, 50} {
 		m := testModel(width, 24)
 		m.data.PlanLimits = &core.PlanLimits{
 			PlanLimits: codex.PlanLimits{PlanType: "plus", Primary: &codex.RateLimitWindow{UsedPercent: 5}},
@@ -52,7 +52,7 @@ func TestPlanLimitsHeaderKeepsSessionTabsAndFitsTheTerminal(t *testing.T) {
 func TestClaudePlanLimitsHeaderFitsWithCodexAndSessionTabs(t *testing.T) {
 	now := time.Now()
 	fiveHourUse, sevenDayUse := 0.30, 0.76
-	for _, width := range []int{120, 80, 54} {
+	for _, width := range []int{120, 80, 50} {
 		m := testModel(width, 24)
 		m.data.PlanLimits = &core.PlanLimits{
 			PlanLimits: codex.PlanLimits{PlanType: "plus", Primary: &codex.RateLimitWindow{UsedPercent: 5}},

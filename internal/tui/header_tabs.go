@@ -46,7 +46,7 @@ func (m model) headerLayout() headerLayout {
 	s := m.theme()
 
 	sizes, markers := m.tabSizes()
-	fixed := m.fixedHeaderButtons()
+	fixed := m.fixedHeaderButtons(sizes)
 	headerBrand := m.chooseBrand(sizes, fixed)
 	offset := lipgloss.Width(headerBrand) + 1
 	room := m.tabRoom(headerBrand, fixed)
@@ -71,14 +71,26 @@ func (m model) headerLayout() headerLayout {
 	return headerLayout{brand: headerBrand, tabs: tabs}
 }
 
-// fixedHeaderButtons are the buttons that stay right of the session tabs.
-func (m model) fixedHeaderButtons() []button {
+// fixedHeaderButtons are the buttons that stay right of the session tabs of
+// the given sizes. The quotas button gives way first: it is left out when,
+// with it, the tabs would not get their base labels beside the shortest
+// brand. Ctrl+A and the key help still open the Quotas view.
+func (m model) fixedHeaderButtons(sizes []tabSize) []button {
 	var fixed []button
 	if m.scope != nil {
 		fixed = append(fixed, button{key: "F12", label: m.scopeHeaderLabel(), action: "scope", compact: m.isNarrow()})
 	}
 
-	return append(fixed, m.inboxButton(), m.quotasButton(), m.archiveButton())
+	withQuotas := append(slices.Clone(fixed), m.inboxButton(), m.quotasButton(), m.archiveButton())
+	need := 0
+	for _, size := range sizes {
+		need += size.need(min(size.natural, baseTabLabel))
+	}
+	if need <= m.tabRoom(headerBrands[len(headerBrands)-1], withQuotas) {
+		return withQuotas
+	}
+
+	return append(fixed, m.inboxButton(), m.archiveButton())
 }
 
 // tabRoom is the room for the session tabs behind the given brand.
