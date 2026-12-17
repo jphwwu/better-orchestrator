@@ -349,6 +349,14 @@ func (m model) screenFooterButtons() []button {
 			quit,
 		}
 	}
+	if m.quotas != nil {
+		return []button{
+			{key: "Esc", label: "back", action: "esc"},
+			{key: "r", label: "refresh", action: "quotas-refresh", compact: m.isNarrow()},
+			{key: m.keys.ctrlPair("U", "D"), label: "scroll", action: "pgdown", compact: m.isNarrow()},
+			quit,
+		}
+	}
 	attention := m.attentionButton()
 	cancel := m.cancelButton()
 	if m.settingsDialog != nil {
@@ -541,7 +549,7 @@ func (m model) cancelButton() button {
 // main keys: the main screen and the Inbox. Dialogs and the worktree changes
 // keep their one row.
 func (m model) hasMainKeys() bool {
-	return m.closeConfirmation == nil && m.archive == nil && m.help == nil &&
+	return m.closeConfirmation == nil && m.archive == nil && m.quotas == nil && m.help == nil &&
 		m.settingsDialog == nil && m.modelPicker == nil && m.restart == nil && m.dismiss == nil &&
 		m.rename == nil && m.cleanup == nil && m.question == nil &&
 		m.review == nil && m.changes == nil
@@ -606,6 +614,8 @@ func (m model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.scrollSectionClose(wheel * 3)
 		case m.archive != nil && m.cleanup == nil:
 			m.scrollArchive(wheel)
+		case m.quotas != nil:
+			m.scrollQuotas(wheel * 3)
 		case m.modelPicker != nil:
 			if wheel < 0 {
 				return m.modelPickerAction("up")
@@ -661,6 +671,9 @@ func (m model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.archive != nil && m.cleanup == nil {
 		return m.clickArchive(msg.Y)
+	}
+	if m.quotas != nil {
+		return m, nil
 	}
 	if m.modelPicker != nil {
 		return m.clickModelPicker(msg.X, msg.Y)

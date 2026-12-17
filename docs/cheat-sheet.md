@@ -19,6 +19,7 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `F9` | Preferences, including notifications and sound. |
 | `F10` | Inspect changes and review evidence. |
 | `Ctrl+Y` or `F11` | Open or close the archive of closed workers. `F11` shows the desktop on a Mac. |
+| `Ctrl+A` | Open or close the Quotas view: what is left of every plan and balance. |
 | `F12` | Switch repository scope. |
 | `Ctrl+K` | Cancel current and queued work, after asking: Enter cancels, any other key keeps it. |
 | `Ctrl+B` (or `Alt+I`) | Interrupt and send: stop the running request and start the typed message at once, ahead of queued ones. Enter queues it instead. Shown disabled for a worker whose runtime ended its session at an earlier cancel. `Alt+I` needs Option as Meta on a Mac; `Ctrl+B` works in every terminal except inside tmux, whose default prefix it is. |

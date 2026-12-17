@@ -105,6 +105,10 @@ type model struct {
 	closingWorkers    map[string]bool
 	closeConfirmation *closeConfirmation
 	archive           *archiveView
+	quotas            *quotasView
+	// quotaReader answers the Quotas view in place of a session's client;
+	// a test sets it.
+	quotaReader quotaClient
 
 	focusedGroups   map[string]toolGroupKey
 	expandedGroups  map[toolGroupKey]bool
@@ -503,6 +507,8 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case archiveLoaded:
 		m.finishArchiveLoad(msg)
+	case quotasLoaded:
+		m.finishQuotasLoad(msg)
 	case closedWorkersCounted:
 		m.closedWorkers = msg.count
 	case settingsSaved:
@@ -695,7 +701,7 @@ func (m model) otherSessionApprovals() bool {
 // review, where only attention and the archive stay reachable.
 var earlyKeyActions = map[tea.KeyType]string{
 	tea.KeyF1: "close-worker", tea.KeyF2: "worker-layout", tea.KeyF3: "attention",
-	tea.KeyF11: "archive", tea.KeyCtrlY: "archive", tea.KeyCtrlK: "cancel",
+	tea.KeyF11: "archive", tea.KeyCtrlY: "archive", tea.KeyCtrlK: "cancel", tea.KeyCtrlA: "quotas",
 }
 
 // mainKeyActions are the keys of the main screen. The key help lists every one
@@ -750,6 +756,9 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			"ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group", "ctrl+t": "toggle-raw",
 		}
 		return m.archiveAction(actions[msg.String()])
+	}
+	if m.quotas != nil {
+		return m.quotasKey(msg)
 	}
 	if m.settingsDialog != nil {
 		return m.settingsKey(msg)
@@ -861,6 +870,9 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 	if m.archive != nil {
 		return m.archiveAction(action)
 	}
+	if m.quotas != nil {
+		return m.quotasAction(action)
+	}
 	if m.settingsDialog != nil {
 		return m.updateSettings(action)
 	}
@@ -896,6 +908,10 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 
 	if action == "archive" {
 		cmd := m.openArchive()
+		return m, cmd
+	}
+	if action == "quotas" {
+		cmd := m.openQuotas()
 		return m, cmd
 	}
 	if m.cleanup != nil {
@@ -1096,6 +1112,8 @@ func (m model) renderFrame() string {
 		body = s.box(m.closeConfirmationTitle(), m.closeConfirmationLines(max(1, g.body.w-4)), g.body.w, g.body.h, true)
 	case m.archive != nil && m.cleanup == nil:
 		body = s.box(m.archiveTitle(), m.archiveBody(), g.body.w, g.body.h, true)
+	case m.quotas != nil:
+		body = s.box("Account quotas", m.quotasBody(), g.body.w, g.body.h, true)
 	case m.settingsDialog != nil:
 		body = s.box("Settings", m.settingsLines(g.body.w-4, g.body.h-2), g.body.w, g.body.h, true)
 	case m.modelPicker != nil:

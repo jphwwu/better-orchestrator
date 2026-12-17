@@ -99,6 +99,7 @@ func helpGroups() []helpGroup {
 			bound("Inbox: what needs you first, workers as a table", "ctrl+l"),
 			bound("Next or previous session", "tab", "shift+tab"),
 			bound("Archived workers", "ctrl+y", "f11"),
+			bound("Account quotas: what is left of every plan and balance", "ctrl+a"),
 			bound("This folder only, or all repositories", "f12"),
 			bound("Preferences", "f9"),
 			bound("Mouse capture off to select text, and on again", "ctrl+q"),
@@ -118,6 +119,10 @@ func helpGroups() []helpGroup {
 			typed("Fold or unfold a section, as on the main screen; Left and Right while a header is selected", "ctrl+g", "left", "right"),
 			typed("All workers or only those that need reading", "ctrl+f"),
 			typed("Back to the main screen", "ctrl+l"),
+		}},
+		{"Quotas", []helpEntry{
+			typed("Read again (a source read in the last five minutes is not asked again)", "r"),
+			typed("Close", "esc", "ctrl+a"),
 		}},
 		{"Worktree changes", []helpEntry{
 			typed("Refresh", "r"),

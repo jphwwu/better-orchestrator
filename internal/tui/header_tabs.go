@@ -78,7 +78,7 @@ func (m model) fixedHeaderButtons() []button {
 		fixed = append(fixed, button{key: "F12", label: m.scopeHeaderLabel(), action: "scope", compact: m.isNarrow()})
 	}
 
-	return append(fixed, m.inboxButton(), m.archiveButton())
+	return append(fixed, m.inboxButton(), m.quotasButton(), m.archiveButton())
 }
 
 // tabRoom is the room for the session tabs behind the given brand.
