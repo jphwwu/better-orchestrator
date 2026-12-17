@@ -312,7 +312,7 @@ A **run label** in which nothing works any more: no running request, review, ver
 
 **API-price equivalent** _(built December 11, 2026)_
 
-The dollar amount Claude Code reports for a request (`total_cost_usd`, as `api_price_equivalent_usd`), computed by Claude Code from the tokens at API list prices. It is shown with that label next to how the worker is billed (subscription or API key), never as a measured bill: on a subscription nothing is billed per request. Claude Code's total is cumulative for the session, so a request shows the difference to the end of the request before. OpenCode's own dollar figure is shown as the runtime's figure (`runtime_cost_usd`), not measured. _Avoid_: cost, measured cost.
+The dollar amount Claude Code reports for a request (`total_cost_usd`, as `api_price_equivalent_usd`), computed by Claude Code from the tokens at API list prices. It is shown with that label next to how the worker is billed (subscription or API key), never as a measured bill: on a subscription nothing is billed per request. Claude Code's total is cumulative for the session, so a request shows the difference to the end of the request before. OpenCode's own dollar figure is shown as "estimated by OpenCode" (`runtime_cost_usd`), never as measured. _Avoid_: cost, measured cost.
 
 **Cost record** _(built December 11, 2026)_
 

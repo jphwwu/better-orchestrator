@@ -710,8 +710,10 @@ cost is the request's own tokens and cost record, with state measured,
 partial or not_reported (never 0). A Claude Code request shows its
 total_cost_usd as api_price_equivalent_usd next to billing (subscription or
 api_key): the tokens at API list prices, not a bill. OpenCode's own figure is
-runtime_cost_usd, not measured. cost_total sums the request with its reviews,
-verifiers and correction rounds. usage stays the worker's total over all its
+runtime_cost_usd, shown as "$x estimated by OpenCode"; the state (measured,
+partial) belongs to the tokens. review_outcome is absent for a read-only
+worker and reads "not requested" for a writer without a reviewer. cost_total
+sums the request with its reviews, verifiers and correction rounds. usage stays the worker's total over all its
 requests.
 
 mcp_server_statuses shows the reported state of each Copilot MCP server.`,

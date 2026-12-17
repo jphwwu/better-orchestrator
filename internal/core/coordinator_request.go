@@ -181,7 +181,7 @@ func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) Coordi
 		Reviewer:             r.Reviewer,
 		Check:                r.Check,
 		Review:               r.Review,
-		ReviewOutcome:        r.reviewOutcome(),
+		ReviewOutcome:        r.reviewOutcome(s.Role == readOnly),
 		ReviewHistory:        make([]any, 0, len(r.ReviewHistory)),
 		Correction:           r.Correction,
 		CorrectionRootID:     r.CorrectionRootID,
@@ -213,7 +213,10 @@ func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) Coordi
 	return result
 }
 
-func (r Request) reviewOutcome() string {
+// reviewOutcome summarizes the review of a root request. A read-only worker
+// has no review to summarize, so the outcome is absent for it; a writer
+// without a requested reviewer reads "not requested".
+func (r Request) reviewOutcome(readOnlyWorker bool) string {
 	if !r.finished() && r.Reviewer.requested() {
 		return ""
 	}
@@ -250,7 +253,15 @@ func (r Request) reviewOutcome() string {
 		if r.Reviewer.requested() && r.Check.blocksReview() {
 			return checkStopOutcome(r.Check.stopReason(), false)
 		}
-		return "no review"
+		switch {
+		case readOnlyWorker:
+			return ""
+		case r.Reviewer.requested():
+			// The reviewer was requested but the request ended before it ran.
+			return "no review"
+		default:
+			return "not requested"
+		}
 	}
 
 	switch {

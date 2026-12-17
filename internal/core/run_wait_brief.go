@@ -56,7 +56,7 @@ func (entry RunEntry) briefLine() string {
 	if entry.Review != nil {
 		fields = append(fields, "review: "+entry.Review.Status)
 	}
-	if entry.ReviewOutcome != "" && entry.ReviewOutcome != "no review" {
+	if entry.ReviewOutcome != "" && !quietReviewOutcome(entry.ReviewOutcome) {
 		fields = append(fields, firstRunLine(entry.ReviewOutcome))
 	}
 	if entry.Incomplete {
@@ -86,4 +86,11 @@ func firstRunLine(text string) string {
 		text = text[:end]
 	}
 	return strings.TrimSpace(text)
+}
+
+// quietReviewOutcome reports an outcome that says no review ran or was
+// asked for, which the brief line leaves out. "no review" is what older
+// services sent for every request without a review.
+func quietReviewOutcome(outcome string) bool {
+	return outcome == "not requested" || outcome == "no review"
 }
