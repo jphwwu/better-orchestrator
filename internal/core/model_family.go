@@ -112,3 +112,35 @@ func compareVersionNumbers(left, right string) int {
 	}
 	return strings.Compare(left, right)
 }
+
+// withFamilyModels adds to the refusal of an OpenCode model given as a bare
+// family (astra, sol …) the full IDs of that family from the runtime's
+// catalog, read like list_models reads it. Only Codex resolves a family: with
+// OpenCode a family matches several providers, so the start never guesses.
+// Any other refusal passes unchanged, and so does one whose catalog cannot be
+// read.
+func (s *Service) withFamilyModels(ctx context.Context, runtime Runtime, model string, err error) error {
+	if runtime != RuntimeOpenCode || !codexFamilyName.MatchString(model) {
+		return err
+	}
+	source, ok := s.modelSourceOf(runtime)
+	if !ok {
+		return err
+	}
+	timeout, _ := s.models.limits()
+	fetchContext, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	models, fetchErr := source.Fetch(fetchContext)
+	if fetchErr != nil {
+		return err
+	}
+	names := make([]string, len(models))
+	for index, entry := range models {
+		names[index] = entry.Model
+	}
+	matches := worker.FamilyModels(model, names)
+	if len(matches) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w; %q is a model family, and only Codex resolves a family: use a full ID such as %s", err, model, strings.Join(matches, ", "))
+}

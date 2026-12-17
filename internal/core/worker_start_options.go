@@ -482,7 +482,7 @@ func (s *Service) startModelSettings(runtime Runtime, model string, effort *stri
 	}
 	if validator, ok := backend.(worker.StartModelValidator); ok {
 		if err := validator.ValidateStartModel(model, effort); err != nil {
-			return codex.ModelSettings{}, err
+			return codex.ModelSettings{}, s.withFamilyModels(s.context, runtime, model, err)
 		}
 	}
 	settings := codex.ModelSettings{Model: model}

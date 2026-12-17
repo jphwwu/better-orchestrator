@@ -89,6 +89,16 @@ func RunCommand(ctx context.Context, env []string, name string, args ...string) 
 	return string(output), err
 }
 
+// NotInstalledError is the refusal of a runtime whose program was not found.
+// The service recognizes it through RuntimeMissing to name the runtimes that
+// are installed instead.
+type NotInstalledError struct{ err error }
+
+func (e *NotInstalledError) Error() string { return e.err.Error() }
+
+// RuntimeMissing marks the error as a missing program.
+func (e *NotInstalledError) RuntimeMissing() bool { return true }
+
 // CouldNotCheckError is the refusal of a probe that could not run, as
 // opposed to one that ran and found the user signed out. Nothing is known
 // about the sign-in then; the start still refuses.
@@ -363,7 +373,7 @@ func (r Runtime) Check(ctx context.Context, env Environment, provider string) er
 	detail := finding.Detail
 	switch finding.State {
 	case Missing:
-		return fmt.Errorf("%s is not installed or not found (set %s if it lives elsewhere); install: %s", r.Name, r.EnvVar, r.Install)
+		return &NotInstalledError{err: fmt.Errorf("%s is not installed or not found (set %s if it lives elsewhere); install: %s", r.Name, r.EnvVar, r.Install)}
 	case VersionUnreadable:
 		return &CouldNotCheckError{err: errors.New(detail)}
 	case WrongRelease:

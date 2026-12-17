@@ -104,6 +104,14 @@ func TestUnknownModelIsRefusedWithTheCatalog(t *testing.T) {
 	}
 }
 
+func TestBareFamilyIsRefusedWithTheMatchingFullID(t *testing.T) {
+	f := newFixture(t)
+	_, _, err := f.open(f.descriptor("sol"), "")
+	if err == nil || !strings.Contains(err.Error(), "only Codex resolves a family") || !strings.Contains(err.Error(), "use a full ID such as gpt-6.2-sol;") {
+		t.Fatalf("open with a bare family = %v, want a refusal naming gpt-6.2-sol", err)
+	}
+}
+
 // Assumed fixture: Copilot refuses every model, as on the owner's Mac.
 func TestCopilotThatRefusesEveryModelFailsTheStartWithItsMessage(t *testing.T) {
 	f := newFixture(t, copilottest.RefuseEveryModel)

@@ -137,6 +137,10 @@ func TestCheckSaysWhenTheProbeCannotRunInsteadOfNotSignedIn(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not installed") || strings.Contains(err.Error(), "not signed in") {
 		t.Errorf("missing binary: got %v, want its own message", err)
 	}
+	var missing interface{ RuntimeMissing() bool }
+	if !errors.As(err, &missing) || !missing.RuntimeMissing() {
+		t.Errorf("missing binary: %T does not say that the program is missing", err)
+	}
 }
 
 func TestVersionRunsTheProgramWithVersionAndNothingElse(t *testing.T) {
