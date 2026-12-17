@@ -164,7 +164,7 @@ func TestOpenCodeFailedTurnKeepsEveryMessage(t *testing.T) {
 	session := replyFixtureStopping(t, "max_tokens", messageChunk("", "OK."), toolStart("1"), toolDone("1"), messageChunk("", "Info: cancelled."))
 	var live string
 	reply, err := session.Run(t.Context(), "Do it.", func(runtime.ToolUpdate) {}, func(text string) { live = text })
-	if err == nil || reply != "OK.Info: cancelled." || live != reply {
+	if err == nil || reply != "OK.\n\nInfo: cancelled." || live != reply {
 		t.Fatalf("Run = %q (live %q), %v; want every message of the failed turn", reply, live, err)
 	}
 }

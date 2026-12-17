@@ -129,6 +129,9 @@ func (turn *turnUpdates) startMessage() {
 		turn.earlier = last
 	}
 	turn.text.Reset()
+	if turn.all.Len() != 0 {
+		turn.all.WriteString("\n\n")
+	}
 	turn.messageEnded = false
 }
 

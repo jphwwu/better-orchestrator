@@ -654,7 +654,6 @@ func (s *Session) Run(
 			// of its own, which replaces the earlier text once it has some.
 			params["prompt"] = []object{{"type": "text", "text": continueWithSentNow}}
 			turn.messageEnded = true
-			turn.all.Reset()
 			turn.id = strconv.Itoa(s.nextID + 1)
 			result.StopReason = ""
 			continue
@@ -674,7 +673,8 @@ func (s *Session) Run(
 	}
 	if ctx.Err() != nil {
 		s.endCanceledTurn(&turn)
-		return turn.replyText(), nil
+		// A request that does not complete keeps the whole text.
+		return turn.failedReply(), nil
 	}
 	reply := turn.replyText()
 	// ACP has no separate acceptance message: a prompt OpenCode answered or

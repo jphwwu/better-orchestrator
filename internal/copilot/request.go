@@ -1,6 +1,7 @@
 package copilot
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -253,7 +254,8 @@ func (t *turn) converse(stop context.Context) (string, error) {
 	}
 	switch {
 	case req.Cancel.Err() != nil:
-		return finish(reply, nil)
+		// A request that does not complete keeps the whole text.
+		return finish(failedReply, nil)
 	case t.creditCapExhausted:
 		return finish(failedReply, errors.New(t.sessionError))
 	case errors.Is(err, errDisconnected):
@@ -273,7 +275,7 @@ func (t *turn) converse(stop context.Context) (string, error) {
 		s.prefix = ""
 		return finish(reply, nil)
 	case "refusal":
-		return finish(failedReply, &worker.ModelRefusedError{Model: s.model})
+		return finish(failedReply, &worker.ModelRefusedError{Model: cmp.Or(t.model, s.model)})
 	case "max_tokens", "max_turn_requests":
 		return finish(failedReply, errors.New("the Copilot CLI reached its turn limit; send a follow-up to continue"))
 	default:

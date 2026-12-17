@@ -232,6 +232,11 @@ func (t *turn) update(raw json.RawMessage) {
 			t.observeReply(t.reply())
 		}
 	case "tool_call", "tool_call_update":
+		if update.SessionUpdate == "tool_call" {
+			// The text after a tool call is a message of its own, also when
+			// Copilot reuses the message ID.
+			t.separate = true
+		}
 		t.tool(update)
 	case "usage_update":
 		if update.Used <= 0 || update.Size <= 0 {
