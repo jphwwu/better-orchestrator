@@ -30,6 +30,9 @@ type rejectingBackend struct {
 	// work, when set, runs in the checkout on every prompt that succeeds, like
 	// a worker that changed files.
 	work func(checkout string)
+	// refuse, when set, makes every prompt end with a refusal by the model
+	// after some text.
+	refuse bool
 }
 
 func (*rejectingBackend) PreparesAtStart() bool { return true }
@@ -47,6 +50,10 @@ func (b *rejectingBackend) Run(session worker.Session, req worker.Request) (work
 	first := b.prompts == 1
 	rejected := b.prompts >= b.rejectFrom
 	b.mu.Unlock()
+
+	if b.refuse {
+		return session, "I started, but", &worker.ModelRefusedError{Model: "github-copilot/gpt-5.6-luna"}
+	}
 
 	if first && b.hold != nil {
 		close(b.entered)

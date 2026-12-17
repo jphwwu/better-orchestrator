@@ -29,6 +29,7 @@ type CoordinatorRequest struct {
 	ResultRead    bool            `json:"result_read,omitempty"`
 	Reply         string          `json:"reply,omitempty"`
 	Error         string          `json:"error,omitempty"`
+	ModelRefused  bool            `json:"model_refused,omitempty"`
 	// Incomplete is set for a canceled or interrupted request: its reply is
 	// the partial text the worker wrote before it stopped.
 	Incomplete bool `json:"incomplete,omitempty"`
@@ -162,6 +163,7 @@ func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) Coordi
 		ResultRead:           r.ResultRead,
 		Reply:                r.Reply,
 		Error:                r.Error,
+		ModelRefused:         r.ModelRefused,
 		Incomplete:           r.Incomplete(),
 		CanceledBy:           r.cancelSource(),
 		WIPCommit:            r.WIPCommit,

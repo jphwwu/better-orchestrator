@@ -244,35 +244,40 @@ func (t *turn) converse(stop context.Context) (string, error) {
 
 	err := t.await()
 	t.endForms("decline")
-	reply := t.reply()
-	t.observeReply(reply)
+	// A turn that ends with an error keeps its whole text; one that completes
+	// keeps the last message only.
+	reply, failedReply := t.reply(), t.failedReply()
+	finish := func(text string, err error) (string, error) {
+		t.observeReply(text)
+		return text, err
+	}
 	switch {
 	case req.Cancel.Err() != nil:
-		return reply, nil
+		return finish(reply, nil)
 	case t.creditCapExhausted:
-		return reply, errors.New(t.sessionError)
+		return finish(failedReply, errors.New(t.sessionError))
 	case errors.Is(err, errDisconnected):
-		return reply, fmt.Errorf("the Copilot CLI process ended during the request (%s); the next request starts a new process", s.conn.exitReasonAfterExit())
+		return finish(failedReply, fmt.Errorf("the Copilot CLI process ended during the request (%s); the next request starts a new process", s.conn.exitReasonAfterExit()))
 	case err != nil:
-		return reply, err
+		return finish(failedReply, err)
 	case t.closing.err != nil:
-		return reply, fmt.Errorf("the Copilot CLI failed the prompt: %w", t.closing.err)
+		return finish(failedReply, fmt.Errorf("the Copilot CLI failed the prompt: %w", t.closing.err))
 	case t.sessionError != "":
-		return reply, fmt.Errorf("the Copilot CLI reported an error: %s", t.sessionError)
+		return finish(failedReply, fmt.Errorf("the Copilot CLI reported an error: %s", t.sessionError))
 	case t.cutOff():
-		return reply, fmt.Errorf("the Copilot CLI ended the turn after Better Orchestrator refused %s: %s", t.cut.operation, t.cut.reason)
+		return finish(failedReply, fmt.Errorf("the Copilot CLI ended the turn after Better Orchestrator refused %s: %s", t.cut.operation, t.cut.reason))
 	}
 
 	switch t.closing.StopReason {
 	case "end_turn":
 		s.prefix = ""
-		return reply, nil
+		return finish(reply, nil)
 	case "refusal":
-		return reply, errors.New("the Copilot CLI refused the request")
+		return finish(failedReply, &worker.ModelRefusedError{Model: s.model})
 	case "max_tokens", "max_turn_requests":
-		return reply, errors.New("the Copilot CLI reached its turn limit; send a follow-up to continue")
+		return finish(failedReply, errors.New("the Copilot CLI reached its turn limit; send a follow-up to continue"))
 	default:
-		return reply, fmt.Errorf("the Copilot CLI ended the request with stop reason %q", t.closing.StopReason)
+		return finish(failedReply, fmt.Errorf("the Copilot CLI ended the request with stop reason %q", t.closing.StopReason))
 	}
 }
 

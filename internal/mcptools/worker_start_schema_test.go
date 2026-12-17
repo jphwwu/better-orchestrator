@@ -45,8 +45,8 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 		"remove_worker_profile":  "fcb14505ac395e4c55ae381b04c6b4d2431fd700350edf08b7374e45c757d007",
 		"restart_request":        "d3a41412729c401f8aacf2ceb7e37657503fa96e020f822253a0d2d71baf3706",
 		"list_workers":           "46ef9b8de45f8e8b3ea2cfade589bf35c81be07d189b649da98d7a7e33c75e3d",
-		"request_status":         "c550319a85b5dc52e996a99be79a4d90198c7a905909a1a77005890b72b38d5c",
-		"wait_for_reply":         "7762646c2c23586791db7f4c4b6323f0f068f49839cf1aef3762e45485c65190",
+		"request_status":         "9413979b23019b227fb2f365348f17adabc44c5132c6db0fe91647ae48160ccf",
+		"wait_for_reply":         "3c95411ecabc474e182ca5f8be46485e055aebce698c31d9d8d8195143fc1efc",
 	}
 	for _, tool := range tools.Tools {
 		want, ok := expected[tool.Name]

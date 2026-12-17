@@ -158,7 +158,11 @@ type Request struct {
 	ResultRead bool            `json:"result_read,omitempty"`
 	Reply      string          `json:"reply,omitempty"`
 	Error      string          `json:"error,omitempty"`
-	ToolGroups []ToolGroup     `json:"tool_groups,omitempty"`
+	// ModelRefused is set when the model, or its provider, refused the
+	// request (worker.ModelRefusedError). A request recorded by an older
+	// build lacks it and shows only the old error text.
+	ModelRefused bool        `json:"model_refused,omitempty"`
+	ToolGroups   []ToolGroup `json:"tool_groups,omitempty"`
 
 	// Cost is what this request alone cost, as its runtime reported it
 	// (cost.go). A request of an older build has none; outputs show it as
@@ -277,6 +281,10 @@ type RequestWorkerStatus struct {
 	// CanRetry reports that the request failed and can run again: the worker
 	// accepts a follow-up with the same task, in its worktree.
 	CanRetry bool `json:"can_retry,omitempty"`
+	// RetryNote is set on a failed request the model refused: the same task
+	// will probably be refused again, so rephrase it or use another model.
+	// can_retry stays technically correct.
+	RetryNote string `json:"retry_note,omitempty"`
 }
 
 type Worker struct {
@@ -1436,6 +1444,7 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 	status.WorkerClosed = snapshot.Closed
 	status.Usage = snapshot.Usage
 	status.CanRetry = worker.retryable(run.request)
+	status.RetryNote = run.request.retryNote()
 	status.ModelSilence = s.modelSilenceLocked(worker, run)
 	status.ModelCall = modelCallStatus(worker, run)
 	status.Stalled = s.stallLocked(worker, run)
@@ -1695,6 +1704,8 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 	end.request.RequestWorktreeOutcome = evidence.worktreeOutcome
 	if runError != nil {
 		end.request.Error = runError.Error()
+		var refused *worker.ModelRefusedError
+		end.request.ModelRefused = errors.As(runError, &refused)
 	} else if status == canceled && request.wip && !request.wipDone {
 		end.request.WIPMessage = "no WIP commit was made: the request ended before its runtime stopped; " +
 			"any changes stay uncommitted in the worktree"

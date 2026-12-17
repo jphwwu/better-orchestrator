@@ -654,6 +654,7 @@ func (s *Session) Run(
 			// of its own, which replaces the earlier text once it has some.
 			params["prompt"] = []object{{"type": "text", "text": continueWithSentNow}}
 			turn.messageEnded = true
+			turn.all.Reset()
 			turn.id = strconv.Itoa(s.nextID + 1)
 			result.StopReason = ""
 			continue
@@ -661,7 +662,7 @@ func (s *Session) Run(
 		switch result.StopReason {
 		case "cancelled", "end_turn", "stop_sequence":
 		default:
-			return turn.replyText(), fmt.Errorf("OpenCode stopped before receiving the command's result: %s", result.StopReason)
+			return turn.failedReply(), fmt.Errorf("OpenCode stopped before receiving the command's result: %s", result.StopReason)
 		}
 
 		params["prompt"] = []object{{"type": "text", "text": toolReportPrompt(reports)}}
@@ -684,22 +685,22 @@ func (s *Session) Run(
 	if err != nil {
 		var rejected modelRejection
 		if errors.As(err, &rejected) {
-			return reply, &worker.ModelRejectedError{Model: s.modelID, Err: rejected.error}
+			return turn.failedReply(), &worker.ModelRejectedError{Model: s.modelID, Err: rejected.error}
 		}
-		return reply, withProviderHint(err, s.modelID)
+		return turn.failedReply(), withProviderHint(err, s.modelID)
 	}
 
 	switch result.StopReason {
 	case "end_turn", "stop_sequence":
 		return reply, nil
 	case "refusal":
-		return reply, errors.New("OpenCode refused the request")
+		return turn.failedReply(), &worker.ModelRefusedError{Model: s.modelID}
 	case "cancelled":
-		return reply, turn.stopError()
+		return turn.failedReply(), turn.stopError()
 	case "max_tokens", "max_turn_requests":
-		return reply, errors.New("OpenCode reached its turn limit; send a follow-up to continue")
+		return turn.failedReply(), errors.New("OpenCode reached its turn limit; send a follow-up to continue")
 	default:
-		return reply, errors.New("OpenCode ended the request without a recognized stop reason")
+		return turn.failedReply(), errors.New("OpenCode ended the request without a recognized stop reason")
 	}
 }
 

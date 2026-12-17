@@ -58,6 +58,21 @@ func (e *ModelRejectedError) Error() string {
 
 func (e *ModelRejectedError) Unwrap() error { return e.Err }
 
+// ModelRefusedError reports that the model, or its provider, ended a turn
+// with the ACP stop reason refusal. Better Orchestrator did not refuse
+// anything. The same task will probably be refused again. Model may be empty
+// when the runtime did not confirm one.
+type ModelRefusedError struct {
+	Model string
+}
+
+func (e *ModelRefusedError) Error() string {
+	if e.Model == "" {
+		return "the model refused the request (ACP stop reason refusal)"
+	}
+	return "the model " + e.Model + " refused the request (ACP stop reason refusal)"
+}
+
 // ErrInterrupted reports that a service shutdown cut a request short before
 // its turn completed. A backend returns it, wrapped around the underlying
 // cause, from Run; the core then keeps the request in progress so that
