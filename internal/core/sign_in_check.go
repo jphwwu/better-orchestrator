@@ -2,6 +2,9 @@ package core
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -26,7 +29,7 @@ func (s *Service) checkStartRuntime(ctx context.Context, launch resolvedStart, r
 	if check != nil {
 		provider, _ := s.signInProvider(launch.Runtime, launch.ModelSettings.Model)
 		if err := check(ctx, string(launch.Runtime), provider); err != nil {
-			return err
+			return s.withInstalledRuntimes(ctx, launch.Runtime, err)
 		}
 	}
 	if launch.Runtime == RuntimeCopilot {
@@ -65,4 +68,24 @@ func (s *Service) signInProvider(runtime Runtime, model string) (string, string)
 		return signIn.SignInProvider(model)
 	}
 	return "", ""
+}
+
+// withInstalledRuntimes adds to the refusal of a runtime whose program is not
+// installed the runtimes that are installed and signed in, so the start can be
+// repeated with one of them. Any other refusal passes unchanged.
+func (s *Service) withInstalledRuntimes(ctx context.Context, runtime Runtime, err error) error {
+	var missing interface{ RuntimeMissing() bool }
+	if !errors.As(err, &missing) || !missing.RuntimeMissing() {
+		return err
+	}
+	var usable []string
+	for _, other := range s.backends.Runtimes() {
+		if Runtime(other) != runtime && s.signInOf(ctx, Runtime(other)).State == SignInYes {
+			usable = append(usable, string(other))
+		}
+	}
+	if len(usable) == 0 {
+		return fmt.Errorf("%w; no other runtime is installed and signed in", err)
+	}
+	return fmt.Errorf("%w; installed and signed-in runtimes: %s; list_models shows the models of each", err, strings.Join(usable, ", "))
 }

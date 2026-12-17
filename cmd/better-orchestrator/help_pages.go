@@ -277,8 +277,9 @@ Launch
 		summary: "List the models of a runtime or check one over ACP.",
 		usage: []string{"models --runtime opencode [--provider NAME] [--json]", "models --runtime opencode --check PROVIDER/MODEL [--json]",
 			"models --runtime codex|claude-code|copilot [--json]"},
-		description: `List the models OpenCode offers, one provider/model name per line, or check
-one model the way an OpenCode worker's start does. The list comes from
+		description: `List the models of a runtime (OpenCode, Codex, Claude Code or Copilot), or check
+one OpenCode model the way an OpenCode worker's start does. With --runtime opencode
+it lists one provider/model name per line. That list comes from
 opencode models, run in the read-only worker sandbox with the credentials a
 worker would use, so it shows what a worker can choose. Names are enough to
 start a worker with --model; the list shows no effort variants or context

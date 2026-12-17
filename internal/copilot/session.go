@@ -535,7 +535,11 @@ func (s *Session) applySettings(ctx context.Context, config sessionConfig, model
 
 // unknownModel refuses a model the session's catalog does not have.
 func (s *Session) unknownModel(model string) error {
-	return fmt.Errorf("the Copilot CLI has no model %q; its catalog: %s", model, strings.Join(s.catalog, ", "))
+	hint := ""
+	if matches := worker.FamilyModels(model, s.catalog); len(matches) > 0 {
+		hint = fmt.Sprintf("; %q is a model family, and only Codex resolves a family: use a full ID such as %s", model, strings.Join(matches, ", "))
+	}
+	return fmt.Errorf("the Copilot CLI has no model %q%s; its catalog: %s", model, hint, strings.Join(s.catalog, ", "))
 }
 
 // setOption sets one config option and returns the configuration Copilot
