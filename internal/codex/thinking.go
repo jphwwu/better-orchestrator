@@ -27,7 +27,23 @@ func (t *turnResult) recordMessage(nextItemID string) {
 	if t.thinking == nil || strings.TrimSpace(message.text) == "" {
 		return
 	}
+	if t.recordedMessages == nil {
+		t.recordedMessages = make(map[string]bool)
+	}
+	t.recordedMessages[message.itemID] = true
 	t.thinking(runtime.ThinkingUpdate{TurnID: t.turnID, ItemID: message.itemID, Message: true, Text: &message.text, Done: true})
+}
+
+// removeReplyFromHistory drops the message that is the reply from the
+// history when the turn ends: an item that started after the last message,
+// such as reasoning, a steering message or a compaction, recorded it as one
+// followed by something.
+func (t *turnResult) removeReplyFromHistory() {
+	if t.thinking == nil || !t.recordedMessages[t.replyMessageID] {
+		return
+	}
+	delete(t.recordedMessages, t.replyMessageID)
+	t.thinking(runtime.ThinkingUpdate{TurnID: t.turnID, ItemID: t.replyMessageID, Message: true, Remove: true})
 }
 
 func (t *turnResult) observeReasoningItem(item toolItem, done bool) {

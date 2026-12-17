@@ -382,6 +382,8 @@ func (s *Session) Run(ctx context.Context, task string, settings ModelSettings, 
 		thinking: s.ObserveThinking,
 	}
 	s.turn = &result
+	// However the turn ends, the reply is not repeated in the history.
+	defer result.removeReplyFromHistory()
 	if s.environment != nil {
 		s.ownProcesses, _ = sandbox.Descendants(s.process.Process.Pid)
 	}
@@ -540,6 +542,10 @@ type turnResult struct {
 	// until another item starts; then it goes to the request's history
 	// (recordMessage).
 	completedMessage completedMessage
+	// replyMessageID is the message the reply is the text of, and
+	// recordedMessages are the ones already in the history.
+	replyMessageID   string
+	recordedMessages map[string]bool
 
 	// reconnecting is set while Codex retries a lost model connection.
 	reconnecting   bool
@@ -645,6 +651,7 @@ func (t *turnResult) observe(event message, observeTool func(ToolUpdate), observ
 		}
 		if completed && params.Item.Type == "agentMessage" {
 			t.completedMessage = completedMessage{itemID: params.Item.ID, text: params.Item.Text}
+			t.replyMessageID = params.Item.ID
 			t.reply = params.Item.Text
 			observeReply(t.reply)
 		}
@@ -664,6 +671,7 @@ func (t *turnResult) observe(event message, observeTool func(ToolUpdate), observ
 			t.partialReply.Reset()
 			t.replyItemID = params.ItemID
 		}
+		t.replyMessageID = params.ItemID
 
 		t.partialReply.WriteString(params.Delta)
 		t.reply = t.partialReply.String()
