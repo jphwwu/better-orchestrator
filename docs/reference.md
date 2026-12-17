@@ -378,7 +378,7 @@ Claude Code reports its plan limits to a statusline command (`rate_limits` with 
 printf '%s' "$input" | better-orchestrator quotas report-claude
 ```
 
-Whether the Code tab of the Claude desktop app runs the statusline script and passes `rate_limits` is not verified yet; where it does not, the Quotas view shows only what Claude Code workers report.
+The Code tab of the Claude desktop app does not run the statusline script (checked on December 17, 2026: an active desktop session ran it not once in 50 seconds), so it reports nothing there; only `claude` in a terminal does. Without such a session, the Quotas view shows only what Claude Code workers report.
 
 The TUI and CLI refresh OpenCode quota for the verified account even while the worker is idle. The last matching snapshot is marked stale when the report cannot be read, after 15 minutes, or when a window reaches its reset time. API keys supplied through the environment have no account ID in OpenCode's metadata, so their account quota shows as unavailable. Native Codex's plan display has its own data source.
 
