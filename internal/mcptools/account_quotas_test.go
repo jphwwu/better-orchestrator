@@ -1,6 +1,7 @@
 package mcptools
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -16,7 +17,7 @@ func TestAccountQuotasToolListsEverySourceOfAPrivateSession(t *testing.T) {
 			t.Errorf("%s = %+v: a service that read nothing says why", source.Source, source)
 		}
 	}
-	if len(sources) != 4 || sources[0] != "codex" || sources[1] != "claude-code" || sources[2] != "copilot" || sources[3] != "opencode-reporter" {
-		t.Errorf("sources = %v", sources)
+	if !slices.Equal(sources, core.QuotaSources) {
+		t.Errorf("sources = %v, want %v", sources, core.QuotaSources)
 	}
 }
