@@ -89,3 +89,43 @@ func (m model) thinkingLines(key toolGroupKey, block core.ThinkingBlock, request
 
 	return lines
 }
+
+// workerMessageLines show a message the worker wrote between its steps, which is
+// not the reply. Like a thinking block it folds to one line, here with the
+// message's first line, and Ctrl+O shows the whole text.
+func (m model) workerMessageLines(key toolGroupKey, block core.ThinkingBlock, width int) []string {
+	s := m.theme()
+	marker := "  "
+	if m.focusedGroups[key.workerID] == key {
+		marker = s.accent.Render("›") + " "
+	}
+
+	expanded := m.expandedGroups[key]
+	toggle := "▸"
+	if expanded {
+		toggle = "▾"
+	}
+
+	text := clean(block.Text)
+	label := toggle + " Message"
+	labelWidth := max(1, width-2)
+	if first := oneLine(strings.SplitN(strings.TrimSpace(text), "\n", 2)[0]); first != "" && !expanded {
+		label += " · " + first
+	}
+
+	lines := []string{marker + s.muted.Render(fit(ansi.Truncate(label, labelWidth, "…"), labelWidth))}
+	if !expanded {
+		return lines
+	}
+
+	guide := s.border.Render("    │ ")
+	if block.CutBytes > 0 {
+		note := fmt.Sprintf("%d earlier bytes cut", block.CutBytes)
+		lines = append(lines, guide+s.muted.Render(ansi.Truncate(note, max(1, width-6), "…")))
+	}
+	for _, line := range appendWrapped(nil, text, max(1, width-6)) {
+		lines = append(lines, guide+line)
+	}
+
+	return lines
+}

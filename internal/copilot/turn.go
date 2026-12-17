@@ -2,8 +2,10 @@ package copilot
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -89,13 +91,51 @@ func (t *turn) lastMessage() string {
 
 // startMessage ends the message so far and starts the next one in text.
 func (t *turn) startMessage() {
+	t.recordMessage()
 	if last := t.text.String()[t.messageStart:]; strings.TrimSpace(last) != "" {
-		t.earlier = last
+		t.earlier, t.earlierItem = last, t.messageItem
 	}
+	t.messageItem = ""
 	if t.text.Len() != 0 {
 		t.text.WriteString("\n\n")
 	}
 	t.messageStart = t.text.Len()
+}
+
+// endMessage says the last message is over: a tool call, or the end of a
+// prompt with another one to follow, comes next. A message with text goes to
+// the request's history at once, before the step that follows, so it sits
+// between the steps and does not grow there as the reply does. The text that
+// follows is a message of its own.
+func (t *turn) endMessage() {
+	t.separate = true
+	t.recordMessage()
+}
+
+func (t *turn) recordMessage() {
+	text := t.text.String()[t.messageStart:]
+	if t.req.ObserveThinking == nil || t.messageItem != "" || strings.TrimSpace(text) == "" {
+		return
+	}
+	t.messageCount++
+	t.messageItem = "message-" + strconv.Itoa(t.messageCount)
+	t.req.ObserveThinking(runtime.ThinkingUpdate{TurnID: t.id, ItemID: t.messageItem, Message: true, Text: &text, Done: true})
+}
+
+// removeReplyFromHistory drops the message that is the reply from the
+// history, once the turn completed: a last message without text leaves the
+// one before it as the reply, and that one is in the history already.
+func (t *turn) removeReplyFromHistory() {
+	if t.req.ObserveThinking == nil {
+		return
+	}
+	item := t.earlierItem
+	if strings.TrimSpace(t.text.String()[t.messageStart:]) != "" {
+		item = t.messageItem
+	}
+	if item != "" {
+		t.req.ObserveThinking(runtime.ThinkingUpdate{TurnID: t.id, ItemID: item, Message: true, Remove: true})
+	}
 }
 
 // observeReply passes the reply to ObserveReply once it changed, so the live
@@ -235,7 +275,7 @@ func (t *turn) update(raw json.RawMessage) {
 		if update.SessionUpdate == "tool_call" {
 			// The text after a tool call is a message of its own, also when
 			// Copilot reuses the message ID.
-			t.separate = true
+			t.endMessage()
 		}
 		t.tool(update)
 	case "usage_update":

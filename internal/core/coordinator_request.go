@@ -60,11 +60,15 @@ type CoordinatorRequest struct {
 	Cost      *CostRecord `json:"cost,omitempty"`
 	CostTotal *CostSum    `json:"cost_total,omitempty"`
 
-	StepSummary    StepSummary `json:"step_summary"`
-	ToolGroups     []ToolGroup `json:"tool_groups,omitempty"`
-	Approvals      []Approval  `json:"approvals,omitempty"`
-	Questions      []Question  `json:"questions,omitempty"`
-	AwaitingAnswer bool        `json:"awaiting_answer,omitempty"`
+	StepSummary StepSummary `json:"step_summary"`
+	ToolGroups  []ToolGroup `json:"tool_groups,omitempty"`
+	// Messages are the worker's messages between its steps, which are not
+	// the reply (the last message). Only include_tool_groups lists them;
+	// each says how many steps came before it.
+	Messages       []WorkerMessage `json:"messages,omitempty"`
+	Approvals      []Approval      `json:"approvals,omitempty"`
+	Questions      []Question      `json:"questions,omitempty"`
+	AwaitingAnswer bool            `json:"awaiting_answer,omitempty"`
 
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
 	RequestWorktreeOutcome
@@ -207,6 +211,7 @@ func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) Coordi
 
 	if includeToolGroups {
 		result.ToolGroups = r.ToolGroups
+		result.Messages = slices.Clone(r.messages)
 	} else {
 		result.Review = r.Review.withoutReviewerFindings()
 		result.limitDetails()

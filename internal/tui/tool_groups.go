@@ -204,6 +204,10 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 		}
 
 		target := lineTarget{group: entry.key}
+		if entry.thinking != nil && entry.thinking.Message {
+			view.add(target, m.workerMessageLines(entry.key, *entry.thinking, width)...)
+			continue
+		}
 		if entry.thinking != nil {
 			view.add(target, m.thinkingLines(entry.key, *entry.thinking, !finished, width)...)
 			continue

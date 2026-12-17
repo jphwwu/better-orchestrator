@@ -113,6 +113,7 @@ func (s *Service) activeCorrectionLocked(r Request) *requestRun {
 // reply was already delivered before its independent review finished.
 func (s *Service) resultLocked(r Request) Request {
 	result := r.snapshot()
+	result.messages = r.workerMessages()
 	result.thinking = nil
 	result.Cost, result.CostTotal = costView(r.Cost), s.costTotalLocked(r.RequestID)
 	if r.Review != nil && r.RequestID != r.Review.WriterRequestID {

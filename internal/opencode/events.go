@@ -27,6 +27,12 @@ type turnUpdates struct {
 	earlier      string
 	messageID    string
 	messageEnded bool
+	// Every message but the reply goes to the request's history once it ends
+	// (endMessage). messageItem is the history item of the message in text
+	// once recorded, earlierItem that of earlier; messageCount numbers them.
+	messageItem  historyItem
+	earlierItem  historyItem
+	messageCount int
 	tool         func(runtime.ToolUpdate)
 	reply        func(string)
 
@@ -123,16 +129,58 @@ func (turn *turnUpdates) failedReply() string {
 	return all
 }
 
+// historyItem names an item of the request's history by the turn ID and item
+// ID it was recorded with; the turn ID changes when a prompt follows.
+type historyItem struct{ turnID, itemID string }
+
 // startMessage ends the message so far; the next text is a new message.
 func (turn *turnUpdates) startMessage() {
+	turn.recordMessage()
 	if last := turn.text.String(); strings.TrimSpace(last) != "" {
-		turn.earlier = last
+		turn.earlier, turn.earlierItem = last, turn.messageItem
 	}
 	turn.text.Reset()
+	turn.messageItem = historyItem{}
 	if turn.all.Len() != 0 {
 		turn.all.WriteString("\n\n")
 	}
 	turn.messageEnded = false
+}
+
+// endMessage says the message in text is over: a tool call, reasoning or
+// another prompt follows. A message with text goes to the request's history
+// at once, before the step that follows, so it sits between the steps and
+// does not grow there as the reply does.
+func (turn *turnUpdates) endMessage() {
+	turn.messageEnded = true
+	turn.recordMessage()
+}
+
+func (turn *turnUpdates) recordMessage() {
+	text := turn.text.String()
+	if turn.thinking == nil || turn.messageItem != (historyItem{}) || strings.TrimSpace(text) == "" {
+		return
+	}
+	turn.messageCount++
+	turn.messageItem = historyItem{turn.id, "message-" + strconv.Itoa(turn.messageCount)}
+	turn.thinking(runtime.ThinkingUpdate{TurnID: turn.messageItem.turnID, ItemID: turn.messageItem.itemID, Message: true, Text: &text, Done: true})
+}
+
+// removeReplyFromHistory drops the message that is the reply from the history,
+// once the turn completed. Reasoning after the last message, or a last
+// message without text that leaves the one before it as the reply, may have
+// put it there.
+func (turn *turnUpdates) removeReplyFromHistory() {
+	if turn.thinking == nil {
+		return
+	}
+	item := turn.earlierItem
+	if strings.TrimSpace(turn.text.String()) != "" {
+		item = turn.messageItem
+	}
+	if item != (historyItem{}) {
+		turn.thinking(runtime.ThinkingUpdate{TurnID: item.turnID, ItemID: item.itemID, Message: true, Remove: true})
+	}
 }
 
 func (turn *turnUpdates) usageUpdates() <-chan time.Time {
@@ -160,6 +208,10 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 	if update.Type == "agent_message_chunk" || update.Type == "tool_call" {
 		turn.finishThought()
 	}
+	if update.Type == "agent_thought_chunk" || update.Type == "tool_call" {
+		// A message that a step or reasoning follows is not the reply.
+		turn.endMessage()
+	}
 	if update.Type == "agent_message_chunk" || update.Type == "agent_thought_chunk" {
 		// The model speaks again: the batch is over.
 		turn.endBatch()
@@ -181,7 +233,6 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 
 	switch update.Type {
 	case "agent_thought_chunk":
-		turn.messageEnded = true
 		turn.observeThought(update.MessageID, update.Content)
 	case "agent_message_chunk":
 		var block contentBlock
@@ -195,9 +246,6 @@ func (turn *turnUpdates) observe(sessionID string, raw json.RawMessage) {
 			turn.reply(turn.replyText())
 		}
 	case "tool_call", "tool_call_update":
-		if update.Type == "tool_call" {
-			turn.messageEnded = true
-		}
 		if update.ID == "" {
 			return
 		}

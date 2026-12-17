@@ -49,6 +49,11 @@ type turn struct {
 	text         strings.Builder
 	messageStart int
 	earlier      string
+	// Every message but the reply goes to the request's history once it ends
+	// (endMessage). messageItem is the history item of the last message once
+	// recorded, earlierItem that of earlier; messageCount numbers them.
+	messageItem, earlierItem string
+	messageCount             int
 	// observedReply is the reply last passed to ObserveReply.
 	observedReply string
 	// refused are the operations refused during the turn, for the reply.
@@ -273,6 +278,7 @@ func (t *turn) converse(stop context.Context) (string, error) {
 	switch t.closing.StopReason {
 	case "end_turn":
 		s.prefix = ""
+		t.removeReplyFromHistory()
 		return finish(reply, nil)
 	case "refusal":
 		return finish(failedReply, &worker.ModelRefusedError{Model: cmp.Or(t.model, s.model)})
@@ -432,7 +438,7 @@ func (t *turn) takeAnswer(event message) bool {
 	}
 	if !last {
 		if answer.StopReason == "end_turn" {
-			t.separate = true
+			t.endMessage()
 			t.reportUsage(answer.Usage, false)
 		}
 		return true

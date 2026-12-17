@@ -536,6 +536,10 @@ type turnResult struct {
 
 	thinking  func(runtime.ThinkingUpdate)
 	reasoning map[string]reasoningStream
+	// completedMessage is the last message that completed. It is the reply
+	// until another item starts; then it goes to the request's history
+	// (recordMessage).
+	completedMessage completedMessage
 
 	// reconnecting is set while Codex retries a lost model connection.
 	reconnecting   bool
@@ -630,11 +634,17 @@ func (t *turnResult) observe(event message, observeTool func(ToolUpdate), observ
 		observeTool(ToolUpdate{TurnID: turnID, Activity: "working"})
 	case "item/started", "item/completed":
 		completed := event.Method == "item/completed"
+		if !completed || params.Item.Type == "agentMessage" {
+			// An item that starts, or another message, ends the message
+			// before it: it is not the reply, which is the last one.
+			t.recordMessage(params.Item.ID)
+		}
 		if params.Item.Type == "reasoning" {
 			t.observeReasoningItem(params.Item, completed)
 			break
 		}
 		if completed && params.Item.Type == "agentMessage" {
+			t.completedMessage = completedMessage{itemID: params.Item.ID, text: params.Item.Text}
 			t.reply = params.Item.Text
 			observeReply(t.reply)
 		}

@@ -12,6 +12,24 @@ type reasoningStream struct {
 	index   int
 }
 
+// completedMessage is a message of the worker that is complete.
+type completedMessage struct{ itemID, text string }
+
+// recordMessage puts the completed message to the request's history when an
+// item other than it starts or completes: the message is then followed by
+// something, so it is not the reply. A message without text is not kept.
+func (t *turnResult) recordMessage(nextItemID string) {
+	message := t.completedMessage
+	if message.itemID == "" || message.itemID == nextItemID {
+		return
+	}
+	t.completedMessage = completedMessage{}
+	if t.thinking == nil || strings.TrimSpace(message.text) == "" {
+		return
+	}
+	t.thinking(runtime.ThinkingUpdate{TurnID: t.turnID, ItemID: message.itemID, Message: true, Text: &message.text, Done: true})
+}
+
 func (t *turnResult) observeReasoningItem(item toolItem, done bool) {
 	if t.thinking == nil || item.ID == "" {
 		return

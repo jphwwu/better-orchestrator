@@ -653,7 +653,7 @@ func (s *Session) Run(
 			// runs it, and its answer is the request's reply: it is a message
 			// of its own, which replaces the earlier text once it has some.
 			params["prompt"] = []object{{"type": "text", "text": continueWithSentNow}}
-			turn.messageEnded = true
+			turn.endMessage()
 			turn.id = strconv.Itoa(s.nextID + 1)
 			result.StopReason = ""
 			continue
@@ -666,7 +666,7 @@ func (s *Session) Run(
 
 		params["prompt"] = []object{{"type": "text", "text": toolReportPrompt(reports)}}
 		// The model's answer to the report is a message of its own.
-		turn.messageEnded = true
+		turn.endMessage()
 		s.logResumeSent(len(reports))
 		turn.id = strconv.Itoa(s.nextID + 1)
 		result.StopReason = ""
@@ -692,6 +692,7 @@ func (s *Session) Run(
 
 	switch result.StopReason {
 	case "end_turn", "stop_sequence":
+		turn.removeReplyFromHistory()
 		return reply, nil
 	case "refusal":
 		return turn.failedReply(), &worker.ModelRefusedError{Model: s.modelID}

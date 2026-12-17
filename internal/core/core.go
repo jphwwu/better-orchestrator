@@ -228,6 +228,9 @@ type Request struct {
 	submission *submission
 	delivered  bool
 	thinking   []ThinkingBlock // persisted separately and exposed in the TUI snapshot
+	// messages are the worker's messages between its steps, taken from
+	// thinking for a status result (resultLocked); never stored.
+	messages []WorkerMessage
 	// The first time the service verified this request and its worker were finished.
 	finishedSince time.Time
 }
