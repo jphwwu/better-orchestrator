@@ -29,7 +29,7 @@ func sampleReport() core.AccountQuotaReport {
 			{Name: "account credits", RemainingUSD: ptr(7.75), LimitUSD: ptr(50.0), ReadAt: now, AgeSeconds: 10},
 			{Name: "key limit", RemainingUSD: ptr(7.5), LimitUSD: ptr(20.0), ResetPeriod: "monthly", ResetsAt: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), ReadAt: now},
 		}},
-		{Source: core.QuotaSourceOpenCodeGo, Status: core.QuotaNoData, Reason: "no data: no key set up: add the OpenCode Go API key with: security add-generic-password …"},
+		{Source: core.QuotaSourceOpenCodeGo, Status: core.QuotaNoData, Reason: "no data: no key set up: store the OpenCode Go API key in the macOS Keychain with: better-orchestrator quotas set-key opencode-go"},
 	}}
 }
 

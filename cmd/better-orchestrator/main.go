@@ -17,6 +17,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/keychain"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/mcptools"
 	"github.com/jphwwu/better-orchestrator/internal/tui"
@@ -114,6 +115,13 @@ func run(ctx context.Context, args []string) error {
 			// A statusline runs it often; it needs no service and never fails.
 			runReportClaude(os.Stdin, time.Now())
 			return nil
+		}
+		// The keys live in the Keychain of this Mac; no service is involved.
+		if len(args) > 0 && args[0] == setKeyCommand {
+			return runSetKey(ctx, args[1:], os.Stdin, os.Stdout, os.Stderr, keychain.New())
+		}
+		if len(args) > 0 && args[0] == removeKeyCommand {
+			return runRemoveKey(ctx, args[1:], os.Stdout, keychain.New())
 		}
 		client, err := sharedClient(ctx)
 		if err != nil {

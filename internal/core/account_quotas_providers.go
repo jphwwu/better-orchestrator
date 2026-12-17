@@ -17,12 +17,12 @@ const providerStaleAfter = 2 * quotaReadInterval
 func keyReason(keys QuotaKeyStore, service, provider string, read storedRead) string {
 	command := keys.SetupCommand(service)
 	if read.Rejected {
-		return fmt.Sprintf("%s; replace the key in the Keychain with: %s", read.Failure, command)
+		return fmt.Sprintf("%s; replace it with: %s", read.Failure, command)
 	}
 	if read.Failure != "no key set up" {
 		return read.Failure
 	}
-	return fmt.Sprintf("no key set up: add the %s API key to the macOS Keychain with: %s", provider, command)
+	return fmt.Sprintf("no key set up: store the %s API key in the macOS Keychain with: %s", provider, command)
 }
 
 // providerSource fills the status and reason of a provider source from the

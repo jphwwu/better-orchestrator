@@ -367,7 +367,7 @@ update the service.`,
 	},
 	"quotas": {
 		summary: "Show how much of each plan is left.",
-		usage:   []string{"quotas [--table]", "quotas report-claude < statusline.json"},
+		usage:   []string{"quotas [--table]", "quotas report-claude < statusline.json", "quotas set-key <opencode-go|openrouter>", "quotas remove-key <opencode-go|openrouter>"},
 		description: `Print the plan limits and balances of every account, before a long run: as
 JSON (the MCP tool account_quotas), or with --table as a table for people with
 one line per window or balance: what is left, the reset in local time, the age
@@ -388,9 +388,14 @@ ends it, at most every 5 minutes over every service of the state root. The
 Copilot CLI, OpenCode Go and OpenRouter are asked at most every 5 minutes as
 well. The keys of OpenCode Go and OpenRouter come from the macOS Keychain
 (generic passwords better-orchestrator-opencode-go and
-better-orchestrator-openrouter); Better Orchestrator stores no key and shows
-none. Claude limits come from running Claude Code workers and from
-report-claude.
+better-orchestrator-openrouter). Claude limits come from running Claude Code
+workers and from report-claude.
+
+set-key stores a provider's API key in the Keychain from this binary, so only
+it reads the key without a prompt. It reads the key from standard input only:
+in a terminal it asks and reads without echo, otherwise it reads the whole
+input, which must be one line. remove-key deletes it. Neither prints the key
+or needs the service.
 
 report-claude reads the JSON Claude Code passes to a statusline command on
 standard input and writes only its rate_limits, with the time, to
@@ -408,6 +413,7 @@ to update the service.`,
   --table            Print a table for people instead of JSON.`,
 		examples: []string{
 			"quotas --table",
+			"quotas set-key openrouter",
 			"quotas | jq '.sources[] | {source, status, reason}'",
 		},
 		guide: coordinatingHelp,

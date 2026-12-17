@@ -38,7 +38,7 @@ func quotaReport() core.AccountQuotaReport {
 			{Name: "chat", Remaining: ptrTo(195.0), Entitled: ptrTo(200.0), Unit: "requests", ReadAt: now, AgeSeconds: 60},
 		}},
 		{Source: core.QuotaSourceOpenCodeGo, Status: core.QuotaNoData,
-			Reason: "no data: no key set up: add the OpenCode Go API key to the macOS Keychain with: security add-generic-password -U -a better-orchestrator -s better-orchestrator-opencode-go -T /usr/local/bin/better-orchestrator -w"},
+			Reason: "no data: no key set up: store the OpenCode Go API key in the macOS Keychain with: better-orchestrator quotas set-key opencode-go"},
 		{Source: core.QuotaSourceOpenRouter, Status: core.QuotaAvailable, Limits: []core.AccountQuotaLimit{
 			{Name: "account credits", RemainingUSD: ptrTo(7.75), LimitUSD: ptrTo(50.0), ReadAt: now, AgeSeconds: 10},
 		}},

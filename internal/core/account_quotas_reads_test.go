@@ -184,10 +184,14 @@ func TestFailedCodexReadAfterOldValuesShowsThemStaleWithTheReason(t *testing.T) 
 type fakeKeys struct {
 	keys  map[string]string
 	reads atomic.Int32
+	err   error
 }
 
 func (f *fakeKeys) Key(_ context.Context, service string) (string, error) {
 	f.reads.Add(1)
+	if f.err != nil {
+		return "", f.err
+	}
 	if key, found := f.keys[service]; found {
 		return key, nil
 	}
@@ -195,7 +199,7 @@ func (f *fakeKeys) Key(_ context.Context, service string) (string, error) {
 }
 
 func (f *fakeKeys) SetupCommand(service string) string {
-	return "security add-generic-password -s " + service + " -w"
+	return "better-orchestrator quotas set-key " + strings.TrimPrefix(service, "better-orchestrator-")
 }
 
 // fakeProviders answers like OpenCode Go and OpenRouter and records the key
@@ -293,7 +297,7 @@ func TestMissingKeysShowNoDataWithTheCommandToAddThem(t *testing.T) {
 
 	for _, name := range []string{QuotaSourceOpenCodeGo, QuotaSourceOpenRouter} {
 		source := sourceOf(t, report, name)
-		if source.Status != QuotaNoData || !strings.Contains(source.Reason, "no key set up") || !strings.Contains(source.Reason, "security add-generic-password") {
+		if source.Status != QuotaNoData || !strings.Contains(source.Reason, "no key set up") || !strings.Contains(source.Reason, "better-orchestrator quotas set-key") {
 			t.Errorf("%s = %+v", name, source)
 		}
 	}
@@ -468,5 +472,25 @@ func olderBuildWrite(t *testing.T, root string, change func(map[string]json.RawM
 	change(document)
 	if err := writePrivateFileAtomically(path, document); err != nil {
 		t.Error(err)
+	}
+}
+
+// A Keychain that cannot be read says why with the package's own words only;
+// any other error text stays out, as it could hold what the store read.
+func TestUnreadableKeychainShowsItsReasonButNoForeignErrorText(t *testing.T) {
+	for name, test := range map[string]struct {
+		err  error
+		want string
+	}{
+		"unavailable": {keychain.ErrUnavailable, "Keychain not available on this platform"},
+		"foreign":     {errors.New("store broke near " + leakingKey), "could not be read from the Keychain"},
+	} {
+		service := quotaServiceWithProviders(t, t.TempDir(), &fakeKeys{err: test.err}, &fakeProviders{})
+
+		source := sourceOf(t, reportOf(t, service), QuotaSourceOpenRouter)
+
+		if source.Status != QuotaNoData || !strings.Contains(source.Reason, test.want) || strings.Contains(source.Reason, leakingKey) {
+			t.Errorf("%s: openrouter = %+v", name, source)
+		}
 	}
 }

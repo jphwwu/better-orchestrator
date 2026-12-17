@@ -375,7 +375,14 @@ func providerKey(ctx context.Context, keys QuotaKeyStore, service, provider stri
 	case errors.Is(err, keychain.ErrNotFound):
 		return "", &storedRead{NoKey: true, Failure: "no key set up"}
 	case err != nil:
-		return "", &storedRead{NoKey: true, Failure: "the " + provider + " key could not be read from the Keychain"}
+		// Only the package's own fixed messages are passed on: another
+		// store could put what it read into its error.
+		reason := "the " + provider + " key could not be read from the Keychain"
+		var timeout *keychain.TimeoutError
+		if errors.Is(err, keychain.ErrUnavailable) || errors.As(err, &timeout) {
+			reason += ": " + err.Error()
+		}
+		return "", &storedRead{NoKey: true, Failure: reason}
 	}
 	return key, nil
 }

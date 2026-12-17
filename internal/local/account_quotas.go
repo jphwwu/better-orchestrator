@@ -49,11 +49,7 @@ func configureQuotaReads(service *core.Service, codexBinary string) {
 	if os.Getenv(providerQuotasOffEnv) != "" {
 		return
 	}
-	binary, err := resolvedExecutable()
-	if err != nil {
-		binary = ""
-	}
-	service.SetQuotaKeyStore(keychain.New(binary), providerquota.Client{})
+	service.SetQuotaKeyStore(keychain.New(), providerquota.Client{})
 }
 
 // registerAccountQuotas serves account_quotas to the coordinating agent and
