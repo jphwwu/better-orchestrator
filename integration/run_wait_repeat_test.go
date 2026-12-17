@@ -104,7 +104,7 @@ func TestRunWaitRepeatAfterUpgradeCanBeReadByThePreviousCLI(t *testing.T) {
 		t.Fatalf("previous CLI after the upgrade = %v: %s", err, stdout)
 	}
 	_, again := runBundle(t, stdout)
-	requireLiveRunRepeat(t, sent, again, followUp)
+	requireLiveRunRepeat(t, withoutPreviousNoReview(sent), again, followUp)
 
 	releaseThinkingFixture(h, nextThinkingChunk)
 	releaseThinkingFixture(h, finishThinkingTurn)
@@ -115,6 +115,20 @@ func TestRunWaitRepeatAfterUpgradeCanBeReadByThePreviousCLI(t *testing.T) {
 	if nextID, bundle := runBundle(t, stdout); nextID == "" || nextID == id || bundle.Repeat || !slices.Equal(entryRequests(bundle), []string{followUp.RequestID}) {
 		t.Fatalf("previous CLI after the ack = %+v, want a new bundle with only the follow-up", bundle)
 	}
+}
+
+// withoutPreviousNoReview drops the review_outcome "no review" that a build
+// before ticket #102 derived for a read-only worker. The outcome is derived
+// when a bundle is returned, not stored, so the upgraded service leaves it
+// out on the repeat; every other field must stay the same.
+func withoutPreviousNoReview(bundle core.RunBundle) core.RunBundle {
+	bundle.Entries = slices.Clone(bundle.Entries)
+	for i := range bundle.Entries {
+		if bundle.Entries[i].ReviewOutcome == "no review" {
+			bundle.Entries[i].ReviewOutcome = ""
+		}
+	}
+	return bundle
 }
 
 func waitForRunFollowUp(t *testing.T, h *harness, request string) {
