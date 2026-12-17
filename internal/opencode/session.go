@@ -650,9 +650,10 @@ func (s *Session) Run(
 				break
 			}
 			// The message sent now waits in OpenCode's session; this prompt
-			// runs it, and its answer is the request's reply.
+			// runs it, and its answer is the request's reply: it is a message
+			// of its own, which replaces the earlier text once it has some.
 			params["prompt"] = []object{{"type": "text", "text": continueWithSentNow}}
-			turn.text.Reset()
+			turn.messageEnded = true
 			turn.id = strconv.Itoa(s.nextID + 1)
 			result.StopReason = ""
 			continue
@@ -660,19 +661,21 @@ func (s *Session) Run(
 		switch result.StopReason {
 		case "cancelled", "end_turn", "stop_sequence":
 		default:
-			return turn.text.String(), fmt.Errorf("OpenCode stopped before receiving the command's result: %s", result.StopReason)
+			return turn.replyText(), fmt.Errorf("OpenCode stopped before receiving the command's result: %s", result.StopReason)
 		}
 
 		params["prompt"] = []object{{"type": "text", "text": toolReportPrompt(reports)}}
+		// The model's answer to the report is a message of its own.
+		turn.messageEnded = true
 		s.logResumeSent(len(reports))
 		turn.id = strconv.Itoa(s.nextID + 1)
 		result.StopReason = ""
 	}
 	if ctx.Err() != nil {
 		s.endCanceledTurn(&turn)
-		return turn.text.String(), nil
+		return turn.replyText(), nil
 	}
-	reply := turn.text.String()
+	reply := turn.replyText()
 	// ACP has no separate acceptance message: a prompt OpenCode answered or
 	// completed is in the session, so its instructions are not sent again.
 	if err == nil || turn.answered {

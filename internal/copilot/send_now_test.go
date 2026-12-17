@@ -116,7 +116,7 @@ func TestTwoMessagesSentNowArriveInOrderEachConfirmedByItsOwnUserMessage(t *test
 	}
 }
 
-func TestMessageCopilotTakesAfterTheTurnEndedRunsInTheSameRequestAndItsReplyFollows(t *testing.T) {
+func TestMessageCopilotTakesAfterTheTurnEndedRunsInTheSameRequestAndItsAnswerIsTheReply(t *testing.T) {
 	f := newFixture(t, copilottest.TakeLate)
 	session, d := f.openWorker(t)
 	var seen observed
@@ -128,8 +128,8 @@ func TestMessageCopilotTakesAfterTheTurnEndedRunsInTheSameRequestAndItsReplyFoll
 	}
 	run.wait(t, 5*time.Second)
 
-	if run.err != nil || !strings.HasPrefix(run.reply, "Waiting. First turn done.") || !strings.HasSuffix(run.reply, "\n\nAnswer: Second question.") {
-		t.Fatalf("request = %q, %v; want both replies in order", run.reply, run.err)
+	if run.err != nil || run.reply != "Answer: Second question." {
+		t.Fatalf("request = %q, %v; want the answer to the message sent now as the reply", run.reply, run.err)
 	}
 	if answers := f.answers(); !slices.Equal(answers, []string{"end_turn", "end_turn"}) {
 		t.Fatalf("answers = %v", answers)
