@@ -76,7 +76,19 @@ type planLimitsDocument struct {
 	Codex   *storedCodex
 	Claude  map[string]storedWindow
 	Copilot *storedCopilot
-	extra   map[string]json.RawMessage
+	// CodexAccount is what a short App Server read gave besides the windows
+	// (account_quotas_reads.go); OpenCodeGo and OpenRouter what their
+	// endpoints answered.
+	CodexAccount *storedCodexAccount
+	OpenCodeGo   *storedOpenCodeGo
+	OpenRouter   *storedOpenRouter
+	// Reads holds, by source, the last attempt of a read that starts a
+	// process or asks a provider, so every service of the root waits five
+	// minutes after it.
+	Reads map[string]storedRead
+	// ClaudeStatuslineAt is when the statusline reporter last wrote.
+	ClaudeStatuslineAt time.Time
+	extra              map[string]json.RawMessage
 	// notes say what a read ignored.
 	notes []string
 }
@@ -94,6 +106,21 @@ func (d planLimitsDocument) MarshalJSON() ([]byte, error) {
 	}
 	if d.Copilot != nil {
 		out["copilot"] = d.Copilot
+	}
+	if d.CodexAccount != nil {
+		out["codex_account"] = d.CodexAccount
+	}
+	if d.OpenCodeGo != nil {
+		out["opencode_go"] = d.OpenCodeGo
+	}
+	if d.OpenRouter != nil {
+		out["openrouter"] = d.OpenRouter
+	}
+	if len(d.Reads) > 0 {
+		out["reads"] = d.Reads
+	}
+	if !d.ClaudeStatuslineAt.IsZero() {
+		out["claude_statusline_written_at"] = d.ClaudeStatuslineAt
 	}
 
 	return json.Marshal(out)
@@ -130,10 +157,21 @@ func parsePlanLimits(content []byte) planLimitsDocument {
 	var copilotSnapshot *storedCopilot
 	decode("copilot", &copilotSnapshot)
 	doc.Copilot = copilotSnapshot
+	var codexAccount *storedCodexAccount
+	decode("codex_account", &codexAccount)
+	doc.CodexAccount = codexAccount
+	var openCodeGo *storedOpenCodeGo
+	decode("opencode_go", &openCodeGo)
+	doc.OpenCodeGo = openCodeGo
+	var openRouter *storedOpenRouter
+	decode("openrouter", &openRouter)
+	doc.OpenRouter = openRouter
+	decode("reads", &doc.Reads)
+	decode("claude_statusline_written_at", &doc.ClaudeStatuslineAt)
 
 	for key, value := range raw {
 		switch key {
-		case "version", "codex", "claude", "copilot":
+		case "version", "codex", "claude", "copilot", "codex_account", "opencode_go", "openrouter", "reads", "claude_statusline_written_at":
 		default:
 			if doc.extra == nil {
 				doc.extra = map[string]json.RawMessage{}
@@ -191,11 +229,34 @@ func (s *storedCodex) readAt() time.Time { return s.ReadAt }
 
 func (s *storedCopilot) readAt() time.Time { return s.ReadAt }
 
+// mergeRead keeps, per source, the later attempt.
+func (d *planLimitsDocument) mergeRead(name string, read storedRead) {
+	if read.AttemptedAt.IsZero() {
+		return
+	}
+	if current, found := d.Reads[name]; found && read.AttemptedAt.Before(current.AttemptedAt) {
+		return
+	}
+	if d.Reads == nil {
+		d.Reads = map[string]storedRead{}
+	}
+	d.Reads[name] = read
+}
+
 // merge folds other into d, newest read first.
 func (d *planLimitsDocument) merge(other planLimitsDocument) {
 	d.mergeCodex(other.Codex)
 	d.mergeClaude(other.Claude)
 	d.mergeCopilot(other.Copilot)
+	d.CodexAccount = laterSnapshot(d.CodexAccount, other.CodexAccount)
+	d.OpenCodeGo = laterSnapshot(d.OpenCodeGo, other.OpenCodeGo)
+	d.OpenRouter = laterSnapshot(d.OpenRouter, other.OpenRouter)
+	for name, read := range other.Reads {
+		d.mergeRead(name, read)
+	}
+	if other.ClaudeStatuslineAt.After(d.ClaudeStatuslineAt) {
+		d.ClaudeStatuslineAt = other.ClaudeStatuslineAt
+	}
 }
 
 // planLimitsFile is plan-limits.json. Reads need no lock because a write
@@ -204,9 +265,25 @@ func (d *planLimitsDocument) merge(other planLimitsDocument) {
 type planLimitsFile struct {
 	path string
 	mu   sync.Mutex
+	// memory holds the document of a service without a file (path empty).
+	memory []byte
 }
 
 func (f *planLimitsFile) read() planLimitsDocument {
+	if f.path == "" {
+		f.mu.Lock()
+		content := f.memory
+		f.mu.Unlock()
+		if content == nil {
+			return planLimitsDocument{}
+		}
+		return parsePlanLimits(content)
+	}
+
+	return f.readFile()
+}
+
+func (f *planLimitsFile) readFile() planLimitsDocument {
 	content, err := readPrivateFile(f.path, planLimitsFileMaxSize)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -222,31 +299,61 @@ func (f *planLimitsFile) read() planLimitsDocument {
 // never fails its caller: a value that cannot be written is logged, and the
 // next read replaces it.
 func (f *planLimitsFile) update(apply func(*planLimitsDocument)) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	unlock, err := lockPlanLimits(f.path + ".lock")
+	err := f.updateIf(func(doc *planLimitsDocument) bool {
+		apply(doc)
+		return true
+	})
 	if err != nil {
-		log.Printf("%s not written: %v", PlanLimitsFileName, err)
-		return
-	}
-	defer unlock()
-
-	// A broken file is replaced: its content was ignored anyway.
-	doc := f.read()
-	apply(&doc)
-	if err := writePrivateFileAtomically(f.path, doc); err != nil {
 		log.Printf("%s not written: %v", PlanLimitsFileName, err)
 	}
 }
 
+// updateIf is update for a caller that decides under the lock whether to
+// write, and handles the error itself.
+func (f *planLimitsFile) updateIf(apply func(*planLimitsDocument) bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.path == "" {
+		doc := planLimitsDocument{}
+		if f.memory != nil {
+			doc = parsePlanLimits(f.memory)
+		}
+		if !apply(&doc) {
+			return nil
+		}
+		content, err := json.Marshal(doc)
+		if err == nil {
+			f.memory = content
+		}
+		return err
+	}
+
+	unlock, err := lockPlanLimits(f.path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	// A broken file is replaced: its content was ignored anyway.
+	doc := f.readFile()
+	if !apply(&doc) {
+		return nil
+	}
+	return writePrivateFileAtomically(f.path, doc)
+}
+
 func lockPlanLimits(path string) (func(), error) {
+	return lockFileWithin(path, planLimitsLockWait)
+}
+
+// lockFileWithin takes the exclusive lock of path, waiting at most wait.
+func lockFileWithin(path string, wait time.Duration) (func(), error) {
 	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, err
 	}
 
-	deadline := time.Now().Add(planLimitsLockWait)
+	deadline := time.Now().Add(wait)
 	for {
 		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
@@ -328,11 +435,24 @@ func (s *Service) currentTime() time.Time {
 	return s.now()
 }
 
-// persistPlanLimits merges a read into the shared file, when the service has one.
+// persistPlanLimits merges a read into the shared file, or into the memory of
+// a service without one.
 func (s *Service) persistPlanLimits(apply func(*planLimitsDocument)) {
-	if s.planLimitsFile != nil {
-		s.planLimitsFile.update(apply)
+	s.planLimitsStore().update(apply)
+}
+
+// planLimitsStore is the shared file, or the memory of a service without one.
+// SetPlanLimitsFile runs before the service serves, so neither changes later.
+func (s *Service) planLimitsStore() *planLimitsFile {
+	if s.planLimitsFile == nil {
+		s.memoryPlanLimitsOnce.Do(func() {
+			if s.memoryPlanLimits == nil {
+				s.memoryPlanLimits = &planLimitsFile{}
+			}
+		})
+		return s.memoryPlanLimits
 	}
+	return s.planLimitsFile
 }
 
 // SetPlanLimitsFile turns on the file that the services of a state root share.

@@ -20,11 +20,16 @@ const (
 
 // Names of the sources of account_quotas.
 const (
-	QuotaSourceCodex    = "codex"
-	QuotaSourceClaude   = "claude-code"
-	QuotaSourceCopilot  = "copilot"
-	QuotaSourceReporter = "opencode-reporter"
+	QuotaSourceCodex      = "codex"
+	QuotaSourceClaude     = "claude-code"
+	QuotaSourceCopilot    = "copilot"
+	QuotaSourceOpenCodeGo = "opencode-go"
+	QuotaSourceOpenRouter = "openrouter"
+	QuotaSourceReporter   = "opencode-reporter"
 )
+
+// QuotaSources are the sources of account_quotas in the order it lists them.
+var QuotaSources = []string{QuotaSourceCodex, QuotaSourceClaude, QuotaSourceCopilot, QuotaSourceOpenCodeGo, QuotaSourceOpenRouter, QuotaSourceReporter}
 
 // AccountQuotaReport is what account_quotas answers: the plan limits of every
 // account the runtimes use. It names the plan and usage of each account, so
@@ -80,23 +85,46 @@ type AccountQuotaLimit struct {
 	// OpenCode reporter.
 	Provider    string `json:"provider,omitempty"`
 	BillingMode string `json:"billing_mode,omitempty"`
+
+	// Codex: the limit ID of a further pot of rateLimitsByLimitId, and the
+	// credits balance as Codex sent it.
+	LimitID    string `json:"limit_id,omitempty"`
+	Balance    string `json:"balance,omitempty"`
+	HasCredits *bool  `json:"has_credits,omitempty"`
+
+	// OpenRouter: amounts in USD, and how often a key limit resets (daily,
+	// weekly or monthly).
+	LimitUSD     *float64 `json:"limit_usd,omitempty"`
+	UsedUSD      *float64 `json:"used_usd,omitempty"`
+	RemainingUSD *float64 `json:"remaining_usd,omitempty"`
+	ResetPeriod  string   `json:"reset_period,omitempty"`
 }
 
 // AccountQuotas lists the plan limits of every account. It reads the shared
-// file of the state root and what this service read itself, newest first. It
-// starts no Codex or Claude process; Copilot's CLI runs only when its last
-// read is older than five minutes.
+// file of the state root and what this service read itself, newest first.
+// What it reads itself it reads at most every five minutes over every service
+// of the state root: Copilot's CLI, a short Codex App Server when no Codex
+// limits are that recent, and the OpenCode Go and OpenRouter endpoints with
+// the keys from the Keychain. It starts no Claude process.
 func (s *Service) AccountQuotas(ctx context.Context) (AccountQuotaReport, error) {
 	now := s.currentTime()
 	doc := s.planLimitsDocument()
-	s.readCopilotForQuotas(ctx, doc.Copilot, now)
+	s.readQuotaSources(ctx, doc.Copilot, now)
+	now = s.currentTime()
 	doc = s.planLimitsDocument()
 
+	keys, providers, codexReader := s.quotaReads.setup()
+	codexSource := codexQuotaSource(doc.Codex, now, s.planLimitsRefresh)
+	if codexReader != nil {
+		codexSource = codexAccountQuotaSource(codexSource, doc, now)
+	}
 	reporter, reporterNotes := s.reporterQuotaSource(now)
 	report := AccountQuotaReport{AsOf: now, Notes: append(doc.notes, reporterNotes...), Sources: []AccountQuotaSource{
-		codexQuotaSource(doc.Codex, now, s.planLimitsRefresh),
+		codexSource,
 		claudeQuotaSource(doc.Claude, now),
 		s.copilotQuotaSource(doc.Copilot, now),
+		openCodeGoQuotaSource(doc, now, keys, providers),
+		openRouterQuotaSource(doc, now, keys, providers),
 		reporter,
 	}}
 	sort.Strings(report.Notes)
@@ -106,10 +134,7 @@ func (s *Service) AccountQuotas(ctx context.Context) (AccountQuotaReport, error)
 
 // planLimitsDocument merges the shared file with what this service holds.
 func (s *Service) planLimitsDocument() planLimitsDocument {
-	var doc planLimitsDocument
-	if s.planLimitsFile != nil {
-		doc = s.planLimitsFile.read()
-	}
+	doc := s.planLimitsStore().read()
 
 	s.mu.Lock()
 	if s.planLimits != nil {
@@ -200,7 +225,7 @@ func allStale(limits []AccountQuotaLimit) bool {
 }
 
 func claudeQuotaSource(windows map[string]storedWindow, now time.Time) AccountQuotaSource {
-	source := AccountQuotaSource{Source: QuotaSourceClaude, Status: QuotaNoData, Reason: "no data: no Claude Code worker has run"}
+	source := AccountQuotaSource{Source: QuotaSourceClaude, Status: QuotaNoData, Reason: "no data: no Claude Code worker has run and no Claude Code statusline has reported (better-orchestrator quotas report-claude)"}
 	if len(windows) == 0 {
 		return source
 	}
@@ -222,7 +247,7 @@ func claudeQuotaSource(windows map[string]storedWindow, now time.Time) AccountQu
 	source.Status, source.Reason = QuotaAvailable, ""
 	if allStale(source.Limits) {
 		source.Status = QuotaStale
-		source.Reason = fmt.Sprintf("no Claude Code worker reported in the last %s; last read %s ago. Claude limits arrive only from running Claude Code workers",
+		source.Reason = fmt.Sprintf("no Claude Code worker or statusline reported in the last %s; last read %s ago. Claude limits arrive only from running Claude Code workers and the statusline reporter (better-orchestrator quotas report-claude)",
 			claudePlanLimitsMaxAge, describeAge(ageOf(now, source.ReadAt)))
 	}
 

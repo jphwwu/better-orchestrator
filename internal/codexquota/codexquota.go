@@ -31,6 +31,9 @@ const (
 	maxMessageSize = 4 << 20
 )
 
+// ErrStart says the App Server did not start.
+var ErrStart = errors.New("start Codex App Server")
+
 // ErrNotSignedIn says Codex has no signed-in account.
 var ErrNotSignedIn = errors.New("Codex is not signed in")
 
@@ -127,7 +130,7 @@ func (r Reader) Read(ctx context.Context) (Limits, error) {
 		return Limits{}, err
 	}
 	if err := command.Start(); err != nil {
-		return Limits{}, fmt.Errorf("start Codex App Server: %w", err)
+		return Limits{}, fmt.Errorf("%w: %w", ErrStart, err)
 	}
 	defer func() {
 		_ = stdin.Close()

@@ -48,9 +48,12 @@ func readCount(t *testing.T, calls string) int {
 	return strings.Count(string(content), "\n")
 }
 
-// While a Codex session is open, its limits are read again every interval and
-// the values change without a restart. Once the session is gone nothing reads:
-// no codex process starts and the last values show with their age.
+// Before any Codex session, account_quotas reads the limits once with a short
+// App Server, and a second call within five minutes starts none. While a
+// Codex session is open, its limits are read again every interval and the
+// values change without a restart. Once the session is gone nothing reads
+// within five minutes of the last read: no codex process starts and the last
+// values show with their age.
 func TestCodexLimitsChangeWhileASessionIsOpenAndStopWhenItCloses(t *testing.T) {
 	noCopilotOnPath(t)
 	calls := filepath.Join(t.TempDir(), "limit-calls")
@@ -59,9 +62,13 @@ func TestCodexLimitsChangeWhileASessionIsOpenAndStopWhenItCloses(t *testing.T) {
 	h := newSessionFixture(t)
 	session := connectSession(h, "quotas")
 
-	empty := mcpJSON[core.AccountQuotaReport](h, session, "account_quotas", struct{}{})
-	if source := quotaSource(empty, core.QuotaSourceCodex); source.Status != core.QuotaNoData || source.Reason == "" {
+	short := mcpJSON[core.AccountQuotaReport](h, session, "account_quotas", struct{}{})
+	if source := quotaSource(short, core.QuotaSourceCodex); source.Status != core.QuotaAvailable || codexUsed(short) != 30 || readCount(t, calls) != 1 {
 		t.Fatalf("before any Codex session: %+v", source)
+	}
+	mcpJSON[core.AccountQuotaReport](h, session, "account_quotas", struct{}{})
+	if reads := readCount(t, calls); reads != 1 {
+		t.Fatalf("a second call within five minutes read %d times in all", reads)
 	}
 
 	receipt := mcpJSON[testReceipt](h, session, "start_worker", map[string]any{"repository": h.repo, "task": independent})
@@ -93,7 +100,7 @@ func TestCodexLimitsChangeWhileASessionIsOpenAndStopWhenItCloses(t *testing.T) {
 	closed := mcpJSON[core.AccountQuotaReport](h, session, "account_quotas", struct{}{})
 	source := quotaSource(closed, core.QuotaSourceCodex)
 	if codexUsed(closed) < codexUsed(later) || source.Status != core.QuotaStale || source.ReadAt.IsZero() || source.AgeSeconds < 1 ||
-		!strings.Contains(source.Reason, "only while a Codex session is open") {
+		!strings.Contains(source.Reason, "while a Codex session is open") {
 		t.Errorf("after the session closed: %+v", source)
 	}
 }

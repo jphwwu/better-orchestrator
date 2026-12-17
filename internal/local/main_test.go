@@ -12,6 +12,8 @@ import (
 // TestMain keeps every test of this package away from the user's state directory.
 func TestMain(m *testing.M) {
 	copilottest.DisableRealCLI()
+	// No test of this package reads the user's Keychain or provider accounts.
+	os.Setenv(providerQuotasOffEnv, "1")
 	if len(os.Args) > 1 && os.Args[1] == "app-server" {
 		if err := runSnapshotBenchmarkAppServer(); err != nil {
 			fmt.Fprintln(os.Stderr, err)

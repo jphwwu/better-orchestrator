@@ -367,30 +367,47 @@ update the service.`,
 	},
 	"quotas": {
 		summary: "Show how much of each plan is left.",
-		usage:   []string{"quotas"},
-		description: `Print, as JSON, the plan limits of every account the runtimes use, before a
-long run: Codex and Claude plan windows with the used share, the reset time and
-the time each was read; the Copilot quota with used, entitled and remaining,
-labeled with the snapshot key it came from (premium_interactions or chat) and
-the unit the Copilot CLI names (unverified for paid plans: only the Free plan
-was recorded); and the optional local reporter file opencode-quota.json. A
-source with nothing to show is no-data and says why; old values are stale and
-show their read time.
+		usage:   []string{"quotas [--table]", "quotas report-claude < statusline.json"},
+		description: `Print the plan limits and balances of every account, before a long run: as
+JSON (the MCP tool account_quotas), or with --table as a table for people with
+one line per window or balance: what is left, the reset in local time, the age
+of the value and its status (available, stale or no-data) with the reason.
 
-Codex limits are re-read every 5 minutes only while a Codex session is open;
-Claude limits arrive only from running Claude Code workers and are stale after
-3 hours. Without them the last values show with their age, and the command
-starts no codex or claude process. The services of one state root write what
-they read to plan-limits.json there, so every service shows the same values and
-they survive a restart. The Copilot CLI runs only when its last read is older
-than 5 minutes.
+Sources: codex (the plan windows, further pots of rateLimitsByLimitId, credits
+and the individual limit), claude-code (five_hour, seven_day and spend_limit),
+copilot (used, entitled and remaining with the snapshot key and unit the
+Copilot CLI names; unverified for paid plans), opencode-go (the 5h, weekly and
+monthly meters), openrouter (the account's credits and the key's limit in
+USD) and the optional local reporter file opencode-quota.json. A source with
+nothing to show is no-data and says why, for example that no key is set up;
+old values are stale and show their read time.
 
-The answer is the MCP tool account_quotas. Privacy: it names the plan type and
-usage of every account to whichever model coordinates; the Copilot login name
-is never shown. The service starts if it is not running. Against an older
-service the command says to update the service.`,
+Reads: an open Codex session is asked every 5 minutes. Without one, quotas
+starts codex app-server for one account/rateLimits/read without a thread and
+ends it, at most every 5 minutes over every service of the state root. The
+Copilot CLI, OpenCode Go and OpenRouter are asked at most every 5 minutes as
+well. The keys of OpenCode Go and OpenRouter come from the macOS Keychain
+(generic passwords better-orchestrator-opencode-go and
+better-orchestrator-openrouter); Better Orchestrator stores no key and shows
+none. Claude limits come from running Claude Code workers and from
+report-claude.
+
+report-claude reads the JSON Claude Code passes to a statusline command on
+standard input and writes only its rate_limits, with the time, to
+plan-limits.json. It needs no running service, prints nothing, writes at most
+once a minute and always exits 0. In a statusline script that reads its input
+with input=$(cat), add this line after that one:
+  printf '%s' "$input" | better-orchestrator quotas report-claude
+
+The services of one state root share what they read through plan-limits.json.
+Privacy: the answer names the plan type and usage of every account to whichever
+model coordinates; the Copilot login name and the keys are never shown. The
+service starts if it is not running. Against an older service the command says
+to update the service.`,
+		options: `Output
+  --table            Print a table for people instead of JSON.`,
 		examples: []string{
-			"quotas",
+			"quotas --table",
 			"quotas | jq '.sources[] | {source, status, reason}'",
 		},
 		guide: coordinatingHelp,

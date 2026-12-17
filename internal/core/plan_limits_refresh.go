@@ -12,9 +12,9 @@ const DefaultPlanLimitsRefresh = 5 * time.Minute
 
 // StartPlanLimitRefresh re-reads the Codex plan limits every interval (zero
 // turns the re-read off), but only on a Codex session that is open anyway:
-// without one no process starts and the last values show with their age.
-// Claude limits have no read; they arrive only from running Claude Code
-// workers.
+// without one account_quotas reads them with a short App Server at most every
+// five minutes (account_quotas_reads.go). Claude limits have no read; they
+// arrive from running Claude Code workers and the statusline reporter.
 func (s *Service) StartPlanLimitRefresh(interval time.Duration) {
 	s.planLimitsRefresh = interval
 	if interval <= 0 {

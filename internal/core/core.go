@@ -597,8 +597,14 @@ type Service struct {
 	// an open Codex session is asked again (plan_limits_refresh.go).
 	planLimitsFile    *planLimitsFile
 	planLimitsRefresh time.Duration
-	cleanupKey        string
-	autoClosed        []string
+	// memoryPlanLimits stands in for the file in a service without one.
+	memoryPlanLimits     *planLimitsFile
+	memoryPlanLimitsOnce sync.Once
+	// quotaReads are the account quota reads of other sources than Copilot
+	// (account_quotas_reads.go).
+	quotaReads quotaReads
+	cleanupKey string
+	autoClosed []string
 
 	// historyProblems is what the restore could not restore.
 	historyProblems []HistoryProblem

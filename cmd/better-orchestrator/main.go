@@ -110,6 +110,11 @@ func run(ctx context.Context, args []string) error {
 		}
 		return runCapabilities(ctx, args, os.Stdout, client)
 	case "quotas":
+		if len(args) > 0 && args[0] == reportClaudeCommand {
+			// A statusline runs it often; it needs no service and never fails.
+			runReportClaude(os.Stdin, time.Now())
+			return nil
+		}
 		client, err := sharedClient(ctx)
 		if err != nil {
 			return err

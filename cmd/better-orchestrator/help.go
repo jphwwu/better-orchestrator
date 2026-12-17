@@ -144,7 +144,7 @@ func commandFlagSet(command string) *flag.FlagSet {
 	case "capabilities":
 		return capabilitiesFlags(new(capabilitiesOptions))
 	case "quotas":
-		return quotasFlags()
+		return quotasFlags(new(bool))
 	case "profile":
 		return profileFlags("edit", new(core.WorkerProfileInput))
 	case "submit":

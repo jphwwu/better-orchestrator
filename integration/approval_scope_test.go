@@ -83,6 +83,9 @@ func runIntegrationTests(m *testing.M) int {
 	// The fixture runtimes answer no sign-in question, and a real check would
 	// run the user's own programs. One test turns the check back on.
 	os.Setenv("BETTER_ORCHESTRATOR_NO_SIGNIN_CHECK", "1")
+	// The Keychain entries and the OpenCode Go and OpenRouter accounts are
+	// the user's; no fixture reads them.
+	os.Setenv("BETTER_ORCHESTRATOR_NO_PROVIDER_QUOTAS", "1")
 
 	root, err := os.MkdirTemp("", "bo-test-cli-")
 	if err != nil {

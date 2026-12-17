@@ -254,6 +254,7 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 		}
 		return copilotquota.Fetch(ctx, binary)
 	})
+	configureQuotaReads(service, codexBinary)
 	service.StartFinishedWorkerMonitor(finishedWorkerDelay)
 	label := sanitizeLabel(sessionLabel)
 	if label == "" {

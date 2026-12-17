@@ -90,7 +90,7 @@ func TestAccountQuotasListsEverySourceAndSaysWhyOneHasNoData(t *testing.T) {
 			t.Errorf("%s = %+v, want no-data with a reason", source.Source, source)
 		}
 	}
-	if strings.Join(names, ",") != "codex,claude-code,copilot,opencode-reporter" {
+	if strings.Join(names, ",") != "codex,claude-code,copilot,opencode-go,openrouter,opencode-reporter" {
 		t.Errorf("sources = %v", names)
 	}
 	if got := sourceOf(t, report, "claude-code").Reason; !strings.Contains(got, "no Claude Code worker has run") {
