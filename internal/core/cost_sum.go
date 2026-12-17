@@ -326,7 +326,7 @@ func (u CostUnit) summary() string {
 	case costAPIPriceUSD:
 		return string(u.Runtime) + " " + dollars(*u.USD) + " API-price equivalent"
 	default:
-		return string(u.Runtime) + " " + dollars(*u.USD) + " as the runtime reports it, not measured"
+		return string(u.Runtime) + " " + dollars(*u.USD) + " estimated by OpenCode"
 	}
 }
 

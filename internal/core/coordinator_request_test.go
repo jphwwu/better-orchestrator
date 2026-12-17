@@ -31,9 +31,11 @@ func TestCoordinatorResultReviewOutcome(t *testing.T) {
 		check      *CheckRun
 		loopEnd    *LoopEnd
 		rootID     string
+		role       string
 		want       string
 	}{
-		{name: "without review", want: "no review"},
+		{name: "without review", want: "not requested"},
+		{name: "read-only worker", role: "read-only"},
 		{name: "queued writer awaiting review", status: "queued", reviewer: requestedReviewer},
 		{name: "working writer awaiting review", status: "working", reviewer: requestedReviewer},
 		{name: "failed writer before review", status: "failed", reviewer: requestedReviewer, want: "no review"},
@@ -93,7 +95,7 @@ func TestCoordinatorResultReviewOutcome(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			status := RequestStatus{Request: Request{
+			status := RequestStatus{RequestWorkerStatus: RequestWorkerStatus{Role: tt.role}, Request: Request{
 				Receipt: Receipt{RequestID: "requested"}, Status: tt.status, Reviewer: tt.reviewer, Review: tt.review,
 				Correction: tt.correction, CorrectionRootID: tt.rootID, Check: tt.check, LoopEnd: tt.loopEnd,
 			}}
@@ -251,5 +253,22 @@ func TestCoordinatorResultKeepsRequiredFindingsEvenWhenTheyExceedTheBudget(t *te
 	compact := status.CoordinatorResult(false)
 	if !slices.Equal(compact.Review.Findings, findings) {
 		t.Fatal("compaction changed current findings that exceed the metadata budget")
+	}
+}
+
+func TestOpenCodeDollarFigureIsEstimatedAndTheStateBelongsToTheTokens(t *testing.T) {
+	usd := 1.97
+	record := CostRecord{State: CostMeasured, Tokens: &TokenCounts{InputTokens: 10, OutputTokens: 2}, RuntimeCostUSD: &usd}
+	got := record.summary()
+	if !strings.Contains(got, "tokens (measured): ") || !strings.Contains(got, "$1.9700 estimated by OpenCode") || strings.Contains(got, "not measured") {
+		t.Errorf("summary = %q", got)
+	}
+}
+
+func TestBriefLineLeavesOutTheQuietReviewOutcomes(t *testing.T) {
+	for _, outcome := range []string{"not requested", "no review"} {
+		if line := (RunEntry{ReviewOutcome: outcome}).briefLine(); strings.Contains(line, outcome) {
+			t.Errorf("brief line %q shows %q", line, outcome)
+		}
 	}
 }

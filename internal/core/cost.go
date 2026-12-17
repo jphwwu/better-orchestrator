@@ -44,7 +44,7 @@ type CostRecord struct {
 	APIPriceEquivalentUSD *float64 `json:"api_price_equivalent_usd,omitempty"`
 	Billing               string   `json:"billing,omitempty"`
 	// RuntimeCostUSD is the cost figure OpenCode reports with its usage
-	// updates, in its own computation. It is OpenCode's figure, not measured.
+	// updates, in its own computation. It is OpenCode's own estimate, never labeled measured.
 	RuntimeCostUSD *float64 `json:"runtime_cost_usd,omitempty"`
 	// Summary is one line for people, set on the copies the service returns
 	// and never stored.
@@ -155,7 +155,7 @@ func (c CostRecord) summary() string {
 		parts = append(parts, text)
 	}
 	if c.RuntimeCostUSD != nil {
-		parts = append(parts, dollars(*c.RuntimeCostUSD)+" as the runtime reports it, not measured")
+		parts = append(parts, dollars(*c.RuntimeCostUSD)+" estimated by OpenCode")
 	}
 
 	return strings.Join(parts, " · ")
