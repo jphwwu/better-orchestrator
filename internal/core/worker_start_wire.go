@@ -3,6 +3,7 @@ package core
 import (
 	"cmp"
 	"fmt"
+	"slices"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -10,7 +11,7 @@ import (
 func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
-		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, Commit: input.Commit, Repository: input.Repository,
+		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, DiffPaths: input.DiffPaths, Commit: input.Commit, Repository: input.Repository,
 		ReadPaths: input.ReadPaths, GitHubRead: input.GitHubRead, MCPServers: input.MCPServers, Skills: input.Skills, CopilotConfig: input.CopilotConfig, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
 		EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests, MaxCredits: input.MaxCredits,
 	}
@@ -19,7 +20,7 @@ func (input StartInput) Options() WorkerStartOptions {
 func (a askedStart) submission(input StartInput, target string) submission {
 	key := submission{
 		ID: input.SubmissionID, Target: target, Profile: a.Profile, Runtime: a.Runtime, Role: a.Role,
-		AskApprovals: a.AskApprovals, NoQuestions: a.NoQuestions, Base: a.Base, DiffBase: a.DiffBase,
+		AskApprovals: a.AskApprovals, NoQuestions: a.NoQuestions, Base: a.Base, DiffBase: a.DiffBase, DiffPaths: a.DiffPaths,
 		Commit: a.Commit, GitHubRead: a.GitHubRead, ReadPaths: a.ReadPaths, CheckCommands: a.CheckCommands, MCPServers: a.MCPServers, Skills: a.Skills, CopilotConfig: a.CopilotConfig,
 		EnvFile: a.EnvFile, AllowLocalhost: a.AllowLocalhost, SimulatorTests: a.SimulatorTests,
 		StallAfterSeconds: a.StallAfterSeconds, Reviewer: a.Reviewer, NoReview: a.NoReview,
@@ -141,6 +142,7 @@ func (r startSettings) restartInput(change RestartInput, reviewer ReviewerOption
 	}
 	if r.DiffBase != nil {
 		start.DiffBase = r.DiffBase.Ref
+		start.DiffPaths = slices.Clone(r.DiffBase.Paths)
 	}
 	if r.Role != writing {
 		start.Commit = ""

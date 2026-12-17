@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
@@ -27,7 +28,8 @@ type WorkerStartOptions struct {
 	NoQuestions  *bool             `json:"no_questions,omitempty" jsonschema:"Tell the worker to proceed on its own and state assumptions in its reply"`
 	Repository   string            `json:"repository,omitempty" jsonschema:"Git repository to resolve base against; required with base"`
 	Base         string            `json:"base,omitempty" jsonschema:"Git ref a writing worker's worktree starts from; the preview shows its commit"`
-	DiffBase     string            `json:"diff_base,omitempty" jsonschema:"Git ref a read-only worker reviews the checkout against; needs repository, and the preview shows the commits it resolves to"`
+	DiffBase     string            `json:"diff_base,omitempty" jsonschema:"Git ref a read-only worker reviews the checkout against; needs repository, and the preview shows the commits it resolves to. Includes staged, unstaged and untracked files (not ignored ones); the capture holds at most 8 MiB, past that the diff is incomplete and the note names the largest paths"`
+	DiffPaths    []string          `json:"diff_paths,omitzero" jsonschema:"Git pathspecs that narrow the diff of diff_base, tracked and untracked files alike: patterns such as *.py include, :(exclude)data or :!data exclude. Only with diff_base; the preview and the result show the filter"`
 	Commit       worker.CommitMode `json:"commit,omitempty" jsonschema:"Writing workers only: auto (default) or never; the preview shows the resolved value"`
 	GitHubRead   []string          `json:"github_read,omitzero" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write; overrides a profile's read paths, an empty list starts without them. External links must resolve outside home or into another named read path and pass the location rules. The preview shows the resolved paths, or names the path and the rule that refuses it. Codex workers gain nothing: their sandbox already reads every file"`
@@ -338,6 +340,7 @@ func resolveStartDiffBase(launch *resolvedStart, options askedStart) error {
 	if err != nil {
 		return err
 	}
+	diff.Paths = slices.Clone(options.DiffPaths)
 	launch.DiffBase = diff
 
 	return nil
@@ -371,6 +374,9 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 	}
 	if options.DiffBase != "" && role != readOnly {
 		return resolvedStart{}, errors.New("diff_base applies only to read-only workers; base chooses where a writing worker's worktree starts")
+	}
+	if err := validateDiffPaths(options.DiffBase, options.DiffPaths); err != nil {
+		return resolvedStart{}, err
 	}
 	if err := validateCommit(options.Commit); err != nil {
 		return resolvedStart{}, err

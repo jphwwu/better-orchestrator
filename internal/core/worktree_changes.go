@@ -122,6 +122,10 @@ func (changes *WorktreeChanges) inspect(ctx context.Context, tree *Worktree, opt
 		return err
 	}
 
+	var pathspecs []string
+	if options.review != nil {
+		pathspecs = options.review.pathspecs
+	}
 	for _, comparison := range []struct {
 		target *ChangeSet
 		args   []string
@@ -141,7 +145,7 @@ func (changes *WorktreeChanges) inspect(ctx context.Context, tree *Worktree, opt
 		}
 	}
 
-	dirtySubmodules, err := reviewDirtySubmodules(ctx, tree.Path, env)
+	dirtySubmodules, err := reviewDirtySubmodules(ctx, tree.Path, env, pathspecs)
 	if err != nil {
 		return err
 	}
@@ -158,7 +162,7 @@ func (changes *WorktreeChanges) inspect(ctx context.Context, tree *Worktree, opt
 		changes.Unstaged.addDirtySubmodules(dirtySubmodules, patch)
 	}
 
-	untracked, err := reviewGit(ctx, tree.Path, env, "ls-files", "--others", "--exclude-standard", "-z")
+	untracked, err := reviewGit(ctx, tree.Path, env, append([]string{"ls-files", "--others", "--exclude-standard", "-z", "--"}, pathspecs...)...)
 	changes.Untracked = splitGitRecords(untracked, "\x00")
 	return err
 }
@@ -270,8 +274,8 @@ func reviewGitEnvironment(ctx context.Context, path string) ([]string, error) {
 	return append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(count)), nil
 }
 
-func reviewDirtySubmodules(ctx context.Context, path string, env []string) ([]string, error) {
-	entries, err := reviewGit(ctx, path, env, "ls-files", "--stage", "-z")
+func reviewDirtySubmodules(ctx context.Context, path string, env []string, pathspecs []string) ([]string, error) {
+	entries, err := reviewGit(ctx, path, env, append([]string{"ls-files", "--stage", "-z", "--"}, pathspecs...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +351,7 @@ func reviewSubmoduleDirty(ctx context.Context, path string) (bool, error) {
 		return status != "", err
 	}
 
-	nested, err := reviewDirtySubmodules(ctx, path, env)
+	nested, err := reviewDirtySubmodules(ctx, path, env, nil)
 	return len(nested) > 0, err
 }
 

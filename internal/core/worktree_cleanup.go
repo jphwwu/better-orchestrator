@@ -449,7 +449,7 @@ func cleanupChanges(ctx context.Context, path string, skipIgnored bool) ([]strin
 		return nil, err
 	}
 	files := splitGitRecords(changes, "\x00")
-	dirty, err := reviewDirtySubmodules(ctx, path, env)
+	dirty, err := reviewDirtySubmodules(ctx, path, env, nil)
 	if err != nil {
 		return nil, err
 	}
