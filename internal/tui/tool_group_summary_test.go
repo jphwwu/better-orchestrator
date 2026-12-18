@@ -341,3 +341,31 @@ func TestSummaryFitsNarrowTerminalsAndLongTexts(t *testing.T) {
 		find(t, m, "▸ 9 steps")
 	}
 }
+
+func TestSummaryCountsMCPCallsPerServer(t *testing.T) {
+	for _, test := range []struct {
+		runtime core.Runtime
+		want    string
+	}{
+		{core.RuntimeCodex, "▸ 2 steps · MCP docs 2 (1 failed), unused 0"},
+		// OpenCode steps do not name the server: no count, not 0.
+		{core.RuntimeOpenCode, "▸ 2 steps · MCP docs ?, unused ?"},
+	} {
+		t.Run(string(test.runtime), func(t *testing.T) {
+			m := testModel(120, 30)
+			m.data.Workers[0].Runtime = test.runtime
+			m.data.Workers[0].MCPServers = []string{"docs", "unused"}
+			request := m.data.Requests["r1"]
+			request.ToolGroups = []core.ToolGroup{
+				{ItemID: "a", Kind: "MCP tool", MCPServer: "docs", Call: "docs/search", Status: "completed"},
+				{ItemID: "b", Kind: "MCP tool", MCPServer: "docs", Call: "docs/fetch", Status: "failed"},
+			}
+			if test.runtime == core.RuntimeOpenCode {
+				request.ToolGroups[0].MCPServer, request.ToolGroups[1].MCPServer = "", ""
+			}
+			m.data.Requests["r1"] = request
+
+			find(t, m, test.want)
+		})
+	}
+}

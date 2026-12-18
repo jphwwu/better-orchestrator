@@ -17,6 +17,9 @@ type ToolGroup struct {
 	Status      string    `json:"status"`
 	ExitCode    *int      `json:"exit_code,omitempty"`
 	StartedAt   time.Time `json:"started_at,omitzero"`
+	// MCPServer names the MCP server a tool call went to, when the runtime
+	// names it on the step (Codex and Claude Code do).
+	MCPServer string `json:"mcp_server,omitempty"`
 
 	// Refusal is why the runtime refused an exec step without asking the
 	// user. Request.snapshot turns it into OutcomeReason.
@@ -73,6 +76,9 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 		group.Kind = update.Kind
 	}
 	group.Background = group.Background || update.Background
+	if update.MCPServer != "" {
+		group.MCPServer = update.MCPServer
+	}
 	if update.Refusal != "" {
 		group.Refusal = update.Refusal
 	}

@@ -24,6 +24,9 @@ type steps struct {
 // first update.
 type step struct {
 	kind, call string
+	// server is the imported MCP server the call went to, when its title
+	// names one (importedMCP.serverOf).
+	server string
 	// settled is set once the service itself said what became of the call.
 	// Copilot's later updates show a refusal or a failed Git command as a
 	// plain failure.
@@ -71,8 +74,11 @@ func (t *turn) tool(update toolUpdate) {
 	if update.RawInput.Command != "" {
 		call = update.RawInput.Command
 	}
+	server := ""
 	if update.Title == gitToolTitle {
 		kind = "exec"
+	} else if kind != "exec" {
+		server = t.session.imported.serverOf(update.Title)
 	}
 	if kind == "edit" && update.RawInput.Path != "" {
 		// The title shortens the path.
@@ -83,7 +89,7 @@ func (t *turn) tool(update toolUpdate) {
 	defer t.steps.mu.Unlock()
 	known := t.steps.calls[update.ToolCallID]
 	if known == nil {
-		known = &step{kind: kind, call: call}
+		known = &step{kind: kind, call: call, server: server}
 		t.steps.calls[update.ToolCallID] = known
 	}
 	if known.settled {
@@ -100,7 +106,7 @@ func (t *turn) tool(update toolUpdate) {
 		status = update.Status
 	}
 	if status == "failed" && result.Code == deniedCode {
-		t.settle(update.ToolCallID, known.kind, known.call, declined(known.kind, t.session.ruleRefusal(*known, result.Message)))
+		t.settle(update.ToolCallID, known.kind, known.call, declined(known.kind, t.session.ruleRefusal(*known, result.Message)), known.server)
 		return
 	}
 
@@ -109,7 +115,7 @@ func (t *turn) tool(update toolUpdate) {
 		if reason == "" {
 			reason = outsideRefusal
 		}
-		t.settle(update.ToolCallID, known.kind, known.call, declined(known.kind, reason))
+		t.settle(update.ToolCallID, known.kind, known.call, declined(known.kind, reason), known.server)
 		return
 	}
 
@@ -126,7 +132,7 @@ func (t *turn) tool(update toolUpdate) {
 	exitCode, directory := result.shellExit()
 	t.observeTool(runtime.ToolUpdate{
 		TurnID: t.id, ItemID: update.ToolCallID, Kind: kind, Call: call, Status: status, ExitCode: exitCode, Directory: directory,
-		Output: output, Activity: activity,
+		Output: output, Activity: activity, MCPServer: known.server,
 	})
 }
 
@@ -146,7 +152,7 @@ func (t *turn) decline(id, kind, call, reason string) {
 	}
 	t.steps.mu.Lock()
 	defer t.steps.mu.Unlock()
-	t.settle(id, kind, call, declined(kind, reason))
+	t.settle(id, kind, call, declined(kind, reason), "")
 }
 
 // gitToolEnded records what became of a call of the Git tool.
@@ -157,7 +163,7 @@ func (t *turn) gitToolEnded(id, command string, outcome gitOutcome) {
 	}
 	t.steps.mu.Lock()
 	defer t.steps.mu.Unlock()
-	t.settle(id, "exec", command, ended)
+	t.settle(id, "exec", command, ended, "")
 }
 
 // declined is the end of a step that did not run. The request's status shows
@@ -171,9 +177,9 @@ func declined(kind, reason string) runtime.ToolUpdate {
 }
 
 // settle reports the end of a call; t.steps.mu is held.
-func (t *turn) settle(id, kind, call string, update runtime.ToolUpdate) {
-	t.steps.calls[id] = &step{kind: kind, call: call, settled: true}
-	update.TurnID, update.ItemID, update.Kind, update.Call = t.id, id, kind, call
+func (t *turn) settle(id, kind, call string, update runtime.ToolUpdate, server string) {
+	t.steps.calls[id] = &step{kind: kind, call: call, server: server, settled: true}
+	update.TurnID, update.ItemID, update.Kind, update.Call, update.MCPServer = t.id, id, kind, call, server
 	t.observeTool(update)
 }
 
