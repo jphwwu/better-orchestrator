@@ -143,6 +143,30 @@ func TestCreditsOfCopilotsOwnTurnStayWithTheRequestBefore(t *testing.T) {
 // Copilot writes its limit notice as a message of its own after the model's
 // report. The turn is cut off by the limit: the report stays in the reply, the
 // error names the limit, and the worker takes no further request.
+// Without a cap Copilot sends no limit notice, so a last message that only
+// starts like one is the model's text: the request completes and the worker
+// takes further requests.
+func TestCopilotReplyThatQuotesTheLimitNoticeWithoutACapCompletes(t *testing.T) {
+	f := newFixture(t)
+	d := f.descriptor(AutoModel)
+	session, _, err := f.open(d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	var seen observed
+	next, reply, err := (Backend{}).Run(session, seen.request(f, d, copilottest.CreditLimitAfterReportTask, t.Context()))
+	if next != nil {
+		defer next.Close()
+	}
+	if err != nil {
+		t.Fatalf("reply = %q, %v; want a completed request", reply, err)
+	}
+	if _, _, err := (Backend{}).Run(next, seen.request(f, d, "Go on.", t.Context())); err != nil && strings.Contains(err.Error(), "higher cap") {
+		t.Errorf("follow-up = %v; a worker without a cap must not be taken for exhausted", err)
+	}
+}
+
 func TestCopilotLimitNoticeAfterTheReportKeepsTheReportAndEndsTheWorker(t *testing.T) {
 	f := newFixture(t)
 	d := f.descriptor(AutoModel)

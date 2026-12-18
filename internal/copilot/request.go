@@ -431,11 +431,13 @@ func (t *turn) takeAnswer(event message) bool {
 			switch {
 			case !t.modelStartedInPrompt && isLimitNotice(notice):
 				t.markLimitNotice(notice)
-			case t.messageStart >= t.promptReplyStart && isLimitNotice(last):
+			case t.session.maxCredits > 0 && t.messageStart >= t.promptReplyStart && isLimitNotice(last):
 				// The model wrote text and Copilot's notice followed as a
 				// message of its own: the limit ended the turn. The whole
 				// text stays the reply (converse), so the notice does not
-				// replace what the model wrote.
+				// replace what the model wrote. Only a worker with a cap
+				// gets the notice; without one, a last message that starts
+				// like it is the model's own text, such as a quote.
 				t.markLimitNotice(last)
 			}
 		}

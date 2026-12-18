@@ -175,10 +175,10 @@ func checkMCPBuilds(env Environment) []Check {
 			summary = fmt.Sprintf("1 MCP process runs the current build (%s)", build)
 		}
 		if build != env.Build {
-			summary = fmt.Sprintf("%d %s run an older build (%s). Their sessions must reconnect to use the new build (in Claude Code: /mcp → Reconnect)",
+			summary = fmt.Sprintf("%d %s run another build than this doctor (%s). Their sessions must reconnect to use the current build (in Claude Code: /mcp → Reconnect)",
 				len(list), noun, build)
 			if len(list) == 1 {
-				summary = fmt.Sprintf("1 MCP process runs an older build (%s). Its session must reconnect to use the new build (in Claude Code: /mcp → Reconnect)", build)
+				summary = fmt.Sprintf("1 MCP process runs another build than this doctor (%s). Its session must reconnect to use the current build (in Claude Code: /mcp → Reconnect)", build)
 			}
 		}
 		checks = append(checks, Check{ID: "mcp-build-" + strconv.Itoa(i+1), Status: Note, Summary: summary, PIDs: list})

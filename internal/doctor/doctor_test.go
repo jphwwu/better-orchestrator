@@ -602,9 +602,9 @@ func TestMCPProcessesOfAnOlderBuildAskForReconnect(t *testing.T) {
 		t.Fatalf("MCP checks = %+v, want one line", checks)
 	}
 	summary := checks[0].Summary
-	if !strings.Contains(summary, "2 MCP processes") || !strings.Contains(summary, "older build") ||
+	if !strings.Contains(summary, "2 MCP processes") || !strings.Contains(summary, "another build") ||
 		!strings.Contains(summary, "reconnect") || !strings.Contains(summary, "/mcp → Reconnect") {
-		t.Errorf("summary = %q, want the older build and the reconnect advice", summary)
+		t.Errorf("summary = %q, want another build and the reconnect advice", summary)
 	}
 	if checks[0].Status != Note {
 		t.Errorf("status = %s, an older MCP build must stay a note and not fail doctor", checks[0].Status)
