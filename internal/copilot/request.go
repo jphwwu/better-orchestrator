@@ -426,8 +426,18 @@ func (t *turn) takeAnswer(event message) bool {
 
 	if answer.err == nil && answer.StopReason == "end_turn" {
 		notice := strings.TrimSpace(t.text.String()[t.promptReplyStart:])
-		if !t.creditCapExhausted && !t.modelStartedInPrompt && strings.HasPrefix(notice, "Info: Session limit reached.") {
-			t.markCreditsExhausted(notice)
+		if !t.creditCapExhausted {
+			last := strings.TrimSpace(t.text.String()[t.messageStart:])
+			switch {
+			case !t.modelStartedInPrompt && isLimitNotice(notice):
+				t.markLimitNotice(notice)
+			case t.messageStart >= t.promptReplyStart && isLimitNotice(last):
+				// The model wrote text and Copilot's notice followed as a
+				// message of its own: the limit ended the turn. The whole
+				// text stays the reply (converse), so the notice does not
+				// replace what the model wrote.
+				t.markLimitNotice(last)
+			}
 		}
 		t.promptReplyStart = t.text.Len()
 		t.modelStartedInPrompt = false

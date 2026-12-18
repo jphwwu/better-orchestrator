@@ -54,6 +54,13 @@ func ExhaustedWorkerError(sessions map[string]worker.SessionCredits, maxCredits 
 	return nil
 }
 
+// isLimitNotice reports whether text is Copilot's own notice that the session
+// limit is reached ("Info: Session limit reached. ..."; a report of ticket 107
+// shows "Session limits"), which it writes as a message of its own.
+func isLimitNotice(text string) bool {
+	return strings.HasPrefix(strings.TrimSpace(text), "Info: Session limit")
+}
+
 func exhaustedCreditsError(state worker.SessionCredits, maxCredits int) error {
 	if state.Exhausted == "" {
 		return nil

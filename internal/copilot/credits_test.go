@@ -139,3 +139,39 @@ func TestCreditsOfCopilotsOwnTurnStayWithTheRequestBefore(t *testing.T) {
 		}
 	}
 }
+
+// Copilot writes its limit notice as a message of its own after the model's
+// report. The turn is cut off by the limit: the report stays in the reply, the
+// error names the limit, and the worker takes no further request.
+func TestCopilotLimitNoticeAfterTheReportKeepsTheReportAndEndsTheWorker(t *testing.T) {
+	f := newFixture(t)
+	d := f.descriptor(AutoModel)
+	d.MaxCredits = 200
+	session, _, err := f.open(d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	var seen observed
+	var live []string
+	req := seen.request(f, d, copilottest.CreditLimitAfterReportTask, t.Context())
+	req.ObserveReply = func(reply string) { live = append(live, reply) }
+	next, reply, err := (Backend{}).Run(session, req)
+	if next != nil {
+		defer next.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "credit limit ended the request") || !strings.Contains(err.Error(), "Session limits reached") {
+		t.Fatalf("error = %v, want the limit named as the end of the request", err)
+	}
+	if !strings.Contains(reply, copilottest.CreditLimitReport) {
+		t.Errorf("reply = %q, want the model's report in it", reply)
+	}
+	if len(live) == 0 || !strings.Contains(live[len(live)-1], copilottest.CreditLimitReport) {
+		t.Errorf("live replies = %q, want the last to hold the report", live)
+	}
+
+	_, followReply, err := (Backend{}).Run(next, seen.request(f, d, "Continue after the limit.", t.Context()))
+	if err == nil || !strings.Contains(err.Error(), "higher cap") || len(f.prompts()) != 1 {
+		t.Errorf("follow-up = %q, %v after %d prompts; want it refused before Copilot", followReply, err, len(f.prompts()))
+	}
+}

@@ -353,6 +353,29 @@ func TestCopilotCapNoticeWithoutAModelCallFailsTheRequest(t *testing.T) {
 	}
 }
 
+// Copilot's limit notice follows the model's report as a message of its own.
+// The request fails because the limit ended it, keeps the report as its reply,
+// and the worker takes no further request.
+func TestCopilotLimitNoticeAfterTheReportFailsTheRequestAndKeepsTheReport(t *testing.T) {
+	f := newCopilotFixture(t)
+	first, err := f.service.Start(StartInput{Runtime: RuntimeCopilot, MaxCredits: profilePointer(30), Repository: f.repo, Task: copilottest.CreditLimitAfterReportTask})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := f.wait(t, first.RequestID)
+	if result.Status != failed || !strings.Contains(result.Error, "credit limit ended the request") ||
+		result.CreditCap == nil || !result.CreditCap.Exhausted {
+		t.Fatalf("limit notice = %s (%s), cap %+v", result.Status, result.Error, result.CreditCap)
+	}
+	if !strings.Contains(result.Reply, copilottest.CreditLimitReport) {
+		t.Errorf("reply = %q, want the model's report in it", result.Reply)
+	}
+	next := submitAndWait(t, f.service, first.WorkerID, "Must not be sent.")
+	if next.Status != failed || !strings.Contains(next.Error, "higher cap") {
+		t.Fatalf("follow-up after the limit = %s (%s), want it refused", next.Status, next.Error)
+	}
+}
+
 func TestCopilotUnstoredCapStillBlocksTheWorkerInMemory(t *testing.T) {
 	f := newCopilotFixture(t, copilottest.ExitAfterCreditCap)
 	f.service.backends.Register(worker.Runtime(RuntimeCopilot), observedCopilotBackend{

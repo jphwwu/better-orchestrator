@@ -21,6 +21,13 @@ const (
 	CreditWaitBeforeModelTask    = "Wait before calling the model."
 	CreditFollowUpWaitTask       = "Hold the next model call open."
 	CreditCapNoticeTask          = "Refuse without starting the model."
+	// CreditLimitAfterReportTask has the model write its report, after which
+	// Copilot adds its own limit notice as a message of its own and ends the
+	// turn without a session.error (the shape of the ticket 107 report; the
+	// order and the missing error are assumed from it).
+	CreditLimitAfterReportTask = "Write the report and reach the limit."
+	// CreditLimitReport is the text the model writes for that task.
+	CreditLimitReport = "Report: the three findings are written down."
 	// SpendTask starts a task whose turn ends with the counter at the number
 	// behind it, in credits. With OwnTurn and perhaps a further number behind
 	// that, Copilot starts a turn of its own a moment after the answer, whose
@@ -76,6 +83,21 @@ func (s *server) exhaustCredits(id json.RawMessage) error {
 		os.Exit(0)
 	}
 	return nil
+}
+
+func (s *server) limitAfterReport(id json.RawMessage) error {
+	const notice = "Info: Session limits reached. Increase or unset the session limit to continue."
+	if err := s.say(CreditLimitReport); err != nil {
+		return err
+	}
+	if err := s.say(notice); err != nil {
+		return err
+	}
+	s.exhausted = true
+	if err := os.WriteFile(s.exhaustedFile(), []byte("exhausted"), 0600); err != nil {
+		return err
+	}
+	return s.finish(id, "end_turn")
 }
 
 func (s *server) spend(id json.RawMessage, task string) error {
