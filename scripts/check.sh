@@ -148,7 +148,12 @@ else
 	done
 	failed=false
 	for ((shard = 0; shard < shards; shard++)); do
-		if wait "${pids[shard]}"; then
+		status=0
+		wait "${pids[shard]}" || status=$?
+		# The shard has ended: the exit trap must not signal its PID, which
+		# may be someone else's by now.
+		unset 'pids[shard]'
+		if [ "$status" -eq 0 ]; then
 			echo "integration shard $((shard + 1)) of $shards: ok"
 		else
 			failed=true
