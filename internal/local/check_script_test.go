@@ -1,11 +1,15 @@
 package local
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // checkFixture is a repository with the check script, the push hook and a
@@ -38,8 +42,14 @@ env) case "$2" in
 	GOFLAGS) echo "$GOFLAGS" ;;
 	*) echo ;;
 	esac ;;
-test) case " $* " in *" -list "*) exit 0 ;; esac
-	echo run >> "`+f.tools+`/runs"; [ ! -e "`+f.tools+`/fail" ] ;;
+test) case " $* " in *" -list "*) [ ! -f "`+f.tools+`/tests" ] || cat "`+f.tools+`/tests"; exit 0 ;; esac
+	echo run >> "`+f.tools+`/runs"
+	[ ! -e "`+f.tools+`/fail" ] || exit 1
+	# A shard whose pattern names the failing test fails with a log of its own.
+	if [ -f "`+f.tools+`/failing" ]; then case "$*" in *"$(cat "`+f.tools+`/failing")"*) echo "shard log: $*"; exit 1 ;; esac; fi
+	# A shard that hangs until it is ended.
+	if [ -f "`+f.tools+`/hang" ]; then case "$*" in *" -run "*) echo $$ >> "`+f.tools+`/shard-pids"; exec sleep 30 ;; esac; fi
+	exit 0 ;;
 esac
 `, 0o755)
 	f.command(f.root, "git", "config", "core.hooksPath", ".githooks")
@@ -208,4 +218,85 @@ func TestCheckRecordsOnlyWhatItTested(t *testing.T) {
 			t.Errorf("the same tree was tested again in a linked worktree:\n%s", output)
 		}
 	})
+}
+
+// The integration tests run in several go test processes, one pattern each.
+// A failing shard fails the check, and its log is printed.
+func TestShardedIntegrationTestsFailTheCheckWithTheShardLog(t *testing.T) {
+	f := newCheckFixture(t)
+	f.write(filepath.Join(f.tools, "tests"), "TestOne\nTestTwo\nTestThree\nTestFour\nTestFive\n", 0o644)
+
+	output := f.command(f.root, "scripts/check.sh")
+	for shard := 1; shard <= 4; shard++ {
+		if want := "integration shard " + strconv.Itoa(shard) + " of 4: ok"; !strings.Contains(output, want) {
+			t.Errorf("the check did not say %q:\n%s", want, output)
+		}
+	}
+
+	f.write(filepath.Join(f.tools, "failing"), "TestTwo", 0o644)
+	output, err := f.try(f.root, "scripts/check.sh")
+	if err == nil {
+		t.Fatalf("the check passed with a failing shard:\n%s", output)
+	}
+	for _, want := range []string{"integration shard 2 of 4 FAILED", "shard log: test -count=1 -timeout 20m -run ^(TestTwo)$ ./integration", "integration shard 1 of 4: ok"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("the output lacks %q:\n%s", want, output)
+		}
+	}
+	if strings.Contains(output, "integration shard 1 of 4 FAILED") {
+		t.Errorf("a passing shard was reported as failed:\n%s", output)
+	}
+	// The failed check took back the earlier pass.
+	before := f.runs()
+	if err := os.Remove(filepath.Join(f.tools, "failing")); err != nil {
+		t.Fatal(err)
+	}
+	f.command(f.root, "scripts/check.sh", "--unless-passed")
+	if f.runs() == before {
+		t.Error("a failed sharded check left the earlier pass in place")
+	}
+}
+
+// An interrupted check ends its shards instead of leaving them running.
+func TestInterruptedCheckEndsItsShards(t *testing.T) {
+	f := newCheckFixture(t)
+	f.write(filepath.Join(f.tools, "tests"), "TestOne\nTestTwo\nTestThree\nTestFour\n", 0o644)
+	f.write(filepath.Join(f.tools, "hang"), "", 0o644)
+
+	command := exec.CommandContext(t.Context(), "scripts/check.sh")
+	command.Dir = f.root
+	command.Env = append(os.Environ(), "PATH="+f.tools+":"+os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null")
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var pids []int
+	deadline := time.Now().Add(30 * time.Second)
+	for len(pids) < 4 {
+		if time.Now().After(deadline) {
+			_ = command.Process.Kill()
+			t.Fatalf("only %d shards started", len(pids))
+		}
+		time.Sleep(20 * time.Millisecond)
+		data, _ := os.ReadFile(filepath.Join(f.tools, "shard-pids"))
+		pids = pids[:0]
+		for _, field := range strings.Fields(string(data)) {
+			if pid, err := strconv.Atoi(field); err == nil {
+				pids = append(pids, pid)
+			}
+		}
+	}
+	if err := command.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = command.Wait()
+	for _, pid := range pids {
+		ended := false
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && !ended; time.Sleep(20 * time.Millisecond) {
+			ended = errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+		}
+		if !ended {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Errorf("shard %d kept running after the check was terminated", pid)
+		}
+	}
 }

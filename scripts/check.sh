@@ -126,7 +126,20 @@ if [ -z "$tests" ]; then
 	go test -count=1 -timeout 20m ./integration
 else
 	scratch=$(mktemp -d)
-	trap 'rm -rf "$scratch"' EXIT
+	# Job control gives every shard a process group of its own, so that an
+	# interrupted check ends the shard together with the test programs and
+	# services below it instead of leaving them to run for up to 20 minutes.
+	set -m
+	stop_shards() {
+		local pid
+		for pid in ${pids[@]+"${pids[@]}"}; do
+			kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+		done
+		pids=()
+	}
+	trap 'stop_shards; rm -rf "$scratch"' EXIT
+	trap 'stop_shards; exit 130' INT
+	trap 'stop_shards; exit 143' TERM
 	# Every shard takes each shards-th test, so the slow tests spread out.
 	for ((shard = 0; shard < shards; shard++)); do
 		pattern=$(awk -v shards="$shards" -v shard="$shard" '(NR - 1) % shards == shard { names = names (names == "" ? "" : "|") $0 } END { print "^(" names ")$" }' <<<"$tests")
@@ -143,6 +156,9 @@ else
 			cat "$scratch/shard-$shard.log"
 		fi
 	done
+	# Every shard has ended: the exit trap must not signal PIDs that may be
+	# someone else's by now.
+	pids=()
 	if $failed; then
 		exit 1
 	fi
