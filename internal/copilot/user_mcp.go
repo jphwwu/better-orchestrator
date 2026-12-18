@@ -37,6 +37,21 @@ type importedMCP struct {
 	secrets *strings.Replacer
 }
 
+// serverOf is the imported MCP server a tool call's title names. Copilot CLI
+// titles a call "<server>-<tool>": measured for the service's own Git tool
+// (gitToolTitle), assumed for imported servers. The longest matching name
+// wins, so "docs" does not take the call of "docs-extra". The service's own
+// server is never imported, and the title of its Git tool is not attributed.
+func (m importedMCP) serverOf(title string) string {
+	server := ""
+	for _, name := range m.names {
+		if len(name) > len(server) && strings.HasPrefix(title, name+"-") {
+			server = name
+		}
+	}
+	return server
+}
+
 // mcpImportPaths distinguishes the directory Copilot starts in from the
 // paths its sandbox grants to the worker's commands.
 type mcpImportPaths struct {

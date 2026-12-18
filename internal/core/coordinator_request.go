@@ -130,8 +130,9 @@ type StepSummary struct {
 	FailuresOmitted  int           `json:"failures_omitted,omitempty"`
 
 	// MCPServers counts the request's MCP tool calls per server: every
-	// selected server (0 when never called) and each other server a step
-	// named. Runtimes whose steps do not name the server add no calls.
+	// selected server (0 when never called, or not attributable where the
+	// runtime's steps do not name the server; see MCPUsage) and each other
+	// server a step named.
 	MCPServers []MCPServerUse `json:"mcp_servers,omitempty"`
 }
 
@@ -184,7 +185,7 @@ func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) Coordi
 		SentNow:              slices.Clone(r.SentNow),
 		Cost:                 r.Cost,
 		CostTotal:            r.CostTotal,
-		StepSummary:          r.stepSummary(bundled, s.StartAccess.MCPServers),
+		StepSummary:          r.stepSummary(bundled, s.StartAccess.MCPServers, s.RequestWorkerStatus.Runtime),
 		Approvals:            r.Approvals,
 		Questions:            slices.Clone(r.Questions),
 		AwaitingAnswer:       s.AwaitingAnswer,
@@ -335,8 +336,8 @@ func (r *Review) withoutReviewerFindings() *Review {
 	return &review
 }
 
-func (r Request) stepSummary(bundled bool, selectedMCPServers []string) StepSummary {
-	summary := StepSummary{Steps: len(r.ToolGroups), MCPServers: r.MCPUsage(selectedMCPServers)}
+func (r Request) stepSummary(bundled bool, selectedMCPServers []string, runtime Runtime) StepSummary {
+	summary := StepSummary{Steps: len(r.ToolGroups), MCPServers: r.MCPUsage(selectedMCPServers, runtime)}
 	groups, failedSteps, denied := r.outcomes()
 	summary.Failed, summary.Denied = failedSteps, denied
 	for _, group := range groups {
