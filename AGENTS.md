@@ -20,7 +20,7 @@ When changing behavior, a command, an option, or an MCP tool, update [the coordi
 
 ## Checks
 
-`scripts/check.sh` runs gofmt, go vet and all tests; `--fast` stops after vet. The hooks in `.githooks` run it before each commit (`--fast`) and before each push that changes Go code. A push skips the check when exactly the same tree passed the full one within the last day; `scripts/check.sh` without options always tests. In a fresh clone, enable them once with `git config core.hooksPath .githooks`.
+`scripts/check.sh` runs gofmt, go vet and all tests; `--fast` stops after vet. The full check aims at under 12 minutes on an Apple Silicon Mac without outside load (it took about 25 when every package ran its tests one after the other): the tests of `internal/core` run in parallel, and the integration tests run in four processes at once (`CHECK_INTEGRATION_SHARDS=1` runs them in one, for a failure that only a shard shows). A test that waits for something polls with a short tick and a long upper bound (`eventDeadline` in `integration`), and one that proves a process ended gates it on a file the test creates afterwards instead of sleeping. The hooks in `.githooks` run it before each commit (`--fast`) and before each push that changes Go code. A push skips the check when exactly the same tree passed the full one within the last day; `scripts/check.sh` without options always tests. In a fresh clone, enable them once with `git config core.hooksPath .githooks`.
 
 ## Update the shared service after a push to main
 

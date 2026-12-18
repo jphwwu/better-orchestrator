@@ -2,13 +2,18 @@
 # Run the checks a change must pass before it reaches main: gofmt, go vet and
 # the tests. The integration tests run after the other packages instead of
 # beside them: under the load of the sandbox tests, the Codex runtime they
-# start can miss its startup wait.
+# start can miss its startup wait. They run in several processes at once
+# (shards): every integration test owns its state directory, repository and
+# service, so the tests of one process never meet those of another.
 #
 # Usage: scripts/check.sh [--fast | --unless-passed]
 #   --fast           gofmt and go vet only (the pre-commit hook)
 #   --unless-passed  skip everything when exactly this tree passed the full
 #                    check within the last day (the pre-push hook). A push
 #                    that failed on the network need not test it again.
+#
+# CHECK_INTEGRATION_SHARDS sets how many processes run the integration tests
+# (default 4; 1 runs them in one process as go test would).
 #
 # A full check of a clean working tree that passes is recorded in the file
 # checked-trees of the shared Git directory, which no worker can write.
@@ -100,11 +105,52 @@ if $fast; then
 fi
 
 echo "== go test (all packages but ./integration)"
-go test -count=1 $(go list ./... | grep -v '/integration$')
+# The tests of internal/core run side by side (t.Parallel). Eight at a time
+# keep them from starving the timing tests of the other packages, which run
+# at the same moment.
+go test -count=1 -parallel 8 $(go list ./... | grep -v '/integration$')
+
+# Runs the integration tests of one shard (every shards-th test, starting with
+# the shard-th) from the compiled test binary, in the package directory like
+# go test does. The binary's own output goes to the file $3.
+run_integration_shard() {
+	local binary=$1 pattern=$2 output=$3
+	(cd integration && "$binary" -test.count=1 -test.timeout=20m -test.run "$pattern") >"$output" 2>&1
+}
 
 echo "== go test ./integration"
-# The package runs about ten minutes, longer than go test's default timeout.
-go test -count=1 -timeout 20m ./integration
+shards=${CHECK_INTEGRATION_SHARDS:-4}
+case "$shards" in
+'' | *[!0-9]* | 0) echo "CHECK_INTEGRATION_SHARDS must be a positive number" >&2; exit 1 ;;
+esac
+if [ "$shards" -eq 1 ]; then
+	# The package runs about ten minutes, longer than go test's default timeout.
+	go test -count=1 -timeout 20m ./integration
+else
+	scratch=$(mktemp -d)
+	trap 'rm -rf "$scratch"' EXIT
+	go test -c -o "$scratch/integration.test" ./integration
+	(cd integration && "$scratch/integration.test" -test.list '^Test') | grep '^Test' >"$scratch/tests"
+	# Every shard takes each shards-th test, so the slow tests spread out.
+	for ((shard = 0; shard < shards; shard++)); do
+		pattern=$(awk -v shards="$shards" -v shard="$shard" '(NR - 1) % shards == shard { names = names (names == "" ? "" : "|") $0 } END { print "^(" names ")$" }' "$scratch/tests")
+		run_integration_shard "$scratch/integration.test" "$pattern" "$scratch/shard-$shard.log" &
+		pids[shard]=$!
+	done
+	failed=false
+	for ((shard = 0; shard < shards; shard++)); do
+		if wait "${pids[shard]}"; then
+			echo "integration shard $((shard + 1)) of $shards: ok"
+		else
+			failed=true
+			echo "integration shard $((shard + 1)) of $shards FAILED:"
+			cat "$scratch/shard-$shard.log"
+		fi
+	done
+	if $failed; then
+		exit 1
+	fi
+fi
 
 # Record it only if nothing changed while the tests ran.
 if [ -n "$state" ] && [ "$(checked_state)" = "$state" ]; then
