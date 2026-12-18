@@ -11,6 +11,7 @@ import (
 )
 
 func TestWorkerRunLabelSurvivesTransferAndRecovery(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()

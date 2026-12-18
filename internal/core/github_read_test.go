@@ -8,7 +8,6 @@ import (
 )
 
 func TestServiceFixesRelativeGitHubConfigPathsAtStartup(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
 	t.Chdir(t.TempDir())
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -28,7 +27,7 @@ func TestServiceFixesRelativeGitHubConfigPathsAtStartup(t *testing.T) {
 }
 
 func TestGitHubReadProfileIsScopedAtStart(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	s.SetWorkerProfilesDirectory(t.TempDir())
 	repos := []string{"org/one", "org/two"}

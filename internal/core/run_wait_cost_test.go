@@ -21,6 +21,7 @@ func (f *runFixture) setCost(requestID string, input, output int64, usd float64)
 }
 
 func TestACompactEntryCarriesTheCostSummaryOfItsRequest(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_writer", bundleOwner, runLabel)
 	f.finishNow("worker_writer", "request_writer")
@@ -43,6 +44,7 @@ func TestACompactEntryCarriesTheCostSummaryOfItsRequest(t *testing.T) {
 }
 
 func TestAWritersEntryShowsTheSumWithTheReviewInsideIt(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_writer", bundleOwner, runLabel)
 	f.finishNow("worker_writer", "request_writer")
@@ -73,6 +75,7 @@ func TestAWritersEntryShowsTheSumWithTheReviewInsideIt(t *testing.T) {
 }
 
 func TestAnUpdateEntryOfAReviewCarriesTheReviewsOwnCost(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_writer", bundleOwner, runLabel)
 	f.finishNow("worker_writer", "request_writer")

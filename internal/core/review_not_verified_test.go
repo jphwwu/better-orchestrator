@@ -8,6 +8,7 @@ import (
 const incompleteWithFinding = `{"verdict":"incomplete","reason":"Missing test fixture","findings":[{"message":"Return 42.","file":"answer","line":1}]}`
 
 func TestIncompleteReviewWithFindingsSaysWhyNothingWasVerified(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		verify bool
@@ -40,6 +41,7 @@ func TestIncompleteReviewWithFindingsSaysWhyNothingWasVerified(t *testing.T) {
 }
 
 func TestPanelWithFindingsAndAnIncompleteReviewerStillVerifies(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionWithOptions(t, ReviewerOptions{
 		Reviewers:      []ReviewerSpec{{Runtime: RuntimeOpenCode}, {Runtime: RuntimeCodex}},
 		VerifyFindings: profilePointer(true),
@@ -64,6 +66,7 @@ func TestPanelWithFindingsAndAnIncompleteReviewerStillVerifies(t *testing.T) {
 }
 
 func TestIncompleteReviewWithFindingsInALaterRoundIsTheOutcomeOfTheRoot(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 2)
 	_, firstID := f.fix()
 	f.edit("first correction")

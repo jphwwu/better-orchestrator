@@ -105,13 +105,12 @@ func newRejectingService(t *testing.T, backend *rejectingBackend) *Service {
 // function that shuts it down, for a test that restarts it.
 func newRejectingServiceIn(t *testing.T, stateDir string, backend *rejectingBackend) (*Service, func()) {
 	t.Helper()
-	previous := newBackends
-	newBackends = func(*Service) *worker.Registry {
+	restore := replaceBackends(t, stateDir, func(*Service, func(*Service) *worker.Registry) *worker.Registry {
 		registry := worker.NewRegistry()
 		registry.Register(worker.OpenCode, backend)
 		return registry
-	}
-	defer func() { newBackends = previous }()
+	})
+	defer restore()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	service, err := NewService(ctx, stateDir, "", "")
@@ -157,6 +156,7 @@ func onlyWorker(t *testing.T, service *Service) Worker {
 }
 
 func TestOpenCodeWorkerReportsWhatTheSessionConfirmed(t *testing.T) {
+	t.Parallel()
 	service := newRejectingService(t, &rejectingBackend{rejectFrom: 99})
 	_, outcome := startRejectedWriter(t, service)
 	if outcome.Status != completed {
@@ -176,6 +176,7 @@ func TestOpenCodeWorkerReportsWhatTheSessionConfirmed(t *testing.T) {
 }
 
 func TestRejectedModelAtTheFirstPromptFailsTheWorkerAndRemovesAnUnchangedWorktree(t *testing.T) {
+	t.Parallel()
 	service := newRejectingService(t, &rejectingBackend{rejectFrom: 1})
 	receipt, outcome := startRejectedWriter(t, service)
 
@@ -204,6 +205,7 @@ func TestRejectedModelAtTheFirstPromptFailsTheWorkerAndRemovesAnUnchangedWorktre
 }
 
 func TestRejectedModelKeepsAWorktreeThatHoldsTheWorkersFiles(t *testing.T) {
+	t.Parallel()
 	service := newRejectingService(t, &rejectingBackend{rejectFrom: 1, dirty: func(checkout string) {
 		if err := os.WriteFile(filepath.Join(checkout, "notes.txt"), []byte("work in progress"), 0600); err != nil {
 			t.Error(err)
@@ -226,6 +228,7 @@ func TestRejectedModelKeepsAWorktreeThatHoldsTheWorkersFiles(t *testing.T) {
 }
 
 func TestRejectedModelAfterEarlierWorkKeepsTheWorktree(t *testing.T) {
+	t.Parallel()
 	service := newRejectingService(t, &rejectingBackend{rejectFrom: 2})
 	receipt, first := startRejectedWriter(t, service)
 	if first.Status != completed {
@@ -251,6 +254,7 @@ func TestRejectedModelAfterEarlierWorkKeepsTheWorktree(t *testing.T) {
 }
 
 func TestRejectedModelKeepsTheWorktreeWhenTheWorkersProcessesDidNotEnd(t *testing.T) {
+	t.Parallel()
 	service := newRejectingService(t, &rejectingBackend{rejectFrom: 1, endErr: errors.New("a worker process survived")})
 	_, outcome := startRejectedWriter(t, service)
 
@@ -276,6 +280,7 @@ func TestRejectedModelKeepsTheWorktreeWhenTheWorkersProcessesDidNotEnd(t *testin
 }
 
 func TestRejectedModelRemovesARestoredWorktreeButKeepsItsBranch(t *testing.T) {
+	t.Parallel()
 	var service *Service
 	service = newRejectingService(t, &rejectingBackend{rejectFrom: 1, dirty: func(string) {
 		service.mu.Lock()
@@ -301,6 +306,7 @@ func TestRejectedModelRemovesARestoredWorktreeButKeepsItsBranch(t *testing.T) {
 }
 
 func TestRejectedModelKeepsTheWorktreeWhileAnotherRequestIsQueued(t *testing.T) {
+	t.Parallel()
 	backend := &rejectingBackend{rejectFrom: 1, hold: make(chan struct{}), entered: make(chan struct{})}
 	service := newRejectingService(t, backend)
 	receipt, err := service.Start(StartInput{

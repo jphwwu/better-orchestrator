@@ -125,13 +125,12 @@ func (s *storedTestSession) DeleteStoredSessions(_ context.Context, ids []string
 // removal of leftover sessions after a restart reaches it.
 func newStoredSessionService(t *testing.T, stateDir string, backend *storedSessionBackend) *Service {
 	t.Helper()
-	previous := newBackends
-	newBackends = func(*Service) *worker.Registry {
+	restore := replaceBackends(t, stateDir, func(*Service, func(*Service) *worker.Registry) *worker.Registry {
 		registry := worker.NewRegistry()
 		registry.Register(worker.OpenCode, backend)
 		return registry
-	}
-	defer func() { newBackends = previous }()
+	})
+	defer restore()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	service, err := NewService(ctx, stateDir, "", "")
@@ -170,6 +169,7 @@ func readWorkerRecord(t *testing.T, stateDir, requestID string) Worker {
 }
 
 func TestStartCanceledRightAfterOpenRemovesItsStoredSession(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	backend := &storedSessionBackend{opened: make(chan struct{}), release: make(chan struct{})}
 	service := newStoredSessionService(t, stateDir, backend)
@@ -200,6 +200,7 @@ func TestStartCanceledRightAfterOpenRemovesItsStoredSession(t *testing.T) {
 }
 
 func TestStoredSessionsLeftByAnInterruptedStartAreRemovedAfterRestart(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	backend := &storedSessionBackend{opened: make(chan struct{}), release: make(chan struct{})}
 	service := newStoredSessionService(t, stateDir, backend)
@@ -223,6 +224,7 @@ func TestStoredSessionsLeftByAnInterruptedStartAreRemovedAfterRestart(t *testing
 }
 
 func TestStoredSessionsKeptAfterAFailedRemovalAreRetriedAfterRestart(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	backend := &storedSessionBackend{opened: make(chan struct{}), release: make(chan struct{}), failLive: true}
 	service := newStoredSessionService(t, stateDir, backend)
@@ -248,6 +250,7 @@ func TestStoredSessionsKeptAfterAFailedRemovalAreRetriedAfterRestart(t *testing.
 }
 
 func TestClosingAWorkerRemovesItsStoredSessions(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	backend := &storedSessionBackend{}
 	service := newStoredSessionService(t, stateDir, backend)
@@ -276,6 +279,7 @@ func TestClosingAWorkerRemovesItsStoredSessions(t *testing.T) {
 }
 
 func TestClosingARestoredWorkerRemovesItsStoredSessionsWithoutALiveSession(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	service := newStoredSessionService(t, stateDir, &storedSessionBackend{})
 	receipt, err := service.Start(StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Task: "Review before restart"})
@@ -304,6 +308,7 @@ func TestClosingARestoredWorkerRemovesItsStoredSessionsWithoutALiveSession(t *te
 }
 
 func TestClosingARestoredWorkerReturnsBeforeItsStoredSessionsAreRemoved(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	service := newStoredSessionService(t, stateDir, &storedSessionBackend{})
 	receipt, err := service.Start(StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Task: "Review before restart"})
@@ -355,6 +360,7 @@ func waitForStoredSessionRemoval(t *testing.T, storage *storedSessionBackend, st
 }
 
 func TestFollowUpRecordsAReopenedStoredSessionBeforeRetiringTheOldOne(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	service := newStoredSessionService(t, stateDir, &storedSessionBackend{})
 	receipt, err := service.Start(StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Task: "Review before restart"})

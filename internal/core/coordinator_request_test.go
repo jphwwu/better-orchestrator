@@ -10,6 +10,7 @@ import (
 )
 
 func TestCoordinatorResultReviewOutcome(t *testing.T) {
+	t.Parallel()
 	requestedReviewer := ReviewerOptions{Runtime: RuntimeCodex}
 	refutedFinding := ReviewFinding{Verification: "refuted"}
 	incompletePanel := &Review{
@@ -124,6 +125,7 @@ func TestCoordinatorResultReviewOutcome(t *testing.T) {
 }
 
 func TestCoordinatorResultSerializesCurrentFindingsOnceByDefault(t *testing.T) {
+	t.Parallel()
 	findings := []ReviewFinding{{
 		ID: "finding-1", ReviewerRequestID: "reviewer-request", File: "main.go", Line: 5,
 		Message: strings.Repeat("x", 11_000), Verification: "confirmed",
@@ -159,6 +161,7 @@ func TestCoordinatorResultSerializesCurrentFindingsOnceByDefault(t *testing.T) {
 }
 
 func TestCoordinatorResultKeepsBothEndsOfAnOversizedErrorAndPreservesReviewHistory(t *testing.T) {
+	t.Parallel()
 	message := "Worker startup failed.\n" + strings.Repeat("<&\x00é😀", 5_000) + "\nExit code 1."
 	status := RequestStatus{Request: Request{
 		Status:        failed,
@@ -190,6 +193,7 @@ func TestCoordinatorResultKeepsBothEndsOfAnOversizedErrorAndPreservesReviewHisto
 }
 
 func TestCoordinatorResultDropsOversizedCorrectionReportsWithoutChangingHistory(t *testing.T) {
+	t.Parallel()
 	writerReport := strings.Repeat("Long correction report. ", 1_000)
 	status := RequestStatus{Request: Request{
 		Task:  strings.Repeat("Task. ", 4_000),
@@ -220,6 +224,7 @@ func TestCoordinatorResultDropsOversizedCorrectionReportsWithoutChangingHistory(
 }
 
 func TestCoordinatorResultBoundsIncompleteReviewDiagnostics(t *testing.T) {
+	t.Parallel()
 	reason := "The reviewer could not finish. " + strings.Repeat("<&é", 10_000)
 	status := RequestStatus{Request: Request{
 		Review: &Review{
@@ -245,6 +250,7 @@ func TestCoordinatorResultBoundsIncompleteReviewDiagnostics(t *testing.T) {
 }
 
 func TestCoordinatorResultKeepsRequiredFindingsEvenWhenTheyExceedTheBudget(t *testing.T) {
+	t.Parallel()
 	findings := []ReviewFinding{{Message: strings.Repeat("x", 21_000)}}
 	status := RequestStatus{Request: Request{
 		Review: &Review{Status: "findings", Findings: findings},
@@ -257,6 +263,7 @@ func TestCoordinatorResultKeepsRequiredFindingsEvenWhenTheyExceedTheBudget(t *te
 }
 
 func TestOpenCodeDollarFigureIsEstimatedAndTheStateBelongsToTheTokens(t *testing.T) {
+	t.Parallel()
 	usd := 1.97
 	record := CostRecord{State: CostMeasured, Tokens: &TokenCounts{InputTokens: 10, OutputTokens: 2}, RuntimeCostUSD: &usd}
 	got := record.summary()
@@ -266,6 +273,7 @@ func TestOpenCodeDollarFigureIsEstimatedAndTheStateBelongsToTheTokens(t *testing
 }
 
 func TestBriefLineLeavesOutTheQuietReviewOutcomes(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"not requested", "no review"} {
 		if line := (RunEntry{ReviewOutcome: outcome}).briefLine(); strings.Contains(line, outcome) {
 			t.Errorf("brief line %q shows %q", line, outcome)

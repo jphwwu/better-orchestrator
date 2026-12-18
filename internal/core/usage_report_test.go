@@ -7,6 +7,7 @@ import (
 )
 
 func TestUsageWithoutTokenCountsSaysTheyAreNotReported(t *testing.T) {
+	t.Parallel()
 	modelOnly := (&WorkerUsage{EffectiveModel: "google/gemini-4-neon", EffectiveEffort: "high"}).snapshot()
 	if !modelOnly.TokensNotReported {
 		t.Fatalf("usage without token counts = %+v, want tokens_not_reported", modelOnly)

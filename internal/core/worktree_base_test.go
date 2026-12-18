@@ -27,6 +27,7 @@ func commitOnTop(t *testing.T, repo string) string {
 }
 
 func TestWritingStartCreatesItsWorktreeAtTheChosenBase(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	repo := initStartupTestRepository(t)
 	old := commitOnTop(t, repo)
@@ -49,6 +50,7 @@ func TestWritingStartCreatesItsWorktreeAtTheChosenBase(t *testing.T) {
 }
 
 func TestStartWithAnUnknownBaseCreatesNothing(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, stateDir, startupTestBackend{entered: make(chan struct{})})
@@ -66,6 +68,7 @@ func TestStartWithAnUnknownBaseCreatesNothing(t *testing.T) {
 }
 
 func TestBaseOnAReadOnlyWorkerFails(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{entered: make(chan struct{})})
 
@@ -78,6 +81,7 @@ func TestBaseOnAReadOnlyWorkerFails(t *testing.T) {
 }
 
 func TestPreviewShowsTheResolvedBaseCommit(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	old := commitOnTop(t, repo)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{entered: make(chan struct{})})
@@ -126,6 +130,7 @@ func baseWorktree(t *testing.T, ref string) (*Worktree, string) {
 }
 
 func TestCleanupBaseFollowsARemoteRefTheBranchIsLaterMergedInto(t *testing.T) {
+	t.Parallel()
 	tree, old := baseWorktree(t, "origin/main")
 	if tree.BaseRef != "refs/remotes/origin/main" || tree.BaseCommit != old {
 		t.Fatalf("worktree base = %q at %q", tree.BaseRef, tree.BaseCommit)
@@ -144,6 +149,7 @@ func TestCleanupBaseFollowsARemoteRefTheBranchIsLaterMergedInto(t *testing.T) {
 }
 
 func TestCleanupBaseOfHEADStillSeesUnmergedCommits(t *testing.T) {
+	t.Parallel()
 	tree, old := baseWorktree(t, "HEAD")
 	if !strings.HasPrefix(tree.BaseRef, "refs/heads/") {
 		t.Fatalf("base ref = %q, want the current branch", tree.BaseRef)
@@ -158,6 +164,7 @@ func TestCleanupBaseOfHEADStillSeesUnmergedCommits(t *testing.T) {
 }
 
 func TestCleanupBaseOfASHAUsesTheRecordedCommit(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	old := commitOnTop(t, repo)
 	base, err := resolveWorktreeBase(t.Context(), repo, old)
@@ -171,6 +178,7 @@ func TestCleanupBaseOfASHAUsesTheRecordedCommit(t *testing.T) {
 }
 
 func TestRetriedStartReplaysEvenAfterItsBaseRefIsGone(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	commitOnTop(t, repo)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{entered: make(chan struct{}, 1)})
@@ -189,6 +197,7 @@ func TestRetriedStartReplaysEvenAfterItsBaseRefIsGone(t *testing.T) {
 }
 
 func TestWriterMergeBaseUsesTheSelectedRefOrStartingBranch(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{entered: make(chan struct{})})
 	gitFixture(t, repo, "branch", "chosen")

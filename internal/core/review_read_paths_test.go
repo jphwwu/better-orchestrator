@@ -103,6 +103,7 @@ func TestVerifierRefusesReadPathReplacedAfterReviewerTurn(t *testing.T) {
 }
 
 func TestReviewWithoutReadPathsKeepsSnapshotOnlyPrompt(t *testing.T) {
+	t.Parallel()
 	f := newReadPathReview(t, RuntimeOpenCode, "")
 	f.start(nil)
 
@@ -204,7 +205,6 @@ type readPathReviewFixture struct {
 
 func newReadPathReview(t *testing.T, runtime Runtime, path string) *readPathReviewFixture {
 	t.Helper()
-	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	f := &correctionFixture{T: t, Service: s, writer: reviewRuntime(), reviewer: reviewRuntime()}
 	backend := &preparingReadPathReviewer{scriptedReviewRuntime: f.reviewer}

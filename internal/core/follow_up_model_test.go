@@ -56,6 +56,7 @@ func startOpenCodeWorkerWithModel(t *testing.T) (*Service, *recordingBackend, Re
 }
 
 func TestFollowUpToAnOpenCodeWorkerAcceptsItsOwnModelAndEffort(t *testing.T) {
+	t.Parallel()
 	service, backend, first := startOpenCodeWorkerWithModel(t)
 	model, effort := "opencode-go/minimax-m4", "high"
 
@@ -87,6 +88,7 @@ func TestFollowUpToAnOpenCodeWorkerAcceptsItsOwnModelAndEffort(t *testing.T) {
 }
 
 func TestFollowUpToAnOpenCodeWorkerRejectsAnotherModelOrEffort(t *testing.T) {
+	t.Parallel()
 	service, _, first := startOpenCodeWorkerWithModel(t)
 	other, otherEffort := "opencode-go/glm-5.3", "low"
 	model := "opencode-go/minimax-m4"

@@ -20,6 +20,7 @@ func writeTestFile(t *testing.T, repo, name, content string) {
 }
 
 func TestDiffPathsNarrowTrackedAndUntrackedFiles(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	commitTestFile(t, repo, "a.txt", "one\n", "First")
 	writeTestFile(t, repo, "app.py", "print(1)\n")
@@ -64,6 +65,7 @@ func TestDiffPathsNarrowTrackedAndUntrackedFiles(t *testing.T) {
 }
 
 func TestDiffPathsWithoutDiffBaseAreRefused(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	commitTestFile(t, repo, "a.txt", "one\n", "First")
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{entered: make(chan struct{})})
@@ -82,6 +84,7 @@ func TestDiffPathsWithoutDiffBaseAreRefused(t *testing.T) {
 }
 
 func TestDiffOverTheBudgetNamesTheLargestPaths(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	commitTestFile(t, repo, "a.txt", "one\n", "First")
 	writeTestFile(t, repo, "data/raw/big.csv", strings.Repeat("x", reviewBudgetBytes+1024)+"\n")
@@ -120,6 +123,7 @@ func TestDiffOverTheBudgetNamesTheLargestPaths(t *testing.T) {
 }
 
 func TestDiffOverTheBudgetNamesTrackedPatchesToo(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	commitTestFile(t, repo, "a.txt", "one\n", "First")
 	if err := os.MkdirAll(filepath.Join(repo, "logs"), 0700); err != nil {
@@ -141,6 +145,7 @@ func TestDiffOverTheBudgetNamesTrackedPatchesToo(t *testing.T) {
 }
 
 func TestDiffPathsSurviveRestartRecordAndShowInThePreamble(t *testing.T) {
+	t.Parallel()
 	diff := DiffBase{Ref: "main", Snapshot: "/tmp/snap", Paths: []string{"*.py"}}
 	if text := diff.preamble(); !strings.Contains(text, "*.py") {
 		t.Errorf("preamble = %q, want the filter", text)

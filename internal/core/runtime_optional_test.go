@@ -16,6 +16,7 @@ type backendWithoutCatalog struct {
 }
 
 func TestRuntimeOptionalBackendAndSessionDefaults(t *testing.T) {
+	t.Parallel()
 	s := capabilityService(t, nil)
 	backend := &modelBackend{}
 	s.backends.Register(worker.OpenCode, backendWithoutCatalog{backend, opencode.Backend{}})
@@ -52,6 +53,7 @@ func TestRuntimeOptionalBackendAndSessionDefaults(t *testing.T) {
 }
 
 func TestRuntimeWithoutSessionStoreKeepsOwnedSessions(t *testing.T) {
+	t.Parallel()
 	s := capabilityService(t, nil)
 	s.backends.Register(worker.OpenCode, &modelBackend{})
 	removal := s.deleteOwnedSessions(Worker{Runtime: RuntimeOpenCode, NativeSessionID: "owned"}, nil)

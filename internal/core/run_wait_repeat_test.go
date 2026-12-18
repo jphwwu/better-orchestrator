@@ -12,6 +12,7 @@ import (
 )
 
 func TestRepeatedRunBundleReportsCurrentStateUntilAcknowledged(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.addWorker("worker_2", bundleOwner, runLabel)
@@ -50,6 +51,7 @@ func TestRepeatedRunBundleReportsCurrentStateUntilAcknowledged(t *testing.T) {
 }
 
 func TestRepeatedRunBundleReportsOnlyOpenQuestionsAndStalls(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("questioner", bundleOwner, runLabel)
 	silent := f.addWorker("silent", bundleOwner, runLabel)
@@ -91,6 +93,7 @@ func TestRepeatedRunBundleReportsOnlyOpenQuestionsAndStalls(t *testing.T) {
 }
 
 func TestRepeatedRunBundleReportsTheCallingWaitsScope(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_a", bundleOwner, runLabel)
 	f.addWorker("worker_b", bundleOwner, "run-b")
@@ -112,6 +115,7 @@ func TestRepeatedRunBundleReportsTheCallingWaitsScope(t *testing.T) {
 }
 
 func TestRepeatedRunBundleAfterRestartUsesLiveStateWithOlderOnDiskMetadata(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.finishNow("worker_1", "request_1")

@@ -6,6 +6,7 @@ import (
 )
 
 func TestRuntimeStartRefusalOrder(t *testing.T) {
+	t.Parallel()
 	s := capabilityService(t, nil)
 	blank := " "
 	for _, test := range []struct {
@@ -30,6 +31,7 @@ func TestRuntimeStartRefusalOrder(t *testing.T) {
 }
 
 func TestUnknownRuntimeIsRefusedWithTheRuntimesTheBuildOffers(t *testing.T) {
+	t.Parallel()
 	service := capabilityService(t, nil)
 	_, capabilitiesErr := service.RuntimeCapabilities(t.Context(), RuntimeCapabilitiesInput{Runtime: "gemini"})
 	_, modelsErr := service.ListModels(t.Context(), ModelCatalogInput{Runtime: "gemini"})
@@ -41,6 +43,7 @@ func TestUnknownRuntimeIsRefusedWithTheRuntimesTheBuildOffers(t *testing.T) {
 }
 
 func TestCopilotWorkersPassTheStartChecks(t *testing.T) {
+	t.Parallel()
 	service := capabilityService(t, nil)
 	for _, role := range []string{readOnly, writing} {
 		if _, err := service.PreviewWorkerStart(WorkerStartOptions{Runtime: RuntimeCopilot, Role: role, Model: "gpt-6.2-sol"}); err != nil {

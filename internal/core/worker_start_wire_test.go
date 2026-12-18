@@ -10,6 +10,7 @@ import (
 )
 
 func TestLegacyWorkerStartRecordsLoadAndKeepTheirJSON(t *testing.T) {
+	t.Parallel()
 	history, err := os.ReadFile("testdata/legacy-worker-start.json")
 	if err != nil {
 		t.Fatal(err)

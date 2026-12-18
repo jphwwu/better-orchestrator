@@ -27,6 +27,7 @@ func assertWorktreeOutcome(t *testing.T, result any, commits, uncommitted, outco
 }
 
 func TestFinishedWriterReportsCommitsForEachRequest(t *testing.T) {
+	t.Parallel()
 	f, tree := startChangesFixture(t)
 	writeWIPFile(t, tree, "tracked", "worker delivery")
 	gitFixture(t, tree.Path, "add", "tracked")
@@ -71,6 +72,7 @@ func TestFinishedWriterReportsCommitsForEachRequest(t *testing.T) {
 }
 
 func TestFinishedWriterSkipsBaseMerge(t *testing.T) {
+	t.Parallel()
 	f, tree := startChangesFixture(t)
 	repo := f.service.Snapshot().Workers[0].Repository
 	gitFixture(t, repo, "commit", "--allow-empty", "-qm", "Base update")
@@ -79,6 +81,7 @@ func TestFinishedWriterSkipsBaseMerge(t *testing.T) {
 }
 
 func TestFinishedWriterReportsAnUnsafeWorktreeAsUnknown(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	service.backends.Register(worker.Codex, unsafeFinishBackend{})
 	receipt, err := service.Start(StartInput{Repository: initStartupTestRepository(t), Role: writing, Task: "Write"})
@@ -109,6 +112,7 @@ func (unsafeFinishSession) Close()                    {}
 // With a WIP commit nobody is sure of, nobody knows whose commits the branch
 // has.
 func TestOutcomeIsUnknownWithAnUncertainWIPCommit(t *testing.T) {
+	t.Parallel()
 	for _, message := range []string{unnamedWIPMessage, uncertainWIPMessage} {
 		outcome := captureRequestWorktreeOutcome(t.Context(), Worker{Role: writing, Worktree: &Worktree{}},
 			Request{Revision: RequestRevision{Head: "a"}, WIPMessage: message}, RequestRevision{Head: "a"}, false)

@@ -12,6 +12,7 @@ import (
 // A request that ends while no TUI shows its worker announces itself once, so
 // that the service can play the finished sound without a TUI in view.
 func TestFinishedRequestAnnouncesOnceWithoutAnOpenConversation(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		viewing bool
@@ -108,6 +109,7 @@ func (b *finishedTestBackend) Run(_ worker.Session, request worker.Request) (wor
 }
 
 func TestReviewersAndVerifierFinishSilently(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionWithOptions(t, ReviewerOptions{
 		Reviewers:      []ReviewerSpec{{Runtime: RuntimeOpenCode}, {Runtime: RuntimeCodex}},
 		VerifyFindings: profilePointer(true),

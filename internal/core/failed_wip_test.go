@@ -46,7 +46,6 @@ func (s failingSession) EndWorkerProcesses() error { return s.endErr }
 
 func startFailingWriter(t *testing.T, input StartInput, session worker.Session) (*cancelFixture, *Worktree) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	backend := failingBackend{
 		entered: make(chan struct{}), release: make(chan struct{}), session: session,
 		err: errors.New("OpenCode stopped the request after a denied operation"),
@@ -66,6 +65,7 @@ func writerInput(mode worker.CommitMode) StartInput {
 }
 
 func TestFailedWriterSavesItsPartialWorkAsAWIPCommit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		session worker.Session
@@ -106,6 +106,7 @@ func TestFailedWriterSavesItsPartialWorkAsAWIPCommit(t *testing.T) {
 }
 
 func TestFailedWriterWithoutChangesMakesNoCommit(t *testing.T) {
+	t.Parallel()
 	f, tree := startFailingWriter(t, writerInput(worker.CommitAuto), failingSession{shutdownSession{reusable: true}, nil})
 	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
 
@@ -118,6 +119,7 @@ func TestFailedWriterWithoutChangesMakesNoCommit(t *testing.T) {
 }
 
 func TestFailedWriterWithCommitNeverKeepsItsFilesUncommitted(t *testing.T) {
+	t.Parallel()
 	f, tree := startFailingWriter(t, writerInput(worker.CommitNever), failingSession{shutdownSession{reusable: true}, nil})
 	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
 	writeWIPFile(t, tree, "untracked.txt", "partial")
@@ -134,6 +136,7 @@ func TestFailedWriterWithCommitNeverKeepsItsFilesUncommitted(t *testing.T) {
 }
 
 func TestFailedReadOnlyWorkerHasNoWIPStep(t *testing.T) {
+	t.Parallel()
 	f, _ := startFailingWriter(t, StartInput{Task: "Review the code."}, failingSession{shutdownSession{reusable: true}, nil})
 
 	status := f.finish()
@@ -144,6 +147,7 @@ func TestFailedReadOnlyWorkerHasNoWIPStep(t *testing.T) {
 }
 
 func TestFailedWriterWhoseProcessesWereNotConfirmedEndedGetsNoWIPCommit(t *testing.T) {
+	t.Parallel()
 	session := failingSession{shutdownSession{reusable: true}, errors.New("process scan incomplete")}
 	f, tree := startFailingWriter(t, writerInput(worker.CommitAuto), session)
 	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
@@ -162,6 +166,7 @@ func TestFailedWriterWhoseProcessesWereNotConfirmedEndedGetsNoWIPCommit(t *testi
 }
 
 func TestFailedWriterLeavesAMergeInProgress(t *testing.T) {
+	t.Parallel()
 	f, tree := startFailingWriter(t, writerInput(worker.CommitAuto), failingSession{shutdownSession{reusable: true}, nil})
 	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
 	if err := os.WriteFile(filepath.Join(tree.GitDir, "MERGE_HEAD"), []byte(head+"\n"), 0600); err != nil {
@@ -177,6 +182,7 @@ func TestFailedWriterLeavesAMergeInProgress(t *testing.T) {
 }
 
 func TestWIPSubjectNamesWhyTheCommitWasMade(t *testing.T) {
+	t.Parallel()
 	w := Worker{WorkerIdentity: WorkerIdentity{Name: "draft  'worker'"}}
 	for reason, want := range map[wipReason]string{
 		wipCanceled:  "WIP: draft 'worker' (canceled)",

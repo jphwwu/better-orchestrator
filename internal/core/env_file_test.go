@@ -16,7 +16,6 @@ import (
 // state. It returns the path as the service resolves it.
 func databaseEnvFile(t *testing.T) string {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -38,6 +37,7 @@ func startDatabaseWriter(t *testing.T, envFile string, reviewer ReviewerOptions,
 // goes back to the writer, whose correction names the open port, and the
 // review that follows a passing check names the check.
 func TestCheckRunsWithTheEnvFileAndPortsBeforeTheReview(t *testing.T) {
+	t.Parallel()
 	envFile := databaseEnvFile(t)
 	script := &checkScript{answers: []sandbox.CommandRun{failedRun(1, "DatabaseIT.insert failed"), {}}}
 	f := startDatabaseWriter(t, envFile, reviewerWith(1), script)
@@ -78,6 +78,7 @@ func TestCheckRunsWithTheEnvFileAndPortsBeforeTheReview(t *testing.T) {
 
 // The writer's runtime learns the env file and ports with its descriptor.
 func TestWriterDescriptorCarriesTheEnvFileAndPorts(t *testing.T) {
+	t.Parallel()
 	envFile := databaseEnvFile(t)
 	f := startDatabaseWriter(t, envFile, ReviewerOptions{}, nil)
 	f.writer.reply <- "Done."
@@ -92,6 +93,7 @@ func TestWriterDescriptorCarriesTheEnvFileAndPorts(t *testing.T) {
 // An env file that cannot be read during the check is the service's
 // problem, not the writer's: check status error, no correction round.
 func TestUnreadableEnvFileGivesCheckErrorWithoutCorrection(t *testing.T) {
+	t.Parallel()
 	envFile := databaseEnvFile(t)
 	unreadable := &sandbox.EnvFileError{Path: envFile, Reason: "it does not exist"}
 	script := &checkScript{errs: []error{unreadable}}
@@ -111,6 +113,7 @@ func TestUnreadableEnvFileGivesCheckErrorWithoutCorrection(t *testing.T) {
 }
 
 func TestStartRefusesEnvFileAndPortsForReadOnlyWorkersAndBadPorts(t *testing.T) {
+	t.Parallel()
 	envFile := databaseEnvFile(t)
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	repository := initStartupTestRepository(t)
@@ -134,7 +137,7 @@ func TestStartRefusesEnvFileAndPortsForReadOnlyWorkersAndBadPorts(t *testing.T) 
 }
 
 func TestStartRefusesAnEnvFileInsideAWorktreeWithTheRuleNamed(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	stateDir := t.TempDir()
 	s := newStartupTestService(t, stateDir, startupTestBackend{})
 	inside := filepath.Join(stateDir, "worktrees", "worker_1", "db.env")
@@ -154,6 +157,7 @@ func TestStartRefusesAnEnvFileInsideAWorktreeWithTheRuleNamed(t *testing.T) {
 // The path and ports are part of a start's submission identity: a retry
 // with the same ones replays, another file or port is a new submission.
 func TestEnvFileAndPortsArePartOfTheSubmissionIdentity(t *testing.T) {
+	t.Parallel()
 	envFile := databaseEnvFile(t)
 	other := filepath.Join(filepath.Dir(envFile), "other.env")
 	if err := os.WriteFile(other, []byte("DB_USER=tester\n"), 0600); err != nil {
@@ -184,6 +188,7 @@ func TestEnvFileAndPortsArePartOfTheSubmissionIdentity(t *testing.T) {
 }
 
 func TestProfileSetsAndClearsEnvFileAndPorts(t *testing.T) {
+	t.Parallel()
 	envFile := databaseEnvFile(t)
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	s.SetWorkerProfilesDirectory(t.TempDir())

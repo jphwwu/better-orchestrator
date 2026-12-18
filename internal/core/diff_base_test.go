@@ -33,6 +33,7 @@ func commitTestFile(t *testing.T, repo, name, content, message string) string {
 }
 
 func TestPreviewShowsTheResolvedDiffBase(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	base := commitTestFile(t, repo, "a.txt", "one\n", "First")
 	head := commitTestFile(t, repo, "a.txt", "one\ntwo\n", "Second")
@@ -59,6 +60,7 @@ func TestPreviewShowsTheResolvedDiffBase(t *testing.T) {
 }
 
 func TestDiffBaseFailsOnAWritingWorkerNamingBase(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{entered: make(chan struct{})})
 
@@ -72,6 +74,7 @@ func TestDiffBaseFailsOnAWritingWorkerNamingBase(t *testing.T) {
 }
 
 func TestStartWithAnUnknownDiffBaseCreatesNothing(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, stateDir, startupTestBackend{entered: make(chan struct{})})
@@ -89,6 +92,7 @@ func TestStartWithAnUnknownDiffBaseCreatesNothing(t *testing.T) {
 }
 
 func TestFailedStartRemovesTheDiffSnapshot(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	repo := initStartupTestRepository(t)
 	commitTestFile(t, repo, "a.txt", "one\n", "First")
@@ -108,6 +112,7 @@ func TestFailedStartRemovesTheDiffSnapshot(t *testing.T) {
 }
 
 func TestDiffSnapshotCoversTheChangeSinceTheMergeBase(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	root := commitTestFile(t, repo, "a.txt", "one\n", "Root")
 	git := func(args ...string) {
@@ -171,6 +176,7 @@ func TestDiffSnapshotCoversTheChangeSinceTheMergeBase(t *testing.T) {
 }
 
 func TestDiffSnapshotOverTheBudgetKeepsTheLogAndSaysItIsIncomplete(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	commitTestFile(t, repo, "a.txt", "one\n", "First")
 	commitTestFile(t, repo, "huge.txt", strings.Repeat("x", reviewBudgetBytes+1024), "Add a huge file")
@@ -193,6 +199,7 @@ func TestDiffSnapshotOverTheBudgetKeepsTheLogAndSaysItIsIncomplete(t *testing.T)
 }
 
 func TestDiffSnapshotNoticesAHeadThatMovedSinceTheStart(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	commitTestFile(t, repo, "a.txt", "one\n", "First")
 	diff, err := resolveDiffBase(t.Context(), repo, "HEAD")
@@ -209,6 +216,7 @@ func TestDiffSnapshotNoticesAHeadThatMovedSinceTheStart(t *testing.T) {
 }
 
 func TestDiffBasePreambleNamesTheDirectoryAndBothCommits(t *testing.T) {
+	t.Parallel()
 	var none *DiffBase
 	if none.preamble() != "" || (&DiffBase{}).preamble() != "" {
 		t.Fatal("a worker without a snapshot got a preamble")
@@ -232,6 +240,7 @@ func TestDiffBasePreambleNamesTheDirectoryAndBothCommits(t *testing.T) {
 }
 
 func TestRetriedDiffBaseStartReplaysEvenAfterItsRefIsGone(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	commitTestFile(t, repo, "a.txt", "one\n", "First")
 	gitFixture(t, repo, "tag", "review-base")
@@ -264,6 +273,7 @@ func TestRetriedDiffBaseStartReplaysEvenAfterItsRefIsGone(t *testing.T) {
 }
 
 func TestStartupRemovesOnlyStaleDiffSnapshots(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	repo := initStartupTestRepository(t)
 	commitTestFile(t, repo, "a.txt", "one\n", "First")

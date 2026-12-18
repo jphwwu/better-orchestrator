@@ -21,6 +21,7 @@ func options(labels ...string) []worker.QuestionOption {
 }
 
 func TestValidateAnswers(t *testing.T) {
+	t.Parallel()
 	question := Question{Prompts: []worker.QuestionPrompt{
 		{ID: "format", Header: "Format", Options: options("Plain", "Markdown")},
 		{ID: "approach", Header: "Approach", IsOther: true, Optional: true, Options: options("Safe", "Bold")},
@@ -76,6 +77,7 @@ func TestValidateAnswers(t *testing.T) {
 }
 
 func TestValidateAnswersTrimsKeptValues(t *testing.T) {
+	t.Parallel()
 	question := Question{Prompts: []worker.QuestionPrompt{
 		{ID: "count", Header: "Count", Kind: "integer"},
 		{ID: "format", Header: "Format", Options: options("Plain")},
@@ -89,6 +91,7 @@ func TestValidateAnswersTrimsKeptValues(t *testing.T) {
 }
 
 func TestQuestionAnswersAcceptStringsAndLists(t *testing.T) {
+	t.Parallel()
 	var answers worker.QuestionAnswers
 	if err := json.Unmarshal([]byte(`{"single":"Plain","several":["A","B"],"none":[]}`), &answers); err != nil {
 		t.Fatal(err)
@@ -105,6 +108,7 @@ func TestQuestionAnswersAcceptStringsAndLists(t *testing.T) {
 }
 
 func TestUnrecordedQuestionIsDeclinedSoTheWorkerContinues(t *testing.T) {
+	t.Parallel()
 	// A missing state directory makes recording the question fail.
 	service := &Service{requestState: newRequestState(t.TempDir() + "/missing"), pendingQuestions: make(map[string]pendingQuestion)}
 	run := &workerRun{worker: Worker{ID: "worker"}}
@@ -128,6 +132,7 @@ func TestUnrecordedQuestionIsDeclinedSoTheWorkerContinues(t *testing.T) {
 }
 
 func TestLateAnswerExplainsWhyTheQuestionCouldNotBeRecorded(t *testing.T) {
+	t.Parallel()
 	service, run, request := questionService(t, WorkerOwner{})
 	service.stateDir += "/missing"
 	service.questionObserver(run, request).Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "What now?"}},
@@ -140,6 +145,7 @@ func TestLateAnswerExplainsWhyTheQuestionCouldNotBeRecorded(t *testing.T) {
 }
 
 func TestLateAnswerExplainsWhyTheRuntimeDeclinedAnUnsupportedQuestion(t *testing.T) {
+	t.Parallel()
 	service, run, request := questionService(t, WorkerOwner{})
 	service.questionObserver(run, request).Rejected("server", []worker.QuestionPrompt{{ID: "form", Header: "Unsupported form"}})
 

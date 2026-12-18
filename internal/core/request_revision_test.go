@@ -10,6 +10,7 @@ import (
 )
 
 func TestRequestRevisionFingerprintsTrackedAndUntrackedChanges(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	const tracked = "file with spaces.txt"
 	write := func(name, contents string) {
@@ -77,6 +78,7 @@ func TestRequestRevisionFingerprintsTrackedAndUntrackedChanges(t *testing.T) {
 }
 
 func TestCheckoutTreeMatchesGitForDirectoriesModesAndSymlinks(t *testing.T) {
+	t.Parallel()
 	for _, format := range []string{"sha1", "sha256"} {
 		t.Run(format, func(t *testing.T) {
 			repo := t.TempDir()
@@ -109,6 +111,7 @@ func TestCheckoutTreeMatchesGitForDirectoriesModesAndSymlinks(t *testing.T) {
 }
 
 func TestUncheckedIndexEntriesCannotVerifyEvidence(t *testing.T) {
+	t.Parallel()
 	for _, flag := range []string{"--assume-unchanged", "--skip-worktree"} {
 		t.Run(flag, func(t *testing.T) {
 			repo := initStartupTestRepository(t)
@@ -133,6 +136,7 @@ func TestUncheckedIndexEntriesCannotVerifyEvidence(t *testing.T) {
 }
 
 func TestDirtySubmoduleCannotVerifyItsGitlink(t *testing.T) {
+	t.Parallel()
 	repo, err := filepath.EvalSymlinks(initStartupTestRepository(t))
 	if err != nil {
 		t.Fatal(err)
@@ -155,6 +159,7 @@ func TestDirtySubmoduleCannotVerifyItsGitlink(t *testing.T) {
 }
 
 func TestRequestStillRunsWhenItsRevisionCannotBeRead(t *testing.T) {
+	t.Parallel()
 	service, backend := newModelService(t)
 	repo := initStartupTestRepository(t)
 	receipt, err := service.Start(StartInput{Repository: repo, Runtime: RuntimeOpenCode, Task: "Review."})
@@ -183,6 +188,7 @@ func TestRequestStillRunsWhenItsRevisionCannotBeRead(t *testing.T) {
 }
 
 func TestRequestRecordsAnUnbornRevisionAndRestoresItAfterRestart(t *testing.T) {
+	t.Parallel()
 	repo, stateDir := t.TempDir(), t.TempDir()
 	if _, err := gitOutput(t.Context(), repo, "init", "-q"); err != nil {
 		t.Fatal(err)
@@ -226,6 +232,7 @@ func TestRequestRecordsAnUnbornRevisionAndRestoresItAfterRestart(t *testing.T) {
 // Git takes a directory with HEAD, objects and refs for a repository
 // although nothing in it is named .git.
 func TestRequestRevisionDoesNotReadAnEmbeddedBareRepository(t *testing.T) {
+	t.Parallel()
 	repo, err := filepath.EvalSymlinks(initStartupTestRepository(t))
 	if err != nil {
 		t.Fatal(err)
@@ -263,6 +270,7 @@ func plantBareRepository(t *testing.T, dir string) {
 }
 
 func TestRequestRevisionDoesNotReadAnUntrackedRepository(t *testing.T) {
+	t.Parallel()
 	repo, err := filepath.EvalSymlinks(initStartupTestRepository(t))
 	if err != nil {
 		t.Fatal(err)

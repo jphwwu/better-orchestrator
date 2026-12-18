@@ -109,6 +109,7 @@ func startFailingWorker(t *testing.T, service *Service) Receipt {
 }
 
 func TestStatusOffersARetryForAFailedRequestOnly(t *testing.T) {
+	t.Parallel()
 	service, _ := newModelService(t)
 	receipt := startFailingWorker(t, service)
 
@@ -131,6 +132,7 @@ func TestStatusOffersARetryForAFailedRequestOnly(t *testing.T) {
 }
 
 func TestRetryRunsTheFailedTaskAgainInTheSameWorker(t *testing.T) {
+	t.Parallel()
 	service, backend := newModelService(t)
 	receipt := startFailingWorker(t, service)
 
@@ -149,6 +151,7 @@ func TestRetryRunsTheFailedTaskAgainInTheSameWorker(t *testing.T) {
 }
 
 func TestRetryNeedsAFailedLatestRequest(t *testing.T) {
+	t.Parallel()
 	service, _ := newModelService(t)
 	receipt := startFailingWorker(t, service)
 	retry, err := service.RestartWithModel(t.Context(), receipt.WorkerID, codex.ModelSettings{Model: "fixture/good"})
@@ -168,6 +171,7 @@ func TestRetryNeedsAFailedLatestRequest(t *testing.T) {
 }
 
 func TestRestartWithModelReopensTheSessionOnTheNewModelInTheSameWorktree(t *testing.T) {
+	t.Parallel()
 	service, backend := newModelService(t)
 	receipt := startFailingWorker(t, service)
 	before := service.List().Workers[0]
@@ -204,6 +208,7 @@ func TestRestartWithModelReopensTheSessionOnTheNewModelInTheSameWorktree(t *test
 }
 
 func TestRestartWithAnInvalidOpenCodeModelKeepsTheWorkerAsItWas(t *testing.T) {
+	t.Parallel()
 	service, _ := newModelService(t)
 	receipt := startFailingWorker(t, service)
 
@@ -222,6 +227,7 @@ func TestRestartWithAnInvalidOpenCodeModelKeepsTheWorkerAsItWas(t *testing.T) {
 }
 
 func TestRestartIsUnavailableForClaudeCodeWorkers(t *testing.T) {
+	t.Parallel()
 	service, _ := newModelService(t)
 	receipt := startFailingWorker(t, service)
 	service.mu.Lock()

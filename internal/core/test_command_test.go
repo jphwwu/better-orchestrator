@@ -3,6 +3,7 @@ package core
 import "testing"
 
 func TestIdentifyTestCommandRecognizesExecutionOptions(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{
 		"go test -c=false ./...", "go test -n=false ./...", "go test ./... -args -c", "python3 -m pytest -q",
 		"python -m unittest discover", "ctest -V", "npm test -- --runInBand", "vitest run", "swift test --skip-build",
@@ -14,6 +15,7 @@ func TestIdentifyTestCommandRecognizesExecutionOptions(t *testing.T) {
 }
 
 func TestPrebuiltTestsKeepTheirResultWithoutCheckoutVerification(t *testing.T) {
+	t.Parallel()
 	revision := RequestRevision{Head: "head", Changes: "edited source"}
 	for _, command := range []string{
 		"swift test --skip-build",
@@ -37,6 +39,7 @@ func TestPrebuiltTestsKeepTheirResultWithoutCheckoutVerification(t *testing.T) {
 }
 
 func TestLatestTestRequiresToolEvidenceForItsResult(t *testing.T) {
+	t.Parallel()
 	zero := 0
 	for _, tc := range []struct {
 		name       string

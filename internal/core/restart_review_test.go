@@ -36,6 +36,7 @@ func (f *checkFixture) reviewedChanges(review string) string {
 }
 
 func TestSuccessorThatChangesNothingStillGetsTheReviewOfTheWIPCommit(t *testing.T) {
+	t.Parallel()
 	f := startWithCheck(t, nil, reviewerWith(0), nil)
 	result, base := f.restartAfterWork("done by the predecessor")
 	f.turn(f.writer)
@@ -57,6 +58,7 @@ func TestSuccessorThatChangesNothingStillGetsTheReviewOfTheWIPCommit(t *testing.
 }
 
 func TestSuccessorsChangesAreReviewedTogetherWithTheWIPCommit(t *testing.T) {
+	t.Parallel()
 	f := startWithCheck(t, nil, reviewerWith(0), nil)
 	result, base := f.restartAfterWork("done by the predecessor")
 	f.turn(f.writer)
@@ -79,6 +81,7 @@ func TestSuccessorsChangesAreReviewedTogetherWithTheWIPCommit(t *testing.T) {
 }
 
 func TestRestartOfAWriterWithoutChangesStillSkipsTheReviewAsUnchanged(t *testing.T) {
+	t.Parallel()
 	f := startWithCheck(t, nil, reviewerWith(0), nil)
 	gitFixture(t, f.checkout, "config", "user.name", "Fixture")
 	gitFixture(t, f.checkout, "config", "user.email", "fixture@example.invalid")

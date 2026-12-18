@@ -37,6 +37,7 @@ func jsonSize(v any) int {
 // of it the pasted task; with tool groups it is about 346 KB, 187 KB of that
 // tool output. Only the task is limited by default; tool groups are opt-in.
 func TestTaskDominatesTheDefaultReplyOfALargeRequest(t *testing.T) {
+	t.Parallel()
 	status := largeReviewerStatus()
 	compact := status.CoordinatorResult(false)
 
@@ -48,6 +49,7 @@ func TestTaskDominatesTheDefaultReplyOfALargeRequest(t *testing.T) {
 }
 
 func TestWithTaskLimitKeepsTheFirst500CharactersOfALongTask(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("é", 700)
 	request := CoordinatorRequest{Task: long}
 
@@ -63,6 +65,7 @@ func TestWithTaskLimitKeepsTheFirst500CharactersOfALongTask(t *testing.T) {
 }
 
 func TestWithTaskLimitReturnsAShortTaskWholeWithoutTheFlag(t *testing.T) {
+	t.Parallel()
 	for _, task := range []string{"", "short", strings.Repeat("x", 500)} {
 		got := CoordinatorRequest{Task: task}.WithTaskLimit(false)
 		data, _ := json.Marshal(got)
@@ -73,6 +76,7 @@ func TestWithTaskLimitReturnsAShortTaskWholeWithoutTheFlag(t *testing.T) {
 }
 
 func TestDefaultReplyOfALargeRequestIsBelow20KBOnceTheTaskIsLimited(t *testing.T) {
+	t.Parallel()
 	result := largeReviewerStatus().CoordinatorResult(false).WithTaskLimit(false)
 	if size := jsonSize(result); size >= 20_000 {
 		t.Fatalf("default reply is %d bytes", size)

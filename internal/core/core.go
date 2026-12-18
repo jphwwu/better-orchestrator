@@ -23,9 +23,22 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
+// backendBuilders holds, per state directory, the function that replaces
+// defaultBackends there. Tests set one to keep restore-time work away from
+// installed runtimes; keyed by directory, tests that run side by side do not
+// see each other's.
+var backendBuilders sync.Map
+
+// backendBuilderFor returns how the services of stateDir build their backends.
+func backendBuilderFor(stateDir string) func(*Service) *worker.Registry {
+	if build, ok := backendBuilders.Load(stateDir); ok {
+		return build.(func(*Service) *worker.Registry)
+	}
+	return defaultBackends
+}
+
 // newBackends builds a service's backends before it restores its history.
-// Tests replace it to keep restore-time work away from installed runtimes.
-var newBackends = defaultBackends
+func newBackends(s *Service) *worker.Registry { return backendBuilderFor(s.stateDir)(s) }
 
 func defaultBackends(s *Service) *worker.Registry {
 	backends := worker.NewRegistry()

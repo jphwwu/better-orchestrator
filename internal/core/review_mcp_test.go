@@ -19,7 +19,7 @@ import (
 // selection and keep their own configuration.
 
 func TestNewReviewWorkerInheritsCodexMCPServerSelection(t *testing.T) {
-	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	for _, tc := range []struct {
 		name     string
@@ -59,7 +59,7 @@ func TestNewReviewWorkerInheritsCodexMCPServerSelection(t *testing.T) {
 }
 
 func TestCodexReviewPanelInheritsWriterMCPServers(t *testing.T) {
-	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		selected []string
@@ -165,7 +165,7 @@ func TestCodexReviewPanelInheritsWriterMCPServers(t *testing.T) {
 }
 
 func TestIndependentReviewAndFollowUpReviewInheritWriterMCPServers(t *testing.T) {
-	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	writer := reviewRuntime()
 	s.backends.Register(worker.Codex, writer.withCodexDescription())

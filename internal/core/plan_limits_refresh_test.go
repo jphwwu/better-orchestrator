@@ -103,6 +103,7 @@ func TestPlanLimitRefreshStopsWithTheService(t *testing.T) {
 // A re-read of Codex that follows the open session must change the values the
 // report shows: the answer is a fresh read, not a late initial one.
 func TestFreshCodexReadReplacesTheValuesOfAnEarlierRead(t *testing.T) {
+	t.Parallel()
 	service := quotaService(t, t.TempDir())
 	service.recordPlanLimits(codexLimits(30, 2*time.Hour), false)
 	service.now = func() time.Time { return quotaClock.Add(6 * time.Minute) }

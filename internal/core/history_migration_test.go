@@ -10,6 +10,7 @@ import (
 )
 
 func TestWorkerAndRequestRecordsChangeIndependently(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	read := func(name string) []byte {
 		data, err := os.ReadFile(filepath.Join(state.stateDir, name))
@@ -52,6 +53,7 @@ func TestWorkerAndRequestRecordsChangeIndependently(t *testing.T) {
 }
 
 func TestMigrationPreservesOriginalsAndLeavesBrokenWorkersAlone(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	original := map[string][]byte{}
 	for _, id := range []string{"good", "bad"} {
@@ -89,6 +91,7 @@ func TestMigrationPreservesOriginalsAndLeavesBrokenWorkersAlone(t *testing.T) {
 }
 
 func TestCheckpointCannotReplaceACombinedRecordBeforeMigration(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	w := Worker{ID: "worker", Role: readOnly}
 	r := Request{Receipt: Receipt{WorkerID: w.ID, RequestID: "request_one"}, Status: completed}
@@ -107,6 +110,7 @@ func TestCheckpointCannotReplaceACombinedRecordBeforeMigration(t *testing.T) {
 }
 
 func TestMigrationLeavesSetAsideRecordsIntactThroughDeliveryAndCheckpoints(t *testing.T) {
+	t.Parallel()
 	for _, w := range []Worker{
 		{ID: "worker", Role: "unknown"},
 		{ID: "failed", Role: readOnly, StartupFailed: true},
@@ -151,6 +155,7 @@ func TestMigrationLeavesSetAsideRecordsIntactThroughDeliveryAndCheckpoints(t *te
 }
 
 func TestMigrationRestartsAtEveryWriteBoundary(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	original := map[string][]byte{}
 	for _, id := range []string{"a", "b"} {
@@ -224,6 +229,7 @@ func TestMigrationRestartsAtEveryWriteBoundary(t *testing.T) {
 }
 
 func TestMigrationCleansOnlyStagingDirectoriesEvenWithoutCombinedRecords(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, name := range []string{".history-stage-first", ".history-stage-second"} {
 		stage := filepath.Join(dir, name, historyBackup)
@@ -253,6 +259,7 @@ func TestMigrationCleansOnlyStagingDirectoriesEvenWithoutCombinedRecords(t *test
 }
 
 func TestMigrationBacksUpRepairedWorkersSeparately(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write := func(id, role string) []byte {
 		w := Worker{ID: id, Role: role}
@@ -293,6 +300,7 @@ func TestMigrationBacksUpRepairedWorkersSeparately(t *testing.T) {
 }
 
 func TestMigrationLeavesInterruptedWorkerWithBrokenRemovalRecordUntouched(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	w := Worker{ID: "worker", Role: writing, Worktree: &Worktree{Path: "checkout"}}
 	r := Request{Receipt: Receipt{WorkerID: w.ID, RequestID: "request_old"}, Status: working}
@@ -313,6 +321,7 @@ func TestMigrationLeavesInterruptedWorkerWithBrokenRemovalRecordUntouched(t *tes
 }
 
 func TestMigrationLeavesUnreadableRecordsAndOtherSessionsInPlace(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "sessions", "private")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -355,6 +364,7 @@ func TestMigrationLeavesUnreadableRecordsAndOtherSessionsInPlace(t *testing.T) {
 }
 
 func TestSeparateRecordsRejectARequestTheWorkerNeverAccepted(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	if err := state.startRequest(run, run.worker, run.active); err != nil {
 		t.Fatal(err)

@@ -16,6 +16,7 @@ import (
 )
 
 func TestSettleWorktreeHoldsEveryWriterForItsPreviousBroker(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	state := filepath.Join(dir, "better-orchestrator-git")
 	if err := os.Mkdir(state, 0700); err != nil {

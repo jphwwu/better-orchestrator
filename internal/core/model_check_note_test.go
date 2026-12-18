@@ -6,6 +6,7 @@ import (
 )
 
 func TestPreviewNotesWhichOpenCodeSettingsAreCheckedAtStart(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	verify := true
 	preview, err := service.PreviewWorkerStart(WorkerStartOptions{

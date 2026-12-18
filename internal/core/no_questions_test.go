@@ -14,6 +14,7 @@ import (
 )
 
 func TestNoQuestionsAnswersTextAndDeclinesOnlySupportedForms(t *testing.T) {
+	t.Parallel()
 	text := worker.QuestionPrompt{ID: "text", Question: "Which output?"}
 	other := worker.QuestionPrompt{ID: "text", Question: "Which output?", IsOther: true, Options: options("Markdown")}
 	choice := worker.QuestionPrompt{ID: "choice", Question: "Which output?", Options: options("Markdown")}
@@ -101,6 +102,7 @@ func (noQuestionsTestBackend) Run(_ worker.Session, request worker.Request) (wor
 }
 
 func TestNoQuestionsProfileReachesEachRuntimeAndFollowUps(t *testing.T) {
+	t.Parallel()
 	for _, runtime := range []Runtime{RuntimeCodex, RuntimeOpenCode, RuntimeClaudeCode} {
 		t.Run(string(runtime), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())

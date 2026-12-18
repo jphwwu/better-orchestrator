@@ -12,6 +12,7 @@ import (
 )
 
 func TestWorkerOwnerLabelFollowsTransferAndSurvivesRecovery(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	ctx, stop := context.WithCancel(t.Context())
 	service, err := NewService(ctx, state, "", "")
@@ -80,6 +81,7 @@ func TestWorkerOwnerLabelFollowsTransferAndSurvivesRecovery(t *testing.T) {
 }
 
 func TestWorkerOwnerLabelRecoversFromOlderRecords(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	repository := t.TempDir()
 	record := `{"worker":{"id":"worker_old","role":"read-only","repository":` +

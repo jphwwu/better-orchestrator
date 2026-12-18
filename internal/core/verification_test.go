@@ -17,6 +17,7 @@ import (
 const mixedFindings = `{"verdict":"findings","findings":[{"message":"Return 42.","file":"answer","line":1},{"message":"Remove the trailing newline.","file":"answer","line":1}]}`
 
 func TestVerificationSendsOnlyConfirmedFindingsToWriter(t *testing.T) {
+	t.Parallel()
 	options := ReviewerOptions{Reviewers: []ReviewerSpec{{Runtime: RuntimeOpenCode, Model: "test/reviewer"}, {Runtime: RuntimeCodex}}, VerifyFindings: profilePointer(true), CorrectionRounds: 1}
 	f := startCorrectionWithOptions(t, options)
 	f.turn(f.writer)
@@ -92,6 +93,7 @@ func singleDecision(id, status string) string {
 }
 
 func TestInvalidVerifierSettingsRejectAdmission(t *testing.T) {
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	s.backends.Register(worker.OpenCode, reviewRuntime().withOpenCodeModelChecks())
 	repository := initStartupTestRepository(t)
@@ -111,6 +113,7 @@ func TestInvalidVerifierSettingsRejectAdmission(t *testing.T) {
 }
 
 func TestWriterEditDuringVerificationMakesVerdictStale(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionWithOptions(t, ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: profilePointer(true), CorrectionRounds: 1})
 	f.edit("42")
 	f.reviewer.reply <- actionableVerdict
@@ -129,6 +132,7 @@ func TestWriterEditDuringVerificationMakesVerdictStale(t *testing.T) {
 }
 
 func TestManualReviewVerifiesFindingsAndKeepsThemInHistory(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 0)
 	useCodexCatalog(f.Service, func(context.Context) ([]CatalogModel, error) {
 		return []CatalogModel{
@@ -228,6 +232,7 @@ func TestIncompleteVerificationFallsBackToAllFindings(t *testing.T) {
 }
 
 func TestCancelingVerifierSendsAllFindingsToWriter(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionWithOptions(t, ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: profilePointer(true), CorrectionRounds: 1})
 	f.reviewer.reply <- mixedFindings
 	v := f.wait(f.original.Review.ReviewerRequestID).Review.Verification
@@ -246,6 +251,7 @@ func TestCancelingVerifierSendsAllFindingsToWriter(t *testing.T) {
 }
 
 func TestRestartDuringVerificationKeepsFindingsAndStopsCorrection(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionWithOptions(t, ReviewerOptions{Runtime: RuntimeOpenCode, VerifyFindings: profilePointer(true), CorrectionRounds: 1})
 	f.reviewer.reply <- actionableVerdict
 	v := f.wait(f.original.Review.ReviewerRequestID).Review.Verification
@@ -271,6 +277,7 @@ func TestRestartDuringVerificationKeepsFindingsAndStopsCorrection(t *testing.T) 
 }
 
 func TestRecoveredVerifierHasAStableCloseTime(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name     string
 		closedAt time.Time
@@ -325,6 +332,7 @@ func TestRecoveredVerifierHasAStableCloseTime(t *testing.T) {
 }
 
 func TestRefutingAllFindingsCannotClearAnIncompletePanel(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionWithOptions(t, ReviewerOptions{
 		Reviewers:      []ReviewerSpec{{Runtime: RuntimeOpenCode}, {Runtime: RuntimeCodex}},
 		VerifyFindings: profilePointer(true), CorrectionRounds: 1,

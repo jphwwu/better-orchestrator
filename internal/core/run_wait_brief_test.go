@@ -12,6 +12,7 @@ import (
 )
 
 func TestBriefRunWaitIncludesNineWorkersWithLongRepliesAndFailures(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	ids := addBriefRunResults(f, 9, strings.Repeat("界", 2200), "make test")
 	bundle := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, UntilQuiescent: true, Brief: true}))
@@ -47,6 +48,7 @@ func addBriefRunResults(f *runFixture, count int, reply, command string) []strin
 }
 
 func TestBriefRunLineLimitsUnicodeFieldsAndKeepsMarkers(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("界", 201)
 	short := strings.Repeat("界", 199) + "…"
 	bundle := RunBundle{Entries: []RunEntry{{
@@ -61,6 +63,7 @@ func TestBriefRunLineLimitsUnicodeFieldsAndKeepsMarkers(t *testing.T) {
 }
 
 func TestBriefRunWaitShortensFieldsBeforeSendingThem(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	long := strings.Repeat("界", 201)
 	short := strings.Repeat("界", 199) + "…"
@@ -85,6 +88,7 @@ func TestBriefRunWaitShortensFieldsBeforeSendingThem(t *testing.T) {
 }
 
 func TestBriefRunFullRepeatFitsWithoutChangingStoredEntries(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, command string
 		omitFailures  bool
@@ -140,6 +144,7 @@ func TestBriefRunFullRepeatFitsWithoutChangingStoredEntries(t *testing.T) {
 }
 
 func TestBriefRunWaitReturnsRemainingLinesAfterAck(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	ids := addBriefRunResults(f, 16, strings.Repeat("<", 2200), "make test")
 	input := RunWaitInput{RunLabel: runLabel, UntilQuiescent: true, Brief: true}
@@ -162,6 +167,7 @@ func TestBriefRunWaitReturnsRemainingLinesAfterAck(t *testing.T) {
 }
 
 func TestBriefRunWaitLetsOneOversizedFullEntryThrough(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	ids := addBriefRunResults(f, 2, "short reply", "make test")
 	f.workers[0].worker.Name = strings.Repeat("a", RunBundleBudget)
@@ -176,6 +182,7 @@ func TestBriefRunWaitLetsOneOversizedFullEntryThrough(t *testing.T) {
 }
 
 func TestFullRunWaitStillSplitsAndRepeatsWithSameEntriesInBrief(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	ids := addBriefRunResults(f, 9, strings.Repeat("界", 2200), "make test")
 	input := RunWaitInput{RunLabel: runLabel, UntilQuiescent: true}
@@ -194,6 +201,7 @@ func TestFullRunWaitStillSplitsAndRepeatsWithSameEntriesInBrief(t *testing.T) {
 }
 
 func TestBriefRunAckConfirmsQuestionButWorkerStaysBusy(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("questioner", bundleOwner, runLabel)
 	f.ask(f.work("questioner", "request_question"))
@@ -220,6 +228,7 @@ func TestBriefRunAckConfirmsQuestionButWorkerStaysBusy(t *testing.T) {
 }
 
 func TestRunWaitShowsWriterWorktreeOutcomeAndWIPCommit(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel).worker.Role = writing
 	f.work("worker_1", "request_1")

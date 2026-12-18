@@ -76,19 +76,16 @@ type holdFixture struct {
 
 func newHoldFixture(t *testing.T, block bool) *holdFixture {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	f := &holdFixture{&copilotFixture{stateDir: t.TempDir(), repo: initStartupTestRepository(t)}, holdingBackend{new(atomic.Bool), new(atomic.Int32), block}}
 	gitFixture(t, f.repo, "config", "user.name", "Fixture")
 	gitFixture(t, f.repo, "config", "user.email", "fixture@example.invalid")
 	// Before a service starts: it looks for what is left at once.
-	previous := newBackends
-	t.Cleanup(func() { newBackends = previous })
-	newBackends = func(s *Service) *worker.Registry {
+	replaceBackends(t, f.stateDir, func(s *Service, previous func(*Service) *worker.Registry) *worker.Registry {
 		registry := previous(s)
 		registry.Register(worker.OpenCode, f.backend)
 		registry.Register(worker.Codex, f.backend)
 		return registry
-	}
+	})
 	f.service = f.open(t)
 	return f
 }
@@ -136,6 +133,7 @@ func (f *holdFixture) assertHeld(t *testing.T, receipt Receipt, tree Worktree, r
 
 // Nothing happens in a worktree that something may still change.
 func TestWorktreeStaysUntouchedWhileACommandMayStillRun(t *testing.T) {
+	t.Parallel()
 	f := newHoldFixture(t, false)
 	f.backend.held.Store(true)
 	receipt := f.startWriter(t)
@@ -161,6 +159,7 @@ func TestWorktreeStaysUntouchedWhileACommandMayStillRun(t *testing.T) {
 
 // A command can also outlive the service.
 func TestWorktreeStaysUntouchedWhileACommandOfTheDeadServiceRuns(t *testing.T) {
+	t.Parallel()
 	f := newHoldFixture(t, false)
 	receipt := f.startWriter(t)
 	f.wait(t, receipt.RequestID)
@@ -171,6 +170,7 @@ func TestWorktreeStaysUntouchedWhileACommandOfTheDeadServiceRuns(t *testing.T) {
 
 // The removal of an unchanged worktree asks too.
 func TestHeldWorktreeIsNotRemoved(t *testing.T) {
+	t.Parallel()
 	f := newHoldFixture(t, false)
 	f.backend.held.Store(true)
 	receipt := f.startWriter(t)
@@ -195,6 +195,7 @@ func TestHeldWorktreeIsNotRemoved(t *testing.T) {
 }
 
 func TestHeldWorktreeIsNotHandedOver(t *testing.T) {
+	t.Parallel()
 	f := newHoldFixture(t, true)
 	f.backend.held.Store(true)
 	receipt := f.startWriter(t)
@@ -254,6 +255,7 @@ func (*waitingHolder) HoldsWorktree() {}
 
 // A second look would end the processes of the request the first one let start.
 func TestOnlyOneCallerSettlesAWorktreeAtATime(t *testing.T) {
+	t.Parallel()
 	f := newHoldFixture(t, false)
 	holder := &waitingHolder{answer: make(chan struct{})}
 	run := &workerRun{worker: Worker{ID: "worker-a", Runtime: RuntimeOpenCode}, holder: holder, unconfirmed: true}
@@ -300,6 +302,7 @@ func (h recordingHolder) KeepRecord(context.Context, string, string) (worker.Run
 }
 
 func TestRuntimeRecordIsReadAfterTheProcessesEnded(t *testing.T) {
+	t.Parallel()
 	var calls []string
 	session := recordingHolder{shutdownSession{reusable: true}, &sync.Mutex{}, &calls}
 	f, _ := startFailingWriter(t, writerInput(worker.CommitAuto), session)
@@ -314,6 +317,7 @@ func TestRuntimeRecordIsReadAfterTheProcessesEnded(t *testing.T) {
 // A worker is checked with its runtime's adapter, also while that is off, or
 // not at all.
 func TestLeftoversAreCheckedWithTheRuntimeSwitchedOffAndRefusedWithoutIt(t *testing.T) {
+	t.Parallel()
 	service := capabilityService(t, nil)
 	w := Worker{ID: "worker-a", Runtime: RuntimeCopilot}
 	if home := service.workerDescriptor(w).RuntimeHome; home == "" {
@@ -335,6 +339,7 @@ func TestLeftoversAreCheckedWithTheRuntimeSwitchedOffAndRefusedWithoutIt(t *test
 
 // Nobody ends the processes of a request another one let start.
 func TestSettlementLeavesAWorkingWorkerAlone(t *testing.T) {
+	t.Parallel()
 	f := newHoldFixture(t, false)
 	holder := &waitingHolder{}
 	own := &requestRun{}
@@ -396,6 +401,7 @@ func (f *holdFixture) useEndingSession(t *testing.T, closes bool) endingSession 
 // The end of the process between two requests holds the worktree as one
 // during a request does.
 func TestSessionThatEndedBetweenRequestsHoldsTheWorktree(t *testing.T) {
+	t.Parallel()
 	f := newHoldFixture(t, false)
 	session := f.useEndingSession(t, false)
 	f.backend.held.Store(true)
@@ -416,6 +422,7 @@ func TestSessionThatEndedBetweenRequestsHoldsTheWorktree(t *testing.T) {
 // The session ends only with the cancel, after its processes were ended, and
 // leaves some all the same.
 func TestSessionThatEndsWithTheCancelGetsNoWIPCommitWhileItsCommandsRun(t *testing.T) {
+	t.Parallel()
 	f := newHoldFixture(t, true)
 	f.useEndingSession(t, true)
 	f.backend.held.Store(true)
@@ -432,6 +439,7 @@ func TestSessionThatEndsWithTheCancelGetsNoWIPCommitWhileItsCommandsRun(t *testi
 
 // Nothing is read for the record while something can still write there.
 func TestRuntimeRecordIsLeftOutWhileAProcessMayStillRun(t *testing.T) {
+	t.Parallel()
 	var calls []string
 	session := recordingHolder{shutdownSession{reusable: true}, &sync.Mutex{}, &calls}
 	f, _ := startFailingWriter(t, writerInput(worker.CommitAuto), unendedHolder{session})
@@ -462,6 +470,7 @@ func (unopenedBackend) Open(context.Context, context.Context, worker.Descriptor,
 
 // The worktree of a failed start goes only once nothing can write in it.
 func TestFailedStartKeepsItsWorktreeWhileItsCommandsRun(t *testing.T) {
+	t.Parallel()
 	f := newHoldFixture(t, false)
 	f.service.backends.Register(worker.OpenCode, unopenedBackend{f.backend})
 	f.backend.held.Store(true)
@@ -485,6 +494,7 @@ func TestFailedStartKeepsItsWorktreeWhileItsCommandsRun(t *testing.T) {
 // A handover that fails gives the worktree back together with what the new
 // worker's start left in it, also for a cleanup without the service.
 func TestWorktreeGivenBackWaitsForTheFailedStart(t *testing.T) {
+	t.Parallel()
 	f := newHoldFixture(t, true)
 	left := new(atomic.Bool)
 	left.Store(true)
@@ -512,13 +522,11 @@ func TestWorktreeGivenBackWaitsForTheFailedStart(t *testing.T) {
 	f.service.WaitForShutdown()
 	// Merged work can go with the archive.
 	gitFixture(t, f.repo, "merge", "-q", "--ff-only", tree.Branch)
-	previous := newBackends
-	newBackends = func(s *Service) *worker.Registry {
+	replaceBackends(t, f.stateDir, func(s *Service, previous func(*Service) *worker.Registry) *worker.Registry {
 		registry := previous(s)
 		registry.Register(worker.Codex, adopter)
 		return registry
-	}
-	t.Cleanup(func() { newBackends = previous })
+	})
 	cleanup := NewArchivedCleanup(f.stateDir, receipt.WorkerID)
 	remove := func() error {
 		preview, err := cleanup.Preview(t.Context())
@@ -625,6 +633,7 @@ func TestSessionThatEndsWithoutATurnHoldsTheWorktree(t *testing.T) {
 
 // The close ends the session, and the worktree waits for what that leaves.
 func TestClosedWorkerKeepsItsWorktreeWhileItsCommandsRun(t *testing.T) {
+	t.Parallel()
 	f := newHoldFixture(t, false)
 	f.useEndingSession(t, false)
 	receipt := f.startWriter(t)

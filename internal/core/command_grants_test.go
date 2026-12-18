@@ -100,6 +100,7 @@ func (f *grantFixture) approval(request *requestRun, item string) Approval {
 }
 
 func TestAllowForThisWorkerCoversLaterMatchingCommandsOfThatWorkerOnly(t *testing.T) {
+	t.Parallel()
 	f := newGrantFixture(t)
 	got := answers{}
 	run := f.worker("/repo")
@@ -142,6 +143,7 @@ func TestAllowForThisWorkerCoversLaterMatchingCommandsOfThatWorkerOnly(t *testin
 }
 
 func TestGrantEndsWithTheRequest(t *testing.T) {
+	t.Parallel()
 	f := newGrantFixture(t)
 	got := answers{}
 	run := f.worker("/repo")
@@ -161,6 +163,7 @@ func TestGrantEndsWithTheRequest(t *testing.T) {
 }
 
 func TestCanceledRequestGetsNoGrantedAllow(t *testing.T) {
+	t.Parallel()
 	f := newGrantFixture(t)
 	got := answers{}
 	run := f.worker("/repo")
@@ -182,6 +185,7 @@ func TestCanceledRequestGetsNoGrantedAllow(t *testing.T) {
 }
 
 func TestAllowForThisWorkerNeedsAGrantableCommand(t *testing.T) {
+	t.Parallel()
 	f := newGrantFixture(t)
 	got := answers{}
 	run := f.worker("/repo")
@@ -206,6 +210,7 @@ func TestAllowForThisWorkerNeedsAGrantableCommand(t *testing.T) {
 }
 
 func TestAllowForThisWorkerAlsoAnswersMatchingPendingCommands(t *testing.T) {
+	t.Parallel()
 	f := newGrantFixture(t)
 	got := answers{}
 	run := f.worker("/repo")
@@ -230,6 +235,7 @@ func TestAllowForThisWorkerAlsoAnswersMatchingPendingCommands(t *testing.T) {
 // runtime: the sandboxes differ (Codex blocks the network, OpenCode and
 // Claude Code do not), and the review showed only the first one's rights.
 func TestRepositoryTrustedCommandsConfirmedForOneRuntimeAskForAnother(t *testing.T) {
+	t.Parallel()
 	f := newGrantFixture(t)
 	got := answers{}
 	list := trustedList(t, "digest-one", "make check *")
@@ -270,6 +276,7 @@ func TestRepositoryTrustedCommandsConfirmedForOneRuntimeAskForAnother(t *testing
 // A confirmation that cannot be recorded allows nothing and leaves the
 // approval waiting for the user.
 func TestUnrecordedTrustConfirmationAllowsNothing(t *testing.T) {
+	t.Parallel()
 	f := newGrantFixture(t)
 	f.service.trustedCommandsFile = filepath.Join(f.checkout, "missing", "trusted-commands.json")
 	got := answers{}
@@ -307,6 +314,7 @@ func trustedList(t *testing.T, digest string, lines ...string) worker.TrustedCom
 }
 
 func TestRepositoryTrustedCommandsAreConfirmedOncePerRepositoryAndContent(t *testing.T) {
+	t.Parallel()
 	f := newGrantFixture(t)
 	got := answers{}
 	list := trustedList(t, "digest-one", "make check *", "make lint")

@@ -82,6 +82,7 @@ func TestDesktopNotifiesOnceWhenTheTUINeverClaims(t *testing.T) {
 }
 
 func TestClaimInTimeLeavesTheNotificationToTheTUI(t *testing.T) {
+	t.Parallel()
 	service, ask, notified := startAskingWorker(t)
 	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})
 	defer stopWatching()
@@ -120,6 +121,7 @@ func TestClaimAfterTheWindowIsRefused(t *testing.T) {
 }
 
 func TestOnlyOneClaimPerEventSucceeds(t *testing.T) {
+	t.Parallel()
 	service, ask, notified := startAskingWorker(t)
 	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})
 	defer stopWatching()
@@ -149,6 +151,7 @@ func TestOnlyOneClaimPerEventSucceeds(t *testing.T) {
 }
 
 func TestUnknownClaimIsRefused(t *testing.T) {
+	t.Parallel()
 	service, _, _ := startAskingWorker(t)
 	if service.ClaimAttention("attention_unknown") || service.ClaimAttention("") {
 		t.Fatal("the service granted a claim for an event it never announced")
@@ -156,6 +159,7 @@ func TestUnknownClaimIsRefused(t *testing.T) {
 }
 
 func TestOnlyTheNewestClaimingTUINotifies(t *testing.T) {
+	t.Parallel()
 	service, ask, notified := startAskingWorker(t)
 	older, stopOlder := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})
 	defer stopOlder()
@@ -185,6 +189,7 @@ func TestOnlyTheNewestClaimingTUINotifies(t *testing.T) {
 }
 
 func TestDesktopNotifiesWhenOnlyNonClaimingTUIsWatch(t *testing.T) {
+	t.Parallel()
 	service, ask, notified := startAskingWorker(t)
 	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: false})
 	defer stopWatching()

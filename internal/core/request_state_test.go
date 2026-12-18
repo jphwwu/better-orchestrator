@@ -10,6 +10,7 @@ import (
 )
 
 func TestFailedWorkerSaveKeepsThePreviousOwner(t *testing.T) {
+	t.Parallel()
 	state := newRequestState(t.TempDir())
 	run := &workerRun{worker: Worker{ID: "worker", Role: readOnly, LatestRequestID: "request_first", RequestIDs: []string{"request_first"}}}
 	state.workers = append(state.workers, run)
@@ -40,6 +41,7 @@ func blockStateWrites(state *requestState) func() {
 }
 
 func TestFailedCleanupSaveKeepsTheFailedStartsOwnedSession(t *testing.T) {
+	t.Parallel()
 	state := newRequestState(t.TempDir())
 	w := Worker{ID: "worker", Role: readOnly, StartupFailed: true, LatestRequestID: "request_first", NativeSessionID: "original"}
 	state.failedStarts = map[string]Worker{w.ID: w}
@@ -78,6 +80,7 @@ func addFixtureRequest(t *testing.T, s *Service, run *workerRun, request *reques
 }
 
 func TestFailedAdmissionDoesNotPublishWorkerOrReceipt(t *testing.T) {
+	t.Parallel()
 	state := newRequestState(t.TempDir())
 	run := &workerRun{worker: Worker{ID: "worker", Role: readOnly, StartupPending: true}}
 	first := stateRequest("first", 1)
@@ -92,6 +95,7 @@ func TestFailedAdmissionDoesNotPublishWorkerOrReceipt(t *testing.T) {
 }
 
 func TestCheckpointWaitsForTheWorkerRecordOfACommittedAdmission(t *testing.T) {
+	t.Parallel()
 	state := newRequestState(t.TempDir())
 	run := &workerRun{worker: Worker{ID: "worker", Role: readOnly, StartupPending: true}}
 	first := stateRequest("first", 1)
@@ -140,6 +144,7 @@ func admittedWorker(t *testing.T) (*requestState, *workerRun) {
 }
 
 func TestFailedStartKeepsTheWorkerInProvisioning(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	first := run.active
 	restore := blockStateWrites(state)
@@ -159,6 +164,7 @@ func TestFailedStartKeepsTheWorkerInProvisioning(t *testing.T) {
 }
 
 func TestFailedFollowUpKeepsOwnerQueueAndReceipts(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	if err := state.startRequest(run, run.worker, run.active); err != nil {
 		t.Fatal(err)
@@ -191,6 +197,7 @@ func TestFailedFollowUpKeepsOwnerQueueAndReceipts(t *testing.T) {
 }
 
 func TestInterruptedEndKeepsTheTimeOfTheCrashUnknown(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	first, second := run.active, stateRequest("second", 2)
 	if err := state.startRequest(run, run.worker, first); err != nil {
@@ -208,6 +215,7 @@ func TestInterruptedEndKeepsTheTimeOfTheCrashUnknown(t *testing.T) {
 }
 
 func TestFailedEndDoesNotPublishTheOutcome(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	first := run.active
 	if err := state.startRequest(run, run.worker, first); err != nil {
@@ -227,6 +235,7 @@ func TestFailedEndDoesNotPublishTheOutcome(t *testing.T) {
 }
 
 func TestFailedStartupOutcomeLeavesAdmissionIntact(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	first := run.active
 	defer blockStateWrites(state)()
@@ -239,6 +248,7 @@ func TestFailedStartupOutcomeLeavesAdmissionIntact(t *testing.T) {
 }
 
 func TestWaitReturnsTheSaveErrorWhenTheResultCannotBeRecorded(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	first := run.active
 	if err := state.startRequest(run, run.worker, first); err != nil {
@@ -258,6 +268,7 @@ func TestWaitReturnsTheSaveErrorWhenTheResultCannotBeRecorded(t *testing.T) {
 }
 
 func TestFailedRequestSaveDoesNotDeliverTheReply(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	first := run.active
 	if err := state.startRequest(run, run.worker, first); err != nil {
@@ -275,6 +286,7 @@ func TestFailedRequestSaveDoesNotDeliverTheReply(t *testing.T) {
 }
 
 func TestFailedCheckpointKeepsTheLivePartialReply(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	first := run.active
 	if err := state.startRequest(run, run.worker, first); err != nil {
@@ -288,6 +300,7 @@ func TestFailedCheckpointKeepsTheLivePartialReply(t *testing.T) {
 }
 
 func TestProgressSavesRuntimeObservationsBeforeTheRequestEnds(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	s := newService(t.Context(), state.stateDir, "", "")
 	s.requestState = *state
@@ -336,6 +349,7 @@ func reopenState(t *testing.T, before *requestState) *requestState {
 }
 
 func TestCrashAfterInterruptAdmissionBeforeCancelKeepsQueueAndOwner(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	first := run.active
 	if err := state.startRequest(run, run.worker, first); err != nil {
@@ -363,6 +377,7 @@ func TestCrashAfterInterruptAdmissionBeforeCancelKeepsQueueAndOwner(t *testing.T
 }
 
 func TestCrashBetweenQueuedCancellationsKeepsOnlyTheSavedOutcome(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	if err := state.startRequest(run, run.worker, run.active); err != nil {
 		t.Fatal(err)
@@ -393,6 +408,7 @@ func TestCrashBetweenQueuedCancellationsKeepsOnlyTheSavedOutcome(t *testing.T) {
 }
 
 func TestCrashAfterWorkerChangeBeforeLateDeliveryKeepsTheNewestRevision(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	first := run.active
 	if err := state.startRequest(run, run.worker, first); err != nil {

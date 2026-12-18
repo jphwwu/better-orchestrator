@@ -110,7 +110,6 @@ type interruptFixture struct {
 // first request runs.
 func startInterruptFixture(t *testing.T, ends string, input StartInput) *interruptFixture {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	ctx, stop := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
 	if err != nil {
@@ -182,6 +181,7 @@ func (f *interruptFixture) status(id string) RequestStatus {
 }
 
 func TestInterruptStopsTheRunningRequestAndStartsTheMessageAtOnce(t *testing.T) {
+	t.Parallel()
 	f := startInterruptFixture(t, "", StartInput{Commit: worker.CommitAuto})
 	tree := f.Snapshot().Workers[0].Worktree
 	gitFixture(t, tree.Path, "config", "--local", "user.name", "Fixture")
@@ -243,6 +243,7 @@ func TestInterruptStopsTheRunningRequestAndStartsTheMessageAtOnce(t *testing.T) 
 }
 
 func TestQueuedMessageSeesTheMessageThatRanAheadOfItInItsConversation(t *testing.T) {
+	t.Parallel()
 	f := startInterruptFixture(t, "", StartInput{})
 	queued := f.submit("Queued message", "")
 	later := f.submit("Interrupting message", DeliveryInterrupt)
@@ -271,6 +272,7 @@ func TestQueuedMessageSeesTheMessageThatRanAheadOfItInItsConversation(t *testing
 }
 
 func TestSecondInterruptWhileTheFirstIsStoppingRunsBehindTheFirst(t *testing.T) {
+	t.Parallel()
 	f := startInterruptFixture(t, "", StartInput{})
 	queued := f.submit("Queued message", "")
 	first := f.submit("First interrupt", DeliveryInterrupt)
@@ -301,6 +303,7 @@ func TestSecondInterruptWhileTheFirstIsStoppingRunsBehindTheFirst(t *testing.T) 
 // request is gone and a queued one has started, the message waits for it at
 // the front of the queue instead of stopping the wrong request.
 func TestInterruptDoesNotStopARequestThatStartedAfterItsTargetFinished(t *testing.T) {
+	t.Parallel()
 	f := startInterruptFixture(t, "", StartInput{})
 	f.submit("Queued message", "")
 
@@ -333,6 +336,7 @@ func TestInterruptDoesNotStopARequestThatStartedAfterItsTargetFinished(t *testin
 // message was put ahead of it: it stays the latest request of its worker, so
 // its correction loop does not stop as an intervening request.
 func TestInterruptAheadOfAQueuedRequestLeavesItsCorrectionLoopRunning(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 1)
 	f.reviewer.reply <- `{"verdict":"clean"}`
 	f.wait(f.original.Review.ReviewerRequestID)
@@ -373,6 +377,7 @@ func TestInterruptAheadOfAQueuedRequestLeavesItsCorrectionLoopRunning(t *testing
 }
 
 func TestInterruptOnAnIdleWorkerIsAnOrdinarySubmit(t *testing.T) {
+	t.Parallel()
 	f := startInterruptFixture(t, "", StartInput{})
 	f.backend.replies <- "Done"
 	f.wait(f.receipt.RequestID)
@@ -393,6 +398,7 @@ func TestInterruptOnAnIdleWorkerIsAnOrdinarySubmit(t *testing.T) {
 }
 
 func TestInterruptIsRefusedWhereTheRunningRequestMustNotBeStopped(t *testing.T) {
+	t.Parallel()
 	f := startInterruptFixture(t, "", StartInput{})
 	send := func(owner WorkerOwner, sender Sender) error {
 		_, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Interrupting message", Delivery: DeliveryInterrupt, WorkerOwner: owner}, sender)
@@ -440,6 +446,7 @@ func TestInterruptIsRefusedWhereTheRunningRequestMustNotBeStopped(t *testing.T) 
 }
 
 func TestInterruptIsRefusedForARuntimeThatEndsItsSessionOnAStop(t *testing.T) {
+	t.Parallel()
 	const reason = "this runtime ends its session when a turn is stopped"
 	f := startInterruptFixture(t, reason, StartInput{})
 
@@ -467,6 +474,7 @@ func TestInterruptIsRefusedForARuntimeThatEndsItsSessionOnAStop(t *testing.T) {
 }
 
 func TestInterruptRetryReturnsTheOriginalReceiptWithoutInterruptingAgain(t *testing.T) {
+	t.Parallel()
 	f := startInterruptFixture(t, "", StartInput{})
 	input := SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Interrupting message", Delivery: DeliveryInterrupt, SubmissionID: "interrupt-once", WorkerOwner: f.owner}
 	first, err := f.Submit(input, Coordinator)
@@ -491,6 +499,7 @@ func TestInterruptRetryReturnsTheOriginalReceiptWithoutInterruptingAgain(t *test
 }
 
 func TestInterruptDuringARestartHandOverIsRefused(t *testing.T) {
+	t.Parallel()
 	f := startInterruptFixture(t, "", StartInput{})
 	f.mu.Lock()
 	run, err := f.workerLocked(f.receipt.WorkerID)
@@ -512,6 +521,7 @@ func TestInterruptDuringARestartHandOverIsRefused(t *testing.T) {
 }
 
 func TestInterruptAfterACancelHasNothingLeftToInterrupt(t *testing.T) {
+	t.Parallel()
 	f := startInterruptFixture(t, "", StartInput{})
 
 	// A cancel clears the queue and stops the request; the message that
@@ -530,6 +540,7 @@ func TestInterruptAfterACancelHasNothingLeftToInterrupt(t *testing.T) {
 }
 
 func TestInterruptedRequestGetsNoCheckAndNoReviewBothRunAfterTheNewRequest(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{}
 	f := startWithCheck(t, []string{"mvn -q test-compile"}, reviewerWith(0), script)
 	f.edit("40")
@@ -565,6 +576,7 @@ func TestInterruptedRequestGetsNoCheckAndNoReviewBothRunAfterTheNewRequest(t *te
 // The stopped request's partial changes are reviewed with the new request,
 // also when the new request changes nothing ("explain what you did").
 func TestNewRequestThatChangesNothingStillGetsTheReviewOfThePartialChanges(t *testing.T) {
+	t.Parallel()
 	f := startWithCheck(t, nil, reviewerWith(0), &checkScript{})
 	f.edit("40")
 
@@ -583,6 +595,7 @@ func TestNewRequestThatChangesNothingStillGetsTheReviewOfThePartialChanges(t *te
 }
 
 func TestInterruptDuringACheckEndsTheCheckAndStartsTheMessage(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{block: make(chan struct{}), entered: make(chan struct{}, 4)}
 	f := startWithCheck(t, []string{"mvn -q test-compile"}, ReviewerOptions{}, script)
 	f.edit("40")
@@ -613,6 +626,7 @@ func TestInterruptDuringACheckEndsTheCheckAndStartsTheMessage(t *testing.T) {
 }
 
 func TestInterruptDuringACorrectionRoundStopsTheLoopAndStartsTheMessage(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 2)
 	f.fix()
 	round := f.Snapshot().Workers[0].LatestRequestID
@@ -645,6 +659,7 @@ func TestInterruptDuringACorrectionRoundStopsTheLoopAndStartsTheMessage(t *testi
 }
 
 func TestInterruptDuringACorrectionHoldStartsTheMessageAndEndsTheHold(t *testing.T) {
+	t.Parallel()
 	f, clock, verdict := startFollowUpCorrection(t)
 	clock.delay(t)
 	if verdict.Correction == nil || verdict.Correction.StartsAt.IsZero() {
@@ -672,6 +687,7 @@ func TestInterruptDuringACorrectionHoldStartsTheMessageAndEndsTheHold(t *testing
 }
 
 func TestTheBackendsSayWhetherAStopKeepsTheirSession(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	backends := defaultBackends(service)
 	for _, test := range []struct {

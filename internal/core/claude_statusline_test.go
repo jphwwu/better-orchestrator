@@ -28,6 +28,7 @@ func fullStatusline() []byte {
 }
 
 func TestStatuslineReporterWritesTheThreeWindowsAndNothingElse(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 
 	written, err := ReportClaudeStatusline(root, fullStatusline(), quotaClock)
@@ -50,6 +51,7 @@ func TestStatuslineReporterWritesTheThreeWindowsAndNothingElse(t *testing.T) {
 }
 
 func TestStatuslineReporterWritesTheWindowsThatAreThere(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	input := statuslineInput(fmt.Sprintf(`,"rate_limits":{"seven_day":{"used_percentage":10,"resets_at":%d}}`, quotaClock.Add(time.Hour).Unix()))
 
@@ -64,6 +66,7 @@ func TestStatuslineReporterWritesTheWindowsThatAreThere(t *testing.T) {
 }
 
 func TestStatuslineReporterWritesNothingWithoutUsableRateLimits(t *testing.T) {
+	t.Parallel()
 	past := quotaClock.Add(-time.Minute).Unix()
 	for name, input := range map[string][]byte{
 		"no rate_limits":   statuslineInput(""),
@@ -87,6 +90,7 @@ func TestStatuslineReporterWritesNothingWithoutUsableRateLimits(t *testing.T) {
 
 // A window whose reset has passed does not replace the value of a worker.
 func TestStatuslineWindowWhoseResetPassedLeavesTheOthersAndTheWorkersValue(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	service := quotaService(t, root)
 	service.recordClaudePlanLimits(claudecode.PlanLimits{claudecode.FiveHour: {Status: claudecode.Allowed, Utilization: ptr(0.4), ResetsAt: quotaClock.Add(time.Hour).Unix()}})
@@ -107,6 +111,7 @@ func TestStatuslineWindowWhoseResetPassedLeavesTheOthersAndTheWorkersValue(t *te
 }
 
 func TestNewestClaudeValueWinsPerWindowBetweenWorkerAndStatusline(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	service := quotaService(t, root)
 	service.recordClaudePlanLimits(claudecode.PlanLimits{claudecode.FiveHour: {Utilization: ptr(0.4), ResetsAt: quotaClock.Add(time.Hour).Unix()}})
@@ -126,6 +131,7 @@ func TestNewestClaudeValueWinsPerWindowBetweenWorkerAndStatusline(t *testing.T) 
 }
 
 func TestStatuslineReporterWritesAtMostOnceAMinute(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 
 	first, _ := ReportClaudeStatusline(root, fullStatusline(), quotaClock)
@@ -138,6 +144,7 @@ func TestStatuslineReporterWritesAtMostOnceAMinute(t *testing.T) {
 }
 
 func TestTwoStatuslineReportersAtOnceWriteOneValidFile(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 
 	var group sync.WaitGroup
@@ -172,6 +179,7 @@ func TestTwoStatuslineReportersAtOnceWriteOneValidFile(t *testing.T) {
 // the file at the same time: it keeps the reporter's key, the reporter keeps
 // its value, and the file never breaks.
 func TestStatuslineReporterBesideAnOlderBuildThatWritesTheFile(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 
 	var group sync.WaitGroup

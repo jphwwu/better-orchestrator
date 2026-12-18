@@ -77,8 +77,6 @@ func startNowFixtureWithBackend(t *testing.T, role string, backend nowBackend) (
 
 func startNowFixtureForOwner(t *testing.T, role string, backend nowBackend, owner WorkerOwner) (*interruptFixture, nowBackend) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
 	ctx, stop := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
 	if err != nil {
@@ -102,6 +100,7 @@ func (f *interruptFixture) submitNow(task, submissionID string) (Receipt, error)
 }
 
 func TestSendNowGoesIntoTheRunningTurnAsAStepOfTheRequest(t *testing.T) {
+	t.Parallel()
 	f, backend := startNowFixture(t, "")
 	waiting := f.submit("Queued message", "")
 
@@ -166,6 +165,7 @@ func TestSendNowGoesIntoTheRunningTurnAsAStepOfTheRequest(t *testing.T) {
 }
 
 func TestSendNowRefusesWhatCannotGoIntoTheRunningTurn(t *testing.T) {
+	t.Parallel()
 	t.Run("runtime cannot", func(t *testing.T) {
 		f, _ := startNowFixture(t, "this session reads its task as plain text")
 		_, err := f.submitNow("Now please.", "")
@@ -219,6 +219,7 @@ func TestSendNowRefusesWhatCannotGoIntoTheRunningTurn(t *testing.T) {
 }
 
 func TestSendNowToAnIdleWorkerIsANormalSubmit(t *testing.T) {
+	t.Parallel()
 	f, _ := startNowFixture(t, "")
 	f.backend.replies <- "First reply"
 	f.wait(f.receipt.RequestID)
@@ -268,6 +269,7 @@ func (g gatedDelivery) awaitStart(t *testing.T) {
 // A turn that ends while the runtime takes a message waits for it: the
 // request finishes with the message recorded, and its review task has it.
 func TestSendNowIsRecordedBeforeTheTurnEndsThatTookIt(t *testing.T) {
+	t.Parallel()
 	gate := newGatedDelivery()
 	f, _ := startNowFixtureWith(t, "", gate.deliver)
 	sent := make(chan error, 1)
@@ -304,6 +306,7 @@ func TestSendNowIsRecordedBeforeTheTurnEndsThatTookIt(t *testing.T) {
 // Two messages sent now at once reach the turn one after the other and are
 // recorded in that order.
 func TestSendNowRecordsMessagesInTheOrderTheRuntimeTookThem(t *testing.T) {
+	t.Parallel()
 	gate := newGatedDelivery()
 	f, _ := startNowFixtureWith(t, "", gate.deliver)
 	sent := make(chan error, 2)
@@ -331,6 +334,7 @@ func TestSendNowRecordsMessagesInTheOrderTheRuntimeTookThem(t *testing.T) {
 }
 
 func TestSendNowFailedSaveKeepsTheConfirmationWithoutTakingOwnership(t *testing.T) {
+	t.Parallel()
 	f, _ := startNowFixtureForOwner(t, readOnly, nowBackend{
 		interruptBackend: newInterruptBackend(t, ""),
 		steered:          make(chan string, 1),
@@ -355,6 +359,7 @@ func TestSendNowFailedSaveKeepsTheConfirmationWithoutTakingOwnership(t *testing.
 }
 
 func TestSendNowRefusesAWaitingConversationAfterTheWorkerGetsAnOwner(t *testing.T) {
+	t.Parallel()
 	gate := newGatedDelivery()
 	f, _ := startNowFixtureForOwner(t, "", nowBackend{
 		interruptBackend: newInterruptBackend(t, ""),
@@ -432,6 +437,7 @@ func TestSendNowTimeoutReportsAnUnknownOutcome(t *testing.T) {
 // the turn it is refused, and afterwards the interrupting request carries
 // the messages the stopped turn may not have read.
 func TestInterruptAfterSendNowCarriesItsMessages(t *testing.T) {
+	t.Parallel()
 	gate := newGatedDelivery()
 	f, _ := startNowFixtureWith(t, "", gate.deliver)
 	sent := make(chan error, 1)
@@ -460,6 +466,7 @@ func TestInterruptAfterSendNowCarriesItsMessages(t *testing.T) {
 // into it, and the review does not take the repeated task for a later
 // instruction.
 func TestRetryOfAFailedRequestCarriesItsMessagesSentNow(t *testing.T) {
+	t.Parallel()
 	f, backend := startNowFixture(t, "")
 	if _, err := f.submitNow("Use the second approach.", ""); err != nil {
 		t.Fatal(err)
@@ -493,6 +500,7 @@ func TestRetryOfAFailedRequestCarriesItsMessagesSentNow(t *testing.T) {
 // A restart on another model gives the new worker the messages sent into
 // the canceled run.
 func TestRestartCarriesTheMessagesSentNow(t *testing.T) {
+	t.Parallel()
 	f, backend := startNowFixture(t, "")
 	for _, text := range []string{"First message.", "Second message."} {
 		if _, err := f.submitNow(text, ""); err != nil {
@@ -524,7 +532,7 @@ func (b supportBackend) SendNowUnavailable(worker.Session, worker.Descriptor) st
 // so from the start of the request: the worker shows it and the refusal
 // names the reason.
 func TestSendNowIsUnavailableFromTheStartOfTheRequest(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	ctx, stop := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
 	if err != nil {
@@ -552,6 +560,7 @@ func TestSendNowIsUnavailableFromTheStartOfTheRequest(t *testing.T) {
 // after a stop (OpenCode 2.4) is offered only the queue: the refusal and the
 // worker name no interrupt.
 func TestSendNowRefusalNamesOnlyTheAlternativesThatWork(t *testing.T) {
+	t.Parallel()
 	const ends = "this runtime ends its session when a turn is stopped"
 	f, _ := startNowFixtureOn(t, "this version cannot", ends, nil)
 
@@ -568,6 +577,7 @@ func TestSendNowRefusalNamesOnlyTheAlternativesThatWork(t *testing.T) {
 // A worker whose runtime keeps its session after a stop says nothing about
 // interrupt.
 func TestWorkerThatTakesAnInterruptSaysNothingAboutIt(t *testing.T) {
+	t.Parallel()
 	f, _ := startNowFixture(t, "")
 	if reason := f.Snapshot().Workers[0].InterruptUnavailable; reason != "" {
 		t.Fatalf("interrupt_unavailable = %q", reason)
@@ -578,6 +588,7 @@ func TestWorkerThatTakesAnInterruptSaysNothingAboutIt(t *testing.T) {
 // turn leaves the outcome unknown at once, without waiting for the timeout,
 // and nothing is recorded.
 func TestSendNowWithoutTheRuntimesConfirmationReportsAnUnknownOutcome(t *testing.T) {
+	t.Parallel()
 	f, _ := startNowFixtureWith(t, "", func(context.Context, string) error {
 		return fmt.Errorf("%w: the runtime ended before it echoed the message", worker.ErrDeliveryUnconfirmed)
 	})
@@ -635,6 +646,7 @@ func assertCarriedBefore(t *testing.T, task, later string) {
 // the stopped request as earlier than its task, and those sent into the
 // failed run as later instructions.
 func TestRetryOfAnInterruptingRequestKeepsTheStoppedRequestsMessagesBeforeIt(t *testing.T) {
+	t.Parallel()
 	f, backend, interrupting := interruptAfterSendNow(t)
 	if _, err := f.submitNow("Newer message.", ""); err != nil {
 		t.Fatal(err)
@@ -658,6 +670,7 @@ func TestRetryOfAnInterruptingRequestKeepsTheStoppedRequestsMessagesBeforeIt(t *
 // into the stopped request as earlier than its task, not as messages sent
 // into the restarted run.
 func TestRestartOfAnInterruptingRequestKeepsTheStoppedRequestsMessagesBeforeIt(t *testing.T) {
+	t.Parallel()
 	f, _, interrupting := interruptAfterSendNow(t)
 
 	start, err := f.restartStart(RestartInput{RequestID: interrupting.RequestID, Model: "other"}, restarter{actor: User})
@@ -674,6 +687,7 @@ func TestRestartOfAnInterruptingRequestKeepsTheStoppedRequestsMessagesBeforeIt(t
 // The review of a queued request sees a message that interrupted the request
 // before it and ran first: it changed the worktree before the queued one.
 func TestReviewOfAQueuedRequestSeesTheMessageThatRanAheadOfIt(t *testing.T) {
+	t.Parallel()
 	f := startInterruptFixture(t, "", StartInput{})
 	queued := f.submit("Queued message", "")
 	interrupting := f.submit("Interrupting message", DeliveryInterrupt)

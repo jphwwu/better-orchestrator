@@ -51,6 +51,7 @@ func readOnlyDirectory(t *testing.T, dir string) {
 }
 
 func TestHistoryCheckReportsWhatAStartWouldNotRestoreAndChangesNothing(t *testing.T) {
+	t.Parallel()
 	service, _ := newModelService(t)
 	good := finishedWriter(t, service, "Good task.")
 	bad := finishedWriter(t, service, "Bad task.")
@@ -95,6 +96,7 @@ func TestHistoryCheckReportsWhatAStartWouldNotRestoreAndChangesNothing(t *testin
 }
 
 func TestHistoryCheckReportsInterruptedStartsInRecordOrder(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var want []string
 	for i := range 12 {
@@ -122,12 +124,14 @@ func TestHistoryCheckReportsInterruptedStartsInRecordOrder(t *testing.T) {
 }
 
 func TestHistoryCheckFailsForAStateDirectoryItCannotRead(t *testing.T) {
+	t.Parallel()
 	if _, err := CheckHistory(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Fatal("the check accepted a state directory that does not exist")
 	}
 }
 
 func TestHistoryCheckReadsRecordsThatAreReplacedMeanwhile(t *testing.T) {
+	t.Parallel()
 	service, _ := newModelService(t)
 	writer := finishedWriter(t, service, "Task.")
 	record := filepath.Join(service.stateDir, writer.RequestID+".json")
@@ -171,6 +175,7 @@ func TestHistoryCheckReadsRecordsThatAreReplacedMeanwhile(t *testing.T) {
 }
 
 func TestAnInterruptedStartWhoseRecordsDisagreeKeepsItsCheckout(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	receipt, repo := startBlockedWritingWorker(t, stateDir)
 	tree := readWorkerRecord(t, stateDir, receipt.RequestID).Worktree

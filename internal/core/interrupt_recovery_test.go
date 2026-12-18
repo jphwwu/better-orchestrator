@@ -19,7 +19,6 @@ const (
 // Leave the last interrupt running with the model change still queued behind it.
 func queueModelBehindInterrupts(t *testing.T, count int) (*interruptFixture, Receipt) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	f := &interruptFixture{T: t, Service: restartService(t, t.TempDir()), backend: newInterruptBackend(t, ""),
 		owner: WorkerOwner{OwnerID: "owner"}}
 	f.backends.Register(worker.Codex, f.backend)
@@ -48,6 +47,7 @@ func queueModelBehindInterrupts(t *testing.T, count int) (*interruptFixture, Rec
 }
 
 func TestRestartKeepsTheLastQueuedRequestAndVerifiedModelAfterInterrupts(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name                  string
 		interrupts            int
@@ -118,6 +118,7 @@ func TestRestartKeepsTheLastQueuedRequestAndVerifiedModelAfterInterrupts(t *test
 }
 
 func TestLateDeliveryRenameAndClosureAfterInterruptSurviveFurtherRestarts(t *testing.T) {
+	t.Parallel()
 	f, last := queueModelBehindInterrupts(t, 1)
 	bundles := &bundleFixture{t: t, Service: f.Service}
 	owner := f.owner.OwnerID
@@ -178,6 +179,7 @@ func TestLateDeliveryRenameAndClosureAfterInterruptSurviveFurtherRestarts(t *tes
 }
 
 func TestRecoveryOrdersWorkerRecordsIndependentlyOfFilenames(t *testing.T) {
+	t.Parallel()
 	for _, order := range [][]string{{"request_a", "request_b", "request_c"}, {"request_c", "request_b", "request_a"}} {
 		first, last, urgent := order[0], order[1], order[2]
 		for _, test := range []struct {
@@ -253,6 +255,7 @@ func storedOwner(service *Service) string {
 }
 
 func TestRecoveryKeepsAConversationNameStoredWithTheQueuedRequest(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for i, r := range []struct {
 		id, status, label string
@@ -277,6 +280,7 @@ func TestRecoveryKeepsAConversationNameStoredWithTheQueuedRequest(t *testing.T) 
 // The build before worker_revision writes records without it, also next to
 // records that have it after a downgrade.
 func TestRecoveryReadsRecordsOfTheBuildBeforeWorkerRevisions(t *testing.T) {
+	t.Parallel()
 	started := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	type saved struct {
 		id, owner, model, latest string

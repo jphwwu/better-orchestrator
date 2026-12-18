@@ -8,6 +8,7 @@ import (
 )
 
 func TestRestartedRequestHasItsOwnRecordAndDoesNotRollUp(t *testing.T) {
+	t.Parallel()
 	f := startRestartFixtureWith(t, writing, restartBackend{runs: make(chan restartRun, 4), usage: func(req worker.Request) {
 		if strings.Contains(req.Task, "restarted") {
 			reportFinal(req, 40, 4)

@@ -409,6 +409,7 @@ func TestCheckWaitsForASlotAndGetsItsFullTimeLimit(t *testing.T) {
 }
 
 func TestThreeChecksOfOneServiceRunTwoAtATime(t *testing.T) {
+	t.Parallel()
 	store, other := slotStores(t, 2)
 	script := &checkScript{block: make(chan struct{}), entered: make(chan struct{}, 3)}
 	repository := initStartupTestRepository(t)
@@ -451,6 +452,7 @@ func TestThreeChecksOfOneServiceRunTwoAtATime(t *testing.T) {
 }
 
 func TestCheckCanceledWhileWaitingNeverRuns(t *testing.T) {
+	t.Parallel()
 	store, other := slotStores(t, 1)
 	holdSlots(t, other, 1)
 	script := &checkScript{}

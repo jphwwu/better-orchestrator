@@ -52,6 +52,7 @@ func worktreeCount(t *testing.T, repo string) int {
 }
 
 func TestStartRefusesAnUnsignedRuntimeBeforeCreatingAnything(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	recorder := &signInRecorder{err: signedOutError()}
@@ -76,6 +77,7 @@ func TestStartRefusesAnUnsignedRuntimeBeforeCreatingAnything(t *testing.T) {
 }
 
 func TestStartContinuesWhenSignedIn(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{err: errors.New("fixture stops here")})
 	recorder := &signInRecorder{}
@@ -90,6 +92,7 @@ func TestStartContinuesWhenSignedIn(t *testing.T) {
 }
 
 func TestStartWithProfileChecksTheProfilesRuntime(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	recorder := &signInRecorder{err: signedOutError()}
@@ -110,6 +113,7 @@ func TestStartWithProfileChecksTheProfilesRuntime(t *testing.T) {
 }
 
 func TestPreviewReportsTheSignInProblem(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	recorder := &signInRecorder{err: signedOutError()}
 	service.SetSignInCheck(recorder.check)
@@ -122,6 +126,7 @@ func TestPreviewReportsTheSignInProblem(t *testing.T) {
 }
 
 func TestReplayedStartIsNotRefusedForASignInThatExpiredSince(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{err: errors.New("fixture stops here")})
 	recorder := &signInRecorder{}

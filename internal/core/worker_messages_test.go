@@ -69,6 +69,7 @@ func jsonHasKey(body []byte, key string) bool {
 }
 
 func TestWorkerMessagesSurviveAServiceRestart(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	ctx, cancel := context.WithCancel(t.Context())
 	service, err := NewService(ctx, stateDir, "", "")
@@ -129,6 +130,7 @@ func TestWorkerMessagesSurviveAServiceRestart(t *testing.T) {
 // A record written before messages were kept has reasoning blocks only; they
 // load as before, and a block says it is a message only when it is one.
 func TestRecordWithoutMessagesLoads(t *testing.T) {
+	t.Parallel()
 	var record requestRecord
 	old := `{"request":{"request_id":"request_old"},"thinking":[{"turn_id":"turn","item_id":"thought","after_tool_groups":1,"text":"Reasoning","started_at":"2026-12-01T10:00:00Z"}]}`
 	if err := json.Unmarshal([]byte(old), &record); err != nil || len(record.Thinking) != 1 || record.Thinking[0].Message || record.Thinking[0].Text != "Reasoning" {

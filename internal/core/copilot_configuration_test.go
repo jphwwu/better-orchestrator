@@ -13,6 +13,7 @@ import (
 )
 
 func TestCopilotConfigurationUsesProfileSettingsAndValidatesAdmission(t *testing.T) {
+	t.Parallel()
 	service := capabilityService(t, nil)
 	home := filepath.Join(os.Getenv("HOME"), ".copilot")
 	if err := os.MkdirAll(filepath.Join(home, "skills", "one"), 0o700); err != nil {
@@ -65,6 +66,7 @@ type fixtureMCPStatusSource []worker.MCPServerStatus
 func (s fixtureMCPStatusSource) MCPServerStatuses() []worker.MCPServerStatus { return s }
 
 func TestCopilotMCPStatusesReachRequestStatusAndWorkerSnapshots(t *testing.T) {
+	t.Parallel()
 	service := capabilityService(t, nil)
 	statuses := []worker.MCPServerStatus{
 		{Name: "alpha", State: "connected"},
@@ -134,6 +136,7 @@ func checkCopilotConfigurationContinues(t *testing.T, scenario, state string) {
 
 // A Copilot profile still works for a start that names another runtime.
 func TestCopilotImportsOfAProfileStayWithCopilot(t *testing.T) {
+	t.Parallel()
 	options := askedStart{Runtime: RuntimeClaudeCode}.withProfile(WorkerProfile{Runtime: RuntimeCopilot, Skills: []string{"a"}, CopilotConfig: "user"})
 	if options.Skills != nil || options.CopilotConfig != "" {
 		t.Errorf("another runtime got the skills %q and the configuration %q", options.Skills, options.CopilotConfig)

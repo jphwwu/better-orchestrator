@@ -28,6 +28,7 @@ func (f *checkFixture) write(path, content string) {
 // not completed, not reviewed, and a correction loop does not stop as
 // "unchanged code".
 func TestServiceStopDuringTheCheckLeavesTheRequestForRecovery(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{block: make(chan struct{}), entered: make(chan struct{}, 1)}
 	f := startWithCheck(t, []string{"sleep 600"}, reviewerWith(1), script)
 	f.edit("41")
@@ -60,6 +61,7 @@ func TestServiceStopDuringTheCheckLeavesTheRequestForRecovery(t *testing.T) {
 // A check that rewrites a file or leaves new files Git does not ignore
 // fails, names the paths, and goes back to the writer like any failed check.
 func TestCheckThatChangesTheWorktreeFailsAndNamesThePaths(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{}
 	f := startWithCheck(t, []string{"make build"}, reviewerWith(1), script)
 	script.effect = func(call int, _ sandbox.HostCommand) {
@@ -107,6 +109,7 @@ func TestCheckThatChangesTheWorktreeFailsAndNamesThePaths(t *testing.T) {
 
 // Build output that Git ignores is not a change.
 func TestCheckWithIgnoredBuildOutputPasses(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{}
 	f := startWithCheck(t, []string{"make build"}, reviewerWith(0), script)
 	script.effect = func(call int, _ sandbox.HostCommand) { f.write("target/classes/A.class", "bytes") }
@@ -124,6 +127,7 @@ func TestCheckWithIgnoredBuildOutputPasses(t *testing.T) {
 // An edit by someone else while a long check runs is detected too, and the
 // writer is told which paths changed.
 func TestEditDuringTheCheckIsReportedAsAChangedWorktree(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{block: make(chan struct{}), entered: make(chan struct{}, 1)}
 	f := startWithCheck(t, []string{"make test"}, reviewerWith(1), script)
 	f.edit("41")
@@ -144,6 +148,7 @@ func TestEditDuringTheCheckIsReportedAsAChangedWorktree(t *testing.T) {
 // The base may fail the check already: a writer that changed nothing on its
 // first request still gets the failure as a correction.
 func TestFailedCheckOfAFirstRequestThatChangedNothingStillGoesBackToTheWriter(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{answers: []sandbox.CommandRun{failedRun(1, "boom")}}
 	f := startWithCheck(t, []string{"make build"}, reviewerWith(2), script)
 	f.writer.reply <- "Nothing to change."
@@ -165,6 +170,7 @@ func TestFailedCheckOfAFirstRequestThatChangedNothingStillGoesBackToTheWriter(t 
 // the loop stops, and the outcome still says the check failed and the review
 // did not run.
 func TestFailedCheckOfACorrectionThatChangedNothingStopsAsUnchangedCode(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{answers: []sandbox.CommandRun{failedRun(1, "boom"), failedRun(1, "boom")}}
 	f := startWithCheck(t, []string{"make build"}, reviewerWith(2), script)
 	f.writer.reply <- "Nothing to change."
@@ -190,6 +196,7 @@ func TestFailedCheckOfACorrectionThatChangedNothingStopsAsUnchangedCode(t *testi
 // reason, and no review starts. A submit stops a loop, so the hold is set by
 // hand on an earlier request while the next one runs.
 func TestRequestCompletingDuringACorrectionHoldIsSkippedNotReviewed(t *testing.T) {
+	t.Parallel()
 	f := startWithCheck(t, []string{"make build"}, ReviewerOptions{}, nil)
 	f.edit("41")
 	f.writer.reply <- "Built."

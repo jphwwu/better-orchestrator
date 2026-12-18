@@ -30,7 +30,6 @@ func commitSimulatorTestList(t *testing.T, repository, content string) {
 // gets first.
 func firstCodexTurn(t *testing.T, input StartInput) worker.Request {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	ctx, stop := context.WithCancel(t.Context())
 	s, err := NewService(ctx, t.TempDir(), "", "")
 	if err != nil {
@@ -56,6 +55,7 @@ func firstCodexTurn(t *testing.T, input StartInput) worker.Request {
 // The request carries the list of the base commit, with refused lines
 // ignored; without the option there is neither tool nor list.
 func TestCodexWriterGetsTheSimulatorTestListOfItsBaseCommit(t *testing.T) {
+	t.Parallel()
 	repository := initStartupTestRepository(t)
 	commitSimulatorTestList(t, repository, "# tests\nxcodebuild test *\nxcrun simctl boot *\n")
 
@@ -75,7 +75,7 @@ func TestCodexWriterGetsTheSimulatorTestListOfItsBaseCommit(t *testing.T) {
 }
 
 func TestStartRefusesSimulatorTestsOutsideCodexWriters(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	repository := initStartupTestRepository(t)
 
@@ -93,7 +93,7 @@ func TestStartRefusesSimulatorTestsOutsideCodexWriters(t *testing.T) {
 // The option is part of a start's submission identity: a retry with it
 // replays, one without it is a new submission.
 func TestSimulatorTestsArePartOfTheSubmissionIdentity(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	start := StartInput{Repository: initStartupTestRepository(t), Task: "Write", Role: writing, SubmissionID: "simulator-start", SimulatorTests: on()}
 
@@ -118,6 +118,7 @@ func TestSimulatorTestsArePartOfTheSubmissionIdentity(t *testing.T) {
 
 // The new worker of a restart keeps the option.
 func TestRestartCopiesSimulatorTests(t *testing.T) {
+	t.Parallel()
 	f := startRestartFixtureWith(t, writing, restartBackend{runs: make(chan restartRun, 4)}, func(input *StartInput) {
 		input.Runtime, input.Model, input.SimulatorTests = RuntimeCodex, "", on()
 	})
@@ -134,7 +135,7 @@ func TestRestartCopiesSimulatorTests(t *testing.T) {
 }
 
 func TestProfileSetsAndClearsSimulatorTests(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	s.SetWorkerProfilesDirectory(t.TempDir())
 

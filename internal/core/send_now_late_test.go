@@ -167,6 +167,7 @@ func TestUnknownSendNowSubmissionIDBlocksRetries(t *testing.T) {
 }
 
 func TestLateSendNowConfirmationsBelongToTheRequestOnlyUntilItIsStopped(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"cancel", "interrupt"} {
 		t.Run(action, func(t *testing.T) {
 			finishCancel := make(chan struct{})
@@ -220,6 +221,7 @@ func TestLateSendNowConfirmationsBelongToTheRequestOnlyUntilItIsStopped(t *testi
 }
 
 func TestLateSendNowConfirmsTheIdentifiedSubmissionWhenTextsMatch(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name        string
 		onTimeFirst bool
@@ -298,6 +300,7 @@ func TestLateSendNowConfirmsTheIdentifiedSubmissionWhenTextsMatch(t *testing.T) 
 }
 
 func TestLateSendNowAdoptsAWorkerWithoutAConversation(t *testing.T) {
+	t.Parallel()
 	var message worker.SteeringMessage
 	f, _ := startNowFixtureWithBackend(t, "", nowBackend{
 		interruptBackend: newInterruptBackend(t, ""),

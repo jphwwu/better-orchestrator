@@ -7,6 +7,7 @@ import (
 )
 
 func TestWorktreeSummaryListsFilesWithoutPatchesOrRevision(t *testing.T) {
+	t.Parallel()
 	fixture, tree := startChangesFixture(t)
 	defer finishChangesFixture(t, fixture)
 

@@ -18,7 +18,6 @@ import (
 // fakes: nothing in it starts a program.
 func capabilityService(t *testing.T, versions map[Runtime]string) *Service {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	ctx, stop := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
 	if err != nil {
@@ -47,6 +46,7 @@ func capabilitiesOf(t *testing.T, service *Service, runtime Runtime, role string
 }
 
 func TestChooseMCPServersRefusesUnsupportedRuntimes(t *testing.T) {
+	t.Parallel()
 	service := capabilityService(t, nil)
 	for _, runtime := range []Runtime{RuntimeOpenCode, RuntimeClaudeCode} {
 		t.Run(string(runtime), func(t *testing.T) {
@@ -71,6 +71,9 @@ func TestChooseMCPServersRefusesUnsupportedRuntimes(t *testing.T) {
 // unavailability flags of list_workers say and what runtime_capabilities
 // reports are one answer: all of them read the backend's description.
 func TestStartValidatorsAndWorkerFlagsAgreeWithRuntimeCapabilities(t *testing.T) {
+	// The dependency caches it creates in HOME change what other tests
+	// see, so it gets a HOME of its own and runs apart from them.
+	t.Setenv("HOME", t.TempDir())
 	versions := map[Runtime]string{
 		RuntimeCodex: "codex-cli 0.9.0", RuntimeOpenCode: "2.5.1", RuntimeClaudeCode: "2.1.340 (Claude Code)", RuntimeCopilot: "1.0.125",
 	}
@@ -134,6 +137,9 @@ func TestStartValidatorsAndWorkerFlagsAgreeWithRuntimeCapabilities(t *testing.T)
 // Send now of a Claude Code reader follows the machine's dependency caches;
 // that is the only difference between its roles here.
 func TestClaudeCodeReaderSendNowFollowsTheDependencyCaches(t *testing.T) {
+	// The dependency caches it creates in HOME change what other tests
+	// see, so it gets a HOME of its own and runs apart from them.
+	t.Setenv("HOME", t.TempDir())
 	service := capabilityService(t, map[Runtime]string{RuntimeClaudeCode: "2.1.340"})
 	if got := capabilitiesOf(t, service, RuntimeClaudeCode, readOnly).SendNow; got.Support != worker.Unsupported || got.Reason == "" {
 		t.Errorf("without caches Send now = %+v", got)
@@ -148,6 +154,7 @@ func TestClaudeCodeReaderSendNowFollowsTheDependencyCaches(t *testing.T) {
 // A Copilot CLI worker keeps its session across a cancel, so it offers Send
 // now and interrupt & send in both roles.
 func TestCopilotWorkersOfferSendNowAndInterruptAndKeepTheirSession(t *testing.T) {
+	t.Parallel()
 	service := capabilityService(t, map[Runtime]string{RuntimeCopilot: "1.0.125"})
 	for _, role := range []string{readOnly, writing} {
 		capabilities := capabilitiesOf(t, service, RuntimeCopilot, role)
@@ -167,6 +174,7 @@ func TestCopilotWorkersOfferSendNowAndInterruptAndKeepTheirSession(t *testing.T)
 // A capability that depends on the version shows the value of the installed
 // version; one that only a session knows is unknown, with the reason.
 func TestVersionDependentCapabilitiesShowTheInstalledVersion(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		version string
 		want    worker.Support
@@ -193,6 +201,7 @@ func TestVersionDependentCapabilitiesShowTheInstalledVersion(t *testing.T) {
 // A runtime without a version (not installed) is still described, with the
 // reason, and starts nothing.
 func TestRuntimeWithoutAVersionIsDescribedWithTheReason(t *testing.T) {
+	t.Parallel()
 	service := capabilityService(t, nil)
 
 	report, err := service.RuntimeCapabilities(t.Context(), RuntimeCapabilitiesInput{Runtime: RuntimeOpenCode})
@@ -209,6 +218,7 @@ func TestRuntimeWithoutAVersionIsDescribedWithTheReason(t *testing.T) {
 // when it opens one or runs a request sees none, and the version is read once
 // within the cache time.
 func TestRuntimeCapabilitiesStartNoRuntimeSession(t *testing.T) {
+	t.Parallel()
 	service := capabilityService(t, nil)
 	var reads atomic.Int32
 	service.SetVersionReader(func(context.Context, Runtime) (string, error) { reads.Add(1); return "2.5.1", nil })
@@ -259,6 +269,7 @@ func realDescriber(t *testing.T, service *Service, runtime Runtime) worker.Backe
 // A runtime that is not signed in is reported so, with the reason; a check
 // that could not run says unknown, not signed out.
 func TestRuntimeCapabilitiesReportTheSignInState(t *testing.T) {
+	t.Parallel()
 	service := capabilityService(t, map[Runtime]string{RuntimeCodex: "1", RuntimeOpenCode: "2.5.1", RuntimeClaudeCode: "2.1.340"})
 	service.SetSignInCheck(func(_ context.Context, runtime, _ string) error {
 		switch runtime {
@@ -290,6 +301,7 @@ func (*unchecked) Error() string       { return "could not check the Claude Code
 func (*unchecked) SignInUnknown() bool { return true }
 
 func TestRuntimeCapabilitiesRefuseAnUnknownRuntimeOrRole(t *testing.T) {
+	t.Parallel()
 	service := capabilityService(t, nil)
 	if _, err := service.RuntimeCapabilities(t.Context(), RuntimeCapabilitiesInput{Runtime: "gemini"}); err == nil {
 		t.Error("an unknown runtime was accepted")

@@ -109,6 +109,7 @@ func TestWorktreeAddDeadlineReportsOnlyTheTimeout(t *testing.T) {
 }
 
 func TestWorktreeStartPreservesAPreexistingBranchAndRegistration(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	repo := initStartupTestRepository(t)
 	const id = "preexisting"

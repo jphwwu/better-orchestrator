@@ -124,6 +124,7 @@ func TestSlowStepLeavesTheOtherStepsTheirTime(t *testing.T) {
 }
 
 func TestWorkerDoesNotStartAfterHEADMoved(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	commitTestFile(t, repo, "a.txt", "one\n", "First")
 	diff, err := resolveDiffBase(t.Context(), repo, "HEAD~1")

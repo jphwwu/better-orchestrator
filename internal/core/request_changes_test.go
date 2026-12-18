@@ -94,6 +94,7 @@ func inspectChanges(t *testing.T, service *Service, id string, patch bool) Reque
 }
 
 func TestRequestChangesCompareTestAndFinishAtInspectionTime(t *testing.T) {
+	t.Parallel()
 	f, tree := startChangesFixture(t)
 	if _, err := f.service.InspectRequestChanges(t.Context(), f.receipt.RequestID, false); err == nil || !strings.Contains(err.Error(), "not finished") {
 		t.Fatalf("active request: %v", err)
@@ -192,6 +193,7 @@ func TestRequestChangesCompareTestAndFinishAtInspectionTime(t *testing.T) {
 }
 
 func TestLegacyTestEvidenceMatchesByHeadAndChanges(t *testing.T) {
+	t.Parallel()
 	var test TestEvidence
 	if err := json.Unmarshal([]byte(`{"command":"go test","result":"passed","revision":{"head":"old","changes":"dirty"}}`), &test); err != nil {
 		t.Fatal(err)
@@ -213,6 +215,7 @@ func TestLegacyTestEvidenceMatchesByHeadAndChanges(t *testing.T) {
 }
 
 func TestRequestChangesKeepTestSeparateFromLaterWorkInTheSameRequest(t *testing.T) {
+	t.Parallel()
 	f, tree := startChangesFixture(t)
 	code := 1
 	f.testEvent(toolRunning, "go test ./...", nil)
@@ -229,6 +232,7 @@ func TestRequestChangesKeepTestSeparateFromLaterWorkInTheSameRequest(t *testing.
 }
 
 func TestRequestChangesNeverPromoteACompletionOnlyEventToVerified(t *testing.T) {
+	t.Parallel()
 	f, _ := startChangesFixture(t)
 	code := 0
 	f.testEvent(completed, "go test ./...", &code)
@@ -240,6 +244,7 @@ func TestRequestChangesNeverPromoteACompletionOnlyEventToVerified(t *testing.T) 
 }
 
 func TestRequestChangesCannotVerifySwiftTestThatSkippedBuilding(t *testing.T) {
+	t.Parallel()
 	f, tree := startChangesFixture(t)
 	f.testEvent(toolRunning, "swift test", nil)
 	f.testEvent(completed, "swift test", new(int))
@@ -261,6 +266,7 @@ func TestRequestChangesCannotVerifySwiftTestThatSkippedBuilding(t *testing.T) {
 }
 
 func TestRequestChangesWithholdVerificationWhenTestSpansAnEdit(t *testing.T) {
+	t.Parallel()
 	f, tree := startChangesFixture(t)
 	f.testEvent(toolRunning, "go test ./...", nil)
 	if err := os.WriteFile(filepath.Join(tree.Path, "edited"), []byte("during test"), 0600); err != nil {
@@ -306,6 +312,7 @@ func TestRequestChangesWithholdVerificationWhenInspectionSpansAnEdit(t *testing.
 }
 
 func TestRequestChangesSelectHistoryOnlyThroughRequestedTurn(t *testing.T) {
+	t.Parallel()
 	code := 0
 	one := Request{Receipt: Receipt{WorkerID: "worker", RequestID: "one"}, Sequence: 1, Status: completed, StartedAt: time.Now(), Revision: RequestRevision{Head: "start"},
 		ToolGroups: []ToolGroup{{Kind: "exec", Call: "make test", TurnID: "turn", ItemID: "old", ExitCode: &code, Status: completed}}}
@@ -336,6 +343,7 @@ func TestRequestChangesSelectHistoryOnlyThroughRequestedTurn(t *testing.T) {
 }
 
 func TestRequestChangesVerifyAnEmptyUninitializedSubmodule(t *testing.T) {
+	t.Parallel()
 	f, tree := startChangesFixture(t)
 	source := initStartupTestRepository(t)
 	for _, args := range [][]string{

@@ -10,6 +10,7 @@ import (
 )
 
 func TestReadArchiveRecoversPendingOutcomesWithoutWriting(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	worker := Worker{ID: "worker_example", Role: readOnly}
 	active := Request{
@@ -63,6 +64,7 @@ func TestReadArchiveRecoversPendingOutcomesWithoutWriting(t *testing.T) {
 }
 
 func TestArchiveKeepsRecordedCloserAcrossRequestSnapshots(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	worker := Worker{ID: "worker", Role: readOnly, Closed: true, ClosedBy: User}
 	first := Request{Receipt: Receipt{WorkerID: worker.ID, RequestID: "request_first"}, Status: canceled, Sender: User, Sequence: 1}
@@ -78,6 +80,7 @@ func TestArchiveKeepsRecordedCloserAcrossRequestSnapshots(t *testing.T) {
 }
 
 func TestReadArchiveKeepsExistingClosedWorkersAndWorktreeRemovals(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	tree := &Worktree{Path: filepath.Join(stateDir, "checkout"), GitDir: filepath.Join(stateDir, "registration")}
 	worker := Worker{ID: "worker_example", Role: writing, Worktree: tree, Closed: true}
@@ -114,6 +117,7 @@ func TestReadArchiveKeepsExistingClosedWorkersAndWorktreeRemovals(t *testing.T) 
 }
 
 func TestArchiveReadsLegacyReviewHistoryAsSingleReviewerPanels(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writer := Worker{ID: "writer", Role: writing, Worktree: &Worktree{Path: t.TempDir()}, Closed: true}
 	original := Request{Receipt: Receipt{WorkerID: writer.ID, RequestID: "request_w"}, Status: completed}
@@ -141,6 +145,7 @@ func TestArchiveReadsLegacyReviewHistoryAsSingleReviewerPanels(t *testing.T) {
 // The TUI counts closed workers every half minute. The conversations can hold
 // hundreds of megabytes, so the count must not read them.
 func TestClosedWorkersAreReadWithoutTheirConversations(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for id, closed := range map[string]bool{"worker_a": true, "worker_b": false} {
 		w := Worker{ID: id, Repository: "/repo/" + id, Closed: closed, RequestIDs: []string{"request_" + id}, LatestRequestID: "request_" + id}

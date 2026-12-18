@@ -7,6 +7,7 @@ import (
 )
 
 func TestCleanupStatusIgnoresRequiredFilter(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	for name, value := range map[string]string{"a.txt": "one", ".gitattributes": "a.txt filter=fixture\n"} {
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(value), 0600); err != nil {

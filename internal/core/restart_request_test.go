@@ -103,8 +103,6 @@ func startRestartFixture(t *testing.T, role string) *restartFixture {
 
 func startRestartFixtureWith(t *testing.T, role string, backend restartBackend, options ...func(*StartInput)) *restartFixture {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("BETTER_ORCHESTRATOR_NO_ALERTS", "1")
 	ctx, cancel := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
 	if err != nil {
@@ -152,6 +150,7 @@ func (f *restartFixture) restart(model string) (RestartResult, error) {
 }
 
 func TestRestartHandsTheWorktreeWithItsPartialWorkToANewWorker(t *testing.T) {
+	t.Parallel()
 	f := startRestartFixture(t, writing)
 
 	result, err := f.restart("provider/new")
@@ -212,6 +211,7 @@ func TestRestartHandsTheWorktreeWithItsPartialWorkToANewWorker(t *testing.T) {
 
 // The new worker keeps the restarted writer's env file and ports.
 func TestRestartCopiesTheEnvFileAndPorts(t *testing.T) {
+	t.Parallel()
 	envFile := databaseEnvFile(t)
 	f := startRestartFixtureWith(t, writing, restartBackend{runs: make(chan restartRun, 4)}, func(input *StartInput) {
 		input.EnvFile, input.AllowLocalhost = &envFile, []int{5432}
@@ -229,6 +229,7 @@ func TestRestartCopiesTheEnvFileAndPorts(t *testing.T) {
 }
 
 func TestRestartTaskTellsTheSuccessorToDissolveTheWIPCommitAndCommitProperly(t *testing.T) {
+	t.Parallel()
 	f := startRestartFixture(t, writing)
 
 	result, err := f.restart("provider/new")
@@ -251,6 +252,7 @@ func TestRestartTaskTellsTheSuccessorToDissolveTheWIPCommitAndCommitProperly(t *
 }
 
 func TestRestartRefusesAForeignWorkerAndKeepsItRunning(t *testing.T) {
+	t.Parallel()
 	f := startRestartFixture(t, writing)
 
 	for name, owner := range map[string]string{"another conversation": "someone-else", "no conversation": ""} {
@@ -266,6 +268,7 @@ func TestRestartRefusesAForeignWorkerAndKeepsItRunning(t *testing.T) {
 }
 
 func TestRestartOfAFinishedRequestAsksForAFollowUp(t *testing.T) {
+	t.Parallel()
 	f := startRestartFixture(t, writing)
 	if _, err := f.service.Cancel(f.receipt.WorkerID, CancelOptions{}); err != nil {
 		t.Fatal(err)
@@ -281,6 +284,7 @@ func TestRestartOfAFinishedRequestAsksForAFollowUp(t *testing.T) {
 }
 
 func TestRestartNeedsANewModelEffortOrRuntime(t *testing.T) {
+	t.Parallel()
 	f := startRestartFixture(t, writing)
 	_, err := f.restart("")
 	if !errors.Is(err, ErrRestartRefused) {
@@ -292,6 +296,7 @@ func TestRestartNeedsANewModelEffortOrRuntime(t *testing.T) {
 }
 
 func TestRestartOfAReadOnlyWorkerRunsTheSameTaskWithoutANote(t *testing.T) {
+	t.Parallel()
 	f := startRestartFixture(t, readOnly)
 
 	result, err := f.service.RestartRequest(context.Background(), RestartInput{RequestID: f.receipt.RequestID, Model: "provider/new"})
@@ -372,6 +377,7 @@ func (f *restartFixture) sendNow(t *testing.T, owner WorkerOwner, task string) {
 // the task the successor continues, because the restart takes the task as it
 // is when the hand-over starts, not as it was when the checks began.
 func TestRestartTakesAMessageSentNowDuringTheChecksToTheSuccessor(t *testing.T) {
+	t.Parallel()
 	backend := restartBackend{runs: make(chan restartRun, 4), steered: true}
 	f := startRestartFixtureWith(t, writing, backend)
 	checks, done := f.restartWithBlockedChecks(t, func(ctx context.Context) (RestartResult, error) {
@@ -396,6 +402,7 @@ func TestRestartTakesAMessageSentNowDuringTheChecksToTheSuccessor(t *testing.T) 
 // the successor, because the restart takes the worker's owner as it is when
 // the hand-over starts.
 func TestRestartGivesTheSuccessorTheOwnerTheWorkerTookDuringTheChecks(t *testing.T) {
+	t.Parallel()
 	backend := restartBackend{runs: make(chan restartRun, 4), steered: true}
 	f := startRestartFixtureWith(t, writing, backend, func(input *StartInput) {
 		input.WorkerOwner = WorkerOwner{} // the worker starts without an owner
@@ -424,6 +431,7 @@ func TestRestartGivesTheSuccessorTheOwnerTheWorkerTookDuringTheChecks(t *testing
 // it while the checks ran, gets the refusal it would get before the checks,
 // and the request keeps running.
 func TestRestartRefusesACallerThatLostTheWorkerDuringTheChecks(t *testing.T) {
+	t.Parallel()
 	backend := restartBackend{runs: make(chan restartRun, 4), steered: true}
 	f := startRestartFixtureWith(t, writing, backend, func(input *StartInput) {
 		input.WorkerOwner = WorkerOwner{} // the worker starts without an owner
@@ -455,6 +463,7 @@ func TestRestartRefusesACallerThatLostTheWorkerDuringTheChecks(t *testing.T) {
 // done, so the message is a later instruction of the new task and a
 // conversation whose message took the worker meanwhile owns the successor.
 func TestRestartTakesAMessageConfirmedDuringTheHandOverToTheSuccessor(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	backend := restartBackend{runs: make(chan restartRun, 4), steered: true,
 		steerHold: release, steerEntered: make(chan struct{}, 1)}
@@ -509,6 +518,7 @@ func TestRestartTakesAMessageConfirmedDuringTheHandOverToTheSuccessor(t *testing
 // the worker's newest name and run label, because the restart takes both as
 // they are when the hand-over starts, not as they were when it began.
 func TestRestartGivesTheSuccessorTheNameAndRunLabelOfARenameDuringTheChecks(t *testing.T) {
+	t.Parallel()
 	f := startRestartFixture(t, writing)
 	checks, done := f.restartWithBlockedChecks(t, func(ctx context.Context) (RestartResult, error) {
 		return f.service.RestartOwnedRequest(ctx, RestartInput{RequestID: f.receipt.RequestID, Model: "provider/new"},

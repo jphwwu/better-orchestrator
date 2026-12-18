@@ -36,14 +36,12 @@ func (b *costBackend) Run(session worker.Session, req worker.Request) (worker.Se
 
 func newCostService(t *testing.T, stateDir string, backend *costBackend) (*Service, func()) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	previous := newBackends
-	newBackends = func(*Service) *worker.Registry {
+	restore := replaceBackends(t, stateDir, func(*Service, func(*Service) *worker.Registry) *worker.Registry {
 		registry := worker.NewRegistry()
 		registry.Register(worker.ClaudeCode, backend)
 		return registry
-	}
-	defer func() { newBackends = previous }()
+	})
+	defer restore()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	service, err := NewService(ctx, stateDir, "", "")
@@ -93,6 +91,7 @@ func tokens(input, output, cached int64) worker.TokenCounts {
 }
 
 func TestTwoRequestsOfOneWorkerShowTheirOwnTokens(t *testing.T) {
+	t.Parallel()
 	backend := &costBackend{script: func(prompt int, req worker.Request) (string, error) {
 		req.ObserveRequestUsage(worker.RequestUsage{Tokens: tokens(int64(prompt)*1000, int64(prompt)*10, 0), HasTokens: true, Final: true})
 		return "done", nil

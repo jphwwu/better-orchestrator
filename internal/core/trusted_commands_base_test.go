@@ -10,6 +10,7 @@ import (
 // another ref contains it. That tip can be the worker's own commit, so its
 // list of trusted commands must not count as the repository's.
 func TestRestoredWorktreeDoesNotUseTheWorkersTrustedCommands(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	receipt, repo := startBlockedWritingWorker(t, stateDir)
 	record := readWorkerRecord(t, stateDir, receipt.RequestID)

@@ -3,6 +3,7 @@ package core
 import "testing"
 
 func TestDesktopNoticeNamesTheHostAppOfTheNewestTUI(t *testing.T) {
+	t.Parallel()
 	service, ask, notified := startAskingWorker(t)
 	older, stopOlder := service.WatchAttention(AttentionWatchOptions{HostApp: "com.apple.Terminal"})
 	defer stopOlder()
@@ -18,6 +19,7 @@ func TestDesktopNoticeNamesTheHostAppOfTheNewestTUI(t *testing.T) {
 }
 
 func TestDesktopNoticeSkipsNewerTUIsWithoutAHostApp(t *testing.T) {
+	t.Parallel()
 	service, ask, notified := startAskingWorker(t)
 	older, stopOlder := service.WatchAttention(AttentionWatchOptions{HostApp: "com.apple.Terminal"})
 	defer stopOlder()
@@ -33,6 +35,7 @@ func TestDesktopNoticeSkipsNewerTUIsWithoutAHostApp(t *testing.T) {
 }
 
 func TestDesktopNoticeOfATUIWithAnUnknownHostHasNoHostApp(t *testing.T) {
+	t.Parallel()
 	service, ask, notified := startAskingWorker(t)
 	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: false})
 	defer stopWatching()
@@ -45,6 +48,7 @@ func TestDesktopNoticeOfATUIWithAnUnknownHostHasNoHostApp(t *testing.T) {
 }
 
 func TestDesktopNoticeKnowsWhenNoTUIIsOpen(t *testing.T) {
+	t.Parallel()
 	_, ask, notified := startAskingWorker(t)
 
 	close(ask)
@@ -54,6 +58,7 @@ func TestDesktopNoticeKnowsWhenNoTUIIsOpen(t *testing.T) {
 }
 
 func TestTUIsNeverHearTheHostApp(t *testing.T) {
+	t.Parallel()
 	service, ask, _ := startAskingWorker(t)
 	events, stopWatching := service.WatchAttention(AttentionWatchOptions{HostApp: "com.apple.Terminal"})
 	defer stopWatching()

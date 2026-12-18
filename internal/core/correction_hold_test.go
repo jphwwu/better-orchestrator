@@ -89,6 +89,7 @@ func startFollowUpCorrection(t *testing.T) (*correctionFixture, *heldClock, Requ
 }
 
 func TestCorrectionWaitsForDismissalsWhenLaterInstructionsExist(t *testing.T) {
+	t.Parallel()
 	f, clock, verdict := startFollowUpCorrection(t)
 	if delay := clock.delay(t); delay != DefaultCorrectionHold {
 		t.Fatalf("hold = %v", delay)
@@ -126,6 +127,7 @@ func TestCorrectionWaitsForDismissalsWhenLaterInstructionsExist(t *testing.T) {
 }
 
 func TestCancelStopsAHeldCorrectionEvenWhenSavingTheStopFails(t *testing.T) {
+	t.Parallel()
 	state, run := admittedWorker(t)
 	root := run.active
 	if err := state.startRequest(run, run.worker, root); err != nil {
@@ -149,6 +151,7 @@ func TestCancelStopsAHeldCorrectionEvenWhenSavingTheStopFails(t *testing.T) {
 }
 
 func TestHeldCorrectionEndsDismissedWhenNothingIsLeft(t *testing.T) {
+	t.Parallel()
 	f, clock, verdict := startFollowUpCorrection(t)
 	clock.delay(t)
 	for _, finding := range verdict.Review.Findings {
@@ -165,6 +168,7 @@ func TestHeldCorrectionEndsDismissedWhenNothingIsLeft(t *testing.T) {
 }
 
 func TestRestartDuringCorrectionHoldRecordsInterrupted(t *testing.T) {
+	t.Parallel()
 	f, clock, _ := startFollowUpCorrection(t)
 	clock.delay(t)
 	restored := restartService(t, copyReviewRecords(t, f.stateDir))
@@ -175,6 +179,7 @@ func TestRestartDuringCorrectionHoldRecordsInterrupted(t *testing.T) {
 }
 
 func TestListMarksWriterInHeldCorrectionAsInCorrectionLoop(t *testing.T) {
+	t.Parallel()
 	f, clock, _ := startFollowUpCorrection(t)
 	clock.delay(t)
 

@@ -79,6 +79,7 @@ func runUntilShutdown(t *testing.T, runtime Runtime, outcome func(req worker.Req
 }
 
 func TestShutdownRecordsRequestOutcomeForEveryRuntime(t *testing.T) {
+	t.Parallel()
 	for _, runtime := range []Runtime{RuntimeCodex, RuntimeOpenCode, RuntimeClaudeCode} {
 		t.Run(string(runtime), func(t *testing.T) {
 			t.Run("a turn that completed as the service stopped is completed", func(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 )
 
 func TestCanceledRequestWithoutFinalTotalsIsPartialOrNotReportedNeverZero(t *testing.T) {
+	t.Parallel()
 	arrived, firstRunning := make(chan struct{}), make(chan struct{})
 	backend := &costBackend{script: func(prompt int, req worker.Request) (string, error) {
 		if prompt == 1 {
@@ -58,6 +59,7 @@ func TestCanceledRequestWithoutFinalTotalsIsPartialOrNotReportedNeverZero(t *tes
 }
 
 func TestClaudeCodeCostIsLabeledAPIPriceEquivalentNextToTheBilling(t *testing.T) {
+	t.Parallel()
 	usd := 0.4213
 	backend := &costBackend{script: func(_ int, req worker.Request) (string, error) {
 		req.ObserveRequestUsage(worker.RequestUsage{
@@ -87,6 +89,7 @@ func TestClaudeCodeCostIsLabeledAPIPriceEquivalentNextToTheBilling(t *testing.T)
 }
 
 func TestLateUsageAfterTheRequestEndedIsAddedAndStored(t *testing.T) {
+	t.Parallel()
 	var late func(worker.RequestUsage)
 	backend := &costBackend{script: func(_ int, req worker.Request) (string, error) {
 		late = req.ObserveRequestUsage
@@ -122,6 +125,7 @@ func TestLateUsageAfterTheRequestEndedIsAddedAndStored(t *testing.T) {
 }
 
 func TestRequestRecordOfAnOlderBuildLoadsAndShowsNotReported(t *testing.T) {
+	t.Parallel()
 	backend := &costBackend{script: func(_ int, req worker.Request) (string, error) {
 		req.ObserveRequestUsage(worker.RequestUsage{Tokens: tokens(7, 3, 0), HasTokens: true, Final: true})
 		return "done", nil
@@ -165,6 +169,7 @@ func TestRequestRecordOfAnOlderBuildLoadsAndShowsNotReported(t *testing.T) {
 }
 
 func TestADollarFigureWithoutTokensIsNeverLabeledMeasured(t *testing.T) {
+	t.Parallel()
 	usd := 0.3
 	view := costView(&CostRecord{State: CostMeasured, Runtime: RuntimeClaudeCode, APIPriceEquivalentUSD: &usd, Billing: worker.BillingAPIKey})
 

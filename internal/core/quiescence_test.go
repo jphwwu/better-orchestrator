@@ -6,6 +6,7 @@ import (
 )
 
 func TestQuiescence(t *testing.T) {
+	t.Parallel()
 	idle := runWorkerState{WorkerID: "worker_idle"}
 	working := runWorkerState{WorkerID: "worker_busy", RequestID: "request_busy", Working: true}
 	for _, test := range []struct {

@@ -81,6 +81,7 @@ func readPlanLimitsFile(t *testing.T, root string) map[string]json.RawMessage {
 }
 
 func TestAccountQuotasListsEverySourceAndSaysWhyOneHasNoData(t *testing.T) {
+	t.Parallel()
 	report := reportOf(t, quotaService(t, t.TempDir()))
 
 	var names []string
@@ -99,6 +100,7 @@ func TestAccountQuotasListsEverySourceAndSaysWhyOneHasNoData(t *testing.T) {
 }
 
 func TestAccountQuotasShowsCodexLimitsWithUsedShareResetAndReadTime(t *testing.T) {
+	t.Parallel()
 	service := quotaService(t, t.TempDir())
 	service.recordPlanLimits(codexLimits(30, 2*time.Hour), false)
 
@@ -112,6 +114,7 @@ func TestAccountQuotasShowsCodexLimitsWithUsedShareResetAndReadTime(t *testing.T
 }
 
 func TestCodexLimitsReadLongAgoShowAsStaleWithTheirAge(t *testing.T) {
+	t.Parallel()
 	service := quotaService(t, t.TempDir())
 	service.recordPlanLimits(codexLimits(30, 2*time.Hour), false)
 	service.now = func() time.Time { return quotaClock.Add(3 * time.Hour) }
@@ -124,6 +127,7 @@ func TestCodexLimitsReadLongAgoShowAsStaleWithTheirAge(t *testing.T) {
 }
 
 func TestServicesOfOneStateRootShowTheValuesTheOtherRead(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	reader, other := quotaService(t, root), quotaService(t, root)
 	reader.recordPlanLimits(codexLimits(30, 2*time.Hour), false)
@@ -140,6 +144,7 @@ func TestServicesOfOneStateRootShowTheValuesTheOtherRead(t *testing.T) {
 }
 
 func TestValuesSurviveAServiceRestartWithTheirReadTime(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	quotaService(t, root).recordPlanLimits(codexLimits(30, 2*time.Hour), false)
 

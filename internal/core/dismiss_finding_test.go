@@ -28,6 +28,7 @@ func (f *correctionFixture) requireNoWriterTurn() {
 }
 
 func TestDismissedFindingIsLeftOutOfTheCorrection(t *testing.T) {
+	t.Parallel()
 	f := dismissalPanel(t, false)
 	f.reviewer.reply <- mixedFindings
 	first := f.wait(f.original.Review.ReviewerRequestID)
@@ -88,6 +89,7 @@ func TestDismissedFindingIsLeftOutOfTheCorrection(t *testing.T) {
 }
 
 func TestRoundWithAllFindingsDismissedEndsWithoutCorrection(t *testing.T) {
+	t.Parallel()
 	f := dismissalPanel(t, true)
 	f.reviewer.reply <- actionableVerdict
 	f.wait(f.original.Review.ReviewerRequestID)
@@ -123,6 +125,7 @@ func TestRoundWithAllFindingsDismissedEndsWithoutCorrection(t *testing.T) {
 }
 
 func TestAllFindingsDismissedSkipVerification(t *testing.T) {
+	t.Parallel()
 	f := dismissalPanel(t, true)
 	f.reviewer.reply <- actionableVerdict
 	first := f.wait(f.original.Review.ReviewerRequestID)

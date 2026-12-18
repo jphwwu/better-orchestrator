@@ -52,6 +52,7 @@ func (scriptedReviewRuntime) ValidateModel(_ context.Context, _ string, _ []stri
 }
 
 func TestOpenCodeReviewerSettingsCheckedBeforeAdmission(t *testing.T) {
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	writer, reviewer := reviewRuntime(), reviewRuntime()
 	s.backends.Register(worker.Codex, writer)
@@ -107,6 +108,7 @@ func (store *reviewSessionStore) DeleteStoredSessions(_ context.Context, d worke
 }
 
 func TestIndependentReviewRetiresStoredSessionAfterSnapshotCleanup(t *testing.T) {
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	store := &reviewSessionStore{}
 	s.backends.Register(worker.OpenCode, store)
@@ -122,6 +124,7 @@ func TestIndependentReviewRetiresStoredSessionAfterSnapshotCleanup(t *testing.T)
 }
 
 func TestIndependentReviewPreservesAnUnownedSnapshotDirectory(t *testing.T) {
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	w := Worker{ID: "worker_review", ReviewOf: "request_write"}
 	dir := s.reviewDirectory(w.ID)
@@ -187,6 +190,7 @@ func (r *modelCheckoutRecorder) ValidateModel(ctx context.Context, checkout stri
 }
 
 func TestReviewerModelIsValidatedOutsideTheWritersRepository(t *testing.T) {
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	recorder := &modelCheckoutRecorder{openCodeReviewFixture: reviewRuntime().withOpenCodeModelChecks()}
 	s.backends.Register(worker.OpenCode, recorder)
@@ -211,6 +215,7 @@ func TestReviewerModelIsValidatedOutsideTheWritersRepository(t *testing.T) {
 }
 
 func TestIndependentReviewUsesStableSnapshotAndRetainsWriterOwnership(t *testing.T) {
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	writer, reviewer := reviewRuntime(), reviewRuntime()
 	s.backends.Register(worker.Codex, writer)
@@ -354,6 +359,7 @@ func TestIndependentReviewUsesStableSnapshotAndRetainsWriterOwnership(t *testing
 }
 
 func TestIndependentReviewOutcome(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, status, reply, partial, verdict string
 	}{
@@ -390,6 +396,7 @@ func TestIndependentReviewOutcome(t *testing.T) {
 }
 
 func TestIndependentReviewOptions(t *testing.T) {
+	t.Parallel()
 	s := capabilityService(t, nil)
 	for _, tc := range []struct {
 		role    string
@@ -409,6 +416,7 @@ func TestIndependentReviewOptions(t *testing.T) {
 }
 
 func TestIndependentReviewSkipsUnchangedFailedAndCanceledWrites(t *testing.T) {
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	writer, reviewer := reviewRuntime(), reviewRuntime()
 	s.backends.Register(worker.Codex, writer)
@@ -515,6 +523,7 @@ func TestIndependentReviewTimeoutAndFailedStart(t *testing.T) {
 }
 
 func TestIndependentReviewRecoveryRetiresInterruptedSnapshot(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writerTree := t.TempDir()
 	link := &Review{WriterRequestID: "request_write", ReviewerRequestID: "request_review", ReviewerWorkerID: "worker_review",

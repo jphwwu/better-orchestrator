@@ -7,6 +7,7 @@ import (
 )
 
 func TestModelRefusalKeepsTheReplyAndNotesThatARetryWillProbablyBeRefused(t *testing.T) {
+	t.Parallel()
 	service := newRejectingService(t, &rejectingBackend{refuse: true})
 	receipt, outcome := startRejectedWriter(t, service)
 	if outcome.Status != failed || !outcome.ModelRefused || outcome.Reply != "I started, but" ||
@@ -27,6 +28,7 @@ func TestModelRefusalKeepsTheReplyAndNotesThatARetryWillProbablyBeRefused(t *tes
 }
 
 func TestOtherFailuresHaveNoRetryNote(t *testing.T) {
+	t.Parallel()
 	service, _ := newModelService(t)
 	receipt := startFailingWorker(t, service)
 	status, err := service.Status(receipt.RequestID)
@@ -36,6 +38,7 @@ func TestOtherFailuresHaveNoRetryNote(t *testing.T) {
 }
 
 func TestRefusalRecordedByAnOlderBuildStillLoads(t *testing.T) {
+	t.Parallel()
 	var request Request
 	old := `{"task":"t","status":"failed","error":"OpenCode refused the request","reply":"text"}`
 	if err := json.Unmarshal([]byte(old), &request); err != nil {

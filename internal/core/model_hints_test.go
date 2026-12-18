@@ -13,6 +13,7 @@ func (missingRuntimeError) Error() string        { return "OpenCode is not insta
 func (missingRuntimeError) RuntimeMissing() bool { return true }
 
 func TestStartWithAMissingRuntimeNamesTheInstalledOnes(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	service.SetSignInCheck(func(_ context.Context, runtime, _ string) error {
@@ -38,6 +39,7 @@ func TestStartWithAMissingRuntimeNamesTheInstalledOnes(t *testing.T) {
 }
 
 func TestSignedOutRefusalGetsNoInstalledRuntimeHint(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	service.SetSignInCheck(func(context.Context, string, string) error { return errors.New("not signed in") })
@@ -50,6 +52,7 @@ func TestSignedOutRefusalGetsNoInstalledRuntimeHint(t *testing.T) {
 }
 
 func TestOpenCodeFamilyRefusalNamesTheFullIDs(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	service.models.override = map[Runtime]modelSource{

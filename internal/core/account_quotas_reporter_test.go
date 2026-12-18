@@ -32,6 +32,7 @@ func reporterFile(readAt time.Time, remaining string) string {
 }
 
 func TestAccountQuotasListsTheOpenCodeReporterWithoutItsConnectionID(t *testing.T) {
+	t.Parallel()
 	service := quotaServiceWithReporter(t, reporterFile(quotaClock.Add(-time.Minute), "70"), 0600)
 
 	report := reportOf(t, service)
@@ -50,6 +51,7 @@ func TestAccountQuotasListsTheOpenCodeReporterWithoutItsConnectionID(t *testing.
 }
 
 func TestOpenCodeReporterWithoutAFileSaysItIsOptional(t *testing.T) {
+	t.Parallel()
 	reporter := sourceOf(t, reportOf(t, quotaServiceWithReporter(t, "", 0600)), "opencode-reporter")
 
 	if reporter.Status != "no-data" || !strings.Contains(reporter.Reason, "opencode-quota.json") || !strings.Contains(reporter.Reason, "optional") {
@@ -58,6 +60,7 @@ func TestOpenCodeReporterWithoutAFileSaysItIsOptional(t *testing.T) {
 }
 
 func TestOpenCodeReporterReadLongAgoIsStale(t *testing.T) {
+	t.Parallel()
 	service := quotaServiceWithReporter(t, reporterFile(quotaClock.Add(-time.Hour), "70"), 0600)
 
 	reporter := sourceOf(t, reportOf(t, service), "opencode-reporter")
@@ -68,6 +71,7 @@ func TestOpenCodeReporterReadLongAgoIsStale(t *testing.T) {
 }
 
 func TestOpenCodeReporterIgnoresAnInvalidEntryWithANote(t *testing.T) {
+	t.Parallel()
 	service := quotaServiceWithReporter(t, reporterFile(quotaClock.Add(-time.Minute), "170"), 0600)
 
 	report := reportOf(t, service)
@@ -79,6 +83,7 @@ func TestOpenCodeReporterIgnoresAnInvalidEntryWithANote(t *testing.T) {
 }
 
 func TestOpenCodeReporterFileOthersCanWriteIsNotRead(t *testing.T) {
+	t.Parallel()
 	service := quotaServiceWithReporter(t, reporterFile(quotaClock.Add(-time.Minute), "70"), 0644)
 
 	reporter := sourceOf(t, reportOf(t, service), "opencode-reporter")

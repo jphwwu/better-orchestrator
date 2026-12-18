@@ -10,6 +10,7 @@ import (
 )
 
 func TestNetworkFailuresKeepTheirDiagnosticLine(t *testing.T) {
+	t.Parallel()
 	for _, line := range []string{"ENOTFOUND host", "getaddrinfo failed", "Name or service not known", "nodename nor servname provided", "Failed to establish a new connection", "Network is unreachable"} {
 		reason, likely := failureOutput("Starting client\n" + line)
 		if !likely || reason != line {
@@ -19,6 +20,7 @@ func TestNetworkFailuresKeepTheirDiagnosticLine(t *testing.T) {
 }
 
 func TestCoordinatorChoosesFailedStepReason(t *testing.T) {
+	t.Parallel()
 	exit := 1
 	for _, tt := range []struct {
 		name, output, reason string
@@ -98,6 +100,7 @@ func TestCoordinatorChoosesFailedStepReason(t *testing.T) {
 }
 
 func TestCoordinatorShowsLikelySandboxFailureEvidence(t *testing.T) {
+	t.Parallel()
 	exit := 1
 	status := RequestStatus{Request: Request{
 		ToolGroups: []ToolGroup{
@@ -157,6 +160,7 @@ func TestCoordinatorShowsLikelySandboxFailureEvidence(t *testing.T) {
 }
 
 func TestStandaloneStatusWithManyFailuresKeepsTheError(t *testing.T) {
+	t.Parallel()
 	exit := 1
 	var groups []ToolGroup
 	for i := range 80 {

@@ -12,7 +12,6 @@ import (
 // after the turn ended.
 func startCostDelivery(t *testing.T, backend func(interruptBackend) worker.Backend) (*interruptFixture, worker.Request) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	ctx, stop := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
 	if err != nil {
@@ -33,6 +32,7 @@ func startCostDelivery(t *testing.T, backend func(interruptBackend) worker.Backe
 }
 
 func TestUsageAfterAnInterruptStaysWithTheInterruptedRequest(t *testing.T) {
+	t.Parallel()
 	f, first := startCostDelivery(t, func(b interruptBackend) worker.Backend { return b })
 	first.ObserveRequestUsage(worker.RequestUsage{Tokens: tokens(100, 10, 0), HasTokens: true})
 
@@ -73,6 +73,7 @@ func TestUsageAfterAnInterruptStaysWithTheInterruptedRequest(t *testing.T) {
 }
 
 func TestUsageAfterSendNowStaysWithTheRunningRequest(t *testing.T) {
+	t.Parallel()
 	var steered chan string
 	f, first := startCostDelivery(t, func(b interruptBackend) worker.Backend {
 		steered = make(chan string, 4)

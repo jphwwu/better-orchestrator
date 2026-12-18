@@ -26,6 +26,7 @@ func atClock(service *Service, offset time.Duration) *Service {
 }
 
 func TestTwoServicesWritingAtTheSameTimeLeaveAValidFileWithTheNewerRead(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	older, newer := atClock(quotaService(t, root), -time.Minute), atClock(quotaService(t, root), 0)
 
@@ -61,6 +62,7 @@ func TestTwoServicesWritingAtTheSameTimeLeaveAValidFileWithTheNewerRead(t *testi
 }
 
 func TestOlderReadNeverReplacesANewerOne(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	atClock(quotaService(t, root), 0).recordPlanLimits(codexLimits(90, time.Hour), false)
 
@@ -73,6 +75,7 @@ func TestOlderReadNeverReplacesANewerOne(t *testing.T) {
 }
 
 func TestBrokenPlanLimitsFileIsIgnoredWithANoteAndReplacedByTheNextWrite(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeRawPlanLimits(t, root, `{"codex": {"read_at": `)
 
@@ -90,6 +93,7 @@ func TestBrokenPlanLimitsFileIsIgnoredWithANoteAndReplacedByTheNextWrite(t *test
 }
 
 func TestEntryOfTheWrongShapeIsIgnoredAndTheOthersAreRead(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeRawPlanLimits(t, root, `{"version":1,"codex":"nonsense","claude":{"five_hour":{"used_percent":12.5,"read_at":"`+quotaClock.Format(time.RFC3339)+`"}}}`)
 
@@ -104,6 +108,7 @@ func TestEntryOfTheWrongShapeIsIgnoredAndTheOthersAreRead(t *testing.T) {
 }
 
 func TestFileOfAnOlderBuildWithoutAVersionIsRead(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeRawPlanLimits(t, root, `{"codex":{"read_at":"`+quotaClock.Format(time.RFC3339)+`","primary":{"used_percent":20,"duration_minutes":300}}}`)
 
@@ -115,6 +120,7 @@ func TestFileOfAnOlderBuildWithoutAVersionIsRead(t *testing.T) {
 }
 
 func TestFileOfANewerBuildIsReadAndItsUnknownKeysSurviveTheNextWrite(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeRawPlanLimits(t, root, `{"version":7,"gemini":{"used":3},"codex":{"read_at":"`+quotaClock.Format(time.RFC3339)+
 		`","future_field":true,"primary":{"used_percent":20,"duration_minutes":300,"new_thing":1}}}`)
@@ -134,6 +140,7 @@ func TestFileOfANewerBuildIsReadAndItsUnknownKeysSurviveTheNextWrite(t *testing.
 }
 
 func TestPlanLimitsFileIsPrivate(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	quotaService(t, root).recordPlanLimits(codexLimits(30, time.Hour), false)
 
@@ -144,6 +151,7 @@ func TestPlanLimitsFileIsPrivate(t *testing.T) {
 }
 
 func TestPlanLimitsFileOthersCanWriteIsIgnoredWithANote(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeRawPlanLimits(t, root, `{"codex":{"read_at":"`+quotaClock.Format(time.RFC3339)+`","primary":{"used_percent":20}}}`)
 	if err := os.Chmod(filepath.Join(root, PlanLimitsFileName), 0666); err != nil {

@@ -10,6 +10,7 @@ import (
 )
 
 func TestWaitingWorkerAnnouncesEachPendingItemOnce(t *testing.T) {
+	t.Parallel()
 	backend := &attentionTestBackend{asked: make(chan struct{}), answered: make(chan struct{}, 2)}
 	service := newAttentionTestService(t, backend)
 	events := make(chan WorkerAttention, 3)
@@ -86,6 +87,7 @@ func checkAttentionRecovery(t *testing.T, journal, requestID string) {
 }
 
 func TestWaitingWorkerOnlyNotifiesWithoutAnOpenConversation(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name        string
 		stopViewing bool
@@ -199,6 +201,7 @@ func (b *attentionTestBackend) Run(_ worker.Session, request worker.Request) (wo
 }
 
 func TestConnectedTUIReceivesAttentionInsteadOfTheDesktop(t *testing.T) {
+	t.Parallel()
 	backend := &attentionTestBackend{ask: make(chan struct{}), asked: make(chan struct{}), answered: make(chan struct{}, 2)}
 	service := newAttentionTestService(t, backend)
 	notified := make(chan WorkerAttention, 4)
@@ -236,6 +239,7 @@ func TestConnectedTUIReceivesAttentionInsteadOfTheDesktop(t *testing.T) {
 }
 
 func TestTUIGetsAttentionWhenTheServiceHasNoDesktopAlerts(t *testing.T) {
+	t.Parallel()
 	backend := &attentionTestBackend{asked: make(chan struct{}), answered: make(chan struct{}, 2)}
 	service := newAttentionTestService(t, backend)
 	events, stopWatching := service.WatchAttention(AttentionWatchOptions{ClaimNotifications: true})

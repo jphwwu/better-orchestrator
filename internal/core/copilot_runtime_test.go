@@ -45,7 +45,6 @@ func setFakeCopilot(t *testing.T, log string, scenario ...string) {
 		t.Fatal(err)
 	}
 	copilottest.Install(t, executable)
-	t.Setenv("HOME", t.TempDir())
 	copilottest.Set(t, copilottest.LogVariable, log)
 	copilottest.Set(t, copilottest.ScenarioVariable, strings.Join(scenario, ","))
 }
@@ -601,13 +600,11 @@ func TestCopilotWorkerRecordsSurviveABuildWithoutTheRuntime(t *testing.T) {
 	startsBefore := f.starts(t)
 
 	t.Run("without the runtime", func(t *testing.T) {
-		previous := newBackends
-		t.Cleanup(func() { newBackends = previous })
-		newBackends = func(s *Service) *worker.Registry {
+		replaceBackends(t, f.stateDir, func(s *Service, previous func(*Service) *worker.Registry) *worker.Registry {
 			backends := previous(s)
 			backends.Register(worker.Runtime(RuntimeCopilot), nil)
 			return backends
-		}
+		})
 		run(t, func(service *Service) {
 			if workers := service.List().Workers; len(workers) != 1 || workers[0].ID != workerID || workers[0].Runtime != RuntimeCopilot {
 				t.Fatalf("restored workers = %+v", workers)

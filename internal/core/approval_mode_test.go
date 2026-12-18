@@ -11,6 +11,7 @@ import (
 )
 
 func TestWorkerApprovalChoiceSurvivesServiceRestart(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	service, stop := approvalModeTestService(t, stateDir, RuntimeCodex, true)
 
@@ -44,6 +45,7 @@ func TestWorkerApprovalChoiceSurvivesServiceRestart(t *testing.T) {
 }
 
 func TestWorkerApprovalChoiceAppliesToAllRuntimes(t *testing.T) {
+	t.Parallel()
 	for _, runtime := range []Runtime{RuntimeCodex, RuntimeOpenCode, RuntimeClaudeCode} {
 		t.Run(string(runtime), func(t *testing.T) {
 			repository := initStartupTestRepository(t)

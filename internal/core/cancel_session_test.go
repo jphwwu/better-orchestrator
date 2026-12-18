@@ -103,7 +103,6 @@ type stopFixture struct {
 
 func startStopFixture(t *testing.T, onCancel, role string, stall time.Duration) *stopFixture {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	ctx, stop := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
 	if err != nil {

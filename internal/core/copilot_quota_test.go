@@ -105,6 +105,7 @@ func startCopilotWorker(t *testing.T, service *Service) Receipt {
 }
 
 func TestCopilotWorkerShowsRemainingCreditsInSnapshotAndRequestStatus(t *testing.T) {
+	t.Parallel()
 	reset := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	source := newQuotaSource()
 	source.answer = copilotquota.Quota{RemainingPercent: 62, ResetsAt: reset}
@@ -128,6 +129,7 @@ func TestCopilotWorkerShowsRemainingCreditsInSnapshotAndRequestStatus(t *testing
 }
 
 func TestCopilotQuotaOfAnUnlimitedPlanIsUnlimited(t *testing.T) {
+	t.Parallel()
 	source := newQuotaSource()
 	source.answer = copilotquota.Quota{Unlimited: true}
 	service := newCopilotService(t, worker.BillingCopilot, source)
@@ -197,6 +199,7 @@ func TestFailedCopilotQuotaQueryLeavesTheFieldOutAndLogsOneLine(t *testing.T) {
 }
 
 func TestCopilotQuotaIsQueriedAtStartAndAfterAFinishedRequestAndCachedForFiveMinutes(t *testing.T) {
+	t.Parallel()
 	source := newQuotaSource()
 	source.answer = copilotquota.Quota{RemainingPercent: 80}
 	service := newCopilotService(t, worker.BillingCopilot, source)
@@ -239,6 +242,7 @@ func TestCopilotQuotaIsQueriedAtStartAndAfterAFinishedRequestAndCachedForFiveMin
 }
 
 func TestCopilotQuotaIsNotQueriedForAWorkerOnAnotherBillingPath(t *testing.T) {
+	t.Parallel()
 	source := newQuotaSource()
 	source.answer = copilotquota.Quota{RemainingPercent: 80}
 	service := newCopilotService(t, worker.BillingAPI, source)
@@ -255,6 +259,7 @@ func TestCopilotQuotaIsNotQueriedForAWorkerOnAnotherBillingPath(t *testing.T) {
 }
 
 func TestCopilotWorkerWithoutASourceShowsNoQuota(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	service.backends.Register(worker.OpenCode, copilotBackend{billing: worker.BillingCopilot})
 

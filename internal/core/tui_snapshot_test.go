@@ -62,6 +62,7 @@ func TestTUISnapshotObservesLiveRequestChanges(t *testing.T) {
 }
 
 func TestTUISnapshotAdvancesForClockDrivenWorkerFields(t *testing.T) {
+	t.Parallel()
 	service := newService(t.Context(), t.TempDir(), "", "")
 	const workerID, requestID = "worker-clock", "request-clock"
 	now := time.Now()

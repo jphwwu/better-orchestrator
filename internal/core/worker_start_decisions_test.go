@@ -7,6 +7,7 @@ import (
 )
 
 func TestEveryWorkerStartOptionHasADecision(t *testing.T) {
+	t.Parallel()
 	keys := make(map[string]bool)
 	for _, wire := range []any{StartInput{}, WorkerStartOptions{}, WorkerProfile{}, WorkerProfileInput{}} {
 		startOptionJSONKeys(reflect.TypeOf(wire), keys)

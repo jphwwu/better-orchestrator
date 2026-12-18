@@ -67,6 +67,7 @@ func (f *finishedFixture) file(dir, name, content string) {
 }
 
 func TestFinishedWorkersAreArchivedWithTheServiceReason(t *testing.T) {
+	t.Parallel()
 	for _, role := range []string{writing, readOnly} {
 		t.Run(role, func(t *testing.T) {
 			f := newFinishedFixture(t, role)
@@ -101,6 +102,7 @@ func TestFinishedWorkersAreArchivedWithTheServiceReason(t *testing.T) {
 }
 
 func TestBusyPendingFailedAndInterruptedWorkersStayOpen(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"working", "active", "queued", "approval", "question", "failed", "interrupted"} {
 		t.Run(state, func(t *testing.T) {
 			f := newFinishedFixture(t, readOnly)
@@ -149,6 +151,7 @@ func TestBusyPendingFailedAndInterruptedWorkersStayOpen(t *testing.T) {
 }
 
 func TestUncommittedAndUnmergedWorkSurvivesUntilASquashMerge(t *testing.T) {
+	t.Parallel()
 	f := newFinishedFixture(t, writing)
 	f.scan()
 	f.file(f.tree.Path, "work", "first version")
@@ -178,6 +181,7 @@ func TestUncommittedAndUnmergedWorkSurvivesUntilASquashMerge(t *testing.T) {
 }
 
 func TestIgnoredFilesDoNotKeepAMergedWorkerOpen(t *testing.T) {
+	t.Parallel()
 	f := newFinishedFixture(t, writing)
 	if err := os.MkdirAll(filepath.Join(f.tree.CommonDir, "info"), 0700); err != nil {
 		t.Fatal(err)
@@ -197,6 +201,7 @@ func TestIgnoredFilesDoNotKeepAMergedWorkerOpen(t *testing.T) {
 }
 
 func TestIdleTimeNamesTheDelayAsThePreferencesDo(t *testing.T) {
+	t.Parallel()
 	for delay, want := range map[time.Duration]string{time.Hour: "1 hour", 24 * time.Hour: "24 hours", 7 * 24 * time.Hour: "7 days"} {
 		if got := idleTime(delay); got != want {
 			t.Errorf("idleTime(%v) = %q, want %q", delay, got, want)
@@ -205,6 +210,7 @@ func TestIdleTimeNamesTheDelayAsThePreferencesDo(t *testing.T) {
 }
 
 func TestRemovedWorktreeIsMarkedBeforeClosingAndRetainedCommitsAreChecked(t *testing.T) {
+	t.Parallel()
 	f := newFinishedFixture(t, writing)
 	f.file(f.tree.Path, "work", "keep this commit")
 	f.git(f.tree.Path, "add", "work")
@@ -236,6 +242,7 @@ func TestRemovedWorktreeIsMarkedBeforeClosingAndRetainedCommitsAreChecked(t *tes
 }
 
 func TestCheckoutMovedAsideForAWhileKeepsItsWorker(t *testing.T) {
+	t.Parallel()
 	f := newFinishedFixture(t, writing)
 	f.wait = 0
 	aside := f.tree.Path + ".aside"
@@ -260,6 +267,7 @@ func TestCheckoutMovedAsideForAWhileKeepsItsWorker(t *testing.T) {
 }
 
 func TestMissingWorktreeOfABusyWorkerIsNotMarked(t *testing.T) {
+	t.Parallel()
 	f, tree := startChangesFixture(t)
 	queued, err := f.service.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Check the changes."}, Coordinator)
 	if err != nil {
@@ -284,6 +292,7 @@ func TestMissingWorktreeOfABusyWorkerIsNotMarked(t *testing.T) {
 }
 
 func TestNewRequestRestartsTheFinishedInterval(t *testing.T) {
+	t.Parallel()
 	f := newFinishedFixture(t, writing)
 	f.scan()
 	f.clock = f.clock.Add(f.wait)
@@ -310,6 +319,7 @@ func TestNewRequestRestartsTheFinishedInterval(t *testing.T) {
 }
 
 func TestChangingTheFinishedWorkerDelayTakesEffectWithoutRestart(t *testing.T) {
+	t.Parallel()
 	f := newFinishedFixture(t, readOnly)
 	if err := f.service.MarkResultRead(f.RequestID); err != nil {
 		t.Fatal(err)
@@ -359,6 +369,7 @@ func TestHungGitCannotCloseAWorkerOrBlockRequests(t *testing.T) {
 }
 
 func TestRestartPreservesTheFinishedIntervalAndClosesOnlyOnce(t *testing.T) {
+	t.Parallel()
 	f := newFinishedFixture(t, readOnly)
 	f.advance(7 * 24 * time.Hour)
 	f.assertClosed(false)
@@ -385,6 +396,7 @@ func TestRestartPreservesTheFinishedIntervalAndClosesOnlyOnce(t *testing.T) {
 }
 
 func TestFailedFinishedIntervalSaveDoesNotStartTheArchiveClock(t *testing.T) {
+	t.Parallel()
 	f := newFinishedFixture(t, readOnly)
 	if _, err := f.service.DeliveryStatus(f.RequestID); err != nil {
 		t.Fatal(err)

@@ -64,6 +64,7 @@ func quotaServiceWithCodex(t *testing.T, root string, reader *fakeCodexReader) *
 }
 
 func TestCodexWithoutASessionIsReadWithAShortAppServer(t *testing.T) {
+	t.Parallel()
 	reader := &fakeCodexReader{limits: codexAccountAnswer()}
 	service := quotaServiceWithCodex(t, t.TempDir(), reader)
 
@@ -88,6 +89,7 @@ func TestCodexWithoutASessionIsReadWithAShortAppServer(t *testing.T) {
 }
 
 func TestSecondQuotaCallWithinFiveMinutesStartsNoCodexProcess(t *testing.T) {
+	t.Parallel()
 	reader := &fakeCodexReader{limits: codexAccountAnswer()}
 	service := quotaServiceWithCodex(t, t.TempDir(), reader)
 
@@ -106,6 +108,7 @@ func TestSecondQuotaCallWithinFiveMinutesStartsNoCodexProcess(t *testing.T) {
 }
 
 func TestCodexLimitsAnOpenSessionReadStartNoAppServer(t *testing.T) {
+	t.Parallel()
 	reader := &fakeCodexReader{limits: codexAccountAnswer()}
 	service := quotaServiceWithCodex(t, t.TempDir(), reader)
 	service.recordPlanLimits(codexLimits(30, 2*time.Hour), false)
@@ -118,6 +121,7 @@ func TestCodexLimitsAnOpenSessionReadStartNoAppServer(t *testing.T) {
 }
 
 func TestTwoServicesOfOneRootStartOneCodexProcess(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	reader := &fakeCodexReader{limits: codexAccountAnswer(), delay: 200 * time.Millisecond}
 	first, second := quotaServiceWithCodex(t, root, reader), quotaServiceWithCodex(t, root, reader)
@@ -140,6 +144,7 @@ func TestTwoServicesOfOneRootStartOneCodexProcess(t *testing.T) {
 }
 
 func TestCodexReadFailuresShowNoDataOrStaleWithTheReason(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		reader *fakeCodexReader
 		want   string
@@ -167,6 +172,7 @@ func TestCodexReadFailuresShowNoDataOrStaleWithTheReason(t *testing.T) {
 }
 
 func TestFailedCodexReadAfterOldValuesShowsThemStaleWithTheReason(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	quotaService(t, root).recordPlanLimits(codexLimits(30, 5*time.Hour), false)
 	reader := &fakeCodexReader{err: codexquota.ErrNotSignedIn}
@@ -252,6 +258,7 @@ func bothKeys() *fakeKeys {
 }
 
 func TestOpenCodeGoShowsItsThreeMeters(t *testing.T) {
+	t.Parallel()
 	service := quotaServiceWithProviders(t, t.TempDir(), bothKeys(), &fakeProviders{meters: goMeters(), router: routerAnswer()})
 
 	source := sourceOf(t, reportOf(t, service), QuotaSourceOpenCodeGo)
@@ -264,6 +271,7 @@ func TestOpenCodeGoShowsItsThreeMeters(t *testing.T) {
 }
 
 func TestOpenRouterShowsTheAccountCreditsAndTheKeyLimit(t *testing.T) {
+	t.Parallel()
 	service := quotaServiceWithProviders(t, t.TempDir(), bothKeys(), &fakeProviders{meters: goMeters(), router: routerAnswer()})
 
 	source := sourceOf(t, reportOf(t, service), QuotaSourceOpenRouter)
@@ -277,6 +285,7 @@ func TestOpenRouterShowsTheAccountCreditsAndTheKeyLimit(t *testing.T) {
 }
 
 func TestOpenRouterKeyWithoutLimitShowsTheCreditsAlone(t *testing.T) {
+	t.Parallel()
 	answer := providerquota.OpenRouter{Credits: &providerquota.OpenRouterCredits{TotalCredits: 10, TotalUsage: 1},
 		Key: &providerquota.OpenRouterKey{Usage: ptr(1.0)}}
 	service := quotaServiceWithProviders(t, t.TempDir(), bothKeys(), &fakeProviders{meters: goMeters(), router: answer})
@@ -289,6 +298,7 @@ func TestOpenRouterKeyWithoutLimitShowsTheCreditsAlone(t *testing.T) {
 }
 
 func TestMissingKeysShowNoDataWithTheCommandToAddThem(t *testing.T) {
+	t.Parallel()
 	keys := &fakeKeys{}
 	providers := &fakeProviders{meters: goMeters(), router: routerAnswer()}
 	service := quotaServiceWithProviders(t, t.TempDir(), keys, providers)
@@ -314,6 +324,7 @@ func TestMissingKeysShowNoDataWithTheCommandToAddThem(t *testing.T) {
 }
 
 func TestProviderFailuresShowNoDataWithAReasonThatNeverNamesTheKey(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		err  error
 		want string
@@ -339,6 +350,7 @@ func TestProviderFailuresShowNoDataWithAReasonThatNeverNamesTheKey(t *testing.T)
 }
 
 func TestProvidersAreAskedAtMostEveryFiveMinutesOverTheServicesOfARoot(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	providers := &fakeProviders{meters: goMeters(), router: routerAnswer()}
 	first := quotaServiceWithProviders(t, root, bothKeys(), providers)
@@ -363,6 +375,7 @@ func TestProvidersAreAskedAtMostEveryFiveMinutesOverTheServicesOfARoot(t *testin
 }
 
 func TestAFailedProviderReadAlsoWaitsFiveMinutes(t *testing.T) {
+	t.Parallel()
 	providers := &fakeProviders{meterErr: providerquota.NetworkError{}, routerErr: providerquota.NetworkError{}}
 	service := quotaServiceWithProviders(t, t.TempDir(), bothKeys(), providers)
 
@@ -420,6 +433,7 @@ func TestProviderKeysReachNoFileNoAnswerAndNoLog(t *testing.T) {
 }
 
 func TestProvidersNotSetUpInAServiceSaySo(t *testing.T) {
+	t.Parallel()
 	report := reportOf(t, quotaService(t, t.TempDir()))
 
 	for _, name := range []string{QuotaSourceOpenCodeGo, QuotaSourceOpenRouter} {
@@ -432,6 +446,7 @@ func TestProvidersNotSetUpInAServiceSaySo(t *testing.T) {
 // An older build of the service rewrites plan-limits.json with the keys it
 // knows and keeps the others: the provider values and the read times survive.
 func TestProviderValuesSurviveAWriteOfAnOlderBuild(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	providers := &fakeProviders{meters: goMeters(), router: routerAnswer()}
 	reportOf(t, quotaServiceWithProviders(t, root, bothKeys(), providers))
@@ -478,6 +493,7 @@ func olderBuildWrite(t *testing.T, root string, change func(map[string]json.RawM
 // A Keychain that cannot be read says why with the package's own words only;
 // any other error text stays out, as it could hold what the store read.
 func TestUnreadableKeychainShowsItsReasonButNoForeignErrorText(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		err  error
 		want string
@@ -499,6 +515,7 @@ func TestUnreadableKeychainShowsItsReasonButNoForeignErrorText(t *testing.T) {
 // nobody answered, counts as an attempt: within five minutes no call reads
 // again and opens another prompt; after them the next call does.
 func TestDeniedOrTimedOutKeychainReadsAreNotRepeatedWithinFiveMinutes(t *testing.T) {
+	t.Parallel()
 	for name, err := range map[string]error{
 		"denied":    errors.New("read the key: the Keychain prompt was canceled"),
 		"timed out": &keychain.TimeoutError{},
@@ -546,6 +563,7 @@ func (b *blockingKeychain) Delete(string, string) error        { return errors.N
 // While a timed-out Keychain read still waits on its prompt, a call after the
 // five minutes starts no second one and reports the same timeout.
 func TestQuotaCallDuringABlockedKeychainReadStartsNoSecondOne(t *testing.T) {
+	t.Parallel()
 	backend := &blockingKeychain{release: make(chan struct{})}
 	t.Cleanup(func() { close(backend.release) })
 	service := quotaService(t, t.TempDir())

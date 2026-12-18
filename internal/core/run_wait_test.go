@@ -194,6 +194,7 @@ func requireRunBundle(t *testing.T, bundle RunBundle, wokeFor string, ids ...str
 }
 
 func TestAQuiescentRunReturnsItsFinishedRequestsInOneBundleUntilTheAck(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	for _, id := range []string{"worker_1", "worker_2", "worker_3"} {
 		f.addWorker(id, bundleOwner, runLabel)
@@ -222,6 +223,7 @@ func TestAQuiescentRunReturnsItsFinishedRequestsInOneBundleUntilTheAck(t *testin
 }
 
 func TestRunWaitNormalizesTheLabelForDeliveryAndRepeats(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, "Release audit")
 	f.addWorker("worker_2", bundleOwner, "Other run")
@@ -243,6 +245,7 @@ func TestRunWaitNormalizesTheLabelForDeliveryAndRepeats(t *testing.T) {
 }
 
 func TestARunWaitWithoutTheAckReturnsTheSameBundleAgain(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.finishNow("worker_1", "request_1")
@@ -256,6 +259,7 @@ func TestARunWaitWithoutTheAckReturnsTheSameBundleAgain(t *testing.T) {
 }
 
 func TestAReviewCorrectionHoldOrQueuedFollowUpKeepsTheRunBusy(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name  string
 		busy  func(*runFixture, *workerRun)
@@ -296,6 +300,7 @@ func TestAReviewCorrectionHoldOrQueuedFollowUpKeepsTheRunBusy(t *testing.T) {
 }
 
 func TestAQuestionWakesTheRunWaitAtOnceWithTheFinishedRequests(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.addWorker("worker_2", bundleOwner, runLabel)
@@ -313,6 +318,7 @@ func TestAQuestionWakesTheRunWaitAtOnceWithTheFinishedRequests(t *testing.T) {
 }
 
 func TestAStallAndAFailureWakeTheRunWaitAtOnceButACancelDoesNot(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.addWorker("worker_2", bundleOwner, runLabel)
@@ -335,6 +341,7 @@ func TestAStallAndAFailureWakeTheRunWaitAtOnceButACancelDoesNot(t *testing.T) {
 }
 
 func TestAConfirmedStallKeepsTheRunWaitingUntilTheTimeoutWhichNamesIt(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.addWorker("worker_2", bundleOwner, runLabel)
@@ -356,6 +363,7 @@ func TestAConfirmedStallKeepsTheRunWaitingUntilTheTimeoutWhichNamesIt(t *testing
 }
 
 func TestEventsCloseTogetherReturnTogetherAfterTheDebounce(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.addWorker("worker_2", bundleOwner, runLabel)
@@ -386,6 +394,7 @@ func TestEventsCloseTogetherReturnTogetherAfterTheDebounce(t *testing.T) {
 }
 
 func TestAQuestionIsNotDelayedByTheDebounce(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.addWorker("worker_2", bundleOwner, runLabel)
@@ -403,6 +412,7 @@ func TestAQuestionIsNotDelayedByTheDebounce(t *testing.T) {
 }
 
 func TestTwoWaitsOfOneOwnerOnARunNeverPutAResultInTwoBundles(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.addWorker("worker_2", bundleOwner, runLabel)
@@ -431,6 +441,7 @@ func TestTwoWaitsOfOneOwnerOnARunNeverPutAResultInTwoBundles(t *testing.T) {
 }
 
 func TestTwoOwnersOfOneRunLabelSeeOnlyTheirOwnWorkers(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_mine", bundleOwner, runLabel)
 	f.addWorker("worker_theirs", otherOwner, runLabel)
@@ -449,6 +460,7 @@ func TestTwoOwnersOfOneRunLabelSeeOnlyTheirOwnWorkers(t *testing.T) {
 }
 
 func TestAnUnconfirmedBundleOfOneRunGoesOnlyToWaitsThatCoverIt(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_a", bundleOwner, runLabel)
 	f.addWorker("worker_b", bundleOwner, "run-b")
@@ -468,6 +480,7 @@ func TestAnUnconfirmedBundleOfOneRunGoesOnlyToWaitsThatCoverIt(t *testing.T) {
 }
 
 func TestAReviewThatEndsAfterItsWritersEntryComesAsAnUpdate(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_writer", bundleOwner, runLabel)
 	f.finishNow("worker_writer", "request_writer")
@@ -503,6 +516,7 @@ func TestAReviewThatEndsAfterItsWritersEntryComesAsAnUpdate(t *testing.T) {
 }
 
 func TestAReviewThatEndsWithItsWriterIsInsideTheWritersEntry(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_writer", bundleOwner, runLabel)
 	f.finishNow("worker_writer", "request_writer")
@@ -528,6 +542,7 @@ func TestAReviewThatEndsWithItsWriterIsInsideTheWritersEntry(t *testing.T) {
 }
 
 func TestATimeoutWithNothingFinishedReturnsNoBundle(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.work("worker_1", "request_1")
@@ -545,6 +560,7 @@ func TestATimeoutWithNothingFinishedReturnsNoBundle(t *testing.T) {
 }
 
 func TestARelabeledWorkerNoLongerKeepsTheRunBusy(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.addWorker("worker_2", bundleOwner, runLabel)
@@ -558,6 +574,7 @@ func TestARelabeledWorkerNoLongerKeepsTheRunBusy(t *testing.T) {
 }
 
 func TestARunLabelWithoutWorkersIsRefusedAfterTheAck(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.finishNow("worker_1", "request_1")
@@ -581,6 +598,7 @@ func TestARunLabelWithoutWorkersIsRefusedAfterTheAck(t *testing.T) {
 }
 
 func TestAWaitWithoutUntilQuiescentBlocksOnAnIdleOwnerLikeWaitAny(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 
@@ -593,6 +611,7 @@ func TestAWaitWithoutUntilQuiescentBlocksOnAnIdleOwnerLikeWaitAny(t *testing.T) 
 }
 
 func TestAWaitWithoutUntilQuiescentEndsAtItsTimeoutWithNothingToReturn(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 
@@ -603,6 +622,7 @@ func TestAWaitWithoutUntilQuiescentEndsAtItsTimeoutWithNothingToReturn(t *testin
 }
 
 func TestARunOfClosedWorkersIsQuiescent(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	run := f.addWorker("worker_1", bundleOwner, runLabel)
 	f.finishNow("worker_1", "request_1")
@@ -613,6 +633,7 @@ func TestARunOfClosedWorkersIsQuiescent(t *testing.T) {
 }
 
 func TestAPrivateSessionWaitsForAllItsWorkersUnderItsSessionID(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", "", runLabel)
 	f.finishNow("worker_1", "request_1")
@@ -689,6 +710,7 @@ func TestRunWaitBudgetsStoredToolOutputAndReplaysAfterRestart(t *testing.T) {
 }
 
 func TestTenLongRepliesStayUnderTheBudgetAndTheRestComesNext(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	var all []string
@@ -738,6 +760,7 @@ func TestTenLongRepliesStayUnderTheBudgetAndTheRestComesNext(t *testing.T) {
 }
 
 func TestRunBundleBoundsFailureDetailsAndKeepsCounts(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	const requestID = "request_1"
@@ -778,6 +801,7 @@ func TestRunBundleBoundsFailureDetailsAndKeepsCounts(t *testing.T) {
 }
 
 func TestALeftoverOfTheBudgetReturnsWithoutTheDebounce(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("worker_1", bundleOwner, runLabel)
 	f.addWorker("worker_2", bundleOwner, runLabel)

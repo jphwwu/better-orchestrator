@@ -32,7 +32,7 @@ func wipReport(t *testing.T, result any) cancelWIPReport {
 }
 
 func TestCancelWriterSavesOneWIPCommitAfterTheRuntimeStops(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	f, tree := cancelWriterFixture(t, worker.CommitAuto)
 	before := gitFixture(t, tree.Path, "rev-parse", "HEAD")
 	writeWIPFile(t, tree, "tracked.txt", "staged")
@@ -76,7 +76,7 @@ func TestCancelWriterSavesOneWIPCommitAfterTheRuntimeStops(t *testing.T) {
 }
 
 func TestCancelWriterLeavesAMergeInProgress(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	f, tree := cancelWriterFixture(t, worker.CommitAuto)
 	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
 	mergeHead := filepath.Join(tree.GitDir, "MERGE_HEAD")
@@ -99,7 +99,7 @@ func TestCancelWriterLeavesAMergeInProgress(t *testing.T) {
 }
 
 func TestCancelWriterWithCommitNeverKeepsDirtyFiles(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	f, tree := cancelWriterFixture(t, worker.CommitNever)
 	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
 	writeWIPFile(t, tree, "untracked.txt", "partial")
@@ -116,7 +116,7 @@ func TestCancelWriterWithCommitNeverKeepsDirtyFiles(t *testing.T) {
 }
 
 func TestCancelWriterWithoutChangesMakesNoCommit(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	f, tree := cancelWriterFixture(t, worker.CommitAuto)
 	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
 
@@ -128,7 +128,7 @@ func TestCancelWriterWithoutChangesMakesNoCommit(t *testing.T) {
 }
 
 func TestCancelWriterWithNoWIPLeavesTheChangesUncommitted(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	f, tree := cancelWriterFixture(t, worker.CommitAuto)
 	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
 	writeWIPFile(t, tree, "untracked.txt", "partial")
@@ -144,7 +144,6 @@ func TestCancelWriterWithNoWIPLeavesTheChangesUncommitted(t *testing.T) {
 }
 
 func TestSlowRuntimeStopGetsItsWIPCommitInTheStatus(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
 	previous := cancelWIPWait
 	cancelWIPWait = 50 * time.Millisecond
 	t.Cleanup(func() { cancelWIPWait = previous })
@@ -167,7 +166,7 @@ func TestSlowRuntimeStopGetsItsWIPCommitInTheStatus(t *testing.T) {
 }
 
 func TestSaveWIPIsOneStepForEveryCancelPath(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	f, tree := cancelWriterFixture(t, worker.CommitAuto)
 	if _, err := f.service.Cancel(f.receipt.WorkerID, CancelOptions{NoWIP: true}); err != nil {
 		t.Fatal(err)
@@ -245,7 +244,7 @@ func cancelWriterAndRelease(t *testing.T, f *cancelFixture, whileStopping func()
 // the answer, the status and a restarted worker's note say so instead of
 // offering the reset the broker would refuse.
 func TestCancelSaysAnUnrecordedWIPCommitCannotBeDissolved(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	f, tree := cancelWriterFixture(t, worker.CommitAuto)
 	writeWIPFile(t, tree, "tracked.txt", "partial")
 	// A directory in the record's place makes the record fail.
@@ -272,6 +271,7 @@ func TestCancelSaysAnUnrecordedWIPCommitCannotBeDissolved(t *testing.T) {
 }
 
 func TestWIPSummaryNamesTheCommitOrTheReason(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		request Request
 		want    string
@@ -287,7 +287,6 @@ func TestWIPSummaryNamesTheCommitOrTheReason(t *testing.T) {
 }
 
 func TestCancelBetweenTakingTheRequestAndRunningItSavesWIP(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
 	var service *Service
 	afterRequestTaken = func(run *workerRun, request *requestRun) {
 		afterRequestTaken = func(*workerRun, *requestRun) {}
@@ -345,7 +344,7 @@ func (unconfirmedTerminalsSession) StopBackgroundTerminals() error {
 }
 
 func TestCancelWithUnconfirmedBackgroundTerminalsLeavesTheChangesUncommitted(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	f := startCancelFixtureWithSession(t, StartInput{Task: "Write code.", Role: writing}, unconfirmedTerminalsSession{})
 	tree := f.service.Snapshot().Workers[0].Worktree
 	gitFixture(t, tree.Path, "config", "--local", "user.name", "Fixture")
@@ -364,7 +363,7 @@ func TestCancelWithUnconfirmedBackgroundTerminalsLeavesTheChangesUncommitted(t *
 }
 
 func TestCancelAnswerSaysWhenTheServiceStoppedBeforeTheWIPCommit(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	f, tree := cancelWriterFixture(t, worker.CommitAuto)
 	writeWIPFile(t, tree, "untracked.txt", "partial")
 	type outcome struct {
@@ -397,7 +396,7 @@ func TestCancelAnswerSaysWhenTheServiceStoppedBeforeTheWIPCommit(t *testing.T) {
 }
 
 func TestCancelNamesTheOperationLeftInProgress(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	f, tree := cancelWriterFixture(t, worker.CommitAuto)
 	head := gitFixture(t, tree.Path, "rev-parse", "HEAD")
 	if err := os.WriteFile(filepath.Join(tree.GitDir, "CHERRY_PICK_HEAD"), []byte(head+"\n"), 0600); err != nil {

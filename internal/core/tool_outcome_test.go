@@ -12,6 +12,7 @@ import (
 // refused or denied command as declined, OpenCode and Claude Code as failed,
 // and only a refusal without an approval carries the runtime's own reason.
 func TestRequestHistoryShowsWhatBecameOfEachExecStep(t *testing.T) {
+	t.Parallel()
 	zero, one := 0, 1
 	const policy = "network access is not allowed"
 	for _, test := range []struct {
@@ -94,6 +95,7 @@ func TestRequestHistoryShowsWhatBecameOfEachExecStep(t *testing.T) {
 }
 
 func TestOutcomeOfStepsWithoutApprovals(t *testing.T) {
+	t.Parallel()
 	one := 1
 	request := Request{Approvals: []Approval{{Operation: runtime.Operation{ItemID: "granted"}, State: "allowed", Reason: "Allowed for this worker"}}}
 	for _, test := range []struct {
@@ -117,6 +119,7 @@ func TestOutcomeOfStepsWithoutApprovals(t *testing.T) {
 
 // An older client that does not know the denied count still decodes the summary.
 func TestStepSummaryWithDeniedDecodesInAnOlderClient(t *testing.T) {
+	t.Parallel()
 	data, err := json.Marshal(StepSummary{Steps: 3, Failed: 1, Denied: 2})
 	if err != nil {
 		t.Fatal(err)

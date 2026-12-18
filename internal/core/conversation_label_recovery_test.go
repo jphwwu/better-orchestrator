@@ -10,6 +10,7 @@ import (
 )
 
 func TestConversationLabelCleaningRefusesEmptyAndKeepsGraphemes(t *testing.T) {
+	t.Parallel()
 	service, _ := startLabelTestService(t, t.TempDir())
 	owner := WorkerOwner{OwnerID: "owner-a", OwnerLabel: "bo"}
 
@@ -28,6 +29,7 @@ func TestConversationLabelCleaningRefusesEmptyAndKeepsGraphemes(t *testing.T) {
 }
 
 func TestConversationLabelsAgreeAfterACrashHalfwayThroughARelabel(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	service, stop := startLabelTestService(t, state)
 	owner := WorkerOwner{OwnerID: "owner-a", OwnerLabel: "bo"}
@@ -59,6 +61,7 @@ func TestConversationLabelsAgreeAfterACrashHalfwayThroughARelabel(t *testing.T) 
 }
 
 func TestClaimAdoptsTheExplicitConversationLabel(t *testing.T) {
+	t.Parallel()
 	service, _ := startLabelTestService(t, t.TempDir())
 	owner := WorkerOwner{OwnerID: "owner-a", OwnerLabel: "bo"}
 	startLabelTestWorker(t, service, owner, "Release audit")

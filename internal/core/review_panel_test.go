@@ -13,6 +13,7 @@ import (
 )
 
 func TestReviewFollowsWriterInstructionsInOrder(t *testing.T) {
+	t.Parallel()
 	owner := WorkerOwner{OwnerID: "owner", OwnerLabel: "Layout"}
 	s, run, first := questionService(t, owner)
 	first.request.Task = "Build a tab."
@@ -68,6 +69,7 @@ func TestReviewFollowsWriterInstructionsInOrder(t *testing.T) {
 }
 
 func TestReviewIncludesOnlyInstructionsTheWriterReceived(t *testing.T) {
+	t.Parallel()
 	s, run, first := questionService(t, WorkerOwner{})
 	first.request.Task, first.request.Status = "Legacy task.", completed
 	add := func(task, status string) *Request {
@@ -374,6 +376,7 @@ func TestCorrectionWaitsForAndRepeatsTheWholePanel(t *testing.T) {
 }
 
 func TestPanelChecksEveryReviewerBeforeStarting(t *testing.T) {
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	s.backends.Register(worker.OpenCode, reviewRuntime().withOpenCodeModelChecks())
 	repository := initStartupTestRepository(t)
@@ -392,6 +395,7 @@ func TestPanelChecksEveryReviewerBeforeStarting(t *testing.T) {
 // A retry that failed before its start does not hide that an earlier run
 // already delivered the task.
 func TestReviewCountsATaskOnceWhenARetryFailedBeforeItsStart(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name        string
 		originalRan bool
@@ -431,6 +435,7 @@ func TestReviewCountsATaskOnceWhenARetryFailedBeforeItsStart(t *testing.T) {
 
 // A damaged record whose retry points at itself must not hold the service.
 func TestReviewTaskEndsForARetryThatPointsAtItself(t *testing.T) {
+	t.Parallel()
 	s, run, broken := questionService(t, WorkerOwner{})
 	broken.request.Task, broken.request.Status = "Build a tab.", failed
 	broken.request.StartedAt, broken.request.FinishedAt = time.Time{}, time.Now()

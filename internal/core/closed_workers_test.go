@@ -9,6 +9,7 @@ import (
 )
 
 func TestClosedListKeepsRequestIDsStatusAndCloseTimeAcrossRestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	worker := Worker{ID: "worker", Role: readOnly, Repository: "/repos/audit", WorkerIdentity: WorkerIdentity{RunLabel: "Release audit"}}
 	owner := recordedWorkerOwner{OwnerID: "caller", OwnerLabel: "Audit"}
@@ -72,6 +73,7 @@ func TestClosedListKeepsRequestIDsStatusAndCloseTimeAcrossRestart(t *testing.T) 
 }
 
 func TestClosedListFiltersBeforeLimitingAndShowsNewestFirst(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	var service Service
 	for i := range 53 {

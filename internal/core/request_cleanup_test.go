@@ -19,6 +19,7 @@ func (*cleanupBackend) Run(worker.Session, worker.Request) (worker.Session, stri
 }
 
 func TestRequestFailsWhenProcessCleanupIsIncomplete(t *testing.T) {
+	t.Parallel()
 	service, _ := newModelService(t)
 	service.backends.Register(worker.OpenCode, &cleanupBackend{})
 	receipt, err := service.Start(StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Role: writing, Task: "Inspect the checkout."})

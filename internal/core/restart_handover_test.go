@@ -75,6 +75,7 @@ func awaitRestart(t *testing.T, done <-chan restartOutcome) restartOutcome {
 }
 
 func TestRestartCancelsQueuedFollowUpsAndRefusesNewWorkUntilTheHandOverEnds(t *testing.T) {
+	t.Parallel()
 	f, release := startHeldRestartFixture(t)
 	queued, err := f.service.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Follow up."}, Coordinator)
 	if err != nil {
@@ -104,6 +105,7 @@ func TestRestartCancelsQueuedFollowUpsAndRefusesNewWorkUntilTheHandOverEnds(t *t
 }
 
 func TestRestartCompletesTheHandOverWhenTheCallerDisconnects(t *testing.T) {
+	t.Parallel()
 	f, release := startHeldRestartFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := f.restartInBackground(t, ctx)
@@ -118,6 +120,7 @@ func TestRestartCompletesTheHandOverWhenTheCallerDisconnects(t *testing.T) {
 }
 
 func TestSecondConcurrentRestartIsRefused(t *testing.T) {
+	t.Parallel()
 	f, release := startHeldRestartFixture(t)
 	done := f.restartInBackground(t, context.Background())
 
@@ -132,6 +135,7 @@ func TestSecondConcurrentRestartIsRefused(t *testing.T) {
 }
 
 func TestRestartWhoseNewWorkerCannotStartLeavesTheWorktreeWithTheOldWorker(t *testing.T) {
+	t.Parallel()
 	f, release := startHeldRestartFixture(t)
 	tree := f.service.Snapshot().Workers[0].Worktree
 	done := f.restartInBackground(t, context.Background())
@@ -159,6 +163,7 @@ func TestRestartWhoseNewWorkerCannotStartLeavesTheWorktreeWithTheOldWorker(t *te
 }
 
 func TestRestartCopiesTheProfileAndItsCommitConvention(t *testing.T) {
+	t.Parallel()
 	f := startRestartFixture(t, writing)
 	f.service.mu.Lock()
 	run, _ := f.service.workerLocked(f.receipt.WorkerID)
@@ -178,6 +183,7 @@ func TestRestartCopiesTheProfileAndItsCommitConvention(t *testing.T) {
 }
 
 func TestArchiveCleanupAcceptsAWorktreeAHandOverAdopted(t *testing.T) {
+	t.Parallel()
 	f := startRestartFixture(t, writing)
 	result, err := f.restart("provider/new")
 	if err != nil {
@@ -208,7 +214,7 @@ func (b sessionStoreBackend) DeleteStoredSessions(_ context.Context, _ worker.De
 }
 
 func TestStoredSessionsOfAWorkerThatHandedItsWorktreeOverAreNotDeletedInTheSourceCheckout(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	service, err := NewService(t.Context(), t.TempDir(), "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -242,6 +248,7 @@ func (b openingBackend) Open(_ context.Context, startup context.Context, _ worke
 }
 
 func TestCrashDuringARestartHandOverGivesTheWorktreeBackToTheOldWorker(t *testing.T) {
+	t.Parallel()
 	backend := openingBackend{restartBackend: restartBackend{runs: make(chan restartRun, 4)}, prepares: &atomic.Bool{}, opened: make(chan struct{}, 1)}
 	f := startRestartFixtureWith(t, writing, backend.restartBackend)
 	f.service.backends.Register(worker.Runtime(RuntimeOpenCode), backend)

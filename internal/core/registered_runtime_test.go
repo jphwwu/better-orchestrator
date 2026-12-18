@@ -37,6 +37,7 @@ func (inspectionBackend) Run(_ worker.Session, req worker.Request) (worker.Sessi
 }
 
 func TestRegisteredRuntimeStartsReadOnlyWorker(t *testing.T) {
+	t.Parallel()
 	s := capabilityService(t, nil)
 	const runtime Runtime = "fixture-inspection"
 	s.backends.Register(worker.Runtime(runtime), inspectionBackend{})

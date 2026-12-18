@@ -14,6 +14,7 @@ import (
 )
 
 func TestReviewAndTestApplicabilityFollowTheirOwnRevisions(t *testing.T) {
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	writer, reviewer := reviewRuntime(), reviewRuntime()
 	s.backends.Register(worker.Codex, writer)
@@ -173,6 +174,7 @@ func TestReviewAndTestApplicabilityFollowTheirOwnRevisions(t *testing.T) {
 }
 
 func TestReviewMatchRequiresCompleteRecordedEvidence(t *testing.T) {
+	t.Parallel()
 	current := RequestRevision{Head: "head", Changes: "hash"}
 	for _, review := range []*Review{
 		nil,

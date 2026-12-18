@@ -58,7 +58,7 @@ func awaitFailedStart(t *testing.T, service *Service, receipt Receipt) {
 }
 
 func TestExplicitlyEmptyListsReplayAfterAServiceRestart(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	for _, list := range emptyListStartCases {
 		t.Run(list.name, func(t *testing.T) {
 			stateDir := t.TempDir()
@@ -84,7 +84,7 @@ func TestExplicitlyEmptyListsReplayAfterAServiceRestart(t *testing.T) {
 }
 
 func TestAnExplicitlyEmptyListDiffersFromAnOmittedOneAfterAServiceRestart(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	for _, list := range emptyListStartCases {
 		t.Run(list.name, func(t *testing.T) {
 			stateDir := t.TempDir()
@@ -121,7 +121,7 @@ func TestAnExplicitlyEmptyListDiffersFromAnOmittedOneAfterAServiceRestart(t *tes
 }
 
 func TestARecordWithoutTheListFieldsReplaysAStartThatGaveNoList(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	stateDir := t.TempDir()
 	service, _ := emptyListsTestService(t, stateDir)
 	input := StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode,
@@ -162,6 +162,7 @@ func TestARecordWithoutTheListFieldsReplaysAStartThatGaveNoList(t *testing.T) {
 }
 
 func TestUnprofiledStartReplayKeepsLegacyDefaults(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	service, stop := emptyListsTestService(t, stateDir)
 	input := StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Role: writing,

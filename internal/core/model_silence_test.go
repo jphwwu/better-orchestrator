@@ -158,6 +158,7 @@ func TestWorkerShowsAModelProviderThatStaysSilentAndClearsItOnTheNextEvent(t *te
 }
 
 func TestSilenceTextCountsWholeMinutesOnceItPassesOne(t *testing.T) {
+	t.Parallel()
 	for quiet, want := range map[time.Duration]string{
 		2 * time.Second:                       "No answer from the model provider for 2 s",
 		59*time.Second + 900*time.Millisecond: "No answer from the model provider for 59 s",

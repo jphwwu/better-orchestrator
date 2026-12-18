@@ -38,6 +38,7 @@ func restartPaths(f *restartFixture) map[string]func(context.Context, RestartInp
 }
 
 func TestServiceStartsAgainAfterAWriterWasRestarted(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"restart_request", "TUI"} {
 		t.Run(path, func(t *testing.T) {
 			f := startRestartFixture(t, writing)
@@ -55,6 +56,7 @@ func TestServiceStartsAgainAfterAWriterWasRestarted(t *testing.T) {
 }
 
 func TestServiceStartsAgainAfterTheRestartedWritersWorktreeWasRemoved(t *testing.T) {
+	t.Parallel()
 	f := startRestartFixture(t, writing)
 	result := restartedWriter(t, f, restartPaths(f)["restart_request"])
 	fresh, err := f.service.Status(result.RequestID)
@@ -186,6 +188,7 @@ func TestAWorkerWhoseRecordsDisagreeIsLoadedClosedAndTheOthersRestore(t *testing
 // from its earlier records, as if the latest request never happened: it is
 // loaded closed with every record of its own named, and its files stay.
 func TestAWorkerWithABrokenLatestRecordIsLoadedClosed(t *testing.T) {
+	t.Parallel()
 	for name, breakRecord := range map[string]func(data []byte) []byte{
 		"cut off": func(data []byte) []byte { return data[:len(data)*2/3] },
 		"invalid sequence": func(data []byte) []byte {
@@ -245,6 +248,7 @@ func TestAWorkerWithABrokenLatestRecordIsLoadedClosed(t *testing.T) {
 }
 
 func TestABrokenRecordFileIsReportedAndTheOthersRestore(t *testing.T) {
+	t.Parallel()
 	service, _ := newModelService(t)
 	good := finishedWriter(t, service, "Good task.")
 	broken := filepath.Join(service.stateDir, "request_BROKEN.json")

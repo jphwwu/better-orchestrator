@@ -9,6 +9,7 @@ import (
 )
 
 func TestCloseOwnedWorkerRefusesBusyWorkerWithoutChangingItsState(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, want string }{
 		{"status working", "worker is working"},
 		{"active request", "active request"},
@@ -49,6 +50,7 @@ func TestCloseOwnedWorkerRefusesBusyWorkerWithoutChangingItsState(t *testing.T) 
 }
 
 func TestArchivePreservesFirstCloserAndRequestReply(t *testing.T) {
+	t.Parallel()
 	for _, actor := range []Sender{User, Coordinator} {
 		t.Run(string(actor), func(t *testing.T) {
 			dir := t.TempDir()
@@ -78,6 +80,7 @@ func TestArchivePreservesFirstCloserAndRequestReply(t *testing.T) {
 }
 
 func TestCloseOwnedWorkerRefusesMissingOrDifferentOwnership(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ owner, caller, reason string }{
 		{"", "caller", "no owning conversation"},
 		{"owner", "", "requires a conversation identity"},
@@ -99,6 +102,7 @@ func TestCloseOwnedWorkerRefusesMissingOrDifferentOwnership(t *testing.T) {
 }
 
 func TestCloseOwnedWorkerChecksOwnershipEvenAfterClosure(t *testing.T) {
+	t.Parallel()
 	run := &workerRun{worker: Worker{ID: "worker", Closed: true, ClosedBy: User, WorkerOwner: WorkerOwner{OwnerID: "owner"}}}
 	service := &Service{context: t.Context(), requestState: requestState{workers: []*workerRun{run}}}
 	for _, caller := range []string{"", "foreign"} {
@@ -112,6 +116,7 @@ func TestCloseOwnedWorkerChecksOwnershipEvenAfterClosure(t *testing.T) {
 }
 
 func TestCloseOwnedWorkerAsksToWaitForARunningCancel(t *testing.T) {
+	t.Parallel()
 	run := &workerRun{worker: Worker{ID: "worker", Status: canceling, WorkerOwner: WorkerOwner{OwnerID: "owner"}}}
 	service := &Service{context: t.Context(), requestState: requestState{workers: []*workerRun{run}}}
 
@@ -122,6 +127,7 @@ func TestCloseOwnedWorkerAsksToWaitForARunningCancel(t *testing.T) {
 }
 
 func TestCloseOwnedWorkerRefusesBothWorkersOfAnActiveCorrectionLoop(t *testing.T) {
+	t.Parallel()
 	loop := &CorrectionLoop{Rounds: []CorrectionRound{{WriterRequestID: "written", ReviewerRequestID: "reviewed"}}}
 	root := &requestRun{request: Request{Receipt: Receipt{WorkerID: "writer", RequestID: "written"}, Status: completed, Correction: loop}}
 	review := &requestRun{request: Request{Receipt: Receipt{WorkerID: "reviewer", RequestID: "reviewed"}, Status: completed, CorrectionRootID: "written"}}
@@ -148,6 +154,7 @@ func TestCloseOwnedWorkerRefusesBothWorkersOfAnActiveCorrectionLoop(t *testing.T
 }
 
 func TestCloseSessionWorkerNeedsNoOwnerButAnIdleWorker(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	request := Request{Receipt: Receipt{WorkerID: "worker", RequestID: "request_saved"}, Status: completed, Reply: "Saved reply"}
 	writeArchiveFixture(t, filepath.Join(dir, "request_saved.json"), historyRecord{Worker: Worker{ID: "worker", Role: readOnly}, Request: request})
@@ -170,6 +177,7 @@ func TestCloseSessionWorkerNeedsNoOwnerButAnIdleWorker(t *testing.T) {
 }
 
 func TestCloseIdleWorkerSkipsABusyWorkerThatTheUserMayStillClose(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	request := Request{Receipt: Receipt{WorkerID: "worker", RequestID: "request_saved"}, Status: completed, Reply: "Saved reply"}
 	writeArchiveFixture(t, filepath.Join(dir, "request_saved.json"), historyRecord{Worker: Worker{ID: "worker", Role: readOnly}, Request: request})

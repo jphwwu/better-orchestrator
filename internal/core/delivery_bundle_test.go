@@ -135,6 +135,7 @@ func bundleContent(t *testing.T, bundle DeliveryBundle) string {
 // A wait for any reply has no way to say that more is coming, so it never
 // splits a bundle; the failure details stay bounded per request instead.
 func TestWaitAnyKeepsEveryRequestInOneBundleWithCappedFailureDetails(t *testing.T) {
+	t.Parallel()
 	var ids []string
 	for i := range 30 {
 		ids = append(ids, fmt.Sprintf("request_%02d", i))
@@ -165,6 +166,7 @@ func TestWaitAnyKeepsEveryRequestInOneBundleWithCappedFailureDetails(t *testing.
 }
 
 func TestFinishedRequestsComeInOneBundleThatOnlyItsAckConfirms(t *testing.T) {
+	t.Parallel()
 	f := newBundleFixture(t, "request_1", "request_2", "request_3")
 
 	first := f.wait(bundleOwner, "")
@@ -192,6 +194,7 @@ func TestFinishedRequestsComeInOneBundleThatOnlyItsAckConfirms(t *testing.T) {
 }
 
 func TestARequestThatFinishesAfterTheSendComesInANewBundle(t *testing.T) {
+	t.Parallel()
 	f := newBundleFixture(t, "request_1")
 	first := f.wait(bundleOwner, "")
 	f.finish("worker_a", "request_2")
@@ -205,6 +208,7 @@ func TestARequestThatFinishesAfterTheSendComesInANewBundle(t *testing.T) {
 }
 
 func TestTwoWaitsOfOneOwnerGetTheSameBundleAndNoResultTwice(t *testing.T) {
+	t.Parallel()
 	f := newBundleFixture(t, "request_1")
 	var group sync.WaitGroup
 	bundles := make([]DeliveryBundle, 2)
@@ -222,6 +226,7 @@ func TestTwoWaitsOfOneOwnerGetTheSameBundleAndNoResultTwice(t *testing.T) {
 }
 
 func TestAnAckOfAnotherOwnersBundleIsRefusedAndConfirmsNothing(t *testing.T) {
+	t.Parallel()
 	f := newBundleFixture(t, "request_1")
 	first := f.wait(bundleOwner, "")
 
@@ -240,6 +245,7 @@ func TestAnAckOfAnotherOwnersBundleIsRefusedAndConfirmsNothing(t *testing.T) {
 }
 
 func TestABundleSurvivesARestartBeforeItsAck(t *testing.T) {
+	t.Parallel()
 	f := newBundleFixture(t, "request_1", "request_2")
 	first := f.wait(bundleOwner, "")
 
@@ -257,6 +263,7 @@ func TestABundleSurvivesARestartBeforeItsAck(t *testing.T) {
 }
 
 func TestACorruptConfirmedFileDoesNotStopTheServiceAndKeepsTheUnconfirmedBundles(t *testing.T) {
+	t.Parallel()
 	f := newBundleFixture(t, "request_1", "request_2")
 	first := f.wait(bundleOwner, "")
 	confirmed := filepath.Join(f.state, bundleDirectory, confirmedAcksFile)
@@ -272,6 +279,7 @@ func TestACorruptConfirmedFileDoesNotStopTheServiceAndKeepsTheUnconfirmedBundles
 }
 
 func TestAnUnreadableOrForeignBundleFileIsSkippedAndDoesNotStopTheService(t *testing.T) {
+	t.Parallel()
 	f := newBundleFixture(t, "request_1")
 	first := f.wait(bundleOwner, "")
 	directory := filepath.Join(f.state, bundleDirectory)
@@ -296,6 +304,7 @@ func TestAnUnreadableOrForeignBundleFileIsSkippedAndDoesNotStopTheService(t *tes
 }
 
 func TestARepeatedAckAfterARestartIsANoOp(t *testing.T) {
+	t.Parallel()
 	f := newBundleFixture(t, "request_1")
 	first := f.wait(bundleOwner, "")
 	f.requireBlocks(bundleOwner, first.ID)
@@ -312,6 +321,7 @@ func TestARepeatedAckAfterARestartIsANoOp(t *testing.T) {
 }
 
 func TestTheLastAckIsAppliedBeforeTheOwnerIsToldItOwnsNoWorkers(t *testing.T) {
+	t.Parallel()
 	f := newBundleFixture(t, "request_1")
 	first := f.wait(bundleOwner, "")
 	f.mu.Lock()
@@ -331,6 +341,7 @@ func TestTheLastAckIsAppliedBeforeTheOwnerIsToldItOwnsNoWorkers(t *testing.T) {
 }
 
 func TestATakenOverWorkersUnconfirmedResultReachesTheNewOwner(t *testing.T) {
+	t.Parallel()
 	f := newBundleFixture(t, "request_1")
 	formerBundle := f.wait(bundleOwner, "")
 
@@ -351,6 +362,7 @@ func TestATakenOverWorkersUnconfirmedResultReachesTheNewOwner(t *testing.T) {
 }
 
 func TestAnAckOfThePreviousOwnerAfterATakeoverStillLeavesTheResultForTheNewOwner(t *testing.T) {
+	t.Parallel()
 	f := newBundleFixture(t, "request_1")
 	formerBundle := f.wait(bundleOwner, "")
 	f.mu.Lock()
@@ -373,6 +385,7 @@ func TestAnAckOfThePreviousOwnerAfterATakeoverStillLeavesTheResultForTheNewOwner
 }
 
 func TestNewOwnerStillReceivesBundleAfterTheFormerOwnerReadsTheResult(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"live", "after_restart"} {
 		t.Run(name, func(t *testing.T) {
 			f := newBundleFixture(t, "request_1")
@@ -402,6 +415,7 @@ func TestNewOwnerStillReceivesBundleAfterTheFormerOwnerReadsTheResult(t *testing
 }
 
 func TestABundleReplaysEveryFinishedRequestAfterATargetedRead(t *testing.T) {
+	t.Parallel()
 	f := newBundleFixture(t, "request_1", "request_2")
 	first := f.wait(bundleOwner, "")
 	if _, err := f.DeliveryStatus("request_1"); err != nil {
@@ -416,6 +430,7 @@ func TestABundleReplaysEveryFinishedRequestAfterATargetedRead(t *testing.T) {
 }
 
 func TestAQuestionComesBackUntilItsAckAndNotAfter(t *testing.T) {
+	t.Parallel()
 	owner := WorkerOwner{OwnerID: bundleOwner}
 	service, run, request := questionService(t, owner)
 	service.now = time.Now
@@ -452,6 +467,7 @@ func TestAQuestionComesBackUntilItsAckAndNotAfter(t *testing.T) {
 }
 
 func TestAnExpiredQuestionNoLongerWakesASingleWaitThatNeverAckedIt(t *testing.T) {
+	t.Parallel()
 	owner := WorkerOwner{OwnerID: bundleOwner}
 	service, run, request := questionService(t, owner)
 	service.now = time.Now
@@ -474,6 +490,7 @@ func TestAnExpiredQuestionNoLongerWakesASingleWaitThatNeverAckedIt(t *testing.T)
 }
 
 func TestAnUnconfirmedSingleAckIsDroppedAfterTheRetention(t *testing.T) {
+	t.Parallel()
 	owner := WorkerOwner{OwnerID: bundleOwner}
 	service, run, request := questionService(t, owner)
 	clock := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
@@ -503,6 +520,7 @@ func TestAnUnconfirmedSingleAckIsDroppedAfterTheRetention(t *testing.T) {
 }
 
 func TestAQuestionInAnUnconfirmedBundleComesBackWithTheBundle(t *testing.T) {
+	t.Parallel()
 	owner := WorkerOwner{OwnerID: bundleOwner}
 	service, run, request := questionService(t, owner)
 	service.now = time.Now
@@ -533,6 +551,7 @@ func TestAQuestionInAnUnconfirmedBundleComesBackWithTheBundle(t *testing.T) {
 }
 
 func TestSingleWaitAckRemovesQuestionFromAnUnconfirmedBundle(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"live", "after_restart", "ack_after_restart"} {
 		t.Run(name, func(t *testing.T) {
 			f := newRunFixture(t)
@@ -587,6 +606,7 @@ func TestSingleWaitAckRemovesQuestionFromAnUnconfirmedBundle(t *testing.T) {
 }
 
 func TestFailedAlsoStalledAckSaveLeavesFinishedReplyAvailable(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("finished", bundleOwner, runLabel)
 	f.addWorker("silent", bundleOwner, runLabel)
@@ -614,6 +634,7 @@ func TestFailedAlsoStalledAckSaveLeavesFinishedReplyAvailable(t *testing.T) {
 }
 
 func TestSingleWaitAckRemovesStallFromAnUnconfirmedBundle(t *testing.T) {
+	t.Parallel()
 	for _, source := range []string{"main_stall", "also_stalled"} {
 		for _, timing := range []string{"live", "after_restart", "ack_after_restart"} {
 			t.Run(source+"/"+timing, func(t *testing.T) {
@@ -663,6 +684,7 @@ func TestSingleWaitAckRemovesStallFromAnUnconfirmedBundle(t *testing.T) {
 }
 
 func TestSingleWaitAckKeepsAnotherStallEpisodeOfTheSameRequest(t *testing.T) {
+	t.Parallel()
 	const secondRun = "run-b"
 	f := newRunFixture(t)
 	f.addWorker("silent", bundleOwner, runLabel)
@@ -687,6 +709,7 @@ func TestSingleWaitAckKeepsAnotherStallEpisodeOfTheSameRequest(t *testing.T) {
 }
 
 func TestSingleAckCanBeRetriedAfterTrimmingOnlyOneOfTwoBundles(t *testing.T) {
+	t.Parallel()
 	const secondRun = "run-b"
 	f := newRunFixture(t)
 	f.addWorker("questioner", bundleOwner, runLabel)
@@ -747,6 +770,7 @@ func TestSingleAckCanBeRetriedAfterTrimmingOnlyOneOfTwoBundles(t *testing.T) {
 }
 
 func TestSingleAckRetiresAQuestionOnlyBundle(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	f.addWorker("questioner", bundleOwner, runLabel)
 	f.ask(f.work("questioner", "request_question"))

@@ -14,6 +14,7 @@ import (
 )
 
 func TestGitHubPRInspectionKeepsLocalChangesAvailableOffline(t *testing.T) {
+	t.Parallel()
 	fixture, tree := startChangesFixture(t)
 	service := fixture.service
 	workerID := fixture.receipt.WorkerID
@@ -90,6 +91,7 @@ func TestGitHubPRInspectionKeepsLocalChangesAvailableOffline(t *testing.T) {
 }
 
 func TestGitHubFeedbackRechecksHeadAndQueuesOnlySelectedFindings(t *testing.T) {
+	t.Parallel()
 	fixture, tree := startChangesFixture(t)
 	service := fixture.service
 	workerID := fixture.receipt.WorkerID
@@ -159,6 +161,7 @@ func TestGitHubFeedbackRechecksHeadAndQueuesOnlySelectedFindings(t *testing.T) {
 }
 
 func TestGitHubTargetUsesPushRemoteAndExplicitBase(t *testing.T) {
+	t.Parallel()
 	fixture, tree := startChangesFixture(t)
 	worker, err := fixture.service.githubWorker(fixture.receipt.WorkerID)
 	if err != nil {

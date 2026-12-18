@@ -35,6 +35,7 @@ func useCodexCatalog(service *Service, fetch func(context.Context) ([]CatalogMod
 }
 
 func TestCodexModelFamilyResolvesAtPreviewAndStart(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	service.backends.Register(worker.Codex, &recordingBackend{})
 	repo := initStartupTestRepository(t)
@@ -88,6 +89,7 @@ func assertReportedModel(t *testing.T, value any, expected string) {
 }
 
 func TestQueuedFollowUpReceiptNamesOnlyTheModelItSelects(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	run := addRunSubmitWorker(f, "worker_1", bundleOwner, runLabel)
 	run.worker.Model = "gpt-6.2-sol"
@@ -122,6 +124,7 @@ func TestQueuedFollowUpReceiptNamesOnlyTheModelItSelects(t *testing.T) {
 }
 
 func TestCodexModelFamilyRefusalsPrecedeAdmission(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	service.backends.Register(worker.Codex, &recordingBackend{})
 	repo := initStartupTestRepository(t)
@@ -154,6 +157,7 @@ func TestCodexModelFamilyRefusalsPrecedeAdmission(t *testing.T) {
 }
 
 func TestCodexModelFamilySubmitPinsTheResolvedVersionAcrossServiceRestart(t *testing.T) {
+	t.Parallel()
 	dir, repo := t.TempDir(), initStartupTestRepository(t)
 	ctx, stop := context.WithCancel(t.Context())
 	first, err := NewService(ctx, dir, "", "")
@@ -212,6 +216,7 @@ func assertModelReply(t *testing.T, service *Service, receipt Receipt, expected 
 }
 
 func TestCodexModelFamilyProfileResolvesAtEachStart(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	service.backends.Register(worker.Codex, &modelFamilyBackend{})
 	repo := initStartupTestRepository(t)
@@ -237,6 +242,7 @@ func TestCodexModelFamilyProfileResolvesAtEachStart(t *testing.T) {
 }
 
 func TestCodexModelFamilyReviewerAndVerifierResolveAtPreviewAndAdmission(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	service.backends.Register(worker.Codex, &modelFamilyBackend{})
 	useCodexCatalog(service, func(context.Context) ([]CatalogModel, error) {
@@ -286,6 +292,7 @@ func TestCodexModelFamilyReviewerAndVerifierResolveAtPreviewAndAdmission(t *test
 }
 
 func TestCodexModelFamilyRunningRestartChecksBeforeCancel(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	backend := reviewRuntime()
 	service.backends.Register(worker.Codex, backend)
@@ -325,6 +332,7 @@ func TestCodexModelFamilyRunningRestartChecksBeforeCancel(t *testing.T) {
 }
 
 func TestExactCodexModelNamesSkipTheCatalog(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	useCodexCatalog(service, func(context.Context) ([]CatalogModel, error) {
 		return nil, errors.New("an exact name must not read the catalog")

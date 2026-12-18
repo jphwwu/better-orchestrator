@@ -7,6 +7,7 @@ import (
 )
 
 func TestCoordinatorResultCarriesTheCostRecordAndTheSum(t *testing.T) {
+	t.Parallel()
 	f, _ := startCostCorrection(t, 1000)
 	reportFinal(f.review, 400, 40)
 	f.reviewer.reply <- `{"verdict":"clean"}`
@@ -23,6 +24,7 @@ func TestCoordinatorResultCarriesTheCostRecordAndTheSum(t *testing.T) {
 }
 
 func TestListWorkersShowsTheLatestRequestsCostRecord(t *testing.T) {
+	t.Parallel()
 	backend := &costBackend{script: func(prompt int, req worker.Request) (string, error) {
 		if prompt == 1 {
 			reportFinal(req, 1000, 10)

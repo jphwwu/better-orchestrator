@@ -10,6 +10,7 @@ import (
 )
 
 func TestClaudePlanLimitsKeepIndependentWindowsAcrossPartialUpdates(t *testing.T) {
+	t.Parallel()
 	service := &Service{}
 	if snapshot := service.Snapshot(); snapshot.ClaudePlanLimits != nil {
 		t.Fatal("an unused service has Claude plan limits")
@@ -46,6 +47,7 @@ func TestClaudePlanLimitsKeepIndependentWindowsAcrossPartialUpdates(t *testing.T
 }
 
 func TestClaudePlanLimitsStaleAtResetOrAfterThreeHours(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1_796_659_200, 0)
 	for _, test := range []struct {
 		name       string
@@ -71,6 +73,7 @@ func TestClaudePlanLimitsStaleAtResetOrAfterThreeHours(t *testing.T) {
 }
 
 func TestClaudePlanLimitsAreEmptyAfterServiceRestart(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()

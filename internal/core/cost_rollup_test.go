@@ -17,7 +17,6 @@ func reportFinal(req worker.Request, input, output int64) {
 // correction tests do. Each turn reports the tokens its caller names.
 func startCostCorrection(t *testing.T, writerTokens int64) (*correctionFixture, worker.Request) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	ctx, stop := context.WithCancel(t.Context())
 	s, err := NewService(ctx, t.TempDir(), "", "")
 	if err != nil {
@@ -48,6 +47,7 @@ func startCostCorrection(t *testing.T, writerTokens int64) (*correctionFixture, 
 }
 
 func TestReviewsAndCorrectionRoundsRollUpIntoTheirRequestAndTheRunSum(t *testing.T) {
+	t.Parallel()
 	f, _ := startCostCorrection(t, 1000)
 	reportFinal(f.review, 400, 40)
 	fix, fixID := f.fix()
@@ -118,6 +118,7 @@ func TestReviewsAndCorrectionRoundsRollUpIntoTheirRequestAndTheRunSum(t *testing
 }
 
 func TestSumOverRuntimesListsEachUnitAndIsIncompleteWhenAPartReportsNothing(t *testing.T) {
+	t.Parallel()
 	usd := 0.25
 	codexPart := costPart{requestID: "a", record: &CostRecord{Runtime: RuntimeCodex, State: CostMeasured, Tokens: &TokenCounts{InputTokens: 100, OutputTokens: 10}}}
 	claudePart := costPart{requestID: "b", record: &CostRecord{

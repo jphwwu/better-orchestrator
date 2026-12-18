@@ -12,6 +12,7 @@ import (
 )
 
 func TestPreviewResolvesTheCommitOption(t *testing.T) {
+	t.Parallel()
 	service := newProfileTestService(t, t.Context(), t.TempDir())
 
 	for _, test := range []struct {
@@ -32,6 +33,7 @@ func TestPreviewResolvesTheCommitOption(t *testing.T) {
 }
 
 func TestCommitOptionRejectsUnknownValuesAndReadOnlyWorkers(t *testing.T) {
+	t.Parallel()
 	service := newProfileTestService(t, t.Context(), t.TempDir())
 
 	_, err := service.PreviewWorkerStart(WorkerStartOptions{Role: writing, Commit: "always"})
@@ -62,6 +64,7 @@ func TestCommitOptionRejectsUnknownValuesAndReadOnlyWorkers(t *testing.T) {
 }
 
 func TestStartRecordsTheCommitOptionForTheWorkersDescriptor(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		commit, want worker.CommitMode
 	}{{"", "auto"}, {"auto", "auto"}, {"never", "never"}} {
@@ -87,6 +90,7 @@ func TestStartRecordsTheCommitOptionForTheWorkersDescriptor(t *testing.T) {
 }
 
 func TestRetriedStartWithADifferentCommitOptionIsADifferentSubmission(t *testing.T) {
+	t.Parallel()
 	entered := make(chan struct{})
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{entered: entered})
 	input := StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Role: writing, Commit: "never", SubmissionID: "commit-retry", Task: "Write"}
@@ -107,6 +111,7 @@ func TestRetriedStartWithADifferentCommitOptionIsADifferentSubmission(t *testing
 }
 
 func TestAnEmptyCommitOptionAndAutoAreTheSameSubmission(t *testing.T) {
+	t.Parallel()
 	entered := make(chan struct{})
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{entered: entered})
 	input := StartInput{Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Role: writing, SubmissionID: "commit-default", Task: "Write"}
@@ -128,6 +133,7 @@ func TestAnEmptyCommitOptionAndAutoAreTheSameSubmission(t *testing.T) {
 }
 
 func TestProfileCarriesCommitAndCommitConvention(t *testing.T) {
+	t.Parallel()
 	service := newProfileTestService(t, t.Context(), t.TempDir())
 	const convention = "Conventional Commits, ticket key in the footer"
 
@@ -163,6 +169,7 @@ func TestProfileCarriesCommitAndCommitConvention(t *testing.T) {
 }
 
 func TestCommitConventionIsCappedAndKeptToOneLine(t *testing.T) {
+	t.Parallel()
 	service := newProfileTestService(t, t.Context(), t.TempDir())
 
 	saved, err := service.SaveWorkerProfile(WorkerProfileInput{
@@ -193,6 +200,7 @@ func TestCommitConventionIsCappedAndKeptToOneLine(t *testing.T) {
 }
 
 func TestProfileCommitSettingsApplyToWritersOnly(t *testing.T) {
+	t.Parallel()
 	service := newProfileTestService(t, t.Context(), t.TempDir())
 
 	for _, test := range []struct {
@@ -250,6 +258,7 @@ func (b *descriptorBackend) Run(_ worker.Session, request worker.Request) (worke
 }
 
 func TestWorkerWithCommitNeverStillCannotCommitAfterAServiceRestart(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	first := &descriptorBackend{}
 	service, stop := commitRestartTestService(t, stateDir, first)
@@ -309,6 +318,7 @@ func commitRestartTestService(t *testing.T, stateDir string, backend worker.Back
 }
 
 func TestProfileCommitSettingsReachTheWorkersDescriptor(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	entered := make(chan struct{})
 	service := newStartupTestService(t, stateDir, startupTestBackend{entered: entered})

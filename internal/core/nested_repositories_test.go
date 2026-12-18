@@ -84,6 +84,7 @@ func TestWritingWorkerQuarantineNotesKeepRepositoryAndGlobalIgnores(t *testing.T
 }
 
 func TestWritingWorkerBareRepositoryIsQuarantinedAfterToolCallsAndAtTheEnd(t *testing.T) {
+	t.Parallel()
 	f, tree := startChangesFixture(t)
 	quarantined := func(dir string) {
 		t.Helper()

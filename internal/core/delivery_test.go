@@ -9,6 +9,7 @@ import (
 )
 
 func TestWaitAnyBundleIncludesStoredWorkerSettingsAfterStartupFailure(t *testing.T) {
+	t.Parallel()
 	const owner = "test-conversation"
 	state := t.TempDir()
 	worker := Worker{
@@ -56,6 +57,7 @@ func TestWaitAnyBundleIncludesStoredWorkerSettingsAfterStartupFailure(t *testing
 }
 
 func TestFailedReviewerStatusOmitsInheritedReadPaths(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	reviewer := Worker{
 		ID: "worker_reviewer", Runtime: RuntimeCodex, Role: readOnly, ReviewOf: "request_writer",

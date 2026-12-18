@@ -16,6 +16,7 @@ import (
 )
 
 func TestWorkerProfilePersistsAndRunningWorkerKeepsItsSettings(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	ctx, stop := context.WithCancel(t.Context())
 	service := newProfileTestService(t, ctx, dir)
@@ -107,6 +108,7 @@ func assertWorkerProfileStatus(t *testing.T, service *Service, receipt Receipt, 
 }
 
 func TestWorkerProfileStartsWritingWorker(t *testing.T) {
+	t.Parallel()
 	ctx, stop := context.WithCancel(t.Context())
 	service := newProfileTestService(t, ctx, t.TempDir())
 	t.Cleanup(func() {
@@ -139,6 +141,7 @@ func TestWorkerProfileStartsWritingWorker(t *testing.T) {
 }
 
 func TestWorkerProfileValidation(t *testing.T) {
+	t.Parallel()
 	service := newProfileTestService(t, t.Context(), t.TempDir())
 	for _, test := range []struct {
 		input WorkerProfileInput
@@ -185,6 +188,7 @@ func TestWorkerProfileValidation(t *testing.T) {
 }
 
 func TestInvalidWorkerProfilesLeaveUnprofiledStartsAvailable(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	service := newProfileTestService(t, t.Context(), dir)
 	for _, test := range []struct {
@@ -212,6 +216,7 @@ func TestInvalidWorkerProfilesLeaveUnprofiledStartsAvailable(t *testing.T) {
 }
 
 func TestWorkerProfileRejectsRepositoryFileLinkedIntoState(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	service := newProfileTestService(t, t.Context(), dir)
 	projectFile := filepath.Join(t.TempDir(), workerProfilesFile)
@@ -228,6 +233,7 @@ func TestWorkerProfileRejectsRepositoryFileLinkedIntoState(t *testing.T) {
 }
 
 func TestWorkerProfileReviewSurvivesEditsAlongsideLegacyProfiles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	service := newProfileTestService(t, t.Context(), dir)
 	legacy, err := os.ReadFile("testdata/legacy-worker-profiles.json")
@@ -290,6 +296,7 @@ func TestWorkerProfileReviewSurvivesEditsAlongsideLegacyProfiles(t *testing.T) {
 }
 
 func TestStartResolvesWorkerProfileReview(t *testing.T) {
+	t.Parallel()
 	ctx, stop := context.WithCancel(t.Context())
 	service := newProfileTestService(t, ctx, t.TempDir())
 	t.Cleanup(func() { stop(); service.WaitForShutdown() })
@@ -350,6 +357,7 @@ func TestStartResolvesWorkerProfileReview(t *testing.T) {
 }
 
 func TestWorkerProfileReviewsApplyToOneFollowUpOrStandaloneReview(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	ctx, stop := context.WithCancel(t.Context())
 	service := newProfileTestService(t, ctx, dir)
@@ -454,6 +462,7 @@ func TestWorkerProfileReviewsApplyToOneFollowUpOrStandaloneReview(t *testing.T) 
 }
 
 func TestProfileModelSettingsApplyOnlyToTheirRuntime(t *testing.T) {
+	t.Parallel()
 	s := capabilityService(t, nil)
 	codexWorker := Worker{Runtime: RuntimeCodex, Role: writing}
 	for _, tt := range []struct {
@@ -482,6 +491,7 @@ func TestProfileModelSettingsApplyOnlyToTheirRuntime(t *testing.T) {
 }
 
 func TestStandaloneReviewNamesAProfileWithoutReview(t *testing.T) {
+	t.Parallel()
 	ctx, stop := context.WithCancel(t.Context())
 	service := newProfileTestService(t, ctx, t.TempDir())
 	t.Cleanup(func() { stop(); service.WaitForShutdown() })

@@ -510,6 +510,7 @@ func waitForCopilotCreditStatus(t *testing.T, f *copilotFixture, id string, read
 }
 
 func TestCostSumWithOnlyCreditsReportsMissingTokens(t *testing.T) {
+	t.Parallel()
 	nano := int64(430_000_000)
 	part := costPart{record: &CostRecord{Runtime: RuntimeCopilot, Credits: &worker.Credits{
 		NanoAIU: &nano, State: worker.CreditsExact, Measured: true,
@@ -537,6 +538,7 @@ func TestCopilotProfileCapIsInheritedOnlyByCopilot(t *testing.T) {
 // The restart path can read these identities after it releases the service
 // lock. Taking a checkpoint must not write them even when their values agree.
 func TestCopilotCreditCheckpointDoesNotRewriteImmutableIdentities(t *testing.T) {
+	t.Parallel()
 	s := &Service{requestState: newRequestState(t.TempDir())}
 	run := &workerRun{worker: Worker{ID: "worker", Runtime: RuntimeCopilot, NativeSessionID: "session"}}
 	req := &requestRun{request: Request{Receipt: Receipt{RequestID: "request_fixture", WorkerID: "worker"}}}

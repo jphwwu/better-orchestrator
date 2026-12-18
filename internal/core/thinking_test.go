@@ -12,6 +12,7 @@ import (
 )
 
 func TestThinkingKeepsItsUTF8TailAndCountsCutBytes(t *testing.T) {
+	t.Parallel()
 	first := strings.Repeat("ö", thinkingTextLimit/2)
 	var block ThinkingBlock
 	block.appendText(first)
@@ -59,6 +60,7 @@ func TestThinkingThatArrivesLateUsesItsOriginalPositionInHistory(t *testing.T) {
 }
 
 func TestThinkingPersistsInTheTUISnapshotAcrossServiceRestart(t *testing.T) {
+	t.Parallel()
 	const privateText = "Reasoning shown only in the terminal"
 
 	stateDir := t.TempDir()

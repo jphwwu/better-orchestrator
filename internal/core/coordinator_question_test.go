@@ -27,6 +27,7 @@ func questionService(t *testing.T, owner WorkerOwner) (*Service, *workerRun, *re
 }
 
 func TestCoordinatorQuestionTextSurvivesCompaction(t *testing.T) {
+	t.Parallel()
 	service, run, request := questionService(t, WorkerOwner{})
 	prompts := []worker.QuestionPrompt{
 		{ID: "format", Question: "Which output?\n" + strings.Repeat("ä", 25_000)},
@@ -51,6 +52,7 @@ func TestCoordinatorQuestionTextSurvivesCompaction(t *testing.T) {
 }
 
 func TestCoordinatorQuestionListsTheValueOfEveryChoice(t *testing.T) {
+	t.Parallel()
 	status := RequestStatus{Request: Request{Questions: []Question{{
 		State: "pending", Prompts: []worker.QuestionPrompt{{ID: "format", Options: options("Markdown")}},
 	}}}}
@@ -61,6 +63,7 @@ func TestCoordinatorQuestionListsTheValueOfEveryChoice(t *testing.T) {
 }
 
 func TestAnswerWithSeveralPendingQuestionsAndRequiredPrompts(t *testing.T) {
+	t.Parallel()
 	service, run, request := questionService(t, WorkerOwner{})
 	observer := service.questionObserver(run, request)
 	var sent worker.QuestionAnswers
@@ -118,6 +121,7 @@ func TestAnswerWithSeveralPendingQuestionsAndRequiredPrompts(t *testing.T) {
 }
 
 func TestAnswerCoordinatorQuestionOwnershipAndFirstAnswer(t *testing.T) {
+	t.Parallel()
 	owner := WorkerOwner{OwnerID: "owner", OwnerLabel: "Release planning"}
 	for _, test := range []struct {
 		name    string
@@ -195,6 +199,7 @@ func TestAnswerCoordinatorQuestionOwnershipAndFirstAnswer(t *testing.T) {
 }
 
 func TestConcurrentQuestionAnswersReachRuntimeOnce(t *testing.T) {
+	t.Parallel()
 	owner := WorkerOwner{OwnerID: "owner", OwnerLabel: "Release planning"}
 	service, run, request := questionService(t, owner)
 	var sent int
@@ -222,6 +227,7 @@ func TestConcurrentQuestionAnswersReachRuntimeOnce(t *testing.T) {
 }
 
 func TestWaitReturnsEachPendingQuestionUntilTheConversationConfirmsIt(t *testing.T) {
+	t.Parallel()
 	owner := WorkerOwner{OwnerID: "owner", OwnerLabel: "Release planning"}
 	service, run, request := questionService(t, owner)
 	observer := service.questionObserver(run, request)
@@ -276,6 +282,7 @@ func TestWaitReturnsEachPendingQuestionUntilTheConversationConfirmsIt(t *testing
 }
 
 func TestQuestionEndReasons(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name   string
 		want   string
@@ -330,6 +337,7 @@ func TestQuestionEndReasons(t *testing.T) {
 }
 
 func TestLateAnswerAfterServiceInterruptionNamesTheRequestOutcome(t *testing.T) {
+	t.Parallel()
 	service, run, request := questionService(t, WorkerOwner{})
 	service.questionObserver(run, request).Pending("server", []worker.QuestionPrompt{{ID: "text", Question: "What now?"}},
 		func(worker.QuestionAnswers) error { return errors.New("late answer reached the old runtime") }, nil)
@@ -347,6 +355,7 @@ func TestLateAnswerAfterServiceInterruptionNamesTheRequestOutcome(t *testing.T) 
 }
 
 func TestWaitAnyReturnsPendingQuestionsAndFinishedRepliesTogether(t *testing.T) {
+	t.Parallel()
 	owner := WorkerOwner{OwnerID: "owner"}
 	service, run, request := questionService(t, owner)
 	finished := Request{Receipt: Receipt{RequestID: "request_finished", WorkerID: run.worker.ID}, Status: completed, Reply: "Done."}
@@ -363,6 +372,7 @@ func TestWaitAnyReturnsPendingQuestionsAndFinishedRepliesTogether(t *testing.T) 
 }
 
 func TestSecretQuestionOnlyTheTUIAnswers(t *testing.T) {
+	t.Parallel()
 	service, run, request := questionService(t, WorkerOwner{})
 	service.questionObserver(run, request).Pending("server", []worker.QuestionPrompt{
 		{ID: "secret", Header: "Password", Question: "Private instructions", IsSecret: true},

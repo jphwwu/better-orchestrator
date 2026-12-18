@@ -27,6 +27,7 @@ func quotaServiceWithCopilot(t *testing.T, root string, source *quotaSource) *Se
 }
 
 func TestAccountQuotasShowsCopilotUsedEntitledAndRemainingWithTheSnapshotKey(t *testing.T) {
+	t.Parallel()
 	source := newQuotaSource()
 	parsed, err := copilotquota.Parse([]byte(recordedPaidPlan))
 	if err != nil {
@@ -49,6 +50,7 @@ func TestAccountQuotasShowsCopilotUsedEntitledAndRemainingWithTheSnapshotKey(t *
 }
 
 func TestCopilotLoginNameAppearsNowhereInTheReport(t *testing.T) {
+	t.Parallel()
 	source := newQuotaSource()
 	source.answer, _ = copilotquota.Parse([]byte(recordedPaidPlan))
 	service := quotaServiceWithCopilot(t, t.TempDir(), source)
@@ -63,6 +65,7 @@ func TestCopilotLoginNameAppearsNowhereInTheReport(t *testing.T) {
 }
 
 func TestSecondAccountQuotasCallWithinFiveMinutesStartsNoCopilotProcess(t *testing.T) {
+	t.Parallel()
 	source := newQuotaSource()
 	source.answer, _ = copilotquota.Parse([]byte(recordedPaidPlan))
 	service := quotaServiceWithCopilot(t, t.TempDir(), source)
@@ -76,6 +79,7 @@ func TestSecondAccountQuotasCallWithinFiveMinutesStartsNoCopilotProcess(t *testi
 }
 
 func TestAccountQuotasAsksCopilotAgainAfterFiveMinutes(t *testing.T) {
+	t.Parallel()
 	source := newQuotaSource()
 	source.answer, _ = copilotquota.Parse([]byte(recordedPaidPlan))
 	service := quotaServiceWithCopilot(t, t.TempDir(), source)
@@ -92,6 +96,7 @@ func TestAccountQuotasAsksCopilotAgainAfterFiveMinutes(t *testing.T) {
 // A service that finds a read of another service younger than five minutes in
 // the shared file starts no process of its own.
 func TestAnotherServicesFreshCopilotReadSpareThisServiceTheProcess(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	first := newQuotaSource()
 	first.answer, _ = copilotquota.Parse([]byte(recordedPaidPlan))
@@ -106,6 +111,7 @@ func TestAnotherServicesFreshCopilotReadSpareThisServiceTheProcess(t *testing.T)
 }
 
 func TestCopilotWithoutADataSaysWhy(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		err  error
 		want string
@@ -129,6 +135,7 @@ func TestCopilotWithoutADataSaysWhy(t *testing.T) {
 }
 
 func TestCopilotValuesOfAFailedRereadShowAsStaleWithTheirTime(t *testing.T) {
+	t.Parallel()
 	source := newQuotaSource()
 	source.answer, _ = copilotquota.Parse([]byte(recordedPaidPlan))
 	service := quotaServiceWithCopilot(t, t.TempDir(), source)
@@ -144,6 +151,7 @@ func TestCopilotValuesOfAFailedRereadShowAsStaleWithTheirTime(t *testing.T) {
 }
 
 func TestCopilotWithoutASourceSaysItIsOff(t *testing.T) {
+	t.Parallel()
 	copilot := sourceOf(t, reportOf(t, quotaService(t, t.TempDir())), "copilot")
 
 	if copilot.Status != "no-data" || !strings.Contains(copilot.Reason, "not read in this service") {
@@ -152,6 +160,7 @@ func TestCopilotWithoutASourceSaysItIsOff(t *testing.T) {
 }
 
 func TestUnlimitedCopilotPlanShowsUnlimited(t *testing.T) {
+	t.Parallel()
 	source := newQuotaSource()
 	source.answer, _ = copilotquota.Parse([]byte(`{"quotaSnapshots":{"premium_interactions":{"isUnlimitedEntitlement":true,"entitlementRequests":-1,"hasQuota":true}}}`))
 	service := quotaServiceWithCopilot(t, t.TempDir(), source)

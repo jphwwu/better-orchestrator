@@ -10,6 +10,7 @@ import (
 )
 
 func TestRequestsRecordedBeforeTheRuntimeFieldReportTheirWorkersRuntime(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	service := newStartupTestService(t, stateDir, startupTestBackend{})
 	service.backends.Register(worker.OpenCode, reopeningBackend{})

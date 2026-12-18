@@ -38,6 +38,7 @@ func startLabelTestWorker(t *testing.T, service *Service, owner WorkerOwner, lab
 }
 
 func TestConversationLabelAppliesToOldAndNewWorkers(t *testing.T) {
+	t.Parallel()
 	service, _ := startLabelTestService(t, t.TempDir())
 	directory := WorkerOwner{OwnerID: "owner-a", OwnerLabel: "bo"}
 
@@ -53,6 +54,7 @@ func TestConversationLabelAppliesToOldAndNewWorkers(t *testing.T) {
 }
 
 func TestConversationLabelCanBeSetAgain(t *testing.T) {
+	t.Parallel()
 	service, _ := startLabelTestService(t, t.TempDir())
 	owner := WorkerOwner{OwnerID: "owner-a", OwnerLabel: "bo"}
 	first := startLabelTestWorker(t, service, owner, "First topic")
@@ -70,6 +72,7 @@ func TestConversationLabelCanBeSetAgain(t *testing.T) {
 }
 
 func TestConversationLabelSurvivesRestartAndOlderCLI(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	service, stop := startLabelTestService(t, state)
 	owner := WorkerOwner{OwnerID: "owner-a", OwnerLabel: "bo"}
@@ -94,6 +97,7 @@ func TestConversationLabelSurvivesRestartAndOlderCLI(t *testing.T) {
 }
 
 func TestConversationLabelStaysWithItsOwner(t *testing.T) {
+	t.Parallel()
 	service, _ := startLabelTestService(t, t.TempDir())
 	a := startLabelTestWorker(t, service, WorkerOwner{OwnerID: "owner-a", OwnerLabel: "bo"}, "Topic A")
 	b := startLabelTestWorker(t, service, WorkerOwner{OwnerID: "owner-b", OwnerLabel: "bo"}, "")
@@ -107,6 +111,7 @@ func TestConversationLabelStaysWithItsOwner(t *testing.T) {
 }
 
 func TestConversationLabelIsCleanedAndLimited(t *testing.T) {
+	t.Parallel()
 	service, _ := startLabelTestService(t, t.TempDir())
 	long := strings.Repeat("x", 200)
 	receipt := startLabelTestWorker(t, service, WorkerOwner{OwnerID: "owner-a"}, "\x1b[31mRed\x1b[0m"+long)
@@ -124,6 +129,7 @@ func TestConversationLabelIsCleanedAndLimited(t *testing.T) {
 }
 
 func TestRenameConversationLabelsOnlyThatConversation(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	service, stop := startLabelTestService(t, state)
 	a1 := startLabelTestWorker(t, service, WorkerOwner{OwnerID: "owner-a", OwnerLabel: "bo"}, "")

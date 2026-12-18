@@ -129,6 +129,7 @@ func (f *cancelFixture) recorded() Request {
 }
 
 func TestCancelRecordsItsSourceWhenTheServiceAcceptsIt(t *testing.T) {
+	t.Parallel()
 	owner := WorkerOwner{OwnerID: "conversation-1", OwnerLabel: "better-orchestrator · claude"}
 	for _, tc := range []struct {
 		name   string
@@ -178,6 +179,7 @@ func sameCancelSource(got, want CancelSource) bool {
 }
 
 func TestCancelKeepsTheFirstSource(t *testing.T) {
+	t.Parallel()
 	f := startCancelFixture(t, WorkerOwner{OwnerID: "conversation-1"})
 	if _, err := f.service.CancelOwnedWorker(f.receipt.WorkerID, WorkerOwner{OwnerID: "conversation-1"}, CancelOptions{}); err != nil {
 		t.Fatal(err)
@@ -192,6 +194,7 @@ func TestCancelKeepsTheFirstSource(t *testing.T) {
 }
 
 func TestCoordinatorCloseRecordsItsOwnerLabel(t *testing.T) {
+	t.Parallel()
 	owner := WorkerOwner{OwnerID: "conversation-1", OwnerLabel: "api · claude"}
 	source := closeCancelSource(&workerRun{worker: Worker{WorkerOwner: owner}}, closer{actor: Coordinator, ownerID: owner.OwnerID})
 	if source.Source != CancelFromCoordinator || source.Action != closeAction || source.OwnerID != owner.OwnerID || source.OwnerLabel != owner.OwnerLabel {
@@ -200,6 +203,7 @@ func TestCoordinatorCloseRecordsItsOwnerLabel(t *testing.T) {
 }
 
 func TestReviewersOfACanceledWriterRecordWhy(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ writerStatus, reason string }{{canceled, "writer canceled"}, {failed, "writer failed"}} {
 		reviewer := &workerRun{active: &requestRun{cancelContext: context.Background(), cancel: func() {}}}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -214,6 +218,7 @@ func TestReviewersOfACanceledWriterRecordWhy(t *testing.T) {
 }
 
 func TestUserCloseRecordsTheTUIAsCancelSource(t *testing.T) {
+	t.Parallel()
 	f := startCancelFixture(t, WorkerOwner{})
 	closed := make(chan error, 1)
 	go func() { closed <- f.service.CloseWorker(t.Context(), f.receipt.WorkerID) }()
@@ -238,6 +243,7 @@ func TestUserCloseRecordsTheTUIAsCancelSource(t *testing.T) {
 // A coordinating agent cannot cancel another conversation's worker. An
 // unowned worker, for example one an older CLI started, is anyone's to cancel.
 func TestCoordinatorCancelIsLimitedToItsOwnWorkers(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		workerOwner   string
@@ -278,6 +284,7 @@ func TestCoordinatorCancelIsLimitedToItsOwnWorkers(t *testing.T) {
 }
 
 func TestRequestFilesWithoutCancelSourceShowItAsUnknown(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	request := Request{Receipt: Receipt{WorkerID: "worker", RequestID: "request_old"}, Status: canceled, Reply: "Partial reply",
 		Error: "unable to confirm termination of worker background terminals: operation not permitted"}
@@ -298,6 +305,7 @@ func TestRequestFilesWithoutCancelSourceShowItAsUnknown(t *testing.T) {
 }
 
 func TestCancelSummaryNamesTheSource(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		source CancelSource
 		want   string
@@ -319,6 +327,7 @@ func TestCancelSummaryNamesTheSource(t *testing.T) {
 }
 
 func TestQueuedCancellationRecordsWhenTheRequestEndedWithoutStarting(t *testing.T) {
+	t.Parallel()
 	f := startCancelFixture(t, WorkerOwner{})
 	second, err := f.service.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Next"}, Coordinator)
 	if err != nil {

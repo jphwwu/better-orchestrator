@@ -6,6 +6,7 @@ import (
 )
 
 func TestCancelNamesTheStoppedCorrectionRequestAndChain(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 2)
 	_, fixID := f.fix()
 
@@ -31,6 +32,7 @@ func TestCancelNamesTheStoppedCorrectionRequestAndChain(t *testing.T) {
 }
 
 func TestCancelNamesAReviewerWithItsWriterRequest(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 1)
 	review := f.original.Review
 
@@ -49,6 +51,7 @@ func TestCancelNamesAReviewerWithItsWriterRequest(t *testing.T) {
 }
 
 func TestCancelNamesActiveTaskAndQueuedFollowUp(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 0)
 	f.reviewer.reply <- actionableVerdict
 	f.wait(f.original.Review.ReviewerRequestID)

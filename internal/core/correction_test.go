@@ -98,6 +98,7 @@ func (f *correctionFixture) fix() (worker.Request, string) {
 }
 
 func TestCorrectionLoopDefaultsToManualFollowup(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 0)
 	f.reviewer.reply <- actionableVerdict
 	result := f.wait(f.original.Review.ReviewerRequestID)
@@ -114,6 +115,7 @@ func TestCorrectionLoopDefaultsToManualFollowup(t *testing.T) {
 }
 
 func TestCorrectionLoopLocalEndToEnd(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 1)
 	requireSnapshotOwner(t, f.Service, f.original.Review.ReviewerWorkerID, f.input.WorkerOwner.OwnerID, f.input.WorkerOwner.OwnerLabel)
 	if status, err := f.Status(f.original.Review.ReviewerRequestID); err != nil || status.RunLabel != f.input.RunLabel {
@@ -203,6 +205,7 @@ func TestCorrectionLoopLocalEndToEnd(t *testing.T) {
 }
 
 func TestCorrectionLoopStopsAfterFix(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"round limit reached", "unchanged code", failed} {
 		t.Run(reason, func(t *testing.T) {
 			f := startCorrectionFixture(t, 1)
@@ -233,6 +236,7 @@ func TestCorrectionLoopStopsAfterFix(t *testing.T) {
 }
 
 func TestCorrectionLoopCountsTwoRoundsAndKeepsBothReports(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 2)
 	_, firstID := f.fix()
 	f.edit("first correction")
@@ -260,6 +264,7 @@ func TestCorrectionLoopCountsTwoRoundsAndKeepsBothReports(t *testing.T) {
 }
 
 func TestCorrectionLoopCommitOfIdenticalCodeDoesNotStartReview(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 1)
 	_, fixID := f.fix()
 	for _, args := range [][]string{{"add", "answer"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Record existing source"}} {
@@ -275,6 +280,7 @@ func TestCorrectionLoopCommitOfIdenticalCodeDoesNotStartReview(t *testing.T) {
 }
 
 func TestCorrectionLoopAcceptsCommitOfReviewedFilesBeforeDispatch(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 1)
 	for _, args := range [][]string{{"add", "answer"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Commit reviewed answer"}} {
 		if _, err := gitOutput(t.Context(), f.checkout, args...); err != nil {
@@ -291,6 +297,7 @@ func TestCorrectionLoopAcceptsCommitOfReviewedFilesBeforeDispatch(t *testing.T) 
 }
 
 func TestCorrectionLoopReviewsRemovalOfAllChanges(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 1)
 	_, fixID := f.fix()
 	if err := os.Remove(filepath.Join(f.checkout, "answer")); err != nil {
@@ -309,6 +316,7 @@ func TestCorrectionLoopReviewsRemovalOfAllChanges(t *testing.T) {
 }
 
 func TestCorrectionLoopStopsDuringReview(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{canceled, "intervening request", "ownership changed", "stale or unverified review", "incomplete review"} {
 		t.Run(reason, func(t *testing.T) {
 			f := startCorrectionFixture(t, 1)
@@ -353,6 +361,7 @@ func TestCorrectionLoopStopsDuringReview(t *testing.T) {
 }
 
 func TestCorrectionRequiresAssignedBranchAtReviewCompletionAndDispatch(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"review completion", "writer dispatch"} {
 		for _, branch := range []string{"another branch", "detached HEAD"} {
 			t.Run(stage+"/"+branch, func(t *testing.T) {
@@ -401,6 +410,7 @@ func TestCorrectionRequiresAssignedBranchAtReviewCompletionAndDispatch(t *testin
 }
 
 func TestCancelingReviewerStopsItsReviewAndFutureCorrections(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 1)
 	review := f.original.Review
 	stopped, err := f.Cancel(review.ReviewerWorkerID, CancelOptions{})
@@ -415,6 +425,7 @@ func TestCancelingReviewerStopsItsReviewAndFutureCorrections(t *testing.T) {
 }
 
 func TestExplicitCorrectionReviewRequiresCurrentWritingRequestAndOwner(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 1)
 	f.reviewer.reply <- `{"verdict":"clean"}`
 	f.wait(f.original.Review.ReviewerRequestID)
@@ -458,6 +469,7 @@ func TestExplicitCorrectionReviewRequiresCurrentWritingRequestAndOwner(t *testin
 }
 
 func TestCorrectionLimitRequiresPositiveFiniteInteger(t *testing.T) {
+	t.Parallel()
 	s := capabilityService(t, nil)
 	for _, raw := range []string{"0", "-1", "1.5", "null", `"forever"`, "99999999999999999999999"} {
 		var options ReviewerOptions
@@ -473,6 +485,7 @@ func TestCorrectionLimitRequiresPositiveFiniteInteger(t *testing.T) {
 }
 
 func TestCorrectionLoopRecoveryStopsInFlightFix(t *testing.T) {
+	t.Parallel()
 	f := startCorrectionFixture(t, 1)
 	_, fixID := f.fix()
 	f.stop()

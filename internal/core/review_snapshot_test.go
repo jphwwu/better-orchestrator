@@ -19,6 +19,7 @@ import (
 )
 
 func TestIndependentReviewCoversLargePatchAndListsBinaryFilesMarkedAsText(t *testing.T) {
+	t.Parallel()
 	fixture := newSnapshotTest(t, ReviewerOptions{Runtime: RuntimeOpenCode})
 	fixture.write(".gitattributes", []byte("*.png diff\n"))
 	line := strings.Repeat("Documentation content ", 3) + "\n"
@@ -110,6 +111,7 @@ func TestIndependentReviewCoversLargePatchAndListsBinaryFilesMarkedAsText(t *tes
 }
 
 func TestIndependentReviewFlagsUnsupportedUnicodeText(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, contents, encoding string
 		tracked                  bool
@@ -147,6 +149,7 @@ func TestIndependentReviewFlagsUnsupportedUnicodeText(t *testing.T) {
 }
 
 func TestIndependentReviewListsPDFWithBinaryHeaderComment(t *testing.T) {
+	t.Parallel()
 	fixture := newSnapshotTest(t, ReviewerOptions{Runtime: RuntimeOpenCode})
 	pdf := []byte("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n")
 	fixture.write("manual.pdf", pdf)
@@ -163,6 +166,7 @@ func TestIndependentReviewListsPDFWithBinaryHeaderComment(t *testing.T) {
 }
 
 func TestReviewBinaryTypeChecksSignaturesBeforeTheNULFreeShortcut(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, prefix, kind string
 	}{
@@ -193,6 +197,7 @@ func TestReviewBinaryTypeChecksSignaturesBeforeTheNULFreeShortcut(t *testing.T) 
 }
 
 func TestReviewBinaryTypeNeverListsPossibleUnicodeText(t *testing.T) {
+	t.Parallel()
 	for name, prefix := range map[string]string{
 		"UTF-16LE with a zero-width space":      "H\x00i\x00\x0b\x20\n\x00",
 		"UTF-16BE with a zero-width joiner":     "\x00H\x00i\x20\x0d\x00\n",
@@ -210,6 +215,7 @@ func TestReviewBinaryTypeNeverListsPossibleUnicodeText(t *testing.T) {
 }
 
 func TestIndependentReviewRetainsTextOnEitherSideOfABinaryChange(t *testing.T) {
+	t.Parallel()
 	fixture := newSnapshotTest(t, ReviewerOptions{Runtime: RuntimeOpenCode})
 	image := reviewTestPNG(t, 1)
 	fixture.write("old-image.png", image)
@@ -248,6 +254,7 @@ func TestIndependentReviewRetainsTextOnEitherSideOfABinaryChange(t *testing.T) {
 }
 
 func TestIndependentReviewCapturesTextAlongsideManyLongBinaryPaths(t *testing.T) {
+	t.Parallel()
 	fixture := newSnapshotTest(t, ReviewerOptions{Runtime: RuntimeOpenCode})
 	dir := strings.Repeat("a", 125) + "/" + strings.Repeat("b", 125)
 	if err := os.MkdirAll(filepath.Join(fixture.checkout, dir), 0700); err != nil {
@@ -282,6 +289,7 @@ func TestIndependentReviewCapturesTextAlongsideManyLongBinaryPaths(t *testing.T)
 }
 
 func TestOversizedReviewSkipsReviewersAndStopsCorrections(t *testing.T) {
+	t.Parallel()
 	options := ReviewerOptions{
 		Reviewers:      []ReviewerSpec{{Runtime: RuntimeOpenCode}, {Runtime: RuntimeOpenCode}},
 		VerifyFindings: profilePointer(true), CorrectionRounds: 2,
@@ -347,6 +355,7 @@ func TestOversizedReviewSkipsReviewersAndStopsCorrections(t *testing.T) {
 }
 
 func TestIndependentReviewRemainsIncompleteWhenGitOmitsTextOrSubmoduleContent(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"text marked binary", "submodule update"} {
 		t.Run(name, func(t *testing.T) {
 			fixture := newSnapshotTest(t, ReviewerOptions{Runtime: RuntimeOpenCode})

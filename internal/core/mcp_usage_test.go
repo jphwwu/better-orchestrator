@@ -21,6 +21,7 @@ func counted(server string, calls, failed int) MCPServerUse {
 }
 
 func TestStepSummaryCountsMCPCallsPerServer(t *testing.T) {
+	t.Parallel()
 	for _, runtime := range []Runtime{"", RuntimeCodex, RuntimeClaudeCode} {
 		status := mcpStatus(runtime, []string{"docs", "unused"},
 			ToolGroup{Kind: "MCP tool", MCPServer: "docs", Call: "docs/search", Status: completed},
@@ -52,6 +53,7 @@ func TestStepSummaryCountsMCPCallsPerServer(t *testing.T) {
 }
 
 func TestStepSummaryMarksSelectedServersNotAttributable(t *testing.T) {
+	t.Parallel()
 	openCodeCall := ToolGroup{Kind: "tool", Call: "docs_search", Status: completed}
 	for _, test := range []struct {
 		name   string
@@ -88,6 +90,7 @@ func TestStepSummaryMarksSelectedServersNotAttributable(t *testing.T) {
 }
 
 func TestStepSummaryHasNoMCPServersWithoutSelectionOrCalls(t *testing.T) {
+	t.Parallel()
 	status := mcpStatus(RuntimeCodex, nil, ToolGroup{Kind: "exec", Call: "ls", Status: completed})
 	if got := status.CoordinatorResult(false).StepSummary.MCPServers; got != nil {
 		t.Fatalf("MCP usage = %+v, want none", got)
@@ -95,6 +98,7 @@ func TestStepSummaryHasNoMCPServersWithoutSelectionOrCalls(t *testing.T) {
 }
 
 func TestRecordedToolStepKeepsItsMCPServer(t *testing.T) {
+	t.Parallel()
 	f, _ := startChangesFixture(t)
 	f.req.ObserveTool(runtime.ToolUpdate{TurnID: "turn", ItemID: "call", Kind: "MCP tool", MCPServer: "docs", Call: "docs/search", Status: "running"})
 	f.req.ObserveTool(runtime.ToolUpdate{TurnID: "turn", ItemID: "call", Status: failed})

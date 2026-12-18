@@ -99,7 +99,6 @@ func startRecordFixtureFor(
 	keep func(ctx context.Context, directory, name string) (worker.RuntimeRecord, error),
 ) *recordFixture {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
 	var logged bytes.Buffer
 	previous := log.Writer()
 	log.SetOutput(&logged)
@@ -247,6 +246,7 @@ func TestClosingTheWorkerKeepsItsRuntimeRecord(t *testing.T) {
 // An export that turns seven days old while the service runs goes within
 // the hour, without a restart and without a new record.
 func TestRuntimeRecordsGoByAgeWhileTheServiceRuns(t *testing.T) {
+	t.Parallel()
 	s := newService(t.Context(), t.TempDir(), "", "")
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
@@ -294,6 +294,7 @@ func TestRuntimeRecordsGoByAgeWhileTheServiceRuns(t *testing.T) {
 }
 
 func TestRuntimeRecordsGoByAgeThenBySizeOldestFirst(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	write := func(name string, size int, age time.Duration) string {

@@ -8,6 +8,7 @@ import (
 )
 
 func TestCompactWorkerListKeepsActivityToOneShortLineAndDropsUnknownBilling(t *testing.T) {
+	t.Parallel()
 	script := "set -e\n" + strings.Repeat("echo a long line of a script && ", 20) + "\ntrue"
 	list := CompactWorkerList(WorkerList{Workers: []Worker{
 		{Runtime: RuntimeOpenCode, BillingMode: worker.BillingUnknown, LatestActivity: script},

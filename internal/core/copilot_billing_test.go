@@ -8,6 +8,7 @@ import (
 )
 
 func TestCopilotBillingReachesWorkerSnapshotAndRequestStatus(t *testing.T) {
+	t.Parallel()
 	run := &workerRun{worker: Worker{ID: "worker", Runtime: RuntimeOpenCode, Status: ready}}
 	run.setOpenCodeAccess("github-copilot", "gpt-5", worker.Access{BillingMode: worker.BillingCopilot}, filepath.Join(t.TempDir(), "missing.json"))
 

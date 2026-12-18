@@ -175,6 +175,7 @@ func failedRun(exit int, stderr string) sandbox.CommandRun {
 }
 
 func TestCheckPassesAndTheReviewStartsAsBefore(t *testing.T) {
+	t.Parallel()
 	f := startWithCheck(t, []string{"mvn -q test-compile"}, reviewerWith(0), nil)
 	f.edit("41")
 	f.writer.reply <- "Implemented."
@@ -200,6 +201,7 @@ func TestCheckPassesAndTheReviewStartsAsBefore(t *testing.T) {
 }
 
 func TestFailedCheckGoesBackToTheWriterAsACorrectionBeforeAnyReview(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{answers: []sandbox.CommandRun{failedRun(1, "answer.go:3: undefined: content"), {}}}
 	f := startWithCheck(t, []string{"mvn -q test-compile"}, reviewerWith(1), script)
 	f.edit("41")
@@ -237,6 +239,7 @@ func TestFailedCheckGoesBackToTheWriterAsACorrectionBeforeAnyReview(t *testing.T
 }
 
 func TestFailedCheckWithoutCorrectionRoundsEndsTheRequestWithoutReview(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{answers: []sandbox.CommandRun{failedRun(2, "boom")}}
 	f := startWithCheck(t, []string{"make build"}, reviewerWith(0), script)
 	f.edit("41")
@@ -255,6 +258,7 @@ func TestFailedCheckWithoutCorrectionRoundsEndsTheRequestWithoutReview(t *testin
 }
 
 func TestFailedCheckWithNoRoundLeftStopsTheLoop(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{answers: []sandbox.CommandRun{failedRun(1, "first"), failedRun(1, "second")}}
 	f := startWithCheck(t, []string{"make build"}, reviewerWith(1), script)
 	f.edit("41")
@@ -304,6 +308,7 @@ func TestCheckThatTimesOutFailsAsTimedOut(t *testing.T) {
 }
 
 func TestCheckStopsAtItsFirstFailingCommand(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{answers: []sandbox.CommandRun{{}, failedRun(1, "lint failed")}}
 	f := startWithCheck(t, []string{"go build ./...", "go vet ./...", "go test ./..."}, reviewerWith(0), script)
 	f.writer.reply <- "Done."
@@ -318,6 +323,7 @@ func TestCheckStopsAtItsFirstFailingCommand(t *testing.T) {
 }
 
 func TestCheckThatCannotRunDoesNotGoBackToTheWriter(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{errs: []error{errors.New("start the host sandbox: no such file")}}
 	f := startWithCheck(t, []string{"make build"}, reviewerWith(2), script)
 	f.edit("41")
@@ -336,6 +342,7 @@ func TestCheckThatCannotRunDoesNotGoBackToTheWriter(t *testing.T) {
 }
 
 func TestCancelDuringTheCheckEndsItAndTheRequest(t *testing.T) {
+	t.Parallel()
 	script := &checkScript{block: make(chan struct{}), entered: make(chan struct{}, 1)}
 	f := startWithCheck(t, []string{"sleep 600"}, reviewerWith(0), script)
 	f.edit("41")
@@ -369,6 +376,7 @@ func TestCancelDuringTheCheckEndsItAndTheRequest(t *testing.T) {
 }
 
 func TestWorkerWithoutCheckCommandsBehavesAsBefore(t *testing.T) {
+	t.Parallel()
 	f := startWithCheck(t, nil, reviewerWith(0), nil)
 	f.edit("41")
 	f.writer.reply <- "Implemented."
@@ -380,6 +388,7 @@ func TestWorkerWithoutCheckCommandsBehavesAsBefore(t *testing.T) {
 }
 
 func TestReadOnlyWorkerRefusesCheckCommands(t *testing.T) {
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	_, err := s.Start(StartInput{Repository: initStartupTestRepository(t), Task: "Look", CheckCommands: []string{"make"}})
 	if err == nil || !strings.Contains(err.Error(), "check applies only to writing workers") {
@@ -388,6 +397,7 @@ func TestReadOnlyWorkerRefusesCheckCommands(t *testing.T) {
 }
 
 func TestCheckCommandsAreValidated(t *testing.T) {
+	t.Parallel()
 	for name, commands := range map[string][]string{
 		"blank":    {"  "},
 		"too many": {"a", "b", "c", "d", "e", "f", "g", "h", "i"},
@@ -405,6 +415,7 @@ func TestCheckCommandsAreValidated(t *testing.T) {
 }
 
 func TestProfileStoresChecksAndAStartReplacesOrClearsThem(t *testing.T) {
+	t.Parallel()
 	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	s.SetWorkerProfilesDirectory(t.TempDir())
 	checks := []string{"mvn -q test-compile", "mvn -q test"}
@@ -442,6 +453,7 @@ func TestProfileStoresChecksAndAStartReplacesOrClearsThem(t *testing.T) {
 }
 
 func TestNoCheckRunsWhileACorrectionHoldIsPendingOrAfterAHandOver(t *testing.T) {
+	t.Parallel()
 	f := startWithCheck(t, []string{"make build"}, reviewerWith(1), nil)
 	f.edit("41")
 	f.writer.reply <- "Implemented."
@@ -483,6 +495,7 @@ func TestNoCheckRunsWhileACorrectionHoldIsPendingOrAfterAHandOver(t *testing.T) 
 }
 
 func TestOutputTailKeepsTheLastLines(t *testing.T) {
+	t.Parallel()
 	var lines []string
 	for i := range 100 {
 		lines = append(lines, "line "+strings.Repeat("x", i%3)+string(rune('a'+i%26)))
@@ -505,6 +518,7 @@ func TestOutputTailKeepsTheLastLines(t *testing.T) {
 }
 
 func TestInterruptedServiceRecordsARunningCheckAsInterrupted(t *testing.T) {
+	t.Parallel()
 	r := Request{Status: working, Check: &CheckRun{Status: checkRunning}}
 	run := &workerRun{}
 	end, changed, err := run.recoverOutcome(&requestRun{request: r})
@@ -531,6 +545,7 @@ func startWithHostSandboxCheck(t *testing.T, checks ...string) *checkFixture {
 // The host sandbox itself, not a script: a check that writes outside its
 // worktree is refused and fails with the denial.
 func TestCheckRunsInTheHostSandbox(t *testing.T) {
+	t.Parallel()
 	outside := filepath.Join(sandboxtest.HostTempDir(t), "outside")
 	f := startWithHostSandboxCheck(t, "echo built > built.txt", "echo escaped > "+outside)
 	f.writer.reply <- "Done."
@@ -559,6 +574,7 @@ func TestCheckRunsInTheHostSandbox(t *testing.T) {
 // The host sandbox gives a check no network: a connection, even to a local
 // listener, is refused and recorded as a denial.
 func TestCheckCannotConnectToTheNetwork(t *testing.T) {
+	t.Parallel()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

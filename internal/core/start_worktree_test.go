@@ -62,6 +62,7 @@ func waitUntil(t *testing.T, what string, done func() bool) {
 }
 
 func TestInterruptedWritingStartRollsBackItsRecordedWorktree(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	receipt, repo := startBlockedWritingWorker(t, stateDir)
 	record := readWorkerRecord(t, stateDir, receipt.RequestID)
@@ -84,6 +85,7 @@ func TestInterruptedWritingStartRollsBackItsRecordedWorktree(t *testing.T) {
 }
 
 func TestInterruptedWritingStartKeepsAChangedWorktreeAndRetriesAfterRestart(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	receipt, repo := startBlockedWritingWorker(t, stateDir)
 	record := readWorkerRecord(t, stateDir, receipt.RequestID)
@@ -117,6 +119,7 @@ func TestInterruptedWritingStartKeepsAChangedWorktreeAndRetriesAfterRestart(t *t
 }
 
 func TestStartThatCrashedBeforeRecordingItsWorktreeRemovesTheLeftover(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	receipt, repo := startBlockedWritingWorker(t, stateDir)
 	record := readWorkerRecord(t, stateDir, receipt.RequestID)
@@ -136,6 +139,7 @@ func TestStartThatCrashedBeforeRecordingItsWorktreeRemovesTheLeftover(t *testing
 }
 
 func TestStartThatCrashedBeforeRecordingItsWorktreeKeepsAForeignDirectory(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	receipt, _ := startBlockedWritingWorker(t, stateDir)
 	record := readWorkerRecord(t, stateDir, receipt.RequestID)
@@ -154,6 +158,7 @@ func TestStartThatCrashedBeforeRecordingItsWorktreeKeepsAForeignDirectory(t *tes
 }
 
 func TestStartThatCrashedBeforeRecordingItsWorktreeKeepsABranchWithItsOwnCommits(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	receipt, repo := startBlockedWritingWorker(t, stateDir)
 	record := readWorkerRecord(t, stateDir, receipt.RequestID)
@@ -178,6 +183,7 @@ func TestStartThatCrashedBeforeRecordingItsWorktreeKeepsABranchWithItsOwnCommits
 }
 
 func TestRemovedCheckoutWhoseBranchStayedDeletesTheBranchAfterRestart(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	receipt, repo := startBlockedWritingWorker(t, stateDir)
 	record := readWorkerRecord(t, stateDir, receipt.RequestID)
@@ -199,6 +205,7 @@ func TestRemovedCheckoutWhoseBranchStayedDeletesTheBranchAfterRestart(t *testing
 }
 
 func TestStartThatLeftNoCheckoutIsRecordedAsRemoved(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	receipt, repo := startBlockedWritingWorker(t, stateDir)
 	record := readWorkerRecord(t, stateDir, receipt.RequestID)
@@ -254,6 +261,7 @@ func (reopeningBackend) Run(session worker.Session, req worker.Request) (worker.
 }
 
 func TestReopenedSessionRefreshesTheWorkersProviderAndModel(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	service := newStartupTestService(t, stateDir, startupTestBackend{})
 	service.backends.Register(worker.OpenCode, reopeningBackend{})

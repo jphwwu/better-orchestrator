@@ -50,6 +50,7 @@ func (f *catalogFixture) list(t *testing.T, runtime Runtime) RuntimeModels {
 }
 
 func TestListModelsReturnsCodexAndOpenCodeModelsWithTheirSource(t *testing.T) {
+	t.Parallel()
 	fixture := newCatalogFixture(t)
 
 	report, err := fixture.service.ListModels(t.Context(), ModelCatalogInput{})
@@ -71,6 +72,7 @@ func TestListModelsReturnsCodexAndOpenCodeModelsWithTheirSource(t *testing.T) {
 }
 
 func TestListModelsSaysClaudeCodeHasNoCatalogAndGivesTheDefaultFromSettings(t *testing.T) {
+	t.Parallel()
 	fixture := newCatalogFixture(t)
 
 	got := fixture.list(t, RuntimeClaudeCode)
@@ -93,6 +95,7 @@ func TestListModelsSaysClaudeCodeHasNoCatalogAndGivesTheDefaultFromSettings(t *t
 // A second list within the cache time starts no process; after it, the list
 // is fetched again.
 func TestListModelsAnswersFromTheCacheWithinTheCacheTime(t *testing.T) {
+	t.Parallel()
 	fixture := newCatalogFixture(t)
 	first := fixture.list(t, RuntimeCodex)
 
@@ -111,6 +114,7 @@ func TestListModelsAnswersFromTheCacheWithinTheCacheTime(t *testing.T) {
 
 // Callers at the same time share one fetch.
 func TestListModelsFetchesOnceForParallelCallers(t *testing.T) {
+	t.Parallel()
 	fixture := newCatalogFixture(t)
 	release := make(chan struct{})
 	source := fixture.service.models.override[RuntimeCodex]
@@ -143,6 +147,7 @@ func TestListModelsFetchesOnceForParallelCallers(t *testing.T) {
 // A runtime that does not answer in time is listed with the timeout as the
 // reason; the next call asks again.
 func TestListModelsShowsATimeoutAsTheReason(t *testing.T) {
+	t.Parallel()
 	fixture := newCatalogFixture(t)
 	fixture.service.models.timeout = 30 * time.Millisecond
 	var asked atomic.Int32
@@ -164,6 +169,7 @@ func TestListModelsShowsATimeoutAsTheReason(t *testing.T) {
 }
 
 func TestListModelsShowsAFailureAsTheReasonWithoutCachingIt(t *testing.T) {
+	t.Parallel()
 	fixture := newCatalogFixture(t)
 	fixture.service.models.override[RuntimeOpenCode] = modelSource{Name: "opencode fake", Fetch: func(context.Context) ([]CatalogModel, error) {
 		fixture.fetches[RuntimeOpenCode].Add(1)
@@ -180,6 +186,7 @@ func TestListModelsShowsAFailureAsTheReasonWithoutCachingIt(t *testing.T) {
 // A runtime that is not signed in is listed with the reason and nothing is
 // started for it; a check that could not run does not hide the list.
 func TestListModelsListsARuntimeThatIsNotSignedInWithTheReason(t *testing.T) {
+	t.Parallel()
 	fixture := newCatalogFixture(t)
 	fixture.service.SetSignInCheck(func(_ context.Context, runtime, _ string) error {
 		switch runtime {
@@ -204,6 +211,7 @@ func TestListModelsListsARuntimeThatIsNotSignedInWithTheReason(t *testing.T) {
 }
 
 func TestListModelsRefusesAnUnknownRuntime(t *testing.T) {
+	t.Parallel()
 	if _, err := newCatalogFixture(t).service.ListModels(t.Context(), ModelCatalogInput{Runtime: "gemini"}); err == nil {
 		t.Error("an unknown runtime was accepted")
 	}

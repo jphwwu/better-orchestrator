@@ -84,6 +84,7 @@ func initStartupTestRepository(t *testing.T) string {
 }
 
 func TestStartReturnsDurableReceiptBeforeBackendAndCanBeCanceled(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	backend := startupTestBackend{entered: make(chan struct{})}
 	service := newStartupTestService(t, stateDir, backend)
@@ -121,6 +122,7 @@ func TestStartReturnsDurableReceiptBeforeBackendAndCanBeCanceled(t *testing.T) {
 }
 
 func TestStartRejectsAnUnrecordableReceipt(t *testing.T) {
+	t.Parallel()
 	stateDir := filepath.Join(t.TempDir(), "state")
 	if err := os.Mkdir(stateDir, 0700); err != nil {
 		t.Fatal(err)
@@ -143,6 +145,7 @@ func TestStartRejectsAnUnrecordableReceipt(t *testing.T) {
 }
 
 func TestFailedStartReleasesItsSourceWorktree(t *testing.T) {
+	t.Parallel()
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{err: errors.New("startup fixture rejected the model")})
 	tree, err := service.createWorktree(t.Context(), initStartupTestRepository(t), "source-worker", worktreeBase{})
 	if err != nil {
@@ -165,6 +168,7 @@ func TestFailedStartReleasesItsSourceWorktree(t *testing.T) {
 }
 
 func TestStartReplaysAfterCheckoutMovesAndAcceptsHistoricalSymlinkReceipts(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	backend := startupTestBackend{err: errors.New("startup fixture rejected the model")}
 	service := newStartupTestService(t, stateDir, backend)
@@ -208,6 +212,7 @@ func TestStartReplaysAfterCheckoutMovesAndAcceptsHistoricalSymlinkReceipts(t *te
 }
 
 func TestClosingAStartingWriterDoesNotReportItsRolledBackWorktree(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	backend := startupTestBackend{entered: make(chan struct{})}
 	service := newStartupTestService(t, stateDir, backend)

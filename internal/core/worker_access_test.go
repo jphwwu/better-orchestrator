@@ -11,6 +11,7 @@ import (
 )
 
 func TestWorkerAccessByCallerAndAction(t *testing.T) {
+	t.Parallel()
 	const (
 		ownerID = "owner-conversation-id"
 		otherID = "other-conversation-id"

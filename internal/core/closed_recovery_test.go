@@ -6,6 +6,7 @@ import (
 )
 
 func TestRecoveryStampsOnlyTheClosuresItMakes(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	service := &Service{now: func() time.Time { return now }}
 

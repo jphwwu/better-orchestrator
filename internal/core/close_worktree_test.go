@@ -84,6 +84,7 @@ func requireWorktreeKept(t *testing.T, service *Service, worker Worker, result C
 }
 
 func TestCloseRemovesTheWorktreeAndBranchOfAWriterThatChangedNothing(t *testing.T) {
+	t.Parallel()
 	service, worker := startFinishedWriter(t, initStartupTestRepository(t), nil)
 
 	result := closeWriterFor(t, service, worker)
@@ -121,6 +122,7 @@ func archivedWorker(t *testing.T, service *Service, workerID string) Worker {
 }
 
 func TestCloseByTheCoordinatingAgentRemovesTheUnchangedWorktreeToo(t *testing.T) {
+	t.Parallel()
 	service, worker := startFinishedWriter(t, initStartupTestRepository(t), nil)
 
 	result, err := service.CloseSessionWorkerResult(t.Context(), worker.ID)
@@ -137,6 +139,7 @@ func TestCloseByTheCoordinatingAgentRemovesTheUnchangedWorktreeToo(t *testing.T)
 }
 
 func TestCloseKeepsTheWorktreeOfAWriterThatHoldsWork(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		work   func(t *testing.T, checkout string)
@@ -197,6 +200,7 @@ func TestCloseKeepsTheWorktreeOfAWriterThatHoldsWork(t *testing.T) {
 }
 
 func TestCloseKeepsTheFilesOfAWriterWhoseWorkIsNotCommitted(t *testing.T) {
+	t.Parallel()
 	service, worker := startFinishedWriter(t, initStartupTestRepository(t), func(t *testing.T, checkout string) {
 		if err := os.WriteFile(filepath.Join(checkout, "notes.txt"), []byte("work in progress"), 0o600); err != nil {
 			t.Error(err)
@@ -212,6 +216,7 @@ func TestCloseKeepsTheFilesOfAWriterWhoseWorkIsNotCommitted(t *testing.T) {
 }
 
 func TestCloseDoesNotCountFilesGitIgnoresAsWork(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("*.log\nbuild/\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -246,6 +251,7 @@ func TestCloseDoesNotCountFilesGitIgnoresAsWork(t *testing.T) {
 }
 
 func TestCloseLeavesAWorktreeAnotherProcessUsesAsItsWorkingDirectory(t *testing.T) {
+	t.Parallel()
 	service, worker := startFinishedWriter(t, initStartupTestRepository(t), nil)
 
 	sleeper := exec.Command("sleep", "60")
@@ -272,6 +278,7 @@ func TestCloseLeavesAWorktreeAnotherProcessUsesAsItsWorkingDirectory(t *testing.
 }
 
 func TestCloseKeepsARestoredWorktree(t *testing.T) {
+	t.Parallel()
 	service, worker := startFinishedWriter(t, initStartupTestRepository(t), nil)
 	service.mu.Lock()
 	service.workers[0].worker.Worktree.Restored = true
@@ -283,6 +290,7 @@ func TestCloseKeepsARestoredWorktree(t *testing.T) {
 }
 
 func TestCloseKeepsAWorktreeThatGitCannotRemoveWithoutForce(t *testing.T) {
+	t.Parallel()
 	service, worker := startFinishedWriter(t, initStartupTestRepository(t), nil)
 	// A locked worktree is not the orchestrator's to unlock.
 	closeGit(t, worker.Repository, "worktree", "lock", worker.Worktree.Path)
@@ -293,6 +301,7 @@ func TestCloseKeepsAWorktreeThatGitCannotRemoveWithoutForce(t *testing.T) {
 }
 
 func TestCloseOfAReaderAnswersWithoutAWorktreeNote(t *testing.T) {
+	t.Parallel()
 	service := newRejectingService(t, &rejectingBackend{rejectFrom: 99})
 	receipt, err := service.Start(StartInput{
 		Repository: initStartupTestRepository(t), Runtime: RuntimeOpenCode, Role: readOnly,
@@ -316,6 +325,7 @@ func TestCloseOfAReaderAnswersWithoutAWorktreeNote(t *testing.T) {
 }
 
 func TestCloseAfterAServiceRestartRemovesTheUnchangedWorktree(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	_, worker, shutdown := startFinishedWriterIn(t, stateDir, initStartupTestRepository(t), nil)
 	shutdown()
@@ -338,6 +348,7 @@ func TestCloseAfterAServiceRestartRemovesTheUnchangedWorktree(t *testing.T) {
 }
 
 func TestCloseAfterAServiceRestartKeepsAWorktreeThatHoldsWork(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	_, worker, shutdown := startFinishedWriterIn(t, stateDir, initStartupTestRepository(t), func(t *testing.T, checkout string) {
 		if err := os.WriteFile(filepath.Join(checkout, "notes.txt"), []byte("work"), 0o600); err != nil {
@@ -356,6 +367,7 @@ func TestCloseAfterAServiceRestartKeepsAWorktreeThatHoldsWork(t *testing.T) {
 }
 
 func TestCloseKeepsABranchThatMovedBeyondItsBase(t *testing.T) {
+	t.Parallel()
 	repo := initStartupTestRepository(t)
 	service, worker := startFinishedWriter(t, repo, func(t *testing.T, checkout string) {
 		base := closeGit(t, repo, "rev-parse", "--abbrev-ref", "HEAD")
@@ -369,6 +381,7 @@ func TestCloseKeepsABranchThatMovedBeyondItsBase(t *testing.T) {
 }
 
 func TestCloseNamesAtMostFiveIgnoredEntries(t *testing.T) {
+	t.Parallel()
 	names := []string{"a/", "b/", "c.log", "d/", "e.log", "f/", "g.log"}
 	if got, want := ignoredFilesNote(names), " (ignored files deleted: a/, b/, c.log, d/, e.log and 2 more)"; got != want {
 		t.Fatalf("note = %q, want %q", got, want)
@@ -379,6 +392,7 @@ func TestCloseNamesAtMostFiveIgnoredEntries(t *testing.T) {
 }
 
 func TestProcessListingCutShortByItsTimeoutIsNotTrusted(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 

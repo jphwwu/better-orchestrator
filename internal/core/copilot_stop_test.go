@@ -311,6 +311,7 @@ func TestCancelOfAStalledCopilotWriterStartsFreshAfterAWIPCommit(t *testing.T) {
 
 // Every check runs before the request is canceled.
 func TestCopilotDoesNotTakeOverTheWorktreeOfAnotherRuntime(t *testing.T) {
+	t.Parallel()
 	f := newHoldFixture(t, true)
 	receipt := f.startWriter(t)
 	pollCondition(t, func() bool { return f.backend.runs.Load() == 1 })

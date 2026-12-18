@@ -12,6 +12,7 @@ import (
 )
 
 func TestRunSubmitQueuesAndAddressesOnlyItsConversationWorkers(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	var workers []string
 	for i := range 9 {
@@ -54,6 +55,7 @@ func TestRunSubmitQueuesAndAddressesOnlyItsConversationWorkers(t *testing.T) {
 }
 
 func TestRunSubmitNormalizesTheLabelForTargetsAndSubmissionIDs(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	run := addRunSubmitWorker(f, "worker_1", bundleOwner, "Release audit")
 	input := runFollowUpInput()
@@ -71,6 +73,7 @@ func TestRunSubmitNormalizesTheLabelForTargetsAndSubmissionIDs(t *testing.T) {
 }
 
 func TestRunSubmitReportsClosedWorkersAndContinuesPastARefusal(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	addRunSubmitWorker(f, "refusing", bundleOwner, runLabel).worker.WorktreeRemoved = true
 	addRunSubmitWorker(f, "closed", bundleOwner, runLabel).worker.Closed = true
@@ -93,6 +96,7 @@ func TestRunSubmitReportsClosedWorkersAndContinuesPastARefusal(t *testing.T) {
 }
 
 func TestRunSubmitRefusesARunWithNoOpenWorkerAndCountsClosedWorkers(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	addRunSubmitWorker(f, "closed1", bundleOwner, runLabel).worker.Closed = true
 	addRunSubmitWorker(f, "closed2", bundleOwner, runLabel).worker.Closed = true
@@ -116,6 +120,7 @@ func TestRunSubmitRefusesARunWithNoOpenWorkerAndCountsClosedWorkers(t *testing.T
 }
 
 func TestRunSubmitReplaysAReceiptEvenAfterTheLastWorkerCloses(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	worker := addRunSubmitWorker(f, "accepted", bundleOwner, runLabel)
 	addRunSubmitWorker(f, "already_closed", bundleOwner, runLabel).worker.Closed = true
@@ -139,6 +144,7 @@ func TestRunSubmitReplaysAReceiptEvenAfterTheLastWorkerCloses(t *testing.T) {
 }
 
 func TestRunSubmitCountsAWorkerThatClosesBeforeAdmission(t *testing.T) {
+	t.Parallel()
 	t.Run("worker is still addressable", func(t *testing.T) {
 		checkRunSubmitCountsConcurrentClosure(t, false)
 	})
@@ -202,6 +208,7 @@ func checkRunSubmitCountsConcurrentClosure(t *testing.T, startupEnded bool) {
 }
 
 func TestRunSubmitRechecksOwnershipAfterWaitingToSendIntoATurn(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	addRunSubmitWorker(f, "worker_one", bundleOwner, runLabel)
 	running := f.work("worker_one", "request_running")
@@ -265,6 +272,7 @@ func TestRunSubmitRechecksOwnershipAfterWaitingToSendIntoATurn(t *testing.T) {
 }
 
 func TestRunSubmitRetriesAfterACanceledPartialSubmissionAndServiceRestart(t *testing.T) {
+	t.Parallel()
 	f := newRunFixture(t)
 	first := addRunSubmitWorker(f, "first", bundleOwner, runLabel)
 	blocked := addRunSubmitWorker(f, "next", bundleOwner, runLabel)
