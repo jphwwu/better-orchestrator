@@ -130,3 +130,20 @@ func TestRequestThatStreamedNothingReportsNothing(t *testing.T) {
 		t.Fatalf("report = %+v, want none: a request without counts is not reported, never 0", usage)
 	}
 }
+
+func TestMCPToolUseNamesItsServer(t *testing.T) {
+	for name, want := range map[string]string{
+		"mcp__docs__search":                     "docs",
+		"mcp__better_orchestrator__github_read": "better_orchestrator",
+		"mcp__docs":                             "",
+		"Bash":                                  "",
+		"mcp____search":                         "",
+	} {
+		var got runtime.ToolUpdate
+		turn := &turnUpdates{id: "s1", tool: func(update runtime.ToolUpdate) { got = update }}
+		turn.startTool(contentBlock{ID: "t1", Name: name})
+		if got.MCPServer != want {
+			t.Errorf("tool %q: MCP server %q, want %q", name, got.MCPServer, want)
+		}
+	}
+}

@@ -15,6 +15,10 @@ type ToolUpdate struct {
 	// when it did. It is empty for a step the runtime did not refuse.
 	Refusal string
 
+	// MCPServer is the MCP server a tool call went to, when the runtime
+	// names it.
+	MCPServer string
+
 	Directory  string
 	Background bool
 	// OwnHeavySlot marks a command the service ran itself with a

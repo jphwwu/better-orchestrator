@@ -341,3 +341,16 @@ func TestSummaryFitsNarrowTerminalsAndLongTexts(t *testing.T) {
 		find(t, m, "▸ 9 steps")
 	}
 }
+
+func TestSummaryCountsMCPCallsPerServer(t *testing.T) {
+	m := testModel(120, 30)
+	m.data.Workers[0].MCPServers = []string{"docs", "unused"}
+	request := m.data.Requests["r1"]
+	request.ToolGroups = []core.ToolGroup{
+		{ItemID: "a", Kind: "MCP tool", MCPServer: "docs", Call: "docs/search", Status: "completed"},
+		{ItemID: "b", Kind: "MCP tool", MCPServer: "docs", Call: "docs/fetch", Status: "failed"},
+	}
+	m.data.Requests["r1"] = request
+
+	find(t, m, "▸ 2 steps · MCP docs 2 (1 failed), unused 0")
+}

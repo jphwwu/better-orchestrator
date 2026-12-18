@@ -280,8 +280,23 @@ func (t *turnUpdates) startTool(block contentBlock) {
 	call := strings.Join(details, " ")
 	t.tool(runtime.ToolUpdate{
 		TurnID: t.id, ItemID: block.ID, Kind: strings.ToLower(block.Name), Call: call, Background: block.Input.Background,
-		Activity: "Running " + call, Status: "running",
+		Activity: "Running " + call, Status: "running", MCPServer: mcpServerOf(block.Name),
 	})
+}
+
+// mcpServerOf is the MCP server in a tool name of the form
+// mcp__SERVER__TOOL, which Claude Code gives the tools of an MCP server; it
+// is empty for any other tool.
+func mcpServerOf(tool string) string {
+	rest, found := strings.CutPrefix(tool, "mcp__")
+	if !found {
+		return ""
+	}
+	server, _, found := strings.Cut(rest, "__")
+	if !found {
+		return ""
+	}
+	return server
 }
 
 func (t *turnUpdates) finishTool(block contentBlock) {

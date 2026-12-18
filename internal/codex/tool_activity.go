@@ -66,6 +66,7 @@ func (item toolItem) update(turnID string, completed bool) (ToolUpdate, bool) {
 		update.Output = rawOutput(item.Changes)
 	case "mcpToolCall":
 		update.Kind, detail = "MCP tool", strings.Trim(strings.Join([]string{item.Server, item.Tool}, "/"), "/")
+		update.MCPServer = item.Server
 		update.Call = joinCall(detail, string(item.Arguments))
 		update.Output = rawOutput(item.Result, item.Error)
 	case "dynamicToolCall":

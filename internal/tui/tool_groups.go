@@ -133,7 +133,7 @@ func (m *model) toggleGroup() {
 // summaryLine folds a finished request's tool groups into one line: how many
 // steps it took, how long it ran, how its latest test run ended, and whether
 // a step failed or an approval was denied.
-func (m model) summaryLine(key toolGroupKey, request core.Request, focused bool, width int) string {
+func (m model) summaryLine(key toolGroupKey, request core.Request, selectedMCPServers []string, focused bool, width int) string {
 	s := m.theme()
 
 	marker := "  "
@@ -169,6 +169,17 @@ func (m model) summaryLine(key toolGroupKey, request core.Request, focused bool,
 		}
 	}
 
+	if uses := request.MCPUsage(selectedMCPServers); len(uses) > 0 {
+		parts := make([]string, len(uses))
+		for i, use := range uses {
+			parts[i] = fmt.Sprintf("%s %d", use.Server, use.Calls)
+			if use.Failed > 0 {
+				parts[i] += fmt.Sprintf(" (%d failed)", use.Failed)
+			}
+		}
+		line += separator + s.muted.Render("MCP "+strings.Join(parts, ", "))
+	}
+
 	failed, denied := request.StepCounts()
 	if failed > 0 {
 		line += separator + s.failure.Render(fmt.Sprintf("%d failed", failed))
@@ -192,7 +203,7 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 			view.focused = len(view.text)
 		}
 
-		view.add(lineTarget{group: key}, m.summaryLine(key, request, focus == key, width))
+		view.add(lineTarget{group: key}, m.summaryLine(key, request, worker.MCPServers, focus == key, width))
 		if !m.expandedGroups[key] {
 			return
 		}
