@@ -218,9 +218,10 @@ const readPathsLimit = "Other paths, including the parent directories of these, 
 
 // workerReadPathsNotice names the directories outside the repository a worker
 // may read, so it does not look for them by trial. A review panel's members
-// get the list from reviewReadPathsPrompt instead.
+// get the list from reviewReadPathsPrompt instead. A Codex worker gets none:
+// its sandbox reads every file, so the note would be false.
 func workerReadPathsNotice(w Worker) string {
-	if len(w.ReadPaths) == 0 || w.ReviewOf != "" {
+	if len(w.ReadPaths) == 0 || w.ReviewOf != "" || w.Runtime.orDefault() == RuntimeCodex {
 		return ""
 	}
 

@@ -35,28 +35,28 @@ func assertReadPathNotice(t *testing.T, task, spec string) {
 }
 
 func TestWorkerWithReadPathsLearnsItsReadableDirectoriesAtEveryTurn(t *testing.T) {
-	for _, runtime := range []Runtime{RuntimeOpenCode, RuntimeCodex} {
-		t.Run(string(runtime), func(t *testing.T) {
-			f, spec := startReadPathWorker(t, runtime, true)
-			assertReadPathNotice(t, f.first.task, spec)
+	f, spec := startReadPathWorker(t, RuntimeOpenCode, true)
+	assertReadPathNotice(t, f.first.task, spec)
 
-			// A restart_request hands the task to a new worker with the same read paths.
-			result, err := f.restart("")
-			if err != nil || result.WorkerID == "" {
-				t.Fatalf("restart = %+v, %v", result, err)
-			}
-			assertReadPathNotice(t, f.nextRun(t).task, spec)
-		})
+	// A restart_request hands the task to a new worker with the same read paths.
+	result, err := f.restart("provider/new")
+	if err != nil || result.WorkerID == "" {
+		t.Fatalf("restart = %+v, %v", result, err)
+	}
+	assertReadPathNotice(t, f.nextRun(t).task, spec)
+}
+
+// A Codex sandbox reads every file, so the note would be false for it.
+func TestCodexWorkerWithReadPathsKeepsItsTask(t *testing.T) {
+	f, _ := startReadPathWorker(t, RuntimeCodex, true)
+	if strings.Contains(f.first.task, "not readable") || strings.Contains(f.first.task, "read-only") {
+		t.Errorf("Codex task changed:\n%s", f.first.task)
 	}
 }
 
 func TestWorkerWithoutReadPathsKeepsItsTask(t *testing.T) {
-	for _, runtime := range []Runtime{RuntimeOpenCode, RuntimeCodex} {
-		t.Run(string(runtime), func(t *testing.T) {
-			f, _ := startReadPathWorker(t, runtime, false)
-			if strings.Contains(f.first.task, "read-only") || strings.Contains(f.first.task, "not readable") {
-				t.Errorf("task without read paths changed:\n%s", f.first.task)
-			}
-		})
+	f, _ := startReadPathWorker(t, RuntimeOpenCode, false)
+	if strings.Contains(f.first.task, "read-only") || strings.Contains(f.first.task, "not readable") {
+		t.Errorf("task without read paths changed:\n%s", f.first.task)
 	}
 }
