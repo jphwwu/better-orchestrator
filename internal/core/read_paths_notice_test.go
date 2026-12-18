@@ -8,6 +8,8 @@ import (
 
 func startReadPathWorker(t *testing.T, runtime Runtime, withReadPath bool) (*restartFixture, string) {
 	t.Helper()
+	// The read path is a directory created in HOME.
+	t.Setenv("HOME", t.TempDir())
 	var spec string
 	f := startRestartFixtureWith(t, writing, restartBackend{runs: make(chan restartRun, 4)}, func(input *StartInput) {
 		input.Runtime = runtime
@@ -35,7 +37,6 @@ func assertReadPathNotice(t *testing.T, task, spec string) {
 }
 
 func TestWorkerWithReadPathsLearnsItsReadableDirectoriesAtEveryTurn(t *testing.T) {
-	t.Parallel()
 	f, spec := startReadPathWorker(t, RuntimeOpenCode, true)
 	assertReadPathNotice(t, f.first.task, spec)
 
@@ -49,7 +50,6 @@ func TestWorkerWithReadPathsLearnsItsReadableDirectoriesAtEveryTurn(t *testing.T
 
 // A Codex sandbox reads every file, so the note would be false for it.
 func TestCodexWorkerWithReadPathsKeepsItsTask(t *testing.T) {
-	t.Parallel()
 	f, _ := startReadPathWorker(t, RuntimeCodex, true)
 	if strings.Contains(f.first.task, "not readable") || strings.Contains(f.first.task, "read-only") {
 		t.Errorf("Codex task changed:\n%s", f.first.task)
@@ -57,7 +57,6 @@ func TestCodexWorkerWithReadPathsKeepsItsTask(t *testing.T) {
 }
 
 func TestWorkerWithoutReadPathsKeepsItsTask(t *testing.T) {
-	t.Parallel()
 	f, _ := startReadPathWorker(t, RuntimeOpenCode, false)
 	if strings.Contains(f.first.task, "read-only") || strings.Contains(f.first.task, "not readable") {
 		t.Errorf("task without read paths changed:\n%s", f.first.task)

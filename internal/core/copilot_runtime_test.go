@@ -45,6 +45,8 @@ func setFakeCopilot(t *testing.T, log string, scenario ...string) {
 		t.Fatal(err)
 	}
 	copilottest.Install(t, executable)
+	// Some tests create files in HOME (the user's Copilot configuration).
+	t.Setenv("HOME", t.TempDir())
 	copilottest.Set(t, copilottest.LogVariable, log)
 	copilottest.Set(t, copilottest.ScenarioVariable, strings.Join(scenario, ","))
 }
