@@ -606,8 +606,8 @@ func TestMCPProcessesOfAnOlderBuildAskForReconnect(t *testing.T) {
 		!strings.Contains(summary, "reconnect") || !strings.Contains(summary, "/mcp → Reconnect") {
 		t.Errorf("summary = %q, want the older build and the reconnect advice", summary)
 	}
-	if !report.OK {
-		t.Error("an older MCP build must stay a note and not fail doctor")
+	if checks[0].Status != Note {
+		t.Errorf("status = %s, an older MCP build must stay a note and not fail doctor", checks[0].Status)
 	}
 	if got, err := json.Marshal(checks[0]); err != nil || !strings.Contains(string(got), `"pids":[`) {
 		t.Errorf("json = %s (%v), want the pids", got, err)
