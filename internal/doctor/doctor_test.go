@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
+	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/signin"
 )
 
@@ -543,5 +545,71 @@ func TestReportWriteMarksEveryStatus(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
+	}
+}
+
+func trackMCPProcesses(t *testing.T, f *fixture, count int) {
+	t.Helper()
+	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", f.env.StateDir)
+	for range count {
+		stop, err := local.TrackMCPBuild()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stop)
+	}
+}
+
+func mcpChecks(report Report) []Check {
+	var found []Check
+	for _, check := range report.Checks {
+		if strings.HasPrefix(check.ID, "mcp-build-") {
+			found = append(found, check)
+		}
+	}
+
+	return found
+}
+
+func TestMCPProcessesOfOneBuildShareOneLineMarkedCurrent(t *testing.T) {
+	f := newFixture(t)
+	f.env.Build = buildinfo.Current()
+	trackMCPProcesses(t, f, 3)
+
+	checks := mcpChecks(Run(context.Background(), f.env))
+
+	if len(checks) != 1 {
+		t.Fatalf("MCP checks = %+v, want one line for the one build", checks)
+	}
+	check := checks[0]
+	if check.Status != Note || !strings.Contains(check.Summary, "3 MCP processes") || !strings.Contains(check.Summary, "current build") ||
+		strings.Contains(check.Summary, "reconnect") {
+		t.Errorf("check = %+v, want 3 processes of the current build and no reconnect advice", check)
+	}
+	if len(check.PIDs) != 3 {
+		t.Errorf("pids = %v, want 3", check.PIDs)
+	}
+}
+
+func TestMCPProcessesOfAnOlderBuildAskForReconnect(t *testing.T) {
+	f := newFixture(t)
+	trackMCPProcesses(t, f, 2)
+
+	report := Run(context.Background(), f.env)
+	checks := mcpChecks(report)
+
+	if len(checks) != 1 {
+		t.Fatalf("MCP checks = %+v, want one line", checks)
+	}
+	summary := checks[0].Summary
+	if !strings.Contains(summary, "2 MCP processes") || !strings.Contains(summary, "older build") ||
+		!strings.Contains(summary, "reconnect") || !strings.Contains(summary, "/mcp → Reconnect") {
+		t.Errorf("summary = %q, want the older build and the reconnect advice", summary)
+	}
+	if checks[0].Status != Note {
+		t.Errorf("status = %s, an older MCP build must stay a note and not fail doctor", checks[0].Status)
+	}
+	if got, err := json.Marshal(checks[0]); err != nil || !strings.Contains(string(got), `"pids":[`) {
+		t.Errorf("json = %s (%v), want the pids", got, err)
 	}
 }
