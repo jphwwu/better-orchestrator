@@ -212,6 +212,21 @@ func committedTrustedCommands(ctx context.Context, w Worker, checkout string) (w
 // trustedCommandsTimeout bounds reading a repository's trusted commands.
 const trustedCommandsTimeout = 10 * time.Second
 
+// readPathsLimit tells a worker that its read paths are the only directories
+// outside the repository it can read.
+const readPathsLimit = "Other paths, including the parent directories of these, are not readable: do not list or probe them."
+
+// workerReadPathsNotice names the directories outside the repository a worker
+// may read, so it does not look for them by trial. A review panel's members
+// get the list from reviewReadPathsPrompt instead.
+func workerReadPathsNotice(w Worker) string {
+	if len(w.ReadPaths) == 0 || w.ReviewOf != "" {
+		return ""
+	}
+
+	return "You can read these directories outside the repository (read-only):\n\n- " + strings.Join(w.ReadPaths, "\n- ") + "\n\n" + readPathsLimit + "\n\n"
+}
+
 func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout string) (worker.Request, workerModelChange) {
 	current, change := s.workerModelChange(run, request)
 	s.mu.Lock()
@@ -244,7 +259,7 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 	req := worker.Request{
 		WorkerID:       snapshot.ID,
 		RequestID:      request.request.RequestID,
-		Task:           request.request.Revision.task(snapshot.DiffBase.preamble() + request.request.Task + runSentNowNotes(request.request)),
+		Task:           request.request.Revision.task(workerReadPathsNotice(snapshot) + snapshot.DiffBase.preamble() + request.request.Task + runSentNowNotes(request.request)),
 		Service:        s.context,
 		Cancel:         request.cancelContext,
 		Descriptor:     descriptor,

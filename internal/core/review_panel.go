@@ -226,7 +226,7 @@ func reviewReadPathsPrompt(paths []string) string {
 		return ""
 	}
 
-	return "Use the writer's read-only paths as context for the snapshot when relevant.\n\n- " + strings.Join(paths, "\n- ") + "\n\n"
+	return "Use the writer's read-only paths as context for the snapshot when relevant.\n\n- " + strings.Join(paths, "\n- ") + "\n\n" + readPathsLimit + "\n\n"
 }
 
 func reviewerFocusPrompt(focus string) string {
