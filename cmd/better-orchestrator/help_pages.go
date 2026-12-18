@@ -233,8 +233,9 @@ request IDs for follow-ups and results.`,
                      the profile's; --simulator-tests=false starts without it.
   --runtime RUNTIME  codex, opencode, claude-code or copilot. Defaults to the profile's
                      runtime or codex. Copilot CLI requires copilot login.
-                     Measured with 1.0.125 on macOS. A refused installation
-                     or version is named by path. Its worker commands have
+                     Measured with 1.0.125 on macOS; later 1.0 patches are
+                     accepted. A refused installation or version is named
+                     by path. Its worker commands have
                      no network or localhost access for database tests.
   --model NAME       Codex family (preferred) or exact ID. Use provider/model
                      for OpenCode. Claude Code uses its configured model.

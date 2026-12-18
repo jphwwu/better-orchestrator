@@ -161,7 +161,7 @@ func (s *server) policyReport() string {
 	if architecture == "amd64" {
 		architecture = "x64"
 	}
-	list("  ", "Read-only", []string{filepath.Join(resolved(os.Getenv("HOME")), "Library/Caches/copilot/pkg/darwin-"+architecture, Pin, "builtin")})
+	list("  ", "Read-only", []string{filepath.Join(resolved(os.Getenv("HOME")), "Library/Caches/copilot/pkg/darwin-"+architecture, release(AgentVersionVariable), "builtin")})
 	section("Dev tools")
 	if on(sandbox.AllowDevToolAccess) {
 		report.WriteString("  Tools detected in this directory: (none)\n")

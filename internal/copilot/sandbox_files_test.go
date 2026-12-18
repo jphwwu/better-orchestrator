@@ -425,7 +425,7 @@ func TestReadPathThatNoLongerExistsIsLeftOut(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(temporary.remove)
-		return gatherPolicyInputs(f.home, temporary, f.checkout, worker.ReadOnly, sandboxAccess{readDirectories: []string{missing}})
+		return gatherPolicyInputs(f.home, temporary, f.checkout, worker.ReadOnly, sandboxAccess{readDirectories: []string{missing}}, Pin)
 	}
 	in, err := gather()
 	if err == nil {

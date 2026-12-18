@@ -650,7 +650,15 @@ func TestRealCopilotWithAPolicyItDropsFailsTheOpen(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(temporary.remove)
-			inputs, err := gatherPolicyInputs(b.home, temporary, b.checkout, worker.Writing, b.access)
+			path, err := binary()
+			if err != nil {
+				t.Fatal(err)
+			}
+			release, err := installedRelease(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inputs, err := gatherPolicyInputs(b.home, temporary, b.checkout, worker.Writing, b.access, release)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -674,10 +682,6 @@ func TestRealCopilotWithAPolicyItDropsFailsTheOpen(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			path, err := binary()
-			if err != nil {
-				t.Fatal(err)
-			}
 			conn, err := start(t.Context(), launch{
 				binary: path, arguments: Arguments, directory: b.checkout, home: b.home, temporary: temporary.root,
 				environment: workerEnvironment(b.home, inputs.files, inputs.environment),

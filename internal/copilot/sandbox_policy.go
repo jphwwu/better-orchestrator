@@ -37,6 +37,9 @@ type policyInputs struct {
 	readable []string
 	// stores are the secret stores and the service's state directories.
 	stores []sandbox.SecretStore
+	// release is the Copilot CLI release the worker runs, as --version names
+	// it; its bundled skills are among systemReads.
+	release string
 	// systemReads are the directories Copilot opens for reading by itself.
 	systemReads []string
 	// environment are the variables of the worker's builds. The policy does

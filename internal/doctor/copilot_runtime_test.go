@@ -94,6 +94,7 @@ func TestDoctorDistinguishesBlockedCopilotFromAConfirmedSignOut(t *testing.T) {
 	}{
 		{name: "unreadable", versionErr: errors.New("exit status 1"), reason: "could not read the Copilot CLI release"},
 		{name: "wrong pin", version: "GitHub Copilot CLI 1.0.122-1", reason: "built for Copilot CLI " + copilot.Pin},
+		{name: "older patch", version: "GitHub Copilot CLI 1.0.124", reason: "built for Copilot CLI " + copilot.Pin},
 		{name: "failed probe", version: copilot.Pin, loginErr: errors.New("account probe failed"), reason: "account probe failed", wantLogin: true},
 		{name: "signed out", version: copilot.Pin, loginErr: copilotquota.ErrNotSignedIn, reason: copilotquota.ErrNotSignedIn.Error(), wantLogin: true},
 	} {

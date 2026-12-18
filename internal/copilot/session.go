@@ -236,7 +236,13 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	if err != nil {
 		return nil, err
 	}
-	inputs, err := gatherPolicyInputs(options.home, temporary, options.checkout, options.role, options.access)
+	// The policy opens the bundled skills of the release that will run, so
+	// the release is read before the policy is written.
+	release, err := installedRelease(startup, options.binary)
+	if err != nil {
+		return nil, err
+	}
+	inputs, err := gatherPolicyInputs(options.home, temporary, options.checkout, options.role, options.access, release)
 	if err != nil {
 		return nil, err
 	}
@@ -334,6 +340,9 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 	}
 	if err := checkRelease("initialize", initialized.AgentInfo.Version); err != nil {
 		return err
+	}
+	if initialized.AgentInfo.Version != inputs.release {
+		return fmt.Errorf("initialize reports Copilot CLI %s, but %s --version named %s; the sandbox policy was written for %s", initialized.AgentInfo.Version, options.binary, inputs.release, inputs.release)
 	}
 
 	if options.resume != "" {

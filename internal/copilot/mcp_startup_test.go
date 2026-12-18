@@ -110,7 +110,7 @@ func mcpStartupSession(t *testing.T, resume bool) (*Session, *startupPeer) {
 	}
 	t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
 	peer := &startupPeer{
-		inputs:    policyInputs{checkout: t.TempDir(), home: t.TempDir()},
+		inputs:    policyInputs{checkout: t.TempDir(), home: t.TempDir(), release: Pin},
 		sessionID: "current-session", events: make(chan message, 16),
 		opened: make(chan struct{}), prompted: make(chan struct{}),
 	}
@@ -135,7 +135,7 @@ func mcpStartupSession(t *testing.T, resume bool) (*Session, *startupPeer) {
 			answer := message{ID: request.ID}
 			switch request.Method {
 			case "initialize":
-				answer.Result = json.RawMessage(`{"protocolVersion":1,"agentInfo":{"version":"1.0.125"}}`)
+				answer.Result = json.RawMessage(`{"protocolVersion":1,"agentInfo":{"version":"` + Pin + `"}}`)
 			case "session/new", "session/load":
 				answer.Result, _ = json.Marshal(object{"sessionId": peer.sessionID})
 				peer.events <- answer

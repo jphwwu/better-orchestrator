@@ -20,7 +20,7 @@ import (
 const policyCommand = "/sandbox policy"
 
 // verifySandbox asks Copilot which sandbox policy the session runs with and
-// fails unless it is the one the service wrote, plus what the pinned release
+// fails unless it is the one the service wrote, plus what the running release
 // is known to add.
 //
 // Copilot drops a settings file it cannot use and runs commands under its
@@ -183,9 +183,9 @@ var unreportedReads = []string{
 	"/private/var/db/timezone", "/private/var/db/dyld", "/private/var/select",
 }
 
-// bundledSkills is the directory of the skills that come with the pinned
-// release, which Copilot opens for reading too.
-func bundledSkills() (string, error) {
+// bundledSkills is the directory of the skills that come with release, which
+// Copilot opens for reading too.
+func bundledSkills(release string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err == nil {
 		home, err = sandbox.CanonicalPath(home)
@@ -197,13 +197,13 @@ func bundledSkills() (string, error) {
 	if architecture == "amd64" {
 		architecture = "x64"
 	}
-	return filepath.Join(home, "Library/Caches/copilot/pkg/darwin-"+architecture, Pin, "builtin"), nil
+	return filepath.Join(home, "Library/Caches/copilot/pkg/darwin-"+architecture, release, "builtin"), nil
 }
 
 // systemReads are all directories outside its home that Copilot opens for
 // reading by itself, with the targets of those that are links.
-func systemReads() ([]string, error) {
-	skills, err := bundledSkills()
+func systemReads(release string) ([]string, error) {
+	skills, err := bundledSkills(release)
 	if err != nil {
 		return nil, err
 	}
@@ -245,13 +245,13 @@ type expectedPolicy struct {
 	repositorySettings []string
 	// session is the session's own directory, and logs that of the home.
 	session, logs string
-	// skills holds the skills that come with the pinned release, and
+	// skills holds the skills that come with the running release, and
 	// importedSkills the worker's own copy of the selected ones, if any.
 	skills, importedSkills string
 }
 
 func (s *Session) expectedPolicy(in policyInputs) (expectedPolicy, error) {
-	skills, err := bundledSkills()
+	skills, err := bundledSkills(in.release)
 	if err != nil {
 		return expectedPolicy{}, err
 	}
@@ -315,7 +315,7 @@ func withoutEmpty(paths ...string) []string {
 }
 
 // check compares the report section by section, so a path is accepted only
-// where it belongs, and anything the pinned release is not known to add fails.
+// where it belongs, and anything the running release is not known to add fails.
 func (e expectedPolicy) check(report policyReport) error {
 	if report.checkout != e.checkout {
 		return fmt.Errorf("it names the directory %s instead of %s", report.checkout, e.checkout)

@@ -467,22 +467,50 @@ func TestMessageAfterAPromptEndedIsTheReplyEvenWithTheSameMessageID(t *testing.T
 	}
 }
 
-func TestReleaseOtherThanThePinIsRefusedAtOpenNamingBoth(t *testing.T) {
-	for _, release := range []string{"1.0.122-1", "1.0.125-0"} {
+func TestUnsupportedReleaseIsRefusedAtOpenNamingBoth(t *testing.T) {
+	for _, release := range []string{"1.0.122-1", "1.0.125-0", "1.0.124", "1.1.0", "2.0.125"} {
 		f := newFixture(t)
+		copilottest.Set(t, copilottest.VersionVariable, release)
 		copilottest.Set(t, copilottest.AgentVersionVariable, release)
 		_, _, err := f.open(f.descriptor("gpt-6.2-sol"), "")
 		if err == nil || !strings.Contains(err.Error(), release) || !strings.Contains(err.Error(), Pin) {
 			t.Errorf("open with %s = %v", release, err)
 		}
 	}
-	for _, output := range []string{"GitHub Copilot CLI 1.0.122-1.", "1.0.125-0"} {
+	for _, output := range []string{"GitHub Copilot CLI 1.0.122-1.", "1.0.125-0", "GitHub Copilot CLI 1.0.124.", "GitHub Copilot CLI 1.1.0.", "GitHub Copilot CLI 1.0.0125."} {
 		if err := CheckVersion(output); err == nil || !strings.Contains(err.Error(), Pin) {
 			t.Errorf("CheckVersion(%q) = %v", output, err)
 		}
 	}
-	if err := CheckVersion("GitHub Copilot CLI 1.0.125."); err != nil {
-		t.Errorf("the pin was refused: %v", err)
+}
+
+// Homebrew updates Copilot CLI by itself, so a later patch of the pinned
+// minor line must start: 1.0.128 was refused by the exact pin.
+func TestPinAndLaterPatchReleasesAreAccepted(t *testing.T) {
+	for _, output := range []string{"GitHub Copilot CLI 1.0.125.", "GitHub Copilot CLI 1.0.128.\nRun 'copilot update' to check for updates.", "1.0.300"} {
+		if err := CheckVersion(output); err != nil {
+			t.Errorf("CheckVersion(%q) = %v", output, err)
+		}
+	}
+	f := newFixture(t)
+	copilottest.Set(t, copilottest.VersionVariable, "1.0.128")
+	copilottest.Set(t, copilottest.AgentVersionVariable, "1.0.128")
+	session, _, err := f.open(f.descriptor("gpt-6.2-sol"), "")
+	if err != nil {
+		t.Fatalf("open with 1.0.128 = %v", err)
+	}
+	session.Close()
+}
+
+// The policy is written before Copilot starts, for the release --version
+// names; a process that reports another one did not get its skills opened.
+func TestOpenRefusesAProcessWhoseReleaseDiffersFromVersionOutput(t *testing.T) {
+	f := newFixture(t)
+	copilottest.Set(t, copilottest.VersionVariable, "1.0.128")
+	copilottest.Set(t, copilottest.AgentVersionVariable, "1.0.126")
+	_, _, err := f.open(f.descriptor("gpt-6.2-sol"), "")
+	if err == nil || !strings.Contains(err.Error(), "1.0.126") || !strings.Contains(err.Error(), "1.0.128") {
+		t.Errorf("open = %v, want a refusal that names both releases", err)
 	}
 }
 

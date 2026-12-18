@@ -188,7 +188,7 @@ A foreground command with a `timeout` never runs in OpenCode without asking, bec
 
 ## Copilot CLI workers
 
-Install Copilot CLI and sign in with `copilot login`. Better Orchestrator measured version 1.0.125 on macOS. A different installation or version may be refused at start, with its path in the error. Worker commands have no network or localhost access, so tests against a local database cannot run there. Copilot CLI workers have no simulator tests.
+Install Copilot CLI and sign in with `copilot login`. Better Orchestrator measured version 1.0.125 on macOS and accepts 1.0.125 or a later 1.0 patch, which Homebrew's automatic updates install; 1.0.128 was checked to start. An older release, a prerelease or another minor line is refused at start, and so is a different installation, with its path in the error. Worker commands have no network or localhost access, so tests against a local database cannot run there. Copilot CLI workers have no simulator tests.
 
 Copilot runs a worker's commands in its own sandbox under a policy Better Orchestrator writes and checks before the first prompt ([ADR 0015](adr/0015-copilot-cli-sandbox.md)). Copilot's own file tools follow the same lists of paths.
 
@@ -226,7 +226,7 @@ Known limits:
 - **Edits by other models.** The form of an edit request is measured with a Claude model. A request in another form, such as one that moves a file, is refused; the model can still use the shell.
 - **Hooks of the repository** (`.github/hooks`) run without a permission, inside the sandbox. `disableAllHooks` in the worker's settings did not stop them.
 - **Files a Git configuration includes** (`[include]`) are not denied. They stay closed unless they lie in a readable directory.
-- **Other installations.** The check before the first prompt knows the paths Copilot CLI 1.0.125 opens as installed on the Mac it was measured on. A Copilot that keeps its built-in skills elsewhere does not start.
+- **Other installations.** The check before the first prompt knows the paths Copilot CLI 1.0.125 opens as installed on the Mac it was measured on, with the built-in skills of the release that `copilot --version` names. A Copilot that keeps its built-in skills elsewhere, or whose running process reports another release than `--version`, does not start.
 - **State directory.** A worker does not start when the state directory lies in a directory Copilot opens by itself, such as `/usr/local` or `/opt/homebrew`.
 - **Several paths in one request.** Copilot joins them with commas, so a path that itself contains a comma and a space is usually refused. So is a request for more than 16 paths. After `cd DIRECTORY && cat FILE` Copilot names the directory and the plain file name; that is allowed when the sandbox opens the file in the directory and under the same name in the checkout. A name with `..`, `~` or characters the shell expands is refused, so use absolute paths for those.
 - **Removing a home by hand.** `commands` in a worker's Copilot home is closed for writing; run `chmod 700` on it first. Better Orchestrator does that when it removes a home.

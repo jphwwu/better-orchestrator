@@ -141,15 +141,36 @@ func TestReadPathAddsItselfToTheSandboxPolicyAndNothingElse(t *testing.T) {
 	}
 }
 
+// The bundled skills of the running release are opened, not those of the
+// pin: after an update the pin's directory may be gone.
+func TestSystemReadsOpenTheSkillsOfTheRunningRelease(t *testing.T) {
+	newFixture(t)
+	reads, err := systemReads("1.0.128")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := bundledSkills("1.0.128")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(want, "/1.0.128/builtin") || !slices.Contains(reads, want) {
+		t.Errorf("system reads %v miss the skills %s of 1.0.128", reads, want)
+	}
+	pinned, _ := bundledSkills(Pin)
+	if slices.Contains(reads, pinned) {
+		t.Errorf("system reads open the pin's skills %s for 1.0.128", pinned)
+	}
+}
+
 // Copilot opens some system directories for reading by itself, and a state
 // directory that holds the worker's own directories cannot be denied.
 func TestSandboxPolicyRefusesAStateDirectoryThatCopilotOpensByItself(t *testing.T) {
 	newFixture(t)
-	reads, err := systemReads()
+	reads, err := systemReads(Pin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	skills, err := bundledSkills()
+	skills, err := bundledSkills(Pin)
 	if err != nil {
 		t.Fatal(err)
 	}

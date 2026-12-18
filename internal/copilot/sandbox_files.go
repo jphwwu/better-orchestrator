@@ -227,8 +227,8 @@ func removeCopilotHome(home string) error {
 // gatherPolicyInputs resolves the paths of a worker's policy, creates its
 // private files and closes temporary, the process's temporary directory. A
 // writer's worktree gets its agent settings directories.
-func gatherPolicyInputs(home string, temporary temporaryDirectory, checkout string, role worker.Role, access sandboxAccess) (policyInputs, error) {
-	in := policyInputs{role: role}
+func gatherPolicyInputs(home string, temporary temporaryDirectory, checkout string, role worker.Role, access sandboxAccess, release string) (policyInputs, error) {
+	in := policyInputs{role: role, release: release}
 	var err error
 	if in.home, err = sandbox.CanonicalPath(home); err != nil {
 		return policyInputs{}, fmt.Errorf("resolve the Copilot CLI home: %w", err)
@@ -265,7 +265,7 @@ func gatherPolicyInputs(home string, temporary temporaryDirectory, checkout stri
 			return policyInputs{}, err
 		}
 	}
-	if in.systemReads, err = systemReads(); err != nil {
+	if in.systemReads, err = systemReads(in.release); err != nil {
 		return policyInputs{}, err
 	}
 	// ReadOnly adds the build credentials, for writers too: Copilot's
