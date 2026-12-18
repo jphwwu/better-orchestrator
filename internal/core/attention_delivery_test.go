@@ -46,7 +46,9 @@ func receiveDesktopEvent(t *testing.T, notified <-chan WorkerAttention) WorkerAt
 	select {
 	case event := <-notified:
 		return event
-	case <-time.After(3 * time.Second):
+	// The notifier hears an unclaimed event after the claim window (2 s). The
+	// window is the behavior; the wait is only an upper bound for a slow machine.
+	case <-time.After(30 * time.Second):
 		t.Fatal("the service stopped telling its notifier about the waiting worker")
 		return WorkerAttention{}
 	}

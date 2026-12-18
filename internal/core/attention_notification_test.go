@@ -232,7 +232,8 @@ func TestConnectedTUIReceivesAttentionInsteadOfTheDesktop(t *testing.T) {
 			if !event.ShownByTUI {
 				t.Fatalf("the desktop notifier would show a second notice for %+v", event)
 			}
-		case <-time.After(3 * time.Second):
+		// The claim window is 2 s; this only bounds the wait on a slow machine.
+		case <-time.After(30 * time.Second):
 			t.Fatal("the service stopped telling its sounds about the waiting worker")
 		}
 	}

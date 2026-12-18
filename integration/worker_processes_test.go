@@ -21,10 +21,16 @@ import (
 // on how long the machine takes.
 const releaseFile = "release"
 
-// gatedCommand is a shell command that records its PID in command.pid, creates
-// started and then waits for releaseFile before it creates finished.
+// gatedCommand is a command that records its PID in command.pid, creates
+// started and then waits for releaseFile before it creates finished. It is one
+// Perl program and no shell loop: a runtime or the service classifies the
+// plain commands the tests used before (touch, sleep) as safe for the host
+// sandbox, and a shell loop with a redirection is not one of them.
 func gatedCommand(started, finished string) string {
-	return "printf %s $$ > command.pid; touch " + started + "; while [ ! -f " + releaseFile + " ]; do sleep 0.05; done; touch " + finished
+	return `/usr/bin/perl -e 'open(P, ">", "command.pid") or die; print P $$; close P; ` +
+		`open(S, ">", "` + started + `") or die; close S; ` +
+		`until (-e "` + releaseFile + `") { select(undef, undef, undef, 0.05) } ` +
+		`open(F, ">", "` + finished + `") or die; close F' > /dev/null 2>&1`
 }
 
 // expectProcessEnded releases the gated process whose PID is in dir/pidFile
@@ -87,7 +93,7 @@ for i in {1..100}; do test -s imitation.pid && exit 0; sleep 0.05; done; exit 1`
 	h := newHarness(t, model)
 
 	const name = "codex-code-mode-host"
-	const sleeper = "#!/usr/bin/perl\nopen(my $pid, '>', 'imitation.pid') or die; print $pid $$; close $pid; sleep 60;\n"
+	const sleeper = "#!/usr/bin/perl\nopen(my $pid, '>', 'imitation.pid') or die; print $pid $$; close $pid; sleep 600;\n"
 	if err := os.WriteFile(filepath.Join(h.repo, name), []byte(sleeper), 0700); err != nil {
 		t.Fatal(err)
 	}

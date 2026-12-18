@@ -48,7 +48,7 @@ func TestCodexWritingWorkerKeepsItsCommandRuntimeBetweenRequests(t *testing.T) {
 		if id == "first" {
 			// /bin/sh, because zsh's BG_NICE writes "nice(5) failed" into
 			// the output inside the sandbox.
-			command = `/bin/sh -c 'nohup /bin/sleep 60 </dev/null >/dev/null 2>&1 &
+			command = `/bin/sh -c 'nohup /bin/sleep 600 </dev/null >/dev/null 2>&1 &
 child=$!
 echo "$child" > background.pid && kill -0 "$child" && echo first'`
 		}

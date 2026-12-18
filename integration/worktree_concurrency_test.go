@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
@@ -70,7 +71,7 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 				return err == nil
 			})
 
-			ctx, cancel := context.WithTimeout(h.context, eventDeadline)
+			ctx, cancel := context.WithTimeout(h.context, quickCLIBound)
 			defer cancel()
 			quickCLI := *h
 			quickCLI.context = ctx
@@ -176,3 +177,9 @@ func (g gitGate) unblock(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// quickCLIBound is how long a CLI call may take while Git is blocked. The bound
+// is the behavior under test: the CLI stays responsive instead of waiting for
+// the blocked Git, which the service ends itself only after cleanupTimeout
+// (10 s). It is wide enough for a loaded machine and below that timeout.
+const quickCLIBound = 8 * time.Second

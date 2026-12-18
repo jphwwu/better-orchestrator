@@ -41,13 +41,25 @@ func TestCodexWorkerWhoseProviderStaysSilentIsStalledUntilTheConversationConfirm
 	defer release()
 
 	receipt := cliJSON[testReceipt](harness, "start", "--repo", harness.repo, "--task", "Review this repository.")
-	stalled := stalledWait(t, harness, "wait", receipt.RequestID)
-	if stalled.Status != "working" || stalled.Stalled == nil || stalled.Stalled.LimitSeconds != 2 || stalled.Stalled.Seconds < 2 {
-		t.Fatalf("stalled wait = %q with stall %+v", stalled.Status, stalled.Stalled)
-	}
-	status := cliJSON[core.CoordinatorRequest](harness, "status", receipt.RequestID)
-	if status.Stalled == nil {
-		t.Fatalf("status of a stalled request has no stall: %+v", status)
+	// A runtime that starts slowly on a busy machine can still report a late
+	// startup event after the first stall; that event ends the stall (it is
+	// "until the next event"), and the request stalls again two seconds later.
+	// The status then belongs to the next stall, so the wait is repeated. A
+	// status that never shows the stall fails after the last attempt.
+	var stalled core.CoordinatorRequest
+	var status core.CoordinatorRequest
+	for attempt := 1; ; attempt++ {
+		stalled = stalledWait(t, harness, "wait", receipt.RequestID)
+		if stalled.Status != "working" || stalled.Stalled == nil || stalled.Stalled.LimitSeconds != 2 || stalled.Stalled.Seconds < 2 {
+			t.Fatalf("stalled wait = %q with stall %+v", stalled.Status, stalled.Stalled)
+		}
+		status = cliJSON[core.CoordinatorRequest](harness, "status", receipt.RequestID)
+		if status.Stalled != nil {
+			break
+		}
+		if attempt == 5 {
+			t.Fatalf("status of a stalled request has no stall: %+v", status)
+		}
 	}
 
 	// Without the ack the next wait returns the same stall again.

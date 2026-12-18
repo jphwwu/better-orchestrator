@@ -310,7 +310,7 @@ func cancelModel(releaseOther <-chan struct{}) http.HandlerFunc {
 
 		switch task {
 		case cancelTask:
-			cancelCommand(w, "write-until-cancel", `{"cmd":"printf partial > shared.txt; printf %s $$ > writer.pid; sleep 25; printf finished > shared.txt","login":false,"yield_time_ms":10000}`)
+			cancelCommand(w, "write-until-cancel", `{"cmd":"printf partial > shared.txt; printf %s $$ > writer.pid; sleep 600; printf finished > shared.txt","login":false,"yield_time_ms":10000}`)
 		case inspectTask:
 			switch {
 			case !hasPriorTask:
