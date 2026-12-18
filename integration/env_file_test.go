@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -33,6 +34,11 @@ func writeDatabaseEnvFile(t *testing.T) string {
 func requireNoDatabaseSecret(t *testing.T, stateDir string) {
 	t.Helper()
 	err := filepath.WalkDir(stateDir, func(path string, entry fs.DirEntry, err error) error {
+		// The service removes a reviewer's worktree after its review, which
+		// can overlap the walk: what is gone holds no value any more.
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil || !entry.Type().IsRegular() || strings.Contains(path, string(filepath.Separator)+"worktrees"+string(filepath.Separator)) {
 			return err
 		}
