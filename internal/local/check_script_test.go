@@ -38,7 +38,8 @@ env) case "$2" in
 	GOFLAGS) echo "$GOFLAGS" ;;
 	*) echo ;;
 	esac ;;
-test) echo run >> "`+f.tools+`/runs"; [ ! -e "`+f.tools+`/fail" ] ;;
+test) case " $* " in *" -list "*) exit 0 ;; esac
+	echo run >> "`+f.tools+`/runs"; [ ! -e "`+f.tools+`/fail" ] ;;
 esac
 `, 0o755)
 	f.command(f.root, "git", "config", "core.hooksPath", ".githooks")

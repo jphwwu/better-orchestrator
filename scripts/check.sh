@@ -12,8 +12,8 @@
 #                    check within the last day (the pre-push hook). A push
 #                    that failed on the network need not test it again.
 #
-# CHECK_INTEGRATION_SHARDS sets how many processes run the integration tests
-# (default 4; 1 runs them in one process as go test would).
+# CHECK_INTEGRATION_SHARDS sets how many go test processes run the integration
+# tests (default 4; 1 runs them in one process).
 #
 # A full check of a clean working tree that passes is recorded in the file
 # checked-trees of the shared Git directory, which no worker can write.
@@ -110,31 +110,27 @@ echo "== go test (all packages but ./integration)"
 # at the same moment.
 go test -count=1 -parallel 8 $(go list ./... | grep -v '/integration$')
 
-# Runs the integration tests of one shard (every shards-th test, starting with
-# the shard-th) from the compiled test binary, in the package directory like
-# go test does. The binary's own output goes to the file $3.
-run_integration_shard() {
-	local binary=$1 pattern=$2 output=$3
-	(cd integration && "$binary" -test.count=1 -test.timeout=20m -test.run "$pattern") >"$output" 2>&1
-}
-
 echo "== go test ./integration"
 shards=${CHECK_INTEGRATION_SHARDS:-4}
 case "$shards" in
 '' | *[!0-9]* | 0) echo "CHECK_INTEGRATION_SHARDS must be a positive number" >&2; exit 1 ;;
 esac
-if [ "$shards" -eq 1 ]; then
+# The names of the tests; a package that lists none (or one go cannot list) runs
+# as a whole.
+tests=""
+if [ "$shards" -gt 1 ]; then
+	tests=$(go test -list '^Test' ./integration | grep '^Test' || true)
+fi
+if [ -z "$tests" ]; then
 	# The package runs about ten minutes, longer than go test's default timeout.
 	go test -count=1 -timeout 20m ./integration
 else
 	scratch=$(mktemp -d)
 	trap 'rm -rf "$scratch"' EXIT
-	go test -c -o "$scratch/integration.test" ./integration
-	(cd integration && "$scratch/integration.test" -test.list '^Test') | grep '^Test' >"$scratch/tests"
 	# Every shard takes each shards-th test, so the slow tests spread out.
 	for ((shard = 0; shard < shards; shard++)); do
-		pattern=$(awk -v shards="$shards" -v shard="$shard" '(NR - 1) % shards == shard { names = names (names == "" ? "" : "|") $0 } END { print "^(" names ")$" }' "$scratch/tests")
-		run_integration_shard "$scratch/integration.test" "$pattern" "$scratch/shard-$shard.log" &
+		pattern=$(awk -v shards="$shards" -v shard="$shard" '(NR - 1) % shards == shard { names = names (names == "" ? "" : "|") $0 } END { print "^(" names ")$" }' <<<"$tests")
+		go test -count=1 -timeout 20m -run "$pattern" ./integration >"$scratch/shard-$shard.log" 2>&1 &
 		pids[shard]=$!
 	done
 	failed=false
