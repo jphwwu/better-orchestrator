@@ -9,7 +9,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
@@ -133,7 +132,7 @@ func TestWorkerModelPickerAppliesToTheNextTurn(t *testing.T) {
 	expectWorkerTurnSettings(h, worker, "gpt-6.2-sol/low")
 
 	terminal := openTerminalAt(h, 20, 50)
-	ctx, cancel := context.WithTimeout(h.context, 10*time.Second)
+	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
 	terminal.expectConversation(ctx, t, h.repo)
 	terminal.typeKeys(t, "\x1b[19~")

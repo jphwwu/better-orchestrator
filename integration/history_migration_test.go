@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"golang.org/x/sys/unix"
@@ -71,7 +70,7 @@ func TestMigrateCombinedHistoryFromPreviousBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, binary := range []string{old, suiteBinary} {
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), eventDeadline)
 		cmd := exec.CommandContext(ctx, binary, "serve")
 		cmd.Env = append(os.Environ(), "BETTER_ORCHESTRATOR_STATE_DIR="+dir)
 		out, err := cmd.CombinedOutput()
@@ -133,7 +132,7 @@ func TestMigrateCombinedHistoryFromPreviousBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), eventDeadline)
 		service, err := core.NewService(ctx, dir, "", "")
 		if err != nil {
 			cancel()

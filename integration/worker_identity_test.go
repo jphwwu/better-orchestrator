@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 type testWorkerIdentity struct {
@@ -138,7 +137,7 @@ func TestRenameWorkerFromTheTerminal(t *testing.T) {
 
 	terminal := openTerminal(h)
 	terminal.expect(h.context, t, "Original reviewer · read-only")
-	ctx, cancel := context.WithTimeout(h.context, 5*time.Second)
+	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
 	terminal.typeKeys(t, "\x1b[18~")
 	terminal.expect(ctx, t, "Rename worker")

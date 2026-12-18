@@ -10,21 +10,53 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
-// detachedNestedRepository starts a process that leaves its parent and
-// process group and creates a nested repository after the request ended.
-const detachedNestedRepository = `/usr/bin/perl -MPOSIX=setsid -e 'exit if fork; setsid; exit if fork; sleep 3; mkdir "sub"; mkdir "sub/.git"' > /dev/null 2>&1`
+// releaseFile is the file in the worktree that a gated process waits for. A
+// test creates it after the request ended: a process that still runs then
+// acts at once, one that ended with the request never does. Nothing depends
+// on how long the machine takes.
+const releaseFile = "release"
 
-// expectNoLateNestedRepository waits past the detached process's delay and
-// checks that nothing appeared.
+// gatedCommand is a shell command that records its PID in command.pid, creates
+// started and then waits for releaseFile before it creates finished.
+func gatedCommand(started, finished string) string {
+	return "printf %s $$ > command.pid; touch " + started + "; while [ ! -f " + releaseFile + " ]; do sleep 0.05; done; touch " + finished
+}
+
+// expectProcessEnded releases the gated process whose PID is in dir/pidFile
+// and waits until it is gone. A process that was not ended with its request
+// creates its late file in the meantime, which the caller checks for.
+func expectProcessEnded(t *testing.T, dir, pidFile string) {
+	t.Helper()
+	var pid int
+	pollUntil(t, func() bool {
+		data, err := os.ReadFile(filepath.Join(dir, pidFile))
+		if err != nil {
+			return false
+		}
+		pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
+		return err == nil && pid > 1
+	})
+	if err := os.WriteFile(filepath.Join(dir, releaseFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pollUntil(t, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) })
+}
+
+// detachedNestedRepository starts a process that leaves its parent and
+// process group and creates a nested repository once released, which a test
+// does after the request ended.
+const detachedNestedRepository = `/usr/bin/perl -MPOSIX=setsid -e 'my $pid = fork; if ($pid) { open(P, ">", "worker.pid") or die; print P $pid; close P; exit } setsid; until (-e "release") { select(undef, undef, undef, 0.05) } mkdir "sub"; mkdir "sub/.git"' > /dev/null 2>&1`
+
+// expectNoLateNestedRepository releases the detached process and checks that
+// it ended with the request instead of creating the repository.
 func expectNoLateNestedRepository(t *testing.T, tree string) {
 	t.Helper()
-	time.Sleep(5 * time.Second)
+	expectProcessEnded(t, tree, "worker.pid")
 	for _, path := range []string{"sub/.git", "sub/.git" + sandbox.QuarantineSuffix} {
 		if _, err := os.Lstat(filepath.Join(tree, path)); err == nil {
 			t.Errorf("a worker process created %s after its request ended", path)
@@ -77,11 +109,11 @@ for i in {1..100}; do test -s imitation.pid && exit 0; sleep 0.05; done; exit 1`
 
 // A detached process keeps an open worktree file. It must end before it
 // can change the file after the request.
-const detachedWriter = `/usr/bin/perl -MPOSIX=setsid -e 'open(F, ">", "worker-marker") or die; syswrite(F, "started"); exit if fork; setsid; sleep 3; syswrite(F, "late")' > /dev/null 2>&1`
+const detachedWriter = `/usr/bin/perl -MPOSIX=setsid -e 'open(F, ">", "worker-marker") or die; syswrite(F, "started"); my $pid = fork; if ($pid) { open(P, ">", "worker.pid") or die; print P $pid; close P; exit } setsid; until (-e "release") { select(undef, undef, undef, 0.05) } syswrite(F, "late")' > /dev/null 2>&1`
 
 func expectDetachedWriterStopped(t *testing.T, tree string) {
 	t.Helper()
-	time.Sleep(5 * time.Second)
+	expectProcessEnded(t, tree, "worker.pid")
 	if got, err := os.ReadFile(filepath.Join(tree, "worker-marker")); err != nil || string(got) != "started" {
 		t.Errorf("detached writer marker = %q, %v", got, err)
 	}

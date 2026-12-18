@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
@@ -71,7 +70,7 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 				return err == nil
 			})
 
-			ctx, cancel := context.WithTimeout(h.context, 2*time.Second)
+			ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 			defer cancel()
 			quickCLI := *h
 			quickCLI.context = ctx

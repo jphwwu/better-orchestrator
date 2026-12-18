@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -76,7 +75,7 @@ func withBinary(h *harness, binary string) *harness {
 // without the ack bookkeeping of waitForDelivery.
 func waitAny(h *harness, args ...string) deliveryOutput {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(h.context, 15*time.Second)
+	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
 	command := exec.CommandContext(ctx, h.binary, waitAnyArgs(h, args...)...)
 	command.Env = h.env
@@ -87,7 +86,7 @@ func waitAny(h *harness, args ...string) deliveryOutput {
 // startWaitAny starts one wait --any with the given arguments in the
 // background.
 func startWaitAny(h *harness, args ...string) <-chan deliveryOutput {
-	ctx, cancel := context.WithTimeout(h.context, 15*time.Second)
+	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	h.t.Cleanup(cancel)
 	command := exec.CommandContext(ctx, h.binary, waitAnyArgs(h, args...)...)
 	command.Env = h.env

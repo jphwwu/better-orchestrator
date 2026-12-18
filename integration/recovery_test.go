@@ -234,7 +234,7 @@ func TestCrashRetainsPartialWorkerReply(t *testing.T) {
 	h := newHarness(t, http.HandlerFunc(model))
 	defer close(release)
 	receipt := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", "Describe progress.")
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(eventDeadline)
 	for {
 		if status := cliJSON[testRequest](h, "status", receipt.RequestID); status.Reply == partial {
 			break

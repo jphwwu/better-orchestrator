@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -292,7 +291,7 @@ func TestClaudeCodeKeepsLongCommandsAndAsksForNetworkAndBackgroundCommands(t *te
 // command; the model receives no result and makes no further request.
 func TestClaudeCodeCancelEndsACommandInTheHostSandbox(t *testing.T) {
 	steps := []claudeStep{
-		{id: "toolu_slow", tool: "Bash", input: claudePacket{"command": "sh -c 'touch started; sleep 5; touch finished'", "description": "Wait"}},
+		{id: "toolu_slow", tool: "Bash", input: claudePacket{"command": "sh -c '" + gatedCommand("started", "finished") + "'", "description": "Wait"}},
 	}
 	reply, calls := scriptedClaude(t, steps, "Never.")
 	h := newClaudeCodeHarness(t, reply)
@@ -309,7 +308,7 @@ func TestClaudeCodeCancelEndsACommandInTheHostSandbox(t *testing.T) {
 		t.Fatalf("request %s (%s)", status.Status, status.Error)
 	}
 
-	time.Sleep(6 * time.Second)
+	expectProcessEnded(t, checkout, "command.pid")
 	if _, err := os.Stat(filepath.Join(checkout, "finished")); err == nil {
 		t.Error("the canceled command kept running")
 	}

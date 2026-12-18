@@ -23,7 +23,7 @@ func TestPlanLimitsReadOnTheFirstWorkerConnection(t *testing.T) {
 	}
 
 	terminal := openTerminal(h)
-	ctx, cancel := context.WithTimeout(h.context, 12*time.Second)
+	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
 	terminal.expect(ctx, t, "Codex plus")
 	terminal.expect(ctx, t, "5h 30%")
@@ -63,7 +63,7 @@ func TestPlanLimitsShowLatestSnapshotAcrossSessions(t *testing.T) {
 
 	// Beta pushes the update after its turn has completed. Alpha is still the selected session.
 	terminal.expect(h.context, t, "Codex plus")
-	ctx, cancel := context.WithTimeout(h.context, 4*time.Second)
+	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
 	terminal.expect(ctx, t, "5h 72%")
 	terminal.expect(h.context, t, "7d 63%")

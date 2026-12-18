@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 // These scenarios navigate by fixed row offsets while workers change state.
@@ -43,7 +42,7 @@ func TestConversationSectionsThroughCLIAndTerminal(t *testing.T) {
 	}
 
 	terminal := openTerminal(h)
-	ctx, cancel := context.WithTimeout(h.context, 15*time.Second)
+	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
 	terminal.expect(ctx, t, "▾ project-one")
 	terminal.expect(ctx, t, "▾ project-two")

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/claudecode"
 	"github.com/jphwwu/better-orchestrator/internal/codex"
@@ -172,7 +171,7 @@ func newConformanceWorker(t *testing.T, fixture runtimeConformance, executable s
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, stop := context.WithTimeout(t.Context(), 15*time.Second)
+	service, stop := context.WithTimeout(t.Context(), eventDeadline)
 	state := t.TempDir()
 	f := &conformanceWorker{
 		runtimeConformance: fixture, t: t, backend: fixture.backend(t, executable), service: service, stop: stop,
@@ -185,7 +184,7 @@ func newConformanceWorker(t *testing.T, fixture runtimeConformance, executable s
 		}
 	})
 	if f.backend.PreparesAtStart() {
-		startup, cancel := context.WithTimeout(service, 10*time.Second)
+		startup, cancel := context.WithTimeout(service, eventDeadline)
 		defer cancel()
 		f.session, _, err = f.backend.Open(service, startup, f.descriptor, checkout, "")
 		if err != nil {

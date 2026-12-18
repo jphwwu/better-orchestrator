@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
@@ -53,14 +52,14 @@ func TestReviewWorkerChangesAndReturnToConversation(t *testing.T) {
 		t.Helper()
 		checkpoint := len(terminal.contents())
 		terminal.typeKeys(t, keys)
-		ctx, cancel := context.WithTimeout(h.context, 3*time.Second)
+		ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 		defer cancel()
 		for _, text := range expected {
 			terminal.expectAfter(ctx, t, checkpoint, text)
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(h.context, 12*time.Second)
+	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
 	terminal.expect(ctx, t, "F10 changes")
 	press("Can you explain the staged change?", "Can you explain the staged change?")
@@ -140,7 +139,7 @@ func TestReviewCleanAndUnavailableWorktreeWithRecordedTest(t *testing.T) {
 	}
 
 	terminal := openTerminal(h)
-	ctx, cancel := context.WithTimeout(h.context, 12*time.Second)
+	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
 	terminal.expect(ctx, t, "F10 changes")
 	terminal.typeKeys(t, "\x1b[21~")

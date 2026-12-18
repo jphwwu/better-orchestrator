@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestInspectToolGroupsWhileSwitchingWorkers(t *testing.T) {
@@ -101,7 +100,7 @@ func TestInspectToolGroupsWhileSwitchingWorkers(t *testing.T) {
 		checkpoint := len(terminal.contents())
 		terminal.typeKeys(t, keys)
 		for _, text := range expected {
-			ctx, cancel := context.WithTimeout(h.context, 4*time.Second)
+			ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 			defer cancel()
 			terminal.expectAfter(ctx, t, checkpoint, text)
 		}

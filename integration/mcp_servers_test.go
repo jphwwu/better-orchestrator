@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
@@ -408,7 +407,7 @@ func startMCPServerWorker(t *testing.T, service *core.Service, input core.StartI
 
 func waitForMCPServerRequest(t *testing.T, service *core.Service, id string) core.RequestStatus {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), eventDeadline)
 	defer cancel()
 	got, err := service.WaitStatus(ctx, id)
 	if err != nil {

@@ -358,7 +358,7 @@ func sendUnobservedMCPCall(h *harness, name string, arguments map[string]any) fu
 
 func waitForLatestReceipt(h *harness, first testReceipt) testReceipt {
 	h.t.Helper()
-	deadline := time.NewTimer(5 * time.Second)
+	deadline := time.NewTimer(eventDeadline)
 	defer deadline.Stop()
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()

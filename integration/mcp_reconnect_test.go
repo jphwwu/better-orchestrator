@@ -68,7 +68,7 @@ func stopService(h *harness, signal syscall.Signal) {
 	if err := syscall.Kill(pid, signal); err != nil {
 		h.t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(eventDeadline)
 	for processAlive(pid) {
 		// The harness's own service is a child of the test and stays a zombie until waited for.
 		if h.service.Process.Pid == pid {
@@ -193,8 +193,8 @@ func TestWaitForReplyCutOffByAServiceStopSaysToWaitAgain(t *testing.T) {
 					strings.Contains(result.text, "better-orchestrator serve") {
 					t.Fatalf("wait_for_reply = %+v", result)
 				}
-			case <-time.After(5 * time.Second):
-				t.Fatalf("wait_for_reply did not return within 5 s after %v", signal)
+			case <-time.After(eventDeadline):
+				t.Fatalf("wait_for_reply did not return within %v after %v", eventDeadline, signal)
 			}
 
 			// Waiting again starts the service. It marks the cut-off request

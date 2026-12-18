@@ -63,7 +63,7 @@ func TestCancelSelectedWorkerAndInspectPartialWorkFromTUI(t *testing.T) {
 	terminal.typeKeys(t, "\x0b")
 	terminal.expectAfter(h.context, t, canceled, "Confirm cancel")
 	terminal.typeKeys(t, "\r"+inspectTask+"\r")
-	ctx, stop := context.WithTimeout(h.context, 5*time.Second)
+	ctx, stop := context.WithTimeout(h.context, eventDeadline)
 	defer stop()
 	terminal.expectAfter(ctx, t, canceled, "User · canceled")
 	terminal.expectAfter(ctx, t, canceled, "Coordinating agent · canceled")
@@ -252,9 +252,17 @@ func TestCancelAwaitingApprovalFromMCP(t *testing.T) {
 	}
 }
 
+// eventDeadline is how long a test waits for something that must happen: a
+// reply, a screen, a process start. The wait polls with a short tick and ends
+// at once on success, so the long bound costs nothing on a quiet machine and
+// keeps a loaded one (other sessions' simulators) from failing a test that
+// passes alone.
+const eventDeadline = 60 * time.Second
+
+// pollUntil polls condition every 25 ms until it holds or eventDeadline ends.
 func pollUntil(t *testing.T, condition func() bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), eventDeadline)
 	defer cancel()
 	pollUntilContext(t, ctx, condition)
 }

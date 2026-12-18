@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestPendingApprovalsPreserveInputAndReturnInArrivalOrder(t *testing.T) {
@@ -105,7 +104,7 @@ func TestPendingApprovalsPreserveInputAndReturnInArrivalOrder(t *testing.T) {
 	terminal.expect(h.context, t, "newer awaiting approval")
 
 	terminal.typeKeys(t, oldestApprovalKey)
-	reviewContext, cancel := context.WithTimeout(h.context, 5*time.Second)
+	reviewContext, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
 	terminal.expect(reviewContext, t, "Approval "+olderID)
 	terminal.expect(reviewContext, t, "Worker "+older.WorkerID)

@@ -62,7 +62,7 @@ func TestDeliveryRejectsWaitsWithoutAConversationOrOwnedWorkers(t *testing.T) {
 		{"", "requires one conversation ID"},
 		{deliveryOtherSession, "owns no workers"},
 	} {
-		ctx, cancel := context.WithTimeout(h.context, 3*time.Second)
+		ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 		output, err := deliveryCommand(ctx, inClaudeConversation(h, test.sessionID)).CombinedOutput()
 		cancel()
 		if err == nil || !strings.Contains(string(output), test.message) {
@@ -388,7 +388,7 @@ func (result deliveryOutput) requests(t *testing.T) []testRequest {
 }
 
 func startDeliveryWait(h *harness) <-chan deliveryOutput {
-	ctx, cancel := context.WithTimeout(h.context, 15*time.Second)
+	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	h.t.Cleanup(cancel)
 	command := deliveryCommand(ctx, h)
 	outcome := make(chan deliveryOutput, 1)

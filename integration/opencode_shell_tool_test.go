@@ -69,7 +69,7 @@ func fixtureShellToolPrompt(task, session string, servers []fixtureMCPServer) (s
 	}
 
 	if task == shellToolExitTask {
-		go call("touch started.txt; sleep 3; touch " + shellToolExitFile)
+		go call(gatedCommand("started.txt", shellToolExitFile))
 		time.Sleep(500 * time.Millisecond)
 		os.Exit(3)
 	}
@@ -126,7 +126,7 @@ func TestOpenCodeFixtureExitingStopsTheShellToolsCommand(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(checkout, "started.txt")); err != nil {
 		t.Fatalf("the command did not start: %v (%s)", err, status.Error)
 	}
-	time.Sleep(4 * time.Second)
+	expectProcessEnded(t, checkout, "command.pid")
 	if _, err := os.Stat(filepath.Join(checkout, shellToolExitFile)); !os.IsNotExist(err) {
 		t.Fatalf("the command went on after OpenCode exited: %v", err)
 	}

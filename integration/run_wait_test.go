@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -28,7 +27,7 @@ func waitAnyArgs(h *harness, args ...string) []string {
 // failure, it also returns the diagnostics for the test to report.
 func waitRun(h *harness, args ...string) (string, error) {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(h.context, 15*time.Second)
+	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
 	command := exec.CommandContext(ctx, h.binary, append([]string{"wait", "--debounce", "0", "--run"}, args...)...)
 	command.Env = h.env

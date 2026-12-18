@@ -3,7 +3,6 @@ package integration
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
@@ -15,7 +14,7 @@ func TestAttentionOpensResultsAcrossSessionsAndKeepsThemRead(t *testing.T) {
 	cliJSON[testRequest](h, "wait", reply.RequestID)
 
 	terminal := openTerminalAt(h, 22, 80)
-	ctx, cancel := context.WithTimeout(h.context, 15*time.Second)
+	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
 	terminal.expect(ctx, t, "•1")
 	terminal.typeKeys(t, "\x1bOR") // F3

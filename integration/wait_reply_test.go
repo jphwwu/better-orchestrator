@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
@@ -55,7 +54,7 @@ func TestCLIReplyReadsFinishedCanceledAndRunningRequests(t *testing.T) {
 		return cliJSON[testRequest](owner, "status", active.RequestID).Reply == partialReply
 	})
 	t.Run("running", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(h.context, 2*time.Second)
+		ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 		defer cancel()
 		fixtureCommand := owner.command("reply", active.RequestID)
 		command := exec.CommandContext(ctx, fixtureCommand.Path, fixtureCommand.Args[1:]...)

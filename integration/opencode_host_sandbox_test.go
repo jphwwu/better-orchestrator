@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -318,7 +317,7 @@ func TestOpenCodeAsksForNetworkAndBackgroundCommands(t *testing.T) {
 // command; the model receives no result and makes no further request.
 func TestOpenCodeCancelEndsACommandInTheHostSandbox(t *testing.T) {
 	script := scriptedOpenCode(t, []openCodeStep{
-		shellStep("slow", "sh -c 'touch started; sleep 5; touch finished'"),
+		shellStep("slow", "sh -c '"+gatedCommand("started", "finished")+"'"),
 	}, "Never.")
 	h := newSessionFixture(t)
 	commitInitialFile(h)
@@ -334,7 +333,7 @@ func TestOpenCodeCancelEndsACommandInTheHostSandbox(t *testing.T) {
 		t.Fatalf("request %s (%s)", status.Status, status.Error)
 	}
 
-	time.Sleep(6 * time.Second)
+	expectProcessEnded(t, checkout, "command.pid")
 	if _, err := os.Stat(filepath.Join(checkout, "finished")); err == nil {
 		t.Error("the canceled command kept running")
 	}

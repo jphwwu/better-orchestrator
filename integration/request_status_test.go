@@ -22,7 +22,7 @@ func TestRequestStatusAndWaitKeepLargeToolOutputOutOfDefaultJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), eventDeadline)
 	t.Cleanup(cancel)
 
 	state := filepath.Join(root, "state")

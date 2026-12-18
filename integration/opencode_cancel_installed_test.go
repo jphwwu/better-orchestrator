@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
@@ -110,7 +109,7 @@ func TestInstalledOpenCodeWriterCancelDuringAHostCommandKeepsTheSession(t *testi
 			provider.recordFollowUp(request)
 			return map[string]any{"content": "You asked me to work."}
 		case !request.hasResult("long"):
-			return shellToolCall("long", "touch started.txt; sleep 4; touch finished.txt")
+			return shellToolCall("long", gatedCommand("started.txt", "finished.txt"))
 		}
 		return map[string]any{"content": "Finished."}
 	})
@@ -124,11 +123,10 @@ func TestInstalledOpenCodeWriterCancelDuringAHostCommandKeepsTheSession(t *testi
 		_, err := os.Stat(filepath.Join(checkout, "started.txt"))
 		return err == nil
 	})
-	started := time.Now()
 
 	cancelAndRecall(t, h, receipt)
 	provider.requireSameSession(t)
-	time.Sleep(time.Until(started.Add(5 * time.Second)))
+	expectProcessEnded(t, checkout, "command.pid")
 	if _, err := os.Stat(filepath.Join(checkout, "finished.txt")); !os.IsNotExist(err) {
 		t.Fatalf("the host sandbox command went on after the cancel: %v", err)
 	}

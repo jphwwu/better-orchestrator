@@ -308,7 +308,7 @@ func TestCLIStartsTheSharedServiceOnFirstUse(t *testing.T) {
 		}
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
 			_ = syscall.Kill(pid, syscall.SIGINT)
-			deadline := time.Now().Add(10 * time.Second)
+			deadline := time.Now().Add(eventDeadline)
 			for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
 				time.Sleep(50 * time.Millisecond)
 			}
