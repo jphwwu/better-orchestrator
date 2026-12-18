@@ -49,7 +49,24 @@ func checkRelease(source, release string) error {
 	if supported(release) {
 		return nil
 	}
-	return fmt.Errorf("%s reports Copilot CLI %s, but Better Orchestrator is built for Copilot CLI %s or a later %s patch; install one of those", source, release, Pin, minorLine(Pin))
+	return fmt.Errorf("%s reports Copilot CLI %s, but Better Orchestrator is built for Copilot CLI %s or a later %s patch; %s", source, release, Pin, minorLine(Pin), ReleaseFix(release))
+}
+
+// UpdateCommand updates Copilot CLI to its newest release.
+const UpdateCommand = "copilot update (installed with Homebrew: brew upgrade --cask copilot-cli)"
+
+// ReleaseFix says what to do about an unsupported release: a release of an
+// older or the pinned line, prerelease or not, is updated; a later minor or
+// major line needs a build of Better Orchestrator that was measured with it.
+func ReleaseFix(release string) string {
+	// A prerelease of an older or the pinned line is fixed by an update too.
+	base, _, _ := strings.Cut(release, "-")
+	got, ok := parseRelease(base)
+	pin, _ := parseRelease(Pin)
+	if ok && (got[0] < pin[0] || got[0] == pin[0] && got[1] <= pin[1]) {
+		return "update it: " + UpdateCommand
+	}
+	return "Better Orchestrator was not measured with it; install a " + minorLine(Pin) + " release from " + Pin + " on, or update Better Orchestrator once it supports " + release
 }
 
 // supported reports whether release is the pin or a later patch release of

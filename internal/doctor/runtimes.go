@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/signin"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -62,7 +63,17 @@ func runtimeCheck(p signin.Runtime, finding signin.Finding) Check {
 		check.Summary = p.Name + ": not found (optional; set " + p.EnvVar + " if it lives elsewhere)"
 		check.Fix = "install: " + p.Install
 	case signin.VersionUnreadable, signin.WrongRelease:
-		check.Summary = fmt.Sprintf("%s: %s, %s", p.Name, finding.Path, finding.Detail)
+		// It is installed, but no worker of it can start: that is no hint.
+		check.Status = Fail
+		detail := finding.Detail
+		if finding.State == signin.WrongRelease && p.ID == "copilot" {
+			check.Fix = copilot.ReleaseFix(copilot.ReleaseOf(detail))
+			// The refusal ends with the fix, which the fix line shows.
+			detail = strings.TrimSuffix(detail, "; "+check.Fix)
+		} else {
+			check.Fix = fmt.Sprintf("reinstall: %s (or set %s to the program)", p.Install, p.EnvVar)
+		}
+		check.Summary = fmt.Sprintf("%s: %s, %s; no %s worker can start", p.Name, finding.Path, detail, p.Name)
 	default:
 		version := finding.Version
 		if version == "" {

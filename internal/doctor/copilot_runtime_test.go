@@ -71,15 +71,23 @@ func TestDoctorReportsACopilotThatIsNotSignedInAsANoteWithTheLogin(t *testing.T)
 }
 
 func TestDoctorReportsACopilotReleaseOtherThanThePinNamingBoth(t *testing.T) {
-	for _, release := range []string{"1.0.122-1", "1.0.125-0"} {
+	// An installed Copilot CLI that no worker can start with is a failure,
+	// not a hint, and the fix names the command that updates it.
+	for _, release := range []string{"1.0.122-1", "1.0.125-0", "1.0.124"} {
 		f, _ := copilotRuntimeFixture(t, release)
 		check := f.check(Run(context.Background(), f.env), "copilot")
-		if check.Status != Note || !strings.Contains(check.Summary, release) || !strings.Contains(check.Summary, copilot.Pin) {
+		if check.Status != Fail || !strings.Contains(check.Summary, release) || !strings.Contains(check.Summary, copilot.Pin) ||
+			!strings.Contains(check.Fix, "brew upgrade --cask copilot-cli") || strings.Contains(check.Summary, check.Fix) {
 			t.Errorf("copilot %s = %+v", release, check)
 		}
 	}
+	// A later minor line is not fixed by an update of Copilot.
+	f, _ := copilotRuntimeFixture(t, "1.1.0")
+	if check := f.check(Run(context.Background(), f.env), "copilot"); check.Status != Fail || strings.Contains(check.Fix, "brew upgrade") {
+		t.Errorf("copilot 1.1.0 = %+v", check)
+	}
 
-	f, _ := copilotRuntimeFixture(t, copilot.Pin)
+	f, _ = copilotRuntimeFixture(t, copilot.Pin)
 	f.env.CopilotWorkerSignedIn = func(context.Context, string) error { return errors.New("probe broke") }
 	if check := f.check(Run(context.Background(), f.env), "copilot"); check.Fix != "" {
 		t.Errorf("a failed probe names a login: %+v", check)

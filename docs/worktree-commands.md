@@ -188,7 +188,7 @@ A foreground command with a `timeout` never runs in OpenCode without asking, bec
 
 ## Copilot CLI workers
 
-Install Copilot CLI and sign in with `copilot login`. Better Orchestrator measured version 1.0.125 on macOS and accepts 1.0.125 or a later 1.0 patch, which Homebrew's automatic updates install; 1.0.128 was checked to start. An older release, a prerelease or another minor line is refused at start, and so is a different installation, with its path in the error. Worker commands have no network or localhost access, so tests against a local database cannot run there. Copilot CLI workers have no simulator tests.
+Install Copilot CLI and sign in with `copilot login`. Better Orchestrator measured version 1.0.125 on macOS and accepts 1.0.125 or a later 1.0 patch, which Homebrew's automatic updates install; 1.0.128 was checked to start. An older release, a prerelease or another minor line is refused at start, and so is a different installation, with its path in the error. `doctor` reports such a release as a failure and names the update command (`copilot update`, or `brew upgrade --cask copilot-cli` for a Homebrew installation). Worker commands have no network or localhost access, so tests against a local database cannot run there. Copilot CLI workers have no simulator tests.
 
 Copilot runs a worker's commands in its own sandbox under a policy Better Orchestrator writes and checks before the first prompt ([ADR 0015](adr/0015-copilot-cli-sandbox.md)). Copilot's own file tools follow the same lists of paths.
 
