@@ -24,9 +24,9 @@ func TestDoctorReportsRunningSharedAndPrivateMCPBuilds(t *testing.T) {
 		if session.info.PID == 0 || session.info.MCPBuild != build || session.info.ServiceBuild == nil || *session.info.ServiceBuild != build {
 			t.Fatalf("%s session_info: %+v, want a pid and the same build for MCP and service (%s)", session.name, session.info, build)
 		}
-		if want := fmt.Sprintf("MCP process: pid %d (%s)", session.info.PID, build); !strings.Contains(string(report), want) {
-			t.Errorf("doctor did not report %q:\n%s", want, report)
-		}
+	}
+	if want := fmt.Sprintf("2 MCP processes run the current build (%s)", build); !strings.Contains(string(report), want) {
+		t.Errorf("doctor did not report %q:\n%s", want, report)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,6 +49,8 @@ type Check struct {
 	Summary string `json:"summary"`
 	// Fix is the command that repairs a failed check. Doctor never runs it.
 	Fix string `json:"fix,omitempty"`
+	// PIDs lists the MCP processes of a build; set only on MCP build checks.
+	PIDs []int `json:"pids,omitempty"`
 }
 
 // Report is the result of all checks.
@@ -131,10 +134,7 @@ func Run(ctx context.Context, env Environment) Report {
 		checks = append(checks, *busy)
 	}
 	checks = append(checks, checkHistory(ctx, env)...)
-	for _, process := range local.RunningMCPBuilds(env.StateDir) {
-		checks = append(checks, Check{ID: "mcp-process-" + strconv.Itoa(process.PID), Status: Note,
-			Summary: fmt.Sprintf("MCP process: pid %d (%s)", process.PID, process.Build)})
-	}
+	checks = append(checks, checkMCPBuilds(env)...)
 	found := readRegistrations(env)
 	checks = append(checks, checkRegistrations(env, own, found)...)
 	checks = append(checks, checkRuntimes(ctx, env)...)
@@ -147,6 +147,44 @@ func Run(ctx context.Context, env Environment) Report {
 	}
 
 	return report
+}
+
+// checkMCPBuilds reports one note per running MCP build with its process
+// count. Processes of a build other than this binary's keep their old code
+// until their session reconnects.
+func checkMCPBuilds(env Environment) []Check {
+	var order []buildinfo.Build
+	pids := map[buildinfo.Build][]int{}
+	for _, process := range local.RunningMCPBuilds(env.StateDir) {
+		if _, seen := pids[process.Build]; !seen {
+			order = append(order, process.Build)
+		}
+		pids[process.Build] = append(pids[process.Build], process.PID)
+	}
+
+	var checks []Check
+	for i, build := range order {
+		list := pids[build]
+		slices.Sort(list)
+		noun := "MCP processes"
+		if len(list) == 1 {
+			noun = "MCP process"
+		}
+		summary := fmt.Sprintf("%d %s run the current build (%s)", len(list), noun, build)
+		if len(list) == 1 {
+			summary = fmt.Sprintf("1 MCP process runs the current build (%s)", build)
+		}
+		if build != env.Build {
+			summary = fmt.Sprintf("%d %s run an older build (%s). Their sessions must reconnect to use the new build (in Claude Code: /mcp → Reconnect)",
+				len(list), noun, build)
+			if len(list) == 1 {
+				summary = fmt.Sprintf("1 MCP process runs an older build (%s). Its session must reconnect to use the new build (in Claude Code: /mcp → Reconnect)", build)
+			}
+		}
+		checks = append(checks, Check{ID: "mcp-build-" + strconv.Itoa(i+1), Status: Note, Summary: summary, PIDs: list})
+	}
+
+	return checks
 }
 
 func checkMain(ctx context.Context, env Environment) *Check {
