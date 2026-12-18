@@ -127,6 +127,26 @@ func TestCodexReviewRunsWhenInheritedReadPathBecomesUnsafe(t *testing.T) {
 	}
 }
 
+func TestReviewerPromptLimitsReadPathsExceptForCodex(t *testing.T) {
+	for runtime, limited := range map[Runtime]bool{RuntimeOpenCode: true, RuntimeCodex: false} {
+		t.Run(string(runtime), func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			spec := reviewTestReadPath(t, home)
+			f := newReadPathReview(t, runtime, spec)
+			f.start(nil)
+
+			task := f.turn(f.reviewer).Task
+			if !strings.Contains(task, "- "+spec+"\n") {
+				t.Errorf("reviewer task lacks the read path list:\n%s", task)
+			}
+			if got := strings.Contains(task, "not readable"); got != limited {
+				t.Errorf("reviewer task has the limit sentence = %t, want %t:\n%s", got, limited, task)
+			}
+		})
+	}
+}
+
 func TestCorrectionWriterKeepsItsReadPaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
