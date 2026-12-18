@@ -192,7 +192,7 @@ func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options 
 		"The object has verdict (clean, findings, or incomplete) and findings "+
 		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason.\n\nReviewer focus: %s. %s You may report any actionable finding.%s\n\nOriginal task:\n%s",
 		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), passedCheckNote(writer, parent.Check), reviewTask)
-	r := s.newRequest(run.worker, reviewReadPathsPrompt(run.worker.ReadPaths)+task, Coordinator, submission{}, ReviewerOptions{})
+	r := s.newRequest(run.worker, reviewReadPathsPrompt(run.worker)+task, Coordinator, submission{}, ReviewerOptions{})
 	member := ReviewerResult{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort, Focus: options.Focus, RequestID: r.request.RequestID, WorkerID: run.worker.ID, Status: reviewPending}
 	review := *panel
 	review.ReviewerRequestID, review.ReviewerWorkerID, review.Reviewers = member.RequestID, member.WorkerID, []ReviewerResult{member}
@@ -221,12 +221,18 @@ func passedCheckNote(writer Worker, check *CheckRun) string {
 		"You cannot run it yourself: this snapshot is not a buildable checkout and you have no database access.", strings.Join(commands, ", then "), with)
 }
 
-func reviewReadPathsPrompt(paths []string) string {
-	if len(paths) == 0 {
+func reviewReadPathsPrompt(w Worker) string {
+	if len(w.ReadPaths) == 0 {
 		return ""
 	}
 
-	return "Use the writer's read-only paths as context for the snapshot when relevant.\n\n- " + strings.Join(paths, "\n- ") + "\n\n" + readPathsLimit + "\n\n"
+	prompt := "Use the writer's read-only paths as context for the snapshot when relevant.\n\n- " + strings.Join(w.ReadPaths, "\n- ") + "\n\n"
+	// A Codex sandbox reads every file, so the limit would be false for it.
+	if w.Runtime.orDefault() != RuntimeCodex {
+		prompt += readPathsLimit + "\n\n"
+	}
+
+	return prompt
 }
 
 func reviewerFocusPrompt(focus string) string {
