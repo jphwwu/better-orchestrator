@@ -32,26 +32,19 @@ func (u MCPServerUse) FailedCount() int {
 	return *u.Failed
 }
 
-const (
-	openCodeUnattributable = "OpenCode steps do not name the MCP server"
-	copilotUnattributable  = "no step of this request matched an imported server's tool title, so Copilot CLI's tool naming could not be confirmed"
-)
+const openCodeUnattributable = "OpenCode steps do not name the MCP server"
 
 // MCPUsage counts the request's MCP tool calls per server, for the servers
 // its runtime named on the step (ToolGroup.MCPServer). Every selected server
 // is listed in the order of the selection; other servers that were called
 // follow by name. A selected server nobody called has 0 calls where the
-// runtime names the servers (Codex, Claude Code, and Copilot CLI once a step
-// of the request matched an imported server); for OpenCode, and for Copilot
-// CLI without a match, it is not attributable and carries no count.
+// runtime names the servers (Codex, Claude Code, and Copilot CLI, whose
+// imported servers are named by their tool titles); for OpenCode it is not
+// attributable and carries no count.
 func (r Request) MCPUsage(selected []string, runtime Runtime) []MCPServerUse {
-	named := slices.ContainsFunc(r.ToolGroups, func(group ToolGroup) bool { return group.MCPServer != "" })
 	reason := ""
-	switch {
-	case runtime == RuntimeOpenCode:
+	if runtime == RuntimeOpenCode {
 		reason = openCodeUnattributable
-	case runtime == RuntimeCopilot && !named:
-		reason = copilotUnattributable
 	}
 
 	var uses []MCPServerUse

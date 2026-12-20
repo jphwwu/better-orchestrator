@@ -62,8 +62,8 @@ func TestStepSummaryMarksSelectedServersNotAttributable(t *testing.T) {
 	}{
 		{"OpenCode", mcpStatus(RuntimeOpenCode, []string{"docs"}, openCodeCall),
 			[]MCPServerUse{{Server: "docs", Reason: openCodeUnattributable}}},
-		{"Copilot without a matching step", mcpStatus(RuntimeCopilot, []string{"docs"}, ToolGroup{Kind: "other", Call: "search", Status: completed}),
-			[]MCPServerUse{{Server: "docs", Reason: copilotUnattributable}}},
+		{"Copilot never called", mcpStatus(RuntimeCopilot, []string{"docs", "unused"}, ToolGroup{Kind: "other", Call: "search", Status: completed}),
+			[]MCPServerUse{counted("docs", 0, 0), counted("unused", 0, 0)}},
 		{"Copilot with a match", mcpStatus(RuntimeCopilot, []string{"docs", "unused"}, ToolGroup{Kind: "other", MCPServer: "docs", Call: "docs-search", Status: completed}),
 			[]MCPServerUse{counted("docs", 1, 0), counted("unused", 0, 0)}},
 	} {

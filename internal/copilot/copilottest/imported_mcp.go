@@ -99,10 +99,10 @@ func (s *server) importedMCPTool(promptID json.RawMessage, name string) error {
 	reply := "Imported MCP tool refused"
 	if allowed {
 		reply = "Imported MCP tool ran"
-		// The tool call's title is "<server>-<tool>", as measured for the
-		// service's own Git tool; the permission request above keeps the bare
-		// tool name (measured). The title format of an imported server is an
-		// assumption of this fake.
+		// The tool call's title is "<server>-<tool>", as measured with Copilot
+		// CLI 1.0.129 for the service's own Git tool and a stdio imported
+		// server; the permission request above keeps the bare tool name
+		// (measured).
 		if err := s.update(packet{"sessionUpdate": "tool_call", "toolCallId": "imported-mcp-tool", "title": name + "-" + tool, "kind": "other", "status": "pending"}); err != nil {
 			return err
 		}
