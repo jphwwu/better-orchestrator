@@ -245,6 +245,10 @@ func (t *turn) converse(stop context.Context) (string, error) {
 		return "", fmt.Errorf("the Copilot CLI did not take the prompt: %w", err)
 	}
 	t.promptWritten = true
+	if req.ObserveMCPTitleCoverage != nil && s.release == measuredStdioMCPTitleRelease && len(s.imported.stdio) > 0 {
+		req.ObserveMCPTitleCoverage(s.imported.stdio)
+	}
+
 	detach := req.Steering.Attach(t.sendNow)
 	defer detach()
 

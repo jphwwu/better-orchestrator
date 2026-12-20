@@ -52,40 +52,58 @@ func TestStepSummaryCountsMCPCallsPerServer(t *testing.T) {
 	}
 }
 
-func TestStepSummaryMarksSelectedServersNotAttributable(t *testing.T) {
+func TestStepSummaryOmitsUnknownOpenCodeCounts(t *testing.T) {
 	t.Parallel()
 	openCodeCall := ToolGroup{Kind: "tool", Call: "docs_search", Status: completed}
-	for _, test := range []struct {
-		name   string
-		status RequestStatus
-		want   []MCPServerUse
-	}{
-		{"OpenCode", mcpStatus(RuntimeOpenCode, []string{"docs"}, openCodeCall),
-			[]MCPServerUse{{Server: "docs", Reason: openCodeUnattributable}}},
-		{"Copilot never called", mcpStatus(RuntimeCopilot, []string{"docs", "unused"}, ToolGroup{Kind: "other", Call: "search", Status: completed}),
-			[]MCPServerUse{counted("docs", 0, 0), counted("unused", 0, 0)}},
-		{"Copilot with a match", mcpStatus(RuntimeCopilot, []string{"docs", "unused"}, ToolGroup{Kind: "other", MCPServer: "docs", Call: "docs-search", Status: completed}),
-			[]MCPServerUse{counted("docs", 1, 0), counted("unused", 0, 0)}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := test.status.CoordinatorResult(false).StepSummary.MCPServers; !reflect.DeepEqual(got, test.want) {
-				t.Fatalf("MCP usage = %+v, want %+v", got, test.want)
-			}
-		})
-	}
-
+	status := mcpStatus(RuntimeOpenCode, []string{"docs"}, openCodeCall)
 	var wire struct {
 		StepSummary struct {
 			MCPServers []map[string]any `json:"mcp_servers"`
 		} `json:"step_summary"`
 	}
-	if err := json.Unmarshal(mustJSON(t, mcpStatus(RuntimeOpenCode, []string{"docs"}).CoordinatorResult(false)), &wire); err != nil {
+	if err := json.Unmarshal(mustJSON(t, status.CoordinatorResult(false)), &wire); err != nil {
 		t.Fatal(err)
 	}
-	if entry := wire.StepSummary.MCPServers[0]; entry["attributable"] != false || entry["reason"] == nil {
+	if entry := wire.StepSummary.MCPServers[0]; entry["attributable"] != false || entry["reason"] != openCodeUnattributable {
 		t.Fatalf("entry = %v", entry)
 	} else if _, has := entry["calls"]; has {
 		t.Fatalf("a count that is not known must be absent, not 0: %v", entry)
+	} else if _, has := entry["failed"]; has {
+		t.Fatalf("a failed count that is not known must be absent, not 0: %v", entry)
+	}
+}
+
+func TestStepSummaryCountsCopilotMatchesAndOnlyConfirmedZeros(t *testing.T) {
+	t.Parallel()
+	status := mcpStatus(RuntimeCopilot, []string{"docs", "unused", "unverified"},
+		ToolGroup{Kind: "other", MCPServer: "docs", Call: "docs-search", Status: completed})
+	status.MCPTitleCoverage = []string{"unused"}
+
+	got := status.CoordinatorResult(false).StepSummary.MCPServers
+	want := []MCPServerUse{counted("docs", 1, 0), counted("unused", 0, 0), {Server: "unverified", Reason: copilotUnattributable}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("MCP usage = %+v, want %+v", got, want)
+	}
+}
+
+func TestStepSummaryDoesNotReportZeroForAnAmbiguousCopilotTitle(t *testing.T) {
+	t.Parallel()
+	servers := []string{"docs", "docs-extra"}
+	status := mcpStatus(RuntimeCopilot, servers,
+		ToolGroup{Kind: "other", MCPServer: "docs-extra", Call: "docs-extra-search", Status: completed})
+	status.MCPTitleCoverage = servers
+
+	got := status.CoordinatorResult(false).StepSummary.MCPServers
+	want := []MCPServerUse{{Server: "docs", Reason: copilotAmbiguousTitles}, counted("docs-extra", 1, 0)}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("MCP usage = %+v, want %+v", got, want)
+	}
+
+	status.ToolGroups = nil
+	got = status.CoordinatorResult(false).StepSummary.MCPServers
+	want = []MCPServerUse{counted("docs", 0, 0), counted("docs-extra", 0, 0)}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("MCP usage without steps = %+v, want %+v", got, want)
 	}
 }
 
@@ -94,6 +112,20 @@ func TestStepSummaryHasNoMCPServersWithoutSelectionOrCalls(t *testing.T) {
 	status := mcpStatus(RuntimeCodex, nil, ToolGroup{Kind: "exec", Call: "ls", Status: completed})
 	if got := status.CoordinatorResult(false).StepSummary.MCPServers; got != nil {
 		t.Fatalf("MCP usage = %+v, want none", got)
+	}
+}
+
+func TestStepSummaryDoesNotReportZeroForLegacyCopilotCalls(t *testing.T) {
+	t.Parallel()
+	status := mcpStatus(RuntimeCopilot, []string{"docs"})
+	record := `{"tool_groups":[{"kind":"other","call":"docs-search","status":"completed"}]}`
+	if err := json.Unmarshal([]byte(record), &status.Request); err != nil {
+		t.Fatal(err)
+	}
+
+	uses := status.CoordinatorResult(false).StepSummary.MCPServers
+	if len(uses) != 1 || uses[0].Server != "docs" || uses[0].Attributable || uses[0].Calls != nil || uses[0].Failed != nil || uses[0].Reason == "" {
+		t.Fatalf("a saved call without server attribution must not count as a known zero: %+v", uses)
 	}
 }
 

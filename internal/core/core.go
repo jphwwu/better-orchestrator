@@ -177,6 +177,10 @@ type Request struct {
 	ModelRefused bool        `json:"model_refused,omitempty"`
 	ToolGroups   []ToolGroup `json:"tool_groups,omitempty"`
 
+	// MCPTitleCoverage records the Copilot servers known to use the recorded
+	// title format for this request. Older requests did not record this.
+	MCPTitleCoverage []string `json:"mcp_title_coverage,omitempty"`
+
 	// Cost is what this request alone cost, as its runtime reported it
 	// (cost.go). A request of an older build has none; outputs show it as
 	// not reported. The sum with the reviews and correction rounds that
@@ -1378,6 +1382,7 @@ func (r Request) snapshot() Request {
 	r.RequestWorktreeOutcome = r.RequestWorktreeOutcome.snapshot()
 	r.Reviewer = r.Reviewer.snapshot()
 	r.IgnoredProfileFields = slices.Clone(r.IgnoredProfileFields)
+	r.MCPTitleCoverage = slices.Clone(r.MCPTitleCoverage)
 	r.ToolGroups, _, _ = r.outcomes()
 	r.Review = r.Review.snapshot()
 	r.LoopEnd = r.LoopEnd.snapshot()

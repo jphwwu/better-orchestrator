@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -324,6 +325,12 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			run.mcpStatusSource = source
+		},
+		ObserveMCPTitleCoverage: func(servers []string) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			request.request.MCPTitleCoverage = slices.Clone(servers)
+			s.scheduleProgressSave(run, request)
 		},
 		ObserveUsage:        func(update worker.UsageUpdate) { s.recordWorkerUsage(run, update) },
 		ObserveRequestUsage: func(usage worker.RequestUsage) { s.recordRequestUsage(run, request, usage) },

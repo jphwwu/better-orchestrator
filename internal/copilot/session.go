@@ -62,6 +62,7 @@ type Session struct {
 	// reportedUsage is the usage of the process's last prompt answer.
 	reportedUsage promptUsage
 	imported      importedMCP
+	release       string
 	// receiveMu lets Close handle buffered idle events after the active
 	// turn or idle wait has handed back the connection's reader.
 	receiveMu sync.Mutex
@@ -344,6 +345,7 @@ func (s *Session) initialize(startup context.Context, options openOptions, input
 	if initialized.AgentInfo.Version != inputs.release {
 		return fmt.Errorf("initialize reports Copilot CLI %s, but %s --version named %s; the sandbox policy was written for %s", initialized.AgentInfo.Version, options.binary, inputs.release, inputs.release)
 	}
+	s.release = inputs.release
 
 	if options.resume != "" {
 		loaded, ok, err := s.load(startup, options.resume)

@@ -9,7 +9,7 @@ import (
 )
 
 func TestImportedServerNamedByTheTitleOfAToolCall(t *testing.T) {
-	imported := importedMCP{names: []string{"docs", "docs-extra", "alpha", "ctx", "ctx-docs"}}
+	imported := importedMCP{names: []string{"docs", "docs-extra", "alpha", "ctx-docs", "ctx"}}
 	for title, want := range map[string]string{
 		"docs-search":        "docs",
 		"docs-extra-search":  "docs-extra",

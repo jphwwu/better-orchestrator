@@ -18,6 +18,10 @@ import (
 // keeps a running worker's binary at the release it started with.
 const Pin = "1.0.125"
 
+// Only this release was measured to title imported stdio MCP calls
+// "<server>-<tool>". A supported release need not use that title.
+const measuredStdioMCPTitleRelease = "1.0.129"
+
 // releasePattern finds a release such as 1.0.124-3 in the output of
 // copilot --version, which prints "GitHub Copilot CLI 1.0.125." (measured).
 // The release initialize reports is checked again at every open.

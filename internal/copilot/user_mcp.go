@@ -33,6 +33,7 @@ type userMCPServer struct {
 type importedMCP struct {
 	installedImport
 	names   []string
+	stdio   []string
 	skipped []worker.MCPServerStatus
 	secrets *strings.Replacer
 }
@@ -104,9 +105,12 @@ func configureMCPServers(servers map[string]json.RawMessage, paths mcpImportPath
 			})
 			continue
 		}
-		if server.Cwd != "" && server.URL == "" {
-			server.entry["cwd"], _ = json.Marshal(server.Cwd)
-			servers[name], _ = json.Marshal(server.entry)
+		if server.URL == "" {
+			imported.stdio = append(imported.stdio, name)
+			if server.Cwd != "" {
+				server.entry["cwd"], _ = json.Marshal(server.Cwd)
+				servers[name], _ = json.Marshal(server.entry)
+			}
 		}
 		imported.names = append(imported.names, name)
 		secrets = append(secrets, server.credentialValues()...)

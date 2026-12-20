@@ -89,6 +89,88 @@ func TestCopilotMCPStatusesReachRequestStatusAndWorkerSnapshots(t *testing.T) {
 	}
 }
 
+func TestCopilotMCPZeroCountsDependOnTheRecordedReleaseAndTransport(t *testing.T) {
+	for _, release := range []string{"1.0.125", "1.0.129", "1.0.130"} {
+		t.Run(release, func(t *testing.T) {
+			f := newCopilotFixture(t)
+			copilottest.Set(t, copilottest.VersionVariable, release)
+			copilottest.Set(t, copilottest.AgentVersionVariable, release)
+			source := filepath.Join(os.Getenv("HOME"), ".copilot")
+			if err := os.Mkdir(source, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			config := `{"mcpServers":{
+				"local-docs":{"type":"stdio","command":"/bin/echo"},
+				"http-docs":{"type":"http","url":"https://example.invalid","headers":{"Authorization":"fixture"}},
+				"sse-docs":{"type":"sse","url":"https://example.invalid","headers":{"Authorization":"fixture"}}
+			}}`
+			if err := os.WriteFile(filepath.Join(source, "mcp-config.json"), []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			receipt, err := f.service.Start(StartInput{
+				Runtime: RuntimeCopilot, Repository: f.repo, Task: "Answer without tools.",
+				MCPServers: []string{"local-docs", "http-docs", "sse-docs"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			unknown := []MCPServerUse{
+				{Server: "local-docs", Reason: copilotUnattributable},
+				{Server: "http-docs", Reason: copilotUnattributable},
+				{Server: "sse-docs", Reason: copilotUnattributable},
+			}
+			want := append([]MCPServerUse(nil), unknown...)
+			if release == "1.0.129" {
+				want[0] = counted("local-docs", 0, 0)
+			}
+
+			assertCounts := func(status RequestStatus, want []MCPServerUse) {
+				t.Helper()
+				if status.Status != completed {
+					t.Fatalf("request %s = %s, %s", status.RequestID, status.Status, status.Error)
+				}
+				if got := status.CoordinatorResult(false).StepSummary.MCPServers; !reflect.DeepEqual(got, want) {
+					t.Fatalf("request %s MCP usage = %+v, want %+v", status.RequestID, got, want)
+				}
+			}
+			first := f.wait(t, receipt.RequestID)
+			assertCounts(first, want)
+			if release == "1.0.129" {
+				first.MCPTitleCoverage[0] = "changed by status caller"
+				status, err := f.service.Status(receipt.RequestID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertCounts(status, want)
+
+				warm := f.submit(t, receipt.WorkerID, "Follow up without tools.")
+				assertCounts(warm, want)
+				if starts := f.starts(t); starts != 1 {
+					t.Fatalf("warm follow-up used %d processes, want 1", starts)
+				}
+
+				f.endIdleProcess(t, receipt.WorkerID)
+				copilottest.Set(t, copilottest.VersionVariable, "1.0.130")
+				copilottest.Set(t, copilottest.AgentVersionVariable, "1.0.130")
+				replaced := f.submit(t, receipt.WorkerID, "Answer in the new process without tools.")
+				assertCounts(replaced, unknown)
+				if starts := f.starts(t); starts != 2 {
+					t.Fatalf("replacement follow-up used %d processes, want 2", starts)
+				}
+			}
+
+			f.reopen(t, func() {})
+			status, err := f.service.Status(receipt.RequestID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertCounts(status, want)
+		})
+	}
+}
+
 func TestCopilotConfigurationReportsUnusableServerAndStillAnswers(t *testing.T) {
 	for _, test := range []struct {
 		scenario string

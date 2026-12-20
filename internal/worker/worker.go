@@ -344,7 +344,10 @@ type Request struct {
 	ObserveProvider   func(provider, model string)
 	ObserveAccess     func(provider, model string, access Access)
 	ObserveMCPServers func(MCPServerStatusSource)
-	ObserveUsage      func(UsageUpdate)
+	// ObserveMCPTitleCoverage reports the imported servers known to use
+	// the recorded title format for this request.
+	ObserveMCPTitleCoverage func(servers []string)
+	ObserveUsage            func(UsageUpdate)
 	// ObserveRequestUsage reports the usage of this request alone
 	// (RequestUsage). Unlike ObserveUsage, which feeds the worker's
 	// session total, a count reported after the request ended still reaches
