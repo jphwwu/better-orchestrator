@@ -125,6 +125,17 @@ func branchEvidence(commonDir, branch, tip string) (string, error) {
 // which a later retry may settle. A branch that is absent counts as deleted
 // only when no reflog remains. It never prunes.
 func removeAcceptedBranch(ctx context.Context, repository string, tree *Worktree, accepted *removalAcceptance) (removed bool, kept string, err error) {
+	if !accepted.permitsBranchRemoval(tree) {
+		return false, "the saved acceptance does not authorize removal of this branch", nil
+	}
+	commonDir, err := gitOutput(ctx, repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return false, "", err
+	}
+	commonDir, err = filepath.EvalSymlinks(commonDir)
+	if err != nil || commonDir != tree.CommonDir {
+		return false, "the repository no longer matches the recorded common Git directory", nil
+	}
 	if accepted.BranchEvidence == "" {
 		return false, "no evidence of the inspected branch was saved", nil
 	}
@@ -188,10 +199,13 @@ func removeAcceptedBranch(ctx context.Context, repository string, tree *Worktree
 	}
 
 	// The last look comes right before the compare-and-delete.
+	if !worktreeWasRemoved(tree) {
+		return false, "the worktree or its Git registration exists again", nil
+	}
 	if reason := verify(); reason != "" {
 		return false, reason, nil
 	}
-	_, err = gitOutput(ctx, repository, "update-ref", "--no-deref", "-d", "refs/heads/"+tree.Branch, accepted.BranchTip)
+	_, err = gitOutput(ctx, tree.CommonDir, "--git-dir=.", "update-ref", "--no-deref", "-d", "refs/heads/"+tree.Branch, accepted.BranchTip)
 	return err == nil, "", err
 }
 

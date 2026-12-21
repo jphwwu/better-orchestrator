@@ -44,6 +44,14 @@ type removalAcceptance struct {
 	DeleteBranch   bool   `json:"delete_branch,omitempty"`
 }
 
+// permitsBranchRemoval checks that the saved record carries the authority and
+// inspected base required for a branch deletion, including on startup.
+func (a *removalAcceptance) permitsBranchRemoval(tree *Worktree) bool {
+	return a.DeleteBranch && a.Operation != "" && a.Token != "" &&
+		(a.Authority == removalByClose || a.Authority == removalByRejectedStart) &&
+		!tree.Restored && tree.BaseCommit != "" && a.Head == tree.BaseCommit && a.BranchTip == tree.BaseCommit
+}
+
 // restoreWorktreeRemovals marks the workers whose worktree removal was
 // recorded, and completes what a crash left of the directories around the
 // worktrees (reconcileWorktreeParent). A removal record that cannot be read goes to unreadable; the

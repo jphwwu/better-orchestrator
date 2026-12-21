@@ -43,7 +43,7 @@ func acceptedRecord(t *testing.T, worker Worker, authority string, deleteBranch 
 	}
 
 	return worktreeRemoval{Worktree: *tree, Accepted: &removalAcceptance{
-		Operation: "op-crashed", Authority: authority, Head: tree.BaseCommit,
+		Operation: "op-crashed", Authority: authority, Head: tree.BaseCommit, Token: "accepted-token",
 		BranchTip: tree.BaseCommit, BranchEvidence: evidence, DeleteBranch: deleteBranch,
 	}}
 }
@@ -562,4 +562,32 @@ func TestAFailedRecordWriteAfterTheDeletionNeverMakesARecreatedBranchDeletable(t
 	restarted := restartService(t, c.stateDir)
 
 	requireBranchKept(t, c, restarted, "")
+}
+
+func TestRecoveryKeepsABranchWithInvalidRemovalAuthority(t *testing.T) {
+	t.Parallel()
+	c := newCrashedClose(t, func(t *testing.T, c *crashedClose) {
+		c.removeCheckout(t)
+		record := acceptedRecord(t, c.worker, removalByCleanup, true)
+		c.before = writeRemovalRecord(t, c.stateDir, c.worker, record)
+	})
+
+	requireBranchKept(t, c, restartService(t, c.stateDir), "does not authorize")
+}
+
+func TestAcceptedBranchRemovalKeepsAnotherRepository(t *testing.T) {
+	t.Parallel()
+	c := newCrashedClose(t, func(t *testing.T, c *crashedClose) { c.removeCheckout(t) })
+	foreign := filepath.Join(t.TempDir(), "foreign")
+	closeGit(t, filepath.Dir(foreign), "clone", "--quiet", c.worker.Repository, foreign)
+	closeGit(t, foreign, "branch", c.branch(), c.worker.Worktree.BaseCommit)
+	record := acceptedRecord(t, c.worker, removalByClose, true)
+
+	removed, kept, err := removeAcceptedBranch(t.Context(), foreign, c.worker.Worktree, record.Accepted)
+	if err != nil || removed || !strings.Contains(kept, "no longer matches") {
+		t.Fatalf("removed = %t, kept = %q, err = %v", removed, kept, err)
+	}
+	if !branchExists(t, foreign, c.branch()) || !branchExists(t, c.worker.Repository, c.branch()) {
+		t.Fatal("an unrelated repository or the original branch was changed")
+	}
 }
