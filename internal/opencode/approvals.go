@@ -498,7 +498,9 @@ func (s *Session) EndWorkerProcesses() error {
 		return nil
 	}
 	_, err := s.processes.EndProcesses(s.ownProcesses)
-	return errors.Join(err, s.stopErr)
+	err = errors.Join(err, s.stopErr)
+	s.evidence.Ended(err)
+	return err
 }
 
 // readOnlyShell answers a read-only worker's shell command. A read-only

@@ -61,6 +61,9 @@ type Session struct {
 	sendMu  sync.Mutex
 	stop    sync.Once
 	stopErr error
+	// evidence holds the runtime directory back while a closed session has no
+	// confirmed end.
+	evidence worker.ProcessEvidence
 
 	checkout string
 	// processes finds the processes of a writing worker's sandbox, and
@@ -903,7 +906,7 @@ func (s *Session) terminate() error {
 
 		_ = s.process.Wait()
 		<-s.stopped
-		s.cleanupRuntime()
+		s.evidence.Close(s.cleanupRuntime)
 	})
 
 	return s.stopErr

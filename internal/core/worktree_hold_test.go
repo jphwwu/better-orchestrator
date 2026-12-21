@@ -23,6 +23,9 @@ type holdingBackend struct {
 	runs *atomic.Int32
 	// block keeps a request running until it is canceled.
 	block bool
+	// plain makes the session offer ProcessEnder only, like Codex, Claude Code
+	// and OpenCode sessions, which have no HoldsWorktree.
+	plain bool
 }
 
 var errStillWrites = errors.New("a command still writes")
@@ -44,6 +47,9 @@ func (b holdingBackend) Run(_ worker.Session, req worker.Request) (worker.Sessio
 		case <-req.Cancel.Done():
 		case <-req.Service.Done():
 		}
+	}
+	if b.plain {
+		return enderOnlySession{shutdownSession{reusable: true}, b.held}, "Done.", nil
 	}
 	return holdingSession{shutdownSession{reusable: true}, b.held}, "Done.", nil
 }
@@ -69,6 +75,17 @@ func (s holdingSession) EndWorkerProcesses() error {
 
 func (holdingSession) HoldsWorktree() {}
 
+// enderOnlySession can end its worker's processes but does not implement
+// worker.WorktreeHolder.
+type enderOnlySession struct {
+	shutdownSession
+	held *atomic.Bool
+}
+
+func (s enderOnlySession) EndWorkerProcesses() error {
+	return holdingSession{held: s.held}.EndWorkerProcesses()
+}
+
 type holdFixture struct {
 	*copilotFixture
 	backend holdingBackend
@@ -76,7 +93,12 @@ type holdFixture struct {
 
 func newHoldFixture(t *testing.T, block bool) *holdFixture {
 	t.Helper()
-	f := &holdFixture{&copilotFixture{stateDir: t.TempDir(), repo: initStartupTestRepository(t)}, holdingBackend{new(atomic.Bool), new(atomic.Int32), block}}
+	return newHoldFixtureOf(t, holdingBackend{new(atomic.Bool), new(atomic.Int32), block, false})
+}
+
+func newHoldFixtureOf(t *testing.T, backend holdingBackend) *holdFixture {
+	t.Helper()
+	f := &holdFixture{&copilotFixture{stateDir: t.TempDir(), repo: initStartupTestRepository(t)}, backend}
 	gitFixture(t, f.repo, "config", "user.name", "Fixture")
 	gitFixture(t, f.repo, "config", "user.email", "fixture@example.invalid")
 	// Before a service starts: it looks for what is left at once.
@@ -498,7 +520,7 @@ func TestWorktreeGivenBackWaitsForTheFailedStart(t *testing.T) {
 	f := newHoldFixture(t, true)
 	left := new(atomic.Bool)
 	left.Store(true)
-	adopter := unopenedBackend{holdingBackend{left, new(atomic.Int32), false}}
+	adopter := unopenedBackend{holdingBackend{left, new(atomic.Int32), false, false}}
 	f.service.backends.Register(worker.Codex, adopter)
 	receipt := f.startWriter(t)
 	pollCondition(t, func() bool { return f.backend.runs.Load() == 1 })
@@ -667,5 +689,48 @@ func TestClosedWorkerKeepsItsWorktreeWhileItsCommandsRun(t *testing.T) {
 	f.backend.held.Store(false)
 	if err := remove(); err != nil {
 		t.Errorf("removal after the end = %v", err)
+	}
+}
+
+// A session that offers ProcessEnder but not WorktreeHolder (Codex, Claude Code,
+// OpenCode) holds the worktree after an unconfirmed end just like one that does.
+func TestEnderOnlySessionHoldsWorktreeAfterUnconfirmedEnd(t *testing.T) {
+	t.Parallel()
+	f := newHoldFixtureOf(t, holdingBackend{new(atomic.Bool), new(atomic.Int32), false, true})
+	f.backend.held.Store(true)
+	receipt := f.startWriter(t)
+	status := f.wait(t, receipt.RequestID)
+	tree := f.worktree(t, receipt.WorkerID)
+	if status.Status != failed || !strings.Contains(status.Error, errStillWrites.Error()) {
+		t.Fatalf("request = %s %q, want the failure", status.Status, status.Error)
+	}
+	if status.WIPCommit != "" || !strings.Contains(status.WIPMessage, "could not confirm") {
+		t.Errorf("WIP = %q %q, want none with the reason", status.WIPCommit, status.WIPMessage)
+	}
+	f.assertHeld(t, receipt, tree, 1)
+
+	// A late confirmation releases the worktree, also after the handle closed.
+	f.backend.held.Store(false)
+	next, err := f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Go on."}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := f.wait(t, next.RequestID); status.Status != completed || f.backend.runs.Load() != 2 {
+		t.Errorf("request after the end = %s %q, %d runs", status.Status, status.Error, f.backend.runs.Load())
+	}
+}
+
+// A confirmed end of an ender-only session holds nothing.
+func TestEnderOnlySessionWithConfirmedEndHoldsNothing(t *testing.T) {
+	t.Parallel()
+	f := newHoldFixtureOf(t, holdingBackend{new(atomic.Bool), new(atomic.Int32), false, true})
+	receipt := f.startWriter(t)
+	f.wait(t, receipt.RequestID)
+	f.service.mu.Lock()
+	run, err := f.service.workerLocked(receipt.WorkerID)
+	held := run != nil && run.holder != nil
+	f.service.mu.Unlock()
+	if err != nil || held {
+		t.Errorf("holder set = %v, %v; want none after a confirmed end", held, err)
 	}
 }

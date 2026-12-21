@@ -58,6 +58,9 @@ type Session struct {
 	costBase float64
 	resume   bool
 	retired  bool
+	// evidence holds the launcher's directories back while a closed session
+	// has no confirmed end.
+	evidence worker.ProcessEvidence
 }
 
 func Open(ctx, startup context.Context, descriptor worker.Descriptor, checkout, history string) (*Session, error) {
@@ -101,9 +104,11 @@ func Open(ctx, startup context.Context, descriptor worker.Descriptor, checkout, 
 	return session, nil
 }
 
+// Close is safe to call again. It keeps the worker's directories while the last
+// EndWorkerProcesses could not confirm that its processes ended.
 func (s *Session) Close() {
-	s.launch.close()
 	s.retired = true
+	s.evidence.Close(s.launch.close)
 }
 
 func (s *Session) Reusable() bool {
@@ -127,6 +132,7 @@ func (s *Session) EndWorkerProcesses() error {
 		return nil
 	}
 	_, err := s.launch.processes.EndProcesses(nil)
+	s.evidence.Ended(err)
 	return err
 }
 

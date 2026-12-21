@@ -215,8 +215,10 @@ func (s *Service) activateStart(ctx context.Context, run *workerRun, provisioned
 
 	// The session holds the worktree from here on: a cancel or a check can end
 	// it before its first turn, and a hook of the repository can have left
-	// something already.
-	run.hold(session, true)
+	// something already. Only a session that holds the worktree itself starts
+	// held; any other one holds it from an unconfirmed end of a request on.
+	_, holds := session.(worker.WorktreeHolder)
+	run.hold(session, holds)
 	close(run.startupDone)
 	return nil
 }

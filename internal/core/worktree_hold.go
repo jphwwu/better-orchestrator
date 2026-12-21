@@ -130,8 +130,33 @@ func (run *workerRun) hold(session worker.Session, unconfirmed bool) {
 	}
 	if holder, ok := session.(worker.WorktreeHolder); ok {
 		run.holder, run.unconfirmed = holder, unconfirmed
+		return
+	}
+	ender, ok := session.(worker.ProcessEnder)
+	if !ok {
+		return
+	}
+	// A session without HoldsWorktree holds the worktree only from an
+	// unconfirmed end on. The wrapper keeps the session, closed or not, so that
+	// the end is tried again. An earlier unconfirmed end of another session
+	// stays until it is confirmed.
+	if unconfirmed {
+		run.holder, run.unconfirmed = &endingHolder{Session: session, ProcessEnder: ender}, true
+		return
+	}
+	if current, ok := run.holder.(*endingHolder); ok && current.Session == session {
+		run.unconfirmed = false
 	}
 }
+
+// endingHolder holds the worktree for a session that can end its worker's
+// processes but does not hold the worktree on its own.
+type endingHolder struct {
+	worker.Session
+	worker.ProcessEnder
+}
+
+func (*endingHolder) HoldsWorktree() {}
 
 // watchLeftovers notes, for every restored worker, how to end what a crash of
 // an earlier service left. It runs before anything else uses the service, so

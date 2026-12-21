@@ -83,6 +83,10 @@ type Session struct {
 	environment *workerEnvironment
 	// processes finds every process of the worker's sandbox.
 	processes sandbox.ProcessMarker
+	closeOnce sync.Once
+	// evidence holds the environment's directories back while a closed session
+	// has no confirmed end.
+	evidence worker.ProcessEvidence
 	// ownProcesses are the App Server's own children (MCP servers, say),
 	// recorded when a turn starts; EndWorkerProcesses keeps them.
 	ownProcesses map[int]bool
@@ -250,7 +254,14 @@ func openAppServer(ctx context.Context, binary, repository string, stderr *os.Fi
 	return session, nil
 }
 
+// Close is safe to call again. It keeps the worker's directories while the last
+// EndWorkerProcesses could not confirm that its processes ended, so that a later
+// one can still find them.
 func (s *Session) Close() {
+	s.closeOnce.Do(s.close)
+}
+
+func (s *Session) close() {
 	close(s.closing)
 	_ = s.input.Close()
 	_ = s.process.Cancel()
@@ -260,7 +271,9 @@ func (s *Session) Close() {
 		s.observeUsage(entry.message)
 	}
 	if s.environment != nil {
-		s.environment.close()
+		s.evidence.Close(s.environment.close)
+	} else {
+		s.evidence.Close(nil)
 	}
 }
 

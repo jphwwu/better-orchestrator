@@ -210,11 +210,17 @@ func (s *Session) outsideSandbox(a *ApprovalObserver, op Operation, answer func(
 // commands the user allowed outside the sandbox and their children. A child
 // of such a command that left the process tree has no sandbox to find it
 // by and keeps running.
-func (s *Session) EndWorkerProcesses() error {
+func (s *Session) EndWorkerProcesses() (err error) {
 	if s.environment == nil {
 		return nil
 	}
+	defer func() { s.evidence.Ended(err) }()
 	_, sandboxed := s.processes.EndProcesses(nil)
+	if s.evidence.Closed() {
+		// The App Server is gone and its PID may belong to another process
+		// now: only the sandbox finds what is left.
+		return sandboxed
+	}
 	root := s.process.Process.Pid
 	_, outside := sandbox.EndDescendants(root, s.keepAppServerProcesses(root))
 	return errors.Join(sandboxed, outside)
