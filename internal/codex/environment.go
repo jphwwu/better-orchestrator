@@ -211,6 +211,8 @@ func (s *Session) outsideSandbox(a *ApprovalObserver, op Operation, answer func(
 // of such a command that left the process tree has no sandbox to find it
 // by and keeps running.
 func (s *Session) EndWorkerProcesses() (err error) {
+	s.processSweepMu.Lock()
+	defer s.processSweepMu.Unlock()
 	if s.environment == nil {
 		return nil
 	}
@@ -218,11 +220,14 @@ func (s *Session) EndWorkerProcesses() (err error) {
 	_, sandboxed := s.processes.EndProcesses(nil)
 	if s.evidence.Closed() {
 		// The App Server is gone and its PID may belong to another process
-		// now: only the sandbox finds what is left.
-		return sandboxed
+		// now: only the sandbox finds what is left. If the last sweep of
+		// descendants outside the sandbox failed, this scan cannot confirm
+		// their end.
+		return errors.Join(sandboxed, s.outsideEndError)
 	}
 	root := s.process.Process.Pid
 	_, outside := sandbox.EndDescendants(root, s.keepAppServerProcesses(root))
+	s.outsideEndError = outside
 	return errors.Join(sandboxed, outside)
 }
 

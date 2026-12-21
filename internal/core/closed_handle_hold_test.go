@@ -80,3 +80,22 @@ func TestConfirmedEnderOnlySessionDoesNotHold(t *testing.T) {
 		t.Errorf("settle = %v, asked %d times; want a free worktree", err, session.asks)
 	}
 }
+
+func TestReusableEnderOnlySessionKeepsAndReleasesUnconfirmedHold(t *testing.T) {
+	t.Parallel()
+	service := &Service{}
+	run := &workerRun{}
+	session := &closedEnder{shutdownSession: shutdownSession{reusable: true}}
+	service.holdWorktree(run, session, true)
+	service.holdWorktree(run, session, false)
+	if err := service.settleWorktree(t.Context(), run, nil); err == nil {
+		t.Fatal("an observation before another sweep released the unconfirmed hold")
+	}
+	session.confirm()
+	if err := service.settleWorktree(t.Context(), run, nil); err != nil {
+		t.Fatal(err)
+	}
+	if run.holder != nil || run.unconfirmed {
+		t.Fatal("a confirmed ender-only session still holds the worktree")
+	}
+}

@@ -84,6 +84,10 @@ type Session struct {
 	// processes finds every process of the worker's sandbox.
 	processes sandbox.ProcessMarker
 	closeOnce sync.Once
+	// Close and a process sweep share this lock so that the App Server's PID
+	// cannot be reaped by Close while a sweep still uses it as a parent.
+	processSweepMu  sync.Mutex
+	outsideEndError error
 	// evidence holds the environment's directories back while a closed session
 	// has no confirmed end.
 	evidence worker.ProcessEvidence
@@ -262,6 +266,8 @@ func (s *Session) Close() {
 }
 
 func (s *Session) close() {
+	s.processSweepMu.Lock()
+	defer s.processSweepMu.Unlock()
 	close(s.closing)
 	_ = s.input.Close()
 	_ = s.process.Cancel()

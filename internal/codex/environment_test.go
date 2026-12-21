@@ -1,12 +1,25 @@
 package codex
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 )
+
+func TestClosedCodexSessionRetainsUnconfirmedOutsideProcesses(t *testing.T) {
+	outsideErr := errors.New("outside processes may still run")
+	session := &Session{
+		environment:     &workerEnvironment{},
+		outsideEndError: outsideErr,
+	}
+	session.evidence.Close(nil)
+	if err := session.EndWorkerProcesses(); !errors.Is(err, outsideErr) {
+		t.Fatalf("end after close = %v, want the unconfirmed outside sweep", err)
+	}
+}
 
 func TestCodexWriterCommandDirectoriesFollowApproval(t *testing.T) {
 	checkout := t.TempDir()

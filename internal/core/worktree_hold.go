@@ -62,7 +62,10 @@ func (s *Service) settleWorktree(ctx context.Context, run *workerRun, request *r
 	run.leftovers = nil
 	if run.holder == holder {
 		run.unconfirmed = false
-		if ended {
+		// An ender-only session holds the worktree only while its previous
+		// process sweep is unconfirmed, even if the session can be reused.
+		_, ending := holder.(*endingHolder)
+		if ended || ending {
 			run.holder = nil
 		}
 	}
@@ -142,10 +145,6 @@ func (run *workerRun) hold(session worker.Session, unconfirmed bool) {
 	// stays until it is confirmed.
 	if unconfirmed {
 		run.holder, run.unconfirmed = &endingHolder{Session: session, ProcessEnder: ender}, true
-		return
-	}
-	if current, ok := run.holder.(*endingHolder); ok && current.Session == session {
-		run.unconfirmed = false
 	}
 }
 
