@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -71,6 +72,18 @@ func (e *ModelRefusedError) Error() string {
 		return "the model refused the request (ACP stop reason refusal)"
 	}
 	return "the model " + e.Model + " refused the request (ACP stop reason refusal)"
+}
+
+// RefusalNote starts each note a backend adds behind a finished reply, after
+// an empty line, for an operation the service refused during the turn. The
+// notes are for the coordinating agent and no text of the model.
+const RefusalNote = "Better Orchestrator refused "
+
+// WithoutRefusalNotes returns the model's own text of such a reply, for a
+// caller that parses it.
+func WithoutRefusalNotes(reply string) string {
+	text, _, _ := strings.Cut("\n\n"+reply, "\n\n"+RefusalNote)
+	return strings.TrimPrefix(text, "\n\n")
 }
 
 // ErrInterrupted reports that a service shutdown cut a request short before

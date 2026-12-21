@@ -140,6 +140,31 @@ func TestCreditsOfCopilotsOwnTurnStayWithTheRequestBefore(t *testing.T) {
 	}
 }
 
+// From about half of the cap on Copilot names the credits used so far as a
+// message of its own. The request goes on and completes with the model's
+// report, and the worker takes further requests.
+func TestCopilotSpendingNoticeIsNeitherTheLimitNorTheReply(t *testing.T) {
+	f := newFixture(t)
+	d := f.descriptor(AutoModel)
+	d.MaxCredits = 30
+	session, _, err := f.open(d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	var seen observed
+	next, reply, err := (Backend{}).Run(session, seen.request(f, d, copilottest.SpendingNoticeTask, t.Context()))
+	if next != nil {
+		defer next.Close()
+	}
+	if err != nil || reply != copilottest.CreditLimitReport {
+		t.Fatalf("reply = %q, %v; want only the report", reply, err)
+	}
+	if _, _, err := (Backend{}).Run(next, seen.request(f, d, "Go on.", t.Context())); err != nil {
+		t.Errorf("follow-up below the cap = %v", err)
+	}
+}
+
 // Copilot writes its limit notice as a message of its own after the model's
 // report. The turn is cut off by the limit: the report stays in the reply, the
 // error names the limit, and the worker takes no further request.

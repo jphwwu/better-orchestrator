@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // refusal is one operation the service refused during a turn.
@@ -194,7 +195,7 @@ func (t *turn) observeTool(update runtime.ToolUpdate) {
 func (t *turn) refusalNotes() string {
 	var notes strings.Builder
 	for _, refused := range t.refused {
-		fmt.Fprintf(&notes, "\nBetter Orchestrator refused %s: %s.", refused.operation, strings.TrimSuffix(refused.reason, "."))
+		fmt.Fprintf(&notes, "\n"+worker.RefusalNote+"%s: %s.", refused.operation, strings.TrimSuffix(refused.reason, "."))
 	}
 	if t.cut != nil {
 		notes.WriteString("\nCopilot CLI ended the turn after the last refusal.")

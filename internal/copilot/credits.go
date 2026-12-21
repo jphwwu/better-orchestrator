@@ -3,6 +3,7 @@ package copilot
 import (
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -54,11 +55,23 @@ func ExhaustedWorkerError(sessions map[string]worker.SessionCredits, maxCredits 
 	return nil
 }
 
-// isLimitNotice reports whether text is Copilot's own notice that the session
-// limit is reached ("Info: Session limit reached. ..."; a report of ticket 107
-// shows "Session limits"), which it writes as a message of its own.
+// limitNotice matches Copilot's own notice that the session limit is reached
+// ("Info: Session limit reached. ..."; a report of ticket 107 shows "Session
+// limits reached"), which it writes as a message of its own.
+var limitNotice = regexp.MustCompile(`^Info: Session limits? reached`)
+
 func isLimitNotice(text string) bool {
-	return strings.HasPrefix(strings.TrimSpace(text), "Info: Session limit")
+	return limitNotice.MatchString(strings.TrimSpace(text))
+}
+
+// spendingNotice matches the notice of a session with a cap that names what
+// is used so far, from about half of the cap on: "Info: Session limits:
+// 16.86/30 AI credits used.", near the cap with a further sentence (measured
+// with 1.0.129). The session goes on.
+var spendingNotice = regexp.MustCompile(`^Info: Session limits?: [0-9.,]+/[0-9.,]+ AI credits used\.[^\n]*$`)
+
+func isSpendingNotice(text string) bool {
+	return spendingNotice.MatchString(strings.TrimSpace(text))
 }
 
 func exhaustedCreditsError(state worker.SessionCredits, maxCredits int) error {

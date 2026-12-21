@@ -248,7 +248,7 @@ func (s *Service) finishStartupFailure(run *workerRun, provisioned Worker, reque
 		appendRequestError(&end.request, fmt.Errorf("roll back assigned checkout: %w", rollbackErr))
 	}
 	if end.worker.ReviewOf != "" {
-		end.request.recordReviewerOutcome(end.worker, request.cancelContext)
+		end.request.recordReviewerOutcome(end.worker, request.cancelContext, "")
 	}
 	s.finishRequestLocked(run, request, end, func() {
 		request.cancel()

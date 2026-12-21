@@ -452,7 +452,7 @@ func (r *CoordinatorRequest) shortenDiagnostics(budget int) {
 		name  string
 		value *string
 	}
-	var fields []diagnostic
+	var fields, replies []diagnostic
 	if r.Review != nil {
 		r.Review = r.Review.snapshot()
 		fields = append(fields, diagnostic{"capture_error", &r.Review.CaptureError}, diagnostic{"reason", &r.Review.Reason})
@@ -461,8 +461,14 @@ func (r *CoordinatorRequest) shortenDiagnostics(budget int) {
 		}
 		for i := range r.Review.Reviewers {
 			fields = append(fields, diagnostic{"reason", &r.Review.Reviewers[i].Reason})
+			for j := range r.Review.Reviewers[i].MalformedReplies {
+				replies = append(replies, diagnostic{"malformed_replies", &r.Review.Reviewers[i].MalformedReplies[j]})
+			}
 		}
 	}
+
+	// The replies come last, so the reasons keep their place in the budget.
+	fields = append(fields, replies...)
 
 	messages := make([]string, len(fields))
 	for i, field := range fields {

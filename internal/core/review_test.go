@@ -383,6 +383,9 @@ func TestIndependentReviewOutcome(t *testing.T) {
 		{"misspelled findings", completed, `{"verdict":"clean","findngs":[{"message":"broken"}]}`, "", "incomplete"},
 		{"missing finding", completed, `{"verdict":"findings"}`, "", "incomplete"},
 		{"location without path", completed, `{"verdict":"findings","findings":[{"line":2,"message":"broken"}]}`, "", "incomplete"},
+		{"refused steps behind the verdict", completed, "{\"verdict\":\"clean\"}\n\nBetter Orchestrator refused the command `ls`: not allowed.\nBetter Orchestrator refused the command `cat a\n\nb`: not allowed.", "", "clean"},
+		{"refused steps behind a fence", completed, "```json\n{\"verdict\":\"clean\"}\n```\n\nBetter Orchestrator refused the command `ls`: not allowed.", "", "clean"},
+		{"only refused steps", completed, "Better Orchestrator refused the command `ls`: not allowed.", "", "incomplete"},
 		{"reviewer incomplete", completed, `{"verdict":"incomplete","reason":"Missing test fixture"}`, "", "incomplete"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

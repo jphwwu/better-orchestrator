@@ -28,6 +28,9 @@ const (
 	CreditLimitAfterReportTask = "Write the report and reach the limit."
 	// CreditLimitReport is the text the model writes for that task.
 	CreditLimitReport = "Report: the three findings are written down."
+	// SpendingNoticeTask has Copilot name the credits used so far between the
+	// model's messages and after its report (measured with 1.0.129).
+	SpendingNoticeTask = "Write the report with half of the limit used."
 	// SpendTask starts a task whose turn ends with the counter at the number
 	// behind it, in credits. With OwnTurn and perhaps a further number behind
 	// that, Copilot starts a turn of its own a moment after the answer, whose
@@ -96,6 +99,20 @@ func (s *server) limitAfterReport(id json.RawMessage) error {
 	s.exhausted = true
 	if err := os.WriteFile(s.exhaustedFile(), []byte("exhausted"), 0600); err != nil {
 		return err
+	}
+	return s.finish(id, "end_turn")
+}
+
+func (s *server) spendingNotices(id json.RawMessage) error {
+	for _, text := range []string{
+		"I will read the files first.",
+		"Info: Session limits: 16.91/30 AI credits used.",
+		CreditLimitReport,
+		"Info: Session limits: 27.6/30 AI credits used. If this session continues, the next model call is final; tools will be disabled.",
+	} {
+		if err := s.say(text); err != nil {
+			return err
+		}
 	}
 	return s.finish(id, "end_turn")
 }

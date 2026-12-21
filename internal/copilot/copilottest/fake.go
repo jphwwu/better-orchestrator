@@ -729,6 +729,8 @@ func (s *server) prompt(request incoming) error {
 		return s.exhaustCredits(request.ID)
 	case CreditLimitAfterReportTask:
 		return s.limitAfterReport(request.ID)
+	case SpendingNoticeTask:
+		return s.spendingNotices(request.ID)
 	case RunTestsTask:
 		return s.runTests(request.ID)
 	case AskTwiceTask:

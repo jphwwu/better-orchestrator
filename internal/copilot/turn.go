@@ -262,6 +262,11 @@ func (t *turn) update(raw json.RawMessage) {
 			Text string `json:"text"`
 		}
 		if decode(update.Content, &block) && block.Type == "text" {
+			// Copilot sends the notice whole. It is no text of the model: as
+			// the last message it would replace the reply.
+			if t.session.maxCredits > 0 && isSpendingNotice(block.Text) {
+				return
+			}
 			// The model's messages between its steps, and Copilot's notices,
 			// each have an ID; the chunks of one message share it.
 			if t.separate || update.MessageID != t.messageID {

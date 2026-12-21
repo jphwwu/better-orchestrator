@@ -128,6 +128,9 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 
 	req, change := s.backendRequest(run, request, checkout)
 	session, reply, err := backend.Run(session, req)
+	if err == nil && session != nil && s.asksForVerdictAgain(run, request, reply) {
+		session, reply, err = backend.Run(session, s.verdictAgainRequest(request, req))
+	}
 	if session == nil && err != nil {
 		// Before anything reads the worktree: the half-started runtime may
 		// still write to it.
@@ -207,6 +210,42 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	}
 
 	return nil
+}
+
+// asksForVerdictAgain reports whether a reviewer or verifier ended its turn
+// without a readable verdict, and keeps what it wrote. The request goes on
+// with one more turn in the same session, so its links, its cancel and its
+// cost stay those of one request.
+func (s *Service) asksForVerdictAgain(run *workerRun, request *requestRun, reply string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if run.worker.ReviewOf == "" || request.isCanceled() || s.context.Err() != nil || !request.request.lacksVerdict(reply) {
+		return false
+	}
+	request.malformedVerdict = malformedReplyExcerpt(reply)
+	return true
+}
+
+// verdictAgainRequest is the turn that asks for the verdict again. Copilot's
+// credits come per turn and replace the request's, so the first turn's count
+// is added to them.
+func (s *Service) verdictAgainRequest(request *requestRun, first worker.Request) worker.Request {
+	s.mu.Lock()
+	var before *worker.Credits
+	if request.request.Cost != nil {
+		before = request.request.Cost.Credits.Clone()
+	}
+	s.mu.Unlock()
+
+	again := first
+	again.Task = verdictAgainTask
+	if before != nil {
+		again.RecordCopilotCredits = func(sessionID string, state worker.SessionCredits, usage worker.RequestUsage) error {
+			usage.Credits = usage.Credits.Plus(before)
+			return first.RecordCopilotCredits(sessionID, state, usage)
+		}
+	}
+	return again
 }
 
 // backendRequest assembles one turn's execution inputs for a backend. The

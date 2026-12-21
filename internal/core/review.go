@@ -256,6 +256,10 @@ type ReviewerResult struct {
 	Status    string          `json:"status"`
 	Reason    string          `json:"reason,omitempty"`
 	Findings  []ReviewFinding `json:"findings,omitempty"`
+	// MalformedReplies are the reviewer's replies that held no verdict, cut to
+	// malformedReplyLimit: the first one, and the one to the request to send
+	// the verdict again.
+	MalformedReplies []string `json:"malformed_replies,omitempty"`
 }
 
 // Review identifies the captured revision after the snapshot directories are gone.
@@ -302,6 +306,7 @@ func (r *Review) snapshot() *Review {
 	review.Reviewers = slices.Clone(r.Reviewers)
 	for i := range review.Reviewers {
 		review.Reviewers[i].Findings = slices.Clone(review.Reviewers[i].Findings)
+		review.Reviewers[i].MalformedReplies = slices.Clone(review.Reviewers[i].MalformedReplies)
 	}
 	return &review
 }
@@ -378,6 +383,9 @@ func (r Review) Report() string {
 		lines = append(lines, fmt.Sprintf("Reviewer %s · %s · model %s · focus %s · %s", member.RequestID, member.Runtime, cmp.Or(member.Model, "default"), member.Focus, member.Status))
 		if member.Reason != "" && member.Reason != r.CaptureError {
 			lines = append(lines, member.Reason)
+		}
+		for _, reply := range member.MalformedReplies {
+			lines = append(lines, "The reviewer wrote:", reply)
 		}
 		lines = r.appendFindings(lines, member.Findings)
 	}
@@ -490,7 +498,9 @@ func stripVerdictFence(reply string) string {
 	return body
 }
 
-func (r *Request) recordReviewerOutcome(w Worker, ctx context.Context) {
+// recordReviewerOutcome reads the verdict of a finished reviewer or verifier.
+// malformed is its first reply when the service had to ask again.
+func (r *Request) recordReviewerOutcome(w Worker, ctx context.Context, malformed string) {
 	if r.Review.verifies(r.RequestID) {
 		r.Review = r.Review.snapshot()
 		r.Review.readVerification(*r, ctx)
@@ -501,6 +511,9 @@ func (r *Request) recordReviewerOutcome(w Worker, ctx context.Context) {
 	review := reviewOutcome(*r, ctx)
 	member := &review.Reviewers[0]
 	member.Model = cmp.Or(w.EffectiveModel, member.Model)
+	if malformed != "" && review.Status == reviewIncomplete && (member.Reason == "" || isMalformedVerdict(member.Reason) || r.Status != completed) {
+		member.MalformedReplies = append([]string{malformedReplyExcerpt(malformed)}, member.MalformedReplies...)
+	}
 	r.Review = review
 }
 
@@ -514,8 +527,53 @@ func reviewOutcome(request Request, ctx context.Context) *Review {
 		if review.Status == reviewIncomplete {
 			member.Reason = cmp.Or(review.Reason, review.CaptureError)
 		}
+		if isMalformedVerdict(review.Reason) {
+			member.MalformedReplies = []string{malformedReplyExcerpt(request.Reply)}
+		}
 	}
 	return review
+}
+
+const malformedVerdict = "Malformed reviewer verdict: "
+
+func isMalformedVerdict(reason string) bool { return strings.HasPrefix(reason, malformedVerdict) }
+
+// malformedReplyLimit bounds the text kept of a reply without a verdict.
+const malformedReplyLimit = 8 << 10
+
+func malformedReplyExcerpt(reply string) string {
+	reply = strings.TrimSpace(reply)
+	if reply == "" {
+		return "(no text)"
+	}
+	if len(reply) <= malformedReplyLimit {
+		return reply
+	}
+	return strings.ToValidUTF8(reply[:malformedReplyLimit], "") + "\n[cut]"
+}
+
+// lacksVerdict reports whether a completed reviewer or verifier sent a reply
+// the service cannot read as its verdict.
+func (r Request) lacksVerdict(reply string) bool {
+	if r.Review == nil {
+		return false
+	}
+	r.Status, r.Error, r.Reply = completed, "", reply
+	if r.Review.verifies(r.RequestID) {
+		_, err := verificationDecisions(verdictText(reply), r.Review.Findings)
+		return err != nil
+	}
+	return isMalformedVerdict(reviewOutcome(r, nil).Reason)
+}
+
+// verdictAgainTask asks a reviewer or a verifier for its verdict once more.
+const verdictAgainTask = "Better Orchestrator could not read your last reply as the verdict. " +
+	"Do not review again. Send the verdict you reached as exactly one JSON object in the form the task describes: " +
+	"no text before or after it, no Markdown and no further fields."
+
+// verdictText is the part of a reply that has to be the verdict.
+func verdictText(reply string) string {
+	return stripVerdictFence(worker.WithoutRefusalNotes(reply))
 }
 
 func (review *Review) readVerdict(request Request, ctx context.Context) {
@@ -535,17 +593,17 @@ func (review *Review) readVerdict(request Request, ctx context.Context) {
 				Message string `json:"message"`
 			} `json:"findings"`
 		}
-		decoder := json.NewDecoder(strings.NewReader(stripVerdictFence(request.Reply)))
+		decoder := json.NewDecoder(strings.NewReader(verdictText(request.Reply)))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&result); err != nil || decoder.Decode(new(any)) != io.EOF {
-			review.Reason = "Malformed reviewer verdict: expected one JSON object."
+			review.Reason = malformedVerdict + "expected one JSON object."
 			break
 		}
 
 		var findings []ReviewFinding
 		for _, finding := range result.Findings {
 			if strings.TrimSpace(finding.Message) == "" || finding.Line < 0 || (finding.Line > 0 && strings.TrimSpace(finding.File) == "") {
-				review.Reason = "Malformed reviewer verdict: invalid finding."
+				review.Reason = malformedVerdict + "invalid finding."
 				return
 			}
 			id := fmt.Sprintf("%s-%d", request.RequestID, len(findings)+1)
@@ -565,7 +623,7 @@ func (review *Review) readVerdict(request Request, ctx context.Context) {
 			review.Reason = result.Reason
 			review.Findings = findings
 		default:
-			review.Reason = "Malformed reviewer verdict: expected clean, findings, or incomplete with a reason."
+			review.Reason = malformedVerdict + "expected clean, findings, or incomplete with a reason."
 		}
 	}
 }
@@ -628,7 +686,7 @@ func (r *Review) readVerification(request Request, ctx context.Context) {
 		r.verificationIncomplete(strings.TrimSpace(request.Status + " " + request.Error))
 		return
 	}
-	decisions, err := verificationDecisions(stripVerdictFence(request.Reply), r.Findings)
+	decisions, err := verificationDecisions(verdictText(request.Reply), r.Findings)
 	if err != nil {
 		r.verificationIncomplete(err.Error())
 		return

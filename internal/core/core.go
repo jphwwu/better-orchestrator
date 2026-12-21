@@ -542,6 +542,9 @@ type requestRun struct {
 	correctionOwner string
 	reviewedCode    string
 
+	// malformedVerdict is a reviewer's first reply when it held no verdict
+	// and the service asked again.
+	malformedVerdict string
 	// Retain the original capture until the panel can hand it to its verifier.
 	verificationSnapshot *reviewSnapshot
 	modelCallStarted     time.Time
@@ -1711,7 +1714,7 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 		end.worker.Status, end.worker.LatestActivity = ready, finishedRequestActivity(status)
 	}
 	if end.worker.ReviewOf != "" {
-		end.request.recordReviewerOutcome(end.worker, request.cancelContext)
+		end.request.recordReviewerOutcome(end.worker, request.cancelContext, request.malformedVerdict)
 		end.request.Reply = s.reviewReplyLocked(end.request)
 	}
 	var reviewers []*workerRun
