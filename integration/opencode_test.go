@@ -20,6 +20,7 @@ import (
 	"strconv"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1005,6 +1006,31 @@ const (
 	providerFailureAfterWorkTask = "Write the app, then fail at the provider."
 )
 
+// The writer conformance matrix (writer_conformance_test.go) runs the fixture
+// on conformanceWriterModel, logging every prompt when the conformance record is present.
+const (
+	conformanceWriterModel = "opencode-go/conformance-writer"
+	conformancePromptLog   = ".fixture-prompts"
+	conformanceActionLog   = ".fixture-actions"
+	conformanceWriteTask   = "Conformance: write the file."
+	conformanceGate        = ".fixture-gate"
+	// conformanceRecord, committed to a repository, makes the fixture log the
+	// prompts of the worktrees it holds, whatever model they use.
+	conformanceRecord         = ".fixture-record"
+	conformanceApprovalTask   = "Conformance: ask for approval."
+	conformanceApprovalEffect = "approved-effect"
+)
+
+// appendFixtureLine appends one line to a file the fixture keeps in its checkout.
+func appendFixtureLine(path, line string) error {
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(file, line)
+	return errors.Join(err, file.Close())
+}
+
 func serveOpenCodeFixture(option string) error {
 	if option == "--version" {
 		if os.Getenv("BO_TEST_INCOMPATIBLE_OPENCODE") == "1" {
@@ -1114,6 +1140,18 @@ func serveOpenCodeFixture(option string) error {
 			response["result"] = packet{"configOptions": config()}
 		case "session/new":
 			checkout = request.Params.Cwd
+			// The writer conformance matrix commits a gate file to hold startup.
+			// Bound the wait even if a failed test leaves the checkout behind.
+			deadline := time.Now().Add(2 * eventDeadline)
+			for {
+				if _, err := os.Stat(filepath.Join(checkout, conformanceGate)); err != nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					return errors.New("the conformance startup gate remained closed")
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
 			servers = request.Params.MCPServers
 			if os.Getenv("BO_TEST_OPENCODE_VERIFY_SANDBOX") == "1" {
 				if request.Params.Cwd == "" || len(request.Params.AdditionalDirectories) != 0 {
@@ -1169,6 +1207,72 @@ func serveOpenCodeFixture(option string) error {
 			text := taskWithoutRevision(request.Params.Prompt[0].Text)
 			earlier := slices.Clone(prompts)
 			prompts = append(prompts, text)
+			if _, err := os.Stat(filepath.Join(checkout, conformanceRecord)); err == nil {
+				// The writer conformance matrix counts what the process
+				// really received, in the checkout it works in.
+				started, err := processgroup.LeaderStart(os.Getpid())
+				if err != nil || started == 0 {
+					return fmt.Errorf("identify the conformance process: %v", err)
+				}
+				if err := appendFixtureLine(filepath.Join(checkout, conformancePromptLog), fmt.Sprintf("%d\t%d\t%s", os.Getpid(), started, strings.ReplaceAll(text, "\n", " "))); err != nil {
+					return err
+				}
+			}
+			if text == conformanceApprovalTask {
+				// A background shell command asks the user. Only an allow runs it.
+				command := "touch " + conformanceApprovalEffect
+				input := packet{"command": command, "description": "Conformance", "workdir": checkout, "background": true}
+				if err := update(packet{"sessionUpdate": "tool_call", "toolCallId": "conformance-1", "title": command, "name": "shell", "kind": "execute", "status": "in_progress", "rawInput": input}); err != nil {
+					return err
+				}
+				if err := encoder.Encode(packet{"jsonrpc": "2.0", "id": "conformance-approval", "method": "session/request_permission", "params": packet{
+					"sessionId": session,
+					"toolCall":  packet{"toolCallId": "conformance-1", "title": command, "name": "shell", "kind": "execute", "status": "pending", "rawInput": input},
+					"options":   []packet{{"kind": "allow_once", "optionId": "allow"}, {"kind": "reject_once", "optionId": "reject"}},
+				}}); err != nil {
+					return err
+				}
+				// Wait for the decision, or for the cancel that ends the turn.
+				stop := "end_turn"
+				for {
+					var answer struct {
+						ID     string
+						Method string
+						Result struct {
+							Outcome struct {
+								OptionID string `json:"optionId"`
+							}
+						}
+					}
+					if err := decoder.Decode(&answer); err != nil {
+						return err
+					}
+					if answer.Method == "session/cancel" {
+						stop = "cancelled"
+						break
+					}
+					if answer.ID == "conformance-approval" {
+						if answer.Result.Outcome.OptionID == "allow" {
+							if err := appendFixtureLine(filepath.Join(checkout, conformanceApprovalEffect), "approved"); err != nil {
+								return err
+							}
+						}
+						break
+					}
+				}
+				response["result"] = packet{"stopReason": stop}
+				break
+			}
+			if text == conformanceWriteTask {
+				if err := appendFixtureLine(filepath.Join(checkout, conformanceActionLog), "write"); err != nil {
+					return err
+				}
+				if err := update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Written."}}); err != nil {
+					return err
+				}
+				response["result"] = packet{"stopReason": "end_turn"}
+				break
+			}
 			if text == recallTask || strings.HasSuffix(text, "\n"+recallTask) {
 				reply := fmt.Sprintf("Recall in %s, process %d, excerpts %v; earlier prompts: %q",
 					session, os.Getpid(), strings.Contains(text, "New request:"), earlier)
