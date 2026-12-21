@@ -712,7 +712,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 
 // CheckHistory reads stateDir the way a service start restores it and
 // returns what the start would not restore. An error means the start would
-// fail. It takes no lock, writes nothing and acts on no checkout, so it can
+// fail. It takes no lock, writes nothing and changes no checkout, so it can
 // run beside the service that owns stateDir.
 func CheckHistory(stateDir string) ([]HistoryProblem, error) {
 	problems, _, err := CheckHistoryMigration(stateDir)
@@ -740,6 +740,9 @@ func (s *Service) restore() error {
 		s.setWorkerAside(run, err)
 		return nil
 	})
+	if err := s.restoreRestarts(); err != nil {
+		return err
+	}
 	if s.historyCheck {
 		return s.planMigration()
 	}

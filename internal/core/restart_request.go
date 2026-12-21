@@ -25,6 +25,10 @@ type RestartLink struct {
 	RequestID string `json:"request_id"`
 }
 
+func (link RestartLink) closeReason() string {
+	return "restarted as " + link.WorkerID + "/" + link.RequestID
+}
+
 // RestartResult is what a restart answers.
 type RestartResult struct {
 	// CanceledWorkerID and CanceledRequestID name the restarted request. It
@@ -398,10 +402,19 @@ func (s *Service) finishRestartLocked(old *workerRun, request *requestRun, recei
 		problems = append(problems, "record the restart: "+err.Error())
 	}
 
-	reason := "restarted as " + receipt.WorkerID + "/" + receipt.RequestID
+	reason := link.closeReason()
 	actor := by.actor
 	if _, err := s.closeWorkerLocked(old, closer{actor: actor, reason: reason, ownerID: by.source.OwnerID}); err != nil {
 		problems = append(problems, "close the old worker: "+err.Error())
+		// The successor already owns the checkout. Even a failed closure
+		// checkpoint must stop the old loop and refuse new submissions.
+		if s.closeRecoveredWorker(worker) {
+			worker.ClosedBy, worker.CloseReason = actor, reason
+			select {
+			case old.wake <- struct{}{}:
+			default:
+			}
+		}
 	}
 	s.notifyDeliveryLocked()
 
