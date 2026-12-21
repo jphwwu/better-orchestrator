@@ -76,8 +76,12 @@ func (s *Service) removeClosedWorktree(run *workerRun, result CloseResult) Close
 		removed = "worktree " + tree.Path
 	}
 	if worktreeBranchExists(ctx, worker.Repository, tree.Branch) {
+		reason := s.removalNote(worker)
+		if reason == "" {
+			reason = "could not confirm the accepted branch deletion"
+		}
 		result.Message += ". Removed its " + removed + "; kept branch " + tree.Branch +
-			", which Git would not delete while it points at its base commit" + ignoredFilesNote(ignored)
+			" (" + reason + ")" + ignoredFilesNote(ignored)
 		return result
 	}
 

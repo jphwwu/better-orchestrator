@@ -319,6 +319,9 @@ func removalPhase(worker Worker, removal *worktreeRemoval) (removalPhaseKind, st
 	pathGone, gitGone := errors.Is(pathErr, os.ErrNotExist), errors.Is(gitErr, os.ErrNotExist)
 	gone := pathGone && gitGone
 
+	if removal.Failed {
+		return removalHeld, "The accepted removal failed. Its branch is kept; review the cleanup again to accept another removal."
+	}
 	if removal.Accepted == nil {
 		if gone {
 			return removalComplete, ""
@@ -350,7 +353,10 @@ func removalPhase(worker Worker, removal *worktreeRemoval) (removalPhaseKind, st
 // the record and changes nothing.
 func (s *Service) removalNote(worker Worker) string {
 	removal, err := s.loadWorktreeRemoval(worker)
-	if err != nil || removal == nil {
+	if err != nil {
+		return "The worktree removal record cannot be read: " + err.Error()
+	}
+	if removal == nil {
 		return ""
 	}
 	_, note := removalPhase(worker, removal)

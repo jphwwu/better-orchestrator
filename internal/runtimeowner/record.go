@@ -357,7 +357,7 @@ func readRecord(dir, id string) (Record, error) {
 	if record.Version != recordVersion {
 		return Record{}, fmt.Errorf("the runtime attempt record %s has version %d, which this build does not know; check what runs in the worker's worktree, then remove it", path, record.Version)
 	}
-	if record.Group < 0 || record.Group == 1 || record.Group == 0 && record.Started != 0 {
+	if record.Group < 0 || record.Group == 1 || (record.Group == 0) != (record.Started == 0) {
 		return Record{}, fmt.Errorf("the runtime attempt record %s names no process group; check what runs in the worker's worktree, then remove it", path)
 	}
 	return record, nil

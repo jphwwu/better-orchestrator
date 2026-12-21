@@ -323,6 +323,9 @@ func TestSettleKeepsWhatItCannotTell(t *testing.T) {
 		{"record of another version", func(t *testing.T, dir string) string {
 			return record(t, dir, func(r *Record) { r.Version = recordVersion + 1 }).Attempt
 		}, nil, "version"},
+		{"record of a group without its birth time", func(t *testing.T, dir string) string {
+			return record(t, dir, func(r *Record) { r.Group = liveService.pid() }).Attempt
+		}, nil, "no process group"},
 		{"record of an impossible group", func(t *testing.T, dir string) string {
 			return record(t, dir, func(r *Record) { r.Group = 1 }).Attempt
 		}, nil, "no process group"},

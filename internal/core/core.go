@@ -480,7 +480,9 @@ type workerRun struct {
 	holder      worker.WorktreeHolder
 	unconfirmed bool
 	leftovers   func(context.Context) error
-	settling    sync.Mutex
+	// A sweep can only clear the attempts it observed when it began.
+	leftoversGeneration uint64
+	settling            sync.Mutex
 	// stopEndedSession says what showed, at a cancel, that the worker's
 	// runtime ends its session when a turn is stopped; interrupt & send is
 	// off for the worker from then on (stopEndsSession).

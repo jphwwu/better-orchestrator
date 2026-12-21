@@ -403,3 +403,41 @@ func TestFailedStartWithAnUnsettledAttemptLetsNothingBeReadOrCommitted(t *testin
 		t.Errorf("next request = %s %q after %d runs, want it refused", status.Status, status.Error, f.runs.Load())
 	}
 }
+
+// A failed open can add a new attempt while a service-restart sweep is running.
+func TestSettlementRetainsAnAttemptAddedDuringItsSweep(t *testing.T) {
+	t.Parallel()
+	service := &Service{}
+	started, release := make(chan struct{}), make(chan struct{})
+	var firstCalls atomic.Int32
+	run := &workerRun{leftovers: func(context.Context) error {
+		if firstCalls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return nil
+	}}
+	result := make(chan error, 1)
+	go func() { result <- service.settleWorktree(t.Context(), run, nil) }()
+	<-started
+	var confirmed atomic.Bool
+	service.mu.Lock()
+	run.addLeftoversLocked(func(context.Context) error {
+		if !confirmed.Load() {
+			return errors.New("the failed open is still unsettled")
+		}
+		return nil
+	})
+	service.mu.Unlock()
+	close(release)
+	if err := <-result; err == nil {
+		t.Fatal("the first sweep released the worktree despite new evidence")
+	}
+	if err := service.settleWorktree(t.Context(), run, nil); err == nil || !strings.Contains(err.Error(), "the failed open is still unsettled") {
+		t.Fatalf("next settlement = %v; want the newly added attempt", err)
+	}
+	confirmed.Store(true)
+	if err := service.settleWorktree(t.Context(), run, nil); err != nil {
+		t.Fatalf("settlement after confirmation = %v", err)
+	}
+}

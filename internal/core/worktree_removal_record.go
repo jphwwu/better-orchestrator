@@ -21,8 +21,11 @@ type worktreeRemoval struct {
 	Accepted *removalAcceptance `json:"accepted,omitempty"`
 	// BranchRemoved is set once the start branch the acceptance covers is gone.
 	BranchRemoved bool `json:"branch_removed,omitempty"`
-	// BranchKept says why the branch stays for good: it moved after acceptance.
+	// BranchKept says why the accepted branch step stays permanently held.
 	BranchKept string `json:"branch_kept,omitempty"`
+	// Failed records a removal that returned an error with the checkout or
+	// registration still present. A later manual removal grants no authority.
+	Failed bool `json:"failed,omitempty"`
 }
 
 // removalAcceptance is what the caller was allowed to remove, taken at the

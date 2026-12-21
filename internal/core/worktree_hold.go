@@ -38,6 +38,7 @@ func (s *Service) settleWorktree(ctx context.Context, run *workerRun, request *r
 	s.mu.Lock()
 	working := run.active != nil && run.active != request
 	holder, unconfirmed, leftovers := run.holder, run.unconfirmed, run.leftovers
+	leftoversGeneration := run.leftoversGeneration
 	w := run.worker
 	s.mu.Unlock()
 	if working {
@@ -61,6 +62,9 @@ func (s *Service) settleWorktree(ctx context.Context, run *workerRun, request *r
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if run.leftoversGeneration != leftoversGeneration {
+		return heldWorktreeError(errors.New("another runtime attempt needs to be settled"))
+	}
 	run.leftovers = nil
 	if run.holder == holder {
 		run.unconfirmed = false
@@ -143,8 +147,8 @@ func (run *workerRun) hold(session worker.Session, unconfirmed bool) {
 	}
 	// A session without HoldsWorktree holds the worktree only from an
 	// unconfirmed end on. The wrapper keeps the session, closed or not, so that
-	// the end is tried again. An earlier unconfirmed end of another session
-	// stays until it is confirmed.
+	// the end is tried again. An ender-only session that ended cleanly does not clear an old hold.
+	// A new session can start only after settlement confirmed the old one.
 	if unconfirmed {
 		run.holder, run.unconfirmed = &endingHolder{Session: session, ProcessEnder: ender}, true
 	}
@@ -192,6 +196,7 @@ func (s *Service) holdForStart(workerID string, start Worker) {
 // addLeftoversLocked makes settleWorktree end what left too, after what it
 // ends already. The service's lock guards the run.
 func (run *workerRun) addLeftoversLocked(left func(context.Context) error) {
+	run.leftoversGeneration++
 	own := run.leftovers
 	run.leftovers = func(ctx context.Context) error {
 		if own != nil {

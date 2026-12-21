@@ -591,3 +591,35 @@ func TestAcceptedBranchRemovalKeepsAnotherRepository(t *testing.T) {
 		t.Fatal("an unrelated repository or the original branch was changed")
 	}
 }
+
+func TestRecoveryKeepsABranchAfterAFailedRemovalAndManualCheckoutRemoval(t *testing.T) {
+	t.Parallel()
+	c := newCrashedClose(t, func(t *testing.T, c *crashedClose) {
+		record := acceptedRecord(t, c.worker, removalByClose, true)
+		record.Failed = true
+		c.before = writeRemovalRecord(t, c.stateDir, c.worker, record)
+		c.removeCheckout(t)
+	})
+
+	restarted := restartService(t, c.stateDir)
+	if !branchExists(t, c.worker.Repository, c.branch()) {
+		t.Fatal("an earlier failed operation deleted a manually removed checkout's branch")
+	}
+	if note := restarted.removalNote(c.worker); !strings.Contains(note, "accepted removal failed") {
+		t.Fatalf("removal note = %q", note)
+	}
+	c.requireRecordUnchanged(t)
+}
+
+func TestCleanupPreviewExplainsAnUnreadableRemovalRecord(t *testing.T) {
+	t.Parallel()
+	service, worker := startFinishedWriter(t, initStartupTestRepository(t), nil)
+	path := filepath.Join(service.stateDir, worktreeRemovalFilename(worker.ID))
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := service.PreviewCleanup(worker.ID)
+	if err != nil || !strings.Contains(preview.Pending, "removal record cannot be read") {
+		t.Fatalf("preview = %+v, err = %v", preview, err)
+	}
+}

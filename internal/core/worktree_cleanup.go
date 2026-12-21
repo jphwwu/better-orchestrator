@@ -248,6 +248,9 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 		return err
 	})
 	if err != nil && !worktreeWasRemoved(tree) {
+		if saveErr := s.updateWorktreeRemoval(review.worker, record.Accepted.Operation, func(current *worktreeRemoval) { current.Failed = true }); saveErr != nil {
+			return CleanupResult{}, errors.Join(err, fmt.Errorf("record failed worktree removal: %w", saveErr))
+		}
 		return CleanupResult{}, err
 	}
 
