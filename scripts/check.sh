@@ -107,8 +107,9 @@ fi
 echo "== go test (all packages but ./integration)"
 # The tests of internal/core run side by side (t.Parallel). Eight at a time
 # keep them from starving the timing tests of the other packages, which run
-# at the same moment.
-go test -count=1 -parallel 8 $(go list ./... | grep -v '/integration$')
+# at the same moment. Give the growing core suite the same package deadline
+# as the integration suite; the individual tests retain their own deadlines.
+go test -count=1 -timeout 20m -parallel 8 $(go list ./... | grep -v '/integration$')
 
 echo "== go test ./integration"
 shards=${CHECK_INTEGRATION_SHARDS:-4}
