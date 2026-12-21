@@ -3,8 +3,79 @@ package sandbox
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestBrokerRefusalExplainsCommand(t *testing.T) {
+	tests := []struct {
+		command string
+		want    []string
+	}{
+		{"cd sub && git add file", []string{"worktree root", "without cd", "git add"}},
+		{"add file", []string{"start it with git", "`git add …`"}},
+		{"commit -m change", []string{"start it with git", "`git commit …`"}},
+		{"git -C . add file", []string{"worktree root", "without cd", "git add"}},
+		{"git add file 2>&1", []string{"redirection", "git add"}},
+		{"git add file > output", []string{"redirection", "git add"}},
+		{"git add file | tail", []string{"pipe", "git add"}},
+		{"git commit -m change -- file", []string{"path", "git add", "git commit -m"}},
+		{"git commit -am change file", []string{"path", "git add", "git commit -m"}},
+		{"git add -p", []string{"unstag", "git add", "commit"}},
+		{"git restore --staged file", []string{"unstag", "commit"}},
+		{"git reset file", []string{"unstag", "commit"}},
+		{"git add file && touch file", []string{"`touch`", "Git write", "git add"}},
+		{"git add file && git status", []string{"`git status`", "Git write", "git add"}},
+		{"git commit -F /outside/message", []string{"message", "-m", "-F", "$TMPDIR"}},
+		{"git commit -aF /outside/message", []string{"message", "-m", "-F", "$TMPDIR"}},
+		{"git commit", []string{"message", "-m", "-F", "$TMPDIR"}},
+		{"git push origin main", []string{"only supported own-branch Git writes"}},
+		{"git add -- -p && git push origin main", []string{"`git push`", "only supported own-branch Git writes"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			_, err := validatedBrokerSteps(tt.command, Scope{Checkout: t.TempDir()})
+			if err == nil {
+				t.Fatal("command unexpectedly accepted")
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("refusal %q does not contain %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestBrokerRefusesBrokenLines(t *testing.T) {
+	for _, command := range []string{"", "&&", "git add file &&", "&& git add file", "> out", "git", "git commit -m '"} {
+		if _, err := validatedBrokerSteps(command, Scope{Checkout: t.TempDir()}); err == nil {
+			t.Errorf("%q was accepted", command)
+		}
+	}
+}
+
+func TestBrokerStillAcceptsSupportedForms(t *testing.T) {
+	scope := Scope{Checkout: t.TempDir()}
+	for _, command := range []string{
+		"git add file", "git add -- -p", "git commit -m message",
+		"git commit -F message.txt", "git commit --amend --no-edit",
+		"git commit -F - <<'END'\nmessage\nEND",
+	} {
+		if _, err := validatedBrokerSteps(command, scope); err != nil {
+			t.Errorf("%q: %v", command, err)
+		}
+	}
+}
+
+func TestBrokerUnreadableMessageExplainsAlternative(t *testing.T) {
+	dir := t.TempDir()
+	b := gitBroker{checkout: dir, metadata: GitMetadata{GitDir: dir}}
+	_, err := b.commit(brokerStep{messageFile: "missing"})
+	if err == nil || !strings.Contains(err.Error(), "cannot read commit message") || !strings.Contains(err.Error(), "$TMPDIR") {
+		t.Fatalf("unreadable message: %v", err)
+	}
+}
 
 func TestGitWritesAreWhatTheClassifierRefuses(t *testing.T) {
 	writes := GitWrites()

@@ -46,6 +46,17 @@ At revision 8067c32, a scripted OpenCode writer sent the common command forms th
 
 All worker runtimes delegate commits to the Git broker (`sandbox.RunGit`). The broker validates every argument of every step before starting Git. Steps may be joined with `&&` or `;`. The Git broker rejects global Git options, aliases, revision arguments, pathspec magic, redirections and mixed command sequences. Staging accepts paths inside the checkout. Writers can stage tracked changes with `git commit -a -m 'message'` or `git commit -am 'message'`. Use `git mv [--] old new` for a rename, or move several sources into a directory. Use `git rm [-fqr] [--cached] [--] path ...` for removals.
 
+| Form | Broker |
+| --- | --- |
+| `git add FILE` | Allowed for worktree paths |
+| `git add -p` | Refused; stage files and commit in the wanted order |
+| `git commit -m 'message'` | Allowed |
+| `git commit -F FILE` | Allowed for a readable worktree or private temporary file |
+| `git commit -F -` with a literal heredoc | Allowed as a command of its own, as below |
+| `git commit -m 'message' -- FILE` | Refused; stage the file first, then commit without a path |
+| `git commit --amend -m 'message'` | Allowed; `--amend --no-edit` also works |
+| `git restore --staged FILE` | Refused; the index cannot be unstaged |
+
 For multiline messages, write a regular file in the worker shell's private temporary directory and run `git commit -F "$TMPDIR/message"` as a separate command. A regular file under the checkout or an absolute path under that private directory also works. The broker pins the file and passes it to Git on stdin. For a literal heredoc, send either command below on its own. A single- or double-quoted delimiter keeps every line literal. An unquoted delimiter is accepted only when the body has no dollar sign, backtick or backslash.
 
 ```sh

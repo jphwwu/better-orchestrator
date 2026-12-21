@@ -51,7 +51,7 @@ const ResetGuidance = "The only reset the broker runs is git reset --soft HEAD~1
 const (
 	GitToolDescription = "Stage, rename, remove or commit files on your assigned branch, or merge your assigned base when the task requests it. " +
 		"It also dissolves the WIP commit Better Orchestrator made when it stopped an earlier run: git reset --soft HEAD~1, once and only while HEAD is that commit, keeps its changes staged."
-	GitToolCommandDescription = "A git add, mv, rm, commit or assigned-base merge command at the worktree root, or git reset --soft HEAD~1 for the service's WIP commit."
+	GitToolCommandDescription = "The whole command line, starting with git: a git add, mv, rm, commit or assigned-base merge command at the worktree root, or git reset --soft HEAD~1 for the service's WIP commit."
 )
 
 // The reasons the request history gives for a Git write the broker did not run.
@@ -265,11 +265,17 @@ func newGitBroker(ctx context.Context, checkout string, metadata GitMetadata) (*
 func validatedBrokerSteps(command string, scope Scope) ([]brokerStep, error) {
 	segments, ok := gitShellSegments(command, scope.MessageTemp)
 	if !ok {
+		if reason := brokerRefusalReason(command, segments, scope); reason != "" {
+			return nil, &GitRefusedError{reason}
+		}
 		return nil, &GitRefusedError{"the command cannot be run without a shell"}
 	}
 
 	steps, ok := brokerSteps(segments, scope)
 	if !ok {
+		if reason := brokerRefusalReason(command, segments, scope); reason != "" {
+			return nil, &GitRefusedError{reason}
+		}
 		refused := refusedStep(segments, scope)
 		if refused == "" {
 			refused = "the command"
@@ -736,7 +742,7 @@ func (b *gitBroker) commit(step brokerStep) (int, error) {
 			message, err = openCommitMessage(b.checkout, step.messageFile)
 		}
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("cannot read commit message: %w; use git commit -m 'message' or -F with a readable file in the worktree or $TMPDIR", err)
 		}
 		defer message.Close()
 	}

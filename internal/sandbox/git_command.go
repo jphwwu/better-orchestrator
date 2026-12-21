@@ -447,6 +447,152 @@ func refusedStep(segments []segment, scope Scope) string {
 	return ""
 }
 
+// brokerRefusalReason is diagnostic only; it is called after validation fails.
+func brokerRefusalReason(command string, segments []segment, scope Scope) string {
+	if len(segments) == 0 || slices.ContainsFunc(segments, func(part segment) bool { return len(part.words) == 0 }) {
+		return ""
+	}
+	example := "use `git add FILE` as a separate command"
+	if first := segments[0].words[0]; slices.Contains(GitWrites(), first) {
+		return "the Git broker takes the whole command line: start it with git, as in `git " + first + " …`"
+	}
+	if segments[0].words[0] == "cd" {
+		return "the Git broker cannot change directories; run it at the worktree root, without cd or git -C; " + example
+	}
+	hasWrite := slices.ContainsFunc(segments, func(part segment) bool { return invokesGitWrite(part.words) })
+	for _, part := range segments {
+		if len(part.words) >= 2 && part.words[0] == "git" && (part.words[1] == "-C" || strings.HasPrefix(part.words[1], "-C")) {
+			return "the Git broker cannot change directories; run it at the worktree root, without cd or git -C; " + example
+		}
+		if part.redirected {
+			return "the Git broker refused " + stepName(part.words) + ": it does not accept a redirection; drop `2>&1`; " + example
+		}
+		if part.next == "|" {
+			return "the Git broker refused " + stepName(part.words) + ": it does not accept a pipe; drop `| tail`; " + example
+		}
+	}
+	if hasUnquotedRedirection(command) {
+		return "the Git broker does not accept a redirection; drop `2>&1`; " + example
+	}
+	for _, part := range segments {
+		if len(part.words) == 0 {
+			continue
+		}
+		if _, supported := brokerSteps([]segment{{words: part.words}}, scope); supported {
+			continue
+		}
+		cmd := gitCommand(part.words)
+		if hasWrite && !invokesGitWrite(part.words) {
+			return "the Git broker refused " + stepName(part.words) + ": the segment is not a Git write; " + example
+		}
+		if len(cmd) == 0 {
+			continue
+		}
+		args := cmd[1:]
+		switch cmd[0] {
+		case "add":
+			if slices.Contains(args, "-p") || slices.Contains(args, "--patch") {
+				return "the Git broker refused `git add`: interactive staging is unsupported and the index cannot be unstaged; use `git add FILE` and commit in the wanted order instead"
+			}
+		case "restore":
+			if slices.Contains(args, "--staged") || slices.Contains(args, "-S") {
+				return "the Git broker refused `git restore`: `git restore --staged` is unsupported; the index cannot be unstaged; use `git add FILE` and commit in the wanted order instead"
+			}
+		case "reset":
+			if len(args) > 0 && args[0] != "--soft" && !strings.HasPrefix(args[0], "-") {
+				return "the Git broker refused `git reset`: `git reset FILE` is unsupported; the index cannot be unstaged; use `git add FILE` and commit in the wanted order instead"
+			}
+		case "commit":
+			if reason := commitRefusalReason(args, scope); reason != "" {
+				return reason
+			}
+		}
+		return ""
+	}
+	return ""
+}
+
+func hasUnquotedRedirection(command string) bool {
+	var quote rune
+	escaped := false
+	for _, r := range command {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		if r == '\'' || r == '"' || r == '`' {
+			quote = r
+		} else if r == '>' || r == '<' {
+			return true
+		}
+	}
+	return false
+}
+
+func commitRefusalReason(args []string, scope Scope) string {
+	c := classifier{scope: scope, dirs: []string{scope.Checkout}}
+	var options []string
+	var paths bool
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			paths = paths || i+1 < len(args)
+			break
+		}
+		if !strings.HasPrefix(arg, "-") {
+			paths = true
+			continue
+		}
+		options = append(options, arg)
+		name, _, attached := strings.Cut(arg, "=")
+		shortMessage := strings.HasPrefix(name, "-") && !strings.HasPrefix(name, "--") &&
+			slices.Contains([]string{"m", "F"}, strings.TrimLeft(name[1:], "aqsnv"))
+		if (shortMessage || slices.Contains([]string{"--message", "--file", "--author", "--date"}, name)) && !attached && i+1 < len(args) {
+			i++
+			options = append(options, args[i])
+		}
+	}
+	if paths {
+		if _, ok := c.gitCommit(options); ok {
+			return "the Git broker refused `git commit`: it cannot make a path-limited commit; use `git add FILE`, then `git commit -m 'message'` without a path"
+		}
+	}
+	if !paths {
+		// If replacing the message with a literal makes this a valid commit,
+		// its message form was the reason for refusal.
+		var withoutMessage []string
+		for i := 0; i < len(options); i++ {
+			name, _, attached := strings.Cut(options[i], "=")
+			shortMessage := strings.HasPrefix(name, "-") && !strings.HasPrefix(name, "--") &&
+				slices.Contains([]string{"m", "F"}, strings.TrimLeft(name[1:], "aqsnv"))
+			if shortMessage || slices.Contains([]string{"--message", "--file"}, name) {
+				if shortMessage && len(name) > 2 {
+					withoutMessage = append(withoutMessage, name[:len(name)-1])
+				}
+				if !attached && i+1 < len(options) {
+					i++
+				}
+				continue
+			}
+			withoutMessage = append(withoutMessage, options[i])
+		}
+		if _, ok := c.gitCommit(append(withoutMessage, "-m", "message")); ok {
+			return "the Git broker refused `git commit`: it cannot read that commit message; use `git commit -m 'message'` or `git commit -F FILE` with a readable file in the worktree or $TMPDIR"
+		}
+	}
+	return ""
+}
+
 // stepName names a command for a message: "`git commit`" for a git
 // invocation, the program otherwise.
 func stepName(words []string) string {

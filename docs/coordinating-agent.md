@@ -206,7 +206,7 @@ Ask for a merge in the task when the writer should bring its base into its own b
 
 For a multiline message, have the writer save it in its private shell temporary directory and run `git commit -F "$TMPDIR/message"`. The [worktree command guide](worktree-commands.md#git-metadata-of-the-own-branch) also lists the literal heredoc forms.
 
-A broker answer that says a Git call was blocked names the subcommand it refused. Each call is judged on its own, so a `git add` in one call can run while a later `git commit` call is refused; read the message of the refused call to see which one it was.
+A broker answer that says a Git call was blocked names the refused step and, for common command-shape mistakes, the reason and an allowed form. Each call is judged on its own, so a `git add` in one call can run while a later `git commit` call is refused; read the message of the refused call to see which one it was.
 
 Codex writers can use zsh here-documents and run Swift scripts with a private compiler cache. The [Codex shell environment](worktree-commands.md#codex-shell-environment) describes these paths and the read-only limit.
 
