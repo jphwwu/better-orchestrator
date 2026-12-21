@@ -79,6 +79,9 @@ func Open(ctx, startup context.Context, descriptor worker.Descriptor, checkout, 
 	if err != nil {
 		return nil, err
 	}
+	if descriptor.Role == worker.Writing {
+		launch.owner = descriptor.OwnerDirectory
+	}
 
 	// The sandbox's processes are found by the kernel, wherever they are, so
 	// the record of the attempt needs no process to be named. It is saved
@@ -260,7 +263,8 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 		return "", nil, fmt.Errorf("open Claude Code worker stream: %w", err)
 	}
 
-	if err := cmd.Start(); err != nil {
+	release, err := s.launch.start(cmd)
+	if err != nil {
 		_ = output.Close()
 		s.retired = true
 		return "", nil, fmt.Errorf("could not start Claude Code in the %s sandbox; check the installation and sandbox support", s.role)
@@ -295,6 +299,7 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 	}
 
 	processError := cmd.Wait()
+	release()
 	s.retired = readError != nil || processError != nil || ctx.Err() != nil
 
 	// The cancellation kills the process, so only a result that arrived before

@@ -1,10 +1,12 @@
 package claudecode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +44,9 @@ type launcher struct {
 	// names the directories it does it by, for the attempt's record.
 	processes *sandbox.ProcessMarker
 	marker    runtimeowner.Marker
+	// owner is where each launch of a writer's Claude Code saves its record
+	// (worker.Descriptor.OwnerDirectory); empty makes none.
+	owner string
 	// dependencyCaches are the dependency caches the worker may read
 	// (sandbox.DependencyCaches).
 	dependencyCaches []string
@@ -454,8 +459,48 @@ func (s authStatus) subscription(env []string) bool {
 	return true
 }
 
+// start starts a command of the worker sandbox. For a writer with an owner
+// directory, the command first gets a record of its own, and it runs only after
+// the record names its process group and start time (runtimeowner.Attempt.Start):
+// sandbox-exec has no sandbox before it applies the profile, so the sandbox
+// marker cannot find it until then. The returned release removes the record
+// after the command was waited for, and only if the evidence shows nothing of
+// the group runs; otherwise the record stays and the next service settles it.
+// Without a record the command does not start.
+func (l launcher) start(cmd *exec.Cmd) (release func(), err error) {
+	if l.owner == "" || l.processes == nil {
+		return func() {}, cmd.Start()
+	}
+	attempt, err := runtimeowner.Begin(l.owner, "claude-code", nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := attempt.Start(cmd); err != nil {
+		return nil, err
+	}
+	return func() {
+		if err := attempt.ReleaseIfEnded(); err != nil {
+			log.Printf("Claude Code worker in %s: the record of a launch stays: %v", l.checkout, err)
+		}
+	}, nil
+}
+
+// output runs cmd to its end and returns its standard output, like
+// exec.Cmd.Output, through start.
+func (l launcher) output(cmd *exec.Cmd) ([]byte, error) {
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	release, err := l.start(cmd)
+	if err != nil {
+		return nil, err
+	}
+	err = cmd.Wait()
+	release()
+	return out.Bytes(), err
+}
+
 func (l launcher) verify(ctx context.Context, role worker.Role) (authStatus, error) {
-	version, err := l.command(ctx, "--version").Output()
+	version, err := l.output(l.command(ctx, "--version"))
 	if err != nil {
 		return authStatus{}, fmt.Errorf("could not start Claude Code in the %s sandbox; check the installation and sandbox support", role)
 	}
@@ -464,7 +509,7 @@ func (l launcher) verify(ctx context.Context, role worker.Role) (authStatus, err
 		return authStatus{}, fmt.Errorf("incompatible Claude Code version; install 2.1.332 or a later 2.1 patch for %s workers", role)
 	}
 
-	output, err := l.command(ctx, "--restricted", "--safe-mode", "auth", "status", "--json").Output()
+	output, err := l.output(l.command(ctx, "--restricted", "--safe-mode", "auth", "status", "--json"))
 	var status authStatus
 
 	if json.Unmarshal(output, &status) != nil {
