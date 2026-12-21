@@ -278,6 +278,8 @@ A restart is refused, and nothing changes, for a worker of another conversation,
 
 A coordinator whose service predates the versioned delivery contract must update it before targeted status reads, waits, restarts or acknowledgments. A previous client can still use the compatible bundle routes; incompatible targeted waits and coordinator restarts are refused before any effect. A status read against the updated service remains a read.
 
+If the service stopped after a successor was activated but before the canceled worker's link and closure were saved, startup reconciles the recorded restart. For a writer, it verifies the adopted checkout and its Git ownership. A proven successor restores the link and predecessor closure; an ambiguous record is reported as a history problem. An interrupted or failed start follows the existing rollback. The read-only history check verifies the same evidence.
+
 ### Heavy commands
 
 At most heavy_command_limit heavy commands run at a time on the whole machine: 2 by default, 1 to 8, set by the user in **F9 prefs** (the field heavy_command_limit in `settings.json` of the state root). The limit covers the shared service and every private session service of the state root together. A heavy command is one with `xcodebuild` or `simctl` in any token, also inside a quoted script (`bash -c 'cd app && xcodebuild test'`, `xcrun simctl boot …`), and every check command. A wrapper that calls them, such as `make test` or `./scripts/test.sh`, is not recognized and runs without a slot. A command that is not heavy never waits.
