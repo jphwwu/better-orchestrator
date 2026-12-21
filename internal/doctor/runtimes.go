@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/signin"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -30,6 +31,9 @@ func checkRuntimes(ctx context.Context, env Environment) []Check {
 		}
 		checks = append(checks, check)
 	}
+	if check := runtimePathCheck(env); check != nil {
+		checks = append(checks, *check)
+	}
 
 	switch {
 	case usable:
@@ -47,6 +51,21 @@ func checkRuntimes(ctx context.Context, env Environment) []Check {
 	}
 
 	return checks
+}
+
+func runtimePathCheck(env Environment) *Check {
+	path := env.Getenv("PATH")
+	if path == "" {
+		return nil
+	}
+	_, removed := sandbox.RemoveClaudePathEntries(path, env.Home)
+	if len(removed) == 0 {
+		return nil
+	}
+	return &Check{
+		ID: "runtime-path", Status: Note,
+		Summary: fmt.Sprintf("PATH includes %s under ~/.claude; workers do not get it", removed[0]),
+	}
 }
 
 func runtimeDetail(finding signin.Finding) string {

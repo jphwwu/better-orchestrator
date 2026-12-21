@@ -147,7 +147,8 @@ func hostEnvironment(paths hostPaths) []string {
 		name, value, _ := strings.Cut(entry, "=")
 		switch name {
 		case "PATH":
-			env = append(env, "PATH="+PathWithDeveloperTools(value))
+			path, _ := RemoveClaudePathEntries(value, paths.home)
+			env = append(env, "PATH="+PathWithDeveloperTools(path))
 		case "USER", "LOGNAME", "SHELL":
 			env = append(env, entry)
 		case "SDKROOT":

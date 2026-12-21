@@ -408,6 +408,28 @@ func TestProbeThatCannotRunNamesNoLoginFix(t *testing.T) {
 	}
 }
 
+func TestDoctorNotesClaudePathEntryNotPassedToWorkers(t *testing.T) {
+	f := newFixture(t)
+	guard := filepath.Join(f.home, ".claude", "rm-guard", "hash")
+	if err := os.MkdirAll(guard, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := strings.Join([]string{guard, "/usr/bin", "/bin"}, string(filepath.ListSeparator))
+	f.env.Getenv = func(name string) string {
+		if name == "PATH" {
+			return path
+		}
+		return ""
+	}
+
+	report := Run(context.Background(), f.env)
+	check := f.check(report, "runtime-path")
+	if check.Status != Note || !strings.Contains(check.Summary, guard) ||
+		!strings.Contains(check.Summary, "workers do not get it") {
+		t.Fatalf("runtime-path = %+v", check)
+	}
+}
+
 func TestRegistrationOfACopyOfThisBinaryPasses(t *testing.T) {
 	f := newFixture(t)
 	f.binaries["claude"] = "/usr/bin/claude"

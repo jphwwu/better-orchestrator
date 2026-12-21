@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -58,21 +59,75 @@ var sshAgentVariables = []string{"SSH_AUTH_SOCK", "SSH_AGENT_PID"}
 // worker environment that starts from the service's own; RuntimeEnvironment
 // and the host sandbox select variables and never pass them.
 func WithoutWorkerCredentials(env []string) []string {
-	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+	filtered := slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
 		return slices.Contains(sshAgentVariables, name) || strings.HasPrefix(name, "GH_") || name == "GITHUB_TOKEN" || name == "GITHUB_ENTERPRISE_TOKEN" || name == "BETTER_ORCHESTRATOR_GH"
 	})
+	home := lookupEnv(filtered, "HOME")
+	for i, entry := range filtered {
+		if path, found := strings.CutPrefix(entry, "PATH="); found {
+			path, _ = RemoveClaudePathEntries(path, home)
+			filtered[i] = "PATH=" + path
+		}
+	}
+	return filtered
 }
 
 // RuntimeEnvironment selects the base and toolchain variables plus the
 // runtime's configuration directory from the service's environment.
 func RuntimeEnvironment(configDirectoryVariable string) []string {
 	environment := []string{} // A nil Cmd.Env would inherit the entire parent environment.
+	home, _ := os.UserHomeDir()
 	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
+		name, value, _ := strings.Cut(entry, "=")
 		if BaseVariable(name) || ToolchainVariable(name) || name == configDirectoryVariable {
+			if name == "PATH" {
+				value, _ = RemoveClaudePathEntries(value, home)
+				entry = "PATH=" + value
+			}
 			environment = append(environment, entry)
 		}
 	}
 	return environment
+}
+
+// RemoveClaudePathEntries removes PATH entries under ~/.claude from path and
+// returns them in order. It resolves symbolic links on the home directory and
+// each entry, so a link into ~/.claude is removed too.
+func RemoveClaudePathEntries(path, home string) (string, []string) {
+	if path == "" {
+		return "", nil
+	}
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if home == "" {
+		return path, nil
+	}
+	if resolved, err := filepath.EvalSymlinks(home); err == nil {
+		home = resolved
+	}
+	claude := filepath.Join(filepath.Clean(home), ".claude")
+	separator := string(filepath.ListSeparator)
+	var kept, removed []string
+	for _, entry := range filepath.SplitList(path) {
+		if inClaudePath(entry, claude) {
+			removed = append(removed, entry)
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	return strings.Join(kept, separator), removed
+}
+
+func inClaudePath(entry, claude string) bool {
+	if entry == "" {
+		return false
+	}
+	resolved := entry
+	if path, err := filepath.EvalSymlinks(entry); err == nil {
+		resolved = path
+	}
+	resolved = filepath.Clean(resolved)
+	return resolved == claude || strings.HasPrefix(resolved, claude+string(filepath.Separator))
 }
