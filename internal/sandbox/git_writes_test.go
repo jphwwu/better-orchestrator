@@ -2,10 +2,22 @@ package sandbox
 
 import (
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+// resolvedTempDir is a checkout as the service names one, without links: the
+// temporary directory of macOS lies behind one.
+func resolvedTempDir(t *testing.T) string {
+	t.Helper()
+	directory, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return directory
+}
 
 func TestBrokerRefusalExplainsCommand(t *testing.T) {
 	tests := []struct {
@@ -21,6 +33,8 @@ func TestBrokerRefusalExplainsCommand(t *testing.T) {
 		{"git add file | tail", []string{"pipe", "git add"}},
 		{"git commit -m change -- file", []string{"path", "git add", "git commit -m"}},
 		{"git commit -am change file", []string{"path", "git add", "git commit -m"}},
+		{"git add ../other/file", []string{"`../other/file`", "inside the worktree", "git add"}},
+		{"git rm /etc/hosts", []string{"`/etc/hosts`", "inside the worktree", "git rm"}},
 		{"git add -p", []string{"unstag", "git add", "commit"}},
 		{"git restore --staged file", []string{"unstag", "commit"}},
 		{"git reset file", []string{"unstag", "commit"}},
@@ -34,7 +48,7 @@ func TestBrokerRefusalExplainsCommand(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.command, func(t *testing.T) {
-			_, err := validatedBrokerSteps(tt.command, Scope{Checkout: t.TempDir()})
+			_, err := validatedBrokerSteps(tt.command, Scope{Checkout: resolvedTempDir(t)})
 			if err == nil {
 				t.Fatal("command unexpectedly accepted")
 			}
@@ -49,14 +63,14 @@ func TestBrokerRefusalExplainsCommand(t *testing.T) {
 
 func TestBrokerRefusesBrokenLines(t *testing.T) {
 	for _, command := range []string{"", "&&", "git add file &&", "&& git add file", "> out", "git", "git commit -m '"} {
-		if _, err := validatedBrokerSteps(command, Scope{Checkout: t.TempDir()}); err == nil {
+		if _, err := validatedBrokerSteps(command, Scope{Checkout: resolvedTempDir(t)}); err == nil {
 			t.Errorf("%q was accepted", command)
 		}
 	}
 }
 
 func TestBrokerStillAcceptsSupportedForms(t *testing.T) {
-	scope := Scope{Checkout: t.TempDir()}
+	scope := Scope{Checkout: resolvedTempDir(t)}
 	for _, command := range []string{
 		"git add file", "git add -- -p", "git commit -m message",
 		"git commit -F message.txt", "git commit --amend --no-edit",

@@ -489,9 +489,19 @@ func brokerRefusalReason(command string, segments []segment, scope Scope) string
 			continue
 		}
 		args := cmd[1:]
+		options := args
+		if end := slices.Index(args, "--"); end >= 0 {
+			options = args[:end]
+		}
 		switch cmd[0] {
-		case "add":
-			if slices.Contains(args, "-p") || slices.Contains(args, "--patch") {
+		case "add", "rm", "mv":
+			c := classifier{scope: scope, dirs: []string{scope.Checkout}}
+			for i, arg := range args {
+				if path := i >= len(options) || !strings.HasPrefix(arg, "-"); path && arg != "--" && !c.gitPath(arg) {
+					return "the Git broker refused `git " + cmd[0] + "`: `" + arg + "` is no plain path inside the worktree; name files relative to its root, as in `git " + cmd[0] + " docs/page.md`"
+				}
+			}
+			if slices.Contains(options, "-p") || slices.Contains(options, "--patch") {
 				return "the Git broker refused `git add`: interactive staging is unsupported and the index cannot be unstaged; use `git add FILE` and commit in the wanted order instead"
 			}
 		case "restore":
