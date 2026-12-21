@@ -17,6 +17,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -113,9 +115,15 @@ func SignedInWith(ctx context.Context, binary string, environment []string) erro
 		if len(auth.AuthErrors) == 1 && auth.AuthErrors[0] == "no login" {
 			return ErrNotSignedIn
 		}
+		// Measured with 1.0.129 for a token GitHub no longer takes: "Failed to
+		// fetch PAT user login (401): GitHub returned: Bad credentials".
+		if slices.ContainsFunc(auth.AuthErrors, func(text string) bool { return strings.Contains(text, "(401)") }) {
+			return fmt.Errorf("%w: GitHub rejected the stored login", ErrNotSignedIn)
+		}
 		return errors.New("Copilot CLI reported an account error")
 	}
-	if string(auth.AuthInfo) == "null" {
+	// Without a stored login 1.0.129 answers with an empty object (measured).
+	if string(auth.AuthInfo) == "null" || strings.TrimSpace(string(result)) == "{}" {
 		return ErrNotSignedIn
 	}
 	var account map[string]json.RawMessage

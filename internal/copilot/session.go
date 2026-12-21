@@ -473,9 +473,18 @@ func (s *Session) startupError(step string, startup context.Context, err error) 
 		return fmt.Errorf("the Copilot CLI did not answer %s in time; check that it is installed, signed in, reaches GitHub and needs no keychain dialog", step)
 	case errors.Is(err, errDisconnected):
 		return fmt.Errorf("the Copilot CLI ended before it answered %s (%s); check that it is installed and signed in", step, s.conn.exitReasonAfterExit())
+	case isSignedOut(err):
+		return fmt.Errorf("the Copilot CLI is not signed in, or its login has expired: run copilot login, then send the task again to this worker (%w)", err)
 	default:
 		return fmt.Errorf("the Copilot CLI refused %s: %w", step, err)
 	}
+}
+
+// isSignedOut reports Copilot's refusal of a session without a usable login
+// (measured with 1.0.129: "Authentication required", ACP code -32000).
+func isSignedOut(err error) bool {
+	var refused *rpcError
+	return errors.As(err, &refused) && strings.HasPrefix(refused.Message, "Authentication required")
 }
 
 // exitReasonAfterExit waits briefly for the process to be reaped and says how

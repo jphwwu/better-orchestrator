@@ -256,14 +256,19 @@ func TestSignedInReadsTheCurrentAccount(t *testing.T) {
 		t.Errorf("SignedIn = %v, want signed in", err)
 	}
 
-	binary, _ = fakeCLI(t, "ok", []byte(`{"authErrors":["no login"]}`))
-	if err := SignedIn(context.Background(), binary); err == nil {
-		t.Error("SignedIn = nil, want not signed in")
+	for _, answer := range []string{
+		`{"authErrors":["no login"]}`, `{"authInfo":null}`, `{}`,
+		`{"authInfo":{"type":"token"},"authErrors":["Failed to fetch PAT user login (401): GitHub returned: Bad credentials"]}`,
+	} {
+		binary, _ = fakeCLI(t, "ok", []byte(answer))
+		if err := SignedIn(context.Background(), binary); !errors.Is(err, ErrNotSignedIn) {
+			t.Errorf("SignedIn for %s = %v, want not signed in", answer, err)
+		}
 	}
 }
 
 func TestSignedInTreatsAnUnusableAccountResponseAsUnknown(t *testing.T) {
-	for _, response := range []string{`[]`, `{}`, `{"authErrors":["keychain unavailable"]}`} {
+	for _, response := range []string{`[]`, `{"other":1}`, `{"authErrors":["keychain unavailable"]}`} {
 		binary, _ := fakeCLI(t, "ok", []byte(response))
 		err := SignedIn(t.Context(), binary)
 		if err == nil || errors.Is(err, ErrNotSignedIn) {
