@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -79,8 +80,28 @@ func Open(ctx, startup context.Context, descriptor worker.Descriptor, checkout, 
 		return nil, err
 	}
 
+	// The sandbox's processes are found by the kernel, wherever they are, so
+	// the record of the attempt needs no process to be named. It is saved
+	// before the first command runs in the sandbox, and no command runs
+	// without it.
+	var attempt *runtimeowner.Attempt
+	if descriptor.Role == worker.Writing && descriptor.OwnerDirectory != "" && launch.processes != nil {
+		attempt, err = runtimeowner.Begin(descriptor.OwnerDirectory, "claude-code", &launch.marker, false)
+		if err != nil {
+			launch.close()
+			return nil, err
+		}
+	}
+
 	auth, err := launch.verify(startup, descriptor.Role)
 	if err != nil {
+		if attempt != nil {
+			// A record stays unless the end of the sandbox's processes is
+			// confirmed: a later service settles it.
+			if _, endErr := launch.processes.EndProcesses(nil); endErr == nil {
+				_ = attempt.Release()
+			}
+		}
 		launch.close()
 		return nil, err
 	}
@@ -89,6 +110,9 @@ func Open(ctx, startup context.Context, descriptor worker.Descriptor, checkout, 
 		context: ctx, launch: launch, id: newSessionID(),
 		history: history, provider: auth.provider(), subscription: auth.subscription(launch.env),
 		role: descriptor.Role, charter: descriptor.Charter(checkout),
+	}
+	if attempt != nil {
+		session.evidence.ReleaseOnConfirmedEnd(attempt.ReleaseIfEnded)
 	}
 	if launch.readOnlyScope != nil {
 		session.charter += sandbox.ReadOnlyCacheCommandsInstructions

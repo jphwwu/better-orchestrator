@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -60,6 +61,9 @@ type WorkerPolicy struct {
 	// Git is the verified metadata of the writing worker's worktree. When
 	// valid, Better Orchestrator can commit on its branch.
 	Git sandbox.GitMetadata
+	// OwnerDirectory is where a writer's start attempt saves its record
+	// (worker.Descriptor.OwnerDirectory).
+	OwnerDirectory string
 }
 
 func (p WorkerPolicy) writing() bool {
@@ -85,6 +89,9 @@ type workerLaunch struct {
 	provider  string
 	// processes finds every process of a writing worker's sandbox.
 	processes *sandbox.ProcessMarker
+	// attempt is the record of this start, which names the sandbox before
+	// anything runs in it; nil without an OwnerDirectory.
+	attempt *runtimeowner.Attempt
 	// hostDirs are a writing worker's host sandbox directories (ADR 0009),
 	// which OpenCode's profile cannot write.
 	hostDirs sandbox.HostDirs
@@ -153,18 +160,38 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 	}
 
 	var processes *sandbox.ProcessMarker
+	var attempt *runtimeowner.Attempt
 	if policy.writing() {
-		marker, err := processMarker(directory)
+		marker, names, err := processMarker(directory)
 		if err != nil {
 			cleanup()
 			return workerLaunch{}, err
 		}
 		processes = &marker
+		// Before the first command runs in the sandbox, and none runs
+		// without the record. The ACP process that follows is named by
+		// attempt.Start.
+		if policy.OwnerDirectory != "" {
+			if attempt, err = runtimeowner.Begin(policy.OwnerDirectory, "opencode", &names, true); err != nil {
+				cleanup()
+				return workerLaunch{}, err
+			}
+		}
+	}
+	// abandon ends a start that failed. The record stays unless nothing of the
+	// sandbox runs, so a later service settles it.
+	abandon := func() {
+		if attempt != nil && processes != nil {
+			if _, endErr := processes.EndProcesses(nil); endErr == nil {
+				_ = attempt.Release()
+			}
+		}
+		cleanup()
 	}
 
 	shellTool, err := verifyVersion(startup, process)
 	if err != nil {
-		cleanup()
+		abandon()
 		return workerLaunch{}, err
 	}
 
@@ -172,13 +199,14 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 	if policy.writing() {
 		model, provider, err = restrictWritingCredentials(startup, process, policy, model, effort, login)
 		if err != nil {
-			cleanup()
+			abandon()
 			return workerLaunch{}, err
 		}
 	}
 
 	return workerLaunch{
 		process: process, directory: directory, cleanup: cleanup, model: model, provider: provider, processes: processes,
+		attempt:  attempt,
 		hostDirs: hostDirs, shellTool: shellTool && policy.hasShell(),
 	}, nil
 }
@@ -186,16 +214,17 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 // processMarker identifies the processes of a writing worker's sandbox by
 // its runtime directory. The shared probe directory next to it is outside
 // every worker's sandbox (sandbox.ProcessMarker).
-func processMarker(directory string) (sandbox.ProcessMarker, error) {
+func processMarker(directory string) (sandbox.ProcessMarker, runtimeowner.Marker, error) {
 	base, err := filepath.EvalSymlinks(directory)
 	if err != nil {
-		return sandbox.ProcessMarker{}, err
+		return sandbox.ProcessMarker{}, runtimeowner.Marker{}, err
 	}
 	probe := filepath.Join(filepath.Dir(base), "better-orchestrator-opencode-probe")
 	if err := os.Mkdir(probe, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return sandbox.ProcessMarker{}, err
+		return sandbox.ProcessMarker{}, runtimeowner.Marker{}, err
 	}
-	return sandbox.NewProcessMarker(base, probe)
+	marker, err := sandbox.NewProcessMarker(base, probe)
+	return marker, runtimeowner.Marker{Writable: base, Protected: probe}, err
 }
 
 // The process and its children inherit the filesystem limit independently of

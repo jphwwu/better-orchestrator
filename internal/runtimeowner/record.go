@@ -12,6 +12,7 @@
 package runtimeowner
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -48,9 +49,15 @@ type Process struct {
 // Marker names the two directories the kernel tells a worker's sandbox by
 // (sandbox.ProcessMarker): a process of the sandbox may write Writable and may
 // not write Protected.
+//
+// Both are canonical paths. WritableID and ProtectedID name the directories
+// themselves by device and inode, as Begin found them, so that a directory
+// someone put in their place is not taken for them.
 type Marker struct {
-	Writable  string `json:"writable"`
-	Protected string `json:"protected"`
+	Writable    string `json:"writable"`
+	Protected   string `json:"protected"`
+	WritableID  string `json:"writable_id"`
+	ProtectedID string `json:"protected_id"`
 }
 
 // Record is what the service saves about one start attempt of a runtime.
@@ -86,6 +93,10 @@ var (
 	// errReleased answers a write after the attempt's record was removed.
 	errReleased = errors.New("the attempt's record was removed")
 
+	// ErrForeignFiles marks the error of Pending for files that are no
+	// attempt's: the IDs it returns with it are complete.
+	ErrForeignFiles = errors.New("foreign files")
+
 	pathLocks sync.Map
 )
 
@@ -118,7 +129,18 @@ func Begin(dir, runtimeName string, marker *Marker, starting bool) (*Attempt, er
 	}
 	record := Record{
 		Version: recordVersion, Attempt: hex.EncodeToString(raw[:]), Runtime: runtimeName,
-		Boot: probes.boot(), Marker: marker, Starting: starting,
+		Boot: probes.boot(), Starting: starting,
+	}
+	if marker != nil {
+		named := *marker
+		var err error
+		if named.WritableID, err = identify(named.Writable); err == nil {
+			named.ProtectedID, err = identify(named.Protected)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("name the sandbox of the %s attempt before it starts: %w", runtimeName, err)
+		}
+		record.Marker = &named
 	}
 	pid := os.Getpid()
 	started, err := probes.processStart(pid)
@@ -131,6 +153,14 @@ func Begin(dir, runtimeName string, marker *Marker, starting bool) (*Attempt, er
 		return nil, fmt.Errorf("save the record of the %s attempt before it starts: %w", runtimeName, err)
 	}
 	return a, nil
+}
+
+// Kept reports whether the attempt's record still stands, as one does that a
+// start could not show to have run nothing, or that nobody released yet.
+func (a *Attempt) Kept() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.released
 }
 
 // ID names the attempt.
@@ -147,6 +177,31 @@ func (a *Attempt) Release() error {
 		return nil
 	}
 	return a.removeLocked()
+}
+
+// ReleaseIfEnded removes the record of an attempt whose runtime this service
+// ended itself, only when the evidence shows that nothing of it runs now: the
+// process group has no member and the sandbox has no process, whatever an earlier
+// sweep confirmed and spared. It is the removal the session makes after its Close
+// (worker.ProcessEvidence.ReleaseOnConfirmedEnd). Evidence that is missing or
+// unreadable keeps the record, and the next call, or the next service, looks again.
+func (a *Attempt) ReleaseIfEnded() error {
+	a.mu.Lock()
+	if a.released {
+		a.mu.Unlock()
+		return nil
+	}
+	id := a.record.Attempt
+	a.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*endGroupLimit)
+	defer cancel()
+	if err := settleAs(ctx, a.dir, id, true); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.released = true
+	a.mu.Unlock()
+	return nil
 }
 
 // SetOutside records that a command may run outside the sandbox, or that none
@@ -269,8 +324,8 @@ func Pending(dir string) (ids []string, err error) {
 		}
 	}
 	if len(unknown) != 0 {
-		err = fmt.Errorf("%s holds files that are no runtime attempt records (%s); check what runs in the worker's worktree, then remove them",
-			dir, strings.Join(unknown, ", "))
+		err = fmt.Errorf("%w: %s holds files that are no runtime attempt records (%s); check what runs in the worker's worktree, then remove them",
+			ErrForeignFiles, dir, strings.Join(unknown, ", "))
 	}
 	return ids, err
 }

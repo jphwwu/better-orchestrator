@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -17,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/processgroup"
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -109,6 +112,9 @@ type connection struct {
 	// (finish).
 	commands *sandbox.ProcessMarker
 	record   processRecord
+	// attempt is the generic record of this process (runtimeowner); nil
+	// without one.
+	attempt  *runtimeowner.Attempt
 	finished bool
 	// gitRuns is launch.gitRuns.
 	gitRuns func() bool
@@ -127,6 +133,10 @@ type launch struct {
 	// gitRuns reports whether a command of the Git tool still runs, which may
 	// read its message from the temporary directory.
 	gitRuns func() bool
+	// owner is where a writer's attempt saves its record
+	// (runtimeowner.Begin); writes says that the process is a writer's.
+	owner  string
+	writes bool
 }
 
 // start runs Copilot in its own process group. ctx bounds the process's whole
@@ -143,6 +153,21 @@ func start(ctx context.Context, launch launch) (_ *connection, err error) {
 	commands, err := commandsOf(launch.temporary)
 	if err != nil {
 		return nil, err
+	}
+	// The record names the commands' sandbox before Copilot runs anything, and
+	// Copilot's process only after its identity is saved. Without the record
+	// nothing starts.
+	var attempt *runtimeowner.Attempt
+	if launch.writes && launch.owner != "" {
+		var marker *runtimeowner.Marker
+		if commands != nil {
+			marker = &runtimeowner.Marker{
+				Writable: filepath.Join(launch.temporary, writableDirectory), Protected: filepath.Join(launch.temporary, protectedDirectory),
+			}
+		}
+		if attempt, err = runtimeowner.Begin(launch.owner, "copilot", marker, true); err != nil {
+			return nil, err
+		}
 	}
 	process := exec.CommandContext(ctx, launch.binary, launch.arguments...)
 	process.Dir = launch.directory
@@ -161,15 +186,27 @@ func start(ctx context.Context, launch launch) (_ *connection, err error) {
 		_ = input.Close()
 		return nil, fmt.Errorf("connect to the output of the Copilot CLI: %w", err)
 	}
-	if err := process.Start(); err != nil {
+	startProcess := process.Start
+	if attempt != nil {
+		startProcess = func() error { return attempt.Start(process) }
+	}
+	if err := startProcess(); err != nil {
 		_ = input.Close()
 		return nil, fmt.Errorf("could not start the Copilot CLI %s: %w", launch.binary, err)
 	}
 	group := process.Process.Pid
+	// The group is ended and reaped; the record may go when nothing is left of
+	// it, and otherwise stays for the next service to settle.
+	ended := func() {
+		_ = process.Wait()
+		if attempt != nil && processgroup.Gone(group) {
+			_ = attempt.Release()
+		}
+	}
 	lease, guardExited, err := guardProcessGroup(group)
 	if err != nil {
 		_ = syscall.Kill(-group, syscall.SIGKILL)
-		_ = process.Wait()
+		ended()
 		return nil, err
 	}
 	err = recordProcess(launch.home, group, launch.temporary)
@@ -179,7 +216,7 @@ func start(ctx context.Context, launch launch) (_ *connection, err error) {
 	}
 	if err != nil {
 		_ = syscall.Kill(-group, syscall.SIGKILL)
-		_ = process.Wait()
+		ended()
 		releaseGuard(lease)
 		<-guardExited
 		return nil, err
@@ -188,7 +225,7 @@ func start(ctx context.Context, launch launch) (_ *connection, err error) {
 	c := &connection{
 		process: process, input: input.(*os.File), messages: make(chan message, 64), exited: make(chan struct{}),
 		home: launch.home, temporary: launch.temporary, lease: lease, guardExited: guardExited,
-		commands: commands, record: record, gitRuns: launch.gitRuns,
+		commands: commands, record: record, gitRuns: launch.gitRuns, attempt: attempt,
 	}
 	go c.read(output, afterProcessWait)
 	return c, nil

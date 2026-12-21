@@ -7,8 +7,6 @@ import (
 	"os/exec"
 	"syscall"
 	"time"
-
-	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 )
 
 // gate keeps the runtime from running before the record names it. The shell
@@ -22,7 +20,8 @@ const gate = `IFS= read -r go <&3 && [ "$go" = run ] || exit 1; exec 3<&-; exec 
 // process group of its own, behind the gate. The record names the group and when
 // its leader started before the runtime executes anything. If the identity
 // cannot be saved, the process never runs: Start ends the gate and reports the
-// error. cmd must not use ExtraFiles. Start replaces cmd.Path and cmd.Args.
+// error. cmd must not use ExtraFiles. While it runs, Start changes cmd.Path and
+// cmd.Args; it puts them back.
 func (a *Attempt) Start(cmd *exec.Cmd) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -33,14 +32,17 @@ func (a *Attempt) Start(cmd *exec.Cmd) error {
 	if err != nil {
 		return err
 	}
+	path, args := cmd.Path, cmd.Args
 	cmd.ExtraFiles = []*os.File{reader}
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Setpgid = true
-	cmd.Args = append([]string{"/bin/sh", "-c", gate, "runtime-gate", cmd.Path}, cmd.Args[1:]...)
+	cmd.Args = append([]string{"/bin/sh", "-c", gate, "runtime-gate", path}, args[1:]...)
 	cmd.Path = "/bin/sh"
 	err = cmd.Start()
+	// The caller still reads what it asked to run, such as the executable.
+	cmd.Path, cmd.Args, cmd.ExtraFiles = path, args, nil
 	_ = reader.Close()
 	if err != nil {
 		_ = writer.Close()
@@ -74,7 +76,7 @@ func (a *Attempt) Start(cmd *exec.Cmd) error {
 		if cmd.Process != nil {
 			_ = cmd.Wait()
 		}
-		if processgroup.Gone(group) {
+		if alive, aliveErr := probes.groupAlive(group); aliveErr == nil && !alive {
 			return a.dropLocked(err)
 		}
 		return err

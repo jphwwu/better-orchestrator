@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -161,15 +162,34 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 		}
 	}
 
+	// The record names the sandbox before the App Server can run anything in
+	// it, and the App Server only after its identity is saved
+	// (runtimeowner.Attempt.Start). Without the record nothing starts.
+	var attempt *runtimeowner.Attempt
+	if environment != nil && descriptor.OwnerDirectory != "" {
+		var err error
+		marker := runtimeowner.Marker{Writable: environment.sandbox, Protected: environment.escalated}
+		if attempt, err = runtimeowner.Begin(descriptor.OwnerDirectory, "codex", &marker, true); err != nil {
+			environment.close()
+			return nil, err
+		}
+		environment.attempt = attempt
+	}
+
 	stderr := os.Stderr
 	if descriptor.MCPServers != nil {
 		// Codex can include MCP configuration details in diagnostics.
 		stderr = nil
 	}
-	session, err := openAppServer(ctx, binary, checkout, stderr, observePlanLimits)
+	session, err := openAppServerAs(ctx, binary, checkout, stderr, observePlanLimits, attempt)
 	if err != nil {
 		if environment != nil {
-			environment.close()
+			// A start that failed ran nothing: Start drops the record then.
+			// One that cannot show it keeps the record, and the directories
+			// stay for the settling of a later service.
+			if attempt == nil || !attempt.Kept() {
+				environment.close()
+			}
 		}
 		return nil, err
 	}
@@ -207,6 +227,8 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 	}
 
 	if err != nil {
+		// The same order as after a request: confirm the end, then close.
+		_ = session.EndWorkerProcesses()
 		session.Close()
 		return nil, err
 	}
@@ -215,6 +237,12 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 }
 
 func openAppServer(ctx context.Context, binary, repository string, stderr *os.File, observePlanLimits func(PlanLimits, bool)) (*Session, error) {
+	return openAppServerAs(ctx, binary, repository, stderr, observePlanLimits, nil)
+}
+
+// openAppServerAs starts the App Server. With an attempt, the record names its
+// process group and start time before it runs anything.
+func openAppServerAs(ctx context.Context, binary, repository string, stderr *os.File, observePlanLimits func(PlanLimits, bool), attempt *runtimeowner.Attempt) (*Session, error) {
 	process := exec.CommandContext(ctx, binary, "app-server", "--listen", "stdio://")
 	process.Dir = repository
 	process.Env = sandbox.RuntimeEnvironment("CODEX_HOME")
@@ -238,7 +266,11 @@ func openAppServer(ctx context.Context, binary, repository string, stderr *os.Fi
 		input.Close()
 		return nil, err
 	}
-	if err := process.Start(); err != nil {
+	start := process.Start
+	if attempt != nil {
+		start = func() error { return attempt.Start(process) }
+	}
+	if err := start(); err != nil {
 		input.Close()
 		output.Close()
 		return nil, fmt.Errorf("start Codex App Server: %w", err)
@@ -252,6 +284,9 @@ func openAppServer(ctx context.Context, binary, repository string, stderr *os.Fi
 		incoming: make(chan incomingMessage, 16), closing: make(chan struct{}), readDone: make(chan struct{}),
 		sentNow:           worker.PendingCalls[*rpcError]{Prefix: "send-now-"},
 		observePlanLimits: observePlanLimits,
+	}
+	if attempt != nil {
+		session.evidence.ReleaseOnConfirmedEnd(attempt.ReleaseIfEnded)
 	}
 	go session.read(scanner)
 

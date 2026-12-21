@@ -249,6 +249,13 @@ type Descriptor struct {
 	// sessions (SessionDeleter, SessionStore).
 	RuntimeHome string
 
+	// OwnerDirectory is where a writing worker's runtime saves the record of
+	// each start attempt before it starts anything (runtimeowner.Begin), so
+	// that the service can settle what a crash of the service left. Empty for
+	// a read-only worker, and in tests that do not look at it: the runtime
+	// then makes no record.
+	OwnerDirectory string
+
 	// ResumeSessionID is the stored session the worker owned before a
 	// service restart, set only for the first open after the restart. A
 	// backend that can continue it does so, and otherwise opens a fresh

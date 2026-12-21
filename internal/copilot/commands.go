@@ -74,6 +74,8 @@ func (c *connection) finish() error {
 	// The note goes only once nothing is left, so another cleanup of the home
 	// was here (endPreviousProcess, removeCopilotHome).
 	if record, err := recordedProcess(c.home); err == nil && record != c.record {
+		// Another cleanup of the home ended the commands. The record of the
+		// attempt stays for the next service to settle.
 		c.finished = true
 		return nil
 	}
@@ -82,6 +84,13 @@ func (c *connection) finish() error {
 	}
 	if c.gitRuns != nil && c.gitRuns() {
 		return errGitRuns
+	}
+	// The generic record goes while the directories that name the sandbox are
+	// still there, and only if its own evidence shows that nothing runs.
+	if c.attempt != nil {
+		if err := c.attempt.ReleaseIfEnded(); err != nil {
+			return fmt.Errorf("could not confirm that nothing of the Copilot CLI process runs: %w", err)
+		}
 	}
 	removeTemporary(c.temporary)
 	forgetProcess(c.home, c.record)

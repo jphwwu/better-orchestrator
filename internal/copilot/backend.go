@@ -113,7 +113,7 @@ func (b Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkou
 	session, err := open(ctx, startup, openOptions{
 		binary: path, home: d.RuntimeHome, checkout: checkout, model: d.Model, effort: d.Effort, role: d.Role, record: d.RecordSession,
 		resume: d.ResumeSessionID, access: accessOf(d), configurationSource: source, configuration: d.StartAccess, creditsBySession: d.CopilotSessionCredits, maxCredits: d.MaxCredits,
-		noQuestions: d.NoQuestions,
+		noQuestions: d.NoQuestions, owner: d.OwnerDirectory,
 	})
 	if err != nil {
 		return nil, worker.OpenInfo{}, err

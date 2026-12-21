@@ -7,7 +7,9 @@ import (
 	"log"
 	"maps"
 	"slices"
+	"sync"
 
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -184,6 +186,12 @@ func (s *Service) holdForStart(workerID string, start Worker) {
 	if err != nil {
 		return
 	}
+	run.addLeftoversLocked(left)
+}
+
+// addLeftoversLocked makes settleWorktree end what left too, after what it
+// ends already. The service's lock guards the run.
+func (run *workerRun) addLeftoversLocked(left func(context.Context) error) {
 	own := run.leftovers
 	run.leftovers = func(ctx context.Context) error {
 		if own != nil {
@@ -193,6 +201,27 @@ func (s *Service) holdForStart(workerID string, start Worker) {
 		}
 		return left(ctx)
 	}
+}
+
+// settleFailedOpen settles what a failed open of a runtime left, before the
+// request reads the worktree: a record of the attempt that could not show that
+// nothing of it runs. An open that ended everything leaves no record and
+// holds nothing. While the attempt is unsettled the worktree stays held for the
+// later requests too.
+func (s *Service) settleFailedOpen(run *workerRun, request *requestRun) error {
+	s.mu.Lock()
+	w := run.worker
+	s.mu.Unlock()
+	left := s.ownerLeftovers(w)
+	if left == nil {
+		return nil
+	}
+	s.mu.Lock()
+	run.addLeftoversLocked(left)
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
+	defer cancel()
+	return s.settleWorktree(ctx, run, request)
 }
 
 // endLeftoversOf ends what a start that failed left, whose worktree goes.
@@ -214,6 +243,11 @@ func (s *Service) endLeftoversOf(w Worker) error {
 	return nil
 }
 
+// leftoversOf returns how to end what the processes of a writer's earlier
+// runtime attempts left, or nil when there is nothing to look at. Two things
+// are looked at, the runtime's own check first (Copilot CLI's note in its
+// home) and then the attempt records every writing runtime saved before it
+// started (ownerLeftovers).
 func (s *Service) leftoversOf(w Worker) func(context.Context) error {
 	runtime := w.Runtime.orDefault()
 	backend := s.backends.Registered(worker.Runtime(runtime))
@@ -222,15 +256,60 @@ func (s *Service) leftoversOf(w Worker) func(context.Context) error {
 			return fmt.Errorf("this service has no %s runtime to check what still runs", runtime.Label())
 		}
 	}
-	ender, ok := backend.(worker.LeftoverEnder)
-	if !ok {
+	var runtimeEnds func(context.Context) error
+	if ender, ok := backend.(worker.LeftoverEnder); ok {
+		descriptor := worker.Descriptor{Runtime: worker.Runtime(runtime), Role: worker.Role(w.Role)}
+		if home, ok := backend.(worker.SessionHome); ok {
+			descriptor.RuntimeHome = home.SessionHome(s.stateDir, w.ID)
+		}
+		runtimeEnds = func(ctx context.Context) error { return ender.EndLeftoverProcesses(ctx, descriptor) }
+	}
+	owned := s.ownerLeftovers(w)
+	switch {
+	case owned == nil:
+		return runtimeEnds
+	case runtimeEnds == nil:
+		return owned
+	}
+	return func(ctx context.Context) error {
+		if err := runtimeEnds(ctx); err != nil {
+			return err
+		}
+		return owned(ctx)
+	}
+}
+
+// ownerLeftovers settles the attempt records of a writer's runtimes
+// (runtimeowner), or returns nil when it has none. The records are those that
+// exist now: a record that a later attempt of the worker makes is not settled
+// by what this returns. When the records cannot be listed, the first listing
+// that works is the snapshot, and until then the worktree stays held: an
+// unreadable directory is not an empty one.
+func (s *Service) ownerLeftovers(w Worker) func(context.Context) error {
+	if w.Role != writing {
 		return nil
 	}
-	descriptor := worker.Descriptor{Runtime: worker.Runtime(runtime), Role: worker.Role(w.Role)}
-	if home, ok := backend.(worker.SessionHome); ok {
-		descriptor.RuntimeHome = home.SessionHome(s.stateDir, w.ID)
+	records := runtimeowner.Directory(s.stateDir, w.ID)
+	ids, listErr := runtimeowner.Pending(records)
+	known := listErr == nil || errors.Is(listErr, runtimeowner.ErrForeignFiles)
+	if known && len(ids) == 0 && listErr == nil {
+		return nil
 	}
-	return func(ctx context.Context) error { return ender.EndLeftoverProcesses(ctx, descriptor) }
+	var mu sync.Mutex
+	return func(ctx context.Context) error {
+		mu.Lock()
+		defer mu.Unlock()
+		now, listErr := runtimeowner.Pending(records)
+		foreign := errors.Is(listErr, runtimeowner.ErrForeignFiles)
+		if listErr != nil && !foreign {
+			return listErr
+		}
+		if !known {
+			ids, known = now, true
+		}
+		// Files of another build stay a reason to hold until they are gone.
+		return errors.Join(listErr, runtimeowner.Settle(ctx, records, ids))
+	}
 }
 
 // endLeftoversInBackground ends early what a crash of the service left, also
