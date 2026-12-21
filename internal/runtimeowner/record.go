@@ -52,7 +52,8 @@ type Process struct {
 //
 // Both are canonical paths. WritableID and ProtectedID name the directories
 // themselves by device and inode, as Begin found them, so that a directory
-// someone put in their place is not taken for them.
+// someone put in their place is not taken for them (checkMarker says when a new
+// Protected is).
 type Marker struct {
 	Writable    string `json:"writable"`
 	Protected   string `json:"protected"`

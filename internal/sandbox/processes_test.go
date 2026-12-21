@@ -97,6 +97,38 @@ func TestEndProcessesEndsEveryProcessOfTheWorkersSandbox(t *testing.T) {
 
 // A process that forks and lets its parent exit, again and again, changes
 // its PID faster than one look at the process list. It must still end.
+func TestProcessMarkerMakesAMissingProtectedDirectoryAgain(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writable, protected := filepath.Join(root, "writable"), filepath.Join(root, "protected")
+	for _, dir := range []string{writable, protected} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marker, err := NewProcessMarker(writable, protected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(protected); err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := marker.EndProcesses(nil); err != nil || ended != 0 {
+		t.Fatalf("EndProcesses = %d, %v; want an answer after the cleaning of /tmp", ended, err)
+	}
+	if err := os.Remove(protected); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(writable, protected); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := marker.EndProcesses(nil); err == nil {
+		t.Error("a link in the place of the protected directory was taken")
+	}
+}
+
 func TestEndProcessesEndsAProcessThatKeepsChangingItsPID(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

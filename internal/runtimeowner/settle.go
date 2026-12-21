@@ -309,15 +309,29 @@ func identify(path string) (string, error) {
 // directory by its name, its parent is a canonical directory of this user, and
 // nobody has put anything else in its place. The new directory is saved in the
 // record, so that a retry of the settling finds it again.
+//
+// Protected can also have been made again by somebody else: the writers of
+// OpenCode and of Claude Code share one, macOS removes it from /tmp after three
+// days, and the next start or the settling of another record makes it again. Its
+// identity proves nothing about a process: the kernel answers whether the sandbox
+// may write that path. So an empty private runtime directory in its place is as
+// good as the recorded one. Writable stays the attempt's own.
 func checkMarker(dir string, record *Record) error {
 	marker := record.Marker
 	for _, entry := range []struct {
-		path string
-		id   *string
-	}{{marker.Writable, &marker.WritableID}, {marker.Protected, &marker.ProtectedID}} {
+		path   string
+		id     *string
+		shared bool
+	}{{marker.Writable, &marker.WritableID, false}, {marker.Protected, &marker.ProtectedID, true}} {
 		id, err := identify(entry.path)
 		switch {
 		case err == nil && id == *entry.id:
+			continue
+		case err == nil && entry.shared && *entry.id != "" && withinRuntimeDirectory(entry.path) && isEmptyPrivate(entry.path):
+			*entry.id = id
+			if err := writeRecord(dir, *record); err != nil {
+				return fmt.Errorf("save the protected directory made again: %w", err)
+			}
 			continue
 		case err == nil:
 			return fmt.Errorf("%s is not the directory the attempt recorded; it was replaced", entry.path)
@@ -336,6 +350,16 @@ func checkMarker(dir string, record *Record) error {
 		}
 	}
 	return nil
+}
+
+// isEmptyPrivate reports whether only this user may use dir and nothing is in it.
+func isEmptyPrivate(dir string) bool {
+	info, err := os.Lstat(dir)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) == 0
 }
 
 // withinRuntimeDirectory reports whether dir is a runtime directory or lies

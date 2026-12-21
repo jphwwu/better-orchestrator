@@ -52,8 +52,13 @@ func NewProcessMarker(writable, protected string) (ProcessMarker, error) {
 
 // check makes sure both directories are real directories of the user, at
 // every use: a link in their place would let the kernel answer for another
-// path.
+// path. A protected directory that is gone is made again: macOS removes an
+// empty one from /tmp after three days, also under a worker that still runs,
+// and only its path counts.
 func (m ProcessMarker) check() error {
+	if err := os.Mkdir(m.protected, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
 	for _, dir := range []string{m.writable, m.protected} {
 		info, err := os.Lstat(dir)
 		if err != nil {

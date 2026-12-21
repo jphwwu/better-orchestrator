@@ -1,6 +1,9 @@
 package worker
 
-import "sync"
+import (
+	"log"
+	"sync"
+)
 
 // ProcessEvidence keeps what a session needs to prove that its worker's
 // processes ended, such as the directories its sandbox is marked by, for as long
@@ -70,6 +73,9 @@ func (e *ProcessEvidence) removeLocked() {
 	if e.confirmed && e.release != nil {
 		// Before the directories go: the evidence of the check may need them.
 		if err := e.release(); err != nil {
+			// Nothing else tells it before the next service start finds the
+			// record and holds the worktree.
+			log.Printf("the record of a closed session's processes stays: %v", err)
 			e.unconfirmed, e.confirmed = true, false
 			return
 		}

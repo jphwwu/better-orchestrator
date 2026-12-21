@@ -3,6 +3,7 @@ package runtimeowner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -389,6 +390,48 @@ func TestSettleMakesMissingMarkerDirectoriesAgainAndKeepsThemInTheRecord(t *test
 	}
 }
 
+// remake puts another directory in the place of path. The old one keeps its
+// inode meanwhile, so the new one has a different identity.
+func remake(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	old := path + "-old"
+	if err := os.Rename(path, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The writers of one runtime share a protected directory. macOS removes it
+// from /tmp after three days, and the next start, or the settling of another
+// record, makes it again. Every older record must still settle.
+func TestSettleTakesASharedProtectedDirectoryThatWasMadeAgain(t *testing.T) {
+	dir := t.TempDir()
+	first := newMarker(t)
+	second := newMarker(t)
+	second.Protected, second.ProtectedID = first.Protected, first.ProtectedID
+	records := []Record{}
+	for i, marker := range []*Marker{first, second} {
+		records = append(records, record(t, dir, func(r *Record) { r.Attempt, r.Marker = fmt.Sprintf("%016x", i+1), marker }))
+	}
+	if err := os.Remove(first.Protected); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range records {
+		withFinder(t, &fakeFinder{}, nil)
+		if err := Settle(t.Context(), dir, []string{r.Attempt}); err != nil || exists(dir, r) {
+			t.Fatalf("Settle = %v, record kept = %v", err, exists(dir, r))
+		}
+	}
+}
+
 func TestSettleDoesNotTakeAReplacedOrLinkedMarkerDirectoryForTheAttempts(t *testing.T) {
 	finder := &fakeFinder{}
 	withFinder(t, finder, nil)
@@ -397,14 +440,26 @@ func TestSettleDoesNotTakeAReplacedOrLinkedMarkerDirectoryForTheAttempts(t *test
 		change func(t *testing.T, m *Marker)
 		want   string
 	}{
-		{"replaced by another directory", func(t *testing.T, m *Marker) {
-			if err := os.Remove(m.Protected); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Mkdir(m.Protected, 0o700); err != nil {
+		{"writable replaced by another directory", func(t *testing.T, m *Marker) {
+			remake(t, m.Writable, 0o700)
+		}, "replaced"},
+		{"protected replaced by a directory others may use", func(t *testing.T, m *Marker) {
+			remake(t, m.Protected, 0o755)
+		}, "replaced"},
+		{"protected replaced by a directory in use", func(t *testing.T, m *Marker) {
+			remake(t, m.Protected, 0o700)
+			if err := os.WriteFile(filepath.Join(m.Protected, "file"), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}, "replaced"},
+		{"protected replaced by a link", func(t *testing.T, m *Marker) {
+			if err := os.Remove(m.Protected); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), m.Protected); err != nil {
+				t.Fatal(err)
+			}
+		}, "not a directory of this user"},
 		{"replaced by a link", func(t *testing.T, m *Marker) {
 			if err := os.Remove(m.Writable); err != nil {
 				t.Fatal(err)
