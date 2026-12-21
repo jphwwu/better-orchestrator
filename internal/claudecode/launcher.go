@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -37,8 +38,10 @@ type launcher struct {
 	// approval; nil for read-only workers.
 	scope *sandbox.Scope
 	git   sandbox.GitMetadata
-	// processes finds every process of a writing worker's sandbox.
+	// processes finds every process of a writing worker's sandbox, and marker
+	// names the directories it does it by, for the attempt's record.
 	processes *sandbox.ProcessMarker
+	marker    runtimeowner.Marker
 	// dependencyCaches are the dependency caches the worker may read
 	// (sandbox.DependencyCaches).
 	dependencyCaches []string
@@ -169,6 +172,7 @@ func (l *launcher) prepareWriting(config, projects string, descriptor worker.Des
 		return err
 	}
 	l.processes = &marker
+	l.marker = runtimeowner.Marker{Writable: l.directory, Protected: probe}
 
 	if l.hostDirs, l.reports, err = newHostDirectories(hostDirectoriesParent); err != nil {
 		return err

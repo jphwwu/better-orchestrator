@@ -24,6 +24,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/elicitation"
 	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -230,8 +231,14 @@ func launchSandboxed(ctx, startup context.Context, policy WorkerPolicy, model, e
 		return nil, workerLaunch{}, err
 	}
 
-	session, err := startProcess(ctx, launch.process, launch.directory)
+	session, err := startProcessAs(ctx, launch.process, launch.directory, launch.attempt)
 	if err != nil {
+		if launch.attempt != nil && launch.processes != nil {
+			// The record stays unless nothing of the sandbox runs.
+			if _, endErr := launch.processes.EndProcesses(nil); endErr == nil {
+				_ = launch.attempt.Release()
+			}
+		}
 		launch.cleanup()
 		return nil, workerLaunch{}, err
 	}
@@ -354,6 +361,13 @@ func storedSessionMissing(failure *rpcError) bool {
 }
 
 func startProcess(ctx context.Context, process *exec.Cmd, directory string) (*Session, error) {
+	return startProcessAs(ctx, process, directory, nil)
+}
+
+// startProcessAs starts the process. With an attempt, the record names the
+// process's group and start time before the process runs, and goes once the
+// end of the session's processes is confirmed.
+func startProcessAs(ctx context.Context, process *exec.Cmd, directory string, attempt *runtimeowner.Attempt) (*Session, error) {
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	process.Cancel = sync.OnceValue(func() error {
 		return processgroup.Kill(process.Process.Pid)
@@ -370,9 +384,16 @@ func startProcess(ctx context.Context, process *exec.Cmd, directory string) (*Se
 		return nil, err
 	}
 
-	if err := process.Start(); err != nil {
+	start := process.Start
+	if attempt != nil {
+		start = func() error { return attempt.Start(process) }
+	}
+	if err := start(); err != nil {
 		_ = input.Close()
 		_ = output.Close()
+		if attempt != nil {
+			return nil, fmt.Errorf("could not start OpenCode in its worker sandbox: %w", err)
+		}
 		return nil, errors.New("could not start OpenCode in its worker sandbox; verify the OpenCode installation and macOS sandbox support")
 	}
 
@@ -380,6 +401,9 @@ func startProcess(ctx context.Context, process *exec.Cmd, directory string) (*Se
 		context: ctx, process: process, input: input.(*os.File), temporaryDirectory: directory,
 		updates: make(chan message, 16), closing: make(chan struct{}), stopped: make(chan struct{}),
 		sentNow: worker.PendingCalls[message]{Prefix: "send-now-"},
+	}
+	if attempt != nil {
+		s.evidence.ReleaseOnConfirmedEnd(attempt.ReleaseIfEnded)
 	}
 	go s.read(output)
 

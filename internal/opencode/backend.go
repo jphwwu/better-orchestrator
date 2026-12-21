@@ -51,7 +51,7 @@ func workerPolicy(d worker.Descriptor, checkout string) WorkerPolicy {
 	policy := WorkerPolicy{
 		Checkout: checkout, ReadDirectories: d.ReadDirectories, StateDirectories: d.StateDirectories,
 		GitHubRead: d.GitHubRead, EnvFile: d.EnvFile, LocalhostPorts: d.AllowLocalhost,
-		DependencyCaches: sandbox.DependencyCaches(d.StateDirectories),
+		DependencyCaches: sandbox.DependencyCaches(d.StateDirectories), OwnerDirectory: d.OwnerDirectory,
 	}
 	if d.Role == worker.Writing {
 		policy.SourceCheckout, policy.InstructionsCommit, policy.Branch = d.Repository, d.BaseCommit, d.Branch

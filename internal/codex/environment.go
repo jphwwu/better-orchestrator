@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
@@ -41,6 +42,11 @@ type workerEnvironment struct {
 
 	mu      sync.Mutex
 	outside map[string]bool // command items running outside the sandbox
+	// attempt is the record of the App Server's start. A command outside the
+	// sandbox is noted in it for good: its processes are found by no sandbox
+	// once the App Server ended, so a later service cannot tell that they
+	// ended unless the session confirmed it (runtimeowner.Record.Outside).
+	attempt *runtimeowner.Attempt
 }
 
 func newWorkerEnvironment(checkout string) (*workerEnvironment, error) {
@@ -123,6 +129,11 @@ func (e *workerEnvironment) escalate(itemID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	if e.attempt != nil {
+		if err := e.attempt.SetOutside(true); err != nil {
+			return fmt.Errorf("note the command outside the sandbox: %w", err)
+		}
+	}
 	if len(e.outside) == 0 {
 		if err := e.point(e.escalated); err != nil {
 			return err

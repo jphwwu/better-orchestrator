@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -103,6 +104,9 @@ func (s *Service) describeWorker(w Worker, readDirectories []string) worker.Desc
 	if home, ok := s.backends.Registered(worker.Runtime(w.Runtime.orDefault())).(worker.SessionHome); ok {
 		descriptor.RuntimeHome = home.SessionHome(s.stateDir, w.ID)
 	}
+	if w.Role == writing {
+		descriptor.OwnerDirectory = runtimeowner.Directory(s.stateDir, w.ID)
+	}
 	descriptor.ReadDirectories = readDirectories
 	descriptor.StateDirectories = s.stateDirectories()
 
@@ -124,6 +128,14 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 
 	req, change := s.backendRequest(run, request, checkout)
 	session, reply, err := backend.Run(session, req)
+	if session == nil && err != nil {
+		// Before anything reads the worktree: the half-started runtime may
+		// still write to it.
+		if holdErr := s.settleFailedOpen(run, request); holdErr != nil {
+			s.blockWIP(request, heldWorktreeReason)
+			err = errors.Join(err, holdErr)
+		}
+	}
 	s.releaseRequestHolds(request)
 	// What the worker's processes can still write is not read before they ended.
 	_, recordLast := session.(worker.WorktreeHolder)

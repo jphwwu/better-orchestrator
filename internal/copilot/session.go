@@ -178,6 +178,9 @@ type openOptions struct {
 	resume           string
 	creditsBySession map[string]worker.SessionCredits
 	maxCredits       int
+	// owner is where a writer's start attempt saves its record
+	// (worker.Descriptor.OwnerDirectory); empty makes none.
+	owner string
 }
 
 // open starts Copilot in the worker's sandbox, creates or loads the session,
@@ -277,6 +280,7 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	conn, err := start(ctx, launch{
 		binary: options.binary, arguments: args, directory: inputs.checkout, home: options.home, temporary: temporary.root,
 		environment: workerEnvironment(inputs.home, inputs.files, inputs.environment), gitRuns: session.gitTool.stillRuns,
+		owner: options.owner, writes: options.role == worker.Writing,
 	})
 	if err != nil {
 		session.gitTool.close()

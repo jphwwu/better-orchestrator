@@ -13,6 +13,10 @@ type ProcessEvidence struct {
 	unconfirmed bool
 	closed      bool
 	remove      func()
+	// confirmed says that the last EndWorkerProcesses confirmed the end, which
+	// a session that was closed without one has not.
+	confirmed bool
+	release   func() error
 }
 
 // Ended records the result of EndWorkerProcesses. A confirmed end after Close
@@ -21,6 +25,22 @@ func (e *ProcessEvidence) Ended(err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.unconfirmed = err != nil
+	e.confirmed = err == nil
+	e.removeLocked()
+}
+
+// ReleaseOnConfirmedEnd registers the check that runs, once the session is
+// closed and an EndWorkerProcesses has confirmed the end, before the evidence is
+// removed: it removes the record that names the session's processes for a later
+// service, and only if its own evidence shows that nothing of the session runs
+// now, whatever the last sweep confirmed and spared. A check that fails keeps
+// the record and the evidence, and the next confirmed end runs it again. A
+// session that was closed without a confirmed end keeps its record, so that the
+// next service settles it.
+func (e *ProcessEvidence) ReleaseOnConfirmedEnd(release func() error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.release = release
 	e.removeLocked()
 }
 
@@ -44,7 +64,18 @@ func (e *ProcessEvidence) Closed() bool {
 }
 
 func (e *ProcessEvidence) removeLocked() {
-	if e.closed && !e.unconfirmed && e.remove != nil {
+	if !e.closed || e.unconfirmed {
+		return
+	}
+	if e.confirmed && e.release != nil {
+		// Before the directories go: the evidence of the check may need them.
+		if err := e.release(); err != nil {
+			e.unconfirmed, e.confirmed = true, false
+			return
+		}
+		e.release = nil
+	}
+	if e.remove != nil {
 		remove := e.remove
 		e.remove = nil
 		remove()
