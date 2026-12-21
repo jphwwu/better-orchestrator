@@ -20,7 +20,7 @@ Your chat agent hands coding tasks to Codex, Claude Code, OpenCode, and Copilot 
 | OpenCode workers | macOS with the OpenCode CLI configured and signed in to your provider. |
 | Copilot CLI workers | macOS with Copilot CLI installed and signed in through `copilot login`. Measured with 1.0.125. |
 
-Choose `--runtime copilot` for Copilot CLI workers. Their commands have no network or localhost access, so tests against a local database cannot run there. A different CLI installation or version may be refused at start, with its path in the error. See [Copilot CLI workers](docs/worktree-commands.md#copilot-cli-workers).
+To run all workers on GitHub Copilot, follow [Set up a Mac for workers on GitHub Copilot](docs/copilot-setup.md). Choose `--runtime copilot` for Copilot CLI workers. Their commands have no network or localhost access, so tests against a local database cannot run there. A different CLI installation or version may be refused at start, with its path in the error. See [Copilot CLI workers](docs/worktree-commands.md#copilot-cli-workers).
 
 Set up the runtimes you plan to use.
 

@@ -379,6 +379,27 @@ For these workers, use `start --max-credits N` to set a soft cap for each Copilo
 
 `status`, `list_workers` and the TUI worker details show credit_cap with the session's use and limit. They also show model_call while a model call is open, including its age. An open call still counts toward a stall if the runtime goes silent.
 
+Copilot models differ widely in price. Measured on December 21, 2026 with Copilot CLI 1.0.129, in credits per request, with the number of runs in brackets. "Small repository" is three files; "this repository" is Better Orchestrator itself, about 225,000 lines with tests, where a model reads more. The effort is the model's default (medium, for Grok and Kimi high) unless the cell names another.
+
+| Model | Review, small repository | Function with test and docs, small repository | Research question, this repository | Ticket of one to six files, this repository |
+| --- | --- | --- | --- | --- |
+| `claude-haiku-5.5` | 0.4 to 0.5 (6) | 0.5 to 0.7 (4) | 1.3 (1) | 2.7 (1) |
+| `gpt-6-luna` | – | 0.4 (2) | 1.2 (1) | 1.7 (1) |
+| `mai-code-2-flash` | – | 0.4 (2) | 0.5 (1) | – |
+| `gpt-5.6-luna` | – | 1.0 (1) | 2.4 (1) | – |
+| `claude-haiku-4.5` | – | 7.0 (1) | 28.2 (1) | – |
+| `mai-code-2` | 1.5 (1) | – | – | 9.2 (1) |
+| `gemini-helium` | – | 9.8 (1) | 6.4 (1) | – |
+| `gemini-4-hydrogen` | – | 9.3 (1) | 19.1 (1, review) | – |
+| `gpt-6.1-terra` | – | – | 9.8 (1) | 22.5 (1) |
+| `claude-sonnet-5.5` | 7.9 (1) | 9.7 (1) | 16.9 (1) | 30.5 (1) |
+| `claude-sonnet-5` | – | 15.0 (1) | 54.1 (1, review) | – |
+| `gpt-5.3-codex` | 5.3 (1) | – | – | 59.3 (1) |
+| `grok-4.7` | 6.6 (1, low) | 13.0 (1, low) | over 36, no result (1) | – |
+| `kimi-k3.1-pro` | 4.3 (1, low) | 12.4 (1, low) | over 30, no result (1) | – |
+
+A cell with one run is an example, not an average. For Grok and Kimi set `--effort low`; at their default a research question reached a cap of 30 before it had an answer. The cheap models follow a clear task well. As reviewers they found a planted bug in every run, but missed a boundary case in two of three changes, so use a stronger model for the review that decides.
+
 Dollar figures are labeled for what they are:
 
 - Claude Code reports a total_cost_usd. It is shown as api_price_equivalent_usd, the API-price equivalent: the tokens at the API list prices, next to billing (subscription or api_key, from the apiKeySource that Claude Code reports at the start). It is never shown as measured cost and is not a bill: with a subscription nothing is charged per request. Claude Code's total is cumulative for the session, so the request shows the difference to the end of the request before.
