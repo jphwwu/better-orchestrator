@@ -385,7 +385,7 @@ func TestWriterConformanceCrashAfterThePromptWasAccepted(t *testing.T) {
 		if f.processes != nil && len(pids) == 0 {
 			t.Fatal("the fixture held a turn but reported no live owned process")
 		}
-		f.waitDurable(f.partial)
+		f.waitDurable(held.RequestID, f.partial)
 
 		f.h.crash()
 		// A runtime process may outlive the service for a while; what the
@@ -478,24 +478,21 @@ func TestWriterConformanceCrashBeforeThePromptWasAccepted(t *testing.T) {
 // waitDurable waits until the service's own state holds the text on disk. A
 // reply shown live may still be in the service's coalesced write, and a crash
 // would lose it; the saved record is what recovery can restore.
-func (f *writerFixture) waitDurable(text string) {
+func (f *writerFixture) waitDurable(requestID, text string) {
 	f.t.Helper()
+	path := filepath.Join(f.h.stateDir, requestID+".json")
 	pollUntil(f.t, func() bool {
-		found := false
-		_ = filepath.WalkDir(f.h.stateDir, func(path string, entry os.DirEntry, err error) error {
-			switch {
-			case err != nil || found:
-				return nil
-			case entry.IsDir() && (entry.Name() == "worktrees" || entry.Name() == "copilot-home" || entry.Name() == "home"):
-				return filepath.SkipDir
-			case entry.Type().IsRegular():
-				if data, err := os.ReadFile(path); err == nil && strings.Contains(string(data), text) {
-					found = true
-				}
-			}
-			return nil
-		})
-		return found
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		var record struct {
+			Request struct {
+				RequestID string `json:"request_id"`
+				Reply     string `json:"reply"`
+			} `json:"request"`
+		}
+		return json.Unmarshal(data, &record) == nil && record.Request.RequestID == requestID && strings.Contains(record.Request.Reply, text)
 	})
 }
 
@@ -624,7 +621,7 @@ func TestWriterConformanceDeliveryOfAnInterruptedResult(t *testing.T) {
 		if f.processes != nil && len(pids) == 0 {
 			t.Fatal("the fixture held a turn but reported no live owned process")
 		}
-		f.waitDurable(f.partial)
+		f.waitDurable(held.RequestID, f.partial)
 
 		f.h.crash()
 		f.h.startService()
@@ -816,14 +813,27 @@ result_event 0 ""
 IFS= read -r task
 printf '%s\t%s\n' "$$" "$task" >> ` + conformancePromptLog + `
 init_event
-case "$task" in
-*'` + writerWrite + `'*) echo write >> ` + writerActions + ` ;;
-*'` + claudeHold + `'*)
+latest=
+shortest=${#task}
+for candidate in '` + writerWrite + `' '` + writerFollow + `' '` + writerRetry + `' '` + claudeHold + `' '` + writerApproval + `'; do
+    case "$task" in
+        *"$candidate"*)
+            suffix=${task##*"$candidate"}
+            if [ -z "$latest" ] || [ "${#suffix}" -lt "$shortest" ]; then
+                latest=$candidate
+                shortest=${#suffix}
+            fi
+            ;;
+    esac
+done
+case "$latest" in
+'` + writerWrite + `') echo write >> ` + writerActions + ` ;;
+'` + claudeHold + `')
     printf '{"type":"assistant","session_id":"%s","message":{"id":"msg_hold","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":1,"output_tokens":1}}}\n' "$session_id"
     printf '{"type":"stream_event","session_id":"%s","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"` + writerPartial + `"}}}\n' "$session_id"
     exec /bin/sleep 120
     ;;
-*'` + writerApproval + `'*)
+'` + writerApproval + `')
     input='{"command":"touch approval-check","description":"Conformance","run_in_background":true}'
     printf '{"type":"assistant","session_id":"%s","message":{"content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":%s}]}}\n' "$session_id" "$input"
     printf '{"type":"control_request","request_id":"request-1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tool-1","input":%s}}\n' "$input"
