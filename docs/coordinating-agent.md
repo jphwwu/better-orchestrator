@@ -389,7 +389,7 @@ Copilot models differ widely in price. Measured on December 21, 2026 with Copilo
 | `gpt-5.6-luna` | – | 1.0 (1) | 2.4 (1) | – |
 | `claude-haiku-4.5` | – | 7.0 (1) | 28.2 (1) | – |
 | `mai-code-2` | 1.5 (1) | – | – | 9.2 (1) |
-| `gemini-helium` | – | 9.8 (1) | 6.4 (1) | – |
+| gemini-helium | – | 9.8 (1) | 6.4 (1) | – |
 | `gemini-4-hydrogen` | – | 9.3 (1) | 19.1 (1, review) | – |
 | `gpt-6.1-terra` | – | – | 9.8 (1) | 22.5 (1) |
 | `claude-sonnet-5.5` | 7.9 (1) | 9.7 (1) | 16.9 (1) | 30.5 (1) |
