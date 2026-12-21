@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -65,7 +64,7 @@ func (s *Service) discardRejectedStart(run *workerRun, request *requestRun, caus
 // returns why it kept the worktree, or an empty string once it is gone.
 func (s *Service) removeUnchangedWorktree(ctx context.Context, run *workerRun, request *requestRun) string {
 	s.mu.Lock()
-	review := cleanupReview{run: run, worker: run.worker, running: request}
+	review := cleanupReview{run: run, worker: run.worker, running: request, authority: removalByRejectedStart, deleteBranch: true}
 	review.blocked = s.cleanupBlockerLocked(run, request)
 	s.mu.Unlock()
 
@@ -94,16 +93,8 @@ func (s *Service) removeReviewedWorktree(ctx context.Context, review cleanupRevi
 		return strings.TrimPrefix(err.Error(), "worktree is no longer eligible: ")
 	}
 
-	// The branch goes only while it still points at its base commit, and never
-	// for a restored worktree: its base commit is the tip at restore time, and
-	// the branch may carry commits from before the crash.
-	tree := review.worker.Worktree
-	if tree.Restored {
-		return ""
-	}
-	if err := deleteStartBranch(ctx, review.worker.Repository, tree); err != nil {
-		log.Printf("worker %s: removed the unchanged worktree but kept its branch %s: %v", review.worker.ID, tree.Branch, err)
-	}
-
+	// The branch step ran inside the removal, under the saved acceptance: it
+	// goes only while the branch is still at its base commit, never for a
+	// restored worktree.
 	return ""
 }

@@ -704,6 +704,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	// It reads the workers before retryLeftoverCleanup starts to change them.
 	s.endLeftoversInBackground()
 	s.retryLeftoverCleanup()
+	s.resumeAcceptedRemovals()
 	s.startRuntimeRecordPruning()
 
 	return s, nil

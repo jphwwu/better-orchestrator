@@ -9,9 +9,36 @@ import (
 	"path/filepath"
 )
 
+// worktreeRemoval is the record of one accepted removal of a worker's
+// worktree. It is written before Git runs, so a crash leaves the proof of what
+// was accepted. A record without Accepted comes from an older build: it proves
+// no authority, is never resumed, and stays as it is until a fresh review and
+// acceptance replace it. An older build ignores the added fields and reads the
+// record as it always did.
 type worktreeRemoval struct {
-	Worktree Worktree `json:"worktree"`
-	Removed  bool     `json:"removed"`
+	Worktree Worktree           `json:"worktree"`
+	Removed  bool               `json:"removed"`
+	Accepted *removalAcceptance `json:"accepted,omitempty"`
+	// BranchRemoved is set once the start branch the acceptance covers is gone.
+	BranchRemoved bool `json:"branch_removed,omitempty"`
+	// BranchKept says why the branch stays for good: it moved after acceptance.
+	BranchKept string `json:"branch_kept,omitempty"`
+}
+
+// removalAcceptance is what the caller was allowed to remove, taken at the
+// moment of acceptance, after the last inspection and before any effect.
+type removalAcceptance struct {
+	// Operation names the actor that owns the record; only it completes it.
+	Operation string `json:"operation"`
+	// Authority is "cleanup" (the reviewed archive cleanup), "close" or
+	// "rejected-start". Only the last two may delete the start branch.
+	Authority string `json:"authority"`
+	// Head and Token are the inspected HEAD and the review token compared.
+	Head  string `json:"head"`
+	Token string `json:"token"`
+	// BranchTip is the exact object ID of the branch at acceptance.
+	BranchTip    string `json:"branch_tip,omitempty"`
+	DeleteBranch bool   `json:"delete_branch,omitempty"`
 }
 
 // restoreWorktreeRemovals marks the workers whose worktree removal was
@@ -55,35 +82,61 @@ func (s *Service) repairWorktreeParent(w Worker) {
 }
 
 func (s *Service) readWorktreeRemoval(worker Worker) (bool, error) {
+	removal, err := s.loadWorktreeRemoval(worker)
+	if err != nil || removal == nil {
+		return false, err
+	}
+
+	// Git may have completed the removal before the service recorded the result.
+	return removal.Removed || worktreeWasRemoved(worker.Worktree), nil
+}
+
+// loadWorktreeRemoval reads the removal record of worker without changing it.
+// It returns nil when there is none.
+func (s *Service) loadWorktreeRemoval(worker Worker) (*worktreeRemoval, error) {
 	tree := worker.Worktree
 	if tree == nil {
-		return false, nil
+		return nil, nil
 	}
 
 	file := filepath.Join(s.stateDir, worktreeRemovalFilename(worker.ID))
 	if info, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	} else if err != nil {
-		return false, err
+		return nil, err
 	} else if !info.Mode().IsRegular() {
-		return false, fmt.Errorf("worktree removal %s is not a regular state file", file)
+		return nil, fmt.Errorf("worktree removal %s is not a regular state file", file)
 	}
 
 	data, err := os.ReadFile(file)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 
 	var removal worktreeRemoval
 	if err := json.Unmarshal(data, &removal); err != nil {
-		return false, fmt.Errorf("read worktree removal %s: %w", file, err)
+		return nil, fmt.Errorf("read worktree removal %s: %w", file, err)
 	}
 	if removal.Worktree != *tree {
-		return false, fmt.Errorf("worktree removal %s does not match the recorded checkout", file)
+		return nil, fmt.Errorf("worktree removal %s does not match the recorded checkout", file)
 	}
 
-	// Git may have completed the removal before the service recorded the result.
-	return removal.Removed || worktreeWasRemoved(tree), nil
+	return &removal, nil
+}
+
+// updateWorktreeRemoval changes the record only while operation still owns it:
+// another actor's acceptance, or a legacy record, is never overwritten.
+func (s *Service) updateWorktreeRemoval(worker Worker, operation string, update func(*worktreeRemoval)) error {
+	removal, err := s.loadWorktreeRemoval(worker)
+	if err != nil {
+		return err
+	}
+	if removal == nil || removal.Accepted == nil || removal.Accepted.Operation != operation {
+		return errors.New("another operation owns the worktree removal record")
+	}
+	update(removal)
+
+	return s.writeState(worktreeRemovalFilename(worker.ID), *removal)
 }
 
 func worktreeRemovalFilename(workerID string) string {

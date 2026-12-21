@@ -27,7 +27,7 @@ import (
 func (s *Service) removeClosedWorktree(run *workerRun, result CloseResult) CloseResult {
 	s.mu.Lock()
 	worker := run.worker
-	review := cleanupReview{run: run, worker: worker, skipIgnored: true}
+	review := cleanupReview{run: run, worker: worker, skipIgnored: true, authority: removalByClose, deleteBranch: true}
 	review.blocked = s.cleanupBlockerLocked(run, nil)
 	s.mu.Unlock()
 
