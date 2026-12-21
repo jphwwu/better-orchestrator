@@ -337,6 +337,12 @@ func (s *Session) readablePaths(list string) bool {
 	for first := range paths {
 		for last := first; last < len(paths); last++ {
 			name := strings.Join(paths[first:last+1], separator)
+			// Copilot can cut a shell redirection to /dev/null followed by
+			// closing parentheses. Nobody but root can create a file in /dev,
+			// so only that exact misspelling is safe to treat as /dev/null.
+			if suffix, cut := strings.CutPrefix(name, "/dev/null"); cut && suffix != "" && strings.Trim(suffix, ")") == "" {
+				continue
+			}
 			if !filepath.IsAbs(name) {
 				if len(bases) == 1 || !s.readableIn(bases, name) {
 					return false

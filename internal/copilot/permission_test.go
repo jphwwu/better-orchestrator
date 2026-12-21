@@ -80,6 +80,35 @@ func TestPathRequestIsAllowedOnlyInItsMeasuredForm(t *testing.T) {
 	}
 }
 
+func TestDevNullWithCopilotsClosingParentheses(t *testing.T) {
+	session, _, request := permissionFixture(t)
+	for _, test := range []struct {
+		path    string
+		allowed bool
+	}{
+		{"/dev/null)", true},
+		{"/dev/null)))", true},
+		{"/etc/passwd)", false},
+		{"/dev/null/x)", false},
+		{"/dev/null)x", false},
+		{"/tmp/a)", false},
+		{"/dev/null", false},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			if allowed := session.readablePaths(test.path); allowed != test.allowed {
+				t.Errorf("readablePaths(%q) = %v, want %v", test.path, allowed, test.allowed)
+			}
+			params := request(func(_, tool object) {
+				tool["rawInput"], tool["locations"] = object{"path": test.path}, []object{{"path": test.path}}
+			})
+			_, reason := session.decidePermission(params)
+			if allowed := reason == ""; allowed != test.allowed {
+				t.Errorf("permission for %q refused with %q, want allowed %v", test.path, reason, test.allowed)
+			}
+		})
+	}
+}
+
 // A list of paths can be the name of one file as well. Here "first, " is a
 // link out of the open directory, so the one file lies outside.
 func TestListOfPathsIsRefusedWhenItNamesOneUnreadableFile(t *testing.T) {
