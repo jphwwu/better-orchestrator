@@ -37,8 +37,11 @@ type removalAcceptance struct {
 	Head  string `json:"head"`
 	Token string `json:"token"`
 	// BranchTip is the exact object ID of the branch at acceptance.
-	BranchTip    string `json:"branch_tip,omitempty"`
-	DeleteBranch bool   `json:"delete_branch,omitempty"`
+	BranchTip string `json:"branch_tip,omitempty"`
+	// BranchEvidence fingerprints the branch's ref and reflog files at
+	// acceptance (see branchEvidence). Without it the branch is never deleted.
+	BranchEvidence string `json:"branch_evidence,omitempty"`
+	DeleteBranch   bool   `json:"delete_branch,omitempty"`
 }
 
 // restoreWorktreeRemovals marks the workers whose worktree removal was

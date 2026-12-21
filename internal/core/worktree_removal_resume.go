@@ -3,12 +3,16 @@ package core
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // Removal authorities. Only a close and the discard of a rejected start may
@@ -32,8 +36,13 @@ func newRemovalAcceptance(ctx context.Context, review cleanupReview, tree *Workt
 	if tip, err := branchTip(ctx, review.worker.Repository, tree.Branch); err == nil {
 		accepted.BranchTip = tip
 	}
+	if evidence, err := branchEvidence(tree.CommonDir, tree.Branch, accepted.BranchTip); err == nil {
+		accepted.BranchEvidence = evidence
+	}
+	// Without evidence of the very ref that was inspected (a packed or replaced
+	// ref, for one), the branch is never deleted.
 	accepted.DeleteBranch = review.deleteBranch && !tree.Restored && tree.BaseCommit != "" &&
-		accepted.BranchTip == tree.BaseCommit
+		accepted.BranchTip == tree.BaseCommit && accepted.BranchEvidence != ""
 
 	return accepted
 }
@@ -53,22 +62,115 @@ func branchTip(ctx context.Context, repository, branch string) (string, error) {
 	return tip, err
 }
 
+// fileIdentity describes a file Git keeps for a branch: whether it exists, and
+// if so its device, inode, size, modification time and content.
+func fileIdentity(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "absent", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+
+	return fmt.Sprintf("%d:%d:%d:%d:%x", stat.Dev, stat.Ino, info.Size(), info.ModTime().UnixNano(), sum), nil
+}
+
+// branchEvidence fingerprints the loose ref file and the reflog file of the
+// branch as they are now. A ref that is not a loose file with the expected
+// object ID (packed, replaced, unreadable) has no evidence: the error keeps the
+// branch. Deleting and creating the branch again at the same commit changes the
+// files' identity, and so does any later update, reflog entry or reset.
+func branchEvidence(commonDir, branch, tip string) (string, error) {
+	ref := filepath.Join(commonDir, "refs", "heads", filepath.FromSlash(branch))
+	identity, err := fileIdentity(ref)
+	if err != nil {
+		return "", err
+	}
+	if identity == "absent" {
+		return "", errors.New("the branch ref is not a loose file")
+	}
+	data, err := os.ReadFile(ref)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(string(data)) != tip {
+		return "", errors.New("the branch ref does not hold the expected commit")
+	}
+	reflog, err := fileIdentity(filepath.Join(commonDir, "logs", "refs", "heads", filepath.FromSlash(branch)))
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(identity + "|" + reflog))
+
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // removeAcceptedBranch deletes the branch an acceptance covered, and only
-// while it still has the accepted tip: the deletion compares the exact object
-// ID in one Git step, so a branch that advanced or was created again is never
-// removed. It returns removed when the branch is gone, kept when it stays for
-// good (it moved), and an error when Git could not tell, which a later retry may
-// settle. It never prunes.
+// while it is provably the branch that was inspected: its ref and reflog files
+// match the evidence saved at acceptance, its reflog holds no other commit, no
+// stash names it, and no checkout has it. The files are read from the
+// repository, never from the removed worktree. The deletion itself compares
+// the exact object ID in one Git step. It returns removed when the branch is
+// gone, kept when it stays for good, and an error when Git could not tell,
+// which a later retry may settle. A branch that is absent counts as deleted
+// only when no reflog remains. It never prunes.
 func removeAcceptedBranch(ctx context.Context, repository string, tree *Worktree, accepted *removalAcceptance) (removed bool, kept string, err error) {
+	if accepted.BranchEvidence == "" {
+		return false, "no evidence of the inspected branch was saved", nil
+	}
 	tip, err := branchTip(ctx, repository, tree.Branch)
 	if err != nil {
 		return false, "", err
 	}
+	logPath := filepath.Join(tree.CommonDir, "logs", "refs", "heads", filepath.FromSlash(tree.Branch))
 	if tip == "" {
+		if _, err := os.Lstat(logPath); !errors.Is(err, os.ErrNotExist) {
+			return false, "the branch is absent, but a reflog of it remains", nil
+		}
 		return true, "", nil
 	}
 	if tip != accepted.BranchTip {
 		return false, fmt.Sprintf("the branch moved from %s to %s after the removal was accepted", accepted.BranchTip, tip), nil
+	}
+	verify := func() string {
+		evidence, err := branchEvidence(tree.CommonDir, tree.Branch, tip)
+		if err != nil {
+			return "the branch cannot be verified: " + err.Error()
+		}
+		if evidence != accepted.BranchEvidence {
+			return "the branch was replaced or changed after the removal was accepted"
+		}
+		return ""
+	}
+	if reason := verify(); reason != "" {
+		return false, reason, nil
+	}
+
+	commits, err := gitOutput(ctx, repository, "rev-list", "-g", "refs/heads/"+tree.Branch)
+	if err != nil {
+		return false, "", err
+	}
+	for _, commit := range splitGitRecords(commits, "\n") {
+		if commit != accepted.BranchTip {
+			return false, "the branch reflog holds commits that are no longer on it", nil
+		}
+	}
+	stashed, err := branchStashed(ctx, repository, tree.Branch)
+	if err != nil {
+		return false, "", err
+	}
+	if stashed {
+		return false, "the branch has a stash", nil
 	}
 
 	listing, err := gitOutput(ctx, repository, "worktree", "list", "--porcelain", "-z")
@@ -81,10 +183,14 @@ func removeAcceptedBranch(ctx context.Context, repository string, tree *Worktree
 			path = value
 		}
 		if line == "branch refs/heads/"+tree.Branch {
-			return false, "", fmt.Errorf("the branch is checked out at %s", path)
+			return false, "the branch is checked out at " + path, nil
 		}
 	}
 
+	// The last look comes right before the compare-and-delete.
+	if reason := verify(); reason != "" {
+		return false, reason, nil
+	}
 	_, err = gitOutput(ctx, repository, "update-ref", "--no-deref", "-d", "refs/heads/"+tree.Branch, accepted.BranchTip)
 	return err == nil, "", err
 }
@@ -139,10 +245,19 @@ func (s *Service) resumeAcceptedRemoval(run *workerRun) {
 	s.mu.Lock()
 	worker := run.worker
 	busy := s.removing[worker.Worktree.Path]
+	if !busy {
+		// The same gate that guards a removal keeps a concurrent close or cleanup out.
+		s.removing[worker.Worktree.Path] = true
+	}
 	s.mu.Unlock()
 	if busy {
 		return
 	}
+	defer func() {
+		s.mu.Lock()
+		delete(s.removing, worker.Worktree.Path)
+		s.mu.Unlock()
+	}()
 
 	removal, err := s.loadWorktreeRemoval(worker)
 	if err != nil || removal == nil {

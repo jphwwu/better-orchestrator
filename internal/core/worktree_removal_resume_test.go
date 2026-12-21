@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -33,10 +34,17 @@ func writeRemovalRecord(t *testing.T, stateDir string, worker Worker, record wor
 }
 
 // acceptedRecord is what the service saves for a close before Git runs.
-func acceptedRecord(worker Worker, authority string, deleteBranch bool) worktreeRemoval {
-	return worktreeRemoval{Worktree: *worker.Worktree, Accepted: &removalAcceptance{
-		Operation: "op-crashed", Authority: authority, Head: worker.Worktree.BaseCommit,
-		BranchTip: worker.Worktree.BaseCommit, DeleteBranch: deleteBranch,
+func acceptedRecord(t *testing.T, worker Worker, authority string, deleteBranch bool) worktreeRemoval {
+	t.Helper()
+	tree := worker.Worktree
+	evidence, err := branchEvidence(tree.CommonDir, tree.Branch, tree.BaseCommit)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return worktreeRemoval{Worktree: *tree, Accepted: &removalAcceptance{
+		Operation: "op-crashed", Authority: authority, Head: tree.BaseCommit,
+		BranchTip: tree.BaseCommit, BranchEvidence: evidence, DeleteBranch: deleteBranch,
 	}}
 }
 
@@ -201,7 +209,7 @@ func newCrashedClose(t *testing.T, step func(t *testing.T, c *crashedClose)) *cr
 	_, worker, shutdown := startFinishedWriterIn(t, stateDir, initStartupTestRepository(t), nil)
 	shutdown()
 	c := &crashedClose{stateDir: stateDir, worker: worker}
-	c.before = writeRemovalRecord(t, stateDir, worker, acceptedRecord(worker, removalByClose, true))
+	c.before = writeRemovalRecord(t, stateDir, worker, acceptedRecord(t, worker, removalByClose, true))
 	if step != nil {
 		step(t, c)
 	}
@@ -352,15 +360,22 @@ func TestRecoveryNeverDeletesABranchAnotherCheckoutUses(t *testing.T) {
 	if _, err := os.Stat(foreign); err != nil {
 		t.Fatalf("the foreign checkout is gone: %v", err)
 	}
-	if record := loadRemoval(t, restarted, c.worker); record.BranchRemoved {
+	// Once another checkout holds the branch, the step is closed for good: a
+	// later detach must not make the service delete it.
+	if record := loadRemoval(t, restarted, c.worker); record.BranchRemoved || !strings.Contains(record.BranchKept, "checked out") {
 		t.Fatalf("record = %+v", record)
+	}
+	closeGit(t, foreign, "switch", "-q", "--detach")
+	restartService(t, c.stateDir)
+	if !branchExists(t, c.worker.Repository, c.worker.Worktree.Branch) {
+		t.Fatal("a later restart deleted the branch after the other checkout let go of it")
 	}
 }
 
 func TestRecoveryNeverDeletesTheBranchOfAReviewedCleanup(t *testing.T) {
 	t.Parallel()
 	c := newCrashedClose(t, func(t *testing.T, c *crashedClose) {
-		c.before = writeRemovalRecord(t, c.stateDir, c.worker, acceptedRecord(c.worker, removalByCleanup, false))
+		c.before = writeRemovalRecord(t, c.stateDir, c.worker, acceptedRecord(t, c.worker, removalByCleanup, false))
 		c.removeCheckout(t)
 	})
 
@@ -417,4 +432,134 @@ func TestARecordIsCompletedOnlyByItsOwnOperation(t *testing.T) {
 		t.Fatal("another operation completed the record")
 	}
 	c.requireRecordUnchanged(t)
+}
+
+func (c *crashedClose) branch() string { return c.worker.Worktree.Branch }
+
+func requireBranchKept(t *testing.T, c *crashedClose, service *Service, reason string) {
+	t.Helper()
+	if !branchExists(t, c.worker.Repository, c.branch()) {
+		t.Fatal("recovery deleted a branch it could not prove to be the inspected one")
+	}
+	if record := loadRemoval(t, service, c.worker); record.BranchRemoved || !strings.Contains(record.BranchKept, reason) {
+		t.Fatalf("record = %+v, want the branch kept because of %q", record, reason)
+	}
+}
+
+func TestRecoveryKeepsABranchRecreatedAtTheSameCommit(t *testing.T) {
+	t.Parallel()
+	c := newCrashedClose(t, func(t *testing.T, c *crashedClose) {
+		c.removeCheckout(t)
+		c.deleteBranch(t)
+		closeGit(t, c.worker.Repository, "branch", c.branch(), c.worker.Worktree.BaseCommit)
+	})
+
+	requireBranchKept(t, c, restartService(t, c.stateDir), "replaced or changed")
+}
+
+func TestRecoveryKeepsABranchThatWasResetToTheAcceptedCommit(t *testing.T) {
+	t.Parallel()
+	c := newCrashedClose(t, func(t *testing.T, c *crashedClose) {
+		c.removeCheckout(t)
+		closeGit(t, c.worker.Repository, "commit", "-q", "--allow-empty", "-m", "Lost work")
+		closeGit(t, c.worker.Repository, "update-ref", "refs/heads/"+c.branch(), "HEAD")
+		closeGit(t, c.worker.Repository, "update-ref", "refs/heads/"+c.branch(), c.worker.Worktree.BaseCommit)
+	})
+	if tip := closeGit(t, c.worker.Repository, "rev-parse", "refs/heads/"+c.branch()); tip != c.worker.Worktree.BaseCommit {
+		t.Fatalf("fixture: the branch is at %s", tip)
+	}
+
+	requireBranchKept(t, c, restartService(t, c.stateDir), "changed")
+}
+
+func TestRecoveryKeepsABranchAtTheSameTipThatGotAStash(t *testing.T) {
+	t.Parallel()
+	c := newCrashedClose(t, func(t *testing.T, c *crashedClose) {
+		c.removeCheckout(t)
+		repo := c.worker.Repository
+		if err := os.WriteFile(filepath.Join(repo, "stashed.txt"), []byte("one"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		closeGit(t, repo, "add", "stashed.txt")
+		closeGit(t, repo, "commit", "-q", "-m", "Track a file")
+		if err := os.WriteFile(filepath.Join(repo, "stashed.txt"), []byte("two"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stash := closeGit(t, repo, "stash", "create")
+		closeGit(t, repo, "stash", "store", "-m", "On "+c.branch()+": stranded", stash)
+	})
+
+	// The stash does not touch the branch's own files; only the stash check sees it.
+	requireBranchKept(t, c, restartService(t, c.stateDir), "stash")
+}
+
+func runOf(t *testing.T, service *Service, workerID string) *workerRun {
+	t.Helper()
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	run, err := service.workerLocked(workerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return run
+}
+
+func TestAFailedBranchStepChangesNothingAndTheNextTryFinishesIt(t *testing.T) {
+	t.Parallel()
+	c := newCrashedClose(t, nil)
+	service := restartService(t, c.stateDir)
+	c.removeCheckout(t)
+	record := loadRemoval(t, service, c.worker)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	service.finishRemovalBranch(canceled, c.worker, *record)
+
+	if !branchExists(t, c.worker.Repository, c.branch()) {
+		t.Fatal("a failed step deleted the branch")
+	}
+	c.requireRecordUnchanged(t)
+
+	run := runOf(t, service, c.worker.ID)
+	service.resumeAcceptedRemoval(run)
+	service.resumeAcceptedRemoval(run)
+	if branchExists(t, c.worker.Repository, c.branch()) {
+		t.Fatal("the retry did not finish the accepted step")
+	}
+	if done := loadRemoval(t, service, c.worker); !done.BranchRemoved || !done.Removed {
+		t.Fatalf("record = %+v", done)
+	}
+}
+
+func TestAFailedRecordWriteAfterTheDeletionNeverMakesARecreatedBranchDeletable(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only directory")
+	}
+	c := newCrashedClose(t, nil)
+	service := restartService(t, c.stateDir)
+	c.removeCheckout(t)
+	if err := os.Chmod(c.stateDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	restore := func() {
+		if err := os.Chmod(c.stateDir, 0o700); err != nil {
+			t.Error(err)
+		}
+	}
+	defer restore()
+
+	service.resumeAcceptedRemoval(runOf(t, service, c.worker.ID))
+
+	restore()
+	if branchExists(t, c.worker.Repository, c.branch()) {
+		t.Fatal("the accepted deletion did not run")
+	}
+	c.requireRecordUnchanged(t)
+	closeGit(t, c.worker.Repository, "branch", c.branch(), c.worker.Worktree.BaseCommit)
+
+	restarted := restartService(t, c.stateDir)
+
+	requireBranchKept(t, c, restarted, "")
 }
