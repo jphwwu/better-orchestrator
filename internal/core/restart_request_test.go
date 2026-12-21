@@ -194,9 +194,9 @@ func TestRestartHandsTheWorktreeWithItsPartialWorkToANewWorker(t *testing.T) {
 		}
 	}
 
-	// The coordinating agent got the old request with the restart answer.
+	// The restart response left the canceled request pending for its owner.
 	waited, err := f.service.WaitRequests(t.Context(), []string{f.receipt.RequestID}, restartOwner, false, WaitOptions{Stalls: true})
-	if err != nil || waited.RestartedAs == nil {
+	if err != nil || waited.RestartedAs == nil || waited.AckID == "" {
 		t.Fatalf("wait on the old request = %+v, %v", waited.RestartedAs, err)
 	}
 	if _, err := os.Stat(second.checkout); err != nil {

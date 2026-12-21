@@ -137,6 +137,12 @@ type runScope struct {
 	label   string
 }
 
+// A private service has one session. Shared results require an identified
+// conversation that still owns the worker, including at confirmation time.
+func (scope runScope) owns(w Worker) bool {
+	return scope.owner != "" && (scope.private || w.OwnerID == scope.owner)
+}
+
 // deliveryWait is one wait for any reply or for a run.
 type deliveryWait struct {
 	scope runScope
@@ -183,7 +189,7 @@ func (s *Service) WaitRun(ctx context.Context, owner string, private bool, input
 	if err := input.validate(); err != nil {
 		return RunBundle{}, err
 	}
-	if owner == "" && !private {
+	if owner == "" {
 		return RunBundle{}, ErrNoConversation
 	}
 	label := workerLabel(input.RunLabel)
@@ -223,7 +229,7 @@ func (s *Service) WaitRun(ctx context.Context, owner string, private bool, input
 // and only then refuse a wait that covers no worker.
 func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (deliveryReturn, error) {
 	owner := wait.scope.owner
-	if err := s.confirmAckLocked(owner, wait.ack); err != nil {
+	if err := s.confirmAckLocked(wait.scope, wait.ack); err != nil {
 		return deliveryReturn{}, err
 	}
 	var deadline time.Time
@@ -471,7 +477,7 @@ func omitRunFailures(entry RunEntry) RunEntry {
 // inRunScopeLocked reports whether a wait of scope covers the worker. A
 // reviewer or verifier belongs to its writer's run.
 func (s *Service) inRunScopeLocked(w Worker, scope runScope) bool {
-	if !scope.private && w.OwnerID != scope.owner {
+	if !scope.owns(w) {
 		return false
 	}
 	return scope.label == "" || s.runLabelLocked(w) == scope.label

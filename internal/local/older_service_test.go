@@ -14,8 +14,7 @@ import (
 
 // The one table-driven test of the rule for an older shared service: every
 // client method answers with the hint to update it when the service predates
-// its route, except the two that keep a fallback (WaitFirst waits on each
-// request, ServiceIdentity reports its unsupported build). A service without
+// its route, except ServiceIdentity, which reports its unsupported build. A service without
 // the route answers with the bare 404 of the router.
 func TestClientMethodsAnswerTheUpdateHintOnAServiceWithoutTheirRoute(t *testing.T) {
 	t.Setenv(autostartEnv, "1")
@@ -272,26 +271,8 @@ func TestClientMethodsTakeABare405AsAnOlderService(t *testing.T) {
 	}
 }
 
-// The two methods with a fallback keep it: WaitFirst waits on each request
-// through the older wait route, ServiceIdentity reports the unsupported build.
-func TestWaitFirstAndServiceIdentityKeepTheirFallbacksOnAnOlderService(t *testing.T) {
+func TestServiceIdentityKeepsItsFallbackOnAnOlderService(t *testing.T) {
 	t.Setenv(autostartEnv, "1")
-	t.Run("wait first waits on each request", func(t *testing.T) {
-		client := clientForDirectory(t.TempDir(), coordinator)
-		client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/wait/request_1":
-				writeJSON(w, http.StatusOK, core.RequestStatus{Request: core.Request{Receipt: core.Receipt{RequestID: "request_1"}, Status: "completed"}})
-			default:
-				http.NotFound(w, r)
-			}
-		})}
-
-		result, err := client.WaitFirst(t.Context(), []string{"request_1"}, false, nil, "")
-		if err != nil || result.RequestID != "request_1" || result.Status != "completed" {
-			t.Fatalf("wait first on an older service = %+v, %v; want the older wait route's answer", result, err)
-		}
-	})
 	t.Run("service identity reports its build unsupported", func(t *testing.T) {
 		client := clientForDirectory(t.TempDir(), coordinator)
 		client.http.Transport = handlerTransport{http.NotFoundHandler()}

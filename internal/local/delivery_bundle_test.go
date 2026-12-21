@@ -117,13 +117,7 @@ func TestANewClientNamesTheUpdateWhenAnOlderServiceDeliversWithoutABundle(t *tes
 		writeJSON(response, http.StatusOK, []core.CoordinatorRequest{{RequestID: "request_one", Status: "completed"}})
 		return response.Result(), nil
 	})
-	var notice string
-	previous := OlderServiceNotice
-	OlderServiceNotice = func(message string) { notice = message }
-	t.Cleanup(func() { OlderServiceNotice = previous })
-
-	bundle, err := client.WaitAny(t.Context(), false, "", 20*time.Second)
-	if err != nil || bundle.BundleID != "" || len(bundle.Results) != 1 || !strings.Contains(notice, "better-orchestrator update") {
-		t.Fatalf("wait against an older service = %+v, %v, notice %q", bundle, err, notice)
+	if _, err := client.WaitAny(t.Context(), false, "", 20*time.Second); err != errOlderService {
+		t.Fatalf("bare list: %v", err)
 	}
 }

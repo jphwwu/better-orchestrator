@@ -11,7 +11,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -134,6 +133,16 @@ func run(ctx context.Context, args []string) error {
 		return runDoctor(ctx, args, os.Stdout)
 	case "mcp":
 		return runMCP(ctx, args)
+	case "ack":
+		id, rest := splitRequestArgs(args)
+		if id == "" || len(rest) != 0 {
+			return commandUsageError("ack")
+		}
+		client, err := sharedClient(ctx)
+		if err != nil {
+			return err
+		}
+		return printJSON(client.AckDelivery(ctx, core.DeliveryAck{AckID: id}))
 	case "wait":
 		return runWait(ctx, args)
 	case "reply":
@@ -349,7 +358,6 @@ func runWait(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	local.OlderServiceNotice = onceToStderr()
 
 	client, err := local.CoordinatorClient()
 	if err != nil {
@@ -437,8 +445,7 @@ type bundledRequest struct {
 }
 
 // printBundle prints a delivery bundle: its ID on the first line, then each
-// result as a JSON line that names the bundle too. Results an older service
-// delivered on send come without the ID line.
+// result as a JSON line that names the bundle too.
 func printBundle(stdout io.Writer, bundle local.WaitAnyResult, fullTask bool) error {
 	if bundle.BundleID != "" {
 		if _, err := fmt.Fprintf(stdout, "bundle: %s\n", bundle.BundleID); err != nil {
@@ -652,14 +659,6 @@ func parseWaitArgs(args []string) ([]string, waitOptions, error) {
 	}
 
 	return requestIDs, options, nil
-}
-
-// onceToStderr prints the first message it gets on stderr and drops the rest.
-func onceToStderr() func(string) {
-	var once sync.Once
-	return func(message string) {
-		once.Do(func() { fmt.Fprintln(os.Stderr, message) })
-	}
 }
 
 func splitRequestArgs(args []string) (string, []string) {

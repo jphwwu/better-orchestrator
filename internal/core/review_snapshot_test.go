@@ -94,7 +94,7 @@ func TestIndependentReviewCoversLargePatchAndListsBinaryFilesMarkedAsText(t *tes
 	}
 
 	fixture.reviewer.reply <- `{"verdict":"clean"}`
-	child, err := fixture.WaitForDelivery(t.Context(), parent.Review.ReviewerRequestID)
+	child, err := fixture.Wait(t.Context(), parent.Review.ReviewerRequestID)
 	if err != nil || child.Review.Status != "clean" || !slices.Equal(child.Review.BinaryFilesNotRead, binaries) ||
 		!strings.Contains(child.Reply, `Binary file not read · "committed[1].png"`) {
 		t.Fatalf("reviewer result = %+v, %v", child.Review, err)
@@ -318,7 +318,7 @@ func TestOversizedReviewSkipsReviewersAndStopsCorrections(t *testing.T) {
 	}
 
 	writerID := fixture.original.RequestID
-	result, err := fixture.WaitForDelivery(t.Context(), writerID)
+	result, err := fixture.Wait(t.Context(), writerID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -66,7 +66,7 @@ func TestClaimAdoptsTheExplicitConversationLabel(t *testing.T) {
 	owner := WorkerOwner{OwnerID: "owner-a", OwnerLabel: "bo"}
 	startLabelTestWorker(t, service, owner, "Release audit")
 	loose := startLabelTestWorker(t, service, WorkerOwner{}, "")
-	if _, err := service.DeliveryStatus(loose.RequestID); err != nil {
+	if _, err := service.Status(loose.RequestID); err != nil {
 		t.Fatal(err)
 	}
 

@@ -56,3 +56,15 @@ Point 5 changes for private sessions: a private MCP session now waits through `w
 ## Follow-up on December 13, 2026
 
 Clients without bundles no longer keep decision 3 (ticket 52). The service refuses a wait for any reply, a wait on one request (also `--reply`) and a wait on several requests when the client does not say it confirms (`confirm`), and tells the client to load the current build; it marks nothing delivered or confirmed for such a wait. A wait for a run takes no `confirm` and sends events in bundles. An empty return, including a timeout with no events, has no bundle ID. Bundle delivery of a result, question or stall requires an ack. Targeted waits, `status` and the answer of `restart_request` still deliver a finished request on read, including in private sessions. The result remains readable by ID. A repeat carries the same entries under the original bundle ID, except questions and stalls confirmed by a single wait's ack. The owner decided it: he is the only user, and a conversation whose MCP server predates bundles reconnects or restarts first.
+
+## Follow-up accepted on December 21, 2026
+
+A caller can exit before it receives a targeted response. A different conversation can also read a finished request by ID. Neither event should consume the owner's automatic delivery. This supersedes delivery on read and on restart in the earlier decisions.
+
+Structured waits on one or several IDs now use the same persisted acknowledgment records as questions and stalls. Save the ID and event set before responding. Reuse the ID for the same owner and outstanding events. Only an explicit ack delivers a result. The receiver can confirm on its next wait or separately with `ack ACK_ID` or `ack_delivery`. Keep open result IDs until confirmed, confirmed IDs for seven days and unconfirmed targeted question or stall IDs for seven days. Historical results keep their delivery state.
+
+A shared result requires the same nonempty current owner at issue and confirmation. A private service uses its session ID. An earlier owner's confirmation cannot consume the new owner's result. Targeted waits do not reserve results against bundles. Keep already issued bundles and their finished entries fixed, trimming only confirmed questions and stalls. Receivers deduplicate by request ID and confirm overlapping IDs independently.
+
+Status, text replies and targeted timeout status reads never issue or confirm a result ID. A text wait can still confirm earlier events explicitly and report a stall. Restart leaves the canceled request pending. Waits withhold it until handover ends. Its restarted_as link identifies the successor after a lost response.
+
+The previous confirm flag alone cannot distinguish these contracts. Coordinator clients use versioned routes for status, text, waits, confirmation and restart, with no fallback. Services still accept earlier status reads and compatible bundle waits, and refuse legacy targeted waits and coordinator restarts before any effect. The TUI keeps its non-delivering routes. See [Confirm receipt](../coordinating-agent.md#confirm-receipt).

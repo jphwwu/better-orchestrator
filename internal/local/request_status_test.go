@@ -29,15 +29,15 @@ func TestClientProjectsLegacyResponsesWithoutRepeatingDelivery(t *testing.T) {
 		legacy any
 		read   readResult
 	}{
-		{"/status/request_old", core.RequestStatus{Request: request, RequestWorkerStatus: core.RequestWorkerStatus{
+		{"/v2/status/request_old", core.RequestStatus{Request: request, RequestWorkerStatus: core.RequestWorkerStatus{
 			Runtime: request.Runtime, Role: "writing",
 		}}, func(client *Client, ctx context.Context, detail bool) (core.CoordinatorRequest, error) {
 			return client.Status(ctx, request.RequestID, detail)
 		}},
-		{"/wait/request_old", request, func(client *Client, ctx context.Context, detail bool) (core.CoordinatorRequest, error) {
+		{"/v2/wait/request_old", request, func(client *Client, ctx context.Context, detail bool) (core.CoordinatorRequest, error) {
 			return client.Wait(ctx, request.RequestID, detail)
 		}},
-		{"/deliveries/wait", []core.Request{request}, func(client *Client, ctx context.Context, detail bool) (core.CoordinatorRequest, error) {
+		{"/v2/deliveries/wait", map[string]any{"bundle_id": "bundle_one", "results": []core.Request{request}}, func(client *Client, ctx context.Context, detail bool) (core.CoordinatorRequest, error) {
 			bundle, err := client.WaitAny(ctx, detail, "", 0)
 			if err != nil {
 				return core.CoordinatorRequest{}, err
@@ -94,9 +94,9 @@ func TestWaitAnyBoundsFailuresWhenProjectingAnOlderServiceResponse(t *testing.T)
 	client.http.Transport = autostartProbe(func(*http.Request) (*http.Response, error) {
 		response := httptest.NewRecorder()
 		group := core.ToolGroup{Kind: "exec", Call: "make test", Status: "failed", Output: "assertion failed"}
-		writeJSON(response, http.StatusOK, []core.Request{{
+		writeJSON(response, http.StatusOK, map[string]any{"bundle_id": "bundle_one", "results": []core.Request{{
 			ToolGroups: []core.ToolGroup{group, group, group, group},
-		}})
+		}}})
 		return response.Result(), nil
 	})
 

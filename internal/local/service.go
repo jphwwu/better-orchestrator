@@ -415,7 +415,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			writeJSON(w, http.StatusOK, result)
 		}
 	})
-	mux.HandleFunc("POST /requests/{requestID}/restart", func(w http.ResponseWriter, r *http.Request) {
+	restart := func(w http.ResponseWriter, r *http.Request) {
 		// As for cancel: the user may restart any worker's request, a
 		// coordinating agent only its own.
 		var input core.RestartInput
@@ -442,7 +442,13 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		default:
 			writeJSON(w, http.StatusOK, result)
 		}
-	})
+	}
+	mux.HandleFunc("POST /v2/requests/{requestID}/restart", restart)
+	if actor == coordinator {
+		mux.HandleFunc("POST /requests/{requestID}/restart", refuseLegacyDelivery)
+	} else {
+		mux.HandleFunc("POST /requests/{requestID}/restart", restart)
+	}
 	mux.HandleFunc("POST /findings/dismiss", func(w http.ResponseWriter, r *http.Request) {
 		dismissFinding(w, r, service, actor)
 	})
@@ -497,15 +503,13 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			serveSnapshot(service, w, r)
 		})
 	}
-	status := service.Status
-	if actor == coordinator {
-		status = service.DeliveryStatus
-	}
-	mux.HandleFunc("GET /status/{requestID}", func(w http.ResponseWriter, r *http.Request) {
-		result, err := status(r.PathValue("requestID"))
+	status := func(w http.ResponseWriter, r *http.Request) {
+		result, err := service.Status(r.PathValue("requestID"))
 		writeTargetedResult(w, r, result, err)
-	})
-	mux.HandleFunc("GET /wait/{requestID}", func(w http.ResponseWriter, r *http.Request) {
+	}
+	mux.HandleFunc("GET /v2/status/{requestID}", status)
+	mux.HandleFunc("GET /status/{requestID}", status)
+	waitOne := func(w http.ResponseWriter, r *http.Request) {
 		var result core.RequestStatus
 		var err error
 		switch {
@@ -514,10 +518,10 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		case !confirms(r):
 			writeError(w, http.StatusBadRequest, errWaitWithoutConfirm)
 			return
-		case r.URL.Query().Get("stall_events") == "true" && r.URL.Query().Get("reply_only") == "true":
+		case r.URL.Query().Get("reply_only") == "true":
 			// wait --reply: the end of the request, or its stall; questions
 			// do not end this wait.
-			options := ackOptions(r, core.WaitOptions{Stalls: true, IgnoreQuestions: true})
+			options := ackOptions(r, core.WaitOptions{Stalls: true, IgnoreQuestions: true, ReplyOnly: true})
 			if value := r.URL.Query().Get("stall"); value != "" {
 				stall, err := time.ParseDuration(value)
 				if err != nil || stall < 0 || stall > core.MaxStallLimit {
@@ -533,8 +537,14 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		}
 
 		writeTargetedResult(w, r, result, err)
-	})
-	mux.HandleFunc("GET /waits", func(w http.ResponseWriter, r *http.Request) {
+	}
+	mux.HandleFunc("GET /v2/wait/{requestID}", waitOne)
+	if actor == coordinator {
+		mux.HandleFunc("GET /wait/{requestID}", refuseLegacyDelivery)
+	} else {
+		mux.HandleFunc("GET /wait/{requestID}", waitOne)
+	}
+	waitMany := func(w http.ResponseWriter, r *http.Request) {
 		if !confirms(r) {
 			writeError(w, http.StatusBadRequest, errWaitWithoutConfirm)
 			return
@@ -561,9 +571,19 @@ func serverFor(service *core.Service, actor role) *http.Server {
 
 		result, err := service.WaitRequests(r.Context(), ids, requestWorkerOwner(r).OwnerID, false, options)
 		writeRequest(w, result.CoordinatorResult(includeToolGroups(r)), err)
-	})
+	}
 	if actor == coordinator {
-		mux.HandleFunc("POST /deliveries/wait", func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("GET /v2/waits", waitMany)
+		mux.HandleFunc("GET /waits", refuseLegacyDelivery)
+		mux.HandleFunc("POST /v2/deliveries/ack", func(w http.ResponseWriter, r *http.Request) {
+			var ack core.DeliveryAck
+			if err := json.NewDecoder(r.Body).Decode(&ack); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			writeRequest(w, ack, service.AckDelivery(r.Header.Get(workerOwnerHeader), false, ack.AckID))
+		})
+		waitAny := func(w http.ResponseWriter, r *http.Request) {
 			if !confirms(r) {
 				writeError(w, http.StatusBadRequest, errWaitWithoutConfirm)
 				return
@@ -575,27 +595,26 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			}
 			bundle, err := service.WaitAnyBundle(r.Context(), r.Header.Get(workerOwnerHeader), r.URL.Query().Get("ack"), debounce)
 			writeRequest(w, bundleResponse(bundle, includeToolGroups(r)), err)
-		})
+		}
+		mux.HandleFunc("POST /v2/deliveries/wait", waitAny)
+		mux.HandleFunc("POST /deliveries/wait", waitAny)
 	}
 
 	return &http.Server{Handler: mux, ReadTimeout: 5 * time.Second}
 }
 
-// confirms reports whether the client confirms what a wait returns: it
-// passes the IDs it received back as acks (delivery bundles). Clients built
-// since delivery bundles send confirm on these waits; only their fallback
-// for a service without /waits (Client.Wait) does not, and never reaches a
-// current service.
+// The previous targeted routes sent confirm=true for questions and stalls
+// but could not acknowledge results. Refuse them before applying any ack.
+func refuseLegacyDelivery(w http.ResponseWriter, _ *http.Request) {
+	writeError(w, http.StatusBadRequest, errWaitWithoutConfirm)
+}
+
 func confirms(r *http.Request) bool {
 	return r.URL.Query().Get("confirm") == "true"
 }
 
-// errWaitWithoutConfirm refuses a wait of a client built before delivery
-// bundles. Such a client cannot confirm what a wait returns, so a wait it
-// loses would lose its results, questions and stalls; the refusal marks
-// nothing delivered or confirmed.
-var errWaitWithoutConfirm = errors.New("this client is older than the shared service and cannot confirm what a wait returns, " +
-	"so the service refuses the wait; nothing was delivered or confirmed. Load the current build: " +
+var errWaitWithoutConfirm = errors.New("this client is older than the shared service and cannot confirm what a wait returns under the current delivery contract. " +
+	"Nothing was changed, delivered or confirmed. Load the current build: " +
 	buildinfo.HarnessHints([]string{buildinfo.HarnessClaudeCode, buildinfo.HarnessCodex, buildinfo.HarnessCopilot}) +
 	" From a shell, run the better-orchestrator binary the service runs.")
 

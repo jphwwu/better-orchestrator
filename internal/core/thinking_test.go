@@ -119,11 +119,11 @@ func TestThinkingPersistsInTheTUISnapshotAcrossServiceRestart(t *testing.T) {
 		t.Fatal("finishing the request changed an earlier snapshot")
 	}
 
-	status, err := restarted.DeliveryStatus(receipt.RequestID)
+	status, err := restarted.Status(receipt.RequestID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := restarted.WaitForDelivery(t.Context(), receipt.RequestID)
+	result, err := restarted.Wait(t.Context(), receipt.RequestID)
 	if err != nil {
 		t.Fatal(err)
 	}

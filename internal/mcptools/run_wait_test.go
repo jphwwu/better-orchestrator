@@ -105,7 +105,7 @@ func TestWaitForRunWorksInAPrivateSessionUnderItsSessionID(t *testing.T) {
 	}
 }
 
-func TestPrivateTargetedReadsDeliverFinishedRequestsToRunWait(t *testing.T) {
+func TestPrivateTargetedReadsLeaveFinishedRequestsForRunWaitUntilAck(t *testing.T) {
 	for _, read := range []struct {
 		name string
 		tool string
@@ -135,7 +135,7 @@ func TestPrivateTargetedReadsDeliverFinishedRequestsToRunWait(t *testing.T) {
 					}
 					oldID = first.BundleID
 				}
-				readReply := func(tool string, args map[string]any) {
+				readReply := func(tool string, args map[string]any) string {
 					t.Helper()
 					var reply core.CoordinatorRequest
 					if err := json.Unmarshal(call(tool, args), &reply); err != nil {
@@ -144,24 +144,32 @@ func TestPrivateTargetedReadsDeliverFinishedRequestsToRunWait(t *testing.T) {
 					if reply.RequestID != "request_one" || reply.Status != "completed" || reply.Reply != "Done.\r\nMore detail." {
 						t.Fatalf("%s = %+v, want the finished reply", tool, reply)
 					}
+					return reply.AckID
 				}
-				readReply(read.tool, read.args)
+				id := readReply(read.tool, read.args)
+				if (id != "") != (read.tool == "wait_for_reply") {
+					t.Fatalf("%s ack %q", read.tool, id)
+				}
 				again := wait("")
-				if oldID == "" {
-					if len(again.Entries) != 0 {
-						t.Fatalf("run wait after %s returned %d new entries, want none", read.tool, len(again.Entries))
-					}
-				} else if again.BundleID != oldID || !again.Repeat || len(again.Entries) != 1 || again.Entries[0].RequestID != "request_one" {
-					t.Fatalf("run wait after %s = %+v, want the original bundle repeated with request_one", read.tool, again)
+				if again.BundleID == "" || len(again.Entries) != 1 || again.Entries[0].RequestID != "request_one" || again.Repeat != (oldID != "") || oldID != "" && again.BundleID != oldID {
+					t.Fatalf("after %s: %+v", read.tool, again)
 				}
-				// The finished reply remains readable through either targeted tool.
 				args := map[string]any{"request_id": "request_one"}
-				readReply("request_status", args)
-				readReply("wait_for_reply", args)
-				if oldID != "" {
-					if again := wait(oldID); len(again.Entries) != 0 {
-						t.Fatalf("run wait after acknowledging %s = %+v, want no delivered reply", oldID, again)
-					}
+				ack := readReply("wait_for_reply", args)
+				if ack == "" || id != "" && ack != id {
+					t.Fatalf("targeted ack %q after %q", ack, id)
+				}
+				for range 2 {
+					call("ack_delivery", map[string]any{"ack_id": ack})
+				}
+				if readReply("request_status", args) != "" || readReply("wait_for_reply", args) != "" {
+					t.Fatal("confirmed request got a new ack")
+				}
+				if replay := wait(""); replay.BundleID != again.BundleID || !replay.Repeat || len(replay.Entries) != 1 {
+					t.Fatalf("ack changed existing bundle: %+v", replay)
+				}
+				if empty := wait(again.BundleID); len(empty.Entries) != 0 {
+					t.Fatalf("new bundle after ack: %+v", empty)
 				}
 			})
 		}

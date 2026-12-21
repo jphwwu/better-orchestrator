@@ -588,6 +588,17 @@ Use status to find prompt IDs and choices. Secret questions stay in the TUI.`,
 		examples: []string{"answer REQUEST_ID --text 'Use SQLite.'", "answer REQUEST_ID --question QUESTION_ID --answer format=JSON --answer tests=unit"},
 		guide:    coordinatingHelp,
 	},
+	"ack": {
+		summary: "Confirm a wait result or bundle without waiting again.",
+		usage:   []string{"ack ACK_ID"},
+		description: `Pass the ack_id or bundle_id from a wait after processing its events.
+The command returns the ID as JSON and works after the last worker closes.
+Only the current owner can confirm a finished result. A repeated confirmation
+is safe for seven days. An unknown ID or another conversation's ID fails.
+You can also pass the ID to your next wait with --ack.`,
+		examples: []string{"ack ACK_ID", "ack BUNDLE_ID"},
+		guide:    coordinatingHelp,
+	},
 	"wait": {
 		summary: "Wait for a request or any undelivered results.",
 		usage: []string{"wait REQUEST_ID [REQUEST_ID ...] [--tool-groups] [--full] [--timeout SECONDS] [--stall DURATION] [--ack ID]",
@@ -599,11 +610,11 @@ not confirmed. A request whose runtime stays silent longer than its stall
 limit (10 minutes unless the worker was started with another) returns with
 "status": "working" and a "stalled" object (since, seconds, limit_seconds),
 and the command exits with code 3. The worker keeps running: wait again,
-cancel it, send a follow-up or restart it with another model. A result that
-carries a question or a stall has an "ack_id": pass it with --ack on your next
-wait to confirm it. Until then every wait returns that question or stall
-again; after the ack an unanswered question or the same stall is not returned
-again, and the wait blocks until the request finishes, asks, or stalls anew.
+cancel it, send a follow-up or restart it with another model. A JSON wait returns
+an ack_id for your pending results, questions and stalls. After processing
+them, run ack ACK_ID or pass --ack ID on your next wait. Without confirmation,
+questions and stalls return while pending. A finished request remains readable
+by ID. Deduplicate results by request_id across waits and bundles.
 With several request IDs the first of them to finish, ask or stall is
 returned, and "also_stalled" lists the other given requests that are stalled
 then (request_id, worker_id, since, seconds, limit_seconds); the ack_id covers
@@ -616,11 +627,11 @@ wait --any returns a delivery bundle: the conversation's finished requests,
 questions and stalls not yet confirmed. The first line is "bundle: ID", then
 one JSON object per result, each with "bundle_id" and, when the bundle was
 sent before, "repeat": true. Pass the ID with --ack on your next wait --any:
-it confirms the bundle and then waits for the next one. Until you do, every
-wait --any returns the same bundle again with the same content; nothing
-confirms it but the ack. A read-only worker is archived as finished only once
-its bundle is confirmed. An older service prints no bundle line, delivers the
-results on send and says on stderr to update it. Finished requests that end
+it confirms the bundle and then waits for the next one. You can also use
+ack ID. Until then the bundle keeps its ID and all finished entries. A
+targeted ack can remove questions and stalls from the replay. Automatic
+archival of a read-only worker requires confirmation or a user read of
+its last result. Finished requests that end
 within the debounce (20 seconds by default) of the first come in one bundle.
 
 wait --run LABEL waits for one run of this conversation's workers and prints
@@ -639,7 +650,10 @@ so far with "woke_for": "timeout"; a confirmed stall or an unanswered
 question keeps the run busy until it ends.
 The default JSON includes summaries of steps and prior review rounds and the
 first 500 characters of the task ("task_truncated": true when it was longer).
-Reading a finished result counts as delivery for its owning conversation.
+Only the current owner receives a result ack_id. A text read (--reply) or
+the status read after a targeted timeout issues no result ack_id, even if
+the request has just finished. An explicit --ack can still take effect.
+Older services require an update before any wait.
 With --timeout, a request that is still running when the time is up is not an
 error: the JSON is its current status with "wait_timed_out": true, and the
 worker keeps running. Wait again later for the reply.`,
@@ -651,9 +665,7 @@ worker keeps running. Wait again later for the reply.`,
   --stall DURATION
                  Return a request once its runtime was silent for DURATION,
                  such as 5m, instead of its stall limit; 0 waits without
-                 stall returns. Also works with --reply. Against an older
-                 service the wait watches the request's model_silence
-                 instead and says so once; --reply then waits for the end.
+                 stall returns. Also works with --reply.
   --reply        Print the reply alone for one request. Fails if the request
                  did not complete successfully with a reply. A stall exits
                  with code 3 and one line on stderr. Off by default.
@@ -671,8 +683,7 @@ worker keeps running. Wait again later for the reply.`,
                  With --any or --run, hold finished requests SECONDS after
                  the first of them ended, so close ones come in one bundle.
                  Default 20; 0 returns on the first. Questions, stalls, rate
-                 limits and failures are never held. An older service
-                 ignores it.
+                 limits and failures are never held.
 
 Run
   --run LABEL    Wait for the workers of this conversation with the run
@@ -719,7 +730,7 @@ or skipped check or a check that could not run adds a notice to the reply.
 A canceled or interrupted request's partial reply is marked incomplete
 and the command exits with status 1.
 If the request is still running, the command reports that and exits immediately.
-Reading a finished request counts as delivery, like status and wait.`,
+Reading text leaves delivery pending. Use a JSON wait to get an ack_id.`,
 		examples: []string{"reply REQUEST_ID", "reply REQUEST_ID > reply.txt"},
 		guide:    coordinatingHelp,
 	},
@@ -729,8 +740,8 @@ Reading a finished request counts as delivery, like status and wait.`,
 		description: `Read a shared-service request's current state and available results as JSON.
 The default JSON includes summaries of steps and prior review rounds and the
 first 500 characters of the task ("task_truncated": true when it was longer).
-Use the request ID from its receipt. Reading a finished result counts as
-delivery for its owning conversation.
+Use the request ID from its receipt. This read never confirms a result
+or issues an ack_id.
 
 mcp_servers shows an explicit selection of server names.
 An empty list means no servers are enabled.
@@ -919,7 +930,10 @@ limit. --effort without --model keeps the model.
 
 The old request ends canceled (canceled_by.action restart) with restarted_as
 naming the new worker and request, which carries restart_of; the old worker
-moves to the archive. A model or effort the runtime refuses, or a runtime that
+moves to the archive. The canceled result still needs confirmation. If the
+response is lost, wait on the old ID and inspect restarted_as. A status read
+during handover can lack the link. A second restart is refused.
+A model or effort the runtime refuses, or a runtime that
 is not signed in, is refused before the cancel and the request keeps running.
 If the new worker cannot start after the cancel, the old worker keeps its
 worktree and the answer says why. A finished or failed request is refused:

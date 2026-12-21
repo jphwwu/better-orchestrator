@@ -67,8 +67,7 @@ type deliveryBundle struct {
 	// Scope is the run label the bundle was made for; empty for all of the
 	// owner's workers.
 	Scope string `json:"scope,omitempty"`
-	// Single marks the ack ID of a single wait: it covers the questions and
-	// stalls that wait returned and is never re-sent as a bundle.
+	// A targeted wait's ack never reserves entries for bundle replay.
 	Single    bool      `json:"single,omitempty"`
 	Sequence  int64     `json:"sequence"`
 	CreatedAt time.Time `json:"created_at"`
@@ -139,29 +138,23 @@ func (s *Service) issueBundleLocked(wait deliveryWait, entries ackEntries, retur
 		Content: returned.statuses, More: returned.more, Brief: wait.brief})
 }
 
-// issueAckLocked records a new ack ID for the owner before anything is
-// returned under it. A single wait that returns the same questions and
-// stalls again gets the ID it got before.
-func (s *Service) issueAckLocked(owner, scope string, single bool, entries ackEntries, content []RequestStatus) (*deliveryBundle, error) {
-	if single {
-		s.pruneSingleAcksLocked()
-		for _, bundle := range s.bundles {
-			if bundle.Single && bundle.Owner == owner && sameEntries(bundle.ackEntries, entries) {
-				return bundle, nil
-			}
+// issueAckLocked reuses a targeted wait's ID for the same events.
+func (s *Service) issueAckLocked(owner string, entries ackEntries) (*deliveryBundle, error) {
+	s.pruneSingleAcksLocked()
+	for _, bundle := range s.bundles {
+		if bundle.Single && bundle.Owner == owner && sameEntries(bundle.ackEntries, entries) {
+			return bundle, nil
 		}
 	}
-
-	return s.recordAckLocked(&deliveryBundle{Owner: owner, Scope: scope, Single: single, ackEntries: entries, Content: content})
+	return s.recordAckLocked(&deliveryBundle{Owner: owner, Single: true, ackEntries: entries})
 }
 
-// pruneSingleAcksLocked drops the ack IDs of single waits that nobody
-// passed back within the retention of confirmed IDs, so they do not pile up.
-// A client that passes one later is refused, as for a confirmed ID that old.
+// Only question and stall IDs expire without confirmation. A targeted
+// result remains confirmable even when another ack delivered it first.
 func (s *Service) pruneSingleAcksLocked() {
 	cutoff := s.currentTime().Add(-confirmedAckRetention)
 	for id, bundle := range s.bundles {
-		if !bundle.Single || !bundle.CreatedAt.Before(cutoff) {
+		if !bundle.Single || len(bundle.Results) != 0 || !bundle.CreatedAt.Before(cutoff) {
 			continue
 		}
 		delete(s.bundles, id)
@@ -176,8 +169,6 @@ func (s *Service) pruneSingleAcksLocked() {
 func (s *Service) recordAckLocked(bundle *deliveryBundle) (*deliveryBundle, error) {
 	s.bundleSequence++
 	bundle.ID, bundle.Sequence, bundle.CreatedAt = newAckID(bundle.Single), s.bundleSequence, s.currentTime().UTC()
-	// A single wait's ack can still confirm a replayed question or stall
-	// after a restart.
 	if err := s.writeBundleFile(bundle.ID+".json", bundle); err != nil {
 		return nil, fmt.Errorf("record delivery bundle: %w", err)
 	}
@@ -206,20 +197,55 @@ func questionIDs(questions []Question) []string {
 }
 
 func sameEntries(a, b ackEntries) bool {
-	return slices.Equal(a.Results, b.Results) && slices.Equal(a.Questions, b.Questions) && slices.Equal(a.Stalls, b.Stalls)
+	if !slices.Equal(a.Results, b.Results) || !slices.Equal(a.Questions, b.Questions) || len(a.Stalls) != len(b.Stalls) {
+		return false
+	}
+	// Older records keep stalls in the order of the request IDs. Match
+	// episodes independently of that order, taking each one only once.
+	if slices.Equal(a.Stalls, b.Stalls) {
+		return true
+	}
+	remaining := make(map[stallEntry]int, len(a.Stalls))
+	for _, stall := range a.Stalls {
+		remaining[stall]++
+	}
+	for _, stall := range b.Stalls {
+		if remaining[stall] == 0 {
+			return false
+		}
+		remaining[stall]--
+	}
+	return true
+}
+
+// DeliveryAck identifies the targeted wait or bundle the caller received.
+type DeliveryAck struct {
+	AckID string `json:"ack_id" jsonschema:"The ack_id or bundle_id returned by a wait"`
+}
+
+// AckDelivery confirms an earlier response without starting another wait.
+func (s *Service) AckDelivery(owner string, private bool, id string) error {
+	if id == "" {
+		return ErrUnknownAck
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.confirmAckLocked(runScope{owner: owner, private: private}, id)
 }
 
 // confirmAckLocked confirms the bundle or single wait the owner was given
 // under id. An ID the owner confirmed before is a no-op; one never issued to
 // the owner is refused and confirms nothing.
-func (s *Service) confirmAckLocked(owner, id string) error {
+func (s *Service) confirmAckLocked(scope runScope, id string) error {
 	if id == "" {
 		return nil
 	}
-	if bundle, found := s.bundles[id]; found && bundle.Owner == owner {
-		return s.confirmBundleLocked(bundle)
+	s.pruneSingleAcksLocked()
+	s.pruneConfirmedAcksLocked()
+	if bundle, found := s.bundles[id]; found && bundle.Owner == scope.owner {
+		return s.confirmBundleLocked(scope, bundle)
 	}
-	if confirmed, found := s.confirmedAcks[id]; found && confirmed.Owner == owner {
+	if confirmed, found := s.confirmedAcks[id]; found && confirmed.Owner == scope.owner {
 		return nil
 	}
 
@@ -229,9 +255,9 @@ func (s *Service) confirmAckLocked(owner, id string) error {
 // confirmBundleLocked marks the bundle's finished requests delivered, its
 // questions and stall episodes confirmed for its owner, remembers its ID as
 // confirmed and only then removes the bundle's file.
-func (s *Service) confirmBundleLocked(bundle *deliveryBundle) error {
-	if bundle.Single {
-		if err := s.trimReplayLocked(bundle); err != nil {
+func (s *Service) confirmBundleLocked(scope runScope, bundle *deliveryBundle) error {
+	if bundle.Single && (len(bundle.Questions) > 0 || len(bundle.Stalls) > 0) {
+		if err := s.trimReplayLocked(scope, bundle); err != nil {
 			return err
 		}
 	}
@@ -241,7 +267,7 @@ func (s *Service) confirmBundleLocked(bundle *deliveryBundle) error {
 			continue
 		}
 		requestWorker := s.requestWorkerLocked(run.request)
-		if requestWorker.OwnerID != "" && requestWorker.OwnerID != bundle.Owner {
+		if !scope.owns(requestWorker) {
 			// The worker was taken over after the bundle was made: the
 			// result also goes to the new owner's next bundle, so the
 			// previous owner's ack leaves it undelivered.
@@ -282,7 +308,7 @@ func (s *Service) confirmBundleLocked(bundle *deliveryBundle) error {
 
 // trimReplayLocked saves the remaining replay content. Each bundle retains its
 // ack entries so its own ID still confirms them if a later write fails.
-func (s *Service) trimReplayLocked(ack *deliveryBundle) error {
+func (s *Service) trimReplayLocked(scope runScope, ack *deliveryBundle) error {
 	var updates []deliveryBundle
 	for _, bundle := range s.bundles {
 		if bundle.Single || bundle.Owner != ack.Owner {
@@ -297,7 +323,7 @@ func (s *Service) trimReplayLocked(ack *deliveryBundle) error {
 	slices.SortFunc(updates, func(a, b deliveryBundle) int { return cmp.Compare(a.Sequence, b.Sequence) })
 	for _, update := range updates {
 		if len(update.Content) == 0 {
-			if err := s.confirmBundleLocked(&update); err != nil {
+			if err := s.confirmBundleLocked(scope, &update); err != nil {
 				return err
 			}
 			continue
@@ -338,16 +364,18 @@ func (b *deliveryBundle) withoutConfirmedEvents(ack ackEntries) ([]RequestStatus
 	return content, changed
 }
 
-// singleAckLocked issues the ack ID of a single wait's return: it covers the
-// questions, the stall and the also_stalled entries it carried. A return
-// that carried none of them needs no ack.
-func (s *Service) singleAckLocked(owner string, status *RequestStatus, mainEpisode int) error {
+// singleAckLocked checks the result independently of also_stalled. Even a
+// read of another owner's result can return stalls the caller can confirm.
+func (s *Service) singleAckLocked(scope runScope, status *RequestStatus, main *requestRun, replyOnly bool) error {
 	var entries ackEntries
+	if !replyOnly && main.request.finished() && !main.request.delivered && scope.owns(s.requestWorkerLocked(main.request)) {
+		entries.Results = []string{status.RequestID}
+	}
 	if status.AwaitingAnswer {
 		entries.Questions = questionIDs(status.Questions)
 	}
 	if status.Stalled != nil && !status.finished() {
-		entries.Stalls = append(entries.Stalls, stallEntry{status.RequestID, mainEpisode})
+		entries.Stalls = append(entries.Stalls, stallEntry{status.RequestID, main.quietEpisode})
 	}
 	for _, stalled := range status.AlsoStalled {
 		if run, exists := s.requests[stalled.RequestID]; exists {
@@ -358,7 +386,7 @@ func (s *Service) singleAckLocked(owner string, status *RequestStatus, mainEpiso
 		return nil
 	}
 
-	ack, err := s.issueAckLocked(owner, "", true, entries, nil)
+	ack, err := s.issueAckLocked(scope.owner, entries)
 	if err != nil {
 		return err
 	}

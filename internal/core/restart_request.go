@@ -70,8 +70,6 @@ func (r *requestRun) restartPending() bool {
 type restarter struct {
 	source  CancelSource
 	private bool
-	// deliver marks the canceled request delivered for the caller.
-	deliver bool
 	actor   Sender
 }
 
@@ -87,15 +85,15 @@ func (s *Service) RestartRequest(ctx context.Context, input RestartInput) (Resta
 func (s *Service) RestartOwnedRequest(ctx context.Context, input RestartInput, owner WorkerOwner) (RestartResult, error) {
 	owner = owner.normalized()
 	return s.restartRequest(ctx, input, restarter{
-		source:  CancelSource{Source: CancelFromCoordinator, Action: restartAction, OwnerID: owner.OwnerID, OwnerLabel: owner.OwnerLabel},
-		deliver: true, actor: Coordinator,
+		source: CancelSource{Source: CancelFromCoordinator, Action: restartAction, OwnerID: owner.OwnerID, OwnerLabel: owner.OwnerLabel},
+		actor:  Coordinator,
 	})
 }
 
 // RestartSessionRequest restarts a running request for the coordinating
 // agent of a private session, whose service holds only its own workers.
 func (s *Service) RestartSessionRequest(ctx context.Context, input RestartInput) (RestartResult, error) {
-	return s.restartRequest(ctx, input, restarter{source: CancelSource{Source: CancelFromCoordinator, Action: restartAction}, private: true, deliver: true, actor: Coordinator})
+	return s.restartRequest(ctx, input, restarter{source: CancelSource{Source: CancelFromCoordinator, Action: restartAction}, private: true, actor: Coordinator})
 }
 
 // restartRequest cancels a running request and hands its worktree and branch,
@@ -404,11 +402,6 @@ func (s *Service) finishRestartLocked(old *workerRun, request *requestRun, recei
 	actor := by.actor
 	if _, err := s.closeWorkerLocked(old, closer{actor: actor, reason: reason, ownerID: by.source.OwnerID}); err != nil {
 		problems = append(problems, "close the old worker: "+err.Error())
-	}
-	if by.deliver {
-		if err := s.recordDeliveryLocked(&request.request); err != nil {
-			problems = append(problems, err.Error())
-		}
 	}
 	s.notifyDeliveryLocked()
 

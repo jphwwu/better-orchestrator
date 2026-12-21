@@ -382,7 +382,7 @@ func TestOlderClientsWaitForReplyIsRefusedAndTheStallReachesTheNextConfirmingWai
 	}
 }
 
-func TestNewClientAgainstAnOlderServiceWorksWithoutBundlesAndNamesTheUpdate(t *testing.T) {
+func TestNewClientRefusesOlderServiceBeforeDeliveryAndNamesTheUpdate(t *testing.T) {
 	h := newSessionFixture(t)
 	h.crash()
 	older := withBinary(h, olderBinary(t))
@@ -391,15 +391,51 @@ func TestNewClientAgainstAnOlderServiceWorksWithoutBundlesAndNamesTheUpdate(t *t
 	first := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", independent)
 	waitForDeliveryWorkerReady(h, first.WorkerID)
 
-	stdout, stderr, err := cliOutput(owner, "wait", "--any")
-	if err != nil || strings.HasPrefix(stdout, "bundle:") || !strings.Contains(stdout, first.RequestID) ||
-		!strings.Contains(stderr, "better-orchestrator update") {
-		t.Fatalf("wait --any against an older service = %q, %q, %v; want the result and a note naming the update", stdout, stderr, err)
+	for _, args := range [][]string{
+		{"wait", "--any"}, {"wait", first.RequestID}, {"wait", first.RequestID, "--reply"},
+		{"status", first.RequestID}, {"reply", first.RequestID},
+		{"restart", first.RequestID, "--model", "gpt-restarted"}, {"ack", "ack_old"},
+	} {
+		stdout, stderr, err := cliOutput(owner, args...)
+		if err == nil || stdout != "" || !strings.Contains(stderr, "better-orchestrator update") {
+			t.Fatalf("%v = %q, %q, %v", args, stdout, stderr, err)
+		}
 	}
+	// The old service still has its result.
+	original := waitAny(withBinary(owner, older.binary))
+	if original.err != nil || !strings.Contains(string(original.output), first.RequestID) {
+		t.Fatalf("old wait = %q, %v", original.output, original.err)
+	}
+}
 
-	question := cliJSON[testReceipt](owner, "submit", "--worker", first.WorkerID, "--task", pendingQuestionTask)
-	event := cliJSON[core.CoordinatorRequest](owner, "wait", question.RequestID, "--timeout", "8")
-	if !event.AwaitingAnswer || event.AckID != "" {
-		t.Fatalf("single wait against an older service = %+v, want the question without an ack ID", event)
+func TestSharedMCPAndCLIAckAfterLastWorkerIsArchived(t *testing.T) {
+	h := newSessionFixture(t)
+	owner := inCodexThread(h, deliveryOwnerSession)
+	session := connectMCP(owner)
+	receipt := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", independent)
+	waitForDeliveryWorkerReady(h, receipt.WorkerID)
+	args := map[string]any{"request_id": receipt.RequestID}
+	if got := mcpJSON[core.CoordinatorRequest](owner, session, "request_status", args); got.Status != "completed" || got.AckID != "" {
+		t.Fatalf("status: %+v", got)
+	}
+	cliJSON[core.CloseResult](owner, "close", receipt.WorkerID)
+	first := mcpJSON[core.CoordinatorRequest](owner, session, "wait_for_reply", args)
+	if first.AckID == "" || !first.WorkerClosed {
+		t.Fatalf("archived result: %+v", first)
+	}
+	if again := cliJSON[core.CoordinatorRequest](owner, "wait", receipt.RequestID); again.AckID != first.AckID {
+		t.Fatalf("CLI ack %q, want %q", again.AckID, first.AckID)
+	}
+	for _, id := range []string{first.AckID, waitAny(owner).bundle(t)} {
+		if ack := mcpJSON[core.DeliveryAck](owner, session, "ack_delivery", map[string]any{"ack_id": id}); ack.AckID != id {
+			t.Fatalf("MCP ack: %+v", ack)
+		}
+		if ack := cliJSON[core.DeliveryAck](owner, "ack", id); ack.AckID != id {
+			t.Fatalf("CLI ack: %+v", ack)
+		}
+	}
+	requireNoOwnedWorkers(t, waitAny(owner))
+	if got := mcpJSON[core.CoordinatorRequest](owner, session, "wait_for_reply", args); got.AckID != "" || got.Reply != first.Reply {
+		t.Fatalf("history: %+v", got)
 	}
 }

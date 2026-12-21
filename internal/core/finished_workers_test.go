@@ -75,9 +75,7 @@ func TestFinishedWorkersAreArchivedWithTheServiceReason(t *testing.T) {
 			if role == readOnly {
 				f.advance(7 * 24 * time.Hour)
 				f.assertClosed(false)
-				if _, err := f.service.DeliveryStatus(f.RequestID); err != nil {
-					t.Fatal(err)
-				}
+				confirmTestResult(t, f.service, f.RequestID, "session", true)
 				reason = "reply delivered or read"
 			}
 			f.scan()
@@ -398,9 +396,7 @@ func TestRestartPreservesTheFinishedIntervalAndClosesOnlyOnce(t *testing.T) {
 func TestFailedFinishedIntervalSaveDoesNotStartTheArchiveClock(t *testing.T) {
 	t.Parallel()
 	f := newFinishedFixture(t, readOnly)
-	if _, err := f.service.DeliveryStatus(f.RequestID); err != nil {
-		t.Fatal(err)
-	}
+	confirmTestResult(t, f.service, f.RequestID, "session", true)
 	// A directory at the destination makes atomic replacement fail.
 	path := filepath.Join(f.service.stateDir, f.RequestID+".json")
 	if err := os.Rename(path, path+".bak"); err != nil {
