@@ -275,3 +275,41 @@ func TestTargetedResultAckAfterClosingLastWorker(t *testing.T) {
 		t.Fatal("archived delivery lost")
 	}
 }
+
+func TestBundleAckBeforeTargetedAckStillConfirmsOtherEvents(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t)
+	f.addWorker("done", bundleOwner, runLabel)
+	f.finishNow("done", "request_done")
+	f.addWorker("stalled", bundleOwner, "other-run")
+	f.stall(f.work("stalled", "request_stalled"))
+	ids := []string{"request_done", "request_stalled"}
+	wait := func() RequestStatus {
+		t.Helper()
+		status, err := f.WaitRequests(t.Context(), ids, bundleOwner, false, WaitOptions{Stalls: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status
+	}
+	first := wait()
+	if first.AckID == "" || len(first.AlsoStalled) != 1 {
+		t.Fatalf("targeted wait did not include both events: %+v", first)
+	}
+	bundle, err := f.WaitRun(t.Context(), bundleOwner, false, RunWaitInput{RunLabel: runLabel, UntilQuiescent: true})
+	if err != nil || bundle.BundleID == "" || len(bundle.Entries) != 1 || bundle.Entries[0].RequestID != "request_done" {
+		t.Fatalf("run bundle = %+v, %v", bundle, err)
+	}
+	if err := f.AckDelivery(bundleOwner, false, bundle.BundleID); err != nil || !f.delivered("request_done") {
+		t.Fatalf("bundle did not deliver the result: %v", err)
+	}
+	if current := wait(); len(current.AlsoStalled) != 1 || current.AckID == "" {
+		t.Fatalf("bundle ack consumed the other run's stall: %+v", current)
+	}
+	if err := f.AckDelivery(bundleOwner, false, first.AckID); err != nil {
+		t.Fatal(err)
+	}
+	if current := wait(); current.AckID != "" || len(current.AlsoStalled) != 0 || !f.delivered("request_done") {
+		t.Fatalf("late overlapping ack did not confirm the remaining stall: %+v", current)
+	}
+}
