@@ -43,6 +43,15 @@ It runs `doctor`, checks that the model is offered, lets a read-only worker answ
 - Give a writer a check (`mvn -q test-compile`, `go vet ./...`). A Copilot worker's own commands have no network and no localhost; the check can reach a test database with [`--env-file` and `--allow-localhost`](coordinating-agent.md#give-a-writer-a-test-database).
 - After a lost connection or a service restart the worktree is kept: send the worker a follow-up that says what happened.
 
+## Known limits
+
+- **A test that opens a port** (a Spring Boot server test, for example) fails in a Copilot worker's own commands, which have no localhost. Run these tests yourself after each merge.
+- **`./gradlew` is blocked** in the worker sandboxes; `./mvnw` works once its Maven is below `~/.m2/wrapper/dists`.
+- **A repository below `$TMPDIR`** is hidden from the commands of an OpenCode writer: `git status` answers `not a git repository`. Keep repositories elsewhere.
+- **A lost connection** can look like something else: an OpenCode worker then may report `mode not found`. Check the network and start again.
+- **After a check that failed for a reason outside the code**, `review` refuses that request. Send the writer a follow-up that changes nothing, then review the new request.
+- **Some models start subagents** whose text appears piece by piece in the message history. The final reply is complete.
+
 ## What this cannot promise for a company Mac
 
 - **Models.** An organization decides which Copilot models its members get. The list and the prices can differ from the ones measured here.
