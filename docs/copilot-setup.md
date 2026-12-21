@@ -50,6 +50,8 @@ It runs `doctor`, checks that the model is offered, lets a read-only worker answ
 - **A repository below `$TMPDIR`** is hidden from the commands of an OpenCode writer: `git status` answers `not a git repository`. Keep repositories elsewhere.
 - **A lost connection** can look like something else: an OpenCode worker then may report `mode not found`. Check the network and start again.
 - **After a check that failed for a reason outside the code**, `review` refuses that request. Send the writer a follow-up that changes nothing, then review the new request.
+- **A refused step** tells the model only that permission was denied. The reason is in the request's steps, for you to read.
+- **A writer that stays open for more than three days** can lose a directory below `/private/tmp` to the cleanup of macOS. Its worktree then stays locked until the Mac restarts; no work is lost. Close writers when their work is merged.
 - **Some models start subagents** whose text appears piece by piece in the message history. The final reply is complete.
 
 ## What this cannot promise for a company Mac
