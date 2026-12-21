@@ -34,7 +34,7 @@ type waitInput struct {
 	RequestIDs        []string `json:"request_ids,omitempty" jsonschema:"Wait for the first of these requests to finish, ask a question or stall, instead of request_id"`
 	IncludeToolGroups bool     `json:"include_tool_groups,omitempty" jsonschema:"Include full tool groups with output and complete review history. By default, return step and review history summaries."`
 	IncludeTask       bool     `json:"include_task,omitempty" jsonschema:"Return the whole task text. By default, return its first 500 characters and task_truncated true when it was longer."`
-	TimeoutSeconds    int      `json:"timeout_seconds,omitempty" jsonschema:"Stop waiting after this many seconds and return the compact status of the still running request with wait_timed_out true. The worker keeps running and a later wait returns its reply. Without it the wait lasts until the request finishes, asks a question or stalls."`
+	TimeoutSeconds    int      `json:"timeout_seconds,omitempty" jsonschema:"Stop waiting after this many seconds and read the first request status without issuing an ack, even if it just finished. wait_timed_out is true if the request is still running. Without a timeout the wait lasts until a request finishes, asks a question or stalls."`
 	StallSeconds      *int     `json:"stall_seconds,omitempty" jsonschema:"Return a request once its runtime was silent this many seconds, instead of the worker's stall limit (10 minutes unless started with another); 0 waits without stall returns"`
 	Ack               string   `json:"ack,omitempty" jsonschema:"Confirm a previous ack_id or bundle_id before waiting. Use ack_delivery to confirm without waiting."`
 }
