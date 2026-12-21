@@ -14,6 +14,9 @@ import (
 const readOnlyRule = "Better Orchestrator refuses every edit and command of this read-only worker that Copilot CLI asks a permission for; " +
 	"Copilot CLI shows that as a permission that was denied. Do not try edits or commands that change anything; read and report instead."
 
+const readOnlyFileToolsRule = "Shell commands are refused in this worker; read and search files with the file tools (view, grep, glob). " +
+	"A refused command does not mean the file is unreadable."
+
 // sessionEventMethod carries the Copilot session events initialize
 // subscribed.
 const sessionEventMethod = "github.com/copilot/sessionEvent"
@@ -70,7 +73,7 @@ func sessionPrefix(d worker.Descriptor, checkout, history string) string {
 	if d.Role == worker.Writing {
 		charter += "\n\n" + gitRule
 	} else {
-		charter += "\n\n" + readOnlyRule
+		charter += "\n\n" + readOnlyRule + "\n\n" + readOnlyFileToolsRule
 	}
 	if strings.TrimSpace(history) == "" {
 		return charter

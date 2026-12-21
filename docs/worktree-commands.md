@@ -192,6 +192,8 @@ Install Copilot CLI and sign in with `copilot login`. Better Orchestrator measur
 
 Copilot runs a worker's commands in its own sandbox under a policy Better Orchestrator writes and checks before the first prompt ([ADR 0015](adr/0015-copilot-cli-sandbox.md)). Copilot's own file tools follow the same lists of paths.
 
+In a read-only Copilot CLI worker, shell commands are refused; read and search files with the file tools (view, grep, glob), and a refused command does not mean the file is unreadable.
+
 | Access | Paths |
 | --- | --- |
 | Read and write | The worker's private temporary and cache directories; for a writing worker its worktree |

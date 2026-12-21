@@ -522,7 +522,10 @@ func TestWritersCharterNamesTheGitTool(t *testing.T) {
 	if _, _, err := w.run(t, session, copilottest.Step{Run: "true"}); err != nil {
 		t.Fatal(err)
 	}
-	if first := w.prompts()[0]; !strings.Contains(first, gitRule) || strings.Contains(first, readOnlyRule) {
+	if first := w.prompts()[0]; !strings.Contains(first, gitRule) ||
+		strings.Contains(first, readOnlyRule) ||
+		strings.Contains(first, "Shell commands are refused in this worker") ||
+		strings.Contains(first, "A refused command does not mean the file is unreadable.") {
 		t.Errorf("the first prompt = %q", first)
 	}
 }

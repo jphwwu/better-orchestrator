@@ -27,7 +27,7 @@ const (
 	// unreadableRefusal is for a request that does not have the form Copilot
 	// is known to send.
 	unreadableRefusal = "Better Orchestrator could not read Copilot CLI's permission request"
-	readOnlyRefusal   = "a read-only Copilot CLI worker is refused every operation that needs a permission"
+	readOnlyRefusal   = "a read-only Copilot CLI worker is refused shell commands and edits; read and search files with the file tools (view, grep, glob)"
 	// repeatedCommandRefusal is for the second request for one command.
 	repeatedCommandRefusal = "Copilot CLI asked again for a command it already had an answer for, which can mean it would run outside the sandbox"
 	outsideRefusal         = "it lies outside what this worker's sandbox opens"

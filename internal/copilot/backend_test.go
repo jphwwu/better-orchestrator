@@ -191,7 +191,14 @@ func TestFirstPromptOfASessionCarriesTheCharterAndTheExcerpts(t *testing.T) {
 		t.Fatalf("prompts = %q", prompts)
 	}
 	first := prompts[0]
-	for _, part := range []string{"You are a read-only Better Orchestrator worker.", readOnlyRule, history, "New request:\nContinue."} {
+	for _, part := range []string{
+		"You are a read-only Better Orchestrator worker.",
+		readOnlyRule,
+		"Shell commands are refused in this worker; read and search files with the file tools (view, grep, glob).",
+		"A refused command does not mean the file is unreadable.",
+		history,
+		"New request:\nContinue.",
+	} {
 		if !strings.Contains(first, part) {
 			t.Errorf("the first prompt lacks %q:\n%s", part, first)
 		}
@@ -336,7 +343,7 @@ func TestReadOnlyWorkerThatAsksToRunGoTestGoesOnAndTheReplyNamesIt(t *testing.T)
 			t.Errorf("the permission was answered with an option: %s", entry.Result)
 		}
 	}
-	if len(answers) != 1 || !strings.Contains(answers[0], readOnlyRefusal) {
+	if len(answers) != 1 || !strings.Contains(answers[0], readOnlyRefusal) || !strings.Contains(answers[0], "view, grep, glob") {
 		t.Errorf("errors = %v, want the one answer to the request", answers)
 	}
 }
