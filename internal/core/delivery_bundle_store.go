@@ -56,6 +56,11 @@ func (s *Service) writeBundleFile(name string, value any) error {
 }
 
 func (s *Service) removeBundleFile(id string) error {
+	// Confirmed IDs are loaded from disk. A malformed record must not turn
+	// retention cleanup into deletion of an unrelated state file.
+	if filepath.Base(id) != id || (!strings.HasPrefix(id, "bundle_") && !strings.HasPrefix(id, "ack_")) {
+		return errors.New("invalid delivery bundle ID")
+	}
 	if s.historyCheck {
 		return nil
 	}
@@ -66,8 +71,8 @@ func (s *Service) removeBundleFile(id string) error {
 	return err
 }
 
-// writeConfirmedAcksLocked records the confirmed IDs younger than the
-// retention.
+// writeConfirmedAcksLocked retains a confirmed ID until its retention has
+// passed and no leftover bundle file can be restored under it.
 func (s *Service) writeConfirmedAcksLocked() error {
 	s.pruneConfirmedAcksLocked()
 	return s.writeBundleFile(confirmedAcksFile, s.confirmedAcks)
@@ -76,9 +81,17 @@ func (s *Service) writeConfirmedAcksLocked() error {
 func (s *Service) pruneConfirmedAcksLocked() {
 	cutoff := s.currentTime().Add(-confirmedAckRetention)
 	for id, confirmed := range s.confirmedAcks {
-		if confirmed.At.Before(cutoff) {
-			delete(s.confirmedAcks, id)
+		if !confirmed.At.Before(cutoff) {
+			continue
 		}
+		// A failed removal may have left a confirmed bundle behind. Forgetting
+		// the confirmation while its file exists can replay the old bundle on
+		// the next service start, even though its result was delivered.
+		if err := s.removeBundleFile(id); err != nil {
+			log.Printf("retain confirmed ack %s: remove its bundle file: %v", id, err)
+			continue
+		}
+		delete(s.confirmedAcks, id)
 	}
 }
 

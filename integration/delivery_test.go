@@ -252,7 +252,7 @@ func TestDeliveryDoesNotReplayAnInterruptedLegacyRequestAfterAdoption(t *testing
 	h := newSessionFixture(t)
 	outsideClaude := inClaudeConversation(h, "")
 	started := cliJSON[testReceipt](outsideClaude, "start", "--repo", h.repo, "--task", independent)
-	cliJSON[testRequest](outsideClaude, "wait", started.RequestID)
+	waitForDeliveryWorkerReady(h, started.WorkerID)
 	legacy := cliJSON[testReceipt](outsideClaude, "submit", "--worker", started.WorkerID, "--task", pendingQuestionTask)
 	pollUntil(t, func() bool {
 		status := cliJSON[core.RequestStatus](outsideClaude, "status", legacy.RequestID)
@@ -260,6 +260,12 @@ func TestDeliveryDoesNotReplayAnInterruptedLegacyRequestAfterAdoption(t *testing
 	})
 
 	h.crash()
+	// The older service had already delivered the finished first request, even
+	// though no conversation owned it. Recreate that historical record so the
+	// test isolates the interrupted legacy request's missing delivered flag.
+	editHistorySection(t, filepath.Join(h.stateDir, started.RequestID+".json"), "", func(fields map[string]json.RawMessage) {
+		fields["delivered"] = json.RawMessage("true")
+	})
 	path := filepath.Join(h.stateDir, legacy.RequestID+".json")
 	editHistorySection(t, path, "", func(fields map[string]json.RawMessage) {
 		delete(fields, "delivered")

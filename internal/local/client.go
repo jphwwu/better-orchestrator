@@ -531,6 +531,12 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 		return result, nil
 	}
 	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		// The service may already have applied the operation when the
+		// connection ends during its successful response. Use the same
+		// recovery guidance as for losing the response before its headers.
+		if strings.HasPrefix(path, "/v2/") && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+			return result, &transportError{cause: err}
+		}
 		return result, err
 	}
 	return result, nil

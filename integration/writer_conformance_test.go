@@ -606,15 +606,21 @@ func TestWriterConformanceApproval(t *testing.T) {
 }
 
 // TestWriterConformanceDeliveryOfAnInterruptedResult: the result of a writer
-// that a crash interrupted reaches its conversation exactly once through the
-// delivery bundle, also when two waits run at once, a receiver leaves without
-// confirming, or an older client asks.
+// that a crash interrupted returns in a single bundle until acknowledged,
+// including concurrent waits, a receiver that leaves without confirming,
+// and an older client that cannot confirm.
 func TestWriterConformanceDeliveryOfAnInterruptedResult(t *testing.T) {
 	forEachWriter(t, func(t *testing.T, f *writerFixture) {
 		owner := inClaudeConversation(f.h, deliveryOwnerSession)
 		older := withBinary(owner, olderBinary(t))
 		first := f.start(owner, f.write)
-		f.completed(owner, first)
+		completed := cliJSON[core.CoordinatorRequest](owner, "wait", first.RequestID)
+		if completed.Status != "completed" || completed.AckID == "" {
+			t.Fatalf("first request = %+v, want completed with an ack", completed)
+		}
+		// Confirm the previously completed turn before isolating the interrupted
+		// result; a targeted read alone no longer consumes its delivery.
+		cliJSON[core.DeliveryAck](owner, "ack", completed.AckID)
 		held := f.submit(owner, first.WorkerID, f.hold)
 		f.holdPartial(held)
 		pids := f.pids(first.WorkerID)

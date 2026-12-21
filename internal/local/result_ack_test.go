@@ -182,3 +182,32 @@ func TestLostStandaloneAckIsSafeToRetryAfterServiceAppliedIt(t *testing.T) {
 		t.Fatalf("repeat: %+v, %v", repeated, err)
 	}
 }
+
+func TestDeliveryMutationWithTruncatedResponseHasRecoveryHint(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		call func(*Client) error
+		want string
+	}{
+		{"ack", func(client *Client) error {
+			_, err := client.AckDelivery(t.Context(), core.DeliveryAck{AckID: "ack_fixture"})
+			return err
+		}, "retry the same ack ID"},
+		{"restart", func(client *Client) error {
+			_, err := client.Restart(t.Context(), core.RestartInput{RequestID: "request_one"})
+			return err
+		}, "check restarted_as"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := clientForDirectory(t.TempDir(), coordinator)
+			calls := 0
+			client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
+				calls++
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{"))}, nil
+			})
+			if err := test.call(client); err == nil || !strings.Contains(err.Error(), test.want) || calls != 1 {
+				t.Fatalf("truncated response: %v, calls %d; want %q without repeating the request", err, calls, test.want)
+			}
+		})
+	}
+}

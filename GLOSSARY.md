@@ -132,7 +132,7 @@ What one wait for any reply, or one wait for a run, returns: the finished reques
 
 **Ack ID**
 
-A persisted identifier for the events a targeted wait returned for a conversation. It can cover one finished result, pending questions or stall episodes, including also_stalled. It reserves no events against bundle delivery. Outstanding result IDs remain valid until confirmed. Confirmed IDs and unconfirmed targeted IDs covering only questions or stalls expire after seven days. [Confirm receipt](docs/coordinating-agent.md#confirm-receipt)
+A persisted identifier for the events a targeted wait returned for a conversation. It can cover one finished result, pending questions or stall episodes, including also_stalled. It reserves no events against bundle delivery. Outstanding result IDs remain valid until confirmed. Confirmed IDs and unconfirmed targeted IDs covering only questions or stalls normally expire after seven days. A confirmed ID stays while its leftover bundle file cannot be removed, so a failed removal cannot replay acknowledged work. [Confirm receipt](docs/coordinating-agent.md#confirm-receipt)
 
 **Delivery mode**
 
