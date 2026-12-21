@@ -36,7 +36,7 @@ type waitInput struct {
 	IncludeTask       bool     `json:"include_task,omitempty" jsonschema:"Return the whole task text. By default, return its first 500 characters and task_truncated true when it was longer."`
 	TimeoutSeconds    int      `json:"timeout_seconds,omitempty" jsonschema:"Stop waiting after this many seconds and return the compact status of the still running request with wait_timed_out true. The worker keeps running and a later wait returns its reply. Without it the wait lasts until the request finishes, asks a question or stalls."`
 	StallSeconds      *int     `json:"stall_seconds,omitempty" jsonschema:"Return a request once its runtime was silent this many seconds, instead of the worker's stall limit (10 minutes unless started with another); 0 waits without stall returns"`
-	Ack               string   `json:"ack,omitempty" jsonschema:"The ack_id of the previous wait's result, to confirm the questions and stalls it returned before this wait begins. Without it they are returned again."`
+	Ack               string   `json:"ack,omitempty" jsonschema:"Confirm a previous ack_id or bundle_id before waiting. Use ack_delivery to confirm without waiting."`
 }
 
 // requestIDs returns the requests a wait names.
@@ -69,6 +69,7 @@ type Coordinator interface {
 	AccountQuotas(context.Context) (core.AccountQuotaReport, error)
 	StartIndependentReview(context.Context, core.ReviewRequestInput) (core.Receipt, error)
 	WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration, ack string) (core.CoordinatorRequest, error)
+	AckDelivery(context.Context, core.DeliveryAck) (core.DeliveryAck, error)
 	WaitRun(context.Context, core.RunWaitInput) (core.RunBundle, error)
 	Restart(context.Context, core.RestartInput) (core.RestartResult, error)
 	CloseOwnedWorker(context.Context, string) (core.CloseResult, error)
@@ -189,7 +190,7 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			workers, err := coordinator.List(ctx, input.All)
 			return nil, workers, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "request_status", Description: "Check a request's state, model settings, and available reply. Pending questions include prompt IDs and options so you can use answer_question. Secret questions are TUI-only. " +
+	mcp.AddTool(server, &mcp.Tool{Name: "request_status", Description: "Check a request's state, model settings, and available reply without issuing or confirming an ack. Pending questions include prompt IDs and options so you can use answer_question. Secret questions are TUI-only. " +
 		requestSummaryDescription +
 		" A canceled or failed writer request names the commit that saved its partial changes in wip_commit (\"WIP: <worker name> (canceled)\" or \"(failed)\"), or says in wip_message why there is none. cost is the request's own cost record: state measured, partial or not_reported (never 0), tokens as the runtime reports them (input includes the cached part), and for Claude Code the total_cost_usd as api_price_equivalent_usd with billing subscription or api_key, which is a price list figure and not what is billed; for OpenCode its own figure as runtime_cost_usd, shown as estimated by OpenCode; the state belongs to the tokens only. review_outcome is absent for read-only workers and \"not requested\" for a writer without a requested reviewer. For Copilot CLI workers, cost.credits gives measured AI credits with a separate state, credit_cap shows use against the session cap when configured, and model_call shows the age of an open model call. cost_total is present when reviews, verifiers or correction rounds belong to the request: the sum of the request and them, each unit listed separately and marked incomplete when a part reported nothing. usage stays the worker's session total across requests. A failed request the model refused (model_refused true, error naming the model) carries retry_note: the same task will probably be refused again, so rephrase it or use another model; can_retry stays technically true and reply holds the text written until the refusal."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input requestInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
@@ -231,9 +232,14 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			receipt, err := coordinator.StartIndependentReview(ctx, input)
 			return nil, receipt, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request, or the first of request_ids, to finish, ask a question or stall. With several request_ids, also_stalled lists the other given requests that are stalled at that moment (request_id, worker_id, since, seconds, limit_seconds), each counted as returned like the main result; it is absent without other stalls. An awaiting_answer result includes the pending questions you have not confirmed. Use answer_question or ask the user to open the TUI for a secret question, then wait again. A request whose runtime stays silent longer than its stall limit returns with status working and a stalled object; the worker keeps running: wait again, cancel_worker, send a follow-up or restart_request with another model. A result that carries a question or a stall (also in also_stalled) has an ack_id: pass it as ack on your next wait to confirm what it returned. Until you do, every wait returns those questions and stalls again; after the ack a still unanswered question or the same stall is not returned again. A finished request's reply needs no ack: reading it delivers it. " +
+	mcp.AddTool(server, &mcp.Tool{Name: "ack_delivery", Description: "Confirm an ack_id or bundle_id after processing its events, without waiting. Retry the same ID safely for seven days after confirmation."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input core.DeliveryAck) (*mcp.CallToolResult, core.DeliveryAck, error) {
+			ack, err := coordinator.AckDelivery(ctx, input)
+			return nil, ack, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_reply", Description: "Wait for a request, or the first of request_ids, to finish, ask a question or stall. With several request_ids, also_stalled lists the other given requests that are stalled at that moment (request_id, worker_id, since, seconds, limit_seconds), each counted as returned like the main result; it is absent without other stalls. An awaiting_answer result includes the pending questions you have not confirmed. Use answer_question or ask the user to open the TUI for a secret question, then wait again. A request whose runtime stays silent longer than its stall limit returns with status working and a stalled object; the worker keeps running: wait again, cancel_worker, send a follow-up or restart_request with another model. After processing a result, pass its ack_id as ack on your next wait or as ack_id to ack_delivery. The ID covers questions, stalls including also_stalled, and pending results of workers you own. Only the current owner or private session can confirm a result. Without confirmation those events can return again. Deduplicate finished results by request_id across waits and bundles. " +
 		requestSummaryDescription +
-		" Set timeout_seconds to stop waiting early: the call then returns the request's compact status with wait_timed_out true, not an error, while the worker keeps running; wait again later for the reply. A finished request carries its cost record in cost and cost_total as request_status describes them. A failed request the model refused (model_refused true, error naming the model) carries retry_note: the same task will probably be refused again, so rephrase it or use another model; can_retry stays technically true and reply holds the text written until the refusal."},
+		" Set timeout_seconds for a status read at the deadline. It sets wait_timed_out while still running and issues no ack_id even if the request just finished. Retry any earlier ack safely. A finished request carries its cost record in cost and cost_total as request_status describes them. A failed request the model refused (model_refused true, error naming the model) carries retry_note: the same task will probably be refused again, so rephrase it or use another model; can_retry stays technically true and reply holds the text written until the refusal."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input waitInput) (*mcp.CallToolResult, core.CoordinatorRequest, error) {
 			if input.TimeoutSeconds < 0 || input.TimeoutSeconds > local.MaxWaitTimeoutSeconds {
 				return nil, core.CoordinatorRequest{}, errors.New("timeout_seconds must be between 0 and 86400")
@@ -254,7 +260,7 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			return nil, request.WithTaskLimit(input.IncludeTask), err
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "restart_request", Description: "Restart a working or stalled request of your own worker with another model: cancel it, save the writer's partial changes as a WIP commit (as cancel_worker does), and hand its worktree and branch to a new worker that runs the original task with a note to continue the partial work, not redo it, and to dissolve the WIP commit once with git reset --soft HEAD~1 (the Git broker runs that one reset only while HEAD is the service's WIP commit) and commit everything with a proper message. Its review covers everything since the base the old request started from, the WIP commit included, also when it changes nothing. The new worker keeps the runtime unless runtime is given, and copies role, read paths, check commands, base, commit option, review settings, no_questions and the stall limit; effort without model keeps the model. Prefer a Codex family such as astra for its newest version. The old worker is closed into the archive; its request ends canceled with restarted_as naming the new worker and request, which carries restart_of. A model or effort the runtime refuses is refused before the cancel. A finished or failed request is refused: send a follow-up instead. The service never restarts on its own."},
+	mcp.AddTool(server, &mcp.Tool{Name: "restart_request", Description: "Restart a working or stalled request of your own worker with another model: cancel it, save the writer's partial changes as a WIP commit (as cancel_worker does), and hand its worktree and branch to a new worker that runs the original task with a note to continue the partial work, not redo it, and to dissolve the WIP commit once with git reset --soft HEAD~1 (the Git broker runs that one reset only while HEAD is the service's WIP commit) and commit everything with a proper message. Its review covers everything since the base the old request started from, the WIP commit included, also when it changes nothing. The new worker keeps the runtime unless runtime is given, and copies role, read paths, check commands, base, commit option, review settings, no_questions and the stall limit; effort without model keeps the model. Prefer a Codex family such as astra for its newest version. The old worker is closed into the archive; its request ends canceled with restarted_as naming the new worker and request, which carries restart_of. The canceled result still needs confirmation. If the response is lost, use wait_for_reply on the old ID and check restarted_as. A status read during handover may lack the link. A second restart is refused. A model or effort the runtime refuses is refused before the cancel. A finished or failed request is refused: send a follow-up instead. The service never restarts on its own."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input core.RestartInput) (*mcp.CallToolResult, core.RestartResult, error) {
 			result, err := coordinator.Restart(ctx, input)
 			return nil, result, err
@@ -343,7 +349,7 @@ func (p InProcess) ListClosedWorkers(_ context.Context, _ bool, label string) (c
 }
 
 func (p InProcess) Status(_ context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
-	status, err := p.Service.DeliveryStatus(requestID)
+	status, err := p.Service.Status(requestID)
 	return status.CoordinatorResult(includeToolGroups), err
 }
 
@@ -354,6 +360,10 @@ func (p InProcess) Status(_ context.Context, requestID string, includeToolGroups
 func (p InProcess) WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration, ack string) (core.CoordinatorRequest, error) {
 	status, err := p.Service.WaitRequests(ctx, requestIDs, p.SessionID, true, core.WaitOptions{Stalls: true, Stall: stall, Ack: ack})
 	return status.CoordinatorResult(includeToolGroups), err
+}
+
+func (p InProcess) AckDelivery(_ context.Context, ack core.DeliveryAck) (core.DeliveryAck, error) {
+	return ack, p.Service.AckDelivery(p.SessionID, true, ack.AckID)
 }
 
 // Restart needs no owner, as Cancel.

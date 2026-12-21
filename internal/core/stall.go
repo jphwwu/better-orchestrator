@@ -104,6 +104,8 @@ type WaitOptions struct {
 	// IgnoreQuestions keeps a pending question from ending the wait, as
 	// wait --reply does: it waits for the reply or a stall.
 	IgnoreQuestions bool
+	// ReplyOnly suppresses result acks for a text read. Stalls still carry an ack.
+	ReplyOnly bool
 	// Ack confirms what an earlier wait or bundle of the owner returned
 	// under this ID, before the wait begins.
 	Ack string
@@ -192,11 +194,8 @@ func (s *Service) waitedWorkerLocked(request *requestRun, owner string, private 
 }
 
 // WaitRequests waits for the first of the requests to finish, to ask the
-// conversation a question, or, with options.Stalls, to stall. A finished
-// request is delivered on read. A returned stall or question carries an ack
-// ID and comes back on the owner's next wait until a wait passes that ID as
-// its ack; nothing counts as confirmed because it was sent. A private
-// session's coordinating agent owns every worker.
+// conversation a question, or, with options.Stalls, to stall. Persist the
+// events the caller can confirm before returning the response.
 func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner string, private bool, options WaitOptions) (RequestStatus, error) {
 	if len(requestIDs) == 0 {
 		return RequestStatus{}, errors.New("name at least one request to wait for")
@@ -204,7 +203,8 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.confirmAckLocked(owner, options.Ack); err != nil {
+	scope := runScope{owner: owner, private: private}
+	if err := s.confirmAckLocked(scope, options.Ack); err != nil {
 		return RequestStatus{}, err
 	}
 
@@ -221,10 +221,7 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 			return status, err
 		}
 		status.AlsoStalled = s.alsoStalledLocked(main, requests, owner, private, options)
-		if err := s.singleAckLocked(owner, &status, main.quietEpisode); err != nil {
-			return RequestStatus{}, err
-		}
-		if err := s.recordDeliveryLocked(&main.request); err != nil {
+		if err := s.singleAckLocked(scope, &status, main, options.ReplyOnly); err != nil {
 			return RequestStatus{}, err
 		}
 		return status, nil
@@ -238,7 +235,7 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 			// A restart that is handing the request over names its
 			// successor only once the new worker started.
 			if request.request.finished() && !request.restartPending() {
-				status, err := s.statusLocked(request.request.RequestID, false)
+				status, err := s.statusLocked(request.request.RequestID)
 				return returned(request, status, err)
 			}
 		}

@@ -399,7 +399,7 @@ func TestNewOwnerStillReceivesBundleAfterTheFormerOwnerReadsTheResult(t *testing
 
 			// The coordinator's targeted status read accepts an ID from
 			// any conversation, including the former owner.
-			if _, err := f.DeliveryStatus("request_1"); err != nil {
+			if _, err := f.Status("request_1"); err != nil {
 				t.Fatal(err)
 			}
 			if name == "after_restart" {
@@ -418,7 +418,7 @@ func TestABundleReplaysEveryFinishedRequestAfterATargetedRead(t *testing.T) {
 	t.Parallel()
 	f := newBundleFixture(t, "request_1", "request_2")
 	first := f.wait(bundleOwner, "")
-	if _, err := f.DeliveryStatus("request_1"); err != nil {
+	if _, err := f.Status("request_1"); err != nil {
 		t.Fatal(err)
 	}
 	replay := f.wait(bundleOwner, "")
@@ -788,10 +788,8 @@ func TestSingleAckRetiresAQuestionOnlyBundle(t *testing.T) {
 	}
 	f.requireBlocks(bundleOwner, first.ID)
 	f.restartRun()
-	// Recovery interrupted the request. Read that separate result by ID.
-	if _, err := f.DeliveryStatus("request_question"); err != nil {
-		t.Fatal(err)
-	}
+	// Confirm the separate interruption result.
+	confirmTestResult(t, f.Service, "request_question", bundleOwner, false)
 	f.requireBlocks(bundleOwner, first.ID)
 }
 

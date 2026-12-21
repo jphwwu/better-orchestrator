@@ -124,6 +124,15 @@ func (c *Client) Cancel(ctx context.Context, workerID string, options core.Cance
 	return call[core.CancelResult](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/cancel", bytes.NewReader(body))
 }
 
+// The TUI's original status and restart routes never delivered results.
+// Coordinator requests need proof of the new contract before any effect.
+func (c *Client) deliveryPath(path string) string {
+	if c.actor == user {
+		return path
+	}
+	return "/v2" + path
+}
+
 // Restart restarts a running request with another model. A missing request
 // keeps its own error; an older service without the route says so.
 func (c *Client) Restart(ctx context.Context, input core.RestartInput) (core.RestartResult, error) {
@@ -134,7 +143,7 @@ func (c *Client) Restart(ctx context.Context, input core.RestartInput) (core.Res
 		return core.RestartResult{}, err
 	}
 
-	return call[core.RestartResult](ctx, c, http.MethodPost, "/requests/"+url.PathEscape(id)+"/restart", bytes.NewReader(body))
+	return call[core.RestartResult](ctx, c, http.MethodPost, c.deliveryPath("/requests/"+url.PathEscape(id)+"/restart"), bytes.NewReader(body))
 }
 
 func (c *Client) ClaimWorker(ctx context.Context, id string) (core.WorkerIdentity, error) {
@@ -201,15 +210,13 @@ func (c *Client) SnapshotForRun(ctx context.Context, label string) (core.Snapsho
 }
 
 func (c *Client) Status(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
-	path := "/status/" + url.PathEscape(requestID) + requestDetailsQuery(includeToolGroups)
+	path := c.deliveryPath("/status/"+url.PathEscape(requestID)) + requestDetailsQuery(includeToolGroups)
 	return c.requestResult(ctx, path, includeToolGroups)
 }
 
-// Wait waits on one request through the route of a service that predates
-// stall returns, for waitFirstOnOlderService. It sends no confirm, which
-// such a service ignores; a current service refuses it.
+// Wait waits on one request with result and question acknowledgments.
 func (c *Client) Wait(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
-	path := "/wait/" + url.PathEscape(requestID) + waitEventsQuery(includeToolGroups)
+	path := "/v2/wait/" + url.PathEscape(requestID) + waitEventsQuery(includeToolGroups)
 	return c.requestResult(ctx, path, includeToolGroups)
 }
 
@@ -222,22 +229,24 @@ func (c *Client) requestResult(ctx context.Context, path string, includeToolGrou
 	return decodeRequestResult(raw, includeToolGroups, false)
 }
 
-// WaitAnyResult is one delivery bundle. BundleID is empty when an older
-// service delivered the results on send instead.
+func (c *Client) AckDelivery(ctx context.Context, ack core.DeliveryAck) (core.DeliveryAck, error) {
+	body, err := json.Marshal(ack)
+	if err != nil {
+		return core.DeliveryAck{}, err
+	}
+	return call[core.DeliveryAck](ctx, c, http.MethodPost, "/v2/deliveries/ack", bytes.NewReader(body))
+}
+
+// WaitAnyResult is one delivery bundle.
 type WaitAnyResult struct {
 	BundleID string
 	Repeat   bool
 	Results  []core.CoordinatorRequest
 }
 
-const olderBundleNotice = "the shared service runs an older build without delivery bundles: it delivered these results on send, " +
-	"with no bundle ID to confirm. Update the service: better-orchestrator update"
-
 // WaitAny waits for the conversation's next delivery bundle, after
 // confirming the bundle or wait whose ID ack names. A positive debounce holds
-// finished requests that close together for one return. An older service
-// answers without a bundle ID, has delivered the results on send and ignores
-// the debounce.
+// finished requests that close together for one return.
 func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool, ack string, debounce time.Duration) (WaitAnyResult, error) {
 	if c.workerOwner.OwnerID == "" {
 		return WaitAnyResult{}, core.ErrNoConversation
@@ -246,9 +255,7 @@ func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool, ack string
 		return WaitAnyResult{}, err
 	}
 
-	// An older service ignores stall_events, confirm and ack: it returns no
-	// stalls and a bare list.
-	query := url.Values{"question_events": {"true"}, "stall_events": {"true"}}
+	query := url.Values{}
 	if includeToolGroups {
 		query.Set("include_tool_groups", "true")
 	}
@@ -256,7 +263,7 @@ func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool, ack string
 		query.Set("debounce_seconds", strconv.Itoa(int(debounce/time.Second)))
 	}
 	confirmQuery(query, ack)
-	raw, err := call[json.RawMessage](ctx, c, http.MethodPost, "/deliveries/wait?"+query.Encode(), nil)
+	raw, err := call[json.RawMessage](ctx, c, http.MethodPost, "/v2/deliveries/wait?"+query.Encode(), nil)
 	if err != nil {
 		return WaitAnyResult{}, err
 	}
@@ -266,16 +273,9 @@ func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool, ack string
 		Repeat   bool              `json:"repeat"`
 		Results  []json.RawMessage `json:"results"`
 	}
-	if trimmed := bytes.TrimSpace(raw); len(trimmed) != 0 && trimmed[0] == '[' {
-		OlderServiceNotice(olderBundleNotice)
-		err = json.Unmarshal(raw, &bundle.Results)
-	} else {
-		err = json.Unmarshal(raw, &bundle)
+	if err := json.Unmarshal(raw, &bundle); err != nil || bundle.BundleID == "" {
+		return WaitAnyResult{}, errOlderService
 	}
-	if err != nil {
-		return WaitAnyResult{}, err
-	}
-
 	result := WaitAnyResult{BundleID: bundle.BundleID, Repeat: bundle.Repeat, Results: make([]core.CoordinatorRequest, 0, len(bundle.Results))}
 	for _, response := range bundle.Results {
 		request, err := decodeRequestResult(response, includeToolGroups, true)
@@ -289,7 +289,7 @@ func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool, ack string
 }
 
 // confirmQuery declares that this client confirms what a wait returns and
-// passes the ack, if any. An older service ignores both.
+// passes the ack, if any.
 func confirmQuery(query url.Values, ack string) {
 	query.Set("confirm", "true")
 	if ack != "" {
@@ -310,8 +310,7 @@ func decodeRequestResult(raw json.RawMessage, includeToolGroups, bundled bool) (
 		return result, err
 	}
 
-	// A daemon that is still running the previous binary returns a full request.
-	// Project that response locally since the original call may have delivered it.
+	// A full request can be projected locally without another service call.
 	var legacy core.RequestStatus
 	if err := json.Unmarshal(raw, &legacy); err != nil {
 		return core.CoordinatorRequest{}, err
@@ -324,7 +323,7 @@ func decodeRequestResult(raw json.RawMessage, includeToolGroups, bundled bool) (
 }
 
 func waitEventsQuery(includeToolGroups bool) string {
-	query := "?question_events=true"
+	query := "?confirm=true"
 	if includeToolGroups {
 		query += "&include_tool_groups=true"
 	}
@@ -401,6 +400,14 @@ func call[Response any](ctx context.Context, c *Client, method, path string, bod
 		return result, errors.New("service restarted; waiting again is safe: run wait --any again with the same --ack, " +
 			"and a bundle the service had issued comes back with the same ID, marked repeat")
 	}
+	if !lost.unreachable && !lost.notSent {
+		switch {
+		case path == "/v2/deliveries/ack":
+			return result, errors.New("confirmation response lost; retry the same ack ID")
+		case strings.HasPrefix(path, "/v2/requests/") && strings.HasSuffix(path, "/restart"):
+			return result, errors.New("restart response lost; wait on the old request ID and check restarted_as after the handover")
+		}
+	}
 	if !c.restartable {
 		return result, err
 	}
@@ -408,7 +415,7 @@ func call[Response any](ctx context.Context, c *Client, method, path string, bod
 	switch {
 	case lost.notSent:
 		return result, err
-	case !lost.unreachable && (strings.HasPrefix(path, "/wait/") || strings.HasPrefix(path, "/waits?")):
+	case !lost.unreachable && (strings.HasPrefix(path, "/v2/wait/") || strings.HasPrefix(path, "/v2/waits?")):
 		// The service stopped under a running wait. Starting it now would not
 		// give this wait its result, so the agent waits again.
 		return result, errors.New("service restarted; call wait_for_reply again")
@@ -432,7 +439,7 @@ func call[Response any](ctx context.Context, c *Client, method, path string, bod
 // confirms its bundles.
 func confirmingWaitAny(path string) bool {
 	route, query, found := strings.Cut(path, "?")
-	if route != "/deliveries/wait" || !found {
+	if route != "/v2/deliveries/wait" || !found {
 		return false
 	}
 	values, err := url.ParseQuery(query)
@@ -456,7 +463,7 @@ func (e httpResponseError) Error() string {
 const updateSharedServiceHint = "the shared service runs an older build; update the service: better-orchestrator update"
 
 // errOlderService is the hint as one error, so that a method with its own
-// fallback (WaitFirst, ServiceIdentity) recognizes the answer.
+// fallback (ServiceIdentity) recognizes the answer.
 var errOlderService = errors.New(updateSharedServiceHint)
 
 // olderServiceAnswer applies the shared rule to an error response.

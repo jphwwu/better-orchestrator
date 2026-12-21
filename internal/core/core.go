@@ -259,9 +259,7 @@ type RequestStatus struct {
 	// AlsoStalled lists the other requests of a wait on several that are
 	// stalled when the wait returns (stall.go).
 	AlsoStalled []StalledRequest `json:"also_stalled,omitempty"`
-	// AckID confirms, passed as the ack of a later wait, the questions and
-	// stalls a confirming client's single wait returned
-	// (delivery_bundle.go).
+	// AckID identifies the result, questions and stalls to confirm together.
 	AckID string `json:"ack_id,omitempty"`
 }
 
@@ -1397,21 +1395,13 @@ func (r Request) snapshot() Request {
 }
 
 func (s *Service) Status(requestID string) (RequestStatus, error) {
-	return s.status(requestID, false)
-}
-
-func (s *Service) DeliveryStatus(requestID string) (RequestStatus, error) {
-	return s.status(requestID, true)
-}
-
-func (s *Service) status(requestID string, deliver bool) (RequestStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.statusLocked(requestID, deliver)
+	return s.statusLocked(requestID)
 }
 
-func (s *Service) statusLocked(requestID string, deliver bool) (RequestStatus, error) {
+func (s *Service) statusLocked(requestID string) (RequestStatus, error) {
 	run, exists := s.requests[requestID]
 	if !exists {
 		return RequestStatus{}, ErrRequestNotFound
@@ -1425,23 +1415,12 @@ func (s *Service) statusLocked(requestID string, deliver bool) (RequestStatus, e
 		if !found {
 			return RequestStatus{}, err
 		}
-		if deliver {
-			if err := s.recordDeliveryLocked(&run.request); err != nil {
-				return RequestStatus{}, err
-			}
-		}
-
 		return RequestStatus{
 			Request:             s.resultLocked(run.request),
 			RequestWorkerStatus: dropped.failedStartStatus(),
 		}, nil
 	}
 
-	if deliver {
-		if err := s.recordDeliveryLocked(&run.request); err != nil {
-			return RequestStatus{}, err
-		}
-	}
 	if worker.openCodeAccess.CredentialID != "" {
 		worker.refreshAccountQuota(readQuotaReport(s.providerQuotaPath))
 	}
@@ -1483,24 +1462,6 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 }
 
 func (s *Service) Wait(ctx context.Context, requestID string) (Request, error) {
-	return s.wait(ctx, requestID, false)
-}
-
-func (s *Service) WaitForDelivery(ctx context.Context, requestID string) (Request, error) {
-	return s.wait(ctx, requestID, true)
-}
-
-// WaitStatus waits for the request to finish and returns its status without
-// delivering it.
-func (s *Service) WaitStatus(ctx context.Context, requestID string) (RequestStatus, error) {
-	if _, err := s.awaitRequest(ctx, requestID); err != nil {
-		return RequestStatus{}, err
-	}
-
-	return s.status(requestID, false)
-}
-
-func (s *Service) wait(ctx context.Context, requestID string, deliver bool) (Request, error) {
 	run, err := s.awaitRequest(ctx, requestID)
 	if err != nil {
 		return Request{}, err
@@ -1508,13 +1469,15 @@ func (s *Service) wait(ctx context.Context, requestID string, deliver bool) (Req
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if deliver && !run.request.delivered {
-		if err := s.recordDeliveryLocked(&run.request); err != nil {
-			return Request{}, err
-		}
-	}
-
 	return s.resultLocked(run.request), nil
+}
+
+// WaitStatus waits for the request to finish and returns its status.
+func (s *Service) WaitStatus(ctx context.Context, requestID string) (RequestStatus, error) {
+	if _, err := s.awaitRequest(ctx, requestID); err != nil {
+		return RequestStatus{}, err
+	}
+	return s.Status(requestID)
 }
 
 func (s *Service) awaitRequest(ctx context.Context, requestID string) (*requestRun, error) {

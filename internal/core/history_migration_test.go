@@ -135,7 +135,7 @@ func TestMigrationLeavesSetAsideRecordsIntactThroughDeliveryAndCheckpoints(t *te
 			if problems := service.HistoryProblems(); len(problems) != 1 || problems[0].WorkerID != w.ID {
 				t.Fatalf("problems = %v", problems)
 			}
-			if _, err := service.DeliveryStatus(r.RequestID); err != nil {
+			if _, err := service.Status(r.RequestID); err != nil {
 				t.Fatal(err)
 			}
 			if err := service.MarkResultRead(r.RequestID); err == nil {

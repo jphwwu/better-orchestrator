@@ -11,7 +11,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
-func TestWaitReplyPrintsOnlyTheReplyAndCountsAsDelivery(t *testing.T) {
+func TestWaitReplyPrintsOnlyTheReplyAndLeavesDeliveryPending(t *testing.T) {
 	h := newSessionFixture(t)
 	owner := inClaudeConversation(h, deliveryOwnerSession)
 	started := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", independent)
@@ -25,7 +25,8 @@ func TestWaitReplyPrintsOnlyTheReplyAndCountsAsDelivery(t *testing.T) {
 	}
 
 	next := cliJSON[testReceipt](owner, "submit", "--worker", started.WorkerID, "--task", independent)
-	requireDelivery(t, waitForDelivery(owner), next, "completed")
+	waitForDeliveryWorkerReady(h, next.WorkerID)
+	requireReceipts(t, waitForDelivery(owner), started, next)
 
 	result := cliJSON[testRequest](owner, "wait", started.RequestID)
 	if result.testReceipt != started || result.Status != "completed" || result.Reply != string(stdout) {
@@ -49,6 +50,7 @@ func TestCLIReplyReadsFinishedCanceledAndRunningRequests(t *testing.T) {
 		}
 	})
 
+	requireDelivery(t, waitForDelivery(owner), finished, "completed")
 	active := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", missingAckTask)
 	pollUntil(t, func() bool {
 		return cliJSON[testRequest](owner, "status", active.RequestID).Reply == partialReply

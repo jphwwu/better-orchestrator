@@ -26,14 +26,14 @@ const (
 
 // runWaitPath is the route of a wait for a run. It is its own route, so an
 // older service answers it with a bare 404 instead of running a plain wait.
-const runWaitPath = "/runs/wait"
+const runWaitPath = "/v2/runs/wait"
 
 // registerRunWait serves the coordinating agent's waits for a run.
 func registerRunWait(mux *http.ServeMux, service *core.Service, actor role) {
 	if actor != coordinator {
 		return
 	}
-	mux.HandleFunc("POST "+runWaitPath, func(w http.ResponseWriter, r *http.Request) {
+	waitRun := func(w http.ResponseWriter, r *http.Request) {
 		var input core.RunWaitInput
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 			writeError(w, http.StatusBadRequest, err)
@@ -41,7 +41,9 @@ func registerRunWait(mux *http.ServeMux, service *core.Service, actor role) {
 		}
 		bundle, err := service.WaitRun(r.Context(), r.Header.Get(workerOwnerHeader), false, input)
 		writeRequest(w, bundle, err)
-	})
+	}
+	mux.HandleFunc("POST "+runWaitPath, waitRun)
+	mux.HandleFunc("POST /runs/wait", waitRun)
 }
 
 // debounceQuery reads the debounce of a wait for any reply in seconds. A

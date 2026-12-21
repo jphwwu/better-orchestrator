@@ -90,9 +90,7 @@ type CoordinatorRequest struct {
 	// stalled when the wait returns, each stall episode once. The main result
 	// stays the first event.
 	AlsoStalled []StalledRequest `json:"also_stalled,omitempty"`
-	// AckID is set when the wait returned a stall or question: pass it as
-	// the ack of the next wait to confirm what this return carried. Until
-	// then the next wait returns them again. An older service never sets it.
+	// AckID identifies the result, questions and stalls to confirm together.
 	AckID string `json:"ack_id,omitempty"`
 }
 

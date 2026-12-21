@@ -23,7 +23,7 @@ func TestClaimOnlyUnownedIdleWorker(t *testing.T) {
 	}
 	waitForOwnerTestRequest(t, service, receipt)
 
-	if _, err := service.DeliveryStatus(receipt.RequestID); err != nil {
+	if _, err := service.Status(receipt.RequestID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -51,7 +51,7 @@ func TestClaimOnlyUnownedIdleWorker(t *testing.T) {
 	restored.mu.Lock()
 	pending, _, _ := restored.pendingDeliveriesInLocked(func(w Worker) bool { return w.OwnerID == owner.OwnerID })
 	restored.mu.Unlock()
-	if len(pending) != 0 {
-		t.Fatal("claim replayed a delivered reply")
+	if len(pending) != 1 || pending[0].request.RequestID != receipt.RequestID {
+		t.Fatal("claim lost the unowned reply after a status read")
 	}
 }

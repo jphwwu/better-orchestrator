@@ -35,24 +35,20 @@ type WaitReplyResult struct {
 	AckID string `json:"ack_id,omitempty"`
 }
 
-// ReadReply reads the targeted reply without waiting. Request the original
-// diagnostic from older services that answer with a structured request.
+// ReadReply reads the targeted reply without waiting or confirming it.
 func (c *Client) ReadReply(ctx context.Context, requestID string) (WaitReplyResult, error) {
-	return c.readTextReply(ctx, "/status/"+url.PathEscape(requestID)+"?reply_only=true&include_tool_groups=true")
+	return c.readTextReply(ctx, "/v2/status/"+url.PathEscape(requestID)+"?reply_only=true&include_tool_groups=true")
 }
 
-// WaitReply waits for the end of the request. A service that returns stalls
-// answers a stalled request earlier, with Stalled set; an older one keeps
-// waiting until the request ends. ack confirms what an earlier wait returned.
+// WaitReply waits for the reply or a stall. Only a stall carries an ack ID.
 func (c *Client) WaitReply(ctx context.Context, requestID string, stall *time.Duration, ack string) (WaitReplyResult, error) {
-	// Older daemons ignore reply_only and stall_events. Request their original diagnostic as well.
 	query := url.Values{"reply_only": {"true"}, "include_tool_groups": {"true"}, "stall_events": {"true"}}
 	if stall != nil {
 		query.Set("stall", stall.String())
 	}
 	confirmQuery(query, ack)
 
-	return c.readTextReply(ctx, "/wait/"+url.PathEscape(requestID)+"?"+query.Encode())
+	return c.readTextReply(ctx, "/v2/wait/"+url.PathEscape(requestID)+"?"+query.Encode())
 }
 
 func (c *Client) readTextReply(ctx context.Context, path string) (WaitReplyResult, error) {

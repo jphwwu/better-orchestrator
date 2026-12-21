@@ -88,7 +88,8 @@ func TestDeliveryRoutesSharedMCPStartsAndSubmissionsToTheCallingConversation(t *
 	followUp := mcpJSON[testReceipt](other, otherMCP, "submit_request", map[string]any{
 		"worker_id": ownerless.WorkerID, "task": independent,
 	})
-	requireDelivery(t, waitForDelivery(other), followUp, "completed")
+	waitForDeliveryWorkerReady(h, ownerless.WorkerID)
+	requireReceipts(t, waitForDelivery(other), ownerless, followUp)
 }
 
 func TestDeliveryGivesTwoWaitsOfOneConversationTheSameBundleAndNoResultTwice(t *testing.T) {
@@ -199,11 +200,12 @@ func TestDeliverySurvivesRestartAndIncludesTheInterruptedRequest(t *testing.T) {
 	}
 }
 
-func TestDeliverySkipsRequestsReadThroughWaitOrStatusEvenAfterRestart(t *testing.T) {
+func TestDeliverySkipsOnlyConfirmedResultsEvenAfterRestart(t *testing.T) {
 	h := newSessionFixture(t)
 	owner := inClaudeConversation(h, deliveryOwnerSession)
 	first := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--task", independent)
-	if result := cliJSON[testRequest](owner, "wait", first.RequestID); result.Status != "completed" {
+	result := cliJSON[core.CoordinatorRequest](owner, "wait", first.RequestID)
+	if result.Status != "completed" || result.AckID == "" {
 		t.Fatalf("wait = %+v", result)
 	}
 	second := cliJSON[testReceipt](owner, "submit", "--worker", first.WorkerID, "--task", independent)
@@ -212,7 +214,9 @@ func TestDeliverySkipsRequestsReadThroughWaitOrStatusEvenAfterRestart(t *testing
 		t.Fatalf("status = %+v", result)
 	}
 	third := cliJSON[testReceipt](owner, "submit", "--worker", first.WorkerID, "--task", independent)
-	requireDelivery(t, waitForDelivery(owner), third, "completed")
+	cliJSON[core.DeliveryAck](owner, "ack", result.AckID)
+	waitForDeliveryWorkerReady(h, third.WorkerID)
+	requireReceipts(t, waitForDelivery(owner), second, third)
 
 	h.crash()
 	h.startService()
@@ -281,7 +285,8 @@ func TestDeliveryKeepsTheNewWorkerOwnerForTUIRequestsAndLeavesTheResultUnread(t 
 		return cliJSON[core.RequestStatus](owner, "status", started.RequestID).ResultRead
 	})
 
-	// The status read above delivered the first result.
+	// The former owner confirms the first bundle before the takeover.
+	cliJSON[core.DeliveryAck](formerOwner, "ack", formerOwner.nextAck())
 	takeover := cliJSON[testReceipt](owner, "submit", "--worker", started.WorkerID, "--task", independent)
 	requireDelivery(t, waitForDelivery(owner), takeover, "completed")
 	terminal.expect(h.context, t, "Independent session still available.")

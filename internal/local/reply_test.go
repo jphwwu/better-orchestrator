@@ -110,7 +110,7 @@ func TestTextReplyReadsOlderWireFormatsOnce(t *testing.T) {
 
 func TestAbortedTextWaitLeavesTheResultAvailableToLaterReaders(t *testing.T) {
 	handler := finishedRequestService(t)
-	const path = "/wait/request_one?reply_only=true&stall_events=true&confirm=true"
+	const path = "/v2/wait/request_one?reply_only=true&stall_events=true&confirm=true"
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
