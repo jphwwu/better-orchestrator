@@ -18,7 +18,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -199,8 +198,9 @@ func start(ctx context.Context, launch launch) (_ *connection, err error) {
 	// it, and otherwise stays for the next service to settle.
 	ended := func() {
 		_ = process.Wait()
-		if attempt != nil && processgroup.Gone(group) {
-			_ = attempt.Release()
+		// Both proofs, group and sandbox, or the record stays for settling.
+		if attempt != nil {
+			_ = attempt.ReleaseIfEnded()
 		}
 	}
 	lease, guardExited, err := guardProcessGroup(group)

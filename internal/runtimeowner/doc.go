@@ -15,7 +15,8 @@ package runtimeowner
 // command that may have run outside the sandbox.
 //
 // Paths per runtime. Start: Begin saves the record before the first process runs
-// in the sandbox (Claude Code before "--version", Codex before the App Server,
+// in the sandbox (Claude Code before "--version", and again with its own gated
+// record for every command it launches, Codex before the App Server,
 // OpenCode before its version check, Copilot before its process); Start gates the
 // runtime process of Codex, OpenCode and Copilot until the record names it.
 // Turn: nothing changes except Codex's SetOutside before an allowed command
