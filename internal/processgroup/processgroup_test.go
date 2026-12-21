@@ -75,3 +75,45 @@ func TestGroupKillKillsALiveGroup(t *testing.T) {
 	}
 	waitUntilGroupExited(t, process.Process.Pid)
 }
+
+func TestGuardReservesTheGroupAfterItsLeaderExits(t *testing.T) {
+	process := exec.Command("/bin/sleep", "60")
+	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = process.Process.Kill()
+		_ = process.Wait()
+	})
+	group := process.Process.Pid
+	lease, exited, err := GuardGroup(group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = lease.Close()
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			t.Error("the guard did not exit during cleanup")
+		}
+	})
+	if err := process.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = process.Wait()
+	if alive, err := HasLiveMember(group); err != nil || !alive {
+		t.Fatalf("group after leader exit = %v, %v; want the live guard holding its number", alive, err)
+	}
+	// An unexpected loss of the service's lease ends the reserved group.
+	_ = lease.Close()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the guard did not exit after the service's lease closed")
+	}
+	if !Gone(group) {
+		t.Fatal("the reserved group still runs")
+	}
+}

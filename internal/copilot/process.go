@@ -23,17 +23,16 @@ const processFile = "copilot-process.pid"
 // process within moments of the service's death; tests shorten the limit.
 var previousProcessLimit = 10 * time.Second
 
-// guardProcessGroup starts a guard that kills the process group when this
-// service dies without ending it, as OpenCode's runtime guard does: the
-// service alone holds the write end of the guard's input, which reaches
+// guardProcessGroup starts an identity-checked guard that joins the process
+// group and reserves its number until the service dies or releases the lease.
+// The service alone holds the write end of the guard's input, which reaches
 // EOF when the service dies. Writing a line to the returned lease and
 // closing it lets the guard exit without a kill. The commands of Copilot
 // outlive that kill, and the guard cannot tell when they ended. So it leaves
 // the process's temporary directory closed, and whoever uses the home next
 // removes it (endPreviousProcess).
 func guardProcessGroup(group int) (*os.File, <-chan struct{}, error) {
-	const script = `IFS= read -r done || kill -KILL -- "-$1"`
-	lease, exited, err := processgroup.Guard(script, "copilot-guard", strconv.Itoa(group))
+	lease, exited, err := processgroup.GuardGroup(group)
 	if err != nil {
 		return nil, nil, fmt.Errorf("could not start the Copilot CLI process guard: %w", err)
 	}

@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -254,11 +255,10 @@ func (c *connection) read(output io.Reader, afterWait func()) {
 		// Nothing of Copilot and its commands may outlive it, then the guard
 		// can go.
 		c.endProcessGroup()
+		<-c.guardExited
 		if err := c.finish(); err != nil && !errors.Is(err, errGitRuns) {
 			log.Printf("Copilot CLI process %d: %v", c.process.Process.Pid, err)
 		}
-		releaseGuard(c.lease)
-		<-c.guardExited
 		close(c.exited)
 	}()
 
@@ -304,7 +304,17 @@ func (c *connection) endProcessGroup() {
 	c.endOnce.Do(func() {
 		c.killed.Store(true)
 		_ = c.input.Close()
-		_ = syscall.Kill(-c.process.Process.Pid, syscall.SIGKILL)
+		// EOF asks the armed member of the group to end its own group.
+		// If it has already left, only a leader of the recorded birth gives
+		// us authority to signal the group directly.
+		_ = c.lease.Close()
+		if c.record.group > 1 && c.record.started > 0 {
+			started, err := processgroup.LeaderStart(c.record.group)
+			if err != nil || started != c.record.started {
+				return
+			}
+			_ = processgroup.Kill(c.record.group)
+		}
 	})
 }
 

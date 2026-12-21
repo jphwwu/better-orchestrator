@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"syscall"
 )
 
@@ -27,6 +28,43 @@ func Gone(pgid int) bool {
 // when this process dies; the script decides what EOF and a line on the
 // lease mean. exited closes once the guard ended.
 func Guard(script, name string, arguments ...string) (lease *os.File, exited <-chan struct{}, err error) {
+	return startGuard(0, script, name, arguments...)
+}
+
+// GuardGroup joins the named runtime's group before arming the guard. The
+// guard remains a member until the service releases its lease or dies, so
+// the group's number cannot be reused while an armed guard can signal it.
+func GuardGroup(group int) (*os.File, <-chan struct{}, error) {
+	if group <= 1 {
+		return nil, nil, fmt.Errorf("invalid guarded process group %d", group)
+	}
+	started, err := LeaderStart(group)
+	if err != nil || started == 0 {
+		return nil, nil, fmt.Errorf("could not establish the leader of process group %d: %v", group, err)
+	}
+	const script = `IFS= read -r ready && [ "$ready" = guard ] || exit 1; IFS= read -r done || kill -KILL -- "-$1"`
+	lease, exited, err := startGuard(group, script, "runtime-group-guard", strconv.Itoa(group))
+	if err != nil {
+		return nil, nil, err
+	}
+	// An unarmed guard exits without signaling on EOF, including when a
+	// different group appeared between the first probe and the join.
+	current, err := LeaderStart(group)
+	if err == nil && current != started {
+		err = errors.New("the group leader changed while the guard joined")
+	}
+	if err == nil {
+		_, err = lease.WriteString("guard\n")
+	}
+	if err == nil {
+		return lease, exited, nil
+	}
+	_ = lease.Close()
+	<-exited
+	return nil, nil, fmt.Errorf("could not arm the guard for process group %d: %v", group, err)
+}
+
+func startGuard(group int, script, name string, arguments ...string) (lease *os.File, exited <-chan struct{}, err error) {
 	reader, lease, err := os.Pipe()
 	if err != nil {
 		return nil, nil, fmt.Errorf("create the guard's input: %w", err)
@@ -35,7 +73,7 @@ func Guard(script, name string, arguments ...string) (lease *os.File, exited <-c
 	guard := exec.Command("/bin/sh", append([]string{"-c", script, name}, arguments...)...)
 	guard.Stdin = reader
 	guard.Env = []string{"PATH=/usr/bin:/bin"}
-	guard.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	guard.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
 	if err := guard.Start(); err != nil {
 		_ = reader.Close()
 		_ = lease.Close()
