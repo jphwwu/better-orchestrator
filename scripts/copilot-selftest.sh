@@ -53,7 +53,11 @@ else
 	grep -A1 '✗' "$directory/doctor.txt"
 fi
 
-if "$bo" models --runtime "$runtime" --json 2>&1 | grep -qF "\"$model\""; then
+if ! "$bo" models --runtime "$runtime" --json >"$directory/models.txt" 2>&1; then
+	fail "the models of $runtime could not be read:"
+	cat "$directory/models.txt"
+	exit 1
+elif grep -qF "\"$model\"" "$directory/models.txt"; then
 	pass "$runtime offers $model"
 else
 	fail "$runtime does not offer $model; choose one from: $bo models --runtime $runtime"
