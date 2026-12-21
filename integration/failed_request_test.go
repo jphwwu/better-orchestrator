@@ -57,6 +57,10 @@ func TestFailedOpenCodeRequestIsMarkedRetriedAndRestartedWithAnotherModel(t *tes
 		t.Fatalf("a superseded failure still offers a retry: %+v", status)
 	}
 
+	// The CLI can see the failed retry before the TUI receives its update.
+	// Wait for the retried request itself to be displayed as failed.
+	terminal.expect(h.context, t, "User · failed")
+
 	// Restart with another model asks for provider/model and reruns the task.
 	terminal.typeKeys(t, "\x1b[19~")
 	terminal.expect(h.context, t, "Restart failed request")
