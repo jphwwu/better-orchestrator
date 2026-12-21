@@ -470,7 +470,7 @@ func storedSessionMissing(failure *rpcError) bool {
 func (s *Session) startupError(step string, startup context.Context, err error) error {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded) || startup.Err() != nil && errors.Is(err, startup.Err()):
-		return fmt.Errorf("the Copilot CLI did not answer %s in time; check that it is installed, signed in and needs no keychain dialog", step)
+		return fmt.Errorf("the Copilot CLI did not answer %s in time; check that it is installed, signed in, reaches GitHub and needs no keychain dialog", step)
 	case errors.Is(err, errDisconnected):
 		return fmt.Errorf("the Copilot CLI ended before it answered %s (%s); check that it is installed and signed in", step, s.conn.exitReasonAfterExit())
 	default:
