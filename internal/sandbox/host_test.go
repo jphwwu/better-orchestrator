@@ -390,6 +390,26 @@ func TestRunCommandRunsGoTestsWithoutDenials(t *testing.T) {
 	}
 }
 
+func TestRunCommandBuildsCgoPackagesWithoutDenials(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go")
+	}
+	command := hostCommand(t, "CGO_ENABLED=1 go vet ./... && CGO_ENABLED=1 go build ./...")
+	writeFiles(t, command.Worktree, map[string]string{
+		"go.mod": "module example.com/throwaway\n\ngo 1.24\n",
+		"cgo.go": "package throwaway\n\n// #include <stdlib.h>\nimport \"C\"\n\nfunc Abs(n int) int { return int(C.abs(C.int(n))) }\n",
+	})
+
+	run := runHost(t, command)
+
+	if run.ExitCode != 0 {
+		t.Fatalf("exit code %d\n%s%s", run.ExitCode, run.Stdout, run.Stderr)
+	}
+	if len(run.Denials) != 0 {
+		t.Errorf("the cgo build hit denials: %v", run.Denials)
+	}
+}
+
 func TestRunCommandRunsSwiftTestsWithoutDenials(t *testing.T) {
 	if testing.Short() {
 		t.Skip("swift test takes a minute")

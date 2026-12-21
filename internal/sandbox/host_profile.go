@@ -150,10 +150,19 @@ func hostEnvironment(paths hostPaths) []string {
 			env = append(env, "PATH="+PathWithDeveloperTools(value))
 		case "USER", "LOGNAME", "SHELL":
 			env = append(env, entry)
+		case "SDKROOT":
+			if value != "" {
+				env = append(env, entry)
+			}
 		default:
 			if LocaleVariable(name) || ToolchainVariable(name) {
 				env = append(env, entry)
 			}
+		}
+	}
+	if sdk := lookupEnv(env, "SDKROOT"); sdk == "" {
+		if sdk = SDKRootWithDeveloperTools(lookupEnv(env, "PATH")); sdk != "" {
+			env = append(env, "SDKROOT="+sdk)
 		}
 	}
 
@@ -173,12 +182,24 @@ func hostEnvironment(paths hostPaths) []string {
 // directory the host sandbox does not let them write, and print an error
 // for each call. The tools are the ones the shims would run.
 func PathWithDeveloperTools(path string) string {
+	_, tools := developerTools()
+	entries := filepath.SplitList(path)
+	index := slices.Index(entries, "/usr/bin")
+	if index < 0 || len(tools) == 0 {
+		return path
+	}
+	return strings.Join(slices.Concat(entries[:index], tools, entries[index:]), string(filepath.ListSeparator))
+}
+
+// developerTools returns the active developer directory and its tool
+// directories, or nothing when the sandbox cannot read the directory.
+func developerTools() (string, []string) {
 	developer := os.Getenv("DEVELOPER_DIR")
 	if developer == "" {
 		developer, _ = os.Readlink("/private/var/db/xcode_select_link")
 	}
 	if !developerDirectory.MatchString(developer) {
-		return path
+		return "", nil
 	}
 	var tools []string
 	for _, dir := range []string{"usr/bin", "Toolchains/XcodeDefault.xctoolchain/usr/bin"} {
@@ -186,12 +207,33 @@ func PathWithDeveloperTools(path string) string {
 			tools = append(tools, filepath.Join(developer, dir))
 		}
 	}
-	entries := filepath.SplitList(path)
-	index := slices.Index(entries, "/usr/bin")
-	if index < 0 || len(tools) == 0 {
-		return path
+	return developer, tools
+}
+
+// SDKRootWithDeveloperTools returns the macOS SDK of the active developer
+// directory when PathWithDeveloperTools puts that directory's tools in front
+// of /usr/bin in path, else "". Only Apple's /usr/bin shim sets the SDK; the
+// developer directory's own clang finds no headers (stdlib.h) without
+// SDKROOT. The SDK is looked up without xcrun.
+func SDKRootWithDeveloperTools(path string) string {
+	if PathWithDeveloperTools(path) == path {
+		return ""
 	}
-	return strings.Join(slices.Concat(entries[:index], tools, entries[index:]), string(filepath.ListSeparator))
+	developer, _ := developerTools()
+	return macOSSDK(developer)
+}
+
+// macOSSDK returns the macOS SDK of a developer directory, or "".
+func macOSSDK(developer string) string {
+	for _, sdk := range []string{
+		filepath.Join(developer, "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"),
+		filepath.Join(developer, "SDKs/MacOSX.sdk"),
+	} {
+		if info, err := os.Stat(sdk); err == nil && info.IsDir() {
+			return sdk
+		}
+	}
+	return ""
 }
 
 // developerDirectory matches developer directories the host sandbox can

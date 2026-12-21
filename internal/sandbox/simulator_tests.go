@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -150,6 +151,11 @@ func RunSimulatorTest(ctx context.Context, command HostCommand) (CommandRun, err
 		}
 		if err := os.Symlink(filepath.Join(paths.home, "Library", "Developer", "CoreSimulator"), link); err != nil {
 			return err
+		}
+		// xcodebuild can build for the wrong platform with an SDKROOT the
+		// service added (hostEnvironment); the user's own stays.
+		if os.Getenv("SDKROOT") == "" {
+			paths.env = slices.DeleteFunc(paths.env, func(entry string) bool { return strings.HasPrefix(entry, "SDKROOT=") })
 		}
 		paths.env = append(paths.env, "CFFIXED_USER_HOME="+home,
 			"SWIFTPM_MODULECACHE_OVERRIDE="+filepath.Join(paths.cache, "clang-module-cache"))

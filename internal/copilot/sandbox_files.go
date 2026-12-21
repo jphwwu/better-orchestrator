@@ -492,6 +492,12 @@ func inheritedEnvironment() []string {
 			environment[i] = "PATH=" + sandbox.PathWithDeveloperTools(path)
 		}
 	}
+	if os.Getenv("SDKROOT") == "" {
+		environment = slices.DeleteFunc(environment, func(entry string) bool { return entry == "SDKROOT=" })
+		if sdk := sandbox.SDKRootWithDeveloperTools(os.Getenv("PATH")); sdk != "" {
+			environment = append(environment, "SDKROOT="+sdk)
+		}
+	}
 	return environment
 }
 
