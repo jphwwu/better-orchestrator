@@ -38,7 +38,17 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 			var pendingStart *exec.Cmd
 			var target testReceipt
 			var tree workerCheckout
+			// The bound is for the service, not for a runtime's start, which
+			// takes seconds of its own: this worker is ready before Git blocks.
+			var ready testReceipt
+			warmUp := func() {
+				ready = cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", "Get ready.")
+				if result := cliJSON[testRequest](h, "wait", ready.RequestID); result.Status != "completed" {
+					t.Fatalf("independent worker = %+v", result)
+				}
+			}
 			if operation == "create" {
+				warmUp()
 				gate.enable(t)
 				pendingStart = h.command("start", "--repo", h.repo, "--role", "writing", "--task", "Prepare the checkout.", "--submission-id", "gated-write")
 				if err := pendingStart.Start(); err != nil {
@@ -55,6 +65,7 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 				terminal.expect(h.context, t, busyTask)
 				terminal.typeKeys(t, "\x1b[B")
 				terminal.expect(h.context, t, "Prepare the checkout for review.")
+				warmUp()
 				if operation == "inspect" {
 					gate.enable(t)
 				}
@@ -83,7 +94,8 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 			}
 
 			readOnly := cliJSON[testReceipt](&quickCLI, "start", "--repo", h.repo, "--task", "Finish an independent request.")
-			if result := cliJSON[testRequest](&quickCLI, "wait", readOnly.RequestID); result.Reply != reply {
+			independent := cliJSON[testReceipt](&quickCLI, "submit", "--worker", ready.WorkerID, "--task", "Work while Git is blocked.")
+			if result := cliJSON[testRequest](&quickCLI, "wait", independent.RequestID); result.Reply != reply {
 				t.Fatalf("independent result while Git was blocked = %+v", result)
 			}
 
@@ -111,6 +123,9 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 			}
 
 			gate.unblock(t)
+			if result := cliJSON[testRequest](h, "wait", readOnly.RequestID); result.Reply != reply {
+				t.Fatalf("worker started while Git was blocked = %+v", result)
+			}
 			switch operation {
 			case "create":
 				if err := pendingStart.Wait(); err != nil {
