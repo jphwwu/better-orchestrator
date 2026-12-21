@@ -1,0 +1,182 @@
+{
+  "machine": {
+    "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+    "cpu": "arm",
+    "python": "3.15.3",
+    "sqlite": "3.55.0",
+    "full_fsync": true
+  },
+  "input": {
+    "workers": 20,
+    "requests": 1000,
+    "avg_reply_bytes": 10000,
+    "confirmed_ids": 500,
+    "fixture_build_s": 0.3,
+    "json_bytes": 8986228,
+    "sqlite_bytes": 9551872,
+    "json_files": 1221
+  },
+  "json": {
+    "startup": {
+      "median_s": 0.037,
+      "min_s": 0.034,
+      "max_s": 0.043,
+      "reps": 5
+    },
+    "single_access": {
+      "get_request": {
+        "median_ms": 0.035,
+        "p95_ms": 0.09,
+        "max_ms": 0.948,
+        "n": 1000
+      },
+      "undelivered_scan_s": 0.0551
+    },
+    "streaming": {
+      "checkpoints": 300,
+      "final_reply_bytes": 307200,
+      "total_s": 1.413,
+      "bytes_written": 47554200,
+      "amplification": 154.8,
+      "median_ms": 4.771,
+      "p95_ms": 5.998,
+      "max_ms": 8.047,
+      "n": 300
+    },
+    "confirm_idle": {
+      "confirm": {
+        "median_ms": 88.62,
+        "p95_ms": 108.567,
+        "max_ms": 121.89,
+        "n": 100
+      },
+      "lock_wait": {
+        "median_ms": 0.002,
+        "p95_ms": 0.003,
+        "max_ms": 0.004,
+        "n": 100
+      },
+      "checkpoints_during": 0
+    },
+    "confirm_under_streaming": {
+      "confirm": {
+        "median_ms": 86.067,
+        "p95_ms": 97.404,
+        "max_ms": 136.426,
+        "n": 100
+      },
+      "lock_wait": {
+        "median_ms": 2.667,
+        "p95_ms": 3.939,
+        "max_ms": 7.992,
+        "n": 100
+      },
+      "checkpoints_during": 101
+    }
+  },
+  "sqlite": {
+    "startup": {
+      "median_s": 0.024,
+      "min_s": 0.022,
+      "max_s": 0.056,
+      "reps": 5
+    },
+    "single_access": {
+      "get_request": {
+        "median_ms": 0.02,
+        "p95_ms": 0.055,
+        "max_ms": 0.157,
+        "n": 1000
+      },
+      "undelivered_scan_s": 0.0001
+    },
+    "streaming": {
+      "checkpoints": 300,
+      "final_reply_bytes": 307200,
+      "total_s": 1.267,
+      "bytes_written": 52249872,
+      "amplification": 170.1,
+      "median_ms": 4.001,
+      "p95_ms": 5.975,
+      "max_ms": 8.845,
+      "n": 300
+    },
+    "confirm_idle": {
+      "confirm": {
+        "median_ms": 4.803,
+        "p95_ms": 7.686,
+        "max_ms": 10.573,
+        "n": 100
+      },
+      "lock_wait": {
+        "median_ms": 0.002,
+        "p95_ms": 0.003,
+        "max_ms": 0.006,
+        "n": 100
+      },
+      "checkpoints_during": 0
+    },
+    "confirm_under_streaming": {
+      "confirm": {
+        "median_ms": 4.99,
+        "p95_ms": 7.896,
+        "max_ms": 12.974,
+        "n": 100
+      },
+      "lock_wait": {
+        "median_ms": 1.763,
+        "p95_ms": 3.727,
+        "max_ms": 7.954,
+        "n": 100
+      },
+      "checkpoints_during": 101
+    },
+    "startup_summaries_only": {
+      "median_s": 0.001,
+      "reps": 5
+    },
+    "streaming_delta_rows": {
+      "checkpoints": 300,
+      "final_reply_bytes": 307200,
+      "total_s": 0.944,
+      "bytes_written": 3370192,
+      "amplification": 11.0,
+      "median_ms": 3.007,
+      "p95_ms": 3.996,
+      "max_ms": 10.222,
+      "n": 300
+    }
+  },
+  "json_batched_confirm": {
+    "confirm_idle": {
+      "confirm": {
+        "median_ms": 24.728,
+        "p95_ms": 29.01,
+        "max_ms": 34.847,
+        "n": 100
+      },
+      "lock_wait": {
+        "median_ms": 0.002,
+        "p95_ms": 0.003,
+        "max_ms": 0.007,
+        "n": 100
+      },
+      "checkpoints_during": 0
+    },
+    "confirm_under_streaming": {
+      "confirm": {
+        "median_ms": 24.672,
+        "p95_ms": 29.15,
+        "max_ms": 39.02,
+        "n": 100
+      },
+      "lock_wait": {
+        "median_ms": 2.701,
+        "p95_ms": 3.313,
+        "max_ms": 5.813,
+        "n": 100
+      },
+      "checkpoints_during": 101
+    }
+  }
+}
