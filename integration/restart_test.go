@@ -2,7 +2,9 @@ package integration
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -92,7 +94,15 @@ func TestRestartedWriterDissolvesTheWIPCommitAndCommitsWithItsOwnMessage(t *test
 	if refused, err := sandbox.RunGit(h.context, "git reset --soft HEAD~1", handed.Path, metadata); err == nil && refused.ExitCode == 0 {
 		t.Fatalf("a reset past the service's WIP commit ran: %+v", refused)
 	}
-	gitInCheckout(h, handed.Path, "reset", "-q", "--hard", result.WIPCommit)
+	// The restarted worker's runtime looks at the checkout on its own and holds
+	// index.lock for a moment.
+	pollUntil(t, func() bool {
+		output, err := exec.CommandContext(h.context, "git", "-C", handed.Path, "reset", "-q", "--hard", result.WIPCommit).CombinedOutput()
+		if err != nil && !strings.Contains(string(output), "index.lock") {
+			t.Fatalf("reset to the WIP commit: %v\n%s", err, output)
+		}
+		return err == nil
+	})
 
 	dissolved, err := sandbox.RunGit(h.context, "git reset --soft HEAD~1", handed.Path, metadata)
 	if err != nil || dissolved.ExitCode != 0 {
