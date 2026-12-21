@@ -33,12 +33,13 @@ import (
 // in .fixture-actions of the worktree). The scenarios compare them with what
 // the flow allows, so a prompt or action that a recovery repeats shows.
 const (
-	writerWrite   = "Conformance: write the file."
-	writerFollow  = "Conformance: follow up."
-	writerRetry   = "Conformance: retry the interrupted work."
-	writerPartial = "Conformance partial."
-	writerActions = ".fixture-actions"
-	writerGate    = ".fixture-gate"
+	writerWrite       = "Conformance: write the file."
+	writerFollow      = "Conformance: follow up."
+	writerRetry       = "Conformance: retry the interrupted work."
+	writerPartial     = "Conformance partial."
+	writerActions     = ".fixture-actions"
+	writerGate        = ".fixture-gate"
+	claudeGateReached = ".fixture-claude-gate-reached"
 	// writerApproval asks for an approval where the runtime can; claudeHold
 	// and codexHold hold a turn.
 	writerApproval = "Conformance: ask for approval."
@@ -790,6 +791,7 @@ case "$1" in
 *) exit 1 ;;
 esac
 n=0
+if [ -e ` + writerGate + ` ]; then printf '%s\n' "$$" > ` + claudeGateReached + `; fi
 while [ -e ` + writerGate + ` ] && [ "$n" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done
 
 last=
@@ -851,15 +853,46 @@ func openClaudeCodeWriter(t *testing.T) *writerFixture {
 	}
 	fakeClaudeWriter(t)
 	h := newSessionFixture(t)
+	gate := repoGate(h)
 	return &writerFixture{
 		h: h, runtime: "claude-code", startArgs: []string{"--runtime", "claude-code"},
 		write: writerWrite, hold: claudeHold, partial: writerPartial,
 		approval: writerApproval, effect: "approval-check",
-		prompts:    func() []string { return worktreePrompts(h) },
-		processes:  func(workerID string) []int { return worktreePIDs(h, workerID) },
+		prompts: func() []string { return worktreePrompts(h) },
+		processes: func(workerID string) []int {
+			pids := worktreePIDs(h, workerID)
+			for _, line := range worktreeLog(h, workerID, claudeGateReached) {
+				if pid, err := strconv.Atoi(line); err == nil && !slices.Contains(pids, pid) {
+					pids = append(pids, pid)
+				}
+			}
+			return pids
+		},
 		cancelEnds: true,
-		gate:       repoGate(h),
-		rollsBack:  true,
+		// Claude Code opens its session at startup, but the fixture's
+		// --print gate is inside Run, after the startup has finished. Wait
+		// for that gate to distinguish it from an interrupted startup.
+		atGate: func(workerID string) bool {
+			return len(worktreeLog(h, workerID, claudeGateReached)) > 0
+		},
+		gate: func(on bool) {
+			gate(on)
+			if !on {
+				// The worker's active checkout survives the crash, so the
+				// fixture gate must also open there before an explicit retry.
+				for _, depth := range []string{"*", "*/*"} {
+					paths, err := filepath.Glob(filepath.Join(h.stateDir, "worktrees", depth, writerGate))
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, path := range paths {
+						if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+		},
 	}
 }
 
