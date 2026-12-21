@@ -30,8 +30,10 @@ command -v "$bo" >/dev/null || {
 	echo "✗ $bo is not on PATH; set BO to the binary"
 	exit 1
 }
-# Only a directory mktemp made just now is ever removed.
-made=$(mktemp -d "${TMPDIR:-/tmp}/copilot-selftest.XXXXXX") && [ -n "$made" ] && directory=$(cd "$made" && pwd -P) || {
+# Only a directory mktemp made just now is ever removed. It is not in $TMPDIR:
+# the sandbox of OpenCode writers hides the user's temporary directory, so
+# git status fails in a repository there.
+made=$(mktemp -d /private/tmp/copilot-selftest.XXXXXX) && [ -n "$made" ] && directory=$(cd "$made" && pwd -P) || {
 	echo "✗ no temporary directory could be made"
 	exit 1
 }
@@ -97,7 +99,7 @@ if run read-only "Read notes.txt and reply with only the word of the day."; then
 	fi
 fi
 
-if run writing "Replace the word marzipan in notes.txt with nougat and commit the change." --check "grep -q nougat notes.txt"; then
+if run writing "Run git status first. Then replace the word marzipan in notes.txt with nougat and commit the change." --check "grep -q nougat notes.txt"; then
 	tree=$(field worktree.path <<<"$status")
 	branch=$(field worktree.branch <<<"$status")
 	if [ "$(field check.status <<<"$status")" = passed ] && git -C "$repository" show "$branch:notes.txt" | grep -q nougat &&
