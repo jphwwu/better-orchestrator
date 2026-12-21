@@ -29,6 +29,9 @@ type CleanupPreview struct {
 	Unmerged []string `json:"unmerged"`
 	Blocked  string   `json:"blocked,omitempty"`
 	Token    string   `json:"token,omitempty"`
+	// Pending explains an earlier removal that did not finish. It informs and
+	// blocks nothing: only a fresh review and acceptance remove the worktree.
+	Pending string `json:"pending,omitempty"`
 }
 
 type CleanupResult struct {
@@ -52,6 +55,12 @@ type cleanupReview struct {
 	// beforeRemove, when set, runs once the worktree is locked and inspected
 	// again, and keeps the worktree by returning why.
 	beforeRemove func(CleanupPreview) string
+	// authority says which caller accepted the removal (removalBy…), and
+	// deleteBranch whether that caller may also delete the start branch. Both
+	// are saved with the acceptance; the zero values are the reviewed cleanup,
+	// which keeps the branch.
+	authority    string
+	deleteBranch bool
 }
 
 // ArchivedCleanup uses a fresh review key and reloads history under the caller's
@@ -140,6 +149,9 @@ func (s *Service) PreviewCleanup(workerID string) (CleanupPreview, error) {
 	defer s.mu.Unlock()
 
 	preview.block(s.recheckCleanupLocked(review))
+	if tree := review.worker.Worktree; tree != nil && !s.removing[tree.Path] {
+		preview.Pending = s.removalNote(review.worker)
+	}
 	if preview.Token != "" {
 		lock, err := lockWorktreeForCleanup(review.worker.Worktree, 0)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -225,7 +237,8 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 		}
 	}
 
-	record := worktreeRemoval{Worktree: *tree}
+	// The acceptance is saved before any effect. If it cannot be saved, nothing runs.
+	record := worktreeRemoval{Worktree: *tree, Accepted: newRemovalAcceptance(ctx, review, tree, rechecked, token)}
 	if err := s.writeState(worktreeRemovalFilename(workerID), record); err != nil {
 		return CleanupResult{}, fmt.Errorf("record worktree removal: %w", err)
 	}
@@ -244,8 +257,12 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 
 	result := CleanupResult{Path: tree.Path, Branch: tree.Branch}
 	record.Removed = true
-	if err := s.writeState(worktreeRemovalFilename(workerID), record); err != nil {
+	err = s.updateWorktreeRemoval(review.worker, record.Accepted.Operation, func(current *worktreeRemoval) { current.Removed = true })
+	if err != nil {
 		result.Warning = fmt.Sprintf("Could not record completed removal: %v", err)
+	}
+	if record.Accepted.DeleteBranch {
+		s.finishRemovalBranch(ctx, review.worker, record)
 	}
 
 	return result, nil

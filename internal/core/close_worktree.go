@@ -27,7 +27,7 @@ import (
 func (s *Service) removeClosedWorktree(run *workerRun, result CloseResult) CloseResult {
 	s.mu.Lock()
 	worker := run.worker
-	review := cleanupReview{run: run, worker: worker, skipIgnored: true}
+	review := cleanupReview{run: run, worker: worker, skipIgnored: true, authority: removalByClose, deleteBranch: true}
 	review.blocked = s.cleanupBlockerLocked(run, nil)
 	s.mu.Unlock()
 
@@ -229,12 +229,17 @@ func unfinishedGitOperation(gitDir string) string {
 // branch. The stash is shared by every worktree of the repository, so an entry
 // is matched to the branch by the name Git records in its subject.
 func branchHasStash(ctx context.Context, tree *Worktree) (bool, error) {
-	entries, err := gitOutput(ctx, tree.Path, "stash", "list", "--format=%gs")
+	return branchStashed(ctx, tree.Path, tree.Branch)
+}
+
+// branchStashed is branchHasStash read from any checkout or the repository.
+func branchStashed(ctx context.Context, dir, branch string) (bool, error) {
+	entries, err := gitOutput(ctx, dir, "stash", "list", "--format=%gs")
 	if err != nil {
 		return false, err
 	}
 	for _, subject := range splitGitRecords(entries, "\n") {
-		if strings.HasPrefix(subject, "WIP on "+tree.Branch+":") || strings.HasPrefix(subject, "On "+tree.Branch+":") {
+		if strings.HasPrefix(subject, "WIP on "+branch+":") || strings.HasPrefix(subject, "On "+branch+":") {
 			return true, nil
 		}
 	}
