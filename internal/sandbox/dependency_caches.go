@@ -36,6 +36,12 @@ func DependencyCaches(stateDirectories []string) []string {
 
 // dependencyCaches is DependencyCaches for the home directory home.
 func dependencyCaches(home string, stateDirectories []string) []string {
+	return resolvedCaches(home, dependencyCacheNames, stateDirectories)
+}
+
+// resolvedCaches resolves directories below the home directory and leaves out
+// each one DependencyCaches would.
+func resolvedCaches(home string, names, stateDirectories []string) []string {
 	stores, err := secretStores(home, stateDirectories, DenyKeychains)
 	if err != nil {
 		return nil
@@ -50,7 +56,7 @@ func dependencyCaches(home string, stateDirectories []string) []string {
 	}
 
 	var caches []string
-	for _, name := range dependencyCacheNames {
+	for _, name := range names {
 		cache, err := filepath.EvalSymlinks(filepath.Join(home, name))
 		if err != nil {
 			continue

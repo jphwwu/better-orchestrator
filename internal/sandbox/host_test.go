@@ -960,6 +960,37 @@ func TestRunCommandCannotReadTheUsersGitAndGoConfiguration(t *testing.T) {
 	}
 }
 
+// ./mvnw runs the Maven below ~/.m2/wrapper/dists. A command cannot change that
+// Maven, which the user's own builds run too.
+func TestRunCommandRunsTheMavenWrappersDistributionButNeverWritesIt(t *testing.T) {
+	home, err := filepath.EvalSymlinks(sandboxtest.HostTempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	mvn := filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.10.0", "hash", "bin", "mvn")
+	if err := os.MkdirAll(filepath.Dir(mvn), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const script = "#!/bin/sh\necho wrapped maven runs\n"
+	if err := os.WriteFile(mvn, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	quoted := strconv.Quote(mvn)
+	run := runHost(t, hostCommand(t, quoted+"; echo planted >> "+quoted+"; touch "+strconv.Quote(filepath.Dir(mvn)+"/planted")))
+
+	if !strings.Contains(run.Stdout, "wrapped maven runs") {
+		t.Errorf("the wrapper's Maven did not run:\n%s%s", run.Stdout, run.Stderr)
+	}
+	if data, err := os.ReadFile(mvn); err != nil || string(data) != script {
+		t.Errorf("a command changed the wrapper's Maven: %q, %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(mvn), "planted")); err == nil {
+		t.Error("a command planted a file next to the wrapper's Maven")
+	}
+}
+
 // Maven reads the local repository and the run's copy of the user's settings
 // without servers, and a command reads Gradle's caches; it writes none of
 // them, and the real settings, the rest of ~/.m2 and ~/.gradle and the other

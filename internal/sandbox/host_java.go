@@ -18,6 +18,10 @@ import (
 // looks there). The JDKs hold no user data.
 const javaVirtualMachines = "/Library/Java/JavaVirtualMachines"
 
+// mavenWrapperNames is where the Maven Wrapper keeps the Maven distributions it
+// downloaded. The directory holds programs, no settings and no credentials.
+var mavenWrapperNames = []string{".m2/wrapper/dists"}
+
 // mavenRepository is the user's local Maven repository below the home
 // directory. The host sandbox reads it like the Go module cache and never
 // writes it: a command must not plant an artifact that the user's own builds
@@ -31,8 +35,9 @@ func mavenRepository(home string) string {
 // names (jenv and SDKMAN put links or JDKs below the home directory), the
 // local Maven repository and the run's sanitized copy of the user's Maven
 // settings (ticket 04 of the work day feedback of December 8, 2026), and
-// Gradle's caches (ticket 04 of December 9). Nothing of ~/.m2 but the
-// repository and nothing of ~/.gradle but the caches is readable:
+// Gradle's caches (ticket 04 of December 9). ./mvnw starts the Maven it
+// unpacked below ~/.m2/wrapper/dists, so a build reads and runs that too, but
+// never writes it. Nothing else of ~/.m2 and nothing of ~/.gradle but the caches is readable:
 // settings.xml can hold server passwords in plain text, settings-security.xml
 // the master password that decrypts the others, gradle.properties tokens.
 func javaReadPaths(paths hostPaths) (subpaths, literals []string) {
@@ -43,7 +48,8 @@ func javaReadPaths(paths hostPaths) (subpaths, literals []string) {
 	// The Maven repository and Gradle's caches (DependencyCaches), left out
 	// when one leads into a secret store, the home directory or a state
 	// directory of the service.
-	for _, cache := range dependencyCaches(paths.home, paths.state) {
+	caches := slices.Concat(dependencyCaches(paths.home, paths.state), resolvedCaches(paths.home, mavenWrapperNames, paths.state))
+	for _, cache := range caches {
 		if !slices.Contains(subpaths, cache) && expressibleToolchainDir(cache, paths) {
 			subpaths = append(subpaths, cache)
 		}

@@ -30,10 +30,16 @@ command -v "$bo" >/dev/null || {
 	echo "✗ $bo is not on PATH; set BO to the binary"
 	exit 1
 }
-directory=$(cd "$(mktemp -d)" && pwd -P)
+# Only a directory mktemp made just now is ever removed.
+made=$(mktemp -d "${TMPDIR:-/tmp}/copilot-selftest.XXXXXX") && [ -n "$made" ] && directory=$(cd "$made" && pwd -P) || {
+	echo "✗ no temporary directory could be made"
+	exit 1
+}
 finish() {
 	for id in ${workers[@]+"${workers[@]}"}; do "$bo" close "$id" --wait >/dev/null 2>&1; done
-	rm -rf "$directory"
+	case "$directory" in
+	*/copilot-selftest.??????) rm -rf "$directory" ;;
+	esac
 }
 trap finish EXIT
 
@@ -67,16 +73,16 @@ run() {
 	local role=$1 task=$2 receipt worker request
 	shift 2
 	receipt=$("$bo" start --repo "$repository" --runtime "$runtime" --model "$model" --role "$role" --no-questions \
-		--name "selftest $role" --conversation-label "Self-test" ${cap[@]+"${cap[@]}"} --task "$task" "$@" 2>&1)
+		--name "selftest $role" --conversation-label "Self-test" ${cap[@]+"${cap[@]}"} --task "$task" "$@" 2>"$directory/start.txt")
 	worker=$(field worker_id <<<"$receipt")
 	request=$(field request_id <<<"$receipt")
 	if [ -z "$request" ]; then
 		status=""
-		fail "$role worker did not start: $receipt"
+		fail "$role worker did not start: $receipt $(cat "$directory/start.txt")"
 		return 1
 	fi
 	workers+=("$worker")
-	status=$("$bo" wait "$request" --timeout 300 2>&1)
+	status=$("$bo" wait "$request" --timeout 300 2>/dev/null)
 	if [ "$(field status <<<"$status")" != completed ]; then
 		fail "$role worker ended $(field status <<<"$status"): $(field error <<<"$status") (request $request)"
 		return 1
