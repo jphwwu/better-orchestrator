@@ -135,7 +135,7 @@ func checkMCPServer(name string, data json.RawMessage, paths mcpImportPaths) (us
 	}
 	if server.URL != "" {
 		if !server.hasStoredCredentials() {
-			return server, "needs-auth", errors.New("the configuration has no stored credentials")
+			return server, "needs-auth", errors.New(`the configuration has no stored credentials: store a header with the key for this server in the Copilot configuration (~/.copilot/mcp-config.json), or select a local (stdio) server instead; a header value containing "$" does not count`)
 		}
 		return server, "", nil
 	}

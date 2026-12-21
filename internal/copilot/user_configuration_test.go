@@ -151,6 +151,18 @@ func TestCopilotConfigurationRefusesUnknownNamesAtAdmission(t *testing.T) {
 	}
 }
 
+func TestCopilotConfigurationNamesBothWaysOutForARemoteServerWithoutCredentials(t *testing.T) {
+	f := newFixture(t)
+	source := userConfigFixture(t)
+	d := configDescriptor(t, f, `{"mcp_servers":["login"]}`)
+	err := (Backend{UserConfiguration: source}).ValidateConfiguration(d.StartAccess, f.checkout)
+	for _, want := range []string{"no stored credentials", "~/.copilot/mcp-config.json", "select a local (stdio) server", `"$"`} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal = %v, want %q", err, want)
+		}
+	}
+}
+
 func TestCopilotConfigurationCopiesOnlyAllowedFilesAndKeepsItsOwnSnapshot(t *testing.T) {
 	f := newFixture(t)
 	source := userConfigFixture(t)

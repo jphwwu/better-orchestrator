@@ -62,6 +62,33 @@ func TestCopilotConfigurationUsesProfileSettingsAndValidatesAdmission(t *testing
 	}
 }
 
+func TestCopilotExplicitRemoteServerWithoutCredentialsNamesBothWaysOut(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	service := capabilityService(t, nil)
+	home := filepath.Join(os.Getenv("HOME"), ".copilot")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := `{"mcpServers":{"login":{"type":"http","url":"https://example.invalid","headers":{"Accept":"application/json"}}}}`
+	if err := os.WriteFile(filepath.Join(home, "mcp-config.json"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input := StartInput{Runtime: RuntimeCopilot, Repository: initStartupTestRepository(t), Task: "Use the login server.", MCPServers: []string{"login"}}
+	for _, check := range []struct {
+		name string
+		err  error
+	}{
+		{"preview", func() error { _, err := service.PreviewWorkerStart(input.Options()); return err }()},
+		{"start", func() error { _, err := service.Start(input); return err }()},
+	} {
+		for _, want := range []string{"no stored credentials", "~/.copilot/mcp-config.json", "select a local (stdio) server"} {
+			if check.err == nil || !strings.Contains(check.err.Error(), want) {
+				t.Errorf("%s refusal = %v, want %q", check.name, check.err, want)
+			}
+		}
+	}
+}
+
 type fixtureMCPStatusSource []worker.MCPServerStatus
 
 func (s fixtureMCPStatusSource) MCPServerStatuses() []worker.MCPServerStatus { return s }
