@@ -66,6 +66,17 @@ Open a conversation in your coordinating agent and give it the first task there.
 
 For a private service per conversation, register with `mcp` alone. Only its owning conversation can address those workers. The TUI can supervise them, and they stop when the conversation disconnects. An intentional private registration can stay in place when `doctor` recommends the shared setup. See the [private session setup](docs/reference.md#give-each-conversation-its-own-workers).
 
+### Agent skill
+
+The repository includes a self-contained [use-better-orchestrator skill](skills/use-better-orchestrator/SKILL.md) for coordinating agents. Install the skill directory through your client's skill installation mechanism, or link it from a source clone. For Codex, run this from the clone's root:
+
+```sh
+mkdir -p "$HOME/.agents/skills"
+ln -s "$PWD/skills/use-better-orchestrator" "$HOME/.agents/skills/use-better-orchestrator"
+```
+
+Claude Code uses `$HOME/.claude/skills` in both commands. If the skill name already exists, inspect its current location before changing the link. A pull of the clone updates the linked skill and its documentation. The skill also works with a Go-installed binary and links to the public guides.
+
 ### Open the TUI
 
 There is nothing to start by hand. The shared service starts in the background the first time your agent uses Better Orchestrator through the MCP registration, and so does any CLI command that needs it. To watch your workers, run this in any terminal:
