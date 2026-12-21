@@ -298,6 +298,7 @@ func (r *Review) snapshot() *Review {
 	review := *r
 	if r.Verification != nil {
 		v := *r.Verification
+		v.MalformedReplies = slices.Clone(v.MalformedReplies)
 		review.Verification = &v
 	}
 	review.Findings = slices.Clone(r.Findings)
@@ -367,6 +368,9 @@ func (r Review) Report() string {
 		lines = append(lines, strings.TrimSpace("Finding verification · "+v.Status+" "+v.RequestID))
 		if v.Reason != "" {
 			lines = append(lines, v.Reason)
+		}
+		for _, reply := range v.MalformedReplies {
+			lines = append(lines, "The verifier wrote:", reply)
 		}
 	}
 	if r.CaptureError != "" {
@@ -506,13 +510,16 @@ func (r *Request) recordReviewerOutcome(w Worker, ctx context.Context, malformed
 		r.Review.readVerification(*r, ctx)
 		v := r.Review.Verification
 		v.Model = cmp.Or(w.EffectiveModel, v.Model)
+		if malformed != "" && v.Status == reviewIncomplete {
+			v.MalformedReplies = append([]string{malformed}, v.MalformedReplies...)
+		}
 		return
 	}
 	review := reviewOutcome(*r, ctx)
 	member := &review.Reviewers[0]
 	member.Model = cmp.Or(w.EffectiveModel, member.Model)
 	if malformed != "" && review.Status == reviewIncomplete && (member.Reason == "" || isMalformedVerdict(member.Reason) || r.Status != completed) {
-		member.MalformedReplies = append([]string{malformedReplyExcerpt(malformed)}, member.MalformedReplies...)
+		member.MalformedReplies = append([]string{malformed}, member.MalformedReplies...)
 	}
 	r.Review = review
 }
@@ -568,8 +575,9 @@ func (r Request) lacksVerdict(reply string) bool {
 
 // verdictAgainTask asks a reviewer or a verifier for its verdict once more.
 const verdictAgainTask = "Better Orchestrator could not read your last reply as the verdict. " +
-	"Do not review again. Send the verdict you reached as exactly one JSON object in the form the task describes: " +
-	"no text before or after it, no Markdown and no further fields."
+	"Send the verdict you reached as exactly one JSON object in the form the task describes: " +
+	"no text before or after it, no Markdown and no further fields. Do not review again, " +
+	"unless this conversation holds no review of yours: then do the task first. The task was:\n\n"
 
 // verdictText is the part of a reply that has to be the verdict.
 func verdictText(reply string) string {
@@ -689,6 +697,7 @@ func (r *Review) readVerification(request Request, ctx context.Context) {
 	decisions, err := verificationDecisions(verdictText(request.Reply), r.Findings)
 	if err != nil {
 		r.verificationIncomplete(err.Error())
+		r.Verification.MalformedReplies = []string{malformedReplyExcerpt(request.Reply)}
 		return
 	}
 

@@ -408,25 +408,42 @@ func TestProbeThatCannotRunNamesNoLoginFix(t *testing.T) {
 	}
 }
 
-func TestDoctorNotesClaudePathEntryNotPassedToWorkers(t *testing.T) {
+func TestDoctorNamesTheServicesPathEntriesWorkersDoNotGet(t *testing.T) {
 	f := newFixture(t)
-	guard := filepath.Join(f.home, ".claude", "rm-guard", "hash")
-	if err := os.MkdirAll(guard, 0o755); err != nil {
+	first, second := filepath.Join(f.home, ".claude", "rm-guard", "one"), filepath.Join(f.home, ".claude", "two")
+	f.env.Getenv = func(string) string { return "" }
+	if err := os.MkdirAll(f.env.StateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	path := strings.Join([]string{guard, "/usr/bin", "/bin"}, string(filepath.ListSeparator))
-	f.env.Getenv = func(name string) string {
-		if name == "PATH" {
-			return path
-		}
-		return ""
+	if err := os.WriteFile(local.ServicePIDPath(f.env.StateDir), []byte("4711"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := first + ":/usr/bin:" + second
+	f.env.Process = func(context.Context, int) (Process, error) {
+		return Process{Args: "/bin/better-orchestrator serve", Path: path}, nil
 	}
 
-	report := Run(context.Background(), f.env)
-	check := f.check(report, "runtime-path")
-	if check.Status != Note || !strings.Contains(check.Summary, guard) ||
-		!strings.Contains(check.Summary, "workers do not get it") {
-		t.Fatalf("runtime-path = %+v", check)
+	check := f.check(Run(context.Background(), f.env), "service-path")
+	if check.Status != Note || !strings.Contains(check.Summary, first) || !strings.Contains(check.Summary, second) {
+		t.Fatalf("service-path = %+v", check)
+	}
+	path = "/usr/bin:/bin"
+	for _, check := range Run(context.Background(), f.env).Checks {
+		if check.ID == "service-path" {
+			t.Errorf("a clean PATH is reported: %+v", check)
+		}
+	}
+}
+
+func TestPathVariableKeepsSpaces(t *testing.T) {
+	for environment, want := range map[string]string{
+		"/bin/bo serve HOME=/h PATH=/a:/Library/Application Support/x:/b SHELL=/bin/zsh": "/a:/Library/Application Support/x:/b",
+		"/bin/bo serve MANPATH=/m PATH=/a":                                               "/a",
+		"/bin/bo serve":                                                                  "",
+	} {
+		if got := pathVariable(environment); got != want {
+			t.Errorf("pathVariable(%q) = %q, want %q", environment, got, want)
+		}
 	}
 }
 

@@ -458,6 +458,9 @@ func (r *CoordinatorRequest) shortenDiagnostics(budget int) {
 		fields = append(fields, diagnostic{"capture_error", &r.Review.CaptureError}, diagnostic{"reason", &r.Review.Reason})
 		if r.Review.Verification != nil {
 			fields = append(fields, diagnostic{"reason", &r.Review.Verification.Reason})
+			for i := range r.Review.Verification.MalformedReplies {
+				replies = append(replies, diagnostic{"malformed_replies", &r.Review.Verification.MalformedReplies[i]})
+			}
 		}
 		for i := range r.Review.Reviewers {
 			fields = append(fields, diagnostic{"reason", &r.Review.Reviewers[i].Reason})

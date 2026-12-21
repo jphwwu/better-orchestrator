@@ -390,6 +390,27 @@ func TestRunCommandRunsGoTestsWithoutDenials(t *testing.T) {
 	}
 }
 
+// A Claude Code session that started the service leaves a directory of its
+// own in front of PATH, whose rm the sandbox does not run.
+func TestRunCommandFindsRmBehindAClaudeCodeShim(t *testing.T) {
+	home := sandboxtest.HostTempDir(t)
+	shim := filepath.Join(home, ".claude", "rm-guard", "hash")
+	if err := os.MkdirAll(shim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shim, "rm"), []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", shim+":/usr/bin:/bin")
+
+	run := runHost(t, hostCommand(t, "touch scratch && rm scratch && test ! -e scratch"))
+
+	if run.ExitCode != 0 {
+		t.Fatalf("exit code %d\n%s%s", run.ExitCode, run.Stdout, run.Stderr)
+	}
+}
+
 func TestRunCommandBuildsCgoPackagesWithoutDenials(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("no go")

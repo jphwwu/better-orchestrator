@@ -28,6 +28,35 @@ func (r liveReviewRuntime) Run(_ worker.Session, req worker.Request) (worker.Ses
 	return shutdownSession{reusable: true}, reply, err
 }
 
+// endedReviewRuntime ends its session with the turn.
+type endedReviewRuntime struct{ liveReviewRuntime }
+
+func (r endedReviewRuntime) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
+	_, reply, err := r.liveReviewRuntime.Run(session, req)
+	return shutdownSession{}, reply, err
+}
+
+func TestReviewerWhoseSessionEndedIsNotAskedAgain(t *testing.T) {
+	t.Parallel()
+	s := newStartupTestService(t, t.TempDir(), startupTestBackend{})
+	writer, reviewer := reviewRuntime(), endedReviewRuntime{liveReviewRuntime{reviewRuntime()}}
+	s.backends.Register(worker.Codex, writer)
+	s.backends.Register(worker.ClaudeCode, reviewer)
+	receipt, err := s.Start(StartInput{Repository: initStartupTestRepository(t), Role: writing, Task: "Write source.",
+		Reviewer: ReviewerOptions{Runtime: RuntimeClaudeCode}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, waitScriptedTurn(t, writer).Checkout, "new.go", "package fixture\n")
+	writer.reply <- "done"
+	first := waitScriptedTurn(t, reviewer.scriptedReviewRuntime)
+	reviewer.reply <- "Looks good to me."
+	member, _ := reviewerOf(t, s, receipt, first)
+	if member.Status != reviewIncomplete || !slices.Equal(member.MalformedReplies, []string{"Looks good to me."}) {
+		t.Fatalf("reviewer = %+v; want an incomplete review with its reply", member)
+	}
+}
+
 // startMalformedReview runs a writer and hands its reviewer's first turn a
 // reply without a verdict. It returns the request of the second turn.
 func startMalformedReview(t *testing.T, prose string) (*Service, liveReviewRuntime, Receipt, worker.Request) {
@@ -47,8 +76,8 @@ func startMalformedReview(t *testing.T, prose string) (*Service, liveReviewRunti
 	first := waitScriptedTurn(t, reviewer.scriptedReviewRuntime)
 	reviewer.reply <- prose
 	second := waitScriptedTurn(t, reviewer.scriptedReviewRuntime)
-	if second.RequestID != first.RequestID || strings.Contains(second.Task, "Write source.") || !strings.Contains(second.Task, "exactly one JSON object") {
-		t.Fatalf("second turn = %s %q; want the same request asked only for the verdict", second.RequestID, second.Task)
+	if second.RequestID != first.RequestID || !strings.HasSuffix(second.Task, first.Task) || !strings.Contains(second.Task, "exactly one JSON object") {
+		t.Fatalf("second turn = %s %q; want the same request asked for the verdict, with its task", second.RequestID, second.Task)
 	}
 	return s, reviewer, receipt, second
 }
@@ -120,5 +149,20 @@ func TestReviewerThatFailsOrIsCanceledWhenAskedAgainKeepsItsFirstReply(t *testin
 				t.Fatalf("child %s, reviewer = %+v; want the first reply kept", child.Status, member)
 			}
 		})
+	}
+}
+
+func TestVerifierThatStaysMalformedKeepsBothReplies(t *testing.T) {
+	t.Parallel()
+	review := Review{Status: reviewPending, Findings: []ReviewFinding{{ID: "one", Message: "broken"}},
+		Verification: &FindingVerification{RequestID: "verifier", Status: reviewPending}}
+	request := Request{Status: completed, Reply: "Still prose.", Review: &review}
+	request.RequestID = "verifier"
+	if !request.lacksVerdict("Confirmed, I think.") || request.lacksVerdict(`{"findings":[{"id":"one","status":"confirmed","reason":"yes"}]}`) {
+		t.Fatal("the verifier's decisions are not told from prose")
+	}
+	request.recordReviewerOutcome(Worker{}, t.Context(), "Confirmed, I think.")
+	if v := request.Review.Verification; v.Status != reviewIncomplete || !slices.Equal(v.MalformedReplies, []string{"Confirmed, I think.", "Still prose."}) {
+		t.Fatalf("verification = %+v; want both replies", v)
 	}
 }

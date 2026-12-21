@@ -453,7 +453,7 @@ func brokerRefusalReason(command string, segments []segment, scope Scope) string
 		return ""
 	}
 	example := "use `git add FILE` as a separate command"
-	if first := segments[0].words[0]; slices.Contains(GitWrites(), first) {
+	if first := segments[0].words[0]; slices.Contains([]string{"add", "mv", "rm", "commit", "merge"}, first) {
 		return "the Git broker takes the whole command line: start it with git, as in `git " + first + " …`"
 	}
 	if segments[0].words[0] == "cd" {
@@ -465,14 +465,14 @@ func brokerRefusalReason(command string, segments []segment, scope Scope) string
 			return "the Git broker cannot change directories; run it at the worktree root, without cd or git -C; " + example
 		}
 		if part.redirected {
-			return "the Git broker refused " + stepName(part.words) + ": it does not accept a redirection; drop `2>&1`; " + example
+			return "the Git broker refused " + stepName(part.words) + ": it does not accept a redirection; run the Git command alone, without `2>&1` or `>`"
 		}
 		if part.next == "|" {
-			return "the Git broker refused " + stepName(part.words) + ": it does not accept a pipe; drop `| tail`; " + example
+			return "the Git broker refused " + stepName(part.words) + ": it does not accept a pipe; run the Git command alone, without `| tail`"
 		}
 	}
 	if hasUnquotedRedirection(command) {
-		return "the Git broker does not accept a redirection; drop `2>&1`; " + example
+		return "the Git broker does not accept a redirection; run the Git command alone, without `2>&1` or `>`"
 	}
 	for _, part := range segments {
 		if len(part.words) == 0 {

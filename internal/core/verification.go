@@ -18,8 +18,11 @@ type FindingVerification struct {
 	VerifierSpec
 	RequestID string `json:"request_id,omitempty"`
 	WorkerID  string `json:"worker_id,omitempty"`
-	Status    string `json:"status"`
-	Reason    string `json:"reason,omitempty"`
+	// MalformedReplies are the verifier's replies without readable decisions,
+	// as for a reviewer (ReviewerResult).
+	MalformedReplies []string `json:"malformed_replies,omitempty"`
+	Status           string   `json:"status"`
+	Reason           string   `json:"reason,omitempty"`
 }
 
 func (r *Review) verifies(requestID string) bool {

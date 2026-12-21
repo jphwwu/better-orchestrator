@@ -35,28 +35,6 @@ func (c *Credits) Clone() *Credits {
 	return &clone
 }
 
-// Plus adds the credits of an earlier turn of the same request. The sum has
-// no amount when one of the two has none, and is exact only when both are.
-func (c *Credits) Plus(earlier *Credits) *Credits {
-	if c == nil {
-		return nil
-	}
-	sum := c.Clone()
-	if earlier == nil {
-		return sum
-	}
-	if sum.NanoAIU == nil || earlier.NanoAIU == nil {
-		sum.NanoAIU, sum.Measured = nil, false
-	} else {
-		*sum.NanoAIU += *earlier.NanoAIU
-		sum.Measured = sum.Measured && earlier.Measured
-	}
-	if sum.State == CreditsExact {
-		sum.State = earlier.State
-	}
-	return sum
-}
-
 // SessionCredits is the last checkpoint and the cap state of a Copilot
 // session. Gap means a later prompt may have spent credits that it did not
 // report, so the next checkpoint cannot give that request's own delta.

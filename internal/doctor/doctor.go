@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/signin"
 )
 
@@ -68,6 +70,8 @@ type Process struct {
 	// Args is the full command line.
 	Args    string
 	Started time.Time
+	// Path is the PATH the process started with; empty when unknown.
+	Path string
 }
 
 // Environment holds everything doctor reads from the machine, so tests can
@@ -130,6 +134,9 @@ func Run(ctx context.Context, env Environment) Report {
 		checks = append(checks, *update)
 	}
 	checks = append(checks, checkService(ctx, env, own))
+	if path := checkServicePath(ctx, env); path != nil {
+		checks = append(checks, *path)
+	}
 	if busy := checkBusyWorkers(ctx, env); busy != nil {
 		checks = append(checks, *busy)
 	}
@@ -319,6 +326,30 @@ func sameContent(a, b string) (bool, error) {
 	return string(left) == string(right), nil
 }
 
+// checkServicePath names the entries of the running service's PATH that its
+// workers do not get. The service inherits PATH from what started it, for
+// example a Claude Code session with a directory of its own in front.
+func checkServicePath(ctx context.Context, env Environment) *Check {
+	data, err := os.ReadFile(local.ServicePIDPath(env.StateDir))
+	if err != nil {
+		return nil
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return nil
+	}
+	process, err := env.Process(ctx, pid)
+	if err != nil || !isServe(process.Args) {
+		return nil
+	}
+	_, removed := sandbox.RemoveClaudePathEntries(process.Path, env.Home)
+	if len(removed) == 0 {
+		return nil
+	}
+	return &Check{ID: "service-path", Status: Note,
+		Summary: "the shared service's PATH holds " + strings.Join(removed, ", ") + ", where no worker may run a program; workers do not get it"}
+}
+
 func lookupProcess(ctx context.Context, pid int) (Process, error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
@@ -344,7 +375,23 @@ func lookupProcess(ctx context.Context, pid int) (Process, error) {
 		process.Started, _ = time.ParseInLocation("Mon Jan _2 15:04:05 2006", started, time.Local)
 	}
 
+	// ps e shows the environment of the user's own processes behind the
+	// arguments, separated by spaces only.
+	if environment, err := output("ps", "eww", "-p", id, "-o", "command="); err == nil {
+		process.Path = pathVariable(environment)
+	}
+
 	return process, nil
+}
+
+var pathPattern = regexp.MustCompile(` PATH=(.*?)(?: [A-Za-z_][A-Za-z0-9_]*=|$)`)
+
+// pathVariable finds PATH in what ps e prints. Its entries can hold spaces.
+func pathVariable(environment string) string {
+	if match := pathPattern.FindStringSubmatch(environment); match != nil {
+		return match[1]
+	}
+	return ""
 }
 
 // executablePath finds the file a process runs: /proc on Linux, otherwise the

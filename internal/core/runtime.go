@@ -128,7 +128,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 
 	req, change := s.backendRequest(run, request, checkout)
 	session, reply, err := backend.Run(session, req)
-	if err == nil && session != nil && s.asksForVerdictAgain(run, request, reply) {
+	if err == nil && session != nil && session.Reusable() && s.asksForVerdictAgain(run, request, reply) {
 		session, reply, err = backend.Run(session, s.verdictAgainRequest(request, req))
 	}
 	if session == nil && err != nil {
@@ -238,10 +238,15 @@ func (s *Service) verdictAgainRequest(request *requestRun, first worker.Request)
 	s.mu.Unlock()
 
 	again := first
-	again.Task = verdictAgainTask
+	// A process that ended meanwhile can be replaced by one with a fresh
+	// session (Copilot CLI), which must not judge a change it never saw. So
+	// the turn carries the whole task.
+	again.Task = verdictAgainTask + first.Task
 	if before != nil {
 		again.RecordCopilotCredits = func(sessionID string, state worker.SessionCredits, usage worker.RequestUsage) error {
-			usage.Credits = usage.Credits.Plus(before)
+			if usage.Credits != nil {
+				usage.Credits = sumCredits(before, usage.Credits)
+			}
 			return first.RecordCopilotCredits(sessionID, state, usage)
 		}
 	}
