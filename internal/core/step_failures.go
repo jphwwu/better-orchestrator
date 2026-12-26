@@ -55,7 +55,7 @@ func (e SandboxEvidence) nextCheck() string {
 // StepFailure shows what failed and the best available reason.
 type StepFailure struct {
 	Command         string          `json:"command"`
-	ExitCode        *int            `json:"exit_code"`
+	ExitCode        *int            `json:"exit_code,omitempty"`
 	Error           string          `json:"error,omitempty"`
 	Reason          string          `json:"reason,omitempty"`
 	LikelySandbox   bool            `json:"likely_sandbox,omitempty"`
