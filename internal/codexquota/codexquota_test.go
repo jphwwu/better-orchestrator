@@ -65,10 +65,13 @@ func TestParseOfAnAnswerWithoutLimitsIsUsageUnavailable(t *testing.T) {
 func fakeCodex(t *testing.T, mode string) (binary, pids string) {
 	t.Helper()
 	dir := t.TempDir()
-	pids = filepath.Join(dir, "pids")
 	binary = filepath.Join(dir, "codex")
-	script := fmt.Sprintf("#!/bin/sh\nsleep 300 </dev/null >/dev/null 2>&1 &\necho $! >> %s\necho $$ >> %s\nexec env CODEXQUOTA_FAKE=%s %s -test.run=TestFakeCodex -- \"$@\"\n",
-		pids, pids, mode, os.Args[0])
+	pids = binary + ".pids"
+	script := fmt.Sprintf(`#!/bin/sh
+sleep 300 </dev/null >/dev/null 2>&1 &
+printf '%%s %%s\n' "$!" "$$" > "$0.pids"
+exec env CODEXQUOTA_FAKE=%s "%s" -test.run=TestFakeCodex -- "$@"
+`, mode, os.Args[0])
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -128,13 +131,19 @@ func assertNoProcessLeft(t *testing.T, pids string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range strings.Fields(string(content)) {
-		pid, _ := strconv.Atoi(field)
+	fields := strings.Fields(string(content))
+	if len(fields) != 2 || fields[0] == fields[1] {
+		t.Fatalf("want distinct helper and server process IDs, got %q", content)
+	}
+	for _, field := range fields {
+		pid, err := strconv.Atoi(field)
+		if err != nil || pid <= 1 {
+			t.Fatalf("invalid fixture process ID %q", field)
+		}
 		deadline := time.Now().Add(2 * time.Second)
 		for syscall.Kill(pid, 0) == nil {
 			if time.Now().After(deadline) {
 				t.Errorf("process %d still runs", pid)
-				_ = syscall.Kill(pid, syscall.SIGKILL)
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
@@ -153,11 +162,26 @@ func TestReadAsksTheAppServerWithoutAThreadAndEndsIt(t *testing.T) {
 	assertNoProcessLeft(t, pids)
 }
 
+// This server starts no helper. The deadline includes the executable launch,
+// so no assertion here depends on the child running before the deadline.
+func TestShortReadDeadlineIncludesServerStartup(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "codex")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec /bin/sleep 300\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := Reader{Binary: binary, Timeout: 300 * time.Millisecond}.Read(t.Context())
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
+		t.Fatalf("short read took %s, error = %v", time.Since(start), err)
+	}
+}
+
 func TestReadOfAnAppServerThatNeverAnswersEndsAtTheTimeoutAndKillsIt(t *testing.T) {
 	binary, pids := fakeCodex(t, "hang")
 
+	// Leave the fixture time to start both processes even on a busy host.
 	start := time.Now()
-	_, err := Reader{Binary: binary, Timeout: 300 * time.Millisecond}.Read(t.Context())
+	_, err := Reader{Binary: binary, Timeout: 2 * time.Second}.Read(t.Context())
 
 	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v, want the deadline", err)
