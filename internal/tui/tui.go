@@ -67,24 +67,23 @@ type model struct {
 	foldedSections map[workerSectionKey]bool
 	focusedSection *workerSectionKey
 
-	review          *approvalReview
-	decisionOrigin  *decisionOrigin
-	decisionCheck   *decisionCheck
-	decisionDiff    bool
-	decisionExpired string
-	cleanup         *cleanupReview
-	changes         *worktreeReview
-	rename          *renameDialog
-	restart         *restartDialog
-	dismiss         *dismissDialog
-	retrying        map[string]bool
-	retryNotice     retryTarget
-	modelPicker     *modelPicker
-	modelNotice     string
-	approvalError   string
-	ctx             context.Context
-	blurred         bool
-	conversation    *conversationWatch
+	review             *approvalReview
+	decisionOrigin     *decisionOrigin
+	decisionInspection decisionInspection
+	decisionExpired    string
+	cleanup            *cleanupReview
+	changes            *worktreeReview
+	rename             *renameDialog
+	restart            *restartDialog
+	dismiss            *dismissDialog
+	retrying           map[string]bool
+	retryNotice        retryTarget
+	modelPicker        *modelPicker
+	modelNotice        string
+	approvalError      string
+	ctx                context.Context
+	blurred            bool
+	conversation       *conversationWatch
 	// attention connects the TUI to every service so they leave worker
 	// notifications to it; terminal receives the notification sequences.
 	attention     *attentionWatches
@@ -416,11 +415,9 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.showClaimedAttention(msg)
 	case approvalAnswer:
 		// A successful decision closes the review when the snapshot confirms it.
-		if msg.err != nil {
-			if m.review != nil && m.review.approval.ID == msg.approvalID {
-				m.review = nil
-				m.expireDecision("Approval failed")
-			}
+		if msg.err != nil && m.review != nil && m.review == msg.review {
+			m.review = nil
+			m.expireDecision("Approval failed")
 			m.approvalError = clean(msg.err.Error())
 		}
 		return m, nil
@@ -541,18 +538,8 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case submittedMessage:
-		if msg.err == nil {
-			delete(m.drafts, msg.workerID)
-		} else {
-			draft := m.drafts[msg.workerID]
-			draft.pending = false
-			draft.err = msg.err
-			m.drafts[msg.workerID] = draft
-		}
-
-		if _, pending := m.cancellations[msg.workerID]; pending {
-			return m, m.cancelWork(msg.workerID)
-		}
+		cmd := m.finishSubmission(msg)
+		return m, cmd
 	case tea.MouseMsg:
 		if msg.Action == tea.MouseActionPress {
 			m.openOldest = false
@@ -581,6 +568,7 @@ func (m *model) applySnapshot(data core.Snapshot) {
 		}
 	}
 	m.data = data
+	m.reconcileSendNow()
 	m.clearUnavailableCloseConfirmation()
 	m.selected = min(m.selected, max(0, len(m.data.Workers)-1))
 	if index := slices.IndexFunc(m.data.Workers, func(w core.Worker) bool { return w.ID == previous }); previous != "" && index >= 0 {
@@ -609,8 +597,11 @@ func (m *model) applySnapshot(data core.Snapshot) {
 			m.changes.holdObserved = true
 		}
 	}
-	if m.changes == nil {
-		m.decisionDiff = false
+	if m.changes == nil && m.decisionInspection.back == decisionDiff {
+		m.decisionInspection.back = decisionForm
+	}
+	if m.changes == nil && m.decisionInspection.view == decisionDiff {
+		m.backFromDecisionInspection()
 	}
 	if m.review != nil && !m.approvalStillPending() {
 		notice := "Approval no longer pending"
@@ -684,7 +675,8 @@ func (m *model) switchSession(id string) {
 	m.modelPicker, m.modelNotice = nil, ""
 	m.question, m.focusedResult = nil, ""
 	m.changes, m.detail = nil, nil
-	m.decisionOrigin, m.decisionCheck, m.decisionDiff = nil, nil, false
+	m.decisionOrigin = nil
+	m.clearDecisionInspection()
 	m.closeConfirmation = nil
 	m.openOldest = false
 	for _, tab := range m.sessions {
@@ -818,6 +810,9 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.decisionInspecting() {
+		if key == "?" && !msg.Paste {
+			return m.trigger("help")
+		}
 		return m.trigger(map[string]string{"esc": "esc", "ctrl+c": "quit", "f6": "decision-check", "f10": "decision-diff",
 			"up": "up", "down": "down", "pgup": "pgup", "pgdown": "pgdown"}[key])
 	}
@@ -1183,9 +1178,9 @@ func (m model) renderFrame() string {
 		body = s.box("Dismiss review finding", m.dismiss.lines(s, g.body.w-4), g.body.w, g.body.h, true)
 	case m.cleanup != nil:
 		body = s.box("Review worktree cleanup", m.visible(m.cleanupLines(), m.cleanup.offset), g.body.w, g.body.h, true)
-	case m.decisionCheck != nil:
-		body = s.box(m.decisionTitle("Check", g.body.w), m.visible(m.decisionCheckLines(), m.decisionCheck.offset), g.body.w, g.body.h, true)
-	case m.decisionDiff && m.changes != nil:
+	case m.decisionInspection.view == decisionCheck:
+		body = s.box(m.decisionTitle("Check", g.body.w), m.visible(m.decisionCheckLines(), m.decisionInspection.checkOffset), g.body.w, g.body.h, true)
+	case m.decisionInspection.view == decisionDiff:
 		body = s.box(m.decisionTitle("Worktree changes", g.body.w), m.visibleWorktreeChanges(g.body), g.body.w, g.body.h, true)
 	case m.question != nil:
 		body = s.box(m.decisionTitle("Worker question", g.body.w), m.questionBody(), g.body.w, g.body.h, true)

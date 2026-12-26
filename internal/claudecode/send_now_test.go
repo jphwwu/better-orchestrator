@@ -47,6 +47,11 @@ func startSendNowTurn(t *testing.T) *sendNowTurn {
 
 func startSendNowTurnWith(t *testing.T, ctx context.Context, approvals *runtime.ApprovalObserver) *sendNowTurn {
 	t.Helper()
+	return startControlledTurn(t, ctx, approvals, launcher{})
+}
+
+func startControlledTurn(t *testing.T, ctx context.Context, approvals *runtime.ApprovalObserver, launch launcher) *sendNowTurn {
+	t.Helper()
 	stream, childInput, err := newControlStream(ctx, &exec.Cmd{})
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +72,7 @@ func startSendNowTurnWith(t *testing.T, ctx context.Context, approvals *runtime.
 			}
 		}
 	}()
-	session := Session{id: "session-1", role: worker.Writing}
+	session := Session{id: "session-1", role: worker.Writing, launch: launch}
 	go func() {
 		f.done <- session.readWritingTurn(bufio.NewScanner(reader), f.turn, stream, "test task", func() error { return nil })
 	}()

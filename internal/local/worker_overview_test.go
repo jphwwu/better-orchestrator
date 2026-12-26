@@ -1,6 +1,7 @@
 package local
 
 import (
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -8,6 +9,40 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
+
+func TestWorkerOverviewRequiresWorkersInLegacySnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		valid      bool
+	}{
+		{"no content", "", http.StatusNoContent, false},
+		{"missing workers", `{}`, http.StatusOK, false},
+		{"null workers", `{"workers":null}`, http.StatusOK, false},
+		{"empty workers", `{"workers":[]}`, http.StatusOK, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &Client{http: &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/snapshot" {
+					http.NotFound(w, r)
+					return
+				}
+				w.WriteHeader(tc.status)
+				if tc.body != "" {
+					_, _ = io.WriteString(w, tc.body)
+				}
+			})}}, actor: user}
+			got, err := client.SnapshotForPS(t.Context(), "")
+			if tc.valid {
+				if err != nil || got.Workers == nil || len(got.Workers) != 0 {
+					t.Fatalf("empty snapshot = %+v, %v", got, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "missing its workers array") {
+				t.Fatalf("invalid snapshot = %+v, %v", got, err)
+			}
+		})
+	}
+}
 
 func TestWorkerOverviewIsUserOnlyAndKeepsBothClientVersionsWorking(t *testing.T) {
 	service := snapshotHistory(t, 2, 2, 50_000)

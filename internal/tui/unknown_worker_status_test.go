@@ -223,6 +223,22 @@ func TestQuestionsAndApprovalsStayFirstForAnUnknownStatus(t *testing.T) {
 	}
 }
 
+func TestPendingQuestionDoesNotEnableTurnDeliveryWithUnknownStatus(t *testing.T) {
+	m := oneWorkerModel("hibernating", unknownStatusQuestionRequest())
+	m = typeText(m, "Keep this draft")
+	for _, action := range footerActions(m) {
+		if action == "send-now" || action == "interrupt-send" {
+			t.Fatalf("the composer offers %q without a known worker status", action)
+		}
+	}
+	for _, key := range []tea.KeyType{tea.KeyCtrlB, tea.KeyCtrlS} {
+		next, cmd := m.Update(tea.KeyMsg{Type: key})
+		if cmd != nil || next.(model).drafts["w"].pending {
+			t.Fatalf("%v sent a draft without a known worker status", key)
+		}
+	}
+}
+
 // snapshotService is a real client of a service that answers every request
 // with body and records what it was asked.
 func snapshotService(t *testing.T, body string) (*local.Client, *serviceRecorder) {

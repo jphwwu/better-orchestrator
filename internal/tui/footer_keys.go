@@ -194,6 +194,10 @@ func (m model) draftDeliveryButtons() []button {
 		return nil
 	}
 	send := button{key: "Enter", label: "send", action: "send", compact: true}
+	if !knownStatus(worker.Status) {
+		send.label = "queue"
+		return []button{send}
+	}
 	if !m.busyWorker(worker) {
 		return []button{send}
 	}

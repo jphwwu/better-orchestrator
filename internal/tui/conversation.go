@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"crypto/rand"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
 type draft struct {
@@ -18,15 +21,28 @@ type draft struct {
 	cursor  int
 	pending bool
 	err     error
+
+	// A submission that outlives pending has an unknown Send now outcome.
+	submission *draftSubmission
+	edited     bool
+	notice     string
+}
+
+type draftSubmission struct {
+	input  core.SubmitInput
+	client *local.Client
 }
 
 type submittedMessage struct {
-	workerID string
-	err      error
+	submission *draftSubmission
+	receipt    core.Receipt
+	err        error
 }
 
+const sendNowUnknownNotice = "Send now unknown · Check history before resending"
+
 func (m *model) editDraft(key tea.KeyMsg) tea.Cmd {
-	if len(m.data.Workers) == 0 {
+	if m.decisionExpired != "" || !m.hasSelectedWorker() {
 		return nil
 	}
 
@@ -39,11 +55,16 @@ func (m *model) editDraft(key tea.KeyMsg) tea.Cmd {
 
 	switch key.Type {
 	case tea.KeyEnter:
-		if m.decisionExpired != "" || strings.TrimSpace(string(draft.text)) == "" {
+		if strings.TrimSpace(string(draft.text)) == "" {
 			return nil
 		}
 
 		if cancelPending {
+			// Keep an ambiguous draft available for review while cancellation
+			// runs, without scheduling it to send after the cancellation.
+			if draft.submission != nil {
+				return nil
+			}
 			cancellation.sendAfter = true
 			m.cancellations[workerID] = cancellation
 			return nil
@@ -52,6 +73,11 @@ func (m *model) editDraft(key tea.KeyMsg) tea.Cmd {
 		return m.sendDraft(workerID, "")
 	default:
 		draft.editText(key)
+		if draft.submission != nil {
+			draft.edited = draft.edited || string(draft.text) != draft.submission.input.Task
+		} else {
+			draft.notice = ""
+		}
 		m.drafts[workerID] = draft
 		return nil
 	}
@@ -102,7 +128,7 @@ func (m *model) sendNowDraft() tea.Cmd {
 // status this build does not know: it cannot tell whether a turn is running
 // that the delivery would stop or change. The draft stays for Enter.
 func (m *model) refuseForUnknownStatus(worker core.Worker, delivery string) bool {
-	if m.workerState(worker) != stateUnknown {
+	if knownStatus(worker.Status) {
 		return false
 	}
 
@@ -224,8 +250,13 @@ func (m *model) sendDraft(workerID string, delivery core.DeliveryMode) tea.Cmd {
 		return nil
 	}
 
-	draft.pending = true
-	draft.err = nil
+	input := messageInput(workerID, text, delivery)
+	if delivery == core.DeliveryNow {
+		input.SubmissionID = "tui-" + rand.Text()
+	}
+	submission := &draftSubmission{input: input, client: m.client}
+	draft.pending, draft.submission = true, submission
+	draft.err, draft.edited, draft.notice = nil, false, ""
 	m.drafts[workerID] = draft
 	if len(m.data.Workers) > 0 && workerID == m.data.Workers[m.selected].ID {
 		m.offset = 0
@@ -233,7 +264,7 @@ func (m *model) sendDraft(workerID string, delivery core.DeliveryMode) tea.Cmd {
 		m.followGroup = false
 	}
 
-	return m.submit(workerID, text, delivery)
+	return submission.send(m.ctx)
 }
 
 // messageInput is what the TUI submits for a typed message.
@@ -241,15 +272,103 @@ func messageInput(workerID, text string, delivery core.DeliveryMode) core.Submit
 	return core.SubmitInput{WorkerID: workerID, Task: text, Delivery: delivery}
 }
 
-func (m model) submit(workerID, text string, delivery core.DeliveryMode) tea.Cmd {
+func (s *draftSubmission) send(parent context.Context) tea.Cmd {
 	return func() tea.Msg {
-		const requestTimeout = 5 * time.Second
-		ctx, cancel := context.WithTimeout(m.ctx, requestTimeout)
+		timeout := 5 * time.Second
+		if s.input.Delivery == core.DeliveryNow {
+			// Cover the socket dial, the runtime's confirmation window and
+			// the service recording and returning the receipt.
+			timeout = core.SendNowConfirmationWindow + 3*time.Second
+		}
+		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 
-		_, err := m.client.Submit(ctx, messageInput(workerID, text, delivery))
-		return submittedMessage{workerID: workerID, err: err}
+		receipt, err := s.client.Submit(ctx, s.input)
+		return submittedMessage{submission: s, receipt: receipt, err: err}
 	}
+}
+
+func (m *model) finishSubmission(msg submittedMessage) tea.Cmd {
+	input := msg.submission.input
+	draft := m.drafts[input.WorkerID]
+	if draft.submission != msg.submission || !draft.pending {
+		return nil
+	}
+
+	draft.pending = false
+	switch {
+	case input.Delivery != core.DeliveryNow:
+		if msg.err == nil {
+			delete(m.drafts, input.WorkerID)
+		} else {
+			draft.err, draft.submission = msg.err, nil
+			m.drafts[input.WorkerID] = draft
+		}
+	case local.IsSendNowRefusal(msg.err):
+		draft.err = fmt.Errorf("Send now rejected: %w", msg.err)
+		draft.submission = nil
+		m.drafts[input.WorkerID] = draft
+	case msg.err == nil && msg.receipt.WorkerID == input.WorkerID && msg.receipt.RequestID != "":
+		draft.confirmSendNow(msg.receipt, false)
+		m.drafts[input.WorkerID] = draft
+	default:
+		draft.notice = sendNowUnknownNotice
+		m.drafts[input.WorkerID] = draft
+		// The confirmation may have reached the snapshot before the
+		// submit response was lost or returned unknown.
+		m.reconcileSendNow()
+	}
+
+	if _, pending := m.cancellations[input.WorkerID]; pending {
+		return m.cancelWork(input.WorkerID, msg.submission.client)
+	}
+	return nil
+}
+
+// reconcileSendNow reads the original worker's recorded messages, including
+// after its active request changes. Each submission ID identifies one send,
+// even when two TUIs submit the same text.
+func (m *model) reconcileSendNow() {
+	for _, worker := range m.data.Workers {
+		draft := m.drafts[worker.ID]
+		if draft.pending || draft.submission == nil {
+			continue
+		}
+		input := draft.submission.input
+		for _, requestID := range worker.RequestIDs {
+			request := m.data.Requests[requestID]
+			if request.RequestID != requestID || request.WorkerID != worker.ID {
+				continue
+			}
+			for _, message := range request.SentNow {
+				if message.SubmissionID == input.SubmissionID && message.Sender == core.User && message.Text == input.Task {
+					receipt := core.Receipt{WorkerID: worker.ID, RequestID: requestID, SentIntoRunningRequest: true}
+					draft.confirmSendNow(receipt, message.ConfirmedLate)
+					m.drafts[worker.ID] = draft
+					break
+				}
+			}
+			if draft.submission == nil {
+				break
+			}
+		}
+	}
+}
+
+func (draft *draft) confirmSendNow(receipt core.Receipt, late bool) {
+	if !draft.edited {
+		draft.text, draft.cursor = nil, 0
+	}
+	draft.submission = nil
+	switch {
+	case late:
+		draft.notice = "Send now confirmed late"
+	case receipt.SentIntoRunningRequest:
+		draft.notice = "Send now confirmed"
+	default:
+		draft.notice = "Message accepted"
+	}
+	draft.notice += " · " + receipt.RequestID
 }
 
 func (m model) composer(width int) string {
@@ -261,7 +380,11 @@ func (m model) composer(width int) string {
 	if _, pending := m.cancellations[workerID]; pending {
 		label = s.warning.Render("Canceling › ")
 	} else if draft.pending {
-		label = s.muted.Render("Sending › ")
+		if draft.submission != nil && draft.submission.input.Delivery == core.DeliveryNow {
+			label = s.muted.Render("Sending now › ")
+		} else {
+			label = s.muted.Render("Sending › ")
+		}
 	}
 
 	text := draft.inputText(s, max(0, width-lipgloss.Width(label)))
@@ -280,6 +403,13 @@ func (m model) composer(width int) string {
 		text = s.cursor.Render(" ") + s.muted.Render(hint)
 	}
 	line := ansi.Truncate(label+text, width, "…")
+	if draft.notice != "" {
+		style := s.muted
+		if draft.submission != nil {
+			style = s.warning
+		}
+		line += "\n" + style.Render(ansi.Truncate(clean(draft.notice), width, "…"))
+	}
 	if draft.err != nil {
 		line += "\n" + s.failure.Render(ansi.Truncate(oneLine(draft.err.Error()), width, "…"))
 	}

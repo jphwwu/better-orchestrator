@@ -26,8 +26,8 @@ type approvalReview struct {
 }
 
 type approvalAnswer struct {
-	approvalID string
-	err        error
+	review *approvalReview
+	err    error
 }
 
 func (m model) selectedApproval() (core.Approval, bool) {
@@ -46,6 +46,9 @@ func (m model) oldestPendingApproval(workers []core.Worker) (int, string, core.A
 
 	for index, worker := range workers {
 		for _, requestID := range worker.RequestIDs {
+			if !m.decisionRequestMatches(worker, requestID) {
+				continue
+			}
 			for _, approval := range m.data.Requests[requestID].Approvals {
 				if approval.State == "pending" && (oldest.ID == "" || approval.Sequence < oldest.Sequence) {
 					workerIndex, oldestRequest, oldest = index, requestID, approval
@@ -77,6 +80,9 @@ func (m model) approvalStillPending() bool {
 }
 
 func (m *model) openApproval(index int, requestID string, approval core.Approval) {
+	if !m.decisionRequestMatches(m.data.Workers[index], requestID) {
+		return
+	}
 	m.selectWorker(index)
 	m.review = &approvalReview{approval: approval, workerID: m.data.Workers[index].ID, requestID: requestID}
 	m.approvalError = ""
@@ -110,12 +116,12 @@ func (m model) updateReview(action string) (tea.Model, tea.Cmd) {
 		view.submitting, view.decision = true, decision
 		return m, func() tea.Msg {
 			if m.client == nil {
-				return approvalAnswer{approvalID: view.approval.ID, err: errors.New("session is unavailable")}
+				return approvalAnswer{review: view, err: errors.New("session is unavailable")}
 			}
 			ctx, cancel := context.WithTimeout(m.ctx, 2*time.Second)
 			defer cancel()
 			err := m.client.DecideApprovalForRequest(ctx, view.workerID, view.requestID, view.approval.ID, decision)
-			return approvalAnswer{approvalID: view.approval.ID, err: err}
+			return approvalAnswer{review: view, err: err}
 		}
 	}
 	return m, nil

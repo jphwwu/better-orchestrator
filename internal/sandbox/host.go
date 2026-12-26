@@ -269,6 +269,9 @@ func denialTag() (string, error) {
 
 // runSandboxed runs the command and ends every process it leaves.
 func runSandboxed(ctx context.Context, command HostCommand, paths hostPaths, profile string) (CommandRun, error) {
+	if err := ctx.Err(); err != nil {
+		return CommandRun{Canceled: true}, err
+	}
 	process := exec.Command(sandboxExecutable, "-p", profile, "/bin/zsh", "-f", "-c", command.Command)
 	if len(command.argv) != 0 {
 		process = exec.Command(sandboxExecutable, append([]string{"-p", profile}, command.argv...)...)

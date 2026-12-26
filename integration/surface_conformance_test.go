@@ -21,6 +21,8 @@ import (
 const (
 	matrixOwner    = "Conformance owner"
 	matrixQuestion = "What output format?"
+	surfaceRows    = 48
+	surfaceColumns = 170
 )
 
 type surfaceFixture struct {
@@ -50,6 +52,7 @@ type surfaceState struct {
 	interruptedBy          string
 	sentNow                string
 	terminal               []string
+	terminalTask           string
 }
 
 func (f surfaceFixture) inspect(receipt testReceipt, want surfaceState) {
@@ -60,9 +63,12 @@ func (f surfaceFixture) inspect(receipt testReceipt, want surfaceState) {
 		}
 	}
 	terminal := f.openState()
-	for _, line := range want.terminal {
-		terminal.expect(f.context, f.t, line)
-	}
+	hasState := screenHas(want.terminal...)
+	terminal.expectScreen(f.t, surfaceRows, surfaceColumns,
+		fmt.Sprintf("request %s (%s %q) and %q", receipt.RequestID, want.request, want.terminalTask, want.terminal),
+		func(screen string) bool {
+			return hasState(screen) && (want.terminalTask == "" || screenShowsRequest(screen, want.request, want.terminalTask))
+		})
 	terminal.detach(f.context, f.t)
 	// Read again after the terminal so inspection cannot consume an event.
 	for _, surface := range f.read(receipt) {
@@ -72,9 +78,27 @@ func (f surfaceFixture) inspect(receipt testReceipt, want surfaceState) {
 	}
 }
 
+// A conversation shows multiple requests. Match the first message below each
+// status header, allowing for the cancellation summary before the message.
+func screenShowsRequest(screen, status, task string) bool {
+	var requestStatus string
+	for _, line := range strings.Split(screen, "\n") {
+		if _, header, found := strings.Cut(line, "│ Coordinating agent · "); found {
+			requestStatus, _, _ = strings.Cut(header, " ")
+		}
+		if _, message, found := strings.Cut(line, "│ │ "); found {
+			if requestStatus == status && strings.TrimSpace(strings.TrimSuffix(message, "│")) == task {
+				return true
+			}
+			requestStatus = ""
+		}
+	}
+	return false
+}
+
 func (f surfaceFixture) openState() *terminalOutput {
 	f.t.Helper()
-	terminal := openTerminalAt(f.harness, 48, 170)
+	terminal := openTerminalAt(f.harness, surfaceRows, surfaceColumns)
 	terminal.expect(f.context, f.t, matrixOwner)
 	return terminal
 }
@@ -102,6 +126,9 @@ func checkSurfaceState(got surfaceReading, receipt testReceipt, want surfaceStat
 	}
 	if r.Status != want.request {
 		return fmt.Errorf("request status = %q, want %q", r.Status, want.request)
+	}
+	if want.terminalTask != "" && r.Task != want.terminalTask {
+		return fmt.Errorf("request task = %q, want %q", r.Task, want.terminalTask)
 	}
 	if string(r.Runtime) != receipt.Runtime {
 		return fmt.Errorf("request runtime = %q, want %q", r.Runtime, receipt.Runtime)
@@ -132,25 +159,28 @@ func checkSurfaceState(got surfaceReading, receipt testReceipt, want surfaceStat
 	}) {
 		return fmt.Errorf("approvals = %+v, want %s", r.Approvals, want.approval)
 	}
-	for _, w := range got.workers.Workers {
-		if w.ID != receipt.WorkerID {
-			continue
+	workers := got.workers.Workers
+	if len(workers) != 1 || workers[0].ID != receipt.WorkerID {
+		var ids []string
+		for _, w := range workers {
+			ids = append(ids, w.ID)
 		}
-		if w.OwnerLabel != matrixOwner || w.OwnerID != "" {
-			return fmt.Errorf("owner label/ID = %q/%q, want %q and hidden ID", w.OwnerLabel, w.OwnerID, matrixOwner)
-		}
-		if w.Status != want.worker {
-			return fmt.Errorf("worker status = %q, want %q", w.Status, want.worker)
-		}
-		if w.PendingQuestion != want.prompt {
-			return fmt.Errorf("pending question = %q, want %q", w.PendingQuestion, want.prompt)
-		}
-		if !slices.Contains(w.RequestIDs, receipt.RequestID) {
-			return fmt.Errorf("missing request %s from worker history %v", receipt.RequestID, w.RequestIDs)
-		}
-		return nil
+		return fmt.Errorf("worker IDs = %q, want [%q]", ids, receipt.WorkerID)
 	}
-	return fmt.Errorf("worker %s missing from %+v", receipt.WorkerID, got.workers)
+	w := workers[0]
+	if w.OwnerLabel != matrixOwner || w.OwnerID != "" {
+		return fmt.Errorf("owner label/ID = %q/%q, want %q and hidden ID", w.OwnerLabel, w.OwnerID, matrixOwner)
+	}
+	if w.Status != want.worker {
+		return fmt.Errorf("worker status = %q, want %q", w.Status, want.worker)
+	}
+	if w.PendingQuestion != want.prompt {
+		return fmt.Errorf("pending question = %q, want %q", w.PendingQuestion, want.prompt)
+	}
+	if !slices.Contains(w.RequestIDs, receipt.RequestID) {
+		return fmt.Errorf("missing request %s from worker history %v", receipt.RequestID, w.RequestIDs)
+	}
+	return nil
 }
 
 func (f surfaceFixture) waitStatus(receipt testReceipt, status string) {
@@ -170,17 +200,17 @@ func TestSurfaceConformanceLifecycle(t *testing.T) {
 		terminal: []string{"● working", partialReply}}
 	f.inspect(first, running)
 
-	queued := cliJSON[testReceipt](f.harness, "submit", "--worker", first.WorkerID, "--task", independent)
-	f.inspect(queued, surfaceState{request: "queued", worker: "working",
-		terminal: []string{"● working", "Coordinating agent · queued", independent}})
+	const queuedTask = "Keep this request in the queue."
+	queued := cliJSON[testReceipt](f.harness, "submit", "--worker", first.WorkerID, "--task", queuedTask)
+	f.inspect(queued, surfaceState{request: "queued", worker: "working", terminalTask: queuedTask,
+		terminal: []string{"● working"}})
 
 	// The scripted Codex turn deliberately withholds steering confirmation.
 	// An unknown send must leave the held turn and the queue intact.
 	input := map[string]any{"worker_id": first.WorkerID, "task": sendNowMessage, "delivery": "now", "submission_id": "surface-now"}
 	expectMCPRequestError(f.harness, f.mcp, "submit_request", input, core.ErrSendNowUnknown.Error())
 	f.inspect(first, running)
-	f.inspect(queued, surfaceState{request: "queued", worker: "working",
-		terminal: []string{"Coordinating agent · queued"}})
+	f.inspect(queued, surfaceState{request: "queued", worker: "working", terminalTask: queuedTask})
 
 	urgent := cliJSON[interruptReceipt](f.harness, "submit", "--worker", first.WorkerID,
 		"--task", pendingQuestionTask, "--interrupt")
@@ -192,8 +222,8 @@ func TestSurfaceConformanceLifecycle(t *testing.T) {
 		return len(q) == 1 && q[0].State == "pending"
 	})
 	f.inspect(first, surfaceState{request: "canceled", worker: "awaiting answer", reply: partialReply, prompt: matrixQuestion,
-		interruptedBy: urgent.RequestID, terminal: []string{"Coordinating agent · canceled"}})
-	question := surfaceState{request: "working", worker: "awaiting answer", question: "pending", prompt: matrixQuestion,
+		interruptedBy: urgent.RequestID, terminalTask: sendNowUnconfirmedTask})
+	question := surfaceState{request: "working", worker: "awaiting answer", question: "pending", prompt: matrixQuestion, terminalTask: pendingQuestionTask,
 		terminal: []string{"◉ awaiting answer", "Worker question · pending · " + matrixQuestion}}
 	f.inspect(urgent.testReceipt, question)
 
@@ -206,6 +236,9 @@ func TestSurfaceConformanceLifecycle(t *testing.T) {
 		}{
 			{"divergent MCP owner", "owner label/ID", func(r *surfaceReading) {
 				r.workers.Workers[0].OwnerLabel = "Different owner"
+			}},
+			{"additional worker with the same owner label", "worker IDs", func(r *surfaceReading) {
+				r.workers.Workers = append(r.workers.Workers, core.Worker{ID: "foreign-worker", WorkerOwner: core.WorkerOwner{OwnerLabel: matrixOwner}})
 			}},
 			{"missing worker ID", "request identity", func(r *surfaceReading) {
 				r.request.WorkerID = ""
@@ -228,8 +261,20 @@ func TestSurfaceConformanceLifecycle(t *testing.T) {
 		}
 	})
 
-	f.inspect(queued, surfaceState{request: "queued", worker: "awaiting answer", prompt: matrixQuestion,
-		terminal: []string{"◉ awaiting answer", "Coordinating agent · queued", "Worker question · pending · " + matrixQuestion}})
+	t.Run("canceled header belongs to the interrupted request", func(t *testing.T) {
+		screen := "│ Coordinating agent · canceled │\n" +
+			"│ Request interrupted by a new message │\n" +
+			"│ │ " + sendNowUnconfirmedTask + " │\n" +
+			"│ Coordinating agent · queued │\n" +
+			"│ │ " + queuedTask + " │"
+		if !screenShowsRequest(screen, "canceled", sendNowUnconfirmedTask) ||
+			!screenShowsRequest(screen, "queued", queuedTask) || screenShowsRequest(screen, "canceled", queuedTask) {
+			t.Fatalf("matched a status outside its request:\n%s", screen)
+		}
+	})
+
+	f.inspect(queued, surfaceState{request: "queued", worker: "awaiting answer", prompt: matrixQuestion, terminalTask: queuedTask,
+		terminal: []string{"◉ awaiting answer", "Worker question · pending · " + matrixQuestion}})
 
 	canceled := mcpJSON[core.CancelResult](f.harness, f.mcp, "cancel_worker", map[string]any{"worker_id": first.WorkerID})
 	if canceled.WorkerID != first.WorkerID || len(canceled.RequestIDs) != 2 ||
@@ -238,9 +283,9 @@ func TestSurfaceConformanceLifecycle(t *testing.T) {
 	}
 	f.waitStatus(urgent.testReceipt, "canceled")
 	waitForDeliveryWorkerReady(f.harness, first.WorkerID)
-	f.inspect(urgent.testReceipt, surfaceState{request: "canceled", worker: "ready", question: "expired",
+	f.inspect(urgent.testReceipt, surfaceState{request: "canceled", worker: "ready", question: "expired", terminalTask: pendingQuestionTask,
 		terminal: []string{"Worker question · expired"}})
-	f.inspect(queued, surfaceState{request: "canceled", worker: "ready", terminal: []string{"Coordinating agent · canceled"}})
+	f.inspect(queued, surfaceState{request: "canceled", worker: "ready", terminalTask: queuedTask})
 
 	restarted := cliJSON[testReceipt](f.harness, "submit", "--worker", first.WorkerID, "--task", sendNowUnconfirmedTask)
 	pollUntil(t, func() bool {
@@ -413,7 +458,8 @@ func (f surfaceFixture) inspectEvidence(receipt testReceipt, want evidenceState)
 	if want.ready {
 		state = "ready for manual decision"
 	}
-	terminal.expect(f.context, f.t, "Acceptance · "+state+" · Request "+receipt.RequestID+" · completed")
+	header := "Acceptance · " + state + " · Request " + receipt.RequestID + " · completed"
+	terminal.expectScreen(f.t, surfaceRows, surfaceColumns, header, screenHas(header))
 	terminal.expect(f.context, f.t, "Check "+want.check+" (revision "+want.match+")")
 	terminal.expect(f.context, f.t, "Next · "+want.next)
 	if want.review != "" {
@@ -427,6 +473,12 @@ func (f surfaceFixture) inspectEvidence(receipt testReceipt, want evidenceState)
 		terminal.expect(f.context, f.t, want.blocker)
 	}
 	terminal.detach(f.context, f.t)
+	// A targeted wait offers an ack only while this result is still pending.
+	delivery := cliJSON[core.CoordinatorRequest](f.harness, "wait", receipt.RequestID, "--timeout", "2")
+	if delivery.RequestID != receipt.RequestID || delivery.WorkerID != receipt.WorkerID ||
+		delivery.Status != "completed" || delivery.WaitTimedOut || delivery.AckID == "" || delivery.ResultRead {
+		f.t.Fatalf("result after F10 inspection is no longer pending and unread: %+v", delivery)
+	}
 	return cli
 }
 

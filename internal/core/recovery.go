@@ -264,6 +264,7 @@ func giveBackAdoptedWorktree(w *Worker) error {
 	}
 
 	w.Worktree = nil
+	w.worktreeReturned = true
 	return nil
 }
 

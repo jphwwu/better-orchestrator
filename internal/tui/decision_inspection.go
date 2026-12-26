@@ -14,7 +14,18 @@ type decisionOrigin struct {
 	followGroup   bool
 }
 
-type decisionCheck struct{ offset int }
+type decisionView int
+
+const (
+	decisionForm decisionView = iota
+	decisionCheck
+	decisionDiff
+)
+
+type decisionInspection struct {
+	view, back  decisionView
+	checkOffset int
+}
 
 func (m *model) rememberDecisionOrigin() {
 	m.decisionOrigin = &decisionOrigin{selection: m.currentListSelection(), offset: m.offset,
@@ -22,6 +33,7 @@ func (m *model) rememberDecisionOrigin() {
 }
 
 func (m *model) returnFromDecision() {
+	m.clearDecisionInspection()
 	origin := m.decisionOrigin
 	m.decisionOrigin = nil
 	if origin == nil {
@@ -43,21 +55,24 @@ func (m *model) returnFromDecision() {
 }
 
 func (m *model) expireDecision(notice string) {
-	if m.decisionInspecting() {
-		m.changes, m.decisionCheck, m.decisionDiff = nil, nil, false
-	}
 	m.decisionExpired = notice
 	m.returnFromDecision()
 }
 
-func (m model) decisionRequestAvailable(workerID, requestID string) bool {
+func (m model) decisionRequestMatches(worker core.Worker, requestID string) bool {
 	request, exists := m.data.Requests[requestID]
-	if !exists || core.RequestFinished(request.Status) || request.Status == "canceling" ||
-		(request.WorkerID != "" && request.WorkerID != workerID) {
+	return exists && !worker.Closed && slices.Contains(worker.RequestIDs, requestID) &&
+		(request.WorkerID == "" || request.WorkerID == worker.ID) &&
+		(request.RequestID == "" || request.RequestID == requestID)
+}
+
+func (m model) decisionRequestAvailable(workerID, requestID string) bool {
+	request := m.data.Requests[requestID]
+	if core.RequestFinished(request.Status) || request.Status == "canceling" {
 		return false
 	}
 	return slices.ContainsFunc(m.data.Workers, func(worker core.Worker) bool {
-		return worker.ID == workerID && !worker.Closed && slices.Contains(worker.RequestIDs, requestID)
+		return worker.ID == workerID && m.decisionRequestMatches(worker, requestID)
 	})
 }
 
@@ -82,7 +97,22 @@ func (m model) decisionTitle(label string, width int) string {
 }
 
 func (m model) decisionInspecting() bool {
-	return m.decisionCheck != nil || m.decisionDiff
+	return m.decisionInspection.view != decisionForm
+}
+
+func (m *model) clearDecisionInspection() {
+	if m.decisionInspecting() {
+		m.changes = nil
+	}
+	m.decisionInspection = decisionInspection{}
+}
+
+func (m *model) backFromDecisionInspection() {
+	inspection := &m.decisionInspection
+	inspection.view, inspection.back = inspection.back, decisionForm
+	if inspection.view != decisionDiff {
+		m.changes = nil
+	}
 }
 
 func (m *model) openDecisionDiff() tea.Cmd {
@@ -90,11 +120,14 @@ func (m *model) openDecisionDiff() tea.Cmd {
 	if !m.hasSelectedWorker() || m.data.Workers[m.selected].ID != workerID || !m.showsChangesButton() {
 		return nil
 	}
-	m.decisionCheck = nil
-	if m.decisionDiff && m.changes != nil {
+	inspection := &m.decisionInspection
+	if inspection.view == decisionDiff {
 		return nil
 	}
-	m.decisionDiff = true
+	inspection.view, inspection.back = decisionDiff, inspection.view
+	if m.changes != nil && m.changes.workerID == workerID {
+		return nil
+	}
 	m.changes = &worktreeReview{workerID: workerID}
 	return m.loadWorktreeChanges()
 }
@@ -104,16 +137,13 @@ func (m model) decisionInspectionAction(action string) (tea.Model, tea.Cmd) {
 	case "quit":
 		return m, tea.Quit
 	case "esc":
-		if m.decisionCheck != nil {
-			m.decisionCheck = nil
-		} else {
-			m.changes, m.decisionDiff = nil, false
-		}
+		m.backFromDecisionInspection()
 	case "decision-check":
-		if m.decisionCheck == nil {
-			m.decisionCheck = &decisionCheck{}
+		inspection := &m.decisionInspection
+		if inspection.view == decisionCheck {
+			m.backFromDecisionInspection()
 		} else {
-			m.decisionCheck = nil
+			inspection.view, inspection.back = decisionCheck, inspection.view
 		}
 	case "decision-diff":
 		cmd := m.openDecisionDiff()
@@ -147,9 +177,9 @@ func (m model) decisionCheckLines() []string {
 }
 
 func (m *model) scrollDecisionInspection(delta int) {
-	if m.decisionCheck != nil {
-		check := m.decisionCheck
-		check.offset = min(max(0, check.offset+delta), max(0, len(m.decisionCheckLines())-m.reviewHeight()))
+	if m.decisionInspection.view == decisionCheck {
+		offset := &m.decisionInspection.checkOffset
+		*offset = min(max(0, *offset+delta), max(0, len(m.decisionCheckLines())-m.reviewHeight()))
 	} else if m.changes != nil {
 		m.scrollWorktreeChanges(delta)
 	}
@@ -166,7 +196,11 @@ func (m model) decisionNavigation() []button {
 func (m model) decisionNavigationButtons() []button {
 	buttons := []button{{key: "Esc", label: "back", action: "esc", compact: true}}
 	buttons = append(buttons, m.decisionNavigation()...)
-	return append(buttons, button{key: "PgDn", label: "scroll", action: "pgdown", compact: true},
+	scroll := m.keys.ctrlPair("U", "D")
+	if m.isNarrow() {
+		scroll = "PgDn"
+	}
+	return append(buttons, button{key: scroll, label: "scroll", action: "pgdown", compact: true},
 		button{key: "?", label: "help", action: "help", compact: true})
 }
 

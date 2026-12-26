@@ -56,7 +56,7 @@ func (m model) selectedQuestion() (attentionItem, bool) {
 
 func (m *model) openQuestion(requestID, questionID string) {
 	question, found := m.findQuestion(requestID, questionID)
-	if found && len(question.Prompts) != 0 && m.hasSelectedWorker() {
+	if found && len(question.Prompts) != 0 && m.hasSelectedWorker() && m.decisionRequestMatches(m.data.Workers[m.selected], requestID) {
 		workerID := m.data.Workers[m.selected].ID
 		key := questionDraftKey{m.current, workerID, requestID, questionID}
 		m.question = m.questionDrafts[key]

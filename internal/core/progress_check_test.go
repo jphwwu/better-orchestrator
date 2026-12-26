@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -125,6 +126,95 @@ func TestProgressCheckTargetedAcksPreserveTheLiveHintAndFenceEpisodes(t *testing
 	if worker := f.TUISnapshot(TUISnapshotQuery{}).Workers[progressWorkerID]; worker.ProgressCheck == nil ||
 		worker.ProgressCheck.Episode != second.ProgressCheck.Episode {
 		t.Fatalf("ack cleared the open hint: %+v", worker)
+	}
+}
+
+func TestProgressCheckRearmsWaitAfterAck(t *testing.T) {
+	type outcome struct {
+		check *ProgressCheck
+		ack   string
+		err   error
+	}
+
+	for _, mode := range []string{"targeted without stalls", "targeted with longer stall limit", "run"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, run, request := progressFixture(t)
+				start := time.Now()
+				f.now = func() time.Time { return f.clock.Add(time.Since(start)) }
+				backend, _ := f.backendRequest(run, request, run.worker.Repository)
+				wait := func(ctx context.Context, ack string) outcome {
+					if mode == "run" {
+						bundle, err := f.WaitRun(ctx, bundleOwner, false, RunWaitInput{
+							RunLabel: runLabel, UntilQuiescent: true, ProgressChecks: true, Ack: ack,
+						})
+						if bundle.WokeFor == WokeForProgressCheck && len(bundle.Entries) == 1 {
+							return outcome{bundle.Entries[0].ProgressCheck, bundle.BundleID, err}
+						}
+						return outcome{err: err}
+					}
+					var stall time.Duration
+					if mode == "targeted with longer stall limit" {
+						stall = time.Hour
+					}
+					status, err := f.WaitRequests(ctx, []string{progressRequestID}, bundleOwner, false, WaitOptions{
+						Stalls: true, Stall: &stall, ProgressChecks: true, Ack: ack,
+					})
+					return outcome{status.ProgressCheck, status.AckID, err}
+				}
+
+				time.Sleep(progressLimit)
+				ctx, cancel := context.WithTimeout(t.Context(), 3*progressLimit)
+				defer cancel()
+				first := wait(ctx, "")
+				if first.err != nil || first.check == nil || first.ack == "" {
+					t.Fatalf("first progress check = %+v", first)
+				}
+
+				result := make(chan outcome, 1)
+				go func() { result <- wait(ctx, first.ack) }()
+				synctest.Wait()
+				f.mu.Lock()
+				changed := f.deliveryChanged
+				f.mu.Unlock()
+				if changed == nil {
+					t.Fatal("wait did not block after confirming the first episode")
+				}
+
+				time.Sleep(time.Second)
+				lastProgress := f.currentTime()
+				if mode == "run" {
+					backend.ObserveReply("Linking the binary now.")
+				} else {
+					backend.ObserveTool(runtime.ToolUpdate{TurnID: "turn", ItemID: "build", Delta: "linking\n"})
+				}
+				synctest.Wait()
+				select {
+				case <-changed:
+				default:
+					t.Fatal("resumed progress did not wake the blocked wait to re-arm its timer")
+				}
+
+				time.Sleep(progressLimit - time.Nanosecond)
+				synctest.Wait()
+				select {
+				case early := <-result:
+					t.Fatalf("wait returned before the next episode was due: %+v", early)
+				default:
+				}
+				time.Sleep(time.Nanosecond)
+				synctest.Wait()
+				select {
+				case next := <-result:
+					if next.err != nil || next.check == nil || next.check.Episode <= first.check.Episode ||
+						next.ack == "" || next.ack == first.ack || !next.check.LastProgress.Equal(lastProgress) {
+						t.Fatalf("second progress check = %+v, first = %+v", next, first)
+					}
+				default:
+					t.Fatal("the same wait did not return the second episode when it became due")
+				}
+			})
+		})
 	}
 }
 

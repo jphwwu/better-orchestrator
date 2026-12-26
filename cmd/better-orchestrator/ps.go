@@ -222,19 +222,36 @@ func (r *psReport) addSnapshot(snapshot core.Snapshot, scope *local.RepositorySc
 	filtered.Workers = slices.DeleteFunc(slices.Clone(snapshot.Workers), func(worker core.Worker) bool { return !filter.keeps(worker) })
 	workers, leftOut := tui.ScopedWorkers(filtered, scope, now)
 	r.hidden += leftOut
+	foreignLabels := map[string]bool{}
+	if filter.mine && len(snapshot.RunCosts) > 0 {
+		for _, workers := range [][]core.Worker{snapshot.Workers, snapshot.ClosedWorkers} {
+			for _, w := range workers {
+				if w.OwnerID != filter.ownerID {
+					foreignLabels[w.RunLabel] = true
+				}
+			}
+		}
+	}
 	seen := map[string]bool{}
 	addRun := func(w core.Worker, label string) {
 		if label == "" {
 			return
 		}
-		key, name, summary := "label:"+label, tui.OneLine(label), snapshot.RunCostLine(label)
-		if report, ok := snapshot.RunCostReports[w.RunCostGroup]; ok && w.RunCostGroup != "" {
+		key, name, summary := "label:"+label, tui.OneLine(label), "not reported"
+		if w.RunCostGroup != "" {
 			key = "group:" + w.RunCostGroup
-			if report.Full.Summary != "" {
+			if report := snapshot.RunCostReports[w.RunCostGroup]; report.Full.Summary != "" {
 				summary = report.Full.Summary
+				if _, unique := snapshot.RunCosts[label]; !unique {
+					name += " · " + tui.OneLine(w.RunCostGroup[:min(8, len(w.RunCostGroup))])
+				}
 			}
-			if _, unique := snapshot.RunCosts[label]; !unique {
-				name += " · " + tui.OneLine(w.RunCostGroup[:min(8, len(w.RunCostGroup))])
+		} else if sum := snapshot.RunCosts[label]; sum.Summary != "" {
+			// An unfiltered legacy snapshot omits archived members of the total.
+			if filter.mine && (filter.runLabel == "" || foreignLabels[label]) {
+				summary = "not attributable to this conversation"
+			} else {
+				summary = sum.Summary
 			}
 		}
 		if !seen[key] {

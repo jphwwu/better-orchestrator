@@ -113,7 +113,8 @@ type turnUpdates struct {
 	startedModel bool
 	// writerPrompted excludes the empty policy check and read-only turns.
 	writerPrompted bool
-	// startedTool is set once the model called a tool in this turn.
+	// startedTool covers tool_use events and permission callbacks that can
+	// run a tool before its tool_use event arrives.
 	startedTool bool
 	result      struct {
 		Text                 string
@@ -195,13 +196,22 @@ func (t *turnUpdates) observe(event streamEvent) {
 // result that names another cause, an HTTP status or a limit, overrides what
 // the turn showed before; a result without one does not.
 func (t *turnUpdates) observeResultLogin(event streamEvent) {
+	t.result.AuthenticationFailed = false
+	t.result.LoginExpired = false
+	if !t.result.Failed || (event.Subtype != "success" && event.Subtype != "error_during_execution") {
+		return
+	}
+
 	status := event.APIErrorStatus
-	text := strings.ToLower(event.ResultText)
+	text := strings.ToLower(strings.TrimSpace(event.ResultText))
+	// Older CLI versions also emit standalone login messages without a
+	// status. Match those messages in full: result text can quote the task
+	// or a tool's output.
 	named := status == http.StatusUnauthorized || status == http.StatusForbidden ||
-		status == 0 && (strings.Contains(text, "not logged in") || strings.Contains(text, "/login"))
+		status == 0 && (text == "not logged in" || text == "not logged in · please run /login" ||
+			text == "invalid api key · please run /login")
 	// A connection lost after the authentication error is the later cause.
-	earlier := t.result.Failed && status == 0 && t.login.found() && !t.connectionRetried &&
-		(event.Subtype == "success" || event.Subtype == "error_during_execution")
+	earlier := status == 0 && t.login.found() && !t.connectionRetried
 
 	t.result.AuthenticationFailed = named || earlier
 	t.result.LoginExpired = named && strings.Contains(text, "expired") ||
@@ -466,7 +476,7 @@ func (t *turnUpdates) writerStreamError(readError error) error {
 
 func (t *turnUpdates) outcome(processError error) error {
 	switch {
-	case t.result.Failed && t.result.AuthenticationFailed:
+	case t.result.AuthenticationFailed:
 		return t.authenticationError()
 	case !t.result.Seen:
 		return t.missingResult()
@@ -486,7 +496,7 @@ func (t *turnUpdates) outcome(processError error) error {
 // loginRejected reports that the turn failed because the provider answered
 // with API status 401, as it does for an expired login.
 func (t *turnUpdates) loginRejected() bool {
-	return t.result.Failed && t.result.APIStatus == http.StatusUnauthorized
+	return t.result.AuthenticationFailed && t.result.APIStatus == http.StatusUnauthorized
 }
 
 // retrySafe reports that the turn neither called a tool nor streamed text,

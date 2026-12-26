@@ -32,12 +32,14 @@ type GitHubPRSummary struct {
 }
 
 type GitHubFeedbackInput struct {
-	WorkerID   string   `json:"worker_id" jsonschema:"ID of the linked writing worker"`
-	PR         string   `json:"pr" jsonschema:"Explicit GitHub pull request as OWNER/REPO#NUMBER or its URL"`
-	Head       string   `json:"head" jsonschema:"Exact observed PR head SHA"`
-	FindingIDs []string `json:"finding_ids" jsonschema:"Exact finding IDs returned by inspection for the selected failing checks and unresolved review threads"`
+	WorkerID     string   `json:"worker_id" jsonschema:"ID of the linked writing worker"`
+	PR           string   `json:"pr" jsonschema:"Explicit GitHub pull request as OWNER/REPO#NUMBER or its URL"`
+	Head         string   `json:"head" jsonschema:"Exact observed PR head SHA"`
+	FindingIDs   []string `json:"finding_ids" jsonschema:"Exact finding IDs returned by inspection for the selected failing checks and unresolved review threads"`
+	SubmissionID string   `json:"submission_id,omitempty" jsonschema:"Unique ID to replay the same submission. Required for budgeted workers."`
 
-	WorkerOwner WorkerOwner `json:"-"`
+	WorkerOwner   WorkerOwner `json:"-"`
+	BudgetOwnerID string      `json:"-"`
 }
 
 type cachedGitHubPR struct {
@@ -160,6 +162,10 @@ func (s *Service) SubmitGitHubFeedback(ctx context.Context, input GitHubFeedback
 	if worker.Closed || worker.StartupPending {
 		return Receipt{}, errors.New("the linked writing worker cannot accept a request")
 	}
+	submission := SubmitInput{WorkerID: worker.ID, WorkerOwner: input.WorkerOwner, BudgetOwnerID: input.BudgetOwnerID, SubmissionID: input.SubmissionID}
+	if err := checkBudgetSubmit(worker, submission, Coordinator); err != nil {
+		return Receipt{}, err
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, gitHubTimeout)
 	defer cancel()
@@ -183,7 +189,8 @@ func (s *Service) SubmitGitHubFeedback(ctx context.Context, input GitHubFeedback
 		return Receipt{}, errors.New("worker's PR linkage changed; inspect it again")
 	}
 
-	return s.submit(SubmitInput{WorkerID: worker.ID, WorkerOwner: input.WorkerOwner, Task: task}, Coordinator, nil,
+	submission.Task = task
+	return s.submit(submission, Coordinator, nil,
 		func(run *workerRun) (func(), error) {
 			if run.worker.Worktree != worker.Worktree {
 				return nil, errors.New("worker worktree changed during feedback submission")

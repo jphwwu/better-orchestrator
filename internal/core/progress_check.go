@@ -28,6 +28,8 @@ type toolProgress struct {
 func (s *Service) advanceToolProgressLocked(request *requestRun) {
 	request.toolProgress.last = s.currentTime()
 	request.toolProgress.episode++
+	// A wait that confirmed the previous episode may have no progress timer.
+	s.notifyDeliveryLocked()
 }
 
 func (p *toolProgress) confirm(owner string, episode int) {

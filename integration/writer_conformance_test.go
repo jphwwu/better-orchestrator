@@ -376,6 +376,14 @@ func TestWriterConformanceCrashAfterThePromptWasAccepted(t *testing.T) {
 		f.completed(f.h, other)
 		tree := f.tree(first.WorkerID)
 		checkpoint := f.checkpoint(tree, "Checkpoint")
+		previous := f.submit(f.h, first.WorkerID, f.hold)
+		f.holdPartial(previous)
+		writeTestFile(t, filepath.Join(tree.Path, "earlier.txt"), "saved by the earlier request")
+		saved := cliJSON[cancelReceipt](f.h, "cancel", first.WorkerID)
+		if saved.WIP == "" || gitInCheckout(f.h, tree.Path, "rev-parse", "HEAD") != saved.WIP ||
+			gitInCheckout(f.h, tree.Path, "rev-parse", "HEAD~1") != checkpoint {
+			t.Fatalf("previous cancel must leave a WIP commit above the checkpoint: %+v", saved)
+		}
 		held := f.submit(f.h, first.WorkerID, f.hold)
 		f.holdPartial(held)
 		if err := os.WriteFile(filepath.Join(tree.Path, "wip.txt"), []byte("partial"), 0o600); err != nil {
@@ -394,7 +402,7 @@ func TestWriterConformanceCrashAfterThePromptWasAccepted(t *testing.T) {
 		otherTree := f.tree(other.WorkerID)
 
 		f.h.crash()
-		recoveries := []writerRecovery{f.watchRecovery(first.WorkerID, tree), f.watchRecovery(other.WorkerID, otherTree)}
+		recoveries := []writerRecovery{f.watchRecovery(held, tree), f.watchRecovery(other, otherTree)}
 		// A runtime process may outlive the service for a while; what the
 		// service guarantees is that its restart ends it (ticket 131).
 		f.h.startService()
@@ -412,35 +420,42 @@ func TestWriterConformanceCrashAfterThePromptWasAccepted(t *testing.T) {
 		if after := f.workerRequests(first.WorkerID); !slices.Equal(after, before) || !sameCheckout(f.tree(first.WorkerID), tree) {
 			t.Errorf("IDs or worktree changed: requests %v -> %v", before, after)
 		}
-		if gitInCheckout(f.h, tree.Path, "rev-parse", "HEAD") != checkpoint || readFile(t, filepath.Join(tree.Path, "wip.txt")) != "partial" {
+		if gitInCheckout(f.h, tree.Path, "rev-parse", "HEAD") != saved.WIP || readFile(t, filepath.Join(tree.Path, "wip.txt")) != "partial" {
 			t.Errorf("the crash changed the commit or lost the uncommitted file")
 		}
 		recovery := cliJSON[core.CoordinatorRequest](&inspectionHarness, "status", held.RequestID)
 		r := recovery.WorktreeRecovery
-		if r == nil || r.Path != tree.Path || r.Branch != tree.Branch || r.Head != checkpoint || r.NextAction == "" ||
-			recovery.Commits != nil || r.CommitCountReason == "" || r.WIPMessage == "" || recovery.AckID != "" {
+		if r == nil || r.Path != tree.Path || r.Branch != tree.Branch || r.CurrentBranch != tree.Branch || r.Head != saved.WIP ||
+			r.WIPCommit != "" || r.WIPState != "" || !strings.Contains(r.WIPMessage, "No WIP outcome was recorded") ||
+			r.NextAction != "Inspect the worktree changes and history before continuing." ||
+			recovery.Commits != nil || r.CommitCountReason == "" || recovery.AckID != "" {
 			t.Fatalf("interrupted status: %+v, recovery %+v", recovery, r)
+		}
+		earlier := cliJSON[core.CoordinatorRequest](&inspectionHarness, "status", previous.RequestID)
+		if r := earlier.WorktreeRecovery; r == nil || r.WIPCommit != saved.WIP || r.WIPState != "at_head" {
+			t.Fatalf("the earlier request lost its recorded WIP: %+v", r)
 		}
 		changes := cliJSON[core.RequestChanges](&inspectionHarness, "changes", held.RequestID)
 		if changes.Acceptance.Ready || !slices.Contains(changes.Worktree.Untracked, "wip.txt") ||
 			!slices.Contains(changes.Worktree.Staged.Files, "index-only.txt") ||
 			!slices.Contains(changes.Worktree.Unstaged.Files, "shared.txt") ||
-			changes.Worktree.Recovery == nil || changes.Worktree.Recovery.Head != checkpoint {
+			changes.Worktree.Recovery == nil || *changes.Worktree.Recovery != *r {
 			t.Fatalf("interrupted changes: %+v", changes)
 		}
 		f.completed(f.h, f.submit(f.h, other.WorkerID, writerFollow))
-		f.requirePrompts(f.write, f.write, f.hold, writerFollow)
+		f.requirePrompts(f.write, f.write, f.hold, f.hold, writerFollow)
 		if f.actionCount(tree) != 1 {
 			t.Errorf("the recovery repeated an action")
 		}
 
 		retry := f.submit(f.h, first.WorkerID, writerRetry)
 		f.completed(f.h, retry)
-		f.requirePrompts(f.write, f.write, f.hold, writerFollow, writerRetry)
+		f.requirePrompts(f.write, f.write, f.hold, f.hold, writerFollow, writerRetry)
 		if retry.RequestID == held.RequestID || f.actionCount(tree) != 1 {
 			t.Errorf("the explicit retry reused the interrupted request or repeated an action")
 		}
-		if gitInCheckout(f.h, tree.Path, "rev-parse", "HEAD") != checkpoint ||
+		if gitInCheckout(f.h, tree.Path, "rev-parse", "HEAD") != saved.WIP ||
+			gitInCheckout(f.h, tree.Path, "show", "HEAD:earlier.txt") != "saved by the earlier request" ||
 			gitInCheckout(f.h, tree.Path, "show", ":index-only.txt") != "staged before interruption" ||
 			readFile(t, filepath.Join(tree.Path, "shared.txt")) != "edited before interruption" ||
 			readFile(t, filepath.Join(tree.Path, "wip.txt")) != "partial" {
@@ -471,7 +486,7 @@ func TestWriterConformanceCrashBeforeThePromptWasAccepted(t *testing.T) {
 		// a kept worker recovers in the background.
 		var recoveries []writerRecovery
 		if !f.rollsBack {
-			recoveries = append(recoveries, f.watchRecovery(first.WorkerID, tree))
+			recoveries = append(recoveries, f.watchRecovery(first, tree))
 		}
 		f.h.startService()
 		f.requireRecovered(recoveries...)
@@ -627,7 +642,7 @@ func TestWriterConformanceApproval(t *testing.T) {
 		pids := f.pids(canceled.WorkerID, crashed.WorkerID)
 		canceledTree, crashedTree := f.tree(canceled.WorkerID), f.tree(crashed.WorkerID)
 		f.h.crash()
-		recoveries := []writerRecovery{f.watchRecovery(canceled.WorkerID, canceledTree), f.watchRecovery(crashed.WorkerID, crashedTree)}
+		recoveries := []writerRecovery{f.watchRecovery(canceled, canceledTree), f.watchRecovery(crashed, crashedTree)}
 		f.h.startService()
 		f.requireRecovered(recoveries...)
 		f.requireEnded(pids)
@@ -672,7 +687,7 @@ func TestWriterConformanceDeliveryOfAnInterruptedResult(t *testing.T) {
 		tree := f.tree(first.WorkerID)
 
 		f.h.crash()
-		recovery := f.watchRecovery(first.WorkerID, tree)
+		recovery := f.watchRecovery(held, tree)
 		f.h.startService()
 		f.requireRecovered(recovery)
 		f.requireEnded(pids)

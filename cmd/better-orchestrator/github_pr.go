@@ -54,6 +54,7 @@ func githubFeedbackFlags(input *core.GitHubFeedbackInput) *flag.FlagSet {
 	flags := flag.NewFlagSet("github-feedback", flag.ContinueOnError)
 	flags.StringVar(&input.PR, "pr", "", "qualified GitHub pull request")
 	flags.StringVar(&input.Head, "head", "", "observed pull request head SHA")
+	flags.StringVar(&input.SubmissionID, "submission-id", "", "reuse this unique ID to recover the receipt when retrying")
 	flags.Func("finding", "Finding ID returned by inspection for the selected check or review thread", func(id string) error {
 		input.FindingIDs = append(input.FindingIDs, id)
 		return nil

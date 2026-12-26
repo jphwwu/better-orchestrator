@@ -56,17 +56,23 @@ func activateCheckoutBuild(ctx context.Context, dir, candidate, installed, build
 	}
 	oldPID, serviceErr := servicePID(ctx)
 	same := sameCheckoutBuild(ctx, candidate, installed)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if serviceErr != nil && !errors.Is(serviceErr, errServiceTransition) {
 		return serviceErr
 	}
 	if same && (oldPID != 0 || serviceErr != nil) {
 		if serviceErr != nil {
-			return confirmCheckoutReadiness(ctx, client, servicePID, 0, buildID, limit, nil, out)
+			return confirmCheckoutReadiness(ctx, dir, client, servicePID, 0, buildID, limit, nil, out)
 		}
 		probe, cancel := context.WithTimeout(ctx, limit)
 		identity, err := updateServiceIdentity(probe, client)
 		deadline, _ := probe.Deadline()
 		cancel()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		switch {
 		case err == nil && identity.BuildID == buildID && identity.PID == oldPID:
 			fmt.Fprintf(out, "The service (pid %d) already runs the current build.\n", oldPID)
@@ -75,7 +81,7 @@ func activateCheckoutBuild(ctx context.Context, dir, candidate, installed, build
 			return errors.New("shared service changed while checking its build; run the update again")
 		case err != nil && !errors.Is(err, ErrServiceBuildUnsupported):
 			// A repeat invocation after a timeout joins the existing start.
-			return confirmCheckoutReadiness(ctx, client, servicePID, oldPID, buildID, time.Until(deadline), nil, out)
+			return confirmCheckoutReadiness(ctx, dir, client, servicePID, oldPID, buildID, time.Until(deadline), nil, out)
 		}
 	}
 	if serviceErr != nil {
@@ -84,7 +90,11 @@ func activateCheckoutBuild(ctx context.Context, dir, candidate, installed, build
 
 	fmt.Fprintln(out, "== Check that the new build restores the history")
 	checked := time.Now()
-	if err := checkHistory(ctx, out); err != nil {
+	historyErr := checkHistory(ctx, out)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if historyErr != nil {
 		return fmt.Errorf("not restarted; the new build cannot restore the history in %s. The installed binary and the running service stay as they are", dir)
 	}
 	fmt.Fprintf(out, "History check completed in %s.\n", time.Since(checked).Round(time.Millisecond))
@@ -93,8 +103,33 @@ func activateCheckoutBuild(ctx context.Context, dir, candidate, installed, build
 	if err != nil {
 		return err
 	}
+	var logFile *os.File
+	if pid != 0 {
+		logPath := filepath.Join(dir, "service.log")
+		logFile, err = os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			return fmt.Errorf("open service log: %w", err)
+		}
+		defer logFile.Close()
+		current, err := servicePID(ctx)
+		if err != nil || current != pid {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return errors.New("shared service changed while checking workers; run the update again")
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if pid == 0 {
+		// Do not race an autostart between the idle check and the swap.
+		// An existing lock holder may have opened the previous binary.
+		idle, err := acquireServiceLock(dir, unix.O_CREAT)
+		if err != nil {
+			return fmt.Errorf("readiness unconfirmed: cannot reserve the idle service for update: %w; run the update again", err)
+		}
+		defer idle.Close()
 	}
 	if !same {
 		if err := os.Rename(candidate, installed); err != nil {
@@ -106,20 +141,13 @@ func activateCheckoutBuild(ctx context.Context, dir, candidate, installed, build
 		return nil
 	}
 
-	logPath := filepath.Join(dir, "service.log")
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return fmt.Errorf("open service log: %w", err)
-	}
-	defer logFile.Close()
-	if current, err := servicePID(ctx); err != nil || current != pid {
-		return errors.New("shared service changed while checking workers; run the update again")
-	}
 	fmt.Fprintf(out, "== Restart the shared service (pid %d)\n", pid)
 	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return fmt.Errorf("stop the old service: %w", err)
 	}
-	if err := waitForServiceShutdown(ctx, dir, pid); err != nil {
+	// Once the stop is sent, finish the handoff even if readiness inspection
+	// has been cancelled. The shutdown wait still has its own deadline.
+	if err := waitForServiceShutdown(context.WithoutCancel(ctx), dir, pid); err != nil {
 		return err
 	}
 	active, err := serviceLockHeld(dir)
@@ -134,7 +162,7 @@ func activateCheckoutBuild(ctx context.Context, dir, candidate, installed, build
 			return err
 		}
 	}
-	return confirmCheckoutReadiness(ctx, client, servicePID, expectedPID, buildID, limit, exited, out)
+	return confirmCheckoutReadiness(ctx, dir, client, servicePID, expectedPID, buildID, limit, exited, out)
 }
 
 func sameCheckoutBuild(ctx context.Context, first, second string) bool {
@@ -156,7 +184,7 @@ func sameCheckoutBuild(ctx context.Context, first, second string) bool {
 	return hash != "" && hash == codeHash(second)
 }
 
-func confirmCheckoutReadiness(ctx context.Context, client *Client, servicePID func(context.Context) (int, error), expectedPID int, buildID string, limit time.Duration, exited <-chan error, out io.Writer) error {
+func confirmCheckoutReadiness(ctx context.Context, dir string, client *Client, servicePID func(context.Context) (int, error), expectedPID int, buildID string, limit time.Duration, exited <-chan error, out io.Writer) error {
 	began := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
@@ -179,36 +207,51 @@ func confirmCheckoutReadiness(ctx context.Context, client *Client, servicePID fu
 				}
 			}
 		}
+		var exitErr error
 		if err == nil && ctx.Err() == nil {
 			select {
-			case err := <-exited:
-				return fmt.Errorf("readiness unconfirmed; the new service exited (%v). See service.log", err)
+			case exitErr = <-exited:
 			default:
+				fmt.Fprintf(out, "The service runs the new build (pid %d). Readiness confirmed in %s. Reopen open TUIs if they do not reconnect.\n",
+					identity.PID, time.Since(began).Round(time.Millisecond))
+				return nil
 			}
-			fmt.Fprintf(out, "The service runs the new build (pid %d). Readiness confirmed in %s. Reopen open TUIs if they do not reconnect.\n",
-				identity.PID, time.Since(began).Round(time.Millisecond))
-			return nil
-		}
-		// Keep an informative mismatch if the final request itself timed out.
-		if ctx.Err() == nil || last == nil {
-			switch {
-			case err == nil:
-				last = ctx.Err()
-			case errors.Is(err, errUnreachable):
-				last = errors.New("the coordinator socket could not be reached")
-			case errors.Is(err, context.DeadlineExceeded):
-				last = errors.New("the service did not answer the identity request")
-			default:
-				last = err
+		} else {
+			// Keep an informative mismatch if the final request itself timed out.
+			if ctx.Err() == nil || last == nil {
+				switch {
+				case err == nil:
+					last = ctx.Err()
+				case errors.Is(err, errUnreachable):
+					last = errors.New("the coordinator socket could not be reached")
+				case errors.Is(err, context.DeadlineExceeded):
+					last = errors.New("the service did not answer the identity request")
+				default:
+					last = err
+				}
+			}
+			select {
+			case exitErr = <-exited:
+			case <-ctx.Done():
+				return fmt.Errorf("readiness unconfirmed after %s (%v): %w. Any service still running was left in place; see service.log and run the update again to check it",
+					time.Since(began).Round(time.Millisecond), last, ctx.Err())
+			case <-tick.C:
+				continue
 			}
 		}
-		select {
-		case err := <-exited:
-			return fmt.Errorf("readiness unconfirmed; the new service exited (%v). See service.log", err)
-		case <-ctx.Done():
-			return fmt.Errorf("readiness unconfirmed after %s (%v): %w. Any service still running was left in place; see service.log and run the update again to check it",
-				time.Since(began).Round(time.Millisecond), last, ctx.Err())
-		case <-tick.C:
+
+		// The launched child may have lost the service lock to an autostart.
+		// Check the winner's build and socket peer within the original deadline.
+		active, err := serviceLockHeld(dir)
+		if err != nil {
+			return fmt.Errorf("readiness unconfirmed after the new service exited: check the service lock: %w", err)
 		}
+		if !active {
+			if exitErr == nil {
+				return errors.New("readiness unconfirmed; the new service exited. See service.log")
+			}
+			return fmt.Errorf("readiness unconfirmed; the new service exited (%w). See service.log", exitErr)
+		}
+		expectedPID, exited = 0, nil
 	}
 }

@@ -201,6 +201,9 @@ func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, inp
 			}
 
 			callbacks[event.RequestID] = true
+			// A callback can start a host or broker operation even if the
+			// separate tool_use event never arrives.
+			turn.startedTool = true
 			if err := input.requestPermission(event.RequestID, event.Request, s.launch, turn.approvals); err != nil {
 				return err
 			}
@@ -399,7 +402,10 @@ func hostGitUnavailable(command string, run sandbox.CommandRun) bool {
 	}
 	for line := range strings.SplitSeq(run.Stderr, "\n") {
 		switch {
-		case strings.HasSuffix(line, ": command not found: git"),
+		case line == "git: command not found",
+			strings.HasSuffix(line, ": command not found: git"),
+			strings.HasSuffix(line, ": git: command not found"),
+			line == "env: git: No such file or directory",
 			strings.HasPrefix(line, `xcrun: error: unable to find utility "git"`),
 			strings.HasPrefix(line, "xcrun: error: missing DEVELOPER_DIR path:"),
 			strings.HasPrefix(line, "xcrun: error: invalid DEVELOPER_DIR path:"),

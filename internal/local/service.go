@@ -232,7 +232,11 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 
 	serviceContext, cancel := context.WithCancel(ctx)
 	defer cancel()
-	service, err := core.NewService(serviceContext, dir, codexBinary, filepath.Join(stateRoot, "opencode-quota.json"))
+	newService := core.NewService
+	if !coordinatorSocket {
+		newService = core.NewSessionService
+	}
+	service, err := newService(serviceContext, dir, codexBinary, filepath.Join(stateRoot, "opencode-quota.json"))
 	if err != nil {
 		return err
 	}

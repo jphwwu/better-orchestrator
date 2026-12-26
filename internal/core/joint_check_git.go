@@ -15,6 +15,7 @@ import (
 
 type jointCheckBase struct {
 	path, ref, common, head, format string
+	revision                        RequestRevision
 }
 
 func readJointCheckBase(ctx context.Context, path string) (jointCheckBase, error) {
@@ -36,7 +37,8 @@ func readJointCheckBase(ctx context.Context, path string) (jointCheckBase, error
 	if err != nil {
 		return jointCheckBase{}, err
 	}
-	if _, err := cleanJointRevision(ctx, path, head); err != nil {
+	revision, err := cleanJointRevision(ctx, path, head)
+	if err != nil {
 		return jointCheckBase{}, fmt.Errorf("target %s at %s: %w", ref, path, err)
 	}
 	common, err := jointCommonDir(ctx, path)
@@ -47,7 +49,7 @@ func readJointCheckBase(ctx context.Context, path string) (jointCheckBase, error
 	if err != nil {
 		return jointCheckBase{}, err
 	}
-	return jointCheckBase{path: path, ref: ref, common: common, head: head, format: format}, nil
+	return jointCheckBase{path: path, ref: ref, common: common, head: head, format: format, revision: revision}, nil
 }
 
 func jointCommonDir(ctx context.Context, path string) (string, error) {
@@ -76,6 +78,19 @@ func buildJointCheckout(ctx context.Context, checkout string, base jointCheckBas
 	if _, err := jointGit(ctx, checkout, "init", "--quiet", "--template=", "--object-format="+base.format); err != nil {
 		return RequestRevision{}, err
 	}
+	// Copy only Git's built-in line-ending settings. External filters and
+	// repository-local attributes are not brought into the disposable checkout.
+	for _, setting := range []struct{ key, fallback string }{
+		{key: "core.autocrlf", fallback: "false"}, {key: "core.eol", fallback: "native"},
+	} {
+		value, err := reviewGit(ctx, base.path, nil, "config", "--default", setting.fallback, "--get", setting.key)
+		if err != nil {
+			return RequestRevision{}, err
+		}
+		if _, err := jointGit(ctx, checkout, "config", "--local", setting.key, strings.TrimSuffix(value, "\n")); err != nil {
+			return RequestRevision{}, err
+		}
+	}
 
 	// Copy only objects reachable from the pinned commits. No source refs,
 	// worktree registrations, hooks, remote or alternate remain in the copy.
@@ -87,10 +102,6 @@ func buildJointCheckout(ctx context.Context, checkout string, base jointCheckBas
 		if err != nil || head != writer.Revision.Head {
 			return RequestRevision{}, fmt.Errorf("writer %s, request %s: branch %s no longer identifies inspected HEAD %s", writer.WorkerID, writer.RequestID, ref, writer.Revision.Head)
 		}
-		tree, err := jointGit(ctx, base.path, "rev-parse", "--verify", head+"^{tree}")
-		if err != nil || tree != writer.Revision.Tree {
-			return RequestRevision{}, fmt.Errorf("writer %s, request %s: inspected checkout content differs from committed tree at %s", writer.WorkerID, writer.RequestID, head)
-		}
 		heads = append(heads, head)
 	}
 	args := []string{"pack-objects", "--quiet", "--revs", filepath.Join(checkout, ".git", "objects", "pack", "joint")}
@@ -99,18 +110,41 @@ func buildJointCheckout(ctx context.Context, checkout string, base jointCheckBas
 	if _, err := readGitOutput(pack, base.path, args); err != nil {
 		return RequestRevision{}, err
 	}
-	if _, err := jointGit(ctx, checkout, "checkout", "--quiet", "--detach", base.head); err != nil {
-		return RequestRevision{}, err
+	for _, writer := range writers {
+		if err := materializeJointRevision(ctx, checkout, writer.Revision); err != nil {
+			return RequestRevision{}, fmt.Errorf("writer %s, request %s: %w", writer.WorkerID, writer.RequestID, err)
+		}
 	}
-	if _, err := cleanJointRevision(ctx, checkout, base.head); err != nil {
-		return RequestRevision{}, err
+	if err := materializeJointRevision(ctx, checkout, base.revision); err != nil {
+		return RequestRevision{}, fmt.Errorf("target %s: %w", base.ref, err)
 	}
 	for i := range writers {
 		if err := mergeJointWriter(ctx, checkout, base.head, &writers[i]); err != nil {
 			return RequestRevision{}, fmt.Errorf("writer %s, request %s, branch %s: %w", writers[i].WorkerID, writers[i].RequestID, writers[i].Branch, err)
 		}
 	}
+	if _, err := jointGit(ctx, checkout, "checkout-index", "--force", "-u", "--all"); err != nil {
+		return RequestRevision{}, err
+	}
 	return cleanJointRevision(ctx, checkout, "HEAD")
+}
+
+func materializeJointRevision(ctx context.Context, checkout string, expected RequestRevision) error {
+	if _, err := jointGit(ctx, checkout, "checkout", "--quiet", "--detach", expected.Head); err != nil {
+		return err
+	}
+	// Files whose blobs did not change may still have different attributes.
+	if _, err := jointGit(ctx, checkout, "checkout-index", "--force", "-u", "--all"); err != nil {
+		return err
+	}
+	revision, err := cleanJointRevision(ctx, checkout, expected.Head)
+	if err != nil {
+		return err
+	}
+	if revision.exactMatch(expected) != "verified" {
+		return fmt.Errorf("cannot reproduce checkout bytes at %s with the available Git attributes and built-in line-ending settings", expected.Head)
+	}
+	return nil
 }
 
 func mergeJointWriter(ctx context.Context, checkout, base string, writer *JointCheckWriter) error {
@@ -179,9 +213,39 @@ func cleanJointRevision(ctx context.Context, path, commit string) (RequestRevisi
 	if err != nil {
 		return RequestRevision{}, err
 	}
-	if !revision.canMatch() || revision.Unborn || revision.Changes != "" || revision.Tree != tree ||
+	if revision.Changes != "" {
+		if err := jointCheckGitFilter(ctx, path); err != nil {
+			return RequestRevision{}, err
+		}
+	}
+	if !revision.canMatch() || revision.Unborn || revision.Changes != "" ||
 		(commit != "HEAD" && revision.Head != commit) {
 		return RequestRevision{}, errors.New("checkout changed, is dirty, or cannot be verified against its committed tree")
 	}
 	return revision, nil
+}
+
+// Inspect attributes without running a configured filter to decide whether
+// Git's filter-free status can distinguish checkout conversion from dirt.
+func jointCheckGitFilter(ctx context.Context, path string) error {
+	files, err := jointGit(ctx, path, "ls-files", "-z")
+	if err != nil {
+		return err
+	}
+	args := []string{"check-attr", "--cached", "-z", "--stdin", "filter"}
+	cmd := jointGitCommand(ctx, path, args...)
+	cmd.Stdin = strings.NewReader(files)
+	attributes, err := readGitOutput(cmd, path, args)
+	if err != nil {
+		return err
+	}
+	records := splitGitRecords(attributes, "\x00")
+	for i := 2; i < len(records); i += 3 {
+		switch records[i] {
+		case "unspecified", "unset", "set":
+		default:
+			return fmt.Errorf("cannot verify cleanliness without running Git filter %q for %q", records[i], records[i-2])
+		}
+	}
+	return nil
 }

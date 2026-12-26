@@ -11,6 +11,7 @@ import (
 func (s *Service) finishRequestLocked(run *workerRun, request *requestRun, end requestEnd, followUp func()) error {
 	err := s.endRequest(run, request, end)
 	if err != nil {
+		request.unrecordedEnd = true
 		log.Printf("record request %s: %v", end.request.RequestID, err)
 		// The failed save published nothing. Report the failure explicitly
 		// in memory so callers can still wait for the outcome. Recovery sees

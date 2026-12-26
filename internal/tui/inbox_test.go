@@ -48,7 +48,21 @@ func (r *serviceRecorder) sent() []string {
 // directory of its own.
 func recordingClient(t *testing.T) (*local.Client, *serviceRecorder) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "bo-inbox")
+	recorder := &serviceRecorder{}
+	client := userSocketClient(t, http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		recorder.mu.Lock()
+		body, _ := io.ReadAll(request.Body)
+		recorder.requests = append(recorder.requests, request.Method+" "+request.URL.Path)
+		recorder.bodies = append(recorder.bodies, string(body))
+		recorder.mu.Unlock()
+		w.Write([]byte("{}"))
+	}))
+	return client, recorder
+}
+
+func userSocketClient(t *testing.T, handler http.Handler) *local.Client {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "bo-tui")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,19 +80,11 @@ func recordingClient(t *testing.T) (*local.Client, *serviceRecorder) {
 		t.Fatal(err)
 	}
 
-	recorder := &serviceRecorder{}
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		recorder.mu.Lock()
-		body, _ := io.ReadAll(request.Body)
-		recorder.requests = append(recorder.requests, request.Method+" "+request.URL.Path)
-		recorder.bodies = append(recorder.bodies, string(body))
-		recorder.mu.Unlock()
-		w.Write([]byte("{}"))
-	})}
+	server := &http.Server{Handler: handler}
 	go server.Serve(listener)
 	t.Cleanup(func() { server.Close() })
 
-	return local.UserClientFor(local.SessionInfo{StateDir: dir}), recorder
+	return local.UserClientFor(local.SessionInfo{StateDir: dir})
 }
 
 // testClock is a clock the test moves by hand.

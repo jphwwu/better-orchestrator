@@ -181,8 +181,23 @@ func TestLeftoverOfACopilotWritersStartIsFoundInItsDirectory(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, record.ID), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if tree, gone := f.service.leftoverStartWorktree(record); tree != nil || !gone {
-		t.Errorf("leftover = %+v, %v; want nothing left", tree, gone)
+	parent := filepath.Join(root, record.ID)
+	before, err := os.Stat(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if tree, gone := f.service.leftoverStartWorktree(record); tree != nil || gone {
+			t.Errorf("leftover = %+v, %v; want the unverified parent retained", tree, gone)
+		}
+		if after, err := os.Lstat(parent); err != nil || !os.SameFile(before, after) {
+			t.Fatalf("unverified parent changed: %v", err)
+		}
+	}
+	// The fixture owns the empty parent and removes it before creating
+	// the actual, registered checkout for the second half of this test.
+	if err := os.Remove(parent); err != nil {
+		t.Fatal(err)
 	}
 
 	tree, err := f.service.createWorktreeWithParent(t.Context(), f.repo, record.ID, worktreeBase{}, true)

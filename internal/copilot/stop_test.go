@@ -294,7 +294,12 @@ func TestCommandsThatCouldNotBeEndedAreLookedForAgain(t *testing.T) {
 
 func testCommandsLookedForAgain(t *testing.T, byHome bool) {
 	w := newWriter(t)
-	session := w.open(t, w.descriptor())
+	d := w.descriptor()
+	d.OwnerDirectory = runtimeowner.Directory(w.state(), filepath.Base(w.home))
+	session := w.open(t, d)
+	previous := settleTemporary
+	t.Cleanup(func() { settleTemporary = previous })
+	settleTemporary = func(context.Context, string, string, string) error { return errors.New("2 processes still run") }
 	temporary := session.conn.temporary
 	restore := failToEndCommands(t)
 	if _, _, err := w.run(t, session, copilottest.Step{Run: "true"}); err != nil {
@@ -310,19 +315,23 @@ func testCommandsLookedForAgain(t *testing.T, byHome bool) {
 	if _, err := os.Lstat(temporary); err != nil {
 		t.Errorf("the directory the commands are found by is gone: %v", err)
 	}
-	if left := (Backend{}).DeleteStoredSessions(t.Context(), w.descriptor(), "", []string{"id"}); len(left) != 1 {
+	if left := (Backend{}).DeleteStoredSessions(t.Context(), d, "", []string{"id"}); len(left) != 1 {
 		t.Error("the home was removed while a command may still run")
 	}
 
 	restore()
+	settleTemporary = previous
 	// The service can try again without the session, which then knows it too.
 	if byHome {
-		if left := (Backend{}).DeleteStoredSessions(t.Context(), w.descriptor(), "", []string{"id"}); len(left) != 0 {
+		if left := (Backend{}).DeleteStoredSessions(t.Context(), d, "", []string{"id"}); len(left) != 0 {
 			t.Errorf("the home stayed: %v", left)
 		}
 	}
 	if err := session.EndWorkerProcesses(); err != nil {
 		t.Error(err)
+	}
+	if err := runtimeowner.Collect(t.Context(), d.OwnerDirectory, func() bool { return true }); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Lstat(temporary); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the temporary directory stayed: %v", err)
@@ -883,7 +892,11 @@ func TestFailedReopenHoldsTheWorktree(t *testing.T) {
 	for _, name := range []string{"commands of the ended process", "commands of the process that did not open"} {
 		t.Run(name, func(t *testing.T) {
 			w := newWriter(t)
-			session := w.open(t, w.descriptor())
+			d := w.descriptor()
+			d.OwnerDirectory = runtimeowner.Directory(w.state(), filepath.Base(w.home))
+			session := w.open(t, d)
+			previousSettlement := settleTemporary
+			t.Cleanup(func() { settleTemporary = previousSettlement })
 			previous := endCommands
 			t.Cleanup(func() { endCommands = previous })
 			fail := func(*sandbox.ProcessMarker) error { return errors.New("2 processes still run") }
@@ -899,8 +912,9 @@ func TestFailedReopenHoldsTheWorktree(t *testing.T) {
 				copilottest.Set(t, copilottest.ScenarioVariable, copilottest.ToolNeedsAuth)
 				endCommands = fail
 			}
+			settleTemporary = func(context.Context, string, string, string) error { return errors.New("2 processes still run") }
 			var seen observed
-			left, _, err := Backend{}.Run(session, seen.request(w.fixture, w.descriptor(), "Continue.", t.Context()))
+			left, _, err := Backend{}.Run(session, seen.request(w.fixture, d, "Continue.", t.Context()))
 			if err == nil {
 				t.Fatal("the request ran")
 			}
@@ -916,8 +930,12 @@ func TestFailedReopenHoldsTheWorktree(t *testing.T) {
 				t.Errorf("end = %v, want the failure", err)
 			}
 			endCommands = previous
+			settleTemporary = previousSettlement
 			if err := holder.EndWorkerProcesses(); err != nil {
 				t.Errorf("end = %v once everything has ended", err)
+			}
+			if err := runtimeowner.Collect(t.Context(), d.OwnerDirectory, func() bool { return true }); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

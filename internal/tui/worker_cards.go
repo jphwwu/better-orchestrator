@@ -324,16 +324,23 @@ func shortModelName(worker core.Worker) rowPart {
 	return rowPart{text: gptName}
 }
 
-func workerActivity(worker core.Worker) string {
+const progressCheckLabel = "Check progress"
+
+func latestWorkerActivity(worker core.Worker) string {
 	activity := oneLine(worker.LatestActivity)
 	if activity == worker.Status {
-		activity = ""
+		return ""
 	}
+	return activity
+}
+
+func workerActivity(worker core.Worker) string {
+	activity := latestWorkerActivity(worker)
 	if worker.ProgressCheck != nil {
 		if activity == "" {
-			return "Check progress"
+			return progressCheckLabel
 		}
-		return "Check progress · " + activity
+		return progressCheckLabel + partSeparator + activity
 	}
 	if worker.Stalled == nil {
 		return activity

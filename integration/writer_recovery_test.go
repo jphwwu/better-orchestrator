@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 )
 
@@ -21,19 +23,16 @@ import (
 // then settles the Git broker's state in that writer's Git directory. What
 // another worker completes says nothing about that run.
 //
-// The run ends in one of two states. Recovered: none of the crashed service's
-// attempt records is left, and the unfinished Git broker setup that the test
-// leaves behind is cleared. Held:
+// The run ends in one of two states. Recovered: the crashed service's attempts
+// have ended, the unfinished Git broker setup is cleared, and status confirms
+// that this writer has no hold. Held:
 // the service logs why the writer's worktree stays held. Neither within the
 // deadline fails the test.
 
 // writerRecovery is what shows the recovery of one writer.
 type writerRecovery struct {
-	workerID string
-	// records holds the writer's attempt records. state is the Git broker's
-	// directory in the writer's Git directory, and marker the file of the
-	// unfinished setup in it.
-	records, state, marker string
+	request        testReceipt
+	records, state string
 	// left are the records the crashed service left. A later request of the
 	// writer makes its own, which are no part of this recovery.
 	left []string
@@ -41,19 +40,20 @@ type writerRecovery struct {
 
 // watchRecovery leaves an unfinished Git broker setup for the writer, as a
 // service that ended during one does. Call it while no service runs.
-func (f *writerFixture) watchRecovery(workerID string, tree workerCheckout) writerRecovery {
+func (f *writerFixture) watchRecovery(request testReceipt, tree workerCheckout) writerRecovery {
 	f.t.Helper()
-	state := filepath.Join(tree.GitDir, "better-orchestrator-git")
 	recovery := writerRecovery{
-		workerID: workerID,
-		records:  runtimeowner.Directory(f.h.stateDir, workerID),
-		state:    state, marker: filepath.Join(state, "owner"),
+		request: request,
+		records: runtimeowner.Directory(f.h.stateDir, request.WorkerID),
+		state:   filepath.Join(tree.GitDir, "better-orchestrator-git"),
 	}
-	if err := os.MkdirAll(state, 0o700); err != nil {
+	if err := os.MkdirAll(recovery.state, 0o700); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := os.WriteFile(recovery.marker, nil, 0o600); err != nil {
-		f.t.Fatal(err)
+	for _, name := range []string{"owner", "process.json.tmp"} {
+		if err := os.WriteFile(filepath.Join(recovery.state, name), nil, 0o600); err != nil {
+			f.t.Fatal(err)
+		}
 	}
 	left, err := runtimeowner.Pending(recovery.records)
 	if err != nil {
@@ -83,16 +83,57 @@ func (f *writerFixture) delayRecovery(recovery writerRecovery) (release func()) 
 	return release
 }
 
-// unrecovered describes what the writer's recovery has left to do, or is empty
-// when it is complete.
-func (f *writerFixture) unrecovered(recovery writerRecovery) string {
-	ids, listErr := runtimeowner.Pending(recovery.records)
-	ids = slices.DeleteFunc(ids, func(id string) bool { return !slices.Contains(recovery.left, id) })
-	_, markerErr := os.Lstat(recovery.marker)
-	if listErr == nil && len(ids) == 0 && errors.Is(markerErr, os.ErrNotExist) {
-		return ""
+// recoveryFiles reports unfinished recovery artifacts. The service can keep
+// ended attempt records until delivery allows private directory collection.
+func (r writerRecovery) recoveryFiles() string {
+	var pending []string
+	ids, err := runtimeowner.Pending(r.records)
+	if err != nil {
+		pending = append(pending, err.Error())
 	}
-	return fmt.Sprintf("attempt records %v (list error: %v), Git broker setup left: %t (%v)", ids, listErr, markerErr == nil, markerErr)
+	for _, id := range ids {
+		if !slices.Contains(r.left, id) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(r.records, id+".json"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		var record runtimeowner.Record
+		if err != nil || json.Unmarshal(data, &record) != nil || record.Attempt != id || !record.Ended {
+			pending = append(pending, "unsettled attempt "+id)
+		}
+	}
+	for _, name := range []string{"process.json", "index.lock", "index", "owner", "process.json.tmp"} {
+		if _, err := os.Lstat(filepath.Join(r.state, name)); !errors.Is(err, os.ErrNotExist) {
+			pending = append(pending, fmt.Sprintf("Git broker file %s: %v", name, err))
+		}
+	}
+	return strings.Join(pending, ", ")
+}
+
+func TestWriterRecoveryChecksFinalBrokerCleanup(t *testing.T) {
+	dir := t.TempDir()
+	recovery := writerRecovery{records: filepath.Join(dir, "attempts"), state: dir}
+	// Clearing the owner's marker can succeed before removing this path fails.
+	last := filepath.Join(dir, "process.json.tmp")
+	if err := os.Mkdir(last, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	member := filepath.Join(last, "still-present")
+	writeTestFile(t, member, "unfinished cleanup")
+	if left := recovery.recoveryFiles(); !strings.Contains(left, "process.json.tmp") {
+		t.Fatalf("unfinished final cleanup was missed: %q", left)
+	}
+	if err := os.Remove(member); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(last); err != nil {
+		t.Fatal(err)
+	}
+	if left := recovery.recoveryFiles(); left != "" {
+		t.Fatalf("cleanup complete, remaining artifacts: %s", left)
+	}
 }
 
 // holdReason is the service's logged reason for holding the writer's worktree,
@@ -100,12 +141,13 @@ func (f *writerFixture) unrecovered(recovery writerRecovery) string {
 func (f *writerFixture) holdReason(workerID string) string {
 	f.t.Helper()
 	log := readFile(f.t, filepath.Join(f.h.stateDir, "service.log"))
+	var reason string
 	for line := range strings.SplitSeq(log, "\n") {
 		if strings.Contains(line, "worker "+workerID+": something of the worker's earlier request may still change its worktree") {
-			return line
+			reason = line
 		}
 	}
-	return ""
+	return reason
 }
 
 // requireRecovered waits until each writer's own recovery is complete. A held
@@ -113,46 +155,48 @@ func (f *writerFixture) holdReason(workerID string) string {
 func (f *writerFixture) requireRecovered(recoveries ...writerRecovery) {
 	f.t.Helper()
 	for _, recovery := range recoveries {
-		f.awaitRecovery(recovery, func(left string) bool {
-			if left == "" {
-				return true
-			}
-			if reason := f.holdReason(recovery.workerID); reason != "" {
-				f.t.Fatalf("worker %s is held instead of recovered: %s; %s", recovery.workerID, reason, left)
-			}
-			return false
-		})
+		f.awaitRecovery(recovery, false)
 	}
 }
 
 // requireHeld waits until the service reports that it holds the writer.
 func (f *writerFixture) requireHeld(recovery writerRecovery) string {
 	f.t.Helper()
-	var reason string
-	f.awaitRecovery(recovery, func(left string) bool {
-		reason = f.holdReason(recovery.workerID)
-		if reason == "" && left == "" {
-			f.t.Fatalf("worker %s recovered, want it held", recovery.workerID)
-		}
-		return reason != ""
-	})
-	return reason
+	return f.awaitRecovery(recovery, true)
 }
 
-func (f *writerFixture) awaitRecovery(recovery writerRecovery, done func(left string) bool) {
+func (f *writerFixture) awaitRecovery(recovery writerRecovery, wantHeld bool) string {
 	f.t.Helper()
-	ctx, cancel := context.WithTimeout(f.t.Context(), eventDeadline)
+	ctx, cancel := context.WithTimeout(f.h.context, eventDeadline)
 	defer cancel()
+	h := *f.h
+	h.context = ctx
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
+	workerID := recovery.request.WorkerID
 	for {
-		left := f.unrecovered(recovery)
-		if done(left) {
-			return
+		left := recovery.recoveryFiles()
+		status := cliJSON[core.CoordinatorRequest](&h, "status", recovery.request.RequestID)
+		r := status.WorktreeRecovery
+		if status.WorkerID != workerID || r == nil {
+			f.t.Fatalf("worker %s has no recovery status: %+v", workerID, status)
+		}
+		reason := f.holdReason(workerID)
+		if r.Hold != "" && reason != "" {
+			if !wantHeld {
+				f.t.Fatalf("worker %s is held instead of recovered: %s; %s; %s", workerID, reason, r.Hold, left)
+			}
+			return reason
+		}
+		if left == "" && r.Hold == "" && r.GitOperation == "" && r.Unavailable == "" {
+			if wantHeld {
+				f.t.Fatalf("worker %s recovered, want it held", workerID)
+			}
+			return ""
 		}
 		select {
 		case <-ctx.Done():
-			f.t.Fatalf("worker %s neither recovered nor reported the expected hold within %s: %s", recovery.workerID, eventDeadline, left)
+			f.t.Fatalf("worker %s recovery deadline: remaining files %q, status %+v, logged hold %q", workerID, left, r, reason)
 		case <-ticker.C:
 		}
 	}
@@ -177,12 +221,12 @@ func TestWriterConformanceDelayedRecovery(t *testing.T) {
 		f.waitDurable(held.RequestID, f.partial)
 
 		f.h.crash()
-		recovery := f.watchRecovery(first.WorkerID, tree)
+		recovery := f.watchRecovery(held, tree)
 		release := f.delayRecovery(recovery)
 		f.h.startService()
 
 		f.completed(f.h, f.submit(f.h, other.WorkerID, writerFollow))
-		if f.unrecovered(recovery) == "" {
+		if recovery.recoveryFiles() == "" {
 			t.Fatal("the recovery finished while its Git broker state was locked")
 		}
 		release()
@@ -222,7 +266,7 @@ func TestWriterConformanceUnverifiedOwnerStaysHeld(t *testing.T) {
 		f.waitDurable(held.RequestID, f.partial)
 
 		f.h.crash()
-		recovery := f.watchRecovery(first.WorkerID, tree)
+		recovery := f.watchRecovery(held, tree)
 		damaged := filepath.Join(recovery.records, "00000000deadbeef.json")
 		if err := os.MkdirAll(recovery.records, 0o700); err != nil {
 			t.Fatal(err)

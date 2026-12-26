@@ -17,7 +17,9 @@ func TestJointCheckRefusesMissingAndIncompatibleServiceVersions(t *testing.T) {
 	}{
 		{name: "legacy without identity", reason: "too old", missingRoute: true},
 		{name: "legacy without capability", reason: "service 0"},
-		{name: "newer evidence schema", reason: "service 2", version: jointCheckVersion + 1},
+		{name: "legacy joint-check", reason: "service 1", version: 1},
+		{name: "missing instance", reason: "did not identify", version: jointCheckVersion},
+		{name: "newer evidence schema", reason: "service 3", version: jointCheckVersion + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := clientForDirectory(t.TempDir(), coordinator)
@@ -48,13 +50,13 @@ func TestJointCheckInspectionUsesLatestSelectedRequestsAndRejectsServiceReplacem
 		{ID: "worker_unselected", Role: "writing", LatestRequestID: "request_unselected"},
 	}}
 	client := clientForDirectory(t.TempDir(), coordinator)
-	pid := 1
+	instance := "first"
 	var calls []string
 	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
 		switch r.URL.Path {
 		case "/service":
-			writeJSON(w, http.StatusOK, ServiceIdentity{PID: pid, JointCheckVersion: jointCheckVersion})
+			writeJSON(w, http.StatusOK, ServiceIdentity{PID: 1, JointCheckVersion: jointCheckVersion, JointCheckInstance: instance})
 		case "/workers":
 			writeJSON(w, http.StatusOK, workers)
 		case "/requests/request_b/changes", "/requests/request_revised/changes":
@@ -75,11 +77,44 @@ func TestJointCheckInspectionUsesLatestSelectedRequestsAndRejectsServiceReplacem
 	if err != nil || len(changes) != 2 || changes[0].RequestID != "request_b" || changes[1].RequestID != "request_revised" {
 		t.Fatalf("inspected %+v: %v", changes, err)
 	}
-	pid++
+	instance = "replacement-with-same-pid"
 	if _, err := r.inspect(t.Context()); err == nil || !strings.Contains(err.Error(), "service changed") {
 		t.Fatalf("replacement service supplied evidence: %v", err)
 	}
 	if !slices.Equal(calls, []string{"GET /service", "GET /workers", "GET /requests/request_b/changes", "GET /requests/request_revised/changes", "GET /service", "GET /service"}) {
 		t.Fatalf("expected read-only inspection of the selected latest requests, got %v", calls)
+	}
+}
+
+func TestJointCheckRefusesWriterGrantsFromList(t *testing.T) {
+	writer := core.Worker{ID: "writer-b", Role: "writing", LatestRequestID: "request-b",
+		Worktree: &core.Worktree{Path: "/writer-b", Branch: "writer-b", BaseCommit: "base"}}
+	writer.EnvFile = "/fixture/test.env"
+	writer.AllowLocalhost = []int{12345}
+	writer.ReadPaths = []string{"/fixture/read-only"}
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/service":
+			writeJSON(w, http.StatusOK, ServiceIdentity{PID: 1, JointCheckVersion: jointCheckVersion, JointCheckInstance: "fixture"})
+		case "/workers":
+			writeJSON(w, http.StatusOK, core.WorkerList{Workers: []core.Worker{writer}})
+		default:
+			t.Errorf("granted writer reached request inspection: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})}
+	reader := jointCheckReader{client: client, workerIDs: []string{writer.ID}}
+	_, err := reader.inspect(t.Context())
+	if err == nil {
+		t.Fatal("joint-check accepted writer-specific grants")
+	}
+	for _, want := range []string{writer.ID, writer.LatestRequestID, "--env-file", "--allow-localhost", "--read-path"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("scope error is missing %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "/fixture/") {
+		t.Fatalf("scope error disclosed grant paths: %v", err)
 	}
 }

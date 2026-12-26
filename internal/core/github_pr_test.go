@@ -189,6 +189,48 @@ func TestGitHubTargetUsesPushRemoteAndExplicitBase(t *testing.T) {
 	}
 }
 
+func TestBudgetedGitHubFeedbackRequiresAndReplaysSubmissionID(t *testing.T) {
+	fixture, tree := startChangesFixture(t)
+	service := fixture.service
+	workerID := fixture.receipt.WorkerID
+	setupGitHubRemotes(t, tree)
+
+	service.mu.Lock()
+	run, err := service.workerLocked(workerID)
+	if err == nil {
+		run.worker.RunBudget = &RunBudget{RunID: "release", LimitNanoAIU: 10, ReserveNanoAIU: 10}
+	}
+	service.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.githubClient = githubpr.Client{Query: func(_ context.Context, _ string, _ map[string]any, result any) githubpr.Status {
+		return githubServiceFixture(t, tree.Branch, tree.BaseCommit, "review detail", result)
+	}}
+	summary, err := service.InspectGitHubPR(t.Context(), GitHubPRInput{WorkerID: workerID, PR: "7", Refresh: true})
+	if err != nil || summary.Observation == nil || len(summary.Observation.Findings) == 0 {
+		t.Fatalf("observation = %+v, %v", summary, err)
+	}
+	input := GitHubFeedbackInput{WorkerID: workerID, PR: summary.Observation.URL, Head: tree.BaseCommit,
+		FindingIDs: []string{summary.Observation.Findings[0].ID}, BudgetOwnerID: "owner"}
+	if _, err := service.SubmitGitHubFeedback(t.Context(), input); err == nil || !strings.Contains(err.Error(), "submission_id") {
+		t.Fatalf("budgeted feedback without an ID = %v", err)
+	}
+	input.SubmissionID = "feedback"
+	receipt, err := service.SubmitGitHubFeedback(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := service.SubmitGitHubFeedback(t.Context(), input)
+	if err != nil || replayed.RequestID != receipt.RequestID {
+		t.Fatalf("replayed feedback = %+v, %v", replayed, err)
+	}
+	w, err := service.githubWorker(workerID)
+	if err != nil || len(w.RequestIDs) != 2 {
+		t.Fatalf("worker after feedback replay = %+v, %v", w, err)
+	}
+}
+
 func setupGitHubRemotes(t *testing.T, tree *Worktree) {
 	t.Helper()
 	gitForGitHubFixture(t, tree, "remote", "add", "origin", "https://credential-fixture@github.com/fork/project.git")

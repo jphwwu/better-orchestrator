@@ -103,17 +103,21 @@ func (s *Service) WorkerOverview(label string) WorkerOverview {
 	return view
 }
 
-// Include the full run totals separately when one label refers to multiple
-// owners or budget IDs. A label alone would merge unrelated costs.
+// Select cost reports by worker membership. A group's report label can differ
+// from its members' labels, including after a rename.
 func (view *WorkerOverview) addCostGroups(reports map[string]RunCostReport, label string) {
-	for id, report := range reports {
-		if label != "" && report.Label != label {
-			continue
+	for _, workers := range [][]overviewWorker{view.Workers, view.ClosedWorkers} {
+		for _, w := range workers {
+			if label != "" && w.RunLabel != label {
+				continue
+			}
+			if report, ok := reports[w.RunCostGroup]; ok {
+				if view.RunGroups == nil {
+					view.RunGroups = make(map[string]string)
+				}
+				view.RunGroups[w.RunCostGroup] = report.Full.Summary
+			}
 		}
-		if view.RunGroups == nil {
-			view.RunGroups = make(map[string]string)
-		}
-		view.RunGroups[id] = report.Full.Summary
 	}
 }
 

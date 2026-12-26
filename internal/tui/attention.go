@@ -163,6 +163,7 @@ func (m *model) jumpToAttention() tea.Cmd {
 
 	m.preserveQuestionDraft()
 	m.switchSession(next.sessionID)
+	m.clearDecisionInspection()
 	m.review, m.question, m.changes = nil, nil, nil
 	m.decisionOrigin = nil
 	index := slices.IndexFunc(m.data.Workers, func(w core.Worker) bool { return w.ID == next.workerID })

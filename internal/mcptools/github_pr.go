@@ -30,5 +30,6 @@ func (p InProcess) InspectGitHubPR(ctx context.Context, input core.GitHubPRInput
 }
 
 func (p InProcess) SubmitGitHubFeedback(ctx context.Context, input core.GitHubFeedbackInput) (core.Receipt, error) {
+	input.BudgetOwnerID = p.SessionID
 	return p.Service.SubmitGitHubFeedback(ctx, input)
 }

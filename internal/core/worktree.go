@@ -308,9 +308,19 @@ func (s *Service) leftoverStartWorktree(w Worker) (tree *Worktree, gone bool) {
 	}
 	path := workerCheckoutPath(root, w.ID)
 	if s.closesWorktreeParent(w.Runtime) {
-		// A crash can also leave the directory around the checkout alone.
-		_ = unix.Rmdir(path)
+		// An empty parent alone has no ownership evidence. Do not follow a
+		// replacement link or remove a directory by its expected name.
+		parent, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, true
+		}
+		if err != nil || !parent.IsDir() {
+			return nil, false
+		}
 		path = filepath.Join(path, w.ID)
+		if _, err := os.Lstat(path); err != nil {
+			return nil, false
+		}
 	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {

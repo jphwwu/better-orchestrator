@@ -14,18 +14,21 @@ import (
 )
 
 type requestRecord struct {
-	FinishedSince time.Time       `json:"finished_since,omitzero"`
-	Request       Request         `json:"request"`
-	Submission    *submission     `json:"submission,omitempty"`
-	Delivered     *bool           `json:"delivered,omitempty"`
-	Thinking      []ThinkingBlock `json:"thinking,omitempty"`
+	FinishedSince time.Time            `json:"finished_since,omitzero"`
+	Request       Request              `json:"request"`
+	Submission    *submission          `json:"submission,omitempty"`
+	Delivered     *bool                `json:"delivered,omitempty"`
+	Thinking      []ThinkingBlock      `json:"thinking,omitempty"`
+	CostOwner     *recordedWorkerOwner `json:"cost_owner,omitempty"`
 }
 
 type workerRecord struct {
 	Worker Worker `json:"worker"`
 	recordedWorkerOwner
+	LegacyCostOwner       *recordedWorkerOwner             `json:"legacy_cost_owner,omitempty"`
 	CopilotSessionCredits map[string]worker.SessionCredits `json:"copilot_session_credits,omitempty"`
 	StartsFreshSession    bool                             `json:"starts_fresh_session,omitempty"`
+	WorktreeReturned      bool                             `json:"worktree_returned,omitempty"`
 }
 
 // Keep the top-level field names used in request history.
@@ -59,11 +62,12 @@ func recordWorker(w Worker) workerRecord {
 	w.Usage = nil
 	w.NativeSessionRevision = 0
 	return workerRecord{Worker: w, recordedWorkerOwner: recordedWorkerOwner(owner), CopilotSessionCredits: w.copilotSessionCredits,
-		StartsFreshSession: w.startsFreshSession}
+		StartsFreshSession: w.startsFreshSession, LegacyCostOwner: (*recordedWorkerOwner)(w.legacyCostOwner), WorktreeReturned: w.worktreeReturned}
 }
 
 func recordRequest(r Request) requestRecord {
-	return requestRecord{Request: r, Submission: r.submission, Delivered: &r.delivered, FinishedSince: r.finishedSince, Thinking: r.thinking}
+	return requestRecord{Request: r, Submission: r.submission, Delivered: &r.delivered, FinishedSince: r.finishedSince,
+		Thinking: r.thinking, CostOwner: (*recordedWorkerOwner)(r.costOwner)}
 }
 
 func (s *requestState) canSave(id string) error {
@@ -224,8 +228,15 @@ func readWorkerFiles(files []historyFile) (map[string]Worker, map[string]string,
 			continue
 		}
 		w.WorkerOwner = WorkerOwner(record.recordedWorkerOwner).normalized()
+		if record.LegacyCostOwner != nil {
+			owner := WorkerOwner(*record.LegacyCostOwner).normalized()
+			w.legacyCostOwner = &owner
+		} else if w.RunBudget == nil {
+			w.legacyCostOwner = clonePtr(&w.WorkerOwner)
+		}
 		w.copilotSessionCredits = record.CopilotSessionCredits
 		w.startsFreshSession = record.StartsFreshSession
+		w.worktreeReturned = record.WorktreeReturned
 		if len(w.RequestIDs) == 0 || !slices.Contains(w.RequestIDs, w.LatestRequestID) || ((w.StartupFailed || w.StartupPending) && len(w.RequestIDs) != 1) {
 			unreadable = append(unreadable, unreadableRecord{name, errors.New("invalid request list"), []string{id}})
 			continue
@@ -266,6 +277,10 @@ func (record historyRecord) owner(workers map[string]Worker, expected string) (W
 
 func (s *requestState) restoreRequest(runs map[string]*workerRun, legacy map[string]*workerHistory, record historyRecord, worker Worker, name string) error {
 	r := record.Request
+	if record.CostOwner != nil {
+		owner := WorkerOwner(*record.CostOwner).normalized()
+		r.costOwner = &owner
+	}
 	r.thinking = record.Thinking
 	filterRestoredOutput(&r)
 	worker.RunLabel = workerLabel(worker.RunLabel)

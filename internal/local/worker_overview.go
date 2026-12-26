@@ -30,6 +30,9 @@ func (c *Client) SnapshotForPS(ctx context.Context, label string) (core.Snapshot
 		if err != nil {
 			return core.Snapshot{}, err
 		}
+		if legacy.Workers == nil {
+			return core.Snapshot{}, errors.New("legacy snapshot is missing its workers array")
+		}
 		view = legacy.WorkerOverview()
 	} else if err != nil {
 		return core.Snapshot{}, err

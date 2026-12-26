@@ -15,7 +15,7 @@ const runtimeCleanupInterval = 5 * time.Second
 
 // startRuntimeCleanup collects only private runtime directories. The durable
 // attempt record proves the processes ended. The request history separately
-// proves that the worker has no undelivered results.
+// proves that no result still waits for a coordinating conversation.
 func (s *Service) startRuntimeCleanup() {
 	s.active.Add(1)
 	go func() {
@@ -35,6 +35,9 @@ func (s *Service) startRuntimeCleanup() {
 }
 
 func (s *Service) collectRuntimeDirectories(ctx context.Context, reported map[string]string) {
+	if s.stateDir == "" {
+		return
+	}
 	root := runtimeowner.Directory(s.stateDir, "")
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -49,7 +52,7 @@ func (s *Service) collectRuntimeDirectories(ctx context.Context, reported map[st
 		if ctx.Err() != nil {
 			return
 		}
-		if err := s.retryRuntimeSettlement(ctx, id); err != nil && !errors.Is(err, errWorkerWorks) {
+		if err := s.retryRuntimeSettlement(s.context, id); err != nil && !errors.Is(err, errWorkerWorks) {
 			if message := err.Error(); reported[id] != message {
 				log.Printf("worker %s: %v", id, err)
 				reported[id] = message
@@ -71,6 +74,11 @@ func (s *Service) collectRuntimeDirectories(ctx context.Context, reported map[st
 }
 
 func (s *Service) retryRuntimeSettlement(ctx context.Context, id string) error {
+	if ctx.Err() != nil {
+		// At shutdown collect attempts already proven ended. Leave unresolved
+		// process evidence for recovery.
+		return nil
+	}
 	s.mu.Lock()
 	run, err := s.workerLocked(id)
 	retry := err == nil && !s.setAside[id] && run.active == nil &&
@@ -91,20 +99,29 @@ func (s *Service) runtimeDataUnused(id string) bool {
 		return false
 	}
 	if run, err := s.workerLocked(id); err == nil {
-		if run.active != nil || run.leftovers != nil || run.unconfirmed || len(run.worker.RequestIDs) == 0 {
+		if run.active != nil || run.leftovers != nil || run.unconfirmed {
 			return false
 		}
-		for _, requestID := range run.worker.RequestIDs {
-			request := s.requests[requestID]
-			if request == nil || !request.request.finished() || !request.request.delivered {
-				return false
-			}
-		}
-		return true
+		return s.runtimeRequestsFinished(run.worker, run.worker.Closed && run.hasStopped())
 	}
-	if start, ok := s.failedStarts[id]; ok && !start.StartupPending && (start.Role != writing || start.WorktreeRemoved) {
-		request := s.requests[start.LatestRequestID]
-		return request != nil && request.request.finished() && request.request.delivered
+	if start, ok := s.failedStarts[id]; ok && !start.StartupPending &&
+		(start.Role != writing || start.WorktreeRemoved ||
+			start.worktreeReturned && start.AdoptedFrom != "" && start.Worktree == nil) {
+		return s.runtimeRequestsFinished(start, true)
 	}
 	return false
+}
+
+// A retired shared worker with no owner has no conversation that can
+// acknowledge it. Its persisted result is still available in history.
+func (s *Service) runtimeRequestsFinished(w Worker, retired bool) bool {
+	requireAck := s.privateSession || w.OwnerID != "" || !retired
+	for _, id := range w.RequestIDs {
+		request := s.requests[id]
+		if request == nil || request.request.WorkerID != w.ID || !request.request.finished() ||
+			(!request.request.delivered && (requireAck || request.unrecordedEnd)) {
+			return false
+		}
+	}
+	return len(w.RequestIDs) != 0
 }

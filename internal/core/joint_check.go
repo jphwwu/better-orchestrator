@@ -76,7 +76,7 @@ func runJointCheck(ctx context.Context, input JointCheckInput, newDirs func() (s
 	}
 	report.Repository, report.BaseRef, report.BaseCommit = base.path, base.ref, base.head
 
-	report.NextAction = "Inspect the named writer's changes and refresh the evidence before rerunning joint-check."
+	report.NextAction = "Verify that the shared service is reachable and compatible, then inspect the selected writers and rerun joint-check."
 	writers, err := jointCheckWriters(ctx, input.Inspect, base)
 	if err != nil {
 		return report, err
@@ -102,7 +102,10 @@ func runJointCheck(ctx context.Context, input JointCheckInput, newDirs func() (s
 	if err != nil {
 		return report, err
 	}
-	report.Tree = combined.Tree
+	report.Tree, err = jointGit(ctx, checkout, "rev-parse", "--verify", combined.Head+"^{tree}")
+	if err != nil {
+		return report, err
+	}
 	report.Files, err = jointChangedFiles(ctx, checkout, base.head, combined.Head)
 	if err != nil {
 		return report, err
@@ -173,10 +176,15 @@ func jointCheckWriter(ctx context.Context, change RequestChanges, base jointChec
 	if change.Acceptance.NextAction == "" {
 		return JointCheckWriter{}, errors.New("acceptance evidence missing; update the CLI and service and inspect again")
 	}
+	tree, check := change.Worktree, change.Check
 	if !change.Acceptance.Ready {
+		if filepath.IsAbs(tree.Path) && tree.Revision.Changes != "" {
+			if err := jointCheckGitFilter(ctx, tree.Path); err != nil {
+				return JointCheckWriter{}, err
+			}
+		}
 		return JointCheckWriter{}, fmt.Errorf("%s. %s", strings.Join(change.Acceptance.Blockers, "; "), change.Acceptance.NextAction)
 	}
-	tree, check := change.Worktree, change.Check
 	if change.WorkerID == "" || change.RequestID == "" || change.RequestStatus != completed || tree.Unavailable != "" ||
 		tree.Branch == "" || tree.Branch != tree.CurrentBranch || !filepath.IsAbs(tree.Path) || tree.Revision.Changes != "" ||
 		len(tree.Staged.Files)+len(tree.Unstaged.Files)+len(tree.Untracked) != 0 ||

@@ -26,7 +26,7 @@ func TestFailedUpdateRestoresThePreviousExecutableAndService(t *testing.T) {
 	startFailure := errors.New("new service crashed")
 	restored := false
 
-	_, err = activateInstalledBuild(dir, executable, candidate, func() (ServiceIdentity, error) {
+	_, err = activateInstalledBuild(dir, candidate, goServiceUpdate{Executable: executable}, func() (ServiceIdentity, error) {
 		backup, err := os.Stat(executable + ".previous")
 		if err != nil || !os.SameFile(original, backup) {
 			t.Fatalf("previous executable was not hard-linked: %v", err)
@@ -34,7 +34,7 @@ func TestFailedUpdateRestoresThePreviousExecutableAndService(t *testing.T) {
 		if data, err := os.ReadFile(executable); err != nil || string(data) != "new binary" {
 			t.Fatalf("executable at restart = %q, %v", data, err)
 		}
-		return ServiceIdentity{}, startFailure
+		return ServiceIdentity{}, serviceStartFailure{startFailure}
 	}, func() error {
 		info, err := os.Stat(executable)
 		restored = err == nil && os.SameFile(original, info)

@@ -405,9 +405,13 @@ func brokerSteps(segments []segment, scope Scope) ([]brokerStep, bool) {
 				return nil, false
 			}
 		case "reset":
-			// Whether HEAD is the service's WIP commit is known only when the
-			// step runs; here the line must be the one reset form.
-			if scope.NoCommit || !slices.Equal(args, []string{"reset", "--soft", "HEAD~1"}) {
+			// Only a standalone WIP reset can run. The broker verifies the
+			// record and HEAD while it holds the lease.
+			if scope.NoCommit || len(segments) != 1 || len(args) != 3 || args[1] != "--soft" {
+				return nil, false
+			}
+			commit, ok := strings.CutSuffix(args[2], "~1")
+			if !ok || (commit != "HEAD" && !objectID.MatchString(commit)) {
 				return nil, false
 			}
 			step = brokerStep{kind: resetWIP, args: args}

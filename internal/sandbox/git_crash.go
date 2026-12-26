@@ -36,6 +36,9 @@ type brokerProcess struct {
 	// Before is the tip before a Git commit starts, including an unborn tip.
 	Before *string
 	Merge  *brokerMergeRecord
+	// WIP identifies an object the broker created before attempting to move
+	// the branch. Before also lets older builds repair its index.
+	WIP *wipRecord
 }
 
 type brokerStepState struct {
@@ -219,8 +222,11 @@ func (s *brokerStepState) run(cmd *exec.Cmd) error {
 }
 
 func (s *brokerStepState) record() error {
-	path := filepath.Join(s.dir, brokerJournal)
-	data, err := json.Marshal(s.process)
+	return writeBrokerRecord(filepath.Join(s.dir, brokerJournal), s.process)
+}
+
+func writeBrokerRecord(path string, value any) error {
+	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
@@ -228,6 +234,7 @@ func (s *brokerStepState) record() error {
 	if err != nil {
 		return err
 	}
+	defer os.Remove(path + ".tmp")
 	// Flush the complete replacement before renaming it over the old
 	// record. A power loss can leave either version, with valid contents.
 	if _, err = file.Write(data); err == nil {
@@ -239,7 +246,7 @@ func (s *brokerStepState) record() error {
 	if err := os.Rename(path+".tmp", path); err != nil {
 		return err
 	}
-	dir, err := os.Open(s.dir)
+	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
@@ -341,7 +348,8 @@ func settleGitBroker(ctx context.Context, gitDir string, broker func() (*gitBrok
 	p := &s.process
 	if err := json.Unmarshal(data, p); err != nil || p.Group <= 1 || p.Started <= 0 || p.Kind < 0 || p.Kind > resetWIP ||
 		p.Before != nil && *p.Before != "" && !objectID.MatchString(*p.Before) ||
-		p.Merge != nil && (!objectID.MatchString(p.Merge.Ours) || !objectID.MatchString(p.Merge.Theirs)) {
+		p.Merge != nil && (!objectID.MatchString(p.Merge.Ours) || !objectID.MatchString(p.Merge.Theirs)) ||
+		p.WIP != nil && (p.Kind != commitWIP || p.Before == nil || !p.WIP.valid() || p.WIP.Before != *p.Before) {
 		return fmt.Errorf("the Git broker's process record at %s is damaged. Check the index and refs. To release the hold, if no Git runs in this worktree, remove this file", path)
 	}
 	if err := p.wait(ctx); err != nil {
@@ -378,8 +386,23 @@ func (s *brokerStepState) recoverStep(broker func() (*gitBroker, error)) error {
 	if head == *s.process.Before {
 		return nil
 	}
+	wip := s.process.WIP
+	if wip != nil && (wip.Branch != b.metadata.Branch || wip.Commit != head) {
+		if err := b.compareIndex(head); err == nil {
+			return nil
+		}
+		return errors.Join(fmt.Errorf("WIP publication was interrupted and HEAD %s differs from the intended commit %s. "+
+			"Inspect git log and git status and restore the index for the current HEAD before retrying", head, wip.Commit), s.releaseIndexLock())
+	}
 	if err := s.recoverCommitIndex(b, head); err != nil {
 		return errors.Join(err, s.releaseIndexLock())
+	}
+	if wip != nil {
+		recovered := *wip
+		recovered.Recovered = true
+		if err := b.recordWIPCommit(recovered); err != nil {
+			return fmt.Errorf("record the recovered WIP commit %s: %w", head, err)
+		}
 	}
 	return nil
 }

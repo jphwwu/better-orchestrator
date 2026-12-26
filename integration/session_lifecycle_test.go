@@ -98,7 +98,7 @@ func newSessionFixture(t *testing.T) *harness {
 func serveSessionFixture() error {
 	type packet map[string]any
 	dec, enc := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
-	var history, previousTask, unconfirmedModelTurn string
+	var history, previousTask, unconfirmedModelTurn, soakToken string
 	settings := modelSettings{Model: "fixture-model", Effort: "low"}
 	inheritedModel := os.Getenv("BETTER_ORCHESTRATOR_TEST_INHERITED_MODEL") == "1"
 	if inheritedModel {
@@ -154,6 +154,12 @@ func serveSessionFixture() error {
 			values := result.Answers["format"].Answers
 			if len(values) != 1 {
 				return fmt.Errorf("expected one format answer, got %v", values)
+			}
+			if soakToken != "" {
+				if err := commitFromSoakAppServer(dec, enc, unconfirmedModelTurn, soakToken); err != nil {
+					return err
+				}
+				soakToken = ""
 			}
 
 			if err := enc.Encode(packet{"method": "item/completed", "params": packet{
@@ -435,8 +441,7 @@ func serveSessionFixture() error {
 			}
 
 			if strings.HasPrefix(task, independentReviewTaskPrefix) {
-				// The service's independent reviewer replies with a clean verdict.
-				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": `{"verdict":"clean"}`}}); err != nil {
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": soakReviewVerdict(task)}}); err != nil {
 					return err
 				}
 				if err := emit("turn/completed", packet{"turn": packet{"id": turnID, "status": "completed"}}); err != nil {
@@ -446,6 +451,10 @@ func serveSessionFixture() error {
 				continue
 			}
 
+			soakToken = ""
+			if token, ok := strings.CutPrefix(task, soakCommitTask); ok {
+				soakToken, task = token, pendingQuestionTask
+			}
 			switch task {
 			case sandboxEvidenceTask:
 				if err := sandboxEvidenceFixture(dec, enc, turnID); err != nil {

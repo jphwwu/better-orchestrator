@@ -34,7 +34,7 @@ func (m model) geometry() geometry {
 	headerHeight := 1 + len(m.headerStatusLines())
 	body := rect{x: 0, y: headerHeight, w: width, h: max(3, m.height-headerHeight-m.footerHeight())}
 	g := geometry{narrow: m.isNarrow(), body: body}
-	if m.decisionDiff {
+	if m.decisionInspection.view == decisionDiff {
 		g.history = body
 		return g
 	}
@@ -136,10 +136,15 @@ func (m model) composerRows() int {
 	if !m.hasSelectedWorker() {
 		return 0
 	}
-	if m.drafts[m.data.Workers[m.selected].ID].err != nil {
-		return 2
+	draft := m.drafts[m.data.Workers[m.selected].ID]
+	rows := 1
+	if draft.notice != "" {
+		rows++
 	}
-	return 1
+	if draft.err != nil {
+		rows++
+	}
+	return rows
 }
 
 // historyArea is the part of the history box that shows conversation lines.
@@ -591,13 +596,13 @@ func (m model) footerRows() [][]placed {
 	if m.hasMainKeys() {
 		rows = append(rows, m.mainKeysPlaced())
 	} else if m.hasDecisionNavigationRow() {
-		rows = append(rows, m.theme().place(m.decisionNavigationButtons(), m.width, false))
+		rows = append([][]placed{m.theme().place(m.decisionNavigationButtons(), m.width, false)}, rows...)
 	}
 
 	return rows
 }
 
-// footerPlaced is the first footer row.
+// footerPlaced is the main action row, below any decision navigation.
 func (m model) footerPlaced() []placed {
 	return m.theme().place(m.footerButtons(), m.width, !m.hasMainKeys())
 }

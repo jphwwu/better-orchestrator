@@ -3,14 +3,73 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
+
+const jointCheckRunnerCommand = "__joint-check-runner"
+
+func runJointCheckClient(ctx context.Context, args []string, out io.Writer) error {
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP)
+	defer stop()
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	lifetime, owner, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer lifetime.Close()
+	defer owner.Close()
+	stopCancel := context.AfterFunc(ctx, func() { _ = owner.Close() })
+	defer stopCancel()
+
+	// The separate session survives terminal hangup and process-group signals.
+	// Closing the pipe cancels the runner even if this process receives SIGKILL.
+	runner := exec.Command(executable, append([]string{jointCheckRunnerCommand}, args...)...)
+	runner.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	runner.Stdin = lifetime
+	result, err := runner.Output()
+	if len(result) != 0 {
+		if _, writeErr := out.Write(result); writeErr != nil {
+			return writeErr
+		}
+		if err != nil {
+			return errReported
+		}
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) != 0 {
+		return errors.New(strings.TrimSpace(string(exit.Stderr)))
+	}
+	return err
+}
+
+func runJointCheckRunner(ctx context.Context, args []string, lifetime *os.File, out io.Writer) error {
+	info, err := lifetime.Stat()
+	if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		return errors.New("joint-check runner requires a client lifetime pipe")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		var signal [1]byte
+		_, _ = lifetime.Read(signal[:])
+		cancel()
+	}()
+	return runJointCheck(ctx, args, out)
+}
 
 func runJointCheck(ctx context.Context, args []string, out io.Writer) error {
 	flags, repository := jointCheckFlags()

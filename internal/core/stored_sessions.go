@@ -202,7 +202,7 @@ func (s *Service) retryLeftoverCleanup() {
 	}
 	var leftoverCheckouts []string
 	for id, failedStart := range s.failedStarts {
-		if !s.setAside[id] && failedStart.Role == writing && !failedStart.WorktreeRemoved {
+		if !s.setAside[id] && failedStart.Role == writing && !failedStart.WorktreeRemoved && failedStart.AdoptedFrom == "" {
 			leftoverCheckouts = append(leftoverCheckouts, id)
 		}
 	}

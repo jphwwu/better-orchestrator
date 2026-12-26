@@ -63,3 +63,57 @@ func TestRunCostReportSeparatesOwnersAndVisibleSelection(t *testing.T) {
 		t.Fatalf("owner-filtered costs = %+v", owned)
 	}
 }
+
+func TestRunCostHistoryStaysWithSubmittingOwnerAfterTransfer(t *testing.T) {
+	dir := t.TempDir()
+	s := budgetTestService(t, dir, &costBackend{script: func(prompt int, req worker.Request) (string, error) {
+		return "done", syntheticBudgetCredit(req, int64(prompt))
+	}})
+	input := budgetTestInput(t)
+	input.RunBudget = nil
+	input.WorkerOwner.OwnerLabel = "Alice"
+	first, err := s.Start(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := budgetTestWait(t, s, first.RequestID); r.Status != completed {
+		t.Fatalf("first request = %+v", r)
+	}
+
+	bob := WorkerOwner{OwnerID: "owner-b", OwnerLabel: "Bob"}
+	second, err := s.Submit(SubmitInput{WorkerID: first.WorkerID, Task: "Take over", WorkerOwner: bob}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := budgetTestWait(t, s, second.RequestID); r.Status != completed {
+		t.Fatalf("follow-up = %+v", r)
+	}
+
+	// Load the persisted history without opening a runtime.
+	restored := newService(t.Context(), dir, "", "")
+	if err := restored.readHistory(); err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range []*Service{s, restored} {
+		snapshot := service.Snapshot()
+		if len(snapshot.RunCostReports) != 2 {
+			t.Fatalf("run reports = %+v", snapshot.RunCostReports)
+		}
+		for group, report := range snapshot.RunCostReports {
+			want := map[string]int64{"Alice": 1, "Bob": 2}[report.OwnerLabel]
+			for _, sum := range []CostSum{report.Full, snapshot.VisibleRunCost(group)} {
+				if sum.Parts != 1 || len(sum.Units) == 0 || sum.Units[0].Credits == nil ||
+					sum.Units[0].Credits.NanoAIU == nil || *sum.Units[0].Credits.NanoAIU != want {
+					t.Fatalf("%s's costs = %+v, want %d", report.OwnerLabel, sum, want)
+				}
+			}
+		}
+		list := service.ListWorkers(bob.OwnerID, false)
+		if len(list.RunCostReports) != 1 || len(list.Workers) != 1 {
+			t.Fatalf("Bob's worker list = %+v", list)
+		}
+		if report := list.RunCostReports[list.Workers[0].RunCostGroup]; report.Full.Parts != 1 || report.OwnerLabel != "Bob" {
+			t.Fatalf("Bob's filtered costs = %+v", report)
+		}
+	}
+}

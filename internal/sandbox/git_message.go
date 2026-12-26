@@ -11,11 +11,11 @@ import (
 var (
 	heredocHeader      = regexp.MustCompile(`^git[ \t]+commit[ \t]+(-[aqsnv]*)(F[ \t]+-[ \t]+|m[ \t]+"\$\(cat[ \t]+)<<[ \t]*(['"]?)([A-Za-z_][A-Za-z_0-9]*)(['"]?)[ \t]*$`)
 	tempMessageCommand = regexp.MustCompile(`^git[ \t]+commit[ \t]+(-[aqsnv]*F)[ \t]+(?:"\$TMPDIR/([a-zA-Z0-9._/ -]+)"|\$TMPDIR/([a-zA-Z0-9._/-]+))$`)
-	// resetWIPCommand is the one reset the broker runs, spelled as a worker
+	// resetWIPCommand is the WIP reset the broker runs, spelled as a worker
 	// types it. A shell scanner takes the unquoted ~ for a glob operator, but
 	// the broker never gives the line to a shell: it runs these words as
 	// they are.
-	resetWIPCommand = regexp.MustCompile(`^git[ \t]+reset[ \t]+--soft[ \t]+HEAD~1[ \t]*\n?$`)
+	resetWIPCommand = regexp.MustCompile(`^git[ \t]+reset[ \t]+--soft[ \t]+((?:HEAD|[0-9a-f]{40}|[0-9a-f]{64})~1)[ \t]*\n?$`)
 )
 
 func gitShellSegments(command string, temp PrivateDir) ([]segment, bool) {
@@ -26,8 +26,8 @@ func gitShellSegments(command string, temp PrivateDir) ([]segment, bool) {
 			return []segment{{words: words}}, true
 		}
 	}
-	if resetWIPCommand.MatchString(command) {
-		return []segment{{words: []string{"git", "reset", "--soft", "HEAD~1"}}}, true
+	if match := resetWIPCommand.FindStringSubmatch(command); match != nil {
+		return []segment{{words: []string{"git", "reset", "--soft", match[1]}}}, true
 	}
 	if match := tempMessageCommand.FindStringSubmatch(command); match != nil && temp.Path() != "" {
 		path := match[2] + match[3]

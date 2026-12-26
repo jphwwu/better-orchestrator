@@ -97,12 +97,11 @@ func TestProjectMeasurementNeedsItsOwnOptInAndBudget(t *testing.T) {
 	}
 }
 
-// projectBudget counts what the processes of one measurement used. A restored
-// session's counter may include what it used before, which then counts twice:
-// the measurement stops early rather than late.
+// A restored session must advance the same counter. An old checkpoint
+// alone is not evidence that the new request has been accounted for.
 type projectBudget struct {
 	approved int
-	used     map[*Session]float64
+	used     map[string]float64
 }
 
 // before stops the measurement unless a whole session cap still fits.
@@ -123,15 +122,16 @@ func (p *projectBudget) after(t *testing.T, b *boundary, session *Session) {
 	t.Helper()
 	// The checkpoint can follow the prompt's answer.
 	deadline := time.Now().Add(30 * time.Second)
+	previous := p.used[session.sessionID]
 	used := b.sessionCredits(session)
-	for used <= 0 && time.Now().Before(deadline) {
+	for used <= previous && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 		used = b.sessionCredits(session)
 	}
-	if used <= 0 {
-		t.Fatal("Copilot reports no credits, so the spending cannot be held to the budget")
+	if used <= previous {
+		t.Fatal("Copilot reported no new complete checkpoint. Stop the measurement with spending unknown.")
 	}
-	p.used[session] = max(p.used[session], used)
+	p.used[session.sessionID] = used
 	t.Logf("session %s: %.3f credits", session.sessionID, used)
 }
 
@@ -472,7 +472,7 @@ func TestMeasureProjectAccessOfCopilot(t *testing.T) {
 		t.Fatal("the control run failed; nothing was sent to Copilot")
 	}
 
-	budget := &projectBudget{approved: approved, used: map[*Session]float64{}}
+	budget := &projectBudget{approved: approved, used: map[string]float64{}}
 	for _, role := range []worker.Role{worker.ReadOnly, worker.Writing} {
 		passed := t.Run(string(role), func(t *testing.T) {
 			m := newProjectMeasurement(t, role, budget)

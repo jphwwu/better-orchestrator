@@ -113,3 +113,36 @@ func TestPSOverviewMatchesFullSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestPSRunCostDoesNotAttributeLegacyTotalsToTheWrongOwner(t *testing.T) {
+	worker := func(label, owner, group string) core.Worker {
+		return core.Worker{WorkerIdentity: core.WorkerIdentity{RunLabel: label},
+			WorkerOwner: core.WorkerOwner{OwnerID: owner}, RunCostGroup: group}
+	}
+	const total = "codex 100 in, 2 out tokens"
+	const ambiguous = "not attributable to this conversation"
+	const label = "Release"
+	for _, tc := range []struct {
+		name   string
+		worker core.Worker
+		closed []core.Worker
+		filter psFilter
+		want   string
+	}{
+		{"shared legacy aggregate", worker(label, "mine", ""), []core.Worker{worker(label, "other", "")}, psFilter{runLabel: label}, total},
+		{"single owner", worker(label, "mine", ""), []core.Worker{worker(label, "mine", "")}, psFilter{mine: true, ownerID: "mine", runLabel: label}, total},
+		{"mixed owners", worker(label, "mine", ""), []core.Worker{worker(label, "other", "")}, psFilter{mine: true, ownerID: "mine", runLabel: label}, ambiguous},
+		{"unknown archives", worker(label, "mine", ""), nil, psFilter{mine: true, ownerID: "mine"}, ambiguous},
+		{"missing modern group", worker(label, "mine", "mine-group"), nil, psFilter{mine: true, ownerID: "mine", runLabel: label}, "not reported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := core.Snapshot{Workers: []core.Worker{tc.worker}, ClosedWorkers: tc.closed,
+				RunCosts: map[string]core.CostSum{label: {Summary: total}}}
+			var report psReport
+			report.addSnapshot(snapshot.WorkerOverview().Snapshot(), nil, tc.filter, psNow)
+			if len(report.runs) != 1 || report.runs[0].cost != tc.want {
+				t.Fatalf("run costs = %+v, want %q", report.runs, tc.want)
+			}
+		})
+	}
+}

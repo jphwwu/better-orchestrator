@@ -21,9 +21,12 @@ type WorktreeRecovery struct {
 	Unavailable       string `json:"unavailable,omitempty"`
 	WIPCommit         string `json:"wip_commit,omitempty"`
 	WIPState          string `json:"wip_state,omitempty"`
+	WIPEvidence       string `json:"wip_evidence,omitempty"`
 	WIPMessage        string `json:"wip_message,omitempty"`
 	CommitCountReason string `json:"commit_count_reason,omitempty"`
 	NextAction        string `json:"next_action"`
+
+	wipRecoveryReset string
 }
 
 const inspectHeldWorktree = "Inspect the worktree and establish that the earlier process or Git step is settled. Refresh the evidence afterwards."
@@ -155,13 +158,11 @@ func (r *WorktreeRecovery) observeGit(gitDir string) {
 }
 
 func (r *WorktreeRecovery) readWIP(gitDir string) {
-	wip, err := sandbox.RecordedWIPCommit(gitDir)
+	wip, err := sandbox.InspectWIPEvidence(gitDir, r.Branch)
 	if err != nil {
-		r.WIPMessage = "Could not read the recorded WIP commit: " + err.Error()
+		r.WIPMessage = "Could not inspect WIP evidence: " + err.Error()
 	}
-	if wip != "" {
-		r.WIPCommit = wip
-	}
+	r.WIPCommit, r.WIPEvidence, r.wipRecoveryReset = wip.Commit, wip.State, wip.RecoveryReset
 }
 
 func (s *Service) completeRecoveryLocked(r *WorktreeRecovery, inspected Worker, request Request, before string) {
@@ -174,7 +175,9 @@ func (s *Service) completeRecoveryLocked(r *WorktreeRecovery, inspected Worker, 
 		w.WorktreeHandedTo != inspected.WorktreeHandedTo || w.LatestRequestID != inspected.LatestRequestID {
 		r.Unavailable = "Worker or checkout changed during inspection"
 	}
-	if r.WIPCommit == "" {
+	// The broker's checkout-wide record may predate an interrupted request.
+	// Only the request's own record can say what WIP it saved.
+	if request.Status == interrupted || request.WIPCommit != "" {
 		r.WIPCommit = request.WIPCommit
 	}
 	if r.WIPMessage == "" {
@@ -190,6 +193,14 @@ func (s *Service) completeRecoveryLocked(r *WorktreeRecovery, inspected Worker, 
 			} else {
 				r.WIPMessage = "No WIP commit was recorded for this request."
 			}
+		}
+	}
+	if r.WIPEvidence == "" {
+		switch {
+		case r.WIPCommit != "":
+			r.WIPEvidence = "unproven"
+		case !w.Commit.NoCommit() && (request.Status == interrupted || request.Status == canceled || request.Status == failed):
+			r.WIPEvidence = "unproven"
 		}
 	}
 	if r.WIPCommit != "" && r.Head != "" {
@@ -215,8 +226,14 @@ func (s *Service) completeRecoveryLocked(r *WorktreeRecovery, inspected Worker, 
 		r.NextAction = "Inspect the assigned checkout and branch, then refresh."
 	case request.RequestID != "" && !request.finished():
 		r.NextAction = "Inspect the worktree again after the writer stops."
-	case r.WIPState == "at_head":
+	case r.WIPEvidence == "verified" && r.WIPState == "at_head" && r.wipRecoveryReset != "" && !w.Commit.NoCommit():
+		r.NextAction = "Inspect the saved WIP commit and its changes. To continue with the changes staged, run " + r.wipRecoveryReset + " through the Git broker."
+	case r.WIPEvidence == "verified" && r.WIPState == "at_head":
 		r.NextAction = "Inspect the saved WIP commit and its changes before continuing."
+	case r.WIPEvidence == "pending":
+		r.NextAction = inspectHeldWorktree
+	case r.WIPEvidence == "unproven" || r.WIPEvidence == "consumed":
+		r.NextAction = "Inspect git log and git status. Keep the existing branch history and continue on top of it."
 	default:
 		r.NextAction = "Inspect the worktree changes and history before continuing."
 	}

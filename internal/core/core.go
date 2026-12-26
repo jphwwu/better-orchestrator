@@ -248,6 +248,11 @@ type Request struct {
 	Correction       *CorrectionLoop `json:"correction,omitempty"`
 	CorrectionRootID string          `json:"correction_root_id,omitempty"`
 
+	// RunCostGroup is projected in snapshots when the request belongs to a
+	// different accounting group than its worker.
+	RunCostGroup string `json:"run_cost_group,omitempty"`
+	costOwner    *WorkerOwner
+
 	submission *submission
 	delivered  bool
 	thinking   []ThinkingBlock // persisted separately and exposed in the TUI snapshot
@@ -417,11 +422,15 @@ type Worker struct {
 	// startsFreshSession keeps a restarted service from resuming the stored
 	// session: the worker's last cancel gave it up (afterSessionEndedByCancel).
 	startsFreshSession bool
+	worktreeReturned   bool
 
 	PendingModelSettings *codex.ModelSettings `json:"pending_model_settings,omitempty"`
 	Usage                *WorkerUsage         `json:"usage,omitempty"`
 
 	WorkerOwner
+	// Requests predating per-request attribution use the owner from the
+	// first worker record read by a build that supports it.
+	legacyCostOwner *WorkerOwner
 }
 
 type WorkerList struct {
@@ -520,6 +529,7 @@ type workerRun struct {
 }
 
 type requestRun struct {
+	unrecordedEnd    bool
 	budgetReserved   bool
 	budgetReturned   bool
 	budgetMeterError bool
@@ -606,10 +616,11 @@ type requestRun struct {
 }
 
 type Service struct {
-	budgetStarts map[string]budgetStart
-	budgetError  error
-	context      context.Context
-	binary       string
+	budgetStarts   map[string]budgetStart
+	budgetError    error
+	context        context.Context
+	privateSession bool
+	binary         string
 	requestState
 	backends         *worker.Registry
 	mu               sync.Mutex
@@ -710,6 +721,16 @@ type Service struct {
 }
 
 func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string) (*Service, error) {
+	return newLiveService(ctx, stateDir, codexBinary, providerQuotaPath, false)
+}
+
+// NewSessionService restores a private session, whose delivery scope is its
+// session ID even when individual workers have no owner ID.
+func NewSessionService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string) (*Service, error) {
+	return newLiveService(ctx, stateDir, codexBinary, providerQuotaPath, true)
+}
+
+func newLiveService(ctx context.Context, stateDir, codexBinary, providerQuotaPath string, private bool) (*Service, error) {
 	// Workers can open long before gh runs. Keep the same absolute config
 	// paths in the service environment for both consumers.
 	config, err := sandbox.GitHubConfigEnv()
@@ -722,6 +743,7 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 		}
 	}
 	s := newService(ctx, stateDir, codexBinary, providerQuotaPath)
+	s.privateSession = private
 	if err := s.restore(); err != nil {
 		return nil, err
 	}
@@ -970,7 +992,7 @@ func validateSubmit(input SubmitInput, sender Sender) (codex.ModelSettings, erro
 	if strings.TrimSpace(input.Task) == "" {
 		return codex.ModelSettings{}, errors.New("task is required")
 	}
-	if input.SubmissionID != "" && sender != Coordinator {
+	if input.SubmissionID != "" && sender != Coordinator && !(sender == User && input.Delivery == DeliveryNow) {
 		return codex.ModelSettings{}, errors.New("only the coordinating agent can supply a submission ID")
 	}
 	if input.Profile != "" && sender != Coordinator {
@@ -1354,6 +1376,7 @@ func (s *Service) SnapshotForRun(label string) Snapshot {
 	for _, worker := range data.Workers {
 		for _, id := range worker.RequestIDs {
 			request, thinking := s.snapshotRequestLocked(id)
+			request.RunCostGroup = s.projectRunCostGroupLocked(worker, request)
 			if len(thinking) != 0 {
 				if data.Thinking == nil {
 					data.Thinking = make(map[string][]ThinkingBlock)
@@ -1583,6 +1606,10 @@ func (s *Service) WaitForShutdown() {
 	s.mu.Lock()
 	s.mu.Unlock()
 	s.active.Wait()
+	// Worker shutdown can retire an attempt after the periodic collector stops.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.context), cleanupTimeout)
+	defer cancel()
+	s.collectRuntimeDirectories(ctx, make(map[string]string))
 }
 
 func (s *Service) run(run *workerRun, w Worker, sourceUse *os.File, session worker.Session) {

@@ -141,9 +141,10 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 	if lipgloss.Width(prefix+glyph+name+" "+text+attention) > width {
 		text = info.word
 	}
-	// Keep both retry outcomes if shortening the name makes room for them.
-	keepRetry := info.warning != "" && info.completedAfterFailure && lipgloss.Width(prefix+glyph+"… "+text+attention) <= width
-	if !keepRetry && lipgloss.Width(prefix+glyph+name+" "+text+attention) > width {
+	// Shorten the name to preserve decisions and both retry outcomes.
+	keepStatus := (info.state == stateNeedsYou || info.warning != "" && info.completedAfterFailure) &&
+		lipgloss.Width(prefix+glyph+"… "+text+attention) <= width
+	if !keepStatus && lipgloss.Width(prefix+glyph+name+" "+text+attention) > width {
 		// Keep the first warning or worktree note. The glyph already shows the state.
 		note, _, hasNote := strings.Cut(text, partSeparator)
 		if hasNote {
@@ -165,10 +166,19 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 		// A narrow row has no room for the branch.
 		info.branch = ""
 	}
-	detail := ""
-	if resultDetail != "" {
-		detail = base.Foreground(s.palette.warning).Render(resultDetail)
+	var details []string
+	if worker.ProgressCheck != nil {
+		details = append(details, base.Foreground(s.palette.warning).Render(progressCheckLabel))
 	}
+	if resultDetail != "" {
+		details = append(details, base.Foreground(s.palette.warning).Render(resultDetail))
+	}
+	if worker.ProgressCheck != nil {
+		if activity := latestWorkerActivity(worker); activity != "" {
+			details = append(details, muted.Render(activity))
+		}
+	}
+	detail := strings.Join(details, base.Render(partSeparator))
 	room := detailWidth - lipgloss.Width(detail)
 	if detail != "" {
 		room -= lipgloss.Width(partSeparator)
@@ -193,7 +203,9 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 // the worker's kind, model and context usage, and its latest activity, which
 // gives way first when the row is short.
 func (m model) groupedWorkerParts(worker core.Worker, width int) (parts []rowPart, activity string) {
-	activity = workerActivity(worker)
+	if worker.ProgressCheck == nil {
+		activity = workerActivity(worker)
+	}
 	if m.workerGrouping() == local.GroupByState {
 		owner := core.NormalizeOwnerLabel(worker.OwnerID, worker.OwnerLabel)
 		if owner == "" {

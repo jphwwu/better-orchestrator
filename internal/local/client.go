@@ -109,7 +109,15 @@ func (c *Client) Start(ctx context.Context, input core.StartInput) (core.Receipt
 }
 
 func (c *Client) Submit(ctx context.Context, input core.SubmitInput) (core.Receipt, error) {
-	return c.submit(ctx, "/requests", input)
+	receipt, err := c.submit(ctx, "/requests", input)
+	if c.actor == user && input.Delivery == core.DeliveryNow && input.SubmissionID != "" {
+		var response httpResponseError
+		if errors.As(err, &response) && response.status == http.StatusBadRequest &&
+			response.message == "only the coordinating agent can supply a submission ID" {
+			return receipt, errOlderService
+		}
+	}
+	return receipt, err
 }
 
 func (c *Client) submit(ctx context.Context, path string, input any) (core.Receipt, error) {
@@ -459,6 +467,18 @@ func confirmingWaitAny(path string) bool {
 type httpResponseError struct {
 	status  int
 	message string
+}
+
+// IsSendNowRefusal reports whether the service explicitly refused a
+// submission or the client could not open the socket to deliver it.
+func IsSendNowRefusal(err error) bool {
+	if errors.Is(err, errOlderService) || errors.Is(err, errUnreachable) || errors.Is(err, errNotSent) {
+		return true
+	}
+	var response httpResponseError
+	return errors.As(err, &response) && response.message != "" &&
+		(response.status == http.StatusBadRequest || response.status == http.StatusNotFound) &&
+		!strings.HasPrefix(response.message, core.ErrSendNowUnknown.Error())
 }
 
 func (e httpResponseError) Error() string {

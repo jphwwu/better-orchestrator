@@ -142,6 +142,12 @@ func serve() error {
 	}
 	select {
 	case <-ctx.Done():
+		if shutdown := os.Getenv("FAKE_SHUTDOWN_FILE"); shutdown != "" {
+			if err := os.WriteFile(shutdown, nil, 0600); err != nil {
+				return err
+			}
+			waitForFile(context.Background(), shutdown+".release")
+		}
 		return nil
 	case err := <-stopped:
 		return err

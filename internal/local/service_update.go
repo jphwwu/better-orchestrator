@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,13 +19,15 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 	"golang.org/x/sys/unix"
 )
 
 const (
-	updateWorkerPoll = 10 * time.Second
-	updateWaitLimit  = 2 * time.Hour
-	updateStopLimit  = 30 * time.Second
+	updateWorkerPoll     = 10 * time.Second
+	updateWaitLimit      = 2 * time.Hour
+	updateStopLimit      = 30 * time.Second
+	updateReadinessLimit = 2 * time.Minute
 )
 
 var (
@@ -48,6 +51,10 @@ func Update(ctx context.Context, wait bool, out io.Writer, harnesses []string) e
 	if err := checkUpdateExecutable(executable); err != nil {
 		return err
 	}
+	return updateGoInstallation(ctx, dir, executable, wait, updateReadinessLimit, out, harnesses)
+}
+
+func updateGoInstallation(ctx context.Context, dir, executable string, wait bool, readinessLimit time.Duration, out io.Writer, harnesses []string) error {
 	if err := ensurePrivateDirectory(dir); err != nil {
 		return err
 	}
@@ -60,6 +67,18 @@ func Update(ctx context.Context, wait bool, out io.Writer, harnesses []string) e
 		return fmt.Errorf("lock update: %w", err)
 	}
 	defer lock.Close()
+
+	pending, err := readGoServiceUpdate(dir, executable)
+	if err != nil {
+		return err
+	}
+	if pending != nil {
+		identity, err := confirmGoServiceReadiness(ctx, dir, readinessLimit, 0, pending.probe(dir, 0), nil)
+		if err != nil {
+			return err
+		}
+		return reportUpdatedService(dir, identity, out, harnesses)
+	}
 
 	client := clientForDirectory(dir, coordinator)
 	deadline := time.Now().Add(updateWaitLimit)
@@ -106,43 +125,37 @@ func Update(ctx context.Context, wait bool, out io.Writer, harnesses []string) e
 			fmt.Fprintf(out, "Shared service (pid %d) already runs the current build: %s\n", servicePID, installed)
 			return nil
 		}
-	}
-
-	// Once the executable is replaced, finish the restart or rollback even
-	// if the caller interrupts the command.
-	restart := context.WithoutCancel(ctx)
-	var launched *os.Process
-	var failedPID int
-	start := func(cmd *exec.Cmd) error {
-		if err := cmd.Start(); err != nil {
+		if err := replaceUpdateExecutable(executable, candidate); err != nil {
 			return err
 		}
-		launched = cmd.Process
+		fmt.Fprintf(out, "%s: %s\nNew build: %s\n", oldLabel, old, installed)
+		fmt.Fprintf(out, "Shared service (pid %d) already runs the current build.\n", previous.PID)
 		return nil
 	}
-	identity, err := activateInstalledBuild(dir, executable, candidate, func() (ServiceIdentity, error) {
-		if sameService {
-			return previous, nil
-		}
-		identity, err := restartUpdatedService(restart, dir, executable, servicePID, client, installed, start)
+
+	update := goServiceUpdate{Executable: executable, Build: installed, OldPID: servicePID}
+	if servicePID != 0 {
+		update.oldStart, err = processgroup.LeaderStart(servicePID)
 		if err != nil {
-			// Identify any replacement already answering from this installation
-			// while the candidate is still at the executable path.
-			failedPID, _ = updateServicePID(restart, dir, executable)
+			return fmt.Errorf("identify shared service pid %d before update: %w", servicePID, err)
 		}
-		return identity, err
+	}
+	identity, err := activateInstalledBuild(dir, candidate, update, func() (ServiceIdentity, error) {
+		return restartUpdatedService(ctx, dir, update, readinessLimit)
 	}, func() error {
-		return restorePreviousService(restart, dir, executable, client, servicePID, failedPID, launched, installed)
+		return restorePreviousService(context.WithoutCancel(ctx), dir, executable, readinessLimit)
 	})
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%s: %s\nNew build: %s\n", oldLabel, old, installed)
-	if sameService {
-		fmt.Fprintf(out, "Shared service (pid %d) already runs the current build.\n", identity.PID)
-		return nil
-	}
+	return reportUpdatedService(dir, identity, out, harnesses)
+}
 
+func reportUpdatedService(dir string, identity ServiceIdentity, out io.Writer, harnesses []string) error {
+	if err := os.Remove(goServiceUpdatePath(dir)); err != nil {
+		return fmt.Errorf("clear the shared service update record: %w", err)
+	}
 	fmt.Fprintf(out, "Shared service is running (pid %d). To load the new tools: %s\n", identity.PID, buildinfo.HarnessHints(harnesses))
 	return nil
 }
@@ -198,32 +211,163 @@ func verifyCandidateHistory(ctx context.Context, candidate, dir string) error {
 	return nil
 }
 
-func activateInstalledBuild(dir, executable, candidate string, restart func() (ServiceIdentity, error), restore func() error) (ServiceIdentity, error) {
+func replaceUpdateExecutable(executable, candidate string) error {
 	previous := executable + ".previous"
 	backup := candidate + ".previous"
 	if err := os.Link(executable, backup); err != nil {
-		return ServiceIdentity{}, fmt.Errorf("back up %s: %w", executable, err)
+		return fmt.Errorf("back up %s: %w", executable, err)
 	}
 	defer os.Remove(backup)
 	if err := os.Rename(backup, previous); err != nil {
-		return ServiceIdentity{}, fmt.Errorf("save the previous executable at %s: %w", previous, err)
+		return fmt.Errorf("save the previous executable at %s: %w", previous, err)
 	}
 	if err := os.Rename(candidate, executable); err != nil {
-		return ServiceIdentity{}, fmt.Errorf("replace %s with the installed build: %w", executable, err)
+		return fmt.Errorf("replace %s with the installed build: %w", executable, err)
 	}
+	return nil
+}
 
-	identity, err := restart()
-	if err == nil {
-		return identity, nil
+// Record the activation before replacing the executable. A later updater can
+// inspect the same start even if the first updater died before recording a PID.
+type goServiceUpdate struct {
+	Executable string          `json:"executable"`
+	Build      buildinfo.Build `json:"build"`
+	OldPID     int             `json:"old_pid"`
+	Previous   executableFile  `json:"previous"`
+	Candidate  executableFile  `json:"candidate"`
+	oldStart   int64
+}
+
+type executableFile struct {
+	Device uint64 `json:"device"`
+	Inode  uint64 `json:"inode"`
+}
+
+func updateExecutableFile(path string) (executableFile, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return executableFile{}, err
 	}
+	if !info.Mode().IsRegular() {
+		return executableFile{}, fmt.Errorf("%s is not a regular executable file", path)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	return executableFile{Device: uint64(stat.Dev), Inode: stat.Ino}, nil
+}
+
+func goServiceUpdatePath(dir string) string { return filepath.Join(dir, "go-update.json") }
+
+func writeGoServiceUpdate(dir string, update goServiceUpdate) error {
+	file, err := os.CreateTemp(dir, ".go-update-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	err = json.NewEncoder(file).Encode(update)
+	if err == nil {
+		err = file.Sync()
+	}
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), goServiceUpdatePath(dir))
+}
+
+func readGoServiceUpdate(dir, executable string) (*goServiceUpdate, error) {
+	path := goServiceUpdatePath(dir)
+	if err := checkPrivate(path, 0, 0600); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read the pending shared service update: %w", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read the pending shared service update: %w", err)
+	}
+	var update goServiceUpdate
+	if err := json.Unmarshal(data, &update); err != nil {
+		return nil, fmt.Errorf("read the pending shared service update: %w", err)
+	}
+	if update.Executable != executable {
+		return nil, fmt.Errorf("a shared service update is pending for %s; run that installation's update to check it", update.Executable)
+	}
+	current, err := updateExecutableFile(executable)
+	if err != nil {
+		return nil, err
+	}
+	switch current {
+	case update.Candidate:
+		return &update, nil
+	case update.Previous:
+		// Activation had not replaced the executable, or rollback restored it.
+		return nil, os.Remove(path)
+	default:
+		return nil, fmt.Errorf("cannot verify the executable at %s against the pending shared service update in %s", executable, path)
+	}
+}
+
+type serviceStartFailure struct{ cause error }
+
+func (e serviceStartFailure) Error() string { return e.cause.Error() }
+func (e serviceStartFailure) Unwrap() error { return e.cause }
+
+func activateInstalledBuild(dir, candidate string, update goServiceUpdate, restart func() (ServiceIdentity, error), restore func() error) (ServiceIdentity, error) {
+	var err error
+	update.Previous, err = updateExecutableFile(update.Executable)
+	if err != nil {
+		return ServiceIdentity{}, err
+	}
+	update.Candidate, err = updateExecutableFile(candidate)
+	if err != nil {
+		return ServiceIdentity{}, err
+	}
+	if err := writeGoServiceUpdate(dir, update); err != nil {
+		return ServiceIdentity{}, fmt.Errorf("record the shared service update: %w", err)
+	}
+	if err := replaceUpdateExecutable(update.Executable, candidate); err != nil {
+		return ServiceIdentity{}, err
+	}
+	identity, err := restart()
+	var failed serviceStartFailure
+	if !errors.As(err, &failed) {
+		return identity, err
+	}
+	executable := update.Executable
+	previous := executable + ".previous"
 	logPath := filepath.Join(dir, "service.log")
-	if rollbackErr := os.Rename(previous, executable); rollbackErr != nil {
-		return ServiceIdentity{}, fmt.Errorf("new service failed: %w; restore %s manually from %s: %w; see %s", err, executable, previous, rollbackErr, logPath)
+	if rollbackErr := rollBackUpdateExecutable(dir, update); rollbackErr != nil {
+		return ServiceIdentity{}, fmt.Errorf("new service failed: %w; rollback withheld (%v). See %s and run update again to check the service", err, rollbackErr, logPath)
 	}
 	if rollbackErr := restore(); rollbackErr != nil {
-		return ServiceIdentity{}, fmt.Errorf("new service failed: %w; restored the previous binary but could not start it: %w; see %s", err, rollbackErr, logPath)
+		return ServiceIdentity{}, fmt.Errorf("new service failed: %w; restored the previous binary from %s; previous service readiness unconfirmed: %w; see %s", err, previous, rollbackErr, logPath)
+	}
+	if clearErr := os.Remove(goServiceUpdatePath(dir)); clearErr != nil {
+		return ServiceIdentity{}, fmt.Errorf("new service failed: %w; restored the previous binary and service; clear the update record: %w", err, clearErr)
 	}
 	return ServiceIdentity{}, fmt.Errorf("new service failed: %w; restored the previous binary and service; see %s", err, logPath)
+}
+
+func rollBackUpdateExecutable(dir string, update goServiceUpdate) error {
+	lock, err := acquireServiceLock(dir, unix.O_CREAT)
+	if err != nil {
+		return fmt.Errorf("cannot reserve the shared service for rollback: %w", err)
+	}
+	defer lock.Close()
+	if err := noCoordinatorPeer(context.Background(), dir); err != nil {
+		return err
+	}
+	previous := update.Executable + ".previous"
+	for path, expected := range map[string]executableFile{update.Executable: update.Candidate, previous: update.Previous} {
+		current, err := updateExecutableFile(path)
+		if err != nil {
+			return err
+		}
+		if current != expected {
+			return fmt.Errorf("%s changed during the update", path)
+		}
+	}
+	return os.Rename(previous, update.Executable)
 }
 
 func installMain(ctx context.Context, staging string) (string, buildinfo.Build, error) {
@@ -351,17 +495,29 @@ func updateInstallationMismatch(pid int, recorded, executable string) error {
 }
 
 func coordinatorPeerPID(ctx context.Context, dir string) (int, error) {
-	path := socketPath(dir, coordinator)
-	if err := checkPrivate(path, os.ModeSocket, 0600); err != nil {
-		return 0, err
-	}
-	dialer := net.Dialer{Timeout: time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", path)
+	conn, err := dialUpdateCoordinator(ctx, dir)
 	if err != nil {
 		return 0, err
 	}
 	defer conn.Close()
-	raw, err := conn.(*net.UnixConn).SyscallConn()
+	return updateConnectionPID(conn)
+}
+
+func dialUpdateCoordinator(ctx context.Context, dir string) (*net.UnixConn, error) {
+	path := socketPath(dir, coordinator)
+	if err := checkPrivate(path, os.ModeSocket, 0600); err != nil {
+		return nil, err
+	}
+	dialer := net.Dialer{Timeout: time.Second}
+	conn, err := dialer.DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, err
+	}
+	return conn.(*net.UnixConn), nil
+}
+
+func updateConnectionPID(conn *net.UnixConn) (int, error) {
+	raw, err := conn.SyscallConn()
 	if err != nil {
 		return 0, err
 	}
@@ -376,6 +532,18 @@ func coordinatorPeerPID(ctx context.Context, dir string) (int, error) {
 	}
 
 	return pid, peerErr
+}
+
+func noCoordinatorPeer(ctx context.Context, dir string) error {
+	pid, err := coordinatorPeerPID(ctx, dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ECONNREFUSED):
+		return nil
+	case err != nil:
+		return err
+	default:
+		return fmt.Errorf("coordinator socket belongs to pid %d", pid)
+	}
 }
 
 func serviceLockHeld(dir string) (bool, error) {
@@ -393,88 +561,187 @@ func serviceLockHeld(dir string) (bool, error) {
 	}
 }
 
-func restartUpdatedService(ctx context.Context, dir, executable string, oldPID int, client *Client, installed buildinfo.Build, start func(*exec.Cmd) error) (ServiceIdentity, error) {
-	if oldPID != 0 {
-		peer, err := coordinatorPeerPID(ctx, dir)
-		switch {
-		case err == nil && peer == oldPID:
-			if err := syscall.Kill(oldPID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-				return ServiceIdentity{}, err
-			}
-		case err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED):
+func restartUpdatedService(ctx context.Context, dir string, update goServiceUpdate, limit time.Duration) (ServiceIdentity, error) {
+	// Complete the handover after installation, even if the caller cancels
+	// the readiness check. The new service is detached from the updater.
+	handover := context.WithoutCancel(ctx)
+	if err := stopPreviousService(handover, dir, update); err != nil {
+		return ServiceIdentity{}, unconfirmedGoService(dir, err)
+	}
+	var launched int
+	var exited <-chan error
+	if pid, err := updateServicePID(handover, dir, update.Executable); err == nil && pid == 0 {
+		launched, exited, err = launchGoUpdateService(dir, update.Executable)
+		if err != nil {
 			return ServiceIdentity{}, err
 		}
-		if err := waitForServiceShutdown(ctx, dir, oldPID); err != nil {
-			return ServiceIdentity{}, err
-		}
 	}
-
-	identity, err := updateServiceIdentity(ctx, client)
-	if err != nil && errors.Is(err, errUnreachable) {
-		if err := client.startSharedService(ctx, dir, executable, os.Stderr, start); err != nil {
-			return ServiceIdentity{}, err
-		}
-		identity, err = updateServiceIdentity(ctx, client)
-	}
-	if err != nil {
-		return ServiceIdentity{}, err
-	}
-	if identity.PID == oldPID || identity.Build != installed {
-		return ServiceIdentity{}, fmt.Errorf("pid %d is running %s; expected the installed build %s", identity.PID, identity.Build, installed)
-	}
-	pid, err := updateServicePID(ctx, dir, executable)
-	if err != nil {
-		return ServiceIdentity{}, err
-	}
-	if pid != identity.PID {
-		return ServiceIdentity{}, fmt.Errorf("shared service changed from pid %d to %d during the restart", identity.PID, pid)
-	}
-
-	return identity, nil
+	return confirmGoServiceReadiness(ctx, dir, limit, launched, update.probe(dir, launched), exited)
 }
 
-func restorePreviousService(ctx context.Context, dir, executable string, client *Client, oldPID, failedPID int, launched *os.Process, installed buildinfo.Build) error {
-	if launched != nil {
-		if err := launched.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
-			return err
-		}
-		if err := waitForServiceShutdown(ctx, dir, launched.Pid); err != nil {
-			return err
-		}
+func stopPreviousService(ctx context.Context, dir string, update goServiceUpdate) error {
+	if update.OldPID == 0 {
+		return nil
 	}
+	pid, err := updateServicePID(ctx, dir, update.Executable)
+	if errors.Is(err, errServiceTransition) {
+		return waitForServiceShutdown(ctx, dir, update.OldPID)
+	}
+	if err != nil || pid != update.OldPID {
+		return err
+	}
+	started, err := processgroup.LeaderStart(pid)
+	if err != nil {
+		return err
+	}
+	if started == 0 || started != update.oldStart {
+		return fmt.Errorf("previous shared service pid %d changed before shutdown", pid)
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return waitForServiceShutdown(ctx, dir, pid)
+}
 
-	// An MCP process can start the candidate in the gap between services.
-	// Only stop that process if both its current build and path match.
-	identity, err := updateServiceIdentity(ctx, client)
-	if err == nil && identity.Build == installed && identity.PID != oldPID {
-		failedPID = identity.PID
+func launchGoUpdateService(dir, executable string) (int, <-chan error, error) {
+	logFile, err := os.OpenFile(filepath.Join(dir, "service.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return 0, nil, unconfirmedGoService(dir, fmt.Errorf("open the service log: %w", err))
 	}
-	if failedPID != 0 && failedPID != oldPID {
-		pid, err := updateServicePID(ctx, dir, executable)
+	defer logFile.Close()
+	environment := append(serviceEnvironment(dir), stateDirectoryEnv+"="+dir)
+	pid, exited, err := launchSharedService(dir, executable, environment, logFile, (*exec.Cmd).Start)
+	if err != nil {
+		return 0, nil, serviceStartFailure{err}
+	}
+	return pid, exited, nil
+}
+
+func (update goServiceUpdate) probe(dir string, launched int) func(context.Context) (ServiceIdentity, error) {
+	return func(ctx context.Context) (ServiceIdentity, error) {
+		client, pid, err := updateReadinessClient(ctx, dir, update.Executable, launched)
 		if err != nil {
-			return err
+			return ServiceIdentity{}, err
 		}
-		if pid == failedPID {
-			if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-				return err
-			}
-			if err := waitForServiceShutdown(ctx, dir, pid); err != nil {
-				return err
-			}
+		if pid == update.OldPID {
+			return ServiceIdentity{}, fmt.Errorf("previous shared service pid %d still answers", pid)
 		}
+		identity, err := client.ServiceIdentity(ctx)
+		if err != nil {
+			return ServiceIdentity{}, err
+		}
+		// Go installations report build metadata. BuildID is stamped only
+		// by the checkout updater.
+		if identity.PID != pid || identity.Build.Version == "" || identity.Build.Version == "unknown" || identity.Build != update.Build {
+			return ServiceIdentity{}, fmt.Errorf("peer pid %d reported pid %d on %s; expected build %s", pid, identity.PID, identity.Build, update.Build)
+		}
+		return identity, nil
 	}
+}
 
-	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-	_, err = client.List(probe, true)
-	cancel()
-	if err == nil {
-		_, err = updateServicePID(ctx, dir, executable)
+// Tie the HTTP reply to the socket peer we checked against the service
+// registration. A separate PID probe alone can race a replacement.
+func updateReadinessClient(ctx context.Context, dir, executable string, launched int) (*Client, int, error) {
+	pid, err := updateServicePID(ctx, dir, executable)
+	if err != nil {
+		return nil, 0, err
+	}
+	if pid == 0 {
+		return nil, 0, errors.New("the coordinator socket could not be reached")
+	}
+	if launched != 0 && launched != pid {
+		return nil, 0, fmt.Errorf("coordinator pid %d differs from launched pid %d", pid, launched)
+	}
+	transport := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			conn, err := dialUpdateCoordinator(ctx, dir)
+			if err != nil {
+				return nil, err
+			}
+			peer, err := updateConnectionPID(conn)
+			if err == nil && peer == pid {
+				return conn, nil
+			}
+			conn.Close()
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("coordinator changed from pid %d to %d during the readiness check", pid, peer)
+		},
+	}
+	return &Client{http: &http.Client{Transport: transport}, actor: coordinator}, pid, nil
+}
+
+func confirmGoServiceReadiness(ctx context.Context, dir string, limit time.Duration, launched int, probe func(context.Context) (ServiceIdentity, error), exited <-chan error) (ServiceIdentity, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	var last error
+	for ctx.Err() == nil {
+		attempt, done := context.WithTimeout(ctx, 2*time.Second)
+		identity, err := probe(attempt)
+		if err == nil {
+			err = attempt.Err()
+		}
+		done()
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case exit := <-exited:
+			return ServiceIdentity{}, serviceStartFailure{fmt.Errorf("service pid %d exited before readiness was confirmed (%v)", launched, exit)}
+		default:
+		}
+		if err == nil {
+			return identity, nil
+		}
+		last = err
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		case exit := <-exited:
+			if ctx.Err() == nil {
+				return ServiceIdentity{}, serviceStartFailure{fmt.Errorf("service pid %d exited before readiness was confirmed (%v)", launched, exit)}
+			}
+		}
+	}
+	if last == nil {
+		last = ctx.Err()
+	}
+	detail := fmt.Errorf("inspection ended after at most %s (%v): %w", limit, last, ctx.Err())
+	if launched != 0 {
+		detail = fmt.Errorf("waiting for launched pid %d: %w", launched, detail)
+	}
+	return ServiceIdentity{}, unconfirmedGoService(dir, detail)
+}
+
+func unconfirmedGoService(dir string, cause error) error {
+	return fmt.Errorf("shared service readiness unconfirmed: %w. See %s and run update again to check the existing start", cause, filepath.Join(dir, "service.log"))
+}
+
+func restorePreviousService(ctx context.Context, dir, executable string, limit time.Duration) error {
+	pid, err := updateServicePID(ctx, dir, executable)
+	if err != nil {
 		return err
 	}
-	if !errors.Is(err, errUnreachable) {
+	if pid != 0 {
+		return fmt.Errorf("pid %d already owns the coordinator socket", pid)
+	}
+	launched, exited, err := launchGoUpdateService(dir, executable)
+	if err != nil {
 		return err
 	}
-	return client.startSharedService(ctx, dir, executable, os.Stderr, (*exec.Cmd).Start)
+	_, err = confirmGoServiceReadiness(ctx, dir, limit, launched, func(ctx context.Context) (ServiceIdentity, error) {
+		client, pid, err := updateReadinessClient(ctx, dir, executable, launched)
+		if err == nil {
+			// A previous build may predate the service identity endpoint.
+			_, err = client.List(ctx, true)
+		}
+		return ServiceIdentity{PID: pid}, err
+	}, exited)
+	return err
 }
 
 func updateServiceIdentity(ctx context.Context, client *Client) (ServiceIdentity, error) {

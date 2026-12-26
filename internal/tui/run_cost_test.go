@@ -16,10 +16,10 @@ func TestRunCostSectionsShowOwnerAndVisibleVersusFullRun(t *testing.T) {
 		{ID: "two", WorkerIdentity: core.WorkerIdentity{RunLabel: "Release"}, RunCostGroup: "b", RequestIDs: []string{"r2"}},
 	}
 	m.data.Requests = map[string]core.Request{
-		"r1": {Receipt: core.Receipt{RequestID: "r1"}, Cost: &core.CostRecord{
+		"r1": {Receipt: core.Receipt{RequestID: "r1", WorkerID: "one"}, Cost: &core.CostRecord{
 			State: core.CostMeasured, Runtime: core.RuntimeCodex, Tokens: &core.TokenCounts{InputTokens: 2},
 		}},
-		"r2": {Receipt: core.Receipt{RequestID: "r2"}},
+		"r2": {Receipt: core.Receipt{RequestID: "r2", WorkerID: "two"}},
 	}
 	m.data.RunCostReports = map[string]core.RunCostReport{
 		"a": {Label: "Release", OwnerLabel: "Alice", Full: core.CostSum{Parts: 2, Summary: "codex 5 in, 0 out tokens"}},

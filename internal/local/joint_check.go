@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/heavyslots"
@@ -13,10 +15,13 @@ import (
 
 // The joint check reuses the service's read-only worker and request evidence.
 // A version match establishes that both sides support those semantics.
-const jointCheckVersion = 1
+const jointCheckVersion = 2
 
 func (c *Client) JointCheck(ctx context.Context, repository string, workerIDs []string) (core.JointCheckReport, error) {
-	reader := jointCheckReader{client: c, workerIDs: workerIDs}
+	client, httpClient := *c, *c.http
+	httpClient.Timeout = 30 * time.Second
+	client.http = &httpClient
+	reader := jointCheckReader{client: &client, workerIDs: workerIDs}
 	var slots *heavyslots.Store
 	root, err := StateDirectory()
 	if err != nil {
@@ -69,6 +74,9 @@ func (r *jointCheckReader) inspect(ctx context.Context) ([]core.RequestChanges, 
 		if worker.Role != "writing" || worker.Closed || worker.Worktree == nil || worker.Worktree.Restored || worker.LatestRequestID == "" {
 			return nil, fmt.Errorf("worker %s has no verifiable assigned writing checkout and latest request; inspect list", id)
 		}
+		if err := jointCheckHostScope(worker); err != nil {
+			return nil, err
+		}
 		change, err := r.client.InspectRequestChanges(ctx, worker.LatestRequestID, false)
 		if err != nil {
 			return nil, fmt.Errorf("writer %s: inspect changes %s: %w", id, worker.LatestRequestID, err)
@@ -85,6 +93,25 @@ func (r *jointCheckReader) inspect(ctx context.Context) ([]core.RequestChanges, 
 	return changes, nil
 }
 
+func jointCheckHostScope(worker core.Worker) error {
+	var grants []string
+	if worker.EnvFile != "" {
+		grants = append(grants, "--env-file")
+	}
+	if len(worker.AllowLocalhost) != 0 {
+		grants = append(grants, "--allow-localhost")
+	}
+	if len(worker.ReadPaths) != 0 || worker.DiffBase != nil {
+		grants = append(grants, "--read-path")
+	}
+	if len(grants) == 0 {
+		return nil
+	}
+	// Any command can execute code contributed by both writers.
+	return fmt.Errorf("writer %s, request %s: joint-check cannot reproduce writer-specific host access (%s); select writers whose checks need no extra host access",
+		worker.ID, worker.LatestRequestID, strings.Join(grants, ", "))
+}
+
 func (r *jointCheckReader) verifyService(ctx context.Context) error {
 	identity, err := r.client.ServiceIdentity(ctx)
 	if errors.Is(err, ErrServiceBuildUnsupported) {
@@ -93,11 +120,14 @@ func (r *jointCheckReader) verifyService(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if identity.PID <= 0 || identity.JointCheckVersion != jointCheckVersion {
+	if identity.JointCheckVersion != jointCheckVersion {
 		return fmt.Errorf("incompatible joint-check version: CLI %d, service %d (%s); use compatible CLI and service builds",
 			jointCheckVersion, identity.JointCheckVersion, identity.Build)
 	}
-	if r.service.PID != 0 && identity != r.service {
+	if identity.JointCheckInstance == "" {
+		return errors.New("shared service did not identify this joint-check instance; use compatible CLI and service builds")
+	}
+	if r.service.JointCheckInstance != "" && identity != r.service {
 		return errors.New("shared service changed during joint-check; rerun with the current service")
 	}
 	r.service = identity

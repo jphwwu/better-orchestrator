@@ -39,9 +39,10 @@ func sendNowUnsupported(reason, interruptUnavailable string) string {
 // running turn.
 const sentNowKind = "message sent now"
 
-// sendNowTimeout bounds handing a message to the running turn. Tests
-// shorten it.
-var sendNowTimeout = 10 * time.Second
+// SendNowConfirmationWindow bounds the runtime's time to confirm a message.
+const SendNowConfirmationWindow = 10 * time.Second
+
+var sendNowTimeout = SendNowConfirmationWindow
 
 // SentNowMessage is a message that went into a request's running turn
 // (delivery now). It belongs to the request: its steps show it, the review

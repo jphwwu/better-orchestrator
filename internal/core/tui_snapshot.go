@@ -145,6 +145,7 @@ func (s *Service) observeTUISummary(state *tuiSnapshotState, delta *TUISnapshotD
 		for _, id := range w.RequestIDs {
 			r := s.requests[id].request
 			summary := tuiRequestSummary(r)
+			summary.RunCostGroup = s.projectRunCostGroupLocked(w, r)
 			s.showPendingOperations(summary.Approvals)
 			tuiUpdate(&delta.Requests, id, tuiUpsert(state.requests, id, summary, next), since)
 		}

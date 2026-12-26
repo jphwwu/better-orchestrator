@@ -123,6 +123,31 @@ func TestWorkerAttentionKeepsTheSelectionWhileTheUserTypes(t *testing.T) {
 	find(t, m, "Half a message")
 }
 
+func TestWorkerAttentionLeavesTheCheckAndPreservesTheQuestionDraft(t *testing.T) {
+	m := decisionFixture(t.Context())
+	m.width, m.height = 100, 30
+	m = shortcut(m, tea.KeyF4)
+	m = typeText(m, "Partial answer")
+	m = shortcut(m, tea.KeyLeft)
+	cursor := m.question.draft.cursor
+	m = shortcut(m, tea.KeyF6)
+	m = deliver(m, attentionMessage{sessionID: m.current, event: core.WorkerAttention{
+		Kind: core.AttentionApproval, WorkerID: "worker_2", WorkerName: "Approval",
+	}})
+	if m.decisionInspecting() || m.question != nil || m.currentListSelection().id != "worker_2" {
+		t.Fatal("the notification left inspection open or failed to select its worker")
+	}
+	m = typeText(m, "late answer text")
+	if len(m.drafts["worker_2"].text) != 0 {
+		t.Fatal("answer text entered the notified worker's composer")
+	}
+	m = shortcut(m, tea.KeyF3)
+	if m.question == nil || m.question.workerID != "worker_1" ||
+		string(m.question.draft.text) != "Partial answer" || m.question.draft.cursor != cursor {
+		t.Fatal("F3 did not restore the question and its draft")
+	}
+}
+
 func TestTerminalsThatShowClickableNotifications(t *testing.T) {
 	for _, test := range []struct {
 		name string

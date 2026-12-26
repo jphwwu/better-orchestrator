@@ -60,9 +60,10 @@ func TestGroupCountsOnlyIncludeWorkersInTheRepositoryScope(t *testing.T) {
 	}
 }
 
-func TestRunGroupingUsesExactLabelsAcrossConversations(t *testing.T) {
+func TestLegacyRunGroupingUsesExactLabelsWithinAConversation(t *testing.T) {
 	m := workerSectionsModel(120, 60)
 	m.settings = &local.TUISettings{WorkerGrouping: local.GroupByRun}
+	m.data.Workers[1].WorkerOwner = m.data.Workers[0].WorkerOwner
 	m.data.Workers[0].Name, m.data.Workers[0].RunLabel = "Night 06 Profile", "Night"
 	m.data.Workers[1].Name, m.data.Workers[1].RunLabel = "Nightly check", "Night"
 	m.data.Workers[3].Name, m.data.Workers[3].RunLabel = "night", "night"
@@ -192,6 +193,38 @@ func TestGroupedRowsUseThemeColorsAndFillBothSelectedLines(t *testing.T) {
 	heading := m.sectionHeading(m.workerSections()[0], 60)
 	if lipgloss.Width(heading) != 60 || !strings.HasSuffix(ansi.Strip(heading), "2 replies") || !strings.Contains(heading, "48;2;28;43;65") {
 		t.Fatalf("header lacks a full-width group bar with right-aligned counts: %q", heading)
+	}
+}
+
+func TestGroupedRowsShowProgressCheckAndKeepDecisionLabels(t *testing.T) {
+	for _, grouping := range []local.WorkerGrouping{local.GroupByConversation, local.GroupByRun, local.GroupByState} {
+		for _, terminalWidth := range []int{48, 120, 192} {
+			m := cardModel(terminalWidth, 30, grouping)
+			width := m.geometry().workers.w - 2
+			writer := m.data.Workers[0]
+			writer.Name = "A long worker name that needs the available space"
+			writer.Kind = "implementer"
+			writer.Usage = exampleWorkerUsage()
+			writer.ProgressCheck = &core.ProgressCheck{Episode: 1}
+			rows := m.groupedWorkerEntry(writer, m.cardInfo(writer), width, false, "")
+			detail := ansi.Strip(rows[1])
+			if !strings.Contains(detail, "Check progress · Running go test") || lipgloss.Width(detail) != width {
+				t.Errorf("%s at %d columns: progress row = %q", grouping, terminalWidth, detail)
+			}
+			if terminalWidth == 192 && (!strings.Contains(detail, "⎇") || !strings.Contains(detail, "+2 ~1")) {
+				t.Errorf("%s at %d columns: branch changes missing from %q", grouping, terminalWidth, detail)
+			}
+
+			decision := m.data.Workers[1]
+			decision.Name = writer.Name
+			for _, status := range []string{"awaiting approval", "awaiting answer"} {
+				decision.Status = status
+				title := ansi.Strip(m.groupedWorkerEntry(decision, m.cardInfo(decision), width, true, " ?")[0])
+				if !strings.Contains(title, status) || lipgloss.Width(title) != width {
+					t.Errorf("%s at %d columns: decision row = %q, want %q", grouping, terminalWidth, title, status)
+				}
+			}
+		}
 	}
 }
 

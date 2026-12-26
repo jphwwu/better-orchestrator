@@ -79,8 +79,6 @@ func (s *Service) saveWIP(ctx context.Context, w Worker, why wipReason) wipOutco
 		return wipOutcome{}
 	case errors.Is(err, sandbox.ErrWIPCommitUnrecorded):
 		return wipOutcome{Commit: commit, Message: err.Error()}
-	case errors.Is(err, sandbox.ErrWIPCommitUnnamed):
-		return wipOutcome{Message: unnamedWIPMessage}
 	case errors.Is(err, sandbox.ErrWIPUncertain):
 		return wipOutcome{Message: uncertainWIPMessage}
 	case errors.Is(err, sandbox.ErrWIPTimeout), errors.Is(err, sandbox.ErrWIPInterrupted):

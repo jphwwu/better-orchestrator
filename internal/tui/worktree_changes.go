@@ -178,7 +178,7 @@ func (m model) worktreeChangesLines(width int) []string {
 	pane, s := m.changes, m.theme()
 	data := pane.data
 	var lines []string
-	if !m.decisionDiff {
+	if m.decisionInspection.view != decisionDiff {
 		lines = append(lines, "R refresh changes, evidence and GitHub")
 	}
 	worker := m.data.Workers[m.selected]
@@ -215,7 +215,8 @@ func (m model) worktreeChangesLines(width int) []string {
 
 	revision := data.Revision
 	if pane.load == nil && pane.err == nil {
-		lines = append(lines, worktreeRecoveryLines(data.Recovery, inspection == nil && !newHold && !pane.holdObserved)...)
+		wipAction := data.Recovery != nil && data.Recovery.WIPEvidence != ""
+		lines = append(lines, worktreeRecoveryLines(data.Recovery, (inspection == nil || wipAction) && !newHold && !pane.holdObserved)...)
 	}
 	if inspection == nil && (newHold || pane.holdObserved) {
 		lines = append(lines, "Next · Inspect the hold and refresh the evidence after settlement.")
@@ -243,7 +244,7 @@ func (m model) worktreeChangesLines(width int) []string {
 	for _, line := range m.worktreeReviewLines(worker, revision) {
 		lines = append(lines, clean(line))
 	}
-	if !m.decisionDiff {
+	if m.decisionInspection.view != decisionDiff {
 		lines = append(lines, m.githubPRLines(width)...)
 	}
 

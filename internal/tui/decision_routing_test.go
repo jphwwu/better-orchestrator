@@ -171,7 +171,7 @@ func TestDecisionInspectionRestoresDraftCursorAndOrigin(t *testing.T) {
 	}
 }
 
-func TestLateEnterNeverSendsTheInboxDraftAfterAQuestionEnds(t *testing.T) {
+func TestLateInputNeverChangesOrSendsTheInboxDraftAfterAQuestionEnds(t *testing.T) {
 	for _, ending := range []string{"expired", "answered", "worker left"} {
 		t.Run(ending, func(t *testing.T) {
 			m := decisionFixture(t.Context())
@@ -179,6 +179,8 @@ func TestLateEnterNeverSendsTheInboxDraftAfterAQuestionEnds(t *testing.T) {
 			client, recorder := recordingClient(t)
 			m.client = client
 			m = typeText(m, "Draft for the original worker")
+			request := m.data.Requests["request_1"]
+			request.Questions[0].Prompts[0].IsSecret = true
 			m = shortcut(m, tea.KeyF4)
 			m = typeText(m, "Answer for the question worker")
 			data := withRequests(m)
@@ -192,6 +194,11 @@ func TestLateEnterNeverSendsTheInboxDraftAfterAQuestionEnds(t *testing.T) {
 			}
 			m = deliver(m, snapshot(m, data))
 			find(t, m, "Esc dismiss")
+			m = typeText(m, "late secret")
+			m = deliver(m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("pasted secret")})
+			if got := string(m.drafts["worker_0"].text); got != "Draft for the original worker" {
+				t.Fatal("late secret input changed the original worker's draft")
+			}
 			m, sent := run(m, tea.KeyMsg{Type: tea.KeyEnter})
 			if sent || len(recorder.sent()) != 0 || m.drafts["worker_0"].pending {
 				t.Fatalf("late Enter reached the service: %v", recorder.sent())
@@ -202,6 +209,46 @@ func TestLateEnterNeverSendsTheInboxDraftAfterAQuestionEnds(t *testing.T) {
 				t.Fatalf("explicit draft submission after dismissing the notice = %v", recorder.sent())
 			}
 		})
+	}
+}
+
+func TestDecisionDiffReturnsToTheScrolledCheckAndKeyboardHelp(t *testing.T) {
+	m := decisionFixture(t.Context())
+	m.width, m.height = 60, 14
+	request := m.data.Requests["request_1"]
+	request.Check = &core.CheckRun{Status: "failed", Error: strings.Repeat("More check evidence.\n", 30)}
+	m.data.Requests["request_1"] = request
+	m = shortcut(shortcut(m, tea.KeyF4), tea.KeyF6)
+	m = shortcut(m, tea.KeyPgDown)
+	offset := m.decisionInspection.checkOffset
+	if offset == 0 {
+		t.Fatal("the check did not scroll")
+	}
+	m = shortcut(m, tea.KeyF10)
+	m = deliver(m, letter("?"))
+	find(t, m, "All keys")
+	m = shortcut(m, tea.KeyEsc)
+	find(t, m, "Worktree changes")
+	m = shortcut(m, tea.KeyEsc)
+	if m.decisionInspection.view != decisionCheck || m.decisionInspection.checkOffset != offset {
+		t.Fatal("leaving the diff did not restore the scrolled check")
+	}
+	m = shortcut(m, tea.KeyEsc)
+	if m.decisionInspecting() || m.question == nil || m.question.workerID != "worker_1" {
+		t.Fatal("leaving the check did not restore the original question")
+	}
+}
+
+func TestDecisionsRejectARequestBelongingToADifferentWorker(t *testing.T) {
+	m := decisionFixture(t.Context())
+	request := m.data.Requests["request_1"]
+	request.WorkerID = "worker_2"
+	m.data.Requests["request_1"] = request
+	m.selectWorker(1)
+	m.openQuestion("request_1", "question_first")
+	m.openApproval(1, "request_1", core.Approval{ID: "wrong", State: "pending"})
+	if m.question != nil || m.review != nil {
+		t.Fatal("a request belonging to a different worker opened a decision")
 	}
 }
 

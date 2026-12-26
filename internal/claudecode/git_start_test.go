@@ -60,8 +60,10 @@ func TestClaudeCodeHostSandboxReportsMissingGitWithoutOfferingReplay(t *testing.
 		name, git, diagnostic string
 		code                  int
 	}{
-		{"missing developer directory", "/usr/bin/git", "DEVELOPER_DIR path:", 1},
-		{"missing executable", "git", "command not found: git", 127},
+		{"missing developer directory", "/usr/bin/git --version", "DEVELOPER_DIR path:", 1},
+		{"missing executable in Zsh", "git --version", "command not found: git", 127},
+		{"missing executable in Bash", "/bin/bash -c 'git --version'", "git: command not found", 127},
+		{"missing executable in env", "/usr/bin/env git --version", "env: git: No such file or directory", 127},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			launch := hostLauncher(t)
@@ -72,7 +74,7 @@ func TestClaudeCodeHostSandboxReportsMissingGitWithoutOfferingReplay(t *testing.
 
 			// With approvals enabled, the denied write would ordinarily offer
 			// a replay. Git's startup failure must report the original result.
-			command := `printf x >> ran-once; /usr/bin/touch "$HOME/blocked"; ` + test.git + " --version"
+			command := `printf x >> ran-once; /usr/bin/touch "$HOME/blocked"; ` + test.git
 			_, answers := askPermission(t, launch, command, nil)
 			_, output, code := display(t, awaitAnswer(t, answers))
 			if code != test.code || !strings.Contains(output, test.diagnostic) || !strings.Contains(output, "Git is unavailable") ||

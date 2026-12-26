@@ -22,6 +22,49 @@ func TestRuntimeCleanupAfterCloseAndCrash(t *testing.T) {
 	runRuntimeCleanupCycles(t, 1)
 }
 
+func TestRuntimeCleanupOnPrivateMCPDisconnect(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires the macOS writer sandbox")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BETTER_ORCHESTRATOR_TEST_CODEX", executable)
+	t.Setenv("BETTER_ORCHESTRATOR_TEST_SESSION_FIXTURE", "1")
+	h := newHarness(t, http.NotFoundHandler())
+	commitInitialFile(h)
+	session := connectSession(h, "cleanup", "--session", "clean")
+	info := mcpJSON[sessionInfo](h, session, "session_info", struct{}{})
+	t.Cleanup(func() {
+		_ = session.Close()
+		cleanRuntimeFixtureRecords(t, info.StateDir)
+	})
+	receipt := mcpJSON[testReceipt](h, session, "start_worker", map[string]any{
+		"repository": h.repo, "role": "writing", "commit": "never", "task": independent,
+	})
+	status := mcpJSON[core.CoordinatorRequest](h, session, "wait_for_reply", map[string]any{"request_id": receipt.RequestID})
+	if status.Status != "completed" || status.AckID == "" {
+		t.Fatalf("private request = %s, ack %q", status.Status, status.AckID)
+	}
+	mcpJSON[core.DeliveryAck](h, session, "ack_delivery", map[string]any{"ack_id": status.AckID})
+
+	dir := runtimeowner.Directory(info.StateDir, receipt.WorkerID)
+	ids, err := runtimeowner.Pending(dir)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("worker attempt records = %v, %v", ids, err)
+	}
+	path := filepath.Join(dir, ids[0]+".json")
+	record := readCleanupRecord(t, path)
+	if record.Ended || record.Temporary == nil {
+		t.Fatalf("expected a live registered runtime, got %+v", record)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cleanupWorkerFixture{record: record, path: path}.requireCollected(t)
+}
+
 func TestRuntimeCleanupOneHundredCycles(t *testing.T) {
 	if os.Getenv("BETTER_ORCHESTRATOR_TEST_RUNTIME_CLEANUP_100") != "1" {
 		t.Skip("set BETTER_ORCHESTRATOR_TEST_RUNTIME_CLEANUP_100=1 to run all 100 cycles")
@@ -186,31 +229,36 @@ func cleanRuntimeFixtures(t *testing.T, h *harness) {
 		// still requires the birth and sandbox evidence for its processes.
 		_ = h.service.Process.Signal(os.Interrupt)
 		_ = h.service.Wait()
-		ctx, cancel := context.WithTimeout(context.Background(), eventDeadline)
-		defer cancel()
-		root := runtimeowner.Directory(h.stateDir, "")
-		dirs, err := os.ReadDir(root)
-		if errors.Is(err, os.ErrNotExist) {
-			return
+		cleanRuntimeFixtureRecords(t, h.stateDir)
+	})
+}
+
+func cleanRuntimeFixtureRecords(t *testing.T, stateDir string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), eventDeadline)
+	defer cancel()
+	root := runtimeowner.Directory(stateDir, "")
+	dirs, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Errorf("list crashed test fixtures: %v", err)
+		return
+	}
+	for _, entry := range dirs {
+		dir := filepath.Join(root, entry.Name())
+		ids, err := runtimeowner.Pending(dir)
+		if err == nil {
+			err = runtimeowner.Settle(ctx, dir, ids)
+		}
+		if err == nil {
+			err = runtimeowner.Collect(ctx, dir, func() bool { return true })
 		}
 		if err != nil {
-			t.Errorf("list crashed test fixtures: %v", err)
-			return
+			t.Errorf("clean crashed test fixtures in %s: %v", dir, err)
 		}
-		for _, entry := range dirs {
-			dir := filepath.Join(root, entry.Name())
-			ids, err := runtimeowner.Pending(dir)
-			if err == nil {
-				err = runtimeowner.Settle(ctx, dir, ids)
-			}
-			if err == nil {
-				err = runtimeowner.Collect(ctx, dir, func() bool { return true })
-			}
-			if err != nil {
-				t.Errorf("clean crashed test fixtures in %s: %v", dir, err)
-			}
-		}
-	})
+	}
 }
 
 func readCleanupRecord(t *testing.T, path string) runtimeowner.Record {

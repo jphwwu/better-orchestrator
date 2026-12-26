@@ -159,7 +159,9 @@ func run(ctx context.Context, args []string) error {
 	case "changes":
 		return runChanges(ctx, args)
 	case "joint-check":
-		return runJointCheck(ctx, args, os.Stdout)
+		return runJointCheckClient(ctx, args, os.Stdout)
+	case jointCheckRunnerCommand:
+		return runJointCheckRunner(ctx, args, os.Stdin, os.Stdout)
 	case "diagnose":
 		return runDiagnose(ctx, args)
 	case "submit":

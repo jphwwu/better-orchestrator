@@ -126,6 +126,54 @@ func TestWorktreeInspectionReportsPendingGitWithoutRepair(t *testing.T) {
 	}
 }
 
+func TestWorktreeInspectionLeavesARealMergeConflictUntouched(t *testing.T) {
+	repo := initStartupTestRepository(t)
+	f := startWithCheckIn(t, t.TempDir(), repo, []string{"make verify"}, ReviewerOptions{}, nil)
+	f.writer.reply <- "Done."
+	id := f.receipt.RequestID
+	f.wait(id)
+
+	f.write("conflict.txt", "ours\n")
+	gitFixture(t, f.checkout, "add", "conflict.txt")
+	gitFixture(t, f.checkout, "commit", "-m", "Ours")
+	head := gitFixture(t, f.checkout, "rev-parse", "HEAD")
+	branch := gitFixture(t, f.checkout, "branch", "--show-current")
+	if err := os.WriteFile(filepath.Join(repo, "conflict.txt"), []byte("theirs\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitFixture(t, repo, "add", "conflict.txt")
+	gitFixture(t, repo, "commit", "-m", "Theirs")
+	theirs := gitFixture(t, repo, "rev-parse", "HEAD")
+	if _, err := gitOutput(t.Context(), f.checkout, "-c", "rerere.enabled=false", "merge", "--no-edit", theirs); err == nil {
+		t.Fatal("expected a merge conflict")
+	}
+	index := gitFixture(t, f.checkout, "ls-files", "--unmerged")
+	path := filepath.Join(f.checkout, "conflict.txt")
+	conflict, err := os.ReadFile(path)
+	if err != nil || index == "" || gitFixture(t, f.checkout, "rev-parse", "MERGE_HEAD") != theirs {
+		t.Fatalf("fixture did not leave an unmerged index and merge head: %q, %v", index, err)
+	}
+
+	got := inspectChanges(t, f.Service, id, false)
+	r := got.Worktree.Recovery
+	const reason = "Git merge is unfinished"
+	if r == nil || r.GitOperation != reason || r.Path != f.checkout || r.Branch != branch || r.CurrentBranch != branch ||
+		r.Head != head || r.NextAction != inspectHeldWorktree || got.Acceptance.Ready ||
+		!slices.Contains(got.Acceptance.Blockers, reason) || got.Acceptance.NextAction != inspectHeldWorktree {
+		t.Fatalf("conflict evidence: %+v, recovery %+v", got.Acceptance, r)
+	}
+	status, err := f.InspectRequestStatus(t.Context(), id)
+	if err != nil || status.WorktreeRecovery == nil || status.WorktreeRecovery.GitOperation != reason ||
+		status.WorktreeRecovery.Head != head || status.WorktreeRecovery.NextAction != inspectHeldWorktree || status.AckID != "" {
+		t.Fatalf("conflict status: %+v, error %v", status.WorktreeRecovery, err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(conflict) || gitFixture(t, f.checkout, "ls-files", "--unmerged") != index ||
+		gitFixture(t, f.checkout, "rev-parse", "HEAD") != head || gitFixture(t, f.checkout, "rev-parse", "MERGE_HEAD") != theirs {
+		t.Fatalf("inspection changed the merge conflict: %q, %v", after, err)
+	}
+}
+
 func TestWorktreeInspectionDistinguishesWIPAtHeadFromDissolvedWIP(t *testing.T) {
 	f, tree := cancelWriterFixture(t, worker.CommitAuto)
 	base := gitFixture(t, tree.Path, "rev-parse", "HEAD")

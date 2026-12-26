@@ -128,6 +128,35 @@ func TestClaudeCodeRunsAForegroundCommandOnceInTheHostSandboxAndShowsItsResult(t
 	}
 }
 
+func TestClaudeCodeDoesNotRetryAfterAHostWriteReportedOnlyByCallback(t *testing.T) {
+	launch := hostLauncher(t)
+	t.Setenv("HOME", sandboxtest.HostTempDir(t))
+	f := startControlledTurn(t, t.Context(), nil, launch)
+	f.emit(`{"type":"control_request","request_id":"write","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"toolu_write","input":{"command":"printf x >> ran-once"}}}`)
+
+	deadline := time.After(30 * time.Second)
+	answered := false
+	for !answered {
+		select {
+		case message := <-f.written:
+			answered = message["type"] == "control_response"
+		case <-deadline:
+			t.Fatal("host write did not return a permission response")
+		}
+	}
+
+	if data, err := os.ReadFile(filepath.Join(launch.checkout, "ran-once")); err != nil || string(data) != "x" {
+		t.Fatalf("host write = %q, %v; want one write before the provider rejects the login", data, err)
+	}
+	f.emit(`{"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":"API Error: 401 OAuth token has expired","session_id":"session-1"}`)
+	if err := f.finished(); err != nil {
+		t.Fatal(err)
+	}
+	if !f.turn.loginRejected() || f.turn.retrySafe() {
+		t.Fatalf("loginRejected = %t, retrySafe = %t; the callback already wrote to the worktree", f.turn.loginRejected(), f.turn.retrySafe())
+	}
+}
+
 func TestClaudeCodeShowsASuccessfulHostRunAsSuccess(t *testing.T) {
 	_, answers := askPermission(t, hostLauncher(t), "go version >/dev/null && echo built", nil)
 

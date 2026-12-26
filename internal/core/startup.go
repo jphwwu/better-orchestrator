@@ -41,13 +41,13 @@ func (s *Service) startWorker(run *workerRun, admitted Worker, request *requestR
 	held := s.endLeftoversOf(failedStart)
 	if adopted := run.adopt; adopted != nil {
 		// The handed-over worktree goes back to the restarted worker.
-		if err := adoptWorktree(adopted.tree, adopted.from); err != nil {
+		provisioned.Worktree, provisioned.AdoptedFrom = &adopted.tree, adopted.from
+		if err := giveBackAdoptedWorktree(&provisioned); err != nil {
 			rollbackErr = fmt.Errorf("return the worktree to worker %s: %w", adopted.from, err)
 		}
 		if held != nil {
 			s.holdForStart(adopted.from, failedStart)
 		}
-		provisioned.Worktree = nil
 	} else if held != nil {
 		rollbackErr = held
 	} else if tree := provisioned.Worktree; tree != nil {
@@ -247,6 +247,7 @@ func (s *Service) finishStartupFailure(run *workerRun, provisioned Worker, reque
 	end := run.ending(request, status, nil)
 	removal.forget(&end.worker)
 	end.worker.Worktree, end.worker.WorktreeRemoved = provisioned.Worktree, provisioned.WorktreeRemoved
+	end.worker.AdoptedFrom, end.worker.worktreeReturned = provisioned.AdoptedFrom, provisioned.worktreeReturned
 	if status == failed {
 		end.request.Error = request.output.Error(cause).Error()
 	}

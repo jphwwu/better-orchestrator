@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/local"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -210,6 +211,9 @@ func TestControlXDeclinesOnlyDeclinableQuestions(t *testing.T) {
 	}
 
 	m.question.question.Declinable = true
+	// Submission needs a connected client. This test checks the command
+	// before execution and never dials a socket.
+	m.client = &local.Client{}
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
 	if cmd == nil || !next.(model).question.submitting {
 		t.Fatal("ctrl+x did not decline a declinable question")
@@ -262,6 +266,7 @@ func TestQuestionFormClosesAndHistoryShowsTheCoordinatorAnswer(t *testing.T) {
 		t.Fatalf("answer form is still visible:\n%s", view)
 	}
 
+	m = shortcut(m, tea.KeyEsc)
 	m = typeText(m, "Follow up")
 	if got := string(m.drafts[m.data.Workers[m.selected].ID].text); got != "Follow up" {
 		t.Fatalf("message draft = %q", got)

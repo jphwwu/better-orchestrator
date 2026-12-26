@@ -210,7 +210,7 @@ func (s *Service) budgetPositionLocked(owner string, b RunBudget) budgetPosition
 		}
 		reading := budgetReading{ended: entry.Ended}
 		if r := s.requests[id]; r != nil && r.request.WorkerID == entry.WorkerID && !s.setAside[entry.WorkerID] {
-			reading.live = r.budgetReserved && !r.budgetReturned && !r.request.finished()
+			reading.live = r.budgetReserved && !r.budgetMeterError && !r.budgetReturned && !r.request.finished()
 			if cost := r.request.Cost; entry.Runtime == RuntimeCopilot && cost != nil && cost.Credits != nil {
 				credits := cost.Credits
 				if credits.State == worker.CreditsUnavailable || r.budgetMeterError {

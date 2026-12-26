@@ -4,8 +4,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
@@ -93,16 +95,34 @@ func TestClaudeCodeReportsALoginTheRenewalCannotFix(t *testing.T) {
 // over MCP and in the terminal UI, and reading the status delivers nothing.
 func TestClaudeCodeNamesAnExpiredLoginForParallelStarts(t *testing.T) {
 	var requests atomic.Int32
-	h := newClaudeCodeHarness(t, func(w http.ResponseWriter, _ *http.Request, _ claudeModelRequest) {
+	tasks := []string{"Review parallel fixture A.", "Review parallel fixture B."}
+	arrived := []chan struct{}{make(chan struct{}), make(chan struct{})}
+	var first [2]sync.Once
+	h := newClaudeCodeHarness(t, func(w http.ResponseWriter, r *http.Request, request claudeModelRequest) {
 		requests.Add(1)
+		for i, task := range tasks {
+			if claudeRequestMentions(request, task) {
+				first[i].Do(func() { close(arrived[i]) })
+				select {
+				case <-arrived[1-i]:
+				case <-r.Context().Done():
+					t.Errorf("provider request for %q ended before the other start reached the provider", task)
+					return
+				case <-time.After(eventDeadline):
+					t.Errorf("provider request for %q did not overlap the other start", task)
+					return
+				}
+				break
+			}
+		}
 		rejectExpiredClaudeLogin(w)
 	})
 	session := connectMCP(h)
 
 	var receipts []testReceipt
-	for range 2 {
+	for _, task := range tasks {
 		receipts = append(receipts, mcpJSON[testReceipt](h, session, "start_worker", map[string]any{
-			"runtime": "claude-code", "repository": h.repo, "task": "Review.",
+			"runtime": "claude-code", "repository": h.repo, "task": task,
 		}))
 	}
 
@@ -122,6 +142,13 @@ func TestClaudeCodeNamesAnExpiredLoginForParallelStarts(t *testing.T) {
 		}
 		causes = append(causes, result.Error)
 	}
+	for i, reached := range arrived {
+		select {
+		case <-reached:
+		default:
+			t.Errorf("provider did not receive %q", tasks[i])
+		}
+	}
 
 	for _, cause := range causes {
 		if !strings.Contains(cause, "authentication failed (API status 401, login expired)") ||
@@ -140,13 +167,16 @@ func TestClaudeCodeNamesAnExpiredLoginForParallelStarts(t *testing.T) {
 func TestClaudeCodeDoesNotRepeatAToolAfterTheLoginExpired(t *testing.T) {
 	const renewalPrompt = "Reply with OK."
 	var renewed atomic.Bool
-	var calls atomic.Int32
+	var calls, replayed atomic.Int32
 	h := newClaudeCodeHarness(t, func(w http.ResponseWriter, _ *http.Request, request claudeModelRequest) {
 		switch {
 		case claudeRequestMentions(request, renewalPrompt):
 			renewed.Store(true)
 			claudeSSE(w, request.Model, 1, "end_turn", claudePacket{"type": "text", "text": "OK"})
-		case renewed.Load() || calls.Load() != 0:
+		case renewed.Load():
+			replayed.Add(1)
+			claudeSSE(w, request.Model, 3, "end_turn", claudePacket{"type": "text", "text": "Unexpected replay."})
+		case calls.Load() != 0:
 			rejectExpiredClaudeLogin(w)
 		default:
 			calls.Add(1)
@@ -166,6 +196,9 @@ func TestClaudeCodeDoesNotRepeatAToolAfterTheLoginExpired(t *testing.T) {
 	}
 	if count := calls.Load(); count != 1 {
 		t.Errorf("the model was asked for the tool %d times, want 1", count)
+	}
+	if count := replayed.Load(); count != 0 {
+		t.Errorf("the model received %d requests after renewal, want none", count)
 	}
 }
 

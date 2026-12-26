@@ -87,12 +87,16 @@ func killedGit(t *testing.T, tree testWorktree, command, script string) (GitRun,
 // killingGit runs script in place of git commit, which then ignores the cancel
 // that comes, leaves its lock and is killed.
 func killingGit(t *testing.T, script string) func(string, []string) *exec.Cmd {
+	return killingGitSubcommand(t, "commit", script)
+}
+
+func killingGitSubcommand(t *testing.T, subcommand, script string) func(string, []string) *exec.Cmd {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	ready := filepath.Join(t.TempDir(), "ready")
 	return func(_ string, args []string) *exec.Cmd {
-		if args[0] != "commit" {
+		if args[0] != subcommand {
 			return exec.CommandContext(ctx, "git", args...)
 		}
 		go func() {
@@ -181,15 +185,16 @@ func TestKilledWIPCommitIsNamedAndRecorded(t *testing.T) {
 		"made":                          {`git "$@"`, true},
 		"made and another too":          {`git "$@"; git commit -q --allow-empty -m other`, false},
 		"another one's message":         {`git commit -q -m other`, false},
-		"another one's author":          {`GIT_AUTHOR_NAME=someone git "$@"`, false},
-		"another one's committer":       {`GIT_COMMITTER_EMAIL=someone@example.invalid git "$@"`, false},
+		"another one's author":          {`GIT_AUTHOR_NAME=someone git commit -q -m 'WIP: w (canceled)'`, false},
+		"another one's committer":       {`GIT_COMMITTER_EMAIL=someone@example.invalid git commit -q -m 'WIP: w (canceled)'`, false},
+		"same message, author and tree": {`git show -s --format=%B "$6" | GIT_COMMITTER_DATE=2001-01-01T00:00:00Z git commit -q -F -`, false},
 		"another one before the commit": {"", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tree := newTestWorktree(t)
 			writeTestFile(t, filepath.Join(tree.checkout, "a.txt"), "changed here\n")
 			var output bytes.Buffer
-			git := killingGit(t, test.script)
+			git := killingGitSubcommand(t, "update-ref", test.script)
 			if test.script == "" {
 				// Another process commits the same files while this step stages,
 				// and the step fails before it starts its own commit.
@@ -205,19 +210,19 @@ func TestKilledWIPCommitIsNamedAndRecorded(t *testing.T) {
 			if code != 0 || err != nil {
 				t.Fatalf("step = %d, %v", code, err)
 			}
-			recorded, err := b.recordedWIPCommit()
+			evidence, err := InspectWIPEvidence(tree.metadata.GitDir, tree.metadata.Branch)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !test.named {
-				if b.wipCommit != "" || !b.wipUncertain || recorded != "" {
-					t.Errorf("commit %q, uncertain %v, recorded %q; want nothing claimed", b.wipCommit, b.wipUncertain, recorded)
+				if b.wipCommit != "" || !b.wipUncertain || evidence.Commit != "" {
+					t.Errorf("commit %q, uncertain %v, evidence %+v; want nothing claimed", b.wipCommit, b.wipUncertain, evidence)
 				}
 				return
 			}
 			head := runGit(t, tree.checkout, "rev-parse", "HEAD")
-			if b.wipCommit != head || recorded != head || b.wipUncertain || b.wipRecordErr != nil {
-				t.Errorf("commit %q, recorded %q, want %q; uncertain %v, %v", b.wipCommit, recorded, head, b.wipUncertain, b.wipRecordErr)
+			if b.wipCommit != head || evidence.Commit != head || evidence.State != "verified" || b.wipUncertain || b.wipRecordErr != nil {
+				t.Errorf("commit %q, evidence %+v, want %q; uncertain %v, %v", b.wipCommit, evidence, head, b.wipUncertain, b.wipRecordErr)
 			}
 			if status := runGit(t, tree.checkout, "status", "--porcelain"); status != "" {
 				t.Errorf("status = %q", status)

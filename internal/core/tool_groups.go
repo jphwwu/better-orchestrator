@@ -107,9 +107,6 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 	if wasRunning != running || running && (update.Delta != "" || group.Output != previousOutput) {
 		s.advanceToolProgressLocked(request)
 	}
-	if wasRunning != running {
-		s.notifyDeliveryLocked()
-	}
 	if !request.isCanceled() {
 		s.showActivityLocked(run, group.activity)
 	}

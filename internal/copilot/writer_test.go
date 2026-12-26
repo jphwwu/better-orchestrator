@@ -619,6 +619,14 @@ func TestGuardLeavesTheTemporaryDirectoryClosedWhenTheServiceDies(t *testing.T) 
 	if err := endPreviousProcess(t.Context(), home); err != nil {
 		t.Fatal(err)
 	}
+	// Recovery cannot rule out unsaved Git work in an unreadable child.
+	// Keep the directory until the fixture owner restores read access.
+	if err := runtimeowner.Collect(t.Context(), records, func() bool { return true }); err == nil {
+		t.Fatal("collector accepted an unreadable nested directory")
+	}
+	if err := os.Chmod(temporary.dir.Path()+"/closed/deeper", 0o500); err != nil {
+		t.Fatal(err)
+	}
 	if err := runtimeowner.Collect(t.Context(), records, func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}

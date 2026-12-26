@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
 type cancellation struct {
@@ -141,17 +142,17 @@ func (m *model) cancelWorkerByID(workerID string) tea.Cmd {
 		return nil
 	}
 
-	return m.cancelWork(workerID)
+	return m.cancelWork(workerID, m.client)
 }
 
-func (m model) cancelWork(workerID string) tea.Cmd {
+func (m model) cancelWork(workerID string, client *local.Client) tea.Cmd {
 	return func() tea.Msg {
 		// The answer waits for the runtime to stop and the WIP commit.
 		const requestTimeout = 40 * time.Second
 		ctx, cancel := context.WithTimeout(m.ctx, requestTimeout)
 		defer cancel()
 
-		result, err := m.client.Cancel(ctx, workerID, core.CancelOptions{})
+		result, err := client.Cancel(ctx, workerID, core.CancelOptions{})
 		return canceledMessage{workerID: workerID, requestCount: len(result.RequestIDs), err: err}
 	}
 }

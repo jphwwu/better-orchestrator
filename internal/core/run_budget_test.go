@@ -311,3 +311,19 @@ func TestUnreadableRunBudgetLedgerRefusesBeforeRuntime(t *testing.T) {
 		t.Fatal("an unreadable ledger allowed worker admission")
 	}
 }
+
+func TestRunBudgetLostFirstCheckpointBlocksTheNextStart(t *testing.T) {
+	s := newService(t.Context(), t.TempDir(), "", "")
+	b := RunBudget{RunID: "r", LimitNanoAIU: 500, ReserveNanoAIU: 10}
+	entry := budgetStart{Owner: "a", WorkerID: "worker_fixture", Runtime: RuntimeCopilot, Budget: b}
+	s.budgetStarts = map[string]budgetStart{"request_fixture": entry}
+	r := &requestRun{request: Request{Receipt: Receipt{RequestID: "request_fixture", WorkerID: entry.WorkerID}, Status: working}, budgetReserved: true}
+	s.requests["request_fixture"] = r
+	if p := s.budgetPositionLocked("a", b); p.status.RemainingNanoAIU == nil || *p.status.RemainingNanoAIU != 490 {
+		t.Fatal("expected a live reservation")
+	}
+	s.budgetMeterFailedLocked(r)
+	if p := s.budgetPositionLocked("a", b); p.status.UnknownStarts != 1 || p.status.RemainingNanoAIU != nil {
+		t.Fatalf("missing first counter allowed a new start: %+v", p.status)
+	}
+}

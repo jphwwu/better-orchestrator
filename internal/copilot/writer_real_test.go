@@ -55,15 +55,24 @@ func (b *boundary) logCredits(t *testing.T, session *Session) {
 // sessionCredits is what that log names so far, or 0 when it names nothing.
 func (b *boundary) sessionCredits(session *Session) float64 {
 	data, _ := os.ReadFile(b.home + "/session-state/" + session.sessionID + "/events.jsonl")
+	return lastCompleteCredits(string(data))
+}
+
+func lastCompleteCredits(data string) float64 {
 	credits := 0.0
-	for line := range strings.Lines(string(data)) {
+	for line := range strings.Lines(data) {
 		var event struct {
-			Data struct {
-				Nano float64 `json:"totalNanoAiu"`
-			} `json:"data"`
+			Data creditCheckpoint `json:"data"`
 		}
-		if json.Unmarshal([]byte(line), &event) == nil {
-			credits = max(credits, event.Data.Nano/1e9)
+		if json.Unmarshal([]byte(line), &event) != nil {
+			return 0
+		}
+		if event.Data.Total == nil && event.Data.Status == "" {
+			continue
+		}
+		credits = 0
+		if event.Data.Total != nil && *event.Data.Total > 0 && (event.Data.Status == "" || event.Data.Status == "complete") {
+			credits = float64(*event.Data.Total) / 1e9
 		}
 	}
 	return credits
@@ -395,4 +404,20 @@ test("hashes", () => assert.equal(crypto.createHash("sha256").update("x").digest
 	}
 	t.Setenv("PATH", node+"/bin:"+os.Getenv("PATH"))
 	return node
+}
+
+func TestProjectBudgetDoesNotReuseAStaleOrPartialCounter(t *testing.T) {
+	const first = `{"data":{"totalNanoAiu":1000000000,"aiCreditsStatus":"complete"}}`
+	if lastCompleteCredits(first) != 1 {
+		t.Fatal("missing initial counter")
+	}
+	for _, suffix := range []string{
+		`{"data":{"totalNanoAiu":2000000000,"aiCreditsStatus":"partial"}}`,
+		`{"data":{"aiCreditsStatus":"unknown"}}`,
+		`{"data":`,
+	} {
+		if lastCompleteCredits(first+"\n"+suffix) != 0 {
+			t.Fatal("reused a stale checkpoint")
+		}
+	}
 }

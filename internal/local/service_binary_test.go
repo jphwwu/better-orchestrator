@@ -126,9 +126,11 @@ func TestStartRetriesWhileTheOldServiceStillHoldsTheLock(t *testing.T) {
 	// keeps starting and probing until its deadline instead of giving up after
 	// a few seconds.
 	starts := 0
-	start := func(*exec.Cmd) error {
+	start := func(cmd *exec.Cmd) error {
 		starts++
-		return nil
+		// Model an actual process that lost the race for the service lock.
+		*cmd = *exec.Command("/usr/bin/true")
+		return cmd.Start()
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()

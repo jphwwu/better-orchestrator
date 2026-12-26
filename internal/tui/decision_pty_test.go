@@ -119,6 +119,14 @@ func TestDecisionPTYLatency(t *testing.T) {
 			{"\x1b", "› " + draft},
 			{"!", "› " + draft + "!"},
 		} {
+			if step.input == "\x1b" && step.want == "› "+answer+answerStamp {
+				// Return through Check before measuring the existing return to the answer.
+				start, frame := time.Now(), display.frames
+				if _, err := terminal.WriteString("\x1b"); err != nil {
+					t.Fatal(err)
+				}
+				await("leave diff for check", "Check · passed", start, frame)
+			}
 			if strings.Contains(display.text(), step.want) {
 				t.Fatalf("expected content %q was already on screen before input %q", step.want, step.input)
 			}

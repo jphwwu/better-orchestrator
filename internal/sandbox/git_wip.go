@@ -1,7 +1,9 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -23,8 +25,6 @@ func (e *InProgressError) Error() string { return "a " + e.Operation + " is in p
 var (
 	ErrWIPTimeout     = errors.New("the WIP commit took longer than 1 minute (a large directory that is not ignored?)")
 	ErrWIPInterrupted = errors.New("the WIP commit was interrupted because the service is stopping")
-	// ErrWIPCommitUnnamed means the commit was made but Git could not name it.
-	ErrWIPCommitUnnamed = errors.New("the WIP commit was made, but Git could not name it; it is the tip of the branch")
 	// ErrWIPUncertain means that Git was stopped and the branch has a new tip
 	// that is not certainly the WIP commit.
 	ErrWIPUncertain = errors.New("the WIP commit was stopped, and the branch has a new commit that is not certainly the WIP commit")
@@ -107,8 +107,6 @@ func CommitWIP(ctx context.Context, checkout string, recorded GitMetadata, messa
 		return "", fmt.Errorf("git exited with code %d: %s", result.ExitCode, strings.TrimSpace(result.Output))
 	case broker.wipUncertain:
 		return "", ErrWIPUncertain
-	case broker.wipCommitted && broker.wipHeadErr != nil:
-		return "", fmt.Errorf("%w: %v", ErrWIPCommitUnnamed, broker.wipHeadErr)
 	case broker.wipRecordErr != nil:
 		return broker.wipCommit, fmt.Errorf("%w: %v", ErrWIPCommitUnrecorded, broker.wipRecordErr)
 	}
@@ -126,29 +124,28 @@ func refuseOperationInProgress(metadata GitMetadata) error {
 	return nil
 }
 
-// keepWIPCommit takes over a WIP commit whose Git was stopped after it had made
-// it, as commitWorktreeAsWIP does with any other. Holding the index lock does
-// not keep another process from moving the branch. So the new tip is this
-// step's only if the step had started its commit, and the tip is the expected
-// one (lookAfterStop) with this step's message, author and committer. Of any
-// other tip nobody knows whose it is, and the worker may not dissolve it.
-func (b *gitBroker) keepWIPCommit(step brokerStep, stopped stoppedCommit) {
-	message := step.args[len(step.args)-1]
-	if b.wipAuthors == "" || !stopped.published || strings.TrimSpace(stopped.text) != commitText(b.wipAuthors, message) {
+// keepWIPCommit takes over a WIP publication interrupted after the ref
+// changed. lookAfterStop verifies the exact object and recovers its index.
+func (b *gitBroker) keepWIPCommit(stopped stoppedCommit) {
+	wip := b.stepState.process.WIP
+	if wip == nil || !stopped.published || stopped.commit != wip.Commit {
 		b.wipUncertain = true
 		return
 	}
-	b.wipCommitted, b.wipCommit = true, stopped.commit
-	b.wipRecordErr = b.recordWIPCommit(b.wipCommit)
+	b.wipCommit = wip.Commit
+	b.wipRecordErr = b.recordWIPCommit(*wip)
 }
 
 // commitWorktreeAsWIP stages every change that is not ignored and commits it.
 // The caller holds the index lock, so a failure publishes no index. The merge
 // check repeats under the lock: another process can start a merge after
 // CommitWIP looked.
-func (b *gitBroker) commitWorktreeAsWIP(step brokerStep) (int, error) {
+func (b *gitBroker) commitWorktreeAsWIP(step brokerStep, expected expectedCommit) (int, error) {
 	if err := refuseOperationInProgress(b.metadata); err != nil {
 		return 0, err
+	}
+	if expected.err != nil {
+		return 0, expected.err
 	}
 
 	if code, err := b.stage([]string{"add", "--all"}); err != nil || code != 0 {
@@ -160,22 +157,44 @@ func (b *gitBroker) commitWorktreeAsWIP(step brokerStep) (int, error) {
 		return code, err
 	}
 
-	b.wipAuthors = b.authors()
-	if code, err := b.commit(step); err != nil || code != 0 {
+	tree, err := b.query([]string{"write-tree"}, 0)
+	if err != nil {
+		return 0, err
+	}
+	tree = strings.TrimSpace(tree)
+	if !objectID.MatchString(tree) {
+		return 0, errors.New("Git did not identify the staged WIP tree")
+	}
+	wip := wipRecord{Version: 1, Operation: rand.Text(), Branch: b.metadata.Branch, Before: expected.before}
+	message := step.args[len(step.args)-1]
+	args := []string{"commit-tree", tree, "-m", message, "-m", "Better-Orchestrator-WIP: " + wip.Operation}
+	if wip.Before != "" {
+		args = append(args, "-p", wip.Before)
+	}
+	var object bytes.Buffer
+	if code, err := b.run(args, nil, &object, b.output); err != nil || code != 0 {
 		return code, err
 	}
-
-	// HEAD has moved, so the index must be published even if Git cannot name
-	// the commit: the step succeeds and CommitWIP reports the failure.
-	b.wipCommitted = true
-	head, err := b.query([]string{"rev-parse", "--verify", "HEAD"}, 0)
-	if err != nil {
-		b.wipHeadErr = err
-		return 0, nil
+	wip.Commit = strings.TrimSpace(object.String())
+	if !wip.valid() {
+		return 0, errors.New("Git did not identify the WIP commit")
 	}
-	b.wipCommit = strings.TrimSpace(head)
-	// The record is what lets the worker dissolve the commit later. Without
-	// it the commit still stands, and the step reports that.
-	b.wipRecordErr = b.recordWIPCommit(b.wipCommit)
+	if err := refuseOperationInProgress(b.metadata); err != nil {
+		return 0, err
+	}
+	// The broker's process gate makes this intent durable before update-ref
+	// can run. Object creation above cannot move any branch.
+	b.stepState.process.Before = &wip.Before
+	b.stepState.process.WIP = &wip
+	old := wip.Before
+	if old == "" {
+		old = strings.Repeat("0", len(wip.Commit))
+	}
+	if code, err := b.run([]string{"update-ref", "--no-deref", "-m", "commit: " + strings.SplitN(message, "\n", 2)[0],
+		"refs/heads/" + wip.Branch, wip.Commit, old}, nil, b.output, b.output); err != nil || code != 0 {
+		return code, err
+	}
+	b.wipCommit = wip.Commit
+	b.wipRecordErr = b.recordWIPCommit(wip)
 	return 0, nil
 }

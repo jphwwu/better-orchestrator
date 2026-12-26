@@ -28,17 +28,37 @@ func (w Worker) costGroup() string {
 	return ""
 }
 
-// Reviews and verifiers follow the writer's run, including if the writer
-// acquired a new legacy label. Budgeted workers carry immutable membership.
+// Reviews and verifiers use the writer's label and the reviewed request's owner.
 func (s *Service) runCostWorkerLocked(w Worker) Worker {
 	if w.RunBudget == nil {
 		if parent := s.requests[w.ReviewOf]; parent != nil {
-			if writer, err := s.workerLocked(parent.request.WorkerID); err == nil {
-				return writer.worker
+			if writer := s.requestWorkerLocked(parent.request); writer.ID != "" {
+				return s.runCostRequestWorkerLocked(writer, parent.request)
 			}
 		}
 	}
 	return w
+}
+
+func (s *Service) runCostRequestWorkerLocked(scope Worker, r Request) Worker {
+	if scope.RunBudget != nil || scope.ID != r.WorkerID {
+		return scope
+	}
+	if root := s.requests[r.CorrectionRootID]; root != nil && root.request.WorkerID == r.WorkerID {
+		r = root.request
+	}
+	if owner := cmp.Or(r.costOwner, scope.legacyCostOwner); owner != nil && owner.OwnerID != scope.OwnerID {
+		scope.WorkerOwner = *owner
+	}
+	return scope
+}
+
+func (s *Service) projectRunCostGroupLocked(w Worker, r Request) string {
+	group := s.runCostRequestWorkerLocked(s.runCostWorkerLocked(w), r).costGroup()
+	if group == w.RunCostGroup {
+		return ""
+	}
+	return group
 }
 
 type runCostParts struct {
@@ -78,22 +98,23 @@ func (s *Service) runCostReportsLocked(visible []Worker, owner string, all bool)
 	counted := make(map[string]bool)
 	addWorker := func(w Worker) {
 		scope := s.runCostWorkerLocked(w)
-		if !all && owner != "" && scope.OwnerID != owner {
-			return
-		}
-		group := scope.costGroup()
-		if group == "" {
-			return
-		}
-		bucket := byRun[group]
-		if bucket == nil {
-			bucket = &runCostBucket{worker: scope}
-			byRun[group] = bucket
-		}
 		for _, id := range w.RequestIDs {
 			r := s.requests[id]
 			if r == nil || counted[id] || r.request.WorkerID != w.ID {
 				continue
+			}
+			member := s.runCostRequestWorkerLocked(scope, r.request)
+			if !all && owner != "" && member.OwnerID != owner {
+				continue
+			}
+			group := member.costGroup()
+			if group == "" {
+				continue
+			}
+			bucket := byRun[group]
+			if bucket == nil {
+				bucket = &runCostBucket{worker: member}
+				byRun[group] = bucket
 			}
 			counted[id] = true
 			bucket.full.add(w, r.request)
@@ -132,12 +153,11 @@ func (s *Service) runCostReportsLocked(visible []Worker, owner string, all bool)
 // such as the TUI's repository scope. Full costs come from RunCostReports.
 func (s Snapshot) VisibleRunCost(group string) CostSum {
 	var selected runCostParts
+	counted := make(map[string]bool)
 	for _, w := range s.Workers {
-		if w.RunCostGroup != group {
-			continue
-		}
 		for _, id := range w.RequestIDs {
-			if r, ok := s.Requests[id]; ok {
+			if r, ok := s.Requests[id]; ok && !counted[id] && r.WorkerID == w.ID && cmp.Or(r.RunCostGroup, w.RunCostGroup) == group {
+				counted[id] = true
 				selected.add(w, r)
 			}
 		}

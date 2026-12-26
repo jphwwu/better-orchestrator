@@ -16,11 +16,12 @@ type historyRecord struct {
 	// and then this save is out of date.
 	WorkerRequests int `json:"worker_requests,omitempty"`
 
-	FinishedSince time.Time   `json:"finished_since,omitzero"`
-	Worker        Worker      `json:"worker"`
-	Request       Request     `json:"request"`
-	Submission    *submission `json:"submission,omitempty"`
-	Delivered     *bool       `json:"delivered,omitempty"`
+	FinishedSince time.Time            `json:"finished_since,omitzero"`
+	Worker        Worker               `json:"worker"`
+	Request       Request              `json:"request"`
+	Submission    *submission          `json:"submission,omitempty"`
+	Delivered     *bool                `json:"delivered,omitempty"`
+	CostOwner     *recordedWorkerOwner `json:"cost_owner,omitempty"`
 
 	Thinking []ThinkingBlock `json:"thinking,omitempty"`
 
@@ -79,6 +80,7 @@ func (h *workerHistory) restore() {
 		latest = h.highest
 	}
 	w := save.worker
+	w.legacyCostOwner = clonePtr(&w.WorkerOwner)
 	w.LatestRequestID, w.RequestIDs = latest, h.run.worker.RequestIDs
 	w.keepClosureAndSessions(h.run.worker)
 	h.run.worker, h.saves = w, nil

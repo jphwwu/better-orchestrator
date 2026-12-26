@@ -42,9 +42,9 @@ type GitRun struct {
 const CommitGuidance = "The Git broker requires foreground commands at the worktree root on your assigned branch. " +
 	"Run git add <paths>, then use git commit -F <file in $TMPDIR> or git commit -m 'message'. During a merge conflict, edit the file, git add it, git commit; or git merge --abort."
 
-// ResetGuidance tells a runtime worker the one reset the Git broker runs.
-const ResetGuidance = "The only reset the broker runs is git reset --soft HEAD~1, as a command of its own, " +
-	"and only while HEAD is the WIP commit the service made on your branch: it drops that commit and keeps its changes staged."
+// ResetGuidance tells a runtime worker which WIP reset the Git broker runs.
+const ResetGuidance = "Run git reset --soft HEAD~1 as a command of its own to drop the verified WIP commit at HEAD and keep its changes staged. " +
+	"For a recovered WIP commit, use the exact commit ID in the command shown by worktree recovery."
 
 // The descriptions of the tool through which a runtime's model hands the
 // broker a command, and of the tool's one argument.
@@ -297,15 +297,8 @@ type gitBroker struct {
 	env       []string
 	output    *limitedWriter
 	stepState *brokerStepState
-	// wipCommit is the commit a commitWIP step made, empty when it had nothing
-	// to commit. wipCommitted is set once Git committed, wipHeadErr when it
-	// could not name the commit afterwards.
-	wipCommit    string
-	wipCommitted bool
-	// wipAuthors are the author and the committer of the WIP commit, set right
-	// before its Git starts (keepWIPCommit).
-	wipAuthors string
-	wipHeadErr error
+	// wipCommit is the exact object the WIP step published.
+	wipCommit string
 	// wipUncertain is set when Git was stopped and the branch has a new tip that
 	// is not certainly the WIP commit.
 	wipUncertain bool
@@ -384,7 +377,7 @@ func (b *gitBroker) runStep(step brokerStep) (code int, err error) {
 	if step.commits() {
 		expected = b.expectCommit(step)
 	}
-	code, err = b.execute(step)
+	code, err = b.execute(step, expected)
 	if state.running != nil {
 		return 0, state.running
 	}
@@ -392,12 +385,19 @@ func (b *gitBroker) runStep(step brokerStep) (code int, err error) {
 		if !step.commits() {
 			return code, err
 		}
+		if step.kind == commitWIP {
+			// A WIP step knows the only object it could have published.
+			expected.exact = true
+			if wip := state.process.WIP; wip != nil {
+				expected.candidate = wip.Commit
+			}
+		}
 		stopped := b.lookAfterStop(expected, index, private)
 		if state.running != nil {
 			return 0, state.running
 		}
 		if step.kind == commitWIP && stopped.commit != "" {
-			b.keepWIPCommit(step, stopped)
+			b.keepWIPCommit(stopped)
 			return 0, nil
 		}
 		if stopped.notice != "" && err != nil {
@@ -444,9 +444,11 @@ func (b *gitBroker) parents(commit string) ([]string, error) {
 // expectedCommit is what a commit step does to the branch: from the tip before
 // to a commit with exactly these parents. err is why that is not known.
 type expectedCommit struct {
-	before  string
-	parents []string
-	err     error
+	before    string
+	parents   []string
+	err       error
+	exact     bool
+	candidate string
 }
 
 func (b *gitBroker) expectCommit(step brokerStep) (expected expectedCommit) {
@@ -473,8 +475,6 @@ type stoppedCommit struct {
 	commit    string
 	published bool
 	notice    string
-	// text is the commit's author, committer and message (commitText).
-	text string
 }
 
 // stopRepairLimit bounds lookAfterStop.
@@ -504,6 +504,9 @@ func (b *gitBroker) lookAfterStop(expected expectedCommit, index, lockPath strin
 	if after == "" || after == expected.before {
 		return stoppedCommit{}
 	}
+	if expected.exact && after != expected.candidate {
+		return stoppedCommit{commit: after}
+	}
 
 	parents, err := looker.parents(after)
 	if err == nil && !slices.Equal(parents, expected.parents) {
@@ -519,36 +522,12 @@ func (b *gitBroker) lookAfterStop(expected expectedCommit, index, lockPath strin
 		return stoppedCommit{commit: after, notice: "Git was stopped after the branch moved to " + after + ", and the index does not belong to that commit, " +
 			"so git status can show its changes as staged to be undone; run git add on the files of the commit before you commit again"}
 	}
-	stopped = stoppedCommit{commit: after, published: true, notice: "Git was stopped after it had made the commit " + after + "; the index belongs to that commit"}
-	// Without it the commit only stays unclaimed.
-	stopped.text, _ = looker.query([]string{"log", "-1", "--no-show-signature", "--format=%an <%ae>%n%cn <%ce>%n%B", after}, 0)
-	return stopped
+	return stoppedCommit{commit: after, published: true, notice: "Git was stopped after it had made the commit " + after + "; the index belongs to that commit"}
 }
 
 func (b *gitBroker) compareIndex(head string) error {
 	_, err := b.query([]string{"diff-index", "--cached", "--quiet", "--ita-invisible-in-index", "--ignore-submodules=none", head}, 0)
 	return err
-}
-
-// commitText is what lookAfterStop reads of a commit with these authors (the
-// author and the committer, a line each) and message.
-func commitText(authors, message string) string {
-	return authors + "\n" + strings.TrimSpace(message)
-}
-
-// authors are the author and the committer of a commit Git makes now, a line
-// each, or "" when Git does not say.
-func (b *gitBroker) authors() string {
-	var lines []string
-	for _, name := range []string{"GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"} {
-		identity, err := b.query([]string{"var", name}, 0)
-		end := strings.LastIndex(identity, ">")
-		if err != nil || end < 0 {
-			return ""
-		}
-		lines = append(lines, identity[:end+1])
-	}
-	return strings.Join(lines, "\n")
 }
 
 func (b *gitBroker) copyIndex(index string, lock *os.File) (int, error) {
@@ -572,7 +551,7 @@ func (b *gitBroker) copyIndex(index string, lock *os.File) (int, error) {
 	return 0, nil
 }
 
-func (b *gitBroker) execute(step brokerStep) (int, error) {
+func (b *gitBroker) execute(step brokerStep, expected expectedCommit) (int, error) {
 	switch step.kind {
 	case finishMerge:
 		if _, err := b.checkMerge(); err != nil {
@@ -612,9 +591,9 @@ func (b *gitBroker) execute(step brokerStep) (int, error) {
 	case commitIndex:
 		return b.commit(step)
 	case commitWIP:
-		return b.commitWorktreeAsWIP(step)
+		return b.commitWorktreeAsWIP(step, expected)
 	case resetWIP:
-		return b.dissolveWIPCommit()
+		return b.dissolveWIPCommit(step.args[2])
 	default:
 		return 0, errors.New("unknown Git broker step")
 	}

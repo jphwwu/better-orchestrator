@@ -15,6 +15,8 @@ type workerSectionKey struct {
 	sessionID string
 	mode      local.WorkerGrouping
 	value     string
+	legacyRun bool
+	ownerID   string
 }
 
 type workerSection struct {
@@ -164,27 +166,26 @@ func (m model) workerSections() []workerSection {
 
 	mode := m.workerGrouping()
 	var sections []workerSection
-	positions := make(map[string]int)
-	addSection := func(value string) int {
+	positions := make(map[workerSectionKey]int)
+	addSection := func(key workerSectionKey) int {
 		position := len(sections)
-		positions[value] = position
-		key := workerSectionKey{sessionID: m.current, mode: mode, value: value}
-		sections = append(sections, workerSection{key: key, label: value})
+		positions[key] = position
+		sections = append(sections, workerSection{key: key, label: key.value})
 		return position
 	}
 
 	if mode == local.GroupByState {
 		for _, label := range stateLabels[:stateSections] {
-			addSection(label)
+			addSection(workerSectionKey{sessionID: m.current, mode: mode, value: label})
 		}
 	}
 
 	for index, worker := range m.data.Workers {
 		state, counts := m.listStateOf(worker)
-		value := sectionValue(mode, worker, state)
-		position, exists := positions[value]
+		key := m.workerSectionKey(mode, worker, state)
+		position, exists := positions[key]
 		if !exists {
-			position = addSection(value)
+			position = addSection(key)
 		}
 
 		entry := sectionWorker{index: index, state: state}
@@ -193,8 +194,25 @@ func (m model) workerSections() []workerSection {
 		}
 
 		sections[position].addWorker(worker, entry, counts)
+		if mode == local.GroupByRun {
+			for _, id := range worker.RequestIDs {
+				request := m.data.Requests[id]
+				group := request.RunCostGroup
+				runKey := workerSectionKey{sessionID: m.current, mode: mode, value: group}
+				if _, exists := positions[runKey]; group != "" && !exists {
+					position := addSection(runKey)
+					sections[position].start = request.StartedAt
+				}
+			}
+		}
 	}
 
+	legacyLabels := make(map[string]int)
+	for _, section := range sections {
+		if section.key.legacyRun {
+			legacyLabels[section.label]++
+		}
+	}
 	for i := range sections {
 		section := &sections[i]
 		switch mode {
@@ -202,7 +220,10 @@ func (m model) workerSections() []workerSection {
 			section.label = m.conversationLabel(*section)
 		case local.GroupByRun:
 			switch report, ok := m.data.RunCostReports[section.key.value]; {
-			case ok:
+			case section.key.legacyRun && legacyLabels[section.label] > 1:
+				section.detail = "not reported"
+				section.label += " · " + m.conversationLabel(*section)
+			case ok && !section.key.legacyRun:
 				section.label = cmp.Or(report.Label, report.RunID)
 				if report.OwnerLabel != "" {
 					section.label += " · " + report.OwnerLabel
@@ -249,7 +270,7 @@ func (m model) workerSections() []workerSection {
 				return order
 			}
 
-			return cmp.Or(cmp.Compare(a.label, b.label), cmp.Compare(a.key.value, b.key.value))
+			return cmp.Or(cmp.Compare(a.label, b.label), cmp.Compare(a.key.value, b.key.value), cmp.Compare(a.key.ownerID, b.key.ownerID))
 		})
 	}
 
@@ -279,19 +300,28 @@ func (section *workerSection) addWorker(worker core.Worker, entry sectionWorker,
 	}
 }
 
-func sectionValue(mode local.WorkerGrouping, worker core.Worker, state workerListState) string {
+func (m model) workerSectionKey(mode local.WorkerGrouping, worker core.Worker, state workerListState) workerSectionKey {
+	key := workerSectionKey{sessionID: m.current, mode: mode}
 	switch mode {
 	case local.GroupByRun:
-		return cmp.Or(worker.RunCostGroup, worker.RunLabel)
+		key.value = cmp.Or(worker.RunCostGroup, worker.RunLabel)
+		// Older services supply the visible label without an owner-scoped run ID.
+		if worker.RunCostGroup == "" && worker.RunLabel != "" {
+			key.legacyRun, key.ownerID = true, worker.OwnerID
+		}
 	case local.GroupByState:
-		return stateLabels[state]
+		key.value = stateLabels[state]
 	default:
-		return worker.OwnerID
+		key.value = worker.OwnerID
 	}
+	return key
 }
 
 func (m model) conversationLabel(section workerSection) string {
 	owner := section.key.value
+	if section.key.legacyRun {
+		owner = section.key.ownerID
+	}
 	if owner == "" {
 		return "No conversation"
 	}
@@ -335,7 +365,7 @@ func (m model) sectionKey(index int) workerSectionKey {
 		state, _ = m.listStateOf(worker)
 	}
 
-	return workerSectionKey{sessionID: m.current, mode: mode, value: sectionValue(mode, worker, state)}
+	return m.workerSectionKey(mode, worker, state)
 }
 
 func (m *model) focusSection(key workerSectionKey) {

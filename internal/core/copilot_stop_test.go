@@ -18,6 +18,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 	"github.com/jphwwu/better-orchestrator/internal/processgroup"
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -501,6 +502,20 @@ func TestServiceStartEndsWhatACrashLeftOfACopilotWriter(t *testing.T) {
 		"/bin/sh", "-c", "echo x > "+root+"/tmp/started; exec sleep 60")
 	ended := make(chan struct{})
 	f.reopen(t, func() {
+		// Recreate the ownership evidence written by today's launcher.
+		dir := runtimeowner.Directory(f.stateDir, receipt.WorkerID)
+		marker := runtimeowner.Marker{Writable: root + "/tmp", Protected: root + "/protected"}
+		attempt, err := runtimeowner.BeginWithTemporary(dir, "copilot", &marker, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leader := exec.Command("/usr/bin/true")
+		if err := attempt.Start(leader); err != nil {
+			t.Fatal(err)
+		}
+		if err := leader.Wait(); err != nil {
+			t.Fatal(err)
+		}
 		if err := left.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -508,7 +523,7 @@ func TestServiceStartEndsWhatACrashLeftOfACopilotWriter(t *testing.T) {
 		pollCondition(t, func() bool { _, err := os.Stat(root + "/tmp/started"); return err == nil })
 		note := filepath.Join(copilot.Homes(f.stateDir), receipt.WorkerID, "copilot-process.pid")
 		// A group that is long gone.
-		if err := os.WriteFile(note, []byte("99999999 1 "+root+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(note, []byte("99999999 1 "+attempt.ID()+":"+root+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -517,6 +532,11 @@ func TestServiceStartEndsWhatACrashLeftOfACopilotWriter(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		_ = left.Process.Kill()
 		t.Fatal("the command still runs")
+	}
+	// An ownerless worker has no delivery ack. A closed worker's saved
+	// result makes the retired directory eligible for collection.
+	if err := f.service.CloseWorker(t.Context(), receipt.WorkerID); err != nil {
+		t.Fatal(err)
 	}
 	pollCondition(t, func() bool { _, err := os.Lstat(root); return errors.Is(err, os.ErrNotExist) })
 }

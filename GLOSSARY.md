@@ -48,11 +48,7 @@ A ready worker with no active or queued request, pending approval or worker ques
 
 **Worker section**
 
-A collapsible part of the TUI worker list grouped by **Worker owner**, **Run budget**
-
-An optional limit and reservation per paid start, keyed by owner and run ID within one service. [Run budgets](docs/coordinating-agent.md#run-budgets)
-
-**Run label** or current state. Conversation and run sections show workers needing attention first. The state view has three sections derived from the **worker state**: Needs you holds `◉` workers and every worker with a reply or failure the user has not read, also while it works on; Working holds the other `●` workers; Ready, read holds the rest (`○`, and `✕` once the failure is read). A section header counts its working workers with `●` and its ready ones with `○`, the glyphs of their cards. Folds are separate for each tab and view. A folded section keeps its counts and attention markers.
+A collapsible part of the TUI worker list grouped by **Worker owner**, **Run label** or current state. Conversation and run sections show workers needing attention first. The state view has three sections derived from the **worker state**: Needs you holds `◉` workers and every worker with a reply or failure the user has not read, also while it works on; Working holds the other `●` workers; Ready, read holds the rest (`○`, and `✕` once the failure is read). A section header counts its working workers with `●` and its ready ones with `○`, the glyphs of their cards. Folds are separate for each tab and view. A folded section keeps its counts and attention markers.
 
 **Worker name**
 

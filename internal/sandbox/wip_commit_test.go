@@ -233,11 +233,11 @@ func TestWIPCommitStaysPublishedWhenGitCannotNameIt(t *testing.T) {
 
 	code, err := b.runStep(brokerStep{kind: commitWIP, args: []string{"commit", "--message", "WIP: w (canceled)"}})
 
-	if code != 0 || err != nil || !b.wipCommitted || b.wipHeadErr == nil {
-		t.Fatalf("runStep = %d, %v; committed %v, head error %v", code, err, b.wipCommitted, b.wipHeadErr)
+	if code != 0 || err != nil || b.wipCommit == "" || b.wipRecordErr != nil {
+		t.Fatalf("runStep = %d, %v; commit %q, record error %v", code, err, b.wipCommit, b.wipRecordErr)
 	}
-	if head := runGit(t, tree.checkout, "rev-parse", "HEAD"); head == before {
-		t.Fatal("no commit was made")
+	if head := runGit(t, tree.checkout, "rev-parse", "HEAD"); head == before || head != b.wipCommit {
+		t.Fatalf("HEAD = %s, expected the exact new commit %s", head, b.wipCommit)
 	}
 	if status := runGit(t, tree.checkout, "status", "--porcelain"); status != "" {
 		t.Errorf("status = %q, want the index published with the commit", status)

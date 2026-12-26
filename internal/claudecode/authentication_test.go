@@ -63,6 +63,13 @@ func TestClaudeCodeNamesWhyItsLoginFailed(t *testing.T) {
 			want:    []string{loginError},
 			without: []string{"API status"},
 		},
+		{
+			name: "invalid key without a status",
+			result: `{"type":"result","subtype":"success","is_error":true,` +
+				`"result":"Invalid API key · Please run /login","session_id":"session-1"}`,
+			want:    []string{loginError},
+			without: []string{"API status"},
+		},
 	}
 
 	for _, test := range tests {
@@ -85,6 +92,47 @@ func TestClaudeCodeNamesWhyItsLoginFailed(t *testing.T) {
 				if strings.Contains(message, unwanted) {
 					t.Errorf("error %q contains %q", message, unwanted)
 				}
+			}
+		})
+	}
+}
+
+func TestClaudeCodeUsesTheFinalCauseRatherThanLoginWords(t *testing.T) {
+	const task = `{"type":"user","message":{"content":"Check src/login.go and the not logged in message."},"session_id":"session-1"}`
+	const earlierLogin = `{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"OAuth token has expired"}]},"session_id":"session-1"}`
+	for _, test := range []struct {
+		name, result, want string
+	}{
+		{
+			name:   "path in turn limit",
+			result: `{"type":"result","subtype":"error_max_turns","is_error":true,"result":"Stopped while editing src/login.go."}`,
+			want:   "maximum number of turns",
+		},
+		{
+			name:   "turn limit with retained status",
+			result: `{"type":"result","subtype":"error_max_turns","is_error":true,"api_error_status":401,"result":"Not logged in"}`,
+			want:   "maximum number of turns",
+		},
+		{
+			name:   "incidental path in execution error",
+			result: `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Could not open src/login.go."}`,
+			want:   "could not complete the request",
+		},
+		{
+			name:   "quoted login message in execution error",
+			result: `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Unexpected test output: Not logged in · Please run /login"}`,
+			want:   "could not complete the request",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lines := []string{task, test.result}
+			if strings.Contains(test.want, "maximum number of turns") {
+				lines = []string{task, earlierLogin, test.result}
+			}
+			turn, _ := observeStream(t, lines...)
+			err := turn.outcome(nil)
+			if err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "claude auth login") || turn.loginRejected() {
+				t.Fatalf("outcome = %v, loginRejected = %t; want %q", err, turn.loginRejected(), test.want)
 			}
 		})
 	}
@@ -164,7 +212,7 @@ func TestClaudeCodeKeepsARejectedLoginThroughAResultWithoutAStatus(t *testing.T)
 		want     string
 		rejected bool
 	}{
-		{name: "parallel requests", stream: []string{retried, retried, gaveUp, gaveUp, generic}, want: expired, rejected: true},
+		{name: "interleaved request failures", stream: []string{retried, retried, gaveUp, gaveUp, generic}, want: expired, rejected: true},
 		{name: "another request streams after giving up", stream: []string{retried, gaveUp, recovered, generic}, want: expired, rejected: true},
 		{name: "execution error", stream: []string{retried, gaveUp, execution}, want: expired, rejected: true},
 		{name: "gave up without a status", stream: []string{gaveUp, generic}, want: "(login expired)"},

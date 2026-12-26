@@ -170,19 +170,34 @@ func (m *model) noticeWorkerAttention(msg attentionMessage) tea.Cmd {
 		claim = m.claimAttentionNotification(msg, text)
 	}
 
-	if tabIndex < 0 || m.typingMessage() {
+	if tabIndex < 0 || m.typingMessage() ||
+		(m.question != nil && m.question.submitting) || (m.review != nil && m.review.submitting) {
 		return claim
 	}
-	if !slices.ContainsFunc(m.sessions[tabIndex].snapshot().Workers, func(worker core.Worker) bool { return worker.ID == msg.event.WorkerID }) {
+	data := m.sessions[tabIndex].snapshot()
+	if msg.sessionID == m.current {
+		data = m.data
+		if workerID, _ := m.decisionTarget(); workerID == msg.event.WorkerID {
+			return claim
+		}
+	}
+	if !slices.ContainsFunc(data.Workers, func(worker core.Worker) bool { return worker.ID == msg.event.WorkerID }) {
 		return claim
 	}
 
+	m.preserveQuestionDraft()
+	if m.question != nil || m.review != nil {
+		m.decisionExpired = "Selection changed · F3 finds open decisions"
+	}
+	m.clearDecisionInspection()
+	m.decisionOrigin = nil
+	m.question, m.review = nil, nil
 	m.switchSession(msg.sessionID)
 	index := slices.IndexFunc(m.data.Workers, func(worker core.Worker) bool { return worker.ID == msg.event.WorkerID })
 	if index < 0 {
 		return claim
 	}
-	m.review, m.question, m.changes = nil, nil, nil
+	m.changes = nil
 	m.selectWorker(index)
 	return claim
 }

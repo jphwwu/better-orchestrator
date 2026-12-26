@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const checkoutFixtureBuildID = "fixture-build-id"
@@ -89,6 +91,15 @@ func waitCheckoutFixture(t *testing.T, ready func() bool) {
 }
 
 func TestCheckoutUpdateJoinsTheSameDelayedServiceAfterTimeout(t *testing.T) {
+	testCheckoutUpdateJoinsDelayedService(t, false)
+}
+
+func TestCheckoutUpdateFinishesRestartAfterCancellation(t *testing.T) {
+	testCheckoutUpdateJoinsDelayedService(t, true)
+}
+
+func testCheckoutUpdateJoinsDelayedService(t *testing.T, cancelRestart bool) {
+	t.Helper()
 	root, state := scriptCheckout(t), shortUpdateState(t)
 	installed := filepath.Join(root, "bin", "better-orchestrator")
 	goDir := fakeCheckoutBuild(t, installed)
@@ -101,8 +112,17 @@ func TestCheckoutUpdateJoinsTheSameDelayedServiceAfterTimeout(t *testing.T) {
 	t.Setenv("FAKE_STOP_FILE", stop)
 	t.Setenv("FAKE_WORKERS", `{"workers":[]}`)
 	t.Setenv("FAKE_SERVICE_BUILD_ID", checkoutFixtureBuildID)
-	exited := startCheckoutFixture(t, installed, state, "FAKE_SERVICE_BUILD_ID=previous-build")
+	t.Setenv("FAKE_SHUTDOWN_FILE", "")
+	t.Setenv(alertsOffEnv, "1")
+	shutdown := ""
+	if cancelRestart {
+		shutdown = filepath.Join(state, "shutdown")
+	}
+	exited := startCheckoutFixture(t, installed, state, "FAKE_SERVICE_BUILD_ID=previous-build", "FAKE_SHUTDOWN_FILE="+shutdown)
 	t.Cleanup(func() {
+		if shutdown != "" {
+			_ = os.WriteFile(shutdown+".release", nil, 0600)
+		}
 		if err := os.WriteFile(stop, nil, 0600); err != nil {
 			t.Error(err)
 			return
@@ -128,8 +148,16 @@ func TestCheckoutUpdateJoinsTheSameDelayedServiceAfterTimeout(t *testing.T) {
 	}
 	var firstOutput strings.Builder
 	first := make(chan error, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	limit := 300 * time.Millisecond
+	wantErr := context.DeadlineExceeded
+	if cancelRestart {
+		limit = 10 * time.Second
+		wantErr = context.Canceled
+	}
 	go func() {
-		first <- activateCheckoutBuild(t.Context(), state, candidate, installed, checkoutFixtureBuildID, false, 300*time.Millisecond, &firstOutput, check)
+		first <- activateCheckoutBuild(ctx, state, candidate, installed, checkoutFixtureBuildID, false, limit, &firstOutput, check)
 	}()
 	select {
 	case <-checked:
@@ -147,15 +175,37 @@ func TestCheckoutUpdateJoinsTheSameDelayedServiceAfterTimeout(t *testing.T) {
 		t.Fatalf("concurrent update = %v", err)
 	}
 	close(allowInstall)
+	if cancelRestart {
+		waitCheckoutFixture(t, func() bool {
+			_, err := os.Stat(shutdown)
+			return err == nil
+		})
+		cancel()
+		select {
+		case err := <-first:
+			t.Fatalf("update returned before the old service released its lock: %v", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		if err := os.WriteFile(shutdown+".release", nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	select {
 	case err := <-first:
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "readiness unconfirmed") ||
+		if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "readiness unconfirmed") ||
 			strings.Contains(firstOutput.String(), "runs the new build") {
 			t.Fatalf("before recovery: %v\n%s", err, &firstOutput)
 		}
 		t.Log(firstOutput.String())
 	case <-time.After(10 * time.Second):
 		t.Fatal("the first updater did not finish")
+	}
+	if cancelRestart {
+		select {
+		case <-exited:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the old service did not exit")
+		}
 	}
 	select {
 	case <-exited:
@@ -223,7 +273,7 @@ func TestCheckoutReadinessRequiresTheIntendedBuildAndInstance(t *testing.T) {
 					}
 				})}}}
 				var output strings.Builder
-				err := confirmCheckoutReadiness(t.Context(), client, nil, 79, checkoutFixtureBuildID, time.Second, nil, &output)
+				err := confirmCheckoutReadiness(t.Context(), "", client, nil, 79, checkoutFixtureBuildID, time.Second, nil, &output)
 				if !errors.Is(err, context.DeadlineExceeded) || output.Len() != 0 {
 					t.Fatalf("readiness = %v, output %q", err, &output)
 				}
@@ -243,11 +293,74 @@ func TestCheckoutReadinessWaitsThroughAnEarlyReplyFromTheOldProcess(t *testing.T
 			fmt.Fprint(w, `{"pid":79,"build_id":"fixture-build-id"}`)
 		})}}}
 		var output strings.Builder
-		err := confirmCheckoutReadiness(t.Context(), client, nil, 79, checkoutFixtureBuildID, time.Second, nil, &output)
+		err := confirmCheckoutReadiness(t.Context(), "", client, nil, 79, checkoutFixtureBuildID, time.Second, nil, &output)
 		if err != nil || time.Now().Before(recoverAt) || !strings.Contains(output.String(), "new build (pid 79)") {
 			t.Fatalf("readiness at %s = %v, output %q", time.Now(), err, &output)
 		}
 	})
+}
+
+func TestCheckoutReadinessChecksTheWinnerAfterChildExit(t *testing.T) {
+	dir := t.TempDir()
+	lock, err := acquireServiceLock(dir, unix.O_CREAT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	for _, peer := range []int{80, 81} {
+		t.Run(strconv.Itoa(peer), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				recoverAt := time.Now().Add(250 * time.Millisecond)
+				client := &Client{actor: coordinator, http: &http.Client{Transport: profileTestTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if time.Now().Before(recoverAt) {
+						fmt.Fprint(w, `{"pid":80,"build_id":"previous-build"}`)
+						return
+					}
+					fmt.Fprint(w, `{"pid":80,"build_id":"fixture-build-id"}`)
+				})}}}
+				exited := make(chan error, 1)
+				exited <- errors.New("service lock already held")
+				var output strings.Builder
+				servicePID := func(context.Context) (int, error) { return peer, nil }
+				err := confirmCheckoutReadiness(t.Context(), dir, client, servicePID, 79, checkoutFixtureBuildID, time.Second, exited, &output)
+				if peer == 80 {
+					if err != nil || time.Now().Before(recoverAt) || !strings.Contains(output.String(), "new build (pid 80)") {
+						t.Fatalf("winner readiness = %v, output %q", err, &output)
+					}
+				} else if !errors.Is(err, context.DeadlineExceeded) || output.Len() != 0 {
+					t.Fatalf("mismatched socket peer = %v, output %q", err, &output)
+				}
+			})
+		})
+	}
+}
+
+func TestCheckoutReadinessReportsChildExitWithoutAReplacement(t *testing.T) {
+	exitErr := errors.New("history recovery failed")
+	exited := make(chan error, 1)
+	exited <- exitErr
+	client := &Client{actor: coordinator, http: &http.Client{Transport: profileTestTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"pid":79,"build_id":"fixture-build-id"}`)
+	})}}}
+	var output strings.Builder
+	err := confirmCheckoutReadiness(t.Context(), t.TempDir(), client, nil, 79, checkoutFixtureBuildID, time.Second, exited, &output)
+	if !errors.Is(err, exitErr) || !strings.Contains(err.Error(), "See service.log") || output.Len() != 0 {
+		t.Fatalf("child exit = %v, output %q", err, &output)
+	}
+}
+
+func TestCheckoutReadinessDoesNotConfirmAnAbortedResponse(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := &Client{actor: coordinator, http: &http.Client{Transport: profileTestTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		cancel()
+		fmt.Fprint(w, `{"pid":79,"build_id":"fixture-build-id"}`)
+	})}}}
+	var output strings.Builder
+	err := confirmCheckoutReadiness(ctx, "", client, nil, 79, checkoutFixtureBuildID, time.Second, nil, &output)
+	if !errors.Is(err, context.Canceled) || output.Len() != 0 {
+		t.Fatalf("aborted readiness response = %v, output %q", err, &output)
+	}
 }
 
 func TestServiceIdentityInspectionLeavesAResultForDelivery(t *testing.T) {

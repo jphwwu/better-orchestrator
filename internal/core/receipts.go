@@ -104,6 +104,9 @@ func (s *Service) newRequest(worker Worker, task string, sender Sender, submissi
 		request: Request{Receipt: receipt, Reviewer: reviewer, Task: task, Sender: sender, Sequence: len(worker.RequestIDs) + 1, Status: queued},
 		done:    make(chan struct{}), cancelContext: cancelContext, cancel: cancel, steering: newSteering(),
 	}
+	if worker.RunBudget == nil {
+		request.request.costOwner = &worker.WorkerOwner
+	}
 	if reviewer.CorrectionRounds > 0 {
 		request.request.enableCorrection(reviewer)
 		request.correctionOwner = worker.OwnerID

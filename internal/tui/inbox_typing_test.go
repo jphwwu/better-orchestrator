@@ -151,6 +151,10 @@ func TestTypingAfterAnyDialogClosedByItselfGoesToTheMessage(t *testing.T) {
 				t.Fatal("the dialog did not close by itself")
 			}
 
+			if tc.name == "review" || tc.name == "question" {
+				find(t, m, "Esc dismiss")
+				m = shortcut(m, tea.KeyEsc)
+			}
 			m = typeTimed(m, clock, "ok so please add", 2*time.Second)
 			noDecision(t, m, service, "typing after the "+tc.name+" closed")
 			if got := string(m.drafts[m.data.Workers[m.selected].ID].text); got != "ok so please add" {

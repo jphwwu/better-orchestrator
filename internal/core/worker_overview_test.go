@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +11,41 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
+
+func TestWorkerOverviewSelectsRunCostGroupsByMemberLabel(t *testing.T) {
+	service := newService(t.Context(), t.TempDir(), "", "")
+	budget := &RunBudget{RunID: "shared-budget", LimitNanoAIU: 100, ReserveNanoAIU: 10}
+	for _, entry := range []struct {
+		id, label, owner string
+		closed           bool
+		budget           *RunBudget
+		tokens           int64
+	}{
+		{"first", "Original", "mine", false, budget, 10},
+		{"archived", "Renamed", "mine", true, budget, 20},
+		{"open", "Open alias", "mine", false, budget, 30},
+		{"other", "Renamed", "other", false, nil, 100},
+	} {
+		w := Worker{ID: entry.id, WorkerIdentity: WorkerIdentity{RunLabel: entry.label},
+			WorkerOwner: WorkerOwner{OwnerID: entry.owner}, Closed: entry.closed, RunBudget: entry.budget,
+			RequestIDs: []string{entry.id}}
+		service.workers = append(service.workers, &workerRun{worker: w})
+		service.requests[entry.id] = &requestRun{request: Request{
+			Receipt: Receipt{RequestID: entry.id, WorkerID: w.ID},
+			Cost:    &CostRecord{State: CostMeasured, Runtime: RuntimeCodex, Tokens: &TokenCounts{InputTokens: entry.tokens}},
+		}}
+	}
+	own := service.workers[0].worker.costGroup()
+	other := service.workers[3].worker.costGroup()
+	for label, want := range map[string]map[string]string{
+		"Renamed":    {own: "codex 60 in, 0 out tokens", other: "codex 100 in, 0 out tokens"},
+		"Open alias": {own: "codex 60 in, 0 out tokens"},
+	} {
+		if got := service.WorkerOverview(label).RunGroups; !maps.Equal(got, want) {
+			t.Errorf("overview of %q has totals %v, want %v", label, got, want)
+		}
+	}
+}
 
 func TestParallelWorkerOverviewsPreserveTUIEvents(t *testing.T) {
 	fixture := startStallFixture(t, 0, 0)

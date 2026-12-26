@@ -138,6 +138,20 @@ func TestF1OnAWorkerStillConfirmsOnlyThatWorker(t *testing.T) {
 	find(t, m, "Worker closed · History saved")
 }
 
+func TestClosingALegacyRunDoesNotCloseTheOtherOwnersWorkers(t *testing.T) {
+	m := sectionCloseModel(100, 24, local.GroupByRun)
+	m.data.Workers[1].OwnerID, m.data.Workers[1].OwnerLabel = "other", "Other conversation"
+	m.data.Workers[1].Status = "working"
+	service := &sectionCloseService{}
+	m, _ = openSectionClose(m, service)
+	find(t, m, "Close 1 worker in Night run · Release conversation?")
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	deliverSectionCloseCommands(next.(model), cmd)
+	if !slices.Equal(service.closed, []string{"alpha"}) {
+		t.Fatalf("close requests = %v, want [alpha]", service.closed)
+	}
+}
+
 func TestSectionCloseListsWorkersAndWarnsAboutEachRisk(t *testing.T) {
 	m := sectionCloseModel(80, 28, local.GroupByRun)
 	m.data.Workers = []core.Worker{

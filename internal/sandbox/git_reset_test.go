@@ -2,10 +2,46 @@ package sandbox
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestWIPResetTreatsOldRecordsAsReadOnly(t *testing.T) {
+	tree := newWIPTree(t, "WIP: w (failed)")
+	writeTestFile(t, filepath.Join(tree.metadata.GitDir, wipCommitFile), tree.wip+"\n")
+	evidence, err := InspectWIPEvidence(tree.metadata.GitDir, tree.metadata.Branch)
+	if err != nil || evidence.Commit != tree.wip || evidence.State != "unproven" {
+		t.Fatalf("older record = %+v, %v", evidence, err)
+	}
+	assertResetRefused(t, tree.testWorktree, "git reset --soft HEAD~1", "legacy ID has no publication evidence")
+	assertResetRefused(t, tree.testWorktree, "git reset --soft "+tree.wip+"~1", "exact spelling does not prove a legacy ID")
+}
+
+func TestWIPResetPreservesARefChangedAfterVerification(t *testing.T) {
+	tree := newWIPTree(t, "WIP: w (failed)")
+	runGit(t, tree.checkout, "commit", "-q", "--allow-empty", "-m", "Intervening commit")
+	foreign := runGit(t, tree.checkout, "rev-parse", "HEAD")
+	ref := "refs/heads/" + tree.metadata.Branch
+	runGit(t, tree.checkout, "update-ref", ref, tree.wip, foreign)
+
+	result, err := fixtureGitCommand(t, tree.testWorktree, "git reset --soft "+tree.wip+"~1", func(_ string, args []string) *exec.Cmd {
+		if args[0] == "update-ref" {
+			runGit(t, tree.checkout, "update-ref", ref, foreign, tree.wip)
+		}
+		return exec.CommandContext(t.Context(), "git", args...)
+	})
+	if err != nil || result.ExitCode == 0 {
+		t.Fatalf("reset after a competing ref update = %+v, %v", result, err)
+	}
+	if head := runGit(t, tree.checkout, "rev-parse", "HEAD"); head != foreign {
+		t.Fatalf("HEAD = %s, want the intervening commit %s", head, foreign)
+	}
+	if status := runGit(t, tree.checkout, "status", "--porcelain"); status != "" {
+		t.Fatalf("the refused reset modified the index or files: %q", status)
+	}
+}
 
 // wipTree is a worktree whose branch tip is a WIP commit the service made.
 type wipTree struct {

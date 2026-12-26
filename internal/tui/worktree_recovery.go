@@ -26,6 +26,9 @@ func worktreeRecoveryLines(r *core.WorktreeRecovery, showAction bool) []string {
 		}
 		lines = append(lines, text)
 	}
+	if r.WIPEvidence != "" {
+		lines = append(lines, "WIP evidence · "+oneLine(r.WIPEvidence))
+	}
 	if r.WIPMessage != "" {
 		lines = append(lines, oneLine(r.WIPMessage))
 	}

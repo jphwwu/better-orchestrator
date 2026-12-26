@@ -101,12 +101,47 @@ func TestToolInventoryReportsDifferencesByName(t *testing.T) {
 	}
 }
 
+func TestToolInventoryIgnoresFencedExamples(t *testing.T) {
+	const table = "| CLI | MCP tools | Purpose |\n| --- | --- | --- |\n"
+	const entry = "| `wait` | `wait_for_reply` | Wait. |\n"
+	names := map[string]bool{"wait_for_reply": true}
+	for _, fence := range []string{"```", "~~~~"} {
+		doc := "## Interfaces\n" + fence + "markdown\n" + table + entry + fence + "\n\n" + table
+		if diff := toolInventoryDifferences(doc, names); !slices.Equal(diff, []string{"undocumented: wait_for_reply"}) {
+			t.Fatalf("example supplied a missing tool: %v", diff)
+		}
+		if diff := toolInventoryDifferences(strings.Replace(doc, "wait_for_reply", "access_report", 1)+entry, names); len(diff) != 0 {
+			t.Fatalf("example added a field to the inventory: %v", diff)
+		}
+	}
+}
+
+// A fenced example can contain both an interface heading and a tool table.
+func guideProse(doc string) string {
+	var result strings.Builder
+	var fence string
+	for line := range strings.SplitSeq(doc, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if fence != "" {
+			if strings.HasPrefix(trimmed, fence) && strings.Trim(trimmed, fence[:1]) == "" {
+				fence = ""
+			}
+		} else if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fence = trimmed[:len(trimmed)-len(strings.TrimLeft(trimmed, trimmed[:1]))]
+		} else {
+			result.WriteString(line)
+		}
+		result.WriteByte('\n')
+	}
+	return result.String()
+}
+
 // toolInventoryDifferences compares the MCP tools column of the table under
 // "## Interfaces", the binding tool list of the guide, with the actual tools. A
 // cell holds comma-separated code spans, or a dash for a command without an MCP
 // tool. Code elsewhere in the guide is not an inventory entry.
 func toolInventoryDifferences(doc string, actual map[string]bool) []string {
-	_, section, _ := strings.Cut("\n"+doc, "\n## Interfaces\n")
+	_, section, _ := strings.Cut("\n"+guideProse(doc), "\n## Interfaces\n")
 	section, _, _ = strings.Cut(section, "\n## ")
 	_, rows, found := strings.Cut(section, "\n| CLI | MCP tools | Purpose |\n| --- | --- | --- |\n")
 	if !found {

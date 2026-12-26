@@ -201,6 +201,64 @@ func TestJointCheckFailsOnInteractionDespitePassingWriterChecks(t *testing.T) {
 	}
 }
 
+func TestJointCheckReproducesCleanCRLFCheckouts(t *testing.T) {
+	f := newJointCheckFixture(t, false)
+	f.git(f.repo, "config", "core.autocrlf", "true")
+	// checkout-index can keep an index-matching file even with --force.
+	// Recreate the fixture files so the conversion actually takes place.
+	convert := func(path string) {
+		t.Helper()
+		for _, file := range strings.Split(f.git(path, "ls-files"), "\n") {
+			if err := os.Remove(filepath.Join(path, file)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.git(path, "checkout-index", "-u", "--all")
+		if data, err := os.ReadFile(filepath.Join(path, "shared")); err != nil || string(data) != "base\r\n" {
+			t.Fatalf("fixture did not use CRLF: %q, %v", data, err)
+		}
+	}
+	convert(f.repo)
+	for i := range f.changes {
+		change := &f.changes[i]
+		path := change.Worktree.Path
+		convert(path)
+		revision := checkoutRevision(t.Context(), path)
+		if !revision.canMatch() || revision.Changes != "" || revision.Tree == f.git(path, "rev-parse", "HEAD^{tree}") {
+			t.Fatalf("fixture did not produce a clean converted checkout: %+v", revision)
+		}
+		change.Worktree.Revision, change.FinishedRevision, change.Check.Revision = revision, revision, revision
+		if change.Review != nil {
+			change.Review.Revision = revision
+		}
+	}
+	report, err := f.run(t.Context(), func(ctx context.Context, host sandbox.HostCommand) (sandbox.CommandRun, error) {
+		for _, file := range []string{"shared", "alpha", "beta"} {
+			data, err := os.ReadFile(filepath.Join(host.Worktree, file))
+			if err != nil || !strings.HasSuffix(string(data), "\r\n") {
+				t.Fatalf("combined file %s lost CRLF conversion: %q, %v", file, data, err)
+			}
+		}
+		return runJointFixtureCommand(ctx, host)
+	})
+	if err != nil || !report.ChecksPassed || f.runs != 2 {
+		t.Fatalf("joint check rejected reproducible CRLF: %+v, %v", report, err)
+	}
+}
+
+func TestJointCheckExplainsUnverifiableFilteredCheckout(t *testing.T) {
+	f := newJointCheckFixture(t, false)
+	f.write(f.repo, ".gitattributes", "shared filter=lfs\n")
+	f.git(f.repo, "add", ".gitattributes")
+	f.commit(f.repo, "configure a filter")
+	f.write(f.repo, "shared", "materialized file with different bytes\n")
+
+	report, err := f.run(t.Context(), nil)
+	if err == nil || !strings.Contains(report.Blocker, `Git filter "lfs" for "shared"`) || f.runs != 0 {
+		t.Fatalf("filtered checkout did not fail before running commands: %+v, %v", report, err)
+	}
+}
+
 func TestJointCheckBlocksConflictDirtyBaseAndMissingEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason string

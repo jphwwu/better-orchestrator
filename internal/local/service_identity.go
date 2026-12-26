@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"net/http"
 	"os"
@@ -10,10 +11,11 @@ import (
 )
 
 type ServiceIdentity struct {
-	PID               int             `json:"pid"`
-	Build             buildinfo.Build `json:"build"`
-	JointCheckVersion int             `json:"joint_check_version,omitempty"`
-	BuildID           string          `json:"build_id,omitempty"`
+	PID                int             `json:"pid"`
+	Build              buildinfo.Build `json:"build"`
+	JointCheckVersion  int             `json:"joint_check_version,omitempty"`
+	JointCheckInstance string          `json:"joint_check_instance,omitempty"`
+	BuildID            string          `json:"build_id,omitempty"`
 }
 
 // The checkout updater stamps the Go build ID of the unstamped candidate
@@ -33,7 +35,8 @@ func (c *Client) ServiceIdentity(ctx context.Context) (ServiceIdentity, error) {
 }
 
 func registerServiceIdentity(mux *http.ServeMux) {
-	identity := ServiceIdentity{PID: os.Getpid(), Build: buildinfo.Current(), JointCheckVersion: jointCheckVersion, BuildID: checkoutBuildID}
+	identity := ServiceIdentity{PID: os.Getpid(), Build: buildinfo.Current(), JointCheckVersion: jointCheckVersion,
+		JointCheckInstance: rand.Text(), BuildID: checkoutBuildID}
 	mux.HandleFunc("GET /service", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, identity)
 	})

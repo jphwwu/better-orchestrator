@@ -24,7 +24,7 @@ func TestBrokerServiceCrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitPath := strings.TrimSpace(string(located))
-	for _, scenario := range []string{"before commit", "after commit", "another writer's lock", "unverifiable index"} {
+	for _, scenario := range []string{"before commit", "after commit", "another writer's lock", "unverifiable index", "after WIP publication"} {
 		t.Run(scenario, func(t *testing.T) {
 			tree := newTestWorktree(t)
 			before := runGit(t, tree.checkout, "rev-parse", "HEAD")
@@ -50,6 +50,16 @@ func TestBrokerServiceCrash(t *testing.T) {
 			}
 			_ = service.Wait()
 
+			if scenario == "after WIP publication" {
+				head := runGit(t, tree.checkout, "rev-parse", "HEAD")
+				proof, err := InspectWIPEvidence(tree.metadata.GitDir, tree.metadata.Branch)
+				if err != nil || head == before || proof.Commit != head || proof.State != "pending" {
+					t.Fatalf("published HEAD %s, evidence %+v, %v; want a journaled candidate", head, proof, err)
+				}
+				if _, err := os.Lstat(filepath.Join(tree.metadata.GitDir, wipCommitFile)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the service already finalized the WIP record: %v", err)
+				}
+			}
 			lock := filepath.Join(tree.metadata.GitDir, "index.lock")
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 			err := settleCrashedBroker(ctx, tree, gitPath)
@@ -91,7 +101,9 @@ func TestBrokerServiceCrash(t *testing.T) {
 			} else if _, err := os.Lstat(lock); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("criterion 2: the broker's index.lock after exit = %v, want it removed", err)
 			}
-			if scenario == "after commit" || scenario == "unverifiable index" {
+			if scenario == "after WIP publication" {
+				assertRecoveredWIP(t, tree, before)
+			} else if scenario == "after commit" || scenario == "unverifiable index" {
 				if got := runGit(t, tree.checkout, "log", "-1", "--format=%s"); got != "Keep the commit" {
 					t.Errorf("criterion 3: tip subject = %q, want the orphan's commit", got)
 				}
@@ -117,13 +129,18 @@ func TestBrokerCrashService(t *testing.T) {
 	tree := testWorktree{checkout: checkout, private: private, metadata: GitMetadata{
 		CommonDir: common, GitDir: filepath.Join(common, "worktrees", "w1"), Branch: "better-orchestrator/w1",
 	}}
-	run, err := fixtureGitCommand(t, tree, "git commit -am 'Keep the commit'", func(_ string, args []string) *exec.Cmd {
-		if args[0] != "commit" {
+	scenario := os.Getenv("BROKER_CRASH_SCENARIO")
+	subcommand := "commit"
+	if scenario == "after WIP publication" {
+		subcommand = "update-ref"
+	}
+	start := func(_ string, args []string) *exec.Cmd {
+		if args[0] != subcommand {
 			return exec.CommandContext(t.Context(), gitPath, args...)
 		}
 		const script = `
 case "$2" in
-	"after commit"|"unverifiable index") "$3" "${@:4}" || exit ;;
+	"after commit"|"unverifiable index"|"after WIP publication") "$3" "${@:4}" || exit ;;
 esac
 if [ "$2" = "unverifiable index" ]; then cp "$GIT_DIR/index" "$GIT_INDEX_FILE" || exit; fi
 : > "$GIT_INDEX_FILE.lock"
@@ -135,9 +152,59 @@ done
 : > "$1/done"
 `
 		return exec.CommandContext(t.Context(), "/bin/bash", append([]string{"-c", script, "slow-git", private,
-			os.Getenv("BROKER_CRASH_SCENARIO"), gitPath}, args...)...)
-	})
+			scenario, gitPath}, args...)...)
+	}
+	if scenario == "after WIP publication" {
+		b := fixtureBroker(tree, new(bytes.Buffer), start)
+		code, err := b.runStep(brokerStep{kind: commitWIP, args: []string{"commit", "--message", "WIP: fixture"}})
+		t.Fatalf("the service was not killed during WIP publication: %d, %v", code, err)
+	}
+	run, err := fixtureGitCommand(t, tree, "git commit -am 'Keep the commit'", start)
 	t.Fatalf("the service was not killed during Git: %+v, %v", run, err)
+}
+
+func assertRecoveredWIP(t *testing.T, tree testWorktree, base string) {
+	t.Helper()
+	head := runGit(t, tree.checkout, "rev-parse", "HEAD")
+	if got := runGit(t, tree.checkout, "rev-list", "--count", base+"..HEAD"); got != "1" {
+		t.Fatalf("commits since base = %q, want exactly one", got)
+	}
+	if got := runGit(t, tree.checkout, "show", "HEAD:a.txt"); got != "change after initial commit" {
+		t.Fatalf("the WIP commit saved %q", got)
+	}
+	if got := runGit(t, tree.checkout, "status", "--porcelain"); got != "" {
+		t.Fatalf("status after settlement = %q, want the index of the WIP", got)
+	}
+	const reset = "git reset --soft "
+	command := reset + head + "~1"
+	// Two independent readers can observe the proof. Neither consumes it,
+	// even when neither acknowledges it and the original service is gone.
+	reads := make(chan WIPEvidence, 2)
+	for range 2 {
+		go func() {
+			proof, _ := InspectWIPEvidence(tree.metadata.GitDir, tree.metadata.Branch)
+			reads <- proof
+		}()
+	}
+	for range 2 {
+		if proof := <-reads; proof.State != "verified" || proof.Commit != head || proof.RecoveryReset != command {
+			t.Fatalf("recovered WIP proof = %+v", proof)
+		}
+	}
+	assertResetRefused(t, tree, reset+"HEAD~1", "recovered WIP requires its exact ID")
+	result, err := fixtureGitTransaction(t, tree, command)
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("reset the recovered WIP: %+v, %v", result, err)
+	}
+	if got := runGit(t, tree.checkout, "rev-parse", "HEAD"); got != base {
+		t.Fatalf("HEAD after reset = %s, want %s", got, base)
+	}
+	if got := runGit(t, tree.checkout, "status", "--porcelain"); got != "M  a.txt" {
+		t.Fatalf("status after reset = %q, want the original change staged", got)
+	}
+	assertResetRefused(t, tree, command, "repeat after losing the first response")
+	runGit(t, tree.checkout, "update-ref", "refs/heads/"+tree.metadata.Branch, head, base)
+	assertResetRefused(t, tree, command, "late repeat after the ref returned to the old WIP")
 }
 
 func waitForCrashFixture(t *testing.T, path string) {

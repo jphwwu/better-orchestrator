@@ -19,6 +19,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/processgroup"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 	"golang.org/x/sys/unix"
 )
 
@@ -53,6 +54,7 @@ func TestOfflineWriterSoak(t *testing.T) {
 		t.Skipf("set %s and %s to opt in", offlineSoakDuration, offlineSoakBudget)
 	}
 	t.Log("Native eight-hour acceptance: not demonstrated by offline fixtures.")
+	t.Log("The cap covers sampled fixture scratch bytes. Synthetic cost records do not establish a native run budget.")
 	duration, err := time.ParseDuration(value)
 	if err != nil || duration <= 0 || duration > offlineSoakTarget {
 		t.Fatalf("%s must be a positive duration up to %s, got %q", offlineSoakDuration, offlineSoakTarget, value)
@@ -96,6 +98,7 @@ type soakWriter struct {
 	checkpointArgs    []string
 	tree              core.Worktree
 	head, contents    string
+	copilotTemp       string
 }
 
 type offlineSoak struct {
@@ -103,6 +106,7 @@ type offlineSoak struct {
 	owners    [2]*harness
 	log       string
 	root      string
+	scratch   []string
 	budget    uint64
 	ids       map[string]bool
 	acks      map[string]bool
@@ -112,7 +116,22 @@ type offlineSoak struct {
 func runOfflineSoakRound(t *testing.T, sameRepo bool, levels []int, dwell time.Duration, budget uint64) time.Duration {
 	t.Helper()
 	capacity(t, "/tmp", budget)
-	home := t.TempDir()
+	scratch, err := os.MkdirTemp("/tmp", "bo-soak-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(scratch); err != nil {
+			t.Error(err)
+		}
+	})
+	home, template := filepath.Join(scratch, "home"), filepath.Join(scratch, "template")
+	for _, path := range []string{home, template} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TMPDIR", scratch)
 	t.Setenv("HOME", home)
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("COPILOT_HOME", filepath.Join(home, "copilot-config"))
@@ -120,7 +139,7 @@ func runOfflineSoakRound(t *testing.T, sameRepo bool, levels []int, dwell time.D
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_COUNT", "0")
-	t.Setenv("GIT_TEMPLATE_DIR", t.TempDir())
+	t.Setenv("GIT_TEMPLATE_DIR", template)
 	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_CONFIG_PARAMETERS"} {
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
@@ -129,25 +148,27 @@ func runOfflineSoakRound(t *testing.T, sameRepo bool, levels []int, dwell time.D
 	}
 	t.Setenv("BETTER_ORCHESTRATOR_CLAUDE_CODE", "/nonexistent/claude")
 	t.Setenv("BETTER_ORCHESTRATOR_OPENCODE", "/nonexistent/opencode")
-	if dwell > 0 {
-		// The lifetime is part of the opted-in workload. Each CLI operation
-		// and each checkpoint still gets the ordinary fixture deadline.
-		longHarness(t, time.Duration(len(levels))*dwell)
-	}
+	// Every phase exercises at least two checkpoints. Each keeps its own
+	// deadline. Give startup, fault injection and shutdown a separate
+	// allowance so they cannot consume the next checkpoint's deadline.
+	const checkpointLimit = 90 * time.Second
+	longHarness(t, time.Duration(len(levels))*max(dwell, 2*checkpointLimit))
 	var log string
+	roots := []string{scratch}
 	if slices.Max(levels) > 1 {
 		executable, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
 		}
 		copilottest.Install(t, executable)
+		roots = append(roots, filepath.Dir(os.Getenv("BETTER_ORCHESTRATOR_COPILOT")))
 		log = filepath.Join(home, "copilot.log")
 		copilottest.Set(t, copilottest.LogVariable, log)
 	}
 	h := newSessionFixture(t)
 	run := &offlineSoak{
 		h: h, owners: [2]*harness{inClaudeConversation(h, deliveryOwnerSession), inCodexThread(h, deliveryOtherSession)},
-		log: log, root: filepath.Dir(h.stateDir), budget: budget,
+		log: log, root: filepath.Dir(h.stateDir), scratch: roots, budget: budget,
 		ids: make(map[string]bool), acks: make(map[string]bool), confirmed: make(map[string]bool),
 	}
 	// The product retains committed worktrees on close. The fixture owns its
@@ -161,6 +182,7 @@ func runOfflineSoakRound(t *testing.T, sameRepo bool, levels []int, dwell time.D
 		}
 	})
 	start := time.Now()
+	run.measure()
 	if log != "" {
 		run.copilotFaults()
 	}
@@ -190,6 +212,9 @@ func runOfflineSoakRound(t *testing.T, sameRepo bool, levels []int, dwell time.D
 		t.Logf("offline checkpoint series: shared_repo=%t, writers=%d, elapsed=%s, confirmed results=%d",
 			sameRepo, count, time.Since(phaseStart), len(run.confirmed))
 	}
+	if len(run.ids) != len(run.confirmed) || len(run.ids) != len(run.acks) {
+		t.Fatalf("recorded %d requests, issued %d acks and confirmed %d results", len(run.ids), len(run.acks), len(run.confirmed))
+	}
 	return time.Since(start)
 }
 
@@ -214,8 +239,13 @@ func (s *offlineSoak) measure() {
 		return
 	}
 	var bytes uint64
-	for _, root := range []string{s.root, s.h.home()} {
-		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	for _, root := range append(slices.Clone(s.scratch), s.root) {
+		// The fake launcher can already be under the fixture TMPDIR.
+		relative, err := filepath.Rel(s.scratch[0], root)
+		if root != s.scratch[0] && err == nil && filepath.IsLocal(relative) {
+			continue
+		}
+		err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil // A transient state file was already removed.
 			}
@@ -235,12 +265,12 @@ func (s *offlineSoak) measure() {
 		if err != nil {
 			t.Fatalf("measure scratch use: %v", err)
 		}
-		capacity(t, root, s.budget-min(bytes, s.budget))
 	}
 	if bytes >= s.budget {
 		t.Skipf("offline soak incomplete: scratch use %d bytes reached cap %d", bytes, s.budget)
 	}
-	t.Logf("offline scratch: %d / %d bytes", bytes, s.budget)
+	capacity(t, "/tmp", s.budget-bytes)
+	t.Logf("offline scratch sample: %d / %d logical bytes in tracked fixture directories", bytes, s.budget)
 }
 
 func (s *offlineSoak) writers(sameRepo bool, count int) []soakWriter {
@@ -298,15 +328,18 @@ func (s *offlineSoak) runCheckpoint(writers []soakWriter, cycle int) {
 	for i := range writers {
 		w := &writers[i]
 		owner := s.owners[w.owner]
-		token := fmt.Sprintf("writer-%d-cycle-%d", i, cycle)
+		token := fmt.Sprintf("offline-soak-writer-%d-cycle-%d", i, cycle)
 		task := pendingQuestionTask
+		if w.runtime == "codex" && runtime.GOOS == "darwin" {
+			task = soakCommitTask + token
+		}
 		if w.runtime == "copilot" {
 			// Each writer proves it has entered its turn before the test
 			// releases any of them. The deadline bounds a missing release.
 			appendToken := "printf ' %s' " + shellPath(token) + " >> shared.txt"
-			gate := "touch .soak-ready || exit; i=0; " +
+			gate := "printf '%s' \"$TMPDIR\" > .soak-temp && touch .soak-ready || exit; i=0; " +
 				"while ! test -f .soak-release; do i=$((i + 1)); test \"$i\" -lt 600 || exit 1; sleep 0.1; done; " +
-				"rm .soak-ready .soak-release && " + appendToken
+				"rm .soak-ready .soak-release .soak-temp && " + appendToken
 			task = copilottest.Steps(
 				copilottest.Step{Run: gate},
 				copilottest.Step{Git: "git add shared.txt"},
@@ -339,7 +372,7 @@ func (s *offlineSoak) runCheckpoint(writers []soakWriter, cycle int) {
 			if status.Worktree != nil {
 				w.tree = *status.Worktree
 			}
-			if status.AckID != "" || core.RequestFinished(status.Status) {
+			if status.Role != "writing" || status.AckID != "" || core.RequestFinished(status.Status) {
 				t.Fatalf("checkpoint ended before release or inspection issued ack: %+v", status)
 			}
 			if status.Status != "working" || w.tree.Path == "" {
@@ -352,20 +385,33 @@ func (s *offlineSoak) runCheckpoint(writers []soakWriter, cycle int) {
 			return err == nil
 		})
 		s.checkWorktree(w)
+		if w.runtime == "copilot" {
+			path := readFile(t, filepath.Join(w.tree.Path, ".soak-temp"))
+			root := filepath.Dir(path)
+			if filepath.Base(path) != "tmp" || filepath.Dir(root) != "/private/tmp" ||
+				!strings.HasPrefix(filepath.Base(root), "better-orchestrator-copilot-") {
+				t.Fatalf("unexpected temporary directory for %s: %q", w.start.WorkerID, path)
+			}
+			w.copilotTemp = root
+			s.scratch = append(s.scratch, root)
+		}
 	}
 	s.checkOwners(writers)
+	s.measure()
 	for i := range writers {
 		w := &writers[i]
-		token := fmt.Sprintf("writer-%d-cycle-%d", i, cycle)
+		token := fmt.Sprintf("offline-soak-writer-%d-cycle-%d", i, cycle)
 		if w.runtime == "codex" {
-			// The scripted App Server cannot commit. This real commit is
-			// a fixture checkpoint made while the worker waits for an answer.
-			file := filepath.Join(w.tree.Path, "shared.txt")
-			if err := os.WriteFile(file, []byte(readFile(t, file)+" "+token), 0o600); err != nil {
-				t.Fatal(err)
+			if runtime.GOOS != "darwin" {
+				// The portable smoke uses a test-authored commit: the Git
+				// broker requires macOS.
+				file := filepath.Join(w.tree.Path, "shared.txt")
+				if err := os.WriteFile(file, []byte(readFile(t, file)+" "+token), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				gitInCheckout(s.h, w.tree.Path, "add", "shared.txt")
+				gitInCheckout(s.h, w.tree.Path, "commit", "-m", token)
 			}
-			gitInCheckout(s.h, w.tree.Path, "add", "shared.txt")
-			gitInCheckout(s.h, w.tree.Path, "commit", "-m", token)
 			cliJSON[struct{}](s.owners[w.owner], "answer", w.checkpoint.RequestID, "--text", "Plain text")
 		} else if err := os.WriteFile(filepath.Join(w.tree.Path, ".soak-release"), nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -378,7 +424,7 @@ func (s *offlineSoak) runCheckpoint(writers []soakWriter, cycle int) {
 		if got := cliJSON[testReceipt](s.owners[w.owner], w.checkpointArgs...); got != w.checkpoint {
 			t.Fatalf("replayed submission = %+v, want %+v", got, w.checkpoint)
 		}
-		want := fmt.Sprintf("writer-%d-cycle-%d", i, cycle)
+		want := fmt.Sprintf("offline-soak-writer-%d-cycle-%d", i, cycle)
 		head := s.verifyCommit(w, want)
 		if runtime.GOOS == "darwin" && (result.Check == nil || result.Check.Status != "passed" ||
 			result.Check.Revision.Head != head || len(result.Check.Commands) != 1 || result.Check.Commands[0].ExitCode != 0 ||
@@ -391,10 +437,29 @@ func (s *offlineSoak) runCheckpoint(writers []soakWriter, cycle int) {
 		}
 		if w.runtime == "copilot" {
 			requireSoakCost(t, result, core.CostMeasured, copilottest.Usage["totalTokens"])
-		} else if result.Reply != "Received: Plain text" {
-			t.Fatalf("checkpoint %s lost its question answer: %q", w.checkpoint.RequestID, result.Reply)
+			credits := int64(430_000_000)
+			if cycle == 1 {
+				credits = 15_680_000_000
+			}
+			requireSoakCredits(t, result, credits)
+		} else {
+			if result.Reply != "Received: Plain text" {
+				t.Fatalf("checkpoint %s lost its question answer: %q", w.checkpoint.RequestID, result.Reply)
+			}
+			if result.Cost == nil || result.Cost.State != core.CostNotReported || result.Cost.Tokens != nil {
+				t.Fatalf("scripted checkpoint reported unexpected cost: %+v", result.Cost)
+			}
 		}
 		w.head = head
+		if cycle == 1 && runtime.GOOS == "darwin" {
+			s.review(w, want)
+		}
+		if cycle == 2 && runtime.GOOS == "darwin" {
+			changes := cliJSON[core.RequestChanges](s.owners[1-w.owner], "changes", w.start.RequestID)
+			if changes.FinishMatch != "stale" || changes.ReviewMatch != "stale" {
+				t.Fatalf("later commit left earlier evidence current: %+v", changes)
+			}
+		}
 	}
 	if cycle == 1 {
 		s.exerciseRecovery(&writers[0])
@@ -419,6 +484,29 @@ func (s *offlineSoak) checkWorktree(w *soakWriter) {
 	common := gitInCheckout(s.h, w.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if got := gitInCheckout(s.h, path, "rev-parse", "--path-format=absolute", "--git-common-dir"); got != common {
 		t.Fatalf("worktree %s belongs to %s, want %s", path, got, common)
+	}
+}
+
+func (s *offlineSoak) review(w *soakWriter, token string) {
+	t := s.h.t
+	t.Helper()
+	other := s.owners[1-w.owner]
+	receipt := cliJSON[testReceipt](other, "review", w.checkpoint.RequestID, "--reviewer-runtime", "codex")
+	reviewer := soakWriter{owner: w.owner, runtime: "codex", start: receipt}
+	s.record(&reviewer, receipt)
+	reviewTask := cliJSON[core.CoordinatorRequest](other, "status", receipt.RequestID, "--full").Task
+	if soakCommitToken.FindString(reviewTask) != token {
+		t.Fatalf("review %s did not receive checkpoint %s", receipt.RequestID, token)
+	}
+	result := s.deliver(&reviewer, receipt, "completed", false)
+	if result.Role != "read-only" || result.Review == nil || result.Review.Status != "clean" ||
+		result.Review.WriterRequestID != w.checkpoint.RequestID || result.Review.Revision.Head != w.head {
+		t.Fatalf("scripted independent review disagrees with checkpoint %s: %+v", w.checkpoint.RequestID, result)
+	}
+	changes := cliJSON[core.RequestChanges](other, "changes", w.checkpoint.RequestID)
+	if changes.ReviewMatch != "verified" || changes.Review == nil || changes.Review.Status != "clean" ||
+		changes.Review.ReviewerRequestID != receipt.RequestID || changes.Review.ReviewerWorkerID != receipt.WorkerID {
+		t.Fatalf("scripted independent review was not linked to its checkpoint: %+v", changes)
 	}
 }
 
@@ -486,8 +574,7 @@ func (s *offlineSoak) deliver(w *soakWriter, receipt testReceipt, want string, r
 	})
 	s.deliveryRecord(receipt, false)
 	if replay {
-		// Both coordinators independently inspect the other's committed
-		// revision when the phase includes both owners.
+		// Cross-owner inspection leaves the result pending.
 		changes := cliJSON[core.RequestChanges](other, "changes", receipt.RequestID)
 		head := gitInCheckout(s.h, w.tree.Path, "rev-parse", "HEAD")
 		if changes.RequestID != receipt.RequestID || changes.WorkerID != receipt.WorkerID ||
@@ -532,14 +619,17 @@ func (s *offlineSoak) deliver(w *soakWriter, receipt testReceipt, want string, r
 func (s *offlineSoak) copilotFaults() {
 	t := s.h.t
 	t.Helper()
-	w := soakWriter{runtime: "copilot", owner: 1}
+	w := soakWriter{runtime: "copilot", owner: 1, repo: s.h.repo}
 	owner := s.owners[w.owner]
-	commitInitialFile(s.h)
-	start := []string{"start", "--repo", s.h.repo, "--runtime", w.runtime, "--model", "gpt-6.2-sol"}
+	base := commitInitialFile(s.h)
+	gitInCheckout(s.h, w.repo, "config", "user.name", "Offline fixture")
+	gitInCheckout(s.h, w.repo, "config", "user.email", "fixture@example.invalid")
+	gitInCheckout(s.h, w.repo, "config", "core.hooksPath", os.DevNull)
+	start := []string{"start", "--repo", w.repo, "--role", "writing", "--runtime", w.runtime, "--model", "gpt-6.2-sol"}
 	copilottest.Set(t, copilottest.VersionVariable, "0.0.1")
 	w.start = cliJSON[testReceipt](owner, append(slices.Clone(start), "--task", "Reject the unavailable fixture version.")...)
 	s.record(&w, w.start)
-	if got := s.deliver(&w, w.start, "failed", false); !strings.Contains(got.Error, "reports Copilot CLI 0.0.1") {
+	if got := s.deliver(&w, w.start, "failed", false); got.Role != "writing" || !strings.Contains(got.Error, "reports Copilot CLI 0.0.1") {
 		t.Fatalf("invalid fixture installation = %+v", got)
 	}
 	if list := cliJSON[core.WorkerList](owner, "list"); len(list.Workers) != 0 {
@@ -548,21 +638,46 @@ func (s *offlineSoak) copilotFaults() {
 	copilottest.Set(t, copilottest.VersionVariable, copilottest.Pin)
 	open := func(want string, args ...string) core.CoordinatorRequest {
 		w.start = cliJSON[testReceipt](owner, append(slices.Clone(start), args...)...)
+		w.checkpoint = w.start
 		s.record(&w, w.start)
 		result := s.deliver(&w, w.start, want, false)
-		cliJSON[core.CloseResult](owner, "close", w.start.WorkerID, "--wait")
+		if result.Role != "writing" || result.Worktree == nil {
+			t.Fatalf("fault scenario did not reach a writing worktree: %+v", result)
+		}
+		w.tree, w.head = *result.Worktree, base
+		s.checkWorktree(&w)
 		return result
 	}
-	const task = "Finish a request with the healthy fixture."
-	requireSoakCost(t, open("completed", "--task", task), core.CostMeasured, copilottest.Usage["totalTokens"])
+	recoverWriter := func(token string) {
+		task := copilottest.Steps(
+			copilottest.Step{Run: "printf ' %s' " + shellPath(token) + " >> shared.txt"},
+			copilottest.Step{Git: "git add shared.txt"},
+			copilottest.Step{Git: "git commit -m " + shellPath(token)},
+		)
+		result := open("completed", "--task", task)
+		requireSoakCost(t, result, core.CostMeasured, copilottest.Usage["totalTokens"])
+		requireSoakCredits(t, result, 15_680_000_000)
+		w.contents = "main " + token
+		w.head = s.verifyCommit(&w, token)
+		s.close([]soakWriter{w})
+	}
+	recoverWriter("after-invalid-installation")
 	exhausted := open("failed", "--max-credits", "30", "--task", copilottest.ExhaustCreditsTask)
-	if !strings.Contains(exhausted.Error, "Session limit reached") || exhausted.Cost == nil ||
-		exhausted.Cost.Credits == nil || !strings.Contains(exhausted.Cost.Summary, "30.04 credits (measured)") {
+	if !strings.Contains(exhausted.Error, "Session limit reached") {
 		t.Fatalf("synthetic cap failure lost its cost or cause: %+v", exhausted)
+	}
+	requireSoakCredits(t, exhausted, 30_040_000_000)
+	if got := gitInCheckout(s.h, w.tree.Path, "rev-parse", "HEAD"); got != base ||
+		readFile(t, filepath.Join(w.tree.Path, "shared.txt")) != "main" ||
+		gitInCheckout(s.h, w.tree.Path, "status", "--porcelain") != "" {
+		t.Fatalf("credit cap changed the fault worktree: HEAD %s, want %s", got, base)
+	}
+	if closed := cliJSON[core.CloseResult](owner, "close", w.start.WorkerID, "--wait"); !closed.WorktreeRemoved || !closed.BranchRemoved {
+		t.Fatalf("clean capped writer left its checkout or branch: %+v", closed)
 	}
 	// A capped session cannot continue. A new approved fixture session
 	// proves that the failure did not make the service unusable.
-	requireSoakCost(t, open("completed", "--task", task), core.CostMeasured, copilottest.Usage["totalTokens"])
+	recoverWriter("after-credit-cap")
 }
 
 func (s *offlineSoak) ack(owner *harness, id string) {
@@ -643,6 +758,14 @@ func requireSoakCost(t *testing.T, got core.CoordinatorRequest, state core.CostS
 	}
 }
 
+func requireSoakCredits(t *testing.T, got core.CoordinatorRequest, nanoAIU int64) {
+	t.Helper()
+	if got.Cost == nil || got.Cost.Credits == nil || got.Cost.Credits.State != worker.CreditsExact ||
+		!got.Cost.Credits.Measured || got.Cost.Credits.NanoAIU == nil || *got.Cost.Credits.NanoAIU != nanoAIU {
+		t.Fatalf("request %s cost = %+v, want %d synthetic nano-AIU", got.RequestID, got.Cost, nanoAIU)
+	}
+}
+
 func (s *offlineSoak) conflict(writers []soakWriter) {
 	t := s.h.t
 	t.Helper()
@@ -694,6 +817,16 @@ func (s *offlineSoak) close(writers []soakWriter) {
 		if w.runtime == "copilot" {
 			if _, err := os.Stat(filepath.Join(s.h.stateDir, "copilot-home", w.start.WorkerID)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("private Copilot home remains after close: %v", err)
+			}
+			if w.copilotTemp != "" {
+				// Process shutdown precedes the periodic private-directory sweep.
+				pollUntil(t, func() bool {
+					_, err := os.Lstat(w.copilotTemp)
+					if err != nil && !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("inspect private Copilot scratch %s: %v", w.copilotTemp, err)
+					}
+					return errors.Is(err, os.ErrNotExist)
+				})
 			}
 		}
 	}
