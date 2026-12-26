@@ -51,6 +51,31 @@ func (f buildFixture) access(t *testing.T) BuildAccess {
 	return access
 }
 
+func TestProjectOnlyBuildAccessSkipsUserSettingsAndRedirectsNPM(t *testing.T) {
+	f := newBuildFixture(t)
+	f.write(t, ".npmrc", "script-shell=/missing-shell\n")
+	f.write(t, ".m2/settings.xml", "<settings><profiles/></settings>")
+	f.write(t, ".m2/repository/a.jar", "")
+	access, err := NewBuildAccess(BuildDirectories{ProjectOnly: true, Temp: f.temp, Cache: f.cache, Settings: f.settings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(access.Read) != 0 {
+		t.Fatalf("shared build paths = %v", access.Read)
+	}
+	if files, err := os.ReadDir(f.settings); err != nil || len(files) != 0 {
+		t.Fatalf("copied settings = %v, %v", files, err)
+	}
+	for name, want := range map[string]string{
+		"NPM_CONFIG_USERCONFIG": os.DevNull, "NPM_CONFIG_GLOBALCONFIG": filepath.Join(f.temp, "npmrc"),
+		"GOCACHE": filepath.Join(f.cache, "go-build"), "TMPDIR": f.temp,
+	} {
+		if got := lookupEnv(access.Environment, name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
 // A worker whose runtime runs its commands gets the toolchains and caches the
 // host sandbox opens, and nothing of the credentials next to them.
 func TestBuildAccessOpensToolchainsBelowTheHomeAndNoCredentials(t *testing.T) {

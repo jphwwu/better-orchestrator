@@ -100,7 +100,7 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 		group.TestedRevision = tested
 	}
 
-	done := update.Status != "" && update.Status != "running"
+	done := update.Status != "" && update.Status != "running" && request.request.Status != canceling
 	group.Output = request.output.append(outputItem{turn: update.TurnID, item: update.ItemID}, group.Output, update.Output, update.Delta, done)
 	if !request.isCanceled() {
 		s.showActivityLocked(run, group.activity)

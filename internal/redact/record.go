@@ -71,7 +71,7 @@ func (f Filter) recordValue(value any) any {
 			v[i] = f.recordValue(child)
 		}
 	case string:
-		return ProviderKeys(f.plain(v))
+		return f.plain(v)
 	}
 	return value
 }
@@ -177,7 +177,8 @@ func (f Filter) jsonText(text string) string {
 		}
 		// The reviewer and verifier use these values to identify a
 		// decision, even if a short credential happens to be the same word.
-		if key == "verdict" || key == "id" || key == "status" {
+		if key == "verdict" && (value == "clean" || value == "findings" || value == "incomplete") ||
+			key == "status" && (value == "confirmed" || value == "refuted") {
 			key = ""
 			continue
 		}

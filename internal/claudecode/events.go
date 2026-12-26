@@ -78,6 +78,8 @@ type turnUpdates struct {
 	// control stream (send_now.go).
 	steering     *worker.Steering
 	startedModel bool
+	// writerPrompted excludes the empty policy check and read-only turns.
+	writerPrompted bool
 	// startedTool is set once the model called a tool in this turn.
 	startedTool bool
 	result      struct {
@@ -329,12 +331,26 @@ func (t *turnUpdates) finishTool(block contentBlock) {
 	}
 }
 
+var errMissingResult = errors.New("Claude Code exited without a request result; check the installation and configured access with claude auth status")
+
+// A writer can lose the stream before the second init, during a tool call,
+// or at EOF without a result. None of these proves the task did no work.
+func (t *turnUpdates) writerStreamError(readError error) error {
+	if !t.writerPrompted || t.result.Seen {
+		return readError
+	}
+	if readError == nil {
+		readError = errMissingResult
+	}
+	return fmt.Errorf("%w. %w", readError, worker.ErrUncertainWrite)
+}
+
 func (t *turnUpdates) outcome(processError error) error {
 	switch {
 	case t.result.Failed && t.result.AuthenticationFailed:
 		return t.authenticationError()
 	case !t.result.Seen:
-		return errors.New("Claude Code exited without a request result; check the installation and configured access with claude auth status")
+		return errMissingResult
 	case t.result.Failed && t.result.MaxTurns:
 		// The result names the cause; an earlier retry does not change it.
 		return errors.New("Claude Code stopped at its maximum number of turns; check max turns in the Claude Code settings or split the task")

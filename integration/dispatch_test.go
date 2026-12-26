@@ -167,10 +167,17 @@ func testUnconfirmedDispatch(t *testing.T, runtime, effect, victim string) {
 	}
 	dirty := effect == "after-write"
 	if victim == "service" {
+		if result.CanRetry || result.RetryNote != "" {
+			t.Fatalf("interrupted request offered a retry: %+v", result)
+		}
 		if result.WorktreeOutcome != "unknown" || result.Commits != nil || result.Uncommitted != nil || result.FinishedRevision != (core.RequestRevision{}) {
 			t.Fatalf("invented finish evidence: %+v", result)
 		}
 	} else {
+		if !result.CanRetry || !strings.Contains(result.RetryNote, "entire task") ||
+			!strings.Contains(result.RetryNote, "request_changes") || !strings.Contains(result.RetryNote, "only the remaining work") {
+			t.Fatalf("missing warning about retrying the full task: %+v", result)
+		}
 		commits := 0
 		if effect == "after-commit" {
 			commits = 1
@@ -188,6 +195,7 @@ func testUnconfirmedDispatch(t *testing.T, runtime, effect, victim string) {
 	}
 	status := cliJSON[core.CoordinatorRequest](owner, "status", first.RequestID)
 	if status.Status != wantStatus || status.Revision != before.Revision || status.Error != result.Error || status.AckID != "" ||
+		status.CanRetry != result.CanRetry || status.RetryNote != result.RetryNote ||
 		status.FinishedRevision != result.FinishedRevision || !reflect.DeepEqual(status.RequestWorktreeOutcome, result.RequestWorktreeOutcome) {
 		t.Fatalf("status after restart: %+v", status)
 	}

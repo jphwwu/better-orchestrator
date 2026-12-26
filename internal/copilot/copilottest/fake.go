@@ -746,6 +746,8 @@ func (s *server) prompt(request incoming) error {
 			}
 		}
 		return s.finish(request.ID, "end_turn")
+	case DiagnosticErrorTask:
+		return s.diagnosticError(request.ID)
 	case SessionErrorTask:
 		if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": "Error: Execution failed: Model \"gpt-5.6-sol\" is not available."}}); err != nil {
 			return err

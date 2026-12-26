@@ -48,6 +48,9 @@ func TestWorkerAccessReportDescribesBothRolesWithoutClaimingProof(t *testing.T) 
 			// Use the fixture backend for both admissions, without a provider.
 			service.backends.Register(worker.Runtime(RuntimeCopilot), service.backends.Registered(worker.Codex))
 			input := StartInput{Runtime: rt, Role: role, Repository: initStartupTestRepository(t), Task: "fixture", AskApprovals: rt == RuntimeCodex && role == writing}
+			if rt == RuntimeCopilot && role == writing {
+				input.Reviewer = ReviewerOptions{Runtime: RuntimeCodex}
+			}
 			preview, err := service.PreviewWorkerStart(input.Options())
 			if err != nil {
 				t.Fatal(err)
@@ -69,10 +72,35 @@ func TestWorkerAccessReportDescribesBothRolesWithoutClaimingProof(t *testing.T) 
 			if rt == RuntimeCodex && (!report.BroadAccess || !strings.Contains(report.Read.Scope, "outside") || !strings.Contains(report.MCP.Scope, "default")) {
 				t.Errorf("Codex risks missing: %+v", report)
 			}
+			if rt == RuntimeCopilot && !strings.Contains(report.Tools.Scope, ".github/hooks") {
+				t.Errorf("sandboxed hooks missing: %+v", report)
+			}
+			if rt == RuntimeCopilot && role == writing && (!report.BroadAccess || !strings.Contains(report.Review.Scope, "reviewer (Codex) can read outside")) {
+				t.Errorf("Codex reviewer missing: %+v", report)
+			}
 			if (role == writing) != strings.Contains(report.Git.Scope, "stage") {
 				t.Errorf("wrong Git rights: %+v", report)
 			}
 		}
+	}
+}
+
+func TestWorkerAccessReportIncludesReviewersAndVerifier(t *testing.T) {
+	writer := resolvedStart{startSettings: startSettings{Runtime: RuntimeCopilot, Role: writing}}
+	writer.Reviewer = ReviewerOptions{Runtime: RuntimeCodex, VerifyFindings: profilePointer(true)}
+	report := writer.accessReport()
+	if !report.BroadAccess || !strings.Contains(report.Review.Scope, "reviewer (Codex) can read outside") ||
+		!strings.Contains(report.Review.Scope, "verifier (Codex)") || !strings.Contains(report.Review.Scope, "default MCP") {
+		t.Fatalf("Codex review rights = %+v", report.Review)
+	}
+	writer.Reviewer = ReviewerOptions{
+		Reviewers:      []ReviewerSpec{{Runtime: RuntimeCopilot}, {Runtime: RuntimeCopilot}},
+		VerifyFindings: profilePointer(true), Verifier: &VerifierSpec{Runtime: RuntimeCodex},
+	}
+	report = writer.accessReport()
+	if !report.BroadAccess || !strings.Contains(report.Review.Scope, "verifier (Codex) can read outside") ||
+		strings.Count(report.Review.Scope, "reviewer (Copilot CLI)") != 2 {
+		t.Fatalf("panel rights = %+v", report.Review)
 	}
 }
 
@@ -89,6 +117,9 @@ func TestProjectOnlyReceiptReplayAndRestartRequireTheSamePolicy(t *testing.T) {
 	receipt, err := f.service.Start(input)
 	if err != nil || receipt.AccessReport == nil || !receipt.AccessReport.ProjectOnly || !reflect.DeepEqual(preview.AccessReport, receipt.AccessReport) {
 		t.Fatalf("receipt %+v, %v", receipt, err)
+	}
+	if !strings.Contains(receipt.AccessReport.Tools.Scope, ".github/hooks") {
+		t.Fatalf("strict reader hooks missing: %+v", receipt.AccessReport)
 	}
 	if got := f.wait(t, receipt.RequestID); got.Status != completed || !got.ProjectOnly {
 		t.Fatalf("status = %+v", got)

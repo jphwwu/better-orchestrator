@@ -84,7 +84,9 @@ func (s *Service) recordThinking(run *workerRun, request *requestRun, update run
 	if update.Text != nil {
 		block.CutBytes = 0
 	}
-	text := request.output.append(outputItem{turn: update.TurnID, item: update.ItemID, thinking: true, message: update.Message}, block.Text, update.Text, update.Delta, update.Done)
+	// A runtime can close an unfinished block while handling cancellation.
+	done := update.Done && r.Status != canceling
+	text := request.output.append(outputItem{turn: update.TurnID, item: update.ItemID, thinking: true, message: update.Message}, block.Text, update.Text, update.Delta, done)
 	block.Text = ""
 	block.appendText(text)
 

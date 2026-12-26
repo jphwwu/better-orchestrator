@@ -98,6 +98,10 @@ var ErrInterrupted = errors.New("request interrupted by service shutdown")
 // outcome. A missing prompt response cannot rule out a file edit or commit.
 const UncertainWriteNote = "The worker may have changed files or made commits. Inspect changes REQUEST_ID (MCP request_changes) and git log before requesting only the remaining work."
 
+// ErrUncertainWrite accompanies the runtime error so status can warn about a
+// retry without interpreting text supplied by a provider.
+var ErrUncertainWrite = errors.New(UncertainWriteNote)
+
 // PromptSent reports, when anyone observes it, that the session is open and
 // the request's prompt goes to the runtime now.
 func (r Request) PromptSent() {

@@ -249,7 +249,7 @@ func (t *turn) converse(stop context.Context) (string, error) {
 			return "", nil
 		}
 		if req.Descriptor.Role == worker.Writing && !errors.Is(err, errUnsent) {
-			return "", fmt.Errorf("could not confirm the prompt reached Copilot CLI: %w. %s", err, worker.UncertainWriteNote)
+			return "", fmt.Errorf("could not confirm the prompt reached Copilot CLI: %w. %w", err, worker.ErrUncertainWrite)
 		}
 		return "", fmt.Errorf("the Copilot CLI did not take the prompt: %w", err)
 	}
@@ -277,9 +277,12 @@ func (t *turn) converse(stop context.Context) (string, error) {
 	case t.creditCapExhausted:
 		return finish(failedReply, errors.New(t.sessionError))
 	case errors.Is(err, errDisconnected):
-		err := fmt.Errorf("the Copilot CLI process ended during the request (%s); the next request starts a new process", s.conn.exitReasonAfterExit())
-		if req.Descriptor.Role == worker.Writing && !t.firstSeen {
-			err = fmt.Errorf("%w. Copilot CLI did not confirm the prompt. %s", err, worker.UncertainWriteNote)
+		err = fmt.Errorf("%w during the request (%s); the next request starts a new process", err, s.conn.exitReasonAfterExit())
+		if req.Descriptor.Role == worker.Writing {
+			if !t.firstSeen {
+				err = fmt.Errorf("%w. Copilot CLI did not confirm the prompt", err)
+			}
+			err = fmt.Errorf("%w. %w", err, worker.ErrUncertainWrite)
 		}
 		return finish(failedReply, err)
 	case err != nil:

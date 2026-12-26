@@ -40,7 +40,7 @@ var (
 	knownKeyShapes = regexp.MustCompile(`\b(?:sk[-_][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*)`)
 	auth           = regexp.MustCompile(`(?i)\b(basic|bearer)[ \t:]+[a-z0-9._~+/=-]+`)
 	userinfo       = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
-	bareUserinfo   = regexp.MustCompile(`[^\s/@:]+:[^\s/@]+@`)
+	bareUserinfo   = regexp.MustCompile(`[^\s/@:]+:[^\s/@]+@(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+`)
 	assignment     = regexp.MustCompile(`(?i)\b([\w-]*(?:api[-_]?key|token|secret|password|passwd|authorization|cookie|credential)|pwd)["']?[ \t]*[=:][ \t]*("(?:\\.|[^"\\])*"?|'[^']*'?|(?:basic|bearer)\s+[^\s",;&}\x27]+|[^\s",;&}\x27]+)`)
 	flag           = regexp.MustCompile(`(?i)(--(?:api[-_]?key|token|secret|password|passwd|authorization|cookie|credential))\s+("[^"]*"?|'[^']*'?|\S+)`)
 )
@@ -51,6 +51,16 @@ func (f Filter) Text(text string) string {
 		return ""
 	}
 	trimmed := strings.TrimSpace(text)
+	// Preserve the wrapper accepted by the structured review decoder.
+	if strings.HasPrefix(trimmed, "```") && strings.HasSuffix(trimmed, "```") {
+		tag, rest, ok := strings.Cut(trimmed[3:], "\n")
+		if ok && (strings.TrimSpace(tag) == "" || strings.EqualFold(strings.TrimSpace(tag), "json")) {
+			body := strings.TrimSuffix(rest, "```")
+			if json.Valid([]byte(body)) {
+				return strings.Replace(text, body, f.jsonText(body), 1)
+			}
+		}
+	}
 	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid([]byte(trimmed)) {
 		return f.jsonText(text)
 	}
@@ -73,10 +83,20 @@ func (f Filter) plain(text string) string {
 	}
 	if strings.Contains(text, "@") {
 		text = userinfo.ReplaceAllString(text, "${1}")
-		text = bareUserinfo.ReplaceAllString(text, "")
+		text = bareUserinfo.ReplaceAllStringFunc(text, func(match string) string {
+			_, host, _ := strings.Cut(match, "@")
+			return host
+		})
 	}
 	if strings.ContainsAny(text, ":=") {
-		text = assignment.ReplaceAllString(text, "${1}="+hidden)
+		text = assignment.ReplaceAllStringFunc(text, func(match string) string {
+			// A Go short variable declaration is not a credential.
+			name, rest, _ := strings.Cut(match, ":")
+			if strings.HasPrefix(rest, "=") && !strings.Contains(name, "=") {
+				return match
+			}
+			return assignment.ReplaceAllString(match, "${1}="+hidden)
+		})
 	}
 	if strings.Contains(text, "--") {
 		text = flag.ReplaceAllString(text, "${1} "+hidden)
@@ -93,7 +113,7 @@ func (f Filter) plain(text string) string {
 			return match[:at] + " " + hidden
 		})
 	}
-	return text
+	return ProviderKeys(text)
 }
 
 // WordByte prevents a short password from changing unrelated words.
@@ -193,7 +213,7 @@ func ProviderKeys(text string) string {
 // Error keeps cancellation, model rejection and other typed errors usable.
 func (f Filter) Error(err error) error {
 	if err != nil {
-		if text := ProviderKeys(f.Text(err.Error())); text != err.Error() {
+		if text := f.Text(err.Error()); text != err.Error() {
 			return filteredError{err, text}
 		}
 	}

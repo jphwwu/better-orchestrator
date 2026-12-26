@@ -176,8 +176,10 @@ type Request struct {
 	// ModelRefused is set when the model, or its provider, refused the
 	// request (worker.ModelRefusedError). A request recorded by an older
 	// build lacks it and shows only the old error text.
-	ModelRefused bool        `json:"model_refused,omitempty"`
-	ToolGroups   []ToolGroup `json:"tool_groups,omitempty"`
+	ModelRefused bool `json:"model_refused,omitempty"`
+	// UncertainWrite keeps the retry warning across service restarts.
+	UncertainWrite bool        `json:"uncertain_write,omitempty"`
+	ToolGroups     []ToolGroup `json:"tool_groups,omitempty"`
 
 	// MCPTitleCoverage records the Copilot servers known to use the recorded
 	// title format for this request. Older requests did not record this.
@@ -301,9 +303,8 @@ type RequestWorkerStatus struct {
 	// CanRetry reports that the request failed and can run again: the worker
 	// accepts a follow-up with the same task, in its worktree.
 	CanRetry bool `json:"can_retry,omitempty"`
-	// RetryNote is set on a failed request the model refused: the same task
-	// will probably be refused again, so rephrase it or use another model.
-	// can_retry stays technically correct.
+	// RetryNote warns when repeating a failed task could duplicate changes
+	// or lead to another model refusal. CanRetry reports availability only.
 	RetryNote string `json:"retry_note,omitempty"`
 }
 
@@ -1715,6 +1716,7 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 	end.request.RequestWorktreeOutcome = evidence.worktreeOutcome
 	if runError != nil {
 		end.request.Error = runError.Error()
+		end.request.UncertainWrite = errors.Is(runError, worker.ErrUncertainWrite)
 		var refused *worker.ModelRefusedError
 		end.request.ModelRefused = errors.As(runError, &refused)
 	} else if status == canceled && request.wip && !request.wipDone {

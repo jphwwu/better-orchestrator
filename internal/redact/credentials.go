@@ -19,7 +19,7 @@ func Environment(entries []string) []string {
 	var values []string
 	for _, entry := range entries {
 		name, value, _ := strings.Cut(entry, "=")
-		if !strings.Contains(name, "_SKIP_") || !strings.HasSuffix(name, "_AUTH") {
+		if name != "PWD" && (!strings.Contains(name, "_SKIP_") || !strings.HasSuffix(name, "_AUTH")) {
 			values = append(values, Setting(name, value)...)
 		}
 		if strings.HasSuffix(strings.ToUpper(name), "_HEADERS") {
@@ -59,13 +59,20 @@ func Setting(name, value string) []string {
 		if supplied {
 			values = append(values, base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+password)))
 		}
-		values = append(values, u.User.Username(), password, u.User.String())
+		// Do not hide ordinary short login names throughout the transcript.
+		if len(u.User.Username()) >= 8 || !supplied {
+			values = append(values, u.User.Username())
+		}
+		values = append(values, password, u.User.String())
 		// URL.String normalizes escapes. Retain the spelling the process
 		// actually received too, including a percent-encoded password.
 		_, authority, _ := strings.Cut(address, "//")
 		if raw, _, ok := strings.Cut(authority, "@"); ok {
 			login, pass, _ := strings.Cut(raw, ":")
-			values = append(values, raw, login, pass)
+			if len(login) >= 8 {
+				values = append(values, login)
+			}
+			values = append(values, raw, pass)
 		}
 	}
 	for key, query := range u.Query() {
@@ -129,5 +136,29 @@ func Configuration(data []byte) []string {
 		}
 	}
 	visit("", root)
+	return values
+}
+
+// MCPValues collects the launch credentials of a selected server. Do not
+// resolve environment references or load additional configuration files.
+func MCPValues(address string, env, headers map[string]string, args []string) []string {
+	values := Setting("url", address)
+	for name, value := range env {
+		values = append(values, Setting(name, value)...)
+	}
+	for name, value := range headers {
+		values = append(values, Header(name, value)...)
+	}
+	for i, arg := range args {
+		name, value, inline := strings.Cut(arg, "=")
+		if !inline && strings.HasPrefix(name, "-") && i+1 < len(args) {
+			value = args[i+1]
+		}
+		values = append(values, Setting(name, value)...)
+		values = append(values, Setting("url", arg)...)
+		if name, value, ok := strings.Cut(arg, ":"); ok {
+			values = append(values, Header(name, strings.TrimSpace(value))...)
+		}
+	}
 	return values
 }

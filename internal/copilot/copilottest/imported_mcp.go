@@ -8,10 +8,44 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // ImportedMCPToolTask asks the fake to call a tool of a named imported server.
 const ImportedMCPToolTask = "Call imported MCP tool: "
+
+const DiagnosticErrorTask = "Report a synthetic provider failure."
+
+// Echo only the test's known values, and only if the worker actually
+// received them. No server runs and the prompt contains no credentials.
+func (s *server) diagnosticError(id json.RawMessage) error {
+	servers, err := importedMCPServers()
+	if err != nil {
+		return err
+	}
+	var local struct {
+		Env  map[string]string
+		Args []string
+	}
+	var remote struct{ Headers map[string]string }
+	if json.Unmarshal(servers["local"], &local) != nil || json.Unmarshal(servers["remote"], &remote) != nil ||
+		local.Env["API_TOKEN"] != "fragNorthfragSouth" || local.Env["DB_PASSWORD"] != "v8K" ||
+		!slices.Equal(local.Args, []string{"--token=argumentFixture"}) || remote.Headers["Authorization"] != "Bearer mcpHeaderFixture" {
+		return errors.New("missing synthetic MCP configuration")
+	}
+	token := local.Env["API_TOKEN"]
+	echo := local.Env["DB_PASSWORD"] + " " + strings.TrimPrefix(local.Args[0], "--token=") + " " +
+		strings.TrimPrefix(remote.Headers["Authorization"], "Bearer ")
+	if err := s.say("reply-control "+token[:len("fragNorth")], token[len("fragNorth"):]+" "+echo); err != nil {
+		return err
+	}
+	message := "provider-control " + echo + " " + token + " rejected sk-fixture999999999"
+	s.writeHome(message)
+	if err := s.event("session.error", packet{"errorType": "query", "message": message}); err != nil {
+		return err
+	}
+	return s.finish(id, "end_turn")
+}
 
 // Copilot 1.0.125 honors cwd for imported stdio servers. Without it they
 // start in the session directory. They run outside the sandbox and inherit

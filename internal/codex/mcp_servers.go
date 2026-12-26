@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -126,10 +128,24 @@ type mcpServerSelection struct {
 	apps       bool
 }
 
+// Only the live thread sees these values, from the config response it
+// already needs. Discovery and previews continue to decode names alone.
+func serverCredentials(data json.RawMessage) []string {
+	var server struct {
+		URL     string            `json:"url"`
+		Args    []string          `json:"args"`
+		Env     map[string]string `json:"env"`
+		Headers map[string]string `json:"http_headers"`
+	}
+	// A future field shape must not disable filtering of the other fields.
+	_ = json.Unmarshal(data, &server)
+	return redact.MCPValues(server.URL, server.Env, server.Headers, server.Args)
+}
+
 func (s *Session) selectMCPServers(ctx context.Context, unconfigured unconfiguredMCPServers, selected []string) (*mcpServerSelection, error) {
 	var current struct {
 		Config *struct {
-			MCPServers mcpServerNames `json:"mcp_servers"`
+			MCPServers map[string]json.RawMessage `json:"mcp_servers"`
 		} `json:"config"`
 	}
 	if err := s.readMCPConfig(ctx, map[string]any{"cwd": s.checkout}, &current); err != nil {
@@ -138,7 +154,10 @@ func (s *Session) selectMCPServers(ctx context.Context, unconfigured unconfigure
 	if current.Config == nil {
 		return nil, errMissingMCPConfig
 	}
-	configured := current.Config.MCPServers
+	configured := make(mcpServerNames, len(current.Config.MCPServers))
+	for name := range current.Config.MCPServers {
+		configured[name] = struct{}{}
+	}
 	if err := validateMCPServerNames(configured, unconfigured, selected); err != nil {
 		return nil, err
 	}
@@ -146,6 +165,9 @@ func (s *Session) selectMCPServers(ctx context.Context, unconfigured unconfigure
 	selection := &mcpServerSelection{configured: make(map[string]bool, len(configured)), plugins: make(map[string]map[string]bool)}
 	for name := range configured {
 		selection.configured[name] = slices.Contains(selected, name)
+		if selection.configured[name] {
+			s.credentials = append(s.credentials, serverCredentials(current.Config.MCPServers[name])...)
+		}
 	}
 	for name, plugin := range unconfigured {
 		if _, ok := configured[name]; ok {

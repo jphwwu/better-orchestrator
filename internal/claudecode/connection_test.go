@@ -2,11 +2,49 @@ package claudecode
 
 import (
 	"encoding/json"
+	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
+
+func TestClaudeCodeWriterDisconnectAfterDispatch(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		lines     []string
+		uncertain bool
+	}{
+		{"policy check", []string{sendNowHandshake, sendNowInit}, false},
+		{"before turn init", []string{sendNowHandshake, sendNowInit, sendNowChecked}, true},
+		{"before result", []string{sendNowHandshake, sendNowInit, sendNowChecked, sendNowInit, replyDelta}, true},
+		{"reported failure", []string{sendNowHandshake, sendNowInit, sendNowChecked, sendNowInit, droppedResult}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := Session{id: "session-1", role: worker.Writing}
+			stream, childInput, err := newControlStream(t.Context(), &exec.Cmd{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.close()
+			defer childInput.Close()
+			turn, _ := observeStream(t)
+			readErr := session.readWritingTurn(streamLines(test.lines), turn, stream, "task", func() error { return nil })
+			err = turn.writerStreamError(readErr)
+			if err == nil {
+				err = turn.outcome(nil)
+			}
+			if err == nil || errors.Is(err, worker.ErrUncertainWrite) != test.uncertain {
+				t.Fatalf("outcome = %v, want uncertainty %t", err, test.uncertain)
+			}
+			if readErr != nil && !errors.Is(err, readErr) {
+				t.Fatalf("lost stream error %v in %v", readErr, err)
+			}
+		})
+	}
+}
 
 // The stream lines below are what Claude Code 2.1.332 printed in stream-json
 // mode when a scripted provider reset every connection.

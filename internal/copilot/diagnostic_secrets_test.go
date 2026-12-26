@@ -48,3 +48,19 @@ func TestDiagnosticSecretsCopilotReopen(t *testing.T) {
 		writeConfigFixture(t, source, mcpConfigFile, `{"mcpServers":{}}`)
 	}
 }
+
+func TestDiagnosticSecretsTornSession(t *testing.T) {
+	f := newFixture(t)
+	writeConfigFixture(t, f.home, "session-state/current/events.jsonl", `{"text":"unparsedMarker`)
+	writeConfigFixture(t, f.home, "session-state/current/session.json", `{"message":"fixture-control"}`)
+	s := Session{home: f.home, sessionID: "current"}
+	dir := t.TempDir()
+	if _, err := s.KeepRecord(t.Context(), dir, "record.json"); err != nil {
+		t.Fatal(err)
+	}
+	got := readConfigFixture(t, dir, "record.json")
+	redacttest.Check(t, "torn export", got, "fixture-control", "unparsedMarker")
+	if !strings.Contains(got, "omitted: invalid runtime record") {
+		t.Fatal("missing omission notice")
+	}
+}

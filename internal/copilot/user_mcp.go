@@ -116,7 +116,7 @@ func configureMCPServers(servers map[string]json.RawMessage, paths mcpImportPath
 			}
 		}
 		imported.names = append(imported.names, name)
-		secrets = append(secrets, server.credentialValues()...)
+		secrets = append(secrets, redact.MCPValues(server.URL, server.Env, server.Headers, server.Args)...)
 	}
 	imported.secrets = secretReplacer(secrets)
 	imported.credentials = secrets
@@ -303,28 +303,6 @@ func outsideMCPWritablePaths(path string, roots []string) error {
 	return nil
 }
 
-func (s userMCPServer) credentialValues() []string {
-	values := redact.Setting("url", s.URL)
-	for name, value := range s.Env {
-		values = append(values, redact.Setting(name, value)...)
-	}
-	for name, value := range s.Headers {
-		values = append(values, redact.Header(name, value)...)
-	}
-	for i, arg := range s.Args {
-		name, value, inline := strings.Cut(arg, "=")
-		if !inline && strings.HasPrefix(name, "-") && i+1 < len(s.Args) {
-			value = s.Args[i+1]
-		}
-		values = append(values, redact.Setting(name, value)...)
-		values = append(values, redact.Setting("url", arg)...)
-		if name, value, ok := strings.Cut(arg, ":"); ok {
-			values = append(values, redact.Header(name, strings.TrimSpace(value))...)
-		}
-	}
-	return values
-}
-
 func secretReplacer(secrets []string) *strings.Replacer {
 	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
 	var pairs []string
@@ -359,7 +337,7 @@ func (m importedMCP) protectPaths(home string) []string {
 }
 
 func (m importedMCP) diagnostic(value string) string {
-	return redact.ProviderKeys(m.filter.Text(m.redact(value)))
+	return m.filter.Text(m.redact(value))
 }
 
 func (m importedMCP) redactError(err error) error {

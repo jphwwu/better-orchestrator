@@ -150,6 +150,10 @@ func (s *Service) restoreBundles() {
 			}
 			continue
 		}
+		// A replay uses the saved status, independent of request history.
+		for i := range bundle.Content {
+			filterRestoredOutput(&bundle.Content[i].Request)
+		}
 		s.bundles[bundle.ID] = &bundle
 	}
 	s.pruneSingleAcksLocked()

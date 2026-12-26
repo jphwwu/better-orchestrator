@@ -418,6 +418,9 @@ func TestCommitStandsWhenCopilotExitsBeforeItReadsTheResult(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "ended during the request") {
 				t.Fatalf("request = %v, want the exit", err)
 			}
+			if !errors.Is(err, errDisconnected) || !errors.Is(err, worker.ErrUncertainWrite) {
+				t.Fatalf("missing disconnect or uncertain write: %v", err)
+			}
 			if got := w.commits(t); !slices.Equal(got, []string{"once", "start"}) || runs != 1 {
 				t.Errorf("commits = %q after %d runs, want the commit once", got, runs)
 			}

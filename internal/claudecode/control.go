@@ -180,6 +180,9 @@ func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, inp
 			if !verified || event.SessionID != s.id || event.IsError || event.Subtype != "success" || event.NumTurns == nil || *event.NumTurns != 0 {
 				return errors.New("Claude Code did not complete the writing policy check without a model turn")
 			}
+			// A broken pipe can leave the task's delivery uncertain, even
+			// before Claude Code confirms the policy for the real turn.
+			turn.writerPrompted = s.role == worker.Writing
 			if err := input.send(map[string]any{
 				"type": "user", "message": map[string]string{"role": "user", "content": task},
 			}); err != nil {

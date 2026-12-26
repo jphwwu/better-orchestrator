@@ -718,6 +718,9 @@ func (s *Session) Run(
 		s.promptAccepted()
 	}
 	if err != nil {
+		if s.private && (errors.Is(err, errACPDisconnected) || errors.Is(err, errACPSend)) {
+			return turn.failedReply(), fmt.Errorf("%w. %w", err, worker.ErrUncertainWrite)
+		}
 		var rejected modelRejection
 		if errors.As(err, &rejected) {
 			return turn.failedReply(), &worker.ModelRejectedError{Model: s.modelID, Err: rejected.error}
@@ -1012,8 +1015,10 @@ func (s *Session) call(ctx context.Context, method string, params object, result
 	return s.await(ctx, method, option, id, result, turn)
 }
 
-// errACPDisconnected reports that OpenCode's output ended.
-var errACPDisconnected = errors.New("OpenCode ACP disconnected; verify the installation or retry the request")
+var (
+	errACPDisconnected = errors.New("OpenCode ACP disconnected")
+	errACPSend         = errors.New("could not send a request to OpenCode ACP")
+)
 
 // await handles OpenCode's messages until the answer to the call id
 // arrives. option is the config option a session/set_config_option call
@@ -1027,6 +1032,9 @@ func (s *Session) await(ctx context.Context, method, option string, id []byte, r
 			return s.context.Err()
 		case event, ok := <-s.updates:
 			if !ok {
+				if !s.private || turn == nil {
+					return fmt.Errorf("%w; verify the installation or retry the request", errACPDisconnected)
+				}
 				return errACPDisconnected
 			}
 			if s.ObserveEvent != nil {
@@ -1262,7 +1270,7 @@ func (s *Session) send(ctx context.Context, event message) error {
 			return err
 		}
 
-		return errors.New("could not send a request to OpenCode ACP")
+		return errACPSend
 	}
 
 	return nil

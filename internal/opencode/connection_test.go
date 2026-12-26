@@ -2,13 +2,36 @@ package opencode
 
 import (
 	"context"
+	"errors"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
+
+func TestOpenCodeDisconnectWarnsOnlyWriters(t *testing.T) {
+	for _, writing := range []bool{false, true} {
+		reader, input, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		defer input.Close()
+		session := &Session{context: t.Context(), input: input, updates: make(chan message), private: writing}
+		close(session.updates)
+		_, err = session.Run(t.Context(), "task", nil, nil)
+		if !errors.Is(err, errACPDisconnected) || errors.Is(err, worker.ErrUncertainWrite) != writing {
+			t.Fatalf("writing=%t: disconnect = %v", writing, err)
+		}
+		if writing && (strings.Contains(err.Error(), "retry the request") || !strings.Contains(err.Error(), worker.UncertainWriteNote)) {
+			t.Fatalf("unsafe writer guidance: %v", err)
+		}
+	}
+}
 
 // The retry notices and the final error below are the messages OpenCode
 // 2.4.1 sent when a scripted provider reset every connection.

@@ -1,21 +1,28 @@
 package redacttest
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 type probe struct {
 	testing.TB
-	failed bool
+	report string
 }
 
-func (p *probe) Errorf(string, ...any) { p.failed = true }
+func (p *probe) Errorf(format string, args ...any) { p.report = fmt.Sprintf(format, args...) }
 
 func TestDiagnosticSecretsScanRejectsEachLeak(t *testing.T) {
-	markers := []string{"fragNorth", "fragSouth", "p4Z", "v8K", "z8W", "foreign-content", "alpha", "headerFixture", "proxyFixture", "argumentFixture", "queryFixture", "unknownFixture", "loginFixture", "sk-fixture999999999", "piece"}
-	for _, marker := range markers {
+	for _, test := range []struct{ output, want string }{
+		{"", "fixture lost its harmless control"},
+		{`{"reply":"control","error":"fragNorth"}`, "fixture exposed synthetic marker 0"},
+		{`{"reply":"control fragSouth"}`, "fixture exposed synthetic marker 1"},
+		{`{"reply":"control","error":"[redacted]"}`, ""},
+	} {
 		p := probe{TB: t}
-		Check(&p, "injection", "fixture-control "+marker, "fixture-control", markers...)
-		if !p.failed {
-			t.Fatal("scanner accepted an injected leak")
+		Check(&p, "fixture", test.output, "control", "fragNorth", "fragSouth")
+		if p.report != test.want {
+			t.Error("unexpected scan result or raw output in the failure report")
 		}
 	}
 }

@@ -51,6 +51,11 @@ func (s *Service) finishRuntimeOutput(request *requestRun, reply string, err err
 	s.mu.Lock()
 	filter := request.output.Filter
 	s.mu.Unlock()
+	// A stopped runtime can return its last cumulative update as a reply,
+	// even without an error. Preserve the same withheld suffix as ObserveReply.
+	if err != nil || request.isCanceled() {
+		return filter.Partial(reply), filter.Error(err)
+	}
 	return filter.Text(reply), filter.Error(err)
 }
 
@@ -94,6 +99,14 @@ func filterRestoredOutput(r *Request) {
 	}
 	for i := range r.thinking {
 		r.thinking[i].Text = output.Text(r.thinking[i].Text)
+	}
+	for i := range r.Questions {
+		question := &r.Questions[i]
+		original := question.Prompts
+		question.Prompts = output.recordedPrompts(original)
+		question.Answers = question.recordedAnswers(output.Filter, original, question.Answers)
+		question.AnswerConversationLabel = output.Text(question.AnswerConversationLabel)
+		question.EndReason = output.Text(question.EndReason)
 	}
 	for i := range r.Approvals {
 		approval := &r.Approvals[i]

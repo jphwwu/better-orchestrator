@@ -30,8 +30,35 @@ func (a *Acceptance) block(reason, action string) {
 	}
 }
 
+func (r *Request) requiresReview() bool {
+	return r.Reviewer.requested() || r.Review != nil || len(r.ReviewHistory) > 0
+}
+
+// A failed check or writer turn can prevent a panel from starting. The
+// work remains in the diff even if a follow-up or retry omits the reviewer.
+func (s *Service) reviewRequiredLocked(w *Worker, r *Request) bool {
+	if r.requiresReview() {
+		return true
+	}
+	for _, id := range w.RequestIDs {
+		// An interrupt can run before the latest request despite being
+		// submitted after it. Only truncate history for older inspections.
+		if id == r.RequestID && id != w.LatestRequestID {
+			break
+		}
+		prior := s.requests[id]
+		if prior == nil || prior.request.Status == canceled && !prior.request.ranForReview() {
+			continue
+		}
+		if prior.request.requiresReview() {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) acceptanceLocked(w Worker, r Request, c RequestChanges) Acceptance {
-	a := Acceptance{CheckMatch: "unverified", ReviewRequired: r.Reviewer.requested() || c.Review != nil || len(r.ReviewHistory) > 0}
+	a := Acceptance{CheckMatch: "unverified", ReviewRequired: c.Review != nil || s.reviewRequiredLocked(&w, &r)}
 	tree := c.Worktree
 	current := tree.Revision
 	if r.Status != completed || r.Error != "" {

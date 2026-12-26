@@ -69,7 +69,9 @@ func (s *Session) KeepRecord(_ context.Context, directory, name string) (worker.
 	for i := range files {
 		content, err := s.recordContent(files[i])
 		if err != nil {
-			return record, err
+			// A crash can tear the last event. Keep the other evidence,
+			// but never return the unparsed file or parser input.
+			content = "[omitted: invalid runtime record]"
 		}
 		files[i].Path = s.imported.diagnostic(files[i].Path)
 		files[i].Content = content

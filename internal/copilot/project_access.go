@@ -69,11 +69,29 @@ func checkProjectDescriptor(d worker.Descriptor, checkout string) error {
 			return fmt.Errorf("project_only: read path %q failed revalidation; start with the intended directories", path)
 		}
 	}
-	for _, path := range append(slices.Clone(d.ReadDirectories), checkout) {
+	roots := append(slices.Clone(d.ReadDirectories), checkout)
+	for _, path := range roots {
 		resolved, err := sandbox.CanonicalPath(path)
 		info, statErr := os.Stat(path)
 		if err != nil || resolved != path || statErr != nil || !info.IsDir() {
 			return fmt.Errorf("project_only: directory %q is missing or changed; start with its canonical path", path)
+		}
+	}
+	// A file tool can treat a path in the checkout as trusted without an
+	// ACP permission request. Refuse escaping or unresolved links before
+	// every open and task, including follow-ups on a live session.
+	for _, root := range roots {
+		if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.Type()&os.ModeSymlink == 0 {
+				return err
+			}
+			target, err := filepath.EvalSymlinks(path)
+			if err != nil || !slices.ContainsFunc(roots, func(dir string) bool { return contains(dir, target) }) {
+				return fmt.Errorf("cannot verify the target of link %q", path)
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("project_only: %w; use a checkout and read paths with links only to existing project files", err)
 		}
 	}
 	return nil

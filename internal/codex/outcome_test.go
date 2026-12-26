@@ -2,12 +2,36 @@ package codex
 
 import (
 	"encoding/json"
+	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
+
+func TestCodexWriterDisconnectAfterTurnStarted(t *testing.T) {
+	for _, event := range []message{
+		{Method: "turn/started", Params: json.RawMessage(`{"threadId":"thread","turn":{"id":"turn"}}`)},
+		{ID: json.RawMessage("1"), Result: json.RawMessage(`{"turn":{"id":"turn"}}`)},
+	} {
+		reader, input, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		defer input.Close()
+		session := &Session{context: t.Context(), thread: "thread", branch: "worker", input: input, incoming: make(chan incomingMessage, 1)}
+		session.incoming <- incomingMessage{message: event}
+		close(session.incoming)
+		_, err = session.Run(t.Context(), "task", ModelSettings{}, nil, func(ToolUpdate) {}, func(string) {})
+		if !errors.Is(err, errAppServerDisconnected) || !errors.Is(err, worker.ErrUncertainWrite) ||
+			strings.Contains(err.Error(), "did not confirm the prompt") {
+			t.Fatalf("disconnect after %+v: %v", event, err)
+		}
+	}
+}
 
 // finishedItem is the update the adapter sends for a finished item.
 func finishedItem(t *testing.T, session *Session, raw string) ToolUpdate {

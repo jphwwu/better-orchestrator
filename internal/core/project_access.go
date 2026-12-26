@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -50,6 +51,7 @@ type WorkerAccessReport struct {
 	MCP         AccessRight `json:"mcp"`
 	Approvals   AccessRight `json:"approvals"`
 	Tools       AccessRight `json:"tools"`
+	Review      AccessRight `json:"review,omitzero"`
 }
 
 func (r resolvedStart) accessReport() *WorkerAccessReport {
@@ -81,15 +83,16 @@ func (r resolvedStart) accessReport() *WorkerAccessReport {
 			report.Read.Scope += ", GitHub CLI configuration excluded by named profile"
 		}
 	} else {
-		report.Read = AccessRight{"checkout, shared Git metadata, private session files and logs, bundled skills and system directories including Homebrew, system configuration and system libraries", "Copilot sandbox and system defaults", "pending policy check, some system reads implicit"}
+		report.Read = AccessRight{"checkout, shared Git metadata, private session files and logs, bundled skills and system directories including Homebrew, system configuration and system libraries", "Copilot sandbox and system defaults", "pending command policy check, some system reads implicit, file tools rely on the trusted runtime"}
 		if !r.ProjectOnly {
 			report.Read.Scope += ", host toolchains and dependency caches"
 		}
 		report.Write = AccessRight{"private temporary, cache and session files", "Copilot sandbox", "pending policy check"}
-		report.Tools = AccessRight{"file search and read, no shell or edits", "Copilot CLI and permission table", "service checks permission requests, runtime process trusted"}
+		report.Tools = AccessRight{"file search and read, shell and edit requests refused", "Copilot CLI and permission table", "service checks permission requests, runtime process trusted"}
 		if r.Role == writing {
 			report.Tools.Scope = "file tools and sandboxed shell"
 		}
+		report.Tools.Scope += ", repository hooks (.github/hooks) can run sandboxed commands without a permission request"
 		if r.CopilotConfig == "user" || len(r.MCPServers) > 0 {
 			report.BroadAccess = true
 			report.MCP = AccessRight{fmt.Sprintf("%d selected servers", len(r.MCPServers)), "resolved Copilot imports", "servers outside the sandbox can use account files and network"}
@@ -112,6 +115,9 @@ func (r resolvedStart) accessReport() *WorkerAccessReport {
 		report.Read.Scope += ", diff snapshot"
 	}
 	if r.Role == writing {
+		if r.Reviewer.requested() {
+			report.addReviewAccess(r)
+		}
 		report.Write.Scope = "assigned worktree except Git and protected agent settings, private temporary and cache files"
 		if r.Runtime == RuntimeCopilot {
 			report.Write.Scope += ", private session files"
@@ -142,4 +148,45 @@ func (r resolvedStart) accessReport() *WorkerAccessReport {
 		}
 	}
 	return report
+}
+
+// Review workers use a separate snapshot and inherit the writer's read paths.
+// Only a Codex-to-Codex review inherits the MCP selection (newReviewWorker).
+func (report *WorkerAccessReport) addReviewAccess(r resolvedStart) {
+	var scopes []string
+	add := func(kind string, rt Runtime) {
+		scope := kind + " (" + rt.Label() + ") "
+		switch rt {
+		case RuntimeCodex:
+			report.BroadAccess = true
+			scope += "can read outside the project, including other worktrees and potentially process environments"
+			if r.Runtime == RuntimeCodex && r.MCPServers != nil {
+				scope += ", inherits the writer's MCP selection"
+			} else {
+				scope += ", uses Codex default MCP servers and connectors"
+			}
+		case RuntimeCopilot:
+			scope += "uses file tools, system paths, toolchains and caches, sandboxed repository hooks and no external MCP servers"
+		default:
+			report.BroadAccess = true
+			scope += "uses its own runtime permissions without a verified project read boundary"
+		}
+		scopes = append(scopes, scope)
+	}
+	panel := r.Reviewer.panel()
+	for _, reviewer := range panel {
+		add("reviewer", reviewer.Runtime)
+	}
+	if r.Reviewer.verifiesFindings() {
+		rt := panel[0].Runtime
+		if r.Reviewer.Verifier != nil {
+			rt = r.Reviewer.Verifier.Runtime
+		}
+		add("verifier", rt)
+	}
+	report.Review = AccessRight{
+		Scope:        "separate read-only workers with the review snapshot and inherited read paths. " + strings.Join(scopes, ". "),
+		Source:       "resolved review settings",
+		Verification: "each worker has its own runtime checks",
+	}
 }

@@ -10,6 +10,10 @@ The agent that starts workers on the user’s behalf and sends them tasks and fo
 
 An agent started by the coordinating agent. The user and the coordinating agent can both follow its work and address it directly.
 
+**Project access**
+
+The files, tools and services a worker can use. The access report describes the resolved settings before launch. In project-only mode the service also checks the runtime policy before sending the prompt. [Limits and supported runtimes](docs/worktree-commands.md#project-access)
+
 **Native subagent**
 
 A subagent Claude starts on its own. Better Orchestrator observes its lifecycle through Claude Code hooks, and Claude retains control of its execution.
@@ -165,6 +169,10 @@ The single commit "WIP: <worker name> (canceled)", "(failed)" or "(restarted)" t
 **Dissolving the WIP commit**
 
 Dropping the service's **WIP commit** with `git reset --soft HEAD~1` as a command of its own, so its changes stay staged and the worker commits them with a proper message: a restarted worker is told to do so, and a writer's next request may. The Git broker runs it once, only while HEAD is the WIP commit it recorded. A WIP commit the broker could not record cannot be dissolved; `wip_message` says so, and a restarted worker commits on top of it.
+
+**Request acceptance**
+
+An assessment of a finished writing request against the current worktree, recorded checks, tests and required independent review. A ready assessment leaves the final decision to the coordinator. Inspecting it does not acknowledge the worker's reply. [Inspect the evidence](docs/coordinating-agent.md#supervise-and-inspect)
 
 **Request revision**
 

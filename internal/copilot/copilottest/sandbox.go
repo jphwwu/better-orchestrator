@@ -15,7 +15,8 @@ import (
 // policy it applies. The fake logs it like every prompt.
 const PolicyCommand = "/sandbox policy"
 
-// ReadMarkers lets a fixture read its synthetic marker after permission.
+// ReadMarkers lets a fixture read synthetic markers and confines sandboxed
+// commands to the file data allowed in settings.json and system resources.
 const ReadMarkers = "read-markers"
 
 // SilentPolicy and ExitOnPolicy leave the policy check without a response.
@@ -264,10 +265,16 @@ func (s *server) answerPolicy(id json.RawMessage) error {
 // before a built-in read and before a command that names the path (measured),
 // and reports whether it was allowed.
 func (s *server) readFile(id json.RawMessage, path string) error {
-	allowed, err := s.requestPermission(packet{"toolCallId": "tool-read", "title": "Access paths outside trusted directories", "kind": "read", "status": "pending",
-		"rawInput": packet{"path": path}, "locations": []packet{{"path": path}}})
-	if err != nil {
-		return err
+	// Assume the least favorable behavior for a checkout link: the file
+	// tool trusts the spelling of the path and never asks permission.
+	allowed := scenario(ReadMarkers) && strings.HasPrefix(path, s.directory+"/")
+	if !allowed {
+		var err error
+		allowed, err = s.requestPermission(packet{"toolCallId": "tool-read", "title": "Access paths outside trusted directories", "kind": "read", "status": "pending",
+			"rawInput": packet{"path": path}, "locations": []packet{{"path": path}}})
+		if err != nil {
+			return err
+		}
 	}
 	text := "I could not read it."
 	if allowed {

@@ -297,7 +297,6 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 	} else {
 		readError = s.readTurn(scanner, &turn)
 	}
-	turn.thinking.finishMessage()
 	if readError != nil {
 		_ = cmd.Cancel()
 	}
@@ -328,8 +327,9 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 		processError = nil
 	}
 
-	if readError != nil {
-		return turn.text.String(), nil, readError
+	if err := turn.writerStreamError(readError); err != nil {
+		s.retired = true
+		return turn.text.String(), nil, err
 	}
 
 	if err := turn.outcome(processError); err != nil {
@@ -337,6 +337,9 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 		return turn.text.String(), &turn, err
 	}
 
+	// An abrupt EOF can cut a credential in half. Leave unfinished blocks
+	// at their last partial projection unless the turn completed.
+	turn.thinking.finishMessage()
 	s.markPrompted()
 	return turn.result.Text, &turn, nil
 }

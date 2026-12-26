@@ -209,6 +209,8 @@ type harness struct {
 	repo     string
 	stateDir string
 	service  *exec.Cmd
+	// A diagnostic test may fail precisely because the log carries a secret.
+	suppressServiceLog bool
 	// acks holds, per conversation, the ID that its next wait --any passes
 	// as --ack: the last bundle it read, as a coordinating agent does.
 	acks *sync.Map
@@ -361,7 +363,7 @@ func (h *harness) startService() {
 	t.Cleanup(func() {
 		_ = service.Process.Signal(os.Interrupt)
 		_ = service.Wait()
-		if t.Failed() {
+		if t.Failed() && !h.suppressServiceLog {
 			output, _ := os.ReadFile(logPath)
 			t.Logf("service output:\n%s", output)
 		}

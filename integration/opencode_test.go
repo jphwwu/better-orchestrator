@@ -1139,6 +1139,10 @@ func serveOpenCodeFixture(option string) error {
 			record("resumed=" + session)
 			response["result"] = packet{"configOptions": config()}
 		case "session/new":
+			if strings.Contains(os.Getenv("OPENCODE_CONFIG_CONTENT"), `"apiKey":"startupFixture"`) {
+				response["error"] = packet{"code": -32603, "message": "startup-control startupFixture rejected sk-startupKey123456"}
+				break
+			}
 			checkout = request.Params.Cwd
 			// The writer conformance matrix commits a gate file to hold startup.
 			// Bound the wait even if a failed test leaves the checkout behind.

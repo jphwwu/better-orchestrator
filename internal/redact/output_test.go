@@ -106,3 +106,30 @@ func TestDiagnosticSecretsPartialOverlappingPrefix(t *testing.T) {
 	f := New([]string{"fragNorth-piece-fragNorth"})
 	redacttest.Check(t, "live reply", f.Partial("control fragNorth-piece-fragNorth"), "control", "fragNorth", "piece")
 }
+
+func TestDiagnosticSecretsUntrustedFields(t *testing.T) {
+	const marker = "markerSecretFixture"
+	f := New([]string{marker})
+	for _, key := range []string{"status", "id", "verdict"} {
+		redacttest.Check(t, key, f.Text(`{"control":"ok","`+key+`":"`+marker+`"}`), "control", marker)
+	}
+	for _, raw := range []string{"control sk-fixture999999999", `{"text":"control sk-fixture999999999"}`} {
+		redacttest.Check(t, "provider", f.Text(raw), "control", "sk-fixture999999999")
+	}
+}
+
+func TestDiagnosticSecretsCodeAndFencedReview(t *testing.T) {
+	f := New(Environment([]string{"PWD=/project", "DATABASE_URL=postgres://test:x@example.invalid"}))
+	const code = "token := lexer.Next()\ntoken:=lexer.Next()\nredis:7.2@sha256:ff\ncd /project && go test"
+	if f.Text(code) != code {
+		t.Fatal("filter changed harmless code or the working directory")
+	}
+	const fence = "```json\n"
+	const end = "\n```"
+	body := `{"verdict":"findings","findings":[{"message":"control token=\"abc\""}]}`
+	got := f.Text(fence + body + end)
+	if !strings.HasPrefix(got, fence) || !strings.HasSuffix(got, end) || !json.Valid([]byte(got[len(fence):len(got)-len(end)])) {
+		t.Fatal("filter damaged the fenced verdict")
+	}
+	redacttest.Check(t, "fenced review", got, "control", "abc")
+}

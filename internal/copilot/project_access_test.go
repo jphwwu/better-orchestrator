@@ -2,7 +2,9 @@ package copilot
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -23,49 +25,86 @@ func TestProjectOnlyFileAccessAndRetargetedLinks(t *testing.T) {
 				d = w.fixture.descriptor("gpt-6.2-sol")
 			}
 			allowed, foreign, outside := canonical(t, t.TempDir()), filepath.Join(w.state(), "worktrees", "other", "other"), canonical(t, t.TempDir())
-			for _, root := range []string{allowed, foreign, outside} {
-				w.write(t, filepath.Join(root, "marker"), "fixture-marker")
-			}
+			git(t, w.repository, "worktree", "add", "-q", "--detach", foreign)
+			w.write(t, filepath.Join(foreign, "marker"), "foreign-marker")
+			w.write(t, filepath.Join(outside, "marker"), "outside-marker")
+			w.write(t, filepath.Join(allowed, "marker"), "allowed-marker")
 			link := filepath.Join(allowed, "link")
 			if err := os.Symlink(filepath.Join(allowed, "marker"), link); err != nil {
 				t.Fatal(err)
 			}
 			d.ProjectOnly = true
+			d.ReadPaths = []string{allowed}
 			d.ReadDirectories = []string{allowed}
+			checkoutLink := filepath.Join(w.checkout, "checkout-link")
+			if err := os.Symlink(filepath.Join(foreign, "marker"), checkoutLink); err != nil {
+				t.Fatal(err)
+			}
+			if unsafe, _, err := w.fixture.open(d, ""); err == nil || !strings.Contains(err.Error(), "project_only") {
+				if unsafe != nil {
+					unsafe.Close()
+				}
+				t.Fatalf("accepted foreign checkout link before open: %v", err)
+			}
+			if err := os.Remove(checkoutLink); err != nil {
+				t.Fatal(err)
+			}
 			session := w.open(t, d)
 			if !session.readablePaths(link) || session.policy.writable(allowed+"/marker") {
 				t.Fatal("extra directory must be readable only")
 			}
 			var first observed
-			if _, reply, err := (Backend{}).Run(session, first.request(w.fixture, d, copilottest.ReadTask+link, t.Context())); err != nil || !strings.Contains(reply, "fixture-marker") {
+			if _, reply, err := (Backend{}).Run(session, first.request(w.fixture, d, copilottest.ReadTask+link, t.Context())); err != nil || !strings.Contains(reply, "allowed-marker") {
 				t.Fatalf("allowed marker missing: %q, %v", reply, err)
 			}
 			if role == worker.Writing {
-				var seen observed
-				task := copilottest.Steps(copilottest.Step{Run: "printf 'all:\\n\\t@echo built > result\\n' > Makefile && /usr/bin/make", Sandboxed: true}, copilottest.Step{Git: "git add result"})
-				if _, _, err := (Backend{}).Run(session, seen.request(w.fixture, d, task, t.Context())); err != nil {
+				checkProjectShell(t, w, session, d, link, foreign, outside)
+			}
+			d.ResumeSessionID = session.ID()
+			session.Close()
+			session = w.open(t, d)
+			if !session.resumed || session.ID() != d.ResumeSessionID {
+				t.Fatal("strict session/load fell back to a new session")
+			}
+			if role == worker.Writing {
+				checkProjectShell(t, w, session, d, link, foreign, outside)
+			}
+			if err := os.Symlink(link, checkoutLink); err != nil {
+				t.Fatal(err)
+			}
+			var restored observed
+			if _, reply, err := (Backend{}).Run(session, restored.request(w.fixture, d, copilottest.ReadTask+checkoutLink, t.Context())); err != nil || !strings.Contains(reply, "allowed-marker") {
+				t.Fatalf("allowed checkout link after load: %q, %v", reply, err)
+			}
+			for _, path := range []string{checkoutLink, link} {
+				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
-				if got := w.git(t, "show", ":result"); got != "built" {
-					t.Fatalf("broker staged %q", got)
+				if err := os.Symlink(filepath.Join(foreign, "marker"), path); err != nil {
+					t.Fatal(err)
+				}
+				if session.readablePaths(path) {
+					t.Fatalf("permission table accepted link %q", path)
+				}
+				before := len(w.prompts())
+				var seen observed
+				_, reply, err := (Backend{}).Run(session, seen.request(w.fixture, d, copilottest.ReadTask+path, t.Context()))
+				if err == nil || !strings.Contains(err.Error(), "project_only") || reply != "" || len(w.prompts()) != before {
+					t.Fatalf("trusted link reached the runtime: %q, %v", reply, err)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
 				}
 			}
-			if err := os.Remove(link); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(filepath.Join(foreign, "marker"), link); err != nil {
-				t.Fatal(err)
-			}
-			for i, path := range []string{link, foreign + "/marker", outside + "/marker"} {
-				// A failed writer ends its process. The first call uses the
-				// live session in which the link just changed.
+			for i, path := range []string{foreign + "/marker", outside + "/marker"} {
+				// A failed writer ends its process.
 				if i > 0 && role == worker.Writing {
 					session = w.open(t, d)
 				}
 				var seen observed
 				_, reply, err := (Backend{}).Run(session, seen.request(w.fixture, d, copilottest.ReadTask+path, t.Context()))
 				refusal := "refused access to " + quote(path)
-				if !strings.Contains(reply, refusal) || strings.Contains(reply, "fixture-marker") {
+				if !strings.Contains(reply, refusal) || strings.Contains(reply, "foreign-marker") || strings.Contains(reply, "outside-marker") {
 					t.Fatalf("read %q: %q, %v", path, reply, err)
 				}
 				if role == worker.Writing {
@@ -78,6 +117,82 @@ func TestProjectOnlyFileAccessAndRetargetedLinks(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The fake asks only for the command. The kernel must deny
+// foreign reads even through a checkout link created within the command.
+func checkProjectShell(t *testing.T, w *writerFixture, session *Session, d worker.Descriptor, link, foreign, outside string) {
+	t.Helper()
+	want := "initial"
+	if session.resumed {
+		want = "restored"
+	}
+	probe := fmt.Sprintf(`set -e
+export LC_ALL=C
+test "$(/bin/cat a.txt)" = one
+test "$(/bin/cat %q)" = allowed-marker
+/bin/ln -s %q checkout-link
+for path in %q %q checkout-link; do
+    if /bin/cat "$path"; then exit 1; fi
+done
+/bin/rm checkout-link
+printf 'all:\n\t@echo %s > result\n' > Makefile
+/usr/bin/make`, link, foreign+"/marker", foreign+"/marker", outside+"/marker", want)
+	task := copilottest.Steps(copilottest.Step{Run: probe, Sandboxed: true}, copilottest.Step{Git: "git add result"})
+	var seen observed
+	if _, _, err := (Backend{}).Run(session, seen.request(w.fixture, d, task, t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	step := seen.final()["step-1"]
+	if step.Output == nil {
+		t.Fatalf("no output from the sandboxed reads: %+v", step)
+	}
+	if step.ExitCode == nil || *step.ExitCode != 0 ||
+		strings.Contains(*step.Output, "foreign-marker") || strings.Contains(*step.Output, "outside-marker") {
+		t.Fatalf("sandboxed reads and build: %+v, %q", step, *step.Output)
+	}
+	for _, path := range []string{foreign + "/marker", outside + "/marker", "checkout-link"} {
+		if !strings.Contains(*step.Output, path+": Operation not permitted") {
+			t.Fatalf("missing kernel denial for %q: %q", path, *step.Output)
+		}
+	}
+	if got := w.git(t, "show", ":result"); got != want {
+		t.Fatalf("broker staged %q, want %q", got, want)
+	}
+}
+
+func TestProjectOnlyNPMTestWithUnreadableUserConfig(t *testing.T) {
+	w := newWriter(t, copilottest.ReadMarkers)
+	// Only system installations are open. Never grant a user toolchain
+	// to make the fixture pass.
+	t.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+	for _, tool := range []string{"node", "npm"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("no system %s for the offline build", tool)
+		}
+	}
+	w.write(t, filepath.Join(os.Getenv("HOME"), ".npmrc"), "script-shell=/missing-shell\n")
+	w.write(t, filepath.Join(w.checkout, "package.json"), `{"name":"fixture","version":"1.0.0","scripts":{"test":"echo built > npm-result"}}`)
+	d := w.descriptor()
+	d.ProjectOnly = true
+	session := w.open(t, d)
+	task := copilottest.Steps(copilottest.Step{Run: `export LC_ALL=C
+if /bin/cat "$HOME/.npmrc"; then exit 1; fi
+npm --offline test`, Sandboxed: true})
+	var seen observed
+	if _, _, err := (Backend{}).Run(session, seen.request(w.fixture, d, task, t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	step := seen.final()["step-1"]
+	if step.Output == nil {
+		t.Fatalf("user configuration denial missing: %+v", step)
+	}
+	if !strings.Contains(*step.Output, ".npmrc: Operation not permitted") {
+		t.Fatalf("expected a denial reading the user config: %q", *step.Output)
+	}
+	if data, err := os.ReadFile(filepath.Join(w.checkout, "npm-result")); err != nil || string(data) != "built\n" || step.ExitCode == nil || *step.ExitCode != 0 {
+		t.Fatalf("offline npm test: %q, %q, %v", *step.Output, data, err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,6 +59,80 @@ func TestRequestAcceptanceRequiresCurrentCheckEvidence(t *testing.T) {
 				t.Fatalf("misleading reply with %s: %+v", tc.name, a)
 			}
 		})
+	}
+}
+
+func TestRequestAcceptanceKeepsUnstartedReviewAcrossFollowUpAndRetry(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"follow-up", "retry"} {
+		t.Run(path, func(t *testing.T) {
+			script := &checkScript{}
+			if path == "follow-up" {
+				script.answers = []sandbox.CommandRun{failedRun(1, "wrong answer")}
+			}
+			f := startWithCheck(t, []string{"make verify"}, reviewerWith(0), script)
+			commitTestFile(t, f.checkout, "implementation", "initial work", "Start implementation")
+			var next Receipt
+			var err error
+			if path == "follow-up" {
+				f.writer.reply <- "PASS"
+				first := f.wait(f.receipt.RequestID)
+				if first.Status != completed || first.Check == nil || first.Check.Status != checkFailed || first.Review != nil {
+					t.Fatalf("expected a failed check without a review: %+v", first)
+				}
+				next, err = f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Fix the check"}, Coordinator)
+			} else {
+				f.writer.failure <- errors.New("writer disconnected")
+				first := f.wait(f.receipt.RequestID)
+				if first.Status != failed || first.Review != nil {
+					t.Fatalf("expected a failed turn without a review: %+v", first)
+				}
+				next, err = f.RetryFailedRequest(f.receipt.WorkerID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.turn(f.writer)
+			commitTestFile(t, f.checkout, "answer", "42", "Finish implementation")
+			f.writer.reply <- "PASS. Already reviewed."
+			f.wait(next.RequestID)
+			got := inspectChanges(t, f.Service, next.RequestID, false)
+			a := got.Acceptance
+			if got.Review != nil || a.Ready || !a.ReviewRequired || a.ReviewVerified || a.CheckMatch != "verified" ||
+				len(a.Blockers) != 1 || a.Blockers[0] != "review missing" || !strings.Contains(a.NextAction, "review_request") {
+				t.Fatalf("expected only the unstarted review to block acceptance: %+v", got)
+			}
+
+			reviewer, err := f.StartIndependentReview(t.Context(), ReviewRequestInput{RequestID: next.RequestID, Reviewer: reviewerWith(0)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.turn(f.reviewer)
+			f.reviewer.reply <- `{"verdict":"clean"}`
+			f.wait(reviewer.RequestID)
+			accepted := inspectChanges(t, f.Service, next.RequestID, false)
+			if !accepted.Acceptance.Ready || !accepted.Acceptance.ReviewVerified {
+				t.Fatalf("verified review of the final request: %+v", accepted)
+			}
+		})
+	}
+}
+
+func TestRequestAcceptanceIncludesAnInterruptThatRanBeforeQueuedWork(t *testing.T) {
+	t.Parallel()
+	first := Request{Receipt: Receipt{RequestID: "first"}, Status: completed}
+	queued := Request{Receipt: Receipt{RequestID: "queued"}, Status: completed}
+	interrupt := Request{Receipt: Receipt{RequestID: "interrupt"}, Status: completed, Reviewer: reviewerWith(0)}
+	w := Worker{RequestIDs: []string{"first", "queued", "interrupt"}, LatestRequestID: "queued"}
+	s := &Service{requestState: requestState{requests: map[string]*requestRun{
+		"first": {request: first}, "queued": {request: queued}, "interrupt": {request: interrupt},
+	}}}
+	if s.reviewRequiredLocked(&w, &first) || !s.reviewRequiredLocked(&w, &queued) {
+		t.Fatal("only the queued work includes the interrupt's changes")
+	}
+	s.requests["interrupt"].request.Status = canceled
+	if s.reviewRequiredLocked(&w, &queued) {
+		t.Fatal("an interrupt canceled before it ran contributed no work")
 	}
 }
 

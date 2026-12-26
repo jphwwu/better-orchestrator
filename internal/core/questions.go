@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -122,8 +123,11 @@ type pendingQuestion struct {
 	worker  *workerRun
 	request *requestRun
 	index   int
-	respond func(worker.QuestionAnswers) error
-	decline func() error
+	// Only the pending callback needs the runtime's original IDs and choices.
+	original []worker.QuestionPrompt
+	filter   redact.Filter
+	respond  func(worker.QuestionAnswers) error
+	decline  func() error
 	// confirmedBy holds the conversations that confirmed the question with
 	// the ack of a wait that returned it. A confirmed question is not returned to that
 	// conversation again. This state disappears when the runtime's callback
@@ -142,11 +146,13 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 				return
 			}
 
-			question := Question{ID: "question_" + rand.Text(), RequestedAt: time.Now(), State: "pending", Declinable: decline != nil, Prompts: prompts}
+			question := Question{ID: "question_" + rand.Text(), RequestedAt: time.Now(), State: "pending", Declinable: decline != nil,
+				Prompts: request.output.recordedPrompts(prompts)}
 			ids[serverID] = question.ID
 			index := len(request.request.Questions)
 			request.request.Questions = append(slices.Clone(request.request.Questions), question)
-			pending := pendingQuestion{worker: run, request: request, index: index, respond: respond, decline: decline, confirmedBy: make(map[string]bool)}
+			pending := pendingQuestion{worker: run, request: request, index: index, original: prompts, filter: request.output.Filter,
+				respond: respond, decline: decline, confirmedBy: make(map[string]bool)}
 			s.pendingQuestions[question.ID] = pending
 			s.updateBlockingStatus(run)
 
@@ -179,7 +185,8 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 				return
 			}
 
-			question := Question{ID: "question_" + rand.Text(), RequestedAt: time.Now(), State: "declined", Prompts: prompts, EndReason: questionUnsupported}
+			question := Question{ID: "question_" + rand.Text(), RequestedAt: time.Now(), State: "declined",
+				Prompts: request.output.recordedPrompts(prompts), EndReason: questionUnsupported}
 			if run.worker.NoQuestions {
 				question.AnsweredBy, question.AnsweredAt = questionAnsweredAutomatically, time.Now()
 			}
@@ -389,16 +396,120 @@ func (q Question) endedError(requestStatus string) error {
 	return errors.New("question is no longer pending")
 }
 
+// Keep the order of prompts and choices so even two credentials that both
+// become "[redacted]" can be selected independently.
+func (o *runtimeOutput) recordedPrompts(original []worker.QuestionPrompt) []worker.QuestionPrompt {
+	ids := make(map[string]bool, len(original))
+	for _, prompt := range original {
+		ids[prompt.ID] = true
+	}
+	prompts := slices.Clone(original)
+	for i := range prompts {
+		prompt := &prompts[i]
+		prompt.ID = o.recordedName(prompt.ID, i, ids)
+		prompt.Header = o.Text(prompt.Header)
+		prompt.Question = o.Text(prompt.Question)
+		if !prompt.Kind.IsNumeric() {
+			prompt.Kind = worker.AnswerKind(o.Text(string(prompt.Kind)))
+		}
+		choices := make(map[string]bool, len(prompt.Options))
+		for _, option := range prompt.Options {
+			choices[option.Label], choices[option.Answer()] = true, true
+		}
+		prompt.Options = slices.Clone(prompt.Options)
+		for j := range prompt.Options {
+			option := &prompt.Options[j]
+			option.Label = o.recordedName(option.Label, j, choices)
+			option.Description = o.Text(option.Description)
+			if option.Value != nil {
+				value := o.recordedName(*option.Value, j, choices)
+				option.Value = &value
+			}
+		}
+	}
+	return prompts
+}
+
+func (o *runtimeOutput) recordedName(name string, index int, reserved map[string]bool) string {
+	text := o.Text(name)
+	if text == name {
+		return name
+	}
+	// A runtime can also supply a literal label that looks like a masked choice.
+	alias := strings.TrimSpace(fmt.Sprintf("[%d] %s", index+1, text))
+	for reserved[alias] {
+		alias = "_" + alias
+	}
+	return alias
+}
+
+// Accept the displayed identifiers as well as the runtime's originals.
+func (pending pendingQuestion) runtimeAnswers(question Question, answers worker.QuestionAnswers) (worker.QuestionAnswers, error) {
+	raw := maps.Clone(answers)
+	for i, shown := range question.Prompts {
+		original := pending.original[i]
+		if values, ok := raw[shown.ID]; ok && shown.ID != original.ID {
+			if _, duplicate := raw[original.ID]; duplicate {
+				return nil, worker.InvalidAnswer("answer each prompt once")
+			}
+			delete(raw, shown.ID)
+			raw[original.ID] = values
+		}
+		if len(raw[original.ID]) == 0 || len(shown.Options) == 0 {
+			continue
+		}
+		values := slices.Clone(raw[original.ID])
+		for k, value := range values {
+			value = strings.TrimSpace(value)
+			for j, option := range shown.Options {
+				switch value {
+				case option.Answer():
+					values[k] = original.Options[j].Answer()
+				case option.Label:
+					values[k] = original.Options[j].Label
+				}
+			}
+		}
+		raw[original.ID] = values
+	}
+	return validateAnswers(Question{Prompts: pending.original}, raw)
+}
+
+func (q Question) recordedAnswers(filter redact.Filter, original []worker.QuestionPrompt, answers worker.QuestionAnswers) worker.QuestionAnswers {
+	if len(answers) == 0 {
+		return nil
+	}
+	recorded := make(worker.QuestionAnswers, len(answers))
+	for i, prompt := range original {
+		if prompt.IsSecret {
+			continue
+		}
+		shown := q.Prompts[i]
+		for _, value := range answers[prompt.ID] {
+			text := filter.Text(value)
+			for j, option := range prompt.Options {
+				if option.Answer() == value {
+					text = shown.Options[j].Answer()
+					break
+				}
+			}
+			recorded[shown.ID] = append(recorded[shown.ID], text)
+		}
+	}
+	return recorded
+}
+
 func (s *Service) answerPendingQuestion(pending pendingQuestion, answers worker.QuestionAnswers, source, label string) error {
 	question := pending.request.request.Questions[pending.index]
-	checked, err := validateAnswers(question, answers)
+	checked, err := pending.runtimeAnswers(question, answers)
 	if err != nil {
-		return withAllowedOptions(question, err)
+		return withAllowedOptions(question, pending.filter.Error(err))
 	}
 
 	// A refused answer was never sent. An ambiguous write failure retires
 	// the callback rather than sending twice.
 	if err := pending.respond(checked); err != nil {
+		err = pending.filter.Error(err)
 		if errors.Is(err, worker.ErrInvalidAnswer) {
 			return withAllowedOptions(question, err)
 		}
@@ -407,17 +518,8 @@ func (s *Service) answerPendingQuestion(pending pendingQuestion, answers worker.
 		return fmt.Errorf("%w: %w", pending.request.request.Questions[pending.index].endedError(pending.request.request.Status), err)
 	}
 
-	recorded := checked
-	if question.hasSecretPrompt() {
-		recorded = maps.Clone(checked)
-		for _, prompt := range question.Prompts {
-			if prompt.IsSecret {
-				delete(recorded, prompt.ID)
-			}
-		}
-	}
-
-	s.finishQuestion(pending, "answered", "", source, label, recorded)
+	recorded := question.recordedAnswers(pending.filter, pending.original, checked)
+	s.finishQuestion(pending, "answered", "", source, pending.filter.Text(label), recorded)
 	return nil
 }
 
@@ -441,7 +543,7 @@ func (s *Service) declinePendingQuestion(pending pendingQuestion, source, reason
 
 	if err := pending.decline(); err != nil {
 		s.finishQuestion(pending, "expired", questionWriteFailed, "", "", nil)
-		return err
+		return pending.filter.Error(err)
 	}
 
 	s.finishQuestion(pending, "declined", reason, source, "", nil)

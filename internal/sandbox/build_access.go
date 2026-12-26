@@ -37,8 +37,13 @@ type BuildAccess struct {
 // NewBuildAccess selects the user's toolchains and caches from the service's
 // environment and writes the Maven settings copy.
 func NewBuildAccess(directories BuildDirectories) (BuildAccess, error) {
+	// npm stops at a configuration it may not read, and the user's can
+	// hold registry tokens. It also stops at one file for both, so the
+	// second is a different path in the private temporary directory.
+	npm := []string{"NPM_CONFIG_USERCONFIG=" + os.DevNull, "NPM_CONFIG_GLOBALCONFIG=" + filepath.Join(directories.Temp, "npmrc")}
+	environment := buildEnvironment(directories.Temp, directories.Cache)
 	if directories.ProjectOnly {
-		return BuildAccess{Environment: buildEnvironment(directories.Temp, directories.Cache)}, nil
+		return BuildAccess{Environment: append(environment, npm...)}, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -55,11 +60,7 @@ func NewBuildAccess(directories BuildDirectories) (BuildAccess, error) {
 	paths.mavenSettings = writeMavenSettings(home, directories.Settings)
 	java, settings := javaReadPaths(paths)
 
-	environment := slices.Concat(buildEnvironment(paths.temp, paths.cache), mavenEnvironment(paths.mavenSettings),
-		// npm stops at a configuration it may not read, and the user's can
-		// hold registry tokens. It also stops at one file for both, so the
-		// second is one that does not exist.
-		[]string{"NPM_CONFIG_USERCONFIG=" + os.DevNull, "NPM_CONFIG_GLOBALCONFIG=" + filepath.Join(paths.temp, "npmrc")})
+	environment = slices.Concat(environment, mavenEnvironment(paths.mavenSettings), npm)
 	return BuildAccess{Read: slices.Concat(goDirectories(paths), java, settings, nodePaths(paths)), Environment: environment}, nil
 }
 

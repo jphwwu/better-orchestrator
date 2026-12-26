@@ -425,6 +425,9 @@ func (s *server) shell(id string, step Step) error {
 		return err
 	}
 	code := process.ProcessState.ExitCode()
+	if code < 0 {
+		fmt.Fprintln(&output, process.ProcessState.String())
+	}
 	text := fmt.Sprintf("%s\n<shellId: 1 completed with exit code %d>", output.Bytes(), code)
 	return s.update(packet{"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "content": textContent(text),
 		"rawOutput": packet{"content": text, "contents": []packet{{"type": "shell_exit", "shellId": "1", "exitCode": code, "cwd": directory}}}})
@@ -440,9 +443,19 @@ func (s *server) writeProfile() string {
 		}
 		return rules
 	}
-	// Only explicit denies affect reads in this fixture. It models the
-	// production read denials while leaving the fake's system reads open.
-	return `(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null")` + rules(files.ReadwritePaths) + ")" +
+	profile := `(version 1)(allow default)`
+	if scenario(ReadMarkers) {
+		// Exercise the generated grants with real Seatbelt file reads.
+		// Keep this independent of the fake's ACP permission requests.
+		system := []string{"/sbin", "/usr", "/Library", "/private/etc", "/private/var/db/timezone", "/private/var/db/dyld", "/private/var/select", "/dev/fd"}
+		profile += `(deny network*)(deny file-read-data file-read-xattr)
+			(allow file-read-data file-read-xattr (literal "/dev/null") (literal "/dev/urandom")
+			(literal "/") (literal "/opt") (literal "/dev/zero") (literal "/dev/tty")
+			(literal "/dev/dtracehelper") (literal "/dev/autofs_nowait")
+			(literal "/dev/random") (literal "/private/var/db/xcode_select_link")` +
+			rules(slices.Concat(systemReads, system, files.ReadwritePaths, files.ReadonlyPaths)) + ")"
+	}
+	return profile + `(deny file-write*)(allow file-write* (literal "/dev/null")` + rules(files.ReadwritePaths) + ")" +
 		"(deny file-read*" + rules(files.DeniedPaths) + ` (literal "/nowhere"))` +
 		"(deny file-write*" + rules(slices.Concat(files.ReadonlyPaths, files.DeniedPaths)) + ` (literal "/nowhere"))`
 }

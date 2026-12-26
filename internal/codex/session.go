@@ -486,7 +486,9 @@ func (s *Session) Run(ctx context.Context, task string, settings ModelSettings, 
 				return result.reply, fmt.Errorf("%w: %v", ErrModelChangeRejected, err)
 			}
 		} else if s.branch != "" && result.turnID == "" {
-			return result.reply, fmt.Errorf("%w. Codex did not confirm the prompt. %s", err, worker.UncertainWriteNote)
+			return result.reply, fmt.Errorf("%w. Codex did not confirm the prompt. %w", err, worker.ErrUncertainWrite)
+		} else if s.branch != "" && result.status == "" && errors.Is(err, errAppServerDisconnected) {
+			return result.reply, fmt.Errorf("%w. %w", err, worker.ErrUncertainWrite)
 		}
 
 		return result.reply, err
@@ -517,6 +519,9 @@ func (s *Session) Run(ctx context.Context, task string, settings ModelSettings, 
 		s.retired = true
 		if interrupted {
 			return result.reply, nil
+		}
+		if s.branch != "" && errors.Is(err, errAppServerDisconnected) {
+			return result.reply, fmt.Errorf("%w. %w", err, worker.ErrUncertainWrite)
 		}
 		return result.reply, err
 	}
@@ -854,6 +859,8 @@ func (s *Session) send(event message) error {
 	return json.NewEncoder(s.input).Encode(event)
 }
 
+var errAppServerDisconnected = errors.New("Codex App Server disconnected")
+
 func (s *Session) receive(ctx context.Context) (message, error) {
 	for {
 		var event message
@@ -864,7 +871,7 @@ func (s *Session) receive(ctx context.Context) (message, error) {
 			return message{}, s.context.Err()
 		case entry, ok := <-s.incoming:
 			if !ok {
-				return message{}, errors.New("Codex App Server disconnected")
+				return message{}, errAppServerDisconnected
 			}
 			if entry.err != nil {
 				return message{}, entry.err
