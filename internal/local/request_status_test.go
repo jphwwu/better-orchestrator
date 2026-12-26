@@ -129,8 +129,15 @@ func TestOlderStepFailureKeepsUnknownSandboxEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(wire), "sandbox_evidence") || !strings.Contains(string(wire), `"exit_code":null`) {
+	if strings.Contains(string(wire), "sandbox_evidence") || strings.Contains(string(wire), `"exit_code"`) {
 		t.Fatalf("legacy failure re-encoded as %s", wire)
+	}
+	// A reported zero must remain distinct from a missing code.
+	code := 0
+	failure.ExitCode = &code
+	wire, err = json.Marshal(failure)
+	if err != nil || !strings.Contains(string(wire), `"exit_code":0`) {
+		t.Fatalf("reported zero re-encoded as %s: %v", wire, err)
 	}
 }
 
