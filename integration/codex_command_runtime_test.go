@@ -58,7 +58,7 @@ echo "$child" > background.pid && kill -0 "$child" && echo first'`
 		})
 	}))
 	config := filepath.Join(filepath.Dir(h.repo), "codex", "config.toml")
-	writeTestFile(t, config, readFile(t, config)+"\n[features]\ncode_mode = true\ncode_mode_prewarm = false\n")
+	writeTestFile(t, config, "features.code_mode = true\nfeatures.code_mode_prewarm = false\n"+readFile(t, config))
 	commitInitialFile(h)
 
 	check := func(receipt testReceipt, output string) {
