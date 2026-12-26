@@ -37,18 +37,21 @@ func (s *Service) ListClosedWorkers(ownerID string, all bool, label string) Work
 			ID: w.ID, WorkerIdentity: w.displayIdentity(), Runtime: w.Runtime, Role: w.Role,
 			Repository: w.Repository, Status: "closed", Closed: true, ClosedAt: w.ClosedAt,
 			LatestRequestID: w.LatestRequestID, RequestIDs: slices.Clone(w.RequestIDs),
+			RunBudget: clonePtr(w.RunBudget), RunCostGroup: s.runCostWorkerLocked(w).costGroup(),
 		}
 		if w.OwnerID != "" {
 			entry.OwnerLabel = w.WorkerOwner.normalized().OwnerLabel
 		}
 		if latest := s.requests[w.LatestRequestID]; latest != nil {
 			entry.LatestRequestStatus = latest.request.Status
+			entry.LatestRequestCost = costView(latest.request.Cost)
 			if latest.request.Check != nil {
 				entry.LatestCheckStatus = latest.request.Check.Status
 			}
 		}
 		list.Workers = append(list.Workers, entry)
 	}
+	list.RunCostReports = s.runCostReportsLocked(list.Workers, ownerID, all)
 	return list
 }
 
@@ -73,7 +76,7 @@ func (s *Service) closedWorkersForRunLocked(label string) []Worker {
 		}
 		entry := Worker{
 			ID: w.ID, Repository: repository.Repository, WorkerIdentity: WorkerIdentity{RunLabel: w.RunLabel},
-			WorkerOwner: WorkerOwner{OwnerID: w.OwnerID},
+			WorkerOwner: WorkerOwner{OwnerID: w.OwnerID}, RunBudget: clonePtr(w.RunBudget), RunCostGroup: s.runCostWorkerLocked(w).costGroup(),
 		}
 		if repository.Worktree != nil {
 			entry.Worktree = &Worktree{CommonDir: repository.Worktree.CommonDir}

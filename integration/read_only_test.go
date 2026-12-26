@@ -234,9 +234,18 @@ func newHarness(t *testing.T, handler http.Handler) *harness {
 func newHarnessOf(t *testing.T, handler http.Handler, binary string) *harness {
 	t.Helper()
 
+	test := prepareHarness(t, handler, binary, harnessLifetime)
+	test.t = t
+	test.startService()
+	return test
+}
+
+func prepareHarness(t testing.TB, handler http.Handler, binary string, lifetime time.Duration) *harness {
+	t.Helper()
+
 	codex := harnessCodexBinary(t)
 	// Scenarios can start two installed runtimes and drive multiple turns.
-	ctx, cancel := context.WithTimeout(context.Background(), harnessLifetime)
+	ctx, cancel := context.WithTimeout(context.Background(), lifetime)
 	t.Cleanup(cancel)
 
 	// A short prefix leaves room for Unix domain socket paths on macOS.
@@ -288,7 +297,7 @@ supports_websockets = false
 
 	stateDir := filepath.Join(root, "state")
 	test := &harness{
-		t: t, context: ctx, binary: binary, repo: repo, stateDir: stateDir, acks: &sync.Map{},
+		context: ctx, binary: binary, repo: repo, stateDir: stateDir, acks: &sync.Map{},
 		env: append(os.Environ(),
 			"BETTER_ORCHESTRATOR_STATE_DIR="+stateDir,
 			"BETTER_ORCHESTRATOR_CODEX="+codex,
@@ -307,7 +316,6 @@ supports_websockets = false
 		}
 		test.env = append(test.env, "HOME="+fixtureHome)
 	}
-	test.startService()
 	return test
 }
 
@@ -325,7 +333,7 @@ func (h *harness) home() string {
 
 // Configure the test double at its own entry point. Production App Servers
 // receive only the runtime environment.
-func scriptedAppServerLauncher(t *testing.T, root, fixture string) string {
+func scriptedAppServerLauncher(t testing.TB, root, fixture string) string {
 	t.Helper()
 	var script strings.Builder
 	script.WriteString("#!/bin/sh\n")
@@ -345,7 +353,11 @@ func scriptedAppServerLauncher(t *testing.T, root, fixture string) string {
 }
 
 func (h *harness) startService() {
-	t := h.t
+	h.t.Helper()
+	h.startServiceFor(h.t)
+}
+
+func (h *harness) startServiceFor(t testing.TB) {
 	t.Helper()
 	service := h.command("serve")
 	// The log is where the real service's starter puts it, so diagnose finds it.
@@ -384,7 +396,7 @@ func (h *harness) startService() {
 	}
 }
 
-func harnessCodexBinary(t *testing.T) string {
+func harnessCodexBinary(t testing.TB) string {
 	t.Helper()
 
 	codex := os.Getenv("BETTER_ORCHESTRATOR_TEST_CODEX")

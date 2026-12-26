@@ -284,16 +284,13 @@ func (s *Service) leftoversOf(w Worker) func(context.Context) error {
 	}
 }
 
-// ownerLeftovers settles the attempt records of a writer's runtimes
+// ownerLeftovers settles the attempt records of the worker's runtimes
 // (runtimeowner), or returns nil when it has none. The records are those that
 // exist now: a record that a later attempt of the worker makes is not settled
 // by what this returns. When the records cannot be listed, the first listing
 // that works is the snapshot, and until then the worktree stays held: an
 // unreadable directory is not an empty one.
 func (s *Service) ownerLeftovers(w Worker) func(context.Context) error {
-	if w.Role != writing {
-		return nil
-	}
 	records := runtimeowner.Directory(s.stateDir, w.ID)
 	ids, listErr := runtimeowner.Pending(records)
 	known := listErr == nil || errors.Is(listErr, runtimeowner.ErrForeignFiles)
@@ -323,11 +320,20 @@ func (s *Service) ownerLeftovers(w Worker) func(context.Context) error {
 func (s *Service) endLeftoversInBackground() {
 	left := make(map[string]*workerRun)
 	for _, run := range s.workers {
+		if s.setAside[run.worker.ID] {
+			continue
+		}
 		if run.leftovers != nil || run.worker.Role == writing && run.worker.Worktree != nil {
 			left[run.worker.ID] = run
 		}
 	}
-	if len(left) == 0 {
+	var failed []Worker
+	for _, start := range s.failedStarts {
+		if !s.setAside[start.ID] && start.Role != writing {
+			failed = append(failed, start)
+		}
+	}
+	if len(left) == 0 && len(failed) == 0 {
 		return
 	}
 	s.active.Add(1)
@@ -339,6 +345,19 @@ func (s *Service) endLeftoversInBackground() {
 			}
 			if err := s.settleWorktree(s.context, run, nil); err != nil && !errors.Is(err, errWorkerWorks) {
 				log.Printf("worker %s: %v", id, err)
+			}
+		}
+		for _, start := range failed {
+			if s.context.Err() != nil {
+				return
+			}
+			if left := s.leftoversOf(start); left != nil {
+				ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
+				err := left(ctx)
+				cancel()
+				if err != nil {
+					log.Printf("failed start %s: %v", start.ID, err)
+				}
 			}
 		}
 	}()

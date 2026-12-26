@@ -451,21 +451,8 @@ func (c *Client) startSharedService(ctx context.Context, dir, executable string,
 
 	environment := serviceEnvironment(dir)
 	launch := func() (<-chan error, error) {
-		command := exec.Command(executable, "serve")
-		// The service outlives its caller. In the caller's directory it would
-		// keep a finished worktree in use and block its removal.
-		command.Dir, command.Env = dir, environment
-		if logFile != nil {
-			command.Stdout, command.Stderr = logFile, logFile
-		}
-		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		if err := start(command); err != nil {
-			return nil, fmt.Errorf("start orchestrator service: %w", err)
-		}
-		exited := make(chan error, 1)
-		go func() { exited <- command.Wait() }()
-
-		return exited, nil
+		_, exited, err := launchSharedService(dir, executable, environment, logFile, start)
+		return exited, err
 	}
 	exited, err := launch()
 	if err != nil {
@@ -511,4 +498,20 @@ func (c *Client) startSharedService(ctx context.Context, dir, executable string,
 		return fmt.Errorf("orchestrator service exited (see %s): %v", logPath, exitError)
 	}
 	return errors.New("orchestrator service did not start within 10 seconds")
+}
+
+func launchSharedService(dir, executable string, environment []string, logFile *os.File, start func(*exec.Cmd) error) (int, <-chan error, error) {
+	command := exec.Command(executable, "serve")
+	// The service outlives its caller and does not keep a worktree in use.
+	command.Dir, command.Env = dir, environment
+	if logFile != nil {
+		command.Stdout, command.Stderr = logFile, logFile
+	}
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := start(command); err != nil {
+		return 0, nil, fmt.Errorf("start orchestrator service: %w", err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- command.Wait() }()
+	return command.Process.Pid, exited, nil
 }

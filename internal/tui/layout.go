@@ -34,6 +34,10 @@ func (m model) geometry() geometry {
 	headerHeight := 1 + len(m.headerStatusLines())
 	body := rect{x: 0, y: headerHeight, w: width, h: max(3, m.height-headerHeight-m.footerHeight())}
 	g := geometry{narrow: m.isNarrow(), body: body}
+	if m.decisionDiff {
+		g.history = body
+		return g
+	}
 	if m.inboxShown() {
 		// The Inbox stacks the cards and the table above the conversation,
 		// which takes the full width.
@@ -84,6 +88,16 @@ func (m model) headerStatusLines() []string {
 
 	if m.approvalError != "" {
 		notice := s.bar.Inherit(s.failure).Render(" " + ansi.Truncate(m.approvalError, max(1, width-2), "…"))
+		notices = append(notices, s.renderBar(nil, width, notice))
+	}
+	if m.decisionExpired != "" {
+		text := "Esc dismiss · " + m.decisionExpired
+		notice := s.bar.Inherit(s.warning).Render(" " + ansi.Truncate(text, max(1, width-2), "…"))
+		notices = append(notices, s.renderBar(nil, width, notice))
+	}
+	if m.question != nil && m.question.err != nil {
+		text := " " + clean(m.question.err.Error())
+		notice := s.bar.Inherit(s.failure).Render(ansi.Truncate(text, max(1, width-1), "…"))
 		notices = append(notices, s.renderBar(nil, width, notice))
 	}
 
@@ -349,6 +363,9 @@ func (m model) screenFooterButtons() []button {
 			quit,
 		}
 	}
+	if m.decisionInspecting() {
+		return append(m.decisionNavigationButtons(), quit)
+	}
 	if m.quotas != nil {
 		return []button{
 			{key: "Esc", label: "back", action: "esc"},
@@ -467,7 +484,10 @@ func (m model) screenFooterButtons() []button {
 		if m.question.question.Declinable {
 			buttons = append(buttons, button{key: m.keys.ctrl("X"), label: "decline", action: "decline-question", compact: m.isNarrow()})
 		}
-		return append(buttons, button{key: "Esc", label: "back", action: "esc"}, cancel, attention, quit)
+		if !m.hasDecisionNavigationRow() {
+			buttons = append(buttons, m.decisionNavigationButtons()...)
+		}
+		return append(buttons, cancel, attention, quit)
 	}
 	if m.review != nil {
 		if m.review.submitting {
@@ -487,12 +507,13 @@ func (m model) screenFooterButtons() []button {
 		}
 		// Cancel comes before attention and scroll, so a narrow footer that
 		// drops buttons from the end keeps it while the approval is reviewed.
-		return append(buttons,
+		buttons = append(buttons,
 			button{key: "d", label: "Deny", action: "deny", style: s.deny},
-			cancel,
-			attention,
-			button{key: m.keys.ctrlPair("U", "D"), label: "scroll", action: "pgdown"},
-			button{key: "Esc", label: "back", action: "esc"}, quit)
+			cancel, attention)
+		if !m.hasDecisionNavigationRow() {
+			buttons = append(buttons, m.decisionNavigationButtons()...)
+		}
+		return append(buttons, quit)
 	}
 
 	if m.changes != nil {
@@ -555,11 +576,10 @@ func (m model) hasMainKeys() bool {
 		m.review == nil && m.changes == nil
 }
 
-// The footer is one row, and two on the main screen and in the Inbox: the keys
-// of the worker's state, then the fixed main keys. Every other key is in the
-// key help.
+// The main screen and Inbox have a fixed second row. Narrow decision dialogs
+// put inspection keys on a second row so the action and return keys fit.
 func (m model) footerHeight() int {
-	if m.hasMainKeys() {
+	if m.hasMainKeys() || m.hasDecisionNavigationRow() {
 		return 2
 	}
 
@@ -570,6 +590,8 @@ func (m model) footerRows() [][]placed {
 	rows := [][]placed{m.footerPlaced()}
 	if m.hasMainKeys() {
 		rows = append(rows, m.mainKeysPlaced())
+	} else if m.hasDecisionNavigationRow() {
+		rows = append(rows, m.theme().place(m.decisionNavigationButtons(), m.width, false))
 	}
 
 	return rows
@@ -610,6 +632,8 @@ func (m model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		switch {
 		case m.help != nil:
 			m.scrollHelp(wheel * 3)
+		case m.decisionInspecting():
+			m.scrollDecisionInspection(wheel * 3)
 		case m.closeConfirmation != nil:
 			m.scrollSectionClose(wheel * 3)
 		case m.archive != nil && m.cleanup == nil:
@@ -665,6 +689,9 @@ func (m model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.help != nil {
 		return m.clickHelp(msg.Y)
+	}
+	if m.decisionInspecting() {
+		return m, nil
 	}
 	if m.closeConfirmation != nil {
 		return m, nil

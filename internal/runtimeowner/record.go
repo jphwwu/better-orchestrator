@@ -32,6 +32,7 @@ import (
 // recordVersion is the layout of Record. A record of another version is
 // unknown evidence: it is neither read nor removed.
 const recordVersion = 1
+const temporaryRecordVersion = 2
 
 // Directory is the directory of a worker's attempt records in a state
 // directory.
@@ -84,7 +85,9 @@ type Record struct {
 	Starting bool `json:"starting,omitempty"`
 	// Outside says that a command may run outside the sandbox, which no
 	// evidence of the record finds after the runtime ended.
-	Outside bool `json:"outside,omitempty"`
+	Outside   bool       `json:"outside,omitempty"`
+	Temporary *Temporary `json:"temporary,omitempty"`
+	Ended     bool       `json:"ended,omitempty"`
 }
 
 var (
@@ -124,6 +127,31 @@ type Attempt struct {
 // runtimeName, marker and starting fill what the record names; a nil marker
 // has none. starting says that Start launches a process outside the sandbox.
 func Begin(dir, runtimeName string, marker *Marker, starting bool) (*Attempt, error) {
+	return begin(dir, runtimeName, marker, starting, nil)
+}
+
+// BeginWithTemporary also records the identity of the private directory that
+// must survive until the processes end and the worker's results are delivered.
+func BeginWithTemporary(dir, runtimeName string, marker *Marker, temporary string) (*Attempt, error) {
+	original, err := os.Lstat(temporary)
+	if err != nil || !original.IsDir() {
+		return nil, fmt.Errorf("cannot identify the private runtime directory %s: %v", temporary, err)
+	}
+	path, err := filepath.EvalSymlinks(temporary)
+	if err != nil {
+		return nil, err
+	}
+	if current, err := os.Lstat(path); err != nil || !os.SameFile(original, current) {
+		return nil, fmt.Errorf("%s changed while its ownership was recorded", temporary)
+	}
+	id, err := identify(path)
+	if err != nil {
+		return nil, err
+	}
+	return begin(dir, runtimeName, marker, true, &Temporary{Path: path, ID: id})
+}
+
+func begin(dir, runtimeName string, marker *Marker, starting bool, temporary *Temporary) (*Attempt, error) {
 	var raw [8]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, fmt.Errorf("name the runtime attempt: %w", err)
@@ -143,12 +171,17 @@ func Begin(dir, runtimeName string, marker *Marker, starting bool) (*Attempt, er
 		}
 		record.Marker = &named
 	}
-	pid := os.Getpid()
-	started, err := probes.processStart(pid)
-	if err != nil {
-		started = 0
+	if temporary != nil {
+		record.Version, record.Temporary = temporaryRecordVersion, temporary
+		if !validTemporary(record) {
+			return nil, fmt.Errorf("cannot identify %s as the private directory of %s", temporary.Path, runtimeName)
+		}
 	}
-	record.Service = Process{PID: pid, Started: started}
+
+	record.Service, _ = CurrentProcess()
+	if record.Temporary != nil && (record.Service.Started <= 0 || record.Boot == "") {
+		return nil, errors.New("cannot establish the service's process identity")
+	}
 	a := &Attempt{dir: dir, record: record}
 	if err := a.save(); err != nil {
 		return nil, fmt.Errorf("save the record of the %s attempt before it starts: %w", runtimeName, err)
@@ -180,12 +213,13 @@ func (a *Attempt) Release() error {
 	return a.removeLocked()
 }
 
-// ReleaseIfEnded removes the record of an attempt whose runtime this service
-// ended itself, only when the evidence shows that nothing of it runs now: the
+// ReleaseIfEnded releases an attempt whose runtime this service ended itself,
+// only when the evidence shows that nothing of it runs now: the
 // process group has no member and the sandbox has no process, whatever an earlier
 // sweep confirmed and spared. It is the removal the session makes after its Close
-// (worker.ProcessEvidence.ReleaseOnConfirmedEnd). Evidence that is missing or
-// unreadable keeps the record, and the next call, or the next service, looks again.
+// (worker.ProcessEvidence.ReleaseOnConfirmedEnd). An attempt that owns a
+// temporary directory keeps its retired record for collection. Evidence that is
+// missing or unreadable keeps the attempt unsettled for the next check.
 func (a *Attempt) ReleaseIfEnded() error {
 	a.mu.Lock()
 	if a.released {
@@ -258,19 +292,18 @@ func writeRecord(dir string, record Record) error {
 		return err
 	}
 	path := recordPath(dir, record.Attempt)
-	file, err := os.OpenFile(path+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
+	file, err := os.CreateTemp(dir, "."+record.Attempt+".json.tmp-")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(file.Name())
 	if _, err = file.Write(data); err == nil {
 		err = file.Sync()
 	}
 	if err := errors.Join(err, file.Close()); err != nil {
-		_ = os.Remove(path + ".tmp")
 		return err
 	}
-	if err := os.Rename(path+".tmp", path); err != nil {
-		_ = os.Remove(path + ".tmp")
+	if err := os.Rename(file.Name(), path); err != nil {
 		return err
 	}
 	return syncDirectory(dir)
@@ -306,6 +339,11 @@ func ensureDirectory(dir string) error {
 // that is no attempt's is reported, so that it cannot go unseen: the files of
 // another build are unknown evidence.
 func Pending(dir string) (ids []string, err error) {
+	if err := checkRecordDirectory(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -320,7 +358,8 @@ func Pending(dir string) (ids []string, err error) {
 			ids = append(ids, id)
 			continue
 		}
-		if !strings.HasSuffix(entry.Name(), ".json.tmp") {
+		stage, _, staging := strings.Cut(strings.TrimPrefix(entry.Name(), "."), ".json.tmp-")
+		if !strings.HasSuffix(entry.Name(), ".json.tmp") && !(staging && idPattern.MatchString(stage)) {
 			unknown = append(unknown, entry.Name())
 		}
 	}
@@ -334,6 +373,9 @@ func Pending(dir string) (ids []string, err error) {
 // readRecord reads one record. A record that is damaged or of another version
 // is an error: a process may still run.
 func readRecord(dir, id string) (Record, error) {
+	if err := checkRecordDirectory(dir); err != nil {
+		return Record{}, err
+	}
 	path := recordPath(dir, id)
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -347,6 +389,9 @@ func readRecord(dir, id string) (Record, error) {
 	if !info.Mode().IsRegular() || info.Size() > 4096 {
 		return Record{}, fmt.Errorf("the runtime attempt record %s is not a small regular file", path)
 	}
+	if owner, ok := info.Sys().(*syscall.Stat_t); !ok || int(owner.Uid) != os.Getuid() || info.Mode().Perm() != 0o600 || owner.Nlink != 1 {
+		return Record{}, fmt.Errorf("the runtime attempt record %s is not a private file of this user", path)
+	}
 	data := make([]byte, info.Size())
 	if _, err := file.ReadAt(data, 0); err != nil && info.Size() != 0 {
 		return Record{}, err
@@ -355,11 +400,29 @@ func readRecord(dir, id string) (Record, error) {
 	if err := json.Unmarshal(data, &record); err != nil || record.Attempt != id {
 		return Record{}, fmt.Errorf("the runtime attempt record %s is damaged; check what runs in the worker's worktree, then remove it", path)
 	}
-	if record.Version != recordVersion {
+	switch {
+	case record.Version == recordVersion && record.Temporary == nil && !record.Ended:
+	case record.Version == temporaryRecordVersion && validTemporary(record) &&
+		record.Service.PID > 1 && record.Service.Started > 0 && record.Boot != "":
+	default:
 		return Record{}, fmt.Errorf("the runtime attempt record %s has version %d, which this build does not know; check what runs in the worker's worktree, then remove it", path, record.Version)
 	}
 	if record.Group < 0 || record.Group == 1 || (record.Group == 0) != (record.Started == 0) {
 		return Record{}, fmt.Errorf("the runtime attempt record %s names no process group; check what runs in the worker's worktree, then remove it", path)
 	}
 	return record, nil
+}
+
+func checkRecordDirectory(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if owner, ok := info.Sys().(*syscall.Stat_t); !ok || int(owner.Uid) != os.Getuid() || !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s is not a private runtime record directory; inspect its owner and permissions", dir)
+	}
+	if parent := filepath.Dir(dir); filepath.Base(parent) == "runtime-owner" {
+		return checkRecordDirectory(parent)
+	}
+	return nil
 }

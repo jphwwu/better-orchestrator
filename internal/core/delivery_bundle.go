@@ -16,14 +16,18 @@ import (
 // conversation. Nothing is confirmed then.
 var ErrUnknownAck = errors.New("this conversation was never given that ack ID; nothing was confirmed")
 
+// ErrProgressCheckClient leaves a bundle pending when the caller cannot
+// display all of its entries.
+var ErrProgressCheckClient = errors.New("this client cannot display a pending progress check; load the current build to receive the bundle")
+
 // confirmedAckRetention is how long a confirmed ID is remembered, so that
 // passing it again is a no-op and not a refusal.
 const confirmedAckRetention = 7 * 24 * time.Hour
 
 // DeliveryBundle is what a wait for any reply returns to a client that
 // confirms (glossary: Delivery bundle): the finished requests, questions and
-// stalls not yet confirmed, under one ID. Repeat marks a bundle that was sent
-// before. Its content omits questions and stalls confirmed by a single wait.
+// stalls and progress checks not yet confirmed, under one ID. Repeat marks
+// a bundle that was sent before. It omits events confirmed by a targeted wait.
 type DeliveryBundle struct {
 	ID       string
 	Repeat   bool
@@ -31,11 +35,12 @@ type DeliveryBundle struct {
 }
 
 // ackEntries are what one ack confirms: finished requests (delivered on
-// ack), questions and stall episodes (not returned again to the owner).
+// ack), questions, stalls and progress checks (not returned again to the owner).
 type ackEntries struct {
-	Results   []string     `json:"results,omitempty"`
-	Questions []string     `json:"questions,omitempty"`
-	Stalls    []stallEntry `json:"stalls,omitempty"`
+	Results        []string        `json:"results,omitempty"`
+	Questions      []string        `json:"questions,omitempty"`
+	Stalls         []stallEntry    `json:"stalls,omitempty"`
+	ProgressChecks []progressEntry `json:"progress_checks,omitempty"`
 }
 
 type stallEntry struct {
@@ -43,8 +48,13 @@ type stallEntry struct {
 	Episode   int    `json:"episode"`
 }
 
+type progressEntry struct {
+	RequestID string `json:"request_id"`
+	Episode   int    `json:"episode"`
+}
+
 func (e ackEntries) empty() bool {
-	return len(e.Results) == 0 && len(e.Questions) == 0 && len(e.Stalls) == 0
+	return len(e.Results) == 0 && len(e.Questions) == 0 && len(e.Stalls) == 0 && len(e.ProgressChecks) == 0
 }
 
 func (e ackEntries) hasResult(requestID string) bool {
@@ -97,13 +107,19 @@ type confirmedAck struct {
 // events unconfirmed. A positive debounce groups requests that finish close
 // together within one window. A question, stall or failure returns at once.
 func (s *Service) WaitAnyBundle(ctx context.Context, owner, ack string, debounce time.Duration) (DeliveryBundle, error) {
+	return s.WaitAnyBundleForClient(ctx, owner, ack, debounce, true)
+}
+
+// WaitAnyBundleForClient leaves progress checks pending for clients that
+// cannot display them.
+func (s *Service) WaitAnyBundleForClient(ctx context.Context, owner, ack string, debounce time.Duration, progressChecks bool) (DeliveryBundle, error) {
 	if owner == "" {
 		return DeliveryBundle{}, ErrNoConversation
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	returned, err := s.waitDeliveryLocked(ctx, deliveryWait{scope: runScope{owner: owner}, debounce: debounce, ack: ack})
+	returned, err := s.waitDeliveryLocked(ctx, deliveryWait{scope: runScope{owner: owner}, debounce: debounce, ack: ack, progressChecks: progressChecks})
 	return DeliveryBundle{ID: returned.id, Repeat: returned.repeat, Statuses: returned.statuses}, err
 }
 
@@ -197,7 +213,8 @@ func questionIDs(questions []Question) []string {
 }
 
 func sameEntries(a, b ackEntries) bool {
-	if !slices.Equal(a.Results, b.Results) || !slices.Equal(a.Questions, b.Questions) || len(a.Stalls) != len(b.Stalls) {
+	if !slices.Equal(a.Results, b.Results) || !slices.Equal(a.Questions, b.Questions) ||
+		!slices.Equal(a.ProgressChecks, b.ProgressChecks) || len(a.Stalls) != len(b.Stalls) {
 		return false
 	}
 	// Older records keep stalls in the order of the request IDs. Match
@@ -256,7 +273,7 @@ func (s *Service) confirmAckLocked(scope runScope, id string) error {
 // questions and stall episodes confirmed for its owner, remembers its ID as
 // confirmed and only then removes the bundle's file.
 func (s *Service) confirmBundleLocked(scope runScope, bundle *deliveryBundle) error {
-	if bundle.Single && (len(bundle.Questions) > 0 || len(bundle.Stalls) > 0) {
+	if bundle.Single && (len(bundle.Questions) > 0 || len(bundle.Stalls) > 0 || len(bundle.ProgressChecks) > 0) {
 		if err := s.trimReplayLocked(scope, bundle); err != nil {
 			return err
 		}
@@ -295,6 +312,11 @@ func (s *Service) confirmBundleLocked(scope runScope, bundle *deliveryBundle) er
 	if err := s.writeConfirmedAcksLocked(); err != nil {
 		delete(s.confirmedAcks, bundle.ID)
 		return fmt.Errorf("record confirmation of %s: %w", bundle.ID, err)
+	}
+	for _, entry := range bundle.ProgressChecks {
+		if run := s.requests[entry.RequestID]; run != nil && scope.owns(s.requestWorkerLocked(run.request)) {
+			run.toolProgress.confirm(bundle.Owner, entry.Episode)
+		}
 	}
 	delete(s.bundles, bundle.ID)
 	if err := s.removeBundleFile(bundle.ID); err != nil {
@@ -358,6 +380,9 @@ func (b *deliveryBundle) withoutConfirmedEvents(ack ackEntries) ([]RequestStatus
 		}) {
 			changed = true
 			continue
+		} else if status.ProgressCheck != nil && slices.Contains(ack.ProgressChecks, progressEntry{status.RequestID, status.ProgressCheck.Episode}) {
+			changed = true
+			continue
 		}
 		content = append(content, status)
 	}
@@ -382,6 +407,13 @@ func (s *Service) singleAckLocked(scope runScope, status *RequestStatus, main *r
 			entries.Stalls = append(entries.Stalls, stallEntry{stalled.RequestID, run.quietEpisode})
 		}
 	}
+	if status.ProgressCheck != nil && !status.finished() && scope.owns(s.requestWorkerLocked(main.request)) {
+		entries.ProgressChecks = append(entries.ProgressChecks, progressEntry{status.RequestID, status.ProgressCheck.Episode})
+	}
+	for _, check := range status.AlsoProgressChecks {
+		entries.ProgressChecks = append(entries.ProgressChecks, progressEntry{check.RequestID, check.Episode})
+	}
+	slices.SortFunc(entries.ProgressChecks, func(a, b progressEntry) int { return cmp.Compare(a.RequestID, b.RequestID) })
 	if entries.empty() {
 		return nil
 	}

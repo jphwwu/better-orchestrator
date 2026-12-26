@@ -27,8 +27,6 @@ const (
 	psGap = 2
 	// shortIDCells is the length of the short worker ID.
 	shortIDCells = 8
-	// snapshotTimeout bounds reading one session's snapshot.
-	snapshotTimeout = 2 * time.Second
 )
 
 // workerRow is one worker's cells in the worker table.
@@ -39,7 +37,7 @@ type workerRow struct {
 
 // runPS prints one line per worker of the shared service and of every running
 // session. It reads the sessions' TUI sockets and nothing else: it starts no
-// service, sends no request but the snapshot, and prints no conversation, owner
+// service, sends only inspection requests, and prints no conversation, owner
 // or session ID, so it gives a coordinating agent no way to address another
 // session's workers.
 func runPS(ctx context.Context, args []string, out io.Writer, now func() time.Time) error {
@@ -104,6 +102,9 @@ func (r psReport) print(out io.Writer, scope *local.RepositoryScope, filter psFi
 		if filter.mine || scope != nil {
 			scopeNote = " (whole run across this service, including filtered workers)"
 		}
+		if len(r.missing) > 0 {
+			scopeNote += " (partial report)"
+		}
 		fmt.Fprintf(out, "run %s: %s%s\n", run.label, run.cost, scopeNote)
 	}
 	if r.closed > 0 {
@@ -161,9 +162,12 @@ type psReport struct {
 	closed   int
 }
 
-// readPSReport reads every running session's snapshot and builds the worker
+// readPSReport reads every running session's overview and builds the worker
 // table and run summaries.
 func readPSReport(ctx context.Context, scope *local.RepositoryScope, filter psFilter, now time.Time) (psReport, error) {
+	ctx, cancel := context.WithTimeout(ctx, psFetchBudget)
+	defer cancel()
+
 	sessions, rejected, err := local.SessionsForReport()
 	if err != nil {
 		if len(sessions) == 0 {
@@ -176,13 +180,18 @@ func readPSReport(ctx context.Context, scope *local.RepositoryScope, filter psFi
 	for range rejected {
 		report.missing = append(report.missing, "check ownership and permissions (directories 0700, sockets 0600)")
 	}
-	for _, session := range sessions {
-		snapshot, err := sessionSnapshot(ctx, session, filter.runLabel)
-		if err != nil {
-			report.missing = append(report.missing, snapshotFailure(err))
+	snapshots := readPSSnapshots(ctx, sessions, filter.runLabel)
+	for index := range sessions {
+		result, ok := snapshots[index]
+		if !ok {
+			report.missing = append(report.missing, snapshotFailure(ctx.Err()))
 			continue
 		}
-		report.addSnapshot(snapshot, scope, filter, now)
+		if result.err != nil {
+			report.missing = append(report.missing, snapshotFailure(result.err))
+			continue
+		}
+		report.addSnapshot(result.data, scope, filter, now)
 	}
 
 	return report, nil
@@ -214,34 +223,38 @@ func (r *psReport) addSnapshot(snapshot core.Snapshot, scope *local.RepositorySc
 	workers, leftOut := tui.ScopedWorkers(filtered, scope, now)
 	r.hidden += leftOut
 	seen := map[string]bool{}
+	addRun := func(w core.Worker, label string) {
+		if label == "" {
+			return
+		}
+		key, name, summary := "label:"+label, tui.OneLine(label), snapshot.RunCostLine(label)
+		if report, ok := snapshot.RunCostReports[w.RunCostGroup]; ok && w.RunCostGroup != "" {
+			key = "group:" + w.RunCostGroup
+			if report.Full.Summary != "" {
+				summary = report.Full.Summary
+			}
+			if _, unique := snapshot.RunCosts[label]; !unique {
+				name += " · " + tui.OneLine(w.RunCostGroup[:min(8, len(w.RunCostGroup))])
+			}
+		}
+		if !seen[key] {
+			seen[key] = true
+			r.runs = append(r.runs, runCost{label: name, cost: summary})
+		}
+	}
 	for _, worker := range workers {
 		r.rows = append(r.rows, workerRowFor(snapshot, worker, now))
-		if label := worker.RunLabel; label != "" && !seen[label] {
-			seen[label] = true
-			r.runs = append(r.runs, runCost{label: tui.OneLine(label), cost: snapshot.RunCostLine(label)})
-		}
+		addRun(worker, worker.RunLabel)
 	}
 	if filter.runLabel == "" {
 		return
 	}
-	closed := 0
 	for _, worker := range snapshot.ClosedWorkers {
 		if filter.keeps(worker) && (scope == nil || scope.Contains(worker)) {
-			closed++
+			r.closed++
+			addRun(worker, filter.runLabel)
 		}
 	}
-	r.closed += closed
-	if label := filter.runLabel; closed > 0 && !seen[label] {
-		r.runs = append(r.runs, runCost{label: tui.OneLine(label), cost: snapshot.RunCostLine(label)})
-	}
-}
-
-// sessionSnapshot reads one session's snapshot through its TUI socket.
-func sessionSnapshot(ctx context.Context, session local.SessionInfo, runLabel string) (core.Snapshot, error) {
-	ctx, cancel := context.WithTimeout(ctx, snapshotTimeout)
-	defer cancel()
-
-	return local.UserClientFor(session).SnapshotForRun(ctx, runLabel)
 }
 
 // workerRowFor is the row of one worker of a session's snapshot.

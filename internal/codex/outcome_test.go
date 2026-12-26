@@ -33,6 +33,23 @@ func TestCodexWriterDisconnectAfterTurnStarted(t *testing.T) {
 	}
 }
 
+func TestCodexReaderDisconnectSaysThatNothingRestarts(t *testing.T) {
+	reader, input, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer input.Close()
+	session := &Session{context: t.Context(), thread: "thread", input: input, incoming: make(chan incomingMessage)}
+	close(session.incoming)
+
+	_, err = session.Run(t.Context(), "task", ModelSettings{}, nil, func(ToolUpdate) {}, func(string) {})
+	if !errors.Is(err, errAppServerDisconnected) || errors.Is(err, worker.ErrUncertainWrite) ||
+		!strings.Contains(err.Error(), "Nothing restarts on its own; send a follow-up") {
+		t.Fatalf("disconnect of a read-only worker: %v", err)
+	}
+}
+
 // finishedItem is the update the adapter sends for a finished item.
 func finishedItem(t *testing.T, session *Session, raw string) ToolUpdate {
 	t.Helper()

@@ -183,11 +183,14 @@ func TestTUIHearsAttentionWhileItsNotificationsAreOn(t *testing.T) {
 
 	events := make(chan core.WorkerAttention, 3)
 	claims := make(chan bool, 1)
+	readyForEvent := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		claims <- claimsAttentionNotifications(r)
-		streamAttention(w, r, events)
+		ctx := attentionStreamTestContext{Context: r.Context(), readyForEvent: readyForEvent}
+		streamAttention(w, r.WithContext(ctx), events)
 	}))
 	defer server.Close()
+	defer server.CloseClientConnections()
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var dialer net.Dialer
 		return dialer.DialContext(ctx, "tcp", server.Listener.Addr().String())
@@ -195,13 +198,33 @@ func TestTUIHearsAttentionWhileItsNotificationsAreOn(t *testing.T) {
 	client := &Client{actor: user, http: &http.Client{Transport: transport}}
 
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	heard := make(chan core.WorkerAttention, 3)
 	watching := make(chan error, 1)
 	go func() {
-		watching <- client.WatchAttention(ctx, core.AttentionWatchOptions{ClaimNotifications: true}, func(event core.WorkerAttention) { heard <- event })
+		watching <- client.WatchAttention(ctx, core.AttentionWatchOptions{ClaimNotifications: true}, func(event core.WorkerAttention) {
+			select {
+			case heard <- event:
+			case <-ctx.Done():
+			}
+		})
 	}()
-	if claimed := <-claims; !claimed {
-		t.Fatal("a TUI that shows notifications did not claim them")
+	select {
+	case claimed := <-claims:
+		if !claimed {
+			t.Fatal("a TUI that shows notifications did not claim them")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the TUI did not open an attention stream")
+	}
+
+	waitForStreamReady := func(phase string) {
+		t.Helper()
+		select {
+		case <-readyForEvent:
+		case <-time.After(time.Second):
+			t.Fatalf("attention stream was not ready %s", phase)
+		}
 	}
 
 	settings, err := ReadTUISettings()
@@ -209,6 +232,7 @@ func TestTUIHearsAttentionWhileItsNotificationsAreOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := core.WorkerAttention{ID: "attention_one", Kind: core.AttentionApproval, WorkerID: "worker_one", WorkerName: "Publisher", OwnerLabel: "Release", Notify: true}
+	waitForStreamReady("before the first event")
 	events <- want
 	if got := receiveAttention(t, heard); got != want {
 		t.Fatalf("TUI heard %+v, want %+v", got, want)
@@ -219,7 +243,9 @@ func TestTUIHearsAttentionWhileItsNotificationsAreOn(t *testing.T) {
 	if _, err := UpdateTUISettings(settings, silenced); err != nil {
 		t.Fatal(err)
 	}
+	waitForStreamReady("before the muted event")
 	events <- core.WorkerAttention{Kind: core.AttentionQuestion, WorkerID: "worker_silenced"}
+	waitForStreamReady("after the muted event")
 	if _, err := UpdateTUISettings(silenced, settings); err != nil {
 		t.Fatal(err)
 	}
@@ -234,6 +260,21 @@ func TestTUIHearsAttentionWhileItsNotificationsAreOn(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("watching attention did not stop with its context")
 	}
+}
+
+type attentionStreamTestContext struct {
+	context.Context
+	readyForEvent chan<- struct{}
+}
+
+func (c attentionStreamTestContext) Done() <-chan struct{} {
+	done := c.Context.Done()
+	// The stream checks Done before receiving each event, after handling the previous one.
+	select {
+	case c.readyForEvent <- struct{}{}:
+	case <-done:
+	}
+	return done
 }
 
 func receiveAttention(t *testing.T, heard <-chan core.WorkerAttention) core.WorkerAttention {

@@ -67,7 +67,8 @@ func (m model) inboxSections() []workerSection {
 func (m model) narrowSection(section workerSection) workerSection {
 	workers, start := section.workers, section.start
 	section.workers = nil
-	section.working, section.waiting, section.ready, section.markers = 0, 0, 0, attentionCounts{}
+	section.working, section.waiting, section.ready, section.unknown = 0, 0, 0, 0
+	section.markers = attentionCounts{}
 	for _, entry := range workers {
 		if !m.inboxKeeps(entry.index) {
 			continue

@@ -104,7 +104,7 @@ func largestPathsNote(ctx context.Context, checkout string, diff DiffBase, untra
 	if err == nil {
 		for _, comparison := range [][]string{{diff.MergeBase, diff.HeadCommit}, {"--cached", "HEAD"}, nil} {
 			sizer := &patchSizer{sizes: sizes}
-			args := append(changeDiffArgs(comparison, "--patch"), diff.Paths...)
+			args := reviewPatchArgs(comparison, diff.Paths)
 			command := reviewGitCommand(ctx, checkout, env, args...)
 			stdout, pipeErr := command.StdoutPipe()
 			if pipeErr != nil || command.Start() != nil {

@@ -237,7 +237,7 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 			group.Outcome, group.OutcomeReason = "", ""
 		}
 
-		view.add(target, m.groupLines(entry.key, group, width)...)
+		view.add(target, m.groupLines(entry.key, request, group, width)...)
 	}
 }
 
@@ -271,7 +271,7 @@ func joinUnits(major int, majorUnit string, minor int, minorUnit string) string 
 	return fmt.Sprintf("%d%s %d%s", major, majorUnit, minor, minorUnit)
 }
 
-func (m model) groupLines(key toolGroupKey, group core.ToolGroup, width int) []string {
+func (m model) groupLines(key toolGroupKey, request core.Request, group core.ToolGroup, width int) []string {
 	s := m.theme()
 
 	marker := "  "
@@ -310,7 +310,8 @@ func (m model) groupLines(key toolGroupKey, group core.ToolGroup, width int) []s
 		add("Call "+clean(group.Call), s.bold)
 	}
 
-	if m.archive == nil && m.liveView != nil && !m.liveView.HasOutput(group.TUIKey(key.requestID)) {
+	outputLoading := m.archive == nil && m.liveView != nil && !m.liveView.HasOutput(group.TUIKey(key.requestID))
+	if outputLoading {
 		add("Loading output…", s.muted)
 	} else if group.Output == "" {
 		add("No output", s.muted)
@@ -327,6 +328,20 @@ func (m model) groupLines(key toolGroupKey, group core.ToolGroup, width int) []s
 		result += ": " + clean(group.OutcomeReason)
 	}
 	add(result, lipgloss.NewStyle().Foreground(s.statusColor(statusName)))
+	if !outputLoading {
+		diagnostic, _ := request.StepDiagnostic(group)
+		if diagnostic.SandboxEvidence != "" {
+			evidence := diagnostic.SandboxEvidence.Label()
+			if group.Kind == "exec" && diagnostic.ExitCode == nil {
+				evidence += " · exit code unknown"
+			}
+			add(evidence, s.bold)
+			if diagnostic.Reason != group.OutcomeReason && !strings.Contains(group.Output, diagnostic.Reason) {
+				add(clean(diagnostic.Reason), s.text)
+			}
+			add(diagnostic.NextCheck, s.muted)
+		}
+	}
 	return lines
 }
 

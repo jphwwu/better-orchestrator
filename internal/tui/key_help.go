@@ -80,7 +80,7 @@ func helpGroups() []helpGroup {
 			{keys: []string{"left", "right"}, label: "Fold or unfold the focused section header", action: "section-toggle"},
 		}},
 		{"Conversation", []helpEntry{
-			{keys: []string{"enter"}, label: "Send the message", action: "send"},
+			{keys: []string{"enter"}, label: "Send the message or queue it behind the running request", action: "send"},
 			bound("Interrupt and send: stop the running request and start the message at once", "ctrl+b", "alt+i"),
 			bound("Send now: the message goes into the running turn, which goes on", "ctrl+s", "alt+n"),
 			typed("Delete the word before the cursor (Option+Backspace)", "alt+backspace"),
@@ -104,6 +104,7 @@ func helpGroups() []helpGroup {
 			bound("Preferences", "f9"),
 			bound("Mouse capture off to select text, and on again", "ctrl+q"),
 			{keys: []string{"?"}, label: "This list, when the message is empty", action: "help"},
+			bound("Open this list while typing or inspecting a decision", "alt+h"),
 			bound("Quit, workers keep running", "ctrl+c"),
 		}},
 		{"Approval review", []helpEntry{
@@ -115,6 +116,7 @@ func helpGroups() []helpGroup {
 		}},
 		{"Inbox", []helpEntry{
 			typed("Review or answer the first card in its dialog, or restart a stalled worker with another model", "f4"),
+			typed("Inspect a question, approval or unread result for the selected worker", "alt+r"),
 			typed("Select a worker, a section header or a Claude subagent; its conversation or history shows below", "up", "down"),
 			typed("Fold or unfold a section, as on the main screen; Left and Right while a header is selected", "ctrl+g", "left", "right"),
 			typed("All workers or only those that need reading", "ctrl+f"),
@@ -140,6 +142,8 @@ func helpGroups() []helpGroup {
 			typed("Cancel", "esc"),
 		}},
 		{"Questions and dialogs", []helpEntry{
+			typed("Inspect the decision's request check and test evidence", "f6"),
+			typed("Inspect the decision worker's worktree diff", "f10"),
 			typed("Confirm", "enter"),
 			typed("Back", "esc"),
 			typed("Select an answer of a multiple choice", "space"),
@@ -169,10 +173,9 @@ func (m model) helpMayOpen(msg tea.KeyMsg) bool {
 
 func (m *model) openHelp() {
 	m.help = &keyHelp{}
-	m.detail = nil
 }
 
-// helpLines renders the groups. Every line is one cell row, cut at the width.
+// helpLines wraps descriptions, including their clickable continuation lines.
 func (m model) helpLines(width int) []helpLine {
 	s := m.theme()
 	groups := helpGroups()
@@ -194,8 +197,16 @@ func (m model) helpLines(width int) []helpLine {
 		for _, entry := range group.entries {
 			shown := m.keys.showAll(entry.keys)
 			padding := strings.Repeat(" ", column-lipgloss.Width(shown)+2)
-			text := "  " + s.accent.Render(shown) + padding + s.muted.Render(entry.label)
-			lines = append(lines, helpLine{text: ansi.Truncate(text, max(1, width), "…"), action: entry.action})
+			prefix := "  " + s.accent.Render(shown) + padding
+			indent := lipgloss.Width(prefix)
+			if indent >= width/2 {
+				lines = append(lines, helpLine{text: ansi.Truncate(prefix, max(1, width), "…"), action: entry.action})
+				prefix, indent = "  ", 2
+			}
+			for _, label := range strings.Split(ansi.Wrap(entry.label, max(1, width-indent), ""), "\n") {
+				lines = append(lines, helpLine{text: prefix + s.muted.Render(label), action: entry.action})
+				prefix = strings.Repeat(" ", indent)
+			}
 		}
 	}
 
@@ -221,7 +232,7 @@ func (m model) helpKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
 		return m, tea.Quit
-	case "esc", "?":
+	case "esc", "?", "alt+h":
 		m.help = nil
 	case "up":
 		m.scrollHelp(-1)
@@ -251,6 +262,14 @@ func (m model) helpAction(action string) (tea.Model, tea.Cmd) {
 	case "":
 	default:
 		m.help = nil
+		if m.inboxShown() && m.question == nil && m.review == nil {
+			switch action {
+			case "review":
+				action = "inbox-review"
+			case "up", "down":
+				action = "inbox-" + action
+			}
+		}
 		return m.trigger(action)
 	}
 

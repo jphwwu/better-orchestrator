@@ -115,6 +115,39 @@ func TestCanceledWaitForThePreviousProcessSaysSo(t *testing.T) {
 	}
 }
 
+func TestLegacyProcessNoteCannotAuthorizeTemporaryCleanup(t *testing.T) {
+	home := filepath.Join(Homes(t.TempDir()), "worker-1")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	temporary, err := newTemporaryDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(temporary.remove)
+	sentinel := filepath.Join(temporary.dir.Path(), "foreign")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := groupOf(t, "exec /bin/sleep 60")
+	if err := recordProcess(home, previous.Process.Pid, temporary.root); err != nil {
+		t.Fatal(err)
+	}
+	if err := previous.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = previous.Wait()
+	if err := endPreviousProcess(t.Context(), home); err == nil || !strings.Contains(err.Error(), "no proven Copilot CLI ownership") {
+		t.Fatalf("cleanup of the legacy note = %v", err)
+	}
+	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
+		t.Fatalf("unregistered directory changed: %q, %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, processFile)); err != nil {
+		t.Fatalf("the legacy note disappeared: %v", err)
+	}
+}
+
 // waitUntilZombie waits until the process exited and waits to be reaped.
 func waitUntilZombie(t *testing.T, pid int) {
 	t.Helper()

@@ -339,6 +339,9 @@ func (l launcher) command(ctx context.Context, arguments ...string) *exec.Cmd {
 	if l.role == worker.Writing {
 		cmd.Env = append(cmd.Env, "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1")
 		cmd.Env = append(cmd.Env, sandbox.CacheEnvironment(l.directory)...)
+		// Claude Code can run recognized reads in its own sandbox. Newer
+		// macOS releases require the upper-case flag even with a private TMPDIR.
+		cmd.Env = append(cmd.Env, "XCRUN_NOCACHE=1")
 	}
 	return cmd
 }

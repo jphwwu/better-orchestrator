@@ -84,7 +84,10 @@ func (s *Service) approvalObserver(worker *workerRun, request *requestRun) *runt
 				return
 			}
 
-			s.announceAttentionLocked(worker.worker, AttentionApproval)
+			s.announceAttentionLocked(worker.worker, AttentionApproval, func() bool {
+				_, pending := s.pendingApprovals[approval.ID]
+				return pending
+			})
 		},
 		Denied: func(serverID string, operation runtime.Operation, reason string) {
 			s.mu.Lock()
@@ -163,12 +166,24 @@ func (s *Service) allowGranted(request *requestRun, approval Approval, reason st
 }
 
 func (s *Service) DecideApproval(id, decision string) error {
+	return s.decideApproval(id, decision, "", "")
+}
+
+func (s *Service) DecideApprovalForRequest(workerID, requestID, id, decision string) error {
+	return s.decideApproval(id, decision, workerID, requestID)
+}
+
+func (s *Service) decideApproval(id, decision, workerID, requestID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	p, ok := s.pendingApprovals[id]
 	if !ok {
 		return errors.New("approval is no longer pending")
+	}
+	if requestID != "" && (p.request.request.RequestID != requestID || p.request.request.WorkerID != workerID || p.worker.worker.Closed ||
+		p.request.isCanceled() || RequestFinished(p.request.request.Status)) {
+		return errors.New("approval is no longer pending for this worker and request")
 	}
 	approval := p.request.request.Approvals[p.index]
 

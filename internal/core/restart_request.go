@@ -239,6 +239,7 @@ func (s *Service) restartStart(input RestartInput, by restarter) (StartInput, er
 	start.Name, start.Kind, start.RunLabel = w.Name, w.Kind, w.RunLabel
 	start.Repository, start.Task = w.Repository, task
 	start.WorkerOwner, start.restartOf = w.WorkerOwner, request.request.RequestID
+	start.RunBudget = w.RunBudget
 	if err := s.checkStartApprovals(start.Runtime, start.Role, start.AskApprovals); err != nil {
 		return StartInput{}, fmt.Errorf("%w: %w; the request keeps running", ErrRestartRefused, err)
 	}

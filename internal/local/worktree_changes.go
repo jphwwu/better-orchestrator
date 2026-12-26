@@ -77,7 +77,7 @@ func (c *Client) InspectRequestChanges(ctx context.Context, requestID string, pa
 		path += "?patch=true"
 	}
 	result, err := call[core.RequestChanges](ctx, c, http.MethodGet, path, nil)
-	if err == nil && result.Acceptance.NextAction == "" {
+	if err == nil && (result.Acceptance.NextAction == "" || result.Acceptance.Ready && result.Worktree.Recovery == nil) {
 		result.Acceptance = core.Acceptance{CheckMatch: "unverified", Blockers: []string{"acceptance unavailable"},
 			NextAction: "Update the service and inspect again."}
 	}

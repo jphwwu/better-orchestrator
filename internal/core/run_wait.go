@@ -53,6 +53,8 @@ type RunWaitInput struct {
 	Ack             string `json:"ack,omitempty"`
 	// Brief budgets for one-line output and includes the step counts it needs.
 	Brief bool `json:"brief,omitempty"`
+	// ProgressChecks opts the calling build into tool inactivity notices.
+	ProgressChecks bool `json:"progress_checks,omitempty"`
 }
 
 // validate checks the debounce and the timeout. WaitRun calls it, the one
@@ -97,22 +99,23 @@ type RunEntry struct {
 	WorkerName string `json:"worker_name,omitempty"`
 	RunLabel   string `json:"run_label,omitempty"`
 	// UpdateOf and Kind (review or verification) mark an update entry.
-	UpdateOf       string     `json:"update_of,omitempty"`
-	Kind           string     `json:"kind,omitempty"`
-	Status         string     `json:"status"`
-	Reply          string     `json:"reply,omitempty"`
-	ReplyTruncated bool       `json:"reply_truncated,omitempty"`
-	Error          string     `json:"error,omitempty"`
-	Incomplete     bool       `json:"incomplete,omitempty"`
-	WIPCommit      string     `json:"wip_commit,omitempty"`
-	WIPMessage     string     `json:"wip_message,omitempty"`
-	Check          string     `json:"check,omitempty"`
-	Review         *RunReview `json:"review,omitempty"`
-	ReviewOutcome  string     `json:"review_outcome,omitempty"`
-	Reviews        []string   `json:"reviews,omitempty"`
-	AwaitingAnswer bool       `json:"awaiting_answer,omitempty"`
-	Questions      []Question `json:"questions,omitempty"`
-	Stalled        *Stall     `json:"stalled,omitempty"`
+	UpdateOf       string         `json:"update_of,omitempty"`
+	Kind           string         `json:"kind,omitempty"`
+	Status         string         `json:"status"`
+	Reply          string         `json:"reply,omitempty"`
+	ReplyTruncated bool           `json:"reply_truncated,omitempty"`
+	Error          string         `json:"error,omitempty"`
+	Incomplete     bool           `json:"incomplete,omitempty"`
+	WIPCommit      string         `json:"wip_commit,omitempty"`
+	WIPMessage     string         `json:"wip_message,omitempty"`
+	Check          string         `json:"check,omitempty"`
+	Review         *RunReview     `json:"review,omitempty"`
+	ReviewOutcome  string         `json:"review_outcome,omitempty"`
+	Reviews        []string       `json:"reviews,omitempty"`
+	AwaitingAnswer bool           `json:"awaiting_answer,omitempty"`
+	Questions      []Question     `json:"questions,omitempty"`
+	Stalled        *Stall         `json:"stalled,omitempty"`
+	ProgressCheck  *ProgressCheck `json:"progress_check,omitempty"`
 	// Cost is the one-line cost summary of the request: its sum with the
 	// reviews, verifiers and correction rounds that roll up into it, else
 	// its own record. "not reported" when the runtime reported nothing;
@@ -154,6 +157,7 @@ type deliveryWait struct {
 	debounce       time.Duration
 	timeout        time.Duration
 	ack            string
+	progressChecks bool
 }
 
 // deliveryReturn is what a wait returns before its form for the client.
@@ -203,6 +207,7 @@ func (s *Service) WaitRun(ctx context.Context, owner string, private bool, input
 	returned, err := s.waitDeliveryLocked(ctx, deliveryWait{
 		scope: runScope{owner: owner, private: private, label: input.RunLabel}, run: true, brief: input.Brief, untilQuiescent: input.UntilQuiescent,
 		debounce: time.Duration(input.DebounceSeconds) * time.Second, timeout: time.Duration(input.TimeoutSeconds) * time.Second, ack: input.Ack,
+		progressChecks: input.ProgressChecks,
 	})
 	if err != nil {
 		return RunBundle{}, err
@@ -244,7 +249,11 @@ func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (de
 			return deliveryReturn{}, err
 		}
 		if bundle := s.unconfirmedBundleLocked(owner, wait.scope.label); bundle != nil {
+			if !wait.progressChecks && slices.ContainsFunc(bundle.Content, func(status RequestStatus) bool { return status.ProgressCheck != nil }) {
+				return deliveryReturn{}, ErrProgressCheckClient
+			}
 			returned := deliveryReturn{id: bundle.ID, repeat: true, brief: bundle.Brief, statuses: slices.Clone(bundle.Content), more: bundle.More, wokeFor: WokeForRepeat}
+			s.markResolvedProgressChecksLocked(returned.statuses)
 			if wait.run {
 				verdict := quiescence(s.runStateLocked(wait.scope, nil))
 				returned.quiescent, returned.busy = verdict.Quiet, verdict.Busy
@@ -252,7 +261,7 @@ func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (de
 			return returned, nil
 		}
 
-		found := s.collectUnitsLocked(wait.scope)
+		found := s.collectUnitsLocked(wait.scope, wait.progressChecks)
 		units := found.units
 		var verdict runVerdict
 		if wait.run {
@@ -288,7 +297,7 @@ func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (de
 			return s.issueDeliveryLocked(wait, units, woke, verdict)
 		}
 
-		s.waitForDeliveryChangeOrLocked(ctx, found.stallDue)
+		s.waitForDeliveryChangeOrLocked(ctx, found.wake)
 	}
 }
 
@@ -375,6 +384,7 @@ func (s *Service) issueDeliveryLocked(wait deliveryWait, units []bundleUnit, wok
 		entries.Results = append(entries.Results, unit.entries.Results...)
 		entries.Questions = append(entries.Questions, unit.entries.Questions...)
 		entries.Stalls = append(entries.Stalls, unit.entries.Stalls...)
+		entries.ProgressChecks = append(entries.ProgressChecks, unit.entries.ProgressChecks...)
 		delete(s.bundleLeftovers, unit.key)
 	}
 	if entries.empty() {
@@ -500,8 +510,8 @@ func (s *Service) runLabelLocked(w Worker) string {
 type collectedUnits struct {
 	// units are the entries of a new bundle.
 	units []bundleUnit
-	// stallDue is when a stall can be due next; zero when none can.
-	stallDue time.Duration
+	// wake is when inactivity can end the wait next; zero when none can.
+	wake time.Duration
 	// open says the scope has an open worker, covered that it has any
 	// worker, closed workers and failed starts included.
 	open, covered bool
@@ -511,7 +521,7 @@ type collectedUnits struct {
 // finished, undelivered requests of its workers, their pending questions
 // and their stalls that the owner has not confirmed and no unconfirmed
 // bundle of the owner holds.
-func (s *Service) collectUnitsLocked(scope runScope) collectedUnits {
+func (s *Service) collectUnitsLocked(scope runScope, progressChecks bool) collectedUnits {
 	owner := scope.owner
 	in := func(w Worker) bool { return s.inRunScopeLocked(w, scope) }
 	var found collectedUnits
@@ -547,8 +557,20 @@ func (s *Service) collectUnitsLocked(scope runScope) collectedUnits {
 		case stall != nil && !s.inUnconfirmedBundleLocked(owner, func(e ackEntries) bool { return e.hasStall(request.request.RequestID, episode) }):
 			units = append(units, bundleUnit{key: fmt.Sprintf("stall:%s:%d", request.request.RequestID, episode), kind: WokeForStall,
 				statuses: []RequestStatus{s.stallStatusLocked(run, request, stall)}, entries: ackEntries{Stalls: []stallEntry{{request.request.RequestID, episode}}}})
-		case stall == nil && due > 0 && (found.stallDue == 0 || due < found.stallDue):
-			found.stallDue = due
+		case stall == nil:
+			found.wake = earlierWake(found.wake, due)
+		}
+		if progressChecks {
+			check, due := s.waitProgressCheckLocked(run, request, owner)
+			found.wake = earlierWake(found.wake, due)
+			if check == nil {
+				continue
+			}
+			entry := progressEntry{request.request.RequestID, check.Episode}
+			if !s.inUnconfirmedBundleLocked(owner, func(e ackEntries) bool { return slices.Contains(e.ProgressChecks, entry) }) {
+				units = append(units, bundleUnit{key: fmt.Sprintf("progress:%s:%d", entry.RequestID, entry.Episode), kind: WokeForProgressCheck,
+					statuses: []RequestStatus{s.progressCheckStatusLocked(run, request, check)}, entries: ackEntries{ProgressChecks: []progressEntry{entry}}})
+			}
 		}
 	}
 
@@ -633,6 +655,8 @@ func (s *Service) runStateLocked(scope runScope, units []bundleUnit) runState {
 			// stall timer, or the owner already confirmed the episode.
 			stall, _ := s.waitStallLocked(run, request, 0, WaitOptions{})
 			worker.Stalled = stall != nil
+			progress, _ := s.progressCheckLocked(run, request)
+			worker.ProgressCheck = progress != nil
 		}
 		state.Workers = append(state.Workers, worker)
 	}
@@ -681,7 +705,7 @@ func compactEntry(status RequestStatus) RunEntry {
 	diagnostic, _, _ := strings.Cut(result.Error, "\n")
 	entry := RunEntry{RequestID: result.RequestID, WorkerID: result.WorkerID, WorkerName: result.Name, RunLabel: result.RunLabel,
 		Status: result.Status, Error: diagnostic, Incomplete: result.Incomplete, ReviewOutcome: result.ReviewOutcome,
-		AwaitingAnswer: result.AwaitingAnswer, Questions: result.Questions, Stalled: result.Stalled,
+		AwaitingAnswer: result.AwaitingAnswer, Questions: result.Questions, Stalled: result.Stalled, ProgressCheck: result.ProgressCheck,
 		WIPCommit: result.WIPCommit, WIPMessage: shortRunLine(result.WIPMessage), RequestWorktreeOutcome: result.RequestWorktreeOutcome}
 	entry.Reply, entry.ReplyTruncated = replyExcerpt(result.Reply, runReplyExcerpt)
 	entry.Cost = costLine(result.Cost, result.CostTotal)

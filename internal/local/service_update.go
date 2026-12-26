@@ -27,7 +27,10 @@ const (
 	updateStopLimit  = 30 * time.Second
 )
 
-var ErrUpdateBusy = errors.New("shared service has busy workers")
+var (
+	ErrUpdateBusy        = errors.New("shared service has busy workers")
+	errServiceTransition = errors.New("shared service is starting or stopping; run update again when it settles")
+)
 
 // Update stages a Go install and switches the shared service to the installed
 // executable only after checking that every shared worker is idle. harnesses
@@ -274,7 +277,7 @@ func waitForIdleService(ctx context.Context, client *Client, servicePID func(con
 			return pid, nil
 		}
 		if !wait || !time.Now().Before(deadline) {
-			return 0, fmt.Errorf("%w:\n%s\nRun better-orchestrator update --wait to wait for them", ErrUpdateBusy, strings.Join(busy, "\n"))
+			return 0, fmt.Errorf("%w:\n%s\nRun the update again with --wait to wait for them", ErrUpdateBusy, strings.Join(busy, "\n"))
 		}
 
 		select {
@@ -316,7 +319,7 @@ func updateServicePID(ctx context.Context, dir, executable string) (int, error) 
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
 		active, err := serviceLockHeld(dir)
 		if err == nil && active {
-			err = errors.New("shared service is starting or stopping; run update again when it settles")
+			err = errServiceTransition
 		}
 		return 0, err
 	}

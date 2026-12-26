@@ -81,14 +81,14 @@ func (f Filter) plain(text string) string {
 		f.cleanParts(parts)
 		text = strings.Join(parts, "\n")
 	}
-	if strings.Contains(text, "@") {
+	if strings.Contains(text, "@") && strings.Contains(text, ":") {
 		text = userinfo.ReplaceAllString(text, "${1}")
 		text = bareUserinfo.ReplaceAllStringFunc(text, func(match string) string {
 			_, host, _ := strings.Cut(match, "@")
 			return host
 		})
 	}
-	if strings.ContainsAny(text, ":=") {
+	if mayContainAssignment(text) {
 		text = assignment.ReplaceAllStringFunc(text, func(match string) string {
 			// A Go short variable declaration is not a credential.
 			name, rest, _ := strings.Cut(match, ":")
@@ -101,7 +101,7 @@ func (f Filter) plain(text string) string {
 	if strings.Contains(text, "--") {
 		text = flag.ReplaceAllString(text, "${1} "+hidden)
 	}
-	if strings.ContainsAny(text, "Bb") {
+	if mayContainAuthorization(text) {
 		text = auth.ReplaceAllStringFunc(text, func(match string) string {
 			at := strings.IndexAny(match, " \t:")
 			token := strings.TrimSpace(match[at:])
@@ -114,6 +114,71 @@ func (f Filter) plain(text string) string {
 		})
 	}
 	return ProviderKeys(text)
+}
+
+// An assignment needs a credential-name suffix immediately before the
+// separator, apart from an optional quote and horizontal whitespace.
+func mayContainAssignment(text string) bool {
+	for {
+		at := strings.IndexAny(text, ":=")
+		if at < 0 {
+			return false
+		}
+		name := strings.TrimRight(text[:at], " \t")
+		if name != "" && (name[len(name)-1] == '"' || name[len(name)-1] == '\'') {
+			name = name[:len(name)-1]
+		}
+		if mayEndInCredentialName(name) {
+			return true
+		}
+		text = text[at+1:]
+	}
+}
+
+func mayEndInCredentialName(name string) bool {
+	if name == "" {
+		return false
+	}
+	var suffixes []string
+	switch name[len(name)-1] | 0x20 {
+	case 'y':
+		suffixes = []string{"apikey", "api-key", "api_key"}
+	case 'n':
+		suffixes = []string{"token", "authorization"}
+	case 't':
+		suffixes = []string{"secret"}
+	case 'd':
+		suffixes = []string{"password", "passwd", "pwd"}
+	case 'e':
+		suffixes = []string{"cookie"}
+	case 'l':
+		suffixes = []string{"credential"}
+	default:
+		return false
+	}
+	for _, suffix := range suffixes {
+		if len(name) >= len(suffix) && strings.EqualFold(name[len(name)-len(suffix):], suffix) {
+			return true
+		}
+	}
+	// RE2 also folds long s and Kelvin sign. The longest suffix plus
+	// the extra UTF-8 bytes from either fold fits in this window.
+	return strings.ContainsAny(name[max(0, len(name)-16):], "ſK")
+}
+
+func mayContainAuthorization(text string) bool {
+	for {
+		at := strings.IndexAny(text, "Bb")
+		if at < 0 {
+			return false
+		}
+		text = text[at:]
+		if len(text) >= 5 && strings.EqualFold(text[:5], "basic") ||
+			len(text) >= 6 && (strings.EqualFold(text[:6], "bearer") || strings.EqualFold(text[:6], "basic")) {
+			return true
+		}
+		text = text[1:]
+	}
 }
 
 // WordByte prevents a short password from changing unrelated words.
@@ -207,6 +272,13 @@ func (f Filter) Stream(raw string) (text, pending string, shown int) {
 // ProviderKeys masks recognizable provider keys even if a runtime read
 // the login itself, so the launcher never saw its value.
 func ProviderKeys(text string) string {
+	if !strings.Contains(text, "sk-") && !strings.Contains(text, "sk_") &&
+		!strings.Contains(text, "ghp_") && !strings.Contains(text, "gho_") &&
+		!strings.Contains(text, "ghu_") && !strings.Contains(text, "ghs_") &&
+		!strings.Contains(text, "ghr_") && !strings.Contains(text, "AKIA") &&
+		!strings.Contains(text, "AIza") && !strings.Contains(text, "xox") && !strings.Contains(text, "eyJ") {
+		return text
+	}
 	return knownKeyShapes.ReplaceAllString(text, hidden)
 }
 

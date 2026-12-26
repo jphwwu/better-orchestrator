@@ -12,21 +12,73 @@ import (
 
 const bundleStepFailureLimit = 3
 
-// StepFailure shows what failed and the best available reason.
-type StepFailure struct {
-	Command       string `json:"command"`
-	ExitCode      *int   `json:"exit_code,omitempty"`
-	Error         string `json:"error,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-	LikelySandbox bool   `json:"likely_sandbox,omitempty"`
+// SandboxEvidence describes what the service can establish about a restriction.
+// The empty value means the service did not supply a classification.
+type SandboxEvidence string
+
+const (
+	SandboxConfirmed SandboxEvidence = "confirmed"
+	SandboxReported  SandboxEvidence = "reported_unconfirmed"
+	SandboxSuspected SandboxEvidence = "suspected"
+	SandboxNone      SandboxEvidence = "no_evidence"
+	SandboxUnknown   SandboxEvidence = "unknown"
+)
+
+func (e SandboxEvidence) Label() string {
+	switch e {
+	case SandboxConfirmed:
+		return "Policy denial confirmed"
+	case SandboxReported:
+		return "Sandbox denial reported, unconfirmed"
+	case SandboxSuspected:
+		return "Sandbox restriction suspected"
+	case SandboxNone:
+		return "No sandbox evidence"
+	default:
+		return "Sandbox evidence unknown"
+	}
 }
 
-func newStepFailure(group ToolGroup, reason string, likelySandbox bool) StepFailure {
+func (e SandboxEvidence) nextCheck() string {
+	switch e {
+	case SandboxConfirmed:
+		return "Review the recorded policy reason and choose an operation it permits."
+	case SandboxReported, SandboxSuspected:
+		return "Check the working directory, inputs, and runtime diagnostics with current permissions."
+	case SandboxUnknown:
+		return "Inspect the request status and available output before retrying with current permissions."
+	default:
+		return "Check the command output, working directory, and inputs with current permissions."
+	}
+}
+
+// StepFailure shows what failed and the best available reason.
+type StepFailure struct {
+	Command         string          `json:"command"`
+	ExitCode        *int            `json:"exit_code"`
+	Error           string          `json:"error,omitempty"`
+	Reason          string          `json:"reason,omitempty"`
+	LikelySandbox   bool            `json:"likely_sandbox,omitempty"`
+	SandboxEvidence SandboxEvidence `json:"sandbox_evidence,omitempty"`
+	NextCheck       string          `json:"next_check,omitempty"`
+}
+
+// StepDiagnostic returns a diagnostic for a failed, explicitly refused or
+// unfinished command, or a failed tool. counted says whether it contributes
+// to the legacy ordinary_failed_steps or sandbox_failures count.
+func (r Request) StepDiagnostic(group ToolGroup) (diagnostic StepFailure, counted bool) {
+	group.Outcome, group.OutcomeReason = r.resolveOutcome(group)
+	reason, evidence, counted := r.stepFailureEvidence(group)
+	if evidence == "" {
+		return StepFailure{}, false
+	}
 	failure := StepFailure{
-		Command:       failureLine(cmp.Or(group.Call, group.FullCommand, group.Kind)),
-		ExitCode:      group.ExitCode,
-		Reason:        failureLine(reason),
-		LikelySandbox: likelySandbox,
+		Command:         failureLine(cmp.Or(group.Call, group.FullCommand, group.Kind)),
+		ExitCode:        group.ExitCode,
+		Reason:          failureLine(reason),
+		LikelySandbox:   counted && evidence != SandboxNone,
+		SandboxEvidence: evidence,
+		NextCheck:       evidence.nextCheck(),
 	}
 	if failure.Reason == "" && group.ExitCode == nil && group.Kind != "exec" {
 		failure.Reason = failureLine(group.Output)
@@ -40,7 +92,7 @@ func newStepFailure(group ToolGroup, reason string, likelySandbox bool) StepFail
 	if failure.ExitCode == nil {
 		failure.Error = failure.Reason
 	}
-	return failure
+	return failure, counted
 }
 
 func failureLine(line string) string {
@@ -53,36 +105,51 @@ func failureLine(line string) string {
 	return line
 }
 
-func (r Request) stepFailureReason(group ToolGroup) (reason string, likelySandbox, failedStep bool) {
+func (r Request) stepFailureEvidence(group ToolGroup) (reason string, evidence SandboxEvidence, counted bool) {
 	switch {
-	case group.Outcome == OutcomeFailed:
-		reason, likelySandbox = failureOutput(group.Output)
-		return reason, likelySandbox, true
+	case group.Outcome == OutcomeFailed, group.Kind != "exec" && group.Status == failed:
+		reason, evidence = failureOutput(group.Output)
+		return reason, evidence, true
 	case group.Outcome.NotRun():
 		// A refused fallback can leave the first run's failure as the tool
 		// result. The legacy denied count still covers the fallback.
-		if group.Status != failed || group.ItemID == "" {
-			return "", false, false
-		}
-		for _, approval := range r.Approvals {
-			if approval.ItemID == group.ItemID && approval.State == "denied" &&
-				approval.Kind == runtime.HostSandboxDenialKind && len(approval.Denials) > 0 {
-				if reason, likely := failureOutput(group.Output); likely {
-					return reason, true, true
+		if group.Status == failed && group.ItemID != "" {
+			for _, approval := range r.Approvals {
+				if approval.ItemID == group.ItemID && approval.State == "denied" &&
+					approval.Kind == runtime.HostSandboxDenialKind && len(approval.Denials) > 0 {
+					// Legacy host fallback records mix kernel denials with
+					// runner errors and incomplete-log notes.
+					if reason, evidence := failureOutput(group.Output); evidence != SandboxNone {
+						return reason, evidence, true
+					}
+					return approval.Denials[0], SandboxSuspected, true
 				}
-				return approval.Denials[0], true, true
 			}
 		}
-	case group.Kind != "exec" && group.Status == failed:
-		reason, likelySandbox = failureOutput(group.Output)
-		return reason, likelySandbox, true
+		if group.Outcome == OutcomeRefusedByPolicy {
+			switch group.OutcomeReason {
+			case declinedAfterGrant:
+				// The decline reroutes the command to the existing sandbox.
+			case "", declinedWithoutAsking:
+				reason, evidence := failureOutput(group.Output)
+				if evidence == SandboxNone {
+					evidence = SandboxUnknown
+				}
+				return cmp.Or(reason, group.OutcomeReason, "No policy reason was recorded."), evidence, false
+			default:
+				return group.OutcomeReason, SandboxConfirmed, false
+			}
+		}
+	case group.Kind == "exec" && RequestFinished(r.Status) &&
+		(group.Status == toolRunning || group.Status == canceled || group.Status == interrupted):
+		return "No final command result was reported.", SandboxUnknown, false
 	}
-	return "", false, false
+	return "", "", false
 }
 
-// Look past progress output for sandbox evidence, then prefer recognizable
-// errors from stderr, recognizable errors from combined output, and plain stderr.
-func failureOutput(output string) (reason string, likelySandbox bool) {
+// Look past progress output for sandbox reports or symptoms, then prefer
+// recognizable errors from stderr, combined output, and plain stderr.
+func failureOutput(output string) (string, SandboxEvidence) {
 	var diagnostic, stderrDiagnostic, lastStderr string
 	inStderr := false
 	for line := range strings.SplitSeq(output, "\n") {
@@ -94,18 +161,24 @@ func failureOutput(output string) (reason string, likelySandbox bool) {
 			inStderr = true
 		case strings.HasPrefix(line, "[Better Orchestrator ran this command in"):
 			if _, denial, found := strings.Cut(line, "Seatbelt denied: "); found {
-				return strings.TrimSuffix(denial, "]"), true
+				return strings.TrimSuffix(denial, "]"), SandboxReported
 			}
 			if _, problem, found := strings.Cut(line, " It could not complete the run: "); found {
 				problem = strings.TrimSuffix(problem, "]")
-				return problem, looksLikeSandboxFailure(problem)
+				if looksLikeSandboxFailure(problem) {
+					return problem, SandboxSuspected
+				}
+				return problem, SandboxNone
 			}
 			if strings.Contains(line, "It ended the command at the host sandbox's timeout.") {
-				return "It ended the command at the host sandbox's timeout.", false
+				return "It ended the command at the host sandbox's timeout.", SandboxNone
 			}
 		default:
+			if strings.EqualFold(line, "Command denied by sandbox") {
+				return line, SandboxReported
+			}
 			if looksLikeSandboxFailure(line) {
-				return line, true
+				return line, SandboxSuspected
 			}
 			if inStderr {
 				lastStderr = line
@@ -117,7 +190,7 @@ func failureOutput(output string) (reason string, likelySandbox bool) {
 			}
 		}
 	}
-	return cmp.Or(stderrDiagnostic, diagnostic, lastStderr), false
+	return cmp.Or(stderrDiagnostic, diagnostic, lastStderr), SandboxNone
 }
 
 // Match the positions and separators that tools use for diagnostics.

@@ -48,11 +48,19 @@ A ready worker with no active or queued request, pending approval or worker ques
 
 **Worker section**
 
-A collapsible part of the TUI worker list grouped by **Worker owner**, **Run label** or current state. Conversation and run sections show workers needing attention first. The state view has three sections derived from the **worker state**: Needs you holds `◉` workers and every worker with a reply or failure the user has not read, also while it works on; Working holds the other `●` workers; Ready, read holds the rest (`○`, and `✕` once the failure is read). A section header counts its working workers with `●` and its ready ones with `○`, the glyphs of their cards. Folds are separate for each tab and view. A folded section keeps its counts and attention markers.
+A collapsible part of the TUI worker list grouped by **Worker owner**, **Run budget**
+
+An optional limit and reservation per paid start, keyed by owner and run ID within one service. [Run budgets](docs/coordinating-agent.md#run-budgets)
+
+**Run label** or current state. Conversation and run sections show workers needing attention first. The state view has three sections derived from the **worker state**: Needs you holds `◉` workers and every worker with a reply or failure the user has not read, also while it works on; Working holds the other `●` workers; Ready, read holds the rest (`○`, and `✕` once the failure is read). A section header counts its working workers with `●` and its ready ones with `○`, the glyphs of their cards. Folds are separate for each tab and view. A folded section keeps its counts and attention markers.
 
 **Worker name**
 
 The label used to identify a worker on a repository. The user or the coordinating agent can rename a worker. A worker without a custom name uses its repository’s directory name.
+
+**Run budget**
+
+An optional limit and reservation per paid start, keyed by owner and run ID within one service. [Run budgets](docs/coordinating-agent.md#run-budgets)
 
 **Run label**
 
@@ -309,6 +317,10 @@ Continuing a worker's recorded native session after a service restart, so the mo
 **Model silence**
 
 The state of an active request whose runtime has sent no event for the silence threshold (2 minutes by default) since its prompt went out, while no command runs and nothing waits for the user. The worker's latest activity and `status` show it; Better Orchestrator never fails a request for it. Any event from the runtime ends it.
+
+**Progress check**
+
+A hint that a foreground tool has gone an interval without observable progress. It has its own episode and receipt. [Check progress](docs/coordinating-agent.md#check-progress)
 
 **Stalled request**
 

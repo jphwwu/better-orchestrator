@@ -99,6 +99,9 @@ func (c *Client) Start(ctx context.Context, input core.StartInput) (core.Receipt
 		input.Repository = absolute
 	}
 
+	if input.RunBudget != nil {
+		return c.submit(ctx, "/v3/workers", input)
+	}
 	if input.ProjectOnly {
 		return c.submit(ctx, "/v2/workers", input)
 	}
@@ -214,7 +217,11 @@ func (c *Client) SnapshotForRun(ctx context.Context, label string) (core.Snapsho
 
 func (c *Client) Status(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
 	path := c.deliveryPath("/status/"+url.PathEscape(requestID)) + requestDetailsQuery(includeToolGroups)
-	return c.requestResult(ctx, path, includeToolGroups)
+	result, err := c.requestResult(ctx, path, includeToolGroups)
+	if err == nil && result.CredentialSources == nil {
+		result.CredentialSources = core.UnreportedCredentialSources()
+	}
+	return result, err
 }
 
 // Wait waits on one request with result and question acknowledgments.
@@ -258,7 +265,7 @@ func (c *Client) WaitAny(ctx context.Context, includeToolGroups bool, ack string
 		return WaitAnyResult{}, err
 	}
 
-	query := url.Values{}
+	query := url.Values{"progress_checks": {"true"}}
 	if includeToolGroups {
 		query.Set("include_tool_groups", "true")
 	}

@@ -71,6 +71,20 @@ go test -count=1 -v ./internal/core -run '^TestDispatchDeliveryCrashBoundaries$/
 go test -count=1 -v ./integration -run '^TestWriterUnconfirmedDispatch$/^copilot$/^after-commit$/^service$'
 ```
 
+## Cross-surface checks
+
+`TestSurfaceConformance` exercises CLI, MCP and TUI on the same fixtures, including older delivery peers. With Go dependencies already installed, run `GOPROXY=off GOSUMDB=off go test -count=1 -run '^TestSurfaceConformance' ./integration`. To add a queue case, arrange the queued request once and give `inspect` the expected worker status, request status and visible terminal text. Change the expectation in one place. Keep the deliberate owner, missing-ID and exchanged-status mutations, which must each fail the comparison for their own reason.
+
+After a service crash, wait for the affected writer's runtime records and Git marker. Completion of a different worker cannot establish that this writer recovered. A hold remains a blocker. To exercise 100 cleanup cycles, run `TestRuntimeCleanupOneHundredCycles` with `BETTER_ORCHESTRATOR_TEST_RUNTIME_CLEANUP_100=1`. Each cycle uses two local services and fake runtimes.
+
+## Offline load and cost checks
+
+`TestOfflineWriterSoakSmoke` exercises the short path. For a longer local run set `BO_OFFLINE_WRITER_SOAK_DURATION` and a separate scratch cap in `BO_OFFLINE_WRITER_SOAK_MAX_MIB`. Allow for the entire duration in the test timeout. The scripted writer harness cannot establish native eight-hour reliability.
+
+`BenchmarkIdleReaders` compares a live reader with a restarted service using synthetic workers. A restart can lose native context. This is a measurement fixture, not an idle release policy.
+
+For paired Copilot costs run `go run ./scripts/costcompare FILE`. See the input example in `scripts/costcompare/testdata`. The tool reads counters only. It reports incomplete evidence when a counter is missing. Synthetic examples cannot establish provider savings.
+
 ## Gaps
 
 The unconfirmed prompt cases cover Codex and Copilot. The real broker commit in this window covers Copilot only. The four-runtime matrix above still uses a test-created checkpoint.

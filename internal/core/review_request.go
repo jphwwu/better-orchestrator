@@ -41,6 +41,10 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 		s.mu.Unlock()
 		return Receipt{}, err
 	}
+	if writer.worker.RunBudget != nil {
+		s.mu.Unlock()
+		return Receipt{}, errors.New("standalone review cannot safely replay starts for a budgeted worker")
+	}
 	checkout, latest := writer.worker, writer.worker.LatestRequestID
 	prior := parent.request.Review
 	s.mu.Unlock()

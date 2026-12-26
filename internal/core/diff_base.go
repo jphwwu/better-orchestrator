@@ -188,8 +188,10 @@ func (d *DiffBase) preamble() string {
 	text.WriteString("- commits.txt: the log of the commits after " + d.BaseCommit + " up to HEAD.\n")
 	text.WriteString("- changes.json: the changed files and the copies of untracked files (snapshot_file). " +
 		"Changed binary files appear there by path, size and type; their contents are unavailable.\n")
+	text.WriteString(snapshotNavigation + "\n")
+	text.WriteString("Start with any path focus in the task. The index covers captured text across all paths. Check the remaining changed paths for findings relevant to the task and state any paths or areas you left unreviewed.\n")
 	if len(d.Paths) > 0 {
-		text.WriteString("The capture is narrowed to the Git pathspecs " + strings.Join(d.Paths, " ") + "; changes elsewhere are not in these files.\n")
+		fmt.Fprintf(&text, "The capture is narrowed to the Git pathspecs %q. Changes elsewhere are outside this snapshot. State the filter when reporting the review scope.\n", d.Paths)
 	}
 	if d.Incomplete != "" {
 		text.WriteString("The capture is incomplete: " + d.Incomplete + " Say so wherever it limits your answer.\n")

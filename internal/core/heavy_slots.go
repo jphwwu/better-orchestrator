@@ -135,6 +135,10 @@ func (s *Service) takeHeavySlot(ctx context.Context, run *workerRun, request *re
 	if waiting {
 		run.heavy.waiting--
 		request.heavyWaiting--
+		if request.heavyWaiting == 0 && request.request.hasForegroundTool() {
+			s.advanceToolProgressLocked(request)
+			s.notifyDeliveryLocked()
+		}
 		if run.heavy.waiting == 0 && strings.HasPrefix(run.worker.LatestActivity, heavyWaitPrefix) {
 			run.worker.LatestActivity = run.heavy.resume
 		}

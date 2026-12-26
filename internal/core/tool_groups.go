@@ -72,6 +72,7 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 		group = &(*groups)[len(*groups)-1]
 	}
 
+	wasRunning, previousOutput := group.foregroundRunning(), group.Output
 	if update.Kind == "exec" {
 		// OpenCode can supply the shell input after its initial tool_call.
 		group.Kind = update.Kind
@@ -102,6 +103,13 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 
 	done := update.Status != "" && update.Status != "running" && request.request.Status != canceling
 	group.Output = request.output.append(outputItem{turn: update.TurnID, item: update.ItemID}, group.Output, update.Output, update.Delta, done)
+	running := group.foregroundRunning()
+	if wasRunning != running || running && (update.Delta != "" || group.Output != previousOutput) {
+		s.advanceToolProgressLocked(request)
+	}
+	if wasRunning != running {
+		s.notifyDeliveryLocked()
+	}
 	if !request.isCanceled() {
 		s.showActivityLocked(run, group.activity)
 	}

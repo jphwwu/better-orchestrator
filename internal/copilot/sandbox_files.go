@@ -2,6 +2,7 @@ package copilot
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -214,7 +215,7 @@ func removeCopilotHome(home string) error {
 	if record.running() {
 		return fmt.Errorf("the Copilot CLI process group %d still uses %s", record.group, home)
 	}
-	if err := endLeftCommands(record.temporary); err != nil {
+	if err := confirmPreviousCommands(context.Background(), home, record); err != nil {
 		return err
 	}
 	root := filepath.Join(home, commandsDirectory)

@@ -181,9 +181,40 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 		return fmt.Errorf("lock orchestrator service in %s: %w", dir, err)
 	}
 	defer lock.Close()
-	// Only the process that holds the lock is the service. A start that loses
-	// the race to another one must leave the winner's pid file alone.
+	listeners := map[role]registeredSocket{}
+	defer func() {
+		for _, listener := range listeners {
+			listener.close()
+		}
+	}()
+	actors := []role{user}
 	if coordinatorSocket {
+		actors = append([]role{coordinator}, actors...)
+	}
+	for _, actor := range actors {
+		listener, err := registerSocket(dir, actor)
+		if err != nil {
+			return err
+		}
+		listeners[actor] = listener
+	}
+	// Register only after the lock and socket ownership checks succeeded.
+	if coordinatorSocket {
+		for _, path := range []string{ServicePIDPath(dir), ServiceExecutablePath(dir)} {
+			info, err := os.Lstat(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := checkPrivateInfo(path, info, 0, 0600); err != nil {
+				return err
+			}
+			if info.Sys().(*syscall.Stat_t).Nlink != 1 {
+				return fmt.Errorf("keep %s: the registration file has another link", path)
+			}
+		}
 		if err := writeServicePID(dir); err != nil {
 			return err
 		}
@@ -191,28 +222,6 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 			return err
 		}
 	}
-
-	listeners := map[role]*net.UnixListener{}
-	actors := []role{user}
-	if coordinatorSocket {
-		actors = append([]role{coordinator}, actors...)
-	}
-	for _, actor := range actors {
-		listener, err := listen(dir, actor)
-		if err != nil {
-			for _, open := range listeners {
-				open.Close()
-			}
-			return err
-		}
-		listeners[actor] = listener
-	}
-	defer func() {
-		for actor, listener := range listeners {
-			listener.Close()
-			_ = os.Remove(socketPath(dir, actor))
-		}
-	}()
 
 	if !coordinatorSocket {
 		// A private session logs to its MCP process's stderr. Keep the lines
@@ -268,7 +277,7 @@ func host(ctx context.Context, dir, stateRoot, codexBinary, sessionLabel string,
 	for _, actor := range actors {
 		server := serverFor(service, actor)
 		servers = append(servers, server)
-		go func(listener *net.UnixListener) { stopped <- server.Serve(ownerListener{listener}) }(listeners[actor])
+		go func(listener *net.UnixListener) { stopped <- server.Serve(ownerListener{listener}) }(listeners[actor].listener)
 	}
 	if run != nil {
 		go func() {
@@ -306,13 +315,22 @@ func acquirePrivateLock(path string, create int) (*os.File, error) {
 	}
 
 	lock := os.NewFile(uintptr(fd), path)
-	if err := checkPrivate(path, 0, 0600); err != nil {
+	opened, err := lock.Stat()
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	if err := checkPrivateInfo(path, opened, 0, 0600); err != nil {
 		lock.Close()
 		return nil, err
 	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		lock.Close()
 		return nil, err
+	}
+	if current, err := os.Lstat(path); err != nil || !os.SameFile(opened, current) {
+		lock.Close()
+		return nil, fmt.Errorf("service lock %s changed while it was opened", path)
 	}
 
 	return lock, nil
@@ -356,6 +374,10 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		if (r.URL.Path == "/v3/workers") != (input.RunBudget != nil) {
+			writeError(w, http.StatusBadRequest, errors.New("run_budget requires the budgeted start route"))
+			return
+		}
 		if r.URL.Path == "/v2/workers" && !input.ProjectOnly {
 			writeError(w, http.StatusBadRequest, errors.New("project_only is required on this route"))
 			return
@@ -370,6 +392,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	}
 	mux.HandleFunc("POST /workers", startWorker)
 	mux.HandleFunc("POST /v2/workers", startWorker)
+	mux.HandleFunc("POST /v3/workers", startWorker)
 	mux.HandleFunc("POST /requests", func(w http.ResponseWriter, r *http.Request) {
 		var input core.SubmitInput
 		if _, err := decodeRequestBody(w, r, &input, true); err != nil {
@@ -508,9 +531,18 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		mux.HandleFunc("GET /snapshot", func(w http.ResponseWriter, r *http.Request) {
 			serveSnapshot(service, w, r)
 		})
+		mux.HandleFunc("GET "+workerOverviewPath, func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, service.WorkerOverview(r.URL.Query().Get("run")))
+		})
 	}
 	status := func(w http.ResponseWriter, r *http.Request) {
-		result, err := service.Status(r.PathValue("requestID"))
+		var result core.RequestStatus
+		var err error
+		if r.URL.Query().Get("reply_only") == "true" {
+			result, err = service.Status(r.PathValue("requestID"))
+		} else {
+			result, err = service.InspectRequestStatus(r.Context(), r.PathValue("requestID"))
+		}
 		writeTargetedResult(w, r, result, err)
 	}
 	mux.HandleFunc("GET /v2/status/{requestID}", status)
@@ -555,7 +587,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			writeError(w, http.StatusBadRequest, errWaitWithoutConfirm)
 			return
 		}
-		options := ackOptions(r, core.WaitOptions{Stalls: true})
+		options := ackOptions(r, core.WaitOptions{Stalls: true, ProgressChecks: r.URL.Query().Get("progress_checks") == "true"})
 		if value := r.URL.Query().Get("stall"); value != "" {
 			stall, err := time.ParseDuration(value)
 			if err != nil || stall < 0 || stall > core.MaxStallLimit {
@@ -599,7 +631,8 @@ func serverFor(service *core.Service, actor role) *http.Server {
 				writeError(w, http.StatusBadRequest, err)
 				return
 			}
-			bundle, err := service.WaitAnyBundle(r.Context(), r.Header.Get(workerOwnerHeader), r.URL.Query().Get("ack"), debounce)
+			bundle, err := service.WaitAnyBundleForClient(r.Context(), r.Header.Get(workerOwnerHeader), r.URL.Query().Get("ack"), debounce,
+				r.URL.Query().Get("progress_checks") == "true")
 			writeRequest(w, bundleResponse(bundle, includeToolGroups(r)), err)
 		}
 		mux.HandleFunc("POST /v2/deliveries/wait", waitAny)
@@ -669,7 +702,7 @@ func writeRequest(w http.ResponseWriter, request any, err error) {
 		panic(http.ErrAbortHandler)
 	case errors.Is(err, core.ErrRequestNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, core.ErrNoConversation), errors.Is(err, core.ErrUnknownAck), errors.Is(err, core.ErrRunWaitInput):
+	case errors.Is(err, core.ErrNoConversation), errors.Is(err, core.ErrUnknownAck), errors.Is(err, core.ErrRunWaitInput), errors.Is(err, core.ErrProgressCheckClient):
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, core.ErrNoOwnedWorkers), errors.Is(err, core.ErrNoRunWorkers), errors.Is(err, core.ErrNoSessionWorkers):
 		writeError(w, http.StatusConflict, err)
@@ -719,11 +752,10 @@ func listen(dir string, actor role) (*net.UnixListener, error) {
 			path, len(path), limit, stateDirectoryEnv)
 	}
 
-	if err := checkPrivate(path, os.ModeSocket, 0600); err == nil {
-		if err := os.Remove(path); err != nil {
-			return nil, err
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		if err == nil {
+			err = fmt.Errorf("a socket path already exists at %s", path)
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 

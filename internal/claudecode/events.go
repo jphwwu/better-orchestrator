@@ -40,6 +40,39 @@ type streamEvent struct {
 	Attempt     int  `json:"attempt"`
 	MaxRetries  int  `json:"max_retries"`
 	ErrorStatus *int `json:"error_status"`
+
+	// Error is Claude Code's category of a failed model request, on api_retry
+	// events and on the assistant message it gives up with. It is kept raw so
+	// that another shape cannot make the whole event unreadable.
+	Error json.RawMessage
+}
+
+// authenticationFailedError is the category Claude Code gives a model request
+// whose login the provider rejected.
+const authenticationFailedError = "authentication_failed"
+
+func (e streamEvent) errorCategory() string {
+	var category string
+	_ = json.Unmarshal(e.Error, &category)
+	return category
+}
+
+// loginEvidence is what Claude Code's structured fields said about the login
+// in the current turn. Text alone never sets it, so a task, a tool's output or
+// the model cannot.
+type loginEvidence struct {
+	// retried401 is set when Claude Code announced that it retries a request
+	// the provider rejected with API status 401.
+	retried401 bool
+	// gaveUp is set when Claude Code ended a request with an authentication
+	// error.
+	gaveUp bool
+	// expired is set when the text of that error says the login expired.
+	expired bool
+}
+
+func (l loginEvidence) found() bool {
+	return l.retried401 || l.gaveUp
 }
 
 type contentBlock struct {
@@ -93,6 +126,7 @@ type turnUpdates struct {
 		MaxTurns  bool
 		APIStatus int
 	}
+	login loginEvidence
 
 	// retrying is set while Claude Code retries a failed model request;
 	// connectionRetried records that its latest retry followed a lost model
@@ -119,6 +153,11 @@ func (t *turnUpdates) observe(event streamEvent) {
 		// A failed request ends with a synthetic assistant message, not a stream.
 		t.retrying = false
 		t.connectionRetried = false
+		// The retry recovered. An error Claude Code gave up with stays, since
+		// this stream may answer another request of the turn.
+		if !t.login.gaveUp {
+			t.login = loginEvidence{}
+		}
 		t.tool(runtime.ToolUpdate{TurnID: t.id, Activity: "working"})
 	}
 
@@ -137,6 +176,7 @@ func (t *turnUpdates) observe(event streamEvent) {
 		t.observePartial(event.Event)
 	case "assistant":
 		t.startedModel = true
+		t.observeError(event)
 		t.observeMessage(event.Message)
 	case "user":
 		t.observeMessage(event.Message)
@@ -147,12 +187,53 @@ func (t *turnUpdates) observe(event streamEvent) {
 		t.result.Failed = event.IsError || event.Subtype != "success"
 		t.result.APIStatus = event.APIErrorStatus
 		t.result.MaxTurns = event.Subtype == "error_max_turns"
-		text := strings.ToLower(event.ResultText)
-		t.result.AuthenticationFailed = event.APIErrorStatus == http.StatusUnauthorized ||
-			event.APIErrorStatus == http.StatusForbidden ||
-			strings.Contains(text, "not logged in") || strings.Contains(text, "/login")
-		t.result.LoginExpired = strings.Contains(text, "expired")
+		t.observeResultLogin(event)
 	}
+}
+
+// observeResultLogin decides whether the turn's result is a failed login. A
+// result that names another cause, an HTTP status or a limit, overrides what
+// the turn showed before; a result without one does not.
+func (t *turnUpdates) observeResultLogin(event streamEvent) {
+	status := event.APIErrorStatus
+	text := strings.ToLower(event.ResultText)
+	named := status == http.StatusUnauthorized || status == http.StatusForbidden ||
+		status == 0 && (strings.Contains(text, "not logged in") || strings.Contains(text, "/login"))
+	// A connection lost after the authentication error is the later cause.
+	earlier := t.result.Failed && status == 0 && t.login.found() && !t.connectionRetried &&
+		(event.Subtype == "success" || event.Subtype == "error_during_execution")
+
+	t.result.AuthenticationFailed = named || earlier
+	t.result.LoginExpired = named && strings.Contains(text, "expired") ||
+		(earlier || status == http.StatusUnauthorized) && t.login.expired
+	if earlier && t.login.retried401 {
+		t.result.APIStatus = http.StatusUnauthorized
+	}
+}
+
+// observeError keeps the category of the error Claude Code ended a model
+// request with, which it sends as a message of its own.
+func (t *turnUpdates) observeError(event streamEvent) {
+	switch event.errorCategory() {
+	case "", "unknown":
+	case authenticationFailedError:
+		var message struct{ Content []struct{ Text string } }
+		_ = json.Unmarshal(event.Message, &message)
+		for _, block := range message.Content {
+			t.login.expired = t.login.expired || strings.Contains(strings.ToLower(block.Text), "expired")
+		}
+		t.login.gaveUp = true
+		t.retrying, t.connectionRetried = false, false
+	default:
+		t.login = loginEvidence{}
+	}
+}
+
+// nextTurn forgets the result of a turn after which the same process runs
+// another one, and what that turn showed about the login.
+func (t *turnUpdates) nextTurn() {
+	var none turnUpdates
+	t.result, t.login = none.result, none.login
 }
 
 // observeRetry shows Claude Code's retry of a failed model request as the
@@ -166,6 +247,15 @@ func (t *turnUpdates) observeRetry(event streamEvent) {
 	}
 	if event.Attempt > 0 && event.MaxRetries > 0 {
 		activity += fmt.Sprintf(" (%d/%d)", event.Attempt, event.MaxRetries)
+	}
+
+	switch status := event.ErrorStatus; {
+	case status == nil:
+		// A lost connection says nothing about the login.
+	case *status == http.StatusUnauthorized && event.errorCategory() == authenticationFailedError:
+		t.login.retried401 = true
+	case *status != http.StatusUnauthorized && !t.login.gaveUp:
+		t.login = loginEvidence{}
 	}
 
 	t.retrying = true
@@ -333,6 +423,35 @@ func (t *turnUpdates) finishTool(block contentBlock) {
 
 var errMissingResult = errors.New("Claude Code exited without a request result; check the installation and configured access with claude auth status")
 
+// missingResult is the error of a stream that ended without a result. A
+// login rejected before that stays named.
+func (t *turnUpdates) missingResult() error {
+	if !t.login.found() || t.connectionRetried {
+		return errMissingResult
+	}
+	status := 0
+	if t.login.retried401 {
+		status = http.StatusUnauthorized
+	}
+	return fmt.Errorf("Claude Code authentication failed%s; %s. %w",
+		loginDetail(status, t.login.expired), loginRemedy, errMissingResult)
+}
+
+// loginDetail is what is known about a rejected login, in parentheses, or "".
+func loginDetail(status int, expired bool) string {
+	var known []string
+	if status != 0 {
+		known = append(known, fmt.Sprintf("API status %d", status))
+	}
+	if expired {
+		known = append(known, "login expired")
+	}
+	if len(known) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(known, ", ") + ")"
+}
+
 // A writer can lose the stream before the second init, during a tool call,
 // or at EOF without a result. None of these proves the task did no work.
 func (t *turnUpdates) writerStreamError(readError error) error {
@@ -340,7 +459,7 @@ func (t *turnUpdates) writerStreamError(readError error) error {
 		return readError
 	}
 	if readError == nil {
-		readError = errMissingResult
+		readError = t.missingResult()
 	}
 	return fmt.Errorf("%w. %w", readError, worker.ErrUncertainWrite)
 }
@@ -350,7 +469,7 @@ func (t *turnUpdates) outcome(processError error) error {
 	case t.result.Failed && t.result.AuthenticationFailed:
 		return t.authenticationError()
 	case !t.result.Seen:
-		return errMissingResult
+		return t.missingResult()
 	case t.result.Failed && t.result.MaxTurns:
 		// The result names the cause; an earlier retry does not change it.
 		return errors.New("Claude Code stopped at its maximum number of turns; check max turns in the Claude Code settings or split the task")
@@ -385,8 +504,8 @@ func (t *turnUpdates) retrySafe() bool {
 // the login expired are passed on.
 func (t *turnUpdates) authenticationError() error {
 	switch {
-	case t.result.APIStatus == http.StatusUnauthorized && t.result.LoginExpired:
-		return errors.New("Claude Code authentication failed (API status 401, login expired); Claude Code may not be " +
+	case t.result.LoginExpired && (t.result.APIStatus == http.StatusUnauthorized || t.result.APIStatus == 0):
+		return errors.New("Claude Code authentication failed" + loginDetail(t.result.APIStatus, true) + "; Claude Code may not be " +
 			"able to save a refreshed login in the worker sandbox, so run it once outside the sandbox, for example " +
 			"claude -p hi, and retry the request, or " + loginRemedy)
 	case t.result.APIStatus == http.StatusUnauthorized:

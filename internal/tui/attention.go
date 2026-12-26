@@ -161,8 +161,10 @@ func (m *model) jumpToAttention() tea.Cmd {
 	visited[next.id] = true
 	m.attentionVisited = visited
 
+	m.preserveQuestionDraft()
 	m.switchSession(next.sessionID)
 	m.review, m.question, m.changes = nil, nil, nil
+	m.decisionOrigin = nil
 	index := slices.IndexFunc(m.data.Workers, func(w core.Worker) bool { return w.ID == next.workerID })
 	if index < 0 {
 		return nil
@@ -174,7 +176,7 @@ func (m *model) jumpToAttention() tea.Cmd {
 	case approvalAttention:
 		for _, approval := range request.Approvals {
 			if approval.ID == next.id {
-				m.openApproval(index, approval)
+				m.openApproval(index, next.requestID, approval)
 				break
 			}
 		}

@@ -50,6 +50,13 @@ func (entry RunEntry) briefLine() string {
 	if entry.Stalled != nil {
 		fields = append(fields, fmt.Sprintf("stalled (%ds silent)", entry.Stalled.Seconds))
 	}
+	if check := entry.ProgressCheck; check != nil {
+		label := "Check progress"
+		if check.Resolved {
+			label = "Progress check resolved"
+		}
+		fields = append(fields, fmt.Sprintf("%s (episode %d)", label, check.Episode))
+	}
 	if entry.Check != "" {
 		fields = append(fields, "check: "+entry.Check)
 	}

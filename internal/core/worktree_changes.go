@@ -17,16 +17,17 @@ import (
 // WorktreeChanges shows the three Git comparisons for a worker's assigned
 // checkout and the untracked files Git sees there.
 type WorktreeChanges struct {
-	Path          string          `json:"path,omitempty"`
-	Branch        string          `json:"branch,omitempty"`
-	CurrentBranch string          `json:"current_branch,omitempty"`
-	Revision      RequestRevision `json:"revision,omitzero"`
-	BaseCommit    string          `json:"base_commit,omitempty"`
-	Committed     ChangeSet       `json:"committed"`
-	Staged        ChangeSet       `json:"staged"`
-	Unstaged      ChangeSet       `json:"unstaged"`
-	Untracked     []string        `json:"untracked,omitempty"`
-	Unavailable   string          `json:"unavailable,omitempty"`
+	Path          string            `json:"path,omitempty"`
+	Branch        string            `json:"branch,omitempty"`
+	CurrentBranch string            `json:"current_branch,omitempty"`
+	Revision      RequestRevision   `json:"revision,omitzero"`
+	BaseCommit    string            `json:"base_commit,omitempty"`
+	Committed     ChangeSet         `json:"committed"`
+	Staged        ChangeSet         `json:"staged"`
+	Unstaged      ChangeSet         `json:"unstaged"`
+	Untracked     []string          `json:"untracked,omitempty"`
+	Unavailable   string            `json:"unavailable,omitempty"`
+	Recovery      *WorktreeRecovery `json:"recovery,omitempty"`
 }
 
 type ChangeSet struct {
@@ -36,7 +37,7 @@ type ChangeSet struct {
 }
 
 func (s *Service) ReviewWorktreeChanges(ctx context.Context, workerID string) (WorktreeChanges, error) {
-	return s.inspectWorkerWorktree(ctx, workerID, inspectionOptions{patch: true, revision: true})
+	return s.inspectWorkerWorktree(ctx, workerID, inspectionOptions{patch: true, revision: true, recovery: true})
 }
 
 // SummarizeWorktreeChanges lists the changed and untracked files of a worker's
@@ -55,13 +56,28 @@ func (s *Service) inspectWorkerWorktree(ctx context.Context, workerID string, op
 	}
 
 	worker := run.worker
+	var hold string
+	if options.recovery {
+		hold = s.worktreeHoldLocked(worker)
+	}
 	s.mu.Unlock()
-	return inspectWorktree(ctx, worker, options), nil
+	changes := inspectWorktree(ctx, worker, options)
+	if changes.Recovery != nil {
+		s.mu.Lock()
+		var request Request
+		if latest := s.requests[worker.LatestRequestID]; latest != nil {
+			request = latest.request
+		}
+		s.completeRecoveryLocked(changes.Recovery, worker, request, hold)
+		s.mu.Unlock()
+	}
+	return changes, nil
 }
 
 type inspectionOptions struct {
 	patch    bool
 	revision bool
+	recovery bool
 	review   *reviewCapture
 	// head is the commit the committed comparison ends at; empty means HEAD.
 	head string
@@ -72,6 +88,13 @@ func inspectWorktree(ctx context.Context, worker Worker, options inspectionOptio
 	changes := WorktreeChanges{}
 	if tree != nil {
 		changes.Path, changes.Branch, changes.BaseCommit = tree.Path, tree.Branch, tree.BaseCommit
+	}
+	if options.recovery && worker.Role == writing {
+		changes.Recovery = newWorktreeRecovery(worker)
+		if changes.Recovery.Unavailable != "" {
+			changes.Unavailable = changes.Recovery.Unavailable
+			return changes
+		}
 	}
 	switch {
 	case worker.WorktreeRemoved:
@@ -84,9 +107,15 @@ func inspectWorktree(ctx context.Context, worker Worker, options inspectionOptio
 
 	if err := verifyWorktree(ctx, tree, worker.ID); err != nil {
 		changes.Unavailable = fmt.Sprintf("Worktree changes unavailable: %s", err)
+		if changes.Recovery != nil {
+			changes.Recovery.Unavailable = changes.Unavailable
+		}
 		return changes
 	}
 
+	if changes.Recovery != nil {
+		changes.Recovery.observeGit(tree.GitDir)
+	}
 	var before RequestRevision
 	if options.revision {
 		before = checkoutRevision(ctx, tree.Path)
@@ -94,27 +123,42 @@ func inspectWorktree(ctx context.Context, worker Worker, options inspectionOptio
 
 	if err := changes.inspect(ctx, tree, options); err != nil {
 		changes.Unavailable = fmt.Sprintf("Worktree changes unavailable: %s", err)
-		return changes
 	}
 
-	if options.revision {
+	if options.revision && changes.Unavailable == "" {
 		changes.Revision = worktreeRevision(ctx, tree, worker.ID)
 		if before != changes.Revision {
 			changes.Revision.Unavailable = true
 			changes.Unavailable = "Worktree changed during inspection. Inspect again."
 		}
 	}
+	if r := changes.Recovery; r != nil {
+		if changes.Unavailable == "" {
+			branch, err := currentWorktreeBranch(ctx, tree.Path)
+			if err != nil || changes.CurrentBranch != branch {
+				changes.Unavailable = "Current branch changed or could not be verified during inspection. Inspect again."
+			}
+		}
+		r.Head, r.CurrentBranch, r.Unavailable = cmp.Or(changes.Revision.Head, before.Head), changes.CurrentBranch, changes.Unavailable
+		r.readWIP(tree.GitDir)
+		r.observeGit(tree.GitDir)
+	}
 	return changes
 }
 
+func currentWorktreeBranch(ctx context.Context, path string) (string, error) {
+	ref, err := symbolicHead(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	return cmp.Or(strings.TrimPrefix(ref, "refs/heads/"), "(detached HEAD)"), nil
+}
+
 func (changes *WorktreeChanges) inspect(ctx context.Context, tree *Worktree, options inspectionOptions) error {
-	ref, err := symbolicHead(ctx, tree.Path)
+	var err error
+	changes.CurrentBranch, err = currentWorktreeBranch(ctx, tree.Path)
 	if err != nil {
 		return err
-	}
-	changes.CurrentBranch = strings.TrimPrefix(ref, "refs/heads/")
-	if changes.CurrentBranch == "" {
-		changes.CurrentBranch = "(detached HEAD)"
 	}
 
 	env, err := reviewGitEnvironment(ctx, tree.Path)
@@ -187,7 +231,7 @@ func (changes *ChangeSet) inspect(ctx context.Context, path string, env, compari
 }
 
 func (changes *ChangeSet) readPatch(ctx context.Context, path string, env, comparison []string, patch *limitedPatch) error {
-	if err := writeGitPatch(ctx, path, env, comparison, patch); err != nil {
+	if err := writeGitPatch(ctx, path, env, changeDiffArgs(comparison, "--patch"), patch); err != nil {
 		return err
 	}
 
@@ -196,8 +240,7 @@ func (changes *ChangeSet) readPatch(ctx context.Context, path string, env, compa
 	return nil
 }
 
-func writeGitPatch(ctx context.Context, path string, env, comparison []string, patch *limitedPatch, pathspecs ...string) error {
-	args := append(changeDiffArgs(comparison, "--patch"), pathspecs...)
+func writeGitPatch(ctx context.Context, path string, env, args []string, patch *limitedPatch) error {
 	command := reviewGitCommand(ctx, path, env, args...)
 	var stderr strings.Builder
 	command.Stdout, command.Stderr = patch, &stderr

@@ -27,8 +27,10 @@ type WorkerAttention struct {
 	// claim is granted, raise the notification through its terminal. At most
 	// one TUI gets it set for an event.
 	Notify bool `json:"notify,omitempty"`
-	// ShownByTUI is set when a TUI claimed the event, so the service must not
-	// show a second notification.
+	// Offer reaches only the TUI selected for an acknowledged notification.
+	Offer string `json:"offer,omitempty"`
+	// ShownByTUI suppresses the desktop fallback after a display report or
+	// a claim under the legacy protocol.
 	ShownByTUI bool `json:"-"`
 	// TUIOpen is set when a TUI was connected as the event arrived, and
 	// HostApp is the bundle ID of the app that hosts the newest one, empty
@@ -42,14 +44,15 @@ type WorkerAttention struct {
 // events for it are dropped rather than blocking the service.
 const attentionWatchBuffer = 16
 
-// attentionClaimWindow is how long the TUI asked to notify may claim an event
-// before the service shows its own notification.
+// attentionClaimWindow bounds the entire handoff, from offer to display report.
 var attentionClaimWindow = 2 * time.Second
 
 type attentionWatch struct {
 	events chan WorkerAttention
 	// claims is set for a TUI whose terminal shows notifications.
 	claims bool
+	// displayAck is set by TUIs that report a successful terminal write.
+	displayAck bool
 	// hostApp is the bundle ID of the app that hosts the TUI, or empty.
 	hostApp string
 	// kinds are the attention kinds the TUI announced beyond approvals and
@@ -63,17 +66,30 @@ func (watch *attentionWatch) knows(kind AttentionKind) bool {
 	return kind == AttentionApproval || kind == AttentionQuestion || slices.Contains(watch.kinds, kind)
 }
 
-// unclaimedAttention is an event a TUI was asked to notify, until the TUI
-// claims it or the claim window closes.
-type unclaimedAttention struct {
-	event WorkerAttention
-	timer *time.Timer
+// pendingAttention tracks one notification handoff independently of the
+// question, approval or stall that prompted it.
+type pendingAttention struct {
+	event   WorkerAttention
+	offer   string
+	receipt string
+	expires time.Time
+	timer   *time.Timer
+	pending func() bool // Reads the underlying item with the service lock held.
+}
+
+// AttentionReservation is returned only to the TUI that reserved the offer.
+// An empty receipt means the reservation was refused.
+type AttentionReservation struct {
+	Receipt string    `json:"receipt"`
+	Expires time.Time `json:"expires"`
 }
 
 // AttentionWatchOptions describes the TUI that watches attention events.
 type AttentionWatchOptions struct {
 	// ClaimNotifications is set for a TUI whose terminal shows notifications.
 	ClaimNotifications bool
+	// DisplayAck opts into reservation followed by a display report.
+	DisplayAck bool
 	// HostApp is the bundle ID of the app that hosts the TUI, empty when it
 	// is unknown. A notification the service shows itself brings that app to
 	// the front on a click.
@@ -86,13 +102,13 @@ type AttentionWatchOptions struct {
 // WatchAttention hands new attention events to a connected TUI until the
 // returned function is called. A TUI that claims notifications raises them
 // through its terminal: for each event the newest claiming TUI gets it with
-// Notify set, and shows it only after ClaimAttention granted it.
+// Notify set. Current TUIs reserve the offer and report a terminal write.
 func (s *Service) WatchAttention(options AttentionWatchOptions) (<-chan WorkerAttention, func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	watch := &attentionWatch{events: make(chan WorkerAttention, attentionWatchBuffer), claims: options.ClaimNotifications, hostApp: options.HostApp,
-		kinds: slices.Clone(options.Kinds)}
+		displayAck: options.DisplayAck, kinds: slices.Clone(options.Kinds)}
 	s.attentionWatches = append(s.attentionWatches, watch)
 
 	return watch.events, sync.OnceFunc(func() {
@@ -103,29 +119,62 @@ func (s *Service) WatchAttention(options AttentionWatchOptions) (<-chan WorkerAt
 	})
 }
 
-// ClaimAttention hands the notification for an event to the TUI that asks. It
-// grants one claim per event, and only while the claim window is open, so
-// never after the service showed its own notification. The attention
-// notifier then hears the event marked ShownByTUI.
+// ClaimAttention completes a legacy handoff. Legacy TUIs cannot report a
+// terminal write, so this preserves their original claim semantics.
 func (s *Service) ClaimAttention(id string) bool {
 	s.mu.Lock()
-	unclaimed, ok := s.unclaimedAttention[id]
-	if ok {
-		delete(s.unclaimedAttention, id)
-		unclaimed.timer.Stop()
-	}
-	notify := s.notifyAttention
-	s.mu.Unlock()
+	defer s.mu.Unlock()
 
-	if !ok {
+	notice := s.availableAttentionLocked(id)
+	if notice == nil || notice.offer != "" {
 		return false
 	}
-	if notify != nil {
-		event := unclaimed.event
+	s.finishAttentionDisplayLocked(notice)
+	return true
+}
+
+// ReserveAttention grants the selected TUI one chance to write a notification.
+// Expiry still triggers fallback until the TUI reports that write.
+func (s *Service) ReserveAttention(id, offer string) AttentionReservation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	notice := s.availableAttentionLocked(id)
+	if notice == nil || offer == "" || notice.offer != offer || notice.receipt != "" {
+		return AttentionReservation{}
+	}
+	notice.receipt = rand.Text()
+	return AttentionReservation{Receipt: notice.receipt, Expires: notice.expires}
+}
+
+// ReportAttentionDisplayed completes the handoff for a live reservation.
+// Duplicate reports and receipts from expired reservations have no effect.
+func (s *Service) ReportAttentionDisplayed(id, receipt string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	notice := s.availableAttentionLocked(id)
+	if notice != nil && receipt != "" && notice.receipt == receipt {
+		s.finishAttentionDisplayLocked(notice)
+	}
+}
+
+func (s *Service) availableAttentionLocked(id string) *pendingAttention {
+	notice := s.pendingAttention[id]
+	if notice == nil || !time.Now().Before(notice.expires) || !notice.pending() {
+		return nil
+	}
+	return notice
+}
+
+func (s *Service) finishAttentionDisplayLocked(notice *pendingAttention) {
+	delete(s.pendingAttention, notice.event.ID)
+	notice.timer.Stop()
+	if notify := s.notifyAttention; notify != nil {
+		event := notice.event
 		event.ShownByTUI = true
 		go notify(event)
 	}
-	return true
 }
 
 func (s *Service) SetWorkerAttentionNotifier(notify func(WorkerAttention)) {
@@ -160,7 +209,7 @@ func (s *Service) WatchWorkerConversation(workerID string) (func(), error) {
 	}), nil
 }
 
-func (s *Service) announceAttentionLocked(worker Worker, kind AttentionKind) {
+func (s *Service) announceAttentionLocked(worker Worker, kind AttentionKind, pending func() bool) {
 	if s.conversationViews[worker.ID] > 0 {
 		return
 	}
@@ -169,7 +218,7 @@ func (s *Service) announceAttentionLocked(worker Worker, kind AttentionKind) {
 
 	// The newest claiming TUI whose buffer takes the event is asked to
 	// notify; every other TUI hears it only to move its selection.
-	asked := false
+	asked, offer := false, ""
 	for index := len(s.attentionWatches) - 1; index >= 0; index-- {
 		watch := s.attentionWatches[index]
 		if !watch.knows(kind) {
@@ -177,10 +226,15 @@ func (s *Service) announceAttentionLocked(worker Worker, kind AttentionKind) {
 		}
 		notice := event
 		notice.Notify = watch.claims && !asked
+		if notice.Notify && watch.displayAck {
+			notice.Offer = rand.Text()
+		}
 
 		select {
 		case watch.events <- notice:
-			asked = asked || notice.Notify
+			if notice.Notify {
+				asked, offer = true, notice.Offer
+			}
 		default:
 		}
 	}
@@ -193,7 +247,7 @@ func (s *Service) announceAttentionLocked(worker Worker, kind AttentionKind) {
 	}
 
 	if asked {
-		s.awaitAttentionClaimLocked(event)
+		s.awaitAttentionDisplayLocked(event, offer, pending)
 		return
 	}
 	if notify := s.notifyAttention; notify != nil {
@@ -201,24 +255,25 @@ func (s *Service) announceAttentionLocked(worker Worker, kind AttentionKind) {
 	}
 }
 
-// awaitAttentionClaimLocked keeps event open for a claim until the claim
-// window closes, and then hands it to the attention notifier unclaimed.
-func (s *Service) awaitAttentionClaimLocked(event WorkerAttention) {
-	if s.unclaimedAttention == nil {
-		s.unclaimedAttention = make(map[string]unclaimedAttention)
+func (s *Service) awaitAttentionDisplayLocked(event WorkerAttention, offer string, pending func() bool) {
+	if s.pendingAttention == nil {
+		s.pendingAttention = make(map[string]*pendingAttention)
 	}
 
-	s.unclaimedAttention[event.ID] = unclaimedAttention{event: event, timer: time.AfterFunc(attentionClaimWindow, func() {
+	expires := time.Now().Add(attentionClaimWindow)
+	timer := time.AfterFunc(time.Until(expires), func() {
 		s.mu.Lock()
-		_, unclaimed := s.unclaimedAttention[event.ID]
-		delete(s.unclaimedAttention, event.ID)
+		notice := s.pendingAttention[event.ID]
+		delete(s.pendingAttention, event.ID)
+		fallback := notice != nil && notice.pending()
 		notify := s.notifyAttention
 		s.mu.Unlock()
 
-		if unclaimed && notify != nil {
+		if fallback && notify != nil {
 			notify(event)
 		}
-	})}
+	})
+	s.pendingAttention[event.ID] = &pendingAttention{event: event, offer: offer, expires: expires, timer: timer, pending: pending}
 }
 
 func (r Request) HasResult() bool {

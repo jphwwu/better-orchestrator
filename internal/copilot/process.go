@@ -29,8 +29,8 @@ var previousProcessLimit = 10 * time.Second
 // EOF when the service dies. Writing a line to the returned lease and
 // closing it lets the guard exit without a kill. The commands of Copilot
 // outlive that kill, and the guard cannot tell when they ended. So it leaves
-// the process's temporary directory closed, and whoever uses the home next
-// removes it (endPreviousProcess).
+// the process's temporary directory closed. Recovery proves the commands
+// ended before the service considers removing the directory.
 func guardProcessGroup(group int) (*os.File, <-chan struct{}, error) {
 	lease, exited, err := processgroup.GuardGroup(group)
 	if err != nil {
@@ -52,16 +52,24 @@ type processRecord struct {
 	group     int
 	started   int64
 	temporary string
+	attempt   string
 }
 
 // recordProcess notes the process group of the worker's running Copilot and
 // its temporary directory, if it has one.
 func recordProcess(home string, group int, temporary string) error {
+	return recordOwnedProcess(home, group, temporary, "")
+}
+
+func recordOwnedProcess(home string, group int, temporary, attempt string) error {
 	started, err := processgroup.LeaderStart(group)
 	if err == nil && started == 0 {
 		err = errors.New("it has no start time")
 	}
 	if err == nil {
+		if attempt != "" {
+			temporary = attempt + ":" + temporary
+		}
 		err = replaceFile(filepath.Join(home, processFile), fmt.Appendf(nil, "%d %d %s\n", group, started, temporary))
 	}
 	if err != nil {
@@ -95,9 +103,16 @@ func recordedProcess(home string) (processRecord, error) {
 		record.group, _ = strconv.Atoi(fields[0])
 		record.started, _ = strconv.ParseInt(fields[1], 10, 64)
 		record.temporary = fields[2]
+		if prefix, path, ok := strings.Cut(fields[2], ":"); ok && !filepath.IsAbs(prefix) {
+			record.attempt, record.temporary = prefix, path
+		}
+	}
+	parent, err := filepath.EvalSymlinks(temporaryParent())
+	if err != nil {
+		return processRecord{}, err
 	}
 	ownTemporary := record.temporary == "" ||
-		filepath.Dir(record.temporary) == temporaryParent() && strings.HasPrefix(filepath.Base(record.temporary), temporaryPrefix)
+		filepath.Dir(record.temporary) == parent && strings.HasPrefix(filepath.Base(record.temporary), temporaryPrefix)
 	if record.group <= 1 || record.started <= 0 || !ownTemporary {
 		return processRecord{}, fmt.Errorf("the record of the worker's Copilot CLI process in %s is damaged; remove it once no Copilot CLI process uses this home", path)
 	}

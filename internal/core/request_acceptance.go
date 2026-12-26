@@ -60,7 +60,18 @@ func (s *Service) reviewRequiredLocked(w *Worker, r *Request) bool {
 func (s *Service) acceptanceLocked(w Worker, r Request, c RequestChanges) Acceptance {
 	a := Acceptance{CheckMatch: "unverified", ReviewRequired: c.Review != nil || s.reviewRequiredLocked(&w, &r)}
 	tree := c.Worktree
-	current := tree.Revision
+	current := tree.evidenceRevision()
+	if recovery := tree.Recovery; recovery != nil {
+		if recovery.Hold != "" {
+			a.block("worktree held: "+recovery.Hold, recovery.NextAction)
+		}
+		if recovery.GitOperation != "" {
+			a.block(recovery.GitOperation, recovery.NextAction)
+		}
+		if recovery.Unavailable != "" && tree.Unavailable == "" {
+			a.block(recovery.Unavailable, recovery.NextAction)
+		}
+	}
 	if r.Status != completed || r.Error != "" {
 		a.block("request "+r.Status+" without successful completion", "Inspect request status and resolve the failure.")
 	}

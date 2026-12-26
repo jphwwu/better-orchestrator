@@ -207,8 +207,9 @@ func (s *Service) applyCopilotQuota(run *workerRun) {
 
 // refreshCopilotQuota queries at the start of a Copilot worker and after each
 // finished request; the cache keeps that to one query in five minutes.
+// Budgeted work relies on its own request counters and skips this probe.
 func (s *Service) refreshCopilotQuota(run *workerRun) {
-	if run.worker.BillingMode == worker.BillingCopilot {
+	if run.worker.RunBudget == nil && run.worker.BillingMode == worker.BillingCopilot {
 		s.copilotQuota.refresh(s.context)
 	}
 }

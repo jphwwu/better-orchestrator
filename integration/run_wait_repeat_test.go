@@ -2,6 +2,8 @@ package integration
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -94,7 +96,26 @@ func TestRunWaitRepeatAfterUpgradeCanBeReadByThePreviousCLI(t *testing.T) {
 		t.Fatalf("previous wait = %+v, want a quiescent bundle", sent)
 	}
 
+	// The older service does not register its sockets. Only the harness
+	// has the evidence needed to clear the exact sockets its fixture opened.
+	sockets := map[string]os.FileInfo{}
+	for _, name := range []string{"coordinator.sock", "tui.sock"} {
+		path := filepath.Join(previous.stateDir, name)
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode().Type() != os.ModeSocket {
+			t.Fatalf("older fixture socket %s: %v, %v", path, info, err)
+		}
+		sockets[path] = info
+	}
 	previous.crash()
+	for path, info := range sockets {
+		if current, err := os.Lstat(path); err != nil || !os.SameFile(info, current) {
+			t.Fatalf("older fixture socket changed after the crash: %s (%v)", path, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h.startService()
 	owner := inClaudeConversation(h, deliveryOwnerSession)
 	followUp := cliJSON[testReceipt](owner, "submit", "--worker", first.WorkerID, "--task", thinkingTask)

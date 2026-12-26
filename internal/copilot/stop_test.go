@@ -22,6 +22,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -493,10 +494,7 @@ func TestCommandsOfADeadServiceEndBeforeTheNextStart(t *testing.T) {
 			}
 			own, other, broad := start(temporary.dir.Path()), start(), start(temporary.root)
 
-			ended := groupOf(t, "exec sleep 60")
-			if err := errors.Join(os.MkdirAll(w.home, 0o700), recordProcess(w.home, ended.Process.Pid, temporary.root)); err != nil {
-				t.Fatal(err)
-			}
+			ended, records := startRecordedFixture(t, w.home, temporary)
 			if err := processgroup.Kill(ended.Process.Pid); err != nil {
 				t.Fatal(err)
 			}
@@ -506,13 +504,17 @@ func TestCommandsOfADeadServiceEndBeforeTheNextStart(t *testing.T) {
 			} else if err := temporary.close(); err != nil {
 				t.Fatal(err)
 			}
-			previous := endCommands
-			t.Cleanup(func() { endCommands = previous })
-			endCommands = func(marker *sandbox.ProcessMarker) error {
-				if info, err := os.Lstat(temporary.root); err != nil || !gone && info.Mode().Perm() != 0o500 {
+			previous := settleTemporary
+			t.Cleanup(func() { settleTemporary = previous })
+			settleTemporary = func(ctx context.Context, dir, id, path string) error {
+				if info, err := os.Lstat(temporary.root); !gone && (err != nil || info.Mode().Perm() != 0o500) {
 					t.Errorf("the directory while the commands run = %v, %v; want it closed", info, err)
 				}
-				return previous(marker)
+				err := previous(ctx, dir, id, path)
+				if info, statErr := os.Lstat(temporary.root); statErr != nil || !gone && info.Mode().Perm() != 0o500 {
+					t.Errorf("the sandbox marker directory after settlement = %v, %v", info, statErr)
+				}
+				return err
 			}
 
 			if err := (Backend{}).EndLeftoverProcesses(t.Context(), w.descriptor()); err != nil {
@@ -523,6 +525,9 @@ func TestCommandsOfADeadServiceEndBeforeTheNextStart(t *testing.T) {
 			}
 			if !beats(t, other) || !beats(t, broad) {
 				t.Error("a command of another sandbox was ended")
+			}
+			if err := runtimeowner.Collect(t.Context(), records, func() bool { return true }); err != nil {
+				t.Fatal(err)
 			}
 			if _, err := os.Lstat(temporary.root); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("the directory stayed: %v", err)
@@ -698,24 +703,24 @@ func TestPermissionOutsideOfARequestIsRefused(t *testing.T) {
 // The start of the service and a request can clean up after the same process
 // at once.
 func TestCleanupsOfOneHomeDoNotGetInEachOthersWay(t *testing.T) {
-	home := t.TempDir()
+	home := filepath.Join(Homes(t.TempDir()), "worker-1")
 	temporary, err := newTemporaryDirectory()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(temporary.remove)
-	ended := groupOf(t, "exec sleep 60")
-	if err := errors.Join(recordProcess(home, ended.Process.Pid, temporary.root), temporary.close(), processgroup.Kill(ended.Process.Pid)); err != nil {
+	ended, _ := startRecordedFixture(t, home, temporary)
+	if err := errors.Join(temporary.close(), processgroup.Kill(ended.Process.Pid)); err != nil {
 		t.Fatal(err)
 	}
 	_ = ended.Wait()
 	var looks atomic.Int32
-	previous := endCommands
-	t.Cleanup(func() { endCommands = previous })
-	endCommands = func(marker *sandbox.ProcessMarker) error {
+	previous := settleTemporary
+	t.Cleanup(func() { settleTemporary = previous })
+	settleTemporary = func(ctx context.Context, dir, id, path string) error {
 		looks.Add(1)
 		time.Sleep(100 * time.Millisecond)
-		return previous(marker)
+		return previous(ctx, dir, id, path)
 	}
 
 	results := make(chan error, 3)
@@ -730,6 +735,31 @@ func TestCleanupsOfOneHomeDoNotGetInEachOthersWay(t *testing.T) {
 	if looks.Load() != 1 {
 		t.Errorf("%d cleanups looked for the commands, want the first one only", looks.Load())
 	}
+}
+
+func startRecordedFixture(t *testing.T, home string, temporary temporaryDirectory) (*exec.Cmd, string) {
+	t.Helper()
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := runtimeowner.Directory(filepath.Dir(filepath.Dir(home)), filepath.Base(home))
+	marker := runtimeowner.Marker{Writable: temporary.dir.Path(), Protected: filepath.Join(temporary.root, protectedDirectory)}
+	attempt, err := runtimeowner.BeginWithTemporary(dir, "copilot", &marker, temporary.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("/bin/sleep", "60")
+	if err := attempt.Start(command); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		_ = command.Wait()
+	})
+	if err := recordOwnedProcess(home, command.Process.Pid, temporary.root, attempt.ID()); err != nil {
+		t.Fatal(err)
+	}
+	return command, dir
 }
 
 // spend runs a SpendTask as the service does with a request that waited: with
@@ -915,8 +945,15 @@ func TestOwnTurnBeforeTheFirstRequestLosesNoCharter(t *testing.T) {
 // commands are found by.
 func TestFailedOpenKeepsTheDirectoryUntilItsCommandsHaveEnded(t *testing.T) {
 	w := newWriter(t, copilottest.ToolNeedsAuth)
+	d := w.descriptor()
+	d.OwnerDirectory = runtimeowner.Directory(w.state(), filepath.Base(w.home))
 	restore := failToEndCommands(t)
-	if _, _, err := w.fixture.open(w.descriptor(), ""); err == nil {
+	previous := settleTemporary
+	t.Cleanup(func() { settleTemporary = previous })
+	settleTemporary = func(context.Context, string, string, string) error {
+		return errors.New("the end is unconfirmed")
+	}
+	if _, _, err := w.fixture.open(d, ""); err == nil {
 		t.Fatal("the session opened")
 	}
 	record, err := recordedProcess(w.home)
@@ -927,7 +964,11 @@ func TestFailedOpenKeepsTheDirectoryUntilItsCommandsHaveEnded(t *testing.T) {
 		t.Errorf("the directory = %v, %v; want it closed", info, err)
 	}
 	restore()
-	if err := (Backend{}).EndLeftoverProcesses(t.Context(), w.descriptor()); err != nil {
+	settleTemporary = previous
+	if err := (Backend{}).EndLeftoverProcesses(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtimeowner.Collect(t.Context(), d.OwnerDirectory, func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(record.temporary); !errors.Is(err, fs.ErrNotExist) {

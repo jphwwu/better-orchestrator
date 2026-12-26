@@ -21,6 +21,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/processgroup"
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 )
 
 // The writer conformance matrix runs the same critical flows against every
@@ -381,16 +382,27 @@ func TestWriterConformanceCrashAfterThePromptWasAccepted(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := f.workerRequests(first.WorkerID)
+		writeTestFile(t, filepath.Join(tree.Path, "index-only.txt"), "staged before interruption")
+		gitInCheckout(f.h, tree.Path, "add", "index-only.txt")
+		writeTestFile(t, filepath.Join(tree.Path, "shared.txt"), "edited before interruption")
 		pids := f.pids(first.WorkerID, other.WorkerID)
 		if f.processes != nil && len(pids) == 0 {
 			t.Fatal("the fixture held a turn but reported no live owned process")
 		}
 		f.waitDurable(held.RequestID, f.partial)
 
+		otherTree := f.tree(other.WorkerID)
+
 		f.h.crash()
+		recoveries := []writerRecovery{f.watchRecovery(first.WorkerID, tree), f.watchRecovery(other.WorkerID, otherTree)}
 		// A runtime process may outlive the service for a while; what the
 		// service guarantees is that its restart ends it (ticket 131).
 		f.h.startService()
+		inspectCtx, stopInspection := context.WithTimeout(f.h.context, 30*time.Second)
+		defer stopInspection()
+		inspectionHarness := *f.h
+		inspectionHarness.context = inspectCtx
+		f.requireRecovered(recoveries...)
 		f.requireEnded(pids)
 
 		status := cliJSON[testRequest](f.h, "wait", held.RequestID)
@@ -403,8 +415,19 @@ func TestWriterConformanceCrashAfterThePromptWasAccepted(t *testing.T) {
 		if gitInCheckout(f.h, tree.Path, "rev-parse", "HEAD") != checkpoint || readFile(t, filepath.Join(tree.Path, "wip.txt")) != "partial" {
 			t.Errorf("the crash changed the commit or lost the uncommitted file")
 		}
-		// An independent worker completes after the restart; by then the
-		// service has recovered everything it will recover.
+		recovery := cliJSON[core.CoordinatorRequest](&inspectionHarness, "status", held.RequestID)
+		r := recovery.WorktreeRecovery
+		if r == nil || r.Path != tree.Path || r.Branch != tree.Branch || r.Head != checkpoint || r.NextAction == "" ||
+			recovery.Commits != nil || r.CommitCountReason == "" || r.WIPMessage == "" || recovery.AckID != "" {
+			t.Fatalf("interrupted status: %+v, recovery %+v", recovery, r)
+		}
+		changes := cliJSON[core.RequestChanges](&inspectionHarness, "changes", held.RequestID)
+		if changes.Acceptance.Ready || !slices.Contains(changes.Worktree.Untracked, "wip.txt") ||
+			!slices.Contains(changes.Worktree.Staged.Files, "index-only.txt") ||
+			!slices.Contains(changes.Worktree.Unstaged.Files, "shared.txt") ||
+			changes.Worktree.Recovery == nil || changes.Worktree.Recovery.Head != checkpoint {
+			t.Fatalf("interrupted changes: %+v", changes)
+		}
 		f.completed(f.h, f.submit(f.h, other.WorkerID, writerFollow))
 		f.requirePrompts(f.write, f.write, f.hold, writerFollow)
 		if f.actionCount(tree) != 1 {
@@ -416,6 +439,12 @@ func TestWriterConformanceCrashAfterThePromptWasAccepted(t *testing.T) {
 		f.requirePrompts(f.write, f.write, f.hold, writerFollow, writerRetry)
 		if retry.RequestID == held.RequestID || f.actionCount(tree) != 1 {
 			t.Errorf("the explicit retry reused the interrupted request or repeated an action")
+		}
+		if gitInCheckout(f.h, tree.Path, "rev-parse", "HEAD") != checkpoint ||
+			gitInCheckout(f.h, tree.Path, "show", ":index-only.txt") != "staged before interruption" ||
+			readFile(t, filepath.Join(tree.Path, "shared.txt")) != "edited before interruption" ||
+			readFile(t, filepath.Join(tree.Path, "wip.txt")) != "partial" {
+			t.Fatal("explicit continuation changed the checkpoint, index or files")
 		}
 	})
 }
@@ -438,20 +467,29 @@ func TestWriterConformanceCrashBeforeThePromptWasAccepted(t *testing.T) {
 
 		f.h.crash()
 		f.gate(false)
+		// A rolled-back start removes its checkout while the service restores;
+		// a kept worker recovers in the background.
+		var recoveries []writerRecovery
+		if !f.rollsBack {
+			recoveries = append(recoveries, f.watchRecovery(first.WorkerID, tree))
+		}
 		f.h.startService()
+		f.requireRecovered(recoveries...)
 		f.requireEnded(pids)
 
 		status := cliJSON[testRequest](f.h, "wait", first.RequestID)
 		if status.Status != "interrupted" || status.testReceipt != first {
 			t.Fatalf("recovered request = %+v, want interrupted", status)
 		}
-		// A request of an independent worker is the barrier: the service has
-		// finished recovering when it completes.
+		// An independent worker starts after the restart.
 		other := f.start(f.h, f.write)
 		f.completed(f.h, other)
 		f.requirePrompts(f.write)
 
 		if f.rollsBack {
+			if ids, err := runtimeowner.Pending(runtimeowner.Directory(f.h.stateDir, first.WorkerID)); err != nil || len(ids) != 0 {
+				t.Errorf("the interrupted start left attempt records %v (%v)", ids, err)
+			}
 			if !strings.Contains(status.Error, "Startup was interrupted") {
 				t.Errorf("error = %q, want the interrupted startup", status.Error)
 			}
@@ -587,14 +625,17 @@ func TestWriterConformanceApproval(t *testing.T) {
 		crashed := start(f.approval)
 		approval = pending(crashed)
 		pids := f.pids(canceled.WorkerID, crashed.WorkerID)
+		canceledTree, crashedTree := f.tree(canceled.WorkerID), f.tree(crashed.WorkerID)
 		f.h.crash()
+		recoveries := []writerRecovery{f.watchRecovery(canceled.WorkerID, canceledTree), f.watchRecovery(crashed.WorkerID, crashedTree)}
 		f.h.startService()
+		f.requireRecovered(recoveries...)
 		f.requireEnded(pids)
 		status = cliJSON[core.RequestStatus](f.h, "wait", crashed.RequestID)
 		if status.Status != "interrupted" || len(status.Approvals) != 1 || status.Approvals[0].ID != approval.ID || status.Approvals[0].State != "expired" {
 			t.Fatalf("recovered request = %s, approvals %+v", status.Status, status.Approvals)
 		}
-		// The service has recovered once an independent worker completes.
+		// An independent worker runs after the restart.
 		f.completed(f.h, f.start(f.h, f.write))
 		for _, workerID := range []string{canceled.WorkerID, crashed.WorkerID} {
 			if _, err := os.Stat(filepath.Join(f.tree(workerID).Path, f.effect)); !os.IsNotExist(err) {
@@ -628,9 +669,12 @@ func TestWriterConformanceDeliveryOfAnInterruptedResult(t *testing.T) {
 			t.Fatal("the fixture held a turn but reported no live owned process")
 		}
 		f.waitDurable(held.RequestID, f.partial)
+		tree := f.tree(first.WorkerID)
 
 		f.h.crash()
+		recovery := f.watchRecovery(first.WorkerID, tree)
 		f.h.startService()
+		f.requireRecovered(recovery)
 		f.requireEnded(pids)
 
 		// Two waits at once: one bundle, the request in it once.
@@ -665,6 +709,10 @@ func TestWriterConformanceDeliveryOfAnInterruptedResult(t *testing.T) {
 		// The ack ends it: the interrupted request is not delivered again, and
 		// the next result is new. The retry is read through the bundle only.
 		confirmed := startWaitAny(owner, "--ack", id)
+		requireDeliveryWaitBlocked(t, confirmed)
+		// The ack took effect and nothing answered yet, as when its response
+		// is lost: the receiver replays the same ID.
+		cliJSON[core.DeliveryAck](owner, "ack", id)
 		requireDeliveryWaitBlocked(t, confirmed)
 		retry := f.submit(owner, first.WorkerID, writerRetry)
 		waitForDeliveryWorkerReady(f.h, first.WorkerID)

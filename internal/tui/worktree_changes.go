@@ -12,13 +12,14 @@ import (
 )
 
 type worktreeReview struct {
-	workerID   string
-	data       core.WorktreeChanges
-	inspection *core.RequestChanges
-	err        error
-	offset     int
-	load       *worktreeChangesLoad
-	github     githubPRReview
+	workerID     string
+	data         core.WorktreeChanges
+	inspection   *core.RequestChanges
+	err          error
+	offset       int
+	load         *worktreeChangesLoad
+	holdObserved bool
+	github       githubPRReview
 }
 
 type worktreeChangesLoad struct {
@@ -74,6 +75,7 @@ func (m *model) loadWorktreeChanges() tea.Cmd {
 
 	load := &worktreeChangesLoad{workerID: m.changes.workerID}
 	m.changes.load, m.changes.err = load, nil
+	m.changes.holdObserved = false
 	requestID := m.data.Workers[m.selected].LatestRequestID
 	finished := m.data.Workers[m.selected].Role == "writing" && core.RequestFinished(m.data.Requests[requestID].Status)
 	client, parent := m.client, m.ctx
@@ -175,14 +177,24 @@ func (m model) visibleWorktreeChanges(area rect) []string {
 func (m model) worktreeChangesLines(width int) []string {
 	pane, s := m.changes, m.theme()
 	data := pane.data
-	lines := []string{"R refresh changes, evidence and GitHub"}
+	var lines []string
+	if !m.decisionDiff {
+		lines = append(lines, "R refresh changes, evidence and GitHub")
+	}
 	worker := m.data.Workers[m.selected]
+	newHold := worker.WorktreeHold != "" && (data.Recovery == nil || worker.WorktreeHold != data.Recovery.Hold)
+	if newHold {
+		lines = append(lines, "Worktree held · "+oneLine(worker.WorktreeHold))
+	}
 	inspection := pane.inspection
 	if pane.load != nil || pane.err != nil {
 		inspection = nil
 	} else if inspection != nil {
 		if inspection.RequestID == "" {
 			lines = append(lines, "Acceptance unavailable · update the service")
+			inspection = nil
+		} else if newHold || pane.holdObserved && (data.Recovery == nil || data.Recovery.Hold == "") {
+			lines = append(lines, "Acceptance unavailable · worktree hold observed · R refresh")
 			inspection = nil
 		} else if !m.currentInspection(worker, inspection) {
 			lines = append(lines, "Acceptance unavailable · request or review changed · R refresh")
@@ -202,7 +214,15 @@ func (m model) worktreeChangesLines(width int) []string {
 	}
 
 	revision := data.Revision
-	if pane.load != nil || pane.err != nil || data.Unavailable != "" || (pane.inspection != nil && inspection == nil) {
+	if pane.load == nil && pane.err == nil {
+		lines = append(lines, worktreeRecoveryLines(data.Recovery, inspection == nil && !newHold && !pane.holdObserved)...)
+	}
+	if inspection == nil && (newHold || pane.holdObserved) {
+		lines = append(lines, "Next · Inspect the hold and refresh the evidence after settlement.")
+	}
+	if pane.load != nil || pane.err != nil || data.Unavailable != "" || worker.WorktreeHold != "" ||
+		(data.Recovery != nil && (data.Recovery.Hold != "" || data.Recovery.GitOperation != "" || data.Recovery.Unavailable != "")) ||
+		(pane.inspection != nil && inspection == nil) {
 		revision = core.RequestRevision{Unavailable: true}
 	}
 	test := m.latestTestRun()
@@ -223,7 +243,9 @@ func (m model) worktreeChangesLines(width int) []string {
 	for _, line := range m.worktreeReviewLines(worker, revision) {
 		lines = append(lines, clean(line))
 	}
-	lines = append(lines, m.githubPRLines(width)...)
+	if !m.decisionDiff {
+		lines = append(lines, m.githubPRLines(width)...)
+	}
 
 	switch {
 	case pane.load != nil:

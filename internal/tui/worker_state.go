@@ -21,10 +21,13 @@ const (
 	stateFailed
 	stateReplyUnread
 	stateReady
+	// stateUnknown is a missing status, or one this build does not know,
+	// for example from a newer service. It never counts as ready.
+	stateUnknown
 )
 
 // workerStates lists every state, most urgent first.
-var workerStates = [...]workerState{stateNeedsYou, stateWorking, stateFailed, stateReplyUnread, stateReady}
+var workerStates = [...]workerState{stateNeedsYou, stateWorking, stateFailed, stateUnknown, stateReplyUnread, stateReady}
 
 // glyph differs per state in shape, so the states stay apart without color.
 func (state workerState) glyph() string {
@@ -37,6 +40,8 @@ func (state workerState) glyph() string {
 		return "✕"
 	case stateReplyUnread:
 		return "◐"
+	case stateUnknown:
+		return "◌"
 	default:
 		return "○"
 	}
@@ -52,13 +57,15 @@ func (state workerState) color(s *theme) lipgloss.TerminalColor {
 		return s.palette.failure
 	case stateReplyUnread:
 		return s.palette.accent
+	case stateUnknown:
+		return s.palette.muted
 	default:
 		return s.palette.success
 	}
 }
 
 func (state workerState) label() string {
-	return [...]string{"needs you", "working", "failed", "ready, unread", "ready, read"}[state]
+	return [...]string{"needs you", "working", "failed", "ready, unread", "ready, read", "unknown status"}[state]
 }
 
 // styled is the glyph in the state's color.
@@ -81,12 +88,28 @@ func classify(data core.Snapshot, worker core.Worker, counts attentionCounts) wo
 		return stateNeedsYou
 	case workingStatus(worker.Status):
 		return stateWorking
+	case !knownStatus(worker.Status):
+		// Before the request's outcome: neither a result nor its absence
+		// says what a worker with such a status is doing.
+		return stateUnknown
 	case latestRequestFailed(data, worker):
 		return stateFailed
 	case counts[replyAttention] > 0:
 		return stateReplyUnread
 	default:
 		return stateReady
+	}
+}
+
+// knownStatus reports whether status is one this build understands.
+func knownStatus(status string) bool {
+	switch status {
+	case "ready", "awaiting approval", "awaiting answer", "closed",
+		// A worker whose runtime never started keeps how its start ended.
+		"failed", "canceled", "interrupted":
+		return true
+	default:
+		return workingStatus(status)
 	}
 }
 

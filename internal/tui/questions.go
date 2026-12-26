@@ -16,6 +16,7 @@ import (
 
 type questionReview struct {
 	question   core.Question
+	workerID   string
 	requestID  string
 	answers    worker.QuestionAnswers
 	selected   map[int]bool
@@ -25,6 +26,10 @@ type questionReview struct {
 	offset     int
 	submitting bool
 	err        error
+}
+
+type questionDraftKey struct {
+	sessionID, workerID, requestID, questionID string
 }
 
 type questionAnswered struct {
@@ -51,9 +56,28 @@ func (m model) selectedQuestion() (attentionItem, bool) {
 
 func (m *model) openQuestion(requestID, questionID string) {
 	question, found := m.findQuestion(requestID, questionID)
-	if found && len(question.Prompts) != 0 {
-		m.question = &questionReview{question: question, requestID: requestID, answers: make(worker.QuestionAnswers)}
+	if found && len(question.Prompts) != 0 && m.hasSelectedWorker() {
+		workerID := m.data.Workers[m.selected].ID
+		key := questionDraftKey{m.current, workerID, requestID, questionID}
+		m.question = m.questionDrafts[key]
+		delete(m.questionDrafts, key)
+		if m.question == nil || question.State != "pending" {
+			m.question = &questionReview{question: question, workerID: workerID, requestID: requestID,
+				answers: make(worker.QuestionAnswers)}
+		}
+		m.decisionExpired = ""
 	}
+}
+
+func (m *model) preserveQuestionDraft() {
+	q := m.question
+	if q == nil || q.submitting || q.question.State != "pending" {
+		return
+	}
+	if m.questionDrafts == nil {
+		m.questionDrafts = make(map[questionDraftKey]*questionReview)
+	}
+	m.questionDrafts[questionDraftKey{m.current, q.workerID, q.requestID, q.question.ID}] = q
 }
 
 func (m model) findQuestion(requestID, questionID string) (core.Question, bool) {
@@ -67,14 +91,28 @@ func (m model) findQuestion(requestID, questionID string) (core.Question, bool) 
 }
 
 func (m *model) refreshQuestion() {
+	for key := range m.questionDrafts {
+		if key.sessionID == m.current {
+			question, found := m.findQuestion(key.requestID, key.questionID)
+			if !found || question.State != "pending" || !m.decisionRequestAvailable(key.workerID, key.requestID) {
+				delete(m.questionDrafts, key)
+			}
+		}
+	}
 	if m.question == nil {
 		return
 	}
 
 	review := m.question
 	question, found := m.findQuestion(review.requestID, review.question.ID)
-	if !found || (review.question.State == "pending" && question.State != "pending") {
+	if !found || (review.question.State == "pending" &&
+		(question.State != "pending" || !m.decisionRequestAvailable(review.workerID, review.requestID))) {
+		notice := "Question no longer pending"
+		if found && question.State != "pending" {
+			notice = "Question " + questionOutcome(question)
+		}
 		m.question = nil
+		m.expireDecision(notice)
 	}
 }
 
@@ -263,7 +301,9 @@ func (m model) questionAction(action string) (tea.Model, tea.Cmd) {
 
 	switch action {
 	case "esc":
+		m.preserveQuestionDraft()
 		m.question = nil
+		m.returnFromDecision()
 	case "pgup":
 		m.scrollQuestion(-m.reviewHeight())
 	case "pgdown":
@@ -308,10 +348,14 @@ func (m *model) answerQuestion() tea.Cmd {
 
 	q.submitting, q.err = true, nil
 	client, baseCtx := m.client, m.ctx
+	if client == nil {
+		q.submitting, q.err = false, errors.New("Session is unavailable")
+		return nil
+	}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(baseCtx, 4*time.Second)
 		defer cancel()
-		err := client.AnswerQuestion(ctx, q.question.ID, q.answers)
+		err := client.AnswerQuestionForRequest(ctx, q.workerID, q.requestID, q.question.ID, q.answers)
 		return questionAnswered{review: q, err: err}
 	}
 }
@@ -324,10 +368,14 @@ func (m *model) declineQuestion() tea.Cmd {
 
 	q.submitting, q.err = true, nil
 	client, baseCtx := m.client, m.ctx
+	if client == nil {
+		q.submitting, q.err = false, errors.New("Session is unavailable")
+		return nil
+	}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(baseCtx, 4*time.Second)
 		defer cancel()
-		err := client.DeclineQuestion(ctx, q.question.ID)
+		err := client.DeclineQuestionForRequest(ctx, q.workerID, q.requestID, q.question.ID)
 		return questionDeclined{review: q, err: err}
 	}
 }

@@ -63,6 +63,9 @@ func run(ctx context.Context, args []string) error {
 		if len(args) == 1 && args[0] == busyWorkersOption {
 			return runBusyWorkers(os.Stdin, os.Stdout)
 		}
+		if len(args) == 3 && args[0] == "--activate-checkout-build" && (args[2] == "true" || args[2] == "false") {
+			return local.ActivateCheckoutBuild(ctx, args[1], args[2] == "true", os.Stdout, runHistoryCheck)
+		}
 		if len(args) != 0 {
 			return commandUsageError(command)
 		}
@@ -155,6 +158,8 @@ func run(ctx context.Context, args []string) error {
 		return runStatus(ctx, args)
 	case "changes":
 		return runChanges(ctx, args)
+	case "joint-check":
+		return runJointCheck(ctx, args, os.Stdout)
 	case "diagnose":
 		return runDiagnose(ctx, args)
 	case "submit":

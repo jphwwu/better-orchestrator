@@ -12,9 +12,11 @@ import (
 )
 
 type submission struct {
-	ProjectOnly bool   `json:"project_only,omitempty"`
-	ID          string `json:"id"`
-	Target      string `json:"target"`
+	RunBudget   *RunBudget `json:"run_budget,omitempty"`
+	BudgetOwner string     `json:"budget_owner,omitempty"`
+	ProjectOnly bool       `json:"project_only,omitempty"`
+	ID          string     `json:"id"`
+	Target      string     `json:"target"`
 	// A worker start targets an absolute checkout path. A follow-up targets a worker ID.
 	Role         string            `json:"role,omitempty"`
 	Profile      string            `json:"profile,omitempty"`

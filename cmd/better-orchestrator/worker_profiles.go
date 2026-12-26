@@ -163,6 +163,9 @@ func runStart(ctx context.Context, client workerStarter, args []string) error {
 		return err
 	}
 	if *preview {
+		if input.RunBudget != nil {
+			return errors.New("--run-budget applies only to actual starts")
+		}
 		return printJSON(client.PreviewWorkerStart(ctx, input.Options()))
 	}
 
@@ -182,6 +185,19 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	flags.String("task-file", "", "read the task from a file (- for stdin)")
 	flags.StringVar(&input.Name, "name", "", "display name for the worker (defaults to the repository directory name)")
 	flags.StringVar(&input.Kind, "kind", "", "descriptive worker kind")
+	flags.Func("run-budget", "shared run budget: ID,LIMIT_NANO_AIU,RESERVE_NANO_AIU; requires a submission ID", func(value string) error {
+		fields := strings.Split(value, ",")
+		if len(fields) != 3 {
+			return errors.New("--run-budget requires ID,LIMIT_NANO_AIU,RESERVE_NANO_AIU")
+		}
+		limit, limitErr := strconv.ParseInt(fields[1], 10, 64)
+		reserve, reserveErr := strconv.ParseInt(fields[2], 10, 64)
+		if limitErr != nil || reserveErr != nil {
+			return errors.New("--run-budget limit and reservation must be integers in nano-AIU")
+		}
+		input.RunBudget = &core.RunBudget{RunID: fields[0], LimitNanoAIU: limit, ReserveNanoAIU: reserve}
+		return nil
+	})
 	flags.StringVar(&input.RunLabel, "run", "", "optional label shared by workers on the same run")
 	flags.StringVar(&input.ConversationLabel, "conversation-label", "", "label of your conversation in the TUI for all its workers (default: the directory name)")
 	flags.StringVar(&input.Base, "base", "", "Git ref a writing worker's worktree starts from (default: the checkout's HEAD)")

@@ -190,7 +190,7 @@ func TestSettleNeverSignalsALeaderlessGroupByItsNumber(t *testing.T) {
 	group, member := leaderless(t)
 	signaled := false
 	previous := probes.kill
-	probes.kill = func(int) error { signaled = true; return nil }
+	probes.kill = func(int, int64) error { signaled = true; return nil }
 	t.Cleanup(func() { probes.kill = previous })
 	r := record(t, dir, func(r *Record) { r.Group, r.Started = group, 12345 })
 
@@ -219,7 +219,7 @@ func TestSettleAcceptsALeaderlessGroupOnlyAfterTheSandboxEndedItsMembers(t *test
 	group, member := leaderless(t)
 	signaled := false
 	previous := probes.kill
-	probes.kill = func(int) error { signaled = true; return nil }
+	probes.kill = func(int, int64) error { signaled = true; return nil }
 	t.Cleanup(func() { probes.kill = previous })
 	r := record(t, dir, func(r *Record) { r.Group, r.Started, r.Marker = group, 12345, newMarker(t) })
 
@@ -539,7 +539,7 @@ func TestACanceledCallerDoesNotReleaseWhatStillRuns(t *testing.T) {
 	r := record(t, dir, func(r *Record) { r.Group, r.Started = runtime.pid(), runtime.started(t) })
 	killed := make(chan struct{})
 	previousKill, previousAlive := probes.kill, probes.groupAlive
-	probes.kill = func(int) error { close(killed); return nil }
+	probes.kill = func(int, int64) error { close(killed); return nil }
 	probes.groupAlive = func(int) (bool, error) { return true, nil }
 	t.Cleanup(func() { probes.kill, probes.groupAlive = previousKill, previousAlive })
 
@@ -563,7 +563,12 @@ func TestTwoCallersSettleOneRecordOnce(t *testing.T) {
 	var mu sync.Mutex
 	kills := 0
 	previous := probes.kill
-	probes.kill = func(group int) error { mu.Lock(); kills++; mu.Unlock(); return previous(group) }
+	probes.kill = func(group int, started int64) error {
+		mu.Lock()
+		kills++
+		mu.Unlock()
+		return previous(group, started)
+	}
 	t.Cleanup(func() { probes.kill = previous })
 
 	var wg sync.WaitGroup

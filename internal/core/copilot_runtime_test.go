@@ -171,7 +171,7 @@ func TestCopilotWorkerWithAnUnknownModelIsRefusedAtStartWithTheCatalog(t *testin
 
 // The model list and the model check of a reviewer run Copilot in a
 // throwaway home and checkout below the state directory, which go after use;
-// what a crashed service left there goes with the next start.
+// a scratch directory with no ownership evidence survives the next start.
 func TestCopilotThrowawaySessionsLiveBelowTheStateDirectoryAndGoAfterUse(t *testing.T) {
 	f := &copilotFixture{stateDir: t.TempDir(), log: filepath.Join(t.TempDir(), "fake.log")}
 	setFakeCopilot(t, f.log)
@@ -186,8 +186,8 @@ func TestCopilotThrowawaySessionsLiveBelowTheStateDirectoryAndGoAfterUse(t *test
 	}
 	t.Cleanup(func() { copilottest.Unlock(leftover) })
 	f.service = f.open(t)
-	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the leftover of a crashed service is still there: %v", err)
+	if info, err := os.Stat(private); err != nil || info.Mode().Perm() != 0o500 {
+		t.Fatalf("the unregistered scratch directory was removed or altered: %v, %v", info, err)
 	}
 
 	report, err := f.service.ListModels(t.Context(), ModelCatalogInput{Runtime: RuntimeCopilot})
@@ -235,7 +235,7 @@ func TestCopilotThrowawaySessionsLiveBelowTheStateDirectoryAndGoAfterUse(t *test
 	if homes < 2 || directories < 2 {
 		t.Fatalf("%d Copilot starts and %d sessions, want the model list and the model check", homes, directories)
 	}
-	if left, err := os.ReadDir(scratch); err != nil || len(left) != 0 {
+	if left, err := os.ReadDir(scratch); err != nil || len(left) != 1 || left[0].Name() != filepath.Base(leftover) {
 		t.Fatalf("throwaway sessions left behind in %s: %v, %v", scratch, left, err)
 	}
 }

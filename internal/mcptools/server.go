@@ -325,14 +325,19 @@ type InProcess struct {
 }
 
 func (p InProcess) Start(_ context.Context, input core.StartInput) (core.Receipt, error) {
+	if input.RunBudget != nil {
+		input.WorkerOwner.OwnerID = p.SessionID
+	}
 	return p.Service.Start(input)
 }
 
 func (p InProcess) Submit(_ context.Context, input core.SubmitInput) (core.Receipt, error) {
+	input.BudgetOwnerID = p.SessionID
 	return p.Service.Submit(input, core.Coordinator)
 }
 
 func (p InProcess) SubmitRun(ctx context.Context, input core.SubmitInput) (core.RunSubmitResult, error) {
+	input.BudgetOwnerID = p.SessionID
 	return p.Service.SubmitRun(ctx, input, true)
 }
 
@@ -348,8 +353,8 @@ func (p InProcess) ListClosedWorkers(_ context.Context, _ bool, label string) (c
 	return p.Service.ListClosedWorkers("", true, label), nil
 }
 
-func (p InProcess) Status(_ context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
-	status, err := p.Service.Status(requestID)
+func (p InProcess) Status(ctx context.Context, requestID string, includeToolGroups bool) (core.CoordinatorRequest, error) {
+	status, err := p.Service.InspectRequestStatus(ctx, requestID)
 	return status.CoordinatorResult(includeToolGroups), err
 }
 
@@ -358,7 +363,7 @@ func (p InProcess) Status(_ context.Context, requestID string, includeToolGroups
 // agent: its confirmations, kept in the session's state directory, go under
 // the session's ID, as its run waits' do.
 func (p InProcess) WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration, ack string) (core.CoordinatorRequest, error) {
-	status, err := p.Service.WaitRequests(ctx, requestIDs, p.SessionID, true, core.WaitOptions{Stalls: true, Stall: stall, Ack: ack})
+	status, err := p.Service.WaitRequests(ctx, requestIDs, p.SessionID, true, core.WaitOptions{Stalls: true, Stall: stall, Ack: ack, ProgressChecks: true})
 	return status.CoordinatorResult(includeToolGroups), err
 }
 

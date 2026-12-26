@@ -447,6 +447,27 @@ func serveSessionFixture() error {
 			}
 
 			switch task {
+			case sandboxEvidenceTask:
+				if err := sandboxEvidenceFixture(dec, enc, turnID); err != nil {
+					return err
+				}
+			case sandboxEvidenceDisconnectTask:
+				return emit("item/started", packet{"item": packet{
+					"id": "unfinished-search", "type": "commandExecution", "command": "rg needle .", "status": "inProgress",
+				}})
+			case progressCheckTask:
+				if err := emit("item/agentMessage/delta", packet{"itemId": "question", "delta": progressCheckQuestion}); err != nil {
+					return err
+				}
+				if err := emit("item/started", packet{"item": packet{
+					"id": "build", "type": "commandExecution", "command": "fixture-build", "status": "inProgress",
+				}}); err != nil {
+					return err
+				}
+				if err := emit("item/commandExecution/outputDelta", packet{"itemId": "build", "delta": progressCheckOutput}); err != nil {
+					return err
+				}
+				continue
 			case stepFailuresTask, briefRunLongReplyTask:
 				count, reply := stepFailureCount, "Result ready."
 				if task == briefRunLongReplyTask {

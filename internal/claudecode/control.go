@@ -216,7 +216,7 @@ func (s *Session) readWritingTurn(scanner *bufio.Scanner, turn *turnUpdates, inp
 			if event.Type == "result" && !input.endTurn() {
 				// A message sent now starts another turn in this process;
 				// its result is the request's.
-				turn.result.Seen = false
+				turn.nextTurn()
 			}
 		}
 	}
@@ -340,8 +340,8 @@ func (s *controlStream) ask(id string, operation runtime.Operation, answer pendi
 // fixed display command, which shows the report with the command's exit
 // status. If the command failed with a Seatbelt denial, a worker with
 // approvals enabled can ask to run it again in Claude Code's profile.
-// Otherwise the model gets the first result. Cancellation or Claude Code's
-// withdrawal ends the run without an answer.
+// Git startup failures and ordinary failures reach the model as they ran.
+// Cancellation or Claude Code's withdrawal ends the run without an answer.
 func (s *controlStream) runInHostSandbox(id string, request controlRequest, operation runtime.Operation, launch launcher, observer *runtime.ApprovalObserver) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -356,6 +356,11 @@ func (s *controlStream) runInHostSandbox(id string, request controlRequest, oper
 		}
 
 		report, code := sandbox.HostReport(run, err)
+		gitUnavailable := err == nil && hostGitUnavailable(operation.Command, run)
+		if gitUnavailable {
+			report += "[Git is unavailable. Check the service's PATH and selected Xcode or Command Line Tools.\n" +
+				"The command may already have changed the worktree.]\n"
+		}
 		var result *hostToolResult
 		if err == nil && !run.Canceled {
 			result = &hostToolResult{itemID: operation.ItemID, exitCode: run.ExitCode}
@@ -366,7 +371,7 @@ func (s *controlStream) runInHostSandbox(id string, request controlRequest, oper
 			log.Printf("Claude Code worker in %s: %v", launch.checkout, displayErr)
 			first = controlDecision{Behavior: "deny", Message: report}
 		}
-		if !sandbox.HostDenied(run, err) {
+		if gitUnavailable || !sandbox.HostDenied(run, err) {
 			if err := s.sendHostAnswer(id, first, result); err != nil {
 				log.Printf("Claude Code worker in %s: %v", launch.checkout, err)
 			}
@@ -384,6 +389,26 @@ func (s *controlStream) runInHostSandbox(id string, request controlRequest, oper
 		}
 	})
 	return nil
+}
+
+// hostGitUnavailable identifies Git startup failures. Keep the first result
+// because a preceding shell step may have changed the worktree.
+func hostGitUnavailable(command string, run sandbox.CommandRun) bool {
+	if run.ExitCode == 0 || !sandbox.MentionsGit(command) {
+		return false
+	}
+	for line := range strings.SplitSeq(run.Stderr, "\n") {
+		switch {
+		case strings.HasSuffix(line, ": command not found: git"),
+			strings.HasPrefix(line, `xcrun: error: unable to find utility "git"`),
+			strings.HasPrefix(line, "xcrun: error: missing DEVELOPER_DIR path:"),
+			strings.HasPrefix(line, "xcrun: error: invalid DEVELOPER_DIR path:"),
+			strings.HasPrefix(line, "xcrun: error: invalid active developer path"),
+			strings.HasPrefix(line, "xcode-select: note: No developer tools were found"):
+			return true
+		}
+	}
+	return false
 }
 
 func (s *controlStream) sendHostAnswer(id string, decision controlDecision, result *hostToolResult) error {

@@ -27,6 +27,10 @@ type Backend struct {
 	// StateDirectories are the service's, which the sandbox of Models keeps
 	// closed. A worker's descriptor and ValidateModel's caller name their own.
 	StateDirectories []string
+	// measuringProjectRelease lets the package's opt-in measurement open a
+	// project-only worker on a release that is not supported yet. Only tests
+	// set it.
+	measuringProjectRelease string
 }
 
 // ValidateModelName accepts a Copilot model ID such as gpt-6.2-sol or auto:
@@ -118,7 +122,7 @@ func (b Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkou
 	session, err := open(ctx, startup, openOptions{
 		binary: path, home: d.RuntimeHome, checkout: checkout, model: d.Model, effort: d.Effort, role: d.Role, record: d.RecordSession,
 		resume: d.ResumeSessionID, access: accessOf(d), configurationSource: source, configuration: d.StartAccess, creditsBySession: d.CopilotSessionCredits, maxCredits: d.MaxCredits,
-		noQuestions: d.NoQuestions, owner: d.OwnerDirectory,
+		noQuestions: d.NoQuestions, owner: d.OwnerDirectory, measuringProjectRelease: b.measuringProjectRelease,
 	})
 	if err != nil {
 		return nil, worker.OpenInfo{}, err

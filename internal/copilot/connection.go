@@ -133,18 +133,17 @@ type launch struct {
 	// gitRuns reports whether a command of the Git tool still runs, which may
 	// read its message from the temporary directory.
 	gitRuns func() bool
-	// owner is where a writer's attempt saves its record
-	// (runtimeowner.Begin); writes says that the process is a writer's.
-	owner  string
-	writes bool
+	// owner is where the worker's attempt saves its record.
+	owner string
 }
 
 // start runs Copilot in its own process group. ctx bounds the process's whole
-// life, not only its start. The temporary directory is the connection's from
-// here on: it goes once every command has ended (finish), also when start fails.
+// life, not only its start. The connection keeps the temporary directory
+// protected until every command has ended, including on startup failure.
 func start(ctx context.Context, launch launch) (_ *connection, err error) {
+	var attempt *runtimeowner.Attempt
 	defer func() {
-		if err != nil {
+		if err != nil && attempt == nil {
 			if left := endLeftCommands(launch.temporary); left != nil {
 				log.Printf("the temporary directory %s of a Copilot CLI worker stays: %v", launch.temporary, left)
 			}
@@ -157,15 +156,14 @@ func start(ctx context.Context, launch launch) (_ *connection, err error) {
 	// The record names the commands' sandbox before Copilot runs anything, and
 	// Copilot's process only after its identity is saved. Without the record
 	// nothing starts.
-	var attempt *runtimeowner.Attempt
-	if launch.writes && launch.owner != "" {
+	if launch.owner != "" {
 		var marker *runtimeowner.Marker
 		if commands != nil {
 			marker = &runtimeowner.Marker{
 				Writable: filepath.Join(launch.temporary, writableDirectory), Protected: filepath.Join(launch.temporary, protectedDirectory),
 			}
 		}
-		if attempt, err = runtimeowner.Begin(launch.owner, "copilot", marker, true); err != nil {
+		if attempt, err = runtimeowner.BeginWithTemporary(launch.owner, "copilot", marker, launch.temporary); err != nil {
 			return nil, err
 		}
 	}
@@ -179,11 +177,17 @@ func start(ctx context.Context, launch launch) (_ *connection, err error) {
 
 	input, err := process.StdinPipe()
 	if err != nil {
+		if attempt != nil {
+			err = errors.Join(err, attempt.Release())
+		}
 		return nil, fmt.Errorf("connect to the input of the Copilot CLI: %w", err)
 	}
 	output, err := process.StdoutPipe()
 	if err != nil {
 		_ = input.Close()
+		if attempt != nil {
+			err = errors.Join(err, attempt.Release())
+		}
 		return nil, fmt.Errorf("connect to the output of the Copilot CLI: %w", err)
 	}
 	startProcess := process.Start
@@ -210,7 +214,11 @@ func start(ctx context.Context, launch launch) (_ *connection, err error) {
 		ended()
 		return nil, err
 	}
-	err = recordProcess(launch.home, group, launch.temporary)
+	if attempt == nil {
+		err = recordProcess(launch.home, group, launch.temporary)
+	} else {
+		err = recordOwnedProcess(launch.home, group, launch.temporary, attempt.ID())
+	}
 	var record processRecord
 	if err == nil {
 		record, err = recordedProcess(launch.home)
@@ -305,15 +313,15 @@ func (c *connection) endProcessGroup() {
 		c.killed.Store(true)
 		_ = c.input.Close()
 		// EOF asks the armed member of the group to end its own group.
-		// If it has already left, only a leader of the recorded birth gives
-		// us authority to signal the group directly.
 		_ = c.lease.Close()
 		if c.record.group > 1 && c.record.started > 0 {
-			started, err := processgroup.LeaderStart(c.record.group)
-			if err != nil || started != c.record.started {
-				return
+			// If the original guard exited early, reserve and recheck the
+			// recorded group before asking a replacement guard to end it.
+			<-c.guardExited
+			if lease, exited, err := processgroup.GuardRecordedGroup(c.record.group, c.record.started); err == nil {
+				_ = lease.Close()
+				<-exited
 			}
-			_ = processgroup.Kill(c.record.group)
 		}
 	})
 }

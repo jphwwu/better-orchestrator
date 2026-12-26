@@ -15,7 +15,7 @@ func (s *Service) startWorker(run *workerRun, admitted Worker, request *requestR
 	defer s.removeReviewSnapshot(admitted)
 	startup, cancel := context.WithCancel(s.context)
 	stop := context.AfterFunc(request.cancelContext, cancel)
-	provisioned, session, info, err := s.provisionWorker(startup, run, admitted, snapshot)
+	provisioned, session, info, err := s.provisionWorker(startup, run, admitted, request, snapshot)
 	if err == nil {
 		err = s.activateStart(startup, run, provisioned, request, session, info)
 	}
@@ -68,7 +68,7 @@ func (s *Service) startWorker(run *workerRun, admitted Worker, request *requestR
 	s.finishStartupFailure(run, provisioned, request, err, rollbackErr, removal)
 }
 
-func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provisioned Worker, snapshot *reviewSnapshot) (Worker, worker.Session, worker.OpenInfo, error) {
+func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provisioned Worker, request *requestRun, snapshot *reviewSnapshot) (Worker, worker.Session, worker.OpenInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return provisioned, nil, worker.OpenInfo{}, err
 	}
@@ -137,6 +137,9 @@ func (s *Service) provisionWorker(ctx context.Context, run *workerRun, provision
 		return provisioned, nil, worker.OpenInfo{}, err
 	}
 
+	if err := s.reserveRunStart(run, request); err != nil {
+		return provisioned, nil, worker.OpenInfo{}, err
+	}
 	descriptor, err := s.startupDescriptor(provisioned)
 	if err != nil {
 		return provisioned, nil, worker.OpenInfo{}, err

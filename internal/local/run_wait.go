@@ -70,6 +70,7 @@ func (c *Client) WaitRun(ctx context.Context, input core.RunWaitInput) (core.Run
 		return core.RunBundle{}, err
 	}
 
+	input.ProgressChecks = true
 	body, err := json.Marshal(input)
 	if err != nil {
 		return core.RunBundle{}, err

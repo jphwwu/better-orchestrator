@@ -42,8 +42,13 @@ func (m model) compactWorkerRows() int {
 		}
 	}
 
-	if m.workerGrouping() == local.GroupByState {
-		return rows + len(stateLabels)
+	if mode := m.workerGrouping(); mode == local.GroupByState {
+		headings := stateSections
+		if keys[workerSectionKey{sessionID: m.current, mode: mode, value: stateLabels[unknownStatus]}] {
+			headings++
+		}
+
+		return rows + headings
 	}
 
 	return rows + len(keys)

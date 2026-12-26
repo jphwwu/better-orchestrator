@@ -128,7 +128,7 @@ func TestControlKeysPageThroughConversation(t *testing.T) {
 
 func TestControlKeysPageThroughApprovalAndCleanup(t *testing.T) {
 	m := testModel(80, 9)
-	m.openApproval(0, core.Approval{
+	m.openApproval(0, "r2", core.Approval{
 		ID: "approval_1", State: "pending",
 		Operation: codex.Operation{Kind: "fileChange", Changes: []codex.FileChange{
 			{Path: "README.md", Diff: strings.Repeat("+line\n", 20)},

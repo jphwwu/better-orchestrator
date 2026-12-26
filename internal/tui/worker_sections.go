@@ -2,6 +2,7 @@ package tui
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"time"
 
@@ -26,6 +27,7 @@ type workerSection struct {
 	working int
 	waiting int
 	ready   int
+	unknown int
 	markers attentionCounts
 }
 
@@ -41,9 +43,14 @@ const (
 	needsYou workerListState = iota
 	working
 	readyRead
+	unknownStatus
 )
 
-var stateLabels = [...]string{"Needs you", "Working", "Ready, read"}
+// The state view always heads the first stateSections sections. The last one
+// appears only while a worker belongs to it.
+var stateLabels = [...]string{"Needs you", "Working", "Ready, read", "Unknown status"}
+
+const stateSections = int(unknownStatus)
 
 // listState is the section of the worker list's state view, derived from the
 // worker's state: anything the user has not seen yet, a reply or a failure
@@ -55,6 +62,8 @@ func listState(state workerState, counts attentionCounts) workerListState {
 		return needsYou
 	case state == stateWorking:
 		return working
+	case state == stateUnknown:
+		return unknownStatus
 	default:
 		return readyRead
 	}
@@ -165,7 +174,7 @@ func (m model) workerSections() []workerSection {
 	}
 
 	if mode == local.GroupByState {
-		for _, label := range stateLabels {
+		for _, label := range stateLabels[:stateSections] {
 			addSection(label)
 		}
 	}
@@ -192,9 +201,28 @@ func (m model) workerSections() []workerSection {
 		case local.GroupByConversation:
 			section.label = m.conversationLabel(*section)
 		case local.GroupByRun:
-			if section.key.value == "" {
+			switch report, ok := m.data.RunCostReports[section.key.value]; {
+			case ok:
+				section.label = cmp.Or(report.Label, report.RunID)
+				if report.OwnerLabel != "" {
+					section.label += " · " + report.OwnerLabel
+				}
+				visible := m.data.VisibleRunCost(section.key.value)
+				section.detail = "full run " + report.Full.Summary
+				if visible.Parts != report.Full.Parts {
+					section.detail = "visible " + visible.Summary + " · " + section.detail
+				}
+				if budget := report.Budget; budget != nil {
+					switch {
+					case budget.RemainingNanoAIU != nil:
+						section.detail = fmt.Sprintf("%d nano-AIU available · %s", *budget.RemainingNanoAIU, section.detail)
+					default:
+						section.detail = "budget unknown · " + section.detail
+					}
+				}
+			case section.key.value == "":
 				section.label = "No run label"
-			} else {
+			default:
 				section.detail = m.data.RunCostLine(section.key.value)
 			}
 		}
@@ -221,7 +249,7 @@ func (m model) workerSections() []workerSection {
 				return order
 			}
 
-			return cmp.Compare(a.key.value, b.key.value)
+			return cmp.Or(cmp.Compare(a.label, b.label), cmp.Compare(a.key.value, b.key.value))
 		})
 	}
 
@@ -241,6 +269,8 @@ func (section *workerSection) addWorker(worker core.Worker, entry sectionWorker,
 	switch entry.state {
 	case readyRead:
 		section.ready++
+	case unknownStatus:
+		section.unknown++
 	case needsYou:
 		section.waiting++
 		for kind, count := range counts {
@@ -252,7 +282,7 @@ func (section *workerSection) addWorker(worker core.Worker, entry sectionWorker,
 func sectionValue(mode local.WorkerGrouping, worker core.Worker, state workerListState) string {
 	switch mode {
 	case local.GroupByRun:
-		return worker.RunLabel
+		return cmp.Or(worker.RunCostGroup, worker.RunLabel)
 	case local.GroupByState:
 		return stateLabels[state]
 	default:

@@ -168,7 +168,7 @@ func (s *Service) observeTUISummary(state *tuiSnapshotState, delta *TUISnapshotD
 		}
 	}
 
-	state.metadata.observe(s.snapshotMetadataLocked(), next)
+	state.metadata.observe(s.snapshotMetadataLocked(workers), next)
 	if state.metadata.version > since {
 		metadata := state.metadata.value
 		delta.Metadata = &metadata
@@ -180,6 +180,7 @@ func tuiRequestSummary(r Request) Request {
 		Receipt: Receipt{RequestID: r.RequestID, WorkerID: r.WorkerID},
 		Status:  r.Status, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
 		ResultRead: r.ResultRead, RestartedAs: r.RestartedAs,
+		Cost: r.Cost.clone(), CorrectionRootID: r.CorrectionRootID,
 	}
 	summary.Commits, summary.WorktreeOutcome = clonePtr(r.Commits), r.WorktreeOutcome
 	if r.Check.blocksReview() {

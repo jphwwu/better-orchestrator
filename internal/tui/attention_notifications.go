@@ -23,9 +23,8 @@ type attentionMessage struct {
 
 // attentionWatches holds the TUI's connection to every discovered service.
 // The TUI hears every worker that starts waiting for the user and moves its
-// selection there. When its terminal shows clickable notifications, it claims
-// them, and the service leaves the notification to the terminal, which brings
-// the TUI to the front when the user clicks it.
+// selection there. When its terminal shows clickable notifications, it
+// reserves them and reports the terminal write to the service.
 type attentionWatches struct {
 	events  chan attentionMessage
 	watches map[serviceIdentity]attentionWatch
@@ -55,7 +54,7 @@ func newAttentionWatches(claim bool) *attentionWatches {
 		hostApp: sync.OnceValue(func() string { return detectHostApp(systemHostAppSources()) }),
 		connect: func(ctx context.Context, tab sessionTab, claim bool, hostApp string, notice func(core.WorkerAttention)) error {
 			return tab.client.WatchAttention(ctx, core.AttentionWatchOptions{ClaimNotifications: claim, HostApp: hostApp,
-				Kinds: []core.AttentionKind{core.AttentionStalled}}, notice)
+				DisplayAck: true, Kinds: []core.AttentionKind{core.AttentionStalled}}, notice)
 		},
 	}
 }
@@ -140,8 +139,10 @@ func terminalShowsNotifications(getenv func(string) string) bool {
 // attentionClaimMessage is the service's answer to this TUI's claim of an
 // attention event: only a granted claim may reach the terminal.
 type attentionClaimMessage struct {
-	text    string
-	granted bool
+	text      string
+	granted   bool
+	expires   time.Time
+	displayed tea.Cmd
 }
 
 // attentionClaimTimeout bounds a claim; the service refuses claims after its
@@ -151,8 +152,8 @@ const attentionClaimTimeout = 5 * time.Second
 // noticeWorkerAttention selects a worker that waits for the user, as F3
 // does, unless the user is typing a message. When the service asked this TUI
 // to notify, it claims the event, and the returned command brings the
-// service's answer: the terminal notification follows only a granted claim,
-// so the user never gets it twice and never misses it.
+// service's answer. The current handoff keeps fallback available until the
+// TUI reports that it wrote the notification.
 func (m *model) noticeWorkerAttention(msg attentionMessage) tea.Cmd {
 	label := msg.sessionID
 	tabIndex := slices.IndexFunc(m.sessions, func(tab sessionTab) bool { return tab.info.ID == msg.sessionID })
@@ -201,6 +202,29 @@ func (m model) claimAttentionNotification(msg attentionMessage, text string) tea
 	}
 
 	tab, ctx, claim := tabs[tabIndex], m.ctx, m.claimAttention
+	if msg.event.Offer != "" {
+		if tab.client == nil {
+			return nil
+		}
+		return func() tea.Msg {
+			claimContext, cancel := context.WithTimeout(ctx, attentionClaimTimeout)
+			defer cancel()
+
+			id := msg.event.ID
+			reservation, err := tab.client.ReserveAttention(claimContext, id, msg.event.Offer)
+			if err != nil || reservation.Receipt == "" {
+				return attentionClaimMessage{}
+			}
+			displayed := func() tea.Msg {
+				reportContext, cancel := context.WithDeadline(ctx, reservation.Expires)
+				defer cancel()
+				_ = tab.client.ReportAttentionDisplayed(reportContext, id, reservation.Receipt)
+				return nil
+			}
+			return attentionClaimMessage{text: text, granted: true, expires: reservation.Expires, displayed: displayed}
+		}
+	}
+
 	if claim == nil {
 		claim = func(ctx context.Context, tab sessionTab, id string) (bool, error) {
 			if tab.client == nil {
@@ -218,11 +242,16 @@ func (m model) claimAttentionNotification(msg attentionMessage, text string) tea
 	}
 }
 
-// showClaimedAttention writes the notification the service left to this TUI.
-func (m model) showClaimedAttention(msg attentionClaimMessage) {
-	if msg.granted && m.terminal != nil {
-		writeTerminalNotification(m.terminal, msg.text)
+// showClaimedAttention reports a display only after writing the entire OSC
+// sequence. The terminal does not report whether macOS presented a banner.
+func (m model) showClaimedAttention(msg attentionClaimMessage) tea.Cmd {
+	if !msg.granted || m.terminal == nil || (msg.displayed != nil && !time.Now().Before(msg.expires)) {
+		return nil
 	}
+	if !writeTerminalNotification(m.terminal, msg.text) {
+		return nil
+	}
+	return msg.displayed
 }
 
 // typingMessage reports whether the selected worker's message input holds text.
@@ -243,7 +272,7 @@ func (m model) typingMessage() bool {
 // tea.Printf prints nothing in the alternate screen, so the sequence goes to
 // the terminal directly in one write. It moves no cursor and so cannot
 // disturb a frame the renderer writes before or after it.
-func writeTerminalNotification(terminal io.Writer, text string) {
+func writeTerminalNotification(terminal io.Writer, text string) bool {
 	text = strings.Map(func(character rune) rune {
 		switch {
 		case unicode.IsControl(character):
@@ -254,5 +283,7 @@ func writeTerminalNotification(terminal io.Writer, text string) {
 			return character
 		}
 	}, text)
-	_, _ = io.WriteString(terminal, "\x1b]9;"+text+"\x07")
+	sequence := "\x1b]9;" + text + "\x07"
+	written, err := io.WriteString(terminal, sequence)
+	return err == nil && written == len(sequence)
 }

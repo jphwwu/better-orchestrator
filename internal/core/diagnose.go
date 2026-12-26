@@ -28,6 +28,9 @@ type Diagnosis struct {
 	WorkerID  string  `json:"worker_id"`
 	Runtime   Runtime `json:"runtime"`
 	Status    string  `json:"status"`
+	// CredentialSources comes before the content it warns about. A service
+	// that does not report it leaves it nil (UnreportedCredentialSources).
+	CredentialSources *CredentialSources `json:"credential_sources,omitempty"`
 
 	Timeline []DiagnosisEvent `json:"timeline"`
 	// ServiceLog is the log file the lines come from; LogNote says why there
@@ -87,7 +90,8 @@ func (s *Service) Diagnose(requestID string) (Diagnosis, error) {
 	request := status.Request
 	diagnosis := Diagnosis{
 		RequestID: request.RequestID, WorkerID: request.WorkerID, Runtime: status.Runtime.orDefault(), Status: request.Status,
-		Timeline: diagnosisTimeline(status), ServiceLog: filepath.Join(s.stateDir, "service.log"),
+		CredentialSources: status.CredentialSources,
+		Timeline:          diagnosisTimeline(status), ServiceLog: filepath.Join(s.stateDir, "service.log"),
 	}
 	diagnosis.LogLines, diagnosis.LogNote = diagnosisLogLines(diagnosis.ServiceLog, request, s.currentTime())
 	diagnosis.SessionRecord, diagnosis.RuntimeLog = sessionRecordView(diagnosis.Runtime, request)

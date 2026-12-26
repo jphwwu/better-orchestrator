@@ -140,7 +140,7 @@ func (m model) footerCandidates() []button {
 	}
 
 	worker := m.data.Workers[m.selected]
-	var buttons []button
+	buttons := m.draftDeliveryButtons()
 
 	_, approvalWaiting := m.selectedApproval()
 	_, questionWaiting := m.selectedQuestion()
@@ -157,10 +157,6 @@ func (m model) footerCandidates() []button {
 	}
 	if m.busyWorker(worker) {
 		buttons = append(buttons, m.cancelButton())
-		// Shown only while there is a message to send.
-		if strings.TrimSpace(string(m.drafts[worker.ID].text)) != "" {
-			buttons = append(buttons, m.interruptButton(worker), m.sendNowButton(worker))
-		}
 	}
 
 	if m.settingsError != nil {
@@ -186,6 +182,31 @@ func (m model) footerCandidates() []button {
 		button{key: m.keys.ctrl("E"), label: "details", action: "details", compact: m.isNarrow()},
 		button{key: "F7", label: "rename", action: "rename", compact: m.isNarrow()},
 		m.prefsButton())
+}
+
+func (m model) draftDeliveryButtons() []button {
+	if !m.hasSelectedWorker() || m.decisionExpired != "" {
+		return nil
+	}
+	worker := m.data.Workers[m.selected]
+	draft := m.drafts[worker.ID]
+	if draft.pending || strings.TrimSpace(string(draft.text)) == "" {
+		return nil
+	}
+	send := button{key: "Enter", label: "send", action: "send", compact: true}
+	if !m.busyWorker(worker) {
+		return []button{send}
+	}
+	send.label = "queue"
+	now, interrupt := m.sendNowButton(worker), m.interruptButton(worker)
+	now.compact, interrupt.compact = true, true
+	if m.isNarrow() && now.key == "" {
+		now.label = "no send now"
+	}
+	if m.isNarrow() && interrupt.key == "" {
+		interrupt.label = "no interrupt"
+	}
+	return []button{send, now, interrupt}
 }
 
 // attentionIfNeeded is the attention key when something in any session needs

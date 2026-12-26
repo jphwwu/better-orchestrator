@@ -59,8 +59,7 @@ func psRows(data core.Snapshot) []workerRow {
 	return rows
 }
 
-// psService is a session's TUI socket. It answers GET /snapshot with a
-// snapshot and records every request it receives.
+// psService records every request to a session's user socket.
 type psService struct {
 	mu       sync.Mutex
 	requests []string
@@ -72,9 +71,20 @@ func (s *psService) sent() []string {
 	return slices.Clone(s.requests)
 }
 
-// startPSSession opens the TUI socket of one session in the state directory
-// root. The shared service lives in root itself.
+// startPSSession emulates a service that only supports the full snapshot.
 func startPSSession(t *testing.T, root, id string, snapshot core.Snapshot) *psService {
+	t.Helper()
+	return startPSHandler(t, root, id, func(w http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || request.URL.Path != "/snapshot" {
+			http.NotFound(w, request)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(snapshot)
+	})
+}
+
+func startPSHandler(t *testing.T, root, id string, handler http.HandlerFunc) *psService {
 	t.Helper()
 	dir := root
 	if id != local.SharedSessionID {
@@ -98,13 +108,7 @@ func startPSSession(t *testing.T, root, id string, snapshot core.Snapshot) *psSe
 		service.mu.Lock()
 		service.requests = append(service.requests, request.Method+" "+request.URL.Path)
 		service.mu.Unlock()
-		if request.Method != http.MethodGet || request.URL.Path != "/snapshot" {
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":"only the snapshot is served here"}`))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(snapshot)
+		handler(w, request)
 	})}
 	go server.Serve(listener)
 	t.Cleanup(func() { server.Close() })
@@ -369,8 +373,8 @@ func TestPSShowsAPrivateSessionsWorkersWithoutGivingAnyAccess(t *testing.T) {
 	if !strings.Contains(out.String(), "durations") {
 		t.Fatalf("the private session's worker is missing:\n%s", out.String())
 	}
-	if sent := service.sent(); !slices.Equal(sent, []string{"GET /snapshot"}) {
-		t.Errorf("ps sent %v to the session, want only the snapshot", sent)
+	if sent := service.sent(); !slices.Equal(sent, []string{"GET /ps", "GET /snapshot"}) {
+		t.Errorf("ps sent %v to the old session, want the overview probe and legacy snapshot", sent)
 	}
 	for _, secret := range []string{ownerID, ownerLabel, "s1"} {
 		if strings.Contains(out.String(), secret) {

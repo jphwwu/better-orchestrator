@@ -254,6 +254,9 @@ request IDs for follow-ups and results.`,
 
 Launch
   --no-questions     Have the worker proceed on its own and report assumptions.
+  --run-budget ID,LIMIT_NANO_AIU,RESERVE_NANO_AIU
+                     Reserve per paid start under a conversation's run ID.
+                     Requires --submission-id. In-flight calls can overshoot.
   --max-credits N    Copilot CLI only. Set a soft
                      cap per session, minimum 30. A fresh session starts
                      at zero. The last call may overshoot. The model sees
@@ -789,6 +792,22 @@ still have a failed check or an unverified review.`,
   --patch        Include bounded patches for committed, staged, and unstaged
                  changes. By default, omit patch text.`,
 		examples: []string{"changes REQUEST_ID", "changes REQUEST_ID --patch"},
+		guide:    coordinatingHelp,
+	},
+	"joint-check": {
+		summary: "Run selected writers' checks on a disposable joint checkout.",
+		usage:   []string{"joint-check [--repo PATH] WORKER_ID WORKER_ID [WORKER_ID ...]"},
+		description: `Select finished writers from list in the order to combine them. Each needs
+current acceptance evidence. At least one needs an exact independent review
+of its writer revision. The checked-out branch must match the writers' base.
+The existing shared service supplies evidence, and the CLI runs the configured
+checks locally in the host sandbox. The JSON report binds the result to the
+base, writer revisions and combined tree. It records individual review coverage.
+The combined tree remains unreviewed. Rerun to refresh the inspection before
+any manual takeover. A blocked or failed check exits nonzero.`,
+		options: `Target
+  --repo PATH    Clean target checkout (default: current directory).`,
+		examples: []string{"joint-check worker_first worker_second", "joint-check --repo /path/to/checkout worker_first worker_second"},
 		guide:    coordinatingHelp,
 	},
 	"diagnose": {

@@ -711,6 +711,12 @@ func (s *server) prompt(request incoming) error {
 		}
 	}
 
+	if fact, found := strings.CutPrefix(task, RememberSessionFactTask); found {
+		return s.rememberSessionFact(request.ID, fact)
+	}
+	if task == RecallSessionFactTask {
+		return s.recallSessionFact(request.ID)
+	}
 	if path, found := strings.CutPrefix(task, ReadTask); found {
 		return s.readFile(request.ID, path)
 	}

@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "source": "synthetic",
+  "pairs": [
+    {
+      "task_type": "analysis",
+      "cache": "cold",
+      "first": "direct",
+      "direct": {
+        "model": "synthetic-model",
+        "reasoning": "medium",
+        "checkout": "0000000000000000000000000000000000000000",
+        "request": "synthetic analysis question",
+        "tools": ["read"],
+        "checks": ["sandbox", "review"],
+        "attempts": [
+          {"id": "direct-1", "outcome": "completed", "credits": {"nano_aiu": 1000000000, "state": "exact"}}
+        ],
+        "quality": {"rubric": "synthetic-rubric", "score": 1},
+        "input_tokens": {"history": 0, "diff": 0}
+      },
+      "worker": {
+        "model": "synthetic-model",
+        "reasoning": "medium",
+        "checkout": "0000000000000000000000000000000000000000",
+        "request": "synthetic analysis question",
+        "tools": ["read"],
+        "checks": ["review", "sandbox"],
+        "attempts": [
+          {"id": "worker-1", "outcome": "aborted", "credits": {"state": "partial"}},
+          {"id": "worker-2", "outcome": "completed", "credits": {"nano_aiu": 1050000000, "state": "exact"}}
+        ],
+        "quality": {"rubric": "synthetic-rubric", "score": 1},
+        "input_tokens": {"charter": 900}
+      }
+    }
+  ]
+}

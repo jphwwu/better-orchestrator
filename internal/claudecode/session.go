@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -220,10 +221,11 @@ func (s *Session) Run(req worker.Request) (string, error) {
 			return reply, worker.MarkInterruptedBy(s.context, req.Cancel, ctx.Err())
 		}
 		log.Printf("Claude Code worker in %s: %v", s.launch.checkout, err)
-		return reply, errLoginNotRenewed
+		return reply, loginNotRenewed(turn.result.LoginExpired)
 	}
 	if !turn.retrySafe() {
-		return reply, errors.New("Claude Code authentication failed during the request (API status 401); Better " +
+		return reply, errors.New("Claude Code authentication failed during the request" +
+			loginDetail(http.StatusUnauthorized, turn.result.LoginExpired) + "; Better " +
 			"Orchestrator renewed the login outside the worker sandbox, so send the request again")
 	}
 
@@ -234,7 +236,7 @@ func (s *Session) Run(req worker.Request) (string, error) {
 	}
 	reply, turn, err = s.runTurn(ctx, req, task)
 	if err != nil && turn != nil && turn.loginRejected() {
-		return reply, errLoginNotRenewed
+		return reply, loginNotRenewed(turn.result.LoginExpired)
 	}
 	return reply, err
 }
@@ -344,8 +346,13 @@ func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) 
 	return turn.result.Text, &turn, nil
 }
 
-var errLoginNotRenewed = errors.New("Claude Code authentication failed (API status 401), and renewing the login " +
-	"outside the worker sandbox did not help; " + loginRemedy + " or check the configured credentials")
+// loginNotRenewed is the error of a rejected login that stays rejected. The
+// request is not run again.
+func loginNotRenewed(expired bool) error {
+	return errors.New("Claude Code authentication failed" + loginDetail(http.StatusUnauthorized, expired) +
+		", and renewing the login outside the worker sandbox did not help; " + loginRemedy +
+		" or check the configured credentials")
+}
 
 func newSessionID() string {
 	var id [16]byte

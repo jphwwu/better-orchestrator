@@ -17,6 +17,9 @@ type CoordinatorRequest struct {
 	RequestID            string   `json:"request_id"`
 	IgnoredProfileFields []string `json:"ignored_profile_fields,omitempty"`
 	Task                 string   `json:"task"`
+	// CredentialSources says which credential values filtering could not
+	// know. Status carries it; waits do not.
+	CredentialSources *CredentialSources `json:"credential_sources,omitempty"`
 	// TaskTruncated is true when Task holds only its first TaskExcerptLength
 	// characters; the whole text comes with --full or include_task.
 	TaskTruncated bool            `json:"task_truncated,omitempty"`
@@ -72,7 +75,8 @@ type CoordinatorRequest struct {
 
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
 	RequestWorktreeOutcome
-	Reviewer ReviewerOptions `json:"reviewer,omitzero"`
+	WorktreeRecovery *WorktreeRecovery `json:"worktree_recovery,omitempty"`
+	Reviewer         ReviewerOptions   `json:"reviewer,omitzero"`
 	// Check is the outcome of the worker's check commands, which run before
 	// any review.
 	Check         *CheckRun `json:"check,omitempty"`
@@ -89,7 +93,8 @@ type CoordinatorRequest struct {
 	// AlsoStalled lists the other requests of a wait on several IDs that are
 	// stalled when the wait returns, each stall episode once. The main result
 	// stays the first event.
-	AlsoStalled []StalledRequest `json:"also_stalled,omitempty"`
+	AlsoStalled        []StalledRequest       `json:"also_stalled,omitempty"`
+	AlsoProgressChecks []RequestProgressCheck `json:"also_progress_checks,omitempty"`
 	// AckID identifies the result, questions and stalls to confirm together.
 	AckID string `json:"ack_id,omitempty"`
 }
@@ -122,10 +127,12 @@ type StepSummary struct {
 	Denied     int         `json:"denied"`
 	LatestTest *TestResult `json:"latest_test,omitempty"`
 
-	OrdinaryFailures int           `json:"ordinary_failed_steps,omitempty"`
-	SandboxFailures  int           `json:"sandbox_failures,omitempty"`
-	Failures         []StepFailure `json:"failures,omitempty"`
-	FailuresOmitted  int           `json:"failures_omitted,omitempty"`
+	OrdinaryFailures int `json:"ordinary_failed_steps,omitempty"`
+	// SandboxFailures preserves the legacy count, including reported and
+	// suspected restrictions. Explicit refusals still count under Denied.
+	SandboxFailures int           `json:"sandbox_failures,omitempty"`
+	Failures        []StepFailure `json:"failures,omitempty"`
+	FailuresOmitted int           `json:"failures_omitted,omitempty"`
 
 	// MCPServers counts the request's MCP tool calls per server: every
 	// selected server (0 when never called, or not attributable where the
@@ -161,6 +168,7 @@ func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) Coordi
 		WorkerID:             r.WorkerID,
 		RequestID:            r.RequestID,
 		IgnoredProfileFields: r.IgnoredProfileFields,
+		CredentialSources:    s.CredentialSources,
 		Task:                 r.Task,
 		Sender:               r.Sender,
 		Sequence:             r.Sequence,
@@ -188,6 +196,7 @@ func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) Coordi
 		Questions:            slices.Clone(r.Questions),
 		AwaitingAnswer:       s.AwaitingAnswer,
 		FinishedRevision:     r.FinishedRevision,
+		WorktreeRecovery:     s.WorktreeRecovery,
 		Reviewer:             r.Reviewer,
 		Check:                r.Check,
 		Review:               r.Review,
@@ -196,6 +205,7 @@ func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) Coordi
 		Correction:           r.Correction,
 		CorrectionRootID:     r.CorrectionRootID,
 		AlsoStalled:          slices.Clone(s.AlsoStalled),
+		AlsoProgressChecks:   slices.Clone(s.AlsoProgressChecks),
 		AckID:                s.AckID,
 	}
 	result.RequestWorktreeOutcome = r.RequestWorktreeOutcome.snapshot()
@@ -339,20 +349,21 @@ func (r Request) stepSummary(bundled bool, selectedMCPServers []string, runtime 
 	groups, failedSteps, denied := r.outcomes()
 	summary.Failed, summary.Denied = failedSteps, denied
 	for _, group := range groups {
-		reason, likelySandbox, failed := r.stepFailureReason(group)
-		if !failed {
+		diagnostic, counted := r.StepDiagnostic(group)
+		if diagnostic.SandboxEvidence == "" {
 			continue
 		}
-		if likelySandbox {
+		switch {
+		case diagnostic.LikelySandbox:
 			summary.SandboxFailures++
-		} else {
+		case counted:
 			summary.OrdinaryFailures++
 		}
 		if bundled && len(summary.Failures) == bundleStepFailureLimit {
 			summary.FailuresOmitted++
 			continue
 		}
-		summary.Failures = append(summary.Failures, newStepFailure(group, reason, likelySandbox))
+		summary.Failures = append(summary.Failures, diagnostic)
 	}
 
 	if !r.StartedAt.IsZero() && !r.FinishedAt.IsZero() && !r.FinishedAt.Before(r.StartedAt) {

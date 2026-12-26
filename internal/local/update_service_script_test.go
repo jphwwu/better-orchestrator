@@ -5,21 +5,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// fakeGoBuild is a go command whose build writes a candidate binary that
-// answers the history check with checkOutput and checkExit.
+// fakeGoBuild writes a candidate that reports the scripted history-check
+// result and models activation when no service runs.
 func fakeGoBuild(t *testing.T, checkOutput string, checkExit int) string {
 	t.Helper()
 	dir := t.TempDir()
 	candidate := "#!/bin/sh\n" +
 		"if [ \"$1 $2\" = \"serve --check-history\" ]; then echo '" + checkOutput + "'; exit " + strconv.Itoa(checkExit) + "; fi\n" +
+		"if [ \"$1 $2\" = \"serve --activate-checkout-build\" ]; then \"$0\" serve --check-history && mv \"$0\" \"$3\"; exit $?; fi\n" +
 		"exit 0\n"
 	script := "#!/bin/sh\n" +
+		"if [ \"$1 $2\" = \"tool buildid\" ]; then echo fixture-build-id; exit 0; fi\n" +
 		"while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\n" +
 		"cat > \"$out\" <<'CANDIDATE'\n" + candidate + "CANDIDATE\n" +
 		"chmod +x \"$out\"\n"
@@ -130,9 +133,7 @@ func TestUpdateScriptKeepsTheInstalledBinaryWhenTheNewBuildCannotRestoreTheHisto
 	if installed, err := os.ReadFile(filepath.Join(root, "bin", "better-orchestrator")); err != nil || string(installed) != "#!/bin/sh\necho installed\n" {
 		t.Fatalf("installed binary = %q, %v", installed, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "bin", ".bo-new")); !os.IsNotExist(err) {
-		t.Fatalf("the rejected build was left behind: %v", err)
-	}
+	assertUpdateStagingRemoved(t, root)
 }
 
 func TestUpdateScriptInstallsANewBuildThatRestoresTheHistory(t *testing.T) {
@@ -155,42 +156,13 @@ func TestUpdateScriptInstallsANewBuildThatRestoresTheHistory(t *testing.T) {
 // workers of every conversation count, also when the script's own has none.
 func TestUpdateScriptCountsTheBusyWorkersOfEveryConversation(t *testing.T) {
 	root := scriptCheckout(t)
-	fake := filepath.Join(t.TempDir(), "fakeservice")
-	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", fake, "./testdata/fakeservice").CombinedOutput(); err != nil {
-		t.Fatalf("build the fake service: %v\n%s", err, output)
-	}
 	installed := filepath.Join(root, "bin", "better-orchestrator")
-	if output, err := exec.CommandContext(t.Context(), "cp", fake, installed).CombinedOutput(); err != nil {
-		t.Fatalf("install the fake service: %v\n%s", err, output)
-	}
-	goDir := t.TempDir()
-	build := "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\ncp '" + fake + "' \"$out\"\n"
-	if err := os.WriteFile(filepath.Join(goDir, "go"), []byte(build), 0700); err != nil {
-		t.Fatal(err)
-	}
-	fakeSigningTools(t, goDir)
-
-	service := exec.Command(installed, "serve")
-	if err := service.Start(); err != nil {
-		t.Fatal(err)
-	}
-	exited := make(chan struct{})
-	go func() { _ = service.Wait(); close(exited) }()
-	t.Cleanup(func() { _ = service.Process.Kill(); <-exited })
-	state := t.TempDir()
-	pidFile := filepath.Join(state, "service.pid")
-	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(service.Process.Pid)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	// The service started before the build it would be restarted on.
-	started := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(pidFile, started, started); err != nil {
-		t.Fatal(err)
-	}
-
+	goDir := fakeCheckoutBuild(t, installed)
 	// All workers belong to another conversation than the script's.
 	workers := `{"workers":[{"id":"worker_OTHER","name":"elsewhere","status":"working"},{"id":"worker_IDLE","status":"ready"},{"id":"worker_LOOP","name":"looping","status":"ready","in_correction_loop":true}]}`
-	output, code := runUpdateScriptOn(t, root, goDir, state, "FAKE_WORKERS="+workers)
+	state := shortUpdateState(t)
+	exited := startCheckoutFixture(t, installed, state, "FAKE_WORKERS="+workers, "FAKE_SERVICE_BUILD_ID=")
+	output, code := runUpdateScriptOn(t, root, goDir, state)
 
 	if code != 2 || !strings.Contains(output, "elsewhere: working") || !strings.Contains(output, "looping: ready, in an active correction loop") || strings.Contains(output, "worker_IDLE") {
 		t.Fatalf("update script = exit %d:\n%s", code, output)
@@ -199,6 +171,16 @@ func TestUpdateScriptCountsTheBusyWorkersOfEveryConversation(t *testing.T) {
 	case <-exited:
 		t.Fatal("the script stopped the service while workers were busy")
 	default:
+	}
+}
+
+func assertUpdateStagingRemoved(t *testing.T, root string) {
+	t.Helper()
+	for _, pattern := range []string{".bo-update.*", ".bo-new"} {
+		matches, err := filepath.Glob(filepath.Join(root, "bin", pattern))
+		if err != nil || len(matches) != 0 {
+			t.Fatalf("candidate staging was left behind: %v, %v", matches, err)
+		}
 	}
 }
 
@@ -229,7 +211,9 @@ func TestUpdateScriptSignsWithTheFirstAppleDevelopmentIdentity(t *testing.T) {
 		strings.Contains(output, "ABCDEF0123") {
 		t.Fatalf("update script = exit %d:\n%s", code, output)
 	}
-	if calls := codesignCalls(t, log); !strings.Contains(calls, "--force --sign ABCDEF0123456789ABCDEF0123456789ABCDEF01 --options runtime --identifier com.jphwwu.better-orchestrator "+filepath.Join(root, "bin", ".bo-new")) {
+	signature := "--force --sign ABCDEF0123456789ABCDEF0123456789ABCDEF01 --options runtime --identifier com.jphwwu.better-orchestrator " + filepath.Join(root, "bin", ".bo-update.")
+	call := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(signature) + `[a-zA-Z0-9]{6}/\.bo-new$`)
+	if calls := codesignCalls(t, log); !call.MatchString(calls) {
 		t.Errorf("codesign calls:\n%s", calls)
 	}
 }
@@ -276,9 +260,7 @@ func TestUpdateScriptKeepsTheInstalledBinaryWhenCodesignFails(t *testing.T) {
 	if installed, err := os.ReadFile(filepath.Join(root, "bin", "better-orchestrator")); err != nil || string(installed) != "#!/bin/sh\necho installed\n" {
 		t.Fatalf("installed binary = %q, %v", installed, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "bin", ".bo-new")); !os.IsNotExist(err) {
-		t.Fatalf("the unsigned build was left behind: %v", err)
-	}
+	assertUpdateStagingRemoved(t, root)
 }
 
 // A codesign that waits, for example on a prompt for the private key, is
@@ -300,7 +282,5 @@ func TestUpdateScriptStopsACodesignThatDoesNotFinish(t *testing.T) {
 	if installed, err := os.ReadFile(filepath.Join(root, "bin", "better-orchestrator")); err != nil || string(installed) != "#!/bin/sh\necho installed\n" {
 		t.Fatalf("installed binary = %q, %v", installed, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "bin", ".bo-new")); !os.IsNotExist(err) {
-		t.Fatalf("the unsigned build was left behind: %v", err)
-	}
+	assertUpdateStagingRemoved(t, root)
 }

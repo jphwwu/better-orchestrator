@@ -57,6 +57,8 @@ func (section workerSection) stateColor(s *theme) lipgloss.TerminalColor {
 		return stateNeedsYou.color(s)
 	case stateLabels[working]:
 		return stateWorking.color(s)
+	case stateLabels[unknownStatus]:
+		return stateUnknown.color(s)
 	default:
 		return stateReady.color(s)
 	}
@@ -99,6 +101,7 @@ func (section workerSection) countLabels(s *theme, compact bool) string {
 
 	add(section.waiting, markers, label, s.palette.warning)
 	add(section.ready, stateReady.glyph(), "ready", stateReady.color(s))
+	add(section.unknown, stateUnknown.glyph(), "unknown", stateUnknown.color(s))
 	return strings.Join(counts, style.Render(" "))
 }
 

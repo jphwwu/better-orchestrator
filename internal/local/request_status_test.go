@@ -110,6 +110,30 @@ func TestWaitAnyBoundsFailuresWhenProjectingAnOlderServiceResponse(t *testing.T)
 	}
 }
 
+func TestOlderStepFailureKeepsUnknownSandboxEvidence(t *testing.T) {
+	const oldResult = `{"step_summary":{"failed_steps":1,"sandbox_failures":1,"failures":[{"command":"rg item","error":"Command denied by sandbox","reason":"Command denied by sandbox","likely_sandbox":true}]}}`
+	result, err := decodeRequestResult([]byte(oldResult), false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := result.StepSummary
+	if summary.Failed != 1 || summary.SandboxFailures != 1 || len(summary.Failures) != 1 {
+		t.Fatalf("legacy summary = %+v", summary)
+	}
+	failure := summary.Failures[0]
+	if !failure.LikelySandbox || failure.Reason != "Command denied by sandbox" || failure.SandboxEvidence != "" ||
+		failure.ExitCode != nil || failure.NextCheck != "" {
+		t.Fatalf("legacy failure = %+v", failure)
+	}
+	wire, err := json.Marshal(failure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), "sandbox_evidence") || !strings.Contains(string(wire), `"exit_code":null`) {
+		t.Fatalf("legacy failure re-encoded as %s", wire)
+	}
+}
+
 func TestTextRepliesPreserveTheFirstLineWhenFindingsExhaustTheMetadataBudget(t *testing.T) {
 	const requestID = "request_failed"
 	const diagnostic = "The worker failed to finish."

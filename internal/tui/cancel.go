@@ -38,6 +38,12 @@ func (m *model) askCancelSelected() tea.Cmd {
 		return nil
 	}
 	if !m.cancelHasWork(worker.ID) {
+		// Canceling at once is safe only for a worker known to be idle.
+		if m.workerState(worker) == stateUnknown {
+			m.attentionNotice = "Unknown worker status · No active or queued requests to cancel"
+			return nil
+		}
+
 		return m.cancelWorkerByID(worker.ID)
 	}
 

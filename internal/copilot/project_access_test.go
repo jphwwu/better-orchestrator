@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -289,5 +290,137 @@ func TestProjectOnlyReopenRefusesResidualImportsAndInstructionLinks(t *testing.T
 				t.Fatal("launched a second process despite untrusted inputs")
 			}
 		})
+	}
+}
+
+// The release of the opt-in measurement is not supported by being measured:
+// only Pin passes without the test's own seam, and ordinary starts stay as they
+// are.
+func TestProjectOnlyRefusesTheReleaseUnderMeasurement(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("project access requires macOS")
+	}
+	f := newFixture(t)
+	f.checkout = canonical(t, f.checkout)
+	copilottest.Set(t, copilottest.VersionVariable, candidateProjectRelease)
+	copilottest.Set(t, copilottest.AgentVersionVariable, candidateProjectRelease)
+	d := f.descriptor("gpt-6.2-sol")
+	d.ProjectOnly = true
+	if err := CheckProjectRuntime(t.Context()); err == nil || !strings.Contains(err.Error(), "project_only") {
+		t.Fatalf("preflight accepted %s: %v", candidateProjectRelease, err)
+	}
+	if session, _, err := f.open(d, ""); err == nil || !strings.Contains(err.Error(), "project_only") {
+		if session != nil {
+			session.Close()
+		}
+		t.Fatalf("opened on %s: %v", candidateProjectRelease, err)
+	}
+	if _, err := os.Stat(f.log); err == nil && len(f.starts()) != 0 {
+		t.Fatal("started ACP for an unsupported release")
+	}
+
+	openWith := func(backend Backend, d worker.Descriptor) error {
+		t.Helper()
+		startup, cancel := context.WithTimeout(t.Context(), worker.StartupTimeout)
+		defer cancel()
+		session, _, err := backend.Open(t.Context(), startup, d, f.checkout, "")
+		if session != nil {
+			session.Close()
+		}
+		return err
+	}
+	measuring := Backend{measuringProjectRelease: candidateProjectRelease}
+	if err := openWith(measuring, d); err != nil {
+		t.Fatalf("the measurement cannot open %s: %v", candidateProjectRelease, err)
+	}
+	ordinary := d
+	ordinary.ProjectOnly = false
+	if err := openWith(Backend{}, ordinary); err != nil {
+		t.Fatalf("ordinary start on %s: %v", candidateProjectRelease, err)
+	}
+	// The seam admits the one release it names.
+	copilottest.Set(t, copilottest.VersionVariable, "1.0.130")
+	copilottest.Set(t, copilottest.AgentVersionVariable, "1.0.130")
+	if err := openWith(measuring, d); err == nil || !strings.Contains(err.Error(), "project_only") {
+		t.Fatalf("the measurement opened another release: %v", err)
+	}
+}
+
+// A restored session proves its access again. A CLI that updated itself, or a
+// policy answer that is missing, incomplete or different, stops the reopen
+// before any task and without a new session in its place.
+func TestProjectOnlyReopenProvesAccessAgainBeforeTheTask(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("project access requires macOS")
+	}
+	refusals := map[string]string{
+		"updated CLI":                "project_only",
+		copilottest.SilentPolicy:     "did not answer /sandbox policy in time",
+		copilottest.ExitOnPolicy:     "ended before it answered /sandbox policy",
+		copilottest.PolicyCutShort:   "project_only",
+		copilottest.PolicyFromModel:  "project_only",
+		copilottest.WidenedPolicy:    "does not apply the worker's sandbox policy",
+		copilottest.UnexpectedServer: "unlisted MCP server",
+		copilottest.AllowAllOn:       "allow_all",
+	}
+	for _, role := range []worker.Role{worker.ReadOnly, worker.Writing} {
+		for change, want := range refusals {
+			t.Run(string(role)+"/"+change, func(t *testing.T) {
+				var f *fixture
+				var d worker.Descriptor
+				if role == worker.Writing {
+					w := newWriter(t)
+					f, d = w.fixture, w.descriptor()
+				} else {
+					f = newFixture(t)
+					f.checkout = canonical(t, f.checkout)
+					d = f.descriptor("gpt-6.2-sol")
+				}
+				d.ProjectOnly = true
+				session, _, err := f.open(d, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.ResumeSessionID = session.(*Session).ID()
+				session.Close()
+				if change == "updated CLI" {
+					copilottest.Set(t, copilottest.VersionVariable, candidateProjectRelease)
+					copilottest.Set(t, copilottest.AgentVersionVariable, candidateProjectRelease)
+				} else {
+					copilottest.Set(t, copilottest.ScenarioVariable, change)
+				}
+				before := len(f.entries())
+
+				startup, cancel := context.WithTimeout(t.Context(), worker.StartupTimeout)
+				defer cancel()
+				if change == copilottest.SilentPolicy {
+					var stop context.CancelFunc
+					startup, stop = context.WithTimeout(startup, 3*time.Second)
+					defer stop()
+				}
+				reopened, _, err := (Backend{}).Open(t.Context(), startup, d, f.checkout, "")
+				if err == nil || !strings.Contains(err.Error(), want) {
+					if reopened != nil {
+						reopened.Close()
+					}
+					t.Fatalf("unverified reopen: %v, want %q", err, want)
+				}
+				var methods []string
+				for _, entry := range f.entries()[before:] {
+					methods = append(methods, entry.Method)
+				}
+				if slices.Contains(methods, "session/new") {
+					t.Fatalf("replaced the stored session: %q", methods)
+				}
+				// The updated CLI is refused before it starts; every other
+				// change is found on the restored session.
+				if loaded := slices.Contains(methods, "session/load"); loaded == (change == "updated CLI") {
+					t.Fatalf("session/load = %v: %q", loaded, methods)
+				}
+				if prompts := f.prompts(); len(prompts) != 0 {
+					t.Fatalf("tasks sent = %q", prompts)
+				}
+			})
+		}
 	}
 }

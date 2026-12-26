@@ -61,6 +61,21 @@ func (c tableColumn) cell(row int) string {
 	return fit(c.style(row, text), c.width)
 }
 
+// Keep both ends of a truncated name so shared prefixes and suffixes survive.
+func fitWorkerName(name string, width int) string {
+	name = oneLine(name)
+	cells := lipgloss.Width(name)
+	if cells <= width {
+		return name
+	}
+	if width < 4 {
+		return ansi.Truncate(name, max(0, width), "…")
+	}
+	left := (width - 1) / 2
+	right := width - left - 1
+	return ansi.Truncate(name, left, "") + "…" + ansi.TruncateLeft(name, cells-right, "")
+}
+
 // optionalColumn names a column F9 turns on and off. The id is what the
 // settings file stores for a hidden column.
 type optionalColumn struct{ id, title string }
@@ -108,6 +123,31 @@ func (m model) workerColumns() []tableColumn {
 	var olderFailures bool
 	for index, worker := range workers {
 		info := m.cardInfo(worker)
+		switch info.state {
+		case stateNeedsYou:
+			var approval, question bool
+			for _, requestID := range worker.RequestIDs {
+				request := m.data.Requests[requestID]
+				approval = approval || slices.ContainsFunc(request.Approvals, func(a core.Approval) bool { return a.State == "pending" })
+				question = question || slices.ContainsFunc(request.Questions, func(q core.Question) bool {
+					return q.State == "pending" && len(q.Prompts) != 0
+				})
+			}
+			switch {
+			case approval && question:
+				info.word = "review + answer"
+			case approval:
+				info.word = "review approval"
+			case question:
+				info.word = "answer question"
+			}
+			stateLeast = max(stateLeast, lipgloss.Width(info.word))
+		case stateFailed:
+			if _, retry := m.failedRequest(worker); retry {
+				info.word = "failed · retry"
+				stateLeast = max(stateLeast, lipgloss.Width(info.word))
+			}
+		}
 		infos[index] = info
 		stateLeast = max(stateLeast, lipgloss.Width(info.warning))
 		if info.completedAfterFailure && !m.isNarrow() {
@@ -150,7 +190,12 @@ func (m model) workerColumns() []tableColumn {
 
 	columns := []tableColumn{
 		column(tableColumn{least: 1, stays: true}, func(_ core.Worker, info cardInfo) string { return info.state.glyph() }, stateStyle),
-		column(tableColumn{title: "NAME", least: 16, yields: 5, stays: true}, func(worker core.Worker, _ cardInfo) string { return oneLine(worker.DisplayName()) },
+		column(tableColumn{title: "NAME", least: 16, yields: 5, stays: true, shorten: func(row, width int) string {
+			if row < len(workers) {
+				return fitWorkerName(workers[row].DisplayName(), width)
+			}
+			return ansi.Truncate(m.subagentCell("NAME", agents[row-len(workers)]), width, "…")
+		}}, func(worker core.Worker, _ cardInfo) string { return oneLine(worker.DisplayName()) },
 			func(row int, text string) string {
 				if row == selectedRow {
 					return s.bold.Render(text)

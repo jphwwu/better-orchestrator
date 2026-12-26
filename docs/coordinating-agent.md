@@ -6,44 +6,45 @@ The MCP server sends every client a short version of this guide, the same text f
 
 ## Interfaces
 
-Each row names a CLI command and its MCP equivalent, if available. The command inventory also includes service and UI entry points so changes to either interface are visible in the documentation tests. Run `better-orchestrator --help` for the CLI overview or `better-orchestrator help COMMAND` for a command's options and examples. Consult MCP tool schemas for fields.
+The MCP tools column lists the registered tools for each command. A dash means the command has no MCP equivalent. The command inventory also includes service and UI entry points so changes to either interface are visible in the documentation tests. Run `better-orchestrator --help` for the CLI overview or `better-orchestrator help COMMAND` for a command's options and examples. Consult MCP tool schemas for fields.
 
-| CLI | MCP and purpose |
-| --- | --- |
-| `tui` | Open supervision; `session_info` provides the session command. |
-| `demo` | Open the offline TUI with fictional workers, questions, and replies. |
-| `help` | Print CLI usage. |
-| `mcp` | Serve MCP over stdio, privately by default or shared with `--shared`. |
-| `sessions` | List running sessions. |
-| `serve` | Run the shared service in the foreground. |
-| `hook` | Record native Claude subagent events. |
-| `doctor` | Read the setup and report fixes and differences from main. Use `--offline` to skip the update check. |
-| `update` | Install the latest main build and restart the idle shared service. Use `--wait` to wait for busy workers. |
-| `version` | Print this binary's module version, commit, date and dirty flag. Use `--json` for JSON. |
-| `start` | `start_worker` starts; `preview_worker_start` resolves settings without starting. |
-| `models` | `list_models` lists the models of each runtime with the source of the list. `--runtime opencode` lists OpenCode's models directly and `--check MODEL` checks one over ACP; `--runtime codex`, `--runtime claude-code` and `--runtime copilot` ask the shared service, the same answer as `list_models`. See Know the runtimes before you start. |
-| `capabilities` | `runtime_capabilities` says what each runtime offers each role, before a start. `--runtime` and `--role` narrow it. See Know the runtimes before you start. |
-| `quotas` | `account_quotas` shows how much of each plan is left: Codex, Claude, Copilot, OpenCode Go and OpenRouter, and the optional OpenCode reporter, each value with the time it was read. `quotas --table` prints a table for people; `quotas report-claude` is the Claude Code statusline reporter; `quotas set-key` and `quotas remove-key` keep the OpenCode Go and OpenRouter keys in the Keychain. See Check the plans before a long run. |
-| `profile` | `list_worker_profiles`, `inspect_worker_profile`, `save_worker_profile`, `edit_worker_profile`, `remove_worker_profile` manage profiles. |
-| `submit` | `submit_request` sends a follow-up to one worker or to a run. `submit WORKER_ID --task TEXT` takes the worker ID positionally; `submit --run LABEL` addresses the run. `--no-review` (MCP no_review) sends it without the profile's review; `--interrupt` (MCP delivery set to interrupt) stops the worker's running request and starts the message at once; see Interrupt and send. `--now` (MCP delivery set to now) puts the message into the running turn, which goes on; see Send now. |
-| `list` | `list` and `list_workers` show the calling conversation's workers by default in the shared service. Use `list --all` or MCP all: true for every worker. Private sessions and callers without a recognized conversation see every worker of their service. Use `list --closed` or MCP closed: true to find closed workers. Add `--run LABEL` or MCP run_label: LABEL to narrow the closed list. |
-| `ps` | Show shared and private session workers as a table. `--mine` keeps the calling conversation's workers, `--run LABEL` shows the open workers, the cost of the run and its closed worker count, including after all of its workers have closed. Exit 1 means at least one snapshot could not be read or the command failed. Treat any rows as partial and inspect stderr before acting. Filters narrow rows. Cost totals cover the whole run label within each service. |
-| `rename` | `rename_worker` changes a name or run label. |
-| `claim` | Link an idle unowned shared-service worker to this conversation. |
-| `status` | `request_status` checks a request. |
-| `changes` | `request_changes` inspects changes and evidence. |
-| `diagnose` | `diagnose_request` analyses a request afterwards, for example a stall. |
-| `review` | `review_request` starts an independent review. |
-| `dismiss` | `dismiss_finding` dismisses one review finding before its correction round. |
-| `github-pr` | `worker_github_pr` inspects PR status and findings. |
-| `github-feedback` | `submit_github_feedback` sends selected findings to the writer. |
-| `reply` | Print a finished reply without waiting. |
-| `ack` | `ack_delivery` takes ack_id and confirms a targeted wait or bundle without waiting again. |
-| `wait` | `wait_for_reply` waits for one request result, its next question or its stall. `wait ID ID …` (MCP request_ids) waits for the first of several as JSON (omit --reply, which needs exactly one ID) and lists the other stalled ones in also_stalled. `wait REQUEST_ID --reply` prints the reply, or on a stall one line on stderr and exits with code 3. Use `wait REQUEST_ID --timeout SECONDS` for a time limit and `--stall DURATION` (MCP stall_seconds) for another stall limit, with or without `--reply`. Use `wait --any` for results, questions and stalls from the current conversation, as a delivery bundle you confirm with `--ack ID` (MCP ack) on your next wait. Use `wait --run LABEL [--until-quiescent]` (`wait_for_run`) for one run of your workers, until it is quiescent if you like. |
-| `answer` | `answer_question` answers a pending worker question. |
-| `close` | `close_worker` archives an idle worker and answers with worker ID, name and "in the archive (TUI Ctrl+Y)", and for a writer says what became of its worktree: removed, or kept and why. A writer that holds nothing loses its worktree and branch with the close: no uncommitted or untracked file, no commit beyond the base the worktree started from (also none that a reset left only in a reflog), no unfinished merge, rebase, cherry-pick or revert, no stash of the branch, and no other process with the worktree as its working directory. Files Git ignores, such as build output or a local `.env`, do not count as work and are deleted with the worktree; the answer lists them (top-level entries, at most five by name, then "and N more") and does not call such a worktree unchanged. Otherwise worktree and branch stay and the answer names the reason, also when the reason is a process, a failed check or an unknown base rather than work. A close after a service restart works the same way. A worker that is still canceling, or that a restart is handing to a new worker, is refused; `close WORKER_ID --wait` waits up to 30 seconds for it to become ready or for the hand-over to end, then closes it. |
-| `cancel` | `cancel_worker` stops work and queued requests and saves a writer's partial changes as a WIP commit (`--no-wip` or no_wip leaves them uncommitted); a worker of another conversation is refused. |
-| `restart` | `restart_request` cancels a working or stalled request and hands its worktree, with the partial work, to a new worker on another model (see [Stalled requests](#stalled-requests)). |
+| CLI | MCP tools | Purpose |
+| --- | --- | --- |
+| `tui` | `session_info` | Open supervision; `session_info` provides the session command. |
+| `demo` | – | Open the offline TUI with fictional workers, questions, and replies. |
+| `help` | – | Print CLI usage. |
+| `mcp` | – | Serve MCP over stdio, privately by default or shared with `--shared`. |
+| `sessions` | – | List running sessions. |
+| `serve` | – | Run the shared service in the foreground. |
+| `hook` | – | Record native Claude subagent events. |
+| `doctor` | – | Read the setup and report fixes and differences from main. Use `--offline` to skip the update check. |
+| `update` | – | Install the latest main build and restart the idle shared service. Use `--wait` to wait for busy workers. |
+| `version` | – | Print this binary's module version, commit, date and dirty flag. Use `--json` for JSON. |
+| `start` | `start_worker`, `preview_worker_start` | `start_worker` starts; `preview_worker_start` resolves settings without starting. |
+| `models` | `list_models` | `list_models` lists the models of each runtime with the source of the list. `--runtime opencode` lists OpenCode's models directly and `--check MODEL` checks one over ACP; `--runtime codex`, `--runtime claude-code` and `--runtime copilot` ask the shared service, the same answer as `list_models`. See Know the runtimes before you start. |
+| `capabilities` | `runtime_capabilities` | `runtime_capabilities` says what each runtime offers each role, before a start. `--runtime` and `--role` narrow it. See Know the runtimes before you start. |
+| `quotas` | `account_quotas` | `account_quotas` shows how much of each plan is left: Codex, Claude, Copilot, OpenCode Go and OpenRouter, and the optional OpenCode reporter, each value with the time it was read. `quotas --table` prints a table for people; `quotas report-claude` is the Claude Code statusline reporter; `quotas set-key` and `quotas remove-key` keep the OpenCode Go and OpenRouter keys in the Keychain. See Check the plans before a long run. |
+| `profile` | `list_worker_profiles`, `inspect_worker_profile`, `save_worker_profile`, `edit_worker_profile`, `remove_worker_profile` | `list_worker_profiles`, `inspect_worker_profile`, `save_worker_profile`, `edit_worker_profile`, `remove_worker_profile` manage profiles. |
+| `submit` | `submit_request` | `submit_request` sends a follow-up to one worker or to a run. `submit WORKER_ID --task TEXT` takes the worker ID positionally; `submit --run LABEL` addresses the run. `--no-review` (MCP no_review) sends it without the profile's review; `--interrupt` (MCP delivery set to interrupt) stops the worker's running request and starts the message at once; see Interrupt and send. `--now` (MCP delivery set to now) puts the message into the running turn, which goes on; see Send now. |
+| `list` | `list_workers` | `list` and `list_workers` show the calling conversation's workers by default in the shared service. Use `list --all` or MCP all: true for every worker. Private sessions and callers without a recognized conversation see every worker of their service. Use `list --closed` or MCP closed: true to find closed workers. Add `--run LABEL` or MCP run_label: LABEL to narrow the closed list. |
+| `ps` | – | Show shared and private session workers as a table. `--mine` keeps the calling conversation's workers, `--run LABEL` shows the open workers, the cost of the run and its closed worker count, including after all of its workers have closed. Exit 1 means at least one snapshot could not be read or the command failed. Treat any rows as partial and inspect stderr before acting. Filters narrow rows. Cost totals cover the whole run label within each service. |
+| `rename` | `rename_worker` | `rename_worker` changes a name or run label. |
+| `claim` | – | Link an idle unowned shared-service worker to this conversation. |
+| `status` | `request_status` | `request_status` checks a request. |
+| `changes` | `request_changes` | `request_changes` inspects changes and evidence. |
+| `joint-check` | – | Check selected writers together in a disposable checkout. |
+| `diagnose` | `diagnose_request` | `diagnose_request` analyses a request afterwards, for example a stall. |
+| `review` | `review_request` | `review_request` starts an independent review. |
+| `dismiss` | `dismiss_finding` | `dismiss_finding` dismisses one review finding before its correction round. |
+| `github-pr` | `worker_github_pr` | `worker_github_pr` inspects PR status and findings. |
+| `github-feedback` | `submit_github_feedback` | `submit_github_feedback` sends selected findings to the writer. |
+| `reply` | – | Print a finished reply without waiting. |
+| `ack` | `ack_delivery` | `ack_delivery` takes ack_id and confirms a targeted wait or bundle without waiting again. |
+| `wait` | `wait_for_reply`, `wait_for_run` | `wait_for_reply` waits for one request result, its next question or its stall. `wait ID ID …` (MCP request_ids) waits for the first of several as JSON (omit --reply, which needs exactly one ID) and lists the other stalled ones in also_stalled. `wait REQUEST_ID --reply` prints the reply, or on a stall one line on stderr and exits with code 3. Use `wait REQUEST_ID --timeout SECONDS` for a time limit and `--stall DURATION` (MCP stall_seconds) for another stall limit, with or without `--reply`. Use `wait --any` for results, questions and stalls from the current conversation, as a delivery bundle you confirm with `--ack ID` (MCP ack) on your next wait. Use `wait --run LABEL [--until-quiescent]` (`wait_for_run`) for one run of your workers, until it is quiescent if you like. |
+| `answer` | `answer_question` | `answer_question` answers a pending worker question. |
+| `close` | `close_worker` | `close_worker` archives an idle worker and answers with worker ID, name and "in the archive (TUI Ctrl+Y)", and for a writer says what became of its worktree: removed, or kept and why. A writer that holds nothing loses its worktree and branch with the close: no uncommitted or untracked file, no commit beyond the base the worktree started from (also none that a reset left only in a reflog), no unfinished merge, rebase, cherry-pick or revert, no stash of the branch, and no other process with the worktree as its working directory. Files Git ignores, such as build output or a local `.env`, do not count as work and are deleted with the worktree; the answer lists them (top-level entries, at most five by name, then "and N more") and does not call such a worktree unchanged. Otherwise worktree and branch stay and the answer names the reason, also when the reason is a process, a failed check or an unknown base rather than work. A close after a service restart works the same way. A worker that is still canceling, or that a restart is handing to a new worker, is refused; `close WORKER_ID --wait` waits up to 30 seconds for it to become ready or for the hand-over to end, then closes it. |
+| `cancel` | `cancel_worker` | `cancel_worker` stops work and queued requests and saves a writer's partial changes as a WIP commit (`--no-wip` or no_wip leaves them uncommitted); a worker of another conversation is refused. |
+| `restart` | `restart_request` | `restart_request` cancels a working or stalled request and hands its worktree, with the partial work, to a new worker on another model (see [Stalled requests](#stalled-requests)). |
 
 A worker is in `list`, `list_workers`, `ps` and the TUI as soon as its start is accepted. Until its runtime is open it is queued, with an activity such as "Starting Codex", and counts as busy, so `update` and `scripts/update-service.sh` wait for it. A worker whose start fails or is canceled leaves the list; its request keeps the result.
 
@@ -106,6 +107,10 @@ When the client reports that the shared service runs an older build, run `better
 The TUI fetches changes to the worker list and requests conversation details as soon as the worker selection changes. Conversation actions show a loading notice while those details arrive. F10 opens the selected worker’s worktree changes and evidence from the main screen or Inbox. Esc returns to the same selection and draft. Tool output loads when its group is opened and belongs to that request, including steps from messages sent now. F5 opens the oldest pending approval from the current or newly selected session. If the approval is missing from the cached view, F5 waits for the first refresh answer from that session or the next user input. A canceled refresh also ends the wait. F3 opens the next item that needs attention across the visible sessions. Its empty notice clears as soon as an item becomes visible. Worker cards show the first line of a failure while the selected conversation shows the complete diagnostic. Ctrl+R retries a failed request. The retry progress notice clears when the request finishes or a newer notice arrives. If the service refuses a retry, the TUI shows the reason even when another notice appeared while it was waiting. After a successful retry, the worker row shows `completed`. Earlier unread failures have their own count on the worker row and in the Inbox's UNREAD column. F3 opens each result by request, and the worker stays in Needs you while a result is unread. Ctrl+K asks for confirmation while a correction loop is held. Worktree counts load when the repository scope reveals another worker. Mixed service and TUI builds still work through the original snapshot. Both sides need the update to use incremental refreshes. [Incremental TUI snapshots](adr/0016-incremental-tui-snapshots.md)
 
 `doctor` reports why each runtime is unavailable and suggests a login command only after a confirmed sign-out. One usable runtime is enough. If none is usable, the summary names the reasons and the check fails. For Copilot CLI, the same version reading supplies the displayed release and checks it before the stored sign-in probe. An installed Copilot CLI whose release is unsupported or unreadable fails `doctor` even when another runtime is usable, because no Copilot worker can start; the fix names the update command.
+
+### First run
+
+With no sessions, the TUI explains the coordinator and worker roles and shows the sign-in commands for Codex and Copilot CLI. Try `better-orchestrator demo` offline to inspect a result, check and diff. The writing example uses your plan. Run it in a disposable repository with an initial commit. On macOS, use F10 on the worker to inspect what changed and which checks ran. A Claude Code login failure is reported from structured authentication events in the affected turn. After a tool starts, no automatic login retry repeats its effects.
 
 ## Your client
 
@@ -252,6 +257,16 @@ A structured `wait REQUEST_ID`, a wait on several IDs or `wait_for_reply` return
 
 The shared coordinator socket uses `GET /v2/status/{id}` for status and reply, `GET /v2/wait/{id}` for text waits, and `GET /v2/waits` for one or more request IDs. Clients send `confirm=true` on targeted waits and `POST /v2/deliveries/wait`. Run waits use `POST /v2/runs/wait`. Send `{"ack_id":"ID"}` to `POST /v2/deliveries/ack` for a standalone confirmation. Restart uses `POST /v2/requests/{id}/restart`.
 
+### Check progress
+
+A foreground tool with no observable progress for the stall interval gets a **Check progress** hint. The interval starts at tool launch and restarts after new output or the end of a blocking approval, question or heavy-slot wait. Status checks and heartbeats do not clear it. A quiet tool can still be working. Some adapters report output only on completion. A question in free text never triggers an automatic answer, approval, cancellation or retry.
+
+Inspect `progress_check` and `also_progress_checks` in structured waits. Acknowledge the delivery ID after handling the event. The acknowledgment applies to that episode for the receiving conversation. It leaves the visible hint until the tool progresses or finishes. A replayed bundle can mark the earlier episode `resolved`. An older client can inspect the status but may need an update to receive a bundle containing a progress check.
+
+Current TUIs reserve a notification and have two seconds from the offer to report a successful terminal write. Without a report, the service can fall back to a desktop notification if the item is still pending. A lost display report can repeat a banner. Neither a reservation nor a display report answers a question or confirms a result. Older peers use the legacy claim and may miss a banner when its response is lost. Check the Inbox or F3 for pending items.
+
+Use Alt+R or **Inspect selected** in the Inbox to inspect a decision. F6 opens Check and F10 opens Diff. Esc returns to the previous view. An unknown worker status is shown separately. Select a current, identified request before acting. A stale selection cannot authorize a different request.
+
 ### Stalled requests
 
 A request is **stalled** when its runtime has sent nothing for longer than its stall limit while the worker works: no command runs and nothing waits for the user. A pending question or approval never stalls a request, and neither does a running command, however long; after an answer or decision the full limit runs again. The limit is 10 minutes. Set it per worker with `start --stall-after DURATION` (MCP stall_after_seconds), in a profile (`profile save|edit --stall-after`, stall_after_seconds) or for the whole service with `BETTER_ORCHESTRATOR_STALL_LIMIT`; `0` turns stalls off. The stall clock is independent of the silence display (`BETTER_ORCHESTRATOR_SILENCE_THRESHOLD`).
@@ -364,7 +379,13 @@ If either value could not be established, the result says `"worktree_outcome": "
 
 A selected server without a matching step shows `calls: 0` for Codex and Claude Code. For Copilot CLI it shows zero only when the request recorded that the server was imported over stdio in a verified 1.0.129 session, and no step was attributed to a longer server name with that prefix. For example, `docs-extra-search` counts for `docs-extra`, but could also be `docs` calling `extra-search`, so it leaves an otherwise unmatched `docs` unknown. Older requests without the record, other releases, and HTTP and SSE servers also show unknown when no step names them. Steps that already name a server still count. An unknown count has `attributable: false` and a `reason`, with `calls` and `failed` omitted. The TUI shows the same counts for finished requests, with `?` for unknown counts. If no server was selected and no step named one, `step_summary.mcp_servers` is absent.
 
+For a writer, `status` and `request_status` also report `worktree_recovery`. Check the current branch and HEAD against the recorded revision. An unknown commit count has a reason. F10 shows the worktree and any unresolved process or Git operation. While a hold is active, inspect the cause and refresh after settlement. Reading this evidence never clears a hold or acknowledges delivery.
+
+Before sharing a status or diagnosis, inspect `credential_sources`. `service_supplied` describes inputs the service could filter. `runtime_loaded` includes sources whose contents the service might never see. A listed source does not prove that the worker has credentials there. Treat an absent report from an older service as unknown.
+
 #### Failed steps
+
+Use `sandbox_evidence` and `next_check` to distinguish a confirmed policy refusal, a report by the runtime, a suspected restriction, missing evidence and an unknown outcome. A generic message such as “Command denied by sandbox” alone cannot establish the cause. Check the command and recorded denials before changing permissions. A missing exit code means unknown.
 
 The step summary lists failed steps in request order under `failures`. Each entry gives the one-line `command` (or tool name), exit_code when reported or a short `error`, and a one-line `reason` from the output or a recorded sandbox denial when available. `likely_sandbox: true` means the output or denials suggest a sandbox restriction, such as a DNS lookup failure, an unreachable network, a failed connection or a denied file read or write. The classification is a heuristic. sandbox_failures and ordinary_failed_steps count the two groups across failed commands and tools. The legacy failed_steps still counts every exec step recorded as failed, including those marked likely sandbox. `denied` still counts refusals and denied approvals. A denied fallback can also have a sandbox diagnostic for the first run. Standalone `status`, `request_status`, and JSON waits for a specific request return the full failure list with shortened lines. `wait --any` and the step_summary of each `wait --run` or `wait_for_run` entry show up to three failures per request. failures_omitted gives the number left out, and the counts cover the full list. The failure lines do not count toward the metadata budget above, so many failures never push the request's error or review out of the result. A `wait --any` bundle is not split by size; the cap of three failures per request keeps it bounded.
 
@@ -377,6 +398,16 @@ Read `acceptance.blockers` and `acceptance.next_action` in `changes` or MCP `req
 After an OpenCode worker's session opens, `usage.verified_model` and `usage.effective_effort` in `status`, `wait`, `list` and the TUI carry what OpenCode confirmed over ACP: the full `provider/model` and the reasoning effort the session runs on, empty when the model offers no effort variants. A model or effort OpenCode does not accept fails the start instead. When OpenCode reports usage over ACP, its first valid context update fills usage.latest with the context tokens of the last model call and clears tokens_not_reported. Further live updates are coalesced over two seconds. `status`, `list_workers` and the TUI's Context column show the latest reported context while the request runs. usage.total starts at 0 for a new worker and receives the request's final prompt totals when the request ends. A canceled prompt can leave a last reported context value and no final token total. Until a runtime reports token counts, any usage object carries tokens_not_reported: true, and its total of 0 says nothing about the tokens used. If the provider refuses the model at the worker's first request ("The requested model is not supported"), the request fails with "the provider rejected model PROVIDER/MODEL" and the provider's message. A writing worker's worktree without any change or commit is then removed, as after a failed start, and the error says so; a worktree with changes, a queued request, another user or a worker process that could not be ended stays and the error says why. The worker stays in the list with its failed request.
 
 Provider-supplied thinking appears as collapsible blocks in the user's TUI history. OpenCode thinking before and after a tool call appears in separate blocks. The TUI places Claude Code thinking in the assistant message's original order, including when Claude Code sends the completed blocks in separate events. An open block shows **Thinking** until text arrives. An empty finished block shows **Thinking (hidden by the provider)**. CLI `status` and `wait` and MCP `request_status` and `wait_for_reply` omit these blocks. OpenAI GPT models show a reasoning summary only when OpenCode requests it: a writing OpenCode worker on GitHub Copilot or OpenAI requests it for its model unless the user's OpenCode configuration sets `reasoningSummary`; a read-only worker needs that setting in the user's configuration or an effort. Details: [opencode-reasoning-summary.md](opencode-reasoning-summary.md).
+
+### Check several writers together
+
+In the clean target checkout, select the workers in the order to combine them. Run `better-orchestrator joint-check --repo . WORKER_ID WORKER_ID`. Each writer needs current acceptance evidence against this base. At least one requires an independent review tied to its exact revision. The command runs the recorded checks in the host sandbox on an isolated combination of the selected changes. It records the base, writer revisions, changed files, review coverage, checks and combined tree. A blocker or failed check exits nonzero. The command does not merge into the target, push changes or acknowledge the replies. Individual reviews leave the combined tree unreviewed. Review that tree and refresh the evidence before a manual takeover.
+
+### Run budgets
+
+To opt in on a start, set `--run-budget ID,LIMIT_NANO_AIU,RESERVE_NANO_AIU` or MCP `run_budget` with `run_id`, `limit_nano_aiu` and `reserve_nano_aiu`. One AI credit is one billion nano-AIU. Use a recognized conversation and stable submission IDs. One service groups the same owner's starts by budget ID, independently of display names. A reservation is made before a paid start. A missing cost or insufficient remainder requires a decision for that start and balance in the TUI. Runtimes without reconciled Copilot counters need individual approval. Existing calls can overshoot. This gate cannot cover other services, unbudgeted workers, direct CLI calls or an older service unaware of this option. Keep the per-session `--max-credits` soft limit in place.
+
+`list` and `list_workers` return `run_cost_reports` with separate full and visible sums. Inspect measured, partial and unreported counts before comparing totals. Use the TUI run grouping to see visible and full costs. The `ps` command reads summaries over the user socket with bounded concurrency. Older services use a full snapshot within the same 2.5-second fetch budget. Incomplete results retain available rows and exit 1. Inspection leaves acknowledgment and read state untouched.
 
 ### Tokens and cost per request
 
@@ -429,6 +460,10 @@ Reviews, verifiers and correction rounds roll up into the request they belong to
 
 ps prints one line under its table for each run label of the workers it lists: the run sum, which counts each root request with its reviews and correction rounds once. The TUI shows the same sum in the heading of a run group. Against a service older than this record the line says not reported. The cost is not split by plan limit: account_quotas shows the plan windows, and no share of a limit is assigned to a request.
 
+### Navigate a large review
+
+Search `file-index.jsonl` by path and read the listed snapshot ranges in order using `offset` and `limit`. Rows with `source_line` identify quoted fragments of a single original line. A path filter limits the snapshot. Report the filter and any changes left unread. For a read-only Claude Code review use Glob, Grep and Read, then reply directly in plan mode.
+
 ## Choose how a change is reviewed
 
 Two ways reach an independent read-only look at a change. By default, start a review worker: it knows the whole project, so it can follow a changed function to its callers.
@@ -473,6 +508,8 @@ The thread opens only if Codex confirms that every unselected server is disabled
 Close workers with a recorded selection before downgrading the service. Service builds that predate selection support ignore the recorded selection and open those workers with every server.
 
 ## Give a Copilot worker MCP servers and skills
+
+For a small read-only task on Copilot CLI 1.0.129, use `--no-questions` with the isolated configuration and no imported skills or servers. This limits the advertised tools to view, grep and glob. The sandbox and permission checks still apply. Writers, interactive readers, imports and other releases keep their tool selection.
 
 For a Copilot CLI worker, select the MCP servers and skills its task needs. Use `--mcp-server NAME` and `--skill NAME` on a start or in a worker profile. Repeat each option for more names. For MCP start, preview and profile tools, pass the names as arrays in mcp_servers and skills. An explicit list replaces the profile's list, and an empty list clears it. An unknown name is refused with the available names. By default the worker starts isolated from the owner's Copilot configuration. Copilot's built-in MCP servers, including GitHub, stay disabled in every mode. A writing worker still gets Better Orchestrator's Git tool.
 
@@ -611,6 +648,12 @@ Read review_outcome on the root request in `status`, JSON `wait`, or their MCP e
 Save a review panel, verification settings and correction limit using `profile save` or `profile edit`, or the corresponding MCP tools with a `reviewer` object. Use `profile edit NAME --no-review` or `edit_worker_profile` with `no_review: true` to clear the block. Each follow-up selects its own review. Use `submit --profile NAME` or `submit_request` with `profile` to apply the block to one follow-up. A Codex profile also supplies model and effort defaults to a Codex worker. To review an idle writer’s finished request using saved settings, use `review REQUEST_ID --profile NAME` or `review_request` with `profile`. The usual correction eligibility rules apply.
 
 On follow-up, the JSON field `"ignored_profile_fields"` lists skipped model and effort settings and mismatches with the worker's recorded settings, including read_paths, check_commands, env_file, allow_localhost, mcp_servers and max_credits. The comparison trims commands and ignores duplicate ports. It compares path spelling without accessing the filesystem, so another spelling of the same path can be reported. It skips commit, commit_convention, and stall_after_seconds. The worker keeps its commit settings and continues to use its recorded stall override or the service limit.
+
+### Recovery and resources
+
+The service checks the recorded identity of runtime processes and private directories before cleanup. A directory can remain until outstanding results are acknowledged. If identity or activity is unclear, inspect the reason and path in the service log, then check open files with `lsof`. Never infer ownership from a process number alone. An idle reader can retain its process. A service restart may replace a native thread, so verify context before resuming work.
+
+A checkout update checks the new service's build ID, process instance and read-only response. If readiness remains unconfirmed after two minutes, check the existing process with the updater again. Do not start a parallel service against the same state.
 
 ## Ownership and lifecycle
 

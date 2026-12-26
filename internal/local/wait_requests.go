@@ -61,7 +61,7 @@ func WaitForRequests(ctx context.Context, waiter EventWaiter, requestIDs []strin
 // WaitFirst waits for a result, question or stall. Never fall back to a
 // route that delivers a finished request on send.
 func (c *Client) WaitFirst(ctx context.Context, requestIDs []string, includeToolGroups bool, stall *time.Duration, ack string) (core.CoordinatorRequest, error) {
-	query := url.Values{"ids": {strings.Join(requestIDs, ",")}}
+	query := url.Values{"ids": {strings.Join(requestIDs, ",")}, "progress_checks": {"true"}}
 	if includeToolGroups {
 		query.Set("include_tool_groups", "true")
 	}

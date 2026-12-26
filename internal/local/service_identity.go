@@ -10,9 +10,15 @@ import (
 )
 
 type ServiceIdentity struct {
-	PID   int             `json:"pid"`
-	Build buildinfo.Build `json:"build"`
+	PID               int             `json:"pid"`
+	Build             buildinfo.Build `json:"build"`
+	JointCheckVersion int             `json:"joint_check_version,omitempty"`
+	BuildID           string          `json:"build_id,omitempty"`
 }
+
+// The checkout updater stamps the Go build ID of the unstamped candidate
+// at link time. A revision and dirty bit alone do not identify a build.
+var checkoutBuildID string
 
 var ErrServiceBuildUnsupported = errors.New("shared service does not report its build")
 
@@ -27,7 +33,7 @@ func (c *Client) ServiceIdentity(ctx context.Context) (ServiceIdentity, error) {
 }
 
 func registerServiceIdentity(mux *http.ServeMux) {
-	identity := ServiceIdentity{PID: os.Getpid(), Build: buildinfo.Current()}
+	identity := ServiceIdentity{PID: os.Getpid(), Build: buildinfo.Current(), JointCheckVersion: jointCheckVersion, BuildID: checkoutBuildID}
 	mux.HandleFunc("GET /service", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, identity)
 	})

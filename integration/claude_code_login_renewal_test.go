@@ -89,6 +89,93 @@ func TestClaudeCodeReportsALoginTheRenewalCannotFix(t *testing.T) {
 	}
 }
 
+// Two workers started together on an expired login both name it, in the CLI,
+// over MCP and in the terminal UI, and reading the status delivers nothing.
+func TestClaudeCodeNamesAnExpiredLoginForParallelStarts(t *testing.T) {
+	var requests atomic.Int32
+	h := newClaudeCodeHarness(t, func(w http.ResponseWriter, _ *http.Request, _ claudeModelRequest) {
+		requests.Add(1)
+		rejectExpiredClaudeLogin(w)
+	})
+	session := connectMCP(h)
+
+	var receipts []testReceipt
+	for range 2 {
+		receipts = append(receipts, mcpJSON[testReceipt](h, session, "start_worker", map[string]any{
+			"runtime": "claude-code", "repository": h.repo, "task": "Review.",
+		}))
+	}
+
+	var causes []string
+	for _, receipt := range receipts {
+		pollUntil(t, func() bool {
+			return cliJSON[core.RequestStatus](h, "status", receipt.RequestID).Status == "failed"
+		})
+		status := cliJSON[core.RequestStatus](h, "status", receipt.RequestID)
+		inspected := mcpJSON[core.RequestStatus](h, session, "request_status", map[string]any{"request_id": receipt.RequestID})
+		if status.ResultRead || inspected.ResultRead {
+			t.Errorf("reading the status marked request %s as delivered", receipt.RequestID)
+		}
+		result := cliJSON[core.Request](h, "wait", receipt.RequestID)
+		if status.Error != result.Error || inspected.Error != result.Error {
+			t.Errorf("errors differ: CLI status %q, MCP %q, CLI wait %q", status.Error, inspected.Error, result.Error)
+		}
+		causes = append(causes, result.Error)
+	}
+
+	for _, cause := range causes {
+		if !strings.Contains(cause, "authentication failed (API status 401, login expired)") ||
+			!strings.Contains(cause, "claude auth login") || strings.Contains(cause, "OAuth token") {
+			t.Errorf("error = %q", cause)
+		}
+	}
+	openTerminalAt(h, 40, 250).expect(h.context, t, "login expired")
+	if count := requests.Load(); count > 24 {
+		t.Errorf("provider saw %d requests; the workers retried in a loop", count)
+	}
+}
+
+// A login that expires after a tool ran is renewed, and the tool does not run
+// again.
+func TestClaudeCodeDoesNotRepeatAToolAfterTheLoginExpired(t *testing.T) {
+	const renewalPrompt = "Reply with OK."
+	var renewed atomic.Bool
+	var calls atomic.Int32
+	h := newClaudeCodeHarness(t, func(w http.ResponseWriter, _ *http.Request, request claudeModelRequest) {
+		switch {
+		case claudeRequestMentions(request, renewalPrompt):
+			renewed.Store(true)
+			claudeSSE(w, request.Model, 1, "end_turn", claudePacket{"type": "text", "text": "OK"})
+		case renewed.Load() || calls.Load() != 0:
+			rejectExpiredClaudeLogin(w)
+		default:
+			calls.Add(1)
+			claudeSSE(w, request.Model, 2, "tool_use", claudePacket{
+				"type": "tool_use", "id": "toolu_fixture_read", "name": "Read",
+				"input": claudePacket{"file_path": "shared.txt"},
+			})
+		}
+	})
+	commitInitialFile(h)
+
+	receipt := cliJSON[testReceipt](h, "start", "--runtime", "claude-code", "--repo", h.repo, "--task", "Review.")
+	result := cliJSON[core.Request](h, "wait", receipt.RequestID)
+	if result.Status != "failed" || !strings.Contains(result.Error, "login expired") ||
+		!strings.Contains(result.Error, "send the request again") {
+		t.Fatalf("request whose login expired after a tool = %+v", result)
+	}
+	if count := calls.Load(); count != 1 {
+		t.Errorf("the model was asked for the tool %d times, want 1", count)
+	}
+}
+
+func rejectExpiredClaudeLogin(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Should-Retry", "false")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}`)
+}
+
 func claudeRequestMentions(request claudeModelRequest, text string) bool {
 	for _, message := range request.Messages {
 		for _, block := range message.Content {

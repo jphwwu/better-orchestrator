@@ -11,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
@@ -83,16 +84,20 @@ func (c *connection) finish() error {
 		return err
 	}
 	if c.gitRuns != nil && c.gitRuns() {
+		if c.attempt != nil {
+			return errors.Join(errGitRuns, c.attempt.SetOutside(true))
+		}
 		return errGitRuns
 	}
-	// The generic record goes while the directories that name the sandbox are
-	// still there, and only if its own evidence shows that nothing runs.
+	// Retire the durable record while the sandbox markers are still there.
+	// The service collects a retired directory after result delivery.
 	if c.attempt != nil {
 		if err := c.attempt.ReleaseIfEnded(); err != nil {
 			return fmt.Errorf("could not confirm that nothing of the Copilot CLI process runs: %w", err)
 		}
+	} else {
+		removeTemporary(c.temporary)
 	}
-	removeTemporary(c.temporary)
 	forgetProcess(c.home, c.record)
 	c.finished = true
 	return nil
@@ -113,12 +118,25 @@ func endPreviousProcess(ctx context.Context, home string) error {
 	if current, err := recordedProcess(home); err != nil || current != record {
 		return err
 	}
-	if err := endLeftCommands(record.temporary); err != nil {
+	if err := confirmPreviousCommands(ctx, home, record); err != nil {
 		return err
 	}
 	forgetProcess(home, record)
 	return nil
 }
+
+func confirmPreviousCommands(ctx context.Context, home string, record processRecord) error {
+	if record.temporary == "" {
+		return nil
+	}
+	state := filepath.Dir(filepath.Dir(home))
+	if record.attempt == "" || filepath.Dir(home) != Homes(state) {
+		return fmt.Errorf("%s has no proven Copilot CLI ownership; inspect it with lsof +D %q and check the worker's processes before clearing its note", record.temporary, record.temporary)
+	}
+	return settleTemporary(ctx, runtimeowner.Directory(state, filepath.Base(home)), record.attempt, record.temporary)
+}
+
+var settleTemporary = runtimeowner.ConfirmTemporary
 
 // endLeftCommands ends the commands of the sandbox that had the temporary
 // directory root, and removes the directory once they have ended. After a

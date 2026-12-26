@@ -162,7 +162,7 @@ func TestF4OnTheInboxOpensTheReviewWhoseKeysDecide(t *testing.T) {
 
 	m, _ = run(m, tea.KeyMsg{Type: tea.KeyF4})
 	find(t, m, "Review approval")
-	if _, sent := run(m, letter("d")); !sent || !slices.Equal(service.sent(), []string{"POST /approvals/approval_1/deny"}) {
+	if _, sent := run(m, letter("d")); !sent || !slices.Equal(service.sent(), []string{"POST /workers/w1/requests/r2/approvals/approval_1/deny"}) {
 		t.Fatalf("d in the review sent %q", service.sent())
 	}
 }

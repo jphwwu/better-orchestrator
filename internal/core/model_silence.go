@@ -66,6 +66,7 @@ func stopSilenceWatchLocked(run *workerRun, request *requestRun) {
 		request.silenceTimer.Stop()
 	}
 	request.watching = false
+	request.toolProgress.last = time.Time{}
 	request.stalled = false
 	if request.silent && run.worker.LatestActivity == request.silenceActivity {
 		run.worker.LatestActivity = working

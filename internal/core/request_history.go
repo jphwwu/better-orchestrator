@@ -44,9 +44,15 @@ func workerFilename(id string) string { return "worker." + id + ".json" }
 // cannot open it with an unrestricted backend. Only history decodes it.
 const projectRuntimeRecord Runtime = "copilot-project-only-v1"
 
+// Older builds reject the role and set the budgeted worker aside.
+const budgetRolePrefix = "run-budget-v1:"
+
 func recordWorker(w Worker) workerRecord {
 	if w.ProjectOnly {
 		w.Runtime = projectRuntimeRecord
+	}
+	if w.RunBudget != nil {
+		w.Role = budgetRolePrefix + w.Role
 	}
 	owner := w.WorkerOwner
 	w.WorkerOwner = WorkerOwner{}
@@ -202,6 +208,12 @@ func readWorkerFiles(files []historyFile) (map[string]Worker, map[string]string,
 			continue
 		}
 		w := record.Worker
+		role, guarded := strings.CutPrefix(w.Role, budgetRolePrefix)
+		if guarded != (w.RunBudget != nil) || guarded && (!w.RunBudget.valid() || record.OwnerID == "") {
+			unreadable = append(unreadable, unreadableRecord{name, errors.New("invalid run budget membership"), []string{id}})
+			continue
+		}
+		w.Role = role
 		if w.Runtime == projectRuntimeRecord {
 			// A prior service may have re-saved the record without project_only.
 			w.ProjectOnly = true

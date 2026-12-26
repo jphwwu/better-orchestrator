@@ -160,6 +160,7 @@ func (s *Service) recordCopilotCredits(run *workerRun, request *requestRun, sess
 		nextRequest.Cost.add(RuntimeCopilot, usage)
 	}
 	if err := s.writeRecord(nextWorker, nextRequest); err != nil {
+		s.budgetMeterFailedLocked(request)
 		if state.Exhausted != "" && run.worker.copilotSessionCredits[sessionID].Exhausted == "" {
 			if run.unsavedCopilotCap == nil {
 				run.unsavedCopilotCap = make(map[string]worker.SessionCredits)

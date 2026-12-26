@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -419,7 +420,7 @@ func (r Review) appendFindings(lines []string, findings []ReviewFinding) []strin
 	return lines
 }
 
-func (s *Service) writeReviewSnapshot(ctx context.Context, w Worker, snapshot *reviewSnapshot) error {
+func (s *Service) writeReviewSnapshot(ctx context.Context, w Worker, snapshot *reviewSnapshot) (writeErr error) {
 	manifest := *snapshot
 	manifest.Untracked = slices.Clone(snapshot.Untracked)
 	path := s.reviewDirectory(w.ID)
@@ -434,15 +435,29 @@ func (s *Service) writeReviewSnapshot(ctx context.Context, w Worker, snapshot *r
 		return err
 	}
 
+	indexFile, err := os.OpenFile(filepath.Join(path, snapshotIndexName), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() { writeErr = errors.Join(writeErr, indexFile.Close()) }()
+	indexBuffer := bufio.NewWriter(indexFile)
+	index := snapshotIndex{directory: path, encoder: json.NewEncoder(indexBuffer)}
+	index.encoder.SetEscapeHTML(false)
+
 	// Use generated names so a writer-controlled file can never become a
 	// Git config, runtime instruction, symlink or executable in the snapshot.
-	for name, changes := range map[string]*ChangeSet{
-		"committed.patch": &manifest.Changes.Committed, "staged.patch": &manifest.Changes.Staged, "unstaged.patch": &manifest.Changes.Unstaged,
+	for _, patch := range []struct {
+		name    string
+		changes *ChangeSet
+	}{
+		{"committed.patch", &manifest.Changes.Committed},
+		{"staged.patch", &manifest.Changes.Staged},
+		{"unstaged.patch", &manifest.Changes.Unstaged},
 	} {
-		if err := os.WriteFile(filepath.Join(path, name), []byte(changes.Patch), 0600); err != nil {
+		if err := index.writeFile(ctx, patch.name, patch.changes.Patch, ""); err != nil {
 			return err
 		}
-		changes.Patch = ""
+		patch.changes.Patch = ""
 	}
 	for i := range manifest.Untracked {
 		if err := ctx.Err(); err != nil {
@@ -450,10 +465,13 @@ func (s *Service) writeReviewSnapshot(ctx context.Context, w Worker, snapshot *r
 		}
 		file := &manifest.Untracked[i]
 		file.SnapshotFile = fmt.Sprintf("untracked-%d", i+1)
-		if err := os.WriteFile(filepath.Join(path, file.SnapshotFile), []byte(file.Content), 0600); err != nil {
+		if err := index.writeFile(ctx, file.SnapshotFile, file.Content, file.Path); err != nil {
 			return err
 		}
 		file.Content = ""
+	}
+	if err := indexBuffer.Flush(); err != nil {
+		return err
 	}
 	if snapshot.Diff != nil {
 		if err := os.WriteFile(filepath.Join(path, "commits.txt"), []byte(snapshot.CommitLog), 0600); err != nil {
@@ -641,7 +659,8 @@ func (r *Review) verificationTask(originalTask string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "Try to refute each finding against the reviewed snapshot. Read changes.json, its patches and snapshot files. " +
+	return "Try to refute each finding against the reviewed snapshot. " +
+		snapshotNavigation +
 		"The manifest lists changed binary files by path, size and type. Their contents are unavailable. " +
 		"Confirm a finding only if the problem is real and applies to this code. Reply with exactly one JSON object. " +
 		"Its findings array must contain one entry per supplied id, with status (confirmed or refuted) and a one-line reason.\n\nOriginal task:\n" +

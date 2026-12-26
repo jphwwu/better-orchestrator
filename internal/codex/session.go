@@ -171,7 +171,8 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 	if environment != nil && descriptor.OwnerDirectory != "" {
 		var err error
 		marker := runtimeowner.Marker{Writable: environment.sandbox, Protected: environment.escalated}
-		if attempt, err = runtimeowner.Begin(descriptor.OwnerDirectory, "codex", &marker, true); err != nil {
+		attempt, err = runtimeowner.BeginWithTemporary(descriptor.OwnerDirectory, "codex", &marker, environment.base)
+		if err != nil {
 			environment.close()
 			return nil, err
 		}
@@ -182,10 +183,8 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 	session, err := openAppServerAs(ctx, binary, checkout, nil, observePlanLimits, attempt)
 	if err != nil {
 		if environment != nil {
-			// A start that failed ran nothing: Start drops the record then.
-			// One that cannot show it keeps the record, and the directories
-			// stay for the settling of a later service.
-			if attempt == nil || !attempt.Kept() {
+			// A registered directory stays for collection after delivery.
+			if attempt == nil {
 				environment.close()
 			}
 		}
@@ -228,7 +227,7 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 		// The same order as after a request: confirm the end, then close.
 		_ = session.EndWorkerProcesses()
 		session.Close()
-		return nil, err
+		return nil, startNextStep(err)
 	}
 
 	return session, nil
@@ -257,11 +256,17 @@ func openAppServerAs(ctx context.Context, binary, repository string, stderr *os.
 	}
 	input, err := process.StdinPipe()
 	if err != nil {
+		if attempt != nil {
+			err = errors.Join(err, attempt.Release())
+		}
 		return nil, err
 	}
 	output, err := process.StdoutPipe()
 	if err != nil {
 		input.Close()
+		if attempt != nil {
+			err = errors.Join(err, attempt.Release())
+		}
 		return nil, err
 	}
 	start := process.Start
@@ -309,7 +314,7 @@ func (s *Session) close() {
 	for entry := range s.incoming {
 		s.observeUsage(entry.message)
 	}
-	if s.environment != nil {
+	if s.environment != nil && s.environment.attempt == nil {
 		s.evidence.Close(s.environment.close)
 	} else {
 		s.evidence.Close(nil)
@@ -421,7 +426,13 @@ func (s *Session) startThread(ctx context.Context, charter string, policy Worker
 // An unresponsive server must not keep a canceled worker's queue blocked.
 const controlTimeout = 2 * time.Second
 
-func (s *Session) Run(ctx context.Context, task string, settings ModelSettings, verified func(ModelSettings) error, observeTool func(ToolUpdate), observeReply func(string)) (string, error) {
+func (s *Session) Run(ctx context.Context, task string, settings ModelSettings, verified func(ModelSettings) error, observeTool func(ToolUpdate), observeReply func(string)) (reply string, failure error) {
+	// A writer's uncertain write already says what to inspect and do next.
+	defer func() {
+		if errors.Is(failure, errAppServerDisconnected) && !errors.Is(failure, worker.ErrUncertainWrite) {
+			failure = fmt.Errorf("%w. Nothing restarts on its own; send a follow-up to continue", failure)
+		}
+	}()
 	if ctx.Err() != nil {
 		if verified != nil {
 			s.retired = true
@@ -860,6 +871,22 @@ func (s *Session) send(event message) error {
 }
 
 var errAppServerDisconnected = errors.New("Codex App Server disconnected")
+
+// startNextStep names what to do about an App Server that ended or stayed
+// silent while it started, as an outdated or incompatible CLI does. Other
+// errors, among them a canceled start and an answered refusal, stay as they are.
+func startNextStep(err error) error {
+	var garbled *json.SyntaxError
+	switch {
+	case errors.Is(err, errAppServerDisconnected) || errors.Is(err, syscall.EPIPE) || errors.As(err, &garbled):
+		return fmt.Errorf("%w. The Codex CLI could not serve a worker: check codex --version and update it "+
+			"(npm install -g @openai/codex), or set BETTER_ORCHESTRATOR_CODEX to a current one, then send the task again", err)
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("%w. The Codex CLI did not answer in time: check codex login status and the network, then send the task again", err)
+	}
+
+	return err
+}
 
 func (s *Session) receive(ctx context.Context) (message, error) {
 	for {

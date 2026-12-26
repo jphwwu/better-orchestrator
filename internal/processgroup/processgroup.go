@@ -42,6 +42,19 @@ func GuardGroup(group int) (*os.File, <-chan struct{}, error) {
 	if err != nil || started == 0 {
 		return nil, nil, fmt.Errorf("could not establish the leader of process group %d: %v", group, err)
 	}
+	return GuardRecordedGroup(group, started)
+}
+
+// GuardRecordedGroup reserves a group only if its leader matches the
+// caller's recorded birth time before and after the guard joins.
+func GuardRecordedGroup(group int, started int64) (*os.File, <-chan struct{}, error) {
+	if group <= 1 || started <= 0 {
+		return nil, nil, fmt.Errorf("invalid guarded process group %d", group)
+	}
+	current, err := LeaderStart(group)
+	if err != nil || current != started {
+		return nil, nil, fmt.Errorf("the leader of process group %d does not match the record: %v", group, err)
+	}
 	const script = `IFS= read -r ready && [ "$ready" = guard ] || exit 1; IFS= read -r done || kill -KILL -- "-$1"`
 	lease, exited, err := startGuard(group, script, "runtime-group-guard", strconv.Itoa(group))
 	if err != nil {
@@ -49,7 +62,7 @@ func GuardGroup(group int) (*os.File, <-chan struct{}, error) {
 	}
 	// An unarmed guard exits without signaling on EOF, including when a
 	// different group appeared between the first probe and the join.
-	current, err := LeaderStart(group)
+	current, err = LeaderStart(group)
 	if err == nil && current != started {
 		err = errors.New("the group leader changed while the guard joined")
 	}

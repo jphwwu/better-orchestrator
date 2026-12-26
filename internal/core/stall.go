@@ -76,7 +76,10 @@ func (s *Service) markStalledLocked(run *workerRun, request *requestRun) {
 	request.stalled = true
 	request.stalledAt = time.Now()
 	log.Printf("request %s (worker %s) stalled: its runtime sent nothing for %s", request.request.RequestID, run.worker.ID, s.stallLimitLocked(run))
-	s.announceAttentionLocked(run.worker, AttentionStalled)
+	episode := request.quietEpisode
+	s.announceAttentionLocked(run.worker, AttentionStalled, func() bool {
+		return request.quietEpisode == episode && s.stallLocked(run, request) != nil
+	})
 	s.notifyDeliveryLocked()
 }
 
@@ -98,6 +101,8 @@ type WaitOptions struct {
 	// Stalls makes the wait return a waited request that stalls. A caller
 	// that does not know stalls leaves it off and waits as before.
 	Stalls bool
+	// ProgressChecks opts a structured wait into tool inactivity notices.
+	ProgressChecks bool
 	// Stall overrides the requests' stall limit for this wait; zero waits
 	// without stall returns. Nil keeps each worker's limit.
 	Stall *time.Duration
@@ -193,9 +198,9 @@ func (s *Service) waitedWorkerLocked(request *requestRun, owner string, private 
 	return run, true
 }
 
-// WaitRequests waits for the first of the requests to finish, to ask the
-// conversation a question, or, with options.Stalls, to stall. Persist the
-// events the caller can confirm before returning the response.
+// WaitRequests waits for a finished request, a question or an enabled
+// inactivity notice. Persist the events the caller can confirm before
+// returning the response.
 func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner string, private bool, options WaitOptions) (RequestStatus, error) {
 	if len(requestIDs) == 0 {
 		return RequestStatus{}, errors.New("name at least one request to wait for")
@@ -221,6 +226,9 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 			return status, err
 		}
 		status.AlsoStalled = s.alsoStalledLocked(main, requests, owner, private, options)
+		if options.ProgressChecks {
+			status.AlsoProgressChecks = s.alsoProgressChecksLocked(main, requests, scope)
+		}
 		if err := s.singleAckLocked(scope, &status, main, options.ReplyOnly); err != nil {
 			return RequestStatus{}, err
 		}
@@ -241,6 +249,8 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 		}
 
 		var wake time.Duration
+		var progressRequest *requestRun
+		var progressStatus RequestStatus
 		for _, request := range requests {
 			run, visible := s.waitedWorkerLocked(request, owner, private)
 			if !visible {
@@ -253,21 +263,35 @@ func (s *Service) WaitRequests(ctx context.Context, requestIDs []string, owner s
 					return returned(request, status, nil)
 				}
 			}
-			if !options.Stalls {
-				continue
+			if options.Stalls {
+				stall, due := s.waitStallLocked(run, request, request.stallConfirmed[owner], options)
+				if stall != nil {
+					return returned(request, s.stallStatusLocked(run, request, stall), nil)
+				}
+				wake = earlierWake(wake, due)
 			}
-
-			stall, due := s.waitStallLocked(run, request, request.stallConfirmed[owner], options)
-			if stall != nil {
-				return returned(request, s.stallStatusLocked(run, request, stall), nil)
+			if options.ProgressChecks && progressRequest == nil && scope.owns(run.worker) {
+				check, due := s.waitProgressCheckLocked(run, request, owner)
+				if check != nil {
+					progressRequest = request
+					progressStatus = s.progressCheckStatusLocked(run, request, check)
+				}
+				wake = earlierWake(wake, due)
 			}
-			if due > 0 && (wake == 0 || due < wake) {
-				wake = due
-			}
+		}
+		if progressRequest != nil {
+			return returned(progressRequest, progressStatus, nil)
 		}
 
 		s.waitForDeliveryChangeOrLocked(ctx, wake)
 	}
+}
+
+func earlierWake(wake, due time.Duration) time.Duration {
+	if due > 0 && (wake == 0 || due < wake) {
+		return due
+	}
+	return wake
 }
 
 // stallStatusLocked is the status a wait returns for a stalled request.

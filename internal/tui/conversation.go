@@ -39,7 +39,7 @@ func (m *model) editDraft(key tea.KeyMsg) tea.Cmd {
 
 	switch key.Type {
 	case tea.KeyEnter:
-		if strings.TrimSpace(string(draft.text)) == "" {
+		if m.decisionExpired != "" || strings.TrimSpace(string(draft.text)) == "" {
 			return nil
 		}
 
@@ -66,6 +66,9 @@ func (m *model) interruptDraft() tea.Cmd {
 	if !ok {
 		return nil
 	}
+	if m.refuseForUnknownStatus(worker, "Interrupt & send") {
+		return nil
+	}
 	if m.busyWorker(worker) && worker.InterruptUnavailable != "" {
 		m.attentionNotice = "Interrupt & send is unavailable: " + worker.InterruptUnavailable + " · " + m.otherDeliveries(worker, core.DeliveryInterrupt)
 		return nil
@@ -83,6 +86,9 @@ func (m *model) sendNowDraft() tea.Cmd {
 	if !ok {
 		return nil
 	}
+	if m.refuseForUnknownStatus(worker, "Send now") {
+		return nil
+	}
 	if m.busyWorker(worker) && worker.SendNowUnavailable != "" {
 		m.attentionNotice = "Send now is unavailable: this runtime cannot take a message mid-turn (" + worker.SendNowUnavailable + ") · " +
 			m.otherDeliveries(worker, core.DeliveryNow)
@@ -92,13 +98,25 @@ func (m *model) sendNowDraft() tea.Cmd {
 	return m.sendDraft(worker.ID, core.DeliveryNow)
 }
 
+// refuseForUnknownStatus keeps a delivery key from sending to a worker whose
+// status this build does not know: it cannot tell whether a turn is running
+// that the delivery would stop or change. The draft stays for Enter.
+func (m *model) refuseForUnknownStatus(worker core.Worker, delivery string) bool {
+	if m.workerState(worker) != stateUnknown {
+		return false
+	}
+
+	m.attentionNotice = delivery + " is unavailable: unknown worker status · Enter queues"
+	return true
+}
+
 // draftToSend returns the selected worker whose draft a delivery key sends.
 // It reports false when there is nothing to send: no worker, an empty draft,
 // a send in flight or a closing worker. While a cancellation is pending it
 // also says why: the worker is stopping anyway, and Enter sends the message
 // after the cancellation.
 func (m *model) draftToSend() (core.Worker, bool) {
-	if len(m.data.Workers) == 0 {
+	if m.decisionExpired != "" || len(m.data.Workers) == 0 {
 		return core.Worker{}, false
 	}
 

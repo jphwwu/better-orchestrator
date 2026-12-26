@@ -12,9 +12,9 @@ import (
 func TestNetworkFailuresKeepTheirDiagnosticLine(t *testing.T) {
 	t.Parallel()
 	for _, line := range []string{"ENOTFOUND host", "getaddrinfo failed", "Name or service not known", "nodename nor servname provided", "Failed to establish a new connection", "Network is unreachable"} {
-		reason, likely := failureOutput("Starting client\n" + line)
-		if !likely || reason != line {
-			t.Errorf("%q: reason %q, likely sandbox %t", line, reason, likely)
+		reason, evidence := failureOutput("Starting client\n" + line)
+		if evidence != SandboxSuspected || reason != line {
+			t.Errorf("%q: reason %q, sandbox evidence %s", line, reason, evidence)
 		}
 	}
 }
@@ -125,10 +125,11 @@ func TestCoordinatorShowsLikelySandboxFailureEvidence(t *testing.T) {
 			Sandbox  int `json:"sandbox_failures"`
 			Denied   int `json:"denied"`
 			Failures []struct {
-				Command string `json:"command"`
-				Error   string `json:"error"`
-				Reason  string `json:"reason"`
-				Likely  bool   `json:"likely_sandbox"`
+				Command  string          `json:"command"`
+				Error    string          `json:"error"`
+				Reason   string          `json:"reason"`
+				Likely   bool            `json:"likely_sandbox"`
+				Evidence SandboxEvidence `json:"sandbox_evidence"`
 			} `json:"failures"`
 		} `json:"step_summary"`
 	}
@@ -138,10 +139,10 @@ func TestCoordinatorShowsLikelySandboxFailureEvidence(t *testing.T) {
 	summary := result.StepSummary
 	// The denied approvals belong to policy. A host run that failed before
 	// its fallback was denied still carries a separate sandbox diagnostic.
-	if summary.Failed != 3 || summary.Ordinary != 3 || summary.Sandbox != 2 || summary.Denied != 2 || len(summary.Failures) != 5 {
+	if summary.Failed != 3 || summary.Ordinary != 3 || summary.Sandbox != 2 || summary.Denied != 2 || len(summary.Failures) != 6 {
 		t.Fatalf("step summary = %+v", summary)
 	}
-	network, write, test, tool, missing := summary.Failures[0], summary.Failures[1], summary.Failures[2], summary.Failures[3], summary.Failures[4]
+	network, write, test, tool, refusal, missing := summary.Failures[0], summary.Failures[1], summary.Failures[2], summary.Failures[3], summary.Failures[4], summary.Failures[5]
 	if !network.Likely || network.Reason != "curl: (6) Could not resolve host: example.com" {
 		t.Errorf("network failure = %+v", network)
 	}
@@ -154,8 +155,37 @@ func TestCoordinatorShowsLikelySandboxFailureEvidence(t *testing.T) {
 	if tool.Command != "docs/search" || tool.Error != "index unavailable" || tool.Reason != "index unavailable" || tool.Likely {
 		t.Errorf("tool failure = %+v", tool)
 	}
+	if refusal.Evidence != SandboxConfirmed || refusal.Reason != "approvals are off" || refusal.Likely {
+		t.Errorf("policy refusal = %+v", refusal)
+	}
 	if missing.Likely {
 		t.Errorf("missing file classified as a likely sandbox failure: %+v", missing)
+	}
+}
+
+func TestOnlyStructuredPolicyDenialConfirmsSandboxEvidence(t *testing.T) {
+	t.Parallel()
+	const report = "[Better Orchestrator ran this command in its host sandbox: no network; exit code 1. Seatbelt denied: file-read-data /outside.]"
+	request := Request{Status: failed, ToolGroups: []ToolGroup{
+		{Kind: "exec", Status: failed, Output: report},
+		{Kind: "exec", Status: "declined", Output: "Command denied by sandbox"},
+		{Kind: "exec", Status: "declined"},
+		{Kind: "exec", ItemID: "fallback", Status: failed},
+		{Kind: "exec", Status: "declined", Refusal: "Branch policy refused the requested switch."},
+	}, Approvals: []Approval{
+		{State: "denied", Operation: runtime.Operation{
+			Kind: runtime.HostSandboxDenialKind, ItemID: "fallback",
+			Denials: []string{"Seatbelt did not confirm that it reported every denial in time"},
+		}},
+	}}
+	summary := (RequestStatus{Request: request.snapshot()}).CoordinatorResult(false).StepSummary
+	if summary.Failed != 1 || summary.SandboxFailures != 2 || summary.Denied != 4 || len(summary.Failures) != 5 {
+		t.Fatalf("summary = %+v", summary)
+	}
+	for i, want := range []SandboxEvidence{SandboxReported, SandboxReported, SandboxUnknown, SandboxSuspected, SandboxConfirmed} {
+		if got := summary.Failures[i].SandboxEvidence; got != want {
+			t.Errorf("failure %d evidence = %q, want %q", i, got, want)
+		}
 	}
 }
 

@@ -329,6 +329,12 @@ func workerActivity(worker core.Worker) string {
 	if activity == worker.Status {
 		activity = ""
 	}
+	if worker.ProgressCheck != nil {
+		if activity == "" {
+			return "Check progress"
+		}
+		return "Check progress · " + activity
+	}
 	if worker.Stalled == nil {
 		return activity
 	}

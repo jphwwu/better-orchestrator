@@ -95,8 +95,11 @@ func (capture *reviewCapture) inspectDiff(ctx context.Context, path string, env,
 }
 
 func writeReviewGitPatches(ctx context.Context, path string, env, comparison []string, patch *limitedPatch, textPaths []string, totalPaths int, filter []string) error {
+	write := func(paths []string) error {
+		return writeGitPatch(ctx, path, env, reviewPatchArgs(comparison, paths), patch)
+	}
 	if len(textPaths) == totalPaths {
-		return writeGitPatch(ctx, path, env, comparison, patch, filter...)
+		return write(filter)
 	}
 
 	// Leave room for Git's fixed arguments, the environment and argv pointers.
@@ -107,7 +110,7 @@ func writeReviewGitPatches(ctx context.Context, path string, env, comparison []s
 		pathspec := reviewPathspec(name)
 		argumentBytes := len(pathspec) + 1
 		if batchBytes+argumentBytes > maxPathspecBytes && len(batch) > 0 {
-			if err := writeGitPatch(ctx, path, env, comparison, patch, batch...); err != nil {
+			if err := write(batch); err != nil {
 				return err
 			}
 			batch = batch[:0]
@@ -121,7 +124,14 @@ func writeReviewGitPatches(ctx context.Context, path string, env, comparison []s
 		return nil
 	}
 
-	return writeGitPatch(ctx, path, env, comparison, patch, batch...)
+	return write(batch)
+}
+
+func reviewPatchArgs(comparison, pathspecs []string) []string {
+	// Fix the prefixes and hunk markers so the index can identify file headers
+	// independently of the checkout's diff configuration.
+	return append(changeDiffArgs(comparison, "--patch", "--src-prefix=a/", "--dst-prefix=b/",
+		"--output-indicator-old=-", "--output-indicator-new=+", "--output-indicator-context= "), pathspecs...)
 }
 
 type reviewDiffEntry struct {

@@ -31,7 +31,12 @@ func (b *gitBroker) recordWIPCommit(commit string) error {
 // recordedWIPCommit returns the commit the service recorded, or "" when it
 // recorded none.
 func (b *gitBroker) recordedWIPCommit() (string, error) {
-	file, err := os.OpenFile(filepath.Join(b.metadata.GitDir, wipCommitFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	return RecordedWIPCommit(b.metadata.GitDir)
+}
+
+// RecordedWIPCommit reads the broker's WIP record without changing it.
+func RecordedWIPCommit(gitDir string) (string, error) {
+	file, err := os.OpenFile(filepath.Join(gitDir, wipCommitFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}

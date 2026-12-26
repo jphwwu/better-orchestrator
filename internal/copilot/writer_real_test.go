@@ -49,6 +49,11 @@ func (b *boundary) request(t *testing.T, session *Session, task string) (*observ
 // of the session names them.
 func (b *boundary) logCredits(t *testing.T, session *Session) {
 	t.Helper()
+	t.Logf("credits: %.3f", b.sessionCredits(session))
+}
+
+// sessionCredits is what that log names so far, or 0 when it names nothing.
+func (b *boundary) sessionCredits(session *Session) float64 {
 	data, _ := os.ReadFile(b.home + "/session-state/" + session.sessionID + "/events.jsonl")
 	credits := 0.0
 	for line := range strings.Lines(string(data)) {
@@ -61,7 +66,7 @@ func (b *boundary) logCredits(t *testing.T, session *Session) {
 			credits = max(credits, event.Data.Nano/1e9)
 		}
 	}
-	t.Logf("credits: %.3f", credits)
+	return credits
 }
 
 // step is the last state of the first step whose call has the text.

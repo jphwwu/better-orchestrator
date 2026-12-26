@@ -72,7 +72,6 @@ func (a *Attempt) Start(cmd *exec.Cmd) error {
 		// The gate exits on EOF without running the runtime. The record stays
 		// when it cannot be shown that the shell ended.
 		err = fmt.Errorf("record the runtime process before it runs: %w", err)
-		_ = syscall.Kill(-group, syscall.SIGKILL)
 		if cmd.Process != nil {
 			_ = cmd.Wait()
 		}
@@ -96,6 +95,13 @@ func (a *Attempt) dropLocked(cause error) error {
 func (a *Attempt) removeLocked() error {
 	path := recordPath(a.dir, a.record.Attempt)
 	defer lockPath(path)()
+	if a.record.Temporary != nil {
+		if err := markEnded(a.dir, a.record); err != nil {
+			return err
+		}
+		a.released = true
+		return nil
+	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove the runtime attempt record: %w", err)
 	}

@@ -1,0 +1,251 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+)
+
+// JointCheckReport is an inspection of selected inputs at a point in time.
+// Its result identifies what was tested and carries no authority to take it.
+type JointCheckReport struct {
+	Repository     string             `json:"repository"`
+	BaseRef        string             `json:"base_ref,omitempty"`
+	BaseCommit     string             `json:"base_commit,omitempty"`
+	Tree           string             `json:"tree,omitempty"`
+	Files          []string           `json:"files"`
+	Writers        []JointCheckWriter `json:"writers"`
+	ReviewCoverage string             `json:"review_coverage"`
+	ChecksPassed   bool               `json:"checks_passed"`
+	CheckedAt      time.Time          `json:"checked_at,omitzero"`
+	Blocker        string             `json:"blocker,omitempty"`
+	NextAction     string             `json:"next_action"`
+}
+
+type JointCheckWriter struct {
+	WorkerID  string               `json:"worker_id"`
+	RequestID string               `json:"request_id"`
+	Branch    string               `json:"branch"`
+	Path      string               `json:"path"`
+	Revision  RequestRevision      `json:"revision"`
+	Files     []string             `json:"files"`
+	Review    *Review              `json:"review,omitempty"`
+	Commands  []string             `json:"commands"`
+	Results   []CheckCommandResult `json:"results,omitempty"`
+}
+
+type JointCheckInput struct {
+	Repository string
+	// Inspect returns the current, selected requests in the requested order.
+	Inspect func(context.Context) ([]RequestChanges, error)
+	// Run executes one command through the host sandbox under a heavy slot.
+	Run              func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error)
+	StateDirectories []string
+	Timeout          time.Duration
+}
+
+func RunJointCheck(ctx context.Context, input JointCheckInput) (JointCheckReport, error) {
+	return runJointCheck(ctx, input, func() (sandbox.HostDirs, error) {
+		return sandbox.NewHostDirs(checkDirectoriesParent, sandbox.RuntimeDirectoryPrefix+"joint-")
+	})
+}
+
+func runJointCheck(ctx context.Context, input JointCheckInput, newDirs func() (sandbox.HostDirs, error)) (report JointCheckReport, err error) {
+	report = JointCheckReport{Repository: input.Repository, ReviewCoverage: "individual writer revisions only; combined tree unreviewed"}
+	defer func() {
+		if err != nil {
+			report.ChecksPassed = false
+			report.Blocker = err.Error()
+		}
+	}()
+	if input.Inspect == nil || input.Run == nil {
+		report.NextAction = "Run joint-check with a compatible shared service and host sandbox."
+		return report, errors.New("joint-check requires evidence inspection and a sandboxed check runner")
+	}
+	report.NextAction = "Use a clean checkout of the intended target branch and rerun joint-check."
+	base, err := readJointCheckBase(ctx, input.Repository)
+	if err != nil {
+		return report, err
+	}
+	report.Repository, report.BaseRef, report.BaseCommit = base.path, base.ref, base.head
+
+	report.NextAction = "Inspect the named writer's changes and refresh the evidence before rerunning joint-check."
+	writers, err := jointCheckWriters(ctx, input.Inspect, base)
+	if err != nil {
+		return report, err
+	}
+	report.Writers = writers
+
+	report.NextAction = "Resolve the named conflict or repository error, refresh the writer evidence, and rerun joint-check."
+	dirs, err := newDirs()
+	if err != nil {
+		return report, err
+	}
+	defer func() {
+		if cleanupErr := os.RemoveAll(dirs.Root); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove joint checkout %s: %w", dirs.Root, cleanupErr))
+			report.NextAction = "Inspect the named temporary directory and rerun joint-check after cleanup."
+		}
+	}()
+	dirs.StateDirectories = input.StateDirectories
+	checkout := filepath.Join(dirs.Root, "checkout")
+	prepareCtx, cancelPrepare := context.WithTimeout(ctx, worktreeAddTimeout)
+	combined, err := buildJointCheckout(prepareCtx, checkout, base, writers)
+	cancelPrepare()
+	if err != nil {
+		return report, err
+	}
+	report.Tree = combined.Tree
+	report.Files, err = jointChangedFiles(ctx, checkout, base.head, combined.Head)
+	if err != nil {
+		return report, err
+	}
+
+	report.NextAction = "Inspect the joint check output, update the affected writers, and rerun joint-check."
+	if err := runJointCommands(ctx, input, dirs, checkout, combined, writers); err != nil {
+		return report, err
+	}
+
+	report.NextAction = "Refresh the target and writer evidence, then rerun joint-check."
+	current, err := jointCheckWriters(ctx, input.Inspect, base)
+	if err != nil {
+		return report, err
+	}
+	if len(current) != len(writers) {
+		return report, errors.New("writer selection changed during joint-check")
+	}
+	for i, writer := range writers {
+		writer.Files, writer.Results = nil, nil
+		if !reflect.DeepEqual(writer, current[i]) {
+			return report, fmt.Errorf("writer %s changed during joint-check; previous request %s, current request %s", writer.WorkerID, writer.RequestID, current[i].RequestID)
+		}
+	}
+	if current, err := readJointCheckBase(ctx, base.path); err != nil {
+		return report, err
+	} else if current != base {
+		return report, fmt.Errorf("target %s changed from %s to %s at %s", base.ref, base.head, current.head, current.ref)
+	}
+	if err := ctx.Err(); err != nil {
+		return report, err
+	}
+	report.ChecksPassed, report.CheckedAt = true, time.Now().UTC()
+	report.NextAction = "Inspect the combined changes and test coverage before any manual takeover. Rerun joint-check to refresh the evidence."
+	return report, nil
+}
+
+func jointCheckWriters(ctx context.Context, inspect func(context.Context) ([]RequestChanges, error), base jointCheckBase) ([]JointCheckWriter, error) {
+	changes, err := inspect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(changes) < 2 {
+		return nil, errors.New("joint-check requires at least two selected writers")
+	}
+	writers := make([]JointCheckWriter, 0, len(changes))
+	seen := make(map[string]bool)
+	reviewed := false
+	for _, change := range changes {
+		writer, err := jointCheckWriter(ctx, change, base)
+		if err != nil {
+			return nil, fmt.Errorf("writer %s, request %s: %w", change.WorkerID, change.RequestID, err)
+		}
+		if seen[writer.WorkerID] {
+			return nil, fmt.Errorf("writer %s was selected more than once", writer.WorkerID)
+		}
+		seen[writer.WorkerID] = true
+		writers = append(writers, writer)
+		reviewed = reviewed || writer.Review != nil
+	}
+	if !reviewed {
+		return nil, errors.New("no selected writer has an exact independent review; review a selected writer's current request and rerun joint-check")
+	}
+	return writers, nil
+}
+
+func jointCheckWriter(ctx context.Context, change RequestChanges, base jointCheckBase) (JointCheckWriter, error) {
+	if change.Acceptance.NextAction == "" {
+		return JointCheckWriter{}, errors.New("acceptance evidence missing; update the CLI and service and inspect again")
+	}
+	if !change.Acceptance.Ready {
+		return JointCheckWriter{}, fmt.Errorf("%s. %s", strings.Join(change.Acceptance.Blockers, "; "), change.Acceptance.NextAction)
+	}
+	tree, check := change.Worktree, change.Check
+	if change.WorkerID == "" || change.RequestID == "" || change.RequestStatus != completed || tree.Unavailable != "" ||
+		tree.Branch == "" || tree.Branch != tree.CurrentBranch || !filepath.IsAbs(tree.Path) || tree.Revision.Changes != "" ||
+		len(tree.Staged.Files)+len(tree.Unstaged.Files)+len(tree.Untracked) != 0 ||
+		tree.Revision.exactMatch(change.FinishedRevision) != "verified" || change.Acceptance.CheckMatch != "verified" {
+		return JointCheckWriter{}, errors.New("current writer revision or acceptance evidence is incomplete")
+	}
+	if tree.BaseCommit != base.head {
+		return JointCheckWriter{}, fmt.Errorf("writer base %s differs from target %s at %s", tree.BaseCommit, base.ref, base.head)
+	}
+	common, err := jointCommonDir(ctx, tree.Path)
+	if err != nil {
+		return JointCheckWriter{}, err
+	}
+	if common != base.common {
+		return JointCheckWriter{}, fmt.Errorf("assigned checkout %s belongs to a different repository", tree.Path)
+	}
+	if err := jointCheckOperation(ctx, tree.Path); err != nil {
+		return JointCheckWriter{}, err
+	}
+	var commands []string
+	if check != nil {
+		for _, result := range check.Commands {
+			commands = append(commands, result.Command)
+		}
+	}
+	if !check.completePass(commands) || tree.Revision.exactMatch(check.Revision) != "verified" {
+		return JointCheckWriter{}, errors.New("passing check for the exact writer revision is missing")
+	}
+	if _, err := normalizeCheckCommands(commands); err != nil {
+		return JointCheckWriter{}, err
+	}
+	review := change.Review
+	if change.Acceptance.ReviewRequired || review != nil {
+		if !change.Acceptance.ReviewVerified || review == nil || review.WriterRequestID != change.RequestID ||
+			review.BaseCommit != base.head || tree.Revision.exactMatch(review.Revision) != "verified" ||
+			review.ReviewerWorkerID == "" || review.ReviewerRequestID == "" || len(review.Reviewers) == 0 {
+			return JointCheckWriter{}, errors.New("exact independent review identity is missing; review the current writer request")
+		}
+	}
+	return JointCheckWriter{WorkerID: change.WorkerID, RequestID: change.RequestID, Branch: tree.Branch,
+		Path: tree.Path, Revision: tree.Revision, Review: review, Commands: commands}, nil
+}
+
+func runJointCommands(ctx context.Context, input JointCheckInput, dirs sandbox.HostDirs, checkout string, combined RequestRevision, writers []JointCheckWriter) error {
+	for i := range writers {
+		writer := &writers[i]
+		for _, command := range writer.Commands {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			host := dirs.Command(command, checkout)
+			host.Timeout, host.OutputLimit = input.Timeout, CheckOutputLimit
+			started := time.Now()
+			out, err := input.Run(ctx, host)
+			if err != nil {
+				return fmt.Errorf("writer %s, request %s, check %q: %w", writer.WorkerID, writer.RequestID, command, err)
+			}
+			result := checkResult(command, out, time.Since(started))
+			writer.Results = append(writer.Results, result)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if out.Canceled || result.Failed() {
+				return fmt.Errorf("writer %s, request %s, joint check %q did not pass (%s)", writer.WorkerID, writer.RequestID, command, result.Outcome())
+			}
+			if combined.exactMatch(checkoutRevision(ctx, checkout)) != "verified" {
+				return fmt.Errorf("writer %s, request %s, joint check %q changed the tested checkout or made it unverifiable", writer.WorkerID, writer.RequestID, command)
+			}
+		}
+	}
+	return nil
+}

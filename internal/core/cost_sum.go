@@ -29,6 +29,11 @@ type CostUnit struct {
 	Credits *worker.Credits `json:"credits,omitempty"`
 	// Parts is how many records contributed to this unit.
 	Parts int `json:"parts"`
+	// Partial amounts are included in the unit's totals. Keeping them
+	// separately lets readers reconcile the measured and partial portions.
+	PartialTokens  *TokenCounts `json:"partial_tokens,omitempty"`
+	PartialNanoAIU *int64       `json:"partial_nano_aiu,omitempty"`
+	PartialUSD     *float64     `json:"partial_usd,omitempty"`
 }
 
 // CostInclude names a request that a sum counts besides the request it
@@ -47,6 +52,7 @@ type CostSum struct {
 	// Parts is the number of requests counted, Partial and NotReported how
 	// many of them did not carry final counts.
 	Parts       int  `json:"parts"`
+	Measured    int  `json:"measured"`
 	Partial     int  `json:"partial,omitempty"`
 	NotReported int  `json:"not_reported,omitempty"`
 	Incomplete  bool `json:"incomplete,omitempty"`
@@ -68,6 +74,9 @@ func (c *CostSum) clone() *CostSum {
 		clone.Units[i].Tokens = clonePtr(clone.Units[i].Tokens)
 		clone.Units[i].USD = clonePtr(clone.Units[i].USD)
 		clone.Units[i].Credits = clone.Units[i].Credits.Clone()
+		clone.Units[i].PartialTokens = clonePtr(clone.Units[i].PartialTokens)
+		clone.Units[i].PartialNanoAIU = clonePtr(clone.Units[i].PartialNanoAIU)
+		clone.Units[i].PartialUSD = clonePtr(clone.Units[i].PartialUSD)
 	}
 	clone.Includes = slices.Clone(c.Includes)
 	return &clone
@@ -155,60 +164,6 @@ func (s *Service) costTotalLocked(requestID string) *CostSum {
 	return &sum
 }
 
-// isCostRoot reports whether a request counts on its own in a run sum: not a
-// reviewer, a verifier or a correction round, which roll up into the request
-// they belong to.
-func isCostRoot(owner *workerRun, run *requestRun) bool {
-	request := run.request
-	if request.CorrectionRootID != "" || (request.Review != nil && request.Review.WriterRequestID != request.RequestID) {
-		return false
-	}
-
-	return owner.worker.ReviewOf == ""
-}
-
-// runCostsLocked sums every run label's root requests, each with its reviews
-// and correction rounds counted once.
-func (s *Service) runCostsLocked() map[string]CostSum {
-	byRun := make(map[string][]costPart)
-	roots := make(map[string]int)
-	counted := make(map[string]bool)
-	for _, owner := range s.workers {
-		label := owner.worker.RunLabel
-		if label == "" || owner.worker.ReviewOf != "" {
-			continue
-		}
-
-		for _, id := range owner.worker.RequestIDs {
-			run := s.requests[id]
-			if run == nil || !isCostRoot(owner, run) {
-				continue
-			}
-
-			roots[label]++
-			for _, part := range s.costPartsLocked(id) {
-				if !counted[part.requestID] {
-					counted[part.requestID] = true
-					byRun[label] = append(byRun[label], part)
-				}
-			}
-		}
-	}
-
-	if len(byRun) == 0 {
-		return nil
-	}
-
-	sums := make(map[string]CostSum, len(byRun))
-	for label, parts := range byRun {
-		sum := sumCosts(parts)
-		sum.Requests = roots[label]
-		sum.Summary = sum.summary()
-		sums[label] = sum
-	}
-	return sums
-}
-
 func sumCosts(parts []costPart) CostSum {
 	sum := CostSum{Parts: len(parts)}
 	units := make(map[[2]string]*CostUnit)
@@ -233,23 +188,34 @@ func sumCosts(parts []costPart) CostSum {
 		if record.Credits != nil {
 			u := unit(costCredits, record.Runtime)
 			u.Credits, u.Parts = sumCredits(u.Credits, record.Credits), u.Parts+1
+			if record.Credits.State != worker.CreditsExact && record.Credits.NanoAIU != nil {
+				partial := *record.Credits.NanoAIU
+				if u.PartialNanoAIU != nil {
+					partial = addNanoAIU(partial, *u.PartialNanoAIU)
+				}
+				u.PartialNanoAIU = &partial
+			}
 		}
 		if record.Tokens != nil {
 			u := unit(costTokens, record.Runtime)
-			total := TokenCounts{}
-			if u.Tokens != nil {
-				total = *u.Tokens
+			u.Tokens, u.Parts = addCostTokens(u.Tokens, *record.Tokens), u.Parts+1
+			if record.State == CostPartial {
+				u.PartialTokens = addCostTokens(u.PartialTokens, *record.Tokens)
 			}
-			added := total.plus(*record.Tokens)
-			u.Tokens, u.Parts = &added, u.Parts+1
 		}
 		if record.APIPriceEquivalentUSD != nil {
 			u := unit(costAPIPriceUSD, record.Runtime)
 			u.USD, u.Parts = addFloat(u.USD, record.APIPriceEquivalentUSD), u.Parts+1
+			if record.State == CostPartial {
+				u.PartialUSD = addFloat(u.PartialUSD, record.APIPriceEquivalentUSD)
+			}
 		}
 		if record.RuntimeCostUSD != nil {
 			u := unit(costRuntimeFigure, record.Runtime)
 			u.USD, u.Parts = addFloat(u.USD, record.RuntimeCostUSD), u.Parts+1
+			if record.State == CostPartial {
+				u.PartialUSD = addFloat(u.PartialUSD, record.RuntimeCostUSD)
+			}
 		}
 	}
 
@@ -266,8 +232,16 @@ func sumCosts(parts []costPart) CostSum {
 		sum.Units = []CostUnit{}
 	}
 
+	sum.Measured = sum.Parts - sum.Partial - sum.NotReported
 	sum.Incomplete = sum.Partial+sum.NotReported > 0
 	return sum
+}
+
+func addCostTokens(total *TokenCounts, counts TokenCounts) *TokenCounts {
+	if total != nil {
+		counts = total.plus(counts)
+	}
+	return &counts
 }
 
 // costLine is the one-line cost of a request for a compact view: the sum with
@@ -341,7 +315,7 @@ func sumCredits(total, part *worker.Credits) *worker.Credits {
 	if part.NanoAIU != nil {
 		amount := *part.NanoAIU
 		if sum.NanoAIU != nil {
-			amount += *sum.NanoAIU
+			amount = addNanoAIU(amount, *sum.NanoAIU)
 		}
 		sum.NanoAIU = &amount
 		sum.Measured = sum.Measured || part.Measured

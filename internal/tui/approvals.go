@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +18,7 @@ import (
 type approvalReview struct {
 	approval   core.Approval
 	workerID   string
+	requestID  string
 	offset     int
 	submitting bool
 	// decision is the decision being submitted.
@@ -32,55 +35,52 @@ func (m model) selectedApproval() (core.Approval, bool) {
 		return core.Approval{}, false
 	}
 
-	_, approval := m.oldestPendingApproval(m.data.Workers[m.selected : m.selected+1])
+	_, _, approval := m.oldestPendingApproval(m.data.Workers[m.selected : m.selected+1])
 	return approval, approval.ID != ""
 }
 
-func (m model) oldestPendingApproval(workers []core.Worker) (int, core.Approval) {
+func (m model) oldestPendingApproval(workers []core.Worker) (int, string, core.Approval) {
 	workerIndex := -1
+	var oldestRequest string
 	var oldest core.Approval
 
 	for index, worker := range workers {
 		for _, requestID := range worker.RequestIDs {
 			for _, approval := range m.data.Requests[requestID].Approvals {
 				if approval.State == "pending" && (oldest.ID == "" || approval.Sequence < oldest.Sequence) {
-					workerIndex, oldest = index, approval
+					workerIndex, oldestRequest, oldest = index, requestID, approval
 				}
 			}
 		}
 	}
 
-	return workerIndex, oldest
+	return workerIndex, oldestRequest, oldest
 }
 
 func (m *model) openOldestApproval() bool {
-	index, approval := m.oldestPendingApproval(m.data.Workers)
+	index, requestID, approval := m.oldestPendingApproval(m.data.Workers)
 	if index < 0 {
 		return false
 	}
-	m.openApproval(index, approval)
+	m.openApproval(index, requestID, approval)
 	return true
 }
 
 func (m model) approvalStillPending() bool {
-	if len(m.data.Workers) == 0 || m.data.Workers[m.selected].ID != m.review.workerID {
+	if !m.decisionRequestAvailable(m.review.workerID, m.review.requestID) {
 		return false
 	}
-	for _, requestID := range m.data.Workers[m.selected].RequestIDs {
-		for _, approval := range m.data.Requests[requestID].Approvals {
-			if approval.ID == m.review.approval.ID && approval.State == "pending" {
-				return true
-			}
-		}
-	}
 
-	return false
+	return slices.ContainsFunc(m.data.Requests[m.review.requestID].Approvals, func(approval core.Approval) bool {
+		return approval.ID == m.review.approval.ID && approval.State == "pending"
+	})
 }
 
-func (m *model) openApproval(index int, approval core.Approval) {
+func (m *model) openApproval(index int, requestID string, approval core.Approval) {
 	m.selectWorker(index)
-	m.review = &approvalReview{approval: approval, workerID: m.data.Workers[index].ID}
+	m.review = &approvalReview{approval: approval, workerID: m.data.Workers[index].ID, requestID: requestID}
 	m.approvalError = ""
+	m.decisionExpired = ""
 }
 
 func (m model) updateReview(action string) (tea.Model, tea.Cmd) {
@@ -89,6 +89,7 @@ func (m model) updateReview(action string) (tea.Model, tea.Cmd) {
 	case "esc":
 		if !view.submitting {
 			m.review = nil
+			m.returnFromDecision()
 		}
 	case "pgup":
 		view.offset = max(0, view.offset-m.reviewHeight())
@@ -108,9 +109,12 @@ func (m model) updateReview(action string) (tea.Model, tea.Cmd) {
 		}
 		view.submitting, view.decision = true, decision
 		return m, func() tea.Msg {
+			if m.client == nil {
+				return approvalAnswer{approvalID: view.approval.ID, err: errors.New("session is unavailable")}
+			}
 			ctx, cancel := context.WithTimeout(m.ctx, 2*time.Second)
 			defer cancel()
-			err := m.client.DecideApproval(ctx, view.approval.ID, decision)
+			err := m.client.DecideApprovalForRequest(ctx, view.workerID, view.requestID, view.approval.ID, decision)
 			return approvalAnswer{approvalID: view.approval.ID, err: err}
 		}
 	}

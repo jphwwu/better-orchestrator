@@ -68,7 +68,7 @@ func (s *Service) newReviewWorker(writer Worker, writerRequestID string, options
 			Runtime: options.Runtime, ModelSettings: codex.ModelSettings{Model: options.Model, Effort: options.Effort},
 			WorkerIdentity: WorkerIdentity{Name: workerName(name + writer.DisplayName()), Kind: kind, RunLabel: writer.RunLabel},
 			Role:           readOnly, Status: queued, StartupPending: true, LatestActivity: "Starting independent review",
-			WorkerOwner: writer.WorkerOwner, StartAccess: access},
+			WorkerOwner: writer.WorkerOwner, StartAccess: access, RunBudget: writer.RunBudget},
 		wake: make(chan struct{}, 1), startupDone: make(chan struct{}),
 	}
 }
@@ -185,12 +185,13 @@ func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options 
 	}
 
 	reviewTask, _ := s.reviewTaskLocked(writer, *parent)
-	task := fmt.Sprintf("Independently review the implementation of the task below. Read changes.json in this directory. "+
-		"It lists the changes from comparison base %s. Read committed.patch, staged.patch and unstaged.patch, and the snapshot_file for each untracked file. "+
+	task := fmt.Sprintf("Independently review the implementation of the task below. The snapshot in this directory shows the changes from comparison base %s. "+
+		snapshotNavigation+
 		"Changed binary files are listed by path, size and type. Their contents are unavailable. You may report findings about their use. "+
 		"%s Reply with only the JSON object, without Markdown or any other text. "+
 		"The object has verdict (clean, findings, or incomplete) and findings "+
-		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason.\n\nReviewer focus: %s. %s You may report any actionable finding.%s\n\nOriginal task:\n%s",
+		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason. "+
+		"Start with any path focus in the task. Check the other captured changes before returning a clean verdict.\n\nReviewer focus: %s. %s You may report any actionable finding.%s\n\nOriginal task:\n%s",
 		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), passedCheckNote(writer, parent.Check, panel.Revision), reviewTask)
 	r := s.newRequest(run.worker, reviewReadPathsPrompt(run.worker)+task, Coordinator, submission{}, ReviewerOptions{})
 	member := ReviewerResult{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort, Focus: options.Focus, RequestID: r.request.RequestID, WorkerID: run.worker.ID, Status: reviewPending}

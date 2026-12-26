@@ -158,8 +158,7 @@ func (s *Service) modelSourceOf(runtime Runtime) (modelSource, bool) {
 }
 
 // copilotScratch is the directory below the state directory that holds
-// the throwaway sessions of Copilot's model list and model check. A start
-// of the service removes what a crash left there.
+// the throwaway sessions of Copilot's model list and model check.
 const copilotScratch = "copilot-scratch"
 
 // copilotBackend is the Copilot CLI backend of the service.
@@ -167,12 +166,20 @@ func (s *Service) copilotBackend() copilot.Backend {
 	return copilot.Backend{Scratch: filepath.Join(s.stateDir, copilotScratch), StateDirectories: s.stateDirectories()}
 }
 
-// removeCopilotScratch removes the throwaway Copilot sessions a crashed
-// service left behind.
-func (s *Service) removeCopilotScratch() {
-	if err := copilot.RemoveScratch(filepath.Join(s.stateDir, copilotScratch)); err != nil {
-		log.Printf("remove leftover throwaway Copilot CLI sessions: %v", err)
+// reportCopilotScratch preserves old scratch directories. Their names do not
+// establish ownership, and an absent process note does not prove non-use.
+func (s *Service) reportCopilotScratch() {
+	scratch := filepath.Join(s.stateDir, copilotScratch)
+	info, err := os.Lstat(scratch)
+	if errors.Is(err, os.ErrNotExist) {
+		return
 	}
+	if err == nil && info.IsDir() {
+		if entries, err := os.ReadDir(scratch); err == nil && len(entries) == 0 {
+			return
+		}
+	}
+	log.Printf("keep unregistered Copilot CLI scratch at %s; inspect its files and check for open files with lsof +D %q", scratch, scratch)
 }
 
 func (s *Service) fetchCopilotModels(ctx context.Context) ([]CatalogModel, error) {

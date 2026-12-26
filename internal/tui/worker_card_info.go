@@ -92,6 +92,10 @@ func stateWord(data core.Snapshot, worker core.Worker, state workerState) string
 		if status := oneLine(worker.Status); status != "" {
 			return status
 		}
+	case stateUnknown:
+		if status := oneLine(worker.Status); status != "" {
+			return state.label() + partSeparator + status
+		}
 	}
 
 	return readyStateWord(data, worker, state.label())
@@ -141,7 +145,7 @@ func (m model) conversationStatus(worker core.Worker) string {
 
 	info := m.cardInfo(worker)
 	word := info.word
-	if settled := info.state != stateNeedsYou && info.state != stateWorking; settled && worker.Status != "ready" {
+	if settled := info.state != stateNeedsYou && info.state != stateWorking && info.state != stateUnknown; settled && worker.Status != "ready" {
 		if info.state == stateReady {
 			return s.styledStatus(worker.Status)
 		}

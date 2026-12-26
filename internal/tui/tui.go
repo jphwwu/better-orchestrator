@@ -67,20 +67,24 @@ type model struct {
 	foldedSections map[workerSectionKey]bool
 	focusedSection *workerSectionKey
 
-	review        *approvalReview
-	cleanup       *cleanupReview
-	changes       *worktreeReview
-	rename        *renameDialog
-	restart       *restartDialog
-	dismiss       *dismissDialog
-	retrying      map[string]bool
-	retryNotice   retryTarget
-	modelPicker   *modelPicker
-	modelNotice   string
-	approvalError string
-	ctx           context.Context
-	blurred       bool
-	conversation  *conversationWatch
+	review          *approvalReview
+	decisionOrigin  *decisionOrigin
+	decisionCheck   *decisionCheck
+	decisionDiff    bool
+	decisionExpired string
+	cleanup         *cleanupReview
+	changes         *worktreeReview
+	rename          *renameDialog
+	restart         *restartDialog
+	dismiss         *dismissDialog
+	retrying        map[string]bool
+	retryNotice     retryTarget
+	modelPicker     *modelPicker
+	modelNotice     string
+	approvalError   string
+	ctx             context.Context
+	blurred         bool
+	conversation    *conversationWatch
 	// attention connects the TUI to every service so they leave worker
 	// notifications to it; terminal receives the notification sequences.
 	attention     *attentionWatches
@@ -164,6 +168,7 @@ type model struct {
 	selectedNative string
 
 	question         *questionReview
+	questionDrafts   map[questionDraftKey]*questionReview
 	focusedResult    string
 	readResults      map[string]bool
 	readingResults   map[string]bool
@@ -408,13 +413,13 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		claim := m.noticeWorkerAttention(msg)
 		return m, tea.Batch(claim, m.attention.listen())
 	case attentionClaimMessage:
-		m.showClaimedAttention(msg)
-		return m, nil
+		return m, m.showClaimedAttention(msg)
 	case approvalAnswer:
 		// A successful decision closes the review when the snapshot confirms it.
 		if msg.err != nil {
 			if m.review != nil && m.review.approval.ID == msg.approvalID {
 				m.review = nil
+				m.expireDecision("Approval failed")
 			}
 			m.approvalError = clean(msg.err.Error())
 		}
@@ -429,6 +434,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.question.submitting, m.question.err = false, msg.err
 			} else {
 				m.question = nil
+				m.expireDecision("Question declined")
 			}
 		}
 	case resultReadMessage:
@@ -599,10 +605,20 @@ func (m *model) applySnapshot(data core.Snapshot) {
 			m.changes = nil
 		} else if worker := m.data.Workers[m.selected]; worker.ID != m.changes.workerID || worker.Closed || worker.WorktreeRemoved {
 			m.changes = nil
+		} else if worker.WorktreeHold != "" {
+			m.changes.holdObserved = true
 		}
 	}
+	if m.changes == nil {
+		m.decisionDiff = false
+	}
 	if m.review != nil && !m.approvalStillPending() {
+		notice := "Approval no longer pending"
+		if m.review.submitting {
+			notice = "Approval review ended"
+		}
 		m.review = nil
+		m.expireDecision(notice)
 	}
 	m.refreshQuestion()
 }
@@ -644,6 +660,9 @@ func (m *model) switchSession(id string) {
 	if id == m.current {
 		return
 	}
+	if m.question != nil || m.review != nil {
+		m.decisionExpired = "Session changed during a decision"
+	}
 	if m.current != "" {
 		selection := sessionSelection{focus: m.currentListSelection()}
 		if m.selected < len(m.data.Workers) {
@@ -665,6 +684,7 @@ func (m *model) switchSession(id string) {
 	m.modelPicker, m.modelNotice = nil, ""
 	m.question, m.focusedResult = nil, ""
 	m.changes, m.detail = nil, nil
+	m.decisionOrigin, m.decisionCheck, m.decisionDiff = nil, nil, false
 	m.closeConfirmation = nil
 	m.openOldest = false
 	for _, tab := range m.sessions {
@@ -715,7 +735,7 @@ var mainKeyActions = map[string]string{
 	"left": "section-fold", "right": "section-unfold",
 	"ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group", "ctrl+g": "fold", "ctrl+t": "toggle-raw",
 	"ctrl+e": "details", "ctrl+l": "inbox", "ctrl+x": "close-failed", "alt+x": "close-finished", "ctrl+w": "copy-reply",
-	"alt+d": "dismiss-finding",
+	"alt+d": "dismiss-finding", "alt+h": "help",
 	// ctrl+q is handled first in key(), in every view; the entry is here so
 	// that the help lists it and its click runs the action.
 	"ctrl+q": "mouse",
@@ -783,6 +803,13 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	key := msg.String()
+	if key == "alt+h" && !msg.Paste {
+		return m.trigger("help")
+	}
+	if key == "esc" && m.decisionExpired != "" && m.question == nil && m.review == nil && m.changes == nil {
+		m.decisionExpired = ""
+		return m, nil
+	}
 	switch key {
 	case "ctrl+u":
 		key = "pgup"
@@ -790,6 +817,18 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		key = "pgdown"
 	}
 
+	if m.decisionInspecting() {
+		return m.trigger(map[string]string{"esc": "esc", "ctrl+c": "quit", "f6": "decision-check", "f10": "decision-diff",
+			"up": "up", "down": "down", "pgup": "pgup", "pgdown": "pgdown"}[key])
+	}
+	if m.question != nil || m.review != nil {
+		switch key {
+		case "f6":
+			return m.trigger("decision-check")
+		case "f10":
+			return m.trigger("decision-diff")
+		}
+	}
 	if action, ok := earlyKeyActions[msg.Type]; ok && (m.cleanup == nil || action == "attention" || action == "archive") {
 		return m.trigger(action)
 	}
@@ -893,11 +932,23 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		m.attentionNotice = demoActionNotice
 		return m, nil
 	}
+	if action == "help" {
+		m.openHelp()
+		return m, nil
+	}
+	if m.decisionInspecting() ||
+		((m.question != nil || m.review != nil) && (action == "decision-check" || action == "decision-diff")) {
+		if (m.question != nil && m.question.submitting) || (m.review != nil && m.review.submitting) {
+			return m, nil
+		}
+		return m.decisionInspectionAction(action)
+	}
 
 	if id, ok := strings.CutPrefix(action, "session:"); ok {
 		// A decision or removal in flight keeps its dialog open.
-		if (m.review == nil || !m.review.submitting) && (m.cleanup == nil || !m.cleanup.pending) &&
+		if id != m.current && (m.review == nil || !m.review.submitting) && (m.cleanup == nil || !m.cleanup.pending) &&
 			(m.modelPicker == nil || !m.modelPicker.saving) && (m.question == nil || !m.question.submitting) {
+			m.preserveQuestionDraft()
 			m.switchSession(id)
 		}
 		return m, nil
@@ -928,8 +979,7 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if action == "inbox" || strings.HasPrefix(action, "inbox-") {
-		// A decision in flight keeps the screen it was given on.
-		if m.review != nil && m.review.submitting {
+		if m.review != nil || m.question != nil {
 			return m, nil
 		}
 		return m.inboxAction(action)
@@ -984,8 +1034,8 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		cmd := m.askCancelSelected()
 		return m, cmd
 	case "review":
-		if a, ok := m.selectedApproval(); ok {
-			m.openApproval(m.selected, a)
+		if _, requestID, a := m.oldestPendingApproval(m.data.Workers[m.selected : m.selected+1]); a.ID != "" {
+			m.openApproval(m.selected, requestID, a)
 		} else if question, ok := m.selectedQuestion(); ok {
 			m.openQuestion(question.requestID, question.id)
 		}
@@ -1003,8 +1053,6 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		m.toggleScope()
 	case "settings":
 		m.openSettings()
-	case "help":
-		m.openHelp()
 	case "model-picker":
 		cmd := m.openModelPicker()
 		return m, cmd
@@ -1135,10 +1183,14 @@ func (m model) renderFrame() string {
 		body = s.box("Dismiss review finding", m.dismiss.lines(s, g.body.w-4), g.body.w, g.body.h, true)
 	case m.cleanup != nil:
 		body = s.box("Review worktree cleanup", m.visible(m.cleanupLines(), m.cleanup.offset), g.body.w, g.body.h, true)
+	case m.decisionCheck != nil:
+		body = s.box(m.decisionTitle("Check", g.body.w), m.visible(m.decisionCheckLines(), m.decisionCheck.offset), g.body.w, g.body.h, true)
+	case m.decisionDiff && m.changes != nil:
+		body = s.box(m.decisionTitle("Worktree changes", g.body.w), m.visibleWorktreeChanges(g.body), g.body.w, g.body.h, true)
 	case m.question != nil:
-		body = s.box("Worker question · "+m.data.Workers[m.selected].DisplayName(), m.questionBody(), g.body.w, g.body.h, true)
+		body = s.box(m.decisionTitle("Worker question", g.body.w), m.questionBody(), g.body.w, g.body.h, true)
 	case m.review != nil:
-		body = s.box("Review approval", m.visible(m.reviewLines(), m.review.offset), g.body.w, g.body.h, true)
+		body = s.box(m.decisionTitle("Review approval", g.body.w), m.visible(m.reviewLines(), m.review.offset), g.body.w, g.body.h, true)
 	case m.discoverErr != nil:
 		body = s.box("Better Orchestrator", wrapStyled(clean(m.discoverErr.Error()), g.body.w-4, s.failure), g.body.w, g.body.h, true)
 	case !m.discovered:
@@ -1199,29 +1251,48 @@ func (m model) claudeRegistration() string {
 	return doctor.ClaudeSharedRegistration(m.executable, "user")
 }
 
+// emptyState is the first screen of a new user. It only shows text: it
+// registers nothing and asks no runtime or provider. At 80×24 it must fit, and
+// on smaller screens the lines a new user needs first come first.
 func (m model) emptyState(width int) []string {
 	s := m.theme()
 
+	// The service runs --check in the macOS host sandbox, and Copilot CLI
+	// workers need macOS; keys.mac is how the TUI knows the platform.
+	sample := []string{
+		"better-orchestrator start --runtime codex --role writing --repo . \\",
+		`  --check "test -s HELLO.md" --task "Write HELLO.md and commit it"`,
+		"Copilot CLI: use --runtime copilot. Select the worker, F10: diff and check.",
+	}
+	if !m.keys.mac {
+		sample = []string{
+			"better-orchestrator start --runtime codex --role writing --repo . \\",
+			`  --task "Write HELLO.md and commit it"`,
+			"Select the worker, F10: diff. Copilot CLI workers and --check need macOS.",
+		}
+	}
+
 	lines := []string{
-		"",
 		s.accent.Render("No running sessions yet"),
 		"",
-		s.text.Render("Give your first task in the coordinating agent’s chat after setup."),
+		s.text.Render("Coordinator: your chat agent. Workers: separate agents that do its tasks."),
+		s.text.Render("codex login (Codex) · copilot login (Copilot CLI)"),
+		s.text.Render("Explore offline: better-orchestrator demo"),
 		"",
 		s.text.Render("Shared setup · " + m.keys.ctrl("W") + " Copy Claude Code command"),
 		s.bold.Render(clean(m.claudeRegistration())),
-		"",
+		s.text.Render("Then give your first task in the coordinating agent’s chat."),
+		s.text.Render("In another terminal, in a disposable repo with a commit (uses your plan):"),
+		s.bold.Render(sample[0]),
+		s.bold.Render(sample[1]),
+		s.text.Render(sample[2]),
 		s.text.Render("Check setup or find the Codex command: better-orchestrator doctor"),
-		s.text.Render("Explore offline: better-orchestrator demo"),
-		"",
-		s.muted.Render("The CLI reaches the shared service. Workers appear here as they start."),
 		s.muted.Render("In a recognized chat, list shows its workers. list --all shows all."),
-		"",
 		s.muted.Render("For a private session, use mcp alone. Its workers stop on disconnect."),
 		s.muted.Render("The TUI can supervise them. The CLI cannot control private workers."),
 	}
 	if m.scopeActive() {
-		lines = append([]string{"", s.accent.Render("Showing " + m.scope.Name + " only"), s.muted.Render("No session has a worker of this repository. Press F12 to show all repositories.")}, lines...)
+		lines = append([]string{"", s.accent.Render("Showing " + m.scope.Name + " only"), s.muted.Render("No session has a worker of this repository. Press F12 to show all repositories."), ""}, lines...)
 	}
 	var wrapped []string
 	for _, line := range lines {

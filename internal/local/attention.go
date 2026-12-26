@@ -38,7 +38,7 @@ func registerAttention(mux *http.ServeMux, service *core.Service, actor role) {
 		// notification to the terminal, where a click leads back.
 		mux.HandleFunc("GET /attention", func(w http.ResponseWriter, r *http.Request) {
 			events, stop := service.WatchAttention(core.AttentionWatchOptions{ClaimNotifications: claimsAttentionNotifications(r), HostApp: requestHostApp(r),
-				Kinds: requestAttentionKinds(r)})
+				DisplayAck: r.URL.Query().Get(attentionDisplayAckParameter) == "1", Kinds: requestAttentionKinds(r)})
 			defer stop()
 			streamAttention(w, r, events)
 		})
@@ -47,6 +47,23 @@ func registerAttention(mux *http.ServeMux, service *core.Service, actor role) {
 		// notification to its terminal, and writes it only when granted.
 		mux.HandleFunc("POST /attention/{id}/claim", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, attentionClaim{Granted: service.ClaimAttention(r.PathValue("id"))})
+		})
+		mux.HandleFunc("POST /attention/{id}/reserve", func(w http.ResponseWriter, r *http.Request) {
+			var offer attentionOffer
+			if _, err := decodeRequestBody(w, r, &offer, true); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, service.ReserveAttention(r.PathValue("id"), offer.Offer))
+		})
+		mux.HandleFunc("POST /attention/{id}/displayed", func(w http.ResponseWriter, r *http.Request) {
+			var display attentionDisplay
+			if _, err := decodeRequestBody(w, r, &display, true); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			service.ReportAttentionDisplayed(r.PathValue("id"), display.Receipt)
+			w.WriteHeader(http.StatusNoContent)
 		})
 	}
 
@@ -84,6 +101,29 @@ func registerAttention(mux *http.ServeMux, service *core.Service, actor role) {
 		writeJSON(w, http.StatusOK, struct{}{})
 	})
 
+	if actor == user {
+		mux.HandleFunc("POST /workers/{workerID}/requests/{requestID}/questions/{id}/{decision}", func(w http.ResponseWriter, r *http.Request) {
+			decision := r.PathValue("decision")
+			var answers worker.QuestionAnswers
+			switch decision {
+			case "answer":
+				if _, err := decodeRequestBody(w, r, &answers, false); err != nil {
+					writeError(w, http.StatusBadRequest, err)
+					return
+				}
+			case "decline":
+			default:
+				writeError(w, http.StatusBadRequest, errors.New("choose answer or decline"))
+				return
+			}
+			if err := service.DecideQuestionForRequest(r.PathValue("workerID"), r.PathValue("requestID"), r.PathValue("id"), answers, decision == "decline"); err != nil {
+				writeError(w, http.StatusConflict, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, struct{}{})
+		})
+	}
+
 	mux.HandleFunc("POST /requests/{id}/read", func(w http.ResponseWriter, r *http.Request) {
 		if actor != user {
 			writeError(w, http.StatusForbidden, errors.New("only the TUI can mark results as read"))
@@ -101,6 +141,9 @@ func registerAttention(mux *http.ServeMux, service *core.Service, actor role) {
 
 // attentionClaimParameter marks a watch whose TUI shows notifications.
 const attentionClaimParameter = "notify"
+
+// attentionDisplayAckParameter opts into the acknowledged handoff.
+const attentionDisplayAckParameter = "display_ack"
 
 // attentionHostParameter carries the bundle ID of the app that hosts the TUI.
 const attentionHostParameter = "host"
@@ -144,9 +187,17 @@ type attentionClaim struct {
 	Granted bool `json:"granted"`
 }
 
+type attentionOffer struct {
+	Offer string `json:"offer"`
+}
+
+type attentionDisplay struct {
+	Receipt string `json:"receipt"`
+}
+
 // streamAttention writes each event as one JSON line until the TUI
-// disconnects. An event the TUI never claims, because the connection ended or
-// the TUI read it too late, gets the service's own notification. The
+// disconnects. A handoff that expires without a display report or legacy
+// claim falls back to the service's own notification. The
 // notification preference is read for every event, so "notifications off"
 // silences the TUI as well as the desktop.
 func streamAttention(w http.ResponseWriter, r *http.Request, events <-chan core.WorkerAttention) {
@@ -177,25 +228,45 @@ func streamAttention(w http.ResponseWriter, r *http.Request, events <-chan core.
 	}
 }
 
-// ClaimAttention asks the service to leave the notification for an event to
-// this TUI. Only a granted claim lets the TUI show it; otherwise the service
-// shows or showed its own.
+// ClaimAttention takes a notification under the legacy protocol.
 func (c *Client) ClaimAttention(ctx context.Context, id string) (bool, error) {
 	claim, err := call[attentionClaim](ctx, c, http.MethodPost, "/attention/"+url.PathEscape(id)+"/claim", nil)
 	return claim.Granted, err
+}
+
+// ReserveAttention asks for the display receipt for a selected offer.
+func (c *Client) ReserveAttention(ctx context.Context, id, offer string) (core.AttentionReservation, error) {
+	body, err := json.Marshal(attentionOffer{Offer: offer})
+	if err != nil {
+		return core.AttentionReservation{}, err
+	}
+	return call[core.AttentionReservation](ctx, c, http.MethodPost, "/attention/"+url.PathEscape(id)+"/reserve", bytes.NewReader(body))
+}
+
+// ReportAttentionDisplayed reports a successful terminal write.
+func (c *Client) ReportAttentionDisplayed(ctx context.Context, id, receipt string) error {
+	body, err := json.Marshal(attentionDisplay{Receipt: receipt})
+	if err != nil {
+		return err
+	}
+	_, err = call[struct{}](ctx, c, http.MethodPost, "/attention/"+url.PathEscape(id)+"/displayed", bytes.NewReader(body))
+	return err
 }
 
 // WatchAttention tells the service that a TUI is open and hands notice every
 // worker that starts waiting for the user, until ctx ends or the connection
 // closes. With ClaimNotifications set the TUI may raise the notifications
 // itself: the events it should show arrive with Notify set, and it shows one
-// only after ClaimAttention granted it. HostApp names the app that hosts the
-// TUI, so a notification the service shows itself brings that app to the
-// front on a click.
+// only after a reservation or legacy claim succeeds. HostApp names the app
+// that hosts the TUI, so the service's own notification brings that app to
+// the front on a click.
 func (c *Client) WatchAttention(ctx context.Context, options core.AttentionWatchOptions, notice func(core.WorkerAttention)) error {
 	query := url.Values{}
 	if options.ClaimNotifications {
 		query.Set(attentionClaimParameter, "1")
+		if options.DisplayAck {
+			query.Set(attentionDisplayAckParameter, "1")
+		}
 	}
 	if options.HostApp != "" {
 		query.Set(attentionHostParameter, options.HostApp)
@@ -294,6 +365,18 @@ func (c *Client) AnswerQuestion(ctx context.Context, id string, answers worker.Q
 func (c *Client) DeclineQuestion(ctx context.Context, id string) error {
 	_, err := call[struct{}](ctx, c, http.MethodPost, "/questions/"+url.PathEscape(id)+"/decline", nil)
 	return err
+}
+
+func (c *Client) AnswerQuestionForRequest(ctx context.Context, workerID, requestID, id string, answers worker.QuestionAnswers) error {
+	body, err := json.Marshal(answers)
+	if err != nil {
+		return err
+	}
+	return c.decideForRequest(ctx, workerID, requestID, "questions", id, "answer", bytes.NewReader(body))
+}
+
+func (c *Client) DeclineQuestionForRequest(ctx context.Context, workerID, requestID, id string) error {
+	return c.decideForRequest(ctx, workerID, requestID, "questions", id, "decline", nil)
 }
 
 func (c *Client) MarkResultRead(ctx context.Context, id string) error {

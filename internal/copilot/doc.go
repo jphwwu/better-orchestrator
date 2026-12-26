@@ -144,4 +144,8 @@
 // and cost about four AI credits. The fake ACP server of copilottest
 // replays the measured protocol; the fixtures it adds without a measured
 // transcript are marked as assumed there, for ticket 09 to check.
+//
+// project_measure_real_test.go measures project mode on a release that is not
+// supported yet. It has an opt-in and a credit budget of its own, described at
+// the top of that file.
 package copilot

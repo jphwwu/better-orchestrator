@@ -194,14 +194,19 @@ func TestFirstPromptOfASessionCarriesTheCharterAndTheExcerpts(t *testing.T) {
 	for _, part := range []string{
 		"You are a read-only Better Orchestrator worker.",
 		readOnlyRule,
-		"Shell commands are refused in this worker; read and search files with the file tools (view, grep, glob).",
+		"Read and search with the file tools (view, grep, glob), then report.",
+		"Do not edit files or run shell commands.",
+		"Copilot CLI reports refusals as permission denials.",
 		"A refused command does not mean the file is unreadable.",
 		history,
 		"New request:\nContinue.",
 	} {
-		if !strings.Contains(first, part) {
-			t.Errorf("the first prompt lacks %q:\n%s", part, first)
+		if count := strings.Count(first, part); count != 1 {
+			t.Errorf("the first prompt contains %q %d times, want once:\n%s", part, count, first)
 		}
+	}
+	if count := strings.Count(first, "(view, grep, glob)"); count != 1 {
+		t.Errorf("the first prompt lists the file tools %d times, want once:\n%s", count, first)
 	}
 	if prompts[1] != "And then?" {
 		t.Errorf("the follow-up repeats the charter or the excerpts: %q", prompts[1])

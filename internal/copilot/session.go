@@ -183,6 +183,13 @@ type openOptions struct {
 	// owner is where a writer's start attempt saves its record
 	// (worker.Descriptor.OwnerDirectory); empty makes none.
 	owner string
+	// measuringProjectRelease is Backend's.
+	measuringProjectRelease string
+}
+
+func (options openOptions) fileToolsOnly(release string) bool {
+	return release == "1.0.129" && options.role == worker.ReadOnly && options.noQuestions &&
+		!importsConfiguration(options.configuration)
 }
 
 // open starts Copilot in the worker's sandbox, creates or loads the session,
@@ -249,8 +256,10 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 		return nil, err
 	}
 	if options.configuration.ProjectOnly {
-		if err := checkProjectRelease(release); err != nil {
-			return nil, err
+		if options.measuringProjectRelease == "" || release != options.measuringProjectRelease {
+			if err := checkProjectRelease(release); err != nil {
+				return nil, err
+			}
 		}
 		if err := checkProjectHome(options.home); err != nil {
 			return nil, err
@@ -296,11 +305,17 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	if options.maxCredits > 0 {
 		args = append(args, fmt.Sprintf("--max-ai-credits=%d", options.maxCredits))
 	}
+	// Only the isolated, noninteractive reader needs no question tool,
+	// imported skills, MCP tools or Git broker. The service still checks
+	// permissions independently of what the CLI advertises to the model.
+	if options.fileToolsOnly(release) {
+		args = append(args, "--available-tools", "view", "grep", "glob")
+	}
 	launched = true
 	conn, err := start(ctx, launch{
 		binary: options.binary, arguments: args, directory: inputs.checkout, home: options.home, temporary: temporary.root,
 		environment: environment, gitRuns: session.gitTool.stillRuns,
-		owner: options.owner, writes: options.role == worker.Writing,
+		owner: options.owner,
 	})
 	if err != nil {
 		session.gitTool.close()

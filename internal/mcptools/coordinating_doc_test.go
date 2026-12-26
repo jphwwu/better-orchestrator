@@ -2,25 +2,143 @@ package mcptools
 
 import (
 	"context"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// TestCoordinatingDocumentNamesEveryMCPTool compares the tool column of the
+// guide's interface overview with the registered tools.
 func TestCoordinatingDocumentNamesEveryMCPTool(t *testing.T) {
 	doc, err := os.ReadFile("../../docs/coordinating-agent.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	documented := map[string]bool{}
-	for _, match := range regexp.MustCompile("`([a-z]+(?:_[a-z]+)+)`").FindAllStringSubmatch(string(doc), -1) {
-		documented[match[1]] = true
+	if differences := toolInventoryDifferences(string(doc), mcpToolNames(t)); len(differences) > 0 {
+		t.Fatal(strings.Join(differences, ", "))
 	}
-	actual := mcpToolNames(t)
+}
+
+func TestToolInventoryIgnoresCodeOutsideTheToolColumn(t *testing.T) {
+	doc := strings.Join([]string{
+		"# Guide",
+		"",
+		"Prose may name `access_report` and `submission_id`.",
+		"",
+		"## Interfaces",
+		"",
+		"Send `finished_revision` as a field.",
+		"",
+		"| CLI | MCP tools | Purpose |",
+		"| --- | --- | --- |",
+		"| `start` | `start_worker`, `preview_worker_start` | Returns `access_report` and `submission_id`. |",
+		"| `demo` | – | Open the offline TUI. |",
+		"| `wait` | `wait_for_reply` | Example: `a | b` with `finished_revision`. |",
+		"",
+		"The answer's `wip_commit` names the commit.",
+		"",
+		"```json",
+		`{"submission_id": "1", "wip_commit": "abc"}`,
+		"```",
+		"",
+		"## Later",
+		"",
+		"Read `access_report`.",
+	}, "\n")
+	actual := map[string]bool{"start_worker": true, "preview_worker_start": true, "wait_for_reply": true}
+	if differences := toolInventoryDifferences(doc, actual); len(differences) > 0 {
+		t.Fatal(strings.Join(differences, ", "))
+	}
+}
+
+func TestToolInventoryReportsDifferencesByName(t *testing.T) {
+	const (
+		heading = "## Interfaces\n\n"
+		header  = "| CLI | MCP tools | Purpose |\n| --- | --- | --- |\n"
+	)
+	actual := map[string]bool{"start_worker": true, "wait_for_reply": true}
+	for _, test := range []struct {
+		name, doc string
+		want      []string
+	}{
+		{
+			name: "a mention in prose or purpose does not replace the entry",
+			doc:  heading + header + "| `start` | `start_worker` | Then call `wait_for_reply`. |\n\nUse `wait_for_reply`.\n",
+			want: []string{"undocumented: wait_for_reply"},
+		},
+		{
+			name: "misspelled tool",
+			doc:  heading + header + "| `start` | `start_worker`, `wait_for_replay` | Start. |\n",
+			want: []string{"undocumented: wait_for_reply", "unknown: wait_for_replay"},
+		},
+		{
+			name: "tool that does not exist",
+			doc:  heading + header + "| `start` | `start_worker`, `wait_for_reply`, `stop` | Start. |\n",
+			want: []string{"unknown: stop"},
+		},
+		{
+			name: "entry without code formatting",
+			doc:  heading + header + "| `start` | `start_worker`, wait_for_reply | Start. |\n",
+			want: []string{`not a code-formatted tool name: "wait_for_reply"`, "undocumented: wait_for_reply"},
+		},
+		{
+			name: "table outside the interface overview",
+			doc:  heading + "## Other\n\n" + header + "| `start` | `start_worker`, `wait_for_reply` | Start. |\n",
+			want: []string{"no tool table in the interface overview"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := toolInventoryDifferences(test.doc, actual); !slices.Equal(got, test.want) {
+				t.Errorf("differences = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// toolInventoryDifferences compares the MCP tools column of the table under
+// "## Interfaces", the binding tool list of the guide, with the actual tools. A
+// cell holds comma-separated code spans, or a dash for a command without an MCP
+// tool. Code elsewhere in the guide is not an inventory entry.
+func toolInventoryDifferences(doc string, actual map[string]bool) []string {
+	_, section, _ := strings.Cut("\n"+doc, "\n## Interfaces\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	_, rows, found := strings.Cut(section, "\n| CLI | MCP tools | Purpose |\n| --- | --- | --- |\n")
+	if !found {
+		return []string{"no tool table in the interface overview"}
+	}
 	var differences []string
+	documented := map[string]bool{}
+	codeName := regexp.MustCompile("^`([^`]+)`$")
+	for _, row := range strings.Split(rows, "\n") {
+		if !strings.HasPrefix(row, "|") {
+			break
+		}
+		// The purpose may contain pipes, so it stays in the last part.
+		cells := strings.SplitN(row, "|", 4)
+		if len(cells) < 4 {
+			differences = append(differences, fmt.Sprintf("incomplete tool table row: %q", row))
+			continue
+		}
+		tools := strings.TrimSpace(cells[2])
+		if tools == "–" {
+			continue
+		}
+		for _, entry := range strings.Split(tools, ",") {
+			entry = strings.TrimSpace(entry)
+			match := codeName.FindStringSubmatch(entry)
+			if match == nil {
+				differences = append(differences, fmt.Sprintf("not a code-formatted tool name: %q", entry))
+				continue
+			}
+			documented[match[1]] = true
+		}
+	}
 	for name := range actual {
 		if !documented[name] {
 			differences = append(differences, "undocumented: "+name)
@@ -32,9 +150,7 @@ func TestCoordinatingDocumentNamesEveryMCPTool(t *testing.T) {
 		}
 	}
 	sort.Strings(differences)
-	if len(differences) > 0 {
-		t.Fatal(strings.Join(differences, ", "))
-	}
+	return differences
 }
 
 // TestReferenceToolListNamesEveryMCPTool checks the sentence of the reference

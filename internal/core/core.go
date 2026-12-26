@@ -50,6 +50,7 @@ func defaultBackends(s *Service) *worker.Registry {
 }
 
 type StartInput struct {
+	RunBudget    *RunBudget        `json:"run_budget,omitempty" jsonschema:"Explicit owner-scoped run ID and AI credit budget, in nano-AIU. Requires a submission ID. Other cost units require a one-time user approval for each start."`
 	ProjectOnly  bool              `json:"project_only,omitempty" jsonschema:"Require verified project access before the task. Only measured Copilot CLI on macOS, with isolated configuration and explicitly listed read paths. No approvals, external MCP, user imports, reviews or host checks."`
 	Profile      string            `json:"profile,omitempty" jsonschema:"User-local worker profile name to supply defaults"`
 	Name         string            `json:"name,omitempty" jsonschema:"Display name for the worker (default: repository directory name)"`
@@ -117,6 +118,7 @@ type SubmitInput struct {
 
 	ConversationLabel string      `json:"conversation_label,omitempty" jsonschema:"Label of your conversation in the TUI, for all its workers, old and new, until you set it again. Name the topic of the work, not the directory. Without it the label stays as it is"`
 	WorkerOwner       WorkerOwner `json:"-"`
+	BudgetOwnerID     string      `json:"-"` // Private session identity for budget authorization.
 
 	Reviewer ReviewerOptions `json:"reviewer,omitzero" jsonschema:"Independent read-only review and optional correction rounds for this writing request"`
 	NoReview bool            `json:"no_review,omitempty" jsonschema:"Send without the profile's review"`
@@ -260,9 +262,14 @@ type RequestStatus struct {
 	Request
 	RequestWorkerStatus
 	AwaitingAnswer bool `json:"awaiting_answer,omitempty"`
+	// CredentialSources is set on a status read, not on a wait
+	// (credential_sources.go).
+	CredentialSources *CredentialSources `json:"credential_sources,omitempty"`
+	WorktreeRecovery  *WorktreeRecovery  `json:"worktree_recovery,omitempty"`
 	// AlsoStalled lists the other requests of a wait on several that are
 	// stalled when the wait returns (stall.go).
-	AlsoStalled []StalledRequest `json:"also_stalled,omitempty"`
+	AlsoStalled        []StalledRequest       `json:"also_stalled,omitempty"`
+	AlsoProgressChecks []RequestProgressCheck `json:"also_progress_checks,omitempty"`
 	// AckID identifies the result, questions and stalls to confirm together.
 	AckID string `json:"ack_id,omitempty"`
 }
@@ -285,7 +292,8 @@ type RequestWorkerStatus struct {
 	ModelCall    *ModelCallStatus `json:"model_call,omitempty"`
 	// Stalled is set while the request's runtime has been silent longer than
 	// its stall limit (stall.go). The request stays working.
-	Stalled *Stall `json:"stalled,omitempty"`
+	Stalled       *Stall         `json:"stalled,omitempty"`
+	ProgressCheck *ProgressCheck `json:"progress_check,omitempty"`
 	// StallAfterSeconds is the worker's own stall limit; without it the
 	// service's applies.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
@@ -310,6 +318,8 @@ type RequestWorkerStatus struct {
 
 type Worker struct {
 	WorkerIdentity
+	RunBudget      *RunBudget         `json:"run_budget,omitempty"`
+	RunCostGroup   string             `json:"run_cost_group,omitempty"`
 	Profile        string             `json:"profile,omitempty"`
 	Runtime        Runtime            `json:"runtime"`
 	Provider       string             `json:"provider,omitempty"`
@@ -334,7 +344,8 @@ type Worker struct {
 	PendingQuestion string `json:"pending_question,omitempty"`
 	// Stalled is set only on the copies returned by List, ListWorkers and
 	// Snapshot, while the worker's active request is stalled.
-	Stalled *Stall `json:"stalled,omitempty"`
+	Stalled       *Stall         `json:"stalled,omitempty"`
+	ProgressCheck *ProgressCheck `json:"progress_check,omitempty"`
 	// ModelSilence is set only on the copies returned by List, ListWorkers and
 	// Snapshot, while the worker's active request has been silent longer than
 	// the silence threshold, below its stall limit as well.
@@ -371,6 +382,8 @@ type Worker struct {
 	RequestIDs        []string  `json:"request_ids,omitempty"`
 	Worktree          *Worktree `json:"worktree,omitempty"`
 	WorktreeRemoved   bool      `json:"worktree_removed,omitempty"`
+	// WorktreeHold is projected from service state for the TUI snapshot.
+	WorktreeHold string `json:"worktree_hold,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
 	DiffBase *DiffBase `json:"diff_base,omitempty"`
@@ -412,8 +425,9 @@ type Worker struct {
 }
 
 type WorkerList struct {
-	Workers []Worker `json:"workers"`
-	Omitted int      `json:"omitted,omitempty"`
+	Workers        []Worker                 `json:"workers"`
+	Omitted        int                      `json:"omitted,omitempty"`
+	RunCostReports map[string]RunCostReport `json:"run_cost_reports,omitempty"`
 }
 
 type Snapshot struct {
@@ -424,10 +438,10 @@ type Snapshot struct {
 	Requests         map[string]Request `json:"requests"`
 	PlanLimits       *PlanLimits        `json:"plan_limits,omitempty"`
 	ClaudePlanLimits *ClaudePlanLimits  `json:"claude_plan_limits,omitempty"`
-	// RunCosts sums the cost of each run label's requests, a request with
-	// its reviews and correction rounds counted once (cost_sum.go). A
-	// service of an older build sends none.
-	RunCosts map[string]CostSum `json:"run_costs,omitempty"`
+	// RunCosts retains the label-only view for unambiguous labels.
+	// RunCostReports separates each owner's runs and their visible costs.
+	RunCosts       map[string]CostSum       `json:"run_costs,omitempty"`
+	RunCostReports map[string]RunCostReport `json:"run_cost_reports,omitempty"`
 	// ClosedWorkers carries the closed worker metadata requested by ps --run.
 	ClosedWorkers []Worker `json:"closed_workers,omitempty"`
 
@@ -506,12 +520,15 @@ type workerRun struct {
 }
 
 type requestRun struct {
-	output        runtimeOutput
-	request       Request
-	modelChange   codex.ModelSettings
-	done          chan struct{}
-	cancelContext context.Context
-	cancel        context.CancelFunc
+	budgetReserved   bool
+	budgetReturned   bool
+	budgetMeterError bool
+	output           runtimeOutput
+	request          Request
+	modelChange      codex.ModelSettings
+	done             chan struct{}
+	cancelContext    context.Context
+	cancel           context.CancelFunc
 	// wip is set when the cancel asked for the request's partial changes to
 	// be committed; wipDone, once that was tried. wipBlocked is why it must
 	// not be tried: a process of the worker may still change the worktree.
@@ -573,6 +590,7 @@ type requestRun struct {
 	stalled        bool
 	stalledAt      time.Time
 	stallConfirmed map[string]int
+	toolProgress   toolProgress
 	// restart is set once a restart of this request has begun (restart_request.go).
 	restart *requestRestart
 	// stalledAtCancel is set when the request was stalled as it was
@@ -588,8 +606,10 @@ type requestRun struct {
 }
 
 type Service struct {
-	context context.Context
-	binary  string
+	budgetStarts map[string]budgetStart
+	budgetError  error
+	context      context.Context
+	binary       string
 	requestState
 	backends         *worker.Registry
 	mu               sync.Mutex
@@ -640,9 +660,8 @@ type Service struct {
 	conversationViews map[string]int
 	// attentionWatches are the connected TUIs, oldest first.
 	attentionWatches []*attentionWatch
-	// unclaimedAttention holds, by ID, the events a TUI was asked to notify
-	// while their claim window is open.
-	unclaimedAttention map[string]unclaimedAttention
+	// pendingAttention holds notification offers and reservations by event ID.
+	pendingAttention map[string]*pendingAttention
 
 	providerQuotaPath string
 	// copilotQuota is the cached remaining Copilot AI credits.
@@ -706,12 +725,14 @@ func NewService(ctx context.Context, stateDir, codexBinary, providerQuotaPath st
 	if err := s.restore(); err != nil {
 		return nil, err
 	}
+	s.restoreBudgetStarts()
 	s.watchLeftovers()
 	s.restoreBundles()
 	s.removeStaleDiffSnapshots()
-	s.removeCopilotScratch()
+	s.reportCopilotScratch()
 	// It reads the workers before retryLeftoverCleanup starts to change them.
 	s.endLeftoversInBackground()
+	s.startRuntimeCleanup()
 	s.retryLeftoverCleanup()
 	s.resumeAcceptedRemovals()
 	s.startRuntimeRecordPruning()
@@ -811,6 +832,10 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		return Receipt{}, err
 	}
 
+	if err := input.validateRunBudget(); err != nil {
+		return Receipt{}, err
+	}
+	input.RunBudget = clonePtr(input.RunBudget)
 	asked := askedStart(input.Options())
 	submission, prepared, err := s.prepareStart(asked, input, repositoryPath)
 	if err != nil {
@@ -819,9 +844,13 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 
 	s.mu.Lock()
 	receipt, found, err := s.replayLocked(submission, input.Task, Coordinator)
+	budgetErr := s.budgetError
 	s.mu.Unlock()
 	if found {
 		return receipt, err
+	}
+	if input.RunBudget != nil && budgetErr != nil {
+		return Receipt{}, budgetErr
 	}
 
 	launch, err := s.resolveStart(asked, prepared)
@@ -887,6 +916,11 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		return Receipt{}, err
 	}
 	run.worker.WorkerOwner = owner
+	if err := s.checkBudgetMembershipLocked(run.worker); err != nil {
+		s.mu.Unlock()
+		sourceUse.Close()
+		return Receipt{}, err
+	}
 	submission.ResolvedAccess = launch.accessReport()
 	request := s.newRequest(run.worker, input.Task, Coordinator, submission, launch.Reviewer)
 	request.request.RestartOf = input.restartOf
@@ -982,6 +1016,14 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 		}
 		if validationErr != nil {
 			return Receipt{}, validationErr
+		}
+		if targetRun, err := s.workerLocked(input.WorkerID); err == nil {
+			if err := checkBudgetSubmit(targetRun.worker, input, sender); err != nil {
+				return Receipt{}, err
+			}
+			if targetRun.worker.RunBudget != nil {
+				submission.BudgetOwner = targetRun.worker.OwnerID
+			}
 		}
 		if receipt, found, err := s.replayLocked(submission, input.Task, sender); found {
 			return receipt, err
@@ -1086,6 +1128,9 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 		return Receipt{}, err
 	}
 	if plan.into != nil {
+		if run.worker.RunBudget != nil {
+			return Receipt{}, refuseSendNow("a budgeted run requires a separate reservation for each new prompt; queue the message")
+		}
 		return s.sendNowLocked(ctx, run, plan.into, input, sender, target)
 	}
 
@@ -1232,6 +1277,7 @@ func (s *Service) ListWorkers(ownerID string, all bool) WorkerList {
 	if !all && ownerID != "" {
 		workers = slices.DeleteFunc(workers, func(worker Worker) bool { return worker.OwnerID != ownerID })
 	}
+	costs := s.runCostReportsLocked(workers, ownerID, all)
 	questions := make(map[string]Question, len(s.pendingQuestions))
 	for _, pending := range s.pendingQuestions {
 		id := pending.worker.worker.ID
@@ -1253,7 +1299,7 @@ func (s *Service) ListWorkers(ownerID string, all bool) WorkerList {
 		workers[i].ClosedAt = time.Time{}
 	}
 
-	return CompactWorkerList(WorkerList{Workers: workers})
+	return CompactWorkerList(WorkerList{Workers: workers, RunCostReports: costs})
 }
 
 // MaxListedActivity is the longest latest_activity a worker list returns.
@@ -1299,8 +1345,9 @@ func (s *Service) SnapshotForRun(label string) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	data := s.snapshotMetadataLocked()
-	data.Workers, data.Requests = s.workerSnapshotsLocked(), make(map[string]Request)
+	workers := s.workerSnapshotsLocked()
+	data := s.snapshotMetadataLocked(workers)
+	data.Workers, data.Requests = workers, make(map[string]Request)
 	if label = workerLabel(label); label != "" {
 		data.ClosedWorkers = s.closedWorkersForRunLocked(label)
 	}
@@ -1319,10 +1366,11 @@ func (s *Service) SnapshotForRun(label string) Snapshot {
 	return data
 }
 
-func (s *Service) snapshotMetadataLocked() Snapshot {
+func (s *Service) snapshotMetadataLocked(workers []Worker) Snapshot {
+	reports := s.runCostReportsLocked(workers, "", true)
 	return Snapshot{
 		AutoClosed: slices.Clone(s.autoClosed), HistoryProblems: cloneHistoryProblems(s.historyProblems),
-		PlanLimits: s.planLimits, ClaudePlanLimits: s.claudePlanLimits, RunCosts: s.runCostsLocked(),
+		PlanLimits: s.planLimits, ClaudePlanLimits: s.claudePlanLimits, RunCosts: legacyRunCosts(reports), RunCostReports: reports,
 	}
 }
 
@@ -1352,11 +1400,14 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 		}
 		s.applyCopilotQuota(run)
 		worker := run.worker.snapshot()
+		worker.WorktreeHold = s.workerHoldLocked(worker, run)
+		worker.RunCostGroup = s.runCostWorkerLocked(worker).costGroup()
 		if run.mcpStatusSource != nil {
 			worker.MCPServerStatuses = run.mcpStatusSource.MCPServerStatuses()
 		}
 		if run.active != nil {
 			worker.Stalled = s.stallLocked(run, run.active)
+			worker.ProgressCheck, _ = s.progressCheckLocked(run, run.active)
 			worker.ModelSilence = s.modelSilenceLocked(run, run.active)
 			worker.ModelCall = modelCallStatus(run, run.active)
 			worker.SendNowUnavailable = run.active.steering.Unavailable()
@@ -1378,6 +1429,7 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 }
 
 func (w Worker) snapshot() Worker {
+	w.RunBudget = clonePtr(w.RunBudget)
 	// The start of a reviewer must succeed before anything reports the read
 	// paths it inherits.
 	if w.ReviewOf != "" && w.StartupPending {
@@ -1417,7 +1469,15 @@ func (s *Service) Status(requestID string) (RequestStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.statusLocked(requestID)
+	return s.inspectedStatusLocked(requestID)
+}
+
+func (s *Service) inspectedStatusLocked(requestID string) (RequestStatus, error) {
+	status, err := s.statusLocked(requestID)
+	if err == nil {
+		status.CredentialSources = credentialSources(status.RequestWorkerStatus)
+	}
+	return status, err
 }
 
 func (s *Service) statusLocked(requestID string) (RequestStatus, error) {
@@ -1476,6 +1536,7 @@ func (s *Service) requestWorkerStatusLocked(worker *workerRun, run *requestRun) 
 	status.ModelSilence = s.modelSilenceLocked(worker, run)
 	status.ModelCall = modelCallStatus(worker, run)
 	status.Stalled = s.stallLocked(worker, run)
+	status.ProgressCheck, _ = s.progressCheckLocked(worker, run)
 	status.HeavySlot = s.heavySlotStatusLocked(worker)
 	return status
 }

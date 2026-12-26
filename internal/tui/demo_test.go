@@ -20,7 +20,7 @@ func TestDemoRendersEachScene(t *testing.T) {
 	}{
 		{"watch", nil, []string{"Quick start", "0:42", "A small API for tracking shipments."}},
 		{"answer", []tea.KeyMsg{down, {Type: tea.KeyF4}}, []string{"Worker question · Test scan", "Which command should the Quick Start show?"}},
-		{"result", []tea.KeyMsg{down, down}, []string{"Worker reply · unread", "Committed the change on the worker branch."}},
+		{"result", []tea.KeyMsg{down, down}, []string{"Worker reply · unread", "Committed the change on the worker branch.", "Check · passed"}},
 		{"keys", []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune{'?'}}}, []string{"All keys", "Select a worker"}},
 	} {
 		t.Run(scene.name, func(t *testing.T) {

@@ -10,7 +10,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
@@ -26,7 +25,8 @@ import (
 // test keeps them in step.
 var inboxKeyActions = map[string]string{
 	"ctrl+l": "inbox", "ctrl+f": "inbox-filter", "up": "inbox-up", "down": "inbox-down", "f4": "inbox-review",
-	"pgup": "pgup", "pgdown": "pgdown", "ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group",
+	"alt+r": "inbox-selected",
+	"pgup":  "pgup", "pgdown": "pgdown", "ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group",
 	"alt+up": "group-prev", "alt+down": "group-next", "alt+enter": "toggle-group",
 	"ctrl+t": "toggle-raw", "f5": "oldest", "f7": "rename", "f8": "model-picker", "f9": "settings", "f10": "changes", "f12": "scope",
 	"ctrl+r": "retry", "ctrl+x": "close-failed", "alt+x": "close-finished", "ctrl+w": "copy-reply", "ctrl+c": "quit", "tab": "next-session", "shift+tab": "previous-session",
@@ -230,9 +230,34 @@ func (m model) inboxAction(action string) (tea.Model, tea.Cmd) {
 	case "inbox-review":
 		cmd := m.openFirstCard()
 		return m, cmd
+	case "inbox-selected":
+		if card, result := m.selectedInboxAttention(); card != nil {
+			cmd := m.openCard(*card)
+			return m, cmd
+		} else if result != "" {
+			m.focusedResult = result
+		}
 	}
 
 	return m, nil
+}
+
+func (m model) selectedInboxAttention() (card *needsYouCard, resultID string) {
+	if !m.hasSelectedWorker() {
+		return nil, ""
+	}
+	for _, card := range m.needsYouCards() {
+		if card.worker == m.selected && card.kind != stalledAttention {
+			return &card, ""
+		}
+	}
+	worker := m.data.Workers[m.selected]
+	for _, item := range slices.Backward(m.workerAttention(m.current, m.data, worker)) {
+		if item.kind == failureAttention || item.kind == replyAttention {
+			return nil, item.requestID
+		}
+	}
+	return nil, ""
 }
 
 // needsReading reports whether a worker belongs in the Inbox's filtered
@@ -243,7 +268,9 @@ func (m model) needsReading(worker core.Worker) bool {
 		return true
 	}
 
-	return m.stateOf(m.current, m.data, worker) == stateWorking
+	// An unknown status does not say that the worker needs nothing.
+	state := m.stateOf(m.current, m.data, worker)
+	return state == stateWorking || state == stateUnknown
 }
 
 // inboxMatches counts the workers the filter lets through.
@@ -299,9 +326,12 @@ func (m *model) openFirstCard() tea.Cmd {
 // worker question, or for a stalled request the model picker, which offers
 // its restart with another model.
 func (m *model) openCard(card needsYouCard) tea.Cmd {
+	if card.kind != stalledAttention {
+		m.rememberDecisionOrigin()
+	}
 	switch card.kind {
 	case approvalAttention:
-		m.openApproval(card.worker, card.approval)
+		m.openApproval(card.worker, card.requestID, card.approval)
 		return nil
 	case stalledAttention:
 		m.selectWorker(card.worker)
@@ -342,14 +372,21 @@ func (m model) inboxTop(width, height int) inboxView {
 	if len(cards) > 0 && room > 0 {
 		title := " NEEDS YOU · " + strconv.Itoa(len(cards))
 		if room-2 < leastCardRows {
-			// No room for a card: the title alone says what waits.
+			// Keep the target and action visible even when the preview cannot fit.
 			view.cards[0] = cards[0]
-			view.add(fit(s.warning.Render(title)+" "+s.renderButton(m.cardButton(cards[0])), width))
+			action := s.renderButton(m.cardButton(cards[0]))
+			name := fitWorkerName(m.data.Workers[cards[0].worker].DisplayName(),
+				width-lipgloss.Width(title)-lipgloss.Width(action)-5)
+			view.add(fit(s.warning.Render(title)+" · "+s.bold.Render(name)+" "+action, width))
 		} else {
 			view.add(s.warning.Render(title))
 			room -= 2
 
-			first := m.firstCard(cards, width, room)
+			previewRoom := room
+			if len(cards) > 1 && room >= leastCardRows+nextCardRows {
+				previewRoom -= nextCardRows
+			}
+			first := m.firstCard(cards, width, previewRoom)
 			for _, line := range first {
 				view.cards[len(view.lines)] = cards[0]
 				view.add(line)
@@ -358,11 +395,6 @@ func (m model) inboxTop(width, height int) inboxView {
 
 			rest := cards[1:]
 			shown := min(len(rest), room/nextCardRows)
-			if shown < len(rest) && room-shown*nextCardRows < 1 {
-				// The titles count the cards, so the line for the rest is
-				// the first thing to go.
-				shown = max(0, shown-1)
-			}
 			for index, card := range rest[:shown] {
 				for _, line := range m.nextCard(card, index+2, len(cards), width) {
 					view.cards[len(view.lines)] = card
@@ -370,9 +402,13 @@ func (m model) inboxTop(width, height int) inboxView {
 				}
 			}
 			if shown < len(rest) {
-				view.add(s.muted.Render(fmt.Sprintf(" +%d more waiting", len(rest)-shown)))
+				// Use the separator row for the next card's target and kind.
+				card := rest[shown]
+				view.cards[len(view.lines)] = card
+				view.add(m.cardTitle(card, shown+2, len(cards), width))
+			} else {
+				view.add("")
 			}
-			view.add("")
 		}
 	}
 
@@ -478,12 +514,12 @@ func (m model) cardTitle(card needsYouCard, position, total, width int) string {
 
 	glyph := stateNeedsYou.styled(s) + " "
 	room := width - 4 - 2 - lipgloss.Width(lead) - 2 - lipgloss.Width(tail)
-	name := oneLine(m.data.Workers[card.worker].DisplayName())
+	name := m.data.Workers[card.worker].DisplayName()
 	if room < 4 {
 		tail = ""
 		room = width - 4 - 2 - lipgloss.Width(lead) - 2
 	}
-	name = ansi.Truncate(name, max(1, room), "…")
+	name = fitWorkerName(name, max(1, room))
 
 	return " " + s.muted.Render(lead) + glyph + s.bold.Render(name) + s.muted.Render(tail) + " "
 }
@@ -552,11 +588,14 @@ func (m model) clickInbox(y int) (tea.Model, tea.Cmd) {
 
 // inboxFooterButtons is the Inbox's footer. It holds no decision.
 func (m model) inboxFooterButtons() []button {
-	var buttons []button
+	buttons := m.draftDeliveryButtons()
 	if cards := m.needsYouCards(); len(cards) > 0 {
 		b := m.cardButton(cards[0])
 		b.action = "inbox-review"
 		buttons = append(buttons, b)
+	}
+	if card, result := m.selectedInboxAttention(); card != nil || result != "" {
+		buttons = append(buttons, button{key: m.keys.alt("R"), label: "inspect selected", action: "inbox-selected", compact: m.isNarrow()})
 	}
 
 	// Attention, close, the way back to the main screen and "?" are in the

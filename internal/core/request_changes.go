@@ -42,23 +42,27 @@ type TestEvidence struct {
 func (s *Service) InspectRequestChanges(ctx context.Context, requestID string, patch bool) (RequestChanges, error) {
 	s.mu.Lock()
 	worker, _, err := s.changesTargetLocked(requestID)
+	before := s.worktreeHoldLocked(worker)
 	s.mu.Unlock()
 	if err != nil {
 		return RequestChanges{}, err
 	}
 
-	worktree := inspectWorktree(ctx, worker, inspectionOptions{patch: patch, revision: true})
+	worktree := inspectWorktree(ctx, worker, inspectionOptions{patch: patch, revision: true, recovery: true})
 	// A replacement panel or a follow-up may have started during Git I/O.
 	// Take the history and its reviewer links together after inspection.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	worker, r, err := s.changesTargetLocked(requestID)
+	latest, r, err := s.changesTargetLocked(requestID)
 	if err != nil {
 		return RequestChanges{}, err
 	}
-	result := s.changesHistoryLocked(worker, r)
+	result := s.changesHistoryLocked(latest, r)
+	if recovery := worktree.Recovery; recovery != nil {
+		s.completeRecoveryLocked(recovery, worker, r, before)
+	}
 	result.Worktree = worktree
-	current := result.Worktree.Revision
+	current := worktree.evidenceRevision()
 	if result.Correction != nil {
 		for i := range result.Correction.Rounds {
 			if test := result.Correction.Rounds[i].Test; test != nil {
@@ -71,7 +75,7 @@ func (s *Service) InspectRequestChanges(ctx context.Context, requestID string, p
 	if result.Test != nil {
 		result.Test.Match = result.Test.MatchRevision(current)
 	}
-	result.Acceptance = s.acceptanceLocked(worker, r, result)
+	result.Acceptance = s.acceptanceLocked(latest, r, result)
 	return result, nil
 }
 

@@ -30,13 +30,25 @@ var probes = struct {
 	boot         func() string
 	processStart func(pid int) (int64, error)
 	groupAlive   func(group int) (bool, error)
-	kill         func(group int) error
+	kill         func(group int, started int64) error
 	finder       func(marker Marker) (Finder, error)
 }{
 	boot:         bootStamp,
 	processStart: processgroup.LeaderStart,
 	groupAlive:   groupAlive,
-	kill:         processgroup.Kill,
+	kill: func(group int, started int64) error {
+		lease, exited, err := processgroup.GuardRecordedGroup(group, started)
+		if err != nil {
+			// A group proven gone between the probes needs no signal.
+			if alive, probeErr := groupAlive(group); probeErr == nil && !alive {
+				return nil
+			}
+			return err
+		}
+		_ = lease.Close()
+		<-exited
+		return nil
+	},
 	finder: func(marker Marker) (Finder, error) {
 		found, err := sandbox.NewProcessMarker(marker.Writable, marker.Protected)
 		return found, err
@@ -124,10 +136,20 @@ func settleAs(ctx context.Context, dir, id string, live bool) error {
 	if err != nil {
 		return err
 	}
+	return settleLocked(ctx, dir, record, live)
+}
+
+func settleLocked(ctx context.Context, dir string, record Record, live bool) error {
+	if record.Ended {
+		return nil
+	}
 	if err := settleRecord(ctx, dir, record, live); err != nil {
 		return fmt.Errorf("the %s runtime attempt %s: %w", record.Runtime, record.Attempt, err)
 	}
-	if err := os.Remove(recordPath(dir, id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if record.Temporary != nil {
+		return markEnded(dir, record)
+	}
+	if err := os.Remove(recordPath(dir, record.Attempt)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove the record of the %s runtime attempt %s: %w", record.Runtime, record.Attempt, err)
 	}
 	return syncDirectory(dir)
@@ -143,6 +165,24 @@ func settleRecord(ctx context.Context, dir string, record Record, live bool) err
 	}
 	if record.Starting && !serviceDead {
 		return errors.New("the start of its process did not save the process's identity, and the service that started it still runs")
+	}
+	if record.Temporary != nil {
+		err := record.Temporary.check()
+		if errors.Is(err, os.ErrNotExist) && record.Marker != nil {
+			// A temporary directory removed by the system can be missing
+			// while its sandbox still runs. Pin the empty replacement we make
+			// before probing the sandbox. Never adopt one that appeared there.
+			id, makeErr := makeMissing(record.Temporary.Path, false)
+			if makeErr != nil {
+				return makeErr
+			}
+			record.Temporary.ID = id
+			if err := writeRecord(dir, record); err != nil {
+				return err
+			}
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	leaderless := false
 	if record.Group != 0 {
@@ -171,6 +211,26 @@ func settleRecord(ctx context.Context, dir string, record Record, live bool) err
 			"check the processes that use the worker's worktree, then remove the record")
 	}
 	return nil
+}
+
+// CurrentProcess returns the birth identity of the calling process.
+func CurrentProcess() (Process, error) {
+	pid := os.Getpid()
+	started, err := probes.processStart(pid)
+	return Process{PID: pid, Started: started}, err
+}
+
+// CurrentBoot identifies this boot, or returns an empty string when unknown.
+func CurrentBoot() string { return probes.boot() }
+
+// ProcessEnded reports whether the recorded process is gone or its number was
+// reused. The caller must establish the boot separately.
+func ProcessEnded(process Process) (bool, error) {
+	if process.PID <= 1 || process.Started <= 0 {
+		return false, errors.New("missing process identity")
+	}
+	started, err := probes.processStart(process.PID)
+	return started != process.Started, err
 }
 
 // serviceEnded reports whether the service process that made a record is gone,
@@ -226,7 +286,7 @@ func endGroup(ctx context.Context, record Record) (leaderless bool, err error) {
 	if again, err := probes.processStart(record.Group); err != nil || again != started {
 		return false, fmt.Errorf("process group %d changed while it was checked: %v", record.Group, err)
 	}
-	if err := probes.kill(record.Group); err != nil && !errors.Is(err, os.ErrProcessDone) {
+	if err := probes.kill(record.Group, record.Started); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return false, fmt.Errorf("could not end process group %d: %w", record.Group, err)
 	}
 	if !waitGone(ctx, record.Group, endGroupLimit) {

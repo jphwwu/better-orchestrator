@@ -47,6 +47,12 @@ func newTemporaryDirectory() (temporaryDirectory, error) {
 	if err != nil {
 		return temporaryDirectory{}, fmt.Errorf("create the temporary directory of the Copilot CLI worker: %w", err)
 	}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	} else {
+		_ = os.Remove(root)
+		return temporaryDirectory{}, err
+	}
 	t := temporaryDirectory{root: root}
 	t.dir, err = sandbox.NewPrivateDir(filepath.Join(root, writableDirectory))
 	if err == nil {

@@ -105,7 +105,7 @@ func (s *Service) describeWorker(w Worker, readDirectories []string) worker.Desc
 	if home, ok := s.backends.Registered(worker.Runtime(w.Runtime.orDefault())).(worker.SessionHome); ok {
 		descriptor.RuntimeHome = home.SessionHome(s.stateDir, w.ID)
 	}
-	if w.Role == writing {
+	if w.Role == writing || w.Runtime.orDefault() == RuntimeCopilot {
 		descriptor.OwnerDirectory = runtimeowner.Directory(s.stateDir, w.ID)
 	}
 	descriptor.ReadDirectories = readDirectories
@@ -131,11 +131,11 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	var reply string
 	if req.Descriptor.ProjectOnly && selected != RuntimeCopilot {
 		err = errors.New("project_only requires an isolated Copilot CLI worker; start a new worker")
-	} else {
+	} else if err = s.reserveRunStart(run, request); err == nil {
 		session, reply, err = backend.Run(session, req)
 	}
 	reply, err = s.finishRuntimeOutput(request, reply, err)
-	if err == nil && session != nil && session.Reusable() && s.asksForVerdictAgain(run, request, reply) {
+	if err == nil && !request.budgetReserved && session != nil && session.Reusable() && s.asksForVerdictAgain(run, request, reply) {
 		session, reply, err = backend.Run(session, s.verdictAgainRequest(request, req))
 		reply, err = s.finishRuntimeOutput(request, reply, err)
 	}
@@ -185,6 +185,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	err = errors.Join(err, s.quarantineNestedRepositories(run, request))
 	err = s.discardRejectedModelChange(run, change.pending, err)
 	session, err = s.endRejectedStart(run, request, session, err, unconfirmed == nil)
+	s.finishBudgetStart(request, err == nil && !request.isCanceled())
 
 	s.expireApprovals(request)
 	s.mu.Lock()
@@ -325,10 +326,20 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 
 	countCommands := s.countCommandsWithoutWaiting(snapshot.Runtime)
 	tests := testObservations{}
+	reviewInstructions := snapshot.DiffBase.preamble()
+	if snapshot.Runtime == RuntimeClaudeCode && (snapshot.DiffBase != nil || snapshot.ReviewOf != "") {
+		if snapshot.ReviewOf != "" {
+			reviewInstructions += "The review snapshot is in " + checkout + ".\n"
+		}
+		reviewInstructions += "Use Claude Code's Glob to locate files, Grep with output_mode set to content to find paths in the snapshot index, " +
+			"and Read with file_path, offset and limit to inspect the ranges. Use absolute snapshot paths. " +
+			"Complete the review and reply directly in your current permission mode, including plan mode. " +
+			"Do not invoke Bash or Git, write a plan or other files, or request a permission mode change.\n\n"
+	}
 	req := worker.Request{
 		WorkerID:       snapshot.ID,
 		RequestID:      request.request.RequestID,
-		Task:           request.request.Revision.task(workerReadPathsNotice(snapshot) + snapshot.DiffBase.preamble() + request.request.Task + runSentNowNotes(request.request)),
+		Task:           request.request.Revision.task(workerReadPathsNotice(snapshot) + reviewInstructions + request.request.Task + runSentNowNotes(request.request)),
 		Service:        s.context,
 		Cancel:         request.cancelContext,
 		Descriptor:     descriptor,
@@ -369,7 +380,11 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 		ObserveReply: func(text string) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			request.request.Reply = request.output.Partial(text)
+			reply := request.output.Partial(text)
+			if reply != request.request.Reply && request.request.hasForegroundTool() {
+				s.advanceToolProgressLocked(request)
+			}
+			request.request.Reply = reply
 			s.scheduleProgressSave(run, request)
 		},
 		ObserveModel: func(model string) {

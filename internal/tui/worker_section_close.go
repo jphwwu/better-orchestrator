@@ -336,6 +336,9 @@ func (m model) sectionCloseWarnings(entry sectionCloseWorker) []string {
 	if active {
 		warnings = append(warnings, "Cancels active and queued requests")
 	}
+	if !knownStatus(worker.Status) {
+		warnings = append(warnings, "Unknown status, it may still be working")
+	}
 
 	counts := countAttention(m.workerAttention(m.current, m.data, worker))
 	if counts[approvalAttention] > 0 || worker.Status == "awaiting approval" {
@@ -344,7 +347,7 @@ func (m model) sectionCloseWarnings(entry sectionCloseWorker) []string {
 	if counts[questionAttention] > 0 || worker.Status == "awaiting answer" {
 		warnings = append(warnings, "Pending question")
 	}
-	if m.workerState(worker) == stateReplyUnread {
+	if state := m.workerState(worker); state == stateReplyUnread || state == stateUnknown && counts[replyAttention] > 0 {
 		warnings = append(warnings, "Unread reply")
 	}
 	if !entry.inspected {

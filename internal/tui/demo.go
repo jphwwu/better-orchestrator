@@ -80,6 +80,7 @@ func newDemoModel(ctx context.Context) model {
 				Task:    "Add a local startup command to the Quick Start and commit the documentation.",
 				Sender:  core.Coordinator, Status: "completed", StartedAt: now.Add(-29 * time.Second), FinishedAt: now.Add(-8 * time.Second),
 				Reply: "Added a **Quick Start** section to README.md with a local startup command.\n\nCommitted the change on the worker branch.",
+				Check: &core.CheckRun{Status: "passed", Commands: []core.CheckCommandResult{{Command: "grep -q 'Quick Start' README.md", DurationMS: 100}}},
 			},
 		},
 	}

@@ -175,7 +175,10 @@ func (s *Service) questionObserver(run *workerRun, request *requestRun) *worker.
 			}
 
 			s.notifyDeliveryLocked()
-			s.announceAttentionLocked(run.worker, AttentionQuestion)
+			s.announceAttentionLocked(run.worker, AttentionQuestion, func() bool {
+				_, pending := s.pendingQuestions[question.ID]
+				return pending
+			})
 		},
 		Rejected: func(serverID string, prompts []worker.QuestionPrompt) {
 			s.mu.Lock()
@@ -264,6 +267,29 @@ func (s *Service) AnswerQuestion(id string, answers worker.QuestionAnswers) erro
 		return s.closedQuestionErrorLocked(id)
 	}
 
+	return s.answerPendingQuestion(pending, answers, questionAnsweredByUser, "")
+}
+
+// DecideQuestionForRequest applies a TUI decision to the exact question it showed.
+func (s *Service) DecideQuestionForRequest(workerID, requestID, id string, answers worker.QuestionAnswers, decline bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	request, exists := s.requests[requestID]
+	if !exists || request.request.WorkerID != workerID {
+		return ErrQuestionNotFound
+	}
+	question, err := request.request.questionToAnswer(id)
+	if err != nil {
+		return err
+	}
+	pending, exists := s.pendingQuestions[id]
+	if !exists || pending.request != request || pending.worker.worker.Closed || request.isCanceled() || RequestFinished(request.request.Status) {
+		return question.endedError(request.request.Status)
+	}
+	if decline {
+		return s.declinePendingQuestion(pending, questionAnsweredByUser, "")
+	}
 	return s.answerPendingQuestion(pending, answers, questionAnsweredByUser, "")
 }
 
@@ -678,6 +704,7 @@ func (s *Service) finishQuestion(pending pendingQuestion, state, reason, source,
 }
 
 func (s *Service) updateBlockingStatus(worker *workerRun) {
+	wasWorking := worker.worker.Status == working
 	for _, pending := range s.pendingApprovals {
 		if pending.worker == worker {
 			worker.worker.Status = "awaiting approval"
@@ -697,5 +724,9 @@ func (s *Service) updateBlockingStatus(worker *workerRun) {
 		// The wait for the user is over. The model's silence is measured from
 		// here, not from the event before the wait.
 		s.noteModelEventLocked(worker, worker.active)
+		if !wasWorking && worker.active.request.hasForegroundTool() {
+			s.advanceToolProgressLocked(worker.active)
+			s.notifyDeliveryLocked()
+		}
 	}
 }

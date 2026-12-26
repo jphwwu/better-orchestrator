@@ -11,13 +11,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 	"github.com/jphwwu/better-orchestrator/internal/processgroup"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -584,7 +584,7 @@ func TestWriterIsRefusedWhereItsSandboxCannotProtectTheWorktree(t *testing.T) {
 }
 
 // Commands outlive the Copilot the guard kills, so it opens nothing they could
-// swap. The next start removes the directory.
+// swap. The next start retires the directory for collection.
 func TestGuardLeavesTheTemporaryDirectoryClosedWhenTheServiceDies(t *testing.T) {
 	temporary, err := newTemporaryDirectory()
 	if err != nil {
@@ -595,19 +595,12 @@ func TestGuardLeavesTheTemporaryDirectoryClosedWhenTheServiceDies(t *testing.T) 
 	if err := temporary.close(); err != nil {
 		t.Fatal(err)
 	}
-	running := exec.Command("sleep", "60")
-	running.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := running.Start(); err != nil {
-		t.Fatal(err)
-	}
+	home := filepath.Join(Homes(t.TempDir()), "worker-1")
+	running, records := startRecordedFixture(t, home, temporary)
 	ended := make(chan struct{})
 	go func() { _ = running.Wait(); close(ended) }()
 	t.Cleanup(func() { _ = processgroup.Kill(running.Process.Pid); <-ended })
 
-	home := t.TempDir()
-	if err := recordProcess(home, running.Process.Pid, temporary.root); err != nil {
-		t.Fatal(err)
-	}
 	lease, exited, err := guardProcessGroup(running.Process.Pid)
 	if err != nil {
 		t.Fatal(err)
@@ -624,6 +617,9 @@ func TestGuardLeavesTheTemporaryDirectoryClosedWhenTheServiceDies(t *testing.T) 
 	}
 
 	if err := endPreviousProcess(t.Context(), home); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtimeowner.Collect(t.Context(), records, func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(temporary.root); !os.IsNotExist(err) {

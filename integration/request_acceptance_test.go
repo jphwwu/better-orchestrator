@@ -91,6 +91,7 @@ func TestRequestAcceptanceAcrossCLISharedMCPAndF10(t *testing.T) {
 					fields["check"] = data
 				})
 				h.startService()
+				waitForWriterInspection(h, writer.RequestID)
 			}
 			if tc.edit != nil {
 				tree := findWritingCheckout(t, cliJSON[listedWorktrees](h, "list"), writer.WorkerID)
@@ -212,4 +213,14 @@ func assertBlockedAcceptance(h *harness, writer testReceipt, want ...string) cor
 	}
 	terminal.detach(ctx, t)
 	return cli
+}
+
+// A live socket can precede this writer's background recovery. Compare the
+// three surfaces only after the actual worktree has cleared its hold.
+func waitForWriterInspection(h *harness, id string) {
+	h.t.Helper()
+	pollUntil(h.t, func() bool {
+		status := cliJSON[core.CoordinatorRequest](h, "status", id)
+		return status.WorktreeRecovery != nil && status.WorktreeRecovery.Hold == ""
+	})
 }

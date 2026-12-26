@@ -67,5 +67,6 @@ func addRunWaitTool(server *mcp.Server, coordinator Coordinator) {
 // has one coordinating agent: its bundles and confirmations go under the
 // session's ID and the wait covers all of the session's workers.
 func (p InProcess) WaitRun(ctx context.Context, input core.RunWaitInput) (core.RunBundle, error) {
+	input.ProgressChecks = true
 	return p.Service.WaitRun(ctx, p.SessionID, true, input)
 }
