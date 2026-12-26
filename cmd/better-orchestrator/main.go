@@ -635,6 +635,9 @@ func parseWaitArgs(args []string) ([]string, waitOptions, error) {
 	given := make(map[string]bool)
 	flags.Visit(func(flag *flag.Flag) { given[flag.Name] = true })
 	run := given["run"]
+	if options.replyOnly && len(requestIDs) > 1 && !options.anyResult && !run {
+		return nil, waitOptions{}, errors.New("wait --reply accepts exactly one request ID. Use wait ID1 --reply for text or wait ID1 ID2 for the first result as JSON.")
+	}
 
 	if options.anyResult && (len(requestIDs) != 0 || options.replyOnly || options.stall != nil) ||
 		!options.anyResult && !run && len(requestIDs) == 0 ||

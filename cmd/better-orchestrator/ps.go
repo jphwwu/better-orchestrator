@@ -70,19 +70,26 @@ func runPS(ctx context.Context, args []string, out io.Writer, now func() time.Ti
 	if err != nil {
 		return err
 	}
-	report.print(out, scope, *filter)
+	if report.received > 0 || len(report.missing) == 0 {
+		report.print(out, scope, *filter)
+	}
+	if n := len(report.missing); n > 0 {
+		return fmt.Errorf("ps: incomplete results (%d of %d snapshots unavailable: %s). Retry ps or check sessions", n, n+report.received, strings.Join(report.missing, ", "))
+	}
 	return nil
 }
 
 func (r psReport) print(out io.Writer, scope *local.RepositoryScope, filter psFilter) {
 	switch {
-	case !r.running:
+	case r.received == 0:
 		fmt.Fprintln(out, "No Better Orchestrator service is running.")
 		return
 	case len(r.rows) > 0:
 		renderWorkerTable(out, r.rows, isTerminal(out))
 	case r.closed > 0:
 		// The footer describes a run with no open workers.
+	case len(r.missing) > 0:
+		fmt.Fprintln(out, "No matching workers in the available snapshots.")
 	case filter.mine || filter.runLabel != "":
 		fmt.Fprintln(out, "No workers match the filter.")
 	case scope != nil:
@@ -140,11 +147,12 @@ type runCost struct{ label, cost string }
 
 // psReport holds table rows, run costs and counts from the selected sessions.
 type psReport struct {
-	rows    []workerRow
-	runs    []runCost
-	running bool
-	hidden  int
-	closed  int
+	rows     []workerRow
+	runs     []runCost
+	received int
+	missing  []string
+	hidden   int
+	closed   int
 }
 
 // readPSReport reads every running session's snapshot and builds the worker
@@ -159,7 +167,7 @@ func readPSReport(ctx context.Context, scope *local.RepositoryScope, filter psFi
 	for _, session := range sessions {
 		snapshot, err := sessionSnapshot(ctx, session, filter.runLabel)
 		if err != nil {
-			// A listed service may have stopped without removing its socket.
+			report.missing = append(report.missing, snapshotFailure(err))
 			continue
 		}
 		report.addSnapshot(snapshot, scope, filter, now)
@@ -168,8 +176,23 @@ func readPSReport(ctx context.Context, scope *local.RepositoryScope, filter psFi
 	return report, nil
 }
 
+// Use fixed categories. A raw error can include the private session socket
+// path or text from a service response.
+func snapshotFailure(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, os.ErrPermission):
+		return "permission denied"
+	default:
+		return "connection or response error"
+	}
+}
+
 func (r *psReport) addSnapshot(snapshot core.Snapshot, scope *local.RepositoryScope, filter psFilter, now time.Time) {
-	r.running = true
+	r.received++
 
 	// Only the workers the filter keeps count as hidden.
 	filtered := snapshot

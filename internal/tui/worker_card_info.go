@@ -57,7 +57,7 @@ func (m model) cardInfo(worker core.Worker) cardInfo {
 		}
 	}
 	// Keep the successful outcome visible after the earlier failure is read.
-	if hasEarlierFailure && worker.Status == "ready" && !worker.Closed &&
+	if hasEarlierFailure && checkWarning(m.data.Requests[worker.LatestRequestID]) == "" && worker.Status == "ready" && !worker.Closed &&
 		(state == stateReady || state == stateReplyUnread) && m.data.Requests[worker.LatestRequestID].Status == "completed" {
 		info.completedAfterFailure = true
 		info.word = worktreeStateWord(m.data, worker, "completed")
@@ -94,18 +94,34 @@ func stateWord(data core.Snapshot, worker core.Worker, state workerState) string
 }
 
 func worktreeStateWord(data core.Snapshot, worker core.Worker, word string) string {
-	if worker.Status == "ready" && !worker.Closed && worker.Role == writingRole && !worker.Commit.NoCommit() {
-		latest := data.Requests[worker.LatestRequestID]
-		if core.RequestFinished(latest.Status) {
-			switch {
-			case latest.Commits != nil && *latest.Commits == 0:
-				return "no commit · " + word
-			case latest.Commits == nil && latest.WorktreeOutcome == "unknown":
-				return "commit unknown · " + word
-			}
+	if worker.Status != "ready" || worker.Closed {
+		return word
+	}
+	latest := data.Requests[worker.LatestRequestID]
+	if worker.Role == writingRole && !worker.Commit.NoCommit() && core.RequestFinished(latest.Status) {
+		switch {
+		case latest.Commits != nil && *latest.Commits == 0:
+			word = "no commit" + partSeparator + word
+		case latest.Commits == nil && latest.WorktreeOutcome == "unknown":
+			word = "commit unknown" + partSeparator + word
 		}
 	}
+	if warning := checkWarning(latest); warning != "" {
+		return warning + partSeparator + word
+	}
 	return word
+}
+
+// A worker can be ready after its check failed. Keep the warning first
+// so it survives truncation without turning the request into a failed one.
+func checkWarning(r core.Request) string {
+	if r.Status == "completed" && r.Check != nil {
+		switch r.Check.Status {
+		case "failed", "error", "skipped":
+			return "check " + r.Check.Status
+		}
+	}
+	return ""
 }
 
 // conversationStatus is the state at the head of a conversation, with the

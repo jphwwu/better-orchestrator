@@ -51,6 +51,9 @@ func (p WorkerPolicy) threadOptions(checkout, charter, private, environment, app
 		if simulatorTests {
 			charter += simulatorTestInstructions
 		}
+		charter += " If a commit is requested and allowed, stage only the intended files. The Git broker accepts git commit without path arguments."
+	} else if p == ReadOnly {
+		charter += " In this read-only sandbox, zsh here-documents can fail because they need a temporary file. For short Python queries use python3 -c 'print(42)'."
 	}
 
 	// The thread runs in the App Server's working directory, the checkout

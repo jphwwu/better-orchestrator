@@ -48,6 +48,10 @@ The table includes each worker's state and what needs attention. A request
 that stalled reads "stalled", and a working request whose runtime was silent
 past the silence threshold (2 minutes) adds "· silent 2 min". This command
 reads the running sessions and can be used without starting the service.
+An unavailable snapshot exits 1 with a warning on stderr. Rows from other
+sessions still print. No services or no matching workers exits 0.
+Check failed, error or skipped refers to the latest request. Inspect status
+for its check before accepting a completed request.
 
 Under the table, one line "run LABEL: ..." gives the run sum of tokens and
 cost for each run label of the listed workers: each root request with its

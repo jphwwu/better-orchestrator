@@ -28,7 +28,16 @@ func checkLines(check *core.CheckRun) []string {
 
 		lines = append(lines, fmt.Sprintf("%s %s · %s · %s", glyph, oneLine(command.Command), command.Outcome(), duration))
 		if command.Failed() {
-			lines = append(lines, strings.Split(command.Output, "\n")...)
+			output := strings.Split(command.Output, "\n")
+			for len(output) > 0 {
+				switch strings.TrimSpace(output[0]) {
+				case "", "[stdout]", "[stderr]":
+					output = output[1:]
+					continue
+				}
+				break
+			}
+			lines = append(lines, output...)
 			for _, denial := range command.Denials {
 				lines = append(lines, "Denied · "+denial)
 			}

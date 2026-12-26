@@ -97,3 +97,10 @@ func TestTUISnapshotAdvancesForClockDrivenWorkerFields(t *testing.T) {
 		t.Fatal("elapsed time retransmitted request data")
 	}
 }
+
+func TestTUIRequestSummaryCarriesCheckStatusOnly(t *testing.T) {
+	summary := tuiRequestSummary(Request{Status: completed, Check: &CheckRun{Status: checkError, Error: "private", Commands: []CheckCommandResult{{Command: "private"}}}})
+	if summary.Check == nil || summary.Check.Status != checkError || summary.Check.Error != "" || len(summary.Check.Commands) != 0 {
+		t.Fatalf("check: %+v", summary.Check)
+	}
+}

@@ -95,7 +95,6 @@ func TestSubmitAcceptsNoReviewFlag(t *testing.T) {
 func TestWaitAndChangesRejectInvalidArgumentsWithOneUsageLine(t *testing.T) {
 	for _, args := range [][]string{
 		{"wait", "--reply", "REQ"},
-		{"wait", "R1", "R2", "--reply"},
 		{"wait", "R1", "--stall", "-1s"},
 		{"wait", "--any", "--stall", "5m"},
 		{"wait", "R1", "--any"},
@@ -123,5 +122,12 @@ func TestWaitAndChangesRejectInvalidArgumentsWithOneUsageLine(t *testing.T) {
 				t.Errorf("%v exited %d, stdout = %q, stderr = %q, want stderr %q", args, status, stdout, stderr, want)
 			}
 		})
+	}
+}
+
+func TestWaitExplainsMultipleReplies(t *testing.T) {
+	stdout, stderr, code := runTestCLI(t, "wait", "R1", "R2", "--reply")
+	if stdout != "" || code != 1 || !strings.Contains(stderr, "exactly one request ID") || !strings.Contains(stderr, "wait ID1 --reply") || !strings.Contains(stderr, "wait ID1 ID2") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }

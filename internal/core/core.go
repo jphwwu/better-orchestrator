@@ -362,10 +362,12 @@ type Worker struct {
 	// usage stays the session total; request_status adds the sum with a
 	// request's reviews and correction rounds.
 	LatestRequestCost *CostRecord `json:"latest_request_cost,omitempty"`
-	LatestRequestID   string      `json:"latest_request_id"`
-	RequestIDs        []string    `json:"request_ids,omitempty"`
-	Worktree          *Worktree   `json:"worktree,omitempty"`
-	WorktreeRemoved   bool        `json:"worktree_removed,omitempty"`
+	// LatestCheckStatus is set on coordinator lists without command details.
+	LatestCheckStatus string    `json:"latest_check_status,omitempty"`
+	LatestRequestID   string    `json:"latest_request_id"`
+	RequestIDs        []string  `json:"request_ids,omitempty"`
+	Worktree          *Worktree `json:"worktree,omitempty"`
+	WorktreeRemoved   bool      `json:"worktree_removed,omitempty"`
 	// DiffBase records the commits and snapshot directory of a read-only
 	// worker started with diff_base.
 	DiffBase *DiffBase `json:"diff_base,omitempty"`
@@ -1239,6 +1241,9 @@ func (s *Service) ListWorkers(ownerID string, all bool) WorkerList {
 			workers[i].OwnerLabel = owner.normalized().OwnerLabel
 		}
 		workers[i].PendingQuestion = questions[workers[i].ID].summary()
+		if latest := s.requests[workers[i].LatestRequestID]; latest != nil && latest.request.Check != nil {
+			workers[i].LatestCheckStatus = latest.request.Check.Status
+		}
 		workers[i].ClosedAt = time.Time{}
 	}
 

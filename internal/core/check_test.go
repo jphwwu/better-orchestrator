@@ -608,3 +608,26 @@ func TestCheckCannotConnectToTheNetwork(t *testing.T) {
 	default:
 	}
 }
+
+func TestListShowsOnlyTheLatestCheckStatus(t *testing.T) {
+	t.Parallel()
+	f := startWithCheck(t, []string{"test"}, ReviewerOptions{}, &checkScript{answers: []sandbox.CommandRun{failedRun(1, "private output"), {}}})
+	f.writer.reply <- "Done."
+	f.wait(f.receipt.RequestID)
+	check := func(want string) {
+		t.Helper()
+		if got := f.ListWorkers("owner", false).Workers[0].LatestCheckStatus; got != want {
+			t.Fatalf("latest_check_status = %q, want %q", got, want)
+		}
+	}
+	check(checkFailed)
+	next, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Fix it", WorkerOwner: WorkerOwner{OwnerID: "owner"}}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.turn(f.writer)
+	check("")
+	f.writer.reply <- "Fixed."
+	f.wait(next.RequestID)
+	check(checkPassed)
+}

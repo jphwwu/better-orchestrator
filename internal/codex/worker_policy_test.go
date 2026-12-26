@@ -227,3 +227,17 @@ func scriptSandboxFailure(encoder *json.Encoder) error {
 	}
 	return emit("turn/completed", map[string]any{"turn": map[string]string{"id": "turn", "status": "completed"}})
 }
+
+func TestReadOnlyPythonHint(t *testing.T) {
+	for _, policy := range []WorkerPolicy{ReadOnly, WorkspaceWrite} {
+		options := policy.threadOptions("/w", "Review the diff.", "/p", "/e", "never", ModelSettings{}, false)
+		instructions := options["developerInstructions"].(string)
+		want := 0
+		if policy == ReadOnly {
+			want = 1
+		}
+		if strings.Count(instructions, "python3 -c 'print(42)'") != want {
+			t.Fatal(instructions)
+		}
+	}
+}

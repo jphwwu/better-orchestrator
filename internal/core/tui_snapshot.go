@@ -177,6 +177,9 @@ func tuiRequestSummary(r Request) Request {
 		ResultRead: r.ResultRead, RestartedAs: r.RestartedAs,
 	}
 	summary.Commits, summary.WorktreeOutcome = clonePtr(r.Commits), r.WorktreeOutcome
+	if r.Check.blocksReview() {
+		summary.Check = &CheckRun{Status: r.Check.Status}
+	}
 	if r.Status == failed {
 		summary.Error, _, _ = strings.Cut(strings.TrimSpace(r.Error), "\n")
 	}

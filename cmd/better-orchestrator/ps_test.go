@@ -601,3 +601,74 @@ func TestPSMarksFinishedAutoWriterWithoutACommit(t *testing.T) {
 	}
 	t.Fatal(out.String())
 }
+
+func TestPSReportsUnavailableSnapshots(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		partial      bool
+	}{
+		{"slow", "timed out", false}, {"disconnect", "connection", false}, {"partial", "connection", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := psStateDirectory(t)
+			path := filepath.Join(root, "tui.sock")
+			listener, err := net.Listen("unix", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			if err := os.Chmod(path, 0600); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				if tc.name == "slow" {
+					<-done
+				}
+			}()
+			if tc.partial {
+				startPSSession(t, root, "private-id", psSnapshot())
+			}
+			var out bytes.Buffer
+			err = runPS(t.Context(), nil, &out, psClock)
+			if err == nil || !strings.Contains(err.Error(), tc.reason) || strings.Contains(err.Error(), root) || strings.Contains(err.Error(), "private-id") {
+				t.Fatalf("diagnostic: %v", err)
+			}
+			if strings.Contains(out.String(), "No Better") || strings.Contains(out.String(), "durations") != tc.partial {
+				t.Fatal(out.String())
+			}
+		})
+	}
+}
+
+func TestPSCheckWarnings(t *testing.T) {
+	for _, status := range []string{"failed", "error", "skipped", "passed", ""} {
+		t.Run(status, func(t *testing.T) {
+			data := psSnapshot()
+			w := &data.Workers[1]
+			w.LatestRequestID = "r3"
+			w.RequestIDs = []string{"r3"}
+			w.RunLabel = "test"
+			r := core.Request{Status: "completed", Reply: "Done"}
+			if status != "" {
+				r.Check = &core.CheckRun{Status: status, Error: "private detail"}
+			}
+			data.Requests["r3"] = r
+			startPSSession(t, psStateDirectory(t), local.SharedSessionID, data)
+			var out bytes.Buffer
+			if err := runPS(t.Context(), []string{"--run", "test"}, &out, psClock); err != nil {
+				t.Fatal(err)
+			}
+			warning := status == "failed" || status == "error" || status == "skipped"
+			if strings.Contains(out.String(), "check "+status) != warning || strings.Contains(out.String(), "private detail") || !strings.Contains(out.String(), "ready, unread") {
+				t.Fatal(out.String())
+			}
+		})
+	}
+}

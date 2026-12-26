@@ -118,3 +118,17 @@ func TestOneLineCleansUntrustedText(t *testing.T) {
 		t.Errorf("OneLine = %q, want %q", got, "night run 07")
 	}
 }
+
+func TestCheckWarningFollowsLatestResult(t *testing.T) {
+	data := core.Snapshot{Requests: map[string]core.Request{}}
+	w := summaryWorker(&data, "writer", "ready", core.Request{Status: "completed", Check: &core.CheckRun{Status: "failed"}, ResultRead: true})
+	if got := SummarizeWorker(data, w, cardNow); got.Word != "check failed · ready, read" {
+		t.Fatalf("missing check warning: %+v", got)
+	}
+	w.RequestIDs = append(w.RequestIDs, "next")
+	w.LatestRequestID = "next"
+	data.Requests["next"] = core.Request{Status: "completed", Check: &core.CheckRun{Status: "passed"}, ResultRead: true}
+	if got := SummarizeWorker(data, w, cardNow); got.Word != "ready, read" {
+		t.Fatalf("stale warning: %+v", got)
+	}
+}
