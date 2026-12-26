@@ -273,6 +273,9 @@ func newHarnessOf(t *testing.T, handler http.Handler, binary string) *harness {
 model_provider = "scripted"
 approval_policy = "never"
 sandbox_mode = "read-only"
+# The local model fixture needs no plugin downloads. A remote Git
+# helper can outlive a crashed service and hold the writer's worktree.
+features.plugins = false
 [model_providers.scripted]
 name = "Scripted model"
 wire_api = "responses"

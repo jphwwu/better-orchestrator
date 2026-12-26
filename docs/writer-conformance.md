@@ -10,7 +10,7 @@ Every fixture reports what its runtime actually received, so a recovery that sta
 
 | Runtime | Fake | Prompts (one per turn that reached the runtime) | Actions (`.fixture-actions` in the worktree) |
 |---|---|---|---|
-| Codex | the installed Codex App Server against a local fake model server (`writerModel`); no real provider is called | the first model call of each turn | one `exec_command` of the write task |
+| Codex | the installed Codex App Server against a local fake model server (`writerModel`). The fixture disables plugins so a network Git helper cannot outlive the service during crash tests. No real provider is called | the first model call of each turn | one `exec_command` of the write task |
 | Claude Code | a script that speaks the writing control protocol (`fakeClaudeWriter`) | one line per received task in `.fixture-prompts` of the worktree, with the process ID | the write task |
 | OpenCode | the ACP fixture of `opencode_test.go` on the model `opencode-go/conformance-writer` | one line per `session/prompt` in `.fixture-prompts`, with the process ID, in a repository that commits `.fixture-record` | the write task |
 | Copilot | `copilottest` | the `session/prompt` lines of its log (without the service's `/sandbox policy` probe) | a `Run` step of the write task |
