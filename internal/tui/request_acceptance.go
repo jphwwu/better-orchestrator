@@ -1,0 +1,100 @@
+package tui
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/jphwwu/better-orchestrator/internal/core"
+)
+
+// A live snapshot can replace a panel on an already finished request while
+// F10 is open. Retire the earlier assessment until the next inspection.
+func (m model) currentInspection(w core.Worker, c *core.RequestChanges) bool {
+	r := m.data.Requests[w.LatestRequestID]
+	if w.ID != c.WorkerID || w.LatestRequestID != c.RequestID || r.Status != c.RequestStatus ||
+		r.FinishedRevision != c.FinishedRevision || (c.Acceptance.Ready && w.Status != "ready") {
+		return false
+	}
+	if (r.Check == nil) != (c.Check == nil) || (r.Check != nil &&
+		(r.Check.Status != c.Check.Status || r.Check.Revision != c.Check.Revision)) {
+		return false
+	}
+	review := core.LatestReviewedRequest(inspectionHistory(w), func(id string) core.Request { return m.data.Requests[id] }).Review
+	if review == nil || c.Review == nil {
+		return review == c.Review
+	}
+	return review.WriterRequestID == c.Review.WriterRequestID && review.ReviewerRequestID == c.Review.ReviewerRequestID &&
+		review.Status == c.Review.Status && review.Revision == c.Review.Revision
+}
+
+// An interrupt may have been submitted after the request at the end of the queue.
+func inspectionHistory(w core.Worker) []string {
+	if i := slices.Index(w.RequestIDs, w.LatestRequestID); i >= 0 {
+		return w.RequestIDs[:i+1]
+	}
+	return w.RequestIDs
+}
+
+func acceptanceLines(c *core.RequestChanges) []string {
+	a := c.Acceptance
+	state := "blocked"
+	if a.Ready {
+		state = "ready for manual decision"
+	}
+	check, review := "missing", "not requested"
+	if c.Check != nil {
+		check = c.Check.Status + " (revision " + a.CheckMatch + ")"
+	}
+	if a.ReviewRequired {
+		review = "missing"
+		if c.Review != nil {
+			review = c.Review.Status
+			if a.ReviewVerified {
+				review += " (verified)"
+			} else if c.Review.Status == "clean" || c.Review.Status == "clean after verification" {
+				review += " (unverified)"
+			}
+		}
+	}
+	lines := []string{
+		"Acceptance · " + state + " · Request " + oneLine(c.RequestID) + " · " + oneLine(c.RequestStatus),
+		"Check " + oneLine(check) + " · Review " + oneLine(review) + " · Current " + evidenceRevision(c.Worktree.Revision),
+	}
+	if len(a.Blockers) > 0 {
+		lines = append(lines, oneLine(strings.Join(a.Blockers, " · ")))
+	}
+	lines = append(lines, "Next · "+oneLine(a.NextAction))
+	if c.Check != nil {
+		lines = append(lines, "Checked "+evidenceRevision(c.Check.Revision)+" · Finished "+evidenceRevision(c.FinishedRevision))
+	} else if c.FinishedRevision != c.Worktree.Revision {
+		lines = append(lines, "Finished "+evidenceRevision(c.FinishedRevision))
+	}
+	if c.Review != nil {
+		lines = append(lines, "Review snapshot "+evidenceRevision(c.Review.Revision))
+		for _, member := range c.Review.Reviewers {
+			lines = append(lines, "Reviewer "+oneLine(member.WorkerID)+" · Request "+oneLine(member.RequestID))
+		}
+	}
+	return lines
+}
+
+func evidenceRevision(r core.RequestRevision) string {
+	short := func(id string) string {
+		if id == "" {
+			return "unknown"
+		}
+		return oneLine(id[:min(len(id), 12)])
+	}
+	if r.Unavailable {
+		return "unavailable"
+	}
+	tree := short(r.Tree)
+	if r.TreeUnavailable {
+		tree = "unavailable"
+	}
+	text := "HEAD " + short(r.Head) + " tree " + tree
+	if r.Changes != "" {
+		text += " changes " + short(r.Changes)
+	}
+	return text
+}

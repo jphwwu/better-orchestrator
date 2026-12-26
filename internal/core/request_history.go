@@ -39,7 +39,15 @@ type recordedWorkerOwner struct {
 
 func workerFilename(id string) string { return "worker." + id + ".json" }
 
+// An older service ignores new JSON fields. Give a restricted worker a
+// versioned runtime on disk so even a service predating Copilot imports
+// cannot open it with an unrestricted backend. Only history decodes it.
+const projectRuntimeRecord Runtime = "copilot-project-only-v1"
+
 func recordWorker(w Worker) workerRecord {
+	if w.ProjectOnly {
+		w.Runtime = projectRuntimeRecord
+	}
 	owner := w.WorkerOwner
 	w.WorkerOwner = WorkerOwner{}
 	w.Usage = nil
@@ -194,6 +202,15 @@ func readWorkerFiles(files []historyFile) (map[string]Worker, map[string]string,
 			continue
 		}
 		w := record.Worker
+		if w.Runtime == projectRuntimeRecord {
+			// A prior service may have re-saved the record without project_only.
+			w.ProjectOnly = true
+			w.Runtime = RuntimeCopilot
+		}
+		if w.ProjectOnly && w.Runtime != RuntimeCopilot {
+			unreadable = append(unreadable, unreadableRecord{name, errors.New("project_only requires Copilot CLI"), []string{id}})
+			continue
+		}
 		w.WorkerOwner = WorkerOwner(record.recordedWorkerOwner).normalized()
 		w.copilotSessionCredits = record.CopilotSessionCredits
 		w.startsFreshSession = record.StartsFreshSession

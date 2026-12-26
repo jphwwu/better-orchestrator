@@ -291,6 +291,11 @@ func (run *workerRun) ending(request *requestRun, status string, source *CancelS
 		r.FinishedAt = time.Time{}
 		if request.request.Status == queued {
 			r.Error = "No start or outcome was recorded for this queued request."
+		} else if w.Role == writing {
+			// Changes made since the crash can affect a later inspection.
+			// Keep the saved starting revision separate.
+			r.RequestWorktreeOutcome = RequestWorktreeOutcome{WorktreeOutcome: "unknown"}
+			r.Error = "No final outcome was recorded. " + worker.UncertainWriteNote
 		} else {
 			r.Error = "No final outcome was recorded. Inspect partial changes before retrying."
 		}

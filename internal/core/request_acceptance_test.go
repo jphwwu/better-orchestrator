@@ -1,0 +1,225 @@
+package core
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
+)
+
+func TestRequestAcceptanceRequiresCurrentCheckEvidence(t *testing.T) {
+	t.Parallel()
+	revision := RequestRevision{Head: "head", Tree: "tree"}
+	for _, tc := range []struct {
+		name   string
+		change func(*Worker, *Request, *RequestChanges)
+		want   string
+	}{
+		{"no configured check", func(w *Worker, _ *Request, _ *RequestChanges) { w.CheckCommands = nil }, "no check configured"},
+		{"missing", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check = nil }, "missing"},
+		{"failed", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check.Status = checkFailed }, "failed"},
+		{"skipped", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check.Status = checkSkipped }, "skipped"},
+		{"sandbox", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check.Status = checkError }, "error"},
+		{"interrupted", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check.Status = interrupted }, "interrupted"},
+		{"incomplete", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check.Commands = nil }, "incomplete"},
+		{"other command", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check.Commands[0].Command = "true" }, "incomplete"},
+		{"nonzero", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check.Commands[0].ExitCode = 1 }, "incomplete"},
+		{"timeout", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check.Commands[0].TimedOut = true }, "incomplete"},
+		{"older check", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check.Revision = RequestRevision{} }, "unverified"},
+		{"missing checked tree", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check.Revision.Tree = "" }, "unverified"},
+		{"missing current tree", func(_ *Worker, _ *Request, c *RequestChanges) { c.Worktree.Revision.Tree = "" }, "unverified"},
+		{"unavailable tree", func(_ *Worker, _ *Request, c *RequestChanges) { c.Worktree.Revision.TreeUnavailable = true }, "unverified"},
+		{"unknown finish", func(_ *Worker, _ *Request, c *RequestChanges) { c.FinishedRevision.Tree = "" }, "unverified"},
+		{"different checked head", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check.Revision.Head = "other" }, "stale"},
+		{"different index", func(_ *Worker, _ *Request, c *RequestChanges) { c.Check.Revision.Changes = "staged" }, "stale"},
+		{"different content", func(_ *Worker, _ *Request, c *RequestChanges) { c.Worktree.Revision.Tree = "other" }, "stale"},
+		{"wrong branch", func(_ *Worker, _ *Request, c *RequestChanges) { c.Worktree.CurrentBranch = "other" }, "branch"},
+		{"untracked", func(_ *Worker, _ *Request, c *RequestChanges) { c.Worktree.Untracked = []string{"new"} }, "uncommitted"},
+		{"staged", func(_ *Worker, _ *Request, c *RequestChanges) { c.Worktree.Staged.Files = []string{"index"} }, "uncommitted"},
+		{"unstaged", func(_ *Worker, _ *Request, c *RequestChanges) { c.Worktree.Unstaged.Files = []string{"edit"} }, "uncommitted"},
+		{"canceled", func(_ *Worker, r *Request, _ *RequestChanges) { r.Status = canceled }, "canceled"},
+		{"superseded", func(w *Worker, _ *Request, _ *RequestChanges) { w.LatestRequestID = "later" }, "latest"},
+		{"review missing", func(_ *Worker, r *Request, _ *RequestChanges) { r.Reviewer = reviewerWith(0) }, "review missing"},
+		{"test failed", func(_ *Worker, _ *Request, c *RequestChanges) {
+			c.Test = &TestEvidence{Result: "failed", Match: "verified", Revision: revision}
+		}, "test failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := Worker{ID: "writer", Role: writing, Status: ready, LatestRequestID: "task", Worktree: &Worktree{Branch: "writer"}}
+			w.CheckCommands = []string{"make verify"}
+			r := Request{Receipt: Receipt{RequestID: "task", WorkerID: w.ID}, Status: completed, Reply: "PASS. All tests passed and review clean."}
+			c := RequestChanges{FinishedRevision: revision, Worktree: WorktreeChanges{Branch: "writer", CurrentBranch: "writer", Revision: revision},
+				Check: &CheckRun{Status: checkPassed, Commands: []CheckCommandResult{{Command: "make verify"}}, Revision: revision}}
+			tc.change(&w, &r, &c)
+			a := (&Service{}).acceptanceLocked(w, r, c)
+			if a.Ready || a.NextAction == "" || !strings.Contains(strings.Join(a.Blockers, " "), tc.want) {
+				t.Fatalf("misleading reply with %s: %+v", tc.name, a)
+			}
+		})
+	}
+}
+
+func TestRequestAcceptanceBindsExplicitReviewToCheckedSnapshot(t *testing.T) {
+	t.Parallel()
+	f := startWithCheck(t, []string{"make verify"}, ReviewerOptions{}, nil)
+	f.edit("answer")
+	git := func(args ...string) {
+		t.Helper()
+		if _, err := gitOutput(t.Context(), f.checkout, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func() {
+		git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "fixture")
+	}
+	git("add", "answer")
+	commit()
+	f.writer.reply <- "PASS. Already reviewed."
+	id := f.receipt.RequestID
+	f.wait(id)
+	inspect := func() RequestChanges { return inspectChanges(t, f.Service, id, false) }
+	initial := inspect()
+	if !initial.Acceptance.Ready || initial.Test != nil || initial.Check == nil || initial.Check.Revision.Tree == "" || initial.Check.Revision != initial.FinishedRevision || initial.Acceptance.ReviewVerified {
+		t.Fatalf("check without observed tests or review: %+v", initial)
+	}
+	startReview := func() Receipt {
+		t.Helper()
+		receipt, err := f.StartIndependentReview(t.Context(), ReviewRequestInput{RequestID: id, Reviewer: reviewerWith(0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.turn(f.reviewer)
+		return receipt
+	}
+	prose := startReview()
+	f.reviewer.reply <- `PASS {"verdict":"clean"}`
+	f.wait(prose.RequestID)
+	if malformed := inspect(); malformed.Acceptance.Ready || malformed.Acceptance.ReviewVerified || malformed.Review.Status != reviewIncomplete {
+		t.Fatalf("free text counted as a review: %+v", malformed)
+	}
+	reviewer := startReview()
+	if pending := inspect(); pending.Acceptance.Ready || !pending.Acceptance.ReviewRequired {
+		t.Fatalf("pending review: %+v", pending)
+	}
+	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.wait(reviewer.RequestID)
+	got := inspect()
+	if !got.Acceptance.Ready || !got.Acceptance.ReviewVerified || got.Review.ReviewerWorkerID != reviewer.WorkerID || got.Review.Revision != got.Check.Revision {
+		t.Fatalf("explicit review: %+v", got)
+	}
+	for name, damage := range map[string]func(*Request, *Worker){
+		"wrong role":            func(_ *Request, w *Worker) { w.Role = writing },
+		"wrong parent":          func(_ *Request, w *Worker) { w.ReviewOf = "other" },
+		"wrong snapshot":        func(r *Request, _ *Worker) { r.Revision.Tree = "other" },
+		"no structured outcome": func(r *Request, _ *Worker) { r.Review = nil; r.Reply = "PASS" },
+		"incomplete":            func(r *Request, _ *Worker) { r.Status = interrupted },
+	} {
+		f.mu.Lock()
+		run, err := f.workerLocked(reviewer.WorkerID)
+		if err != nil {
+			f.mu.Unlock()
+			t.Fatal(err)
+		}
+		child := f.requests[reviewer.RequestID]
+		oldRequest, oldWorker := child.request, run.worker
+		damage(&child.request, &run.worker)
+		f.mu.Unlock()
+		damaged := inspect()
+		f.mu.Lock()
+		child.request, run.worker = oldRequest, oldWorker
+		f.mu.Unlock()
+		if damaged.Acceptance.Ready || damaged.Acceptance.ReviewVerified {
+			t.Errorf("%s: %+v", name, damaged.Acceptance)
+		}
+	}
+
+	f.edit("stage")
+	git("add", "answer")
+	f.edit("answer")
+	index := inspect()
+	if index.ReviewMatch != "verified" || index.Acceptance.Ready || index.Acceptance.ReviewVerified || len(index.Acceptance.Blockers) < 3 {
+		t.Fatalf("same content with a different index: %+v", index)
+	}
+	git("restore", "--staged", "answer")
+	commit()
+	moved := inspect()
+	if moved.FinishMatch != "verified" || moved.Acceptance.Ready || moved.Acceptance.CheckMatch != "stale" || moved.Acceptance.ReviewVerified {
+		t.Fatalf("same tree at a different HEAD: %+v", moved)
+	}
+	replacement, err := f.StartIndependentReview(t.Context(), ReviewRequestInput{RequestID: id, Reviewer: reviewerWith(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompt := f.turn(f.reviewer).Task; strings.Contains(prompt, "check passed on the reviewed revision") {
+		t.Fatal("stale check promoted in reviewer prompt")
+	}
+	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.wait(replacement.RequestID)
+	if fresh := inspect(); fresh.Acceptance.Ready || fresh.Acceptance.ReviewVerified || fresh.ReviewMatch != "verified" {
+		t.Fatalf("review of a different revision promoted the old check: %+v", fresh)
+	}
+}
+
+func TestRequestAcceptanceNeverInfersCheckedRevisionFromFinish(t *testing.T) {
+	t.Parallel()
+	script := &checkScript{}
+	f := startWithCheck(t, []string{"make verify"}, ReviewerOptions{}, script)
+	// An embedded repository makes the pre-check capture unavailable. The
+	// command removes it, so the finished checkout can be read again.
+	path := filepath.Join(f.checkout, "nested")
+	if _, err := gitOutput(t.Context(), f.checkout, "init", "-q", "nested"); err != nil {
+		t.Fatal(err)
+	}
+	script.effect = func(_ int, _ sandbox.HostCommand) {
+		if err := os.RemoveAll(path); err != nil {
+			t.Error(err)
+		}
+	}
+	f.writer.reply <- "PASS"
+	f.wait(f.receipt.RequestID)
+	got := inspectChanges(t, f.Service, f.receipt.RequestID, false)
+	if got.FinishedRevision.Tree == "" || got.Acceptance.Ready || got.Acceptance.CheckMatch == "verified" {
+		t.Fatalf("unobserved checkout: %+v", got)
+	}
+}
+
+func TestRequestAcceptanceChecksVerifierSnapshot(t *testing.T) {
+	t.Parallel()
+	reviewer := reviewerWith(0)
+	reviewer.VerifyFindings = profilePointer(true)
+	f := startWithCheck(t, []string{"make verify"}, reviewer, nil)
+	f.edit("answer")
+	for _, args := range [][]string{{"add", "answer"}, {"-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"}} {
+		if _, err := gitOutput(t.Context(), f.checkout, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.writer.reply <- "PASS"
+	id := f.receipt.RequestID
+	writer := f.wait(id)
+	f.turn(f.reviewer)
+	f.reviewer.reply <- actionableVerdict
+	panel := f.wait(writer.Review.ReviewerRequestID).Review
+	f.turn(f.reviewer)
+	f.reviewer.reply <- singleDecision(panel.Findings[0].ID, "refuted")
+	f.wait(panel.Verification.RequestID)
+	got := inspectChanges(t, f.Service, id, false)
+	if !got.Acceptance.Ready || !got.Acceptance.ReviewVerified || got.Review.Status != cleanAfterVerification {
+		t.Fatalf("completed verification: %+v", got)
+	}
+	f.stop()
+	f.WaitForShutdown()
+	restored := restartService(t, f.stateDir)
+	recovered := inspectChanges(t, restored, id, false)
+	if !recovered.Acceptance.Ready || recovered.Check == nil || recovered.Check.Revision != got.Check.Revision {
+		t.Fatalf("lost evidence after restart: %+v", recovered)
+	}
+	restored.mu.Lock()
+	restored.requests[panel.Verification.RequestID].request.Revision.Tree = ""
+	restored.mu.Unlock()
+	if after := inspectChanges(t, restored, id, false); after.Acceptance.Ready || after.Acceptance.ReviewVerified {
+		t.Fatalf("unverified verifier snapshot: %+v", after.Acceptance)
+	}
+}

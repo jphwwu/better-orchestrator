@@ -679,6 +679,12 @@ func (s *server) prompt(request incoming) error {
 		return s.answerPolicy(request.ID)
 	}
 	switch task {
+	case DispatchTask:
+		return HoldDispatch(nil)
+	case DispatchTask + " Commit the change.":
+		return HoldDispatch(func() error {
+			return s.runStep("dispatch-commit", Step{Git: "git commit -am 'Save the fixture change'"})
+		})
 	case CreditWaitBeforeModelTask:
 		if err := s.say("Waiting before the first call."); err != nil {
 			return err

@@ -3,6 +3,7 @@ package copilottest
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +14,16 @@ import (
 // PolicyCommand is the slash command Copilot answers itself with the sandbox
 // policy it applies. The fake logs it like every prompt.
 const PolicyCommand = "/sandbox policy"
+
+// ReadMarkers lets a fixture read its synthetic marker after permission.
+const ReadMarkers = "read-markers"
+
+// SilentPolicy and ExitOnPolicy leave the policy check without a response.
+const SilentPolicy = "silent-policy"
+const ExitOnPolicy = "exit-on-policy"
+
+// UnexpectedServer announces an unrequested MCP connection during the probe.
+const UnexpectedServer = "unexpected-server"
 
 // sandboxSettings is what the fake reads of settings.json. Fields are
 // pointers where the default differs from the zero value.
@@ -192,6 +203,17 @@ func (s *server) policyReport() string {
 // and stores nothing (measured). The scenarios answer as a model would that
 // takes the command for a task and writes the report itself.
 func (s *server) answerPolicy(id json.RawMessage) error {
+	if scenario(SilentPolicy) {
+		return nil
+	}
+	if scenario(ExitOnPolicy) {
+		return io.EOF
+	}
+	if scenario(UnexpectedServer) {
+		if err := s.reportImportedMCPStatus("unlisted", "connected"); err != nil {
+			return err
+		}
+	}
 	if scenario(PolicyFromModel) {
 		if err := s.event("model.call_start", packet{"model": s.config["model"]}); err != nil {
 			return err
@@ -250,6 +272,13 @@ func (s *server) readFile(id json.RawMessage, path string) error {
 	text := "I could not read it."
 	if allowed {
 		text = "Read " + path
+		if scenario(ReadMarkers) {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			text += string(data)
+		}
 	}
 	if err := s.update(packet{"sessionUpdate": "agent_message_chunk", "content": packet{"type": "text", "text": text}}); err != nil {
 		return err

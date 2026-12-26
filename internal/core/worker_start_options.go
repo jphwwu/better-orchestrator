@@ -18,6 +18,7 @@ import (
 // WorkerStartOptions are the inputs a launch preview can resolve before
 // creating a worker.
 type WorkerStartOptions struct {
+	ProjectOnly  bool              `json:"project_only,omitempty" jsonschema:"Require verified project access before the task. Only measured Copilot CLI on macOS, with isolated configuration and explicitly listed read paths. No approvals, external MCP, user imports, reviews or host checks."`
 	Profile      string            `json:"profile,omitempty" jsonschema:"User-local worker profile name"`
 	Runtime      Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex, opencode, claude-code or copilot"`
 	Role         string            `json:"role,omitempty" jsonschema:"Worker role: read-only or writing"`
@@ -57,12 +58,14 @@ type WorkerStartOptions struct {
 }
 
 type WorkerStartPreview struct {
-	Profile      string  `json:"profile,omitempty"`
-	Runtime      Runtime `json:"runtime"`
-	Role         string  `json:"role"`
-	Kind         string  `json:"kind,omitempty"`
-	AskApprovals bool    `json:"ask_approvals"`
-	NoQuestions  bool    `json:"no_questions,omitempty"`
+	ProjectOnly  bool                `json:"project_only,omitempty"`
+	AccessReport *WorkerAccessReport `json:"access_report,omitempty"`
+	Profile      string              `json:"profile,omitempty"`
+	Runtime      Runtime             `json:"runtime"`
+	Role         string              `json:"role"`
+	Kind         string              `json:"kind,omitempty"`
+	AskApprovals bool                `json:"ask_approvals"`
+	NoQuestions  bool                `json:"no_questions,omitempty"`
 	// Commit is a writing worker's resolved commit option, auto or never.
 	Commit worker.CommitMode `json:"commit,omitempty"`
 	// CommitConvention is the profile's commit message convention, shown for
@@ -208,6 +211,9 @@ func (s *Service) resolveStart(options askedStart, prepared *resolvedStart) (res
 		if err != nil {
 			return resolvedStart{}, err
 		}
+		if options.ProjectOnly && options.ReadPaths == nil && len(profile.ReadPaths) > 0 {
+			return resolvedStart{}, errors.New("project_only requires explicit read_paths: repeat the intended directories or pass an empty list to clear the profile")
+		}
 		options = options.withProfile(profile)
 	}
 
@@ -226,6 +232,15 @@ func (s *Service) resolveStart(options askedStart, prepared *resolvedStart) (res
 	}
 	if err == nil {
 		launch.ReadPaths, err = s.resolveReadPaths(options.ReadPaths, options.Repository)
+		if err == nil && options.ProjectOnly {
+			for _, path := range options.ReadPaths {
+				resolved, resolveErr := filepath.EvalSymlinks(path)
+				if resolveErr != nil || resolved != filepath.Clean(path) || !slices.Contains(launch.ReadPaths, resolved) {
+					err = fmt.Errorf("project_only: name the canonical read directory directly instead of %q", path)
+					break
+				}
+			}
+		}
 	}
 	if err == nil {
 		launch.EnvFile, err = s.resolveEnvFile(options.EnvFile)
@@ -359,6 +374,12 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 		return resolvedStart{}, fmt.Errorf("unsupported worker role %q: use read-only or writing", role)
 	}
 	runtime := options.Runtime.orDefault()
+	if options.ProjectOnly {
+		if err := options.checkProjectAccess(runtime); err != nil {
+			return resolvedStart{}, err
+		}
+		options.CopilotConfig = "isolated"
+	}
 	if err := s.checkStartApprovals(runtime, role, options.AskApprovals); err != nil {
 		return resolvedStart{}, err
 	}
@@ -447,6 +468,7 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 				NoQuestions:  options.NoQuestions != nil && *options.NoQuestions,
 			},
 			StartAccess: worker.StartAccess{
+				ProjectOnly:   options.ProjectOnly,
 				CheckCommands: checks, GitHubRead: options.GitHubRead, AllowLocalhost: ports, SimulatorTests: simulatorTests,
 				MCPServers: options.MCPServers, Skills: options.Skills, CopilotConfig: options.CopilotConfig,
 			},
@@ -501,6 +523,7 @@ func (s *Service) startModelSettings(runtime Runtime, model string, effort *stri
 // Match the submitted path first so a retry works even after the checkout moves.
 func (original submission) matches(input submission) bool {
 	original.ResolvedReviewer = nil
+	original.ResolvedAccess = nil
 	if reflect.DeepEqual(original, input) {
 		return true
 	}

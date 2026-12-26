@@ -135,6 +135,9 @@ request IDs for follow-ups and results.`,
                      profile's commit_convention; a ticket key goes into the
                      task. Not allowed for read-only workers. The preview
                      shows the resolved value.
+  --project-only     Require verified project access for both roles (measured
+                     Copilot CLI on macOS only). No user imports or approvals.
+                     Name extra read paths explicitly. See --preview.
   --read-path DIR    Directory outside the checkout the worker may read but
                      never write, such as specs and tickets in another
                      repository. Repeat for more. For read-only and writing
@@ -779,7 +782,9 @@ mcp_server_statuses shows the reported state of each Copilot MCP server.`,
 		usage:   []string{"changes REQUEST_ID [--patch]"},
 		description: `Inspect changes, test evidence, and reviews for a finished writing request.
 The JSON result identifies committed, staged, unstaged, and untracked paths
-and shows how evidence matches the current worktree.`,
+and shows how evidence matches the current worktree. Read acceptance.blockers
+and acceptance.next_action before taking a change. A completed request can
+still have a failed check or an unverified review.`,
 		options: `Output
   --patch        Include bounded patches for committed, staged, and unstaged
                  changes. By default, omit patch text.`,

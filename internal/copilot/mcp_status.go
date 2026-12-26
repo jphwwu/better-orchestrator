@@ -34,6 +34,13 @@ func (s *Session) captureMCPStatus(event message) {
 		return
 	}
 	name, state := status.Data.Server, status.Data.Status
+	if s.projectOnly && (s.gitTool == nil || name != gitToolServer) {
+		// Imported servers run outside the command sandbox. Abort even when
+		// the notification precedes session/new or arrives after the probe.
+		s.unlistedServer = true
+		s.conn.endProcessGroup()
+		return
+	}
 	if name == gitToolServer {
 		if s.gitToolStatus == nil {
 			s.gitToolStatus = map[string]gitToolStatus{}

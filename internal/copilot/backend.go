@@ -92,6 +92,11 @@ func (Backend) PreparesAtStart() bool { return true }
 
 // Open starts the worker's Copilot process and session.
 func (b Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkout, history string) (worker.Session, worker.OpenInfo, error) {
+	if d.ProjectOnly {
+		if err := checkProjectDescriptor(d, checkout); err != nil {
+			return nil, worker.OpenInfo{}, err
+		}
+	}
 	if err := ExhaustedWorkerError(d.CopilotSessionCredits, d.MaxCredits); err != nil {
 		return nil, worker.OpenInfo{}, err
 	}
@@ -134,6 +139,11 @@ func (b Backend) Open(ctx, startup context.Context, d worker.Descriptor, checkou
 // carries the history excerpts, and the request says so. Run returns the
 // session also after its process ended, so the service can keep its record.
 func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
+	if req.Descriptor.ProjectOnly {
+		if err := checkProjectDescriptor(req.Descriptor, req.Checkout); err != nil {
+			return session, "", err
+		}
+	}
 	if err := ExhaustedWorkerError(req.Descriptor.CopilotSessionCredits, req.Descriptor.MaxCredits); err != nil {
 		return session, "", err
 	}
@@ -141,6 +151,9 @@ func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session
 		source, ok := session.(*Session)
 		if !ok {
 			return nil, "", worker.ForeignSessionError("Copilot CLI")
+		}
+		if source.projectOnly != req.Descriptor.ProjectOnly {
+			return source, "", errors.New("project_only does not match the open session; start a new worker")
 		}
 		reply, err := source.run(req)
 		// The process can exit between the reuse check and the write.

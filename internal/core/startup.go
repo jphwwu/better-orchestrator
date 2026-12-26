@@ -161,12 +161,15 @@ func (s *Service) showStartActivity(run *workerRun, activity string) {
 }
 
 func (s *Service) startupDescriptor(w Worker) (worker.Descriptor, error) {
-	if w.ReviewOf == "" {
+	if w.ReviewOf == "" && !w.ProjectOnly {
 		return s.workerDescriptor(w), nil
 	}
 
 	directories, err := s.checkedReadDirectories(w)
 	if err != nil {
+		if w.ProjectOnly {
+			return worker.Descriptor{}, fmt.Errorf("project_only: check read paths: %w", err)
+		}
 		return worker.Descriptor{}, fmt.Errorf("check inherited read paths: %w", err)
 	}
 

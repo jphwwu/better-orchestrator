@@ -99,6 +99,9 @@ func (c *Client) Start(ctx context.Context, input core.StartInput) (core.Receipt
 		input.Repository = absolute
 	}
 
+	if input.ProjectOnly {
+		return c.submit(ctx, "/v2/workers", input)
+	}
 	return c.submit(ctx, "/workers", input)
 }
 

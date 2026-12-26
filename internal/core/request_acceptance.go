@@ -1,0 +1,185 @@
+package core
+
+// Acceptance describes the evidence at inspection time. Ready still leaves
+// test coverage and the decision to take the change to the coordinator.
+type Acceptance struct {
+	Ready          bool     `json:"ready"`
+	CheckMatch     string   `json:"check_match"`
+	ReviewRequired bool     `json:"review_required"`
+	ReviewVerified bool     `json:"review_verified"`
+	Blockers       []string `json:"blockers,omitempty"`
+	NextAction     string   `json:"next_action"`
+}
+
+// Unlike match, acceptance needs the exact HEAD, index and working files.
+// Neither the legacy digest alone nor the content tree alone proves this.
+func (r RequestRevision) exactMatch(other RequestRevision) string {
+	if !r.canMatch() || !other.canMatch() || r.Unborn || other.Unborn || r.Tree == "" || other.Tree == "" {
+		return "unverified"
+	}
+	if r != other {
+		return "stale"
+	}
+	return "verified"
+}
+
+func (a *Acceptance) block(reason, action string) {
+	a.Blockers = append(a.Blockers, reason)
+	if a.NextAction == "" {
+		a.NextAction = action
+	}
+}
+
+func (s *Service) acceptanceLocked(w Worker, r Request, c RequestChanges) Acceptance {
+	a := Acceptance{CheckMatch: "unverified", ReviewRequired: r.Reviewer.requested() || c.Review != nil || len(r.ReviewHistory) > 0}
+	tree := c.Worktree
+	current := tree.Revision
+	if r.Status != completed || r.Error != "" {
+		a.block("request "+r.Status+" without successful completion", "Inspect request status and resolve the failure.")
+	}
+	if w.LatestRequestID != r.RequestID || w.Status != ready {
+		a.block("not the latest idle request", "Inspect the latest request after the writer finishes.")
+	}
+	if w.Role != writing || w.Worktree == nil || w.WorktreeRemoved || w.WorktreeHandedTo != "" || s.setAside[w.ID] ||
+		tree.Unavailable != "" || s.removing[w.Worktree.Path] || w.Worktree.Path != tree.Path || w.Worktree.BaseCommit != tree.BaseCommit {
+		a.block("writing worktree unavailable", "Locate the assigned worktree and inspect again.")
+		current = RequestRevision{}
+	} else if tree.Branch == "" || tree.CurrentBranch != tree.Branch || tree.Branch != w.Worktree.Branch {
+		a.block("unexpected branch", "Inspect the assigned branch and refresh.")
+	}
+	if current.Changes != "" || len(tree.Staged.Files)+len(tree.Unstaged.Files)+len(tree.Untracked) != 0 {
+		a.block("uncommitted changes", "Inspect pending files and recheck the final commit.")
+	}
+	if match := current.exactMatch(c.FinishedRevision); match != "verified" {
+		a.block("finished revision "+match, "Check the current revision in a new writer request.")
+	}
+
+	check := c.Check
+	if check != nil {
+		a.CheckMatch = current.exactMatch(check.Revision)
+	}
+	const rerun = "Inspect check details in status and run a new checked writer request."
+	switch {
+	case len(w.CheckCommands) == 0:
+		a.block("no check configured", "Start a writer with --check or check_commands on the final revision.")
+	case check == nil:
+		a.block("check missing", rerun)
+	case check.Status != checkPassed:
+		a.block("check "+check.Status, rerun)
+	case !check.completePass(w.CheckCommands):
+		a.block("check evidence incomplete", rerun)
+	case a.CheckMatch != "verified":
+		a.block("check revision "+a.CheckMatch, rerun)
+	}
+
+	// A check can be a build or a linter. A recorded test has its own
+	// outcome and source, even if the configured check succeeded.
+	if test := c.Test; test != nil {
+		const retest = "Inspect the test step and rerun the test on the final revision."
+		switch {
+		case test.Result != "passed":
+			a.block("test "+test.Result, retest)
+		case test.Match != "verified" || current.exactMatch(test.Revision) != "verified":
+			a.block("test revision stale or unverified", retest)
+		}
+	}
+
+	if a.ReviewRequired {
+		const reviewAgain = "Inspect the findings and run review or review_request on the final revision."
+		panel := c.Review
+		switch {
+		case panel == nil:
+			a.block("review missing", reviewAgain)
+		case panel.Status == reviewPending:
+			a.block("review pending", "Wait for the independent review and inspect again.")
+		case panel.Status != reviewClean && panel.Status != cleanAfterVerification:
+			a.block("review "+panel.Status, reviewAgain)
+		case current.exactMatch(panel.Revision) != "verified" || panel.Revision != c.FinishedRevision ||
+			panel.BaseCommit == "" || panel.BaseCommit != tree.BaseCommit:
+			a.block("review revision stale or unverified", reviewAgain)
+		case !s.verifiedPanelLocked(r, panel):
+			a.block("reviewer evidence unverified", reviewAgain)
+		default:
+			a.ReviewVerified = true
+		}
+	}
+	a.Ready = len(a.Blockers) == 0
+	if a.Ready {
+		a.NextAction = "Confirm test coverage and inspect the diff before accepting."
+	}
+	return a
+}
+
+func (check *CheckRun) completePass(commands []string) bool {
+	if check == nil || check.Status != checkPassed || check.Error != "" || len(check.ChangedPaths) != 0 ||
+		len(commands) == 0 || len(check.Commands) != len(commands) {
+		return false
+	}
+	for i, result := range check.Commands {
+		if result.Command != commands[i] || result.Failed() {
+			return false
+		}
+	}
+	return true
+}
+
+// Only the service's independent review records bind a reviewer to the
+// writer's captured snapshot. Never infer a link from kind, text or HEAD.
+func (s *Service) verifiedPanelLocked(writer Request, panel *Review) bool {
+	if writer.Review == nil || panel.WriterRequestID != writer.RequestID || panel.CaptureError != "" ||
+		len(panel.Reviewers) == 0 || panel.ReviewerRequestID != panel.Reviewers[0].RequestID ||
+		panel.ReviewerWorkerID != panel.Reviewers[0].WorkerID {
+		return false
+	}
+	seen := map[string]bool{writer.WorkerID: true}
+	for _, member := range panel.Reviewers {
+		if seen[member.WorkerID] || s.reviewerLinkError(writer.RequestID, member) != nil {
+			return false
+		}
+		seen[member.WorkerID] = true
+		child := s.snapshotVerdictLocked(panel, member.WorkerID, member.RequestID)
+		if child == nil || child.Status != member.Status || len(child.Reviewers) != 1 || child.Reviewers[0].Status != member.Status {
+			return false
+		}
+		switch member.Status {
+		case reviewClean:
+			if len(child.Findings)+len(member.Findings) != 0 {
+				return false
+			}
+		case reviewFindings:
+			if panel.Status != cleanAfterVerification || len(member.Findings) == 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	if panel.Status == reviewClean {
+		return len(panel.Findings) == 0 && panel.Verification == nil
+	}
+	v := panel.Verification
+	if v == nil || v.Status != completed || seen[v.WorkerID] || !panel.allFindingsRefuted() {
+		return false
+	}
+	child := s.snapshotVerdictLocked(panel, v.WorkerID, v.RequestID)
+	return child != nil && child.verifies(v.RequestID) && child.Verification.WorkerID == v.WorkerID &&
+		child.Verification.Status == completed && child.Status == cleanAfterVerification && child.allFindingsRefuted()
+}
+
+func (s *Service) snapshotVerdictLocked(panel *Review, workerID, requestID string) *Review {
+	child := s.requests[requestID]
+	if workerID == "" || requestID == "" || child == nil || s.setAside[workerID] {
+		return nil
+	}
+	w, err := s.workerLocked(workerID)
+	if err != nil || w.worker.Role != readOnly || w.worker.ReviewOf != panel.WriterRequestID || w.worker.LatestRequestID != requestID {
+		return nil
+	}
+	r := child.request
+	if r.WorkerID != workerID || r.RequestID != requestID || r.Status != completed || r.Error != "" ||
+		r.Revision != panel.Revision || r.Review == nil || r.Review.WriterRequestID != panel.WriterRequestID ||
+		r.Review.CaptureError != "" || r.Review.Revision != panel.Revision || r.Review.BaseCommit != panel.BaseCommit {
+		return nil
+	}
+	return r.Review
+}

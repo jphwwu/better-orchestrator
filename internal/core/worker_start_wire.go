@@ -10,7 +10,8 @@ import (
 
 func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
-		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
+		ProjectOnly: input.ProjectOnly,
+		Reviewer:    input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
 		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, DiffPaths: input.DiffPaths, Commit: input.Commit, Repository: input.Repository,
 		ReadPaths: input.ReadPaths, GitHubRead: input.GitHubRead, MCPServers: input.MCPServers, Skills: input.Skills, CopilotConfig: input.CopilotConfig, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
 		EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests, MaxCredits: input.MaxCredits,
@@ -19,7 +20,8 @@ func (input StartInput) Options() WorkerStartOptions {
 
 func (a askedStart) submission(input StartInput, target string) submission {
 	key := submission{
-		ID: input.SubmissionID, Target: target, Profile: a.Profile, Runtime: a.Runtime, Role: a.Role,
+		ProjectOnly: a.ProjectOnly,
+		ID:          input.SubmissionID, Target: target, Profile: a.Profile, Runtime: a.Runtime, Role: a.Role,
 		AskApprovals: a.AskApprovals, NoQuestions: a.NoQuestions, Base: a.Base, DiffBase: a.DiffBase, DiffPaths: a.DiffPaths,
 		Commit: a.Commit, GitHubRead: a.GitHubRead, ReadPaths: a.ReadPaths, CheckCommands: a.CheckCommands, MCPServers: a.MCPServers, Skills: a.Skills, CopilotConfig: a.CopilotConfig,
 		EnvFile: a.EnvFile, AllowLocalhost: a.AllowLocalhost, SimulatorTests: a.SimulatorTests,
@@ -40,6 +42,7 @@ func (a askedStart) submission(input StartInput, target string) submission {
 
 func (r resolvedStart) preview() WorkerStartPreview {
 	return WorkerStartPreview{
+		ProjectOnly: r.ProjectOnly, AccessReport: r.accessReport(),
 		Profile: r.Profile, Runtime: r.Runtime, Role: r.Role, Kind: r.Kind,
 		AskApprovals: r.AskApprovals, NoQuestions: r.NoQuestions, Commit: r.Commit, CommitConvention: r.CommitConvention,
 		BaseRef: r.baseRef, BaseCommit: r.base.Commit, DiffBase: r.DiffBase, GitHubRead: r.GitHubRead, ReadPaths: r.ReadPaths, MCPServers: r.MCPServers, Skills: r.Skills, CopilotConfig: r.CopilotConfig,
@@ -98,9 +101,11 @@ func (r startSettings) receipt(workerID, requestID string) Receipt {
 
 func (r startSettings) descriptor() worker.Descriptor {
 	access := r.StartAccess
-	// ReadDirectories are checked when the runtime opens. The service runs
-	// the worker's checks itself.
-	access.ReadPaths, access.CheckCommands = nil, nil
+	// A strict opener must compare the original grants against the paths
+	// checked for this request. Ordinary backends only need ReadDirectories.
+	if !access.ProjectOnly {
+		access.ReadPaths, access.CheckCommands = nil, nil
+	}
 	if r.Role != writing {
 		r.Commit, r.CommitConvention = "", ""
 		access.EnvFile, access.AllowLocalhost, access.SimulatorTests = "", nil, false
@@ -124,7 +129,8 @@ func (r startSettings) restartInput(change RestartInput, reviewer ReviewerOption
 
 	access := r.StartAccess.Clone()
 	start := StartInput{
-		Runtime: r.Runtime, Model: r.Model, Role: r.Role, AskApprovals: r.AskApprovals,
+		ProjectOnly: access.ProjectOnly,
+		Runtime:     r.Runtime, Model: r.Model, Role: r.Role, AskApprovals: r.AskApprovals,
 		Commit: r.Commit, ReadPaths: access.ReadPaths, GitHubRead: access.GitHubRead, CheckCommands: access.CheckCommands, MCPServers: access.MCPServers, Skills: access.Skills, CopilotConfig: access.CopilotConfig,
 		EnvFile: &access.EnvFile, AllowLocalhost: access.AllowLocalhost,
 		Reviewer: reviewer, NoReview: !reviewer.requested(), StallAfterSeconds: r.StallAfterSeconds,
@@ -148,6 +154,9 @@ func (r startSettings) restartInput(change RestartInput, reviewer ReviewerOption
 		start.Commit = ""
 	}
 	if change.Runtime != "" && change.Runtime.orDefault() != start.Runtime {
+		if start.ProjectOnly {
+			return StartInput{}, fmt.Errorf("%w: project_only cannot change runtime; start a new isolated worker", ErrRestartRefused)
+		}
 		// The same server name can select a different program in another
 		// runtime. A new start is required to make that choice explicit.
 		if (start.Runtime == RuntimeCopilot || change.Runtime == RuntimeCopilot) &&

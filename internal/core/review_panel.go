@@ -191,7 +191,7 @@ func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options 
 		"%s Reply with only the JSON object, without Markdown or any other text. "+
 		"The object has verdict (clean, findings, or incomplete) and findings "+
 		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason.\n\nReviewer focus: %s. %s You may report any actionable finding.%s\n\nOriginal task:\n%s",
-		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), passedCheckNote(writer, parent.Check), reviewTask)
+		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), passedCheckNote(writer, parent.Check, panel.Revision), reviewTask)
 	r := s.newRequest(run.worker, reviewReadPathsPrompt(run.worker)+task, Coordinator, submission{}, ReviewerOptions{})
 	member := ReviewerResult{Runtime: options.Runtime, Model: options.Model, Effort: options.Effort, Focus: options.Focus, RequestID: r.request.RequestID, WorkerID: run.worker.ID, Status: reviewPending}
 	review := *panel
@@ -205,8 +205,8 @@ func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options 
 // passedCheckNote tells a reviewer which check passed on the revision it
 // reviews. The reviewer cannot run it: its snapshot is no buildable
 // checkout, and it has no database access even when the check had one.
-func passedCheckNote(writer Worker, check *CheckRun) string {
-	if check == nil || check.Status != checkPassed || len(check.Commands) == 0 {
+func passedCheckNote(writer Worker, check *CheckRun, revision RequestRevision) string {
+	if !check.completePass(writer.CheckCommands) || check.Revision.exactMatch(revision) != "verified" {
 		return ""
 	}
 	commands := make([]string, 0, len(check.Commands))

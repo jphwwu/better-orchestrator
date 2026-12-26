@@ -140,6 +140,9 @@ func (s *Session) run(req worker.Request) (string, error) {
 	s.receiveMu.Lock()
 	defer s.receiveMu.Unlock()
 	s.drainIdle()
+	if s.unlistedServer {
+		return "", errors.New("project_only: Copilot reported an unlisted MCP server; start a new isolated worker")
+	}
 	if err := exhaustedCreditsError(s.creditMeter.state, s.maxCredits); err != nil {
 		return "", errors.Join(err, s.retryExhaustionWrite())
 	}
@@ -242,6 +245,9 @@ func (t *turn) converse(stop context.Context) (string, error) {
 			s.endProcess()
 			return "", nil
 		}
+		if req.Descriptor.Role == worker.Writing && !errors.Is(err, errUnsent) {
+			return "", fmt.Errorf("could not confirm the prompt reached Copilot CLI: %w. %s", err, worker.UncertainWriteNote)
+		}
 		return "", fmt.Errorf("the Copilot CLI did not take the prompt: %w", err)
 	}
 	t.promptWritten = true
@@ -268,7 +274,11 @@ func (t *turn) converse(stop context.Context) (string, error) {
 	case t.creditCapExhausted:
 		return finish(failedReply, errors.New(t.sessionError))
 	case errors.Is(err, errDisconnected):
-		return finish(failedReply, fmt.Errorf("the Copilot CLI process ended during the request (%s); the next request starts a new process", s.conn.exitReasonAfterExit()))
+		err := fmt.Errorf("the Copilot CLI process ended during the request (%s); the next request starts a new process", s.conn.exitReasonAfterExit())
+		if req.Descriptor.Role == worker.Writing && !t.firstSeen {
+			err = fmt.Errorf("%w. Copilot CLI did not confirm the prompt. %s", err, worker.UncertainWriteNote)
+		}
+		return finish(failedReply, err)
 	case err != nil:
 		return finish(failedReply, err)
 	case t.closing.err != nil:

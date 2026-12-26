@@ -11,6 +11,9 @@ import (
 // RequestChanges combines history ending at a finished request with a fresh
 // inspection of its worker's assigned checkout.
 type RequestChanges struct {
+	RequestStatus    string          `json:"request_status"`
+	Check            *CheckRun       `json:"check,omitempty"`
+	Acceptance       Acceptance      `json:"acceptance"`
 	Correction       *CorrectionLoop `json:"correction,omitempty"`
 	Review           *Review         `json:"review,omitempty"`
 	ReviewMatch      string          `json:"review_match"`
@@ -37,12 +40,24 @@ type TestEvidence struct {
 }
 
 func (s *Service) InspectRequestChanges(ctx context.Context, requestID string, patch bool) (RequestChanges, error) {
-	worker, result, err := s.changesHistory(requestID)
+	s.mu.Lock()
+	worker, _, err := s.changesTargetLocked(requestID)
+	s.mu.Unlock()
 	if err != nil {
 		return RequestChanges{}, err
 	}
 
-	result.Worktree = inspectWorktree(ctx, worker, inspectionOptions{patch: patch, revision: true})
+	worktree := inspectWorktree(ctx, worker, inspectionOptions{patch: patch, revision: true})
+	// A replacement panel or a follow-up may have started during Git I/O.
+	// Take the history and its reviewer links together after inspection.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	worker, r, err := s.changesTargetLocked(requestID)
+	if err != nil {
+		return RequestChanges{}, err
+	}
+	result := s.changesHistoryLocked(worker, r)
+	result.Worktree = worktree
 	current := result.Worktree.Revision
 	if result.Correction != nil {
 		for i := range result.Correction.Rounds {
@@ -56,28 +71,31 @@ func (s *Service) InspectRequestChanges(ctx context.Context, requestID string, p
 	if result.Test != nil {
 		result.Test.Match = result.Test.MatchRevision(current)
 	}
+	result.Acceptance = s.acceptanceLocked(worker, r, result)
 	return result, nil
 }
 
-func (s *Service) changesHistory(requestID string) (Worker, RequestChanges, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Service) changesTargetLocked(requestID string) (Worker, Request, error) {
 	run := s.requests[requestID]
 	if run == nil {
-		return Worker{}, RequestChanges{}, ErrRequestNotFound
+		return Worker{}, Request{}, ErrRequestNotFound
 	}
 	r := run.request
 	if !r.finished() {
-		return Worker{}, RequestChanges{}, errors.New("request has not finished")
+		return Worker{}, Request{}, errors.New("request has not finished")
 	}
 
 	worker := s.failedStarts[r.WorkerID]
 	if w, err := s.workerLocked(r.WorkerID); err == nil {
 		worker = w.worker
 	} else if worker.ID == "" {
-		return Worker{}, RequestChanges{}, err
+		return Worker{}, Request{}, err
 	}
+	return worker, r, nil
+}
 
+func (s *Service) changesHistoryLocked(worker Worker, r Request) RequestChanges {
+	requestID := r.RequestID
 	ids := []string{requestID}
 	if index := slices.Index(worker.RequestIDs, requestID); index >= 0 {
 		ids = worker.RequestIDs[:index+1]
@@ -89,6 +107,7 @@ func (s *Service) changesHistory(requestID string) (Worker, RequestChanges, erro
 		return Request{}
 	})
 	result := RequestChanges{RequestID: requestID, WorkerID: r.WorkerID, FinishedRevision: r.FinishedRevision,
+		RequestStatus: r.Status, Check: r.Check.withoutPassedOutput(),
 		Correction: s.correctionResultLocked(r), Review: s.reviewPanelLocked(reviewed).snapshot(), ReviewHistory: snapshotReviews(reviewed.ReviewHistory)}
 	for _, id := range slices.Backward(ids) {
 		if prior := s.requests[id]; prior != nil {
@@ -98,7 +117,7 @@ func (s *Service) changesHistory(requestID string) (Worker, RequestChanges, erro
 			}
 		}
 	}
-	return worker, result, nil
+	return result
 }
 
 // LatestReviewedRequest selects the most recent request with a review within the supplied history.

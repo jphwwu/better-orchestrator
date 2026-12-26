@@ -345,7 +345,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	registerRestart(mux, service, actor)
 	registerRunWait(mux, service, actor)
 	registerRunSubmit(mux, service, actor)
-	mux.HandleFunc("POST /workers", func(w http.ResponseWriter, r *http.Request) {
+	startWorker := func(w http.ResponseWriter, r *http.Request) {
 		if actor != coordinator {
 			writeError(w, http.StatusForbidden, errors.New("only the coordinating agent can start workers"))
 			return
@@ -356,6 +356,10 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		if r.URL.Path == "/v2/workers" && !input.ProjectOnly {
+			writeError(w, http.StatusBadRequest, errors.New("project_only is required on this route"))
+			return
+		}
 		input.WorkerOwner = requestWorkerOwner(r)
 		receipt, err := service.Start(input)
 		if err != nil {
@@ -363,7 +367,9 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			return
 		}
 		writeJSON(w, http.StatusAccepted, receipt)
-	})
+	}
+	mux.HandleFunc("POST /workers", startWorker)
+	mux.HandleFunc("POST /v2/workers", startWorker)
 	mux.HandleFunc("POST /requests", func(w http.ResponseWriter, r *http.Request) {
 		var input core.SubmitInput
 		if _, err := decodeRequestBody(w, r, &input, true); err != nil {

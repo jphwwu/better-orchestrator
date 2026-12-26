@@ -13,7 +13,8 @@ type StartPolicy struct {
 // StartAccess holds the resolved grants and command settings. The order and
 // omission rules are part of the flat worker record and request status.
 type StartAccess struct {
-	GitHubRead []string `json:"github_read,omitempty"`
+	ProjectOnly bool     `json:"project_only,omitempty"`
+	GitHubRead  []string `json:"github_read,omitempty"`
 	// ReadPaths are the resolved paths. The runtime receives the separately
 	// checked ReadDirectories each time it opens.
 	ReadPaths     []string `json:"read_paths,omitempty"`

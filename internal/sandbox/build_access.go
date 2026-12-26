@@ -10,6 +10,8 @@ import (
 
 // BuildDirectories are a worker's own directories for its builds and tests.
 type BuildDirectories struct {
+	// ProjectOnly keeps the private build environment without opening shared caches or reading user settings.
+	ProjectOnly bool
 	Temp, Cache string
 	// Settings receives the sanitized copy of the user's Maven settings. No
 	// command may write it, and its path has no white space
@@ -35,6 +37,9 @@ type BuildAccess struct {
 // NewBuildAccess selects the user's toolchains and caches from the service's
 // environment and writes the Maven settings copy.
 func NewBuildAccess(directories BuildDirectories) (BuildAccess, error) {
+	if directories.ProjectOnly {
+		return BuildAccess{Environment: buildEnvironment(directories.Temp, directories.Cache)}, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return BuildAccess{}, err

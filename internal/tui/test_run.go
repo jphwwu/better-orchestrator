@@ -9,9 +9,9 @@ import (
 )
 
 func (m model) latestTestRun() *core.TestEvidence {
-	worker := m.data.Workers[m.selected]
-	for i := len(worker.RequestIDs) - 1; i >= 0; i-- {
-		if test := m.data.Requests[worker.RequestIDs[i]].LatestTest(); test != nil {
+	ids := inspectionHistory(m.data.Workers[m.selected])
+	for i := len(ids) - 1; i >= 0; i-- {
+		if test := m.data.Requests[ids[i]].LatestTest(); test != nil {
 			return test
 		}
 	}

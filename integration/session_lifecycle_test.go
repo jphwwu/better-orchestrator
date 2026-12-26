@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
 )
 
 const (
@@ -401,6 +403,9 @@ func serveSessionFixture() error {
 			}
 		case "turn/start":
 			task := taskWithoutRevision(request.Params.Input[0].Text)
+			if task == copilottest.DispatchTask {
+				return copilottest.HoldDispatch(nil)
+			}
 			if request.Params.Model != "" {
 				switch task {
 				case disconnectedModelTask:

@@ -94,6 +94,10 @@ func WithoutRefusalNotes(reply string) string {
 // meanwhile, and neither is a request its own sender canceled.
 var ErrInterrupted = errors.New("request interrupted by service shutdown")
 
+// UncertainWriteNote applies when a writer's last operation has no known
+// outcome. A missing prompt response cannot rule out a file edit or commit.
+const UncertainWriteNote = "The worker may have changed files or made commits. Inspect changes REQUEST_ID (MCP request_changes) and git log before requesting only the remaining work."
+
 // PromptSent reports, when anyone observes it, that the session is open and
 // the request's prompt goes to the runtime now.
 func (r Request) PromptSent() {

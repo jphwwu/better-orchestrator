@@ -127,7 +127,12 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	}
 
 	req, change := s.backendRequest(run, request, checkout)
-	session, reply, err := backend.Run(session, req)
+	var reply string
+	if req.Descriptor.ProjectOnly && selected != RuntimeCopilot {
+		err = errors.New("project_only requires an isolated Copilot CLI worker; start a new worker")
+	} else {
+		session, reply, err = backend.Run(session, req)
+	}
 	if err == nil && session != nil && session.Reusable() && s.asksForVerdictAgain(run, request, reply) {
 		session, reply, err = backend.Run(session, s.verdictAgainRequest(request, req))
 	}

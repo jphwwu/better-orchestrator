@@ -53,7 +53,24 @@ A runtime that its host cannot run skips with its reason: Codex needs an install
 
 The delivery tests use a Codex-scripted worker; the matrix repeats the interesting case, a result a crash interrupted, for every writing runtime.
 
+## Unconfirmed prompts
+
+`TestWriterUnconfirmedDispatch` uses the scripted App Server and fake Copilot CLI. Both log their PID after decoding the prompt and withhold the first turn notification, prompt echo and response. The test stops the service or runtime before releasing an append to a tracked file and after observing it (eight cases). Two more cases stop either process after Copilot commits the append through the service's Git broker. The test checks the prompt count, bytes, HEAD, receipt and saved result independently, including after a lost ack response. Copilot writer cases require macOS.
+
+`TestWriterCrashAfterLostReceiptBeforePrompt` breaks the start response pipe and crashes before dispatch. `TestLateBundleReaderAcrossServiceCrash` leaves a CLI pipe unread while a second receiver obtains the same bundle, then restarts without confirmation. See [recovery guidance](coordinating-agent.md#recover-a-writer-after-a-lost-response).
+
+### Replay a delivery schedule
+
+`TestDispatchDeliveryMatrix` exercises the core's submission, queue, completion, wait and confirmation paths in memory. Seeds 0000–1151 cover 24 orders of four acks × two wait orders per owner × twelve positions for concurrent receipt replay. A hands the worker to B. Each gets a targeted ID and a bundle ID. The test checks actual dequeued tasks, request identities and delivery flags against the expected effects of each ack. A's delayed confirmations cannot deliver B's results. B's targeted confirmation preserves the issued bundle.
+
+`TestDispatchDeliveryCrashBoundaries` adds twelve disk-backed cases, one restart at each replay position. The log shows the seed and actions through the first failing check. From the repository root, substitute the failing subtest name in the matching command to reproduce its trace offline.
+
+```sh
+go test -count=1 -v ./internal/core -run '^TestDispatchDeliveryMatrix$/^seed_0143$'
+go test -count=1 -v ./internal/core -run '^TestDispatchDeliveryCrashBoundaries$/^seed_0085$'
+go test -count=1 -v ./integration -run '^TestWriterUnconfirmedDispatch$/^copilot$/^after-commit$/^service$'
+```
+
 ## Gaps
 
-- **Prompt dispatched, acknowledgement missing.** Only Codex (`TestCancelWhileAppServerWithholdsTurnStartAcknowledgement`, cancel only) has a fixture that takes the prompt and withholds the acknowledgement. No fixture does it for a crash. The matrix's B is the case before the runtime reads anything.
-- **Git outcomes of the runtime's own commit.** The worker's commit is simulated by the test; a runtime's `git commit` through its own sandbox is covered by the runtimes' sandbox tests, not here.
+The unconfirmed prompt cases cover Codex and Copilot. The real broker commit in this window covers Copilot only. The four-runtime matrix above still uses a test-created checkpoint.

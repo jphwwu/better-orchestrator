@@ -21,6 +21,7 @@ import (
 // sandboxAccess is what an open knows about the worker's access besides its
 // checkout and role.
 type sandboxAccess struct {
+	projectOnly bool
 	// commonGitDir and gitDir are a writer's recorded Git directories.
 	commonGitDir, gitDir string
 	readDirectories      []string
@@ -34,6 +35,7 @@ type sandboxAccess struct {
 
 func accessOf(d worker.Descriptor) sandboxAccess {
 	return sandboxAccess{
+		projectOnly:  d.ProjectOnly,
 		commonGitDir: d.CommonGitDir, gitDir: d.GitDir, readDirectories: d.ReadDirectories,
 		stateDirectories: d.StateDirectories, envFile: d.EnvFile,
 		branch: d.Branch, mergeBase: d.MergeBase, noCommit: d.Commit.NoCommit(),
@@ -244,7 +246,7 @@ func gatherPolicyInputs(home string, temporary temporaryDirectory, checkout stri
 		return policyInputs{}, err
 	}
 	build, err := sandbox.NewBuildAccess(sandbox.BuildDirectories{
-		Temp: in.files.temp, Cache: in.files.cache, Settings: temporary.root, State: access.stateDirectories,
+		Temp: in.files.temp, Cache: in.files.cache, Settings: temporary.root, State: access.stateDirectories, ProjectOnly: access.projectOnly,
 	})
 	if err != nil {
 		return policyInputs{}, fmt.Errorf("find the toolchains for the Copilot CLI worker: %w", err)
@@ -254,6 +256,9 @@ func gatherPolicyInputs(home string, temporary temporaryDirectory, checkout stri
 		return policyInputs{}, fmt.Errorf("close the temporary directory of the Copilot CLI worker: %w", err)
 	}
 
+	if access.projectOnly && in.checkout != checkout {
+		return policyInputs{}, errors.New("project_only: checkout changed; start in a canonical checkout")
+	}
 	if in.gitMetadata, err = gitMetadataPaths(in.checkout, role, access); err != nil {
 		return policyInputs{}, err
 	}
@@ -281,6 +286,9 @@ func gatherPolicyInputs(home string, temporary temporaryDirectory, checkout stri
 		canonical, exists, err := existingPath(path)
 		if err != nil {
 			return policyInputs{}, fmt.Errorf("resolve the readable directory %s: %w", path, err)
+		}
+		if access.projectOnly && (!exists || canonical != path) {
+			return policyInputs{}, fmt.Errorf("project_only: read path %q changed; start with its canonical directory", path)
 		}
 		if exists {
 			in.readable = append(in.readable, canonical)
@@ -390,6 +398,9 @@ func gitMetadataPaths(checkout string, role worker.Role, access sandboxAccess) (
 		canonical, err := sandbox.CanonicalPath(path)
 		if err != nil {
 			return nil, fmt.Errorf("resolve the Git metadata %s: %w", path, err)
+		}
+		if access.projectOnly && path != canonical {
+			return nil, fmt.Errorf("project_only: Git metadata %q changed; start in a checkout without linked metadata", path)
 		}
 		paths = append(paths, canonical)
 	}

@@ -1,5 +1,7 @@
 # Named worker profiles
 
+`--project-only` is a [start-only restriction](worktree-commands.md#project-access). A profile cannot enable or relax it. Clear incompatible grants and repeat any intended read directories explicitly at start.
+
 Save settings you use regularly under a profile name. Profiles store runtime, role, kind, model, reasoning effort and read paths (`--read-path DIR`, repeatable; an empty value clears them). Profiles can grant GitHub reads for named repositories with repeatable `--github-read OWNER/REPO`. An explicit list at start replaces the profile grant. For writing workers they can also store `--check COMMAND` (repeatable; `--no-check` clears them), the commands the service runs after each request and before any review (see [check a writer's work](coordinating-agent.md#check-a-writers-work-before-the-review)), and `commit` (`auto` or `never`) and `commit_convention` (see [Commit settings](#commit-settings)). They can also store one to three independent reviewers for a writing request, finding verification, an optional verifier, and a correction limit. The shared service and private MCP sessions read `worker-profiles.json` from the same private state directory, normally `~/.better-orchestrator`. Existing profiles load as before. Older services reject files with the new review block and leave the file intact.
 
 ## CLI

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,6 +69,9 @@ const (
 // CheckRun is the outcome of a request's check: each command that ran, in
 // order. A check stops at its first command that does not pass.
 type CheckRun struct {
+	// Revision is present only when both observations across the commands
+	// identified the same checkout. A later finish cannot supply this proof.
+	Revision RequestRevision `json:"revision,omitzero"`
 	// Status is running, passed, failed, error, skipped, canceled or
 	// interrupted.
 	Status   string               `json:"status"`
@@ -469,8 +473,13 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 		revision = after.revision
 	}
 
+	stable := before.comparable() && after.comparable() && before.revision.exactMatch(after.revision) == "verified" &&
+		maps.Equal(before.entries, after.entries)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if stable {
+		check.Revision = before.revision
+	}
 	if len(changed) > 0 {
 		check.ChangedPaths, check.Status = changed, checkFailed
 	} else if check.Status == checkRunning {

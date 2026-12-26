@@ -174,6 +174,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	flags := flag.NewFlagSet("start", flag.ContinueOnError)
 	reviewerFlags(flags, &input.Reviewer)
 	flags.BoolVar(&input.NoReview, "no-review", false, "start without the profile's review")
+	flags.BoolVar(&input.ProjectOnly, "project-only", false, "require verified project access before the task (isolated Copilot CLI on macOS)")
 	preview := flags.Bool("preview", false, "resolve worker settings without starting")
 	flags.StringVar(&input.Profile, "profile", "", "user-local worker profile name")
 	flags.StringVar(&input.Repository, "repo", "", "Git repository")

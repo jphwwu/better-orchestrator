@@ -483,8 +483,12 @@ func (s *Session) Run(ctx context.Context, task string, settings ModelSettings, 
 		}
 
 		var rejection *rpcError
-		if overridingModel && errors.As(err, &rejection) && rejection.Code == invalidParamsCode {
-			return result.reply, fmt.Errorf("%w: %v", ErrModelChangeRejected, err)
+		if errors.As(err, &rejection) {
+			if overridingModel && rejection.Code == invalidParamsCode {
+				return result.reply, fmt.Errorf("%w: %v", ErrModelChangeRejected, err)
+			}
+		} else if s.branch != "" && result.turnID == "" {
+			return result.reply, fmt.Errorf("%w. Codex did not confirm the prompt. %s", err, worker.UncertainWriteNote)
 		}
 
 		return result.reply, err

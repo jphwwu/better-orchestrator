@@ -12,8 +12,9 @@ import (
 )
 
 type submission struct {
-	ID     string `json:"id"`
-	Target string `json:"target"`
+	ProjectOnly bool   `json:"project_only,omitempty"`
+	ID          string `json:"id"`
+	Target      string `json:"target"`
 	// A worker start targets an absolute checkout path. A follow-up targets a worker ID.
 	Role         string            `json:"role,omitempty"`
 	Profile      string            `json:"profile,omitempty"`
@@ -47,6 +48,8 @@ type submission struct {
 	Reviewer         ReviewerOptions  `json:"reviewer,omitzero"`
 	NoReview         bool             `json:"no_review,omitempty"`
 	ResolvedReviewer *ReviewerOptions `json:"resolved_reviewer,omitempty"`
+	// The report belongs to start and its retries, never the request or waits.
+	ResolvedAccess *WorkerAccessReport `json:"resolved_access,omitempty"`
 }
 
 // replayLocked and acceptance share the same critical section.
@@ -76,6 +79,7 @@ func (s *Service) replayLocked(input submission, task string, sender Sender) (Re
 		reviewer = *original.submission.ResolvedReviewer
 	}
 	receipt := original.Receipt.withReview(reviewer)
+	receipt.AccessReport = clonePtr(original.submission.ResolvedAccess)
 	if receipt.Runtime == "" {
 		// Receipts recorded before the runtime field carry it after a replay.
 		receipt.Runtime = s.receiptRuntimeLocked(receipt.WorkerID)

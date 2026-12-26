@@ -50,6 +50,7 @@ func defaultBackends(s *Service) *worker.Registry {
 }
 
 type StartInput struct {
+	ProjectOnly  bool              `json:"project_only,omitempty" jsonschema:"Require verified project access before the task. Only measured Copilot CLI on macOS, with isolated configuration and explicitly listed read paths. No approvals, external MCP, user imports, reviews or host checks."`
 	Profile      string            `json:"profile,omitempty" jsonschema:"User-local worker profile name to supply defaults"`
 	Name         string            `json:"name,omitempty" jsonschema:"Display name for the worker (default: repository directory name)"`
 	Kind         string            `json:"kind,omitempty" jsonschema:"Descriptive worker kind such as implementer, researcher, or reviewer"`
@@ -130,9 +131,10 @@ const (
 )
 
 type Receipt struct {
-	WorkerID  string  `json:"worker_id"`
-	RequestID string  `json:"request_id"`
-	Runtime   Runtime `json:"runtime"`
+	AccessReport *WorkerAccessReport `json:"access_report,omitempty"`
+	WorkerID     string              `json:"worker_id"`
+	RequestID    string              `json:"request_id"`
+	Runtime      Runtime             `json:"runtime"`
 	receiptModel
 
 	IgnoredProfileFields []string `json:"ignored_profile_fields,omitempty"`
@@ -883,6 +885,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		return Receipt{}, err
 	}
 	run.worker.WorkerOwner = owner
+	submission.ResolvedAccess = launch.accessReport()
 	request := s.newRequest(run.worker, input.Task, Coordinator, submission, launch.Reviewer)
 	request.request.RestartOf = input.restartOf
 	if err := s.recordStartLocked(run, request); err != nil {
@@ -892,6 +895,7 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	}
 
 	receipt = request.request.Receipt.withReview(launch.Reviewer)
+	receipt.AccessReport = clonePtr(submission.ResolvedAccess)
 	go s.startWorker(run, run.worker, request, sourceUse, nil)
 	s.mu.Unlock()
 	return receipt, nil

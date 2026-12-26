@@ -13,6 +13,7 @@ import (
 )
 
 func registerWorkerProfiles(mux *http.ServeMux, service *core.Service) {
+	mux.HandleFunc("POST /v2/worker-start-preview", profileJSONHandler(service.PreviewWorkerStart))
 	mux.HandleFunc("POST /worker-start-preview", profileJSONHandler(service.PreviewWorkerStart))
 	mux.HandleFunc("POST /worker-profiles", profileJSONHandler(service.SaveWorkerProfile))
 	mux.HandleFunc("PATCH /worker-profiles", profileJSONHandler(service.EditWorkerProfile))
@@ -58,7 +59,11 @@ func writeProfileResult(w http.ResponseWriter, result any, err error) {
 }
 
 func (c *Client) PreviewWorkerStart(ctx context.Context, options core.WorkerStartOptions) (core.WorkerStartPreview, error) {
-	return callProfileJSON[core.WorkerStartPreview](ctx, c, http.MethodPost, "/worker-start-preview", options)
+	path := "/worker-start-preview"
+	if options.ProjectOnly {
+		path = "/v2/worker-start-preview"
+	}
+	return callProfileJSON[core.WorkerStartPreview](ctx, c, http.MethodPost, path, options)
 }
 
 func (c *Client) SaveWorkerProfile(ctx context.Context, input core.WorkerProfileInput) (core.WorkerProfile, error) {

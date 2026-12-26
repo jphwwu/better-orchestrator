@@ -12,12 +12,13 @@ import (
 )
 
 type worktreeReview struct {
-	workerID string
-	data     core.WorktreeChanges
-	err      error
-	offset   int
-	load     *worktreeChangesLoad
-	github   githubPRReview
+	workerID   string
+	data       core.WorktreeChanges
+	inspection *core.RequestChanges
+	err        error
+	offset     int
+	load       *worktreeChangesLoad
+	github     githubPRReview
 }
 
 type worktreeChangesLoad struct {
@@ -25,9 +26,10 @@ type worktreeChangesLoad struct {
 }
 
 type worktreeChangesMessage struct {
-	load *worktreeChangesLoad
-	data core.WorktreeChanges
-	err  error
+	load       *worktreeChangesLoad
+	data       core.WorktreeChanges
+	inspection *core.RequestChanges
+	err        error
 }
 
 func (m model) showsChangesButton() bool {
@@ -72,11 +74,17 @@ func (m *model) loadWorktreeChanges() tea.Cmd {
 
 	load := &worktreeChangesLoad{workerID: m.changes.workerID}
 	m.changes.load, m.changes.err = load, nil
+	requestID := m.data.Workers[m.selected].LatestRequestID
+	finished := m.data.Workers[m.selected].Role == "writing" && core.RequestFinished(m.data.Requests[requestID].Status)
 	client, parent := m.client, m.ctx
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		defer cancel()
 
+		if finished {
+			inspection, err := client.InspectFinishedWorktree(ctx, load.workerID, requestID)
+			return worktreeChangesMessage{load: load, data: inspection.Worktree, inspection: &inspection, err: err}
+		}
 		data, err := client.WorktreeChanges(ctx, load.workerID)
 		return worktreeChangesMessage{load: load, data: data, err: err}
 	}
@@ -168,25 +176,50 @@ func (m model) worktreeChangesLines(width int) []string {
 	pane, s := m.changes, m.theme()
 	data := pane.data
 	lines := []string{"R refresh changes, evidence and GitHub"}
+	worker := m.data.Workers[m.selected]
+	inspection := pane.inspection
+	if pane.load != nil || pane.err != nil {
+		inspection = nil
+	} else if inspection != nil {
+		if inspection.RequestID == "" {
+			lines = append(lines, "Acceptance unavailable · update the service")
+			inspection = nil
+		} else if !m.currentInspection(worker, inspection) {
+			lines = append(lines, "Acceptance unavailable · request or review changed · R refresh")
+			inspection = nil
+		} else {
+			lines = append(lines, acceptanceLines(inspection)...)
+		}
+	} else if m.client != nil && worker.Role == "writing" {
+		lines = append(lines, "Acceptance unavailable · refresh after the request finishes")
+	}
 
 	if data.Path != "" {
-		lines = append(lines, "Worktree "+strconv.QuoteToGraphic(data.Path), "Branch "+clean(data.Branch), "Base commit "+clean(data.BaseCommit))
+		lines = append(lines, "Worktree "+strconv.QuoteToGraphic(data.Path), "Branch "+clean(data.Branch)+" · Base commit "+clean(data.BaseCommit))
 		if data.CurrentBranch != "" && data.CurrentBranch != data.Branch {
 			lines = append(lines, "Current branch "+clean(data.CurrentBranch))
 		}
 	}
 
 	revision := data.Revision
-	if pane.load != nil || pane.err != nil || data.Unavailable != "" {
+	if pane.load != nil || pane.err != nil || data.Unavailable != "" || (pane.inspection != nil && inspection == nil) {
 		revision = core.RequestRevision{Unavailable: true}
 	}
 	test := m.latestTestRun()
-	if test != nil {
+	if inspection != nil {
+		test = inspection.Test
+	} else if test != nil {
 		test.Match = test.MatchRevision(revision)
 	}
 	lines = append(lines, testRunLines(test)...)
-	lines = append(lines, "")
-	worker := m.data.Workers[m.selected]
+	if inspection != nil {
+		if test != nil {
+			lines = append(lines, "Tested "+evidenceRevision(test.Revision))
+		}
+		for _, line := range checkLines(inspection.Check) {
+			lines = append(lines, clean(line))
+		}
+	}
 	for _, line := range m.worktreeReviewLines(worker, revision) {
 		lines = append(lines, clean(line))
 	}
@@ -200,12 +233,13 @@ func (m model) worktreeChangesLines(width int) []string {
 	case data.Unavailable != "":
 		lines = append(lines, clean(data.Unavailable))
 	default:
-		lines = append(lines, "")
 		for _, section := range worktreeChangeSections(data) {
 			label := section.label
 			switch {
 			case len(section.changes.Files) == 0:
 				lines = append(lines, label+" · none")
+			case len(section.changes.Files) == 1:
+				lines = append(lines, label+" · "+strconv.QuoteToGraphic(section.changes.Files[0]))
 			default:
 				lines = append(lines, label)
 				for _, file := range section.changes.Files {
@@ -238,8 +272,9 @@ func (m model) worktreeReviewLines(worker core.Worker, revision core.RequestRevi
 		return nil
 	}
 
-	latest := m.data.Requests[worker.RequestIDs[len(worker.RequestIDs)-1]]
-	reviewed := core.LatestReviewedRequest(worker.RequestIDs, func(id string) core.Request { return m.data.Requests[id] })
+	ids := inspectionHistory(worker)
+	latest := m.data.Requests[ids[len(ids)-1]]
+	reviewed := core.LatestReviewedRequest(ids, func(id string) core.Request { return m.data.Requests[id] })
 	latestReviewShown := false
 	var lines []string
 	if loop := m.correctionLoopFor(latest); loop != nil {

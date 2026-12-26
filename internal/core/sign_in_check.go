@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -23,6 +24,11 @@ func (s *Service) SetSignInCheck(check SignInCheck) {
 }
 
 func (s *Service) checkStartRuntime(ctx context.Context, launch resolvedStart, repository string) error {
+	if launch.ProjectOnly {
+		if err := copilot.CheckProjectRuntime(ctx); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	check := s.signInCheck
 	s.mu.Unlock()

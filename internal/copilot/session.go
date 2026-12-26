@@ -67,8 +67,9 @@ type Session struct {
 	// turn or idle wait has handed back the connection's reader.
 	receiveMu sync.Mutex
 
-	// policy is the file access of the sandbox the session's commands run
-	// in.
+	projectOnly    bool
+	unlistedServer bool
+	// policy is the file access of the sandbox the session's commands run in.
 	policy filesystemPolicy
 	// askedCommands are the tool call IDs of the commands Copilot asked a
 	// permission for (permission).
@@ -246,6 +247,17 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	if err != nil {
 		return nil, err
 	}
+	if options.configuration.ProjectOnly {
+		if err := checkProjectRelease(release); err != nil {
+			return nil, err
+		}
+		if err := checkProjectHome(options.home); err != nil {
+			return nil, err
+		}
+		if err := checkProjectInstructions(options.checkout); err != nil {
+			return nil, err
+		}
+	}
 	inputs, err := gatherPolicyInputs(options.home, temporary, options.checkout, options.role, options.access, release)
 	if err != nil {
 		return nil, err
@@ -265,7 +277,7 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	// so it gets the resolved ones the policy has.
 	session := &Session{
 		home: options.home, checkout: inputs.checkout, role: options.role, maxCredits: options.maxCredits,
-		policy: policy.UserPolicy.Filesystem, askedCommands: map[string]bool{}, imported: imported,
+		projectOnly: options.configuration.ProjectOnly, policy: policy.UserPolicy.Filesystem, askedCommands: map[string]bool{}, imported: imported,
 	}
 	if options.role == worker.Writing {
 		if err := session.offerGitTool(options.access, temporary.dir); err != nil {
@@ -291,8 +303,11 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 		// One server belongs to one process.
 		go func() { <-conn.exited; session.gitTool.close() }()
 	}
-	if err := session.initialize(startup, options, inputs); err != nil {
+	if err := session.initialize(startup, options, inputs); err != nil || session.unlistedServer {
 		conn.kill()
+		if session.unlistedServer {
+			return nil, errors.New("project_only: Copilot reported an unlisted MCP server; use a clean installation and start a new worker")
+		}
 		return nil, imported.redactError(err)
 	}
 	return session, nil
@@ -390,6 +405,16 @@ func (s *Session) finishSessionOpen(startup context.Context, options openOptions
 	s.awaitImportedMCP(startup)
 	if err := startup.Err(); err != nil {
 		return err
+	}
+	if s.projectOnly {
+		// Verify the final settings, including a restored session's agent mode.
+		if err := s.applySettings(startup, config, options.model, options.effort); err != nil {
+			return err
+		}
+		if err := s.verifySandbox(startup, inputs); err != nil {
+			return fmt.Errorf("project_only: %w; use a separate account with only the required files", err)
+		}
+		return nil
 	}
 	if err := s.verifySandbox(startup, inputs); err != nil {
 		return err

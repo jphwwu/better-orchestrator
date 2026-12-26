@@ -440,7 +440,8 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case worktreeChangesMessage:
 		if m.changes != nil && m.changes.load == msg.load {
-			m.changes.data, m.changes.err, m.changes.load = msg.data, msg.err, nil
+			m.changes.data, m.changes.inspection = msg.data, msg.inspection
+			m.changes.err, m.changes.load = msg.err, nil
 			if msg.err == nil {
 				m.rememberChangeCount(m.changes.workerID, msg.data)
 			}
