@@ -43,6 +43,7 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 		return
 	}
 
+	update.Activity = request.output.Text(update.Activity)
 	if update.ItemID == "" {
 		if !request.isCanceled() && update.Activity != "" {
 			s.showActivityLocked(run, update.Activity)
@@ -80,7 +81,7 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 		group.MCPServer = update.MCPServer
 	}
 	if update.Refusal != "" {
-		group.Refusal = update.Refusal
+		group.Refusal = request.output.Text(update.Refusal)
 	}
 
 	if update.Activity != "" {
@@ -89,8 +90,8 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 
 	// A sparse OpenCode update can carry a display title without shell input.
 	if update.Call != "" && (group.Kind != "exec" || update.Kind == "exec") {
-		group.Call = update.Call
-		group.FullCommand = update.FullCommand
+		group.Call = request.output.Text(update.Call)
+		group.FullCommand = request.output.Text(update.FullCommand)
 	}
 
 	if update.Status != "" {
@@ -99,11 +100,8 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 		group.TestedRevision = tested
 	}
 
-	if update.Output != nil {
-		group.Output = *update.Output
-	}
-
-	group.Output += update.Delta
+	done := update.Status != "" && update.Status != "running"
+	group.Output = request.output.append(outputItem{turn: update.TurnID, item: update.ItemID}, group.Output, update.Output, update.Delta, done)
 	if !request.isCanceled() {
 		s.showActivityLocked(run, group.activity)
 	}

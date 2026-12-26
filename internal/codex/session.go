@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -53,14 +54,15 @@ type Session struct {
 	ObserveEvent    func()
 	ObserveThinking func(runtime.ThinkingUpdate)
 
-	context  context.Context
-	writeMu  sync.Mutex
-	process  *exec.Cmd
-	input    *os.File
-	incoming chan incomingMessage
-	closing  chan struct{}
-	readDone chan struct{}
-	nextID   int
+	context     context.Context
+	writeMu     sync.Mutex
+	process     *exec.Cmd
+	credentials []string
+	input       *os.File
+	incoming    chan incomingMessage
+	closing     chan struct{}
+	readDone    chan struct{}
+	nextID      int
 	// steerID numbers steering messages, which decisions from the TUI
 	// can send outside the reading goroutine.
 	steerID atomic.Int64
@@ -176,12 +178,8 @@ func Open(ctx, startup context.Context, binary string, descriptor worker.Descrip
 		environment.attempt = attempt
 	}
 
-	stderr := os.Stderr
-	if descriptor.MCPServers != nil {
-		// Codex can include MCP configuration details in diagnostics.
-		stderr = nil
-	}
-	session, err := openAppServerAs(ctx, binary, checkout, stderr, observePlanLimits, attempt)
+	// Even an implicit selection can write raw MCP settings to stderr.
+	session, err := openAppServerAs(ctx, binary, checkout, nil, observePlanLimits, attempt)
 	if err != nil {
 		if environment != nil {
 			// A start that failed ran nothing: Start drops the record then.
@@ -280,7 +278,7 @@ func openAppServerAs(ctx context.Context, binary, repository string, stderr *os.
 	scanner := bufio.NewScanner(output)
 	scanner.Buffer(make([]byte, 64<<10), maxMessageSize)
 	session := &Session{
-		context: ctx, process: process, input: input.(*os.File),
+		context: ctx, process: process, credentials: redact.Environment(process.Env), input: input.(*os.File),
 		incoming: make(chan incomingMessage, 16), closing: make(chan struct{}), readDone: make(chan struct{}),
 		sentNow:           worker.PendingCalls[*rpcError]{Prefix: "send-now-"},
 		observePlanLimits: observePlanLimits,
@@ -832,7 +830,7 @@ func (s *Session) call(ctx context.Context, method string, params any, result an
 		}
 		if event.Method == "" && string(event.ID) == id {
 			if event.Error != nil {
-				return fmt.Errorf("%s: %w", method, event.Error)
+				return fmt.Errorf("%s: %w", method, redact.New(s.credentials).Error(event.Error))
 			}
 			if result == nil {
 				return nil

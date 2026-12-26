@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"golang.org/x/sys/unix"
 )
 
@@ -76,8 +77,10 @@ type EnvFileContents struct {
 	Variables []string
 }
 
-// Masker hides the contents' values of at least MinMaskedLength characters.
-func (c EnvFileContents) Masker() *Masker { return NewMasker(c.Variables) }
+// Masker also hides short credentials as whole words.
+func (c EnvFileContents) Masker() *Masker {
+	return newMasker(c.Variables, redact.Environment(c.Variables))
+}
 
 // ResolveEnvFile checks an env file named at start and returns its path as
 // the service stores it: absolute, links resolved, in the case the file

@@ -77,7 +77,7 @@ type StartInput struct {
 	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands the service runs itself, in order, in the worker's worktree in the host sandbox (no network, writes only the worktree and private directories) after each request of the worker completes and before any review starts, for example mvn -q test-compile. A command that exits non-zero or runs longer than the time limit (10 minutes, BETTER_ORCHESTRATOR_CHECK_TIMEOUT) fails the check: with correction_rounds left the failure goes back to the same writer as a correction and the review starts only after a passing check, otherwise the request ends with the failed check and review_outcome says the review did not run. At most 8 commands. Overrides a profile's check commands; an empty list starts without them. The result is the request's check"`
 	// EnvFile and AllowLocalhost give a writer's service-run commands a test
 	// database (env_file.go).
-	EnvFile        *string `json:"env_file,omitempty" jsonschema:"Writing workers only: absolute path of an env file (KEY=VALUE per line, # comments, no export, quotes or expansion, at most 64 KiB) whose variables the service sets for the commands it runs itself: the check and, for Claude Code and OpenCode, the host sandbox runs; it reads the file at each command and records only the path. Values of 8 or more characters are masked in their output. Refused: the home directory, anything below a dot entry of it, the secret stores, the service state, the worktrees, files not owned by you or writable by group or other, and keys such as PATH, DYLD_*, GIT_*, *_OPTIONS, *_OPTS, MAVEN_ARGS and those the host sandbox sets. Commands in a runtime's own sandbox and Codex's own commands get none; Codex workers can read the file. Overrides a profile's env file; an empty string starts without it"`
+	EnvFile        *string `json:"env_file,omitempty" jsonschema:"Writing workers only: absolute path of an env file (KEY=VALUE per line, # comments, no export, quotes or expansion, at most 64 KiB) whose variables the service sets for the commands it runs itself: the check and, for Claude Code and OpenCode, the host sandbox runs; it reads the file at each command and records only the path. Output masks values of at least eight bytes and shorter credentials as whole words. Refused: the home directory, anything below a dot entry of it, the secret stores, the service state, the worktrees, files not owned by you or writable by group or other, and keys such as PATH, DYLD_*, GIT_*, *_OPTIONS, *_OPTS, MAVEN_ARGS and those the host sandbox sets. Commands in a runtime's own sandbox and Codex's own commands get none; Codex workers can read the file. Overrides a profile's env file; an empty string starts without it"`
 	AllowLocalhost []int   `json:"allow_localhost,omitzero" jsonschema:"Writing workers only: TCP ports on localhost (1 to 65535) the commands the service runs itself may connect to, for example 5432 for a test database: the check and, for Claude Code and OpenCode, the host sandbox runs. The network stays closed otherwise; Seatbelt's localhost also covers the Mac's own interface addresses on these ports. Overrides a profile's ports; an empty list starts without them"`
 	// SimulatorTests lets a Codex writer run the repository's listed
 	// simulator tests through the service (simulator_tests.go).
@@ -505,6 +505,7 @@ type workerRun struct {
 }
 
 type requestRun struct {
+	output        runtimeOutput
 	request       Request
 	modelChange   codex.ModelSettings
 	done          chan struct{}
@@ -1333,6 +1334,7 @@ func (s *Service) snapshotRequestLocked(id string) (Request, []ThinkingBlock) {
 	}
 	r.Cost, r.CostTotal = costView(r.Cost), s.costTotalLocked(id)
 	r.Approvals, r.Questions = slices.Clone(r.Approvals), slices.Clone(r.Questions)
+	s.showPendingOperations(r.Approvals)
 	return r, thinking
 }
 

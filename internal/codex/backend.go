@@ -130,6 +130,9 @@ func (b *Backend) Run(session worker.Session, req worker.Request) (worker.Sessio
 		return native, "", err
 	}
 
+	if req.ProtectOutput != nil {
+		req.ProtectOutput(native.credentials)
+	}
 	native.Approvals = &ApprovalObserver{ApprovalObserver: *req.Approvals, Writable: req.Descriptor.Role == worker.Writing}
 	native.Questions = req.Questions
 	native.ObserveEvent = req.ObserveEvent

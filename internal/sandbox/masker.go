@@ -7,9 +7,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 )
 
-// MinMaskedLength is the shortest env file value a Masker hides. Shorter
+// MinMaskedLength is the shortest ordinary value a Masker hides. Shorter
 // values (a port, "test", "postgres") would mask ordinary words all over a
 // build's output; they stay visible.
 const MinMaskedLength = 8
@@ -32,10 +34,19 @@ type Masker struct {
 // NewMasker returns a masker for the values of the KEY=VALUE entries in
 // variables that have at least MinMaskedLength characters.
 func NewMasker(variables []string) *Masker {
+	return newMasker(variables, nil)
+}
+
+func newMasker(variables, credentials []string) *Masker {
 	masker := &Masker{}
 	for _, variable := range variables {
 		_, value, _ := strings.Cut(variable, "=")
-		if len(value) < MinMaskedLength || slices.ContainsFunc(masker.values, func(known []byte) bool { return string(known) == value }) {
+		if len(value) >= MinMaskedLength {
+			credentials = append(credentials, value)
+		}
+	}
+	for _, value := range credentials {
+		if value == "" || slices.ContainsFunc(masker.values, func(known []byte) bool { return string(known) == value }) {
 			continue
 		}
 		masker.values = append(masker.values, []byte(value))
@@ -62,14 +73,14 @@ func (m *Masker) Mask(text string) string {
 	if m == nil || len(m.values) == 0 {
 		return text
 	}
-	masked, _ := m.scan([]byte(text), true)
+	masked, _ := m.scan([]byte(text), true, false)
 	return string(masked)
 }
 
 // scan masks data from the left, the longest value first at each position.
 // Unless final, it stops where the rest of data could still become a value
 // and returns that rest unmasked, for the next write.
-func (m *Masker) scan(data []byte, final bool) (masked, rest []byte) {
+func (m *Masker) scan(data []byte, final, afterWord bool) (masked, rest []byte) {
 	masked = make([]byte, 0, len(data))
 	i := 0
 	for i < len(data) {
@@ -81,6 +92,18 @@ func (m *Masker) scan(data []byte, final bool) (masked, rest []byte) {
 		remaining := data[i:]
 		matched, incomplete := 0, false
 		for _, value := range m.values {
+			if len(value) < MinMaskedLength {
+				if i == 0 && afterWord || i > 0 && redact.WordByte(data[i-1]) {
+					continue
+				}
+				if len(remaining) == len(value) && !final && bytes.Equal(remaining, value) {
+					incomplete = true
+					continue
+				}
+				if len(remaining) > len(value) && redact.WordByte(remaining[len(value)]) {
+					continue
+				}
+			}
 			switch {
 			case len(remaining) >= len(value):
 				if matched == 0 && bytes.HasPrefix(remaining, value) {
@@ -114,10 +137,11 @@ func (m *Masker) Writer(out io.Writer) *MaskingWriter {
 
 // MaskingWriter is a Masker's writer.
 type MaskingWriter struct {
-	masker  *Masker
-	out     io.Writer
-	mu      sync.Mutex
-	pending []byte
+	masker    *Masker
+	out       io.Writer
+	mu        sync.Mutex
+	pending   []byte
+	afterWord bool
 }
 
 func (w *MaskingWriter) Write(data []byte) (int, error) {
@@ -128,7 +152,10 @@ func (w *MaskingWriter) Write(data []byte) (int, error) {
 	defer w.mu.Unlock()
 
 	w.pending = append(w.pending, data...)
-	masked, rest := w.masker.scan(w.pending, false)
+	masked, rest := w.masker.scan(w.pending, false, w.afterWord)
+	if n := len(w.pending) - len(rest); n > 0 {
+		w.afterWord = redact.WordByte(w.pending[n-1])
+	}
 	w.pending = append(w.pending[:0], rest...)
 	if len(masked) > 0 {
 		if _, err := w.out.Write(masked); err != nil {
@@ -145,7 +172,7 @@ func (w *MaskingWriter) Flush() {
 	if len(w.pending) == 0 {
 		return
 	}
-	masked, _ := w.masker.scan(w.pending, true)
+	masked, _ := w.masker.scan(w.pending, true, w.afterWord)
 	w.pending = nil
 	_, _ = w.out.Write(masked)
 }

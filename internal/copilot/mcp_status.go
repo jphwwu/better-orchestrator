@@ -45,7 +45,7 @@ func (s *Session) captureMCPStatus(event message) {
 		if s.gitToolStatus == nil {
 			s.gitToolStatus = map[string]gitToolStatus{}
 		}
-		s.gitToolStatus[status.SessionID] = gitToolStatus{state, s.imported.redact(status.Data.Error)}
+		s.gitToolStatus[status.SessionID] = gitToolStatus{state, s.imported.diagnostic(status.Data.Error)}
 		return
 	}
 	if !slices.Contains(s.imported.names, name) {

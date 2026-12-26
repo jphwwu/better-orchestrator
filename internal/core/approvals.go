@@ -36,10 +36,11 @@ const (
 )
 
 type pendingApproval struct {
-	worker  *workerRun
-	request *requestRun
-	index   int
-	respond func(runtime.Decision) error
+	original runtime.Operation
+	worker   *workerRun
+	request  *requestRun
+	index    int
+	respond  func(runtime.Decision) error
 }
 
 func (s *Service) approvalObserver(worker *workerRun, request *requestRun) *runtime.ApprovalObserver {
@@ -62,7 +63,7 @@ func (s *Service) approvalObserver(worker *workerRun, request *requestRun) *runt
 				operation.Grant, operation.GrantRights = "", ""
 			}
 			s.approvalSequence++
-			approval := Approval{Operation: operation, ID: "approval_" + rand.Text(), Sequence: s.approvalSequence, RequestedAt: time.Now(), State: "pending"}
+			approval := Approval{Operation: request.output.recordedOperation(operation), ID: "approval_" + rand.Text(), Sequence: s.approvalSequence, RequestedAt: time.Now(), State: "pending"}
 			if operation.Invocation != nil {
 				if reason := s.coveringGrant(worker, request, *operation.Invocation); reason != "" {
 					s.allowGranted(request, approval, reason, respond)
@@ -74,7 +75,7 @@ func (s *Service) approvalObserver(worker *workerRun, request *requestRun) *runt
 
 			index := len(request.request.Approvals)
 			request.request.Approvals = append(slices.Clone(request.request.Approvals), approval)
-			s.pendingApprovals[approval.ID] = pendingApproval{worker: worker, request: request, index: index, respond: respond}
+			s.pendingApprovals[approval.ID] = pendingApproval{original: operation, worker: worker, request: request, index: index, respond: respond}
 			s.updateBlockingStatus(worker)
 			if err := s.checkpoint(&request.request); err != nil {
 				log.Printf("record pending approval %s: %v", approval.ID, err)
@@ -94,7 +95,7 @@ func (s *Service) approvalObserver(worker *workerRun, request *requestRun) *runt
 			}
 
 			s.approvalSequence++
-			approval := Approval{Operation: operation, ID: "approval_" + rand.Text(), Sequence: s.approvalSequence, RequestedAt: time.Now(), State: "denied", Reason: reason}
+			approval := Approval{Operation: request.output.recordedOperation(operation), ID: "approval_" + rand.Text(), Sequence: s.approvalSequence, RequestedAt: time.Now(), State: "denied", Reason: request.output.Text(reason)}
 			request.request.Approvals = append(slices.Clone(request.request.Approvals), approval)
 			if err := s.checkpoint(&request.request); err != nil {
 				log.Printf("record automatic denial %s: %v", approval.ID, err)
@@ -148,7 +149,7 @@ func (s *Service) approvalObserver(worker *workerRun, request *requestRun) *runt
 // allowGranted records a command a grant covers as allowed without asking,
 // before the worker runs it, and answers the backend.
 func (s *Service) allowGranted(request *requestRun, approval Approval, reason string, respond func(runtime.Decision) error) {
-	approval.State, approval.Reason = "allowed", reason
+	approval.State, approval.Reason = "allowed", request.output.Text(reason)
 	request.request.Approvals = append(slices.Clone(request.request.Approvals), approval)
 	if err := s.checkpoint(&request.request); err != nil {
 		log.Printf("record granted approval %s: %v", approval.ID, err)
@@ -157,7 +158,7 @@ func (s *Service) allowGranted(request *requestRun, approval Approval, reason st
 		return
 	}
 	if err := respond(runtime.AllowGranted); err != nil {
-		log.Printf("answer granted approval %s: %v", approval.ID, err)
+		log.Printf("answer granted approval %s: %v", approval.ID, request.output.Error(err))
 	}
 }
 
@@ -203,14 +204,14 @@ func (s *Service) DecideApproval(id, decision string) error {
 	record := p.request.request
 	record.Approvals = slices.Clone(record.Approvals)
 	record.Approvals[p.index].State = state
-	record.Approvals[p.index].Reason = reason
+	record.Approvals[p.index].Reason = p.request.output.Text(reason)
 	if err := s.saveRequest(&p.request.request, record); err != nil {
 		return fmt.Errorf("record approval decision: %w", err)
 	}
 
 	if err := p.respond(answer); err != nil {
 		s.finishApproval(id, p, "expired")
-		return err
+		return p.request.output.Error(err)
 	}
 	if decision == DecisionAllowForWorker {
 		p.request.grants = append(p.request.grants, approval.Invocation.Pattern())
@@ -238,7 +239,7 @@ func (s *Service) allowCoveredPending() {
 		// unrecorded one keeps waiting for the user.
 		record := p.request.request
 		record.Approvals = slices.Clone(record.Approvals)
-		record.Approvals[p.index].State, record.Approvals[p.index].Reason = "allowed", reason
+		record.Approvals[p.index].State, record.Approvals[p.index].Reason = "allowed", p.request.output.Text(reason)
 		if err := s.saveRequest(&p.request.request, record); err != nil {
 			log.Printf("record granted approval %s: %v", id, err)
 			continue

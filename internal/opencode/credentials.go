@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
@@ -40,7 +41,7 @@ type providerConnections struct {
 const InMemoryDatabaseEnv = "OPENCODE_DB=:memory:"
 
 func restrictWritingCredentials(
-	ctx context.Context, process *exec.Cmd, policy WorkerPolicy, model, effort string, login loginFiles,
+	ctx context.Context, process *exec.Cmd, policy WorkerPolicy, model, effort string, login loginFiles, credentials *[]string,
 ) (string, string, error) {
 	// Let OpenCode parse JSONC and resolve its configuration sources with the
 	// original environment, using an empty database and no project plugins.
@@ -128,6 +129,9 @@ func restrictWritingCredentials(
 			stored = environmentCredential(process, integration, scope.key)
 		}
 	}
+	// Import removes the selected key from the process environment.
+	// Keep it in memory only for masking the runtime's output.
+	*credentials = append(redact.Configuration(stored.Value), redact.Configuration(legacyEntry)...)
 	process.Env = scopedWorkerEnvironment(process, config, database, scope)
 
 	if err := useDeveloperGit(ctx, process, policy.Checkout); err != nil {

@@ -9,10 +9,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -37,8 +37,8 @@ const loopbackOnly = `(deny network*)
 // worker used without opening a connection to OpenCode's background service.
 // --sanitize redacts the transcript text, tool input and output and the
 // directories; message and part IDs, roles, timestamps, finish and error
-// fields and tool status stay. Provider error text stays too, and so does
-// the HTTP status. The database itself, which also holds the worker's
+// fields and tool status stay. Filter errors and omit raw headers and bodies
+// while keeping HTTP status. The database itself, which also holds the worker's
 // imported logins, is never copied.
 func (s *Session) KeepRecord(ctx context.Context, directory, name string) (worker.RuntimeRecord, error) {
 	record := worker.RuntimeRecord{Kind: worker.RecordExport, LogDirectory: s.logDirectory(), At: time.Now()}
@@ -54,22 +54,29 @@ func (s *Session) KeepRecord(ctx context.Context, directory, name string) (worke
 	var output, failure limitedBuffer
 	output.limit, failure.limit = maxExportBytes, 4<<10
 	command.Stdout, command.Stderr = &output, &failure
-	secrets := append(environmentSecrets(s.process.Env), s.envFileSecrets()...)
+	secrets, err := s.exportSecrets()
+	if err != nil {
+		return record, err
+	}
 
-	err := command.Run()
+	err = command.Run()
 	switch {
 	case ctx.Err() != nil:
 		return record, fmt.Errorf("opencode session export timed out after %s", exportTimeout)
+	case err != nil && failure.exceeded:
+		return record, errors.New("opencode session export failed: diagnostic exceeded the output limit")
 	case err != nil:
 		return record, fmt.Errorf("opencode session export failed: %s", exportFailure(err, failure.String(), secrets))
 	case output.exceeded:
 		return record, fmt.Errorf("opencode session export is larger than %d MiB", maxExportBytes>>20)
-	case !json.Valid(output.Bytes()):
+	}
+	data, err := redact.New(secrets).Record(output.Bytes())
+	if err != nil {
 		return record, errors.New("opencode session export did not return JSON")
 	}
 
 	path := filepath.Join(directory, name)
-	if err := writePrivateFile(path, redact(output.Bytes(), secrets)); err != nil {
+	if err := writePrivateFile(path, data); err != nil {
 		return record, fmt.Errorf("save the OpenCode session export: %w", err)
 	}
 
@@ -109,7 +116,7 @@ func (s *Session) logFirstEventAfterResume(event message) {
 			what += " " + update.Update.Type
 		}
 	}
-	log.Printf("%sfirst OpenCode event after the resume: %s, after %s", s.logPrefix(), what, waited)
+	log.Printf("%sfirst OpenCode event after the resume: %s, after %s", s.logPrefix(), redact.New(s.credentials).Text(what), waited)
 }
 
 func (s *Session) logPrefix() string {
@@ -132,13 +139,14 @@ func (s *Session) logDirectory() string {
 // exportFailure names the first line of what OpenCode said, without any
 // secret, or the exit error.
 func exportFailure(err error, stderr string, secrets []string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(stderr), "\n")
-	line = strings.TrimSpace(string(redact([]byte(line), secrets)))
+	filter := redact.New(secrets)
+	line, _, _ := strings.Cut(strings.TrimSpace(filter.Text(stderr)), "\n")
+	line = providerMessage(line)
 	if len(line) > 200 {
 		line = line[:200]
 	}
 	if line == "" {
-		return err.Error()
+		return filter.Text(err.Error())
 	}
 	return line
 }
@@ -167,44 +175,34 @@ func writePrivateFile(path string, data []byte) error {
 	return os.Rename(file.Name(), path)
 }
 
-var secretName = regexp.MustCompile(`(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)`)
-
-// environmentSecrets are the values of the worker's environment variables
-// that look like credentials.
-func environmentSecrets(environment []string) []string {
-	var secrets []string
-	for _, entry := range environment {
-		name, value, _ := strings.Cut(entry, "=")
-		if len(value) >= 8 && secretName.MatchString(name) {
-			secrets = append(secrets, value)
-		}
+// Host commands can run concurrently. Retain each credential only once
+// for the lifetime of the OpenCode session, never in the request record.
+func (s *Session) rememberEnvFile(values []string) {
+	s.envMu.Lock()
+	defer s.envMu.Unlock()
+	if s.envValues == nil {
+		s.envValues = make(map[string]struct{})
 	}
-	return secrets
+	for _, value := range values {
+		s.envValues[value] = struct{}{}
+	}
 }
 
-// envFileSecrets are the values a writer's env file holds now that the
-// host sandbox masks (sandbox.MinMaskedLength). A file that cannot be read
-// adds none; the masked output never showed them to the model.
-func (s *Session) envFileSecrets() []string {
+func (s *Session) exportSecrets() ([]string, error) {
 	if s.hostDirs.EnvFile == "" {
-		return nil
+		return s.credentials, nil
 	}
 	contents, err := sandbox.LoadEnvFile(s.hostDirs.EnvFile, sandbox.EnvFileRules{StateDirectories: s.hostDirs.StateDirectories})
 	if err != nil {
-		return nil
+		return nil, errors.New("cannot filter the OpenCode export because the env file is unavailable")
 	}
-	return contents.Masker().Values()
-}
-
-// redact replaces every occurrence of a secret, also in its JSON-escaped form.
-func redact(data []byte, secrets []string) []byte {
-	for _, secret := range secrets {
-		data = bytes.ReplaceAll(data, []byte(secret), []byte("[redacted]"))
-		if escaped, err := json.Marshal(secret); err == nil && len(escaped) > 2 {
-			data = bytes.ReplaceAll(data, escaped[1:len(escaped)-1], []byte("[redacted]"))
-		}
+	values := contents.Masker().Values()
+	s.envMu.Lock()
+	defer s.envMu.Unlock()
+	for value := range s.envValues {
+		values = append(values, value)
 	}
-	return data
+	return append(values, s.credentials...), nil
 }
 
 // limitedBuffer keeps at most limit bytes and remembers that more came.

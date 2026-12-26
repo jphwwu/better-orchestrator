@@ -48,14 +48,17 @@ type recordedFile struct {
 
 // recordNote says what the copy is and is not.
 const recordNote = "A copy of the Copilot CLI session state from the worker's COPILOT_HOME, from an allow list of files: " +
-	"no configuration, no settings, nothing named like a token. It is not sanitized and holds the session's tool output."
+	"no configuration, no settings, nothing named like a token. Keep it private. It includes prompts and tool output."
 
 // KeepRecord copies the session state of the worker's home into one file in
 // directory. It works also after the process ended, since the home stays
 // until the worker's sessions are deleted.
 func (s *Session) KeepRecord(_ context.Context, directory, name string) (worker.RuntimeRecord, error) {
 	record := worker.RuntimeRecord{Kind: worker.RecordExport, At: time.Now()}
-	files, err := sessionStateFiles(s.home)
+	if s.sessionID == "" {
+		return record, errors.New("Copilot CLI has no session to export")
+	}
+	files, err := sessionFiles(s.home, s.sessionID)
 	if err != nil {
 		return record, s.imported.redactError(err)
 	}
@@ -64,8 +67,12 @@ func (s *Session) KeepRecord(_ context.Context, directory, name string) (worker.
 	}
 
 	for i := range files {
-		files[i].Path = s.imported.redact(files[i].Path)
-		files[i].Content = s.imported.redact(files[i].Content)
+		content, err := s.recordContent(files[i])
+		if err != nil {
+			return record, err
+		}
+		files[i].Path = s.imported.diagnostic(files[i].Path)
+		files[i].Content = content
 	}
 	data, err := json.MarshalIndent(sessionRecord{Kind: "copilot-session-state", SessionID: s.sessionID, Note: recordNote, Files: files}, "", "  ")
 	if err != nil {
@@ -80,6 +87,19 @@ func (s *Session) KeepRecord(_ context.Context, directory, name string) (worker.
 	}
 	record.Path = path
 	return record, nil
+}
+
+func (s *Session) recordContent(file recordedFile) (string, error) {
+	filter := s.imported.filter
+	switch strings.ToLower(filepath.Ext(file.Path)) {
+	case ".json":
+		data, err := filter.Record([]byte(file.Content))
+		return string(data), err
+	case ".jsonl":
+		return filter.RecordLines(file.Content)
+	default:
+		return filter.Text(file.Content), nil
+	}
 }
 
 // maxRecordEntries and maxRecordDepth bound what one copy looks at, and
@@ -97,7 +117,11 @@ const (
 // open. Only regular files with one name are read, and no more than
 // maxRecordBytes of all of them.
 func sessionStateFiles(home string) ([]recordedFile, error) {
-	walk := recordWalk{left: maxRecordBytes}
+	return sessionFiles(home, "")
+}
+
+func sessionFiles(home, sessionID string) ([]recordedFile, error) {
+	walk := recordWalk{left: maxRecordBytes, sessionID: sessionID}
 	root, err := openRecorded(unix.AT_FDCWD, filepath.Join(home, sessionStateDirectory), unix.O_DIRECTORY)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -113,9 +137,10 @@ func sessionStateFiles(home string) ([]recordedFile, error) {
 
 // recordWalk is one copy: what it has and how much more it may read.
 type recordWalk struct {
-	files   []recordedFile
-	entries int
-	left    int64
+	sessionID string
+	files     []recordedFile
+	entries   int
+	left      int64
 }
 
 // openRecorded opens name in the directory that parent has open.
@@ -143,6 +168,9 @@ func (w *recordWalk) directory(directory *os.File, path string, depth int) error
 		for _, entry := range entries {
 			if w.entries++; w.entries > maxRecordEntries {
 				return fmt.Errorf("the Copilot CLI session state has more than %d entries", maxRecordEntries)
+			}
+			if depth == 0 && w.sessionID != "" && entry.Name() != w.sessionID {
+				continue
 			}
 			if err := w.entry(directory, path, entry, depth); err != nil {
 				return err

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 )
 
 // maxProviderMessage caps the provider text that reaches status and the TUI.
@@ -14,12 +16,11 @@ const maxProviderMessage = 300
 var (
 	// A line that looks like a request or response header carrying a secret.
 	secretHeaderLine = regexp.MustCompile(`(?im)^[ \t]*[A-Za-z0-9-]*(?:auth|key|token|secret|cookie|password|credential)[A-Za-z0-9-]*[ \t]*:.*$`)
-	bearerToken      = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t:]+[A-Za-z0-9._~+/=-]{6,}`)
+	bearerToken      = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t:]+[A-Za-z0-9._~+/=-]+`)
 	urlCredentials   = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s@]+@`)
 	bareCredentials  = regexp.MustCompile(`[^\s/@:]+:[^\s/@]+@`)
 	// Names containing a secret word, also JSON-quoted ("apiKey": "...").
 	secretAssignment = regexp.MustCompile(`(?i)\b([\w-]*(?:key|token|secret|password|passwd|authorization))["']?[ \t]*[=:][ \t]*("[^"]*"|'[^']*'|\S+)`)
-	knownKeyShapes   = regexp.MustCompile(`\b(?:sk[-_][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*)`)
 	opaqueToken      = regexp.MustCompile(`[A-Za-z0-9_+=-]{32,}`)
 )
 
@@ -33,7 +34,7 @@ func providerMessage(raw string) string {
 	text = urlCredentials.ReplaceAllString(text, "$1")
 	text = bareCredentials.ReplaceAllString(text, "")
 	text = secretAssignment.ReplaceAllString(text, "$1=[redacted]")
-	text = knownKeyShapes.ReplaceAllString(text, "[redacted]")
+	text = redact.ProviderKeys(text)
 	text = opaqueToken.ReplaceAllStringFunc(text, func(candidate string) string {
 		if len(candidate) < 40 && strings.IndexFunc(candidate, unicode.IsDigit) < 0 {
 			return candidate

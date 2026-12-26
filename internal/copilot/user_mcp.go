@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -32,10 +33,12 @@ type userMCPServer struct {
 
 type importedMCP struct {
 	installedImport
-	names   []string
-	stdio   []string
-	skipped []worker.MCPServerStatus
-	secrets *strings.Replacer
+	names       []string
+	stdio       []string
+	skipped     []worker.MCPServerStatus
+	secrets     *strings.Replacer
+	credentials []string
+	filter      redact.Filter
 }
 
 // serverOf is the imported MCP server a tool call's title names. Copilot CLI
@@ -116,6 +119,8 @@ func configureMCPServers(servers map[string]json.RawMessage, paths mcpImportPath
 		secrets = append(secrets, server.credentialValues()...)
 	}
 	imported.secrets = secretReplacer(secrets)
+	imported.credentials = secrets
+	imported.filter = redact.New(secrets)
 	return imported, nil
 }
 
@@ -298,41 +303,23 @@ func outsideMCPWritablePaths(path string, roots []string) error {
 	return nil
 }
 
-func looksLikeCredential(name string) bool {
-	name = strings.ToLower(name)
-	for _, marker := range []string{"token", "key", "secret", "password", "authorization", "cookie", "credential"} {
-		if strings.Contains(name, marker) {
-			return true
-		}
-	}
-	return false
-}
-
 func (s userMCPServer) credentialValues() []string {
-	var values []string
+	values := redact.Setting("url", s.URL)
 	for name, value := range s.Env {
-		if looksLikeCredential(name) {
-			values = append(values, value)
-		}
+		values = append(values, redact.Setting(name, value)...)
 	}
 	for name, value := range s.Headers {
-		if looksLikeCredential(name) {
-			values = append(values, value)
-		}
-		if strings.HasSuffix(strings.ToLower(name), "authorization") {
-			if _, token, split := strings.Cut(strings.TrimSpace(value), " "); split {
-				values = append(values, strings.TrimSpace(token))
-			}
-		}
+		values = append(values, redact.Header(name, value)...)
 	}
-	if s.URL != "" {
-		address, _ := url.Parse(s.URL)
-		password, _ := address.User.Password()
-		values = append(values, password)
-		for name, query := range address.Query() {
-			if looksLikeCredential(name) {
-				values = append(values, query...)
-			}
+	for i, arg := range s.Args {
+		name, value, inline := strings.Cut(arg, "=")
+		if !inline && strings.HasPrefix(name, "-") && i+1 < len(s.Args) {
+			value = s.Args[i+1]
+		}
+		values = append(values, redact.Setting(name, value)...)
+		values = append(values, redact.Setting("url", arg)...)
+		if name, value, ok := strings.Cut(arg, ":"); ok {
+			values = append(values, redact.Header(name, strings.TrimSpace(value))...)
 		}
 	}
 	return values
@@ -371,19 +358,10 @@ func (m importedMCP) protectPaths(home string) []string {
 	return []string{filepath.Join(home, mcpConfigFile), filepath.Join(home, mcpWorkingDirectories), filepath.Join(home, "logs"), filepath.Join(home, sessionStateDirectory)}
 }
 
+func (m importedMCP) diagnostic(value string) string {
+	return redact.ProviderKeys(m.filter.Text(m.redact(value)))
+}
+
 func (m importedMCP) redactError(err error) error {
-	if err != nil && m.secrets != nil {
-		if text := m.redact(err.Error()); text != err.Error() {
-			return redactedMCPError{err, text}
-		}
-	}
-	return err
+	return m.filter.Error(err)
 }
-
-type redactedMCPError struct {
-	cause error
-	text  string
-}
-
-func (e redactedMCPError) Error() string { return e.text }
-func (e redactedMCPError) Unwrap() error { return e.cause }

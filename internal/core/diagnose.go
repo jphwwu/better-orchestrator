@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -96,8 +97,7 @@ func (s *Service) Diagnose(requestID string) (Diagnosis, error) {
 	}
 	if diagnosis.Runtime == RuntimeCopilot {
 		diagnosis.Notes = append(diagnosis.Notes, "A Copilot CLI record is a copy of the session state in the worker's COPILOT_HOME, "+
-			"taken from an allow list: no configuration, no settings and no file named like a token. It is not sanitized: "+
-			"it holds the session's prompts and tool output.")
+			"taken from an allow list. Keep it private. It includes prompts and tool output.")
 	}
 
 	return diagnosis, nil
@@ -129,7 +129,7 @@ func diagnosisTimeline(status RequestStatus) []DiagnosisEvent {
 			text += " (" + source.Action + ")"
 		}
 		if source.Reason != "" {
-			text += ": " + source.Reason
+			text += ": " + (redact.Filter{}).Text(source.Reason)
 		}
 		if request.InterruptedBy != "" {
 			text += "; interrupted by " + request.InterruptedBy
@@ -236,7 +236,7 @@ func sessionRecordView(kind Runtime, request Request) (SessionRecordView, *Runti
 	return view, runtimeLog
 }
 
-var otherRequest = regexp.MustCompile(`request_[A-Za-z0-9]+`)
+var logIdentity = regexp.MustCompile(`\b(?:request|worker)_[A-Za-z0-9_]+\b`)
 
 // diagnosisLogLines picks the lines of the service log that are about the
 // request: those that name it, and those that name only its worker while it
@@ -263,14 +263,24 @@ func diagnosisLogLines(path string, request Request, now time.Time) ([]string, s
 	scanner.Buffer(make([]byte, 64<<10), 1<<20)
 	for scanner.Scan() {
 		line := scanner.Text()
-		switch {
-		case strings.Contains(line, request.RequestID):
-		case request.WorkerID != "" && strings.Contains(line, request.WorkerID) && !request.StartedAt.IsZero() &&
-			!mentionsOtherRequest(line, request.RequestID) && withinWindow(line, from, until):
-		default:
+		if !strings.Contains(line, request.RequestID) && !strings.Contains(line, request.WorkerID) {
 			continue
 		}
-		lines = append(lines, line)
+		var exact, workerOnly, other bool
+		for _, id := range logIdentity.FindAllString(line, -1) {
+			switch id {
+			case request.RequestID:
+				exact = true
+			case request.WorkerID:
+				workerOnly = true
+			default:
+				other = true
+			}
+		}
+		if other || !exact && (!workerOnly || request.StartedAt.IsZero() || !withinWindow(line, from, until)) {
+			continue
+		}
+		lines = append(lines, (redact.Filter{}).Text(line))
 	}
 	if len(lines) > diagnosisLogLimit {
 		lines = lines[len(lines)-diagnosisLogLimit:]
@@ -279,10 +289,6 @@ func diagnosisLogLines(path string, request Request, now time.Time) ([]string, s
 		return nil, "the service log has no line for this request"
 	}
 	return lines, ""
-}
-
-func mentionsOtherRequest(line, requestID string) bool {
-	return slices.ContainsFunc(otherRequest.FindAllString(line, -1), func(id string) bool { return id != requestID })
 }
 
 // withinWindow reads the time the standard logger puts in front of a line.

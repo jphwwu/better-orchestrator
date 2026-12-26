@@ -61,7 +61,7 @@ func checkFlags(flags *flag.FlagSet, usage string, list func() *[]string) {
 }
 
 const envFileUsage = "writing worker only: env file (KEY=VALUE lines) whose variables the commands the service runs itself get " +
-	"(the check, and Claude Code's and OpenCode's host sandbox runs), read at each command, values of 8 or more characters masked in their output"
+	"(the check, and Claude Code's and OpenCode's host sandbox runs), read at each command, values of at least eight bytes and shorter credential words masked in their output"
 
 const allowLocalhostUsage = "writing worker only: TCP port on localhost (1 to 65535) the commands the service runs itself may connect to, " +
 	"for example 5432 for a test database (repeatable); the network stays closed otherwise"

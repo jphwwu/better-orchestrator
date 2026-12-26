@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -142,7 +143,7 @@ func ListModels(ctx context.Context, provider string, stateDirectories []string)
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("list the OpenCode models: %w", ctx.Err())
 		}
-		if cause := providerMessage(failure.String()); cause != "" {
+		if cause := providerMessage(redact.New(redact.Environment(command.Env)).Text(failure.String())); cause != "" {
 			return nil, fmt.Errorf("could not list the OpenCode models: %s", cause)
 		}
 		return nil, errors.New("could not list the OpenCode models; check the installation and the provider logins with opencode")

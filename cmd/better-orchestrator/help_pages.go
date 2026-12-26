@@ -203,9 +203,9 @@ request IDs for follow-ups and results.`,
                      service reads it at each command it runs itself (the
                      check; for Claude Code and OpenCode also the host
                      sandbox runs) and sets its variables there; records keep
-                     only the path. Values of 8 or more characters are masked
-                     in the output (best effort; shorter values stay
-                     visible). Refused, naming the rule: the home directory,
+                     only the path. Output masks values of at least eight
+                     bytes and shorter credentials as whole words.
+                     Refused, naming the rule: the home directory,
                      anything below a dot entry of it (~/.config, ~/.zshrc),
                      the secret stores and files linked into them, the
                      service state and the worktrees, files not owned by you
@@ -803,9 +803,10 @@ runtime-records in its state directory when a request is canceled, restarted or
 fails and removes after 7 days or, oldest first, above 1 GB in all; or a Claude
 Code transcript. For Codex it says there is no runtime record.
 
-An export keeps no message text, tool input or output and no login, but it
-keeps provider error text and response bodies, and with them the HTTP status
-the service never sees. Read it before you share it.`,
+OpenCode exports keep the HTTP status and filtered provider errors. Copilot
+CLI exports can contain prompts and tool output. Keep transcripts, exports,
+logs and pending approval screens private. Review the report before sharing
+it, including command titles, paths and older history.`,
 		examples: []string{"diagnose REQUEST_ID", "diagnose REQUEST_ID | jq .session_record"},
 		guide:    coordinatingHelp,
 	},

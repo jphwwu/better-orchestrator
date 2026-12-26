@@ -144,7 +144,9 @@ func (s *Service) observeTUISummary(state *tuiSnapshotState, delta *TUISnapshotD
 		tuiUpdate(&delta.Workers, w.ID, row, since)
 		for _, id := range w.RequestIDs {
 			r := s.requests[id].request
-			tuiUpdate(&delta.Requests, id, tuiUpsert(state.requests, id, tuiRequestSummary(r), next), since)
+			summary := tuiRequestSummary(r)
+			s.showPendingOperations(summary.Approvals)
+			tuiUpdate(&delta.Requests, id, tuiUpsert(state.requests, id, summary, next), since)
 		}
 	}
 	state.order.observe(order, next)

@@ -195,7 +195,7 @@ func (m model) worktreeChangesLines(width int) []string {
 	}
 
 	if data.Path != "" {
-		lines = append(lines, "Worktree "+strconv.QuoteToGraphic(data.Path), "Branch "+clean(data.Branch)+" · Base commit "+clean(data.BaseCommit))
+		lines = append(lines, "Worktree "+strconv.QuoteToGraphic(data.Path), "Branch "+clean(data.Branch), "Base commit "+clean(data.BaseCommit))
 		if data.CurrentBranch != "" && data.CurrentBranch != data.Branch {
 			lines = append(lines, "Current branch "+clean(data.CurrentBranch))
 		}

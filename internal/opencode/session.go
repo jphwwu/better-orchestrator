@@ -23,6 +23,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/elicitation"
 	"github.com/jphwwu/better-orchestrator/internal/processgroup"
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -53,15 +54,16 @@ type Session struct {
 	// run waits for a slot of the machine-wide limit.
 	HeavySlotGate worker.HeavySlotGate
 
-	context context.Context
-	process *exec.Cmd
-	input   *os.File
-	updates chan message
-	closing chan struct{}
-	stopped chan struct{}
-	sendMu  sync.Mutex
-	stop    sync.Once
-	stopErr error
+	context     context.Context
+	process     *exec.Cmd
+	credentials []string
+	input       *os.File
+	updates     chan message
+	closing     chan struct{}
+	stopped     chan struct{}
+	sendMu      sync.Mutex
+	stop        sync.Once
+	stopErr     error
 	// evidence holds the runtime directory back while a closed session has no
 	// confirmed end.
 	evidence worker.ProcessEvidence
@@ -78,7 +80,9 @@ type Session struct {
 	shellScope *sandbox.Scope
 	// hostDirs are what a writing worker's commands in the host sandbox
 	// get besides the worktree (ADR 0009).
-	hostDirs sandbox.HostDirs
+	hostDirs  sandbox.HostDirs
+	envMu     sync.Mutex
+	envValues map[string]struct{}
 	// shellTool returns the results of commands Better Orchestrator runs
 	// instead of OpenCode as the tool calls' own results; nil when this
 	// OpenCode cannot call it (shell_tool.go).
@@ -167,6 +171,9 @@ func Open(ctx, startup context.Context, policy WorkerPolicy, model, effort strin
 			log.Printf("OpenCode worker in %s: could not start the shell tool: %v", policy.Checkout, err)
 		}
 	}
+	if session.shellTool != nil {
+		session.credentials = append(session.credentials, session.shellTool.Token)
+	}
 	if len(policy.GitHubRead) > 0 && session.shellTool == nil {
 		session.Close()
 		return nil, errors.New("github_read could not start the OpenCode worker MCP server")
@@ -244,6 +251,7 @@ func launchSandboxed(ctx, startup context.Context, policy WorkerPolicy, model, e
 	}
 
 	session.cleanup = launch.cleanup
+	session.credentials = append(session.credentials, launch.credentials...)
 	// A writing worker's private profile disappears with its runtime
 	// directory, so only read-only workers leave sessions in shared storage.
 	session.private = policy.writing()
@@ -398,7 +406,7 @@ func startProcessAs(ctx context.Context, process *exec.Cmd, directory string, at
 	}
 
 	s := &Session{
-		context: ctx, process: process, input: input.(*os.File), temporaryDirectory: directory,
+		context: ctx, process: process, credentials: redact.Environment(process.Env), input: input.(*os.File), temporaryDirectory: directory,
 		updates: make(chan message, 16), closing: make(chan struct{}), stopped: make(chan struct{}),
 		sentNow: worker.PendingCalls[message]{Prefix: "send-now-"},
 	}
@@ -1029,7 +1037,7 @@ func (s *Session) await(ctx context.Context, method, option string, id []byte, r
 				if bytes.Equal(id, s.openPrompt) {
 					s.openPrompt = nil
 				}
-				return decodeResult(method, option, event, result)
+				return decodeResultWithFilter(method, option, event, result, redact.New(s.credentials))
 			}
 			if err := s.handle(ctx, event, turn); err != nil {
 				return err
@@ -1133,6 +1141,10 @@ func (s *Session) handleElicitation(ctx context.Context, event message, turn *tu
 // the config option a session/set_config_option call set, and empty for every
 // other call.
 func decodeResult(method, option string, event message, result any) error {
+	return decodeResultWithFilter(method, option, event, result, redact.Filter{})
+}
+
+func decodeResultWithFilter(method, option string, event message, result any, filter redact.Filter) error {
 	if event.Error == nil {
 		if err := json.Unmarshal(event.Result, result); err != nil {
 			return fmt.Errorf("OpenCode returned an invalid %s response", method)
@@ -1157,7 +1169,7 @@ func decodeResult(method, option string, event message, result any) error {
 		if method == "session/set_config_option" {
 			generic = fmt.Errorf("OpenCode could not set the %s option (ACP code %d); %s", option, event.Error.Code, configOptionAdvice(option))
 		}
-		if cause := providerMessage(event.Error.Message); cause != "" {
+		if cause := providerMessage(filter.Text(event.Error.Message)); cause != "" {
 			generic = fmt.Errorf("%w. Provider message: %s", generic, cause)
 		}
 		if method == "session/prompt" && modelNotSupported(event.Error) {

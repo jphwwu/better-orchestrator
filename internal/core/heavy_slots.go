@@ -169,6 +169,7 @@ func (s *Service) allowAfterHeavySlot(run *workerRun, request *requestRun, opera
 	if s.countCommandsWithoutWaiting(run.worker.Runtime) || !sandbox.HeavyCommand(operation.Command) {
 		return respond
 	}
+	requestID := request.request.RequestID
 	return func(decision runtime.Decision) error {
 		if decision == runtime.Deny {
 			return respond(decision)
@@ -184,7 +185,7 @@ func (s *Service) allowAfterHeavySlot(run *workerRun, request *requestRun, opera
 				return
 			}
 			if err := respond(decision); err != nil {
-				log.Printf("answer the approval of heavy command %q: %v", operation.Command, err)
+				log.Printf("could not answer the heavy command approval of request %s", requestID)
 				s.releaseRequestHold(request, approvalHoldKey(operation.ItemID))
 			}
 		}()

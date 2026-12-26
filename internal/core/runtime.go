@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -133,8 +134,10 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	} else {
 		session, reply, err = backend.Run(session, req)
 	}
+	reply, err = s.finishRuntimeOutput(request, reply, err)
 	if err == nil && session != nil && session.Reusable() && s.asksForVerdictAgain(run, request, reply) {
 		session, reply, err = backend.Run(session, s.verdictAgainRequest(request, req))
+		reply, err = s.finishRuntimeOutput(request, reply, err)
 	}
 	if session == nil && err != nil {
 		// Before anything reads the worktree: the half-started runtime may
@@ -184,6 +187,9 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 	session, err = s.endRejectedStart(run, request, session, err, unconfirmed == nil)
 
 	s.expireApprovals(request)
+	s.mu.Lock()
+	request.output = runtimeOutput{}
+	s.mu.Unlock()
 	if errors.Is(err, worker.ErrInterrupted) {
 		if request.isCanceled() {
 			// The sender's cancellation wins over the shutdown.
@@ -339,6 +345,12 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 		HeavySlotGate:  s.heavySlotGate(run, request),
 		SimulatorTests: simulatorTests,
 
+		ProtectOutput: func(values []string) {
+			filter := redact.New(values)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			request.output.Filter = filter
+		},
 		ObserveModelCall: func(open bool) { s.noteModelCall(run, request, open) },
 		ObserveTool: func(update runtime.ToolUpdate) {
 			if countCommands {
@@ -357,7 +369,7 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 		ObserveReply: func(text string) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			request.request.Reply = text
+			request.request.Reply = request.output.Partial(text)
 			s.scheduleProgressSave(run, request)
 		},
 		ObserveModel: func(model string) {

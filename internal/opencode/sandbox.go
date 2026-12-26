@@ -82,11 +82,12 @@ func (p WorkerPolicy) commits() bool {
 }
 
 type workerLaunch struct {
-	process   *exec.Cmd
-	directory string
-	cleanup   func()
-	model     string
-	provider  string
+	credentials []string
+	process     *exec.Cmd
+	directory   string
+	cleanup     func()
+	model       string
+	provider    string
 	// processes finds every process of a writing worker's sandbox.
 	processes *sandbox.ProcessMarker
 	// attempt is the record of this start, which names the sandbox before
@@ -196,8 +197,9 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 	}
 
 	var provider string
+	var credentials []string
 	if policy.writing() {
-		model, provider, err = restrictWritingCredentials(startup, process, policy, model, effort, login)
+		model, provider, err = restrictWritingCredentials(startup, process, policy, model, effort, login, &credentials)
 		if err != nil {
 			abandon()
 			return workerLaunch{}, err
@@ -205,7 +207,7 @@ func sandboxedCommand(ctx, startup context.Context, policy WorkerPolicy, model, 
 	}
 
 	return workerLaunch{
-		process: process, directory: directory, cleanup: cleanup, model: model, provider: provider, processes: processes,
+		credentials: credentials, process: process, directory: directory, cleanup: cleanup, model: model, provider: provider, processes: processes,
 		attempt:  attempt,
 		hostDirs: hostDirs, shellTool: shellTool && policy.hasShell(),
 	}, nil

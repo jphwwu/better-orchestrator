@@ -179,9 +179,9 @@ func (t *turn) answeredPrompt(id string, answer promptAnswer) {
 		}
 		t.sentNow = append(t.sentNow[:index:index], t.sentNow[index+1:]...)
 		if !message.gaveUp {
-			message.decide(fmt.Errorf("the Copilot CLI refused the message: %w", answer.err))
+			message.decide(fmt.Errorf("the Copilot CLI refused the message: %w", t.session.imported.redactError(answer.err)))
 		} else {
-			log.Printf("Copilot CLI session %s: refused a message sent now whose outcome was reported unknown: %v", t.session.sessionID, answer.err)
+			log.Printf("Copilot CLI session %s: refused a message sent now whose outcome was reported unknown: %v", t.session.sessionID, t.session.imported.redactError(answer.err))
 		}
 		return
 	}

@@ -56,8 +56,11 @@ func (s *Service) keepRuntimeRecord(run *workerRun, request *requestRun, session
 	}
 	record.At = s.currentTime().UTC()
 	if err != nil {
-		record.Path, record.Error = "", err.Error()
-		log.Printf("request %s (worker %s): no runtime record: %v", id, run.worker.ID, err)
+		s.mu.Lock()
+		filter := request.output.Filter
+		s.mu.Unlock()
+		record.Path, record.Error = "", filter.Error(err).Error()
+		log.Printf("request %s (worker %s): no runtime record: %v", id, run.worker.ID, record.Error)
 	} else {
 		log.Printf("request %s (worker %s): kept the %s of its runtime session: %s", id, run.worker.ID, record.Kind, record.Path)
 	}

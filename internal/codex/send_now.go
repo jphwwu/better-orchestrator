@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -39,7 +40,7 @@ func (s *Session) sendNow(ctx context.Context, turnID, text string) error {
 	case err != nil:
 		return err
 	case refusal != nil:
-		return worker.NoRunningTurn("Codex refused the message: " + refusal.Message)
+		return worker.NoRunningTurn("Codex refused the message: " + redact.New(s.credentials).Text(refusal.Message))
 	default:
 		return nil
 	}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -242,6 +243,9 @@ func (s *Session) Run(req worker.Request) (string, error) {
 // whenever Claude Code ran, so that the caller can tell why it failed.
 func (s *Session) runTurn(ctx context.Context, req worker.Request, task string) (string, *turnUpdates, error) {
 	cmd := s.command(ctx)
+	if req.ProtectOutput != nil {
+		req.ProtectOutput(redact.Environment(cmd.Env))
+	}
 	var input *controlStream
 	var childInput *os.File
 	if s.controlled() {

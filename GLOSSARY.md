@@ -276,7 +276,7 @@ The MCP tool `shell` of the server `better_orchestrator` (the model sees `better
 
 **Env file**
 
-A file of `KEY=VALUE` lines (`--env-file`, MCP env_file, a profile field) whose variables the service sets for the commands it runs itself for a writing **worker**: its **Check**, and for OpenCode and Claude Code its **Host sandbox** runs. The service checks the path at start, keeps only the path and reads the file again at each command; values of 8 or more characters are masked in what those commands print. Commands in a runtime's own sandbox and Codex's own commands get none. Decided on December 10, 2026. [Give a writer a test database](docs/coordinating-agent.md#give-a-writer-a-test-database)
+A file of `KEY=VALUE` lines (`--env-file`, MCP env_file, a profile field) whose variables the service sets for the commands it runs itself for a writing **worker**: its **Check**, and for OpenCode and Claude Code its **Host sandbox** runs. The service checks the path at start, keeps only the path and reads the file again at each command; values of at least eight bytes and shorter credential words are masked in what those commands print. Commands in a runtime's own sandbox and Codex's own commands get none. Decided on December 10, 2026. [Give a writer a test database](docs/coordinating-agent.md#give-a-writer-a-test-database)
 
 **Localhost port**
 

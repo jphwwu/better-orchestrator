@@ -384,7 +384,7 @@ func (t *turn) sessionEvent(raw json.RawMessage) {
 		if t.creditCapExhausted {
 			return
 		}
-		t.sessionError = t.session.imported.redact(event.errorText())
+		t.sessionError = t.session.imported.diagnostic(event.errorText())
 		if event.isCreditCapError() {
 			t.markCreditsExhausted(t.sessionError)
 		}
@@ -428,7 +428,7 @@ func (t *turn) markCreditsExhausted(detail string) {
 // carries no session.error. The request's error says the limit ended it.
 func (t *turn) markLimitNotice(notice string) {
 	t.markCreditsExhausted(notice)
-	t.sessionError = "the Copilot CLI credit limit ended the request: " + t.session.imported.redact(notice)
+	t.sessionError = "the Copilot CLI credit limit ended the request: " + t.session.imported.diagnostic(notice)
 }
 
 func (t *turn) setModelCall(open bool) {

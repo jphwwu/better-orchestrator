@@ -82,10 +82,11 @@ func (s *Service) recordThinking(run *workerRun, request *requestRun, update run
 
 	block := &r.thinking[index]
 	if update.Text != nil {
-		block.Text, block.CutBytes = "", 0
-		block.appendText(*update.Text)
+		block.CutBytes = 0
 	}
-	block.appendText(update.Delta)
+	text := request.output.append(outputItem{turn: update.TurnID, item: update.ItemID, thinking: true, message: update.Message}, block.Text, update.Text, update.Delta, update.Done)
+	block.Text = ""
+	block.appendText(text)
 
 	if update.Done && block.FinishedAt.IsZero() {
 		block.FinishedAt = now

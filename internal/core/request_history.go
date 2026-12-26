@@ -255,6 +255,7 @@ func (record historyRecord) owner(workers map[string]Worker, expected string) (W
 func (s *requestState) restoreRequest(runs map[string]*workerRun, legacy map[string]*workerHistory, record historyRecord, worker Worker, name string) error {
 	r := record.Request
 	r.thinking = record.Thinking
+	filterRestoredOutput(&r)
 	worker.RunLabel = workerLabel(worker.RunLabel)
 	// Records from before delivery existed stay delivered even if recovery interrupts them.
 	r.finishedSince = record.FinishedSince

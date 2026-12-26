@@ -109,6 +109,9 @@ func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session
 		provider, model := source.Model()
 		req.ObserveAccess(provider, model, access)
 	}
+	if req.ProtectOutput != nil {
+		req.ProtectOutput(source.credentials)
+	}
 	source.Approvals = nil
 	if req.Descriptor.Role == worker.Writing && req.Descriptor.AskApprovals {
 		source.Approvals = req.Approvals

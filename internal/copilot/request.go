@@ -137,6 +137,9 @@ type promptAnswer struct {
 // request leaves none, and neither does the first of two prompts whose message
 // sent now still waits.
 func (s *Session) run(req worker.Request) (string, error) {
+	if req.ProtectOutput != nil {
+		req.ProtectOutput(s.imported.credentials)
+	}
 	s.receiveMu.Lock()
 	defer s.receiveMu.Unlock()
 	s.drainIdle()

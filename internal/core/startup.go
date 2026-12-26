@@ -245,7 +245,7 @@ func (s *Service) finishStartupFailure(run *workerRun, provisioned Worker, reque
 	removal.forget(&end.worker)
 	end.worker.Worktree, end.worker.WorktreeRemoved = provisioned.Worktree, provisioned.WorktreeRemoved
 	if status == failed {
-		end.request.Error = cause.Error()
+		end.request.Error = request.output.Error(cause).Error()
 	}
 	if rollbackErr != nil {
 		appendRequestError(&end.request, fmt.Errorf("roll back assigned checkout: %w", rollbackErr))

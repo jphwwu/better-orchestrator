@@ -219,7 +219,7 @@ func (r *requestCredits) finish(s *Session, canceled bool) {
 }
 
 func (s *Session) markCreditsExhausted(r *requestCredits, detail string) {
-	s.creditMeter.state.Exhausted = s.imported.redact(detail)
+	s.creditMeter.state.Exhausted = s.imported.diagnostic(detail)
 	if r != nil {
 		r.save(s)
 	}
@@ -267,7 +267,7 @@ func (s *Session) handleIdle(event message) (works bool) {
 			case params.Type == "model.call_finished" && s.creditMeter.previous != nil:
 				s.creditMeter.previous.finishCall(params.modelAgent())
 			case params.Type == "session.error" && params.isCreditCapError():
-				s.markCreditsExhausted(s.creditMeter.previous, s.imported.redact(params.errorText()))
+				s.markCreditsExhausted(s.creditMeter.previous, s.imported.diagnostic(params.errorText()))
 			}
 		}
 	}

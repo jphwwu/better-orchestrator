@@ -55,6 +55,9 @@ type HostCommand struct {
 	// it. RunCommand reads it for this command, sets its variables, masks
 	// their values in the output and keeps the file itself unreadable.
 	EnvFile string
+	// MaskOutput passes the exact values read for this run to a runtime
+	// that also filters its own session export, even after file rotation.
+	MaskOutput func([]string)
 	// LocalhostPorts are the TCP ports on localhost the command may
 	// connect to; the network stays closed otherwise.
 	LocalhostPorts []int
@@ -139,6 +142,9 @@ func runHostCommand(ctx context.Context, command HostCommand, build func(hostPat
 	}
 	if err := paths.addEnvFile(command.EnvFile); err != nil {
 		return CommandRun{}, err
+	}
+	if command.MaskOutput != nil && paths.masker != nil {
+		command.MaskOutput(paths.masker.Values())
 	}
 	if paths.ports, err = checkedPorts(command.LocalhostPorts); err != nil {
 		return CommandRun{}, err
@@ -246,6 +252,10 @@ func runInHostProfile(ctx context.Context, command HostCommand, paths hostPaths,
 		run.DenialsIncomplete = true
 	}
 	run.Denials, run.DenialsOmitted = log.stop()
+	for i := range run.Denials {
+		run.Denials[i].Process = paths.masker.Mask(run.Denials[i].Process)
+		run.Denials[i].Target = paths.masker.Mask(run.Denials[i].Target)
+	}
 	return run, err
 }
 

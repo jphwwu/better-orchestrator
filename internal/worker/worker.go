@@ -349,6 +349,10 @@ type Request struct {
 	RetireSessions []string
 	RecordSession  func(opened string, abandoned []string) error
 
+	// ProtectOutput registers automatically supplied credentials before
+	// the runtime reports its first output, also after a session replacement.
+	ProtectOutput func([]string)
+
 	// ObservePrompt reports that the session is open and the backend now
 	// hands the request's prompt to the runtime; backends call it through
 	// PromptSent. ObserveEvent reports that the runtime sent anything at all

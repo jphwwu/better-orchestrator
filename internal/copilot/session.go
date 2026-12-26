@@ -14,6 +14,7 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/copilotquota"
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -275,15 +276,22 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	}
 	// Copilot's report names the directory and the home as it was given them,
 	// so it gets the resolved ones the policy has.
+	environment := workerEnvironment(inputs.home, inputs.files, inputs.environment)
+	imported.credentials = append(imported.credentials, redact.Environment(environment)...)
 	session := &Session{
 		home: options.home, checkout: inputs.checkout, role: options.role, maxCredits: options.maxCredits,
-		projectOnly: options.configuration.ProjectOnly, policy: policy.UserPolicy.Filesystem, askedCommands: map[string]bool{}, imported: imported,
+		projectOnly: options.configuration.ProjectOnly, policy: policy.UserPolicy.Filesystem, askedCommands: map[string]bool{},
 	}
 	if options.role == worker.Writing {
 		if err := session.offerGitTool(options.access, temporary.dir); err != nil {
 			return nil, err
 		}
 	}
+	if session.gitTool != nil {
+		imported.credentials = append(imported.credentials, session.gitTool.Token)
+	}
+	imported.filter = redact.New(imported.credentials)
+	session.imported = imported
 	args := arguments(options.role, imported)
 	if options.maxCredits > 0 {
 		args = append(args, fmt.Sprintf("--max-ai-credits=%d", options.maxCredits))
@@ -291,7 +299,7 @@ func openWithTemporaryDirectory(ctx, startup context.Context, options openOption
 	launched = true
 	conn, err := start(ctx, launch{
 		binary: options.binary, arguments: args, directory: inputs.checkout, home: options.home, temporary: temporary.root,
-		environment: workerEnvironment(inputs.home, inputs.files, inputs.environment), gitRuns: session.gitTool.stillRuns,
+		environment: environment, gitRuns: session.gitTool.stillRuns,
 		owner: options.owner, writes: options.role == worker.Writing,
 	})
 	if err != nil {
@@ -467,7 +475,7 @@ func (s *Session) load(startup context.Context, id string) (newSession, bool, er
 	switch {
 	case errors.As(err, &refused):
 		log.Printf("Copilot CLI could not load session %s: %v", id, s.imported.redactError(err))
-		s.note = "Copilot CLI could not restore its earlier session (" + s.imported.redact(refused.Message) + "); " +
+		s.note = "Copilot CLI could not restore its earlier session (" + s.imported.diagnostic(refused.Message) + "); " +
 			"continuing in a new session with excerpts of the earlier requests."
 		if !storedSessionMissing(refused) {
 			s.keptSessionID = id
