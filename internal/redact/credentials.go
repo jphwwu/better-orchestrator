@@ -19,6 +19,11 @@ func Environment(entries []string) []string {
 	var values []string
 	for _, entry := range entries {
 		name, value, _ := strings.Cut(entry, "=")
+		if name == "OPENCODE_CONFIG_CONTENT" {
+			// Inspect its fields, not the entire document as a single URL.
+			values = append(values, Configuration([]byte(value))...)
+			continue
+		}
 		if name != "PWD" && (!strings.Contains(name, "_SKIP_") || !strings.HasSuffix(name, "_AUTH")) {
 			values = append(values, Setting(name, value)...)
 		}
@@ -28,9 +33,6 @@ func Environment(entries []string) []string {
 					values = append(values, Header(strings.TrimSpace(key), strings.TrimSpace(val))...)
 				}
 			}
-		}
-		if name == "OPENCODE_CONFIG_CONTENT" {
-			values = append(values, Configuration([]byte(value))...)
 		}
 	}
 	return values
@@ -122,6 +124,11 @@ func Configuration(data []byte) []string {
 		switch v := node.(type) {
 		case map[string]any:
 			for name, child := range v {
+				// OpenCode webfetch denials use URL globs such as
+				// https://*@127.*. The star matches any userinfo.
+				if resource, ok := child.(string); ok && name == "resource" && v["action"] == "webfetch" && v["effect"] == "deny" {
+					child = strings.Replace(resource, "://*@", "://", 1)
+				}
 				visit(name, child)
 			}
 		case []any:

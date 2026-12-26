@@ -133,3 +133,15 @@ func TestDiagnosticSecretsCodeAndFencedReview(t *testing.T) {
 	}
 	redacttest.Check(t, "fenced review", got, "control", "abc")
 }
+
+func TestDiagnosticSecretsKeepOpenCodeGrantWildcard(t *testing.T) {
+	const policy = `{"permissions":[{"action":"webfetch","resource":"https://*@127.*?token=globFixture","effect":"deny"}],"providers":{"fixture":{"apiKey":"k8R"}}}`
+	f := New(Environment([]string{"OPENCODE_CONFIG_CONTENT=" + policy}))
+	if got := f.Text("./check.sh *"); got != "./check.sh *" {
+		t.Fatal("a generated URL glob hid the grant's wildcard")
+	}
+	redacttest.Check(t, "provider", f.Text("control k8R globFixture"), "control", "k8R", "globFixture")
+	// The same character still needs masking when it is a password.
+	f = New(Setting("HTTPS_PROXY", "https://user:*@example.invalid"))
+	redacttest.Check(t, "password", f.Text("control *"), "control", "*")
+}
