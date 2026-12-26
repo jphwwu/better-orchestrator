@@ -604,10 +604,10 @@ func TestPSMarksFinishedAutoWriterWithoutACommit(t *testing.T) {
 
 func TestPSReportsUnavailableSnapshots(t *testing.T) {
 	for _, tc := range []struct {
-		name, reason string
-		partial      bool
+		name, reason  string
+		partial, hold bool
 	}{
-		{"slow", "timed out", false}, {"disconnect", "connection", false}, {"partial", "connection", true},
+		{"slow", "timed out", false, true}, {"disconnect", "connection", false, false}, {"partial", "connection", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := psStateDirectory(t)
@@ -628,7 +628,7 @@ func TestPSReportsUnavailableSnapshots(t *testing.T) {
 					return
 				}
 				defer conn.Close()
-				if tc.name == "slow" {
+				if tc.hold {
 					<-done
 				}
 			}()
@@ -668,6 +668,36 @@ func TestPSCheckWarnings(t *testing.T) {
 			warning := status == "failed" || status == "error" || status == "skipped"
 			if strings.Contains(out.String(), "check "+status) != warning || strings.Contains(out.String(), "private detail") || !strings.Contains(out.String(), "ready, unread") {
 				t.Fatal(out.String())
+			}
+		})
+	}
+}
+
+func TestPSReportsRejectedStatePaths(t *testing.T) {
+	for _, target := range []string{"root", "shared", "private"} {
+		t.Run(target, func(t *testing.T) {
+			root := psStateDirectory(t)
+			id := local.SharedSessionID
+			path := filepath.Join(root, "tui.sock")
+			if target == "private" {
+				id = "private-id"
+				path = filepath.Join(root, "sessions", id, "tui.sock")
+				startPSSession(t, root, local.SharedSessionID, psSnapshot())
+			}
+			service := startPSSession(t, root, id, psSnapshot())
+			if target == "root" {
+				path = root
+			}
+			if err := os.Chmod(path, 0755); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			err := runPS(t.Context(), nil, &out, psClock)
+			if err == nil || !strings.Contains(err.Error(), "permissions") || strings.Contains(err.Error(), root) || strings.Contains(err.Error(), id) || len(service.sent()) != 0 || strings.Contains(out.String(), "No Better") {
+				t.Fatalf("diagnostic %v, table %s", err, out.String())
+			}
+			if target == "private" && !strings.Contains(out.String(), "durations") {
+				t.Fatal("missing healthy snapshot")
 			}
 		})
 	}

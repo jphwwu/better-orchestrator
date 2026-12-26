@@ -146,3 +146,11 @@ func TestWritingCharterAllowsDissolvingTheServicesWIPCommitOnly(t *testing.T) {
 		t.Errorf("charter for commit: never offers a reset:\n%s", never)
 	}
 }
+
+func TestOnlyCommittingWritersGetIndexGuidance(t *testing.T) {
+	for _, d := range []Descriptor{{Role: Writing}, {Role: ReadOnly}, {Role: Writing, StartPolicy: StartPolicy{Commit: CommitNever}}} {
+		if strings.Contains(d.Charter("/worktree"), "unrelated staged changes") != (d.Role == Writing && !d.Commit.NoCommit()) {
+			t.Fatal(d.Role, d.Commit)
+		}
+	}
+}

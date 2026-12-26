@@ -353,7 +353,10 @@ func TestCancelDuringTheCheckEndsItAndTheRequest(t *testing.T) {
 	if err != nil || running.Status != working || running.Check == nil || running.Check.Status != checkRunning {
 		t.Fatalf("while the check runs: %+v, %v", running, err)
 	}
-	if activity := f.List().Workers[0].LatestActivity; !strings.Contains(activity, "Running check 1 of 1: sleep 600") {
+	if activity := f.List().Workers[0].LatestActivity; activity != "Running check 1 of 1" {
+		t.Fatalf("check summary = %q", activity)
+	}
+	if activity := f.Snapshot().Workers[0].LatestActivity; !strings.Contains(activity, "Running check 1 of 1: sleep 600") {
 		t.Fatalf("worker activity = %q", activity)
 	}
 	if _, err := f.Cancel(f.receipt.WorkerID, CancelOptions{}); err != nil {
@@ -630,4 +633,29 @@ func TestListShowsOnlyTheLatestCheckStatus(t *testing.T) {
 	f.writer.reply <- "Fixed."
 	f.wait(next.RequestID)
 	check(checkPassed)
+}
+
+func TestCoordinatorCheckSummaryOmitsCommandsAndSurvivesClosure(t *testing.T) {
+	f := startWithCheck(t, []string{"test private-command"}, ReviewerOptions{}, &checkScript{answers: []sandbox.CommandRun{failedRun(1, "private output")}})
+	f.writer.reply <- "Done."
+	detail := f.wait(f.receipt.RequestID)
+	if len(detail.CheckCommands) != 1 || !strings.Contains(detail.CheckCommands[0], "private-command") {
+		t.Fatal("missing check detail")
+	}
+	if len(f.ListWorkers("owner", false).Workers[0].CheckCommands) != 0 {
+		t.Error("coordinator summary exposes check commands")
+	}
+	delta := f.TUISnapshot(TUISnapshotQuery{WorkerID: f.receipt.WorkerID})
+	if len(delta.Details[f.receipt.RequestID].CheckCommands) != 1 {
+		t.Error("missing selected check configuration")
+	}
+	if len(delta.Workers[f.receipt.WorkerID].CheckCommands) != 0 {
+		t.Error("TUI summary exposes check commands")
+	}
+	if err := f.CloseOwnedWorker(t.Context(), f.receipt.WorkerID, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.ListClosedWorkers("owner", false, "").Workers[0].LatestCheckStatus; got != checkFailed {
+		t.Fatalf("archived status: %s", got)
+	}
 }

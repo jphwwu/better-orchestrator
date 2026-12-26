@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
@@ -74,7 +75,8 @@ func runPS(ctx context.Context, args []string, out io.Writer, now func() time.Ti
 		report.print(out, scope, *filter)
 	}
 	if n := len(report.missing); n > 0 {
-		return fmt.Errorf("ps: incomplete results (%d of %d snapshots unavailable: %s). Retry ps or check sessions", n, n+report.received, strings.Join(report.missing, ", "))
+		slices.Sort(report.missing)
+		return fmt.Errorf("ps: incomplete results (%d unavailable, %d received: %s). Retry ps or run doctor --offline", n, report.received, strings.Join(slices.Compact(report.missing), ", "))
 	}
 	return nil
 }
@@ -98,7 +100,11 @@ func (r psReport) print(out io.Writer, scope *local.RepositoryScope, filter psFi
 		fmt.Fprintln(out, "No workers are running.")
 	}
 	for _, run := range r.runs {
-		fmt.Fprintf(out, "run %s: %s\n", run.label, run.cost)
+		scopeNote := ""
+		if filter.mine || scope != nil {
+			scopeNote = " (whole run across this service, including filtered workers)"
+		}
+		fmt.Fprintf(out, "run %s: %s%s\n", run.label, run.cost, scopeNote)
 	}
 	if r.closed > 0 {
 		noun := "workers"
@@ -158,12 +164,18 @@ type psReport struct {
 // readPSReport reads every running session's snapshot and builds the worker
 // table and run summaries.
 func readPSReport(ctx context.Context, scope *local.RepositoryScope, filter psFilter, now time.Time) (psReport, error) {
-	sessions, err := local.Sessions()
+	sessions, rejected, err := local.SessionsForReport()
 	if err != nil {
-		return psReport{}, err
+		if len(sessions) == 0 {
+			return psReport{}, errors.New("ps: session discovery failed. Check state directory access")
+		}
+		rejected++
 	}
 
 	var report psReport
+	for range rejected {
+		report.missing = append(report.missing, "check ownership and permissions (directories 0700, sockets 0600)")
+	}
 	for _, session := range sessions {
 		snapshot, err := sessionSnapshot(ctx, session, filter.runLabel)
 		if err != nil {
@@ -184,6 +196,8 @@ func snapshotFailure(err error) string {
 		return "timed out"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused, service stopped or stale socket"
 	case errors.Is(err, os.ErrPermission):
 		return "permission denied"
 	default:

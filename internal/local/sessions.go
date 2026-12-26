@@ -211,33 +211,48 @@ func writeSessionInfo(info SessionInfo) error {
 // and then coordinating sessions from newest to oldest. A listed service may
 // have stopped without removing its socket; the TUI shows it once it answers.
 func Sessions() ([]SessionInfo, error) {
+	sessions, _, err := SessionsForReport()
+	return sessions, err
+}
+
+// SessionsForReport also counts inaccessible locations, so an incomplete
+// inventory cannot be mistaken for an idle service. Never expose their paths.
+func SessionsForReport() ([]SessionInfo, int, error) {
+	rejected := 0
+	available := func(path string, kind, mode os.FileMode) bool {
+		err := checkPrivate(path, kind, mode)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			rejected++
+		}
+		return err == nil
+	}
 	root, err := StateDirectory()
 	if err != nil {
-		return nil, err
+		return nil, rejected, err
 	}
 	var sessions []SessionInfo
-	if checkPrivate(root, os.ModeDir, 0700) != nil {
-		return nil, nil
+	if !available(root, os.ModeDir, 0700) {
+		return nil, rejected, nil
 	}
-	if checkPrivate(socketPath(root, user), os.ModeSocket, 0600) == nil {
+	if available(socketPath(root, user), os.ModeSocket, 0600) {
 		sessions = append(sessions, SessionInfo{ID: SharedSessionID, Label: "shared", StateDir: root, Shared: true})
 	}
 
 	parent := filepath.Join(root, sessionsDirectory)
-	if checkPrivate(parent, os.ModeDir, 0700) != nil {
-		return sessions, nil
+	if !available(parent, os.ModeDir, 0700) {
+		return sessions, rejected, nil
 	}
 	entries, err := os.ReadDir(parent)
 	if err != nil {
-		return sessions, err
+		return sessions, rejected, err
 	}
 	var owned []SessionInfo
 	for _, entry := range entries {
 		dir := filepath.Join(parent, entry.Name())
-		if ValidateSessionID(entry.Name()) != nil || checkPrivate(dir, os.ModeDir, 0700) != nil {
+		if ValidateSessionID(entry.Name()) != nil || !available(dir, os.ModeDir, 0700) {
 			continue
 		}
-		if checkPrivate(socketPath(dir, user), os.ModeSocket, 0600) != nil {
+		if !available(socketPath(dir, user), os.ModeSocket, 0600) {
 			continue
 		}
 		info := SessionInfo{ID: entry.Name(), Label: entry.Name(), StateDir: dir}
@@ -256,7 +271,7 @@ func Sessions() ([]SessionInfo, error) {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	return append(sessions, owned...), nil
+	return append(sessions, owned...), rejected, nil
 }
 
 // UserClientFor connects to the TUI socket of a listed session.

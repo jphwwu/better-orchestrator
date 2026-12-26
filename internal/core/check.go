@@ -147,6 +147,24 @@ func (c *CheckRun) notRun() bool {
 	return c != nil && (c.Status == checkError || c.Status == checkSkipped)
 }
 
+// omitCheckDetails keeps the configured shell and its arguments in detail
+// views. A running check still shows the command number and total.
+func (w *Worker) omitCheckDetails() {
+	if len(w.CheckCommands) > 0 && strings.HasPrefix(w.LatestActivity, "Running check ") {
+		w.LatestActivity, _, _ = strings.Cut(w.LatestActivity, ":")
+	}
+	w.CheckCommands = nil
+}
+
+// Warning is the short status shown when a completed request cannot be
+// accepted without investigating its check.
+func (c *CheckRun) Warning() string {
+	if !c.blocksReview() {
+		return ""
+	}
+	return "check " + c.Status
+}
+
 // blocksReview reports that the check did not pass, so no review starts.
 func (c *CheckRun) blocksReview() bool {
 	return c.notRun() || (c != nil && c.Status == checkFailed)

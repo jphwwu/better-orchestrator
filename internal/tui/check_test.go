@@ -27,7 +27,7 @@ func TestCheckLinesShowTheFailingCommandWithItsOutput(t *testing.T) {
 
 func TestCheckDetailStartsWithTheDiagnostic(t *testing.T) {
 	lines := checkLines(&core.CheckRun{Status: "failed", Commands: []core.CheckCommandResult{{Command: "test", ExitCode: 1, Output: "[stderr]\n\nfail: expected 42\ntrace"}}})
-	if len(lines) != 4 || lines[2] != "fail: expected 42" || lines[3] != "trace" {
+	if len(lines) != 4 || lines[2] != "[stderr] fail: expected 42" || lines[3] != "trace" {
 		t.Fatal(lines)
 	}
 }

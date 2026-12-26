@@ -235,7 +235,7 @@ func (s *theme) entryState(info cardInfo, room int) string {
 		text = info.word
 	}
 
-	return lipgloss.NewStyle().Foreground(info.state.color(s)).Render(text)
+	return lipgloss.NewStyle().Foreground(info.color(s)).Render(text)
 }
 
 func workerApprovalSummary(worker core.Worker) string {

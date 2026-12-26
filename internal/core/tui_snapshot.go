@@ -46,8 +46,9 @@ type TUISnapshotDelta struct {
 }
 
 type TUIDetails struct {
-	Request  Request         `json:"request"`
-	Thinking []ThinkingBlock `json:"thinking,omitempty"`
+	CheckCommands []string        `json:"check_commands,omitempty"`
+	Request       Request         `json:"request"`
+	Thinking      []ThinkingBlock `json:"thinking,omitempty"`
 }
 
 type tuiRow[T any] struct {
@@ -138,7 +139,9 @@ func (s *Service) observeTUISummary(state *tuiSnapshotState, delta *TUISnapshotD
 	order := make([]string, 0, len(workers))
 	for _, w := range workers {
 		order = append(order, w.ID)
-		tuiUpdate(&delta.Workers, w.ID, tuiUpsert(state.workers, w.ID, w, next), since)
+		row := tuiUpsert(state.workers, w.ID, w, next)
+		row.value.omitCheckDetails()
+		tuiUpdate(&delta.Workers, w.ID, row, since)
 		for _, id := range w.RequestIDs {
 			r := s.requests[id].request
 			tuiUpdate(&delta.Requests, id, tuiUpsert(state.requests, id, tuiRequestSummary(r), next), since)
@@ -217,7 +220,11 @@ func (s *Service) observeTUIDetails(state *tuiSnapshotState, delta *TUISnapshotD
 			request.ToolGroups[i].Output = ""
 		}
 		request.Reply, request.ResultRead = "", false
-		row := tuiUpsert(state.details, id, TUIDetails{Request: request, Thinking: thinking}, next)
+		detail := TUIDetails{Request: request, Thinking: thinking}
+		if id == worker.LatestRequestID && raw.WorkerID == worker.ID {
+			detail.CheckCommands = worker.CheckCommands
+		}
+		row := tuiUpsert(state.details, id, detail, next)
 		if raw.WorkerID != worker.ID {
 			// A conversation can reference another worker's review. It does
 			// not show that worker's conversation or steps.

@@ -38,6 +38,7 @@ type cardInfo struct {
 	elapsed               string
 	branch                string
 	counts                changeCount
+	warning               string
 	completedAfterFailure bool
 	olderUnreadFailures   int
 }
@@ -45,6 +46,9 @@ type cardInfo struct {
 func (m model) cardInfo(worker core.Worker) cardInfo {
 	state := m.workerState(worker)
 	info := cardInfo{state: state, word: stateWord(m.data, worker, state)}
+	if worker.Status == "ready" && !worker.Closed {
+		info.warning = checkWarning(m.data.Requests[worker.LatestRequestID])
+	}
 	hasEarlierFailure := false
 	for _, id := range worker.RequestIDs {
 		request := m.data.Requests[id]
@@ -57,10 +61,10 @@ func (m model) cardInfo(worker core.Worker) cardInfo {
 		}
 	}
 	// Keep the successful outcome visible after the earlier failure is read.
-	if hasEarlierFailure && checkWarning(m.data.Requests[worker.LatestRequestID]) == "" && worker.Status == "ready" && !worker.Closed &&
+	if hasEarlierFailure && worker.Status == "ready" && !worker.Closed &&
 		(state == stateReady || state == stateReplyUnread) && m.data.Requests[worker.LatestRequestID].Status == "completed" {
 		info.completedAfterFailure = true
-		info.word = worktreeStateWord(m.data, worker, "completed")
+		info.word = readyStateWord(m.data, worker, "completed")
 	}
 	if elapsed, ok := m.stateDuration(worker, state); ok {
 		info.elapsed = formatElapsed(elapsed)
@@ -90,10 +94,10 @@ func stateWord(data core.Snapshot, worker core.Worker, state workerState) string
 		}
 	}
 
-	return worktreeStateWord(data, worker, state.label())
+	return readyStateWord(data, worker, state.label())
 }
 
-func worktreeStateWord(data core.Snapshot, worker core.Worker, word string) string {
+func readyStateWord(data core.Snapshot, worker core.Worker, word string) string {
 	if worker.Status != "ready" || worker.Closed {
 		return word
 	}
@@ -115,13 +119,17 @@ func worktreeStateWord(data core.Snapshot, worker core.Worker, word string) stri
 // A worker can be ready after its check failed. Keep the warning first
 // so it survives truncation without turning the request into a failed one.
 func checkWarning(r core.Request) string {
-	if r.Status == "completed" && r.Check != nil {
-		switch r.Check.Status {
-		case "failed", "error", "skipped":
-			return "check " + r.Check.Status
-		}
+	if r.Status != "completed" {
+		return ""
 	}
-	return ""
+	return r.Check.Warning()
+}
+
+func (info cardInfo) color(s *theme) lipgloss.TerminalColor {
+	if info.warning != "" {
+		return s.palette.warning
+	}
+	return info.state.color(s)
 }
 
 // conversationStatus is the state at the head of a conversation, with the
@@ -144,7 +152,7 @@ func (m model) conversationStatus(worker core.Worker) string {
 		}
 	}
 
-	return info.state.styled(s) + " " + lipgloss.NewStyle().Foreground(info.state.color(s)).Render(word)
+	return info.state.styled(s) + " " + lipgloss.NewStyle().Foreground(info.color(s)).Render(word)
 }
 
 func (info cardInfo) olderFailuresText() string {
@@ -163,8 +171,12 @@ func (info cardInfo) olderFailuresText() string {
 func (info cardInfo) compactResult() (cardInfo, string) {
 	detail := info.olderFailuresText()
 	if info.completedAfterFailure {
-		if note, ok := strings.CutSuffix(info.word, partSeparator+"completed"); ok {
-			info.word = "completed"
+		prefix := ""
+		if info.warning != "" {
+			prefix = info.warning + partSeparator
+		}
+		if note, ok := strings.CutSuffix(strings.TrimPrefix(info.word, prefix), partSeparator+"completed"); ok {
+			info.word = prefix + "completed"
 			if detail == "" {
 				detail = note
 			} else {
@@ -186,7 +198,7 @@ func (info cardInfo) text() string {
 
 // styledText is the state text in the state's color.
 func (info cardInfo) styledText(s *theme, base lipgloss.Style) string {
-	return base.Foreground(info.state.color(s)).Render(info.text())
+	return base.Foreground(info.color(s)).Render(info.text())
 }
 
 // changesText is "+2 ~1" (untracked files, changed files), "clean", or "" while

@@ -131,15 +131,17 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 	}
 
 	info, resultDetail := info.compactResult()
-	stateStyle := base.Foreground(info.state.color(s))
+	stateStyle := base.Foreground(info.color(s))
 	glyph := stateStyle.Render(info.state.glyph() + " ")
 	marker := base.Foreground(s.palette.warning).Render(attention)
 	text := info.text()
 	if lipgloss.Width(prefix+glyph+name+" "+text+attention) > width {
 		text = info.word
 	}
-	if lipgloss.Width(prefix+glyph+name+" "+text+attention) > width {
-		// Keep the worktree note when present. The glyph already shows the state.
+	// Keep both retry outcomes if shortening the name makes room for them.
+	keepRetry := info.warning != "" && info.completedAfterFailure && lipgloss.Width(prefix+glyph+"… "+text+attention) <= width
+	if !keepRetry && lipgloss.Width(prefix+glyph+name+" "+text+attention) > width {
+		// Keep the first warning or worktree note. The glyph already shows the state.
 		note, _, hasNote := strings.Cut(text, partSeparator)
 		if hasNote {
 			text = note

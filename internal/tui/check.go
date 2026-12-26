@@ -29,13 +29,14 @@ func checkLines(check *core.CheckRun) []string {
 		lines = append(lines, fmt.Sprintf("%s %s · %s · %s", glyph, oneLine(command.Command), command.Outcome(), duration))
 		if command.Failed() {
 			output := strings.Split(command.Output, "\n")
-			for len(output) > 0 {
-				switch strings.TrimSpace(output[0]) {
-				case "", "[stdout]", "[stderr]":
+			// Keep the stream label next to the first diagnostic.
+			if len(output) > 1 && (output[0] == "[stdout]" || output[0] == "[stderr]") {
+				label := output[0]
+				output = output[1:]
+				for len(output) > 1 && strings.TrimSpace(output[0]) == "" {
 					output = output[1:]
-					continue
 				}
-				break
+				output[0] = label + " " + output[0]
 			}
 			lines = append(lines, output...)
 			for _, denial := range command.Denials {

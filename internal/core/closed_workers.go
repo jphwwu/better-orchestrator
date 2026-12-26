@@ -43,6 +43,9 @@ func (s *Service) ListClosedWorkers(ownerID string, all bool, label string) Work
 		}
 		if latest := s.requests[w.LatestRequestID]; latest != nil {
 			entry.LatestRequestStatus = latest.request.Status
+			if latest.request.Check != nil {
+				entry.LatestCheckStatus = latest.request.Check.Status
+			}
 		}
 		list.Workers = append(list.Workers, entry)
 	}

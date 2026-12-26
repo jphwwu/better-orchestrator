@@ -63,6 +63,9 @@ func SummarizeWorker(data core.Snapshot, worker core.Worker, now time.Time) Work
 		summary.Silence = silenceText(worker)
 	}
 
+	if worker.Status == "ready" && checkWarning(data.Requests[worker.LatestRequestID]) != "" {
+		summary.Color = themes[0].palette.warning
+	}
 	return summary
 }
 

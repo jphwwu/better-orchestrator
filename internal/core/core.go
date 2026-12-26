@@ -1261,6 +1261,7 @@ const MaxListedActivity = 120
 func CompactWorkerList(list WorkerList) WorkerList {
 	workers := slices.Clone(list.Workers)
 	for i := range workers {
+		workers[i].omitCheckDetails()
 		workers[i].LatestActivity = OneLineActivity(workers[i].LatestActivity, MaxListedActivity)
 		if workers[i].BillingMode == worker.BillingUnknown {
 			workers[i].BillingMode = ""

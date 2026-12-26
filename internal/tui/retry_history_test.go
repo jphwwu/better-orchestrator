@@ -211,3 +211,22 @@ func TestReloadedRetryHistoryKeepsReadStateSeparateFromDelivery(t *testing.T) {
 		t.Fatalf("delivery after TUI read and restart = %v, %v, want both requests", ids, err)
 	}
 }
+
+func TestRetryWithFailedCheckKeepsBothOutcomes(t *testing.T) {
+	for _, group := range []local.WorkerGrouping{local.GroupByState, local.GroupFlat} {
+		m := retryHistoryModel(150, group)
+		r := m.data.Requests["retry"]
+		r.Check = &core.CheckRun{Status: "failed"}
+		m.data.Requests["retry"] = r
+		info := m.cardInfo(m.data.Workers[0])
+		if !strings.Contains(info.word, "completed") || !strings.Contains(info.word, "check failed") {
+			t.Errorf("card: %s", info.word)
+		}
+		text := strings.Join(m.workerList(38, m.geometry()), "\n")
+		for _, want := range []string{"check failed", "completed", "older failure", "no commit"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("missing %s: %s", want, text)
+			}
+		}
+	}
+}

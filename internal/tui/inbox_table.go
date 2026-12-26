@@ -109,6 +109,7 @@ func (m model) workerColumns() []tableColumn {
 	for index, worker := range workers {
 		info := m.cardInfo(worker)
 		infos[index] = info
+		stateLeast = max(stateLeast, lipgloss.Width(info.warning))
 		if info.completedAfterFailure && !m.isNarrow() {
 			stateLeast = max(stateLeast, lipgloss.Width(info.word))
 		}
@@ -144,7 +145,7 @@ func (m model) workerColumns() []tableColumn {
 		return text
 	}
 	stateStyle := func(row int, text string) string {
-		return lipgloss.NewStyle().Foreground(infos[row].state.color(s)).Render(text)
+		return lipgloss.NewStyle().Foreground(infos[row].color(s)).Render(text)
 	}
 
 	columns := []tableColumn{

@@ -143,6 +143,11 @@ func (view SnapshotView) apply(update core.TUISnapshotDelta, worker string, outp
 	}
 	view.outputs = nextOutputs
 
+	for i, w := range workerList {
+		if w.ID == worker && view.details[w.LatestRequestID].CheckCommands != nil {
+			workerList[i].CheckCommands = slices.Clone(view.details[w.LatestRequestID].CheckCommands)
+		}
+	}
 	view.Data.Workers = workerList
 	view.Data.Requests = maps.Clone(requests)
 	view.Data.Thinking = make(map[string][]core.ThinkingBlock)

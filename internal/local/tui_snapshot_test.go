@@ -207,3 +207,18 @@ func TestTUISnapshotReaderSupportsOldAndRestartedServices(t *testing.T) {
 		t.Fatal("the service restart left an old reply in the view")
 	}
 }
+
+func TestTUISnapshotKeepsCheckCommandsInSelectedDetailsOnly(t *testing.T) {
+	w := core.Worker{ID: "writer", LatestRequestID: "r", RequestIDs: []string{"r"}}
+	update := core.TUISnapshotDelta{
+		WorkerIDs: &[]string{"writer"}, Workers: map[string]core.Worker{"writer": w},
+		Requests: map[string]core.Request{"r": {Receipt: core.Receipt{WorkerID: "writer", RequestID: "r"}}},
+		Details:  map[string]core.TUIDetails{"r": {CheckCommands: []string{"test private-command"}}},
+	}
+	selected := SnapshotView{}.apply(update, "writer", nil)
+	refresh := selected.apply(core.TUISnapshotDelta{}, "writer", nil)
+	other := refresh.apply(core.TUISnapshotDelta{}, "other", nil)
+	if len(selected.Data.Workers[0].CheckCommands) != 1 || len(refresh.Data.Workers[0].CheckCommands) != 1 || len(other.Data.Workers[0].CheckCommands) != 0 {
+		t.Fatal("command visibility did not follow selection")
+	}
+}
