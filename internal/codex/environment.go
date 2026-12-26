@@ -13,17 +13,29 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
-func configureReadOnlyShell(config map[string]any) {
-	inheritedPath := os.Getenv("PATH")
-	path := sandbox.PathWithDeveloperTools(inheritedPath)
-	if path == inheritedPath {
-		return
+func (p WorkerPolicy) configureShell(config map[string]any, environment string) {
+	variables := map[string]string{}
+	if p == WorkspaceWrite {
+		variables = workerShellEnvironment(environment)
 	}
 
-	// macOS login shells run path_helper, which moves the xcrun shims
-	// back in front of the developer tools.
-	config["allow_login_shell"] = false
-	config["shell_environment_policy"] = map[string]any{"set": map[string]string{"PATH": path}}
+	// Apply the same PATH filter as the App Server before overriding its PATH.
+	inherited, _ := sandbox.RemoveClaudePathEntries(os.Getenv("PATH"), "")
+	if path := sandbox.PathWithDeveloperTools(inherited); path != inherited {
+		// macOS login shells run path_helper, putting the xcrun shims back
+		// ahead of the developer tools. The shims probe caches outside the sandbox.
+		config["allow_login_shell"] = false
+		variables["PATH"] = path
+		// Direct clang invocations lack the SDK selected by Apple's launcher.
+		if p == WorkspaceWrite && os.Getenv("SDKROOT") == "" {
+			if sdk := sandbox.SDKRootWithDeveloperTools(inherited); sdk != "" {
+				variables["SDKROOT"] = sdk
+			}
+		}
+	}
+	if len(variables) > 0 {
+		config["shell_environment_policy"] = map[string]any{"set": variables}
+	}
 }
 
 // workerEnvironment holds a Codex writing worker's temporary files and caches.

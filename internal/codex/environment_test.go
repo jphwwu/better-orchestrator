@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
 func TestClosedCodexSessionRetainsUnconfirmedOutsideProcesses(t *testing.T) {
@@ -84,4 +85,34 @@ func TestCodexWriterCommandDirectoriesFollowApproval(t *testing.T) {
 		observer.finished(op.ItemID)
 		check(t, "sandbox")
 	})
+}
+
+func TestCodexWriterUsesDeveloperToolsWithoutReplacingItsPrivateCaches(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("SDKROOT", "")
+	path := sandbox.PathWithDeveloperTools(os.Getenv("PATH"))
+	if path == os.Getenv("PATH") {
+		t.Skip("no active Apple developer tools")
+	}
+	for _, policy := range []string{"never", "on-request"} {
+		config := WorkspaceWrite.threadOptions("/checkout", "", "/private", "/cache", policy, ModelSettings{}, false)["config"].(map[string]any)
+		vars := config["shell_environment_policy"].(map[string]any)["set"].(map[string]string)
+		if config["allow_login_shell"] != false || vars["PATH"] != path || vars["TMPDIR"] != "/cache" || vars["xcrun_nocache"] != "1" || vars["SDKROOT"] != sandbox.SDKRootWithDeveloperTools(os.Getenv("PATH")) {
+			t.Errorf("%s: writer environment = %v", policy, vars)
+		}
+	}
+	t.Setenv("SDKROOT", "/custom/sdk")
+	config := WorkspaceWrite.threadOptions("/checkout", "", "/private", "/cache", "never", ModelSettings{}, false)["config"].(map[string]any)
+	if value, ok := config["shell_environment_policy"].(map[string]any)["set"].(map[string]string)["SDKROOT"]; ok && value != "/custom/sdk" {
+		t.Errorf("overrode the selected SDK with %q", value)
+	}
+}
+
+func TestCodexWriterKeepsPathWithoutAppleShims(t *testing.T) {
+	t.Setenv("PATH", "/custom/bin:/bin")
+	config := WorkspaceWrite.threadOptions("/checkout", "", "/private", "/cache", "never", ModelSettings{}, false)["config"].(map[string]any)
+	vars := config["shell_environment_policy"].(map[string]any)["set"].(map[string]string)
+	if vars["PATH"] != "" || vars["SDKROOT"] != "" || config["allow_login_shell"] != nil || vars["TMPDIR"] != "/cache" {
+		t.Fatal(config)
+	}
 }

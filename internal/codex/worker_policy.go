@@ -89,10 +89,8 @@ func (p WorkerPolicy) threadOptions(checkout, charter, private, environment, app
 			"writable_roots": []string{checkout, private}, "network_access": false,
 			"exclude_tmpdir_env_var": true, "exclude_slash_tmp": true,
 		}
-		config["shell_environment_policy"] = map[string]any{"set": workerShellEnvironment(environment)}
-	} else {
-		configureReadOnlyShell(config)
 	}
+	p.configureShell(config, environment)
 	if settings.Effort != "" {
 		config["model_reasoning_effort"] = settings.Effort
 	}

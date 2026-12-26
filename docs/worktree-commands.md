@@ -128,6 +128,8 @@ OpenCode and Claude Code allow outbound provider connections. The classifier the
 
 ### Codex shell environment
 
+On macOS, when the active developer tools are available and PATH contains `/usr/bin`, both roles put those tools just before `/usr/bin` and disable login shells. This keeps Git from launching Xcode cache probes in the sandbox. Earlier PATH entries keep their priority. Writers also get the macOS SDK for direct compiler invocations if SDKROOT was unset or empty. Select the target SDK explicitly for cross-compilation.
+
 Codex writers get a private temporary directory and Go and compiler caches. zsh uses `TMPPREFIX` for here-documents and here-strings, and Swift scripts and Clang use `CLANG_MODULE_CACHE_PATH` for their module cache. These paths go through the same `current` link as `TMPDIR`, `GOTMPDIR` and `GOCACHE`. The link points to `sandbox` during ordinary commands and to a separate `escalated` directory while a command approved with Allow once runs outside the sandbox.
 
 Read-only Codex workers have no writable temporary directory. In zsh, here-documents and here-strings can fail when they require a temporary file. Use a pipe such as `printf '%s\n' 'text' | cat` to pass text on standard input.
