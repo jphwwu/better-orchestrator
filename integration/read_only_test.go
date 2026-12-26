@@ -269,7 +269,10 @@ func prepareHarness(t testing.TB, handler http.Handler, binary string, lifetime 
 	if fixture, err := os.Executable(); err == nil && codex == fixture {
 		codex = scriptedAppServerLauncher(t, root, fixture)
 	}
-	for _, dir := range []string{home, repo} {
+	// An undelivered result can keep private runtime data beyond shutdown.
+	// Keep it inside this fixture until the service and its checks have ended.
+	runtimeTemp := filepath.Join(root, "runtime-tmp")
+	for _, dir := range []string{home, repo, runtimeTemp} {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -299,6 +302,7 @@ supports_websockets = false
 	test := &harness{
 		context: ctx, binary: binary, repo: repo, stateDir: stateDir, acks: &sync.Map{},
 		env: append(os.Environ(),
+			"TMPDIR="+runtimeTemp,
 			"BETTER_ORCHESTRATOR_STATE_DIR="+stateDir,
 			"BETTER_ORCHESTRATOR_CODEX="+codex,
 			"CODEX_HOME="+home,

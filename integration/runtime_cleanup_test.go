@@ -210,6 +210,12 @@ func startCleanupWorker(t *testing.T, h *harness, name, task, partial string) cl
 	if record.Temporary == nil || record.Group <= 1 || record.Started <= 0 || record.Ended {
 		t.Fatalf("no live resource registration for the fixture: %+v", record)
 	}
+	if name == "codex" {
+		want, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(h.stateDir), "runtime-tmp"))
+		if err != nil || filepath.Dir(record.Temporary.Path) != want {
+			t.Fatalf("Codex private directory %s outside fixture temp %s: %v", record.Temporary.Path, want, err)
+		}
+	}
 	started, err := processgroup.LeaderStart(record.Group)
 	if err != nil || started != record.Started {
 		t.Fatalf("the recorded fixture process is unavailable: %d, %v", started, err)

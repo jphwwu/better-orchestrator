@@ -886,7 +886,7 @@ reason and source.`,
 	},
 	"github-feedback": {
 		summary: "Send selected GitHub findings to the linked writer.",
-		usage:   []string{"github-feedback WORKER_ID --pr PR --head SHA --finding ID [--finding ID ...]"},
+		usage:   []string{"github-feedback WORKER_ID --pr PR --head SHA --finding ID [--finding ID ...] [--submission-id ID]"},
 		description: `Send selected failing checks or unresolved review threads to the linked
 writer. The service rechecks the pull request head and the selected findings
 before submitting a follow-up. This command only writes to the worker.`,
@@ -895,7 +895,10 @@ before submitting a follow-up. This command only writes to the worker.`,
   --head SHA     Required. Use the exact pull request head from inspection,
                  a 40- or 64-character lowercase hexadecimal SHA.
   --finding ID   Required. Repeat to select up to 20 finding IDs from
-                 inspection.`,
+                 inspection.
+  --submission-id ID
+                 Required for a budgeted worker. Reuse this unique ID only
+                 when retrying the same feedback to recover the receipt.`,
 		examples: []string{
 			`github-feedback WORKER_ID --pr "owner/repo#42" --head HEAD_SHA --finding FINDING_ID`,
 			`github-feedback WORKER_ID --pr https://github.com/owner/repo/pull/42 --head HEAD_SHA --finding FIRST_ID --finding SECOND_ID`,
