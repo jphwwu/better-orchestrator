@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -469,9 +470,10 @@ type ModelValidator interface {
 	ValidateModel(ctx context.Context, checkout string, stateDirectories []string, settings ModelSettings) error
 }
 
-// Registry maps runtimes to their backends. Register every backend before
-// the first Lookup.
+// Registry maps runtimes to their backends. A replacement can overlap
+// recovery of an earlier worker. Existing callers retain the adapter they read.
 type Registry struct {
+	mu       sync.RWMutex
 	backends map[Runtime]Backend
 	order    []Runtime
 }
@@ -481,6 +483,8 @@ func NewRegistry() *Registry {
 }
 
 func (r *Registry) Register(runtime Runtime, backend Backend) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if _, exists := r.backends[runtime]; !exists {
 		r.order = append(r.order, runtime)
 	}
@@ -492,6 +496,8 @@ func (r *Registry) Registered(runtime Runtime) Backend {
 	if r == nil {
 		return nil
 	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	return r.backends[runtime]
 }
 
@@ -509,9 +515,11 @@ func (r *Registry) Runtimes() []Runtime {
 	if r == nil {
 		return nil
 	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	var available []Runtime
 	for _, runtime := range r.order {
-		if _, err := r.Lookup(runtime); err == nil {
+		if r.backends[runtime] != nil {
 			available = append(available, runtime)
 		}
 	}

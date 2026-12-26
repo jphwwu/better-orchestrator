@@ -141,6 +141,14 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 	if lipgloss.Width(prefix+glyph+name+" "+text+attention) > width {
 		text = info.word
 	}
+	// Give a name up to half the row before abbreviating a decision.
+	// For longer names keep the full decision and truncate the name.
+	if short, ok := strings.CutPrefix(text, "awaiting "); ok &&
+		(short == "answer" || short == "approval") && lipgloss.Width(name)*2 <= width &&
+		lipgloss.Width(prefix+glyph+name+" "+text+attention) > width &&
+		lipgloss.Width(prefix+glyph+name+" "+short+attention) <= width {
+		text = short
+	}
 	// Shorten the name to preserve decisions and both retry outcomes.
 	keepStatus := (info.state == stateNeedsYou || info.warning != "" && info.completedAfterFailure) &&
 		lipgloss.Width(prefix+glyph+"… "+text+attention) <= width

@@ -142,6 +142,8 @@ func TestFoldedStateHeaderKeepsFocusWhenItsLastWorkerMoves(t *testing.T) {
 
 func TestRunAndConversationWithIdenticalKeysFoldIndependently(t *testing.T) {
 	m := workerSectionsModel(120, 50)
+	// A legacy run is scoped to the conversation as well as the label.
+	m.data.Workers[1].WorkerOwner = m.data.Workers[0].WorkerOwner
 	m.data.Workers[1].RunLabel = m.data.Workers[1].OwnerID
 	conversation := m.sectionKey(1)
 	m.toggleWorkerSection(conversation)
@@ -151,7 +153,7 @@ func TestRunAndConversationWithIdenticalKeysFoldIndependently(t *testing.T) {
 		t.Fatal("the folded conversation hid a run with the same label")
 	}
 
-	x, y := find(t, m, "▾ second")
+	x, y := find(t, m, "▾ first")
 	m = click(m, x, y)
 	if !m.foldedSections[run] || !m.foldedSections[conversation] {
 		t.Fatal("click did not fold the run independently")
@@ -159,11 +161,28 @@ func TestRunAndConversationWithIdenticalKeysFoldIndependently(t *testing.T) {
 
 	data := m.data
 	data.Workers = slices.Clone(data.Workers)
-	data.Workers[0].RunLabel = "second"
+	data.Workers[0].RunLabel = "first"
 	slices.Reverse(data.Workers)
 	m.applySnapshot(data)
 	if !m.hasSelectedWorker() || m.data.Workers[m.selected].ID != "w1" || m.foldedSections[run] || !m.foldedSections[conversation] {
 		t.Fatal("moving the selected worker to a folded run opened the wrong sections")
+	}
+}
+
+func TestMovingSelectedWorkerKeepsAnotherOwnersRunFolded(t *testing.T) {
+	m := workerSectionsModel(120, 50)
+	m.data.Workers[1].RunLabel = "second"
+	m.applySettings(local.TUISettings{WorkerGrouping: local.GroupByRun}, nil)
+	other := m.sectionKey(1)
+	m.toggleWorkerSection(other)
+	data := m.data
+	data.Workers = slices.Clone(data.Workers)
+	data.Workers[0].RunLabel = "second"
+	slices.Reverse(data.Workers)
+	m.applySnapshot(data)
+	if !m.hasSelectedWorker() || m.data.Workers[m.selected].ID != "w1" ||
+		!m.foldedSections[other] || m.foldedSections[m.sectionKey(m.selected)] {
+		t.Fatal("moving a worker opened another owner's run or lost the selected worker")
 	}
 }
 
@@ -357,5 +376,18 @@ func TestSectionHeaderCountsUseTheGlyphsOfTheirCards(t *testing.T) {
 	}
 	if glyph := m.workerState(m.data.Workers[1]).glyph(); glyph != stateReady.glyph() {
 		t.Errorf("the ready worker's card shows %q", glyph)
+	}
+}
+
+func TestGroupedDecisionPreservesShortNames(t *testing.T) {
+	m := cardModel(120, 30, local.GroupByConversation)
+	w := m.data.Workers[1]
+	w.Name = "project-two-worker"
+	for _, action := range []string{"approval", "answer"} {
+		w.Status = "awaiting " + action
+		title := ansi.Strip(m.groupedWorkerEntry(w, m.cardInfo(w), 37, true, " •")[0])
+		if !strings.Contains(title, w.Name+" "+action) || lipgloss.Width(title) != 37 {
+			t.Errorf("decision for %q = %q", action, title)
+		}
 	}
 }
