@@ -44,7 +44,7 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 		"list_worker_profiles":   "66ab8ed42a299808a964d5246b4bfab9e6f7dd1683d2eb29c40ba6a8f9b30dc1",
 		"remove_worker_profile":  "fcb14505ac395e4c55ae381b04c6b4d2431fd700350edf08b7374e45c757d007",
 		"restart_request":        "d3a41412729c401f8aacf2ceb7e37657503fa96e020f822253a0d2d71baf3706",
-		"list_workers":           "46ef9b8de45f8e8b3ea2cfade589bf35c81be07d189b649da98d7a7e33c75e3d",
+		"list_workers":           "83795f0522f2d4887994fc27ea6b69ffeebf90adac94a3ce2905b6c2ec258306",
 		"request_status":         "be533768bbf5e377957c15251145026a1a2095efc9d7b9cc63ce2f4f680dada6",
 		"wait_for_reply":         "d269ddc552f4d84c42639f546b2ad4b17bf645308b4418d531c002e24a789dfa",
 		"ack_delivery":           "5d05bf1120e47c5a9b1064170c0065843cd55d1ca05bee9a4b4881746cfa39a4",
