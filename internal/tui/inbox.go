@@ -352,6 +352,8 @@ const (
 	// leastCardRows is the least room for the first card: its frame, one line
 	// of the step and the line with its key.
 	leastCardRows = 4
+	// leastTableRows are the table's title, its headings and one row.
+	leastTableRows = 3
 	// cutCardLines is the most a card shows of a step that does not fit it.
 	cutCardLines = 8
 )
@@ -365,10 +367,22 @@ func (m model) inboxTop(width, height int) inboxView {
 	// The table's lines are laid out once for the height and the drawing.
 	layout := m.inboxLayout(m.inboxItems())
 	table := m.inboxTableHeight(height, len(layout))
+	cards := m.needsYouCards()
+	// The pinned failure of the selected worker needs its room in the
+	// conversation: the table scrolls within less, down to one row, and leaves
+	// the pending decisions at least their line.
+	conversation := inboxConversationRows
+	failure := m.failureConversationRows(width)
+	if failure > 0 {
+		conversation = max(conversation, failure)
+		table = min(table, max(leastTableRows, height-conversation-min(1, len(cards))))
+	}
 	// The cards take at most about a third of the height too, so the
 	// conversation keeps the most room; F4 shows the whole step.
-	room := min(height-inboxConversationRows-table, max(height/3, leastCardRows+2))
-	cards := m.needsYouCards()
+	room := min(height-conversation-table, max(height/3, leastCardRows+2))
+	if failure > 0 {
+		room = max(room, 1)
+	}
 	if len(cards) > 0 && room > 0 {
 		title := " NEEDS YOU · " + strconv.Itoa(len(cards))
 		if room-2 < leastCardRows {
@@ -624,6 +638,12 @@ func (m model) inboxFooterButtons() []button {
 		b := m.cardButton(cards[0])
 		b.action = "inbox-review"
 		buttons = append(buttons, b)
+	}
+	if worker, _, failed := m.selectedFailedWorker(); failed {
+		buttons = append(buttons, button{key: m.keys.ctrl("R"), label: "retry", action: "retry", compact: m.isNarrow()})
+		if offersModelRestart(worker) {
+			buttons = append(buttons, button{key: "F8", label: "restart", action: "model-picker", compact: m.isNarrow()})
+		}
 	}
 	if card, result := m.selectedInboxAttention(); card != nil || result != "" {
 		buttons = append(buttons, button{key: m.keys.alt("R"), label: "inspect selected", action: "inbox-selected", compact: m.isNarrow()})
