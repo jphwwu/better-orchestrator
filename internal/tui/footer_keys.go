@@ -148,9 +148,10 @@ func (m model) footerCandidates() []button {
 		buttons = append(buttons, button{key: "F4", label: "review", action: "review", compact: m.isNarrow()})
 	}
 	if _, _, failed := m.selectedFailedWorker(); failed {
-		buttons = append(buttons,
-			button{key: m.keys.ctrl("R"), label: "retry", action: "retry", compact: m.isNarrow()},
-			button{key: "F8", label: "restart", action: "model-picker", compact: m.isNarrow()})
+		buttons = append(buttons, button{key: m.keys.ctrl("R"), label: "retry", action: "retry", compact: m.isNarrow()})
+		if offersModelRestart(worker) {
+			buttons = append(buttons, button{key: "F8", label: "restart", action: "model-picker", compact: m.isNarrow()})
+		}
 	} else if _, working := m.runningRequest(worker); working {
 		// Distinct from the restart of a failed request: this one cancels.
 		buttons = append(buttons, button{key: "F8", label: "restart on new model", action: "model-picker", compact: m.isNarrow()})
