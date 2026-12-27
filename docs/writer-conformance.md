@@ -95,7 +95,7 @@ After a service crash, wait for the affected writer's runtime records and Git ma
 
 `TestOfflineWriterSoakSmoke` exercises the short path. For a longer local run set `BO_OFFLINE_WRITER_SOAK_DURATION` and a separate scratch cap in `BO_OFFLINE_WRITER_SOAK_MAX_MIB`. Allow for the entire duration in the test timeout. The scripted writer harness cannot establish native eight-hour reliability.
 
-`BenchmarkIdleReaders` compares a live reader with a restarted service using synthetic workers. A restart can lose native context. This is a measurement fixture, not an idle release policy.
+The [resident reader benchmark](reader-benchmarks.md) measures active load, five minutes of readiness, follow-ups and close with fake Codex and Copilot processes.
 
 For paired Copilot costs run `go run ./scripts/costcompare FILE`. See the input example in `scripts/costcompare/testdata`. The tool reads counters only. It reports incomplete evidence when a counter is missing. Synthetic examples cannot establish provider savings.
 

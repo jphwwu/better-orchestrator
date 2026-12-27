@@ -99,6 +99,7 @@ func serveSessionFixture() error {
 	type packet map[string]any
 	dec, enc := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
 	var history, previousTask, unconfirmedModelTurn, soakToken string
+	sessionFact := "No fixture detail."
 	settings := modelSettings{Model: "fixture-model", Effort: "low"}
 	inheritedModel := os.Getenv("BETTER_ORCHESTRATOR_TEST_INHERITED_MODEL") == "1"
 	if inheritedModel {
@@ -440,6 +441,21 @@ func serveSessionFixture() error {
 				return err
 			}
 
+			if fact, save := strings.CutPrefix(task, copilottest.RememberSessionFactTask); save || task == copilottest.RecallSessionFactTask {
+				reply := sessionFact
+				if save {
+					sessionFact = fact
+					reply = "Saved the fixture detail."
+				}
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": reply}}); err != nil {
+					return err
+				}
+				if err := emit("turn/completed", packet{"turn": packet{"id": turnID, "status": "completed"}}); err != nil {
+					return err
+				}
+				previousTask = task
+				continue
+			}
 			if strings.HasPrefix(task, independentReviewTaskPrefix) {
 				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": soakReviewVerdict(task)}}); err != nil {
 					return err

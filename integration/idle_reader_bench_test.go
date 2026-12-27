@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -161,49 +163,51 @@ func reportReaderP95(b *testing.B, name string, samples []time.Duration) {
 }
 
 type idleReaderProcess struct {
-	parent int
-	rssKiB int64
-	cpu    time.Duration
+	parent  int
+	runtime bool
+	rssKiB  int64
+	cpu     time.Duration
 }
 
-func measureReaderIdle(b *testing.B, h readerBenchmark, phase string, minimumRuntimeProcesses int) map[int]idleReaderProcess {
+func measureReaderIdle(b *testing.B, h readerBenchmark, phase string, readers int) map[int]idleReaderProcess {
 	b.Helper()
 	servicePID := h.service.Process.Pid
 	before := readerProcessTree(b, h, servicePID)
-	started := time.Now()
-	select {
-	case <-time.After(readerIdleWindow):
-	case <-h.context.Done():
-		b.Fatal(h.context.Err())
-	}
-	elapsed := time.Since(started)
-	after := readerProcessTree(b, h, servicePID)
-	if (minimumRuntimeProcesses == 0 && len(after) != 1) || len(after)-1 < minimumRuntimeProcesses {
-		b.Fatalf("%s tree has %d descendants, expected at least %d resident descendants or none after a restart", phase, len(after)-1, minimumRuntimeProcesses)
-	}
-	if len(before) != len(after) {
-		b.Fatalf("%s process count changed during the idle sample: %d -> %d", phase, len(before), len(after))
-	}
+	return measureReaderIdleWindow(b, h, phase, readers, before, readerIdleWindow)
+}
 
-	var descendantRSS int64
-	var descendantCPU time.Duration
-	for pid, process := range after {
-		previous, found := before[pid]
-		if !found || previous.parent != process.parent || previous.cpu > process.cpu {
-			b.Fatalf("%s process %d changed identity during the idle sample", phase, pid)
+func measureReaderIdleWindow(b *testing.B, h readerBenchmark, phase string, readers int, before map[int]idleReaderProcess, window time.Duration) map[int]idleReaderProcess {
+	b.Helper()
+	servicePID := h.service.Process.Pid
+	started := time.Now()
+	sampleAt := func(offset time.Duration) map[int]idleReaderProcess {
+		b.Helper()
+		select {
+		case <-time.After(time.Until(started.Add(offset))):
+		case <-h.context.Done():
+			b.Fatal(h.context.Err())
 		}
-		if pid != servicePID {
-			descendantRSS += process.rssKiB
-			descendantCPU += process.cpu - previous.cpu
-		}
+		return readerProcessTree(b, h, servicePID)
 	}
-	b.ReportMetric(1, phase+"-service-processes")
-	b.ReportMetric(float64(len(after)-1), phase+"-runtime-processes")
-	b.ReportMetric(float64(after[servicePID].rssKiB), phase+"-service-RSS-KiB")
-	b.ReportMetric(float64(descendantRSS), phase+"-runtime-RSS-KiB")
-	b.ReportMetric(float64(after[servicePID].rssKiB+descendantRSS), phase+"-total-RSS-KiB")
-	b.ReportMetric(100*float64(after[servicePID].cpu-before[servicePID].cpu)/float64(elapsed), phase+"-service-CPU-%")
-	b.ReportMetric(100*float64(descendantCPU)/float64(elapsed), phase+"-runtime-CPU-%")
+	middle := sampleAt(window / 2)
+	if err := checkResidentReaders(before, middle); err != nil {
+		b.Fatalf("%s midpoint: %v", phase, err)
+	}
+	readerTotals(middle, servicePID).report(b, phase+"-midpoint")
+	after := sampleAt(window)
+	elapsed := time.Since(started)
+	if err := checkResidentReaders(middle, after); err != nil {
+		b.Fatalf("%s: %v", phase, err)
+	}
+	initial, current := readerTotals(before, servicePID), readerTotals(after, servicePID)
+	if (readers == 0 && len(after) != 1) || current.runtimes.count != readers {
+		b.Fatalf("%s tree = %+v, want %d runtime processes and no descendants after restart", phase, current, readers)
+	}
+	current.report(b, phase)
+	b.ReportMetric(elapsed.Seconds(), phase+"-seconds")
+	b.ReportMetric(100*float64(current.service.cpu-initial.service.cpu)/float64(elapsed), phase+"-service-CPU-%")
+	b.ReportMetric(100*float64(current.runtimes.cpu-initial.runtimes.cpu)/float64(elapsed), phase+"-runtime-CPU-%")
+	b.ReportMetric(100*float64(current.children.cpu-initial.children.cpu)/float64(elapsed), phase+"-other-CPU-%")
 	return after
 }
 
@@ -212,7 +216,17 @@ func measureReaderIdle(b *testing.B, h readerBenchmark, phase string, minimumRun
 // both ends of the window. Short-lived processes between samples are absent.
 func readerProcessTree(b *testing.B, h readerBenchmark, root int) map[int]idleReaderProcess {
 	b.Helper()
-	cmd := exec.CommandContext(h.context, "/bin/ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "rss=", "-o", "time=")
+	executable, err := os.Executable()
+	if err != nil {
+		b.Fatal(err)
+	}
+	// Both fixture launchers exec the test binary. Read comm in the same
+	// snapshot as RSS so a transient helper cannot vanish between queries.
+	fake := filepath.Base(executable)
+	if runtime.GOOS == "linux" && len(fake) > 15 {
+		fake = fake[:15]
+	}
+	cmd := exec.CommandContext(h.context, "/bin/ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "rss=", "-o", "time=", "-o", "comm=")
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {
@@ -222,17 +236,18 @@ func readerProcessTree(b *testing.B, h readerBenchmark, root int) map[int]idleRe
 	children := make(map[int][]int)
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 4 {
-			b.Fatalf("unexpected ps row: %q", line)
+		if len(fields) < 4 {
+			b.Fatal("missing process counters in ps output")
 		}
 		pid, pidErr := strconv.Atoi(fields[0])
 		parent, parentErr := strconv.Atoi(fields[1])
 		rss, rssErr := strconv.ParseInt(fields[2], 10, 64)
 		cpu, cpuErr := parseReaderCPUTime(fields[3])
 		if pidErr != nil || parentErr != nil || rssErr != nil || cpuErr != nil {
-			b.Fatalf("unreadable ps row: %q", line)
+			b.Fatalf("unreadable process counters: %q", fields[:4])
 		}
-		processes[pid] = idleReaderProcess{parent: parent, rssKiB: rss, cpu: cpu}
+		isFake := filepath.Base(strings.Join(fields[4:], " ")) == fake
+		processes[pid] = idleReaderProcess{parent: parent, runtime: isFake, rssKiB: rss, cpu: cpu}
 		children[parent] = append(children[parent], pid)
 	}
 	if _, found := processes[root]; !found {
