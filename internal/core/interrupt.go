@@ -129,11 +129,27 @@ func interruptContextLoss(runtime Runtime, interrupted, reason string) *ContextL
 // one or the receipt already said so.
 func (s *Service) noteInterruptContextLossLocked(run *workerRun, request *requestRun, reason string) {
 	successor, found := s.requests[request.request.InterruptedBy]
-	if request.request.InterruptedBy == "" || !found || successor.request.ContextLoss != nil || run.resumeStoredSession {
+	if request.request.InterruptedBy == "" || !found || successor.request.ContextLoss != nil || s.resumesStoredSessionLocked(run) {
 		return
 	}
 	successor.request.ContextLoss = interruptContextLoss(run.worker.Runtime, request.request.RequestID, reason)
 	if err := s.checkpoint(&successor.request); err != nil {
 		log.Printf("record the context loss of request %s: %v", successor.request.RequestID, err)
 	}
+}
+
+// resumesStoredSessionLocked reports whether the worker's next session
+// continues the stored one: the service asks for it (backendRequest), and the
+// runtime can (worker.StoredSessionResumer). Codex and Claude Code open a new
+// session with excerpts instead.
+func (s *Service) resumesStoredSessionLocked(run *workerRun) bool {
+	if !run.resumeStoredSession || run.worker.startsFreshSession {
+		return false
+	}
+	backend, err := s.backendFor(run.worker.Runtime)
+	if err != nil {
+		return false
+	}
+	resumer, ok := backend.(worker.StoredSessionResumer)
+	return ok && resumer.ResumesStoredSession()
 }

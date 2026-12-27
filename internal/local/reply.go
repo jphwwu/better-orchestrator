@@ -27,6 +27,10 @@ type WaitReplyResult struct {
 	WIPMessage string `json:"wip_message,omitempty"`
 	// InterruptedBy is as in core.CoordinatorRequest.
 	InterruptedBy string `json:"interrupted_by,omitempty"`
+	// StepLimit and ContextLoss are as in core.CoordinatorRequest. An older
+	// service sends neither.
+	StepLimit   *core.StepLimit   `json:"step_limit,omitempty"`
+	ContextLoss *core.ContextLoss `json:"context_loss,omitempty"`
 	// Stalled is set when the wait returned because the request stalled; the
 	// status is working then. An older service never sets it.
 	Stalled *core.Stall `json:"stalled,omitempty"`
@@ -76,6 +80,7 @@ func textReply(status core.RequestStatus) WaitReplyResult {
 		Status: request.Status, Reply: request.Reply, Error: diagnostic, ModelRefused: request.ModelRefused,
 		Incomplete: request.Incomplete, CanceledBy: request.CanceledBy, InterruptedBy: request.InterruptedBy,
 		WIPCommit: request.WIPCommit, WIPMessage: request.WIPMessage,
+		StepLimit: request.StepLimit, ContextLoss: request.ContextLoss,
 		Stalled: stalledReturn(status), AckID: status.AckID,
 	}
 	return result.withCheckNotice(request.Check)

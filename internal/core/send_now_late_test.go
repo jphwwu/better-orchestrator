@@ -327,3 +327,32 @@ func TestLateSendNowAdoptsAWorkerWithoutAConversation(t *testing.T) {
 	f.backend.replies <- "Done."
 	f.wait(f.receipt.RequestID)
 }
+
+// A runtime that answers "no running turn" only after the deadline has
+// refused the message all the same: the outcome is not unknown, and a retry
+// with the submission ID sends it again instead of replaying an unknown one.
+func TestSendNowRefusedByTheRuntimeAfterTheDeadlineIsARefusal(t *testing.T) {
+	previous := sendNowTimeout
+	sendNowTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { sendNowTimeout = previous })
+	calls := make(chan string, 8)
+	f, _ := startNowFixtureWith(t, "", func(ctx context.Context, text string) error {
+		calls <- text
+		<-ctx.Done()
+		return worker.NoRunningTurn("the turn ended")
+	})
+
+	_, err := f.submitNow("Late turn.", "now-no-turn")
+	if !errors.Is(err, ErrSendNowRefused) || errors.Is(err, ErrSendNowUnknown) || !strings.Contains(err.Error(), "the turn ended") {
+		t.Fatalf("send now = %v, want a refusal that names the runtime's reason", err)
+	}
+	if _, err := f.submitNow("Late turn.", "now-no-turn"); !errors.Is(err, ErrSendNowRefused) {
+		t.Fatalf("retry = %v, want the runtime asked again and refusing again", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("the runtime got the message %d times, want 2 (no unknown outcome held the retry)", len(calls))
+	}
+	if status := f.status(f.receipt.RequestID); len(status.SentNow) != 0 {
+		t.Fatalf("a refused message was recorded: %+v", status.SentNow)
+	}
+}

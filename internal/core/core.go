@@ -88,7 +88,7 @@ type StartInput struct {
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
 	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only: soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short."`
 	// MaxSteps is a read-only worker's step limit (step_limit.go).
-	MaxSteps *int `json:"max_steps,omitempty" jsonschema:"Read-only workers only: after this many steps (tool calls) of a request, the service asks the worker once, through send now, to answer with its result so far; where the runtime cannot take a message mid-turn it records a notice instead. Nothing is canceled. At least 1; without it there is no limit. The request's step_limit shows what happened"`
+	MaxSteps *int `json:"max_steps,omitempty" jsonschema:"Read-only workers only: after this many steps (tool calls) of a request, the service asks the worker once, through send now, to answer with its result so far. Only a runtime that keeps that message in the running turn is asked (Codex); for one that might run it as a turn of its own or cannot take it mid-turn, the request records a notice instead. Nothing is canceled and no turn is added. At least 1; without it there is no limit. The request's step_limit shows what happened"`
 
 	ConversationLabel string      `json:"conversation_label,omitempty" jsonschema:"Label of your conversation in the TUI, for all its workers, old and new, until you set it again. Name the topic of the work, not the directory. Without it the label stays the directory name"`
 	WorkerOwner       WorkerOwner `json:"-"`
@@ -116,7 +116,7 @@ type SubmitInput struct {
 	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort supported by the selected model; other runtimes accept only the worker's own effort"`
 	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 	// Delivery is when the message reaches a working worker (delivery_mode.go).
-	Delivery DeliveryMode `json:"delivery,omitempty" jsonschema:"When the message reaches a worker that is working: queue (default) waits for the running request to end; interrupt stops the running request without a WIP commit, starts this message at once ahead of queued ones, and keeps the worker and its session (when the stop ends the session, context_loss names the stopped request to resend); now sends the message into the running turn, which goes on, records it as a step of the running request (the receipt names that request and sets sent_into_running_request) and includes it in that request's review. An idle worker takes interrupt and now as a normal submit. Both are refused for a worker of another conversation; interrupt for a runtime that cannot keep its session after a stopped turn, now for a runtime that cannot take a message mid-turn and while the running request has no turn that takes messages"`
+	Delivery DeliveryMode `json:"delivery,omitempty" jsonschema:"When the message reaches a worker that is working: queue (default) waits for the running request to end; interrupt stops the running request without a WIP commit, starts this message at once ahead of queued ones, and keeps the worker and, where its runtime allows, its session (when the stop ends the session and the next session does not resume it, context_loss names the stopped request to resend); now sends the message into the running turn, which goes on, records it as a step of the running request (the receipt names that request and sets sent_into_running_request) and includes it in that request's review. An idle worker takes interrupt and now as a normal submit. Both are refused for a worker of another conversation; interrupt for a runtime that cannot keep its session after a stopped turn, now for a runtime that cannot take a message mid-turn and while the running request has no turn that takes messages"`
 
 	ConversationLabel string      `json:"conversation_label,omitempty" jsonschema:"Label of your conversation in the TUI, for all its workers, old and new, until you set it again. Name the topic of the work, not the directory. Without it the label stays as it is"`
 	WorkerOwner       WorkerOwner `json:"-"`
@@ -659,7 +659,8 @@ type Service struct {
 	// to a running turn (delivery now) outside the service lock.
 	sendingNow map[string]bool
 	// unknownNow holds unconfirmed Send now outcomes until a late
-	// confirmation arrives or the service restarts.
+	// confirmation arrives. A restart restores those whose submission ID the
+	// request record still lists as unsettled (restoreUnsettledSendNow).
 	unknownNow       map[string]unknownSendNow
 	startingFrom     map[string]int
 	removing         map[string]bool

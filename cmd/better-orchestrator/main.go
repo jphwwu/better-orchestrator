@@ -349,6 +349,7 @@ func runReply(ctx context.Context, args []string) error {
 		return err
 	}
 
+	printReplyNotices(os.Stderr, result)
 	return printReply(os.Stdout, result)
 }
 
@@ -508,6 +509,7 @@ func printRunBundle(stdout, stderr io.Writer, bundle core.RunBundle, brief bool)
 // and ends with the stall exit code.
 func printReplyOrStall(stdout, stderr io.Writer, requestID string, result local.WaitReplyResult) error {
 	if result.Stalled == nil || core.RequestFinished(result.Status) {
+		printReplyNotices(stderr, result)
 		return printReply(stdout, result)
 	}
 
@@ -533,6 +535,22 @@ func silenceLength(seconds int) string {
 		return fmt.Sprintf("%d s", seconds)
 	}
 	return fmt.Sprintf("%d min", seconds/60)
+}
+
+// printReplyNotices writes to stderr, one line each, what the coordinating
+// agent must know beside the reply of a finished request: what became of the
+// worker's step limit, and that an interrupt left the worker without the
+// stopped request's conversation.
+func printReplyNotices(stderr io.Writer, result local.WaitReplyResult) {
+	if !core.RequestFinished(result.Status) {
+		return
+	}
+	if limit := result.StepLimit; limit != nil {
+		fmt.Fprintf(stderr, "The request reached its step limit of %d steps (%s): %s\n", limit.MaxSteps, limit.Outcome, limit.Note)
+	}
+	if loss := result.ContextLoss; loss != nil {
+		fmt.Fprintf(stderr, "Context loss: %s\n", loss.Notice)
+	}
 }
 
 // incompleteReplyMarker ends the partial reply of a canceled or interrupted
