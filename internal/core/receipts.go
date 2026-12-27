@@ -44,6 +44,7 @@ type submission struct {
 	// StallAfterSeconds is the start's stall limit, when it set one.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
 	MaxCredits        *int `json:"max_credits,omitempty"`
+	MaxSteps          *int `json:"max_steps,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 
