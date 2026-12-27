@@ -5,15 +5,22 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 type RunCostReport struct {
-	RunID      string           `json:"run_id,omitempty"`
-	Label      string           `json:"run_label,omitempty"`
-	OwnerLabel string           `json:"owner_label,omitempty"`
-	Full       CostSum          `json:"full"`
-	Visible    CostSum          `json:"visible"`
-	Budget     *RunBudgetStatus `json:"budget,omitempty"`
+	AdoptedChanges    map[string]CostSum `json:"adopted_changes,omitempty"`
+	Aborted           *CostSum           `json:"aborted,omitempty"`
+	Unassigned        *CostSum           `json:"unassigned,omitempty"`
+	RunID             string             `json:"run_id,omitempty"`
+	Label             string             `json:"run_label,omitempty"`
+	OwnerLabel        string             `json:"owner_label,omitempty"`
+	Full              CostSum            `json:"full"`
+	Visible           CostSum            `json:"visible"`
+	ByStep            map[string]CostSum `json:"by_step,omitempty"`
+	LargestCreditStep string             `json:"largest_credit_step,omitempty"`
+	Budget            *RunBudgetStatus   `json:"budget,omitempty"`
 }
 
 // costGroup identifies a run in an inspection response without exposing
@@ -67,7 +74,7 @@ type runCostParts struct {
 }
 
 func (p *runCostParts) add(w Worker, r Request) {
-	p.parts = append(p.parts, costPart{requestID: r.RequestID, record: r.Cost})
+	p.parts = append(p.parts, costPart{requestID: r.RequestID, kind: paidStep(w, r), record: r.costForSum()})
 	if w.ReviewOf == "" && r.CorrectionRootID == "" && (r.Review == nil || r.Review.WriterRequestID == r.RequestID) {
 		p.roots++
 	}
@@ -89,6 +96,10 @@ type runCostBucket struct {
 }
 
 func (s *Service) runCostReportsLocked(visible []Worker, owner string, all bool) map[string]RunCostReport {
+	return s.summarizeRunCostsLocked(s.runCostBucketsLocked(visible, owner, all))
+}
+
+func (s *Service) runCostBucketsLocked(visible []Worker, owner string, all bool) map[string]*runCostBucket {
 	shown := make(map[string]bool, len(visible))
 	for _, w := range visible {
 		shown[w.ID] = true
@@ -130,6 +141,10 @@ func (s *Service) runCostReportsLocked(visible []Worker, owner string, all bool)
 	for _, w := range s.failedStarts {
 		addWorker(w)
 	}
+	return byRun
+}
+
+func (s *Service) summarizeRunCostsLocked(byRun map[string]*runCostBucket) map[string]RunCostReport {
 	if len(byRun) == 0 {
 		return nil
 	}
@@ -139,6 +154,7 @@ func (s *Service) runCostReportsLocked(visible []Worker, owner string, all bool)
 		report := RunCostReport{
 			Label: w.RunLabel, OwnerLabel: w.OwnerLabel, Full: bucket.full.total(), Visible: bucket.visible.total(),
 		}
+		report.ByStep, report.LargestCreditStep = costsByStep(bucket.full.parts)
 		if w.RunBudget != nil {
 			report.RunID = w.RunBudget.RunID
 			position := s.budgetPositionLocked(w.OwnerID, *w.RunBudget)
@@ -185,4 +201,69 @@ func legacyRunCosts(reports map[string]RunCostReport) map[string]CostSum {
 		}
 	}
 	return costs
+}
+
+func paidStep(w Worker, r Request) string {
+	switch {
+	case w.ReviewOf != "" && w.Kind == "verifier":
+		return costKindVerifier
+	case w.ReviewOf != "" || w.Role == readOnly && w.Kind == "reviewer":
+		return costKindReview
+	case r.CorrectionRootID != "":
+		return costKindCorrection
+	case w.Role == writing:
+		return "writing"
+	default:
+		return "read-only"
+	}
+}
+
+// Compare like units only, and only when every start reported its exact
+// credits. A tie, a missing counter or a mix of runtimes has no winner.
+func costsByStep(parts []costPart) (map[string]CostSum, string) {
+	groups := make(map[string][]costPart)
+	exact := true
+	for _, part := range parts {
+		groups[part.kind] = append(groups[part.kind], part)
+		c := part.record
+		if c == nil || c.Runtime != RuntimeCopilot || c.Credits == nil || !c.Credits.Measured || c.Credits.State != worker.CreditsExact || c.Credits.NanoAIU == nil {
+			exact = false
+		}
+	}
+	result := make(map[string]CostSum, len(groups))
+	var largest string
+	var highest int64
+	for kind, group := range groups {
+		sum := sumCosts(group)
+		sum.Summary = sum.summary()
+		result[kind] = sum
+		if !exact {
+			continue
+		}
+		for _, unit := range sum.Units {
+			if unit.Kind != costCredits {
+				continue
+			}
+			amount := *unit.Credits.NanoAIU
+			if amount > highest {
+				highest, largest = amount, kind
+			} else if amount == highest {
+				largest = ""
+			}
+		}
+	}
+	return result, largest
+}
+
+func nextPaidStep(w Worker, r Request) string {
+	if w.Role != writing || w.Closed || w.WorktreeRemoved || w.WorktreeHold != "" || r.Status != completed {
+		return ""
+	}
+	if r.Check.blocksReview() || r.Review != nil && r.Review.Status == reviewFindings {
+		return costKindCorrection
+	}
+	if w.ProjectOnly || r.Review != nil && r.Review.Status == reviewPending {
+		return ""
+	}
+	return costKindReview
 }

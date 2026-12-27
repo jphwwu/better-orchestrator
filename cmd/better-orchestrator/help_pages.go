@@ -748,7 +748,7 @@ Run
 	},
 	"list": {
 		summary: "List this conversation's workers in the shared service.",
-		usage:   []string{"list [--all] [--closed [--run LABEL]]"},
+		usage:   []string{"list [--all] [--closed [--run LABEL] | --costs | --adopted-change IDS ...]"},
 		description: `List shared-service workers as JSON with their full worker IDs, states,
 settings, pending question summaries and the owning conversation label. Use these IDs for
 commands that address a worker.
@@ -759,7 +759,13 @@ commands that address a worker.
   --closed       List the 50 newest closed workers with their names, run labels,
                  request IDs, latest request status and recorded close time.
                  The omitted field counts additional matches.
-  --run LABEL    With --closed, list only workers of this run.`,
+  --run LABEL    With --closed, list only workers of this run.
+  --costs        Reconcile full runs, separating aborted and unassigned work.
+  --adopted-change IDS
+                 Report the costs of one manually adopted writer request.
+                 Give its ID, then optional comma-separated request IDs for
+                 other attempts. Includes reviews and correction rounds.
+                 Repeat for further changes. Implies --costs.`,
 		examples: []string{"list", "list --closed --run \"Release audit\"", "list | jq '.workers[].id'"},
 		guide:    coordinatingHelp,
 	},
@@ -882,7 +888,11 @@ matches the observed pull request head.`,
 writing request. The writer must be idle and the worktree must have changes.
 The receipt identifies the first reviewer. Inspect the writer request for
 the whole panel and correction progress.`,
-		options: `Profile
+		options: `Submission
+  --submission-id ID Recover the same review receipt on retry. Required for
+                     budgeted writers. Use a new ID for a fresh review.
+
+Profile
   --profile NAME     Use saved review settings. Explicit review flags override
                      the corresponding saved settings.
 
