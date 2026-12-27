@@ -46,7 +46,7 @@ func TestWaitReplyTimeoutFallbackPrintsTheSameFinishedResult(t *testing.T) {
 			CanceledBy: &core.CancelSource{Source: core.CancelFromTUI, Action: "cancel"},
 			WIPCommit:  "0123456789abcdef", Error: "Stopped.\nMore detail.",
 		}, "Partial." + incompleteReplyMarker,
-			"request canceled (canceled in the TUI); its reply is incomplete; WIP commit 0123456789ab saved the partial changes; git reset --soft HEAD~1 in the worktree drops it and keeps them: Stopped."},
+			"request canceled (canceled in the TUI); its reply is incomplete; WIP commit 0123456789ab saved the partial changes. Check the current worktree HEAD before continuing from this commit: Stopped."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result, err := waitForTextReply(t.Context(), replyAtDeadline{t: t, result: test.result}, "request_one",
@@ -164,7 +164,7 @@ func TestTextReplyExplainsPendingApproval(t *testing.T) {
 		result := local.WaitReplyResult{Status: "working", PendingApproval: true, PendingQuestion: question}
 		var stdout, stderr bytes.Buffer
 		err := printTextReply(&stdout, &stderr, "request_one", result)
-		if err == nil || !strings.Contains(err.Error(), "approval") || !strings.Contains(err.Error(), "TUI") || strings.Contains(err.Error(), "answer") != question || stdout.Len() != 0 {
+		if err == nil || !strings.Contains(err.Error(), "approval") || !strings.Contains(err.Error(), "TUI") || !strings.Contains(err.Error(), "request_one") || !strings.Contains(err.Error(), "oldest") || strings.Contains(err.Error(), "answer") != question || stdout.Len() != 0 {
 			t.Errorf("pending question %t: %q, %v", question, stdout.String(), err)
 		}
 	}

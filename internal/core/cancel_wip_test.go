@@ -276,7 +276,7 @@ func TestWIPSummaryNamesTheCommitOrTheReason(t *testing.T) {
 		request Request
 		want    string
 	}{
-		{Request{WIPCommit: "0123456789abcdef0123"}, "WIP commit 0123456789ab saved the partial changes; git reset --soft HEAD~1 in the worktree drops it and keeps them"},
+		{Request{WIPCommit: "0123456789abcdef0123"}, "WIP commit 0123456789ab saved the partial changes. Check the current worktree HEAD before continuing from this commit"},
 		{Request{WIPMessage: "a merge was left in progress,\nso nothing was committed"}, "a merge was left in progress, so nothing was committed"},
 		{Request{}, ""},
 	} {

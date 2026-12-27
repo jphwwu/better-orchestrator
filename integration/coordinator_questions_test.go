@@ -93,18 +93,25 @@ func TestNoQuestionsAnswersCodexWithoutStoppingTheWait(t *testing.T) {
 func TestTextReplyExplainsPendingQuestionWithoutConsumingIt(t *testing.T) {
 	h := inClaudeConversation(newSessionFixture(t), deliveryOwnerSession)
 	r := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", pendingQuestionTask)
-	first := cliJSON[core.CoordinatorRequest](h, "wait", r.RequestID, "--timeout", "8")
-	if !first.AwaitingAnswer || first.AckID == "" {
+	pollUntil(t, func() bool {
+		status := cliJSON[core.CoordinatorRequest](h, "status", r.RequestID)
+		return len(status.Questions) == 1 && status.Questions[0].State == "pending"
+	})
+	first := cliJSON[core.CoordinatorRequest](h, "wait", r.RequestID, "--timeout", "2")
+	if !first.AwaitingAnswer || first.AckID == "" || len(first.Questions) != 1 {
 		t.Fatalf("no question: %+v", first)
 	}
 	for _, args := range [][]string{{"reply", r.RequestID}, {"wait", r.RequestID, "--reply", "--timeout", "1"}} {
 		out, err := h.command(args...).CombinedOutput()
+		if args[0] == "wait" && !strings.Contains(string(out), "wait timed out") {
+			t.Errorf("text wait woke on a question: %q", out)
+		}
 		if err == nil || !strings.Contains(string(out), "awaiting an answer") || !strings.Contains(string(out), "status "+r.RequestID) {
 			t.Errorf("%v: %q, %v", args, out, err)
 		}
 	}
 	repeated := cliJSON[core.CoordinatorRequest](h, "wait", r.RequestID, "--timeout", "2")
-	if !repeated.AwaitingAnswer || repeated.Questions[0].ID != first.Questions[0].ID {
+	if !repeated.AwaitingAnswer || repeated.AckID != first.AckID || len(repeated.Questions) != 1 || repeated.Questions[0].ID != first.Questions[0].ID {
 		t.Fatalf("question lost: %+v", repeated)
 	}
 }

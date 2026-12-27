@@ -385,7 +385,9 @@ func (m model) inboxTop(width, height int) inboxView {
 	// The cards take at most about a third of the height too, so the
 	// conversation keeps the most room; F4 shows the whole step.
 	room := min(height-conversation-table, max(height/3, leastCardRows+2))
-	if failure > 0 {
+	// Even when a wrapped header costs a row, keep the target of F4
+	// visible. The conversation can give up a line above its input.
+	if failure > 0 || height-table >= inboxConversationRows-1 {
 		room = max(room, 1)
 	}
 	if len(cards) > 0 && room > 0 {

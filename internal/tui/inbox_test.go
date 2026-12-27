@@ -559,3 +559,20 @@ func TestShowInbox(t *testing.T) {
 	empty.inboxOpen = true
 	t.Log("\n" + strings.Join(screen(empty), "\n"))
 }
+
+func TestShortInboxKeepsApprovalTargetWithWrappedUsage(t *testing.T) {
+	withoutSettings(t)
+	m, clock := approvalModel(44, 15, map[string][]core.Approval{"r3": {shortApproval("approval_other", 1)}})
+	now := time.Now()
+	m.data.PlanLimits = &core.PlanLimits{
+		PlanLimits: codex.PlanLimits{PlanType: "pro",
+			Primary:   &codex.RateLimitWindow{UsedPercent: 31, DurationMins: 300, ResetsAt: now.Add(2 * time.Hour).Unix()},
+			Secondary: &codex.RateLimitWindow{UsedPercent: 46, DurationMins: 10080, ResetsAt: now.Add(24 * time.Hour).Unix()}},
+		ReceivedAt: now,
+	}
+	m = openInbox(t, m, clock)
+	lines := screen(m)
+	if row := yOf(m, "NEEDS YOU"); row < 0 || !strings.Contains(lines[row], "docs") || !strings.Contains(lines[row], "F4") {
+		t.Fatalf("missing approval target:\n%s", strings.Join(lines, "\n"))
+	}
+}

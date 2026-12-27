@@ -1028,9 +1028,9 @@ round; the root keeps its own status, so a completed task stays completed.
 Once the runtime has stopped, a writer's remaining changes (tracked and
 untracked files, not ignored ones) become one commit "WIP: <worker name>
 (canceled)" on its branch, made through the Git broker. The answer's wip_commit
-names it, and so does the request's status. git reset --soft HEAD~1 in the
-worktree drops the commit and keeps the changes; a writer's Git broker runs
-that one reset while HEAD is this commit. A writer started with
+names it, and so does the request's status. Only while the writer is idle
+and its worktree HEAD still matches wip_commit can git reset --soft HEAD~1
+drop that commit and keep the changes. A writer started with
 --commit never, a writer without changes and a read-only worker get no WIP
 commit. With a merge in progress nothing is committed, and wip_message says
 the merge was left in progress.`,

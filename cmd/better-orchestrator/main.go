@@ -439,7 +439,7 @@ func waitForTextReply(ctx context.Context, client textReplyClient, requestID str
 	}
 	if !core.RequestFinished(result.Status) {
 		if hint := pendingDecision(requestID, result); hint != "" {
-			return result, fmt.Errorf("%w: %s", local.ErrWaitTimeout, hint)
+			return result, fmt.Errorf("%w after %s: %s", local.ErrWaitTimeout, timeout, hint)
 		}
 		return result, fmt.Errorf("%w after %d seconds: request %s is still running; wait again later", local.ErrWaitTimeout, options.timeoutSeconds, requestID)
 	}
@@ -518,12 +518,14 @@ func pendingDecision(requestID string, result local.WaitReplyResult) string {
 	switch {
 	case core.RequestFinished(result.Status):
 		return ""
-	case result.PendingQuestion && result.PendingApproval:
-		return "request is awaiting an answer and approval. Open the TUI to review both"
 	case result.PendingApproval:
-		return "request is awaiting approval. Open the TUI and press F5 to review pending approvals"
+		decision := "approval"
+		if result.PendingQuestion {
+			decision = "an answer and approval"
+		}
+		return "request " + requestID + " is awaiting " + decision + ". F5 in the TUI opens the oldest approval. Verify the worker and command before deciding"
 	case result.PendingQuestion:
-		return "request is awaiting an answer. Inspect it with better-orchestrator status " + requestID + " or open the TUI"
+		return "request is awaiting an answer. Inspect it with better-orchestrator status " + requestID + " and answer in the TUI"
 	}
 	return ""
 }
