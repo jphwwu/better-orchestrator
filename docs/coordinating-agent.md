@@ -269,7 +269,7 @@ A foreground tool with no observable progress for the stall interval gets a **Ch
 
 Inspect `progress_check` and `also_progress_checks` in structured waits. Disabling provider stall wake-ups for a wait with `--stall 0` still permits tool progress hints. Acknowledge the delivery ID after handling the event. The acknowledgment applies to that episode for the receiving conversation. It leaves the visible hint until the tool progresses or finishes. A replayed bundle can mark the earlier episode `resolved`. An older client can inspect the status but may need an update to receive a bundle containing a progress check.
 
-In grouped worker rows the TUI can shorten `awaiting approval` to `approval` and `awaiting answer` to `answer` so the worker name fits. Check the target before acting. Identical run labels from different conversations remain separate when you fold a group.
+In grouped worker rows the TUI can shorten `awaiting approval` to `approval` and `awaiting answer` to `answer` so the worker name fits. Check the target before acting. The approval review names the worker and its project first, then purpose and rights, and the approval and worker IDs last; an Inbox approval card adds the project to its title. Identical run labels from different conversations remain separate when you fold a group.
 
 Current TUIs reserve a notification and have two seconds from the offer to report a successful terminal write. Without a report, the service can fall back to a desktop notification if the item is still pending. A lost display report can repeat a banner. Neither a reservation nor a display report answers a question or confirms a result. Older peers use the legacy claim and may miss a banner when its response is lost. Check the Inbox or F3 for pending items.
 
