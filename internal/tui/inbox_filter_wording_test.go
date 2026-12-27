@@ -90,45 +90,56 @@ func TestInboxFilterWordingNamesActiveAndUnreadWorkAtEveryWidth(t *testing.T) {
 }
 
 // Acceptance (ticket 82): a long tab name gives way to the count and
-// "+ selected" of the active filter, and the key hint shows whole or not at all.
+// "+ selected" of the active filter and to the count of all workers, and the key
+// hint shows whole or not at all.
 func TestInboxFilterWordingKeepsTheCountBesideALongTabName(t *testing.T) {
 	const (
 		repository = "better-orchestrator"
 		german     = "Überprüfung-der-Änderungen-am-Posteingang"
 		japanese   = "受信箱のフィルター表示と件数の確認作業を改善する長い名前"
-		count      = " · WORKERS · active & unread 4 + selected"
+		active     = " · WORKERS · active & unread 4 + selected"
+		all        = " · WORKERS · all 7"
 	)
 	for _, test := range []struct {
 		width       int
 		name, shown string
 		hint        bool
+		// The same title without the filter.
+		allShown string
+		allHint  bool
 	}{
-		{50, repository, "better-…", false},
-		{50, german, "Überprü…", false},
-		{50, japanese, "受信箱…", false},
-		{80, repository, repository, true},
-		{80, german, "Überprüfung-der-Änderungen-am-Postein…", false},
-		{80, japanese, "受信箱のフィルター表示と件数の確認作…", false},
-		{150, repository, repository, true},
-		{150, german, german, true},
-		{150, japanese, japanese, true},
+		{50, repository, "better-…", false, repository, true},
+		{50, german, "Überprü…", false, "Überprüfung-der-Änderungen-am-…", false},
+		{50, japanese, "受信箱…", false, "受信箱のフィルター表示と件数の…", false},
+		{80, repository, repository, true, repository, true},
+		{80, german, "Überprüfung-der-Änderungen-am-Postein…", false, german, true},
+		{80, japanese, "受信箱のフィルター表示と件数の確認作…", false, japanese, false},
+		{150, repository, repository, true, repository, true},
+		{150, german, german, true, german, true},
+		{150, japanese, japanese, true, japanese, true},
 	} {
-		t.Run(strconv.Itoa(test.width)+" "+test.name, func(t *testing.T) {
-			withoutSettings(t)
-			m := filterWordingModel(test.width)
-			m.height, m.sessions[0].info.Label = 24, test.name
-			m.inboxOpen, m.selected, m.inboxNeedsReading = true, 4, true
+		for _, filtered := range []bool{true, false} {
+			mode, shown, count, hint := "active", test.shown, active, test.hint
+			if !filtered {
+				mode, shown, count, hint = "all", test.allShown, all, test.allHint
+			}
+			t.Run(strconv.Itoa(test.width)+" "+mode+" "+test.name, func(t *testing.T) {
+				withoutSettings(t)
+				m := filterWordingModel(test.width)
+				m.height, m.sessions[0].info.Label = 24, test.name
+				m.inboxOpen, m.selected, m.inboxNeedsReading = true, 4, filtered
 
-			want := " " + test.shown + count
-			if test.hint {
-				want += " · " + m.keys.ctrl("F")
-			}
-			_, y := find(t, m, "WORKERS ·")
-			if line := strings.TrimRight(screen(m)[y], " "); line != want {
-				t.Errorf("title is %q, want %q", line, want)
-			}
-			fitsTheTerminal(t, m)
-		})
+				want := " " + shown + count
+				if hint {
+					want += " · " + m.keys.ctrl("F")
+				}
+				_, y := find(t, m, "WORKERS ·")
+				if line := strings.TrimRight(screen(m)[y], " "); line != want {
+					t.Errorf("title is %q, want %q", line, want)
+				}
+				fitsTheTerminal(t, m)
+			})
+		}
 	}
 }
 

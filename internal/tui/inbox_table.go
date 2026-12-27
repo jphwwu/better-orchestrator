@@ -477,11 +477,11 @@ func (m model) tableTitle(width int) string {
 	}
 
 	// The name of the selected tab comes first. The key hint shows whole or not
-	// at all, and an active filter cuts the name to keep its count in view.
+	// at all, and a long name is cut to keep the count of either mode in view.
 	rest := " WORKERS · " + filter
 	name := m.currentTabLabel("", "")
 	label := m.currentTabLabel(" ", " ·")
-	if m.inboxNeedsReading && name != "" {
+	if name != "" {
 		room := width - lipgloss.Width(rest) - lipgloss.Width("  ·")
 		label = " " + ansi.Truncate(name, max(1, room), "…") + " ·"
 	}
