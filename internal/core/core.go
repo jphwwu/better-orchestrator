@@ -19,6 +19,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/githubpr"
 	"github.com/jphwwu/better-orchestrator/internal/heavyslots"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -723,6 +724,9 @@ type Service struct {
 	// one, the host sandbox unless a test replaces it (check.go).
 	checkTimeout time.Duration
 	checkRunner  func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error)
+	// releaseCheck removes the record of a check's processes once nothing of
+	// the check runs; tests replace it (check.go).
+	releaseCheck func(*runtimeowner.Attempt) error
 	now          func() time.Time
 	afterFunc    func(time.Duration, func())
 	// heavySlots is the machine-wide store of heavy-command slots, shared

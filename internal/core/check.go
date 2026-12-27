@@ -464,8 +464,9 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 		s.finishCheck(check, checkError, err.Error())
 		return checkOutcome{}
 	}
-	// Deferred after the removal, so it runs while the directories that name
-	// the processes still stand.
+	// Deferred after the removal, so the first release runs while the
+	// directories that name the processes still stand. A later retry makes
+	// them again and removes them (recordCheckProcesses).
 	defer release()
 
 	before := readWorktreeState(ctx, w)
@@ -511,7 +512,10 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 // runs, as a runtime records its own (runtimeowner): the commands of a service
 // that ended during the check still run in the worktree, and the next service
 // ends them before anything else uses it. release removes the record once
-// nothing of the check runs; until then the worktree stays held.
+// nothing of the check runs; until then the worktree stays held. Where it
+// fails, each later settling of the worktree tries again, after dirs were
+// removed: the record's settling makes them again to look for the processes,
+// and a retry that succeeds removes them once more.
 func (s *Service) recordCheckProcesses(run *workerRun, w Worker, dirs sandbox.HostDirs) (release func(), err error) {
 	// The host sandbox runs commands on macOS only, and only there can its
 	// processes be found.
@@ -529,12 +533,24 @@ func (s *Service) recordCheckProcesses(run *workerRun, w Worker, dirs sandbox.Ho
 	if err != nil {
 		return nil, fmt.Errorf("record the check's processes: %w", err)
 	}
+	s.mu.Lock()
+	releaseIfEnded := s.releaseCheck
+	s.mu.Unlock()
+	if releaseIfEnded == nil {
+		releaseIfEnded = (*runtimeowner.Attempt).ReleaseIfEnded
+	}
 	return func() {
-		if err := attempt.ReleaseIfEnded(); err != nil {
+		if err := releaseIfEnded(attempt); err != nil {
 			log.Printf("worker %s: end the check's processes: %v", w.ID, err)
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			run.addLeftoversLocked(func(context.Context) error { return attempt.ReleaseIfEnded() })
+			run.addLeftoversLocked(func(context.Context) error {
+				if err := releaseIfEnded(attempt); err != nil {
+					return err
+				}
+				dirs.Remove()
+				return nil
+			})
 		}
 	}, nil
 }
