@@ -57,6 +57,7 @@ type StartInput struct {
 	Name         string            `json:"name,omitempty" jsonschema:"Display name for the worker (default: repository directory name)"`
 	Kind         string            `json:"kind,omitempty" jsonschema:"Descriptive worker kind such as implementer, researcher, or reviewer"`
 	RunLabel     string            `json:"run_label,omitempty" jsonschema:"Optional label shared by workers on the same run"`
+	KeepRunOpen  bool              `json:"keep_run_open,omitempty" jsonschema:"Writing workers with a run_label only: the service does not archive the writers of your conversation with this run_label automatically, so they take corrections until you close them. It covers writers that are already open and later ones; other runs and conversations are unaffected"`
 	Repository   string            `json:"repository" jsonschema:"Path to the Git repository"`
 	Task         string            `json:"task" jsonschema:"Task for the worker"`
 	Runtime      Runtime           `json:"runtime,omitempty" jsonschema:"Worker runtime: codex (default), opencode, claude-code or copilot"`
@@ -422,6 +423,9 @@ type Worker struct {
 	ClosedBy    Sender `json:"closed_by,omitempty"`
 	CloseReason string `json:"close_reason,omitempty"`
 	ReviewOf    string `json:"review_of,omitempty"`
+	// KeepsRunOpen is the run label whose writers this worker's start asked
+	// to keep open (keep_run_open.go). A rename does not change it.
+	KeepsRunOpen string `json:"keeps_run_open,omitempty"`
 
 	// ClosedAt is recorded when the worker closes. Older records can omit it.
 	ClosedAt time.Time `json:"closed_at,omitzero"`
@@ -893,6 +897,9 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	if err := input.validateRunBudget(); err != nil {
 		return Receipt{}, err
 	}
+	if input.KeepRunOpen && workerLabel(input.RunLabel) == "" {
+		return Receipt{}, errors.New("keep_run_open requires a run_label")
+	}
 	input.RunBudget = clonePtr(input.RunBudget)
 	asked := askedStart(input.Options())
 	submission, prepared, err := s.prepareStart(asked, input, repositoryPath)
@@ -914,6 +921,9 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	launch, err := s.resolveStart(asked, prepared)
 	if err != nil {
 		return Receipt{}, err
+	}
+	if input.KeepRunOpen && launch.Role != writing {
+		return Receipt{}, errors.New("keep_run_open applies only to writing workers")
 	}
 
 	repository, err := filepath.EvalSymlinks(repositoryPath)
@@ -1021,7 +1031,12 @@ func (s *Service) Submit(input SubmitInput, sender Sender) (Receipt, error) {
 // A retry names the failed request it repeats in retry (restart.go); it is
 // not part of SubmitInput, which callers fill from JSON.
 func (s *Service) submit(input SubmitInput, sender Sender, retry *retryOrigin, prepare func(*workerRun) (undo func(), err error)) (Receipt, error) {
-	return s.submitScoped(s.context, input, sender, retry, prepare, nil)
+	receipt, err := s.submitScoped(s.context, input, sender, retry, prepare, nil)
+	var closed *closedWorkerError
+	if errors.As(err, &closed) {
+		err = closed.explain(s.context)
+	}
+	return receipt, err
 }
 
 func validateSubmit(input SubmitInput, sender Sender) (codex.ModelSettings, error) {
@@ -1163,7 +1178,7 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 	}
 
 	if run.worker.Closed {
-		return Receipt{}, errWorkerClosed
+		return Receipt{}, newClosedWorkerError(run.worker)
 	}
 	if handed := run.restarting; handed != nil {
 		return Receipt{}, fmt.Errorf("request %s of this worker is being restarted with another model; wait for the restart and send the follow-up to the new worker", handed.request.RequestID)

@@ -27,7 +27,7 @@ func (a askedStart) submission(input StartInput, target string) submission {
 		EnvFile: a.EnvFile, AllowLocalhost: a.AllowLocalhost, SimulatorTests: a.SimulatorTests,
 		StallAfterSeconds: a.StallAfterSeconds, Reviewer: a.Reviewer, NoReview: a.NoReview,
 		MaxCredits: clonePtr(a.MaxCredits), MaxSteps: clonePtr(a.MaxSteps),
-		RunBudget: input.RunBudget, BudgetOwner: input.budgetOwner(),
+		RunBudget: input.RunBudget, BudgetOwner: input.budgetOwner(), KeepRunOpen: input.KeepRunOpen,
 		WorkerIdentity: WorkerIdentity{Name: input.Name, Kind: a.Kind, RunLabel: input.RunLabel},
 	}
 	// Omitted commit and auto share the legacy key even for a profiled start.
@@ -58,8 +58,13 @@ func (r resolvedStart) newWorker(id, repository string, input StartInput) Worker
 		r.Profile = cmp.Or(r.Profile, input.profileName)
 		r.CommitConvention = cmp.Or(r.CommitConvention, input.commitConvention)
 	}
+	var keepsRunOpen string
+	if input.KeepRunOpen {
+		keepsRunOpen = workerLabel(input.RunLabel)
+	}
 	return Worker{
-		ID: id, Repository: repository, Role: r.Role, Profile: r.Profile, Runtime: r.Runtime, RunBudget: input.RunBudget,
+		KeepsRunOpen: keepsRunOpen,
+		ID:           id, Repository: repository, Role: r.Role, Profile: r.Profile, Runtime: r.Runtime, RunBudget: input.RunBudget,
 		Status: queued, StartupPending: true, LatestActivity: "Starting " + r.Runtime.Label(),
 		WorkerIdentity: WorkerIdentity{Name: workerName(input.Name), Kind: r.Kind, RunLabel: workerLabel(input.RunLabel)},
 		ModelSettings:  r.ModelSettings, StartPolicy: r.StartPolicy, StartAccess: r.StartAccess.Clone(),

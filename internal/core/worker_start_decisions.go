@@ -113,6 +113,7 @@ var startOptionDecisions = []startOptionDecision{
 	{"reviewer", noStartHint, skipProfileComparison("the profile's review can apply to this request"), startStatusField("reviewer")},
 	{"no_review", noStartHint, skipProfileComparison("controls review for this request"), omitStartStatus("the request shows the resulting review settings")},
 	{"max_steps", updateStartHint, skipProfileComparison("a step limit is requested at start only"), startStatusField("max_steps")},
+	{"keep_run_open", updateStartHint, skipProfileComparison("a run is kept open on explicit starts only"), omitStartStatus("the worker list shows the run the worker keeps open")},
 }
 
 // StartOptionNeedsServiceUpdate reports whether an unknown-field refusal for

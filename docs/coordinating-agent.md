@@ -720,6 +720,19 @@ The close removes the worktree and branch only when all of this holds:
 
 Otherwise the answer says which of these failed and nothing is removed. If `origin/main` or the branch moves between the check and the removal, the branch stays.
 
+### Auto-close and corrections
+
+The service archives a finished worker on its own after the wait set in F9 (24 hours by default, or off). It closes a writer only when the checkout is clean and its branch is merged into its recorded base, also by a squash, or when its checkout is gone; [worker archive](reference.md#open-the-tui) lists all conditions. Merged into the base does not mean done: a review can still ask for a correction from the same writer.
+
+**Keep the writers of a run open.** Start a writing worker with `--run LABEL --keep-run-open` (MCP `start_worker` with run_label and keep_run_open). Auto-close then leaves every writer of your conversation with that run label open, also those already running and those started later without the option, until you close them with `close`. One such start per run is enough. Without it, auto-close applies as before.
+
+- The run is your conversation's workers with that label. The same label in another conversation or another run is not affected. Without a conversation ID, the workers without one that carry the label form the run.
+- The setting is saved with the worker that was started with it, also after you close that worker, and survives a service restart. Renaming that worker does not move the setting to its new label. A writer renamed out of the run waits a whole auto-close delay again. `list` and `list_workers` show the label as keeps_run_open on that worker.
+- It applies to writing workers only. A start without a run label or for a read-only worker is refused, and so is `--keep-run-open` with `--preview`. It cannot be turned off; close the writers when the run is done.
+- An older shared service refuses the option; update the service. A service build from before the option ignores the saved setting, so after a downgrade auto-close applies again.
+
+**Follow-up to a closed worker.** `submit` and `submit_request` refuse it, and the error names closed_by (`service` for auto-close), closed_at, close_reason and how to go on. For a writer whose branch still exists, start a new writing worker with that branch as `--base` (MCP base); it gets a branch of its own and does not see uncommitted files of the old worktree. If the branch is gone, start from the branch that holds the result. `submit --run` only counts closed workers; `list --closed --run LABEL` shows them.
+
 ### After a service crash: who owns a writer's runtime processes
 
 Before a writing runtime (Codex, Claude Code, OpenCode, Copilot CLI) starts anything, the service saves an attempt record in `<state dir>/runtime-owner/<worker id>/<attempt>.json`. If the record cannot be saved, the runtime does not start. It names the sandbox directories (by path, device and inode) and, for Codex, OpenCode and Copilot, the runtime's process group with the time its leader started. The runtime process only runs after the record names it. A writer’s check gets a record of its own, whatever the writer’s runtime: it names the check’s sandbox before the first command runs and is removed once nothing of the check runs. If that record cannot be saved, no check command runs and the check ends with status error. A settled attempt with a private directory keeps the ownership record until the service can remove that directory safely. An unidentified leftover from an older service can prevent a new start. If a stale socket has no registration, verify that its service has ended and inspect the socket with `lsof` before removing it.

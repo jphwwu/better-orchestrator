@@ -44,7 +44,11 @@ What a worker is doing from the user's point of view, one of five, each with its
 
 **Finished worker**
 
-A ready worker with no active or queued request, pending approval or worker question, whose latest request was not failed or interrupted. A writing worker has no uncommitted files in its assigned worktree (ignored files do not count), or the directory is gone. Any remaining worker branch must have no commits beyond its base, or a simulated merge into the base must leave its files unchanged, as after a squash merge. A read-only worker's latest reply must have been delivered to its coordinating agent or read by the user. A finished worker is automatically archived after the configured wait (24 hours by default). Its worktree stays available for reviewed cleanup. [Worker archive and preferences](docs/reference.md#open-the-tui)
+A ready worker with no active or queued request, pending approval or worker question, whose latest request was not failed or interrupted. A writing worker has no uncommitted files in its assigned worktree (ignored files do not count), or the directory is gone. Any remaining worker branch must have no commits beyond its base, or a simulated merge into the base must leave its files unchanged, as after a squash merge. A read-only worker's latest reply must have been delivered to its coordinating agent or read by the user. A finished worker is automatically archived after the configured wait (24 hours by default), except a writer of a run kept open. Its worktree stays available for reviewed cleanup. [Worker archive and preferences](docs/reference.md#open-the-tui)
+
+**Run kept open**
+
+One conversation's workers with one run label, after a writing worker of them was started with keep_run_open. Auto-close leaves its writers open; explicit close still works. [Auto-close and corrections](docs/coordinating-agent.md#auto-close-and-corrections)
 
 **Worker section**
 

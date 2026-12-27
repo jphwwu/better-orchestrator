@@ -90,6 +90,11 @@ request IDs for follow-ups and results.`,
                      or no label.
   --run LABEL        Optional label shared by workers on the same run.
                      By default, the run label is empty.
+  --keep-run-open    Writing workers with --run only. The service does not
+                     archive the writers of this run of your conversation
+                     automatically, so they take corrections until you close
+                     them. Covers writers already open and later ones.
+                     Without it, auto-close applies.
   --conversation-label TEXT
                      Label of your conversation in the TUI, shared by all its
                      workers, old and new, until you set it again. Name the
