@@ -487,8 +487,9 @@ func (m model) cardButton(card needsYouCard) button {
 	return button{key: "F4", label: label, compact: m.isNarrow()}
 }
 
-// cardTitle is "1 of 3 · ◉ api · approval · 2:05". The name gives way first,
-// since the rest says which card this is.
+// cardTitle is "1 of 3 · ◉ api · approval · 2:05", for an approval followed
+// by its project. The name gives way first, since the rest says which card
+// this is; the project takes only the room that is left.
 func (m model) cardTitle(card needsYouCard, position, total, width int) string {
 	s := m.theme()
 
@@ -520,6 +521,15 @@ func (m model) cardTitle(card needsYouCard, position, total, width int) string {
 		room = width - 4 - 2 - lipgloss.Width(lead) - 2
 	}
 	name = fitWorkerName(name, max(1, room))
+
+	// An approval card names the worker's project in the room the name
+	// leaves, so two workers of the same name stay apart before the review.
+	const leastProjectCells = 6
+	if project := oneLine(projectLabel(m.data.Workers[card.worker])); card.kind == approvalAttention && tail != "" && project != "" {
+		if left := room - lipgloss.Width(name) - 3; left >= leastProjectCells {
+			tail += " · " + fitWorkerName(project, left)
+		}
+	}
 
 	return " " + s.muted.Render(lead) + glyph + s.bold.Render(name) + s.muted.Render(tail) + " "
 }

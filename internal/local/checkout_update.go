@@ -75,8 +75,7 @@ func activateCheckoutBuild(ctx context.Context, dir, candidate, installed, build
 		}
 		switch {
 		case err == nil && identity.BuildID == buildID && identity.PID == oldPID:
-			fmt.Fprintf(out, "The service (pid %d) already runs the current build.\n", oldPID)
-			return nil
+			return reportReadiness(out, oldPID, "The service (pid %d) already runs the current build.\n", oldPID)
 		case err == nil && identity.PID != oldPID:
 			return errors.New("shared service changed while checking its build; run the update again")
 		case err != nil && !errors.Is(err, ErrServiceBuildUnsupported):
@@ -184,6 +183,15 @@ func sameCheckoutBuild(ctx context.Context, first, second string) bool {
 	return hash != "" && hash == codeHash(second)
 }
 
+// The caller reads success from the exit status, so a confirmation that
+// cannot be written is a failure. The service is left as it is.
+func reportReadiness(out io.Writer, pid int, format string, args ...any) error {
+	if _, err := fmt.Fprintf(out, format, args...); err != nil {
+		return fmt.Errorf("pid %d is ready, but the confirmation could not be delivered: %w. Run the update again to check it", pid, err)
+	}
+	return nil
+}
+
 func confirmCheckoutReadiness(ctx context.Context, dir string, client *Client, servicePID func(context.Context) (int, error), expectedPID int, buildID string, limit time.Duration, exited <-chan error, out io.Writer) error {
 	began := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, limit)
@@ -212,9 +220,8 @@ func confirmCheckoutReadiness(ctx context.Context, dir string, client *Client, s
 			select {
 			case exitErr = <-exited:
 			default:
-				fmt.Fprintf(out, "The service runs the new build (pid %d). Readiness confirmed in %s. Reopen open TUIs if they do not reconnect.\n",
+				return reportReadiness(out, identity.PID, "The service runs the new build (pid %d). Readiness confirmed in %s. Reopen open TUIs if they do not reconnect.\n",
 					identity.PID, time.Since(began).Round(time.Millisecond))
-				return nil
 			}
 		} else {
 			// Keep an informative mismatch if the final request itself timed out.
