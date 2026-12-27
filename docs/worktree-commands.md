@@ -201,7 +201,7 @@ A foreground command with a `timeout` never runs in OpenCode without asking, bec
 
 ## Project access
 
-`start --project-only` (MCP `project_only: true`) limits the worker's file and command access. Ordinary starts retain the defaults below. The service refuses Codex because the App Server confirms write and network restrictions without proving a filesystem read allowlist. OpenCode and Claude Code also lack a verified policy for this option.
+`start --project-only` (MCP `project_only: true`) limits the worker's file and command access. Ordinary starts retain the defaults below. The service [refuses Codex](codex-project-access.md) because the App Server confirms write and network restrictions without proving a filesystem read allowlist. OpenCode and Claude Code also lack a verified policy for this option.
 
 Only Copilot CLI **1.0.125 on macOS** is supported. The service checks the release again on each open, checks the isolated home and instruction links, applies the permissions and compares the effective `/sandbox policy` report with the required policy before sending the task. This local CLI command also runs on `session/load`. A missing, changed or unexpected answer fails the request. A restart cannot switch runtimes. Update older clients and services together. Restricted starts and previews use separate routes with no fallback.
 
