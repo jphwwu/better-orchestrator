@@ -45,6 +45,7 @@ type submission struct {
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
 	MaxCredits        *int `json:"max_credits,omitempty"`
 	MaxSteps          *int `json:"max_steps,omitempty"`
+	KeepRunOpen       bool `json:"keep_run_open,omitempty"`
 	WorkerIdentity
 	codex.ModelSettings
 

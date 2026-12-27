@@ -36,6 +36,7 @@ func (s *Service) ListClosedWorkers(ownerID string, all bool, label string) Work
 		entry := Worker{
 			ID: w.ID, WorkerIdentity: w.displayIdentity(), Runtime: w.Runtime, Role: w.Role,
 			Repository: w.Repository, Status: "closed", Closed: true, ClosedAt: w.ClosedAt,
+			KeepsRunOpen:    w.KeepsRunOpen,
 			LatestRequestID: w.LatestRequestID, RequestIDs: slices.Clone(w.RequestIDs),
 			RunBudget: clonePtr(w.RunBudget), RunCostGroup: s.runCostWorkerLocked(w).costGroup(),
 		}

@@ -166,6 +166,9 @@ func runStart(ctx context.Context, client workerStarter, args []string) error {
 		if input.RunBudget != nil {
 			return errors.New("--run-budget applies only to actual starts")
 		}
+		if input.KeepRunOpen {
+			return errors.New("--keep-run-open applies only to actual starts")
+		}
 		return printJSON(client.PreviewWorkerStart(ctx, input.Options()))
 	}
 
@@ -199,6 +202,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 		return nil
 	})
 	flags.StringVar(&input.RunLabel, "run", "", "optional label shared by workers on the same run")
+	flags.BoolVar(&input.KeepRunOpen, "keep-run-open", false, "writing worker with --run only: do not archive the writers of this run automatically")
 	flags.StringVar(&input.ConversationLabel, "conversation-label", "", "label of your conversation in the TUI for all its workers (default: the directory name)")
 	flags.StringVar(&input.Base, "base", "", "Git ref a writing worker's worktree starts from (default: the checkout's HEAD)")
 	flags.StringVar(&input.DiffBase, "diff-base", "", "Git ref a read-only worker reviews the checkout against (the diff to HEAD, uncommitted changes and commit log become files it can read)")

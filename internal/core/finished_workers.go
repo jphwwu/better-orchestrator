@@ -99,7 +99,9 @@ func (m finishedWorkerMonitor) record(run *workerRun, w Worker, reason string, m
 	}
 
 	finishable := s.canFinishLocked(run)
-	if !finishable || run.worker.WorktreeRemoved != w.WorktreeRemoved {
+	// A writer of a run kept open does not start its wait, so one that leaves
+	// the run waits a whole delay.
+	if !finishable || run.worker.WorktreeRemoved != w.WorktreeRemoved || s.runKeptOpenLocked(run.worker) {
 		reason = ""
 	}
 

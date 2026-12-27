@@ -25,8 +25,10 @@ type RestartLink struct {
 	RequestID string `json:"request_id"`
 }
 
+const restartedReasonPrefix = "restarted as "
+
 func (link RestartLink) closeReason() string {
-	return "restarted as " + link.WorkerID + "/" + link.RequestID
+	return restartedReasonPrefix + link.WorkerID + "/" + link.RequestID
 }
 
 // RestartResult is what a restart answers.
