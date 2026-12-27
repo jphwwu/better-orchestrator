@@ -26,6 +26,10 @@ func (b Backend) StopEndsSession(d worker.Descriptor) string {
 	return b.Describe("", d.Role, worker.Host{}).CancelKeepsSession.Refusal()
 }
 
+// ResumesStoredSession is worker.StoredSessionResumer: Open loads the stored
+// session that Descriptor.ResumeSessionID names.
+func (Backend) ResumesStoredSession() bool { return true }
+
 // PreparesAtStart reports that OpenCode opens its sandboxed session when the
 // worker starts, before the request loop runs.
 func (b Backend) PreparesAtStart() bool { return true }

@@ -265,10 +265,13 @@ Launch
                      flag or a profile setting, there is no cap.
   --max-steps N      Read-only workers only. After N steps (tool calls) of a
                      request, the service asks the worker once, through send
-                     now, to answer with its result so far. Where the runtime
-                     cannot take a message mid-turn, the request shows a
-                     notice instead. Nothing is canceled. The request's
-                     step_limit shows what happened.
+                     now, to answer with its result so far. Only Codex is
+                     asked: the other runtimes might run the message as a
+                     turn of their own, and one that cannot take a message
+                     mid-turn cannot be asked at all; the request shows a
+                     notice instead. Nothing is canceled and no turn is
+                     added. The request's step_limit shows what happened
+                     (status, wait; reply and wait --reply on stderr).
   --stall-after DURATION
                      Stall limit, such as 15m: a request whose runtime sends
                      nothing this long, with no command running and nothing
@@ -528,11 +531,13 @@ message starts at once, ahead of the messages already queued, which stay queued.
 The stopped request ends canceled; its canceled_by action is interrupt, and its
 interrupted_by names the new request. The receipt names it in
 interrupted_request_id. No WIP commit is made: a writer's partial changes stay
-uncommitted in its worktree, and the same worker continues in the same runtime
-session. The stopped request gets no check and no review; both run after the new
-request, as for any request. When the stop ends the runtime session (the
-request was stalled, or the runtime did not answer the stop), the new request
-starts in a new session with only excerpts and carries context_loss: in the
+uncommitted in its worktree, and the same worker continues, in the same runtime
+session where the stop keeps it. The stopped request gets no check and no
+review; both run after the new request, as for any request. When the stop ends
+the runtime session (the request was stalled, or the runtime did not answer the
+stop) and the next session does not resume it (Codex and Claude Code never do),
+the new request starts in a new session with only excerpts and carries
+context_loss: in the
 receipt when that is known in advance, else in its status. resend_request_id
 names the stopped request; the service does not send its task again, so resend
 it yourself if the work should go on. On an idle worker --interrupt is a normal

@@ -457,6 +457,22 @@ type SendNowSupport interface {
 	SendNowUnavailable(session Session, d Descriptor) string
 }
 
+// TurnBoundSteering is implemented by a backend whose messages sent now join
+// the running turn or are refused: its runtime never runs one as a turn of
+// its own, also not one that arrives as the turn ends. Claude Code, OpenCode
+// and Copilot CLI run such a late message as a further turn
+// (docs/send-now.md, "Late messages"), so they do not implement it.
+type TurnBoundSteering interface {
+	SteeringStaysInTurn() bool
+}
+
+// StoredSessionResumer is implemented by a backend whose Open continues the
+// stored session named in Descriptor.ResumeSessionID. A backend without it
+// opens a new session that carries history excerpts instead.
+type StoredSessionResumer interface {
+	ResumesStoredSession() bool
+}
+
 // SessionAfterStop is implemented by a backend that says whether the session
 // of a worker survives the stop of a request's turn, as a cancel or an
 // interrupt makes it. A session that survives continues with the worker's

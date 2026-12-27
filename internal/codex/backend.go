@@ -76,6 +76,11 @@ func (b *Backend) SendNowUnavailable(_ worker.Session, d worker.Descriptor) stri
 	return b.Describe("", d.Role, worker.Host{}).SendNow.Refusal()
 }
 
+// SteeringStaysInTurn is worker.TurnBoundSteering: turn/steer names the
+// running turn (expectedTurnId), so Codex takes the message into a model call
+// of that turn or refuses it once the turn ended.
+func (b *Backend) SteeringStaysInTurn() bool { return true }
+
 // PreparesAtStart reports that Codex opens its session with the first
 // request, where per-request model changes can shape the thread.
 func (b *Backend) PreparesAtStart() bool { return false }

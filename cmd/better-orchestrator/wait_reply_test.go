@@ -136,3 +136,25 @@ func TestReplyReportsRunningRequestWithoutPrintingItsDraft(t *testing.T) {
 		t.Fatalf("running reply = stdout %q, error %v", stdout.String(), err)
 	}
 }
+
+// wait --reply and reply print the step limit and a context loss on stderr,
+// beside the reply on stdout.
+func TestWaitReplyNamesTheStepLimitAndTheContextLossOnStderr(t *testing.T) {
+	result := local.WaitReplyResult{Status: "completed", Reply: "Partial result.",
+		StepLimit:   &core.StepLimit{MaxSteps: 3, Outcome: core.StepLimitAsked, Note: "The worker was asked once."},
+		ContextLoss: &core.ContextLoss{ResendRequestID: "request_before", Notice: "Send request_before again."}}
+	var stdout, stderr bytes.Buffer
+
+	if err := printReplyOrStall(&stdout, &stderr, "request_one", result); err != nil {
+		t.Fatal(err)
+	}
+
+	if stdout.String() != "Partial result." {
+		t.Fatalf("stdout = %q, want the reply alone", stdout.String())
+	}
+	for _, want := range []string{"step limit of 3 steps", "asked", "The worker was asked once.", "Send request_before again."} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("stderr %q lacks %q", stderr.String(), want)
+		}
+	}
+}

@@ -77,6 +77,32 @@ func refuseSendNow(reason string) error {
 	return fmt.Errorf("%w: %s", ErrSendNowRefused, reason)
 }
 
+// sendNowRefusal is ErrSendNowRefused that keeps what refused the message,
+// so the service's own messages can word it for their reader (step_limit).
+type sendNowRefusal struct {
+	text string
+	// cause is errRequestEnding, worker.ErrNoRunningTurn or the runtime's
+	// error.
+	cause error
+}
+
+func (e *sendNowRefusal) Error() string   { return e.text }
+func (e *sendNowRefusal) Unwrap() []error { return []error{ErrSendNowRefused, e.cause} }
+
+// errRequestEnding is why a message finds no running request to join.
+var errRequestEnding = errors.New("the running request ended or is being stopped")
+
+// sendNowUnknownError is ErrSendNowUnknown with why the outcome is unknown.
+type sendNowUnknownError struct {
+	text string
+	why  string
+	// stopping is set when the service stopped before the runtime answered.
+	stopping bool
+}
+
+func (e *sendNowUnknownError) Error() string        { return e.text }
+func (e *sendNowUnknownError) Is(target error) bool { return target == ErrSendNowUnknown }
+
 // planNowLocked plans a message that goes into the running turn. An idle
 // worker has no turn and takes it as a normal submit. Everything else that
 // cannot take it is refused, never queued or interrupted silently:
@@ -144,7 +170,10 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 		return Receipt{}, refuseSendNow(reason)
 	}
 	if run.active != target || target.isCanceled() {
-		return Receipt{}, refuseSendNow("the running request ended or is being stopped; send the message with the default delivery (queue)")
+		return Receipt{}, &sendNowRefusal{
+			text:  fmt.Sprintf("%s: %s; send the message with the default delivery (queue)", ErrSendNowRefused, errRequestEnding),
+			cause: errRequestEnding,
+		}
 	}
 
 	sending := make(chan struct{})
@@ -196,7 +225,7 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 		if errors.As(err, &noTurn) {
 			reason += " (" + noTurn.Reason + ")"
 		}
-		return Receipt{}, refuseSendNow(reason)
+		return Receipt{}, &sendNowRefusal{text: refuseSendNow(reason).Error(), cause: err}
 	}
 	if unknown {
 		why := fmt.Sprintf("the runtime did not answer within %s", sendNowTimeout)
@@ -208,6 +237,7 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 		}
 		outcome := sendNowOutcomeUnknown(why, target.request.RequestID,
 			"If the runtime confirms it later, while the request runs, it appears there once, marked confirmed_late. ")
+		outcome.stopping = stopping
 		// A late confirmation can already have recorded the receipt while
 		// the service lock was released for Send.
 		if id := input.SubmissionID; id != "" && s.submissions[id] == nil {
@@ -216,7 +246,7 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 		return Receipt{}, outcome
 	}
 	if err != nil {
-		return Receipt{}, fmt.Errorf("%w: the runtime did not take the message: %w", ErrSendNowRefused, err)
+		return Receipt{}, &sendNowRefusal{text: fmt.Sprintf("%s: the runtime did not take the message: %s", ErrSendNowRefused, err), cause: err}
 	}
 
 	s.recordSentNowLocked(run, target, message, "Sent by the "+string(sender)+" into the running turn")
@@ -226,10 +256,10 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 // sendNowOutcomeUnknown is the answer for a message that may or may not have
 // reached the turn of the request. later says what can still happen to it, or
 // is empty.
-func sendNowOutcomeUnknown(why, requestID, later string) error {
-	return fmt.Errorf("%w: %s, so the message may or may not have reached the running turn; "+
+func sendNowOutcomeUnknown(why, requestID, later string) *sendNowUnknownError {
+	return &sendNowUnknownError{why: why, text: fmt.Sprintf("%s: %s, so the message may or may not have reached the running turn; "+
 		"check request_status of %s (sent_now and its steps) and the worker's reply before you send it again. "+
-		"%sTo send it again on purpose, use a new submission ID", ErrSendNowUnknown, why, requestID, later)
+		"%sTo send it again on purpose, use a new submission ID", ErrSendNowUnknown, why, requestID, later)}
 }
 
 // saveUnsettledNowLocked persists which messages of the request are still

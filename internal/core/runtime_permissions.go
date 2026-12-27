@@ -53,10 +53,6 @@ func (p *runtimePermissions) pending() string {
 // sent nothing while it waits for the service to answer its permission
 // request: not the model provider is silent, the runtime waits.
 func permissionWaitActivity(runtime Runtime, tool string, quiet time.Duration) string {
-	duration := fmt.Sprintf("%d s", int(quiet/time.Second))
-	if quiet >= time.Minute {
-		duration = fmt.Sprintf("%d min", int(quiet/time.Minute))
-	}
 	return fmt.Sprintf("%s sent nothing for %s: it waits for Better Orchestrator to answer its permission request for %s",
-		runtime.Label(), duration, tool)
+		runtime.Label(), quietLength(quiet), tool)
 }

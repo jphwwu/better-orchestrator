@@ -23,7 +23,14 @@ type nowBackend struct {
 	deliver func(ctx context.Context, text string) error
 	// deliverMessage lets a test runtime confirm deliveries by identity.
 	deliverMessage func(context.Context, worker.SteeringMessage) error
+	// lateTurns makes the runtime one that may run a message arriving as its
+	// turn ends as a turn of its own, as Claude Code, OpenCode and Copilot do.
+	lateTurns bool
 }
+
+// SteeringStaysInTurn is worker.TurnBoundSteering: unless lateTurns says
+// otherwise, the fixture runtime is like Codex.
+func (b nowBackend) SteeringStaysInTurn() bool { return !b.lateTurns }
 
 func (b nowBackend) Run(session worker.Session, req worker.Request) (worker.Session, string, error) {
 	if b.unsupported != "" {

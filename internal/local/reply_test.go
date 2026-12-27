@@ -137,3 +137,48 @@ func TestAbortedTextWaitLeavesTheResultAvailableToLaterReaders(t *testing.T) {
 		}
 	}
 }
+
+// The text reply carries what the coordinating agent must know beside the
+// reply: the step limit's outcome and the context loss of an interrupt.
+func TestTextReplyCarriesTheStepLimitAndTheContextLoss(t *testing.T) {
+	const id = "request_limited"
+	state := t.TempDir()
+	limit := &core.StepLimit{MaxSteps: 3, Outcome: core.StepLimitAsked, Note: "The worker was asked once."}
+	loss := &core.ContextLoss{Reason: "the process ended", ResendRequestID: "request_before", Notice: "Send request_before again."}
+	request := core.Request{
+		Receipt: core.Receipt{RequestID: id, WorkerID: "worker_limited", ContextLoss: loss},
+		Status:  "completed", Reply: "Partial result.", StepLimit: limit,
+	}
+	record, err := json.Marshal(map[string]any{"worker": core.Worker{ID: request.WorkerID, Role: "read-only"}, "request": request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, id+".json"), record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	service, err := core.NewService(t.Context(), state, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := serverFor(service, coordinator).Handler
+	client := clientForDirectory(state, coordinator)
+	client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response.Result(), nil
+	})
+
+	waited, err := client.WaitReply(t.Context(), id, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := client.ReadReply(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, result := range map[string]WaitReplyResult{"wait": waited, "read": read} {
+		if result.StepLimit == nil || *result.StepLimit != *limit || result.ContextLoss == nil || *result.ContextLoss != *loss {
+			t.Errorf("%s: step_limit %+v, context_loss %+v; want both", name, result.StepLimit, result.ContextLoss)
+		}
+	}
+}
