@@ -160,7 +160,7 @@ func commandFlagSet(command string) *flag.FlagSet {
 		flags, _ := changesFlags()
 		return flags
 	case "joint-check":
-		flags, _ := jointCheckFlags()
+		flags, _ := jointCheckFlags(new(core.JointReviewOptions))
 		return flags
 	case "review":
 		return reviewFlags(new(core.ReviewRequestInput))

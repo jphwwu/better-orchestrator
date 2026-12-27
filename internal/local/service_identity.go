@@ -34,10 +34,11 @@ func (c *Client) ServiceIdentity(ctx context.Context) (ServiceIdentity, error) {
 	return identity, err
 }
 
-func registerServiceIdentity(mux *http.ServeMux) {
+func registerServiceIdentity(mux *http.ServeMux) ServiceIdentity {
 	identity := ServiceIdentity{PID: os.Getpid(), Build: buildinfo.Current(), JointCheckVersion: jointCheckVersion,
 		JointCheckInstance: rand.Text(), BuildID: checkoutBuildID}
 	mux.HandleFunc("GET /service", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, identity)
 	})
+	return identity
 }

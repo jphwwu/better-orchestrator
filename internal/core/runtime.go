@@ -231,7 +231,7 @@ func (s *Service) runWorkerRequest(run *workerRun, request *requestRun, selected
 func (s *Service) asksForVerdictAgain(run *workerRun, request *requestRun, reply string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if run.worker.ReviewOf == "" || request.isCanceled() || s.context.Err() != nil || !request.request.lacksVerdict(reply) {
+	if run.worker.ReviewOf == "" || strings.HasPrefix(run.worker.ReviewOf, jointScopePrefix) || request.isCanceled() || s.context.Err() != nil || !request.request.lacksVerdict(reply) {
 		return false
 	}
 	request.malformedVerdict = malformedReplyExcerpt(reply)

@@ -374,6 +374,9 @@ func (r Review) Report() string {
 		revision += " + changes " + r.Revision.Changes
 	}
 	links := "Writer " + r.WriterRequestID
+	if strings.HasPrefix(r.WriterRequestID, jointScopePrefix) {
+		links = "Combined review scope " + r.WriterRequestID
+	}
 	if len(r.Reviewers) == 0 && r.ReviewerRequestID != "" {
 		links += " · Reviewer " + r.ReviewerRequestID + " · focus general"
 	}

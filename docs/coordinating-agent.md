@@ -444,7 +444,20 @@ Provider-supplied thinking appears as collapsible blocks in the user's TUI histo
 
 ### Check several writers together
 
-In the clean target checkout, select the workers in the order to combine them. Run `better-orchestrator joint-check --repo . WORKER_ID WORKER_ID`. Each writer needs current acceptance evidence against this base. At least one requires an independent review tied to its exact revision. The command runs the recorded checks in the host sandbox on an isolated combination of the selected changes. It records the base, writer revisions, changed files, review coverage, checks and combined tree. A blocker or failed check exits nonzero. The command does not merge into the target, push changes or acknowledge the replies. Individual reviews leave the combined tree unreviewed. Review that tree and refresh the evidence before a manual takeover.
+In the clean target checkout, select the workers in the order to combine them. Run `better-orchestrator joint-check --repo . WORKER_ID WORKER_ID`. Each writer needs current acceptance evidence against this base. At least one requires an independent review tied to its exact revision. The command runs the recorded checks in the host sandbox on an isolated combination of the selected changes. It records the base, writer revisions, changed files, review coverage, checks and combined tree. A blocker or failed check exits nonzero. The command does not merge into the target, push changes or acknowledge the replies. Individual reviews leave the combined tree unreviewed, even when `checks_passed` is true.
+
+To request one paid independent review of the combination, choose a unique submission name. Use the same writer order throughout.
+
+```sh
+better-orchestrator joint-check --submission-id pair --reviewer-runtime codex WORKER_ID WORKER_ID
+better-orchestrator joint-check --submission-id pair WORKER_ID WORKER_ID
+```
+
+The first command accepts optional `--reviewer-model` and `--reviewer-effort`. The second only refreshes checks and reads the review. Use it after a lost response or a restart. Repeating the original submission recovers the same request. A new name with a runtime explicitly requests another paid review. Check [run budgets](#run-budgets) first. Use the same recognized owner, source checkout, run label, budget and MCP selection for both writers. The review counts once in that run, separately from each writer. Project-only access excludes separate review.
+
+With a submission ID, the shared service runs the same isolated check and captures the combined text patch itself. It checks the current writer requests, revisions and target before starting a reviewer. The reviewer gets the requirements and later instructions of each writer, the base standards and requested sources, the combined patch and checks including required cases. The review revision uses `tree:<Git tree ID>` in place of a disposable merge commit ID. A changed selection, revision, review, source or check invalidates reuse. Update client and service together.
+
+Inspect `blocker` and `next_action`, each writer's `results` and `combined_review` for findings and [coverage](#review-coverage). A missing or pending review leaves `ready_for_decision` false. Incomplete answers never trigger another paid turn. Only a fresh passing check with complete, clean combined coverage sets `ready_for_decision`. Inspect the actual changes and decide manually. Refresh the evidence again if anything changes.
 
 Each check can execute code contributed by every selected writer. `joint-check` rejects writer-specific environment files, localhost access, extra read paths and diff bases. Choose checks that need none of those grants.
 

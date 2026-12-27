@@ -834,18 +834,24 @@ still have a failed check or an unverified review.`,
 	},
 	"joint-check": {
 		summary: "Run selected writers' checks on a disposable joint checkout.",
-		usage:   []string{"joint-check [--repo PATH] WORKER_ID WORKER_ID [WORKER_ID ...]"},
+		usage:   []string{"joint-check [--repo PATH] [review options] WORKER_ID WORKER_ID [WORKER_ID ...]"},
 		description: `Select finished writers from list in the order to combine them. Each needs
 current acceptance evidence. At least one needs an exact independent review
 of its writer revision. The checked-out branch must match the writers' base.
-The existing shared service supplies evidence, and the CLI runs the configured
-checks locally in the host sandbox. The JSON report binds the result to the
-base, writer revisions and combined tree. It records individual review coverage.
-The combined tree remains unreviewed. Rerun to refresh the inspection before
-any manual takeover. A blocked or failed check exits nonzero.`,
+The CLI checks an isolated combination in the host sandbox. To request a
+separate review, specify a submission ID and runtime. The shared service
+then runs the same check and reviews the combined patch only on success.
+Use the same ID without reviewer options to refresh the checks and read
+the review without another start. Only ready_for_decision supports a manual
+decision. A blocker exits nonzero. No merge, push or acknowledgment occurs.`,
 		options: `Target
-  --repo PATH    Clean target checkout (default: current directory).`,
-		examples: []string{"joint-check worker_first worker_second", "joint-check --repo /path/to/checkout worker_first worker_second"},
+  --repo PATH             Clean source checkout (default: current directory).
+Review
+  --submission-id NAME    Inspect or request a combined review by name.
+  --reviewer-runtime R    Request one paid review with this runtime.
+  --reviewer-model NAME   Model for that reviewer.
+  --reviewer-effort LEVEL Reasoning effort for that reviewer.`,
+		examples: []string{"joint-check worker_first worker_second", "joint-check --submission-id pair --reviewer-runtime codex worker_first worker_second", "joint-check --submission-id pair worker_first worker_second"},
 		guide:    coordinatingHelp,
 	},
 	"diagnose": {

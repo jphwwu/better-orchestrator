@@ -145,3 +145,140 @@ func TestCLIJointCheckCleansUpAfterClientDeath(t *testing.T) {
 		})
 	}
 }
+
+func TestCLIJointReviewLosesReceiptAndReplaysAcrossReaders(t *testing.T) {
+	h := inCodexThread(newSessionFixture(t), deliveryOwnerSession)
+	_, args, latest, individual := prepareCLIJointCheck(h, "test -f shared.txt")
+	refs := gitInCheckout(h, h.repo, "show-ref")
+	inspect := slices.Insert(slices.Clone(args), 1, "--submission-id", "pair")
+	start := slices.Insert(slices.Clone(inspect), 1, "--reviewer-runtime", "codex")
+	loseTargetedDelivery(t, h, start...)
+	replayed := cliJSON[core.JointCheckReport](h, start...)
+	if replayed.CombinedReview == nil || replayed.CombinedReview.ReviewerRequestID == individual.RequestID {
+		t.Fatalf("no independent joint review: %+v", replayed)
+	}
+	id := replayed.CombinedReview.ReviewerRequestID
+	loseTargetedDelivery(t, h, "wait", id)
+	h.crash()
+	h.startService()
+	// Recovery can still be settling the writer runtime processes.
+	for _, request := range latest {
+		pollUntil(t, func() bool {
+			return cliJSON[core.RequestChanges](h, "changes", request.RequestID).Acceptance.Ready
+		})
+	}
+	reviewed := cliJSON[core.JointCheckReport](h, inspect...)
+	if !reviewed.ChecksPassed || !reviewed.ReadyForDecision || reviewed.CombinedReview == nil || reviewed.CombinedReview.ReviewerRequestID != id || reviewed.Tree != replayed.Tree {
+		t.Fatalf("lost review after restart: %+v", reviewed)
+	}
+	var selection []core.RequestChanges
+	for _, receipt := range latest {
+		selection = append(selection, cliJSON[core.RequestChanges](h, "changes", receipt.RequestID))
+	}
+	if !reviewed.MatchesJointReview(reviewed.Repository, selection) {
+		t.Fatal("valid selection rejected")
+	}
+	bad := reviewed
+	bad.Tree = "other"
+	if bad.MatchesJointReview(reviewed.Repository, selection) {
+		t.Fatal("accepted a different tree")
+	}
+	bad = reviewed
+	bad.CombinedReview = reviewed.Writers[0].Review
+	if bad.MatchesJointReview(reviewed.Repository, selection) {
+		t.Fatal("accepted an individual review")
+	}
+	slices.Reverse(selection)
+	if reviewed.MatchesJointReview(reviewed.Repository, selection) {
+		t.Fatal("accepted a different selection")
+	}
+	first, second := startDeliveryWait(h), startDeliveryWait(h)
+	a, b := <-first, <-second
+	if a.bundle(t) != b.bundle(t) {
+		t.Fatal("different delivery bundles for competing readers")
+	}
+	for _, delivery := range []deliveryOutput{a, b} {
+		results := delivery.requests(t)
+		for _, req := range append(latest, individual, testReceipt{WorkerID: reviewed.CombinedReview.ReviewerWorkerID, RequestID: id}) {
+			if !slices.ContainsFunc(results, func(result testRequest) bool {
+				return result.WorkerID == req.WorkerID && result.RequestID == req.RequestID && result.Status == "completed"
+			}) {
+				t.Fatalf("missing delivery for %s", req.RequestID)
+			}
+		}
+		if len(results) != 6 {
+			t.Fatalf("expected two initial writes, two follow-ups and two reviews: %+v", results)
+		}
+	}
+	for range 2 {
+		if ack := cliJSON[core.DeliveryAck](h, "ack", a.bundle(t)); ack.AckID != a.bundle(t) {
+			t.Fatal("acknowledgment was not idempotent")
+		}
+	}
+	if gitInCheckout(h, h.repo, "show-ref") != refs {
+		t.Fatal("combined review changed source refs")
+	}
+}
+
+func TestCLIJointReviewRefusesDifferentRepoAndMovedWriter(t *testing.T) {
+	h := inCodexThread(newSessionFixture(t), deliveryOwnerSession)
+	token := rand.Text()
+	check := `if test -f alpha && test -f beta; then touch "$TMPDIR/` + token + `"; while ! test -f "$TMPDIR/release"; do sleep 0.1; done; fi`
+	_, args, latest, _ := prepareCLIJointCheck(h, check)
+	request := slices.Insert(slices.Clone(args), 1, "--submission-id", "pair", "--reviewer-runtime", "codex")
+	wrong := slices.Clone(request)
+	wrong[slices.Index(wrong, h.repo)] = t.TempDir()
+	if out, err := h.command(wrong...).CombinedOutput(); err == nil || !strings.Contains(string(out), "assigned source checkout") {
+		t.Fatalf("unrelated directory accepted: %s %v", out, err)
+	}
+	run := func(kill bool) {
+		cmd := h.command(request...)
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		var dir string
+		pollUntil(t, func() bool {
+			paths, err := filepath.Glob("/private/tmp/better-orchestrator-joint-*/tmp/" + token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(paths) != 1 {
+				return false
+			}
+			dir = filepath.Dir(paths[0])
+			return true
+		})
+		if kill {
+			if err := cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			tree := findWritingCheckout(t, cliJSON[listedWorktrees](h, "list"), latest[1].WorkerID)
+			gitInCheckout(h, tree.Path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "New HEAD")
+			writeTestFile(t, filepath.Join(dir, "release"), "")
+		}
+		if err := cmd.Wait(); err == nil || !kill && !strings.Contains(out.String(), "changed after selection") {
+			t.Fatalf("unexpected result: %s %v", &out, err)
+		}
+		pollUntil(t, func() bool {
+			_, err := os.Stat(filepath.Dir(dir))
+			return errors.Is(err, os.ErrNotExist)
+		})
+	}
+	run(true)
+	run(false)
+	// Closed reviewers can disappear from list. A new review would still
+	// own a request and a delivery, even if its process had already exited.
+	for _, w := range cliJSON[core.WorkerList](h, "list").Workers {
+		if strings.HasPrefix(w.ReviewOf, "joint_") {
+			t.Fatal("unexpected combined reviewer")
+		}
+	}
+	if results := waitForDelivery(h); len(results) != 5 {
+		t.Fatalf("expected only the original requests and individual review: %+v", results)
+	}
+}
