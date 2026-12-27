@@ -23,7 +23,8 @@ type historyRecord struct {
 	Delivered     *bool                `json:"delivered,omitempty"`
 	CostOwner     *recordedWorkerOwner `json:"cost_owner,omitempty"`
 
-	Thinking []ThinkingBlock `json:"thinking,omitempty"`
+	Thinking     []ThinkingBlock  `json:"thinking,omitempty"`
+	UnsettledNow []SentNowMessage `json:"unsettled_sent_now,omitempty"`
 
 	recordedWorkerOwner
 }

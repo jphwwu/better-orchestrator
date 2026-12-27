@@ -2,6 +2,8 @@ package integration
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -125,6 +127,41 @@ func TestCLISubmitRunKeepsAnUnknownSendNowIDAfterTheTurnEnds(t *testing.T) {
 	workers := cliJSON[core.WorkerList](h, "list")
 	if len(workers.Workers) != 1 || !slices.Equal(workers.Workers[0].RequestIDs, []string{first.RequestID}) {
 		t.Fatalf("retries changed the worker's requests: %+v", workers)
+	}
+}
+
+// A service that crashes while it hands a message over answers nobody. The
+// restarted service still knows the submission ID, so the retry of the lost
+// answer reports the outcome unknown and sends nothing.
+func TestSendNowCutOffByACrashIsNotSentAgain(t *testing.T) {
+	h := inClaudeConversation(newSessionFixture(t), deliveryOwnerSession)
+	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", sendNowUnconfirmedTask)
+	pollUntil(t, func() bool {
+		return cliJSON[testRequest](h, "status", first.RequestID).Reply == partialReply
+	})
+	args := []string{"submit", "--worker", first.WorkerID, "--task", independent, "--now", "--submission-id", "cut-off"}
+	cutOff := h.command(args...)
+	if err := cutOff.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// The record holds the message before the runtime gets it.
+	pollUntil(t, func() bool {
+		record, err := os.ReadFile(filepath.Join(h.stateDir, first.RequestID+".json"))
+		return err == nil && strings.Contains(string(record), "unsettled_sent_now")
+	})
+	h.crash()
+	if err := cutOff.Wait(); err == nil {
+		t.Fatal("send now succeeded although the service crashed before the runtime confirmed it")
+	}
+	h.startService()
+
+	out, stderr, err := cliOutput(h, args...)
+	if err == nil || !strings.Contains(stderr, core.ErrSendNowUnknown.Error()) || !strings.Contains(stderr, "new submission ID") {
+		t.Fatalf("retry = %s, stderr = %s, error = %v, want unknown outcome", out, stderr, err)
+	}
+	workers := cliJSON[core.WorkerList](h, "list")
+	if len(workers.Workers) != 1 || !slices.Equal(workers.Workers[0].RequestIDs, []string{first.RequestID}) {
+		t.Fatalf("the retry changed the worker's requests: %+v", workers)
 	}
 }
 

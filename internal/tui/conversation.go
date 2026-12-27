@@ -276,9 +276,10 @@ func (s *draftSubmission) send(parent context.Context) tea.Cmd {
 	return func() tea.Msg {
 		timeout := 5 * time.Second
 		if s.input.Delivery == core.DeliveryNow {
-			// Cover the socket dial, the runtime's confirmation window and
-			// the service recording and returning the receipt.
-			timeout = core.SendNowConfirmationWindow + 3*time.Second
+			// The service first finishes handing over a message another
+			// sender sent before this one, then has this one's own window.
+			// The rest covers the socket dial and recording the receipt.
+			timeout = 2*core.SendNowConfirmationWindow + 3*time.Second
 		}
 		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()

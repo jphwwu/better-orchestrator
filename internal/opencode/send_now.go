@@ -3,7 +3,6 @@ package opencode
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -37,15 +36,19 @@ func (s *Session) offerSendNow() (detach func()) {
 // (takeSteerAnswer).
 func (s *Session) sendNow(ctx context.Context, text string) error {
 	params := object{"sessionId": s.sessionID, "prompt": []object{{"type": "text", "text": text}}}
+	written := false
 	event, err := s.sentNow.Call(ctx, s.stopped, func(id string) error {
 		raw, _ := json.Marshal(id)
 		if err := s.send(ctx, message{ID: raw, Method: steeringMethod, Params: marshal(params)}); err != nil {
 			return fmt.Errorf("send the message to OpenCode: %w", err)
 		}
+		written = true
 		return nil
 	})
-	if errors.Is(err, worker.ErrAnswererEnded) {
-		return errors.New("OpenCode ended before it took the message")
+	// Once the message left, the turn may have taken it unless OpenCode says
+	// otherwise: however the wait ended, and whatever answer it cannot read.
+	if err != nil && written {
+		return fmt.Errorf("%w: %w", worker.ErrDeliveryUnconfirmed, err)
 	}
 	if err != nil {
 		return err
@@ -60,9 +63,9 @@ func (s *Session) sendNow(ctx context.Context, text string) error {
 	case "promptRequired":
 		return worker.ErrNoRunningTurn
 	case "":
-		return errors.New("OpenCode returned an invalid " + steeringMethod + " response")
+		return fmt.Errorf("%w: OpenCode returned an invalid %s response", worker.ErrDeliveryUnconfirmed, steeringMethod)
 	default:
-		return fmt.Errorf("OpenCode answered the message with outcome %q", steeringOutcome(event))
+		return fmt.Errorf("%w: OpenCode answered the message with outcome %q", worker.ErrDeliveryUnconfirmed, steeringOutcome(event))
 	}
 }
 

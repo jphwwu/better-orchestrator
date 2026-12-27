@@ -3,7 +3,6 @@ package codex
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/jphwwu/better-orchestrator/internal/redact"
@@ -27,16 +26,20 @@ func (s *Session) sendNow(ctx context.Context, turnID, text string) error {
 		return err
 	}
 
+	written := false
 	refusal, err := s.sentNow.Call(ctx, s.readDone, func(id string) error {
 		raw, _ := json.Marshal(id)
 		if err := s.send(message{ID: raw, Method: "turn/steer", Params: params}); err != nil {
 			return fmt.Errorf("send the message to Codex: %w", err)
 		}
+		written = true
 		return nil
 	})
 	switch {
-	case errors.Is(err, worker.ErrAnswererEnded):
-		return errors.New("the Codex App Server ended before it took the message")
+	case err != nil && written:
+		// The message left: whether Codex or the wait ended first, the turn
+		// may have taken it.
+		return fmt.Errorf("%w: %w", worker.ErrDeliveryUnconfirmed, err)
 	case err != nil:
 		return err
 	case refusal != nil:

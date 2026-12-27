@@ -3,8 +3,10 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -97,6 +99,62 @@ func TestSendNowWaitsForConfirmationNearTheServiceDeadline(t *testing.T) {
 	m = deliver(m, cmd())
 	if draft := m.drafts["w1"]; draft.pending || len(draft.text) != 0 || !strings.Contains(draft.notice, "confirmed · r1") {
 		t.Fatalf("draft after confirmation = %+v", draft)
+	}
+}
+
+// The service hands over one message sent now at a time. A message behind
+// another sender's gets its confirmation up to two windows after it was sent.
+func TestSendNowWaitsForItsConfirmationBehindAnotherSendersMessage(t *testing.T) {
+	t.Parallel()
+	m := testModel(120, 30)
+	m.ctx = t.Context()
+	m.client = userSocketClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Read the body, so that the server notices a client that gives up.
+		io.Copy(io.Discard, r.Body)
+		timer := time.NewTimer(core.SendNowConfirmationWindow + 4*time.Second)
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+		case <-timer.C:
+			json.NewEncoder(w).Encode(core.Receipt{WorkerID: "w1", RequestID: "r1", SentIntoRunningRequest: true})
+		}
+	}))
+	m = typeText(m, "check the tests")
+	m, cmd := keyOf(m, sendNowKey)
+	if cmd == nil {
+		t.Fatal("Send now did not submit")
+	}
+	m = deliver(m, cmd())
+	if draft := m.drafts["w1"]; draft.pending || len(draft.text) != 0 || !strings.Contains(draft.notice, "confirmed · r1") {
+		t.Fatalf("draft after confirmation = %+v", draft)
+	}
+}
+
+// A lost answer leaves the outcome open: the draft stays and the TUI does
+// not send it again by itself.
+func TestSendNowWithoutAnAnswerKeepsTheDraftAndDoesNotSendAgain(t *testing.T) {
+	m := testModel(120, 30)
+	m.ctx = t.Context()
+	var sent atomic.Int32
+	m.client = userSocketClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
+		io.Copy(io.Discard, r.Body)
+		// The service is gone before it answers.
+		panic(http.ErrAbortHandler)
+	}))
+	m = typeText(m, "check the tests")
+	m, cmd := keyOf(m, sendNowKey)
+	if cmd == nil {
+		t.Fatal("Send now did not submit")
+	}
+	next, follow := m.Update(cmd())
+	m = next.(model)
+	draft := m.drafts["w1"]
+	if follow != nil || draft.pending || draft.err != nil || draft.notice != sendNowUnknownNotice || string(draft.text) != "check the tests" {
+		t.Fatalf("draft after a lost answer = %+v", draft)
+	}
+	if got := sent.Load(); got != 1 {
+		t.Fatalf("the service got the message %d times", got)
 	}
 }
 
