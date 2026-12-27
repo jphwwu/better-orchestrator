@@ -358,7 +358,7 @@ func activateInstalledBuild(dir, candidate string, update goServiceUpdate, resta
 // would otherwise run the previous executable beside the update.
 func swapInstalledBuild(dir, candidate string, update goServiceUpdate) error {
 	if update.OldPID == 0 {
-		idle, err := acquireServiceLock(dir, unix.O_CREAT)
+		idle, err := reserveIdleService(dir)
 		if err != nil {
 			return fmt.Errorf("cannot reserve the idle service for update: %w; run the update again", err)
 		}
@@ -368,6 +368,13 @@ func swapInstalledBuild(dir, candidate string, update goServiceUpdate) error {
 		return fmt.Errorf("record the shared service update: %w", err)
 	}
 	return replaceUpdateExecutable(update.Executable, candidate)
+}
+
+// reserveIdleService keeps service starts out while an update replaces the
+// executable of an installation without a running service. A test wraps it to
+// let an autostart meet the swap right before or during the reservation.
+var reserveIdleService = func(dir string) (*os.File, error) {
+	return acquireServiceLock(dir, unix.O_CREAT)
 }
 
 // settleInstalledBuild starts the replaced executable and rolls it back if that
