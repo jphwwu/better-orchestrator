@@ -461,6 +461,9 @@ func (m model) firstCard(cards []needsYouCard, width, room int) []string {
 		// A cut step leaves the rest of the screen to the table and the
 		// conversation; the review shows all of it.
 		shown = min(len(step), cutCardLines, max(1, room-3))
+		if card.kind == approvalAttention {
+			step = clipPurpose(s, step, card.approval, inner, shown)
+		}
 	}
 	body := slices.Clone(step[:shown])
 	var hint []string
@@ -489,7 +492,7 @@ func (m model) cardButton(card needsYouCard) button {
 
 // cardTitle is "1 of 3 · ◉ api · approval · 2:05", for an approval followed
 // by its project. The name gives way first, since the rest says which card
-// this is; the project takes only the room that is left.
+// this is and the project tells same-named workers apart.
 func (m model) cardTitle(card needsYouCard, position, total, width int) string {
 	s := m.theme()
 
@@ -515,18 +518,36 @@ func (m model) cardTitle(card needsYouCard, position, total, width int) string {
 
 	glyph := stateNeedsYou.styled(s) + " "
 	room := width - 4 - 2 - lipgloss.Width(lead) - 2 - lipgloss.Width(tail)
-	name := m.data.Workers[card.worker].DisplayName()
+	worker := m.data.Workers[card.worker]
 	if room < 4 {
 		tail = ""
 		room = width - 4 - 2 - lipgloss.Width(lead) - 2
 	}
-	name = fitWorkerName(name, max(1, room))
 
-	// An approval card names the worker's project in the room the name
-	// leaves, so two workers of the same name stay apart before the review.
-	const leastProjectCells = 6
-	if project := oneLine(projectLabel(m.data.Workers[card.worker])); card.kind == approvalAttention && tail != "" && project != "" {
-		if left := room - lipgloss.Width(name) - 3; left >= leastProjectCells {
+	// An approval card names the worker's project, so two workers of the
+	// same name stay apart before the review. A long name gives way to it
+	// down to leastNameCells; the project keeps up to projectCells, and
+	// more where the name leaves room.
+	const (
+		leastNameCells    = 8
+		leastProjectCells = 6
+		projectCells      = 24
+	)
+	project := ""
+	if card.kind == approvalAttention && tail != "" {
+		project = oneLine(projectLabel(worker))
+	}
+	least := min(leastProjectCells, lipgloss.Width(project))
+	nameRoom := room
+	if project != "" {
+		reserve := min(lipgloss.Width(project), projectCells, room-3-leastNameCells)
+		if reserve >= least {
+			nameRoom = room - 3 - reserve
+		}
+	}
+	name := fitWorkerName(worker.DisplayName(), max(1, nameRoom))
+	if project != "" {
+		if left := room - lipgloss.Width(name) - 3; left >= least {
 			tail += " · " + fitWorkerName(project, left)
 		}
 	}

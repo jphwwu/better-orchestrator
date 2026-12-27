@@ -96,7 +96,7 @@ better-orchestrator version
 better-orchestrator update
 ```
 
-Use `version --json` for JSON output. The updater runs `GOPROXY=direct go install github.com/jphwwu/better-orchestrator/cmd/better-orchestrator@main`, verifies the candidate, replaces the executable at its current path and restarts the shared service when its build changes. If the new service fails to start, the update restores the previous executable and service. If any shared worker is busy, the updater lists the workers and exits with status 2. Run `better-orchestrator update --wait` to wait up to two hours. If the install fails offline, the existing service keeps running.
+Use `version --json` for JSON output. The updater runs `GOPROXY=direct go install github.com/jphwwu/better-orchestrator/cmd/better-orchestrator@main`, verifies the candidate, replaces the executable at its current path and restarts the shared service when its build changes. If the new service fails to start, the run that installed it (not a repeat) restores the previous executable and service. If any shared worker is busy, the updater lists the workers and exits with status 2. Run `better-orchestrator update --wait` to wait up to two hours. If the install fails offline, the existing service keeps running.
 
 If you build from a clone on main, run `git pull --ff-only` and `scripts/update-service.sh` from the main checkout. It signs the build with your Apple Development identity when you have one (else ad-hoc), so the Keychain keeps handing the quota keys to the service after an update.
 
