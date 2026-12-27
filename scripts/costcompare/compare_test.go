@@ -24,11 +24,19 @@ func fixture() input {
 		for _, cache := range cacheStates {
 			for i := range minPairs {
 				run := func(name string, nano int64) side {
+					cached := int64(0)
+					if cache == "warm" {
+						cached = 20
+					}
 					return side{
 						Model: "synthetic-model", Reasoning: "medium", Checkout: "0000000", Request: taskType + " question",
 						Tools: []string{"read"}, Checks: []string{"sandbox", "review"},
-						Attempts: []attempt{completed(fmt.Sprintf("%s-%s-%d-%s", taskType, cache, i, name), nano)},
-						Quality:  quality{Rubric: "synthetic-rubric", Score: pointer(1.0)},
+						measurements: measurements{
+							FirstCallCachedInput: &cached, Parallelism: 1, OfferedTools: []string{"read"},
+							Tokens:   tokenCounts{Input: pointer(int64(100)), CachedInput: &cached, Output: pointer(int64(12))},
+							Attempts: []attempt{completed(fmt.Sprintf("%s-%s-%d-%s", taskType, cache, i, name), nano)},
+							Quality:  quality{Rubric: "synthetic-rubric", Score: pointer(1.0)},
+						},
 					}
 				}
 				in.Pairs = append(in.Pairs, pair{
@@ -260,5 +268,136 @@ func TestRunExitStatus(t *testing.T) {
 				t.Fatal("the same file gave two different reports")
 			}
 		})
+	}
+}
+
+func TestCacheNeedsEvidenceOnBothSides(t *testing.T) {
+	for name, count := range map[string]*int64{"missing": nil, "negative": pointer(int64(-1)), "warm": pointer(int64(1))} {
+		t.Run(name, func(t *testing.T) {
+			in := providerFixture()
+			in.Pairs[0].Worker.FirstCallCachedInput = count
+			checkGroup(t, compare(in), unproved, "cache")
+		})
+	}
+	in := providerFixture()
+	in.Pairs[minPairs].Direct.FirstCallCachedInput = pointer(int64(0))
+	if r := compare(in); r.Groups[1].Verdict != unproved || r.Acceptance != unproved {
+		t.Fatal("warm pair accepted with a cold direct call")
+	}
+}
+
+func TestActualToolScopeAndParallelismMustMatch(t *testing.T) {
+	for name, tc := range map[string]struct {
+		set    func(*side)
+		reason string
+	}{
+		"missing parallelism": {func(s *side) { s.Parallelism = 0 }, "parallelism"},
+		"four versus one":     {func(s *side) { s.Parallelism = 4 }, "parallelism"},
+		"missing tools":       {func(s *side) { s.OfferedTools = nil }, "offered_tools"},
+		"more tools":          {func(s *side) { s.OfferedTools = []string{"read", "shell"} }, "offered_tools"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := providerFixture()
+			tc.set(&in.Pairs[0].Worker)
+			r := compare(in)
+			checkGroup(t, r, unproved, tc.reason)
+			if r.Groups[0].OverheadPercent != nil {
+				t.Error("incomparable costs presented as overhead")
+			}
+		})
+	}
+}
+
+func TestAbortsCannotEstablishSavings(t *testing.T) {
+	for _, outcome := range []string{"aborted", "failed"} {
+		in := providerFixture()
+		in.Pairs[0].Worker.Attempts[0].Outcome = outcome
+		r := compare(in)
+		checkGroup(t, r, unproved, outcome)
+		if r.Groups[0].OverheadPercent != nil {
+			t.Fatal("aborted worker received an overhead percentage")
+		}
+	}
+}
+
+func TestReportRetainsIncomparableAndInterruptedCosts(t *testing.T) {
+	var out, stderr bytes.Buffer
+	if code := run([]string{"testdata/synthetic-incomplete.json"}, &out, &stderr); code != 2 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	var r struct {
+		Groups []struct {
+			Details []struct {
+				Reasons []string
+				Worker  struct {
+					Retries      int
+					Parallelism  int
+					OfferedTools []string `json:"offered_tools"`
+					Tokens       struct {
+						Input       int
+						CachedInput int `json:"cached_input"`
+						Output      int
+					}
+					Quality  quality
+					Attempts []struct {
+						Outcome string
+						Cause   string
+						Credits worker.Credits
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Groups) == 0 || len(r.Groups[0].Details) != 1 {
+		t.Fatal("missing pair details")
+	}
+	detail := r.Groups[0].Details[0]
+	w := detail.Worker
+	if !strings.Contains(strings.Join(detail.Reasons, " "), "parallelism") || w.Retries != 1 || w.Parallelism != 4 ||
+		len(w.OfferedTools) != 1 || w.OfferedTools[0] != "read" || w.Tokens.Input != 1400 || w.Tokens.CachedInput != 50 || w.Tokens.Output != 57 ||
+		w.Quality.Rubric != "synthetic-rubric" || w.Quality.Score == nil || *w.Quality.Score != 1 {
+		t.Fatalf("evidence: %+v", detail)
+	}
+	if len(w.Attempts) != 2 || w.Attempts[0].Outcome != "aborted" || w.Attempts[0].Cause != "timeout" ||
+		w.Attempts[0].Credits.State != worker.CreditsPartial || w.Attempts[0].Credits.NanoAIU == nil || *w.Attempts[0].Credits.NanoAIU != 250000000 ||
+		w.Attempts[1].Credits.NanoAIU == nil || *w.Attempts[1].Credits.NanoAIU != 1050000000 {
+		t.Fatalf("costs: %+v", w.Attempts)
+	}
+}
+
+func TestTokenEvidenceMustReconcile(t *testing.T) {
+	for name, change := range map[string]func(*side){
+		"missing input":         func(s *side) { s.Tokens.Input = nil },
+		"missing cached":        func(s *side) { s.Tokens.CachedInput = nil },
+		"missing output":        func(s *side) { s.Tokens.Output = nil },
+		"empty input":           func(s *side) { s.Tokens.Input = pointer(int64(0)) },
+		"negative output":       func(s *side) { s.Tokens.Output = pointer(int64(-1)) },
+		"overcount":             func(s *side) { s.Tokens.CachedInput = pointer(int64(101)) },
+		"impossible first call": func(s *side) { s.FirstCallCachedInput = pointer(int64(21)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := providerFixture()
+			change(&in.Pairs[minPairs].Direct)
+			r := compare(in)
+			if g := r.Groups[1]; r.Acceptance != unproved || g.Verdict != unproved || !strings.Contains(strings.Join(g.Reasons, " "), "token") {
+				t.Fatalf("acceptance %s, reasons %v", r.Acceptance, g.Reasons)
+			}
+		})
+	}
+}
+
+func TestCheaperButWorseResultsShowNoSaving(t *testing.T) {
+	in := providerFixture()
+	for i := range minPairs {
+		in.Pairs[i].Worker.Attempts[0].Credits.NanoAIU = pointer(50 * credit)
+	}
+	in.Pairs[0].Worker.Quality.Score = pointer(0.0)
+	r := compare(in)
+	checkGroup(t, r, notMet, "quality is below")
+	if r.Groups[0].OverheadPercent != nil {
+		t.Fatalf("reported %v%% for worse quality", *r.Groups[0].OverheadPercent)
 	}
 }

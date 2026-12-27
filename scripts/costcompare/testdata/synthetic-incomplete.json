@@ -12,6 +12,10 @@
         "checkout": "0000000000000000000000000000000000000000",
         "request": "synthetic analysis question",
         "tools": ["read"],
+        "offered_tools": ["read"],
+        "parallelism": 1,
+        "first_call_cached_input": 0,
+        "tokens": {"input": 500, "cached_input": 50, "output": 57},
         "checks": ["sandbox", "review"],
         "attempts": [
           {"id": "direct-1", "outcome": "completed", "credits": {"nano_aiu": 1000000000, "state": "exact"}}
@@ -25,9 +29,13 @@
         "checkout": "0000000000000000000000000000000000000000",
         "request": "synthetic analysis question",
         "tools": ["read"],
+        "offered_tools": ["read"],
+        "parallelism": 4,
+        "first_call_cached_input": 0,
+        "tokens": {"input": 1400, "cached_input": 50, "output": 57},
         "checks": ["review", "sandbox"],
         "attempts": [
-          {"id": "worker-1", "outcome": "aborted", "credits": {"state": "partial"}},
+          {"id": "worker-1", "outcome": "aborted", "cause": "timeout", "credits": {"nano_aiu": 250000000, "state": "partial"}},
           {"id": "worker-2", "outcome": "completed", "credits": {"nano_aiu": 1050000000, "state": "exact"}}
         ],
         "quality": {"rubric": "synthetic-rubric", "score": 1},

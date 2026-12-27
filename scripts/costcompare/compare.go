@@ -71,17 +71,40 @@ type side struct {
 	// Checks are the safety rules, file access tests, tests and reviews that
 	// applied to this run.
 	Checks []string `json:"checks"`
-	// Attempts holds every model call series that spent credits for this run,
-	// aborted runs and retries included.
-	Attempts []attempt `json:"attempts"`
-	Quality  quality   `json:"quality"`
 	// InputTokens attributes input tokens to components. A component that
 	// cannot be measured is left out and stays unknown.
 	InputTokens map[string]int64 `json:"input_tokens,omitempty"`
+	measurements
+}
+
+// measurements are reported for each side, without copying the request text.
+type measurements struct {
+	Parallelism  int      `json:"parallelism"`
+	OfferedTools []string `json:"offered_tools"`
+	// Only the first call measures the cache before this run has warmed it.
+	FirstCallCachedInput *int64      `json:"first_call_cached_input"`
+	Tokens               tokenCounts `json:"tokens"`
+	Quality              quality     `json:"quality"`
+	// Attempts holds every model call series that spent credits for this run,
+	// aborted runs and retries included.
+	Attempts []attempt `json:"attempts"`
+}
+
+type tokenCounts struct {
+	Input       *int64 `json:"input"`
+	CachedInput *int64 `json:"cached_input"`
+	Output      *int64 `json:"output"`
+}
+
+func (s side) validTokens() bool {
+	t := s.Tokens
+	return t.Input != nil && *t.Input > 0 && t.CachedInput != nil && *t.CachedInput >= 0 && *t.CachedInput <= *t.Input &&
+		t.Output != nil && *t.Output >= 0 && (s.FirstCallCachedInput == nil || *s.FirstCallCachedInput <= *t.CachedInput)
 }
 
 type attempt struct {
 	ID      string          `json:"id"`
+	Cause   string          `json:"cause,omitempty"`
 	Outcome string          `json:"outcome"` // completed, aborted or failed
 	Credits *worker.Credits `json:"credits,omitempty"`
 }
@@ -102,6 +125,26 @@ type report struct {
 	Groups     []group  `json:"groups"`
 }
 
+type sideDetail struct {
+	measurements
+	Retries *int `json:"retries"`
+}
+
+func (s side) detail() sideDetail {
+	d := sideDetail{measurements: s.measurements}
+	if n := len(s.Attempts) - 1; n >= 0 {
+		d.Retries = &n
+	}
+	return d
+}
+
+type pairDetail struct {
+	First   string     `json:"first"`
+	Direct  sideDetail `json:"direct"`
+	Worker  sideDetail `json:"worker"`
+	Reasons []string   `json:"reasons"`
+}
+
 type group struct {
 	TaskType string  `json:"task_type"`
 	Cache    string  `json:"cache"`
@@ -114,6 +157,7 @@ type group struct {
 	OverheadPercent     *float64               `json:"overhead_percent"`
 	InputTokens         map[string]tokenMedian `json:"input_tokens"`
 	Reasons             []string               `json:"reasons"`
+	Details             []pairDetail           `json:"details"`
 }
 
 // tokenMedian is null for a side that did not report the component in every
@@ -193,10 +237,11 @@ func (s side) spent() (total int64, complete bool) {
 // setup is what must be identical for two runs to be comparable.
 func (s side) setup() (string, bool) {
 	tools, checks := slices.Sorted(slices.Values(s.Tools)), slices.Sorted(slices.Values(s.Checks))
+	offered := slices.Sorted(slices.Values(s.OfferedTools))
 	// An empty tool list is a valid setup; a missing one is not.
 	known := s.Model != "" && s.Reasoning != "" && s.Checkout != "" && s.Request != "" &&
-		s.Tools != nil && len(checks) > 0 && s.Quality.Rubric != ""
-	return fmt.Sprintf("%q %q %q %q %q %q %q", s.Model, s.Reasoning, s.Checkout, s.Request, tools, checks, s.Quality.Rubric), known
+		s.Tools != nil && s.OfferedTools != nil && len(checks) > 0 && s.Quality.Rubric != ""
+	return fmt.Sprintf("%q %q %q %q %q %q %q %q", s.Model, s.Reasoning, s.Checkout, s.Request, tools, offered, checks, s.Quality.Rubric), known
 }
 
 // twiceMedian is the sum of the two middle values, which keeps the comparison
@@ -211,9 +256,43 @@ func median(values []int64) *float64 {
 	return &m
 }
 
+func (p pair) setupProblems(previousFirst string) []string {
+	reasons := []string{}
+	if p.Direct.Parallelism <= 0 || p.Direct.Parallelism != p.Worker.Parallelism {
+		reasons = append(reasons, "parallelism must be positive and identical within each pair")
+	}
+	if p.First == previousFirst {
+		reasons = append(reasons, "the side that runs first does not alternate")
+	}
+	dSetup, dKnown := p.Direct.setup()
+	wSetup, wKnown := p.Worker.setup()
+	if !dKnown || !wKnown {
+		reasons = append(reasons, "model, reasoning, checkout, request, tools, offered_tools, checks or rubric are missing")
+	}
+	if dSetup != wSetup {
+		reasons = append(reasons, "model, reasoning, checkout, request, tools, offered_tools, checks or rubric differ")
+	}
+	for _, s := range []side{p.Direct, p.Worker} {
+		count := s.FirstCallCachedInput
+		if count == nil || *count < 0 || (*count > 0) != (p.Cache == "warm") {
+			reasons = append(reasons, "cache state needs matching first-call cached input on both sides")
+			break
+		}
+	}
+
+	if !p.Direct.validTokens() || !p.Worker.validTokens() {
+		reasons = append(reasons, "token counters are missing or inconsistent")
+	}
+	return reasons
+}
+
 func compareGroup(taskType, cache string, pairs []pair, setupsDiffer bool) group {
-	g := group{TaskType: taskType, Cache: cache, Pairs: len(pairs), InputTokens: map[string]tokenMedian{}, Reasons: []string{}}
+	g := group{
+		TaskType: taskType, Cache: cache, Pairs: len(pairs),
+		InputTokens: map[string]tokenMedian{}, Reasons: []string{}, Details: make([]pairDetail, 0, len(pairs)),
+	}
 	var gaps, failures []string
+	interrupted := false
 
 	if len(pairs) < minPairs {
 		gaps = append(gaps, fmt.Sprintf("%d of %d required pairs", len(pairs), minPairs))
@@ -221,47 +300,42 @@ func compareGroup(taskType, cache string, pairs []pair, setupsDiffer bool) group
 
 	var direct, orchestrated []int64
 	var directScores, workerScores []float64
-	unknownSetup, incomplete, unscored, unalternated := false, 0, false, false
-	for i, p := range pairs {
-		if i > 0 && p.First == pairs[i-1].First {
-			unalternated = true
-		}
-		for _, s := range []side{p.Direct, p.Worker} {
-			_, known := s.setup()
-			unknownSetup = unknownSetup || !known
-		}
-
-		d, directComplete := p.Direct.spent()
-		w, workerComplete := p.Worker.spent()
-		if directComplete && workerComplete {
+	previousFirst := ""
+	for _, p := range pairs {
+		detail := pairDetail{First: p.First, Direct: p.Direct.detail(), Worker: p.Worker.detail()}
+		detail.Reasons = p.setupProblems(previousFirst)
+		previousFirst = p.First
+		d, dExact := p.Direct.spent()
+		w, wExact := p.Worker.spent()
+		if dExact && wExact {
 			direct, orchestrated = append(direct, d), append(orchestrated, w)
 		} else {
-			incomplete++
+			detail.Reasons = append(detail.Reasons, "missing exact credit counters for every attempt")
 		}
 
-		for _, s := range []struct {
-			score  *float64
-			scores *[]float64
-		}{{p.Direct.Quality.Score, &directScores}, {p.Worker.Quality.Score, &workerScores}} {
-			if s.score == nil || *s.score < 0 || *s.score > 1 {
-				unscored = true
-				continue
+		ds, ws := p.Direct.Quality.Score, p.Worker.Quality.Score
+		if ds == nil || *ds < 0 || *ds > 1 || ws == nil || *ws < 0 || *ws > 1 {
+			detail.Reasons = append(detail.Reasons, "quality scores are missing or outside 0 to 1")
+		} else {
+			directScores, workerScores = append(directScores, *ds), append(workerScores, *ws)
+		}
+		for _, reason := range detail.Reasons {
+			if !slices.Contains(gaps, reason) {
+				gaps = append(gaps, reason)
 			}
-			*s.scores = append(*s.scores, *s.score)
 		}
-	}
-
-	if unalternated {
-		gaps = append(gaps, "the side that runs first does not alternate")
-	}
-	if unknownSetup {
-		gaps = append(gaps, "model, reasoning, checkout, request, tools, checks or rubric are missing")
+		for _, s := range []side{p.Direct, p.Worker} {
+			for _, a := range s.Attempts {
+				if a.Outcome != "completed" {
+					interrupted = true
+					detail.Reasons = append(detail.Reasons, fmt.Sprintf("attempt %s %s", a.ID, a.Outcome))
+				}
+			}
+		}
+		g.Details = append(g.Details, detail)
 	}
 	if setupsDiffer {
-		gaps = append(gaps, "model, reasoning, checkout, request, tools, checks or rubric differ")
-	}
-	if incomplete > 0 {
-		gaps = append(gaps, fmt.Sprintf("%d pairs lack exact credit counters for every attempt", incomplete))
+		gaps = append(gaps, "setups differ across runs of this task type")
 	}
 
 	for _, name := range components {
@@ -283,27 +357,31 @@ func compareGroup(taskType, cache string, pairs []pair, setupsDiffer bool) group
 		g.InputTokens[name] = m
 	}
 
-	// Dropping the pairs without counters would bias the medians.
-	if incomplete == 0 && len(pairs) > 0 {
+	// Dropping pairs would bias the medians. Charge retries in full: an
+	// interrupted run can prove an overrun but cannot establish a saving.
+	if len(gaps) == 0 {
 		g.DirectMedianNanoAIU, g.WorkerMedianNanoAIU = median(direct), median(orchestrated)
-		if base := twiceMedian(direct); base > 0 {
-			percent := 100 * float64(twiceMedian(orchestrated)-base) / float64(base)
-			g.OverheadPercent = &percent
-		} else {
+		base, cost := twiceMedian(direct), twiceMedian(orchestrated)
+		overLimit := limitDenominator*cost > limitNumerator*base
+		worse := worseQuality(directScores, workerScores)
+		if base == 0 {
 			gaps = append(gaps, "the direct median is zero")
+		} else {
+			if overLimit {
+				failures = append(failures, "median credits exceed 110% of direct: state the cause and a concrete alternative")
+			}
+			if worse {
+				failures = append(failures, "the worker's solution quality is below direct")
+			}
+			if overLimit || (!interrupted && !worse) {
+				percent := 100 * float64(cost-base) / float64(base)
+				g.OverheadPercent = &percent
+			}
 		}
 	}
-
-	comparable := len(gaps) == 0
-	if comparable && limitDenominator*twiceMedian(orchestrated) > limitNumerator*twiceMedian(direct) {
-		failures = append(failures, "median credits exceed 110% of direct: state the cause and a concrete alternative")
+	if interrupted {
+		gaps = append(gaps, "aborted or failed attempts prevent acceptance")
 	}
-	if unscored {
-		gaps = append(gaps, "quality scores are missing or outside 0 to 1")
-	} else if comparable && worseQuality(directScores, workerScores) {
-		failures = append(failures, "the worker's solution quality is below direct")
-	}
-
 	switch {
 	case len(failures) > 0:
 		g.Verdict = notMet
