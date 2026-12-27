@@ -271,6 +271,14 @@ func (s *Service) afterSessionEndedByCancel(run *workerRun, request *requestRun,
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	reason := ended
+	if reason == "" {
+		reason = "the runtime did not confirm the stop in time, so Better Orchestrator ended its process"
+	}
+	if request.stalledAtCancel {
+		reason = stalledSessionEnds
+	}
+	defer s.noteInterruptContextLossLocked(run, request, reason)
 	switch {
 	case ended != "":
 		run.stopEndedSession = ended

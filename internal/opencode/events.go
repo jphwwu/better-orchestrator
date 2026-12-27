@@ -97,11 +97,13 @@ type turnUpdates struct {
 	// that arrive until OpenCode answers the prompt run nothing
 	// (cancel.go).
 	canceled bool
-	// openPermissions, guarded by permissionMu, answer the permission
-	// requests OpenCode still waits for, by callback ID, so a cancel can
-	// answer them cancelled as ACP asks.
-	permissionMu    sync.Mutex
-	openPermissions map[string]func(string) error
+	// openPermissions, guarded by permissionMu, are the permission requests
+	// OpenCode still waits for, by callback ID, so a cancel can answer them
+	// cancelled as ACP asks. observePermission learns of each one and of its
+	// answer (worker.Request.ObservePermission).
+	permissionMu      sync.Mutex
+	openPermissions   map[string]openPermission
+	observePermission func(callbackID, tool string, open bool)
 }
 
 type contentBlock struct {

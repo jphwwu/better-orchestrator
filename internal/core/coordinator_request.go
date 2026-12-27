@@ -50,6 +50,9 @@ type CoordinatorRequest struct {
 	// InterruptedRequestID names the request this one stopped.
 	InterruptedBy        string `json:"interrupted_by,omitempty"`
 	InterruptedRequestID string `json:"interrupted_request_id,omitempty"`
+	// ContextLoss says that the interrupt ended the worker's session and
+	// which request to resend (ContextLoss).
+	ContextLoss *ContextLoss `json:"context_loss,omitempty"`
 	// SentNow are the messages that went into the request's running turn
 	// (delivery now).
 	SentNow []SentNowMessage `json:"sent_now,omitempty"`
@@ -188,6 +191,7 @@ func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) Coordi
 		RestartOf:            r.RestartOf,
 		InterruptedBy:        r.InterruptedBy,
 		InterruptedRequestID: r.InterruptedRequestID,
+		ContextLoss:          r.ContextLoss,
 		SentNow:              slices.Clone(r.SentNow),
 		Cost:                 r.Cost,
 		CostTotal:            r.CostTotal,

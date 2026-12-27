@@ -152,7 +152,7 @@ The runtime's own account of a request's conversation, which the service keeps w
 
 **Interrupt and send**
 
-Sending a message with delivery mode `interrupt` (Ctrl+B in the TUI, `submit --interrupt`): the worker's running request stops and the message starts at once in the same worker and runtime session. A worker whose runtime ended its session at an earlier cancel refuses it, and the TUI shows it disabled; OpenCode keeps its session on a stop, like Codex and Claude Code, and so does a read-only **Copilot CLI** worker. The message goes out only after the runtime answered the stopped prompt; what the runtime still reports until then belongs to the stopped request. The request it stopped ends canceled, without a WIP commit, check or review.
+Sending a message with delivery mode `interrupt` (Ctrl+B in the TUI, `submit --interrupt`): the worker's running request stops and the message starts at once in the same worker and runtime session. A worker whose runtime ended its session at an earlier cancel refuses it, and the TUI shows it disabled; OpenCode keeps its session on a stop, like Codex and Claude Code, and so does a read-only **Copilot CLI** worker. The message goes out only after the runtime answered the stopped prompt; what the runtime still reports until then belongs to the stopped request. The request it stopped ends canceled, without a WIP commit, check or review. When the stop ends the runtime session after all (the stopped request was stalled, or a writer's runtime did not answer the stop), the new request starts in a new session with only excerpts: a **context loss**, which its receipt or status reports with the stopped request to resend; the service never resends it on its own.
 
 **Send now**
 

@@ -69,13 +69,14 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 	}
 	decodeErr := json.Unmarshal(event.Params, &request)
 	allow, deny := onceOptions(request.Options)
-	answer := func(option string) error {
+	reply := func(ctx context.Context, option string) error {
 		outcome := object{"outcome": "cancelled"}
 		if option != "" {
 			outcome = object{"outcome": "selected", "optionId": option}
 		}
 		return s.send(ctx, message{ID: event.ID, Result: marshal(object{"outcome": outcome})})
 	}
+	answer := func(option string) error { return reply(ctx, option) }
 	if turn != nil && turn.canceled {
 		// The request was canceled: nothing runs and nobody is asked.
 		return answer("")
@@ -90,7 +91,7 @@ func (s *Session) requestPermission(ctx context.Context, event message, turn *tu
 		}
 		return answer(deny)
 	}
-	answer = turn.trackPermission(string(event.ID), answer)
+	answer = turn.trackPermission(ctx, string(event.ID), request.ToolCall.Title, reply)
 
 	callbackID := string(event.ID)
 	if turn.callbackIDs[callbackID] {

@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -136,13 +138,76 @@ func (m model) canAllow(lines int) bool {
 	return m.height >= 6 && m.width >= 12 && m.review.offset+m.reviewHeight() >= lines
 }
 
+// reviewLines are the lines of the review dialog: the worker and its
+// project, then the step as the Inbox card quotes it.
 func (m model) reviewLines() []string {
-	return m.approvalLines(m.review.approval, m.review.workerID, m.reviewWidth())
+	width := m.reviewWidth()
+	return append(m.approvalTargetLines(m.review.workerID, width), m.approvalLines(m.review.approval, m.review.workerID, width)...)
+}
+
+// approvalTargetLines name the worker that asks and its project, so a review
+// shows whose approval it decides even when the table marks another worker
+// or two workers share a name.
+func (m model) approvalTargetLines(workerID string, width int) []string {
+	s := m.theme()
+	index := slices.IndexFunc(m.data.Workers, func(worker core.Worker) bool { return worker.ID == workerID })
+	if index < 0 {
+		return approvalField(s, "Worker", oneLine(workerID), s.bold, width)
+	}
+
+	worker := m.data.Workers[index]
+	lines := approvalField(s, "Worker", oneLine(worker.DisplayName()), s.bold, width)
+	if project := projectLabel(worker); project != "" {
+		lines = append(lines, approvalField(s, "Project", strconv.QuoteToGraphic(project), s.text, width)...)
+	}
+	return lines
+}
+
+// projectLabel is the worker's repository with the home directory written as
+// ~: readable, and distinct for two projects whose workers share a name. It is
+// untrusted text, so callers quote or clean it.
+func projectLabel(worker core.Worker) string {
+	path := worker.Repository
+	if path == "" {
+		return ""
+	}
+
+	path = filepath.Clean(path)
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || home == "/" {
+		return path
+	}
+	home = filepath.Clean(home)
+	if path == home {
+		return "~"
+	}
+	if rest, ok := strings.CutPrefix(path, home+string(filepath.Separator)); ok {
+		return "~" + string(filepath.Separator) + rest
+	}
+
+	return path
+}
+
+// approvalField is one labelled field of an approval, wrapped at width with
+// its label on the first line.
+func approvalField(s *theme, label, value string, style lipgloss.Style, width int) []string {
+	var lines []string
+	for index, part := range strings.Split(ansi.Hardwrap(label+" "+value, width, true), "\n") {
+		if index == 0 && strings.HasPrefix(part, label+" ") {
+			part = s.muted.Bold(true).Render(label) + " " + style.Render(strings.TrimPrefix(part, label+" "))
+		} else {
+			part = style.Render(part)
+		}
+		lines = append(lines, part)
+	}
+
+	return lines
 }
 
 // approvalLines quotes the step of an approval the way the review shows it,
-// wrapped at width. The Inbox's approval card shows the same lines, so a card
-// and the dialog agree on what the step is.
+// wrapped at width: purpose and rights first, the technical IDs last. The
+// Inbox's approval card shows the same lines, so a card and the dialog agree
+// on what the step is; the card's title names the worker and its project.
 func (m model) approvalLines(a core.Approval, workerID string, width int) []string {
 	s := m.theme()
 
@@ -151,20 +216,11 @@ func (m model) approvalLines(a core.Approval, workerID string, width int) []stri
 	quote := strconv.QuoteToGraphic
 	var lines []string
 	field := func(label, value string, style lipgloss.Style) {
-		for index, part := range strings.Split(ansi.Hardwrap(label+" "+value, width, true), "\n") {
-			if index == 0 && strings.HasPrefix(part, label+" ") {
-				part = s.muted.Bold(true).Render(label) + " " + style.Render(strings.TrimPrefix(part, label+" "))
-			} else {
-				part = style.Render(part)
-			}
-			lines = append(lines, part)
-		}
+		lines = append(lines, approvalField(s, label, value, style, width)...)
 	}
-	field("Worker", workerID, s.text)
-	field("Approval", a.ID, s.warning)
-	field("Operation", a.Kind, s.bold)
 	field("Purpose", quote(a.Purpose), s.text)
 	field("Rights", quote(a.Rights), s.warning)
+	field("Operation", a.Kind, s.bold)
 	if a.Kind == "command" || a.Kind == runtime.HostSandboxDenialKind {
 		field("Command", quote(a.Command), s.bold)
 		field("Directory", quote(a.Cwd), s.text)
@@ -216,5 +272,10 @@ func (m model) approvalLines(a core.Approval, workerID string, width int) []stri
 			}
 		}
 	}
+
+	// The IDs bind the decision to this approval; they come right above the
+	// decision keys, which appear only at the end of the review.
+	field("Approval", oneLine(a.ID), s.muted)
+	field("Worker ID", oneLine(workerID), s.muted)
 	return lines
 }
