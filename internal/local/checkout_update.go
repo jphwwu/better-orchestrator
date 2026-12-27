@@ -124,7 +124,7 @@ func activateCheckoutBuild(ctx context.Context, dir, candidate, installed, build
 	if pid == 0 {
 		// Do not race an autostart between the idle check and the swap.
 		// An existing lock holder may have opened the previous binary.
-		idle, err := acquireServiceLock(dir, unix.O_CREAT)
+		idle, err := reserveIdleService(dir)
 		if err != nil {
 			return fmt.Errorf("readiness unconfirmed: cannot reserve the idle service for update: %w; run the update again", err)
 		}
@@ -136,7 +136,12 @@ func activateCheckoutBuild(ctx context.Context, dir, candidate, installed, build
 		}
 	}
 	if pid == 0 {
-		fmt.Fprintln(out, "No shared service runs. The next command starts it on the new build.")
+		// A start that loaded the previous binary and has not taken the lock
+		// yet is invisible here, so no build is named for it.
+		_, err := fmt.Fprintln(out, "No shared service ran, so none was restarted. A command that starts one from now on runs the new build. A start already under way may still run the previous build; run the update again to check.")
+		if err != nil {
+			return fmt.Errorf("the new build is installed, but the outcome could not be delivered: %w. Run the update again to check it", err)
+		}
 		return nil
 	}
 
