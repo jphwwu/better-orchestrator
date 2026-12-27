@@ -279,6 +279,8 @@ Current TUIs reserve a notification and have two seconds from the offer to repor
 
 Use Alt+R or **Inspect selected** in the Inbox to inspect a decision. F6 opens Check and F10 opens Diff. Esc returns to the previous view. An unknown worker status is shown separately. Select a current, identified request before acting. A stale selection cannot authorize a different request.
 
+When you tell the user which TUI key to press, name the screen. In the Inbox, F4 opens the first card, not necessarily the selected worker's; on the main screen it reviews the selected worker. Details (Ctrl+E), worktree cleanup (F6), dismissing a finding (Alt+D) and Ctrl+U as "delete before the cursor" need the main screen (Ctrl+L). Enter queues behind a running request, Ctrl+S keeps it running and adds the message, Ctrl+B stops it and starts the message; the key help (`?` with an empty message, or Alt+H) shows under each of them what it does for the selected worker right now, or why it is locked. F8 on a working worker cancels its request only after a confirmation.
+
 ### Stalled requests
 
 A request is **stalled** when its runtime has sent nothing for longer than its stall limit while the worker works: no command runs and nothing waits for the user. A pending question or approval never stalls a request, and neither does a running command, however long; after an answer or decision the full limit runs again. The limit is 10 minutes. Set it per worker with `start --stall-after DURATION` (MCP stall_after_seconds), in a profile (`profile save|edit --stall-after`, stall_after_seconds) or for the whole service with `BETTER_ORCHESTRATOR_STALL_LIMIT`; `0` turns stalls off. The stall clock is independent of the silence display (`BETTER_ORCHESTRATOR_SILENCE_THRESHOLD`).
