@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
@@ -161,6 +162,9 @@ func (r startSettings) restartInput(change RestartInput, reviewer ReviewerOption
 	}
 	if change.Runtime != "" && change.Runtime.orDefault() != start.Runtime {
 		if start.ProjectOnly {
+			if change.Runtime == RuntimeCodex {
+				return StartInput{}, fmt.Errorf("%w: %w", ErrRestartRefused, codex.ErrProjectOnly)
+			}
 			return StartInput{}, fmt.Errorf("%w: project_only cannot change runtime; start a new isolated worker", ErrRestartRefused)
 		}
 		// The same server name can select a different program in another

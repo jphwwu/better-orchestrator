@@ -63,6 +63,9 @@ type Session struct {
 	closing     chan struct{}
 	readDone    chan struct{}
 	nextID      int
+	// verifyAccess is set only by the confined offline process. Its first
+	// initialize request contains no worker data and establishes readiness.
+	verifyAccess func() error
 	// steerID numbers steering messages, which decisions from the TUI
 	// can send outside the reading goroutine.
 	steerID atomic.Int64
@@ -133,6 +136,11 @@ type Session struct {
 func Open(ctx, startup context.Context, binary string, descriptor worker.Descriptor, checkout string, git sandbox.GitMetadata, settings, replacement ModelSettings, history string, observePlanLimits func(PlanLimits, bool)) (*Session, error) {
 	if err := startup.Err(); err != nil {
 		return nil, err
+	}
+
+	// Even discovery starts an App Server and can read user configuration.
+	if descriptor.ProjectOnly {
+		return nil, ErrProjectOnly
 	}
 
 	var unconfigured unconfiguredMCPServers
@@ -246,6 +254,10 @@ func openAppServerAs(ctx context.Context, binary, repository string, stderr *os.
 	if stderr != nil {
 		process.Stderr = stderr
 	}
+	return startAppServer(ctx, process, observePlanLimits, attempt, nil)
+}
+
+func startAppServer(ctx context.Context, process *exec.Cmd, observePlanLimits func(PlanLimits, bool), attempt *runtimeowner.Attempt, verifyAccess func() error) (*Session, error) {
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	process.Cancel = func() error {
 		err := syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
@@ -283,7 +295,7 @@ func openAppServerAs(ctx context.Context, binary, repository string, stderr *os.
 	scanner := bufio.NewScanner(output)
 	scanner.Buffer(make([]byte, 64<<10), maxMessageSize)
 	session := &Session{
-		context: ctx, process: process, credentials: redact.Environment(process.Env), input: input.(*os.File),
+		context: ctx, process: process, verifyAccess: verifyAccess, credentials: redact.Environment(process.Env), input: input.(*os.File),
 		incoming: make(chan incomingMessage, 16), closing: make(chan struct{}), readDone: make(chan struct{}),
 		sentNow:           worker.PendingCalls[*rpcError]{Prefix: "send-now-"},
 		observePlanLimits: observePlanLimits,
@@ -864,6 +876,11 @@ func (s *Session) call(ctx context.Context, method string, params any, result an
 func (s *Session) send(event message) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if s.verifyAccess != nil && event.Method != "initialize" {
+		if err := s.verifyAccess(); err != nil {
+			return err
+		}
+	}
 	if err := s.input.SetWriteDeadline(time.Now().Add(controlTimeout)); err != nil {
 		return err
 	}

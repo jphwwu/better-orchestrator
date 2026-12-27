@@ -113,6 +113,9 @@ func (m model) workerDetailLines(width int) []string {
 		lines = append(lines, statusLines(worker.ModelCall.Summary, width, s.muted)...)
 	}
 
+	if worker.Runtime == core.RuntimeCodex || worker.Runtime == "" {
+		lines = append(lines, statusLines("Codex can read outside the project, even in read-only mode. For isolation, use a separate account with only the required files.", width, s.warning)...)
+	}
 	for _, repo := range worker.GitHubRead {
 		lines = append(lines, statusLines("GitHub read "+oneLine(repo), width, s.muted)...)
 	}

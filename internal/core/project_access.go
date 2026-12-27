@@ -5,15 +5,19 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-var errProjectReview = errors.New("project_only cannot confine separate reviewers; request work without a review (--no-review)")
+var errProjectReview = errors.New("project_only cannot confine separate reviewers or verifiers, including read-only Codex workers. Request work without a review (--no-review)")
 
 // checkProjectAccess validates the resolved start, including profile grants.
 // Reject it before sign-in, model discovery or reading any imported files.
 func (a askedStart) checkProjectAccess(rt Runtime) error {
+	if rt.orDefault() == RuntimeCodex {
+		return codex.ErrProjectOnly
+	}
 	if rt != RuntimeCopilot {
 		return fmt.Errorf("project_only cannot verify a filesystem read boundary for %s; use isolated Copilot CLI %s on macOS or a separate account with only the required files", rt.Label(), copilot.Pin)
 	}
@@ -69,7 +73,7 @@ func (r resolvedStart) accessReport() *WorkerAccessReport {
 	}
 	if r.Runtime == RuntimeCodex {
 		report.BroadAccess = true
-		report.Read = AccessRight{"checkout and files outside the project, including other worktrees and potentially process environments", "Codex sandbox", "no verified read boundary"}
+		report.Read = AccessRight{"checkout and files outside the project, including other worktrees, home files, global instructions and potentially process environments", "Codex sandbox", "no verified read boundary even with an empty MCP selection. Use a separate account containing only the required files for isolation"}
 		report.Write = AccessRight{"no command writes", "Codex sandbox", "pending thread check"}
 		report.Tools = AccessRight{"shell and configured tools, trusted project hooks may run as the local account", "Codex configuration", "outside command sandbox for hooks"}
 		report.MCP = AccessRight{"Codex defaults, including configured servers and connectors", "Codex configuration", "no isolation guarantee for servers"}
@@ -161,11 +165,11 @@ func (report *WorkerAccessReport) addReviewAccess(r resolvedStart) {
 		switch rt {
 		case RuntimeCodex:
 			report.BroadAccess = true
-			scope += "can read outside the project, including other worktrees and potentially process environments"
+			scope += "can read outside the project, including other worktrees, home files, global instructions and potentially process environments. Use a separate account for isolation"
 			if r.Runtime == RuntimeCodex && r.MCPServers != nil {
-				scope += ", inherits the writer's MCP selection"
+				scope += ". Inherits the writer's MCP selection"
 			} else {
-				scope += ", uses Codex default MCP servers and connectors"
+				scope += ". Uses Codex default MCP servers and connectors"
 			}
 		case RuntimeCopilot:
 			scope += "uses file tools, system paths, toolchains and caches, sandboxed repository hooks and no external MCP servers"

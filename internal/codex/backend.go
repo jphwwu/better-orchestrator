@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -9,6 +10,10 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
+
+// ErrProjectOnly is also the admission refusal. A read-only native thread
+// constrains writes. It provides no evidence about the files it can read.
+var ErrProjectOnly = errors.New("project_only cannot verify a filesystem read boundary for Codex, even for read-only workers. Use a separate account with only the required files")
 
 // resolveTimeout bounds a per-request model change resolution.
 const resolveTimeout = 10 * time.Second
@@ -105,6 +110,10 @@ func (b *Backend) Run(session worker.Session, req worker.Request) (worker.Sessio
 	native, owns := session.(*Session)
 	if session != nil && !owns {
 		return nil, "", worker.ForeignSessionError("Codex")
+	}
+	// Reuse skips Open, including on a retry.
+	if req.Descriptor.ProjectOnly {
+		return session, "", ErrProjectOnly
 	}
 	settings := req.Requested
 	var replacement ModelSettings
