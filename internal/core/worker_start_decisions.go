@@ -112,6 +112,7 @@ var startOptionDecisions = []startOptionDecision{
 	}), startStatusField("credit_cap")},
 	{"reviewer", noStartHint, skipProfileComparison("the profile's review can apply to this request"), startStatusField("reviewer")},
 	{"no_review", noStartHint, skipProfileComparison("controls review for this request"), omitStartStatus("the request shows the resulting review settings")},
+	{"max_steps", updateStartHint, skipProfileComparison("a step limit is requested at start only"), startStatusField("max_steps")},
 }
 
 // StartOptionNeedsServiceUpdate reports whether an unknown-field refusal for

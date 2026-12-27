@@ -322,6 +322,7 @@ func (s *Service) confirmSentNowLate(run *workerRun, target *requestRun, confirm
 		message.ConfirmedLate = true
 		s.recordSentNowLocked(run, target, message, "Sent by the "+string(message.Sender)+
 			" into the running turn; the runtime confirmed it late, after Send now had reported the outcome unknown")
+		s.confirmStepLimitLateLocked(target, message)
 		return
 	}
 	log.Printf("request %s: the runtime confirmed a message sent now that is not waiting for a confirmation", target.request.RequestID)
@@ -333,16 +334,20 @@ func (r *requestRun) dropUnconfirmed(message *pendingSentNow) {
 }
 
 // awaitSendNow returns once no message sent now is being handed to the turn
-// of request. The turn's end calls it before it finishes the request, so a
+// of request, and the service no longer asks it for its result at the step
+// limit. The turn's end calls it before it finishes the request, so a
 // message the runtime took is recorded before the request's reply, check and
 // review task.
 func (s *Service) awaitSendNow(request *requestRun) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for request.sending != nil {
-		sending := request.sending
+	for request.sending != nil || request.askingForResult != nil {
+		waiting := request.askingForResult
+		if waiting == nil {
+			waiting = request.sending
+		}
 		s.mu.Unlock()
-		<-sending
+		<-waiting
 		s.mu.Lock()
 	}
 }
@@ -374,7 +379,7 @@ func runSentNowNotes(request Request) string {
 // under laterHeading those sent into the runs it repeats and into its own
 // run, which came after it.
 func sentNowNotes(request Request, laterHeading string) string {
-	later := append(slices.Clone(request.RepeatedSentNow), request.SentNow...)
+	later := append(slices.Clone(request.RepeatedSentNow), withoutStepLimitRequests(request.SentNow)...)
 	return sentNowNote(request.CarriedSentNow, carriedSentNowHeading) + sentNowNote(later, laterHeading)
 }
 

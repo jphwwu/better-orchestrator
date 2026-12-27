@@ -53,6 +53,7 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 
 	groups := &request.request.ToolGroups
 	var group *ToolGroup
+	added := false
 	for i := range *groups {
 		candidate := &(*groups)[i]
 		if candidate.TurnID == update.TurnID && candidate.ItemID == update.ItemID {
@@ -70,6 +71,7 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 			TurnID: update.TurnID, ItemID: update.ItemID, Kind: update.Kind, StartedAt: time.Now().UTC(),
 		})
 		group = &(*groups)[len(*groups)-1]
+		added = true
 	}
 
 	wasRunning, previousOutput := group.foregroundRunning(), group.Output
@@ -109,6 +111,10 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 	}
 	if !request.isCanceled() {
 		s.showActivityLocked(run, group.activity)
+	}
+	// Last: the step limit can add a step, which moves group.
+	if added {
+		s.noteStepLocked(run, request)
 	}
 
 	if update.Status != "" {

@@ -324,6 +324,18 @@ A coordinator whose service predates the versioned delivery contract must update
 
 If the service stopped after a successor was activated but before the canceled worker's link and closure were saved, startup reconciles the recorded restart. For a writer, it verifies the adopted checkout and its Git ownership. A proven successor restores the link and predecessor closure; an ambiguous record is reported as a history problem. An interrupted or failed start follows the existing rollback. The read-only history check verifies the same evidence.
 
+### Limit the steps of a read-only worker
+
+A read-only worker that searches for long can still deliver a result. Start it with `--max-steps N` (MCP `max_steps` on `start_worker` and `preview_worker_start`, at least 1). Once a request of the worker reached N steps (tool calls the runtime reported), the service asks the worker exactly once, through [Send now](send-now.md), to stop investigating and answer with its result so far. Nothing is canceled, no extra turn is started, and there is no cost limit. The limit applies only when you set it, only to read-only workers (a writer's start is refused), and to each request of the worker on its own; profiles do not carry it, and a restart on another model keeps it.
+
+The request's `step_limit` (in `status`, `request_status` and the wait result) shows that the limit was reached, with max_steps, reached_at, an outcome and a note, and its steps list one of kind "step limit reached". The outcome is:
+
+- `asked`: the runtime confirmed the message; it appears in `sent_now` with sender `service`.
+- `not_asked`: there was no way to send it. The runtime cannot take a message mid-turn (such as a Claude Code read-only worker without a control stream, or OpenCode 2.4), or the turn had already ended; the note says which. Wait for the reply, or cancel the worker.
+- `unknown`: the runtime did not confirm the message within 10 seconds, or the service stopped first; the worker may or may not have read it. If the runtime confirms it later while the request runs, the outcome becomes `asked`. The service never sends it again, also not after a restart: a request the restart interrupted keeps the unknown outcome.
+
+The turn's end waits for the outcome, so it is recorded before the reply. A request that is being canceled is not asked. A retry, an interrupting request and a restart on another model do not get the service's request for the result among the carried messages sent now; they count their own steps. A service that predates `max_steps` refuses the start option; update the service.
+
 ### Heavy commands
 
 At most heavy_command_limit heavy commands run at a time on the whole machine: 2 by default, 1 to 8, set by the user in **F9 prefs** (the field heavy_command_limit in `settings.json` of the state root). The limit covers the shared service and every private session service of the state root together. A heavy command is one with `xcodebuild` or `simctl` in any token, also inside a quoted script (`bash -c 'cd app && xcodebuild test'`, `xcrun simctl boot …`), and every check command. A wrapper that calls them, such as `make test` or `./scripts/test.sh`, is not recognized and runs without a slot. A command that is not heavy never waits.

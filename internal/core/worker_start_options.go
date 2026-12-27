@@ -41,6 +41,7 @@ type WorkerStartOptions struct {
 
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
 	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only: soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short."`
+	MaxSteps          *int `json:"max_steps,omitempty" jsonschema:"Read-only workers only: after this many steps (tool calls) of a request, the service asks the worker once, through send now, to answer with its result so far; where the runtime cannot take a message mid-turn it records a notice instead. Nothing is canceled. At least 1; without it there is no limit. The request's step_limit shows what happened"`
 
 	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands run in the host sandbox after each request completes and before any review; overrides a profile's check commands, an empty list starts without them"`
 
@@ -86,6 +87,8 @@ type WorkerStartPreview struct {
 	// service's applies.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
 	MaxCredits        *int `json:"max_credits,omitempty"`
+	// MaxSteps is the read-only worker's step limit.
+	MaxSteps *int `json:"max_steps,omitempty"`
 	// CheckCommands are the check commands the worker would start with.
 	CheckCommands []string `json:"check_commands,omitempty"`
 	// EnvFile is the resolved env file and AllowLocalhost the localhost
@@ -154,6 +157,7 @@ type startSettings struct {
 	DiffBase          *DiffBase
 	StallAfterSeconds *int
 	MaxCredits        *int
+	MaxSteps          *int
 }
 
 type resolvedStart struct {
@@ -432,6 +436,9 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 			return resolvedStart{}, err
 		}
 	}
+	if err := validateMaxSteps(role, options.MaxSteps); err != nil {
+		return resolvedStart{}, err
+	}
 
 	if err := githubread.Validate(options.GitHubRead); err != nil {
 		return resolvedStart{}, err
@@ -474,6 +481,7 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 			},
 			StallAfterSeconds: options.StallAfterSeconds,
 			MaxCredits:        clonePtr(options.MaxCredits),
+			MaxSteps:          clonePtr(options.MaxSteps),
 		},
 	}
 	if role == writing {

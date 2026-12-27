@@ -87,6 +87,8 @@ type StartInput struct {
 	// StallAfterSeconds is the worker's stall limit (stall.go).
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty" jsonschema:"Seconds the runtime may stay silent, with no command running and nothing waiting for the user, before the request is shown as stalled; 0 turns stalls off. Default: the service limit, 10 minutes or BETTER_ORCHESTRATOR_STALL_LIMIT"`
 	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only: soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short."`
+	// MaxSteps is a read-only worker's step limit (step_limit.go).
+	MaxSteps *int `json:"max_steps,omitempty" jsonschema:"Read-only workers only: after this many steps (tool calls) of a request, the service asks the worker once, through send now, to answer with its result so far; where the runtime cannot take a message mid-turn it records a notice instead. Nothing is canceled. At least 1; without it there is no limit. The request's step_limit shows what happened"`
 
 	ConversationLabel string      `json:"conversation_label,omitempty" jsonschema:"Label of your conversation in the TUI, for all its workers, old and new, until you set it again. Name the topic of the work, not the directory. Without it the label stays the directory name"`
 	WorkerOwner       WorkerOwner `json:"-"`
@@ -222,6 +224,9 @@ type Request struct {
 	// SentNow are the messages that went into this request's running turn
 	// (delivery now), in the order the runtime took them.
 	SentNow []SentNowMessage `json:"sent_now,omitempty"`
+	// StepLimit is set once the request reached its worker's step limit
+	// (step_limit.go): when, and whether the worker was asked for its result.
+	StepLimit *StepLimit `json:"step_limit,omitempty"`
 	// CarriedSentNow are the messages sent now into the requests this
 	// request stopped (an interrupt), which may not have read them all. They
 	// came before this request's task, which overrides them.
@@ -311,6 +316,8 @@ type RequestWorkerStatus struct {
 	// StallAfterSeconds is the worker's own stall limit; without it the
 	// service's applies.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
+	// MaxSteps is the read-only worker's step limit (step_limit.go).
+	MaxSteps *int `json:"max_steps,omitempty"`
 	// HeavySlot is set while a heavy command of the worker waits for a slot
 	// of the machine-wide limit or runs with one (heavy_slots.go).
 	HeavySlot *HeavySlotStatus `json:"heavy_slot,omitempty"`
@@ -368,6 +375,8 @@ type Worker struct {
 	// StallAfterSeconds is the worker's own stall limit (stall_after_seconds);
 	// without it the service's applies, and 0 turns stalls off.
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
+	// MaxSteps is a read-only worker's step limit per request (step_limit.go).
+	MaxSteps *int `json:"max_steps,omitempty"`
 	// HeavySlot is set only on the copies returned by List, ListWorkers and
 	// Snapshot, while a heavy command of the worker waits for a slot or
 	// runs with one (heavy_slots.go).
@@ -569,7 +578,13 @@ type requestRun struct {
 	// reported the outcome unknown. A late confirmation records them.
 	unconfirmedNow []*pendingSentNow
 	nextSentNowID  uint64
-	progressTimer  *time.Timer
+	// steps counts the runtime's steps of the request for its worker's step
+	// limit; askingForResult is open while the service asks the worker for
+	// its result at that limit, and the turn's end waits for it
+	// (step_limit.go).
+	steps           int
+	askingForResult chan struct{}
+	progressTimer   *time.Timer
 	// A model, provider or billing observation also needs a worker save.
 	workerProgressPending bool
 	// grants are the command classes the user allowed for this worker during
@@ -1235,7 +1250,7 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 		if stopped.stalled {
 			request.request.ContextLoss = interruptContextLoss(run.worker.Runtime, stopped.request.RequestID, stalledSessionEnds)
 		}
-		request.request.CarriedSentNow = append(request.request.CarriedSentNow, stopped.request.SentNow...)
+		request.request.CarriedSentNow = append(request.request.CarriedSentNow, withoutStepLimitRequests(stopped.request.SentNow)...)
 	}
 	receipt := request.request.Receipt.withReview(request.request.Reviewer)
 	ownerChanged := run.worker.OwnerID != worker.OwnerID
@@ -1486,6 +1501,7 @@ func (w Worker) snapshot() Worker {
 	w.AccountQuota = w.accountQuotaSnapshot(time.Now())
 	w.CreditCap = w.creditCapStatus()
 	w.MaxCredits = clonePtr(w.MaxCredits)
+	w.MaxSteps = clonePtr(w.MaxSteps)
 	if w.Runtime == RuntimeOpenCode && w.BillingMode == "" {
 		w.BillingMode = worker.BillingUnknown
 	}
@@ -1504,6 +1520,7 @@ func (r Request) snapshot() Request {
 	r.ReviewHistory = snapshotReviews(r.ReviewHistory)
 	r.Cost = r.Cost.clone()
 	r.CostTotal = r.CostTotal.clone()
+	r.StepLimit = clonePtr(r.StepLimit)
 	return r
 }
 
