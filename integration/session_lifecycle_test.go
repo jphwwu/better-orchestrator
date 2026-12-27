@@ -567,6 +567,24 @@ func serveSessionFixture() error {
 						return err
 					}
 				}
+			case "Revised shipping rule":
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": "Noted"}}); err != nil {
+					return err
+				}
+			case "Reject synthetic edit":
+				if err := emit("item/started", packet{"item": packet{"id": "deny", "type": "commandExecution", "command": "echo denied"}}); err != nil {
+					return err
+				}
+				if err := enc.Encode(packet{"method": "item/commandExecution/requestApproval", "params": packet{"threadId": "thread", "turnId": turnID, "itemId": "deny", "command": "echo denied", "cwd": "/", "reason": "Synthetic operation"}, "id": 912}); err != nil {
+					return err
+				}
+				var answer struct{ Result struct{ Decision string } }
+				if err := dec.Decode(&answer); err != nil || answer.Result.Decision != "decline" {
+					return fmt.Errorf("no denial: %v", err)
+				}
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": "Denied"}}); err != nil {
+					return err
+				}
 			case pendingQuestionTask, disconnectedQuestionTask:
 				if err := enc.Encode(packet{
 					"id": 911, "method": "item/tool/requestUserInput", "params": packet{

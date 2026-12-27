@@ -12,6 +12,7 @@ import (
 )
 
 type submission struct {
+	GuidePlan   string     `json:"guide_plan,omitempty"`
 	RunBudget   *RunBudget `json:"run_budget,omitempty"`
 	BudgetOwner string     `json:"budget_owner,omitempty"`
 	ProjectOnly bool       `json:"project_only,omitempty"`

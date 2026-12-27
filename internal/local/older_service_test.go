@@ -32,6 +32,11 @@ func TestClientMethodsAnswerTheUpdateHintOnAServiceWithoutTheirRoute(t *testing.
 			_, err := c.Submit(ctx, core.SubmitInput{WorkerID: "worker_1", Task: "x"})
 			return err
 		}},
+		{"guide", coordinator, func(c *Client, ctx context.Context) error {
+			c.workerOwner.OwnerID = "conversation"
+			_, err := c.Guide(ctx, core.GuideInput{Confirm: "start"})
+			return err
+		}},
 		{"submit run", coordinator, func(c *Client, ctx context.Context) error {
 			_, err := c.SubmitRun(ctx, core.SubmitInput{WorkerID: "worker_1", Task: "x"})
 			return err

@@ -51,6 +51,7 @@ func defaultBackends(s *Service) *worker.Registry {
 }
 
 type StartInput struct {
+	guidePlan    string
 	RunBudget    *RunBudget        `json:"run_budget,omitempty" jsonschema:"Explicit owner-scoped run ID and AI credit budget, in nano-AIU. Requires a submission ID. Other cost units require a one-time user approval for each start."`
 	ProjectOnly  bool              `json:"project_only,omitempty" jsonschema:"Require verified project access before the task. Only measured Copilot CLI on macOS, with isolated configuration and explicitly listed read paths. No approvals, external MCP, user imports, reviews or host checks."`
 	Profile      string            `json:"profile,omitempty" jsonschema:"User-local worker profile name to supply defaults"`
