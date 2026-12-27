@@ -3,9 +3,12 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // PrivateDir is a private directory of the host sandbox (TempDir,
@@ -76,4 +79,45 @@ func ownDirectory(path string) (os.FileInfo, error) {
 		return nil, fmt.Errorf("%s does not belong to the user", path)
 	}
 	return info, nil
+}
+
+// MakeDirectoryIn makes the private directory name in the directory open as
+// parent. A runtime closes its own directory for writing (mode 0500) while it
+// runs, and the marker directories in it can still go: macOS removes an empty
+// directory from /tmp after three days. Such a parent of this user is opened
+// for the moment of the making only and closed again. Working on the open
+// parent, nothing is made through a link put in its place.
+func MakeDirectoryIn(parent int, name string) (err error) {
+	var info unix.Stat_t
+	if err := unix.Fstat(parent, &info); err != nil {
+		return err
+	}
+	if info.Mode&0o777 == 0o500 && int(info.Uid) == os.Getuid() {
+		if err := unix.Fchmod(parent, 0o700); err != nil {
+			return err
+		}
+		defer func() {
+			if closeErr := unix.Fchmod(parent, 0o500); closeErr != nil {
+				err = errors.Join(err, fmt.Errorf("close the directory again: %w", closeErr))
+			}
+		}()
+	}
+	return unix.Mkdirat(parent, name, 0o700)
+}
+
+// makeMissingDirectory makes path as MakeDirectoryIn does when it is absent.
+// What is there already is left for the caller to judge.
+func makeMissingDirectory(path string) error {
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	parent, err := unix.Open(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(parent)
+	if err := MakeDirectoryIn(parent, filepath.Base(path)); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return nil
 }

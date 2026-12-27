@@ -548,6 +548,38 @@ func TestCommandsOfADeadServiceEndBeforeTheNextStart(t *testing.T) {
 	}
 }
 
+// A writer that stays open for more than three days loses the empty protected
+// directory to the cleaning of /tmp, while its temporary directory is closed.
+// The search for its commands makes it again and closes the directory again.
+func TestSearchForCommandsMakesAMissingProtectedDirectoryAgain(t *testing.T) {
+	temporary, err := newTemporaryDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer temporary.remove()
+	if err := temporary.close(); err != nil {
+		t.Fatal(err)
+	}
+	commands, err := commandsOf(temporary.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	protected := filepath.Join(temporary.root, protectedDirectory)
+	if err := errors.Join(os.Chmod(temporary.root, 0o700), os.Remove(protected), temporary.close()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := endCommands(commands); err != nil {
+		t.Fatalf("endCommands = %v; want the commands searched after the cleaning of /tmp", err)
+	}
+	if info, err := os.Lstat(protected); err != nil || !info.IsDir() {
+		t.Errorf("protected = %v, %v; want it made again", info, err)
+	}
+	if info, err := os.Lstat(temporary.root); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("the temporary directory = %v, %v; want mode 0500 again", info, err)
+	}
+}
+
 // Anyone can write where the temporary directories lie.
 func TestSearchForLeftCommandsFollowsNoLink(t *testing.T) {
 	outside := t.TempDir()

@@ -129,6 +129,44 @@ func TestProcessMarkerMakesAMissingProtectedDirectoryAgain(t *testing.T) {
 	}
 }
 
+// A runtime closes the directory around both markers (mode 0500) while it
+// runs. macOS removes an empty protected directory from /tmp after three days
+// also there, and the marker must make it again without leaving the
+// directory open.
+func TestProcessMarkerMakesAMissingProtectedDirectoryAgainInAClosedDirectory(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writable, protected := filepath.Join(root, "writable"), filepath.Join(root, "protected")
+	for _, dir := range []string{writable, protected} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marker, err := NewProcessMarker(writable, protected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(protected); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
+
+	if ended, err := marker.EndProcesses(nil); err != nil || ended != 0 {
+		t.Fatalf("EndProcesses = %d, %v; want an answer after the cleaning of /tmp", ended, err)
+	}
+	if info, err := os.Lstat(protected); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Errorf("protected = %v, %v; want a private directory", info, err)
+	}
+	if info, err := os.Lstat(root); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("the closed directory = %v, %v; want mode 0500 again", info, err)
+	}
+}
+
 func TestEndProcessesEndsAProcessThatKeepsChangingItsPID(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
