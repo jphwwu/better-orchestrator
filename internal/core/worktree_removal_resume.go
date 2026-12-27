@@ -25,10 +25,12 @@ const (
 
 // newRemovalAcceptance builds the proof that is saved before Git runs. The
 // branch is marked for deletion only for a close or a rejected start, never for
-// a restored worktree, and only while its tip is exactly the base commit.
+// a restored worktree, and only while its tip is exactly the base commit or, for
+// a close, the inspected commit that origin/main holds.
 func newRemovalAcceptance(ctx context.Context, review cleanupReview, tree *Worktree, inspected CleanupPreview, token string) *removalAcceptance {
 	accepted := &removalAcceptance{
 		Operation: rand.Text(), Authority: review.authority, Head: inspected.Head, Token: token,
+		Integrated: inspected.Integrated,
 	}
 	if accepted.Authority == "" {
 		accepted.Authority = removalByCleanup
@@ -42,7 +44,9 @@ func newRemovalAcceptance(ctx context.Context, review cleanupReview, tree *Workt
 	// Without evidence of the very ref that was inspected (a packed or replaced
 	// ref, for one), the branch is never deleted.
 	accepted.DeleteBranch = review.deleteBranch && !tree.Restored && tree.BaseCommit != "" &&
-		accepted.BranchTip == tree.BaseCommit && accepted.BranchEvidence != ""
+		(accepted.BranchTip == tree.BaseCommit ||
+			accepted.Integrated != "" && accepted.BranchTip == inspected.Head) &&
+		accepted.BranchEvidence != ""
 
 	return accepted
 }
@@ -172,7 +176,16 @@ func removeAcceptedBranch(ctx context.Context, repository string, tree *Worktree
 		return false, "", err
 	}
 	for _, commit := range splitGitRecords(commits, "\n") {
-		if commit != accepted.BranchTip {
+		if commit == accepted.BranchTip {
+			continue
+		}
+		holds := false
+		if accepted.Integrated != "" {
+			if holds, err = isAncestor(ctx, tree.CommonDir, commit, accepted.BranchTip); err != nil {
+				return false, "", err
+			}
+		}
+		if !holds {
 			return false, "the branch reflog holds commits that are no longer on it", nil
 		}
 	}
@@ -205,8 +218,39 @@ func removeAcceptedBranch(ctx context.Context, repository string, tree *Worktree
 	if reason := verify(); reason != "" {
 		return false, reason, nil
 	}
-	_, err = gitOutput(ctx, tree.CommonDir, "--git-dir=.", "update-ref", "--no-deref", "-d", "refs/heads/"+tree.Branch, accepted.BranchTip)
+	// Merged work is proven again, against origin/main as it is now, and the
+	// deletion fails if that ref moves before Git has locked both.
+	input := fmt.Sprintf("delete refs/heads/%s %s\n", tree.Branch, accepted.BranchTip)
+	if accepted.Integrated != "" {
+		origin, err := proveInOriginMain(ctx, tree.CommonDir, tree.BaseCommit, accepted.BranchTip)
+		if err != nil {
+			return false, "not merged into origin/main: " + err.Error(), nil
+		}
+		input += fmt.Sprintf("verify %s %s\n", originMain, origin)
+	}
+	command := gitCommand(ctx, tree.CommonDir, "--git-dir=.", "update-ref", "--no-deref", "--stdin")
+	command.Stdin = strings.NewReader(input)
+	_, err = readGitOutput(command, tree.CommonDir, []string{"update-ref", "--stdin"})
 	return err == nil, "", err
+}
+
+// checkMergedUnchanged is the last look before Git removes a merged worktree:
+// the branch and origin/main must still be what the acceptance proved.
+func checkMergedUnchanged(ctx context.Context, tree *Worktree, accepted *removalAcceptance) error {
+	if accepted.Integrated == "" {
+		return nil
+	}
+	for ref, want := range map[string]string{"refs/heads/" + tree.Branch: accepted.Head, originMain: accepted.Integrated} {
+		now, err := proofGit(ctx, tree.CommonDir, "rev-parse", "--verify", ref+"^{commit}")
+		if err != nil {
+			return err
+		}
+		if now != want {
+			return errors.New(ref + " moved while the worktree was checked")
+		}
+	}
+
+	return nil
 }
 
 // finishRemovalBranch runs the branch step of an accepted removal and records

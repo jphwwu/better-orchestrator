@@ -14,20 +14,22 @@ import (
 )
 
 // removeClosedWorktree removes the worktree and branch of a writer that was
-// just closed, but only while they hold nothing: no changed or untracked file
-// (files Git ignores do not count, but the result lists them), no commit
-// beyond the base the worktree started from or left in a reflog, no
-// unfinished Git operation, no stash of the branch and no other process whose
-// working directory is in the worktree. Otherwise everything stays, and the
-// result says why. The worker has stopped when this runs.
+// just closed, but only while nothing would be lost: no changed or untracked
+// file, no unfinished Git operation, no stash of the branch, no other worker
+// and no other process whose working directory is in the worktree. A branch at
+// the base the worktree started from must have no other commit in a reflog;
+// files Git ignores do not count, but the result lists them. A branch that
+// moved beyond its base goes only when origin/main provably holds its work
+// (proveInOriginMain), its reflogs list no discarded commit and the worktree
+// holds no ignored file either. Otherwise everything stays, and the result
+// says why. The worker has stopped when this runs.
 //
-// It never forces the removal of a worktree and never deletes a branch that
-// moved off its base commit: the removal goes through the same checks as the
-// cleanup of an archived worktree.
+// It never forces the removal of a worktree: the removal goes through the same
+// checks as the cleanup of an archived worktree.
 func (s *Service) removeClosedWorktree(run *workerRun, result CloseResult) CloseResult {
 	s.mu.Lock()
 	worker := run.worker
-	review := cleanupReview{run: run, worker: worker, skipIgnored: true, authority: removalByClose, deleteBranch: true}
+	review := cleanupReview{run: run, worker: worker, skipIgnored: true, allowMerged: true, authority: removalByClose, deleteBranch: true}
 	review.blocked = s.cleanupBlockerLocked(run, nil)
 	s.mu.Unlock()
 
@@ -53,9 +55,10 @@ func (s *Service) removeClosedWorktree(run *workerRun, result CloseResult) Close
 	defer cancel()
 
 	var ignored []string
+	var merged bool
 	review.beforeRemove = func(preview CleanupPreview) string {
 		reason, files := closedWorktreeHolds(ctx, tree, preview)
-		ignored = files
+		ignored, merged = files, preview.Integrated != ""
 		return reason
 	}
 	if tree.Restored || tree.BaseCommit == "" {
@@ -72,7 +75,10 @@ func (s *Service) removeClosedWorktree(run *workerRun, result CloseResult) Close
 	result.WorktreeRemoved = true
 	result.IgnoredFilesRemoved = ignored
 	removed := "unchanged worktree " + tree.Path
-	if len(ignored) > 0 {
+	switch {
+	case merged:
+		removed = "merged worktree " + tree.Path
+	case len(ignored) > 0:
 		removed = "worktree " + tree.Path
 	}
 	if worktreeBranchExists(ctx, worker.Repository, tree.Branch) {
@@ -92,6 +98,11 @@ func (s *Service) removeClosedWorktree(run *workerRun, result CloseResult) Close
 
 // maxNamedIgnoredFiles is how many ignored entries a close names in its message.
 const maxNamedIgnoredFiles = 5
+
+// ignoredFilesKept names the first ignored entries that keep a worktree.
+func ignoredFilesKept(ignored []string) string {
+	return " (" + strings.Join(ignored[:min(len(ignored), maxNamedIgnoredFiles)], ", ") + ")"
+}
 
 // ignoredFilesNote names the ignored entries a removal deleted, as
 // " (ignored files deleted: .env, node_modules/ and 2 more)", or returns "".
@@ -120,8 +131,13 @@ func closedWorktreeHolds(ctx context.Context, tree *Worktree, preview CleanupPre
 	if tree.BaseCommit == "" {
 		return "its base commit is unknown", nil
 	}
-	if preview.Head != tree.BaseCommit {
-		return "the branch moved beyond its base", nil
+	moved := preview.Head != tree.BaseCommit
+	if moved && preview.Integrated == "" {
+		reason = "the branch moved beyond its base"
+		if preview.notMerged != "" {
+			reason += " and is " + preview.notMerged
+		}
+		return reason, nil
 	}
 	if state := unfinishedGitOperation(tree.GitDir); state != "" {
 		return "a Git operation is unfinished (" + state + ")", nil
@@ -130,7 +146,13 @@ func closedWorktreeHolds(ctx context.Context, tree *Worktree, preview CleanupPre
 	// A commit that was reset away is on no branch, but a reflog still
 	// lists it, and removing the worktree and the branch removes both reflogs.
 	for _, ref := range []string{"refs/heads/" + tree.Branch, "HEAD"} {
-		lost, err := reflogHoldsOtherCommits(ctx, tree, ref)
+		var lost bool
+		var err error
+		if moved {
+			lost, err = reflogHoldsLostCommits(ctx, tree.CommonDir, tree.Path, ref, preview.Head)
+		} else {
+			lost, err = reflogHoldsOtherCommits(ctx, tree, ref)
+		}
 		if err != nil {
 			return "could not check the reflog of " + ref + ": " + err.Error(), nil
 		}
@@ -158,6 +180,10 @@ func closedWorktreeHolds(ctx context.Context, tree *Worktree, preview CleanupPre
 	ignored, err = ignoredEntries(ctx, tree.Path)
 	if err != nil {
 		return "could not list its ignored files: " + err.Error(), nil
+	}
+	// The permission to delete ignored files covers an unchanged worktree only.
+	if moved && len(ignored) > 0 {
+		return "it holds ignored files, which a merged worktree does not lose without you" + ignoredFilesKept(ignored), nil
 	}
 
 	return "", ignored

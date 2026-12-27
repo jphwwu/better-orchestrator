@@ -32,6 +32,11 @@ type CleanupPreview struct {
 	// Pending explains an earlier removal that did not finish. It informs and
 	// blocks nothing: only a fresh review and acceptance remove the worktree.
 	Pending string `json:"pending,omitempty"`
+	// Integrated is the commit of origin/main that holds the work of a branch
+	// that moved beyond its base. Only a close looks for it. notMerged says why
+	// there is none.
+	Integrated string `json:"integrated,omitempty"`
+	notMerged  string
 }
 
 type CleanupResult struct {
@@ -52,6 +57,8 @@ type cleanupReview struct {
 	// cleanup lists them; a close that removes an unchanged worktree does not
 	// count them as work, because they are build output and caches.
 	skipIgnored bool
+	// allowMerged lets commits that origin/main provably holds be removed.
+	allowMerged bool
 	// beforeRemove, when set, runs once the worktree is locked and inspected
 	// again, and keeps the worktree by returning why.
 	beforeRemove func(CleanupPreview) string
@@ -244,6 +251,9 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 	}
 
 	err = removeWorktreeAt(tree.Path, func() error {
+		if err := checkMergedUnchanged(ctx, tree, record.Accepted); err != nil {
+			return err
+		}
 		_, err := gitOutput(ctx, tree.CommonDir, "--git-dir=.", "worktree", "remove", "--", tree.Path)
 		return err
 	})
@@ -355,15 +365,15 @@ func (s *Service) cleanupCandidate(workerID string) (cleanupReview, error) {
 }
 
 func (s *Service) inspectCleanup(ctx context.Context, worker Worker) (CleanupPreview, error) {
-	return s.inspectCleanupFiles(ctx, worker, false)
+	return s.inspectCleanupFiles(ctx, worker, false, false)
 }
 
 // inspectReview inspects the worktree of review the way review counts files.
 func (s *Service) inspectReview(ctx context.Context, review cleanupReview) (CleanupPreview, error) {
-	return s.inspectCleanupFiles(ctx, review.worker, review.skipIgnored)
+	return s.inspectCleanupFiles(ctx, review.worker, review.skipIgnored, review.allowMerged)
 }
 
-func (s *Service) inspectCleanupFiles(ctx context.Context, worker Worker, skipIgnored bool) (CleanupPreview, error) {
+func (s *Service) inspectCleanupFiles(ctx context.Context, worker Worker, skipIgnored, allowMerged bool) (CleanupPreview, error) {
 	tree := worker.Worktree
 	preview := CleanupPreview{Path: worker.Repository}
 	if tree != nil {
@@ -431,8 +441,18 @@ func (s *Service) inspectCleanupFiles(ctx context.Context, worker Worker, skipIg
 		reasons = append(reasons, "Checkout has uncommitted files")
 	}
 
-	if len(preview.Unmerged) != 0 {
+	if allowMerged && tree.BaseCommit != "" && preview.Head != tree.BaseCommit && ref == "refs/heads/"+tree.Branch {
+		preview.Integrated, err = proveInOriginMain(ctx, tree.CommonDir, tree.BaseCommit, preview.Head)
+		if err != nil {
+			preview.Integrated, preview.notMerged = "", "not merged into origin/main: "+err.Error()
+		}
+	}
+
+	if len(preview.Unmerged) != 0 && preview.Integrated == "" {
 		reasons = append(reasons, "Checkout has unmerged commits")
+		if preview.notMerged != "" {
+			reasons = append(reasons, preview.notMerged)
+		}
 	}
 
 	preview.Blocked = strings.Join(reasons, "\n")
