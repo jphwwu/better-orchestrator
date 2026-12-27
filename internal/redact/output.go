@@ -37,12 +37,13 @@ func New(values []string) Filter {
 }
 
 var (
-	knownKeyShapes = regexp.MustCompile(`\b(?:sk[-_][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*)`)
-	auth           = regexp.MustCompile(`(?i)\b(basic|bearer)[ \t:]+[a-z0-9._~+/=-]+`)
-	userinfo       = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
-	bareUserinfo   = regexp.MustCompile(`[^\s/@:]+:[^\s/@]+@(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+`)
-	assignment     = regexp.MustCompile(`(?i)\b([\w-]*(?:api[-_]?key|token|secret|password|passwd|authorization|cookie|credential)|pwd)["']?[ \t]*[=:][ \t]*("(?:\\.|[^"\\])*"?|'[^']*'?|(?:basic|bearer)\s+[^\s",;&}\x27]+|[^\s",;&}\x27]+)`)
-	flag           = regexp.MustCompile(`(?i)(--(?:api[-_]?key|token|secret|password|passwd|authorization|cookie|credential))\s+("[^"]*"?|'[^']*'?|\S+)`)
+	knownKeyShapes  = regexp.MustCompile(`\b(?:sk[-_][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*)`)
+	auth            = regexp.MustCompile(`(?i)\b(basic|bearer)[ \t:]+[a-z0-9._~+/=-]+`)
+	userinfo        = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
+	bareUserinfo    = regexp.MustCompile(`[^\s/@:]+:[^\s/@]+@(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+`)
+	assignmentName  = regexp.MustCompile(`(?i)\b([\w-]*(?:api[-_]?key|token|secret|password|passwd|authorization|cookie|credential)|pwd)$`)
+	assignmentValue = regexp.MustCompile(`(?i)^[ \t]*("(?:\\.|[^"\\])*"?|'[^']*'?|(?:basic|bearer)\s+[^\s",;&}\x27]+|[^\s",;&}\x27]+)`)
+	flag            = regexp.MustCompile(`(?i)(--(?:api[-_]?key|token|secret|password|passwd|authorization|cookie|credential))\s+("[^"]*"?|'[^']*'?|\S+)`)
 )
 
 // Text is for display strings, never protocol envelopes or executable input.
@@ -88,16 +89,7 @@ func (f Filter) plain(text string) string {
 			return host
 		})
 	}
-	if mayContainAssignment(text) {
-		text = assignment.ReplaceAllStringFunc(text, func(match string) string {
-			// A Go short variable declaration is not a credential.
-			name, rest, _ := strings.Cut(match, ":")
-			if strings.HasPrefix(rest, "=") && !strings.Contains(name, "=") {
-				return match
-			}
-			return assignment.ReplaceAllString(match, "${1}="+hidden)
-		})
-	}
+	text = maskAssignments(text)
 	if strings.Contains(text, "--") {
 		text = flag.ReplaceAllString(text, "${1} "+hidden)
 	}
@@ -116,23 +108,56 @@ func (f Filter) plain(text string) string {
 	return ProviderKeys(text)
 }
 
-// An assignment needs a credential-name suffix immediately before the
-// separator, apart from an optional quote and horizontal whitespace.
-func mayContainAssignment(text string) bool {
-	for {
-		at := strings.IndexAny(text, ":=")
+// Match the two sides at each candidate separator. A name cannot cross
+// another separator, but a value can span lines and contain assignments.
+func maskAssignments(text string) string {
+	var result strings.Builder
+	copied := 0
+	for pos := 0; pos < len(text); {
+		at := strings.IndexAny(text[pos:], ":=")
 		if at < 0 {
-			return false
+			break
 		}
-		name := strings.TrimRight(text[:at], " \t")
+		at += pos
+		name := strings.TrimRight(text[pos:at], " \t")
 		if name != "" && (name[len(name)-1] == '"' || name[len(name)-1] == '\'') {
 			name = name[:len(name)-1]
 		}
-		if mayEndInCredentialName(name) {
-			return true
+		end := pos + len(name)
+		pos = at + 1
+		if !mayEndInCredentialName(name) {
+			continue
 		}
-		text = text[at+1:]
+		// Keep the full potential name, even on a long unbroken line.
+		// WordByte includes non-ASCII bytes for Unicode case folds.
+		start := len(name)
+		for start > 0 && (WordByte(name[start-1]) || name[start-1] == '-') {
+			start--
+		}
+		if !assignmentName.MatchString(name[start:]) {
+			continue
+		}
+		value := assignmentValue.FindStringIndex(text[pos:])
+		if value == nil {
+			continue
+		}
+		pos += value[1]
+		// A Go short variable declaration is not a credential.
+		if strings.HasPrefix(text[at:], ":=") {
+			continue
+		}
+		if copied == 0 {
+			result.Grow(len(text))
+		}
+		result.WriteString(text[copied:end])
+		result.WriteString("=" + hidden)
+		copied = pos
 	}
+	if copied == 0 {
+		return text
+	}
+	result.WriteString(text[copied:])
+	return result.String()
 }
 
 func mayEndInCredentialName(name string) bool {

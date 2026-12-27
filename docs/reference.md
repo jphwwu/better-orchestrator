@@ -425,16 +425,33 @@ Press F9 to configure the context warning threshold. The default is 80%, and 0 d
 
 **Allow for this worker.** For a build, test or project script the review also offers a pattern such as `swift test *`. The command may be joined with reads in the worktree, such as `cd module && mvn test 2>&1 | tail -40`; the pattern then names the one part that is not a read (`mvn test *`, in the directory the `cd` sets) and covers that command alone or joined with reads. Allowing it lets that worker run matching commands without asking until its request ends; it is never saved. A review without a pattern says why under **No pattern**, for example more than one part needs approval, a shell, launcher or interpreter (`sh -c`, `bash -c`, `xargs`, `find -exec`, `python3 -c`), a variable assignment, expansions or redirections to files, a `cd` that may not run before the command (only a `cd` that comes first or after `&&` and is joined to the command with `&&` counts), a path outside the worktree, a background command or an OpenCode `timeout`. An OpenCode command with a `timeout` is never grantable, because after a grant OpenCode would run it itself and move it to the background when the timeout expires, beyond the request's control. So if the host sandbox denies such a command something, for example `mvn test` with `timeout: 300000`, the review offers only Allow once. Since Maven builds offline in the host sandbox, that case is rare. A repository can list such patterns in `.better-orchestrator/trusted-commands`, which the user confirms once per repository and runtime. Neither covers a command that can leave the worktree, and neither adds rights; on OpenCode and Claude Code the granted code can still read your files and reach the network, as after Allow once. [Command grants](worktree-commands.md#command-grants)
 
-**Service start with a large history.** `go test ./integration -run '^$' -bench '^BenchmarkServiceStartOnLargeHistory$' -benchtime=5x` records 64 synthetic requests with about 1 MiB of tool output each and times the history check, the start up to the first valid response, the warm identity response and the warm read of one output apart, for this build and for the last build before recorded output was filtered. No real history enters it. Medians on an Apple M5 Pro on 27.12.2026, beside other builds and tests (load average 26 on 18 cores), so compare the builds rather than the absolute values:
+### Service start with a large history
 
-| Recorded output | Build | History check | First valid response | Warm identity | Warm output |
-|---|---|---|---|---|---|
-| ordinary | filtering | 403 ms | 417 ms | 0.2 ms | 3 ms |
-| ordinary | before filtering | 134 ms | 123 ms | 0.2 ms | 4 ms |
-| names a credential | filtering | 7.5 s | 7.6 s | 0.2 ms | 5 ms |
-| names a credential | before filtering | 118 ms | 116 ms | 0.2 ms | 3 ms |
+An update filters the recorded output twice. The candidate runs `serve --check-history` in a separate process before it replaces the executable or stops the service. This read-only check takes no service lock. The running service can still change records. The new service therefore loads and filters the current records again under its lock, even after an interrupted start. The check leaves no cache. For credential assignments the filter checks possible names at each separator and matches the entire value, including quoted text across lines.
 
-A service filters the recorded output while it restores, so warm reads cost the same as before. An update pays the restore twice: the history check, then the start. A single output that names a credential (`password:`, `token=`) takes the whole text through the slow pattern.
+Run these measurements from the checkout with 64 synthetic requests of about 1 MiB each.
+
+```sh
+go test ./integration -run '^$' -bench '^BenchmarkServiceStartOnLargeHistory$/.*/^this_build$' -benchtime=10x -v
+go test ./internal/core -run '^$' -bench '^BenchmarkLargeSyntheticHistory$' -benchtime=10x \
+  -cpuprofile "$TMPDIR/history.pprof" -o "$TMPDIR/history.test"
+go tool pprof -top -cum -tagfocus='history=restore' "$TMPDIR/history.test" "$TMPDIR/history.pprof"
+```
+
+The first command measures the update check, the first response naming the new PID and two warm reads. It verifies the request count, the selected output and the original files. The fixture records when the finished reader became eligible for archiving so the first monitor scan has no timestamp to add. For comparison with the last build before filtering, remove `/.*/^this_build$` from the benchmark selection. In the CPU profile compare `historyFile.read` (load and decode) with `filterRestoredOutput` (filter). Select `history=history_check` for the update probe. The `output` labels separate `ordinary` from `credential`.
+
+On an Apple M5 Pro (18 cores, macOS, one-minute load average 15.68 at the start and 11.35 at the end), ten starts per variant on December 27, 2026 gave the following times in milliseconds. Each check and each service ran in a new process. CPU is median user plus system time through exit, including the two warm reads for the service. At ten samples the nearest-rank p95 is the maximum.
+
+| Synthetic marker position | Check median | Check p95 and max | First reply median | First reply p95 and max | Reply median relative to ordinary | Check CPU | Service CPU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| None | 366.6 | 666.9 | 378.7 | 397.7 | 1.000× | 372.6 | 374.0 |
+| End | 374.4 | 395.8 | 389.3 | 401.6 | 1.028× | 381.3 | 385.0 |
+| Start | 374.0 | 392.3 | 390.9 | 436.8 | 1.032× | 383.0 | 386.9 |
+| Start, middle and end | 374.1 | 393.3 | 391.4 | 399.0 | 1.034× | 382.1 | 389.4 |
+
+With a marker at the end, one CPU profile of the earlier filter attributed 5.18 of 5.41 sampled filter seconds during restore to `regexp.ReplaceAllStringFunc`. A single match triggered a scan of the whole output. Across ten runs of the revised filter the sampled CPU time per restore averaged 142 ms for reading and decoding and 142 ms for filtering. The separate history check averaged 167 ms and 129 ms respectively. These measurements cover the synthetic assignments above. Other output formats can exercise different patterns.
+
+### Project checks
 
 Run the checks with `scripts/check.sh`: gofmt, go vet, then the tests, with `./integration` after the other packages. The integration tests take about five minutes. Each package has a 20-minute overall deadline so the complete Core suite can also finish on a loaded host. The full check aims at under 12 minutes on an Apple Silicon Mac without outside load (it took about 25 when every package ran its tests one after the other): the tests of `internal/core` run in parallel, and the integration tests run in four processes at once (`CHECK_INTEGRATION_SHARDS=1` runs them in one, for a failure that only a shard shows). They use scripted model servers on loopback and temporary repositories. The OpenCode and Claude Code live-runtime tests use their installed CLIs on macOS. Set `BETTER_ORCHESTRATOR_TEST_CODEX` to select the Codex executable under test and `BETTER_ORCHESTRATOR_TEST_OPENCODE` for OpenCode. The writer flows that must hold for every runtime (cancel, a service crash, approvals, delivery) are in the [writer conformance matrix](writer-conformance.md).
 
