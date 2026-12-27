@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -21,6 +22,11 @@ type helpEntry struct {
 	keys   []string
 	label  string
 	action string
+	// inbox replaces the label in a help opened from the Inbox, where the key
+	// does something narrower than on the main screen.
+	inbox string
+	// mainOnly marks a key without a button that the Inbox reads differently.
+	mainOnly bool
 }
 
 type helpGroup struct {
@@ -63,13 +69,15 @@ func helpGroups() []helpGroup {
 		{"Workers", []helpEntry{
 			bound("Select a worker", "up", "down"),
 			bound("Next item that needs you", "f3"),
-			bound("Review the pending approval or question", "f4"),
+			{keys: []string{"f4"}, label: "Review the pending approval or question of the selected worker", action: keyActionNames["f4"],
+				inbox: "Review the pending approval or question: in the Inbox the first card, not necessarily the selected worker's"},
 			bound("Oldest pending approval, in any session", "f5"),
 			bound("Cancel the worker's work, after asking", "ctrl+k"),
 			bound("Retry a failed request", "ctrl+r"),
-			bound("Change the model, restart a failed request, or restart a working one with another model, which cancels it", "f8"),
+			bound("Change the model, or restart a working one: that cancels it, after asking. Also restarts a failed request", "f8"),
 			bound("Rename the worker", "f7"),
-			bound("Close the worker or section", "f1"),
+			{keys: []string{"f1"}, label: "Close the worker or section", action: keyActionNames["f1"],
+				inbox: "Close the worker or section: the Inbox closes workers only"},
 			bound("Close all failed workers of the section or tab", "ctrl+x"),
 			bound("Close all finished workers of the section or tab", "alt+x"),
 			bound("Clean up the worktree", "f6"),
@@ -80,15 +88,15 @@ func helpGroups() []helpGroup {
 			{keys: []string{"left", "right"}, label: "Fold or unfold the focused section header", action: "section-toggle"},
 		}},
 		{"Conversation", []helpEntry{
-			{keys: []string{"enter"}, label: "Send the message or queue it behind the running request", action: "send"},
-			bound("Interrupt and send: stop the running request and start the message at once", "ctrl+b", "alt+i"),
-			bound("Send now: the message goes into the running turn, which goes on", "ctrl+s", "alt+n"),
+			{keys: []string{"enter"}, label: "Queues behind the running request; an idle worker gets the message at once", action: "send"},
+			bound("Stops the running request, then starts your message (interrupt and send)", "ctrl+b", "alt+i"),
+			bound("Keeps the running request and adds your message (send now)", "ctrl+s", "alt+n"),
 			typed("Delete the word before the cursor (Option+Backspace)", "alt+backspace"),
-			typed("Delete all text before the cursor (Command+Backspace)", "ctrl+u"),
+			{keys: []string{"ctrl+u"}, label: "Delete all text before the cursor while a message is typed (Command+Backspace)", mainOnly: true},
 			bound("Scroll", "ctrl+u", "ctrl+d"),
 			bound("Scroll a page", "pgup", "pgdown"),
 			bound("Details of the worker", "ctrl+e"),
-			bound("Rendered or raw text", "ctrl+t"),
+			bound("Rendered or raw text; raw includes full errors", "ctrl+t"),
 			bound("Copy the worker's last reply as plain text", "ctrl+w"),
 			bound("Previous or next history entry", "ctrl+p", "ctrl+n"),
 			bound("The same, from the keyboard of a laptop", "alt+up", "alt+down"),
@@ -115,7 +123,7 @@ func helpGroups() []helpGroup {
 			typed("Back to the conversation", "esc"),
 		}},
 		{"Inbox", []helpEntry{
-			typed("Review or answer the first card in its dialog, or restart a stalled worker with another model", "f4"),
+			typed("Opens the first card, whichever worker is selected: review or answer it in its dialog, or restart a stalled worker with another model", "f4"),
 			typed("Inspect a question, approval or unread result for the selected worker", "alt+r"),
 			typed("Select a worker, a section header or a Claude subagent; its conversation or history shows below", "up", "down"),
 			typed("Fold or unfold a section, as on the main screen; Left and Right while a header is selected", "ctrl+g", "left", "right"),
@@ -158,6 +166,111 @@ func helpGroups() []helpGroup {
 	}
 }
 
+// helpGroupsShown is the help for the screen it covers: each way to send says
+// what it does right now, and a help opened from the Inbox starts with the
+// Inbox keys and names the entries that need the main screen. Those entries
+// are no buttons, so a click never does what the key cannot. Neither are the
+// send entries over a view that takes the keys, or in the demo.
+func (m model) helpGroupsShown() []helpGroup {
+	// A dialog or the worktree changes under the help read the keys first.
+	covered := m.question != nil || m.review != nil || m.decisionInspecting() || m.changes != nil
+	inbox := m.inboxShown() && !covered
+	enter, now, interrupt := m.helpSendStates(covered)
+	states := map[string]string{"send": enter, "send-now": now, "interrupt-send": interrupt}
+
+	groups := helpGroups()
+	for _, group := range groups {
+		for index := range group.entries {
+			entry := &group.entries[index]
+			if inbox {
+				switch {
+				case entry.mainOnly, entry.action != "" && !inboxReads(entry.keys[0]):
+					entry.label = "Needs the main screen (" + m.keys.ctrl("L") + "): " + entry.label
+					entry.action = ""
+				case entry.inbox != "":
+					entry.label = entry.inbox
+				}
+			}
+			if state, ok := states[entry.action]; ok {
+				entry.label += "\nNow: " + state
+				if covered || m.demo != nil {
+					entry.action = ""
+				}
+			}
+		}
+	}
+
+	if inbox {
+		first := slices.IndexFunc(groups, func(group helpGroup) bool { return group.title == "Inbox" })
+		own := groups[first]
+		groups = slices.Insert(slices.Delete(groups, first, first+1), 0, own)
+	}
+
+	return groups
+}
+
+// inboxReads reports whether a key of a help button does its work in the
+// Inbox: an Inbox key, a key of every view, or one handled before the screens.
+func inboxReads(key string) bool {
+	if _, ok := inboxKeyActions[key]; ok {
+		return true
+	}
+	for keyType := range earlyKeyActions {
+		if (tea.KeyMsg{Type: keyType}).String() == key {
+			return true
+		}
+	}
+
+	return key == "enter" || key == "?" || key == "alt+h" || key == "ctrl+q"
+}
+
+// helpSendStates says what Enter, Send now and Interrupt & send do with the
+// selected worker right now, in the order of the checks the keys run. The
+// common states stay short enough for one line at 50 columns, so the rows do
+// not move under the pointer when a worker finishes.
+func (m model) helpSendStates(covered bool) (enter, now, interrupt string) {
+	all := func(state string) (string, string, string) { return state, state, state }
+	switch {
+	case m.demo != nil:
+		// The demo sends nothing, whatever the sample worker is doing.
+		return all("locked, demo mode")
+	case covered:
+		return all("locked, close this view")
+	case !m.hasSelectedWorker():
+		return all("no worker selected")
+	case m.decisionExpired != "":
+		return all("locked, Esc the notice")
+	}
+
+	worker := m.data.Workers[m.selected]
+	draft := m.drafts[worker.ID]
+	_, canceling := m.cancellations[worker.ID]
+	switch {
+	case m.closingWorkers[worker.ID]:
+		return all("locked, worker closing")
+	case draft.pending:
+		return all("locked, still sending")
+	case canceling && draft.submission == nil:
+		return "sends after the cancel", "locked while canceling", "locked while canceling"
+	case canceling:
+		return all("locked while canceling")
+	case !knownStatus(worker.Status):
+		return "queues, status unknown", "locked, status unknown", "locked, status unknown"
+	case !m.busyWorker(worker):
+		return "sends at once (idle)", "sends like Enter (idle)", "sends like Enter (idle)"
+	}
+
+	enter, now, interrupt = "queues", "available", "available"
+	if reason := worker.SendNowUnavailable; reason != "" {
+		now = "locked: " + oneLine(reason)
+	}
+	if reason := worker.InterruptUnavailable; reason != "" {
+		interrupt = "locked: " + oneLine(reason)
+	}
+
+	return enter, now, interrupt
+}
+
 // helpMayOpen tells whether a "?" opens the help: not when it is pasted, and
 // not when it is the start or part of a message.
 func (m model) helpMayOpen(msg tea.KeyMsg) bool {
@@ -178,7 +291,7 @@ func (m *model) openHelp() {
 // helpLines wraps descriptions, including their clickable continuation lines.
 func (m model) helpLines(width int) []helpLine {
 	s := m.theme()
-	groups := helpGroups()
+	groups := m.helpGroupsShown()
 
 	column := 0
 	for _, group := range groups {
@@ -224,8 +337,9 @@ func (m model) helpBody() []string {
 }
 
 func (m *model) scrollHelp(delta int) {
-	total := len(m.helpLines(m.reviewWidth()))
-	m.help.offset = min(max(0, m.help.offset+delta), max(0, total-m.reviewHeight()))
+	last := max(0, len(m.helpLines(m.reviewWidth()))-m.reviewHeight())
+	// A wider window or a shorter help can leave the offset past the end.
+	m.help.offset = min(max(0, min(m.help.offset, last)+delta), last)
 }
 
 func (m model) helpKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
