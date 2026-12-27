@@ -94,7 +94,9 @@ request IDs for follow-ups and results.`,
                      archive the writers of this run of your conversation
                      automatically, so they take corrections until you close
                      them. Covers writers already open and later ones.
-                     Without it, auto-close applies.
+                     With the shared service, needs CODEX_THREAD_ID or
+                     CLAUDE_CODE_SESSION_ID. Without the option, auto-close
+                     applies.
   --conversation-label TEXT
                      Label of your conversation in the TUI, shared by all its
                      workers, old and new, until you set it again. Name the

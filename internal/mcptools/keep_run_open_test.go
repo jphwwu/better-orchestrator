@@ -18,7 +18,9 @@ func TestStartWorkerToolRefusesKeepRunOpenWhereItWouldBeIgnored(t *testing.T) {
 		want      string
 	}{
 		"no run label": {map[string]any{"role": "writing"}, "keep_run_open requires a run_label"},
-		"read-only":    {map[string]any{"run_label": "night"}, "keep_run_open applies only to writing workers"},
+		// The harness hosts a shared service and sends no conversation.
+		"no conversation": {map[string]any{"role": "writing", "run_label": "night"}, "keep_run_open requires a conversation ID"},
+		"read-only":       {map[string]any{"run_label": "night"}, "keep_run_open applies only to writing workers"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			arguments := test.arguments
