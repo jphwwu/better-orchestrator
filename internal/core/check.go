@@ -90,9 +90,10 @@ type CheckRun struct {
 
 // CheckCommandResult is one command of a check.
 type CheckCommandResult struct {
-	Command    string `json:"command"`
-	ExitCode   int    `json:"exit_code"`
-	DurationMS int64  `json:"duration_ms"`
+	Case       *RequiredCaseResult `json:"required_case,omitempty"`
+	Command    string              `json:"command"`
+	ExitCode   int                 `json:"exit_code"`
+	DurationMS int64               `json:"duration_ms"`
 	// TimedOut says the service ended the command at its time limit.
 	TimedOut bool `json:"timed_out,omitempty"`
 	// Output is the last lines of stdout and stderr, at most CheckTailBytes.
@@ -110,6 +111,7 @@ func (c *CheckRun) snapshot() *CheckRun {
 	copy.Commands = slices.Clone(c.Commands)
 	copy.ChangedPaths = slices.Clone(c.ChangedPaths)
 	for i := range copy.Commands {
+		copy.Commands[i].Case = clonePtr(copy.Commands[i].Case)
 		copy.Commands[i].Denials = slices.Clone(copy.Commands[i].Denials)
 	}
 	return &copy
@@ -157,9 +159,10 @@ func (c *CheckRun) notRun() bool {
 // omitCheckDetails keeps the configured shell and its arguments in detail
 // views. A running check still shows the command number and total.
 func (w *Worker) omitCheckDetails() {
-	if len(w.CheckCommands) > 0 && strings.HasPrefix(w.LatestActivity, "Running check ") {
+	if len(w.CheckCommands)+len(w.RequiredCases) > 0 && strings.HasPrefix(w.LatestActivity, "Running check ") {
 		w.LatestActivity, _, _ = strings.Cut(w.LatestActivity, ":")
 	}
+	w.RequiredCases = nil
 	w.CheckCommands = nil
 }
 
@@ -235,14 +238,18 @@ func (c *CheckRun) failure() *CheckCommandResult {
 	return nil
 }
 
-// Failed reports that the command did not pass: it timed out or exited with
-// a status other than zero.
-func (r CheckCommandResult) Failed() bool { return r.TimedOut || r.ExitCode != 0 }
+// Failed also checks the independent comparison, even on a zero exit.
+func (r CheckCommandResult) Failed() bool {
+	return r.TimedOut || r.ExitCode != 0 || r.Case != nil && (r.Case.Status != checkPassed || r.OutputTruncated || r.Case.Expected != r.Case.Actual)
+}
 
 // Outcome says how the command ended, such as "exit 1".
 func (r CheckCommandResult) Outcome() string {
 	if r.TimedOut {
 		return fmt.Sprintf("timed out (exit %d)", r.ExitCode)
+	}
+	if r.Case != nil && r.Failed() {
+		return fmt.Sprintf("required case %q, input %q: expected %q, got %q (exit %d)", r.Case.Version, r.Case.Input, r.Case.Expected, r.Case.Actual, r.ExitCode)
 	}
 	return fmt.Sprintf("exit %d", r.ExitCode)
 }
@@ -363,7 +370,7 @@ type checkDecision struct {
 func (s *Service) checkDecisionLocked(run *workerRun, request *requestRun, runError error) checkDecision {
 	w := run.worker
 	switch {
-	case len(w.CheckCommands) == 0 || w.Role != writing || w.ReviewOf != "":
+	case len(w.CheckCommands)+len(w.RequiredCases) == 0 || w.Role != writing || w.ReviewOf != "":
 		return checkDecision{}
 	case request.request.Check != nil:
 		// It ran already: a second capture of the same request.
@@ -441,7 +448,6 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 		return checkOutcome{interrupted: decision.interrupted}
 	}
 	w := run.worker
-	commands := slices.Clone(w.CheckCommands)
 	limit := s.checkLimitLocked()
 	check := request.request.Check
 	s.mu.Unlock()
@@ -470,7 +476,7 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 	defer release()
 
 	before := readWorktreeState(ctx, w)
-	if s.runCheckCommands(ctx, run, request, check, dirs, w.Worktree.Path, commands, limit) {
+	if s.runCheckCommands(ctx, run, request, check, dirs, w, before.revision, limit) {
 		return checkOutcome{interrupted: true}
 	}
 
@@ -558,8 +564,10 @@ func (s *Service) recordCheckProcesses(run *workerRun, w Worker, dirs sandbox.Ho
 // runCheckCommands runs the commands one after the other in the host sandbox
 // and records each result on check, until one does not pass, the request is
 // canceled or the service stops. It reports that the service stopped.
-func (s *Service) runCheckCommands(ctx context.Context, run *workerRun, request *requestRun, check *CheckRun, dirs sandbox.HostDirs, worktree string, commands []string, limit time.Duration) (interrupted bool) {
-	for i, command := range commands {
+func (s *Service) runCheckCommands(ctx context.Context, run *workerRun, request *requestRun, check *CheckRun, dirs sandbox.HostDirs, w Worker, revision RequestRevision, limit time.Duration) (interrupted bool) {
+	steps := checkInvocations(w.CheckCommands, w.RequiredCases)
+	for i, step := range steps {
+		command := step.command
 		// Every check command is heavy. The slot comes first, so the wait
 		// never counts toward the command's time limit.
 		hold, waitErr := s.takeHeavySlot(ctx, run, request)
@@ -578,15 +586,24 @@ func (s *Service) runCheckCommands(ctx context.Context, run *workerRun, request 
 		}
 
 		s.mu.Lock()
-		run.worker.LatestActivity = OneLineActivity(fmt.Sprintf("Running check %d of %d: %s", i+1, len(commands), command), MaxListedActivity)
+		filter := request.output.Filter
+		run.worker.LatestActivity = OneLineActivity(fmt.Sprintf("Running check %d of %d: %s", i+1, len(steps), command), MaxListedActivity)
 		s.mu.Unlock()
 
-		host := dirs.Command(command, worktree)
+		host := dirs.Command(command, w.Worktree.Path)
 		host.Timeout, host.OutputLimit = limit, CheckOutputLimit
 		started := time.Now()
-		output, err := s.runCheckCommand(ctx, host)
+		var output sandbox.CommandRun
+		var err error
+		// A mutable test script might swap the implementation and make the
+		// next command restore it before the final worktree observation.
+		if step.required != nil && revision.exactMatch(worktreeRevision(ctx, w.Worktree, w.ID)) != "verified" {
+			err = errors.New("worktree changed or unverifiable before required case")
+		} else {
+			output, err = s.runCheckCommand(ctx, host)
+		}
 		s.releaseHold(hold)
-		result := checkResult(command, output, time.Since(started))
+		result := step.result(output, time.Since(started), filter)
 
 		s.mu.Lock()
 		switch {
@@ -597,7 +614,7 @@ func (s *Service) runCheckCommands(ctx context.Context, run *workerRun, request 
 			// recovery marks it interrupted with its request.
 			interrupted = true
 		case err != nil:
-			check.Status, check.Error = checkError, fmt.Sprintf("%s: %v", command, err)
+			check.Status, check.Error = checkError, fmt.Sprintf("%s: %v", command, filter.Error(err))
 		default:
 			check.Commands = append(check.Commands, result)
 			if result.Failed() {

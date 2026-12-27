@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/redact"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
@@ -30,15 +32,16 @@ type JointCheckReport struct {
 }
 
 type JointCheckWriter struct {
-	WorkerID  string               `json:"worker_id"`
-	RequestID string               `json:"request_id"`
-	Branch    string               `json:"branch"`
-	Path      string               `json:"path"`
-	Revision  RequestRevision      `json:"revision"`
-	Files     []string             `json:"files"`
-	Review    *Review              `json:"review,omitempty"`
-	Commands  []string             `json:"commands"`
-	Results   []CheckCommandResult `json:"results,omitempty"`
+	RequiredCases []RequiredCase       `json:"required_cases,omitempty"`
+	WorkerID      string               `json:"worker_id"`
+	RequestID     string               `json:"request_id"`
+	Branch        string               `json:"branch"`
+	Path          string               `json:"path"`
+	Revision      RequestRevision      `json:"revision"`
+	Files         []string             `json:"files"`
+	Review        *Review              `json:"review,omitempty"`
+	Commands      []string             `json:"commands"`
+	Results       []CheckCommandResult `json:"results,omitempty"`
 }
 
 type JointCheckInput struct {
@@ -207,10 +210,18 @@ func jointCheckWriter(ctx context.Context, change RequestChanges, base jointChec
 	var commands []string
 	if check != nil {
 		for _, result := range check.Commands {
-			commands = append(commands, result.Command)
+			if result.Case == nil {
+				commands = append(commands, result.Command)
+			}
 		}
 	}
-	if !check.completePass(commands) || tree.Revision.exactMatch(check.Revision) != "verified" {
+	cases := change.RequiredCases
+	if len(cases) > 0 || change.Acceptance.RequiredCases == "verified" {
+		if len(cases) == 0 || change.Acceptance.RequiredCases != "verified" || check.caseStatus(cases, len(commands), tree.Revision) != "verified" {
+			return JointCheckWriter{}, errors.New("required cases missing, stale or unverified")
+		}
+	}
+	if !check.completePass(commands, cases) || tree.Revision.exactMatch(check.Revision) != "verified" {
 		return JointCheckWriter{}, errors.New("passing check for the exact writer revision is missing")
 	}
 	if _, err := normalizeCheckCommands(commands); err != nil {
@@ -225,13 +236,14 @@ func jointCheckWriter(ctx context.Context, change RequestChanges, base jointChec
 		}
 	}
 	return JointCheckWriter{WorkerID: change.WorkerID, RequestID: change.RequestID, Branch: tree.Branch,
-		Path: tree.Path, Revision: tree.Revision, Review: review, Commands: commands}, nil
+		Path: tree.Path, Revision: tree.Revision, Review: review, Commands: commands, RequiredCases: slices.Clone(cases)}, nil
 }
 
 func runJointCommands(ctx context.Context, input JointCheckInput, dirs sandbox.HostDirs, checkout string, combined RequestRevision, writers []JointCheckWriter) error {
 	for i := range writers {
 		writer := &writers[i]
-		for _, command := range writer.Commands {
+		for _, step := range checkInvocations(writer.Commands, writer.RequiredCases) {
+			command := step.command
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -240,9 +252,9 @@ func runJointCommands(ctx context.Context, input JointCheckInput, dirs sandbox.H
 			started := time.Now()
 			out, err := input.Run(ctx, host)
 			if err != nil {
-				return fmt.Errorf("writer %s, request %s, check %q: %w", writer.WorkerID, writer.RequestID, command, err)
+				return fmt.Errorf("writer %s, request %s, check %q: %w", writer.WorkerID, writer.RequestID, command, (redact.Filter{}).Error(err))
 			}
-			result := checkResult(command, out, time.Since(started))
+			result := step.result(out, time.Since(started), redact.Filter{})
 			writer.Results = append(writer.Results, result)
 			if err := ctx.Err(); err != nil {
 				return err

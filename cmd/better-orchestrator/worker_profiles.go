@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -219,6 +221,19 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	namedListFlag(flags, "skill", "skill to import from the owner's configuration (repeatable); an empty string clears the profile's list", func() *[]string { return &input.Skills })
 	flags.StringVar(&input.CopilotConfig, "copilot-config", "", "configuration import mode: isolated or user")
 	readPathFlag(flags, "; an empty string starts without the profile's read paths", func() *[]string { return &input.ReadPaths })
+	flags.Func("required-case", "independent writer case as JSON with version, command, input and expected (repeatable)", func(raw string) error {
+		var c core.RequiredCase
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&c); err != nil {
+			return err
+		}
+		if decoder.Decode(new(json.RawMessage)) != io.EOF {
+			return errors.New("expected a single required case")
+		}
+		input.RequiredCases = append(input.RequiredCases, c)
+		return nil
+	})
 	checkFlags(flags, "; --check replaces the profile's checks, --no-check starts without them", func() *[]string { return &input.CheckCommands })
 	databaseFlags(flags, "; overrides the profile's, an empty string starts without it", func() *string {
 		if input.EnvFile == nil {

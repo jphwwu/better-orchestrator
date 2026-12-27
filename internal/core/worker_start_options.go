@@ -43,7 +43,8 @@ type WorkerStartOptions struct {
 	MaxCredits        *int `json:"max_credits,omitempty" jsonschema:"Copilot CLI only: soft AI credit cap per session, minimum 30. The final model call may overshoot. The model sees its budget and may cut its task short."`
 	MaxSteps          *int `json:"max_steps,omitempty" jsonschema:"Read-only workers only: after this many steps (tool calls) of a request, the service asks the worker once, through send now, to answer with its result so far; where the runtime cannot take a message mid-turn it records a notice instead. Nothing is canceled. At least 1; without it there is no limit. The request's step_limit shows what happened"`
 
-	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands run in the host sandbox after each request completes and before any review; overrides a profile's check commands, an empty list starts without them"`
+	RequiredCases []RequiredCase `json:"required_cases,omitzero" jsonschema:"Writing workers only. Fixed independent stdout checks set before start and repeated on every completed turn and joint tree. At most eight commands including check_commands."`
+	CheckCommands []string       `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands run in the host sandbox after each request completes and before any review; overrides a profile's check commands, an empty list starts without them"`
 
 	EnvFile        *string `json:"env_file,omitempty" jsonschema:"Writing workers only: absolute path of an env file for the commands the service runs itself; overrides a profile's env file, an empty string starts without it. The preview shows it resolved, or names the path and the rule that refuses it"`
 	AllowLocalhost []int   `json:"allow_localhost,omitzero" jsonschema:"Writing workers only: TCP ports on localhost (1 to 65535) the commands the service runs itself may connect to; overrides a profile's ports, an empty list starts without them"`
@@ -88,7 +89,8 @@ type WorkerStartPreview struct {
 	StallAfterSeconds *int `json:"stall_after_seconds,omitempty"`
 	MaxCredits        *int `json:"max_credits,omitempty"`
 	// MaxSteps is the read-only worker's step limit.
-	MaxSteps *int `json:"max_steps,omitempty"`
+	MaxSteps      *int           `json:"max_steps,omitempty"`
+	RequiredCases []RequiredCase `json:"required_cases,omitzero"`
 	// CheckCommands are the check commands the worker would start with.
 	CheckCommands []string `json:"check_commands,omitempty"`
 	// EnvFile is the resolved env file and AllowLocalhost the localhost
@@ -153,6 +155,7 @@ type startSettings struct {
 	CommitConvention string
 	worker.StartPolicy
 	worker.StartAccess
+	RequiredCases []RequiredCase
 	worker.ModelSettings
 	DiffBase          *DiffBase
 	StallAfterSeconds *int
@@ -379,6 +382,9 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 	}
 	runtime := options.Runtime.orDefault()
 	if options.ProjectOnly {
+		if options.RequiredCases != nil {
+			return resolvedStart{}, errors.New("project_only does not permit required_cases host checks")
+		}
 		if err := options.checkProjectAccess(runtime); err != nil {
 			return resolvedStart{}, err
 		}
@@ -416,7 +422,10 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 	if err != nil {
 		return resolvedStart{}, err
 	}
-	if len(checks) > 0 && role != writing {
+	if err := validateRequiredCases(options.RequiredCases, len(checks)); err != nil {
+		return resolvedStart{}, err
+	}
+	if (len(checks) > 0 || options.RequiredCases != nil) && role != writing {
 		return resolvedStart{}, errors.New("check applies only to writing workers; a read-only worker never runs a check")
 	}
 	ports, err := normalizeLocalhostPorts(options.AllowLocalhost)
@@ -469,7 +478,7 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 	launch := resolvedStart{
 		Reviewer: options.Reviewer,
 		startSettings: startSettings{
-			Profile: options.Profile, Runtime: runtime, Role: role, Kind: workerLabel(options.Kind), ModelSettings: settings,
+			RequiredCases: slices.Clone(options.RequiredCases), Profile: options.Profile, Runtime: runtime, Role: role, Kind: workerLabel(options.Kind), ModelSettings: settings,
 			StartPolicy: worker.StartPolicy{
 				AskApprovals: role == writing && options.AskApprovals,
 				NoQuestions:  options.NoQuestions != nil && *options.NoQuestions,
