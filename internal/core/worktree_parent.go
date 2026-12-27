@@ -72,8 +72,9 @@ func removeWorktreeAt(path string, remove func() error) error {
 
 // reconcileWorktreeParent puts the directory around a worker's worktree back
 // into the state a crash interrupted: closed around a worktree that is there,
-// and gone when it holds nothing. It leaves a directory with anything else in
-// it as it is.
+// and gone when it holds nothing and the worker's record names the worktree.
+// Without that record only the name ties an empty directory to the worker, so
+// it stays. It also leaves a directory with anything else in it as it is.
 func (s *Service) reconcileWorktreeParent(w Worker) error {
 	root, err := s.worktreeRoot()
 	if err != nil {
@@ -84,7 +85,8 @@ func (s *Service) reconcileWorktreeParent(w Worker) error {
 	case w.Worktree != nil:
 		parent = ownWorktreeParent(w.Worktree.Path)
 	case w.Role == writing && s.closesWorktreeParent(w.Runtime):
-		// The start stopped before it recorded the worktree.
+		// No record: the start stopped before it wrote one, or the worker
+		// handed its worktree over.
 		parent = workerCheckoutPath(root, w.ID)
 	}
 	if parent == "" || filepath.Dir(parent) != root {
@@ -106,6 +108,8 @@ func (s *Service) reconcileWorktreeParent(w Worker) error {
 	switch {
 	case err != nil:
 		return err
+	case len(entries) == 0 && w.Worktree == nil:
+		return fmt.Errorf("%s is empty and no worktree record names it; it stays", parent)
 	case len(entries) == 0:
 		return unix.Rmdir(parent)
 	case len(entries) == 1 && entries[0].Name() == filepath.Base(parent) && entries[0].IsDir():

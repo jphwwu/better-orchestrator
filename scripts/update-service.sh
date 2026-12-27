@@ -13,8 +13,9 @@
 # After a restart, wait up to two minutes for a response from the new build.
 # An unconfirmed restart leaves the service running for a repeat check.
 #
-# Exit codes: 0 the service runs the current build (or none runs; the next
-# command starts it), 1 an error (including a service that runs another
+# Exit codes: 0 the service runs the current build (or none ran; a command that
+# starts one from then on runs it, and a start already under way is checked by
+# running this again), 1 an error (including a service that runs another
 # executable than this checkout's bin/better-orchestrator, which is never
 # stopped, and a new build that cannot be signed or cannot restore the
 # history, which is never installed), 2 workers are busy and nothing was

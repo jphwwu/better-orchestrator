@@ -283,80 +283,126 @@ func gitCommand(ctx context.Context, checkout string, args ...string) *exec.Cmd 
 // the checkout is rebuilt from it only when its Git registration and ownership
 // file say the orchestrator created it for this worker.
 //
+// A nil tree without an error means that nothing is left: no record and no
+// directory. With an error the directory at the expected place stays. It says
+// either why the directory cannot be proven to be the orchestrator's own and
+// how to check it, or that the check could not run and is repeated.
+func (s *Service) leftoverStartWorktree(w Worker) (*Worktree, error) {
+	if w.Worktree != nil {
+		return w.Worktree, nil
+	}
+	if w.Role != writing {
+		return nil, nil
+	}
+
+	root, err := s.worktreeRoot()
+	if err != nil {
+		return nil, err
+	}
+	directory := workerCheckoutPath(root, w.ID)
+	tree, err := s.unrecordedCheckout(w, directory)
+	var missing missingProof
+	switch {
+	case errors.As(err, &missing):
+		return nil, fmt.Errorf("keeping %s, which cannot be proven to be the checkout of worker %s: %w. "+
+			"Check it and `git -C %s worktree list` before you remove it by hand", directory, w.ID, err, w.Repository)
+	case err != nil:
+		// A timeout, a shutdown, a Git or a file error proves nothing either
+		// way: the checkout may well be the worker's own.
+		return nil, fmt.Errorf("could not check %s, the directory of worker %s: %w. "+
+			"Do not remove it by hand; the next start checks it again", directory, w.ID, err)
+	}
+
+	return tree, nil
+}
+
+// missingProof is a finding that a directory is not the checkout of a worker,
+// as opposed to a check of it that could not run.
+type missingProof string
+
+func (p missingProof) Error() string { return string(p) }
+
+// unrecordedCheckout rebuilds the checkout of w from what Git and the
+// ownership file say. It is directory itself or, for a runtime that closes the
+// parent, lies inside it.
+//
 // The base commit of a rebuilt checkout is unknown. It is set to the branch
 // tip only when another ref also contains that tip, so the branch carries no
 // commits of its own; otherwise it stays empty, and the rollback keeps the
 // checkout and its branch.
-//
-// gone reports that nothing is left: no record and no directory. A nil tree
-// with gone false is a leftover that cannot be proven to be the
-// orchestrator's own.
-func (s *Service) leftoverStartWorktree(w Worker) (tree *Worktree, gone bool) {
-	if w.Worktree != nil {
-		return w.Worktree, false
-	}
-	if w.Role != writing {
-		return nil, true
-	}
-
+func (s *Service) unrecordedCheckout(w Worker, directory string) (*Worktree, error) {
 	ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
 	defer cancel()
 
-	root, err := s.worktreeRoot()
-	if err != nil {
-		return nil, false
-	}
-	path := workerCheckoutPath(root, w.ID)
-	if s.closesWorktreeParent(w.Runtime) {
-		// An empty parent alone has no ownership evidence. Do not follow a
-		// replacement link or remove a directory by its expected name.
-		parent, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, true
-		}
-		if err != nil || !parent.IsDir() {
-			return nil, false
-		}
-		path = filepath.Join(path, w.ID)
-		if _, err := os.Lstat(path); err != nil {
-			return nil, false
-		}
-	}
+	path := directory
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, true
+		return nil, nil
 	}
-	if err != nil || !info.IsDir() {
-		return nil, false
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		// Do not follow a replacement link.
+		return nil, missingProof("it is not a directory")
+	}
+	if s.closesWorktreeParent(w.Runtime) {
+		// An empty parent alone has no ownership evidence. Do not remove a
+		// directory by its expected name.
+		path = filepath.Join(path, w.ID)
+		info, err = os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, missingProof("it holds no checkout")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, missingProof(path + " is not a directory")
+		}
+	}
+	// Git would search the directories above one without a registration.
+	registration, err := os.Lstat(filepath.Join(path, ".git"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, missingProof("it has no Git registration")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !registration.Mode().IsRegular() {
+		return nil, missingProof("its .git is not the file of a linked worktree")
 	}
 
-	tree = &Worktree{Path: path, Branch: workerBranch(w.ID), Restored: true}
-	branch, err := gitOutput(ctx, path, "symbolic-ref", "--short", "HEAD")
-	if err != nil || branch != tree.Branch {
-		return nil, false
+	tree := &Worktree{Path: path, Branch: workerBranch(w.ID), Restored: true}
+	ref, err := symbolicHead(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if ref != "refs/heads/"+tree.Branch {
+		return nil, missingProof("it does not have the branch " + tree.Branch + " checked out")
 	}
 	tip, err := gitOutput(ctx, path, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	if tree.GitDir, err = gitOutput(ctx, path, "rev-parse", "--absolute-git-dir"); err != nil {
-		return nil, false
+		return nil, err
 	}
 	commonDir, err := gitOutput(ctx, path, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	if tree.CommonDir, err = filepath.EvalSymlinks(commonDir); err != nil {
-		return nil, false
+		return nil, err
 	}
 	if err := verifyWorktree(ctx, tree, w.ID); err != nil {
-		return nil, false
+		return nil, err
 	}
 	if sharedTip(ctx, path, tip, tree.Branch) {
 		tree.BaseCommit = tip
 	}
 
-	return tree, false
+	return tree, nil
 }
 
 // sharedTip reports whether a ref other than the given branch contains the
@@ -388,17 +434,18 @@ func (s *Service) worktreeRoot() (string, error) {
 // complete, and records the checkout on the worker so a failed removal is
 // retried after the next restart. It only touches the directory
 // <state>/worktrees/<id> and the branch better-orchestrator/<id>, never forces
-// the removal, and keeps a checkout that has changes (git refuses) or whose
-// branch has commits of its own. A checkout that is already gone counts as
-// removed once its branch is deleted or has moved on, and a start that left
-// nothing behind counts as removed as well.
+// the removal, and keeps a checkout that has changes (git refuses), one it
+// cannot prove to be its own, or one whose branch has commits of its own. A
+// checkout that is already gone counts as removed once its branch is deleted
+// or has moved on, and a start that left nothing behind counts as removed as
+// well.
 func (s *Service) rollBackStart(w *Worker) error {
-	tree, gone := s.leftoverStartWorktree(*w)
-	if gone {
-		w.WorktreeRemoved = true
-		return nil
+	tree, err := s.leftoverStartWorktree(*w)
+	if err != nil {
+		return err
 	}
 	if tree == nil {
+		w.WorktreeRemoved = true
 		return nil
 	}
 

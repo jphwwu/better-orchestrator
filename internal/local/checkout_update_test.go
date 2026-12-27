@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	debugbuild "debug/buildinfo"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"golang.org/x/sys/unix"
 )
 
@@ -579,6 +581,273 @@ func TestServiceIdentityInspectionLeavesAResultForDelivery(t *testing.T) {
 	if bundle.Code != http.StatusOK || !strings.Contains(bundle.Body.String(), "request_one") ||
 		strings.Contains(bundle.Body.String(), `"repeat":true`) {
 		t.Fatalf("first delivery after two inspections = %d %s", bundle.Code, bundle.Body)
+	}
+}
+
+// newIdleCheckout is a checkout without a running service: the installed
+// binary is the previous build and the candidate the new one. Services started
+// from then on report the new build ID unless a test sets another.
+func newIdleCheckout(t *testing.T) *delayedCheckout {
+	t.Helper()
+	checkout := newDelayedCheckout(t, false)
+	pid, err := coordinatorPeerPID(t.Context(), checkout.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	<-checkout.oldExited
+	if err := os.Remove(filepath.Join(checkout.state, "launches")); err != nil {
+		t.Fatal(err)
+	}
+	// Without version control settings the previous build differs from the
+	// candidate, as two builds of a checkout do.
+	goBuild(t, "-buildvcs=false", "-o", checkout.installed, "./testdata/fakeservice")
+	checkout.release(t)
+	return checkout
+}
+
+// autostart starts the installed binary the way a client does that cannot
+// reach the coordinator socket, including its restarts.
+func (c *delayedCheckout) autostart(t *testing.T) <-chan error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		client := clientForDirectory(c.state, coordinator)
+		done <- client.startSharedService(t.Context(), c.state, c.installed, io.Discard, (*exec.Cmd).Start)
+	}()
+	return done
+}
+
+// activate runs one update that finds the new build's history restorable.
+func (c *delayedCheckout) activate(t *testing.T, limit time.Duration, out io.Writer) error {
+	t.Helper()
+	return activateCheckoutBuild(t.Context(), c.state, c.candidate, c.installed, checkoutFixtureBuildID, false, limit, out,
+		func(context.Context, io.Writer) error { return nil })
+}
+
+// running reports the service that answers on the coordinator socket.
+func (c *delayedCheckout) running(t *testing.T) ServiceIdentity {
+	t.Helper()
+	identity, err := updateServiceIdentity(t.Context(), clientForDirectory(c.state, coordinator))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identity
+}
+
+func fileBuild(t *testing.T, path string) buildinfo.Build {
+	t.Helper()
+	info, err := debugbuild.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buildinfo.From(info)
+}
+
+// aroundIdleReservation runs before and after around the moment an update
+// without a running service reserves the service lock.
+func aroundIdleReservation(t *testing.T, before, after func()) {
+	t.Helper()
+	reserve := reserveIdleService
+	t.Cleanup(func() { reserveIdleService = reserve })
+	reserveIdleService = func(dir string) (*os.File, error) {
+		before()
+		lock, err := reserve(dir)
+		after()
+		return lock, err
+	}
+}
+
+// A client's autostart takes the service lock after the last check and before
+// the update reserves it. Nothing is replaced, and the next update takes over
+// that older service, which has no identity route.
+func TestCheckoutUpdateKeepsTheBuildWhenAnAutostartWinsTheSwap(t *testing.T) {
+	checkout := newIdleCheckout(t)
+	installed, err := os.Stat(checkout.installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := fileBuild(t, checkout.candidate)
+	aroundIdleReservation(t, func() {
+		t.Setenv("FAKE_SERVICE_BUILD_ID", "")
+		if err := <-checkout.autostart(t); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("FAKE_SERVICE_BUILD_ID", checkoutFixtureBuildID)
+	}, func() {})
+
+	var output strings.Builder
+	err = checkout.activate(t, 10*time.Second, &output)
+
+	if err == nil || !strings.Contains(err.Error(), "cannot reserve the idle service") || strings.Contains(output.String(), "new build (pid") {
+		t.Fatalf("update beside the autostart = %v\n%s", err, &output)
+	}
+	if kept, err := os.Stat(checkout.installed); err != nil || !os.SameFile(installed, kept) {
+		t.Fatalf("installed binary after the refused update: %v", err)
+	}
+	if launches := checkout.launches(t); len(launches) != 1 {
+		t.Fatalf("launches = %q, want only the client's service", launches)
+	}
+
+	var again strings.Builder
+	if err := checkout.activate(t, 10*time.Second, &again); err != nil || !strings.Contains(again.String(), "runs the new build (pid") {
+		t.Fatalf("next update = %v\n%s", err, &again)
+	}
+	if identity, launches := checkout.running(t), checkout.launches(t); identity.Build != next || len(launches) != 2 {
+		t.Fatalf("running = %+v, launches = %q, want one new service on %s", identity, launches, next)
+	}
+}
+
+// While the update holds the lock, a second updater is refused and an autostart
+// of the previous build exits. The client's restart after the swap runs the new
+// build, and no further start follows.
+func TestCheckoutUpdateHoldsOffAnAutostartDuringTheSwap(t *testing.T) {
+	checkout := newIdleCheckout(t)
+	next := fileBuild(t, checkout.candidate)
+	var autostarted <-chan error
+	aroundIdleReservation(t, func() {}, func() {
+		if err := checkout.activate(t, time.Second, io.Discard); err == nil || !strings.Contains(err.Error(), "another update is already running") {
+			t.Fatalf("second updater during the swap = %v", err)
+		}
+		autostarted = checkout.autostart(t)
+		// The second start proves that the first found the lock taken. The
+		// client waits before a third one, so the swap ends ahead of it.
+		waitCheckoutFixture(t, func() bool {
+			data, err := os.ReadFile(filepath.Join(checkout.state, "launches"))
+			if err != nil || strings.Count(string(data), "\n") < 2 {
+				return false
+			}
+			last, _, _ := strings.Cut(strings.Split(string(data), "\n")[1], " ")
+			pid, err := strconv.Atoi(last)
+			return err == nil && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+		})
+	})
+
+	var output strings.Builder
+	if err := checkout.activate(t, 10*time.Second, &output); err != nil || strings.Contains(output.String(), "new build (pid") {
+		t.Fatalf("update without a service = %v\n%s", err, &output)
+	}
+	if err := <-autostarted; err != nil {
+		t.Fatal(err)
+	}
+	identity, launches := checkout.running(t), checkout.launches(t)
+	if identity.Build != next || len(launches) != 3 {
+		t.Fatalf("running = %+v, launches = %q, want two refused starts and one on %s", identity, launches, next)
+	}
+
+	copyCheckoutFixture(t, checkout.installed, checkout.candidate)
+	var again strings.Builder
+	if err := checkout.repeat(t, 10*time.Second, &again); err != nil || !strings.Contains(again.String(), fmt.Sprintf("(pid %d) already runs", identity.PID)) {
+		t.Fatalf("repeat update = %v\n%s", err, &again)
+	}
+	if launches := checkout.launches(t); len(launches) != 3 {
+		t.Fatalf("launches after the repeat = %q", launches)
+	}
+}
+
+// startPreviousService starts the installed binary and returns before it has
+// taken the service lock, which it does once gate exists.
+func (c *delayedCheckout) startPreviousService(t *testing.T, gate string, env ...string) (pid int) {
+	t.Helper()
+	service := exec.Command(c.installed, "serve")
+	service.Env = append(os.Environ(), "FAKE_LOCK_GATE="+gate)
+	service.Env = append(service.Env, env...)
+	if err := service.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = service.Wait(); close(exited) }()
+	t.Cleanup(func() { _ = service.Process.Kill(); <-exited })
+	waitCheckoutFixture(t, func() bool {
+		_, err := os.Stat(filepath.Join(c.state, "launches"))
+		return err == nil
+	})
+	return service.Process.Pid
+}
+
+// A start of the previous build that has not taken the lock yet is invisible to
+// the update and serves afterwards. The update claims nothing about it, a probe
+// it does not answer stops nothing, and the next update replaces it.
+func TestCheckoutUpdateNamesNoBuildForAStartAlreadyUnderWay(t *testing.T) {
+	for _, previous := range []struct {
+		name    string
+		buildID string
+		silent  bool
+	}{
+		{"previous build that answers late", "previous-build", true},
+		{"older build without an identity route", "", false},
+	} {
+		t.Run(previous.name, func(t *testing.T) {
+			checkout := newIdleCheckout(t)
+			next := fileBuild(t, checkout.candidate)
+			gate, answer := filepath.Join(checkout.state, "lock-gate"), filepath.Join(checkout.state, "answer")
+			if !previous.silent {
+				answer = ""
+			}
+			pid := checkout.startPreviousService(t, gate, "FAKE_SERVICE_BUILD_ID="+previous.buildID, "FAKE_READY_FILE="+answer)
+
+			var output strings.Builder
+			if err := checkout.activate(t, 10*time.Second, &output); err != nil {
+				t.Fatalf("update = %v\n%s", err, &output)
+			}
+			if !strings.Contains(output.String(), "A start already under way may still run the previous build") {
+				t.Fatalf("update output = %q, want the unresolved start named", &output)
+			}
+
+			writeUpdateFixture(t, gate, "")
+			waitCheckoutFixture(t, func() bool {
+				_, err := RunningWorkers(t.Context(), checkout.state)
+				return err == nil
+			})
+			copyCheckoutFixture(t, checkout.installed, checkout.candidate)
+			if previous.silent {
+				var unanswered strings.Builder
+				err := checkout.activate(t, 300*time.Millisecond, &unanswered)
+				if !errors.Is(err, context.DeadlineExceeded) || unanswered.Len() != 0 {
+					t.Fatalf("repeat without an answer = %v, output %q", err, &unanswered)
+				}
+				if peer, err := coordinatorPeerPID(t.Context(), checkout.state); err != nil || peer != pid || len(checkout.launches(t)) != 1 {
+					t.Fatalf("after the unanswered probe: peer %d, %v, launches = %q", peer, err, checkout.launches(t))
+				}
+				writeUpdateFixture(t, answer, "")
+			}
+
+			var again strings.Builder
+			if err := checkout.activate(t, 10*time.Second, &again); err != nil || !strings.Contains(again.String(), "runs the new build (pid") {
+				t.Fatalf("next update = %v\n%s", err, &again)
+			}
+			if identity, launches := checkout.running(t), checkout.launches(t); identity.PID == pid || identity.Build != next || len(launches) != 2 {
+				t.Fatalf("running = %+v, launches = %q, want one new service on %s", identity, launches, next)
+			}
+		})
+	}
+}
+
+// The note about a start under way belongs to the update's success, so an
+// update nobody hears does not end as one. Repeating it delivers the note
+// without starting or replacing anything.
+func TestCheckoutUpdateWithoutAServiceFailsWhenItsOutcomeReachesNobody(t *testing.T) {
+	checkout := newIdleCheckout(t)
+
+	err := checkout.activate(t, 10*time.Second, closedReceiver{})
+
+	if !errors.Is(err, io.ErrClosedPipe) || !strings.Contains(err.Error(), "Run the update again") {
+		t.Fatalf("update without a receiver = %v", err)
+	}
+	copyCheckoutFixture(t, checkout.installed, checkout.candidate)
+	installed, err := os.Stat(checkout.installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var again strings.Builder
+	if err := checkout.activate(t, 10*time.Second, &again); err != nil || !strings.Contains(again.String(), "No shared service ran") {
+		t.Fatalf("repeat update = %v\n%s", err, &again)
+	}
+	kept, err := os.Stat(checkout.installed)
+	if _, statErr := os.Stat(filepath.Join(checkout.state, "launches")); err != nil || !os.SameFile(installed, kept) || !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("repeat replaced the binary (%v) or started a service (%v)", err, statErr)
 	}
 }
 
