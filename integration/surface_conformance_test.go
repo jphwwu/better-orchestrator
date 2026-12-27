@@ -525,7 +525,7 @@ func TestSurfaceConformanceEvidence(t *testing.T) {
 	waitForWriterInspection(f.harness, receipt.RequestID)
 	f.mcp = connectMCP(f.harness)
 	f.inspectEvidence(receipt, evidenceState{
-		check: "passed", match: "unverified", review: "clean", reviewVerified: true,
+		check: "passed", match: "unverified", review: "clean", reviewVerified: false,
 		next: "Inspect check details in status and run a new checked writer request.", blocker: "check revision unverified",
 	})
 

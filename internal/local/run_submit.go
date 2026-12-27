@@ -16,7 +16,7 @@ func registerRunSubmit(mux *http.ServeMux, service *core.Service, actor role) {
 	if actor != coordinator {
 		return
 	}
-	mux.HandleFunc("POST "+runSubmitPath, func(w http.ResponseWriter, r *http.Request) {
+	submit := func(w http.ResponseWriter, r *http.Request) {
 		var input core.SubmitInput
 		if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 			writeError(w, http.StatusBadRequest, err)
@@ -29,7 +29,9 @@ func registerRunSubmit(mux *http.ServeMux, service *core.Service, actor role) {
 			return
 		}
 		writeRequest(w, result, err)
-	})
+	}
+	mux.HandleFunc("POST "+runSubmitPath, submit)
+	mux.HandleFunc("POST /v3"+runSubmitPath, submit)
 }
 
 func (c *Client) SubmitRun(ctx context.Context, input core.SubmitInput) (core.RunSubmitResult, error) {
@@ -37,6 +39,10 @@ func (c *Client) SubmitRun(ctx context.Context, input core.SubmitInput) (core.Ru
 	if err != nil {
 		return core.RunSubmitResult{}, err
 	}
-	result, err := call[core.RunSubmitResult](ctx, c, http.MethodPost, runSubmitPath, bytes.NewReader(body))
+	path := runSubmitPath
+	if input.Reviewer.MayReview(input.Profile, input.NoReview, input.Task) {
+		path = "/v3" + path
+	}
+	result, err := call[core.RunSubmitResult](ctx, c, http.MethodPost, path, bytes.NewReader(body))
 	return result, err
 }

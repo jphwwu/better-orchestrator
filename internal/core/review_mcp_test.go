@@ -101,7 +101,7 @@ func TestCodexReviewPanelInheritsWriterMCPServers(t *testing.T) {
 			}
 
 			writer.reply <- actionableVerdict
-			other.reply <- `{"verdict":"clean"}`
+			other.reply <- coveredClean
 			waitReviewRequest(t, s, original.Review.Reviewers[0].RequestID)
 			panel := waitReviewRequest(t, s, original.Review.Reviewers[1].RequestID)
 			// The panel returns to pending while the verifier runs.
@@ -143,8 +143,8 @@ func TestCodexReviewPanelInheritsWriterMCPServers(t *testing.T) {
 			}
 			requireMCPSelection(t, nextCodex.Descriptor.MCPServers, tc.selected)
 			waitScriptedTurn(t, other)
-			writer.reply <- `{"verdict":"clean"}`
-			other.reply <- `{"verdict":"clean"}`
+			writer.reply <- coveredClean
+			other.reply <- coveredClean
 			waitReviewRequest(t, s, round.Review.Reviewers[0].RequestID)
 			waitReviewRequest(t, s, round.Review.Reviewers[1].RequestID)
 			final := waitReviewRequest(t, s, receipt.RequestID)
@@ -192,7 +192,7 @@ func TestIndependentReviewAndFollowUpReviewInheritWriterMCPServers(t *testing.T)
 		t.Fatalf("reviewer task: %s", first.Task)
 	}
 	requireMCPSelection(t, first.Descriptor.MCPServers, selection)
-	writer.reply <- `{"verdict":"clean"}`
+	writer.reply <- coveredClean
 	if _, err := s.Wait(t.Context(), review.RequestID); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestIndependentReviewAndFollowUpReviewInheritWriterMCPServers(t *testing.T)
 		t.Fatalf("follow-up reviewer task: %s", second.Task)
 	}
 	requireMCPSelection(t, second.Descriptor.MCPServers, selection)
-	writer.reply <- `{"verdict":"clean"}`
+	writer.reply <- coveredClean
 	if _, err := s.Wait(t.Context(), extended.Review.ReviewerRequestID); err != nil {
 		t.Fatal(err)
 	}

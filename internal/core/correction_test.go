@@ -15,7 +15,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-const actionableVerdict = `{"verdict":"findings","findings":[{"file":"answer","line":1,"message":"Return 42."}]}`
+const actionableVerdict = withCoverage + `{"verdict":"findings","findings":[{"file":"answer","line":1,"message":"Return 42."}]}`
 
 // Script only the model turns. Requests, revision capture, reviewer snapshots,
 // ownership, result delivery and recovery use the production service.
@@ -171,7 +171,7 @@ func TestCorrectionLoopLocalEndToEnd(t *testing.T) {
 	if err != nil || string(content) != "42" {
 		t.Fatalf("reviewed answer = %q, %v", content, err)
 	}
-	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.reviewer.reply <- coveredClean
 	verdict := f.wait(corrected.Review.ReviewerRequestID)
 	if !strings.Contains(verdict.Reply, "skipped device tests") || !strings.Contains(verdict.Reply, "go test ./answer") {
 		t.Fatalf("reply-only result omits tests: %q", verdict.Reply)
@@ -394,7 +394,7 @@ func TestCorrectionRequiresAssignedBranchAtReviewCompletionAndDispatch(t *testin
 					f.mu.Unlock()
 					t.Fatal(err)
 				}
-				f.completeLocked(run, run.active, actionableVerdict, nil, finishEvidence{reviewCheckout: review.Revision})
+				f.completeLocked(run, run.active, fixtureReview(run.worker.Repository, actionableVerdict), nil, finishEvidence{reviewCheckout: review.Revision})
 				f.mu.Unlock()
 				result := f.wait(review.ReviewerRequestID)
 				if result.Correction.Round != 1 {
@@ -427,7 +427,7 @@ func TestCancelingReviewerStopsItsReviewAndFutureCorrections(t *testing.T) {
 func TestExplicitCorrectionReviewRequiresCurrentWritingRequestAndOwner(t *testing.T) {
 	t.Parallel()
 	f := startCorrectionFixture(t, 1)
-	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.reviewer.reply <- coveredClean
 	f.wait(f.original.Review.ReviewerRequestID)
 	latest, err := f.Submit(SubmitInput{WorkerID: f.original.WorkerID, Task: "Manual follow-up"}, User)
 	if err != nil {

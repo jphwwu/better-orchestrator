@@ -58,7 +58,7 @@ func TestIndependentReviewRefusesReadPathReplacedBySecretStoreLink(t *testing.T)
 			t.Fatal(err)
 		}
 	})
-	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.reviewer.reply <- coveredClean
 	reviewerID := f.original.Review.ReviewerRequestID
 	f.wait(reviewerID)
 
@@ -121,7 +121,7 @@ func TestCodexReviewRunsWhenInheritedReadPathBecomesUnsafe(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.reviewer.reply <- coveredClean
 
 	if reviewed := f.wait(f.original.Review.ReviewerRequestID); reviewed.Review.Status != reviewClean {
 		t.Fatalf("Codex review = %+v, want a clean verdict", reviewed.Review)
@@ -262,7 +262,7 @@ func (*preparingReadPathReviewer) Open(context.Context, context.Context, worker.
 
 func (b *preparingReadPathReviewer) Run(session worker.Session, request worker.Request) (worker.Session, string, error) {
 	session, reply, err := b.scriptedReviewRuntime.Run(session, request)
-	if reply == actionableVerdict && b.afterFindings != nil {
+	if strings.Contains(reply, `"verdict":"findings"`) && b.afterFindings != nil {
 		session = readPathReviewSession{afterFindings: b.afterFindings}
 	}
 

@@ -2,9 +2,6 @@ package integration
 
 import (
 	"encoding/json"
-	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +16,7 @@ import (
 // own patch before the scripted provider issues a verdict.
 func TestCLICorrectionRoundAndLaterEdit(t *testing.T) {
 	const finding = `{"verdict":"findings","findings":[{"file":"shared.txt","message":"Use 42 for the answer."}]}`
-	steps := []struct{ expect, command, reply string }{
+	steps := []checkStep{
 		{"Implement the answer", "printf '41\\n' > shared.txt", ""},
 		{"step-1", "", "Implemented."},
 		{"Independently review", "cat unstaged.patch", ""},
@@ -30,32 +27,7 @@ func TestCLICorrectionRoundAndLaterEdit(t *testing.T) {
 		{"+42", "", `{"verdict":"clean"}`},
 	}
 	var calls atomic.Int32
-	h := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/responses") {
-			http.NotFound(w, r)
-			return
-		}
-		i := int(calls.Add(1)) - 1
-		body, err := io.ReadAll(r.Body)
-		if err != nil || i >= len(steps) || !strings.Contains(string(body), steps[i].expect) {
-			t.Errorf("unexpected scripted provider request at step %d", i+1)
-			http.Error(w, "unexpected scripted turn", http.StatusBadRequest)
-			return
-		}
-		step := steps[i]
-		id := fmt.Sprintf("step-%d", i+1)
-		if step.command == "" {
-			conversationReply(w, id, step.reply)
-			return
-		}
-		args, err := json.Marshal(map[string]any{"cmd": step.command, "login": false})
-		if err != nil {
-			t.Error(err)
-			http.Error(w, "command", http.StatusInternalServerError)
-			return
-		}
-		writeResponse(w, "response-"+id, map[string]any{"id": "function-" + id, "type": "function_call", "name": "exec_command", "call_id": id, "arguments": string(args)})
-	}))
+	h := newHarness(t, checkProvider(t, steps, &calls, ""))
 	commitInitialFile(h)
 	h = inCodexThread(h, deliveryOwnerSession)
 	writer := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--role", "writing", "--task", "Implement the answer", "--reviewer-runtime", "codex", "--correction-rounds", "1")

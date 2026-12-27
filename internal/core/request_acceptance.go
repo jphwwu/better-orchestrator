@@ -1,5 +1,7 @@
 package core
 
+import "slices"
+
 // Acceptance describes the evidence at inspection time. Ready still leaves
 // test coverage and the decision to take the change to the coordinator.
 type Acceptance struct {
@@ -32,7 +34,8 @@ func (a *Acceptance) block(reason, action string) {
 }
 
 func (r *Request) requiresReview() bool {
-	return r.Reviewer.requested() || r.Review != nil || len(r.ReviewHistory) > 0
+	return r.Reviewer.requested() || r.Review != nil || len(r.ReviewHistory) > 0 ||
+		len(reviewDocuments(r.Task)) > 0 || slices.ContainsFunc(r.SentNow, func(m SentNowMessage) bool { return len(reviewDocuments(m.Text)) > 0 })
 }
 
 // A failed check or writer turn can prevent a panel from starting. The
@@ -135,11 +138,17 @@ func (s *Service) acceptanceLocked(w Worker, r Request, c RequestChanges) Accept
 			a.block("review missing", reviewAgain)
 		case panel.Status == reviewPending:
 			a.block("review pending", "Wait for the independent review and inspect again.")
+		case panel.CaptureError != "":
+			a.block("review incomplete: "+panel.CaptureError, "Supply the missing source and request review of this revision.")
+		case panel.Status == reviewIncomplete && panel.Reason != "":
+			a.block("review incomplete: "+panel.Reason, reviewAgain)
 		case panel.Status != reviewClean && panel.Status != cleanAfterVerification:
 			a.block("review "+panel.Status, reviewAgain)
 		case current.exactMatch(panel.Revision) != "verified" || panel.Revision != c.FinishedRevision ||
 			panel.BaseCommit == "" || panel.BaseCommit != tree.BaseCommit:
 			a.block("review revision stale or unverified", reviewAgain)
+		case !s.currentCoverageLocked(w, r, panel):
+			a.block("review coverage missing or stale", "Check the latest requirements and request an independent review on this revision.")
 		case !s.verifiedPanelLocked(r, panel):
 			a.block("reviewer evidence unverified", reviewAgain)
 		default:
@@ -229,5 +238,16 @@ func (s *Service) snapshotVerdictLocked(panel *Review, workerID, requestID strin
 		r.Review.CaptureError != "" || r.Review.Revision != panel.Revision || r.Review.BaseCommit != panel.BaseCommit {
 		return nil
 	}
+	if r.Review.Snapshot != panel.Snapshot || !slices.Equal(r.Review.Sources, panel.Sources) || !r.Review.coverageComplete() {
+		return nil
+	}
 	return r.Review
+}
+
+func (s *Service) currentCoverageLocked(w Worker, r Request, panel *Review) bool {
+	if !panel.coverageComplete() {
+		return false
+	}
+	task, _ := s.reviewTaskLocked(w, r)
+	return panel.Snapshot == panel.scopeID(task, r.Check)
 }

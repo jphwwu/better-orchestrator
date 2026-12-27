@@ -105,7 +105,15 @@ func readPathReviewReply(task string) (phase, reply string) {
 	if id := readPathReviewFindingID.FindString(task); id != "" {
 		return "verifier", `{"findings":[{"id":"` + id + `","status":"refuted","reason":"Checked the ticket."}]}`
 	}
-	return "reviewer", `{"verdict":"findings","findings":[{"file":"answer","line":1,"message":"Check the answer against the ticket."}]}`
+	const verdict = `{"verdict":"findings","findings":[{"file":"answer","line":1,"message":"Check the answer against the ticket."}]}`
+	match := coverageID.FindStringSubmatch(task)
+	if len(match) == 0 {
+		return "reviewer", verdict
+	}
+	return "reviewer", citeFixture(match[1], verdict, []core.ReviewClaim{
+		{Source: "requirement-1", Line: 1, Quote: readPathReviewWriterTask, Status: "checked", Reason: "Read ticket"},
+		{Source: "untracked-1", Line: 1, Quote: "41", Status: "disputed", Reason: "Check the answer"},
+	})
 }
 
 func runReviewWithReadPath(h *harness, path, runtime string) {

@@ -125,7 +125,7 @@ func TestPanelReviewsTheSameRevisionInPrivateSnapshots(t *testing.T) {
 		}
 	}
 	tests.reply <- actionableVerdict
-	correctness.reply <- `{"verdict":"clean"}`
+	correctness.reply <- coveredClean
 	foreign := newStartupTestService(t, t.TempDir(), startupTestBackend{})
 	for _, member := range parent.Review.Reviewers {
 		f.wait(member.RequestID)
@@ -186,7 +186,7 @@ func TestPanelRestartKeepsFinishedAndInterruptsUnfinishedReviewers(t *testing.T)
 	f := startPanel(t, tests, correctness, 1, 15*time.Minute)
 	f.turn(tests)
 	f.turn(correctness)
-	tests.reply <- `{"verdict":"clean"}`
+	tests.reply <- coveredClean
 	f.wait(f.original.Review.Reviewers[0].RequestID)
 
 	// Recover a copy of the durable records while the other reviewer still runs.
@@ -268,7 +268,7 @@ func TestExplicitPanelKeepsEarlierReviewersInHistory(t *testing.T) {
 	f.turn(tests)
 	f.turn(correctness)
 	tests.reply <- actionableVerdict
-	correctness.reply <- `{"verdict":"clean"}`
+	correctness.reply <- coveredClean
 	for _, member := range f.original.Review.Reviewers {
 		f.wait(member.RequestID)
 	}
@@ -284,8 +284,8 @@ func TestExplicitPanelKeepsEarlierReviewersInHistory(t *testing.T) {
 	if current.Review.Reviewers[0].RequestID != receipt.RequestID || len(current.ReviewHistory) != 1 || current.ReviewHistory[0].Revision != f.original.Review.Revision {
 		t.Fatalf("replacement lost review history: %+v", current)
 	}
-	tests.reply <- `{"verdict":"clean"}`
-	correctness.reply <- `{"verdict":"clean"}`
+	tests.reply <- coveredClean
+	correctness.reply <- coveredClean
 	for _, member := range current.Review.Reviewers {
 		f.wait(member.RequestID)
 	}
@@ -310,8 +310,8 @@ func TestPanelTimeoutPreventsCleanVerdict(t *testing.T) {
 	if third.Descriptor.Role != worker.ReadOnly || !strings.Contains(third.Task, "focus: general") {
 		t.Fatalf("default reviewer: %s", third.Task)
 	}
-	tests.reply <- `{"verdict":"clean"}`
-	f.writer.reply <- `{"verdict":"clean"}`
+	tests.reply <- coveredClean
+	f.writer.reply <- coveredClean
 	for _, member := range f.original.Review.Reviewers {
 		f.wait(member.RequestID)
 	}
@@ -365,8 +365,8 @@ func TestCorrectionWaitsForAndRepeatsTheWholePanel(t *testing.T) {
 	if f.turn(tests).Checkout == first.Checkout || f.turn(correctness).Checkout == second.Checkout {
 		t.Fatal("second panel reused a reviewer's checkout")
 	}
-	tests.reply <- `{"verdict":"clean"}`
-	correctness.reply <- `{"verdict":"clean"}`
+	tests.reply <- coveredClean
+	correctness.reply <- coveredClean
 	for _, member := range after.Reviewers {
 		f.wait(member.RequestID)
 	}

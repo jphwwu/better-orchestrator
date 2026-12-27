@@ -94,3 +94,31 @@ func TestRequestAcceptanceKeepsOlderTUIPatchesWithoutReadiness(t *testing.T) {
 		t.Fatalf("legacy worktree: %+v %v", got, err)
 	}
 }
+
+func TestReviewCoverageRequiresCurrentService(t *testing.T) {
+	var paths []string
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.Method == http.MethodGet {
+			io.WriteString(w, `{"review":{"status":"clean"},"worktree":{"recovery":{}},"acceptance":{"review_required":true,"review_verified":true,"ready":true,"next_action":"accept"}}`)
+			return
+		}
+		http.NotFound(w, r)
+	})}
+	reviewer := core.ReviewerOptions{Runtime: core.RuntimeCodex}
+	input := core.StartInput{Repository: "/fixture", Role: "writing", Task: "Review", Reviewer: reviewer}
+	client.Start(t.Context(), input)
+	client.PreviewWorkerStart(t.Context(), input.Options())
+	client.Submit(t.Context(), core.SubmitInput{Profile: "review"})
+	client.SubmitRun(t.Context(), core.SubmitInput{Reviewer: reviewer})
+	client.StartIndependentReview(t.Context(), core.ReviewRequestInput{Reviewer: reviewer})
+	client.Submit(t.Context(), core.SubmitInput{Task: "Review source: terms.md"})
+	if strings.Join(paths, ",") != "/v5/workers,/v5/worker-start-preview,/v3/requests,/v3/runs/submit,/v3/requests/review,/v3/requests" {
+		t.Errorf("older contract: %v", paths)
+	}
+	got, err := client.InspectRequestChanges(t.Context(), "r", false)
+	if err != nil || got.Acceptance.Ready || !strings.Contains(got.Acceptance.NextAction, "Update") {
+		t.Fatalf("uncovered review accepted: %+v %v", got.Acceptance, err)
+	}
+}

@@ -98,7 +98,7 @@ func reviewerOf(t *testing.T, s *Service, receipt Receipt, second worker.Request
 func TestReviewerThatWritesProseIsAskedOnceForItsVerdict(t *testing.T) {
 	t.Parallel()
 	s, reviewer, receipt, second := startMalformedReview(t, "Looks good to me.")
-	reviewer.reply <- `{"verdict":"findings","findings":[{"file":"new.go","line":1,"message":"broken"}]}`
+	reviewer.reply <- withCoverage + `{"verdict":"findings","findings":[{"file":"new.go","line":1,"message":"broken"}]}`
 	member, child := reviewerOf(t, s, receipt, second)
 	if member.Status != reviewFindings || len(member.Findings) != 1 || len(member.MalformedReplies) != 0 {
 		t.Fatalf("reviewer = %+v; want the verdict of the second turn", member)

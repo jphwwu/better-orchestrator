@@ -93,7 +93,7 @@ func TestIndependentReviewCoversLargePatchAndListsBinaryFilesMarkedAsText(t *tes
 		t.Fatalf("binary metadata or untracked material = %+v, %+v", snapshot.BinaryFiles, snapshot.Untracked)
 	}
 
-	fixture.reviewer.reply <- `{"verdict":"clean"}`
+	fixture.reviewer.reply <- coveredClean
 	child, err := fixture.Wait(t.Context(), parent.Review.ReviewerRequestID)
 	if err != nil || child.Review.Status != "clean" || !slices.Equal(child.Review.BinaryFilesNotRead, binaries) ||
 		!strings.Contains(child.Reply, `Binary file not read · "committed[1].png"`) {
@@ -138,7 +138,7 @@ func TestIndependentReviewFlagsUnsupportedUnicodeText(t *testing.T) {
 
 			parent := fixture.wait(fixture.original.RequestID)
 			fixture.turn(fixture.reviewer)
-			fixture.reviewer.reply <- `{"verdict":"clean"}`
+			fixture.reviewer.reply <- coveredClean
 			result := fixture.wait(parent.Review.ReviewerRequestID)
 			if result.Review.Status != "incomplete" || len(result.Review.BinaryFilesNotRead) != 0 ||
 				!strings.Contains(result.Review.CaptureError, test.encoding) {
@@ -157,7 +157,7 @@ func TestIndependentReviewListsPDFWithBinaryHeaderComment(t *testing.T) {
 
 	parent := fixture.wait(fixture.original.RequestID)
 	fixture.turn(fixture.reviewer)
-	fixture.reviewer.reply <- `{"verdict":"clean"}`
+	fixture.reviewer.reply <- coveredClean
 	result := fixture.wait(parent.Review.ReviewerRequestID)
 	binaries := []ReviewBinaryFile{{Path: "manual.pdf", SizeBytes: int64(len(pdf)), Type: "application/pdf"}}
 	if result.Review.Status != "clean" || !slices.Equal(result.Review.BinaryFilesNotRead, binaries) {
@@ -242,7 +242,7 @@ func TestIndependentReviewRetainsTextOnEitherSideOfABinaryChange(t *testing.T) {
 		}
 	}
 
-	fixture.reviewer.reply <- `{"verdict":"clean"}`
+	fixture.reviewer.reply <- coveredClean
 	result := fixture.wait(parent.Review.ReviewerRequestID)
 	binaries := []ReviewBinaryFile{
 		{Path: "new-image.png", SizeBytes: int64(len(image)), Type: "image/png"},
@@ -280,7 +280,7 @@ func TestIndependentReviewCapturesTextAlongsideManyLongBinaryPaths(t *testing.T)
 		t.Fatalf("text capture was incomplete or contained images: patch %d bytes, error %v", len(patch), err)
 	}
 
-	fixture.reviewer.reply <- `{"verdict":"clean"}`
+	fixture.reviewer.reply <- coveredClean
 	result := fixture.wait(parent.Review.ReviewerRequestID)
 	if result.Review.Status != "clean" || len(result.Review.BinaryFilesNotRead) != binaryCount {
 		t.Fatalf("review status = %s, capture error = %q, binary files = %d",
@@ -377,7 +377,7 @@ func TestIndependentReviewRemainsIncompleteWhenGitOmitsTextOrSubmoduleContent(t 
 
 			parent := fixture.wait(fixture.original.RequestID)
 			fixture.turn(fixture.reviewer)
-			fixture.reviewer.reply <- `{"verdict":"clean"}`
+			fixture.reviewer.reply <- coveredClean
 			result := fixture.wait(parent.Review.ReviewerRequestID)
 			if result.Review.Status != "incomplete" || !strings.Contains(result.Review.CaptureError, reason) {
 				t.Fatalf("review = %+v", result.Review)

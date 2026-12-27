@@ -108,7 +108,7 @@ func TestRequestAcceptanceKeepsUnstartedReviewAcrossFollowUpAndRetry(t *testing.
 				t.Fatal(err)
 			}
 			f.turn(f.reviewer)
-			f.reviewer.reply <- `{"verdict":"clean"}`
+			f.reviewer.reply <- coveredClean
 			f.wait(reviewer.RequestID)
 			accepted := inspectChanges(t, f.Service, next.RequestID, false)
 			if !accepted.Acceptance.Ready || !accepted.Acceptance.ReviewVerified {
@@ -178,7 +178,7 @@ func TestRequestAcceptanceBindsExplicitReviewToCheckedSnapshot(t *testing.T) {
 	if pending := inspect(); pending.Acceptance.Ready || !pending.Acceptance.ReviewRequired {
 		t.Fatalf("pending review: %+v", pending)
 	}
-	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.reviewer.reply <- coveredClean
 	f.wait(reviewer.RequestID)
 	got := inspect()
 	if !got.Acceptance.Ready || !got.Acceptance.ReviewVerified || got.Review.ReviewerWorkerID != reviewer.WorkerID || got.Review.Revision != got.Check.Revision {
@@ -230,7 +230,7 @@ func TestRequestAcceptanceBindsExplicitReviewToCheckedSnapshot(t *testing.T) {
 	if prompt := f.turn(f.reviewer).Task; strings.Contains(prompt, "check passed on the reviewed revision") {
 		t.Fatal("stale check promoted in reviewer prompt")
 	}
-	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.reviewer.reply <- coveredClean
 	f.wait(replacement.RequestID)
 	if fresh := inspect(); fresh.Acceptance.Ready || fresh.Acceptance.ReviewVerified || fresh.ReviewMatch != "verified" {
 		t.Fatalf("review of a different revision promoted the old check: %+v", fresh)

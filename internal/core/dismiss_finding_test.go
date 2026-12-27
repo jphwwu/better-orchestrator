@@ -64,7 +64,7 @@ func TestDismissedFindingIsLeftOutOfTheCorrection(t *testing.T) {
 		t.Fatalf("dismissed a finding twice: %v", err)
 	}
 
-	f.writer.reply <- `{"verdict":"clean"}`
+	f.writer.reply <- coveredClean
 	verdict := f.wait(f.original.Review.Reviewers[1].RequestID)
 	fix := f.turn(f.writer)
 	if !strings.Contains(fix.Task, "Return 42.") || strings.Contains(fix.Task, "newline") {
@@ -93,7 +93,7 @@ func TestRoundWithAllFindingsDismissedEndsWithoutCorrection(t *testing.T) {
 	f := dismissalPanel(t, true)
 	f.reviewer.reply <- actionableVerdict
 	f.wait(f.original.Review.ReviewerRequestID)
-	f.writer.reply <- `{"verdict":"clean"}`
+	f.writer.reply <- coveredClean
 	panel := f.wait(f.original.Review.Reviewers[1].RequestID)
 	f.turn(f.reviewer)
 	if panel.Review.Verification == nil || panel.Review.Verification.RequestID == "" {
@@ -132,7 +132,7 @@ func TestAllFindingsDismissedSkipVerification(t *testing.T) {
 	if _, err := f.DismissFinding(DismissFindingInput{RequestID: first.RequestID, FindingID: first.Review.Findings[0].ID, Reason: "Obsolete."}); err != nil {
 		t.Fatal(err)
 	}
-	f.writer.reply <- `{"verdict":"clean"}`
+	f.writer.reply <- coveredClean
 	f.wait(f.original.Review.Reviewers[1].RequestID)
 	select {
 	case turn := <-f.reviewer.started:

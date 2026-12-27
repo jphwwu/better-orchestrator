@@ -102,7 +102,7 @@ echo $(($1 + fee))`},
 			t.Fatalf("individual check failed: %+v", first)
 		}
 		f.turn(f.reviewer)
-		f.reviewer.reply <- `{"verdict":"clean"}`
+		f.reviewer.reply <- coveredClean
 		f.wait(first.Review.ReviewerRequestID)
 		writers = append(writers, f)
 	}

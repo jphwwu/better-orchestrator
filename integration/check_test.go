@@ -24,7 +24,8 @@ type checkedRequest struct {
 type checkStep struct{ expect, command, reply string }
 
 // A scripted provider that answers each request with the next step.
-func checkProvider(t *testing.T, steps []checkStep, calls *atomic.Int32) http.Handler {
+func checkProvider(t *testing.T, steps []checkStep, calls *atomic.Int32, reviewCheck ...string) http.Handler {
+	var snapshot atomic.Value
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/responses") {
 			http.NotFound(w, r)
@@ -37,9 +38,19 @@ func checkProvider(t *testing.T, steps []checkStep, calls *atomic.Int32) http.Ha
 			http.Error(w, "unexpected scripted turn", http.StatusBadRequest)
 			return
 		}
+		if match := coverageID.FindSubmatch(body); match != nil {
+			snapshot.Store(string(match[1]))
+		}
 		step := steps[i]
 		id := fmt.Sprintf("step-%d", i+1)
 		if step.command == "" {
+			if len(reviewCheck) > 0 && strings.HasPrefix(step.reply, `{"verdict":`) {
+				id, _ := snapshot.Load().(string)
+				if id == "" {
+					t.Error("reviewer never received a snapshot")
+				}
+				step.reply = answerCoverage(id, step.reply, reviewCheck[0], step.expect == "Independently review")
+			}
 			conversationReply(w, id, step.reply)
 			return
 		}
@@ -65,7 +76,7 @@ func TestCLIFailedCheckGoesBackToTheWriterBeforeTheReview(t *testing.T) {
 		{"Independently review", "cat unstaged.patch", ""},
 		{"+42", "", `{"verdict":"clean"}`},
 	}
-	h := newHarness(t, checkProvider(t, steps, &calls))
+	h := newHarness(t, checkProvider(t, steps, &calls, "grep -qx 42 shared.txt"))
 	commitInitialFile(h)
 	h = inCodexThread(h, deliveryOwnerSession)
 

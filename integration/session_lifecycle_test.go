@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot/copilottest"
+	"github.com/jphwwu/better-orchestrator/internal/reviewtest"
 )
 
 const (
@@ -457,7 +458,20 @@ func serveSessionFixture() error {
 				continue
 			}
 			if strings.HasPrefix(task, independentReviewTaskPrefix) {
-				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": soakReviewVerdict(task)}}); err != nil {
+				reply, err := reviewtest.Cover(".", soakReviewVerdict(task))
+				if err != nil {
+					return err
+				}
+				if standards, _ := os.ReadFile("standards.txt"); string(standards) == "Always use integers.\n" {
+					var verdict map[string]any
+					if err := json.Unmarshal([]byte(reply), &verdict); err != nil {
+						return err
+					}
+					verdict["coverage"] = verdict["coverage"].([]any)[1:]
+					data, _ := json.Marshal(verdict)
+					reply = string(data)
+				}
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": reply}}); err != nil {
 					return err
 				}
 				if err := emit("turn/completed", packet{"turn": packet{"id": turnID, "status": "completed"}}); err != nil {

@@ -99,6 +99,9 @@ func (c *Client) Start(ctx context.Context, input core.StartInput) (core.Receipt
 		input.Repository = absolute
 	}
 
+	if input.Reviewer.MayReview(input.Profile, input.NoReview, input.Task) {
+		return c.submit(ctx, "/v5/workers", input)
+	}
 	if input.RequiredCases != nil {
 		return c.submit(ctx, "/v4/workers", input)
 	}
@@ -112,7 +115,11 @@ func (c *Client) Start(ctx context.Context, input core.StartInput) (core.Receipt
 }
 
 func (c *Client) Submit(ctx context.Context, input core.SubmitInput) (core.Receipt, error) {
-	receipt, err := c.submit(ctx, "/requests", input)
+	path := "/requests"
+	if input.Reviewer.MayReview(input.Profile, input.NoReview, input.Task) {
+		path = "/v3/requests"
+	}
+	receipt, err := c.submit(ctx, path, input)
 	if c.actor == user && input.Delivery == core.DeliveryNow && input.SubmissionID != "" {
 		var response httpResponseError
 		if errors.As(err, &response) && response.status == http.StatusBadRequest &&

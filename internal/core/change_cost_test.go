@@ -25,7 +25,7 @@ func TestRunCostBreakdownReconcilesLateReviewAndCorrection(t *testing.T) {
 			}
 			return "done", syntheticBudgetCredit(req, int64(i))
 		case 2, 5:
-			return actionableVerdict, syntheticBudgetCredit(req, 20)
+			return fixtureReview(req.Checkout, actionableVerdict), syntheticBudgetCredit(req, 20)
 		case 6:
 			_, data, _ := strings.Cut(req.Task, "\nFindings:\n")
 			var findings []struct{ ID string }
@@ -33,6 +33,8 @@ func TestRunCostBreakdownReconcilesLateReviewAndCorrection(t *testing.T) {
 				return "", errors.New("expected one finding")
 			}
 			return singleDecision(findings[0].ID, "refuted"), syntheticBudgetCredit(req, 5)
+		case 4, 7:
+			return fixtureReview(req.Checkout, coveredClean), syntheticBudgetCredit(req, 4)
 		default:
 			return `{"verdict":"clean"}`, syntheticBudgetCredit(req, 4)
 		}

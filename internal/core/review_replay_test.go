@@ -43,7 +43,7 @@ func TestIndependentReviewReplaysAcrossReadersAndRestart(t *testing.T) {
 	}
 	budgetTestTurn(t, reviewer.started)
 	callAgain(s)
-	reviewer.reply <- `{"verdict":"clean"}`
+	reviewer.reply <- coveredClean
 	budgetTestWait(t, s, first.RequestID)
 	callAgain(s)
 	changed := input
@@ -59,7 +59,7 @@ func TestIndependentReviewReplaysAcrossReadersAndRestart(t *testing.T) {
 		t.Fatalf("new review = %+v, %v", second, err)
 	}
 	budgetTestTurn(t, reviewer.started)
-	reviewer.reply <- `{"verdict":"clean"}`
+	reviewer.reply <- coveredClean
 	budgetTestWait(t, s, second.RequestID)
 	if err := json.Unmarshal([]byte(`{"submission_id":"check"}`), &input); err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestBudgetedReviewRequiresOwnerReplayAndAnExplicitDecision(t *testing.T) {
 			}
 			return "done", syntheticBudgetCredit(req, 7)
 		}
-		return actionableVerdict, syntheticBudgetCredit(req, 12)
+		return fixtureReview(req.Checkout, actionableVerdict), syntheticBudgetCredit(req, 12)
 	}})
 	start := budgetTestInput(t)
 	start.Role = writing
