@@ -15,8 +15,11 @@ import (
 // when that turn has just ended, runs as a turn of its own in the same
 // request. Its receipt is the user.message with its text.
 type sentNow struct {
-	text string
-	id   string
+	// steered is the message as the core knows it, returned to it with a
+	// late confirmation.
+	steered worker.SteeringMessage
+	// id is the ID of its session/prompt.
+	id string
 	// done closes once the message is decided: taken (err nil) or refused.
 	done chan struct{}
 	err  error
@@ -30,9 +33,10 @@ type sentNow struct {
 	written bool
 }
 
-// sendNow hands text to the running request as a further session/prompt and
-// returns once Copilot reported its user.message. It refuses without
-// writing once no prompt of the request is open or the request is canceled.
+// sendNow hands the message to the running request as a further
+// session/prompt and returns once Copilot reported its user.message. It
+// refuses without writing once no prompt of the request is open or the
+// request is canceled.
 // The prompt's answer is not awaited here: run correlates it, and the
 // request ends only after Copilot answered every prompt it wrote.
 //
@@ -40,8 +44,8 @@ type sentNow struct {
 // the request ends first, the message may or may not have been taken: it
 // returns worker.ErrDeliveryUnconfirmed, and a user.message that still
 // arrives is reported with Steering.ConfirmLate.
-func (t *turn) sendNow(ctx context.Context, text string) error {
-	message, err := t.writeSentNow(ctx, text)
+func (t *turn) sendNow(ctx context.Context, steered worker.SteeringMessage) error {
+	message, err := t.writeSentNow(ctx, steered)
 	if err != nil {
 		return err
 	}
@@ -81,7 +85,7 @@ var beforeSentNowWrite func()
 // request; Copilot reads whole lines only, so it took nothing.
 //
 // The turn's lock is taken inside the send lock, never the other way round.
-func (t *turn) writeSentNow(ctx context.Context, text string) (*sentNow, error) {
+func (t *turn) writeSentNow(ctx context.Context, steered worker.SteeringMessage) (*sentNow, error) {
 	id := t.session.conn.newID()
 	t.mu.Lock()
 	switch {
@@ -95,7 +99,7 @@ func (t *turn) writeSentNow(ctx context.Context, text string) (*sentNow, error) 
 		t.mu.Unlock()
 		return nil, worker.NoRunningTurn("the Copilot CLI process ended")
 	}
-	message := &sentNow{text: text, id: string(id), done: make(chan struct{})}
+	message := &sentNow{steered: steered, id: string(id), done: make(chan struct{})}
 	t.open[message.id] = true
 	t.sentNow = append(t.sentNow, message)
 	t.mu.Unlock()
@@ -103,7 +107,7 @@ func (t *turn) writeSentNow(ctx context.Context, text string) (*sentNow, error) 
 	if beforeSentNowWrite != nil {
 		beforeSentNowWrite()
 	}
-	err := t.session.conn.requestAs(ctx, id, "session/prompt", t.promptParams(text), func() error { return t.written(message) })
+	err := t.session.conn.requestAs(ctx, id, "session/prompt", t.promptParams(steered.Text), func() error { return t.written(message) })
 	if err != nil {
 		t.mu.Lock()
 		delete(t.open, message.id)
@@ -147,7 +151,7 @@ func (t *turn) userMessage(text string) {
 	}
 	var late *sentNow
 	for index, message := range t.sentNow {
-		if message.text != text {
+		if message.steered.Text != text {
 			continue
 		}
 		t.sentNow = append(t.sentNow[:index:index], t.sentNow[index+1:]...)
@@ -161,7 +165,7 @@ func (t *turn) userMessage(text string) {
 	t.mu.Unlock()
 
 	if late != nil {
-		t.req.Steering.ConfirmLate(worker.SteeringMessage{Text: late.text})
+		t.req.Steering.ConfirmLate(late.steered)
 	}
 }
 
