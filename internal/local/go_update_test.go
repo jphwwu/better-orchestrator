@@ -343,6 +343,74 @@ func TestGoUpdateKeepsTheExecutableWhileAClientStartsAService(t *testing.T) {
 	}
 }
 
+// Without a shared service an autostart that has not taken the lock yet is
+// invisible to the update. When it wins against the updater's own start, the
+// update stays unconfirmed: it takes nothing back and starts no further
+// service until that one is gone.
+func TestGoUpdateStaysUnconfirmedBesideAStartOfThePreviousBuild(t *testing.T) {
+	installation := newDelayedInstallation(t)
+	installation.release(t)
+	pid, err := coordinatorPeerPID(t.Context(), installation.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	<-installation.oldExited
+	if err := os.Remove(filepath.Join(installation.state, "launches")); err != nil {
+		t.Fatal(err)
+	}
+	previousGate := filepath.Join(installation.state, "previous-gate")
+	previous := installation.startPreviousService(t, previousGate, "FAKE_SERVICE_BUILD_ID=")
+	ownGate := filepath.Join(installation.state, "own-gate")
+	t.Setenv("FAKE_LOCK_GATE", ownGate)
+
+	var output strings.Builder
+	done := make(chan error, 1)
+	go func() { done <- installation.update(t.Context(), 5*time.Second, &output) }()
+	waitCheckoutFixture(t, func() bool { return len(installation.launches(t)) == 2 })
+	writeUpdateFixture(t, previousGate, "")
+	waitCheckoutFixture(t, func() bool {
+		peer, err := coordinatorPeerPID(t.Context(), installation.state)
+		return err == nil && peer == previous
+	})
+	writeUpdateFixture(t, ownGate, "")
+
+	err = finishedUpdate(t, done)
+	unconfirmed := func(err error, output string) {
+		t.Helper()
+		if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(output, "is running") || !installation.pending(t) {
+			t.Fatalf("update = %v, output %q, pending = %t", err, output, installation.pending(t))
+		}
+		if _, err := os.Stat(installation.installed + ".previous"); err != nil {
+			t.Fatalf("the update took the new build back: %v", err)
+		}
+		if peer, err := coordinatorPeerPID(t.Context(), installation.state); err != nil || peer != previous || len(installation.launches(t)) != 2 {
+			t.Fatalf("peer = %d, %v, launches = %q, want only the previous build's start to stay", peer, err, installation.launches(t))
+		}
+	}
+	unconfirmed(err, output.String())
+	var again strings.Builder
+	err = installation.repeat(t, 300*time.Millisecond, &again)
+	unconfirmed(err, again.String())
+
+	if err := syscall.Kill(previous, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitCheckoutFixture(t, func() bool {
+		active, err := serviceLockHeld(installation.state)
+		return err == nil && !active
+	})
+	var finished strings.Builder
+	if err := installation.repeat(t, 10*time.Second, &finished); err != nil || !strings.Contains(finished.String(), "is running") {
+		t.Fatalf("update after the previous build ended = %v\n%s", err, &finished)
+	}
+	if launches := installation.launches(t); installation.pending(t) || len(launches) != 3 {
+		t.Fatalf("pending = %t, launches = %q, want one start of the new build", installation.pending(t), launches)
+	}
+}
+
 // After a rollback a client can start the restored executable before the
 // updater does. That service counts as restored; one on the failed build does
 // not.
