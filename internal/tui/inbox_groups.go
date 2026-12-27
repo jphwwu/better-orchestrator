@@ -2,6 +2,7 @@ package tui
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -13,9 +14,10 @@ import (
 // is the main screen's, and listItems lays them out. The Inbox only narrows
 // the sections to its filter and adds the columns of a subagent's row.
 
-// subagentNameCells is the most a subagent's name takes of the NAME column, so
-// that a long description does not squeeze the other columns: a fifth of
-// the width, and at least 16 cells.
+// subagentNameCells is the most a subagent's name takes of the NAME column at
+// the cost of other columns, so that a long description does not squeeze them:
+// a fifth of the width, and at least 16 cells. Room that no column needs comes
+// on top, see tableColumn.wanted.
 func (m model) subagentNameCells() int {
 	return max(16, m.width/5)
 }
@@ -139,16 +141,93 @@ func subagentName(agent local.ClaudeSubagent) string {
 	return name
 }
 
+// subagentIDCells is the least of an agent ID that tells two names apart.
+const subagentIDCells = 4
+
+// subagentLabels are the NAME cells of the subagents within width cells, in
+// their order and no two alike as far as the width allows. A label is
+// subagentName while that fits. Otherwise the description stands alone when the
+// type does not tell the subagent from the others, because another has it too
+// or there is none. Labels that still read the same end in the end of their
+// agent ID. All subagents of the tab are compared, also those the table hides,
+// so that a filter or a fold renames no row.
+func subagentLabels(agents []local.ClaudeSubagent, width int) []string {
+	types := make(map[string]int)
+	for _, agent := range agents {
+		types[oneLine(agent.Type)]++
+	}
+	label := func(agent local.ClaudeSubagent, width int) string {
+		name := subagentName(agent)
+		if lipgloss.Width(name) <= width {
+			return name
+		}
+		kind, description := oneLine(agent.Type), oneLine(agent.Description)
+		if description != "" && (kind == "" || types[kind] > 1) {
+			return fitWorkerName(description, width)
+		}
+
+		return ansi.Truncate(name, width, "…")
+	}
+
+	labels := make([]string, len(agents))
+	alike := make(map[string][]int)
+	for index, agent := range agents {
+		labels[index] = label(agent, width)
+		alike[labels[index]] = append(alike[labels[index]], index)
+	}
+
+	for _, group := range alike {
+		if len(group) < 2 {
+			continue
+		}
+
+		ids := make([]string, len(group))
+		for place, index := range group {
+			ids[place] = oneLine(agents[index].ID)
+		}
+		for place, tail := range distinctEnds(ids) {
+			index := group[place]
+			suffix := partSeparator + tail
+			if room := width - lipgloss.Width(suffix); room >= subagentIDCells {
+				labels[index] = label(agents[index], room) + suffix
+				continue
+			}
+			// Too narrow for a name and an ID: the ID alone, cut from the front.
+			labels[index] = ids[place]
+			if excess := lipgloss.Width(ids[place]) - width; excess > 0 {
+				labels[index] = ansi.TruncateLeft(ids[place], excess+1, "…")
+			}
+		}
+	}
+
+	return labels
+}
+
+// distinctEnds are the shortest ends of the IDs, of one length and at least
+// subagentIDCells runes, that differ from each other.
+func distinctEnds(ids []string) []string {
+	ends := make([]string, len(ids))
+	for length := subagentIDCells; ; length++ {
+		whole := true
+		for index, id := range ids {
+			runes := []rune(id)
+			whole = whole && len(runes) <= length
+			ends[index] = strings.TrimSpace(string(runes[max(0, len(runes)-length):]))
+		}
+		if whole || len(slices.Compact(slices.Sorted(slices.Values(ends)))) == len(ends) {
+			return ends
+		}
+	}
+}
+
 // subagentCell is the text of a subagent's row in the column with the title:
-// the glyph, the name, the state and the time. The other columns have nothing
-// for a subagent and stay empty.
+// the glyph, the state and the time. The name comes from subagentLabels, and
+// the other columns have nothing for a subagent and stay empty.
 func (m model) subagentCell(title string, agent local.ClaudeSubagent) string {
 	status, end := subagentStatus(agent, m.now())
 	switch title {
 	case "":
 		return statusGlyph(status)
-	case "NAME":
-		return ansi.Truncate(subagentName(agent), m.subagentNameCells(), "…")
 	case "STATE":
 		return status
 	case "TIME":
