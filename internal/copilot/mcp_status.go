@@ -30,15 +30,21 @@ func (s *Session) captureMCPStatus(event message) {
 			Error  string `json:"error"`
 		} `json:"data"`
 	}
-	if !decode(event.Params, &status) || status.Type != mcpStatusEvent || status.SessionID == "" || status.Data.Server == "" {
+	decoded := decode(event.Params, &status)
+	if status.Type != mcpStatusEvent {
 		return
 	}
 	name, state := status.Data.Server, status.Data.Status
-	if s.projectOnly && (s.gitTool == nil || name != gitToolServer) {
+	identified := decoded && status.SessionID != "" && name != ""
+	foreignSession := s.sessionID != "" && status.SessionID != s.sessionID
+	if s.projectOnly && (!identified || s.gitTool == nil || name != gitToolServer || foreignSession) {
 		// Imported servers run outside the command sandbox. Abort even when
 		// the notification precedes session/new or arrives after the probe.
 		s.unlistedServer = true
 		s.conn.endProcessGroup()
+		return
+	}
+	if !identified {
 		return
 	}
 	if name == gitToolServer {

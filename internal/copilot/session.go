@@ -452,6 +452,15 @@ func (s *Session) opening(event message) { s.ignore(event) }
 // opens the session and runs prompts also without it (measured), and the
 // worker could then not commit.
 func (s *Session) awaitGitTool(startup context.Context) error {
+	// Copilot can announce connections before session/new or session/load
+	// answers. Only now can we verify which session they belong to.
+	if s.projectOnly {
+		for id := range s.gitToolStatus {
+			if id != s.sessionID {
+				return errors.New("project_only: Copilot reported an unlisted MCP server for another session; start a new isolated worker")
+			}
+		}
+	}
 	for s.gitTool != nil {
 		switch reported := s.gitToolStatus[s.sessionID]; reported.status {
 		case "connected":
