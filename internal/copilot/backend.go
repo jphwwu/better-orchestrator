@@ -90,6 +90,10 @@ func (s *Session) Access() worker.Access { return worker.Access{BillingMode: wor
 // AccessForPrompt is Access: the account cannot change during a session.
 func (s *Session) AccessForPrompt(context.Context) worker.Access { return s.Access() }
 
+// ResumesStoredSession is worker.StoredSessionResumer: a new process
+// restores the stored session that Descriptor.ResumeSessionID names (Run).
+func (Backend) ResumesStoredSession() bool { return true }
+
 // PreparesAtStart reports that the session opens when the worker starts, so
 // an unknown model or a refused setting fails the start.
 func (Backend) PreparesAtStart() bool { return true }

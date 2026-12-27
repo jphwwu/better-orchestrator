@@ -34,13 +34,18 @@ func (s *Service) SetSilenceThreshold(threshold time.Duration) {
 }
 
 // silenceActivity words the activity of a worker whose model provider has
-// been quiet for the given time: seconds below a minute, whole minutes after.
+// been quiet for the given time.
 func silenceActivity(quiet time.Duration) string {
-	if quiet < time.Minute {
-		return fmt.Sprintf("No answer from the model provider for %d s", int(quiet/time.Second))
-	}
+	return "No answer from the model provider for " + quietLength(quiet)
+}
 
-	return fmt.Sprintf("No answer from the model provider for %d min", int(quiet/time.Minute))
+// quietLength words how long a worker has been quiet: seconds below a
+// minute, whole minutes after.
+func quietLength(quiet time.Duration) string {
+	if quiet < time.Minute {
+		return fmt.Sprintf("%d s", int(quiet/time.Second))
+	}
+	return fmt.Sprintf("%d min", int(quiet/time.Minute))
 }
 
 // watchModelSilence starts watching a request whose prompt the backend

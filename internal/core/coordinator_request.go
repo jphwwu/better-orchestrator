@@ -56,6 +56,9 @@ type CoordinatorRequest struct {
 	// SentNow are the messages that went into the request's running turn
 	// (delivery now).
 	SentNow []SentNowMessage `json:"sent_now,omitempty"`
+	// StepLimit says that the request reached its worker's step limit and
+	// whether the worker was asked for its result (StepLimit).
+	StepLimit *StepLimit `json:"step_limit,omitempty"`
 
 	// Cost is what this request alone cost as its runtime reported it:
 	// tokens, and for Claude Code the dollar figure labeled API-price
@@ -193,6 +196,7 @@ func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) Coordi
 		InterruptedRequestID: r.InterruptedRequestID,
 		ContextLoss:          r.ContextLoss,
 		SentNow:              slices.Clone(r.SentNow),
+		StepLimit:            r.StepLimit,
 		Cost:                 r.Cost,
 		CostTotal:            r.CostTotal,
 		StepSummary:          r.stepSummary(bundled, s.StartAccess.MCPServers, s.RequestWorkerStatus.Runtime),

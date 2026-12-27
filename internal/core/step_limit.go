@@ -5,13 +5,16 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 // A read-only worker may start with a step limit (max_steps): once a request
 // of it reached that many steps, the service asks the worker exactly once,
 // through Send now, to answer with its result so far. Where the runtime
-// cannot take a message mid-turn, the request records a notice instead.
-// Nothing is canceled and no turn of its own is started.
+// cannot take a message mid-turn, or might run it as a turn of its own, the
+// request records a notice instead. Nothing is canceled and no turn of its
+// own is started.
 
 // StepLimit says what became of a request's step limit.
 type StepLimit struct {
@@ -88,7 +91,10 @@ func (s *Service) noteStepLocked(run *workerRun, request *requestRun) {
 }
 
 // askForResult sends the step limit's message into the running turn and
-// records what became of it.
+// records what became of it. It asks only through a runtime that takes the
+// message into the running turn or refuses it: the limit never costs a turn
+// of its own, which a message arriving as the turn ends would start in the
+// other runtimes (docs/send-now.md, "Late messages").
 func (s *Service) askForResult(run *workerRun, request *requestRun, maxSteps int, asking chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -98,25 +104,67 @@ func (s *Service) askForResult(run *workerRun, request *requestRun, maxSteps int
 	}()
 
 	outcome, note := StepLimitNotAsked, ""
-	if reason := request.steering.Unavailable(); reason != "" {
-		note = "The worker was not asked for its result: this runtime cannot take a message mid-turn (" + reason + "). " +
-			"Wait for its reply, or cancel it."
-	} else {
+	switch reason := request.steering.Unavailable(); {
+	case reason != "":
+		note = "The worker was not asked for its result: this runtime cannot take a message mid-turn (" + reason + "). " + stepLimitWaitAdvice
+	case !s.steeringStaysInTurn(run.worker.Runtime):
+		note = fmt.Sprintf("The worker was not asked for its result: %s may run a message that arrives as its turn ends as a turn of its own, "+
+			"and the step limit never costs an extra turn. %s", run.worker.Runtime.Label(), stepLimitWaitAdvice)
+	default:
 		_, err := s.sendNowLocked(s.context, run, request, SubmitInput{Task: stepLimitPrompt(maxSteps)}, ServiceActor, nil)
-		switch {
-		case err == nil:
-			outcome, note = StepLimitAsked, stepLimitAskedNote
-		case errors.Is(err, ErrSendNowUnknown) && s.context.Err() != nil:
-			outcome, note = StepLimitUnknown, stepLimitStoppedNote
-		case errors.Is(err, ErrSendNowUnknown):
-			outcome = StepLimitUnknown
-			note = fmt.Sprintf("The runtime did not answer the request for the result within %s; it may or may not have reached the worker. "+
-				"If the runtime confirms it later, sent_now lists it.", sendNowTimeout)
-		default:
-			note = "The worker was not asked for its result: " + err.Error()
-		}
+		outcome, note = stepLimitOutcome(err)
+	}
+	// A late confirmation can have settled the outcome while the service
+	// lock was released for the delivery.
+	if request.request.StepLimit.Outcome != StepLimitAsking {
+		return
 	}
 	s.settleStepLimitLocked(request, outcome, note)
+}
+
+// stepLimitWaitAdvice tells the coordinating agent what is left to it when
+// the worker was not asked for its result.
+const stepLimitWaitAdvice = "Wait for its reply, or cancel it."
+
+// steeringStaysInTurn reports whether the runtime's messages sent now join
+// the running turn or are refused (worker.TurnBoundSteering).
+func (s *Service) steeringStaysInTurn(runtime Runtime) bool {
+	backend, err := s.backendFor(runtime)
+	if err != nil {
+		return false
+	}
+	bound, ok := backend.(worker.TurnBoundSteering)
+	return ok && bound.SteeringStaysInTurn()
+}
+
+// stepLimitOutcome words what the delivery of the step limit's message
+// returned for the reader of step_limit: the cause, without the advice
+// Send now gives the sender of a message.
+func stepLimitOutcome(err error) (outcome, note string) {
+	var unknown *sendNowUnknownError
+	var refusal *sendNowRefusal
+	switch {
+	case err == nil:
+		return StepLimitAsked, stepLimitAskedNote
+	case errors.As(err, &unknown) && unknown.stopping:
+		return StepLimitUnknown, stepLimitStoppedNote
+	case errors.As(err, &unknown):
+		return StepLimitUnknown, "The worker may or may not have read the request for its result: " + unknown.why +
+			". If the runtime confirms it later, while the request runs, sent_now lists it and the outcome becomes asked."
+	case errors.Is(err, worker.ErrNoRunningTurn):
+		note := "The worker was not asked for its result: there was no turn that takes messages, because the turn had not started yet or was ending"
+		var noTurn *worker.NoRunningTurnError
+		if errors.As(err, &noTurn) {
+			note += " (" + noTurn.Reason + ")"
+		}
+		return StepLimitNotAsked, note + "."
+	case errors.Is(err, errRequestEnding):
+		return StepLimitNotAsked, "The worker was not asked for its result: the request ended or was being stopped."
+	case errors.As(err, &refusal) && refusal.cause != nil:
+		return StepLimitNotAsked, "The worker was not asked for its result: the runtime refused the message (" + refusal.cause.Error() + ")."
+	default:
+		return StepLimitNotAsked, "The worker was not asked for its result: " + err.Error()
+	}
 }
 
 // settleStepLimitLocked records the outcome of the request's step limit and
@@ -140,10 +188,12 @@ func settleStepLimitGroup(request *Request, status, note string) {
 }
 
 // confirmStepLimitLateLocked marks the step limit of request asked once the
-// runtime confirmed its message after the outcome was reported unknown.
+// runtime confirmed its message late: after the outcome was reported
+// unknown, or while the delivery that gives up on it has not returned yet.
 func (s *Service) confirmStepLimitLateLocked(request *requestRun, message *pendingSentNow) {
 	limit := request.request.StepLimit
-	if message.Sender != ServiceActor || limit == nil || limit.Outcome != StepLimitUnknown || message.Text != stepLimitPrompt(limit.MaxSteps) {
+	if message.Sender != ServiceActor || limit == nil || message.Text != stepLimitPrompt(limit.MaxSteps) ||
+		(limit.Outcome != StepLimitUnknown && limit.Outcome != StepLimitAsking) {
 		return
 	}
 	s.settleStepLimitLocked(request, StepLimitAsked, stepLimitAskedNote+" The runtime confirmed it late.")

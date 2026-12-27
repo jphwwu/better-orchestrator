@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -302,5 +303,132 @@ func TestRetryDoesNotRepeatTheStepLimitRequest(t *testing.T) {
 	f.backend.replies <- "Done"
 	if done := f.wait(retry.RequestID); done.StepLimit != nil || len(done.RepeatedSentNow) != 0 {
 		t.Fatalf("retry step_limit = %+v, repeated_sent_now = %+v; want neither", done.StepLimit, done.RepeatedSentNow)
+	}
+}
+
+// The coordinating agent sees what became of the step limit in every result
+// it reads: status, wait and a bundle.
+func TestStepLimitReachesTheCoordinator(t *testing.T) {
+	t.Parallel()
+	f := startStepLimitNow(t, 1, "this version cannot take messages mid-turn", nil)
+	f.step(1)
+	f.backend.replies <- "Done"
+	done := f.wait(f.receipt.RequestID)
+
+	for name, result := range map[string]CoordinatorRequest{
+		"status": done.CoordinatorResult(false), "tool groups": done.CoordinatorResult(true), "bundle": done.CoordinatorBundleResult(false),
+	} {
+		wire, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read struct {
+			StepLimit *StepLimit `json:"step_limit"`
+		}
+		if err := json.Unmarshal(wire, &read); err != nil {
+			t.Fatal(err)
+		}
+		if limit := read.StepLimit; limit == nil || limit.MaxSteps != 1 || limit.Outcome != StepLimitNotAsked || limit.Note == "" || limit.ReachedAt.IsZero() {
+			t.Errorf("%s: step_limit = %+v, want the limit of 1 with its outcome and note", name, limit)
+		}
+	}
+}
+
+// The step limit never costs a turn of its own: a runtime that may run a
+// message arriving as its turn ends as a new turn is not asked.
+func TestStepLimitDoesNotAskARuntimeThatMayRunTheMessageAsATurnOfItsOwn(t *testing.T) {
+	t.Parallel()
+	sent := make(chan string, 8)
+	backend := nowBackend{interruptBackend: newInterruptBackend(t, ""), lateTurns: true, deliver: collectingDelivery(sent)}
+	f := startStepLimitFixture(t, t.TempDir(), 1, backend, backend.interruptBackend)
+
+	f.step(1)
+	f.step(2)
+	f.backend.replies <- "Done"
+	done := f.wait(f.receipt.RequestID)
+
+	select {
+	case text := <-sent:
+		t.Fatalf("the worker was asked: %q", text)
+	default:
+	}
+	limit := done.StepLimit
+	if limit == nil || limit.Outcome != StepLimitNotAsked || !strings.Contains(limit.Note, "turn of its own") {
+		t.Fatalf("step_limit = %+v, want not_asked with a notice that names the extra turn", limit)
+	}
+	if len(done.SentNow) != 0 || done.Status != completed || done.Reply != "Done" {
+		t.Fatalf("request = %s %q, sent_now %+v; want it completed with nothing sent", done.Status, done.Reply, done.SentNow)
+	}
+}
+
+// A runtime that confirms the request for the result while its delivery
+// still runs, and then gives up on it, leaves the step limit asked, as
+// sent_now shows: the delivery's late answer does not overwrite it.
+func TestStepLimitConfirmedWhileItsDeliveryRunsStaysAsked(t *testing.T) {
+	t.Parallel()
+	gate := newGatedDelivery()
+	f := startStepLimitNow(t, 1, "", gate.deliver)
+
+	f.step(1)
+	gate.awaitStart(t)
+	f.lateSteering(f.receipt.RequestID).ConfirmLate(worker.SteeringMessage{Text: stepLimitPrompt(1)})
+	gate.release <- fmt.Errorf("%w: the turn ended before the runtime echoed it", worker.ErrDeliveryUnconfirmed)
+	f.backend.replies <- "Done"
+	done := f.wait(f.receipt.RequestID)
+
+	if len(done.SentNow) != 1 || !done.SentNow[0].ConfirmedLate || done.SentNow[0].Sender != ServiceActor {
+		t.Fatalf("sent_now = %+v, want the request for the result, confirmed late", done.SentNow)
+	}
+	if limit := done.StepLimit; limit == nil || limit.Outcome != StepLimitAsked || !strings.Contains(limit.Note, "late") {
+		t.Fatalf("step_limit = %+v, want asked, confirmed late", limit)
+	}
+	if groups := stepLimitGroups(done.Request); len(groups) != 1 || !strings.Contains(groups[0].Output, "asked") {
+		t.Fatalf("step limit steps = %+v, want one that says the worker was asked", groups)
+	}
+}
+
+// The note of an unknown outcome names the runtime's own reason, not a
+// timeout that did not happen, and the note of a refusal speaks to the reader
+// of step_limit, not to a sender of a message.
+func TestStepLimitNotesNameWhatHappened(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, outcome string
+		answer        error
+		want, not     []string
+	}{
+		{name: "runtime ended", outcome: StepLimitUnknown,
+			answer: fmt.Errorf("%w: OpenCode ended before it answered", worker.ErrDeliveryUnconfirmed),
+			want:   []string{"OpenCode ended before it answered", "may or may not"}, not: []string{"within", "submission ID"}},
+		{name: "runtime refused", outcome: StepLimitNotAsked,
+			answer: errors.New("OpenCode refused the message (ACP code -32600)"),
+			want:   []string{"ACP code -32600", "not asked"}, not: []string{"default delivery", "queue"}},
+		{name: "no turn", outcome: StepLimitNotAsked, answer: worker.NoRunningTurn("noRunningTurn"),
+			want: []string{"no turn", "noRunningTurn"}, not: []string{"default delivery", "try again"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			gate := newGatedDelivery()
+			f := startStepLimitNow(t, 1, "", gate.deliver)
+			f.step(1)
+			gate.awaitStart(t)
+			gate.release <- test.answer
+			f.backend.replies <- "Done"
+			limit := f.wait(f.receipt.RequestID).StepLimit
+
+			if limit == nil || limit.Outcome != test.outcome {
+				t.Fatalf("step_limit = %+v, want outcome %s", limit, test.outcome)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(limit.Note, want) {
+					t.Errorf("note %q lacks %q", limit.Note, want)
+				}
+			}
+			for _, not := range test.not {
+				if strings.Contains(limit.Note, not) {
+					t.Errorf("note %q has %q", limit.Note, not)
+				}
+			}
+		})
 	}
 }
