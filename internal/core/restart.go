@@ -73,7 +73,7 @@ func (s *Service) retry(workerID string, change func(*workerRun) (undo func(), e
 	// The retry runs the same task again, with the messages sent now into
 	// the requests it stopped before it and into the failed run after it.
 	origin := &retryOrigin{of: failedID, carried: failed.CarriedSentNow,
-		repeated: append(slices.Clone(failed.RepeatedSentNow), failed.SentNow...)}
+		repeated: append(slices.Clone(failed.RepeatedSentNow), withoutStepLimitRequests(failed.SentNow)...)}
 	return s.submit(SubmitInput{WorkerID: workerID, Task: failed.Task}, User, origin, func(run *workerRun) (func(), error) {
 		if run.worker.LatestRequestID != failedID {
 			return nil, errNoFailedRequest

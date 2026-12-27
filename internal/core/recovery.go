@@ -421,6 +421,7 @@ func (run *workerRun) recoverOutcome(request *requestRun) (requestEnd, bool, err
 	r.ToolGroups = slices.Clone(r.ToolGroups)
 	r.Approvals = slices.Clone(r.Approvals)
 	r.Questions = slices.Clone(r.Questions)
+	recoverStepLimit(r)
 	for i := range r.ToolGroups {
 		g := &r.ToolGroups[i]
 		if g.Status == toolRunning {

@@ -228,6 +228,14 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	simulatorTestsFlag(flags, &input.SimulatorTests)
 	stallAfterFlag(flags, &input.StallAfterSeconds, false)
 	maxCreditsFlag(flags, &input.MaxCredits, false)
+	flags.Func("max-steps", "read-only worker only: after N steps of a request, ask the worker once to answer with its result so far", func(value string) error {
+		steps, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("max-steps needs a whole number: %w", err)
+		}
+		input.MaxSteps = &steps
+		return nil
+	})
 	flags.Func("runtime", "worker runtime: codex (default), opencode, claude-code or copilot", func(value string) error {
 		input.Runtime = core.Runtime(value)
 		return nil

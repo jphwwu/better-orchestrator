@@ -263,6 +263,12 @@ Launch
                      the budget and may cut its task short. A worker that
                      reaches the cap takes no further requests. Without the
                      flag or a profile setting, there is no cap.
+  --max-steps N      Read-only workers only. After N steps (tool calls) of a
+                     request, the service asks the worker once, through send
+                     now, to answer with its result so far. Where the runtime
+                     cannot take a message mid-turn, the request shows a
+                     notice instead. Nothing is canceled. The request's
+                     step_limit shows what happened.
   --stall-after DURATION
                      Stall limit, such as 15m: a request whose runtime sends
                      nothing this long, with no command running and nothing
