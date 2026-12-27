@@ -107,7 +107,7 @@ func TestPendingApprovalsPreserveInputAndReturnInArrivalOrder(t *testing.T) {
 	reviewContext, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
 	terminal.expect(reviewContext, t, "Approval "+olderID)
-	terminal.expect(reviewContext, t, "Worker "+older.WorkerID)
+	terminal.expect(reviewContext, t, "Worker ID "+older.WorkerID)
 	terminal.typeKeys(t, "d")
 	terminal.expect(h.context, t, "Approval denied")
 	requireApprovalState(h, older, "denied")
@@ -118,7 +118,7 @@ func TestPendingApprovalsPreserveInputAndReturnInArrivalOrder(t *testing.T) {
 
 	terminal.typeKeys(t, oldestApprovalKey)
 	terminal.expect(h.context, t, "Approval "+newerID)
-	terminal.expect(h.context, t, "Worker "+newer.WorkerID)
+	terminal.expect(h.context, t, "Worker ID "+newer.WorkerID)
 	terminal.detach(h.context, t)
 
 	terminal = openTerminal(h)
