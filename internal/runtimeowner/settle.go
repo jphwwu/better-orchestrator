@@ -475,7 +475,8 @@ func makeMissing(dir string, parentMayBeMade bool) (string, error) {
 		return "", fmt.Errorf("%s was replaced while it was checked", parent)
 	}
 	beforeMake(dir)
-	if err := unix.Mkdirat(fd, name, 0o700); err != nil {
+	// A runtime directory that a crash left closed is opened only for this.
+	if err := sandbox.MakeDirectoryIn(fd, name); err != nil {
 		if errors.Is(err, unix.EEXIST) {
 			return "", fmt.Errorf("%s appeared where it was absent; it may have been put in its place", dir)
 		}
