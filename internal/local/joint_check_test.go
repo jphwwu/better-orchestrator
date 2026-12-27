@@ -2,6 +2,7 @@ package local
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -19,8 +20,9 @@ func TestJointCheckRefusesMissingAndIncompatibleServiceVersions(t *testing.T) {
 		{name: "legacy without capability", reason: "service 0"},
 		{name: "legacy joint-check", reason: "service 1", version: 1},
 		{name: "without required cases", reason: "service 2", version: 2},
+		{name: "without combined review", reason: "service 3", version: 3},
 		{name: "missing instance", reason: "did not identify", version: jointCheckVersion},
-		{name: "newer evidence schema", reason: "service 4", version: jointCheckVersion + 1},
+		{name: "newer evidence schema", reason: "service 5", version: jointCheckVersion + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := clientForDirectory(t.TempDir(), coordinator)
@@ -117,5 +119,61 @@ func TestJointCheckRefusesWriterGrantsFromList(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "/fixture/") {
 		t.Fatalf("scope error disclosed grant paths: %v", err)
+	}
+}
+
+func TestJointReviewRefusesStaleOrMissingInstanceBeforeAdmission(t *testing.T) {
+	server := serverFor(nil, coordinator)
+	for _, body := range []string{`{}`, `{"instance":"previous-service"}`, `{"instance":"previous-service","version":3}`} {
+		rec := httptest.NewRecorder()
+		server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v4/joint-review", strings.NewReader(body)))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "incompatible joint-check") {
+			t.Fatalf("older or replaced service: %d %s", rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestJointReviewRefusesClientPatchAndTree(t *testing.T) {
+	server := serverFor(nil, coordinator)
+	for _, body := range []string{`{"evidence":{"tree":"altered"}}`, `{"evidence":{"committed":{"patch":"altered"}}}`} {
+		rec := httptest.NewRecorder()
+		server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v4/joint-review", strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("client-supplied evidence accepted by decoder: %d %s", rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestJointReviewRefusesIncompleteServiceReply(t *testing.T) {
+	client := clientForDirectory(t.TempDir(), coordinator)
+	root := t.TempDir()
+	workers := core.WorkerList{Workers: []core.Worker{
+		{ID: "first", Role: "writing", LatestRequestID: "one", Worktree: &core.Worktree{Path: "/a", Branch: "a", BaseCommit: "base"}},
+		{ID: "second", Role: "writing", LatestRequestID: "two", Worktree: &core.Worktree{Path: "/b", Branch: "b", BaseCommit: "base"}},
+	}}
+	posted := false
+	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/service":
+			writeJSON(w, http.StatusOK, ServiceIdentity{JointCheckVersion: jointCheckVersion, JointCheckInstance: "current"})
+		case "/workers":
+			writeJSON(w, http.StatusOK, workers)
+		case "/requests/one/changes", "/requests/two/changes":
+			selected := workers.Workers[0]
+			if strings.Contains(r.URL.Path, "two") {
+				selected = workers.Workers[1]
+			}
+			writeJSON(w, http.StatusOK, core.RequestChanges{WorkerID: selected.ID, RequestID: selected.LatestRequestID,
+				Worktree: core.WorktreeChanges{Path: selected.Worktree.Path, Branch: selected.Worktree.Branch, BaseCommit: "base"}})
+		case "/v4/joint-review":
+			posted = true
+			writeJSON(w, http.StatusOK, core.JointCheckReport{ChecksPassed: true, ReadyForDecision: true, Tree: "bogus", CombinedReview: &core.Review{Status: "clean"}})
+		default:
+			t.Fatal(r.URL.Path)
+		}
+	})}
+	report, err := client.JointCheck(t.Context(), root, []string{"first", "second"}, core.JointReviewOptions{SubmissionID: "pair"})
+	if !posted || err == nil || report.ReadyForDecision {
+		t.Fatalf("incomplete service response: %+v %v", report, err)
 	}
 }

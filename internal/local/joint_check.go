@@ -1,9 +1,13 @@
 package local
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
@@ -15,20 +19,66 @@ import (
 
 // The joint check reuses the service's read-only worker and request evidence.
 // A version match establishes that both sides support those semantics.
-const jointCheckVersion = 3
+const jointCheckVersion = 4
 
-func (c *Client) JointCheck(ctx context.Context, repository string, workerIDs []string) (core.JointCheckReport, error) {
+func (c *Client) JointCheck(ctx context.Context, repository string, workerIDs []string, options core.JointReviewOptions) (core.JointCheckReport, error) {
 	client, httpClient := *c, *c.http
 	httpClient.Timeout = 30 * time.Second
 	client.http = &httpClient
 	reader := jointCheckReader{client: &client, workerIDs: workerIDs}
-	var slots *heavyslots.Store
-	root, err := StateDirectory()
+	if options == (core.JointReviewOptions{}) {
+		input, err := jointRunner(repository)
+		if err != nil {
+			return core.JointCheckReport{}, err
+		}
+		input.Inspect = reader.inspect
+		return core.RunJointCheck(ctx, input)
+	}
+	changes, err := reader.inspect(ctx)
 	if err != nil {
 		return core.JointCheckReport{}, err
 	}
-	return core.RunJointCheck(ctx, core.JointCheckInput{
-		Repository: repository, Inspect: reader.inspect, StateDirectories: []string{root}, Timeout: checkTimeout(),
+	repository, err = filepath.EvalSymlinks(repository)
+	if err != nil {
+		return core.JointCheckReport{}, err
+	}
+	req := jointReviewRequest{Version: jointCheckVersion, Instance: reader.service.JointCheckInstance, Repository: repository, Options: options}
+	for _, c := range changes {
+		req.Selection = append(req.Selection, jointSelection{WorkerID: c.WorkerID, RequestID: c.RequestID, Revision: c.Worktree.Revision})
+	}
+	data, err := json.Marshal(req)
+	if err != nil {
+		return core.JointCheckReport{}, err
+	}
+	// The check commands keep their own time limits. Losing the client
+	// cancels the HTTP request and the service's disposable checkout.
+	httpClient.Timeout = 0
+	report, err := call[core.JointCheckReport](ctx, &client, http.MethodPost, "/v4/joint-review", bytes.NewReader(data))
+	if err != nil {
+		return core.JointCheckReport{}, fmt.Errorf("joint review: %w. Inspect with the same --submission-id and no reviewer options before requesting another start", err)
+	}
+	httpClient.Timeout = 30 * time.Second
+	if report.Blocker != "" {
+		report.ReadyForDecision = false
+		return report, errors.New(report.Blocker)
+	}
+	if err := reader.verifyService(ctx); err != nil {
+		return core.JointCheckReport{}, err
+	}
+	if !report.MatchesJointReview(repository, changes) {
+		return core.JointCheckReport{}, errors.New("incomplete joint review response. Inspect with the same --submission-id")
+	}
+	return report, nil
+}
+
+func jointRunner(repository string) (core.JointCheckInput, error) {
+	var slots *heavyslots.Store
+	root, err := StateDirectory()
+	if err != nil {
+		return core.JointCheckInput{}, err
+	}
+	return core.JointCheckInput{
+		Repository: repository, StateDirectories: []string{root}, Timeout: checkTimeout(),
 		Run: func(ctx context.Context, command sandbox.HostCommand) (sandbox.CommandRun, error) {
 			if slots == nil {
 				store, err := heavyslots.Open(filepath.Join(root, "heavy-slots"), heavyCommandLimit)
@@ -44,7 +94,76 @@ func (c *Client) JointCheck(ctx context.Context, repository string, workerIDs []
 			defer slot.Release()
 			return sandbox.RunCommand(ctx, command)
 		},
+	}, nil
+}
+
+type jointSelection struct {
+	WorkerID  string               `json:"worker_id"`
+	RequestID string               `json:"request_id"`
+	Revision  core.RequestRevision `json:"revision"`
+}
+
+type jointReviewRequest struct {
+	Version    int                     `json:"version"`
+	Instance   string                  `json:"instance"`
+	Options    core.JointReviewOptions `json:"options"`
+	Repository string                  `json:"repository"`
+	Selection  []jointSelection        `json:"selection"`
+}
+
+func registerJointReview(mux *http.ServeMux, service *core.Service, identity ServiceIdentity) {
+	mux.HandleFunc("POST /v4/joint-review", func(w http.ResponseWriter, r *http.Request) {
+		var req jointReviewRequest
+		if decoder, err := decodeRequestBody(w, r, &req, true); err != nil || decoder.Decode(new(any)) != io.EOF {
+			writeError(w, http.StatusBadRequest, errors.New("invalid joint review request"))
+			return
+		}
+		if req.Version != identity.JointCheckVersion || req.Instance != identity.JointCheckInstance {
+			writeError(w, http.StatusConflict, errors.New("incompatible joint-check version or service instance"))
+			return
+		}
+		report, err := req.run(r.Context(), service, requestWorkerOwner(r).OwnerID)
+		if err != nil && report.Blocker == "" {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, report)
 	})
+}
+
+// No patch, tree, command, approval or review evidence crosses the socket
+// as input. Resolve the checkout from the owner's actual workers.
+func (req jointReviewRequest) run(ctx context.Context, s *core.Service, owner string) (core.JointCheckReport, error) {
+	if owner == "" || !filepath.IsAbs(req.Repository) || len(req.Selection) < 2 || strings.TrimSpace(req.Options.SubmissionID) == "" {
+		return core.JointCheckReport{}, errors.New("select at least two owned writers and specify a submission ID")
+	}
+	var ids []string
+	for _, pin := range req.Selection {
+		ids = append(ids, pin.WorkerID)
+	}
+	inspect := func(ctx context.Context) ([]core.RequestChanges, error) {
+		list := s.ListWorkers(owner, false)
+		changes, err := inspectJointSelection(ctx, list, ids, req.Repository, s.InspectRequestChanges)
+		if err != nil {
+			return nil, err
+		}
+		for i, c := range changes {
+			pin := req.Selection[i]
+			if c.RequestID != pin.RequestID || c.Worktree.Revision != pin.Revision {
+				return nil, fmt.Errorf("writer %s changed after selection. Inspect the latest request", pin.WorkerID)
+			}
+		}
+		return changes, nil
+	}
+	if _, err := inspect(ctx); err != nil {
+		return core.JointCheckReport{}, err
+	}
+	input, err := jointRunner(req.Repository)
+	if err != nil {
+		return core.JointCheckReport{}, err
+	}
+	input.Inspect = inspect
+	return s.CheckJointReview(ctx, input, owner, req.Options)
 }
 
 type jointCheckReader struct {
@@ -61,12 +180,23 @@ func (r *jointCheckReader) inspect(ctx context.Context) ([]core.RequestChanges, 
 	if err != nil {
 		return nil, err
 	}
+	changes, err := inspectJointSelection(ctx, list, r.workerIDs, "", r.client.InspectRequestChanges)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.verifyService(ctx); err != nil {
+		return nil, err
+	}
+	return changes, nil
+}
+
+func inspectJointSelection(ctx context.Context, list core.WorkerList, ids []string, repository string, inspect func(context.Context, string, bool) (core.RequestChanges, error)) ([]core.RequestChanges, error) {
 	byID := make(map[string]core.Worker, len(list.Workers))
 	for _, worker := range list.Workers {
 		byID[worker.ID] = worker
 	}
-	changes := make([]core.RequestChanges, 0, len(r.workerIDs))
-	for _, id := range r.workerIDs {
+	changes := make([]core.RequestChanges, 0, len(ids))
+	for _, id := range ids {
 		worker, ok := byID[id]
 		if !ok {
 			return nil, fmt.Errorf("writer %s is absent from list; select a visible writer in this conversation", id)
@@ -74,10 +204,13 @@ func (r *jointCheckReader) inspect(ctx context.Context) ([]core.RequestChanges, 
 		if worker.Role != "writing" || worker.Closed || worker.Worktree == nil || worker.Worktree.Restored || worker.LatestRequestID == "" {
 			return nil, fmt.Errorf("worker %s has no verifiable assigned writing checkout and latest request; inspect list", id)
 		}
+		if repository != "" && (worker.Repository != repository || worker.ProjectOnly) {
+			return nil, fmt.Errorf("writer %s: joint review requires the assigned source checkout and permission for independent review", id)
+		}
 		if err := jointCheckHostScope(worker); err != nil {
 			return nil, err
 		}
-		change, err := r.client.InspectRequestChanges(ctx, worker.LatestRequestID, false)
+		change, err := inspect(ctx, worker.LatestRequestID, false)
 		if err != nil {
 			return nil, fmt.Errorf("writer %s: inspect changes %s: %w", id, worker.LatestRequestID, err)
 		}
@@ -86,9 +219,6 @@ func (r *jointCheckReader) inspect(ctx context.Context) ([]core.RequestChanges, 
 			return nil, fmt.Errorf("writer %s: request %s or its assigned checkout changed; inspect list and retry", id, worker.LatestRequestID)
 		}
 		changes = append(changes, change)
-	}
-	if err := r.verifyService(ctx); err != nil {
-		return nil, err
 	}
 	return changes, nil
 }

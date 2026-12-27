@@ -18,17 +18,19 @@ import (
 // JointCheckReport is an inspection of selected inputs at a point in time.
 // Its result identifies what was tested and carries no authority to take it.
 type JointCheckReport struct {
-	Repository     string             `json:"repository"`
-	BaseRef        string             `json:"base_ref,omitempty"`
-	BaseCommit     string             `json:"base_commit,omitempty"`
-	Tree           string             `json:"tree,omitempty"`
-	Files          []string           `json:"files"`
-	Writers        []JointCheckWriter `json:"writers"`
-	ReviewCoverage string             `json:"review_coverage"`
-	ChecksPassed   bool               `json:"checks_passed"`
-	CheckedAt      time.Time          `json:"checked_at,omitzero"`
-	Blocker        string             `json:"blocker,omitempty"`
-	NextAction     string             `json:"next_action"`
+	ReadyForDecision bool               `json:"ready_for_decision"`
+	CombinedReview   *Review            `json:"combined_review,omitempty"`
+	Repository       string             `json:"repository"`
+	BaseRef          string             `json:"base_ref,omitempty"`
+	BaseCommit       string             `json:"base_commit,omitempty"`
+	Tree             string             `json:"tree,omitempty"`
+	Files            []string           `json:"files"`
+	Writers          []JointCheckWriter `json:"writers"`
+	ReviewCoverage   string             `json:"review_coverage"`
+	ChecksPassed     bool               `json:"checks_passed"`
+	CheckedAt        time.Time          `json:"checked_at,omitzero"`
+	Blocker          string             `json:"blocker,omitempty"`
+	NextAction       string             `json:"next_action"`
 }
 
 type JointCheckWriter struct {
@@ -45,6 +47,7 @@ type JointCheckWriter struct {
 }
 
 type JointCheckInput struct {
+	review     func(context.Context, jointEvidence, func() error) (*Review, error)
 	Repository string
 	// Inspect returns the current, selected requests in the requested order.
 	Inspect func(context.Context) ([]RequestChanges, error)
@@ -64,7 +67,7 @@ func runJointCheck(ctx context.Context, input JointCheckInput, newDirs func() (s
 	report = JointCheckReport{Repository: input.Repository, ReviewCoverage: "individual writer revisions only; combined tree unreviewed"}
 	defer func() {
 		if err != nil {
-			report.ChecksPassed = false
+			report.ReadyForDecision = false
 			report.Blocker = err.Error()
 		}
 	}()
@@ -114,36 +117,61 @@ func runJointCheck(ctx context.Context, input JointCheckInput, newDirs func() (s
 		return report, err
 	}
 
+	var evidence jointEvidence
+	if input.review != nil {
+		evidence, err = report.jointEvidence(ctx, checkout, combined)
+		if err != nil {
+			return report, err
+		}
+	}
 	report.NextAction = "Inspect the joint check output, update the affected writers, and rerun joint-check."
 	if err := runJointCommands(ctx, input, dirs, checkout, combined, writers); err != nil {
 		return report, err
 	}
 
 	report.NextAction = "Refresh the target and writer evidence, then rerun joint-check."
-	current, err := jointCheckWriters(ctx, input.Inspect, base)
-	if err != nil {
+	if err := verifyJointSelection(ctx, input, base, writers); err != nil {
 		return report, err
 	}
+	report.ChecksPassed, report.CheckedAt = true, time.Now().UTC()
+	report.NextAction = "Combined review required. To request one paid review, rerun joint-check with --submission-id NAME and --reviewer-runtime RUNTIME before the writer IDs."
+	if input.review != nil {
+		if err := report.inspectJointReview(ctx, input, evidence, base); err != nil {
+			return report, err
+		}
+		if err := verifyJointSelection(ctx, input, base, writers); err != nil {
+			report.ChecksPassed = false
+			report.NextAction = "Refresh the target and writer evidence, then rerun joint-check."
+			return report, err
+		}
+		report.ReadyForDecision = report.CombinedReview.Status == reviewClean
+	}
+	return report, nil
+}
+
+func verifyJointSelection(ctx context.Context, input JointCheckInput, base jointCheckBase, writers []JointCheckWriter) error {
+	current, err := jointCheckWriters(ctx, input.Inspect, base)
+	if err != nil {
+		return err
+	}
 	if len(current) != len(writers) {
-		return report, errors.New("writer selection changed during joint-check")
+		return errors.New("writer selection changed during joint-check")
 	}
 	for i, writer := range writers {
 		writer.Files, writer.Results = nil, nil
 		if !reflect.DeepEqual(writer, current[i]) {
-			return report, fmt.Errorf("writer %s changed during joint-check; previous request %s, current request %s", writer.WorkerID, writer.RequestID, current[i].RequestID)
+			return fmt.Errorf("writer %s changed during joint-check; previous request %s, current request %s", writer.WorkerID, writer.RequestID, current[i].RequestID)
 		}
 	}
 	if current, err := readJointCheckBase(ctx, base.path); err != nil {
-		return report, err
+		return err
 	} else if current != base {
-		return report, fmt.Errorf("target %s changed from %s to %s at %s", base.ref, base.head, current.head, current.ref)
+		return fmt.Errorf("target %s changed from %s to %s at %s", base.ref, base.head, current.head, current.ref)
 	}
 	if err := ctx.Err(); err != nil {
-		return report, err
+		return err
 	}
-	report.ChecksPassed, report.CheckedAt = true, time.Now().UTC()
-	report.NextAction = "Inspect the combined changes and test coverage before any manual takeover. Rerun joint-check to refresh the evidence."
-	return report, nil
+	return nil
 }
 
 func jointCheckWriters(ctx context.Context, inspect func(context.Context) ([]RequestChanges, error), base jointCheckBase) ([]JointCheckWriter, error) {

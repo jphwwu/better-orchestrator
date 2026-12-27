@@ -163,6 +163,9 @@ func TestJointCheckBindsSelectionAndLatestReviewWithoutWritingSource(t *testing.
 		report.Tree == "" || report.Tree != expectedTree || !slices.Equal(report.Files, []string{"alpha", "beta"}) || f.runs != 2 || f.captures != 2 {
 		t.Fatalf("joint report %+v, runs %d, captures %d: %v", report, f.runs, f.captures, err)
 	}
+	if report.ReadyForDecision || report.CombinedReview != nil || !strings.Contains(report.NextAction, "--reviewer-runtime") {
+		t.Fatalf("individual review must leave the combined review outstanding: %+v", report)
+	}
 	if len(report.Writers) != 2 || report.Writers[0].RequestID != f.changes[0].RequestID ||
 		report.Writers[0].Review == nil || report.Writers[0].Review.ReviewerRequestID != "review-request" ||
 		report.Writers[1].Review != nil || !strings.Contains(report.ReviewCoverage, "combined tree unreviewed") {

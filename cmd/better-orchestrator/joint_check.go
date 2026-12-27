@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
@@ -72,9 +73,13 @@ func runJointCheckRunner(ctx context.Context, args []string, lifetime *os.File, 
 }
 
 func runJointCheck(ctx context.Context, args []string, out io.Writer) error {
-	flags, repository := jointCheckFlags()
+	var options core.JointReviewOptions
+	flags, repository := jointCheckFlags(&options)
 	if err := flags.Parse(args); err != nil || flags.NArg() < 2 || *repository == "" {
 		return commandUsageError("joint-check")
+	}
+	if options.Reviewer != (core.ReviewerSpec{}) && (options.Reviewer.Runtime == "" || strings.TrimSpace(options.SubmissionID) == "") {
+		return errors.New("requesting a joint review requires --submission-id and --reviewer-runtime")
 	}
 	seen := make(map[string]bool)
 	for _, id := range flags.Args() {
@@ -91,7 +96,7 @@ func runJointCheck(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	report, err := client.JointCheck(ctx, path, flags.Args())
+	report, err := client.JointCheck(ctx, path, flags.Args(), options)
 	if report.Blocker == "" && err != nil {
 		return err
 	}
@@ -104,8 +109,24 @@ func runJointCheck(ctx context.Context, args []string, out io.Writer) error {
 	return nil
 }
 
-func jointCheckFlags() (*flag.FlagSet, *string) {
+func jointCheckFlags(options *core.JointReviewOptions) (*flag.FlagSet, *string) {
 	flags := flag.NewFlagSet("joint-check", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	flags.Func("submission-id", "inspect or request a combined review by name", func(value string) error {
+		if strings.TrimSpace(value) == "" {
+			return errors.New("submission ID is required")
+		}
+		options.SubmissionID = value
+		return nil
+	})
+	flags.Func("reviewer-runtime", "request one independent review", func(value string) error {
+		if value == "" {
+			return errors.New("reviewer runtime is required")
+		}
+		options.Reviewer.Runtime = core.Runtime(value)
+		return nil
+	})
+	flags.StringVar(&options.Reviewer.Model, "reviewer-model", "", "model for the combined review")
+	flags.StringVar(&options.Reviewer.Effort, "reviewer-effort", "", "reviewer reasoning effort")
 	return flags, flags.String("repo", ".", "clean target checkout")
 }

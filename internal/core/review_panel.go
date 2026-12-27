@@ -312,6 +312,11 @@ func (s *Service) launchPanelLocked(writer Worker, parent *requestRun, runs []*w
 
 func (s *Service) finishReviewLocked(request *requestRun, checkout RequestRevision) {
 	child := request.request
+	// A combined review has no single parent request to update.
+	if strings.HasPrefix(child.Review.WriterRequestID, jointScopePrefix) {
+		request.cancel()
+		return
+	}
 	parent := s.requests[child.Review.WriterRequestID]
 	if err := s.updateReviewedRequestLocked(parent, child); err != nil {
 		log.Printf("record independent review on writer: %v", err)
