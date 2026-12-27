@@ -89,3 +89,22 @@ func TestNoQuestionsAnswersCodexWithoutStoppingTheWait(t *testing.T) {
 		t.Fatalf("automatic answer history = %+v", result.Questions)
 	}
 }
+
+func TestTextReplyExplainsPendingQuestionWithoutConsumingIt(t *testing.T) {
+	h := inClaudeConversation(newSessionFixture(t), deliveryOwnerSession)
+	r := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", pendingQuestionTask)
+	first := cliJSON[core.CoordinatorRequest](h, "wait", r.RequestID, "--timeout", "8")
+	if !first.AwaitingAnswer || first.AckID == "" {
+		t.Fatalf("no question: %+v", first)
+	}
+	for _, args := range [][]string{{"reply", r.RequestID}, {"wait", r.RequestID, "--reply", "--timeout", "1"}} {
+		out, err := h.command(args...).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "awaiting an answer") || !strings.Contains(string(out), "status "+r.RequestID) {
+			t.Errorf("%v: %q, %v", args, out, err)
+		}
+	}
+	repeated := cliJSON[core.CoordinatorRequest](h, "wait", r.RequestID, "--timeout", "2")
+	if !repeated.AwaitingAnswer || repeated.Questions[0].ID != first.Questions[0].ID {
+		t.Fatalf("question lost: %+v", repeated)
+	}
+}

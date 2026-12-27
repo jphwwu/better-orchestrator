@@ -158,3 +158,14 @@ func TestWaitReplyNamesTheStepLimitAndTheContextLossOnStderr(t *testing.T) {
 		}
 	}
 }
+
+func TestTextReplyExplainsPendingApproval(t *testing.T) {
+	for _, question := range []bool{false, true} {
+		result := local.WaitReplyResult{Status: "working", PendingApproval: true, PendingQuestion: question}
+		var stdout, stderr bytes.Buffer
+		err := printTextReply(&stdout, &stderr, "request_one", result)
+		if err == nil || !strings.Contains(err.Error(), "approval") || !strings.Contains(err.Error(), "TUI") || strings.Contains(err.Error(), "answer") != question || stdout.Len() != 0 {
+			t.Errorf("pending question %t: %q, %v", question, stdout.String(), err)
+		}
+	}
+}

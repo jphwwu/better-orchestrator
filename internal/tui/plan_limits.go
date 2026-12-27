@@ -64,7 +64,7 @@ func (m model) codexPlanLimitLines(now time.Time) []string {
 }
 
 func planLimitWindow(window codex.RateLimitWindow, now time.Time) string {
-	label := strconv.Itoa(window.UsedPercent) + "%"
+	label := strconv.Itoa(window.UsedPercent) + "% used"
 	if window.DurationMins > 0 {
 		label = minutesLabel(window.DurationMins) + " " + label
 	}
@@ -118,7 +118,7 @@ func (m model) claudePlanLimitLines(now time.Time) []string {
 
 func claudePlanLimitWindow(label string, window core.ClaudePlanLimitWindow, now time.Time) string {
 	if window.Utilization != nil {
-		label += fmt.Sprintf(" %.0f%%", *window.Utilization*100)
+		label += fmt.Sprintf(" %.0f%% used", *window.Utilization*100)
 	}
 
 	label += resetCountdown(window.ResetsAt, now)

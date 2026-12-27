@@ -182,3 +182,20 @@ func TestTextReplyCarriesTheStepLimitAndTheContextLoss(t *testing.T) {
 		}
 	}
 }
+
+func TestTextLookupCountsOnlyPendingDecisionsAndOmitsTheirDetails(t *testing.T) {
+	status := core.RequestStatus{Request: core.Request{
+		Status:    "working",
+		Questions: []core.Question{{ID: "previous", State: "answered"}, {ID: "current", State: "pending"}},
+		Approvals: []core.Approval{{ID: "denied", State: "denied"}, {ID: "waiting", State: "pending"}},
+	}}
+	want := WaitReplyResult{Status: "working", PendingApproval: true, PendingQuestion: true}
+	if got := textReply(status); got != want {
+		t.Errorf("pending: %+v", got)
+	}
+	status.Questions[1].State = "answered"
+	status.Approvals[1].State = "denied"
+	if got := textReply(status); got != (WaitReplyResult{Status: "working"}) {
+		t.Errorf("settled: %+v", got)
+	}
+}

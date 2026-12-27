@@ -13,9 +13,13 @@ import (
 // WaitReplyResult carries the text reply with the fields the CLI needs to
 // report a failure, cancellation or stall.
 type WaitReplyResult struct {
-	Status string `json:"status"`
-	Reply  string `json:"reply,omitempty"`
-	Error  string `json:"error,omitempty"`
+	// Pending decisions explain why a text lookup has no final reply yet.
+	// Reading these flags neither issues nor confirms a question event.
+	PendingQuestion bool   `json:"pending_question,omitempty"`
+	PendingApproval bool   `json:"pending_approval,omitempty"`
+	Status          string `json:"status"`
+	Reply           string `json:"reply,omitempty"`
+	Error           string `json:"error,omitempty"`
 	// ModelRefused is as in core.CoordinatorRequest.
 	ModelRefused bool `json:"model_refused,omitempty"`
 	// Incomplete and CanceledBy are as in core.CoordinatorRequest. An older
@@ -77,6 +81,7 @@ func textReply(status core.RequestStatus) WaitReplyResult {
 	// shorten the diagnostic or omit it.
 	diagnostic, _, _ := strings.Cut(status.Error, "\n")
 	result := WaitReplyResult{
+		PendingQuestion: status.HasPendingQuestion(), PendingApproval: status.HasPendingApproval(),
 		Status: request.Status, Reply: request.Reply, Error: diagnostic, ModelRefused: request.ModelRefused,
 		Incomplete: request.Incomplete, CanceledBy: request.CanceledBy, InterruptedBy: request.InterruptedBy,
 		WIPCommit: request.WIPCommit, WIPMessage: request.WIPMessage,

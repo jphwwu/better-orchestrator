@@ -349,8 +349,7 @@ func runReply(ctx context.Context, args []string) error {
 		return err
 	}
 
-	printReplyNotices(os.Stderr, result)
-	return printReply(os.Stdout, result)
+	return printTextReply(os.Stdout, os.Stderr, requestID, result)
 }
 
 // stalledExitCode ends a wait that returned a stalled request, so a script
@@ -439,6 +438,9 @@ func waitForTextReply(ctx context.Context, client textReplyClient, requestID str
 		return result, err
 	}
 	if !core.RequestFinished(result.Status) {
+		if hint := pendingDecision(requestID, result); hint != "" {
+			return result, fmt.Errorf("%w: %s", local.ErrWaitTimeout, hint)
+		}
 		return result, fmt.Errorf("%w after %d seconds: request %s is still running; wait again later", local.ErrWaitTimeout, options.timeoutSeconds, requestID)
 	}
 	return result, nil
@@ -504,13 +506,34 @@ func printRunBundle(stdout, stderr io.Writer, bundle core.RunBundle, brief bool)
 	return json.NewEncoder(stdout).Encode(bundle)
 }
 
+func printTextReply(stdout, stderr io.Writer, requestID string, result local.WaitReplyResult) error {
+	if hint := pendingDecision(requestID, result); hint != "" {
+		return errors.New(hint)
+	}
+	printReplyNotices(stderr, result)
+	return printReply(stdout, result)
+}
+
+func pendingDecision(requestID string, result local.WaitReplyResult) string {
+	switch {
+	case core.RequestFinished(result.Status):
+		return ""
+	case result.PendingQuestion && result.PendingApproval:
+		return "request is awaiting an answer and approval. Open the TUI to review both"
+	case result.PendingApproval:
+		return "request is awaiting approval. Open the TUI and press F5 to review pending approvals"
+	case result.PendingQuestion:
+		return "request is awaiting an answer. Inspect it with better-orchestrator status " + requestID + " or open the TUI"
+	}
+	return ""
+}
+
 // printReplyOrStall prints the reply of a finished request, or for a request
 // that stalled one line on stderr, with the ack ID that confirms the stall,
 // and ends with the stall exit code.
 func printReplyOrStall(stdout, stderr io.Writer, requestID string, result local.WaitReplyResult) error {
 	if result.Stalled == nil || core.RequestFinished(result.Status) {
-		printReplyNotices(stderr, result)
-		return printReply(stdout, result)
+		return printTextReply(stdout, stderr, requestID, result)
 	}
 
 	stall := result.Stalled

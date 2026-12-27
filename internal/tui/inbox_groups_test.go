@@ -518,3 +518,13 @@ func TestInboxSubagentNameGrowsWithTheWidth(t *testing.T) {
 		t.Fatalf("a subagent's row takes %d cells at 150 columns and %d at 80", wide, narrow)
 	}
 }
+
+func TestShortInboxShowsAdjacentWorkersAndKeepsTheConversation(t *testing.T) {
+	withoutSettings(t)
+	m := inboxGroupsModel(60, 17)
+	const body = 13
+	view := m.inboxTop(m.width, body)
+	if len(view.rows) < 4 || body-len(view.lines) < inboxConversationRows {
+		t.Fatalf("want a group and three rows beside the conversation, got %d rows in %d lines", len(view.rows), len(view.lines))
+	}
+}

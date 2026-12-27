@@ -692,9 +692,11 @@ error: the JSON is its current status with "wait_timed_out": true, and the
 worker keeps running. Wait again later for the reply.`,
 		options: `Result
   --timeout SECONDS
-                 Stop waiting after SECONDS. With --reply the command fails
-                 instead, saying the request is still running. Off by
-                 default: wait for a result, question or stall.
+                 Stop waiting after SECONDS for named requests or --run.
+                 For a bounded bundle wait use --run LABEL, not --any.
+                 With --reply, questions do not wake the wait. On timeout
+                 it fails and names pending questions or approvals.
+                 Without --reply, a question wakes a targeted wait.
   --stall DURATION
                  Return a request once its runtime was silent for DURATION,
                  such as 5m, instead of its stall limit; 0 waits without
@@ -762,7 +764,8 @@ commands that address a worker.
 or skipped check or a check that could not run adds a notice to the reply.
 A canceled or interrupted request's partial reply is marked incomplete
 and the command exits with status 1.
-If the request is still running, the command reports that and exits immediately.
+If the request is still running, the command exits immediately and reports
+pending questions or approvals when the service supplies them.
 Reading text leaves delivery pending. Use a JSON wait to get an ack_id.`,
 		examples: []string{"reply REQUEST_ID", "reply REQUEST_ID > reply.txt"},
 		guide:    coordinatingHelp,

@@ -376,6 +376,11 @@ func (m model) inboxTop(width, height int) inboxView {
 	if failure > 0 {
 		conversation = max(conversation, failure)
 		table = min(table, max(leastTableRows, height-conversation-min(1, len(cards))))
+	} else if len(cards) == 0 && len(layout) > 0 {
+		// In a short terminal a section heading can leave just one visible
+		// worker. Make room for the heading and three workers if possible.
+		const compactTable = 2 + 1 + 3
+		table = max(table, min(compactTable, 2+len(layout), height-conversation))
 	}
 	// The cards take at most about a third of the height too, so the
 	// conversation keeps the most room; F4 shows the whole step.

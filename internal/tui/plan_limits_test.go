@@ -28,7 +28,7 @@ func TestPlanLimitsHeaderKeepsSessionTabsAndFitsTheTerminal(t *testing.T) {
 			ReceivedAt: now,
 		}
 
-		for _, expected := range []string{"Codex pro", "5h 31% ↻", "7d 46% ↻"} {
+		for _, expected := range []string{"Codex pro", "5h 31% used ↻", "7d 46% used ↻"} {
 			find(t, m, expected)
 		}
 		if strings.Contains(m.View(), "Codex plus") {
@@ -58,7 +58,7 @@ func TestClaudePlanLimitsHeaderFitsWithCodexAndSessionTabs(t *testing.T) {
 			PlanLimits: codex.PlanLimits{PlanType: "plus", Primary: &codex.RateLimitWindow{UsedPercent: 5}},
 			ReceivedAt: now,
 		}
-		find(t, m, "Codex plus · 5%")
+		find(t, m, "Codex plus · 5% used")
 		if strings.Contains(m.View(), "Claude ·") {
 			t.Fatalf("%d columns: Claude header shown with no snapshot", width)
 		}
@@ -82,7 +82,7 @@ func TestClaudePlanLimitsHeaderFitsWithCodexAndSessionTabs(t *testing.T) {
 		}
 		m.allTabs = m.sessions
 
-		for _, expected := range []string{"Codex plus · 5%", "Claude · 5h 30% ↻2h warning", "7d 76% ↻0m rejected (stale)"} {
+		for _, expected := range []string{"Codex plus · 5% used", "Claude · 5h 30% used ↻2h warning", "7d 76% used ↻0m rejected (stale)"} {
 			find(t, m, expected)
 		}
 		for _, line := range screen(m) {

@@ -179,12 +179,22 @@ func overviewWorkerLocation(w Worker) overviewWorker {
 	return row
 }
 
+// HasPendingApproval and HasPendingQuestion describe the request itself.
+// A queued request must not inherit another request's pending decision.
+func (r Request) HasPendingApproval() bool {
+	return slices.ContainsFunc(r.Approvals, func(a Approval) bool { return a.State == "pending" })
+}
+
+func (r Request) HasPendingQuestion() bool {
+	return slices.ContainsFunc(r.Questions, func(q Question) bool { return q.State == "pending" })
+}
+
 func summarizeOverviewRequest(r Request) overviewRequest {
 	row := overviewRequest{
 		WorkerID: r.WorkerID, Status: r.Status, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
 		ResultRead: r.ResultRead, Commits: clonePtr(r.Commits), WorktreeOutcome: r.WorktreeOutcome,
-		PendingApproval: slices.ContainsFunc(r.Approvals, func(a Approval) bool { return a.State == "pending" }),
-		PendingQuestion: slices.ContainsFunc(r.Questions, func(q Question) bool { return q.State == "pending" }),
+		PendingApproval: r.HasPendingApproval(),
+		PendingQuestion: r.HasPendingQuestion(),
 	}
 	if r.Check != nil {
 		row.CheckStatus = r.Check.Status
