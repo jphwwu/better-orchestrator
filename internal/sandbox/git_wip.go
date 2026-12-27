@@ -72,7 +72,8 @@ func wipInterruption(ctxErr error, elapsed time.Duration) error {
 // the Git broker, so the commit has the same limits as a worker's own: the
 // assigned branch, no hooks, no network.
 //
-// The commit is recorded as the service's WIP commit of the branch, which is
+// The commit is recorded as the service's WIP commit of the branch, with the
+// request recorded.WIPRequest names, which is
 // what lets the worker dissolve it once with git reset --soft HEAD~1 (see
 // dissolveWIPCommit). When that record cannot be written, CommitWIP returns the
 // commit together with ErrWIPCommitUnrecorded.
@@ -165,7 +166,7 @@ func (b *gitBroker) commitWorktreeAsWIP(step brokerStep, expected expectedCommit
 	if !objectID.MatchString(tree) {
 		return 0, errors.New("Git did not identify the staged WIP tree")
 	}
-	wip := wipRecord{Version: 1, Operation: rand.Text(), Branch: b.metadata.Branch, Before: expected.before}
+	wip := wipRecord{Version: 1, Operation: rand.Text(), Request: b.metadata.WIPRequest, Branch: b.metadata.Branch, Before: expected.before}
 	message := step.args[len(step.args)-1]
 	args := []string{"commit-tree", tree, "-m", message, "-m", "Better-Orchestrator-WIP: " + wip.Operation}
 	if wip.Before != "" {

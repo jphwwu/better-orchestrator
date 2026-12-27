@@ -203,7 +203,7 @@ func runBrokerSteps(ctx, next context.Context, steps []brokerStep, checkout stri
 		return GitRun{}, nil, err
 	}
 
-	metadata.GitWritePolicy = recorded.GitWritePolicy
+	metadata.GitWritePolicy, metadata.WIPRequest = recorded.GitWritePolicy, recorded.WIPRequest
 	if nested := NestedRepository(checkout); nested != "" {
 		return GitRun{}, nil, fmt.Errorf("the worktree contains the nested repository %s", nested)
 	}

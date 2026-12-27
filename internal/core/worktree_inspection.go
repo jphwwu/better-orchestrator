@@ -26,6 +26,9 @@ type WorktreeRecovery struct {
 	CommitCountReason string `json:"commit_count_reason,omitempty"`
 	NextAction        string `json:"next_action"`
 
+	// wip is what the checkout's broker record proves, and wipRecoveryReset the
+	// reset to offer for it. assignWIP decides whether it is the request's.
+	wip              sandbox.WIPEvidence
 	wipRecoveryReset string
 }
 
@@ -162,7 +165,53 @@ func (r *WorktreeRecovery) readWIP(gitDir string) {
 	if err != nil {
 		r.WIPMessage = "Could not inspect WIP evidence: " + err.Error()
 	}
-	r.WIPCommit, r.WIPEvidence, r.wipRecoveryReset = wip.Commit, wip.State, wip.RecoveryReset
+	r.wip, r.wipRecoveryReset = wip, ""
+	r.WIPCommit, r.WIPEvidence = wip.Commit, wip.State
+	if wip.Recovered {
+		r.wipRecoveryReset = wip.RecoveryReset
+	}
+}
+
+const recoveredWIPMessage = "The request ended before the service recorded this WIP commit; the Git broker's record assigns it to this request."
+
+// assignWIP keeps only the WIP commit that is the request's. The broker keeps
+// one record per checkout, so it can name a commit of another request. A
+// request's own record says what it saved. Where it says nothing, the broker's
+// record stands in if it names this request, as after a service that stopped
+// between the branch update and the request record. It reports whether the
+// broker's record is another request's, which leaves nothing to show for this one.
+func (r *WorktreeRecovery) assignWIP(request Request) (others bool) {
+	stopped := request.Status == interrupted || request.Status == canceled || request.Status == failed
+	named := r.wip.Request != "" && r.wip.Request == request.RequestID
+	saved := r.wip.State == "verified" || r.wip.State == "consumed"
+	switch {
+	case request.WIPCommit != "":
+		r.WIPCommit = request.WIPCommit
+		if r.wip.Commit != request.WIPCommit && saved {
+			r.WIPEvidence, r.wipRecoveryReset = "unproven", ""
+		}
+	case !stopped:
+	case named:
+		r.WIPCommit = ""
+		// Before the branch moved, the intended commit is not a saved one.
+		if r.wip.State != "pending" || r.Head == r.wip.Commit {
+			r.WIPCommit, r.WIPMessage = r.wip.Commit, recoveredWIPMessage
+			r.wipRecoveryReset = r.wip.RecoveryReset
+		}
+	case r.wip.Request != "":
+		r.WIPCommit, r.WIPEvidence, r.wipRecoveryReset = "", "", ""
+		return true
+	default:
+		// A record that names no request proves no assignment. An interrupted
+		// request does not even claim its commit as a candidate.
+		if request.Status == interrupted {
+			r.WIPCommit = ""
+		}
+		if saved {
+			r.WIPEvidence, r.wipRecoveryReset = "unproven", ""
+		}
+	}
+	return false
 }
 
 func (s *Service) completeRecoveryLocked(r *WorktreeRecovery, inspected Worker, request Request, before string) {
@@ -175,11 +224,7 @@ func (s *Service) completeRecoveryLocked(r *WorktreeRecovery, inspected Worker, 
 		w.WorktreeHandedTo != inspected.WorktreeHandedTo || w.LatestRequestID != inspected.LatestRequestID {
 		r.Unavailable = "Worker or checkout changed during inspection"
 	}
-	// The broker's checkout-wide record may predate an interrupted request.
-	// Only the request's own record can say what WIP it saved.
-	if request.Status == interrupted || request.WIPCommit != "" {
-		r.WIPCommit = request.WIPCommit
-	}
+	others := r.assignWIP(request)
 	if r.WIPMessage == "" {
 		r.WIPMessage = request.WIPMessage
 	}
@@ -195,7 +240,7 @@ func (s *Service) completeRecoveryLocked(r *WorktreeRecovery, inspected Worker, 
 			}
 		}
 	}
-	if r.WIPEvidence == "" {
+	if r.WIPEvidence == "" && !others {
 		switch {
 		case r.WIPCommit != "":
 			r.WIPEvidence = "unproven"

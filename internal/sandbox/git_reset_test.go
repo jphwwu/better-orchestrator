@@ -43,6 +43,33 @@ func TestWIPResetPreservesARefChangedAfterVerification(t *testing.T) {
 	}
 }
 
+// The record names the request whose work the commit holds, so a subject or a
+// position on the branch never has to stand in for it.
+func TestWIPEvidenceNamesTheRequestTheCommitSaved(t *testing.T) {
+	tree := newTestWorktree(t)
+	metadata := tree.metadata
+	metadata.WIPRequest = "request_one"
+	writeTestFile(t, filepath.Join(tree.checkout, "a.txt"), "partial\n")
+	commit, err := CommitWIP(t.Context(), tree.checkout, metadata, "WIP: w (failed)")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	evidence, err := InspectWIPEvidence(tree.metadata.GitDir, tree.metadata.Branch)
+	if err != nil || evidence.Commit != commit || evidence.State != "verified" || evidence.Request != "request_one" ||
+		evidence.Recovered || evidence.RecoveryReset != "git reset --soft "+commit+"~1" {
+		t.Fatalf("evidence = %+v, %v", evidence, err)
+	}
+
+	// A record of an older build names no request.
+	writeTestFile(t, filepath.Join(tree.metadata.GitDir, wipCommitFile), `{"Version":1,"Operation":"older","Branch":"`+
+		tree.metadata.Branch+`","Before":"`+runGit(t, tree.checkout, "rev-parse", "HEAD~1")+`","Commit":"`+commit+`"}`)
+	evidence, err = InspectWIPEvidence(tree.metadata.GitDir, tree.metadata.Branch)
+	if err != nil || evidence.Commit != commit || evidence.State != "verified" || evidence.Request != "" {
+		t.Fatalf("older record: evidence = %+v, %v", evidence, err)
+	}
+}
+
 // wipTree is a worktree whose branch tip is a WIP commit the service made.
 type wipTree struct {
 	testWorktree
