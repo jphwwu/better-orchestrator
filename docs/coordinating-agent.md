@@ -515,6 +515,18 @@ Reviews, verifiers and correction rounds roll up into the request they belong to
 
 ps prints one line under its table for each run label of the workers it lists: the run sum, which counts each root request with its reviews and correction rounds once. The TUI shows the same sum in the heading of a run group. Against a service older than this record the line says not reported. The cost is not split by plan limit: account_quotas shows the plan windows, and no share of a limit is assigned to a request.
 
+#### Compare Copilot credits offline
+
+`go run ./scripts/costcompare FILE` reads a [version 1 measurement file](../scripts/costcompare/testdata/synthetic-incomplete.json) without starting a provider. Real calls require a separately approved total budget including direct, worker and indirect calls. Stop collecting if spending is unclear. The tool checks the supplied measurements and budget, but cannot authenticate them.
+
+For analysis, bugfix and review, record at least ten pairs **per cache state** in execution order, alternating which side starts within each group. Keep model, reasoning, checkout, request, allowed `tools`, actual `offered_tools`, safety checks, file access tests, tests, reviews and quality rubric fixed per task type. On both sides record the same positive `parallelism` within each pair.
+
+- Record `first_call_cached_input` from the first model call on each side. Zero means cold and a positive count means warm. Neither run order nor the total across subsequent calls establishes the initial state. Leave missing counters unknown.
+- Under `tokens`, give final `input` (including `cached_input`), `cached_input` and `output` across all attempts on that side. Use `input_tokens` for the optional component breakdown.
+- Include all attempts, each with a unique `id`, outcome, credits and a `cause` for failures and aborts. Update late counters on the original attempt. Repeated IDs invalidate the file.
+
+Each group's `details` lists the pairs in order with reasons, costs per attempt, retry counts and quality scores. Missing evidence, including in older files, or incompatible setups prevent a positive result. Aborts and failures count toward spending and can prove an overrun. They cannot establish savings. The worker median must be at most 110% of direct and neither median nor total quality may fall. For an overrun, explain the cause and propose a concrete alternative. Only `acceptance` checks the provider source and approved budget. Synthetic data can test the arithmetic only.
+
 ### Navigate a large review
 
 Search `file-index.jsonl` by path and read the listed snapshot ranges in order using `offset` and `limit`. Rows with `source_line` identify quoted fragments of a single original line. A path filter limits the snapshot. Report the filter and any changes left unread. For a read-only Claude Code review use Glob, Grep and Read, then reply directly in plan mode.
