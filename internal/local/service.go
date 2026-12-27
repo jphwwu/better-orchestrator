@@ -525,6 +525,17 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		all := r.URL.Query().Get("all") == "true"
 		writeJSON(w, http.StatusOK, service.ListWorkers(requestWorkerOwner(r).OwnerID, all))
 	})
+	if actor == coordinator {
+		mux.HandleFunc("GET /v2/workers/costs", func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			list, err := service.ListWorkerCosts(requestWorkerOwner(r).OwnerID, q.Get("all") == "true", q["change"])
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, list)
+		})
+	}
 	mux.HandleFunc("GET /workers/closed", func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		writeJSON(w, http.StatusOK, service.ListClosedWorkers(requestWorkerOwner(r).OwnerID, query.Get("all") == "true", query.Get("run")))

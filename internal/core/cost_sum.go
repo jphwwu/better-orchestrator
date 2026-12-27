@@ -145,7 +145,23 @@ func (s *Service) costPartsLocked(requestID string) []costPart {
 }
 
 func (*Service) costPartOf(run *requestRun, kind string) costPart {
-	return costPart{requestID: run.request.RequestID, kind: kind, record: run.request.Cost}
+	return costPart{requestID: run.request.RequestID, kind: kind, record: run.request.costForSum()}
+}
+
+// A final model counter is not necessarily the final request counter.
+// A running turn may still spend more, and recovery cannot establish how
+// much was spent after the last checkpoint of an interrupted request.
+func (r Request) costForSum() *CostRecord {
+	if r.Cost == nil || r.Status != working && r.Status != queued && r.Status != interrupted {
+		return r.Cost
+	}
+	c := r.Cost.clone()
+	c.final = false
+	c.State = CostPartial
+	if c.Credits != nil && c.Credits.State == worker.CreditsExact {
+		c.Credits.State = worker.CreditsPartial
+	}
+	return c
 }
 
 // costTotalLocked is the sum of a request with the requests that roll up into
@@ -177,6 +193,13 @@ func sumCosts(parts []costPart) CostSum {
 
 	for _, part := range parts {
 		record := costView(part.record)
+		// Older Copilot records can contain final tokens without a credit
+		// checkpoint. Keep the token measurement, but never let a sum treat
+		// the missing price as an exact zero.
+		if record.Runtime == RuntimeCopilot && record.reported() && record.Credits == nil {
+			record.Credits = &worker.Credits{State: worker.CreditsUnavailable}
+		}
+
 		switch {
 		case record.Credits == nil && record.State == CostNotReported:
 			sum.NotReported++

@@ -11,7 +11,7 @@ import (
 
 func registerWorktreeChanges(mux *http.ServeMux, service *core.Service, actor role) {
 	if actor == coordinator {
-		mux.HandleFunc("POST /requests/review", func(w http.ResponseWriter, r *http.Request) {
+		review := func(w http.ResponseWriter, r *http.Request) {
 			var input core.ReviewRequestInput
 			if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 				writeError(w, http.StatusBadRequest, err)
@@ -28,7 +28,9 @@ func registerWorktreeChanges(mux *http.ServeMux, service *core.Service, actor ro
 			default:
 				writeJSON(w, http.StatusAccepted, receipt)
 			}
-		})
+		}
+		mux.HandleFunc("POST /requests/review", review)
+		mux.HandleFunc("POST /v2/requests/review", review)
 	}
 	// Both sockets inspect the same evidence without consuming the reply.
 	mux.HandleFunc("GET /requests/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
@@ -95,5 +97,8 @@ func (c *Client) InspectFinishedWorktree(ctx context.Context, workerID, requestI
 }
 
 func (c *Client) StartIndependentReview(ctx context.Context, input core.ReviewRequestInput) (core.Receipt, error) {
+	if input.SubmissionID != "" {
+		return c.submit(ctx, "/v2/requests/review", input)
+	}
 	return c.submit(ctx, "/requests/review", input)
 }

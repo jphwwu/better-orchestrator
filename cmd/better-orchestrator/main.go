@@ -207,12 +207,20 @@ func run(ctx context.Context, args []string) error {
 	case "list":
 		var all, closed bool
 		var label string
-		flags := listFlags(&all, &closed, &label)
+		var costs bool
+		var changes []string
+		flags := listFlags(&all, &closed, &label, &costs, &changes)
 		if err := flags.Parse(args); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 {
 			return commandUsageError(command)
+		}
+		if costs || len(changes) > 0 {
+			if closed || label != "" {
+				return errors.New("cost attribution covers full runs and cannot filter to closed workers")
+			}
+			return printJSON(client.ListWorkerCosts(ctx, all, changes))
 		}
 		if closed {
 			return printJSON(client.ListClosedWorkers(ctx, all, label))
@@ -949,10 +957,15 @@ func submitFlags(input *core.SubmitInput) *flag.FlagSet {
 	return flags
 }
 
-func listFlags(all, closed *bool, label *string) *flag.FlagSet {
+func listFlags(all, closed *bool, label *string, costs *bool, changes *[]string) *flag.FlagSet {
 	flags := flag.NewFlagSet("list", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.BoolVar(all, "all", false, "list the workers of every conversation")
+	flags.BoolVar(costs, "costs", false, "reconcile run costs including aborted requests")
+	flags.Func("adopted-change", "adopted writer request ID followed by comma-separated contributing IDs", func(value string) error {
+		*changes = append(*changes, value)
+		return nil
+	})
 	flags.BoolVar(closed, "closed", false, "list closed workers, newest first")
 	flags.StringVar(label, "run", "", "with --closed, show only the workers of this run label")
 	return flags
@@ -995,6 +1008,7 @@ func restartFlags(input *core.RestartInput) *flag.FlagSet {
 func reviewFlags(input *core.ReviewRequestInput) *flag.FlagSet {
 	flags := flag.NewFlagSet("review", flag.ContinueOnError)
 	reviewerFlags(flags, &input.Reviewer)
+	flags.StringVar(&input.SubmissionID, "submission-id", "", "unique ID for safe review replay")
 	flags.StringVar(&input.Profile, "profile", "", "user-local worker profile for this review")
 	return flags
 }

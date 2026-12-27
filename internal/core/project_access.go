@@ -9,6 +9,8 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
+var errProjectReview = errors.New("project_only cannot confine separate reviewers; request work without a review (--no-review)")
+
 // checkProjectAccess validates the resolved start, including profile grants.
 // Reject it before sign-in, model discovery or reading any imported files.
 func (a askedStart) checkProjectAccess(rt Runtime) error {
@@ -16,7 +18,7 @@ func (a askedStart) checkProjectAccess(rt Runtime) error {
 		return fmt.Errorf("project_only cannot verify a filesystem read boundary for %s; use isolated Copilot CLI %s on macOS or a separate account with only the required files", rt.Label(), copilot.Pin)
 	}
 	if a.Reviewer.requested() {
-		return errors.New("project_only cannot confine separate reviewers; start without a review (--no-review)")
+		return errProjectReview
 	}
 	access := worker.StartAccess{
 		GitHubRead: a.GitHubRead, MCPServers: a.MCPServers, Skills: a.Skills, CopilotConfig: a.CopilotConfig,

@@ -401,6 +401,9 @@ type Worker struct {
 	// usage stays the session total; request_status adds the sum with a
 	// request's reviews and correction rounds.
 	LatestRequestCost *CostRecord `json:"latest_request_cost,omitempty"`
+	// NextPaidStep identifies the optional follow-up to consider on an idle
+	// writer. The reservation comes from RunBudget. Actual price is unknown.
+	NextPaidStep string `json:"next_paid_step,omitempty"`
 	// LatestCheckStatus is set on coordinator lists without command details.
 	LatestCheckStatus string    `json:"latest_check_status,omitempty"`
 	LatestRequestID   string    `json:"latest_request_id"`
@@ -1152,6 +1155,9 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 		if run.worker.ReviewOf != "" {
 			return Receipt{}, errors.New("an independent reviewer accepts only its assigned review")
 		}
+		if run.worker.ProjectOnly && reviewer.requested() {
+			return Receipt{}, errProjectReview
+		}
 		if err := s.validateReviewers(reviewer, run.worker.Role); err != nil {
 			return Receipt{}, err
 		}
@@ -1360,12 +1366,17 @@ func (s *Service) List() WorkerList {
 func (s *Service) ListWorkers(ownerID string, all bool) WorkerList {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	list := s.listWorkersLocked(ownerID, all)
+	list.RunCostReports = s.runCostReportsLocked(list.Workers, ownerID, all)
+	return list
+}
 
+func (s *Service) listWorkersLocked(ownerID string, all bool) WorkerList {
 	workers := s.workerSnapshotsLocked()
 	if !all && ownerID != "" {
 		workers = slices.DeleteFunc(workers, func(worker Worker) bool { return worker.OwnerID != ownerID })
 	}
-	costs := s.runCostReportsLocked(workers, ownerID, all)
+
 	questions := make(map[string]Question, len(s.pendingQuestions))
 	for _, pending := range s.pendingQuestions {
 		id := pending.worker.worker.ID
@@ -1387,7 +1398,7 @@ func (s *Service) ListWorkers(ownerID string, all bool) WorkerList {
 		workers[i].ClosedAt = time.Time{}
 	}
 
-	return CompactWorkerList(WorkerList{Workers: workers, RunCostReports: costs})
+	return CompactWorkerList(WorkerList{Workers: workers})
 }
 
 // MaxListedActivity is the longest latest_activity a worker list returns.
@@ -1505,6 +1516,9 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 		worker.HeavySlot = s.heavySlotStatusLocked(run)
 		if latest := s.requests[worker.LatestRequestID]; latest != nil {
 			worker.LatestRequestCost = costView(latest.request.Cost)
+			if run.active == nil && len(run.queue) == 0 {
+				worker.NextPaidStep = nextPaidStep(worker, latest.request)
+			}
 		}
 		worker.InCorrectionLoop = !worker.Closed && s.inCorrectionLoopLocked(run)
 		if worker.Closed {
