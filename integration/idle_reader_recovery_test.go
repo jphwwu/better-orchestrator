@@ -179,3 +179,26 @@ func assertIdleReaderCalls(t *testing.T, logPath, workerID, sessionID, fact stri
 		t.Fatalf("loads = %v, model prompts = %q", loads, prompts)
 	}
 }
+
+// A synthetic fact lives only in the fake App Server. Replaying a task
+// excerpt after a crash must not pass the resident-reader context check.
+func TestResidentCodexReaderRecallsFactOnlyInOriginalProcess(t *testing.T) {
+	h := newSessionFixture(t)
+	const fact = "the migration marker is alder-37"
+	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--runtime", "codex",
+		"--task", copilottest.RememberSessionFactTask+fact)
+	if result := cliJSON[testRequest](h, "wait", first.RequestID); result.Status != "completed" || result.Reply != "Saved the fixture detail." {
+		t.Fatalf("initial Codex response = %+v", result)
+	}
+	recall := func(want string) {
+		t.Helper()
+		next := cliJSON[testReceipt](h, "submit", "--worker", first.WorkerID, "--task", copilottest.RecallSessionFactTask)
+		if got := cliJSON[testRequest](h, "wait", next.RequestID); got.Status != "completed" || got.WorkerID != first.WorkerID || got.Reply != want {
+			t.Fatalf("Codex recall = %+v, want %q", got, want)
+		}
+	}
+	recall(fact)
+	h.crash()
+	h.startService()
+	recall("No fixture detail.")
+}

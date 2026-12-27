@@ -735,7 +735,7 @@ On follow-up, the JSON field `"ignored_profile_fields"` lists skipped model and 
 
 ### Recovery and resources
 
-The service checks the recorded identity of runtime processes and private directories before cleanup. A directory can remain until outstanding results are acknowledged. If identity or activity is unclear, inspect the reason and path in the service log, then check open files with `lsof`. Never infer ownership from a process number alone. An idle reader can retain its process. A service restart may replace a native thread, so verify context before resuming work.
+The service checks the recorded identity of runtime processes and private directories before cleanup. A directory can remain until outstanding results are acknowledged. If identity or activity is unclear, inspect the reason and path in the service log, then check open files with `lsof`. Never infer ownership from a process number alone. An idle reader can retain its process. A service restart may replace a native thread, so verify context before resuming work. The [offline reader benchmark](reader-benchmarks.md) checks recall on the same live service. It cannot establish that stopping a native runtime is safe.
 
 A checkout update checks the new service's build ID, process instance and read-only response. If readiness remains unconfirmed after two minutes, check the existing process with the updater again. Do not start a parallel service against the same state.
 
