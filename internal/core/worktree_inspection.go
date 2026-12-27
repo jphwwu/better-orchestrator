@@ -178,8 +178,10 @@ const recoveredWIPMessage = "The request ended before the service recorded this 
 // one record per checkout, so it can name a commit of another request. A
 // request's own record says what it saved. Where it says nothing, the broker's
 // record stands in if it names this request, as after a service that stopped
-// between the branch update and the request record. It reports whether the
-// broker's record is another request's, which leaves nothing to show for this one.
+// between the branch update and the request record. Whatever the request's
+// status, a record that does not name it proves nothing about it. It reports
+// whether the record is another request's, which leaves nothing to show for
+// this one.
 func (r *WorktreeRecovery) assignWIP(request Request) (others bool) {
 	stopped := request.Status == interrupted || request.Status == canceled || request.Status == failed
 	named := r.wip.Request != "" && r.wip.Request == request.RequestID
@@ -190,14 +192,15 @@ func (r *WorktreeRecovery) assignWIP(request Request) (others bool) {
 		if r.wip.Commit != request.WIPCommit && saved {
 			r.WIPEvidence, r.wipRecoveryReset = "unproven", ""
 		}
-	case !stopped:
-	case named:
+	case named && stopped:
 		r.WIPCommit = ""
 		// Before the branch moved, the intended commit is not a saved one.
 		if r.wip.State != "pending" || r.Head == r.wip.Commit {
 			r.WIPCommit, r.WIPMessage = r.wip.Commit, recoveredWIPMessage
 			r.wipRecoveryReset = r.wip.RecoveryReset
 		}
+	case named:
+		// The request has not ended, so its save may still be under way.
 	case r.wip.Request != "":
 		r.WIPCommit, r.WIPEvidence, r.wipRecoveryReset = "", "", ""
 		return true

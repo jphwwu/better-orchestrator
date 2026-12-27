@@ -139,6 +139,10 @@ func TestCrashAfterTheWIPBranchUpdateAssignsTheCommitToItsRequest(t *testing.T) 
 		t.Fatalf("follow-up = %+v", result)
 	}
 	crash.assertWorkSavedOnce(t, h)
+	followUp := cliJSON[core.CoordinatorRequest](h, "status", next.RequestID).WorktreeRecovery
+	if followUp == nil || followUp.WIPCommit != "" || followUp.WIPEvidence != "" || strings.Contains(followUp.NextAction, "git reset") {
+		t.Fatalf("the follow-up claims the interrupted request's commit: %+v", followUp)
+	}
 
 	reset := "git reset --soft " + crash.wip + "~1"
 	assertContinuable := func() {

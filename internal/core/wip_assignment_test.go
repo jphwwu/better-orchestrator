@@ -50,6 +50,11 @@ func TestRecoveryEvidenceAssignsAWIPCommitOnlyToItsRequest(t *testing.T) {
 		defer f.service.mu.Unlock()
 		f.service.requests[id].request.WIPCommit = saved
 	}
+	setStatus := func(status string) {
+		f.service.mu.Lock()
+		defer f.service.mu.Unlock()
+		f.service.requests[id].request.Status = status
+	}
 	inspect := func() *WorktreeRecovery {
 		t.Helper()
 		status, err := f.service.InspectRequestStatus(t.Context(), id)
@@ -59,6 +64,20 @@ func TestRecoveryEvidenceAssignsAWIPCommitOnlyToItsRequest(t *testing.T) {
 		return status.WorktreeRecovery
 	}
 	reset := "git reset --soft " + commit + "~1"
+	recovered := func(request string) map[string]any {
+		record := brokerRecord(request, commit)
+		record["Recovered"] = true
+		return record
+	}
+
+	if r := inspect(); r.WIPCommit != commit || r.WIPEvidence != "verified" || strings.Contains(r.NextAction, "git reset") {
+		t.Fatalf("a saved commit of an undisturbed step: %+v", r)
+	}
+	write(recordPath, recovered(id))
+	if r := inspect(); r.WIPCommit != commit || !strings.Contains(r.NextAction, reset) {
+		t.Fatalf("a saved commit of a recovered step: %+v", r)
+	}
+	write(recordPath, brokerRecord(id, commit))
 
 	lose("")
 	if r := inspect(); r.WIPCommit != commit || r.WIPState != "at_head" || r.WIPEvidence != "verified" ||
@@ -82,6 +101,21 @@ func TestRecoveryEvidenceAssignsAWIPCommitOnlyToItsRequest(t *testing.T) {
 	if r := inspect(); r.WIPCommit != commit || r.WIPEvidence != "unproven" || strings.Contains(r.NextAction, "git reset") {
 		t.Fatalf("the broker's record of an older build names no request: %+v", r)
 	}
+
+	// A request that did not stop claims such a commit no more than a stopped
+	// one does, also after the broker recovered it.
+	for _, status := range []string{completed, working} {
+		setStatus(status)
+		write(recordPath, recovered("request_other"))
+		if r := inspect(); r.WIPCommit != "" || r.WIPState != "" || r.WIPEvidence != "" || strings.Contains(r.NextAction, "git reset") {
+			t.Fatalf("%s request beside another request's commit: %+v", status, r)
+		}
+		write(recordPath, recovered(""))
+		if r := inspect(); r.WIPCommit != commit || r.WIPEvidence != "unproven" || strings.Contains(r.NextAction, "git reset") {
+			t.Fatalf("%s request beside a commit of an older build: %+v", status, r)
+		}
+	}
+	setStatus(canceled)
 
 	// A save of this request that stopped before and after the branch update.
 	intended := gitFixture(t, tree.Path, "commit-tree", "-p", base, "-m", "Not published", "HEAD^{tree}")
