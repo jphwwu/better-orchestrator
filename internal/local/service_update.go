@@ -147,8 +147,9 @@ func updateGoInstallation(ctx context.Context, dir, executable string, wait bool
 	return reportUpdatedService(dir, identity, out, harnesses)
 }
 
-// The pending record stays until the confirmation is written, so that the next
-// update reports a start nobody has heard about.
+// The pending record stays when the confirmation could not be written, so that
+// the next update reports the start again. A successful write is no
+// confirmation from the reader of the output.
 func reportUpdatedService(dir string, identity ServiceIdentity, out io.Writer, harnesses []string) error {
 	err := reportReadiness(out, identity.PID, "Shared service is running (pid %d). To load the new tools: %s\n", identity.PID, buildinfo.HarnessHints(harnesses))
 	if err != nil {
@@ -174,15 +175,21 @@ func serviceHandover(ctx context.Context, dir string, update goServiceUpdate, li
 
 // resumeServiceUpdate checks the start an earlier update left unconfirmed. With
 // neither a socket peer nor a lock holder that start is over and can answer no
-// more, so this update starts the installed build again and takes it back if it
-// fails.
+// more, so this update starts the installed build again. It never restores the
+// previous one: the earlier start may have served and migrated the state, which
+// an older build must not run on, and nothing records whether it did.
 func resumeServiceUpdate(ctx context.Context, dir string, update goServiceUpdate, limit time.Duration) (ServiceIdentity, error) {
 	pid, err := updateServicePID(ctx, dir, update.Executable)
 	if err != nil || pid != 0 || ctx.Err() != nil {
-		return confirmGoServiceReadiness(ctx, dir, limit, 0, update.probe(dir, 0), nil)
+		return confirmGoServiceReadiness(ctx, dir, limit, anyLockHolder, update.probe(dir, anyLockHolder), nil)
 	}
-	restart, restore := serviceHandover(ctx, dir, update, limit)
-	return settleInstalledBuild(dir, update, restart, restore)
+	identity, err := restartUpdatedService(ctx, dir, update, limit)
+	var failed serviceStartFailure
+	if errors.As(err, &failed) {
+		return ServiceIdentity{}, fmt.Errorf("the installed build did not start again: %w. It may have served and migrated the state before, so nothing was restored; do not run %s on this state. See %s, fix the cause and run update again. If this build cannot start, remove %s and run update again to install the current main",
+			err, update.Executable+".previous", filepath.Join(dir, "service.log"), goServiceUpdatePath(dir))
+	}
+	return identity, err
 }
 
 func checkUpdateExecutable(executable string) error {
@@ -328,7 +335,7 @@ func readGoServiceUpdate(dir, executable string) (*goServiceUpdate, error) {
 		// Activation had not replaced the executable, or rollback restored it.
 		return nil, os.Remove(path)
 	default:
-		return nil, fmt.Errorf("cannot verify the executable at %s against the pending shared service update in %s", executable, path)
+		return nil, fmt.Errorf("cannot verify the executable at %s against the pending shared service update in %s; if you replaced it yourself, remove that record and run update again", executable, path)
 	}
 }
 
@@ -628,22 +635,25 @@ func restartUpdatedService(ctx context.Context, dir string, update goServiceUpda
 			return ServiceIdentity{}, err
 		}
 	}
-	return confirmStartedService(ctx, dir, limit, launched, func(launched int) func(context.Context) (ServiceIdentity, error) {
-		return update.probe(dir, launched)
+	return confirmStartedService(ctx, dir, limit, launched, func(wantPID int) func(context.Context) (ServiceIdentity, error) {
+		return update.probe(dir, wantPID)
 	}, exited)
 }
 
+// anyLockHolder is the PID a readiness probe expects when whichever service
+// holds the lock counts.
+const anyLockHolder = 0
+
 // confirmStartedService confirms the launched service. That start may have lost
 // the service lock to one by another client; then it confirms the lock's holder
-// within the same limit. probe returns the check for a launched PID, or for any
-// holder with 0.
-func confirmStartedService(ctx context.Context, dir string, limit time.Duration, launched int, probe func(launched int) func(context.Context) (ServiceIdentity, error), exited <-chan error) (ServiceIdentity, error) {
+// within the same limit. probeFor returns the check for the service with wantPID.
+func confirmStartedService(ctx context.Context, dir string, limit time.Duration, launched int, probeFor func(wantPID int) func(context.Context) (ServiceIdentity, error), exited <-chan error) (ServiceIdentity, error) {
 	deadline := time.Now().Add(limit)
-	identity, err := confirmGoServiceReadiness(ctx, dir, limit, launched, probe(launched), exited)
+	identity, err := confirmGoServiceReadiness(ctx, dir, limit, launched, probeFor(launched), exited)
 	var failed serviceStartFailure
 	if errors.As(err, &failed) {
 		if held, lockErr := serviceLockHeld(dir); lockErr == nil && held {
-			return confirmGoServiceReadiness(ctx, dir, time.Until(deadline).Round(time.Millisecond), 0, probe(0), nil)
+			return confirmGoServiceReadiness(ctx, dir, time.Until(deadline).Round(time.Millisecond), anyLockHolder, probeFor(anyLockHolder), nil)
 		}
 	}
 	return identity, err
@@ -807,15 +817,15 @@ func restorePreviousService(ctx context.Context, dir, executable string, failed 
 			return err
 		}
 	}
-	_, err = confirmStartedService(ctx, dir, limit, launched, func(launched int) func(context.Context) (ServiceIdentity, error) {
+	_, err = confirmStartedService(ctx, dir, limit, launched, func(wantPID int) func(context.Context) (ServiceIdentity, error) {
 		return func(ctx context.Context) (ServiceIdentity, error) {
-			client, pid, err := updateReadinessClient(ctx, dir, executable, launched)
+			client, pid, err := updateReadinessClient(ctx, dir, executable, wantPID)
 			if err != nil {
 				return ServiceIdentity{}, err
 			}
 			// Only a service another client started needs its build checked.
 			// A previous build may predate the identity endpoint.
-			if launched == 0 {
+			if wantPID == anyLockHolder {
 				identity, err := client.ServiceIdentity(ctx)
 				switch {
 				case errors.Is(err, ErrServiceBuildUnsupported):

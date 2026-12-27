@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -250,10 +252,70 @@ func TestGoUpdateConfirmsTheServiceAnotherClientStartedFirst(t *testing.T) {
 	}
 }
 
+// assertKeptInstalled expects a repeat whose start failed to have restored
+// nothing: the installed build stays, its record stays pending and the error
+// names what the user needs.
+func (i *delayedInstallation) assertKeptInstalled(t *testing.T, previous os.FileInfo, err error, output string) {
+	t.Helper()
+	backup := i.installed + ".previous"
+	for _, named := range []string{backup, goServiceUpdatePath(i.state), filepath.Join(i.state, "service.log")} {
+		if err == nil || !strings.Contains(err.Error(), named) {
+			t.Fatalf("failed repeat = %v, want it to name %s", err, named)
+		}
+	}
+	installed, statErr := os.Stat(i.installed)
+	if statErr != nil || os.SameFile(previous, installed) || strings.Contains(output, "is running") {
+		t.Fatalf("executable after a failed repeat: %v, the previous one returned, output %q", statErr, output)
+	}
+	kept, statErr := os.Stat(backup)
+	if statErr != nil || !os.SameFile(previous, kept) || !i.pending(t) {
+		t.Fatalf("backup: %v, pending = %t", statErr, i.pending(t))
+	}
+}
+
+// A start whose confirmation nobody received has served all the same. When a
+// repeat finds it gone and the build does not start, the previous build must
+// not come back: it may not run on the state the new one has migrated.
+func TestGoUpdateRepeatKeepsABuildThatHasServed(t *testing.T) {
+	installation := newDelayedInstallation(t)
+	previous, err := os.Stat(installation.installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installation.release(t)
+	if err := installation.repeat(t, 30*time.Second, closedReceiver{}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("update without a receiver = %v", err)
+	}
+	served, err := coordinatorPeerPID(t.Context(), installation.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(served, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitCheckoutFixture(t, func() bool { return errors.Is(syscall.Kill(served, 0), syscall.ESRCH) })
+
+	t.Setenv("FAKE_FAILING_PACKAGE", installedMainPackage)
+	var output strings.Builder
+	err = installation.repeat(t, 30*time.Second, &output)
+
+	installation.assertKeptInstalled(t, previous, err, output.String())
+	if launches := installation.launches(t); len(launches) != 3 {
+		t.Fatalf("launches = %q, want the old, the served and the failed service", launches)
+	}
+
+	t.Setenv("FAKE_FAILING_PACKAGE", "")
+	var confirmed strings.Builder
+	if err := installation.repeat(t, 30*time.Second, &confirmed); err != nil || !strings.Contains(confirmed.String(), "is running") || installation.pending(t) {
+		t.Fatalf("repeat after the cause is gone = %v, output %q", err, &confirmed)
+	}
+}
+
 // The updater leaves while the new build still starts, and that start then
 // ends. A repeat launches nothing while the service lock is held. Once nothing
-// holds it, the repeat finishes the update: it confirms a new start, or takes
-// back a build that fails again.
+// holds it, the repeat starts the installed build again and confirms it. It
+// restores nothing when that fails, because it cannot tell whether the earlier
+// start served.
 func TestGoUpdateFinishesAStartThatEndedAfterTheUpdaterLeft(t *testing.T) {
 	for _, broken := range []bool{true, false} {
 		name := "the build starts"
@@ -304,7 +366,7 @@ func TestGoUpdateFinishesAStartThatEndedAfterTheUpdaterLeft(t *testing.T) {
 			var output strings.Builder
 			err = installation.repeat(t, 30*time.Second, &output)
 			if broken {
-				installation.assertRolledBack(t, previous, err, output.String())
+				installation.assertKeptInstalled(t, previous, err, output.String())
 				return
 			}
 			if err != nil || !strings.Contains(output.String(), "is running") || installation.pending(t) || len(installation.launches(t)) != 3 {
@@ -425,16 +487,87 @@ func TestGoUpdateRestoreConfirmsTheServiceAClientStarted(t *testing.T) {
 	}
 }
 
-func TestGoUpdateRestoreRejectsAServiceOnTheFailedBuild(t *testing.T) {
-	installation := newDelayedInstallation(t, "FAKE_SERVICE_BUILD_ID=running")
-	running, err := updateServiceIdentity(t.Context(), clientForDirectory(installation.state, coordinator))
+// stopOldService ends the running service, so that a restore finds none.
+func (i *delayedInstallation) stopOldService(t *testing.T) {
+	t.Helper()
+	pid, err := coordinatorPeerPID(t.Context(), i.state)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	<-i.oldExited
+}
 
-	err = restorePreviousService(t.Context(), installation.state, installation.installed, running.Build, 300*time.Millisecond)
+// The restored executable's start can lose the service lock to a client's. The
+// restore then confirms that service instead of counting its own as failed.
+func TestGoUpdateRestoreConfirmsTheClientThatTookTheLockFirst(t *testing.T) {
+	installation := newDelayedInstallation(t)
+	installation.stopOldService(t)
+	lockGate := filepath.Join(installation.state, "lock-gate")
+	t.Setenv("FAKE_LOCK_GATE", lockGate)
+	done := make(chan error, 1)
+	go func() {
+		done <- restorePreviousService(t.Context(), installation.state, installation.installed, buildinfo.Build{Version: "failed"}, 30*time.Second)
+	}()
+	waitCheckoutFixture(t, func() bool { return len(installation.launches(t)) == 2 })
 
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "still runs the failed build") {
+	startCheckoutFixture(t, installation.installed, installation.state, "FAKE_LOCK_GATE=")
+	writeUpdateFixture(t, lockGate, "")
+
+	if err := finishedUpdate(t, done); err != nil {
+		t.Fatalf("restore that lost the lock = %v", err)
+	}
+}
+
+// A start that holds the service lock and does not answer yet is waited for.
+// The restore starts no second service beside it.
+func TestGoUpdateRestoreStartsNothingWhileAStartHoldsTheLock(t *testing.T) {
+	installation := newDelayedInstallation(t)
+	installation.stopOldService(t)
+	lock, err := acquireServiceLock(installation.state, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	err = restorePreviousService(t.Context(), installation.state, installation.installed, buildinfo.Build{Version: "failed"}, 300*time.Millisecond)
+
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "launched pid") || len(installation.launches(t)) != 1 {
+		t.Fatalf("restore beside a starting service = %v, launches = %q", err, installation.launches(t))
+	}
+}
+
+// The update is canceled when the service is asked a second time. The first
+// answer has been rejected by then, however slow the machine is.
+func TestGoUpdateRestoreRejectsAServiceOnTheFailedBuild(t *testing.T) {
+	dir := shortUpdateState(t)
+	executable := filepath.Join(dir, "installed")
+	failed := buildinfo.Build{Version: "failed"}
+	if err := writeServicePID(dir); err != nil {
+		t.Fatal(err)
+	}
+	writeUpdateFixture(t, ServiceExecutablePath(dir), executable)
+	listener, err := listen(dir, coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var asked atomic.Int32
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if asked.Add(1) == 2 {
+			cancel()
+		}
+		writeJSON(w, http.StatusOK, ServiceIdentity{PID: os.Getpid(), Build: failed})
+	})}
+	go func() { _ = server.Serve(listener) }()
+	defer server.Close()
+
+	err = restorePreviousService(ctx, dir, executable, failed, time.Minute)
+
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "still runs the failed build") {
 		t.Fatalf("restore beside the failed build = %v", err)
 	}
 }
