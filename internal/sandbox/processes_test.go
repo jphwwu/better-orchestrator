@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -164,6 +165,60 @@ func TestProcessMarkerMakesAMissingProtectedDirectoryAgainInAClosedDirectory(t *
 	}
 	if info, err := os.Lstat(root); err != nil || info.Mode().Perm() != 0o500 {
 		t.Errorf("the closed directory = %v, %v; want mode 0500 again", info, err)
+	}
+}
+
+// While the closed directory is open for the making, a command of the worker
+// could rename the writable directory and put another real directory in its
+// place, and make the protected one first too. The marker refuses once it
+// notices, and the directory stays closed.
+func TestProcessMarkerRefusesADirectorySwappedWhileTheClosedDirectoryWasOpen(t *testing.T) {
+	for _, makesProtected := range []bool{false, true} {
+		t.Run(fmt.Sprintf("protected made by the command: %v", makesProtected), func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			writable, protected := filepath.Join(root, "writable"), filepath.Join(root, "protected")
+			for _, dir := range []string{writable, protected} {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			marker, err := NewProcessMarker(writable, protected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(protected); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(root, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
+
+			whileOpen = func() {
+				if err := os.Rename(writable, filepath.Join(root, "moved")); err != nil {
+					t.Error(err)
+				}
+				if err := os.Mkdir(writable, 0o700); err != nil {
+					t.Error(err)
+				}
+				if makesProtected {
+					if err := os.Mkdir(protected, 0o700); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			t.Cleanup(func() { whileOpen = func() {} })
+
+			if _, err := marker.Processes(); err == nil {
+				t.Error("a directory put in the place of the writable one while the closed directory was open was taken")
+			}
+			if info, err := os.Lstat(root); err != nil || info.Mode().Perm() != 0o500 {
+				t.Errorf("the closed directory = %v, %v; want mode 0500 again", info, err)
+			}
+		})
 	}
 }
 

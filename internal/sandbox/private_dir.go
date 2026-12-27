@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -87,22 +88,87 @@ func ownDirectory(path string) (os.FileInfo, error) {
 // directory from /tmp after three days. Such a parent of this user is opened
 // for the moment of the making only and closed again. Working on the open
 // parent, nothing is made through a link put in its place.
-func MakeDirectoryIn(parent int, name string) (err error) {
+//
+// While the parent is open, a command of the worker could rename what it
+// holds and put another directory in its place. So the identities of its
+// entries are taken before the opening and compared after the closing; any
+// change but the new directory is refused, and the parent stays closed.
+func MakeDirectoryIn(parent int, name string) error {
 	var info unix.Stat_t
 	if err := unix.Fstat(parent, &info); err != nil {
 		return err
 	}
-	if info.Mode&0o777 == 0o500 && int(info.Uid) == os.Getuid() {
-		if err := unix.Fchmod(parent, 0o700); err != nil {
-			return err
-		}
-		defer func() {
-			if closeErr := unix.Fchmod(parent, 0o500); closeErr != nil {
-				err = errors.Join(err, fmt.Errorf("close the directory again: %w", closeErr))
-			}
-		}()
+	if info.Mode&0o777 != 0o500 || int(info.Uid) != os.Getuid() {
+		return unix.Mkdirat(parent, name, 0o700)
 	}
-	return unix.Mkdirat(parent, name, 0o700)
+
+	before, err := entryIdentities(parent)
+	if err != nil {
+		return err
+	}
+	if err := unix.Fchmod(parent, 0o700); err != nil {
+		return err
+	}
+	whileOpen()
+	makeErr := unix.Mkdirat(parent, name, 0o700)
+	if makeErr == nil {
+		// One that cannot be identified keeps the zero identity, which no
+		// entry has, and is refused below.
+		before[name], _ = entryIdentity(parent, name)
+	}
+	if err := unix.Fchmod(parent, 0o500); err != nil {
+		return errors.Join(makeErr, fmt.Errorf("close the directory again: %w", err))
+	}
+
+	after, err := entryIdentities(parent)
+	if err != nil {
+		return errors.Join(makeErr, err)
+	}
+	if !maps.Equal(before, after) {
+		// Not wrapped: a caller that accepts an existing directory must not
+		// take this for one.
+		return fmt.Errorf("the closed directory changed while it was open for the making; it stays closed (making: %v)", makeErr)
+	}
+	return makeErr
+}
+
+// whileOpen lets tests act while a closed parent is open.
+var whileOpen = func() {}
+
+// fileIdentity is the device and inode of a file.
+type fileIdentity struct {
+	dev, ino uint64
+}
+
+// entryIdentities returns the identity of every entry of the open directory,
+// links not followed.
+func entryIdentities(dir int) (map[string]fileIdentity, error) {
+	listed, err := unix.Openat(dir, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(listed), ".")
+	names, err := file.Readdirnames(-1)
+	_ = file.Close()
+	if err != nil {
+		return nil, err
+	}
+
+	identities := make(map[string]fileIdentity, len(names))
+	for _, name := range names {
+		if identities[name], err = entryIdentity(dir, name); err != nil {
+			return nil, err
+		}
+	}
+	return identities, nil
+}
+
+func entryIdentity(dir int, name string) (fileIdentity, error) {
+	var stat unix.Stat_t
+	if err := unix.Fstatat(dir, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return fileIdentity{}, err
+	}
+	return fileIdentity{dev: uint64(stat.Dev), ino: stat.Ino}, nil
 }
 
 // makeMissingDirectory makes path as MakeDirectoryIn does when it is absent.
