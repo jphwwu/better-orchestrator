@@ -119,7 +119,7 @@ func helpGroups() []helpGroup {
 			typed("Inspect a question, approval or unread result for the selected worker", "alt+r"),
 			typed("Select a worker, a section header or a Claude subagent; its conversation or history shows below", "up", "down"),
 			typed("Fold or unfold a section, as on the main screen; Left and Right while a header is selected", "ctrl+g", "left", "right"),
-			typed("All workers or only those that need reading", "ctrl+f"),
+			typed("All workers, or only active & unread: running, awaiting a decision, or with an unread result", "ctrl+f"),
 			typed("Back to the main screen", "ctrl+l"),
 		}},
 		{"Quotas", []helpEntry{

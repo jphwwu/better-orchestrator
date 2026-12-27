@@ -156,11 +156,11 @@ func TestTheFilterTitleSaysWhenItKeepsTheSelectedWorker(t *testing.T) {
 	m.data.Requests["r3"] = r3
 	m.selected = 1
 
-	find(t, m, "WORKERS · needs reading 1 + selected")
+	find(t, m, "WORKERS · active & unread 1 + selected")
 	find(t, m, "Summarize.")
 
 	m.selected = 0
-	find(t, m, "WORKERS · needs reading 1 ·")
+	find(t, m, "WORKERS · active & unread 1 ·")
 }
 
 func TestTheFilterShowsTheWorkersThatNeedReadingAndSurvivesARestart(t *testing.T) {
@@ -185,7 +185,7 @@ func TestTheFilterShowsTheWorkersThatNeedReadingAndSurvivesARestart(t *testing.T
 	find(t, m, "worker 6")
 
 	m = applySettingsInput(m, tea.KeyMsg{Type: tea.KeyCtrlF})
-	find(t, m, "WORKERS · needs reading 3")
+	find(t, m, "WORKERS · active & unread 3")
 	// The table lists the section's rows in the main list's order: the unread
 	// result and the approval before the work under way.
 	if m.data.Workers[m.selected].ID != "w2" {
@@ -210,7 +210,7 @@ func TestTheFilterShowsTheWorkersThatNeedReadingAndSurvivesARestart(t *testing.T
 	}
 
 	// A click on the title switches back.
-	x, y := find(t, m, "WORKERS · needs reading 3")
+	x, y := find(t, m, "WORKERS · active & unread 3")
 	m = applySettingsInput(m, tea.MouseMsg{X: x, Y: y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	find(t, m, "WORKERS · all 6")
 	if startModel(t.Context(), "", nil).inboxNeedsReading {

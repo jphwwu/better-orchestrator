@@ -277,6 +277,8 @@ In grouped worker rows the TUI can shorten `awaiting approval` to `approval` and
 
 Current TUIs reserve a notification and have two seconds from the offer to report a successful terminal write. Without a report, the service can fall back to a desktop notification if the item is still pending. A lost display report can repeat a banner. Neither a reservation nor a display report answers a question or confirms a result. Older peers use the legacy claim and may miss a banner when its response is lost. Check the Inbox or F3 for pending items.
 
+The user's Inbox lists all workers or, after Ctrl+F, only the **active & unread** ones: running work, a pending approval or question, and an unread result or failure. A worker whose status this TUI does not know and the selected worker stay listed too. A running worker in that list does not mean the user has to act; F3 jumps only to what needs attention. The saved setting is still `needs-reading`.
+
 Use Alt+R or **Inspect selected** in the Inbox to inspect a decision. F6 opens Check and F10 opens Diff. Esc returns to the previous view. An unknown worker status is shown separately. Select a current, identified request before acting. A stale selection cannot authorize a different request.
 
 ### Stalled requests
