@@ -432,6 +432,35 @@ func TestSettleTakesASharedProtectedDirectoryThatWasMadeAgain(t *testing.T) {
 	}
 }
 
+// A Copilot CLI writer closes its runtime directory (mode 0500) while it runs,
+// and a crash leaves it closed. macOS removes the empty protected directory
+// from /tmp after three days; the settling makes it again in the closed
+// directory and closes that again.
+func TestSettleMakesAMissingProtectedDirectoryAgainInAClosedRuntimeDirectory(t *testing.T) {
+	dir := t.TempDir()
+	marker := newMarker(t)
+	root := filepath.Dir(marker.Protected)
+	r := record(t, dir, func(r *Record) { r.Marker = marker })
+	if err := os.Remove(marker.Protected); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
+	withFinder(t, &fakeFinder{}, nil)
+
+	if err := Settle(t.Context(), dir, []string{r.Attempt}); err != nil || exists(dir, r) {
+		t.Fatalf("Settle = %v, record kept = %v", err, exists(dir, r))
+	}
+	if info, err := os.Lstat(marker.Protected); err != nil || !info.IsDir() {
+		t.Errorf("protected = %v, %v; want it made again", info, err)
+	}
+	if info, err := os.Lstat(root); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("the runtime directory = %v, %v; want mode 0500 again", info, err)
+	}
+}
+
 func TestSettleDoesNotTakeAReplacedOrLinkedMarkerDirectoryForTheAttempts(t *testing.T) {
 	finder := &fakeFinder{}
 	withFinder(t, finder, nil)
