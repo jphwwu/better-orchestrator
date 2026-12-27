@@ -32,6 +32,36 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 	if err != nil {
 		return Receipt{}, err
 	}
+	if input.Profile != "" {
+		// A retry must survive a changed or removed profile. Check the
+		// project's boundary before loading any reviewer settings, but keep
+		// profile diagnostics available even if the request ID is unknown.
+		s.mu.Lock()
+		if receipt, found, err := s.replayReviewLocked(file, scope); found {
+			s.mu.Unlock()
+			return receipt, err
+		}
+		if r := s.requests[input.RequestID]; r != nil && s.requestWorkerLocked(r.request).ProjectOnly {
+			s.mu.Unlock()
+			return Receipt{}, errProjectReview
+		}
+		s.mu.Unlock()
+		profile, err := s.WorkerProfile(input.Profile)
+		if err != nil {
+			return Receipt{}, err
+		}
+		if !input.Reviewer.hasReviewerSettings() && !profile.Reviewer.hasReviewerSettings() {
+			return Receipt{}, fmt.Errorf("worker profile %q has no review settings: save a reviewer in it or pass reviewer options", input.Profile)
+		}
+		input.Reviewer = input.Reviewer.withDefaults(profile.Reviewer)
+	}
+	if !input.Reviewer.requested() {
+		return Receipt{}, errors.New("reviewer runtime is required")
+	}
+	if err := s.validateReviewers(input.Reviewer, writing); err != nil {
+		return Receipt{}, err
+	}
+
 	s.mu.Lock()
 	if receipt, found, err := s.replayReviewLocked(file, scope); found {
 		s.mu.Unlock()
@@ -48,23 +78,6 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 	checkout, latest := writer.worker, writer.worker.LatestRequestID
 	prior := parent.request.Review
 	s.mu.Unlock()
-
-	if input.Profile != "" {
-		profile, err := s.WorkerProfile(input.Profile)
-		if err != nil {
-			return Receipt{}, err
-		}
-		if !input.Reviewer.hasReviewerSettings() && !profile.Reviewer.hasReviewerSettings() {
-			return Receipt{}, fmt.Errorf("worker profile %q has no review settings: save a reviewer in it or pass reviewer options", input.Profile)
-		}
-		input.Reviewer = input.Reviewer.withDefaults(profile.Reviewer)
-	}
-	if !input.Reviewer.requested() {
-		return Receipt{}, errors.New("reviewer runtime is required")
-	}
-	if err := s.validateReviewers(input.Reviewer, writing); err != nil {
-		return Receipt{}, err
-	}
 
 	input.Reviewer, err = input.Reviewer.resolveModelFamilies(s.codexModelResolver(ctx))
 	if err != nil {

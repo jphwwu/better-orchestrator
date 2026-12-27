@@ -637,6 +637,23 @@ A writing worker can have a check: shell commands that the service itself runs a
 
 Run the commands you give as checks once yourself in an empty worktree first if you are unsure they work offline in the host sandbox: a check that always fails keeps every writer from reaching its review.
 
+### Set required cases before a writer starts
+
+Use `--required-case` once per input, or pass an array of the same objects as `required_cases` to `preview_worker_start` and `start_worker`. Choose a command that calls the implementation directly. A writer's own test script may change.
+
+```sh
+better-orchestrator start --repo . --role writing --task "Fix the shipping threshold" \
+  --submission-id shipping-1 --check "sh smoke-test" \
+  --required-case '{"version":"shipping-v1","command":"sh price express","input":"5999","expected":"700"}' \
+  --required-case '{"version":"shipping-v1","command":"sh price express","input":"6000","expected":"250"}'
+```
+
+The service saves the cases outside the worktree before launch. The normal checks run first. The service verifies the revision again before each required case. Each case runs its command with the input appended as one quoted argument. The service removes one final LF from stdout and compares the entire remaining text with `expected`. A mismatch, truncated output, timeout or failed command blocks the check. All four fields are nonempty strings of up to 2,048 bytes. The command limit includes the quoted argument. The same sandbox, time limit and heavy slot rules apply, with eight commands in total including ordinary checks. Project-only mode refuses these host checks.
+
+Follow-ups, corrections and restarts keep the cases. For a different expectation or version, start a new writer with a fresh submission ID. Retry a lost receipt with the same ID and unchanged inputs. An incompatible service refuses the versioned start. Use only synthetic values. The service refuses recognizable credential syntax in cases and masks it in the command output before recording it. The cases and results appear in history and failure reports. An older build cannot resume a writer with required cases. A damaged case list appears in history problems.
+
+Inspect `changes`, MCP `request_changes` or F10. Check the request status, observed writer test, `acceptance.required_cases` and review separately. A verified case needs the same input, expectation, version, command and exact checked revision. Inspect `check.commands[].required_case` for the expected and actual output. A writer without cases shows `not configured` and provides no independent case evidence. `joint-check` repeats the selected writers' cases in the disposable combined checkout. A passing assessment leaves the decision to you.
+
 ## Give a writer a test database
 
 A writer whose tests need a database you run yourself, such as a PostgreSQL in a container on port 5432, gets it through two start options: `--env-file PATH` names a file of `KEY=VALUE` lines with the connection data, and `--allow-localhost PORT` (repeatable) opens TCP to localhost on that port. MCP `start_worker` and `preview_worker_start` take env_file and allow_localhost. Both are for writing workers only; a start with the read-only role is refused, and so is a port outside 1 to 65535. Without them the network stays closed as before.

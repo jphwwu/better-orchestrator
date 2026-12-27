@@ -3,6 +3,7 @@ package core
 // Acceptance describes the evidence at inspection time. Ready still leaves
 // test coverage and the decision to take the change to the coordinator.
 type Acceptance struct {
+	RequiredCases  string   `json:"required_cases"`
 	Ready          bool     `json:"ready"`
 	CheckMatch     string   `json:"check_match"`
 	ReviewRequired bool     `json:"review_required"`
@@ -97,14 +98,18 @@ func (s *Service) acceptanceLocked(w Worker, r Request, c RequestChanges) Accept
 		a.CheckMatch = current.exactMatch(check.Revision)
 	}
 	const rerun = "Inspect check details in status and run a new checked writer request."
+	a.RequiredCases = check.caseStatus(w.RequiredCases, len(w.CheckCommands), current)
+	if a.RequiredCases != "not configured" && a.RequiredCases != "verified" {
+		a.block("required cases "+a.RequiredCases, rerun)
+	}
 	switch {
-	case len(w.CheckCommands) == 0:
+	case len(w.CheckCommands)+len(w.RequiredCases) == 0:
 		a.block("no check configured", "Start a writer with --check or check_commands on the final revision.")
 	case check == nil:
 		a.block("check missing", rerun)
 	case check.Status != checkPassed:
 		a.block("check "+check.Status, rerun)
-	case !check.completePass(w.CheckCommands):
+	case !check.completePass(w.CheckCommands, w.RequiredCases):
 		a.block("check evidence incomplete", rerun)
 	case a.CheckMatch != "verified":
 		a.block("check revision "+a.CheckMatch, rerun)
@@ -148,13 +153,18 @@ func (s *Service) acceptanceLocked(w Worker, r Request, c RequestChanges) Accept
 	return a
 }
 
-func (check *CheckRun) completePass(commands []string) bool {
+func (check *CheckRun) completePass(commands []string, cases []RequiredCase) bool {
 	if check == nil || check.Status != checkPassed || check.Error != "" || len(check.ChangedPaths) != 0 ||
-		len(commands) == 0 || len(check.Commands) != len(commands) {
+		len(commands)+len(cases) == 0 || len(check.Commands) != len(commands)+len(cases) {
 		return false
 	}
-	for i, result := range check.Commands {
-		if result.Command != commands[i] || result.Failed() {
+	for i, c := range cases {
+		if !check.Commands[len(commands)+i].confirms(c) {
+			return false
+		}
+	}
+	for i, result := range check.Commands[:len(commands)] {
+		if result.Case != nil || result.Command != commands[i] || result.Failed() {
 			return false
 		}
 	}

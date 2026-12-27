@@ -204,6 +204,12 @@ request IDs for follow-ups and results.`,
                      --check replaces them, --no-check starts without them.
                      Not allowed for read-only workers.
   --no-check         Start without the profile's check commands.
+  --required-case JSON
+                     Fixed writer case with version, command, input and
+                     expected strings. The service appends input as one
+                     argument and checks stdout after dropping one final
+                     newline. Repeat for more. At most eight commands
+                     including --check. Changes require a new start.
   --env-file PATH    Writing workers only. An env file for a test database:
                      KEY=VALUE per line, # comments, no export, no quotes or
                      expansion, no multi-line value, at most 64 KiB. The

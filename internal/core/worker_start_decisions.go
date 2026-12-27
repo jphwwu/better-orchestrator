@@ -49,6 +49,7 @@ type startOptionDecision struct {
 // Keep the order of the existing ignored_profile_fields names. New mismatch
 // checks follow them, so adding a check does not reorder an existing receipt.
 var startOptionDecisions = []startOptionDecision{
+	{"required_cases", updateStartHint, skipProfileComparison("required cases are fixed at start only"), startStatusField("required_cases")},
 	{"run_budget", updateStartHint, skipProfileComparison("a run budget is set on explicit starts only"), omitStartStatus("the owner sees the run budget position with the run totals in list")},
 	{"project_only", updateStartHint, skipProfileComparison("a project restriction is requested at start only"), startStatusField("project_only")},
 	{"runtime", noStartHint, compareProfile(func(o followUpOptions) bool {

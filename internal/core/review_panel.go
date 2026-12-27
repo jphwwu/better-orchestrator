@@ -207,7 +207,7 @@ func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options 
 // reviews. The reviewer cannot run it: its snapshot is no buildable
 // checkout, and it has no database access even when the check had one.
 func passedCheckNote(writer Worker, check *CheckRun, revision RequestRevision) string {
-	if !check.completePass(writer.CheckCommands) || check.Revision.exactMatch(revision) != "verified" {
+	if !check.completePass(writer.CheckCommands, writer.RequiredCases) || check.Revision.exactMatch(revision) != "verified" {
 		return ""
 	}
 	commands := make([]string, 0, len(check.Commands))

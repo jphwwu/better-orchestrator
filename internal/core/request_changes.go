@@ -11,6 +11,7 @@ import (
 // RequestChanges combines history ending at a finished request with a fresh
 // inspection of its worker's assigned checkout.
 type RequestChanges struct {
+	RequiredCases    []RequiredCase  `json:"required_cases,omitempty"`
 	RequestStatus    string          `json:"request_status"`
 	Check            *CheckRun       `json:"check,omitempty"`
 	Acceptance       Acceptance      `json:"acceptance"`
@@ -110,7 +111,7 @@ func (s *Service) changesHistoryLocked(worker Worker, r Request) RequestChanges 
 		}
 		return Request{}
 	})
-	result := RequestChanges{RequestID: requestID, WorkerID: r.WorkerID, FinishedRevision: r.FinishedRevision,
+	result := RequestChanges{RequiredCases: slices.Clone(worker.RequiredCases), RequestID: requestID, WorkerID: r.WorkerID, FinishedRevision: r.FinishedRevision,
 		RequestStatus: r.Status, Check: r.Check.withoutPassedOutput(),
 		Correction: s.correctionResultLocked(r), Review: s.reviewPanelLocked(reviewed).snapshot(), ReviewHistory: snapshotReviews(reviewed.ReviewHistory)}
 	for _, id := range slices.Backward(ids) {

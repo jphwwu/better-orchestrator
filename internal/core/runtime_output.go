@@ -121,6 +121,9 @@ func filterRestoredOutput(r *Request) {
 		for i := range r.Check.Commands {
 			command := &r.Check.Commands[i]
 			command.Output = output.Text(command.Output)
+			if command.Case != nil {
+				command.Case.Actual = output.Text(command.Case.Actual)
+			}
 			for j, line := range command.Denials {
 				command.Denials[j] = output.Text(line)
 			}

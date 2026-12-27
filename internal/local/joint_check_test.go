@@ -18,8 +18,9 @@ func TestJointCheckRefusesMissingAndIncompatibleServiceVersions(t *testing.T) {
 		{name: "legacy without identity", reason: "too old", missingRoute: true},
 		{name: "legacy without capability", reason: "service 0"},
 		{name: "legacy joint-check", reason: "service 1", version: 1},
+		{name: "without required cases", reason: "service 2", version: 2},
 		{name: "missing instance", reason: "did not identify", version: jointCheckVersion},
-		{name: "newer evidence schema", reason: "service 3", version: jointCheckVersion + 1},
+		{name: "newer evidence schema", reason: "service 4", version: jointCheckVersion + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := clientForDirectory(t.TempDir(), coordinator)

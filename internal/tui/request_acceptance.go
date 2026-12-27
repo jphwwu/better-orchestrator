@@ -56,8 +56,17 @@ func acceptanceLines(c *core.RequestChanges) []string {
 			}
 		}
 	}
+	tests := "not observed"
+	if c.Test != nil {
+		tests = c.Test.Result + " (" + c.Test.Match + ")"
+	}
+	cases := a.RequiredCases
+	if cases == "" {
+		cases = "unavailable"
+	}
 	lines := []string{
 		"Acceptance · " + state + " · Request " + oneLine(c.RequestID) + " · " + oneLine(c.RequestStatus),
+		"Writer tests " + oneLine(tests) + " · Required cases " + oneLine(cases),
 		"Check " + oneLine(check) + " · Review " + oneLine(review) + " · Current " + evidenceRevision(c.Worktree.Revision),
 	}
 	if len(a.Blockers) > 0 {
