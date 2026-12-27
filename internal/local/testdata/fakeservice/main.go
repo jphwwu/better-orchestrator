@@ -14,11 +14,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/buildinfo"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 	"golang.org/x/sys/unix"
@@ -42,6 +45,8 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "version --json":
+		_ = json.NewEncoder(os.Stdout).Encode(buildinfo.Current())
 	case "serve --check-history":
 		_ = historyCheck(context.Background(), os.Stdout)
 	case "list":
@@ -86,6 +91,15 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	// Only the named main package fails to start, so that the build an update
+	// installs can fail while the one it replaces still starts.
+	if info, ok := debug.ReadBuildInfo(); ok && info.Path == os.Getenv("FAKE_FAILING_PACKAGE") {
+		return errors.New("history recovery failed")
+	}
+	// Held here, this start can lose the service lock to a later one.
+	if !waitForFile(ctx, os.Getenv("FAKE_LOCK_GATE")) {
+		return nil
+	}
 	lock, err := os.OpenFile(filepath.Join(dir, "service.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
@@ -122,11 +136,16 @@ func serve() error {
 		fmt.Fprintln(w, `{"workers":[]}`)
 	})
 	if buildID := os.Getenv("FAKE_SERVICE_BUILD_ID"); buildID != "" {
+		var lost atomic.Int32
+		drop, _ := strconv.Atoi(os.Getenv("FAKE_DROP_REPLIES"))
 		mux.HandleFunc("GET /service", func(w http.ResponseWriter, r *http.Request) {
 			if !waitForFile(r.Context(), os.Getenv("FAKE_READY_FILE")) {
 				return
 			}
-			_ = json.NewEncoder(w).Encode(local.ServiceIdentity{PID: pid, BuildID: buildID})
+			if int(lost.Add(1)) <= drop {
+				panic(http.ErrAbortHandler)
+			}
+			_ = json.NewEncoder(w).Encode(local.ServiceIdentity{PID: pid, BuildID: buildID, Build: buildinfo.Current()})
 		})
 	}
 	server := http.Server{Handler: mux}
