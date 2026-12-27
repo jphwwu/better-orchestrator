@@ -24,3 +24,5 @@ package runtimeowner
 // and a confirmed EndWorkerProcesses; it removes the record only if the group
 // and the sandbox show nothing running, whatever the earlier sweep spared.
 // Copilot additionally keeps its own note (copilot-process.pid), checked first.
+// A writer's check is recorded the same way, as runtime "check": the service
+// saves its sandbox before the first command and releases it after the last.
