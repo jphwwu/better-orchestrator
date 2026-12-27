@@ -53,6 +53,20 @@ A runtime that its host cannot run skips with its reason: Codex needs an install
 
 The delivery tests use a Codex-scripted worker; the matrix repeats the interesting case, a result a crash interrupted, for every writing runtime.
 
+## Continue after an interruption
+
+`writer_continuation_test.go` runs Codex and Copilot CLI with their real broker commands. Each case checks `worktree_recovery` within 30 seconds after the service answers again, continues the writer, and compares files and history.
+
+| Interrupted | Test |
+|---|---|
+| Cancel: changed, staged and untracked files in the WIP commit, its dissolution with `git reset --soft` | `TestWriterContinuationAfterACancel` |
+| Crash after the WIP commit, before the service recorded it | `TestWriterContinuationAfterACrashBeforeTheWIPIsRecorded` |
+| Crash while the broker's `git add` runs: the worktree stays held, then no commit and the same uncommitted work | `TestWriterContinuationAfterACrashDuringAGitStep` |
+| Merge conflict left by a crash, also by an older service: neither completed nor aborted | `TestWriterContinuationOfAMergeConflict`, `TestWriterContinuationOfAnOlderServicesMergeConflict` |
+| Crash while the service's check runs: its processes are ended, the follow-up's check passes | `TestWriterContinuationPassesTheInterruptedCheck` |
+
+Handover between processes (receiver abort, late read, no answer, two receivers) is covered by flow D above and by [Unconfirmed prompts](#unconfirmed-prompts).
+
 ## Unconfirmed prompts
 
 `TestWriterUnconfirmedDispatch` uses the scripted App Server and fake Copilot CLI. Both log their PID after decoding the prompt and withhold the first turn notification, prompt echo and response. The test stops the service or runtime before releasing an append to a tracked file and after observing it (eight cases). Two more cases stop either process after Copilot commits the append through the service's Git broker. The test checks the prompt count, bytes, HEAD, receipt and saved result independently, including after a lost ack response. Copilot writer cases require macOS.

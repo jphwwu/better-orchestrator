@@ -46,6 +46,8 @@ const (
 	writerApproval = "Conformance: ask for approval."
 	claudeHold     = "Conformance: hold the turn (Claude Code)."
 	codexHold      = "Conformance: hold the turn (Codex)."
+	// codexCommands precedes the JSON list of commands of a Codex task.
+	codexCommands = "Conformance: run these commands. "
 )
 
 // writerFixture is one runtime of the matrix.
@@ -58,6 +60,10 @@ type writerFixture struct {
 	// partial output and then holds its turn until it is canceled or the
 	// service ends.
 	write, hold string
+	// run is the task that runs the given commands in the worktree, those
+	// that start with git through the service's Git broker. It is nil for a
+	// runtime whose fixture cannot run them.
+	run func(commands ...string) string
 	// partial is the output the hold task streams before it holds.
 	partial string
 	// prompts are the tasks the runtime received, as the task text it saw.
@@ -112,7 +118,14 @@ var writerRuntimes = []struct {
 }
 
 func forEachWriter(t *testing.T, scenario func(*testing.T, *writerFixture)) {
+	forWriters(t, []string{"codex", "claude-code", "opencode", "copilot"}, scenario)
+}
+
+func forWriters(t *testing.T, names []string, scenario func(*testing.T, *writerFixture)) {
 	for _, row := range writerRuntimes {
+		if !slices.Contains(names, row.name) {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
 			f := row.open(t)
 			f.t = t
@@ -201,7 +214,7 @@ func (f *writerFixture) requirePrompts(want ...string) {
 		// The task a prompt carries is the one that appears last in it: a
 		// runtime may put a charter or excerpts of earlier requests before it.
 		match, at := text, -1
-		for _, task := range []string{f.write, f.hold, writerFollow, writerRetry, f.approval} {
+		for _, task := range append([]string{f.write, f.hold, writerFollow, writerRetry, f.approval}, want...) {
 			if index := strings.LastIndex(text, task); task != "" && index > at {
 				match, at = task, index
 			}
@@ -766,7 +779,11 @@ func openCodexWriter(t *testing.T) *writerFixture {
 	return &writerFixture{
 		h: h, runtime: "codex", write: writerWrite, hold: codexHold, partial: writerPartial,
 		approval: writerApproval, effect: "approval-check",
-		prompts:   model.received,
+		prompts: model.received,
+		run: func(commands ...string) string {
+			encoded, _ := json.Marshal(commands)
+			return codexCommands + string(encoded)
+		},
 		heldEnded: func() bool { return model.ended.Load() >= model.held.Load() },
 		gate: func(on bool) {
 			if on {
@@ -797,13 +814,14 @@ func (m *writerModel) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	task, answered := "", false
+	task, answered, outputs := "", false, 0
 	for _, item := range payload.Input {
 		if item.Role == "user" && len(item.Content) > 0 {
-			task, answered = taskWithoutRevision(item.Content[len(item.Content)-1].Text), false
+			task, answered, outputs = taskWithoutRevision(item.Content[len(item.Content)-1].Text), false, 0
 		}
 		if item.Type == "function_call_output" {
 			answered = true
+			outputs++
 		}
 	}
 	if !answered {
@@ -814,7 +832,23 @@ func (m *writerModel) serve(w http.ResponseWriter, r *http.Request) {
 	command := func(id, arguments string) {
 		writeResponse(w, "response-"+id, map[string]any{"id": "call-" + id, "type": "function_call", "name": "exec_command", "call_id": id, "arguments": arguments})
 	}
+	var commands []string
+	if list, ok := strings.CutPrefix(task, codexCommands); ok {
+		if err := json.Unmarshal([]byte(list), &commands); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 	switch {
+	case outputs < len(commands):
+		// A Git command goes to the broker's tool, any other to the shell.
+		id := fmt.Sprintf("run-%d-%d", len(payload.Input), outputs)
+		name, argument := "exec_command", "cmd"
+		if strings.HasPrefix(commands[outputs], "git ") {
+			name, argument = "worktree_git", "command"
+		}
+		arguments, _ := json.Marshal(map[string]any{argument: commands[outputs]})
+		writeResponse(w, "response-"+id, map[string]any{"id": "call-" + id, "type": "function_call", "name": name, "call_id": id, "arguments": string(arguments)})
 	case task == writerWrite && !answered:
 		command("write", `{"cmd":"echo write >> `+writerActions+`","login":false}`)
 	case task == writerApproval && !answered:
@@ -1159,6 +1193,17 @@ func openCopilotWriter(t *testing.T) *writerFixture {
 				}
 			}
 			return prompts
+		},
+		run: func(commands ...string) string {
+			var steps []copilottest.Step
+			for _, command := range commands {
+				step := copilottest.Step{Run: command}
+				if strings.HasPrefix(command, "git ") {
+					step = copilottest.Step{Git: command}
+				}
+				steps = append(steps, step)
+			}
+			return copilottest.Steps(steps...)
 		},
 		processes:  func(workerID string) []int { return copilotStarts(log, workerID) },
 		atGate:     func(workerID string) bool { return len(copilotStarts(log, workerID)) > 0 },

@@ -7,14 +7,17 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
@@ -427,6 +430,11 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 	case decision.run:
 		request.request.Check = &CheckRun{Status: checkRunning}
 		stopSilenceWatchLocked(run, request)
+		// A service that ends during the check must still know of it, so that
+		// the restored request says its check was interrupted.
+		if err := s.checkpoint(&request.request); err != nil {
+			log.Printf("record the running check of request %s: %v", request.request.RequestID, err)
+		}
 	}
 	if !decision.run {
 		s.mu.Unlock()
@@ -451,6 +459,14 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 	}
 	defer dirs.Remove()
 	dirs.HostAccess = descriptor.HostAccess()
+	release, err := s.recordCheckProcesses(run, w, dirs)
+	if err != nil {
+		s.finishCheck(check, checkError, err.Error())
+		return checkOutcome{}
+	}
+	// Deferred after the removal, so it runs while the directories that name
+	// the processes still stand.
+	defer release()
 
 	before := readWorktreeState(ctx, w)
 	if s.runCheckCommands(ctx, run, request, check, dirs, w.Worktree.Path, commands, limit) {
@@ -489,6 +505,38 @@ func (s *Service) runChecks(run *workerRun, request *requestRun, runError error)
 		return checkOutcome{}
 	}
 	return checkOutcome{revision: &revision}
+}
+
+// recordCheckProcesses records the check's sandbox before its first command
+// runs, as a runtime records its own (runtimeowner): the commands of a service
+// that ended during the check still run in the worktree, and the next service
+// ends them before anything else uses it. release removes the record once
+// nothing of the check runs; until then the worktree stays held.
+func (s *Service) recordCheckProcesses(run *workerRun, w Worker, dirs sandbox.HostDirs) (release func(), err error) {
+	// The host sandbox runs commands on macOS only, and only there can its
+	// processes be found.
+	if runtime.GOOS != "darwin" {
+		return func() {}, nil
+	}
+	// The commands may write their temporary directory and not this one, which
+	// tells their sandbox apart from every other one.
+	protected := filepath.Join(dirs.Root, "protected")
+	if err := os.Mkdir(protected, 0700); err != nil {
+		return nil, fmt.Errorf("record the check's processes: %w", err)
+	}
+	marker := runtimeowner.Marker{Writable: dirs.Temp.Path(), Protected: protected}
+	attempt, err := runtimeowner.Begin(runtimeowner.Directory(s.stateDir, w.ID), "check", &marker, false)
+	if err != nil {
+		return nil, fmt.Errorf("record the check's processes: %w", err)
+	}
+	return func() {
+		if err := attempt.ReleaseIfEnded(); err != nil {
+			log.Printf("worker %s: end the check's processes: %v", w.ID, err)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			run.addLeftoversLocked(func(context.Context) error { return attempt.ReleaseIfEnded() })
+		}
+	}, nil
 }
 
 // runCheckCommands runs the commands one after the other in the host sandbox
