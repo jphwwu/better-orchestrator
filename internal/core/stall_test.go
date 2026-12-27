@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -189,6 +190,41 @@ func TestPendingApprovalOrRunningCommandNeverStalls(t *testing.T) {
 	time.Sleep(4 * stallLimit)
 	if stall := f.stall(); stall != nil {
 		t.Fatalf("stalled %+v while a command runs", stall)
+	}
+	f.end()
+}
+
+// A runtime that waits for Better Orchestrator's answer to its permission
+// request is not a silent model provider: the stall and the silence name the
+// request. Once it is answered, a later stall is the provider's again.
+func TestStallOfARuntimeWaitingForAPermissionAnswerNamesTheRequest(t *testing.T) {
+	f := startStallFixture(t, stallLimit, stallLimit/2)
+	f.do(func(req worker.Request) {
+		req.PromptSent()
+		req.ObservePermission("perm-1", "touch held", true)
+	})
+
+	f.waitForStall(true)
+	status, _ := f.service.Status(f.receipt.RequestID)
+	if status.Stalled.PendingPermission != "touch held" || status.ModelSilence == nil || status.ModelSilence.PendingPermission != "touch held" {
+		t.Fatalf("stall %+v, silence %+v, want both to name the permission request", status.Stalled, status.ModelSilence)
+	}
+	activity := f.activity()
+	if isSilence(activity) || !strings.Contains(activity, "permission request for touch held") {
+		t.Fatalf("activity = %q, want the open permission request instead of a silent provider", activity)
+	}
+	if listed := f.listedStall(); listed == nil || listed.PendingPermission != "touch held" {
+		t.Fatalf("list_workers stall = %+v", listed)
+	}
+
+	f.do(func(req worker.Request) {
+		req.ObservePermission("perm-1", "touch held", false)
+		req.ObserveEvent()
+	})
+	f.waitForStall(true)
+	status, _ = f.service.Status(f.receipt.RequestID)
+	if status.Stalled.PendingPermission != "" || !isSilence(f.activity()) {
+		t.Fatalf("stall %+v with activity %q after the answer, want the provider's silence", status.Stalled, f.activity())
 	}
 	f.end()
 }

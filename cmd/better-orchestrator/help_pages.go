@@ -524,9 +524,14 @@ interrupted_by names the new request. The receipt names it in
 interrupted_request_id. No WIP commit is made: a writer's partial changes stay
 uncommitted in its worktree, and the same worker continues in the same runtime
 session. The stopped request gets no check and no review; both run after the new
-request, as for any request. On an idle worker --interrupt is a normal submit: it
-starts at once, or after a stop that is already under way, behind any message
-that was sent with --interrupt before it.
+request, as for any request. When the stop ends the runtime session (the
+request was stalled, or the runtime did not answer the stop), the new request
+starts in a new session with only excerpts and carries context_loss: in the
+receipt when that is known in advance, else in its status. resend_request_id
+names the stopped request; the service does not send its task again, so resend
+it yourself if the work should go on. On an idle worker --interrupt is a normal
+submit: it starts at once, or after a stop that is already under way, behind any
+message that was sent with --interrupt before it.
 It is refused for a worker of another conversation (the user may interrupt any
 worker in the TUI), and for a worker whose runtime ended its session at an
 earlier cancel (an OpenCode that does not keep it, which interrupt_unavailable

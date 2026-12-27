@@ -362,7 +362,8 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 			defer s.mu.Unlock()
 			request.output.Filter = filter
 		},
-		ObserveModelCall: func(open bool) { s.noteModelCall(run, request, open) },
+		ObserveModelCall:  func(open bool) { s.noteModelCall(run, request, open) },
+		ObservePermission: request.permissions.observe,
 		ObserveTool: func(update runtime.ToolUpdate) {
 			if countCommands {
 				s.countRuntimeCommand(run, request, update)

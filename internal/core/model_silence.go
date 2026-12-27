@@ -19,6 +19,10 @@ type ModelSilence struct {
 	Message string `json:"message"`
 	// Seconds is the time since the runtime's last event.
 	Seconds int `json:"seconds"`
+	// PendingPermission names the tool call of a permission request the
+	// runtime waits for the service to answer: then the runtime, not the
+	// model provider, waits.
+	PendingPermission string `json:"pending_permission,omitempty"`
 }
 
 // SetSilenceThreshold changes how long the model provider can stay silent
@@ -158,6 +162,9 @@ func (s *Service) checkModelSilence(run *workerRun, request *requestRun) {
 		if s.silenceThreshold > 0 && quiet >= s.silenceThreshold {
 			request.silent = true
 			request.silenceActivity = silenceActivity(quiet)
+			if tool := request.permissions.pending(); tool != "" {
+				request.silenceActivity = permissionWaitActivity(run.worker.Runtime, tool, quiet)
+			}
 			run.worker.LatestActivity = request.silenceActivity
 		}
 		if limit := s.stallLimitLocked(run); limit > 0 && quiet >= limit && !request.stalled {
@@ -201,5 +208,6 @@ func (s *Service) modelSilenceLocked(run *workerRun, request *requestRun) *Model
 		return nil
 	}
 
-	return &ModelSilence{Message: request.silenceActivity, Seconds: int(time.Since(request.lastEvent) / time.Second)}
+	return &ModelSilence{Message: request.silenceActivity, Seconds: int(time.Since(request.lastEvent) / time.Second),
+		PendingPermission: request.permissions.pending()}
 }

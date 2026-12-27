@@ -36,9 +36,9 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 
 	// Fingerprints of the input and output schemas, including worker options.
 	expected := map[string]string{
-		"review_request":         "5b3ce3c89b5b51d1f5f3ae596d04dde421c6a7d3057acbc7536340a6e3cd87aa",
+		"review_request":         "6506e71f9a0514d65b65d124503daddbadffa63fb7f32ea8508c3463353f1566",
 		"request_changes":        "eb5233b4fad676d65ae33c7311affb4d5165fe575e62225220845e6c3e5371f8",
-		"start_worker":           "0c7560bba33e54b2dec946cee3438a49f40e0945d8f6da40688c4fa75203311c",
+		"start_worker":           "c42d59ff0d0fd12a7e035ed461de1cc572863490ebddabdd853afd007839e3d9",
 		"preview_worker_start":   "53f3de29d9d290381705d5e38ea2159de9c231d550443b0b99469583e30adc00",
 		"save_worker_profile":    "cc0add2a4ebc74599cfa4dd70724e3a5e2448881c781ab1c4034191e9b5b1b8a",
 		"edit_worker_profile":    "cc0add2a4ebc74599cfa4dd70724e3a5e2448881c781ab1c4034191e9b5b1b8a",
@@ -46,9 +46,9 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 		"list_worker_profiles":   "66ab8ed42a299808a964d5246b4bfab9e6f7dd1683d2eb29c40ba6a8f9b30dc1",
 		"remove_worker_profile":  "fcb14505ac395e4c55ae381b04c6b4d2431fd700350edf08b7374e45c757d007",
 		"restart_request":        "d3a41412729c401f8aacf2ceb7e37657503fa96e020f822253a0d2d71baf3706",
-		"list_workers":           "03a28ff806b3b31d815da4021ede5a3ebd0dad95e16052619cea080165f06032",
-		"request_status":         "a797ede9b4cc05882e03e7c1063f5e9a693d11608536eae555a7dbc04e9f46ea",
-		"wait_for_reply":         "21b5955ba8692bae17e1a1acceb0699a83236889896e72b83efd110c2b498046",
+		"list_workers":           "808db6bb720455ce3d844a831e011a6674a60c4352240fb4148cb52094a49912",
+		"request_status":         "b291356a8364bb3a87f45140ef0bb958da984a6b92c4c017dc648b108d903b96",
+		"wait_for_reply":         "ce61c239277617b6a3d8f7698d7873db5f48f31439281ce6c7a30aa8bb39e735",
 		"ack_delivery":           "5d05bf1120e47c5a9b1064170c0065843cd55d1ca05bee9a4b4881746cfa39a4",
 	}
 	for _, tool := range tools.Tools {

@@ -114,7 +114,7 @@ type SubmitInput struct {
 	Effort       *string `json:"effort,omitempty" jsonschema:"Reasoning effort supported by the selected model; other runtimes accept only the worker's own effort"`
 	SubmissionID string  `json:"submission_id,omitempty" jsonschema:"Caller-chosen unique ID to reuse when retrying this submission"`
 	// Delivery is when the message reaches a working worker (delivery_mode.go).
-	Delivery DeliveryMode `json:"delivery,omitempty" jsonschema:"When the message reaches a worker that is working: queue (default) waits for the running request to end; interrupt stops the running request without a WIP commit, starts this message at once ahead of queued ones, and keeps the worker and its session; now sends the message into the running turn, which goes on, records it as a step of the running request (the receipt names that request and sets sent_into_running_request) and includes it in that request's review. An idle worker takes interrupt and now as a normal submit. Both are refused for a worker of another conversation; interrupt for a runtime that cannot keep its session after a stopped turn, now for a runtime that cannot take a message mid-turn and while the running request has no turn that takes messages"`
+	Delivery DeliveryMode `json:"delivery,omitempty" jsonschema:"When the message reaches a worker that is working: queue (default) waits for the running request to end; interrupt stops the running request without a WIP commit, starts this message at once ahead of queued ones, and keeps the worker and its session (when the stop ends the session, context_loss names the stopped request to resend); now sends the message into the running turn, which goes on, records it as a step of the running request (the receipt names that request and sets sent_into_running_request) and includes it in that request's review. An idle worker takes interrupt and now as a normal submit. Both are refused for a worker of another conversation; interrupt for a runtime that cannot keep its session after a stopped turn, now for a runtime that cannot take a message mid-turn and while the running request has no turn that takes messages"`
 
 	ConversationLabel string      `json:"conversation_label,omitempty" jsonschema:"Label of your conversation in the TUI, for all its workers, old and new, until you set it again. Name the topic of the work, not the directory. Without it the label stays as it is"`
 	WorkerOwner       WorkerOwner `json:"-"`
@@ -143,6 +143,11 @@ type Receipt struct {
 	// InterruptedRequestID names the running request this message stopped
 	// when it was sent with delivery interrupt.
 	InterruptedRequestID string `json:"interrupted_request_id,omitempty"`
+	// ContextLoss is set when stopping the interrupted request ends the
+	// worker's runtime session (interrupt.go). The receipt carries it when
+	// the stop is known to end the session; otherwise the request's status
+	// gets it once the stop ended it.
+	ContextLoss *ContextLoss `json:"context_loss,omitempty"`
 	// SentIntoRunningRequest reports that the message went into the running
 	// turn of RequestID (delivery now) instead of becoming a request.
 	SentIntoRunningRequest bool `json:"sent_into_running_request,omitempty"`
@@ -606,6 +611,9 @@ type requestRun struct {
 	// stalledAtCancel is set when the request was stalled as it was
 	// canceled: its session may carry the fault, so it ends (finishTurn).
 	stalledAtCancel bool
+	// permissions are the runtime's permission requests that wait for the
+	// service's answer (runtime_permissions.go).
+	permissions runtimePermissions
 	// heavyWaiting counts the request's commands that wait for a
 	// heavy-command slot; the stall clock does not run meanwhile.
 	// heavyHolds are the places that end with an event of the request or
@@ -1216,6 +1224,9 @@ func (s *Service) acceptLocked(run *workerRun, worker Worker, request *requestRu
 	if plan.stop != nil && plan.target != nil && run.active == plan.target && !run.active.isCanceled() {
 		stopped = run.active
 		request.request.InterruptedRequestID = stopped.request.RequestID
+		if stopped.stalled {
+			request.request.ContextLoss = interruptContextLoss(run.worker.Runtime, stopped.request.RequestID, stalledSessionEnds)
+		}
 		request.request.CarriedSentNow = append(request.request.CarriedSentNow, stopped.request.SentNow...)
 	}
 	receipt := request.request.Receipt.withReview(request.request.Reviewer)

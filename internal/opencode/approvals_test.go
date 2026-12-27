@@ -47,7 +47,7 @@ func newACPFixture(t *testing.T) *acpFixture {
 	})
 
 	f := &acpFixture{replies: replies, checkout: checkout}
-	f.session = &Session{input: input, checkout: checkout, sessionID: "session-1", private: true}
+	f.session = &Session{context: t.Context(), input: input, checkout: checkout, sessionID: "session-1", private: true}
 	f.turn = &turnUpdates{
 		tool:  func(runtime.ToolUpdate) {},
 		reply: func(string) {},

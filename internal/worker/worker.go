@@ -368,10 +368,17 @@ type Request struct {
 	ObservePrompt    func()
 	ObserveEvent     func()
 	ObserveModelCall func(open bool)
-	ObserveTool      func(runtime.ToolUpdate)
-	ObserveThinking  func(runtime.ThinkingUpdate)
-	ObserveReply     func(string)
-	ObserveModel     func(string)
+	// ObservePermission reports a permission request of the runtime that
+	// waits for Better Orchestrator's answer (open), by the runtime's
+	// callback ID, with the tool call it asks for, and its answer (closed).
+	// A stall names such a request instead of a silent model provider. It
+	// can be called with the core's lock held (an approval's answer), so it
+	// must not take that lock.
+	ObservePermission func(callbackID, tool string, open bool)
+	ObserveTool       func(runtime.ToolUpdate)
+	ObserveThinking   func(runtime.ThinkingUpdate)
+	ObserveReply      func(string)
+	ObserveModel      func(string)
 	// ObserveProvider reports the provider and model of a session the backend
 	// reopened during the request, so status keeps what the new session verified.
 	ObserveProvider   func(provider, model string)

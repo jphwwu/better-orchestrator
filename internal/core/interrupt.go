@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"log"
 
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
@@ -91,4 +92,48 @@ func (s *Service) stopEndsSession(run *workerRun) string {
 	}
 
 	return reporter.StopEndsSession(worker.Descriptor{Runtime: worker.Runtime(w.Runtime.orDefault()), Role: worker.Role(w.Role)})
+}
+
+// ContextLoss reports that a message with delivery interrupt ended the
+// worker's runtime session. The new request runs in a new session that knows
+// the earlier conversation only from short excerpts, so the worker may miss
+// the interrupted request's task. The service does not send that task again
+// on its own: the coordinating agent resends it if the work should go on.
+type ContextLoss struct {
+	// Reason says why the session ended.
+	Reason string `json:"reason"`
+	// ResendRequestID is the interrupted request whose task the coordinating
+	// agent can send again.
+	ResendRequestID string `json:"resend_request_id"`
+	// Notice tells the coordinating agent what was lost and how to resend.
+	Notice string `json:"notice"`
+}
+
+// stalledSessionEnds is the reason the stop of a stalled request ends its
+// session (finishTurn).
+const stalledSessionEnds = "the interrupted request had stalled, and Better Orchestrator ends a stalled session so its fault does not carry into the next request"
+
+func interruptContextLoss(runtime Runtime, interrupted, reason string) *ContextLoss {
+	return &ContextLoss{
+		Reason: reason, ResendRequestID: interrupted,
+		Notice: fmt.Sprintf("The interrupt ends the worker's %s session: %s. This request runs in a new session that has only short excerpts "+
+			"of the earlier conversation, so the worker may not know the full task of request %s. Better Orchestrator does not send it again. "+
+			"To continue that task, send it again with submit_request to this worker; request_status %s shows it.",
+			runtime.Label(), reason, interrupted, interrupted),
+	}
+}
+
+// noteInterruptContextLossLocked records on the request that interrupted
+// request, once its stop ended the worker's session, that the new request
+// starts without that session, unless the next session resumes the stored
+// one or the receipt already said so.
+func (s *Service) noteInterruptContextLossLocked(run *workerRun, request *requestRun, reason string) {
+	successor, found := s.requests[request.request.InterruptedBy]
+	if request.request.InterruptedBy == "" || !found || successor.request.ContextLoss != nil || run.resumeStoredSession {
+		return
+	}
+	successor.request.ContextLoss = interruptContextLoss(run.worker.Runtime, request.request.RequestID, reason)
+	if err := s.checkpoint(&successor.request); err != nil {
+		log.Printf("record the context loss of request %s: %v", successor.request.RequestID, err)
+	}
 }

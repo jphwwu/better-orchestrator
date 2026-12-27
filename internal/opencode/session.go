@@ -37,6 +37,10 @@ type Session struct {
 	// OpenCode sends while a call waits for its answer.
 	ObserveEvent    func()
 	ObserveThinking func(runtime.ThinkingUpdate)
+	// ObservePermission is worker.Request.ObservePermission: it learns of
+	// each permission request OpenCode waits for Better Orchestrator to
+	// answer, and of its answer.
+	ObservePermission func(callbackID, tool string, open bool)
 	// ObserveUsage receives live context use and final prompt totals when
 	// OpenCode reports them.
 	ObserveUsage func(worker.UsageUpdate)
@@ -647,7 +651,7 @@ func (s *Session) Run(
 	turn := turnUpdates{
 		tool: observeTool, reply: observeReply, id: strconv.Itoa(s.nextID + 1),
 		thinking: s.ObserveThinking, usage: turnUsage{observe: s.ObserveUsage},
-		approvals: s.Approvals, questions: s.Questions, shellCalls: make(map[string]approvalCall[shellInput]), fetchCalls: make(map[string]approvalCall[fetchInput]), callbackIDs: make(map[string]bool),
+		approvals: s.Approvals, questions: s.Questions, observePermission: s.ObservePermission, shellCalls: make(map[string]approvalCall[shellInput]), fetchCalls: make(map[string]approvalCall[fetchInput]), callbackIDs: make(map[string]bool),
 		checkout: s.checkout, shellToolTurn: s.shellTool.beginTurn(),
 	}
 	var result struct {
