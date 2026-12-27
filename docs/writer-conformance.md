@@ -55,7 +55,7 @@ The delivery tests use a Codex-scripted worker; the matrix repeats the interesti
 
 ## Continue after an interruption
 
-`writer_continuation_test.go` runs Codex and Copilot CLI with their real broker commands. Each case checks `worktree_recovery` within 30 seconds after the service answers again, continues the writer, and compares files and history.
+`writer_continuation_test.go` runs Codex and Copilot CLI with their real broker commands. Each case checks `worktree_recovery`, continues the writer, and compares files and history; each case with a restart reads it within 30 seconds after the service answers again.
 
 | Interrupted | Test |
 |---|---|

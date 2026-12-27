@@ -6,13 +6,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jphwwu/better-orchestrator/internal/runtimeowner"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox/sandboxtest"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -657,5 +660,54 @@ func TestCoordinatorCheckSummaryOmitsCommandsAndSurvivesClosure(t *testing.T) {
 	}
 	if got := f.ListClosedWorkers("owner", false, "").Workers[0].LatestCheckStatus; got != checkFailed {
 		t.Fatalf("archived status: %s", got)
+	}
+}
+
+// A check whose processes cannot be shown to have ended keeps the worktree
+// held: nothing reads it as ready until a later settling shows it. That
+// settling makes the check's removed sandbox directories again to look for
+// the processes, and removes them once it succeeds.
+func TestACheckWhoseProcessesCannotBeShownEndedKeepsTheWorktreeHeld(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "darwin" {
+		t.Skip("the processes of a check are recorded on macOS only")
+	}
+	var ended atomic.Bool
+	var root atomic.Value
+	script := &checkScript{effect: func(_ int, command sandbox.HostCommand) {
+		root.Store(filepath.Dir(command.TempDir.Path()))
+	}}
+	f := startWithCheck(t, []string{"make verify"}, ReviewerOptions{}, script, func(s *Service) {
+		s.releaseCheck = func(attempt *runtimeowner.Attempt) error {
+			if !ended.Load() {
+				return errors.New("unknown process ownership")
+			}
+			return attempt.ReleaseIfEnded()
+		}
+	})
+	f.writer.reply <- "Done."
+	f.wait(f.receipt.RequestID)
+	t.Cleanup(func() { _ = os.RemoveAll(root.Load().(string)) })
+
+	held := inspectChanges(t, f.Service, f.receipt.RequestID, false)
+	if held.Acceptance.Ready || held.Worktree.Recovery == nil || held.Worktree.Recovery.Hold == "" {
+		t.Fatalf("worktree after a check of unknown processes: %+v %+v", held.Acceptance, held.Worktree.Recovery)
+	}
+
+	ended.Store(true)
+	f.mu.Lock()
+	run, err := f.workerLocked(f.receipt.WorkerID)
+	f.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.settleWorktree(t.Context(), run, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fresh := inspectChanges(t, f.Service, f.receipt.RequestID, false); fresh.Worktree.Recovery.Hold != "" || !fresh.Acceptance.Ready {
+		t.Fatalf("worktree after the settling: %+v %+v", fresh.Acceptance, fresh.Worktree.Recovery)
+	}
+	if _, err := os.Lstat(root.Load().(string)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the check's directories made again for the settling stay: %v", err)
 	}
 }
