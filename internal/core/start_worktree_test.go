@@ -3,8 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -224,7 +227,274 @@ func TestStartThatLeftNoCheckoutIsRecordedAsRemoved(t *testing.T) {
 	}
 }
 
+// crashedStart is a writing start that stopped in the middle, as the next
+// service finds it on disk.
+type crashedStart struct {
+	stateDir, repo, requestID string
+	worker                    Worker
+	// directory is <state>/worktrees/<worker>. It is the checkout itself, or
+	// the closed directory around it.
+	directory string
+}
+
+func newCrashedStart(t *testing.T) crashedStart {
+	t.Helper()
+	stateDir := t.TempDir()
+	receipt, repo := startBlockedWritingWorker(t, stateDir)
+	record := readWorkerRecord(t, stateDir, receipt.RequestID)
+	c := crashedStart{stateDir: stateDir, repo: repo, requestID: receipt.RequestID, worker: record, directory: record.Worktree.Path}
+	// Registered after the state directory, so it opens closed directories
+	// before the test removes them.
+	t.Cleanup(func() { _ = os.Chmod(c.directory, 0o700) })
+	return c
+}
+
+// removeCheckout takes the checkout and its branch away, as if `git worktree
+// add` never ran.
+func (c crashedStart) removeCheckout(t *testing.T) {
+	t.Helper()
+	for _, args := range [][]string{
+		{"worktree", "remove", c.worker.Worktree.Path},
+		{"branch", "-D", c.worker.Worktree.Branch},
+	} {
+		if _, err := gitOutput(t.Context(), c.repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// useClosedParent turns the crashed start into one of a Copilot writer, whose
+// checkout lies in a closed directory of its own, and creates it again there.
+func (c *crashedStart) useClosedParent(t *testing.T) {
+	t.Helper()
+	c.removeCheckout(t)
+	service := &Service{requestState: newRequestState(c.stateDir)}
+	tree, err := service.createWorktreeWithParent(t.Context(), c.repo, c.worker.ID, worktreeBase{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.worker.Worktree, c.worker.Runtime = tree, RuntimeCopilot
+	editWorkerRecord(t, c.stateDir, c.requestID, func(w *Worker) { w.Worktree, w.Runtime = tree, RuntimeCopilot })
+}
+
+func (c crashedStart) openDirectory(t *testing.T) {
+	t.Helper()
+	if err := os.Chmod(c.directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (c crashedStart) removeOwnerFile(t *testing.T) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(c.worker.Worktree.GitDir, worktreeOwnerFile)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecoveryOfAnIncompleteStartRemovesOnlyAProvenCheckout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		closed bool
+		crash  func(t *testing.T, c crashedStart)
+		// keeps says why recovery could not prove the directory and left it.
+		keeps string
+		// keepsBranch and keepsDirectory describe what is left afterwards.
+		keepsBranch, keepsDirectory bool
+	}{
+		{name: "before the checkout, an empty directory", keeps: "not a git repository", keepsDirectory: true,
+			crash: func(t *testing.T, c crashedStart) {
+				c.removeCheckout(t)
+				forgetWorktree(t, c.stateDir, c.requestID)
+				if err := os.Mkdir(c.directory, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "before the checkout, nothing created",
+			crash: func(t *testing.T, c crashedStart) {
+				c.removeCheckout(t)
+				forgetWorktree(t, c.stateDir, c.requestID)
+			}},
+		{name: "after the checkout, without ownership file", keeps: "ownership record", keepsBranch: true, keepsDirectory: true,
+			crash: func(t *testing.T, c crashedStart) {
+				forgetWorktree(t, c.stateDir, c.requestID)
+				c.removeOwnerFile(t)
+			}},
+		{name: "after the checkout, before its record",
+			crash: func(t *testing.T, c crashedStart) { forgetWorktree(t, c.stateDir, c.requestID) }},
+		{name: "recorded checkout", crash: func(*testing.T, crashedStart) {}},
+		{name: "recorded checkout is missing",
+			crash: func(t *testing.T, c crashedStart) {
+				if _, err := gitOutput(t.Context(), c.repo, "worktree", "remove", c.worker.Worktree.Path); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "closed directory, empty", closed: true, keeps: "no checkout", keepsDirectory: true,
+			crash: func(t *testing.T, c crashedStart) {
+				c.openDirectory(t)
+				c.removeCheckout(t)
+				forgetWorktree(t, c.stateDir, c.requestID)
+				if err := os.Mkdir(c.directory, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+					t.Fatal(err)
+				}
+			}},
+		{name: "closed directory, before the checkout", closed: true, keeps: "not a git repository", keepsDirectory: true,
+			crash: func(t *testing.T, c crashedStart) {
+				c.openDirectory(t)
+				c.removeCheckout(t)
+				forgetWorktree(t, c.stateDir, c.requestID)
+				if err := os.MkdirAll(c.worker.Worktree.Path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "closed directory replaced by a link", closed: true, keeps: "not a directory", keepsDirectory: true,
+			crash: func(t *testing.T, c crashedStart) {
+				c.openDirectory(t)
+				c.removeCheckout(t)
+				forgetWorktree(t, c.stateDir, c.requestID)
+				if err := os.RemoveAll(c.directory); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(t.TempDir(), c.directory); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "closed directory, checkout without ownership file", closed: true, keeps: "ownership record", keepsBranch: true, keepsDirectory: true,
+			crash: func(t *testing.T, c crashedStart) {
+				forgetWorktree(t, c.stateDir, c.requestID)
+				c.removeOwnerFile(t)
+			}},
+		{name: "closed directory, checkout before its record", closed: true,
+			crash: func(t *testing.T, c crashedStart) { forgetWorktree(t, c.stateDir, c.requestID) }},
+		{name: "closed directory, recorded checkout", closed: true, crash: func(*testing.T, crashedStart) {}},
+		// The record names the path, not the directory that lies there now, so
+		// the branch goes and the empty directory stays.
+		{name: "closed directory, recorded checkout is missing", closed: true, keepsDirectory: true,
+			crash: func(t *testing.T, c crashedStart) {
+				c.openDirectory(t)
+				if _, err := gitOutput(t.Context(), c.repo, "worktree", "remove", c.worker.Worktree.Path); err != nil {
+					t.Fatal(err)
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newCrashedStart(t)
+			if tc.closed {
+				c.useClosedParent(t)
+			}
+			tc.crash(t, c)
+
+			repository, err := filepath.EvalSymlinks(c.repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			check := func(t *testing.T, service *Service) string {
+				t.Helper()
+				if _, err := os.Lstat(c.directory); (err == nil) != tc.keepsDirectory {
+					t.Fatalf("directory kept = %v, want %v (%v)", err == nil, tc.keepsDirectory, err)
+				}
+				if kept := branchExists(t, c.repo, c.worker.Worktree.Branch); kept != tc.keepsBranch {
+					t.Fatalf("branch kept = %v, want %v", kept, tc.keepsBranch)
+				}
+				if record := readWorkerRecord(t, c.stateDir, c.requestID); record.WorktreeRemoved != (tc.keeps == "") {
+					t.Fatalf("record says removed = %v: %+v", record.WorktreeRemoved, record)
+				}
+				status, err := service.Status(c.requestID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.keeps == "" {
+					if strings.Contains(status.Error, "roll back") {
+						t.Fatalf("error of a complete rollback = %q", status.Error)
+					}
+					return status.Error
+				}
+				for _, want := range []string{tc.keeps, filepath.Base(c.directory), "git -C " + repository + " worktree list"} {
+					if !strings.Contains(status.Error, want) {
+						t.Fatalf("error %q does not say %q", status.Error, want)
+					}
+				}
+				return status.Error
+			}
+
+			first := check(t, restartService(t, c.stateDir))
+
+			// Recovery runs again after every restart and keeps the same things.
+			second := restartService(t, c.stateDir)
+			if tc.keeps != "" {
+				second.retireFailedStartCheckout(c.worker.ID)
+			}
+			if again := check(t, second); again != first {
+				t.Fatalf("error after the second recovery = %q, before %q", again, first)
+			}
+		})
+	}
+}
+
+// A check that the shutdown cut off says nothing about the directory, so it
+// must not ask the user to remove it.
+func TestStoppingServiceLeavesTheCheckOfALeftoverToTheNextStart(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	service, err := NewService(ctx, t.TempDir(), "", "")
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.WaitForShutdown()
+	root, err := service.worktreeRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := Worker{ID: "worker_crashed", Role: writing, Runtime: RuntimeCodex, Repository: initStartupTestRepository(t)}
+	directory := filepath.Join(root, record.ID)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	err = service.rollBackStart(&record)
+
+	if err == nil || !strings.Contains(err.Error(), "next start") || strings.Contains(err.Error(), "by hand") {
+		t.Errorf("rollback during the shutdown = %v; want it left to the next start", err)
+	}
+	if record.WorktreeRemoved {
+		t.Errorf("the record claims an unchecked directory is gone")
+	}
+}
+
+// Without a worktree record, the expected name is all that ties an empty
+// directory to the worker.
+func TestReconcileKeepsAnEmptyDirectoryThatNoWorktreeRecordNames(t *testing.T) {
+	t.Parallel()
+	service := restartService(t, t.TempDir())
+	root, err := service.worktreeRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := Worker{ID: "worker_crashed", Role: writing, Runtime: RuntimeCopilot}
+	directory := filepath.Join(root, record.ID)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	err = service.reconcileWorktreeParent(record)
+
+	if err == nil || !strings.Contains(err.Error(), directory) {
+		t.Errorf("reconcile = %v; want it to name the directory it keeps", err)
+	}
+	if info, err := os.Stat(directory); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("the directory = %v, %v; want it untouched", info, err)
+	}
+}
+
 func forgetWorktree(t *testing.T, stateDir, requestID string) {
+	t.Helper()
+	editWorkerRecord(t, stateDir, requestID, func(w *Worker) { w.Worktree = nil })
+}
+
+func editWorkerRecord(t *testing.T, stateDir, requestID string, edit func(*Worker)) {
 	t.Helper()
 	file := filepath.Join(stateDir, workerFilename(readWorkerRecord(t, stateDir, requestID).ID))
 	data, err := os.ReadFile(file)
@@ -235,7 +505,7 @@ func forgetWorktree(t *testing.T, stateDir, requestID string) {
 	if err := json.Unmarshal(data, &record); err != nil {
 		t.Fatal(err)
 	}
-	record.Worker.Worktree = nil
+	edit(&record.Worker)
 	if data, err = json.Marshal(record); err != nil {
 		t.Fatal(err)
 	}

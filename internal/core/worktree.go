@@ -283,80 +283,105 @@ func gitCommand(ctx context.Context, checkout string, args ...string) *exec.Cmd 
 // the checkout is rebuilt from it only when its Git registration and ownership
 // file say the orchestrator created it for this worker.
 //
+// A nil tree without an error means that nothing is left: no record and no
+// directory. The error says why a directory at the expected place cannot be
+// proven to be the orchestrator's own, and how to check it; it stays.
+func (s *Service) leftoverStartWorktree(w Worker) (*Worktree, error) {
+	if w.Worktree != nil {
+		return w.Worktree, nil
+	}
+	if w.Role != writing {
+		return nil, nil
+	}
+
+	root, err := s.worktreeRoot()
+	if err != nil {
+		return nil, err
+	}
+	directory := workerCheckoutPath(root, w.ID)
+	tree, err := s.unrecordedCheckout(w, directory)
+	if err != nil && s.context.Err() != nil {
+		// Shutting down cut the check off; it proves nothing either way.
+		return nil, fmt.Errorf("the service stopped before it checked %s; the next start checks it again: %w", directory, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("keeping %s, which cannot be proven to be the checkout of worker %s: %w. "+
+			"Check it and `git -C %s worktree list` before you remove it by hand", directory, w.ID, err, w.Repository)
+	}
+
+	return tree, nil
+}
+
+// unrecordedCheckout rebuilds the checkout of w from what Git and the
+// ownership file say. It is directory itself or, for a runtime that closes the
+// parent, lies inside it.
+//
 // The base commit of a rebuilt checkout is unknown. It is set to the branch
 // tip only when another ref also contains that tip, so the branch carries no
 // commits of its own; otherwise it stays empty, and the rollback keeps the
 // checkout and its branch.
-//
-// gone reports that nothing is left: no record and no directory. A nil tree
-// with gone false is a leftover that cannot be proven to be the
-// orchestrator's own.
-func (s *Service) leftoverStartWorktree(w Worker) (tree *Worktree, gone bool) {
-	if w.Worktree != nil {
-		return w.Worktree, false
-	}
-	if w.Role != writing {
-		return nil, true
-	}
-
+func (s *Service) unrecordedCheckout(w Worker, directory string) (*Worktree, error) {
 	ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
 	defer cancel()
 
-	root, err := s.worktreeRoot()
-	if err != nil {
-		return nil, false
-	}
-	path := workerCheckoutPath(root, w.ID)
-	if s.closesWorktreeParent(w.Runtime) {
-		// An empty parent alone has no ownership evidence. Do not follow a
-		// replacement link or remove a directory by its expected name.
-		parent, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, true
-		}
-		if err != nil || !parent.IsDir() {
-			return nil, false
-		}
-		path = filepath.Join(path, w.ID)
-		if _, err := os.Lstat(path); err != nil {
-			return nil, false
-		}
-	}
+	path := directory
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, true
+		return nil, nil
 	}
-	if err != nil || !info.IsDir() {
-		return nil, false
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		// Do not follow a replacement link.
+		return nil, errors.New("it is not a directory")
+	}
+	if s.closesWorktreeParent(w.Runtime) {
+		// An empty parent alone has no ownership evidence. Do not remove a
+		// directory by its expected name.
+		path = filepath.Join(path, w.ID)
+		info, err = os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("it holds no checkout")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("%s is not a directory", path)
+		}
 	}
 
-	tree = &Worktree{Path: path, Branch: workerBranch(w.ID), Restored: true}
+	tree := &Worktree{Path: path, Branch: workerBranch(w.ID), Restored: true}
 	branch, err := gitOutput(ctx, path, "symbolic-ref", "--short", "HEAD")
-	if err != nil || branch != tree.Branch {
-		return nil, false
+	if err != nil {
+		return nil, err
+	}
+	if branch != tree.Branch {
+		return nil, fmt.Errorf("its branch is %s, not %s", branch, tree.Branch)
 	}
 	tip, err := gitOutput(ctx, path, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	if tree.GitDir, err = gitOutput(ctx, path, "rev-parse", "--absolute-git-dir"); err != nil {
-		return nil, false
+		return nil, err
 	}
 	commonDir, err := gitOutput(ctx, path, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	if tree.CommonDir, err = filepath.EvalSymlinks(commonDir); err != nil {
-		return nil, false
+		return nil, err
 	}
 	if err := verifyWorktree(ctx, tree, w.ID); err != nil {
-		return nil, false
+		return nil, err
 	}
 	if sharedTip(ctx, path, tip, tree.Branch) {
 		tree.BaseCommit = tip
 	}
 
-	return tree, false
+	return tree, nil
 }
 
 // sharedTip reports whether a ref other than the given branch contains the
@@ -388,17 +413,18 @@ func (s *Service) worktreeRoot() (string, error) {
 // complete, and records the checkout on the worker so a failed removal is
 // retried after the next restart. It only touches the directory
 // <state>/worktrees/<id> and the branch better-orchestrator/<id>, never forces
-// the removal, and keeps a checkout that has changes (git refuses) or whose
-// branch has commits of its own. A checkout that is already gone counts as
-// removed once its branch is deleted or has moved on, and a start that left
-// nothing behind counts as removed as well.
+// the removal, and keeps a checkout that has changes (git refuses), one it
+// cannot prove to be its own, or one whose branch has commits of its own. A
+// checkout that is already gone counts as removed once its branch is deleted
+// or has moved on, and a start that left nothing behind counts as removed as
+// well.
 func (s *Service) rollBackStart(w *Worker) error {
-	tree, gone := s.leftoverStartWorktree(*w)
-	if gone {
-		w.WorktreeRemoved = true
-		return nil
+	tree, err := s.leftoverStartWorktree(*w)
+	if err != nil {
+		return err
 	}
 	if tree == nil {
+		w.WorktreeRemoved = true
 		return nil
 	}
 

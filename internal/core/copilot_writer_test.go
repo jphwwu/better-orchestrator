@@ -187,8 +187,8 @@ func TestLeftoverOfACopilotWritersStartIsFoundInItsDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if tree, gone := f.service.leftoverStartWorktree(record); tree != nil || gone {
-			t.Errorf("leftover = %+v, %v; want the unverified parent retained", tree, gone)
+		if tree, err := f.service.leftoverStartWorktree(record); tree != nil || err == nil {
+			t.Errorf("leftover = %+v, %v; want the unverified parent retained with the reason", tree, err)
 		}
 		if after, err := os.Lstat(parent); err != nil || !os.SameFile(before, after) {
 			t.Fatalf("unverified parent changed: %v", err)
