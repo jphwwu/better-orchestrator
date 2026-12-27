@@ -65,6 +65,67 @@ func TestRuntimeCleanupOnPrivateMCPDisconnect(t *testing.T) {
 	cleanupWorkerFixture{record: record, path: path}.requireCollected(t)
 }
 
+// A fixture that runs the service in the test process owns the temporary
+// directory of its runtimes. A result without an acknowledgement keeps a Codex
+// writer's private directory past the shutdown, and the record that names it
+// goes with the fixture's state directory, so nothing could collect it later.
+func TestRuntimeCleanupOfInProcessServiceFixtures(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires the macOS writer sandbox")
+	}
+	for _, tc := range []struct {
+		name, task string
+		abort      bool
+	}{
+		{"after a successful run", independent, false},
+		{"after an aborted run", pendingQuestionTask, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			t.Setenv("TMPDIR", parent)
+			var private string
+			t.Run("fixture", func(t *testing.T) {
+				service, _, repo, state := openMCPServerService(t, t.TempDir())
+				receipt := startMCPServerWorker(t, service, core.StartInput{Repository: repo, Role: "writing", Task: tc.task})
+				if tc.abort {
+					pollUntil(t, func() bool {
+						status, _ := service.Status(receipt.RequestID)
+						return len(status.Questions) > 0
+					})
+				} else if status := waitForMCPServerRequest(t, service, receipt.RequestID); status.Status != "completed" {
+					t.Fatalf("writer = %+v", status)
+				}
+
+				dir := runtimeowner.Directory(state, receipt.WorkerID)
+				ids, err := runtimeowner.Pending(dir)
+				if err != nil || len(ids) != 1 {
+					t.Fatalf("worker attempt records = %v, %v", ids, err)
+				}
+				private = readCleanupRecord(t, filepath.Join(dir, ids[0]+".json")).Temporary.Path
+				if _, err := os.Stat(private); err != nil {
+					t.Fatal(err)
+				}
+				if tc.abort {
+					// Skipping ends the fixture the way a failure does,
+					// through the same cleanups, without failing the suite.
+					t.SkipNow()
+				}
+			})
+
+			if private == "" {
+				t.Fatal("the fixture never had a private directory")
+			}
+			if _, err := os.Lstat(private); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the fixture left its private directory %s: %v", private, err)
+			}
+			entries, err := os.ReadDir(parent)
+			if err != nil || len(entries) != 0 {
+				t.Errorf("the parent temporary directory holds %v, %v", entries, err)
+			}
+		})
+	}
+}
+
 func TestRuntimeCleanupOneHundredCycles(t *testing.T) {
 	if os.Getenv("BETTER_ORCHESTRATOR_TEST_RUNTIME_CLEANUP_100") != "1" {
 		t.Skip("set BETTER_ORCHESTRATOR_TEST_RUNTIME_CLEANUP_100=1 to run all 100 cycles")

@@ -366,6 +366,10 @@ func openMCPServerService(t *testing.T, dir string) (*core.Service, func() *core
 	}
 	binary := scriptedAppServerLauncher(t, dir, fixture)
 	repo, state := t.TempDir(), t.TempDir()
+	// The service runs in this process, so its writers make their private
+	// directories here. One with an unacknowledged result outlives the shutdown.
+	runtimeTemp := t.TempDir()
+	t.Setenv("TMPDIR", runtimeTemp)
 	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
 		"-c", "commit.gpgsign=false", "commit", "-qm", "Initial checkout", "--allow-empty"}} {
 		if out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
