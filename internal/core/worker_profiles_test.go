@@ -387,7 +387,7 @@ func TestWorkerProfileReviewsApplyToOneFollowUpOrStandaloneReview(t *testing.T) 
 	fixture.writer.reply <- "Initial implementation"
 	result := fixture.wait(initial.RequestID)
 	fixture.turn(fixture.reviewer)
-	fixture.reviewer.reply <- `{"verdict":"clean"}`
+	fixture.reviewer.reply <- coveredClean
 	fixture.wait(result.Review.ReviewerRequestID)
 
 	plain, err := service.Submit(SubmitInput{WorkerID: initial.WorkerID, Task: "Check the change"}, Coordinator)
@@ -423,7 +423,7 @@ func TestWorkerProfileReviewsApplyToOneFollowUpOrStandaloneReview(t *testing.T) 
 		t.Fatalf("standalone review = %+v, %v", standalone, err)
 	}
 	fixture.turn(fixture.reviewer)
-	fixture.reviewer.reply <- `{"verdict":"clean"}`
+	fixture.reviewer.reply <- coveredClean
 	fixture.wait(standalone.RequestID)
 
 	input := SubmitInput{WorkerID: initial.WorkerID, Task: "Adjust the answer", Profile: profile.Name,
@@ -443,7 +443,7 @@ func TestWorkerProfileReviewsApplyToOneFollowUpOrStandaloneReview(t *testing.T) 
 	fixture.writer.reply <- "Adjusted the answer"
 	result = fixture.wait(followUp.RequestID)
 	fixture.turn(fixture.reviewer)
-	fixture.reviewer.reply <- `{"verdict":"clean"}`
+	fixture.reviewer.reply <- coveredClean
 	fixture.wait(result.Review.ReviewerRequestID)
 	status, err := service.Status(followUp.RequestID)
 	if err != nil || status.Runtime != RuntimeCodex || status.Role != writing || status.Kind != "implementer" {

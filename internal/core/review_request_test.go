@@ -74,7 +74,7 @@ func TestReviewAndTestApplicabilityFollowTheirOwnRevisions(t *testing.T) {
 	writer.reply <- "implementation done"
 	first := await(original.RequestID)
 	read := <-reviewer.started
-	reviewer.reply <- `{"verdict":"clean"}`
+	reviewer.reply <- coveredClean
 	await(first.Review.ReviewerRequestID)
 	initial := check(original.RequestID, "verified", "verified")
 	if initial.Test.Result != "failed" || initial.Review.Status != "clean" {
@@ -128,7 +128,7 @@ func TestReviewAndTestApplicabilityFollowTheirOwnRevisions(t *testing.T) {
 		len(pending.ReviewHistory) != 1 || pending.ReviewHistory[0].ReviewerRequestID != initial.Review.ReviewerRequestID {
 		t.Fatalf("replacement lost review history: %+v", pending)
 	}
-	reviewer.reply <- `{"verdict":"findings","findings":[{"message":"Check error handling"}]}`
+	reviewer.reply <- withCoverage + `{"verdict":"findings","findings":[{"message":"Check error handling"}]}`
 	await(replacement.RequestID)
 	current := check(rerun.RequestID, "verified", "verified")
 	if current.Review.Status != "findings" || current.Review.ReviewerRequestID != replacement.RequestID {

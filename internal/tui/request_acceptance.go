@@ -24,7 +24,7 @@ func (m model) currentInspection(w core.Worker, c *core.RequestChanges) bool {
 		return review == c.Review
 	}
 	return review.WriterRequestID == c.Review.WriterRequestID && review.ReviewerRequestID == c.Review.ReviewerRequestID &&
-		review.Status == c.Review.Status && review.Revision == c.Review.Revision
+		review.Snapshot == c.Review.Snapshot && review.Status == c.Review.Status && review.Revision == c.Review.Revision
 }
 
 // An interrupt may have been submitted after the request at the end of the queue.
@@ -51,7 +51,7 @@ func acceptanceLines(c *core.RequestChanges) []string {
 			review = c.Review.Status
 			if a.ReviewVerified {
 				review += " (verified)"
-			} else if c.Review.Status == "clean" || c.Review.Status == "clean after verification" {
+			} else if c.Review.Status != "pending" {
 				review += " (unverified)"
 			}
 		}
@@ -80,6 +80,9 @@ func acceptanceLines(c *core.RequestChanges) []string {
 	}
 	if c.Review != nil {
 		lines = append(lines, "Review snapshot "+evidenceRevision(c.Review.Revision))
+		for _, line := range c.Review.CoverageLines() {
+			lines = append(lines, oneLine(line))
+		}
 		for _, member := range c.Review.Reviewers {
 			lines = append(lines, "Reviewer "+oneLine(member.WorkerID)+" · Request "+oneLine(member.RequestID))
 		}

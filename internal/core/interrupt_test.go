@@ -338,7 +338,7 @@ func TestInterruptDoesNotStopARequestThatStartedAfterItsTargetFinished(t *testin
 func TestInterruptAheadOfAQueuedRequestLeavesItsCorrectionLoopRunning(t *testing.T) {
 	t.Parallel()
 	f := startCorrectionFixture(t, 1)
-	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.reviewer.reply <- coveredClean
 	f.wait(f.original.Review.ReviewerRequestID)
 	submit := func(task string, delivery DeliveryMode, reviewer ReviewerOptions) Receipt {
 		receipt, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: task, Delivery: delivery, Reviewer: reviewer, WorkerOwner: f.input.WorkerOwner}, Coordinator)

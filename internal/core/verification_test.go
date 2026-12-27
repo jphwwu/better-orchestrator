@@ -14,7 +14,7 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
-const mixedFindings = `{"verdict":"findings","findings":[{"message":"Return 42.","file":"answer","line":1},{"message":"Remove the trailing newline.","file":"answer","line":1}]}`
+const mixedFindings = withCoverage + `{"verdict":"findings","findings":[{"message":"Return 42.","file":"answer","line":1},{"message":"Remove the trailing newline.","file":"answer","line":1}]}`
 
 func TestVerificationSendsOnlyConfirmedFindingsToWriter(t *testing.T) {
 	t.Parallel()
@@ -23,7 +23,7 @@ func TestVerificationSendsOnlyConfirmedFindingsToWriter(t *testing.T) {
 	f.turn(f.writer)
 	f.reviewer.reply <- actionableVerdict
 	f.wait(f.original.Review.ReviewerRequestID)
-	f.writer.reply <- `{"verdict":"findings","findings":[{"message":"Remove the trailing newline.","file":"answer","line":1}]}`
+	f.writer.reply <- withCoverage + `{"verdict":"findings","findings":[{"message":"Remove the trailing newline.","file":"answer","line":1}]}`
 	panel := f.wait(f.original.Review.Reviewers[1].RequestID)
 	if panel.Correction.Round != 0 {
 		t.Fatalf("writer received correction before verification: %+v", panel.Correction)
@@ -67,7 +67,7 @@ func TestVerificationSendsOnlyConfirmedFindingsToWriter(t *testing.T) {
 	f.turn(f.reviewer)
 	f.turn(f.writer)
 	f.reviewer.reply <- actionableVerdict
-	f.writer.reply <- `{"verdict":"clean"}`
+	f.writer.reply <- coveredClean
 	for _, member := range next.Review.Reviewers {
 		f.wait(member.RequestID)
 	}
@@ -140,7 +140,7 @@ func TestManualReviewVerifiesFindingsAndKeepsThemInHistory(t *testing.T) {
 			{Model: "gpt-6.2-judge"}, {Model: "gpt-6.3-judge", Efforts: []string{"high"}},
 		}, nil
 	})
-	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.reviewer.reply <- coveredClean
 	f.wait(f.original.Review.ReviewerRequestID)
 	options := ReviewerOptions{Runtime: RuntimeCodex, Model: "astra", VerifyFindings: profilePointer(true),
 		Verifier: &VerifierSpec{Runtime: RuntimeCodex, Model: "judge", Effort: "high"}}

@@ -13,8 +13,26 @@ import (
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
+	"github.com/jphwwu/better-orchestrator/internal/reviewtest"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
+
+// Only designated fixture replies ask for citations. Bare verdicts and
+// malformed responses go through unchanged.
+const withCoverage = "fixture coverage: "
+const coveredClean = withCoverage + `{"verdict":"clean"}`
+
+func fixtureReview(dir, reply string) string {
+	raw, ok := strings.CutPrefix(reply, withCoverage)
+	if !ok {
+		return reply
+	}
+	text, err := reviewtest.Cover(dir, raw)
+	if err != nil {
+		panic(err)
+	}
+	return text
+}
 
 type scriptedReviewRuntime struct {
 	silenceBackend
@@ -148,7 +166,7 @@ func (b scriptedReviewRuntime) Run(_ worker.Session, req worker.Request) (worker
 	}
 	select {
 	case reply := <-b.reply:
-		return nil, reply, nil
+		return nil, fixtureReview(req.Checkout, reply), nil
 	case err := <-b.failure:
 		return nil, "", err
 	case <-req.Cancel.Done():
@@ -330,7 +348,7 @@ func TestIndependentReviewUsesStableSnapshotAndRetainsWriterOwnership(t *testing
 		t.Fatalf("snapshot = %+v", snapshot)
 	}
 
-	reviewer.reply <- `{"verdict":"findings","findings":[{"file":"new.go","line":2,"message":"Missing package declaration"}]}`
+	reviewer.reply <- withCoverage + `{"verdict":"findings","findings":[{"file":"new.go","line":2,"message":"Missing package declaration"}]}`
 	child, err := s.Wait(t.Context(), r.ReviewerRequestID)
 	if err != nil || child.Review.Status != "findings" || len(child.Review.Findings) != 1 || child.Review.Findings[0].Line != 2 {
 		t.Fatalf("reviewer result = %+v, %v", child, err)

@@ -38,6 +38,9 @@ func (m model) reviewPanelLines(review *core.Review) []string {
 		}
 	}
 
+	for _, line := range review.CoverageLines() {
+		lines = append(lines, oneLine(line))
+	}
 	if len(review.Reviewers) == 0 && review.Reason != "" {
 		lines = append(lines, review.Reason)
 	}

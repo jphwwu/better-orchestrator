@@ -76,6 +76,11 @@ func (s *Service) validateReviewers(options ReviewerOptions, role string) error 
 	return nil
 }
 
+// MayReview includes a profile whose defaults only the service knows.
+func (options ReviewerOptions) MayReview(profile string, noReview bool, task string) bool {
+	return options.requested() || profile != "" && !noReview || len(reviewDocuments(task)) > 0
+}
+
 func (options ReviewerOptions) requested() bool {
 	return options.verifiesFindings() || options.Verifier != nil || options.hasReviewerSettings() || options.CorrectionRounds != 0
 }
@@ -247,7 +252,10 @@ func (s *Service) validateReviewerModel(ctx context.Context, options ReviewerSpe
 }
 
 type ReviewerResult struct {
-	Runtime Runtime `json:"runtime"`
+	Snapshot       string        `json:"snapshot,omitempty"`
+	Coverage       []ReviewClaim `json:"coverage,omitempty"`
+	CoverageDigest string        `json:"coverage_digest,omitempty"`
+	Runtime        Runtime       `json:"runtime"`
 	// Empty until the runtime reports its configured default model.
 	Model     string          `json:"model"`
 	Effort    string          `json:"effort,omitempty"`
@@ -266,6 +274,9 @@ type ReviewerResult struct {
 // Review identifies the captured revision after the snapshot directories are gone.
 // The singular links retain the first reviewer for existing clients.
 type Review struct {
+	sourceText         map[string]string
+	Snapshot           string               `json:"snapshot,omitempty"`
+	Sources            []ReviewSource       `json:"sources,omitempty"`
 	Verification       *FindingVerification `json:"verification,omitempty"`
 	Reviewers          []ReviewerResult     `json:"reviewers,omitempty"`
 	WriterRequestID    string               `json:"writer_request_id"`
@@ -297,6 +308,7 @@ func (r *Review) snapshot() *Review {
 		return nil
 	}
 	review := *r
+	review.Sources = slices.Clone(r.Sources)
 	if r.Verification != nil {
 		v := *r.Verification
 		v.MalformedReplies = slices.Clone(v.MalformedReplies)
@@ -307,6 +319,7 @@ func (r *Review) snapshot() *Review {
 	review.BinaryFilesNotRead = slices.Clone(r.BinaryFilesNotRead)
 	review.Reviewers = slices.Clone(r.Reviewers)
 	for i := range review.Reviewers {
+		review.Reviewers[i].Coverage = slices.Clone(review.Reviewers[i].Coverage)
 		review.Reviewers[i].Findings = slices.Clone(review.Reviewers[i].Findings)
 		review.Reviewers[i].MalformedReplies = slices.Clone(review.Reviewers[i].MalformedReplies)
 	}
@@ -400,7 +413,7 @@ func (r Review) Report() string {
 		}
 		lines = r.appendFindings(lines, r.Findings)
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(append(lines, r.CoverageLines()...), "\n")
 }
 
 func (r Review) appendFindings(lines []string, findings []ReviewFinding) []string {
@@ -469,6 +482,11 @@ func (s *Service) writeReviewSnapshot(ctx context.Context, w Worker, snapshot *r
 			return err
 		}
 		file.Content = ""
+	}
+	for file, text := range snapshot.support {
+		if err := os.WriteFile(filepath.Join(path, file), []byte(text), 0600); err != nil {
+			return err
+		}
 	}
 	if err := indexBuffer.Flush(); err != nil {
 		return err
@@ -545,6 +563,7 @@ func (r *Request) recordReviewerOutcome(w Worker, ctx context.Context, malformed
 func reviewOutcome(request Request, ctx context.Context) *Review {
 	review := request.Review.snapshot()
 	review.readVerdict(request, ctx)
+	review.sourceText = nil
 	if len(review.Reviewers) == 1 {
 		member := &review.Reviewers[0]
 		member.Status, member.Findings = review.Status, review.Findings
@@ -611,8 +630,10 @@ func (review *Review) readVerdict(request Request, ctx context.Context) {
 		review.Reason = strings.TrimSpace(request.Status + " " + request.Error)
 	default:
 		var result struct {
-			Verdict  string `json:"verdict"`
-			Reason   string `json:"reason"`
+			Snapshot string        `json:"snapshot"`
+			Coverage []ReviewClaim `json:"coverage"`
+			Verdict  string        `json:"verdict"`
+			Reason   string        `json:"reason"`
 			Findings []struct {
 				File    string `json:"file"`
 				Line    int    `json:"line"`
@@ -650,6 +671,11 @@ func (review *Review) readVerdict(request Request, ctx context.Context) {
 			review.Findings = findings
 		default:
 			review.Reason = malformedVerdict + "expected clean, findings, or incomplete with a reason."
+		}
+		if review.Snapshot != "" && len(review.Reviewers) == 1 && !isMalformedVerdict(review.Reason) {
+			if problem := review.checkCoverage(result.Snapshot, result.Coverage); problem != "" && review.Status != reviewIncomplete {
+				review.Status, review.Reason = reviewIncomplete, problem
+			}
 		}
 	}
 }

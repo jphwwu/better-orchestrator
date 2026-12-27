@@ -194,6 +194,10 @@ The state of the checkout a request starts from. The worker sees the commit at H
 
 A review that the coordinating agent requests for a writing **request**. A **review panel** of separate read-only workers in the same service reviews a snapshot of the implementation against its comparison base, and the result records the revision, findings and verdict.
 
+**Review coverage**
+
+The item-by-item claims of an independent reviewer against the sources in the captured snapshot. The service checks the cited lines and records the sources separately from the claims. [Review coverage](docs/coordinating-agent.md#review-coverage)
+
 **Review panel**
 
 One to three reviewers that review the same snapshot of one writing **request** in parallel, each with its own runtime, model and **reviewer focus**. The verdict is `findings` if any reviewer reports findings, `clean` if the capture is complete and every reviewer returns clean, or `incomplete` otherwise. **Finding verification** can yield `clean after verification`.

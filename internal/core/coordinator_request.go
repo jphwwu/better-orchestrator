@@ -392,6 +392,14 @@ func (r *CoordinatorRequest) limitDetails() {
 	}
 
 	r.DetailsOmitted = true
+	// Full per-item evidence remains available in request_changes.
+	if r.Review != nil && len(r.Review.Sources) > 0 {
+		r.Review = r.Review.snapshot()
+		r.Review.Sources = nil
+		for i := range r.Review.Reviewers {
+			r.Review.Reviewers[i].Coverage = nil
+		}
+	}
 	r.Check = r.Check.withoutPassedOutput()
 	r.Approvals = nil
 	r.Questions = slices.DeleteFunc(slices.Clone(r.Questions), func(question Question) bool {

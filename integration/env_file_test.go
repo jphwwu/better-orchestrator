@@ -73,7 +73,7 @@ func TestCLICodexWriterCheckReachesTheTestDatabaseItsOwnCommandsDoNot(t *testing
 		{"check passed on the reviewed revision", "cat unstaged.patch", ""},
 		{"+42", "", `{"verdict":"clean"}`},
 	}
-	h := newHarness(t, checkProvider(t, steps, &calls))
+	h := newHarness(t, checkProvider(t, steps, &calls, check))
 	commitInitialFile(h)
 	h = inCodexThread(h, deliveryOwnerSession)
 

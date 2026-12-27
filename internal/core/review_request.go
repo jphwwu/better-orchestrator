@@ -77,6 +77,7 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 	}
 	checkout, latest := writer.worker, writer.worker.LatestRequestID
 	prior := parent.request.Review
+	task, _ := s.reviewTaskLocked(checkout, parent.request)
 	s.mu.Unlock()
 
 	input.Reviewer, err = input.Reviewer.resolveModelFamilies(s.codexModelResolver(ctx))
@@ -93,7 +94,7 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 		return Receipt{}, err
 	}
 	revision := worktreeRevision(ctx, checkout.Worktree, checkout.ID)
-	snapshot := captureReviewSnapshot(ctx, checkout, revision, input.Reviewer)
+	snapshot := captureReviewSnapshot(ctx, checkout, revision, input.Reviewer, task)
 	if snapshot.Changes.Revision.match(revision) != "verified" {
 		return Receipt{}, fmt.Errorf("cannot capture current worktree: %s", snapshot.Incomplete)
 	}
@@ -112,7 +113,8 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 	if _, _, err := s.reviewTargetLocked(input); err != nil {
 		return Receipt{}, err
 	}
-	if writer.worker.LatestRequestID != latest || parent.request.Review != prior {
+	currentTask, _ := s.reviewTaskLocked(writer.worker, parent.request)
+	if writer.worker.LatestRequestID != latest || parent.request.Review != prior || task != currentTask {
 		return Receipt{}, errors.New("writer request or review changed during capture. Request a new review again")
 	}
 

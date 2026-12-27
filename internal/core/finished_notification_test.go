@@ -120,7 +120,7 @@ func TestReviewersAndVerifierFinishSilently(t *testing.T) {
 	f.turn(f.writer)
 	f.reviewer.reply <- actionableVerdict
 	f.wait(f.original.Review.ReviewerRequestID)
-	f.writer.reply <- `{"verdict":"clean"}`
+	f.writer.reply <- coveredClean
 	panel := f.wait(f.original.Review.Reviewers[1].RequestID)
 	f.turn(f.reviewer)
 	f.reviewer.reply <- singleDecision(panel.Review.Findings[0].ID, "refuted")

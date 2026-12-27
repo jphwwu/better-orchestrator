@@ -31,6 +31,7 @@ func registerWorktreeChanges(mux *http.ServeMux, service *core.Service, actor ro
 		}
 		mux.HandleFunc("POST /requests/review", review)
 		mux.HandleFunc("POST /v2/requests/review", review)
+		mux.HandleFunc("POST /v3/requests/review", review)
 	}
 	// Both sockets inspect the same evidence without consuming the reply.
 	mux.HandleFunc("GET /requests/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
@@ -79,7 +80,8 @@ func (c *Client) InspectRequestChanges(ctx context.Context, requestID string, pa
 		path += "?patch=true"
 	}
 	result, err := call[core.RequestChanges](ctx, c, http.MethodGet, path, nil)
-	if err == nil && (result.Acceptance.NextAction == "" || result.Acceptance.Ready && result.Worktree.Recovery == nil) {
+	missingCoverage := result.Acceptance.Ready && (result.Acceptance.ReviewRequired || result.Review != nil) && (result.Review == nil || result.Review.Snapshot == "")
+	if err == nil && (missingCoverage || result.Acceptance.NextAction == "" || result.Acceptance.Ready && result.Worktree.Recovery == nil) {
 		result.Acceptance = core.Acceptance{CheckMatch: "unverified", Blockers: []string{"acceptance unavailable"},
 			NextAction: "Update the service and inspect again."}
 	}
@@ -97,8 +99,5 @@ func (c *Client) InspectFinishedWorktree(ctx context.Context, workerID, requestI
 }
 
 func (c *Client) StartIndependentReview(ctx context.Context, input core.ReviewRequestInput) (core.Receipt, error) {
-	if input.SubmissionID != "" {
-		return c.submit(ctx, "/v2/requests/review", input)
-	}
-	return c.submit(ctx, "/requests/review", input)
+	return c.submit(ctx, "/v3/requests/review", input)
 }

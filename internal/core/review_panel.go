@@ -19,12 +19,21 @@ import (
 func (s *Service) preparePanelLocked(writer Worker, parent *Request, options ReviewerOptions, snapshot *reviewSnapshot) []*workerRun {
 	panel := &Review{WriterRequestID: parent.RequestID, BaseCommit: snapshot.Changes.BaseCommit, Revision: snapshot.Changes.Revision, Status: reviewPending, CaptureError: snapshot.Incomplete}
 	parent.Review = panel
-	if snapshot.tooLarge {
+
+	task, _ := s.reviewTaskLocked(writer, *parent)
+	if snapshot.instructions != "" && snapshot.instructions != task {
+		snapshot.sourceProblem = "Review instructions changed during capture. Request review again."
+	}
+	if snapshot.sourceProblem != "" {
+		panel.CaptureError = snapshot.sourceProblem
+	}
+	if snapshot.tooLarge || snapshot.sourceProblem != "" {
 		panel.Status = reviewIncomplete
 		return nil
 	}
 
 	panel.BinaryFilesNotRead = snapshot.BinaryFiles
+	snapshot.prepareCoverage(panel, task, parent.Check)
 	var rootID string
 	if root := s.activeCorrectionLocked(*parent); root != nil {
 		rootID = root.request.RequestID
@@ -32,8 +41,9 @@ func (s *Service) preparePanelLocked(writer Worker, parent *Request, options Rev
 	var runs []*workerRun
 	for _, spec := range options.panel() {
 		spec.Focus = cmp.Or(spec.Focus, "general")
-		run := s.prepareReviewerLocked(writer, parent, spec, panel, rootID)
+		run := s.prepareReviewerLocked(writer, parent, spec, panel, rootID, task)
 		reviewer := run.active.request.Review
+		reviewer.sourceText = snapshot.sourceText
 		panel.Reviewers = append(panel.Reviewers, reviewer.Reviewers[0])
 		runs = append(runs, run)
 	}
@@ -177,20 +187,20 @@ func ranAt(request Request) time.Time {
 	return cmp.Or(request.StartedAt, request.FinishedAt)
 }
 
-func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options ReviewerSpec, panel *Review, rootID string) *workerRun {
+func (s *Service) prepareReviewerLocked(writer Worker, parent *Request, options ReviewerSpec, panel *Review, rootID, reviewTask string) *workerRun {
 	run := s.newReviewWorker(writer, parent.RequestID, options, "reviewer", "Review of ")
 	scope := "Review only this snapshot."
 	if len(run.worker.ReadPaths) > 0 {
 		scope = "Review the implementation captured in this snapshot."
 	}
 
-	reviewTask, _ := s.reviewTaskLocked(writer, *parent)
 	task := fmt.Sprintf("Independently review the implementation of the task below. The snapshot in this directory shows the changes from comparison base %s. "+
 		snapshotNavigation+
 		"Changed binary files are listed by path, size and type. Their contents are unavailable. You may report findings about their use. "+
 		"%s Reply with only the JSON object, without Markdown or any other text. "+
 		"The object has verdict (clean, findings, or incomplete) and findings "+
 		"(an array of actionable corrections with a message and optional file and positive line for each issue). For incomplete, include a reason. "+
+		"Coverage snapshot "+panel.Snapshot+". "+coveragePrompt+
 		"Start with any path focus in the task. Check the other captured changes before returning a clean verdict.\n\nReviewer focus: %s. %s You may report any actionable finding.%s\n\nOriginal task:\n%s",
 		panel.BaseCommit, scope, options.Focus, reviewerFocusPrompt(options.Focus), passedCheckNote(writer, parent.Check, panel.Revision), reviewTask)
 	r := s.newRequest(run.worker, reviewReadPathsPrompt(run.worker)+task, Coordinator, submission{}, ReviewerOptions{})

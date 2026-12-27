@@ -57,7 +57,7 @@ func TestReviewsAndCorrectionRoundsRollUpIntoTheirRequestAndTheRunSum(t *testing
 	corrected := f.wait(fixID)
 	second := f.turn(f.reviewer)
 	reportFinal(second, 300, 30)
-	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.reviewer.reply <- coveredClean
 	f.wait(corrected.Review.ReviewerRequestID)
 
 	root, err := f.Status(f.original.RequestID)

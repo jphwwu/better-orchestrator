@@ -10,7 +10,7 @@ func TestCoordinatorResultCarriesTheCostRecordAndTheSum(t *testing.T) {
 	t.Parallel()
 	f, _ := startCostCorrection(t, 1000)
 	reportFinal(f.review, 400, 40)
-	f.reviewer.reply <- `{"verdict":"clean"}`
+	f.reviewer.reply <- coveredClean
 	f.wait(f.original.Review.ReviewerRequestID)
 
 	status, err := f.Status(f.original.RequestID)

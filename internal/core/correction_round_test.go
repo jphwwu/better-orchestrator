@@ -148,7 +148,7 @@ func TestOutcomeStopsKeepTheirPlaceBeforeOrAfterTheWriter(t *testing.T) {
 	})
 	t.Run("clean review at the limit", func(t *testing.T) {
 		t.Parallel()
-		loop, f := stopAfterReview(t, `{"verdict":"clean"}`, []writerCondition{noRoundLeft})
+		loop, f := stopAfterReview(t, coveredClean, []writerCondition{noRoundLeft})
 		if loop.StopReason != reviewClean || loop.Round != 0 {
 			t.Fatalf("loop = %+v", loop)
 		}

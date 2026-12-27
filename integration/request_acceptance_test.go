@@ -116,7 +116,7 @@ func TestRequestAcceptanceAcrossCLISharedMCPAndF10AfterFollowUp(t *testing.T) {
 		{"Check the fix", "", misleadingPass},
 		{"Independently review", "", `{"verdict":"clean"}`},
 	}
-	h := newHarness(t, checkProvider(t, steps, &calls))
+	h := newHarness(t, checkProvider(t, steps, &calls, "grep -qx 42 shared.txt"))
 	commitInitialFile(h)
 	h = inCodexThread(h, deliveryOwnerSession)
 	first := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--role", "writing", "--task", "Implement the answer",

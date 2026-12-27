@@ -16,12 +16,17 @@ import (
 // A review uses the same three comparisons as request_changes. Capture the
 // untracked source bytes before the writer starts another request.
 type reviewSnapshot struct {
-	codeDigest  string
-	tooLarge    bool
-	Changes     WorktreeChanges    `json:"changes"`
-	Untracked   []reviewFile       `json:"untracked_files,omitempty"`
-	BinaryFiles []ReviewBinaryFile `json:"binary_files,omitempty"`
-	Incomplete  string             `json:"incomplete,omitempty"`
+	sourceText    map[string]string
+	support       map[string]string
+	instructions  string
+	documents     []reviewFile
+	sourceProblem string
+	codeDigest    string
+	tooLarge      bool
+	Changes       WorktreeChanges    `json:"changes"`
+	Untracked     []reviewFile       `json:"untracked_files,omitempty"`
+	BinaryFiles   []ReviewBinaryFile `json:"binary_files,omitempty"`
+	Incomplete    string             `json:"incomplete,omitempty"`
 	// Diff and CommitLog belong to a snapshot of a read-only worker started
 	// with diff_base. The log goes to commits.txt, not the manifest.
 	Diff      *DiffBase `json:"diff_base,omitempty"`
@@ -80,7 +85,10 @@ func (s *Service) captureFinish(run *workerRun, request *requestRun, runError er
 	stop := context.AfterFunc(request.cancelContext, cancel)
 	defer stop()
 
-	snapshot := captureReviewSnapshot(ctx, w, result.revision, options)
+	s.mu.Lock()
+	task, _ := s.reviewTaskLocked(w, request.request)
+	s.mu.Unlock()
+	snapshot := captureReviewSnapshot(ctx, w, result.revision, options, task)
 	if snapshot.Incomplete != "" || snapshot.hasChanges() || correction {
 		result.snapshot = snapshot
 	}
@@ -140,7 +148,7 @@ func newReviewCapture() *reviewCapture {
 	return &reviewCapture{binaries: make(map[string]ReviewBinaryFile), untrackedSizes: make(map[string]int64)}
 }
 
-func captureReviewSnapshot(ctx context.Context, w Worker, revision RequestRevision, options ReviewerOptions) *reviewSnapshot {
+func captureReviewSnapshot(ctx context.Context, w Worker, revision RequestRevision, options ReviewerOptions, task string) *reviewSnapshot {
 	capture := newReviewCapture()
 	changes := inspectWorktree(ctx, w, inspectionOptions{review: capture})
 	// The snapshot has no live checkout paths or Git registrations.
@@ -152,7 +160,11 @@ func captureReviewSnapshot(ctx context.Context, w Worker, revision RequestRevisi
 		source.checkout = w.Worktree.Path
 		source.current = func() RequestRevision { return worktreeRevision(ctx, w.Worktree, w.ID) }
 	}
-	return finishSnapshot(ctx, capture, changes, revision, source, options)
+	snapshot := finishSnapshot(ctx, capture, changes, revision, source, options)
+	if snapshot.Incomplete == "" {
+		snapshot.captureStandards(ctx, source.checkout, task)
+	}
+	return snapshot
 }
 
 // snapshotSource is the checkout a snapshot is taken from and how to read its

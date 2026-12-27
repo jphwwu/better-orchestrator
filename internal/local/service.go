@@ -378,11 +378,11 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
-		if (r.URL.Path == "/v4/workers") != (input.RequiredCases != nil) {
+		if r.URL.Path != "/v5/workers" && (r.URL.Path == "/v4/workers") != (input.RequiredCases != nil) {
 			writeError(w, http.StatusBadRequest, errors.New("required_cases requires the versioned required case start route"))
 			return
 		}
-		if input.RequiredCases == nil && (r.URL.Path == "/v3/workers") != (input.RunBudget != nil) {
+		if r.URL.Path != "/v5/workers" && input.RequiredCases == nil && (r.URL.Path == "/v3/workers") != (input.RunBudget != nil) {
 			writeError(w, http.StatusBadRequest, errors.New("run_budget requires the budgeted start route"))
 			return
 		}
@@ -402,7 +402,8 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	mux.HandleFunc("POST /v2/workers", startWorker)
 	mux.HandleFunc("POST /v3/workers", startWorker)
 	mux.HandleFunc("POST /v4/workers", startWorker)
-	mux.HandleFunc("POST /requests", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /v5/workers", startWorker)
+	submit := func(w http.ResponseWriter, r *http.Request) {
 		var input core.SubmitInput
 		if _, err := decodeRequestBody(w, r, &input, true); err != nil {
 			writeError(w, http.StatusBadRequest, err)
@@ -425,7 +426,9 @@ func serverFor(service *core.Service, actor role) *http.Server {
 		default:
 			writeJSON(w, http.StatusAccepted, receipt)
 		}
-	})
+	}
+	mux.HandleFunc("POST /requests", submit)
+	mux.HandleFunc("POST /v3/requests", submit)
 	mux.HandleFunc("POST /workers/{workerID}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		// The socket and the owner header say who cancels; the user may
 		// cancel any worker, a coordinating agent only its own.
