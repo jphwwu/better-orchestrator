@@ -502,7 +502,7 @@ func verifyWorktree(ctx context.Context, tree *Worktree, workerID string) error 
 	}
 
 	if path != tree.Path || !registration.Mode().IsRegular() {
-		return errors.New("checkout no longer matches the recorded linked worktree")
+		return missingProof("checkout no longer matches the recorded linked worktree")
 	}
 
 	gitDir, err := gitOutput(ctx, path, "rev-parse", "--absolute-git-dir")
@@ -522,7 +522,7 @@ func verifyWorktree(ctx context.Context, tree *Worktree, workerID string) error 
 
 	if gitDir != tree.GitDir || commonDir != tree.CommonDir ||
 		filepath.Dir(gitDir) != filepath.Join(commonDir, "worktrees") {
-		return errors.New("checkout no longer matches the recorded Git registration")
+		return missingProof("checkout no longer matches the recorded Git registration")
 	}
 
 	backlink, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
@@ -534,13 +534,19 @@ func verifyWorktree(ctx context.Context, tree *Worktree, workerID string) error 
 		registeredPath = filepath.Join(gitDir, registeredPath)
 	}
 	registeredPath, err = filepath.EvalSymlinks(registeredPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("resolve Git worktree registration path: %w", err)
+	}
 	if err != nil || registeredPath != filepath.Join(path, ".git") {
-		return errors.New("checkout no longer matches the Git worktree registration path")
+		return missingProof("checkout no longer matches the Git worktree registration path")
 	}
 
 	owner, err := os.ReadFile(filepath.Join(gitDir, worktreeOwnerFile))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read orchestrator ownership record: %w", err)
+	}
 	if err != nil || string(owner) != workerID {
-		return errors.New("Checkout no longer has its orchestrator ownership record")
+		return missingProof("Checkout no longer has its orchestrator ownership record")
 	}
 
 	worktreePath, err := gitOutput(ctx, path, "rev-parse", "--show-toplevel")
@@ -549,7 +555,7 @@ func verifyWorktree(ctx context.Context, tree *Worktree, workerID string) error 
 	}
 
 	if worktreePath != tree.Path {
-		return errors.New("checkout no longer matches the recorded Git worktree root")
+		return missingProof("checkout no longer matches the recorded Git worktree root")
 	}
 
 	return nil

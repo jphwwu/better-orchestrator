@@ -291,6 +291,20 @@ func (c crashedStart) removeOwnerFile(t *testing.T) {
 	}
 }
 
+func (c crashedStart) chmodOwnerFile(t *testing.T, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(filepath.Join(c.worker.Worktree.GitDir, worktreeOwnerFile), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rename(t *testing.T, from, to string) {
+	t.Helper()
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRecoveryOfAnIncompleteStartRemovesOnlyAProvenCheckout(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -299,10 +313,13 @@ func TestRecoveryOfAnIncompleteStartRemovesOnlyAProvenCheckout(t *testing.T) {
 		crash  func(t *testing.T, c crashedStart)
 		// keeps says why recovery could not prove the directory and left it.
 		keeps string
+		// repair is set when the check itself could not run. It ends the
+		// cause, after which the next start settles the directory.
+		repair func(t *testing.T, c crashedStart)
 		// keepsBranch and keepsDirectory describe what is left afterwards.
 		keepsBranch, keepsDirectory bool
 	}{
-		{name: "before the checkout, an empty directory", keeps: "not a git repository", keepsDirectory: true,
+		{name: "before the checkout, an empty directory", keeps: "no Git registration", keepsDirectory: true,
 			crash: func(t *testing.T, c crashedStart) {
 				c.removeCheckout(t)
 				forgetWorktree(t, c.stateDir, c.requestID)
@@ -320,6 +337,20 @@ func TestRecoveryOfAnIncompleteStartRemovesOnlyAProvenCheckout(t *testing.T) {
 				forgetWorktree(t, c.stateDir, c.requestID)
 				c.removeOwnerFile(t)
 			}},
+		{name: "after the checkout, repository unavailable", keeps: "not a git repository", keepsBranch: true, keepsDirectory: true,
+			crash: func(t *testing.T, c crashedStart) {
+				forgetWorktree(t, c.stateDir, c.requestID)
+				rename(t, c.worker.Worktree.GitDir, c.worker.Worktree.GitDir+".away")
+			},
+			repair: func(t *testing.T, c crashedStart) {
+				rename(t, c.worker.Worktree.GitDir+".away", c.worker.Worktree.GitDir)
+			}},
+		{name: "after the checkout, ownership file unreadable", keeps: "permission denied", keepsBranch: true, keepsDirectory: true,
+			crash: func(t *testing.T, c crashedStart) {
+				forgetWorktree(t, c.stateDir, c.requestID)
+				c.chmodOwnerFile(t, 0)
+			},
+			repair: func(t *testing.T, c crashedStart) { c.chmodOwnerFile(t, 0o600) }},
 		{name: "after the checkout, before its record",
 			crash: func(t *testing.T, c crashedStart) { forgetWorktree(t, c.stateDir, c.requestID) }},
 		{name: "recorded checkout", crash: func(*testing.T, crashedStart) {}},
@@ -338,7 +369,7 @@ func TestRecoveryOfAnIncompleteStartRemovesOnlyAProvenCheckout(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
-		{name: "closed directory, before the checkout", closed: true, keeps: "not a git repository", keepsDirectory: true,
+		{name: "closed directory, before the checkout", closed: true, keeps: "no Git registration", keepsDirectory: true,
 			crash: func(t *testing.T, c crashedStart) {
 				c.openDirectory(t)
 				c.removeCheckout(t)
@@ -411,7 +442,16 @@ func TestRecoveryOfAnIncompleteStartRemovesOnlyAProvenCheckout(t *testing.T) {
 					}
 					return status.Error
 				}
-				for _, want := range []string{tc.keeps, filepath.Base(c.directory), "git -C " + repository + " worktree list"} {
+				wants := []string{tc.keeps, filepath.Base(c.directory)}
+				if tc.repair == nil {
+					wants = append(wants, "git -C "+repository+" worktree list", "by hand")
+				} else {
+					wants = append(wants, "next start checks it again")
+					if strings.Contains(status.Error, "before you remove it") {
+						t.Fatalf("a check that could not run asks for a removal: %q", status.Error)
+					}
+				}
+				for _, want := range wants {
 					if !strings.Contains(status.Error, want) {
 						t.Fatalf("error %q does not say %q", status.Error, want)
 					}
@@ -429,13 +469,23 @@ func TestRecoveryOfAnIncompleteStartRemovesOnlyAProvenCheckout(t *testing.T) {
 			if again := check(t, second); again != first {
 				t.Fatalf("error after the second recovery = %q, before %q", again, first)
 			}
+
+			if tc.repair != nil {
+				tc.repair(t, c)
+				restartService(t, c.stateDir)
+				waitUntil(t, "the repeated check", func() bool {
+					_, err := os.Lstat(c.directory)
+					return os.IsNotExist(err) && !branchExists(t, c.repo, c.worker.Worktree.Branch) &&
+						readWorkerRecord(t, c.stateDir, c.requestID).WorktreeRemoved
+				})
+			}
 		})
 	}
 }
 
-// A check that the shutdown cut off says nothing about the directory, so it
-// must not ask the user to remove it.
-func TestStoppingServiceLeavesTheCheckOfALeftoverToTheNextStart(t *testing.T) {
+// A check that the shutdown or its time limit cut off says nothing about the
+// directory, so it must not ask the user to remove it.
+func TestCutOffCheckOfALeftoverIsLeftToTheNextStart(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	service, err := NewService(ctx, t.TempDir(), "", "")
@@ -453,11 +503,15 @@ func TestStoppingServiceLeavesTheCheckOfALeftoverToTheNextStart(t *testing.T) {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// With a registration in place, only Git can say whose checkout this is.
+	if err := os.WriteFile(filepath.Join(directory, ".git"), []byte("gitdir: elsewhere\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	err = service.rollBackStart(&record)
 
-	if err == nil || !strings.Contains(err.Error(), "next start") || strings.Contains(err.Error(), "by hand") {
-		t.Errorf("rollback during the shutdown = %v; want it left to the next start", err)
+	if err == nil || !strings.Contains(err.Error(), "next start checks it again") || strings.Contains(err.Error(), "before you remove it") {
+		t.Errorf("rollback with a cut-off check = %v; want it left to the next start", err)
 	}
 	if record.WorktreeRemoved {
 		t.Errorf("the record claims an unchecked directory is gone")

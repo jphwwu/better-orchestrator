@@ -284,8 +284,9 @@ func gitCommand(ctx context.Context, checkout string, args ...string) *exec.Cmd 
 // file say the orchestrator created it for this worker.
 //
 // A nil tree without an error means that nothing is left: no record and no
-// directory. The error says why a directory at the expected place cannot be
-// proven to be the orchestrator's own, and how to check it; it stays.
+// directory. With an error the directory at the expected place stays. It says
+// either why the directory cannot be proven to be the orchestrator's own and
+// how to check it, or that the check could not run and is repeated.
 func (s *Service) leftoverStartWorktree(w Worker) (*Worktree, error) {
 	if w.Worktree != nil {
 		return w.Worktree, nil
@@ -300,17 +301,26 @@ func (s *Service) leftoverStartWorktree(w Worker) (*Worktree, error) {
 	}
 	directory := workerCheckoutPath(root, w.ID)
 	tree, err := s.unrecordedCheckout(w, directory)
-	if err != nil && s.context.Err() != nil {
-		// Shutting down cut the check off; it proves nothing either way.
-		return nil, fmt.Errorf("the service stopped before it checked %s; the next start checks it again: %w", directory, err)
-	}
-	if err != nil {
+	var missing missingProof
+	switch {
+	case errors.As(err, &missing):
 		return nil, fmt.Errorf("keeping %s, which cannot be proven to be the checkout of worker %s: %w. "+
 			"Check it and `git -C %s worktree list` before you remove it by hand", directory, w.ID, err, w.Repository)
+	case err != nil:
+		// A timeout, a shutdown, a Git or a file error proves nothing either
+		// way: the checkout may well be the worker's own.
+		return nil, fmt.Errorf("could not check %s, the directory of worker %s: %w. "+
+			"Do not remove it by hand; the next start checks it again", directory, w.ID, err)
 	}
 
 	return tree, nil
 }
+
+// missingProof is a finding that a directory is not the checkout of a worker,
+// as opposed to a check of it that could not run.
+type missingProof string
+
+func (p missingProof) Error() string { return string(p) }
 
 // unrecordedCheckout rebuilds the checkout of w from what Git and the
 // ownership file say. It is directory itself or, for a runtime that closes the
@@ -334,7 +344,7 @@ func (s *Service) unrecordedCheckout(w Worker, directory string) (*Worktree, err
 	}
 	if !info.IsDir() {
 		// Do not follow a replacement link.
-		return nil, errors.New("it is not a directory")
+		return nil, missingProof("it is not a directory")
 	}
 	if s.closesWorktreeParent(w.Runtime) {
 		// An empty parent alone has no ownership evidence. Do not remove a
@@ -342,23 +352,34 @@ func (s *Service) unrecordedCheckout(w Worker, directory string) (*Worktree, err
 		path = filepath.Join(path, w.ID)
 		info, err = os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, errors.New("it holds no checkout")
+			return nil, missingProof("it holds no checkout")
 		}
 		if err != nil {
 			return nil, err
 		}
 		if !info.IsDir() {
-			return nil, fmt.Errorf("%s is not a directory", path)
+			return nil, missingProof(path + " is not a directory")
 		}
 	}
-
-	tree := &Worktree{Path: path, Branch: workerBranch(w.ID), Restored: true}
-	branch, err := gitOutput(ctx, path, "symbolic-ref", "--short", "HEAD")
+	// Git would search the directories above one without a registration.
+	registration, err := os.Lstat(filepath.Join(path, ".git"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, missingProof("it has no Git registration")
+	}
 	if err != nil {
 		return nil, err
 	}
-	if branch != tree.Branch {
-		return nil, fmt.Errorf("its branch is %s, not %s", branch, tree.Branch)
+	if !registration.Mode().IsRegular() {
+		return nil, missingProof("its .git is not the file of a linked worktree")
+	}
+
+	tree := &Worktree{Path: path, Branch: workerBranch(w.ID), Restored: true}
+	ref, err := symbolicHead(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if ref != "refs/heads/"+tree.Branch {
+		return nil, missingProof("it does not have the branch " + tree.Branch + " checked out")
 	}
 	tip, err := gitOutput(ctx, path, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
