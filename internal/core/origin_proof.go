@@ -46,8 +46,8 @@ func isAncestor(ctx context.Context, commonDir, commit, descendant string) (bool
 
 // proveInOriginMain returns the commit of origin/main, as last fetched, that
 // holds the work of the branch at head, which started at base. The error says
-// why there is no such proof. Nothing is fetched: a stale ref only leaves work
-// unproven.
+// why there is no such proof. The local remote-tracking ref is the only
+// evidence available here. The caller must refresh it before closing.
 //
 // The work is held when head is an ancestor of origin/main. A squash has no
 // such ancestry; it counts when a commit of origin/main names head in the

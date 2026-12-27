@@ -67,7 +67,8 @@ type failureSummary struct {
 
 // summarizeFailure reads the status and the cause out of a provider error. It
 // only quotes the error: what it does not say stays unsaid. All of the error is
-// read, since a page's cause can follow a long head, and a long one only once.
+// read, since a page's cause can follow a long head. The cache keeps only
+// summaries that fit within the byte limit together with their keys.
 func summarizeFailure(raw string) failureSummary {
 	if len(raw) <= failureCachedBytes {
 		return parseFailure(raw)
