@@ -102,9 +102,10 @@ func TestSendNowWaitsForConfirmationNearTheServiceDeadline(t *testing.T) {
 	}
 }
 
-// The service hands over one message sent now at a time. A message behind
+// The service hands over one message sent now at a time, so a message behind
 // another sender's gets its confirmation up to two windows after it was sent.
-func TestSendNowWaitsForItsConfirmationBehindAnotherSendersMessage(t *testing.T) {
+// The TUI waits for a confirmation that comes later than one window.
+func TestSendNowWaitsForAConfirmationLaterThanOneWindow(t *testing.T) {
 	t.Parallel()
 	m := testModel(120, 30)
 	m.ctx = t.Context()
