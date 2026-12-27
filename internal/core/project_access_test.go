@@ -285,3 +285,23 @@ func TestProjectOnlyRechecksProfileAndReadPathsBeforeReopen(t *testing.T) {
 		t.Fatalf("retargeted root: %+v", next)
 	}
 }
+
+func TestWorkerAccessReportIncludesRequiredCasesWithoutOrdinaryChecks(t *testing.T) {
+	s, _, _ := openStartOptionsService(t, t.TempDir(), false)
+	env := databaseEnvFile(t)
+	input := StartInput{Repository: initStartupTestRepository(t), Role: writing, Task: "Check the fee", Runtime: RuntimeCodex,
+		RequiredCases: []RequiredCase{{"1", "echo", "700", "700"}}, EnvFile: &env, AllowLocalhost: []int{5432}}
+	preview, err := s.PreviewWorkerStart(input.Options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := s.Start(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, report := range []*WorkerAccessReport{preview.AccessReport, receipt.AccessReport} {
+		if report == nil || !strings.Contains(report.Tools.Scope, "host sandbox checks") || !strings.Contains(report.Tools.Scope, "env file values") || !strings.Contains(report.Network.Scope, "5432") {
+			t.Errorf("missing required case permissions: %+v", report)
+		}
+	}
+}

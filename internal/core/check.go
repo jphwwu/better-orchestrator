@@ -599,6 +599,10 @@ func (s *Service) runCheckCommands(ctx context.Context, run *workerRun, request 
 		// next command restore it before the final worktree observation.
 		if step.required != nil && revision.exactMatch(worktreeRevision(ctx, w.Worktree, w.ID)) != "verified" {
 			err = errors.New("worktree changed or unverifiable before required case")
+		} else if step.required != nil {
+			output, err = runIsolatedCase(ctx, host, revision, s.runCheckCommand, func(fresh sandbox.HostDirs) (func(), error) {
+				return s.recordCheckProcesses(run, w, fresh)
+			})
 		} else {
 			output, err = s.runCheckCommand(ctx, host)
 		}

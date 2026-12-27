@@ -143,7 +143,7 @@ func (r resolvedStart) accessReport() *WorkerAccessReport {
 			report.Tools.Scope += ", listed simulator tests can run code with account rights and network"
 			report.Network.Scope += ", simulator processes can use network"
 		}
-		if len(r.CheckCommands) > 0 {
+		if len(r.CheckCommands)+len(r.RequiredCases) > 0 {
 			report.Tools.Scope += ", service runs host sandbox checks"
 			if r.EnvFile != "" {
 				report.Tools.Scope += ", checks receive env file values"

@@ -27,7 +27,7 @@ func (c *Client) JointCheck(ctx context.Context, repository string, workerIDs []
 
 // GuideJointCheck pins the selection shown at the prompt. A later request
 // must not inherit the decision to pay for a review of an earlier one.
-func (c *Client) GuideJointCheck(ctx context.Context, plan core.GuidePlan, current []core.CoordinatorRequest, start bool) (core.JointCheckReport, error) {
+func (c *Client) GuideJointCheck(ctx context.Context, plan core.GuidePlan, current []core.CoordinatorRequest, start bool, name string) (core.JointCheckReport, error) {
 	if plan.Joint == nil {
 		return core.JointCheckReport{}, errors.New("no joint review selected in this plan")
 	}
@@ -45,6 +45,14 @@ func (c *Client) GuideJointCheck(ctx context.Context, plan core.GuidePlan, curre
 		return core.JointCheckReport{}, errors.New("joint selection changed, inspect again")
 	}
 	options := core.JointReviewOptions{SubmissionID: "guide-joint:" + strings.Join(requests, ":")}
+	if name != "" {
+		// Scope explicit names to the writers, not their current turns.
+		// A repeated name with changed evidence must fail instead of paying again.
+		if len(name) > 40 || strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != "" {
+			return core.JointCheckReport{}, errors.New("use a review name of up to 40 letters, digits, underscores or hyphens")
+		}
+		options.SubmissionID = "guide-joint-named:" + name + ":" + strings.Join(workers, ":")
+	}
 	if start {
 		options.Reviewer = plan.Joint.Reviewer
 	}

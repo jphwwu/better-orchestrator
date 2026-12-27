@@ -44,7 +44,11 @@ func (s *Service) reviewRequiredLocked(w *Worker, r *Request) bool {
 	if r.requiresReview() {
 		return true
 	}
-	for _, id := range w.RequestIDs {
+	ids, complete := s.reviewRequestIDsLocked(*w)
+	if !complete {
+		return true
+	}
+	for _, id := range ids {
 		// An interrupt can run before the latest request despite being
 		// submitted after it. Only truncate history for older inspections.
 		if id == r.RequestID && id != w.LatestRequestID {
@@ -246,6 +250,9 @@ func (s *Service) snapshotVerdictLocked(panel *Review, workerID, requestID strin
 
 func (s *Service) currentCoverageLocked(w Worker, r Request, panel *Review) bool {
 	if !panel.coverageComplete() {
+		return false
+	}
+	if _, complete := s.reviewRequestIDsLocked(w); !complete {
 		return false
 	}
 	task, _ := s.reviewTaskLocked(w, r)

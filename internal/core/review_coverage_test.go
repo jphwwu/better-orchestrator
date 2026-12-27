@@ -228,3 +228,34 @@ func TestReviewCoverageNamedSourceRequiresManualReview(t *testing.T) {
 		t.Fatalf("manual source bypassed or launched a paid review: %+v", got.Acceptance)
 	}
 }
+
+func TestReviewCoverageRejectsContradictoryFields(t *testing.T) {
+	t.Parallel()
+	f := startWithCheck(t, []string{"true"}, ReviewerOptions{}, nil)
+	commitTestFile(t, f.checkout, "answer", "42", "Answer")
+	f.writer.reply <- "Done"
+	id := f.receipt.RequestID
+	f.wait(id)
+	for _, change := range []struct{ from, to string }{
+		{`"status":"checked"`, `"status":"unchecked","status":"checked"`},
+		{`"status":"checked"`, `"STATUS":"unchecked","status":"checked"`},
+		{`"verdict":"clean"`, `"Verdict":"incomplete","verdict":"clean"`},
+	} {
+		r, err := f.StartIndependentReview(t.Context(), ReviewRequestInput{RequestID: id, Reviewer: reviewerWith(0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := f.turn(f.reviewer)
+		clean := fixtureReview(req.Checkout, coveredClean)
+		reply := strings.Replace(clean, change.from, change.to, 1)
+		if reply == clean {
+			t.Fatal("fixture did not include " + change.from)
+		}
+		f.reviewer.reply <- reply
+		f.wait(r.RequestID)
+		got := inspectChanges(t, f.Service, id, false)
+		if got.Acceptance.Ready || got.Review.Status != reviewIncomplete || !strings.Contains(got.Review.Reason, "duplicate") {
+			t.Errorf("conflicting fields %s: %s %s", change.to, got.Review.Status, got.Review.Reason)
+		}
+	}
+}

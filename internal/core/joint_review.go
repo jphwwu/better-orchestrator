@@ -43,7 +43,7 @@ func (e jointEvidence) id() string {
 }
 
 func (e jointEvidence) scope(patchDigest string) string {
-	return jointScopePrefix + reviewDigest([]any{e.BaseRef, e.BaseCommit, e.Tree, e.Revision, e.Committed.Files, patchDigest, e.Writers})
+	return jointScopePrefix + jsonDigest([]any{e.BaseRef, e.BaseCommit, e.Tree, e.Revision, e.Committed.Files, patchDigest, e.Writers})
 }
 
 // Capture the patch before any contributed code runs in the checkout.

@@ -72,26 +72,9 @@ func jointGit(ctx context.Context, path string, args ...string) (string, error) 
 }
 
 func buildJointCheckout(ctx context.Context, checkout string, base jointCheckBase, writers []JointCheckWriter) (RequestRevision, error) {
-	if err := os.Mkdir(checkout, 0700); err != nil {
+	if err := initCheckCheckout(ctx, checkout, base.path, base.format); err != nil {
 		return RequestRevision{}, err
 	}
-	if _, err := jointGit(ctx, checkout, "init", "--quiet", "--template=", "--object-format="+base.format); err != nil {
-		return RequestRevision{}, err
-	}
-	// Copy only Git's built-in line-ending settings. External filters and
-	// repository-local attributes are not brought into the disposable checkout.
-	for _, setting := range []struct{ key, fallback string }{
-		{key: "core.autocrlf", fallback: "false"}, {key: "core.eol", fallback: "native"},
-	} {
-		value, err := reviewGit(ctx, base.path, nil, "config", "--default", setting.fallback, "--get", setting.key)
-		if err != nil {
-			return RequestRevision{}, err
-		}
-		if _, err := jointGit(ctx, checkout, "config", "--local", setting.key, strings.TrimSuffix(value, "\n")); err != nil {
-			return RequestRevision{}, err
-		}
-	}
-
 	// Copy only objects reachable from the pinned commits. No source refs,
 	// worktree registrations, hooks, remote or alternate remain in the copy.
 	heads := []string{base.head}
@@ -248,4 +231,57 @@ func jointCheckGitFilter(ctx context.Context, path string) error {
 		}
 	}
 	return nil
+}
+
+func initCheckCheckout(ctx context.Context, checkout, source, format string) error {
+	if err := os.Mkdir(checkout, 0700); err != nil {
+		return err
+	}
+	if _, err := jointGit(ctx, checkout, "init", "--quiet", "--template=", "--object-format="+format); err != nil {
+		return err
+	}
+	// Copy only Git's built-in line-ending settings. External filters and
+	// repository-local attributes are not brought into the disposable checkout.
+	for _, setting := range []struct{ key, fallback string }{
+		{key: "core.autocrlf", fallback: "false"}, {key: "core.eol", fallback: "native"},
+	} {
+		value, err := reviewGit(ctx, source, nil, "config", "--default", setting.fallback, "--get", setting.key)
+		if err != nil {
+			return err
+		}
+		if _, err := jointGit(ctx, checkout, "config", "--local", setting.key, strings.TrimSuffix(value, "\n")); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// Copy just the commit and its tree. No mutable test outputs, local filters,
+// hooks, alternates or registrations are shared with the source checkout.
+func materializeCase(ctx context.Context, checkout, source string, revision RequestRevision) error {
+	if revision.Changes != "" || !revision.canMatch() {
+		return errors.New("required cases need a verifiable committed revision")
+	}
+	format, err := jointGit(ctx, source, "rev-parse", "--show-object-format")
+	if err != nil {
+		return err
+	}
+	if err := initCheckCheckout(ctx, checkout, source, format); err != nil {
+		return err
+	}
+	objects, err := jointGit(ctx, source, "rev-list", "--objects", "--no-object-names", "--no-walk", revision.Head)
+	if err != nil {
+		return err
+	}
+	args := []string{"pack-objects", "--quiet", filepath.Join(checkout, ".git", "objects", "pack", "case")}
+	pack := jointGitCommand(ctx, source, args...)
+	pack.Stdin = strings.NewReader(objects + "\n")
+	if _, err := readGitOutput(pack, source, args); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(checkout, ".git", "shallow"), []byte(revision.Head+"\n"), 0600); err != nil {
+		return err
+	}
+	return materializeJointRevision(ctx, checkout, revision)
 }

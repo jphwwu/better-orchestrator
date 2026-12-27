@@ -172,7 +172,7 @@ func (g *guideSession) inspect(ctx context.Context) error {
 		fmt.Fprintln(g.out, "Costs not reported")
 	}
 	if g.plan.Joint != nil {
-		fmt.Fprintf(g.out, "Joint %s: individual results only. Use joint-status to verify combined evidence or joint to request a paid review.\n", strings.Join(g.plan.Joint.Writers, " + "))
+		fmt.Fprintf(g.out, "Joint %s: individual results only. Use joint-status to verify combined evidence or joint to request a paid review. After a changed review or interruption, joint-new NAME requests another paid review. Reuse that name with joint-status NAME.\n", strings.Join(g.plan.Joint.Writers, " + "))
 	}
 	if g.bundle.BundleID != "" {
 		fmt.Fprintln(g.out, "Read the full delivery with bundle. Type ack to confirm receipt only.")
@@ -247,18 +247,24 @@ func (g *guideSession) summary(ctx context.Context, r core.CoordinatorRequest) e
 
 func (g *guideSession) act(ctx context.Context, line string) error {
 	enc := json.NewEncoder(g.out)
-	switch line {
-	case "joint", "joint-status":
-		report, err := g.client.GuideJointCheck(ctx, g.plan, g.current, line == "joint")
+	action, args, _ := strings.Cut(line, " ")
+	if line == "joint" || action == "joint-status" || action == "joint-new" {
+		if action == "joint-new" && args == "" {
+			return errors.New("joint-new NAME requests another paid review. Choose a name and reuse it after a lost response")
+		}
+		report, err := g.client.GuideJointCheck(ctx, g.plan, g.current, action != "joint-status", args)
 		if err != nil {
 			return err
 		}
-		state := "pending, use wait and joint-status"
+		state := "pending"
+		next := "Use wait and " + strings.TrimSpace("joint-status "+args) + "."
 		if report.ReadyForDecision {
-			state = "ready for a manual decision"
+			state, next = "ready for a manual decision", report.NextAction
 		}
-		_, err = fmt.Fprintf(g.out, "Joint %s: %s. Combined tree %s. %s\n", strings.Join(g.plan.Joint.Writers, " + "), state, report.Tree, report.NextAction)
+		_, err = fmt.Fprintf(g.out, "Joint %s: %s. Combined tree %s. %s\n", strings.Join(g.plan.Joint.Writers, " + "), state, report.Tree, next)
 		return err
+	}
+	switch line {
 	case "inspect":
 		return g.inspect(ctx)
 	case "wait":
@@ -286,7 +292,6 @@ func (g *guideSession) act(ctx context.Context, line string) error {
 		_, err = fmt.Fprintln(g.out, "Receipt confirmed. Use wait to receive the next bundle.")
 		return err
 	}
-	action, args, _ := strings.Cut(line, " ")
 	name, text, _ := strings.Cut(args, " ")
 	for _, r := range g.current {
 		if r.Name != name {

@@ -97,3 +97,55 @@ func TestRestartOfAWriterWithoutChangesStillSkipsTheReviewAsUnchanged(t *testing
 
 	f.noTurn(f.reviewer)
 }
+
+func TestRestartDuringFollowUpRetainsReviewRequirements(t *testing.T) {
+	t.Parallel()
+	repo := initStartupTestRepository(t)
+	commitTestFile(t, repo, "terms.md", "Use integer cents.", "Specify terms")
+	f := startWithCheckIn(t, t.TempDir(), repo, []string{"true"}, ReviewerOptions{}, nil)
+	f.writer.reply <- "Ready"
+	f.wait(f.receipt.RequestID)
+	send := func(task string) Receipt {
+		t.Helper()
+		next, err := f.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: task}, Coordinator)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.turn(f.writer)
+		return next
+	}
+	terms := send("Use the contract\nReview source: terms.md")
+	commitTestFile(t, f.checkout, "price", "echo 700", "Apply terms")
+	f.writer.reply <- "Done"
+	f.wait(terms.RequestID)
+	next := send("Apply the discount")
+	successor, err := f.RestartOwnedRequest(t.Context(), RestartInput{RequestID: next.RequestID, Model: "restart/model"}, WorkerOwner{OwnerID: "owner"})
+	if err != nil || successor.RequestID == "" {
+		t.Fatalf("restart: %+v %v", successor, err)
+	}
+	f.turn(f.writer)
+	f.writer.reply <- "Done"
+	f.wait(successor.RequestID)
+	changes := inspectChanges(t, f.Service, successor.RequestID, false)
+	if changes.Acceptance.Ready || !changes.Acceptance.ReviewRequired || changes.Review != nil {
+		t.Errorf("review obligation: %+v", changes.Acceptance)
+	}
+	r, err := f.StartIndependentReview(t.Context(), ReviewRequestInput{RequestID: successor.RequestID, Reviewer: reviewerWith(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := f.turn(f.reviewer)
+	source, err := os.ReadFile(filepath.Join(req.Checkout, "source-1.txt"))
+	if err != nil || string(source) != "Use integer cents." || !strings.Contains(req.Task, "Use the contract") || strings.Count(req.Task, "Apply the discount") != 1 {
+		t.Errorf("lost or repeated instructions: %q, source %q %v", req.Task, source, err)
+	}
+	f.reviewer.reply <- coveredClean
+	f.wait(r.RequestID)
+	f.stop()
+	f.WaitForShutdown()
+	restored := restartService(t, f.stateDir)
+	got := inspectChanges(t, restored, successor.RequestID, false)
+	if !got.Acceptance.Ready || !got.Acceptance.ReviewVerified {
+		t.Fatalf("review after restore: %+v", got.Acceptance)
+	}
+}

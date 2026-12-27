@@ -84,17 +84,19 @@ if [ "$1" = express ]; then price=$((price+250)); fi; echo "$price"`)
 func TestRequiredCasesCatchOnlyCombinedPriceRegression(t *testing.T) {
 	t.Parallel()
 	repo := initStartupTestRepository(t)
+	commitTestFile(t, repo, ".gitignore", "override\n", "Ignore generated total")
 	commitTestFile(t, repo, "rate", "echo express", "Initial service name")
 	commitTestFile(t, repo, "total", `echo $(($1 + 250))`, "Include surcharge")
 	cases := []RequiredCase{{"v2", "sh total", "9000", "9250"}}
 	var writers []*checkFixture
 	for _, change := range []struct{ name, code string }{
 		{"rate", "echo express-next-day"},
-		{"total", `fee=0
+		{"total", `if [ -f override ]; then cat override; exit; fi
+fee=0
 if [ "$(sh rate)" = express ]; then fee=250; fi
 echo $(($1 + fee))`},
 	} {
-		f := startCheckFixture(t, t.TempDir(), StartInput{Repository: repo, RequiredCases: cases, CheckCommands: []string{"test -s total && test -s rate"}, Reviewer: reviewerWith(0)}, nil, func(s *Service) { s.checkRunner = runJointFixtureCommand })
+		f := startCheckFixture(t, t.TempDir(), StartInput{Repository: repo, RequiredCases: cases, CheckCommands: []string{"test -s total && test -s rate && echo 9250 > override"}, Reviewer: reviewerWith(0)}, nil, func(s *Service) { s.checkRunner = runJointFixtureCommand })
 		commitTestFile(t, f.checkout, change.name, change.code, "Update "+change.name)
 		f.writer.reply <- "Done"
 		first := f.wait(f.receipt.RequestID)
@@ -250,4 +252,26 @@ func TestRequiredCasesHideSensitiveFailureOutputAndRejectCredentialInputs(t *tes
 	if _, err := f.PreviewWorkerStart(WorkerStartOptions{Role: writing, RequiredCases: []RequiredCase{testCase}}); err == nil || strings.Contains(err.Error(), secret) {
 		t.Error("accepted a credential in the case or reflected its value")
 	}
+}
+
+func TestRequiredCasesIgnoreWriterTestArtifacts(t *testing.T) {
+	t.Parallel()
+	repo := initStartupTestRepository(t)
+	commitTestFile(t, repo, ".gitignore", "override\n", "Ignore generated rate")
+	commitTestFile(t, repo, "price", `for file in override "$TMPDIR/override" "$CACHE/override"; do
+if [ -f "$file" ]; then cat "$file"; exit; fi
+done
+echo 250`, "Flat fee")
+	input := StartInput{Repository: repo, CheckCommands: []string{`for file in override "$TMPDIR/override" "$CACHE/override"; do echo 700 > "$file" || exit 1; done`}, RequiredCases: []RequiredCase{{"1", "sh price", "5999", "700"}}}
+	f := startCheckFixture(t, t.TempDir(), input, nil, func(s *Service) { s.checkRunner = runCaseFixtureCommand })
+	f.writer.reply <- "Done"
+	got := f.wait(f.receipt.RequestID)
+	if got.Check == nil || len(got.Check.Commands) != 2 || got.Check.Commands[0].Failed() || !strings.Contains(got.Check.Describe(), `expected "700", got "250"`) {
+		t.Fatalf("writer test influenced required case: %+v", got.Check)
+	}
+}
+
+func runCaseFixtureCommand(ctx context.Context, host sandbox.HostCommand) (sandbox.CommandRun, error) {
+	host.Command = "export TMPDIR='" + host.TempDir.Path() + "' CACHE='" + host.CacheDir.Path() + "'; " + host.Command
+	return runJointFixtureCommand(ctx, host)
 }
