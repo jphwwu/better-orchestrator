@@ -430,7 +430,7 @@ func leaveRank(c tableColumn) int {
 // tableMarker is the room for the "▌" that marks the selected row.
 const tableMarker = 2
 
-// tableTitle is "WORKERS · all 21" or "WORKERS · needs reading 3", and the
+// tableTitle is "WORKERS · all 21" or "WORKERS · active & unread 3", and the
 // key that switches between them. A click on it switches too. The count is
 // the workers the filter lets through; "+ selected" marks the extra row of a
 // selected worker the filter keeps although it needs nothing.
@@ -438,16 +438,28 @@ func (m model) tableTitle(width int) string {
 	s := m.theme()
 	filter := "all " + strconv.Itoa(m.inboxMatches())
 	if m.inboxNeedsReading {
-		filter = "needs reading " + strconv.Itoa(m.inboxMatches())
+		filter = "active & unread " + strconv.Itoa(m.inboxMatches())
 		if m.hasSelectedWorker() && !m.needsReading(m.data.Workers[m.selected]) {
 			filter += " + selected"
 		}
 	}
 
-	// The name of the selected tab comes first, so that only the width of the
-	// terminal can cut it.
-	title := s.muted.Bold(true).Render(m.currentTabLabel(" ", " ·")+" WORKERS · "+filter) +
-		s.muted.Render(" · "+m.keys.ctrl("F"))
+	// The name of the selected tab comes first. The key hint shows whole or not
+	// at all, and an active filter cuts the name to keep its count in view.
+	rest := " WORKERS · " + filter
+	name := m.currentTabLabel("", "")
+	label := m.currentTabLabel(" ", " ·")
+	if m.inboxNeedsReading && name != "" {
+		room := width - lipgloss.Width(rest) - lipgloss.Width("  ·")
+		label = " " + ansi.Truncate(name, max(1, room), "…") + " ·"
+	}
+
+	title := s.muted.Bold(true).Render(label + rest)
+	hint := s.muted.Render(" · " + m.keys.ctrl("F"))
+	if lipgloss.Width(title+hint) <= width {
+		title += hint
+	}
+
 	return fit(title, width)
 }
 

@@ -250,7 +250,7 @@ func TestInboxFilterKeepsOnlyRowsThatNeedReadingAndDropsEmptySections(t *testing
 
 	// unread has an unread result, younger-working and w1 work, w2 has an
 	// unread result; older-ready, younger-ready and unowned need nothing.
-	assertOrder(t, m, "▾ First", "unread", "younger-working", "▾ Second", "docs", "Claude subagents", "Explore")
+	assertOrder(t, m, "▾ First", "◐  unread", "younger-working", "▾ Second", "docs", "Claude subagents", "Explore")
 	assertAbsent(t, m, "older-ready", "younger-ready", "unowned", "No conversation", "Plan")
 
 	// The header counts what the table shows: two working (w1 and
@@ -284,7 +284,7 @@ func TestInboxFilterLeavesOutEveryHeaderWhenNothingNeedsReading(t *testing.T) {
 	m.selectedNative = ""
 
 	assertAbsent(t, m, "▾ First", "▾ Second", "Claude subagents", "Plan")
-	find(t, m, "WORKERS · needs reading 0")
+	find(t, m, "WORKERS · active & unread 0")
 }
 
 func TestInboxStateViewDropsEmptyStateSectionsOnlyWithTheFilter(t *testing.T) {

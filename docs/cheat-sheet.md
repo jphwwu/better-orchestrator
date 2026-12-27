@@ -27,7 +27,7 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `Ctrl+R` | Retry a failed request; in the model picker of a working worker, restart its request now (after a confirmation). |
 | `Ctrl+E` | Show worker details. |
 | `Ctrl+L` | Toggle the Inbox. |
-| `Ctrl+F` | In the Inbox, list all workers or only those that need reading. |
+| `Ctrl+F` | In the Inbox, list all workers or only the active & unread ones: running, awaiting a decision, or with an unread result. |
 | `Ctrl+U` | Scroll up while the message is empty; with a typed message it deletes all text before the cursor (Command+Backspace sends it in most Mac terminals). |
 | `Alt+Backspace` | Delete the word before the cursor (Option+Backspace on a Mac). |
 | `Ctrl+D` | Scroll down. |

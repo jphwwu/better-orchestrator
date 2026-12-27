@@ -177,8 +177,8 @@ func (m *model) saveOwnSwitch(on bool, set func(settings *local.TUISettings, on 
 	return m.queueSettingsEdit(&settingsEdit{original: original, revised: revised})
 }
 
-// toggleInboxFilter switches the table between all workers and those that
-// need reading, and saves the choice for the next start. Like the screen,
+// toggleInboxFilter switches the table between all workers and the active &
+// unread ones, and saves the choice for the next start. Like the screen,
 // only this TUI's own choice changes its filter.
 func (m *model) toggleInboxFilter() tea.Cmd {
 	m.inboxNeedsReading = !m.inboxNeedsReading
@@ -645,7 +645,7 @@ func (m model) inboxFooterButtons() []button {
 // filterButton switches the table's filter; its label is what the key
 // switches to.
 func (m model) filterButton() button {
-	label := "needs reading"
+	label := "active & unread"
 	if m.inboxNeedsReading {
 		label = "all"
 	}
