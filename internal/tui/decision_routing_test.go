@@ -75,8 +75,9 @@ func TestEightWorkersShowDecisionTargetsAtEachSize(t *testing.T) {
 			m.width, m.height = size[0], size[1]
 			fitsTheTerminal(t, m)
 			if size[0] >= 80 {
+				// The approval card shortens the long name to keep its project.
 				for _, want := range []string{"Verification follow-up Question · question",
-					"Verification follow-up Approval · approval", "failed · retry", "ready, unread"} {
+					"Approval · approval · 0:01 · /sample", "failed · retry", "ready, unread"} {
 					find(t, m, want)
 				}
 
@@ -104,7 +105,7 @@ func TestEightWorkersShowDecisionTargetsAtEachSize(t *testing.T) {
 				}
 
 				// The compact approval card also routes to its own review.
-				x, y := find(t, m, "Verification follow-up Approval · approval")
+				x, y := find(t, m, "Approval · approval · 0:01 · /sample")
 				review := click(m, x, y)
 				if review.review == nil || review.review.workerID != "worker_2" || review.review.requestID != "request_2" {
 					t.Fatal("the approval card did not open the matching review")

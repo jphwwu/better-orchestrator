@@ -7,6 +7,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/runtime"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
 const (
@@ -197,5 +199,67 @@ func TestApprovalProjectWritesHomeAsTildeAndQuotesControlCharacters(t *testing.T
 	find(t, m, `Project "~/other/\x1b[2Japi\u202e"`)
 	if view := m.View(); strings.Contains(view, "\u202e") || strings.Contains(view, "\x1b[2J") {
 		t.Fatal("a control sequence of a project reached the terminal")
+	}
+}
+
+func TestApprovalCardTitlesKeepTheProjectOfLongSameNamedWriters(t *testing.T) {
+	m, _, _ := twinApprovals(t, 80, 24)
+	const long = "implement-approval-view-for-ticket-80"
+	for index := range m.data.Workers[:2] {
+		m.data.Workers[index].Name = long
+	}
+
+	first, second := "", ""
+	for _, line := range screen(m) {
+		switch {
+		case strings.Contains(line, "1 of 2 · ◉ "):
+			first = line
+		case strings.Contains(line, "2 of 2 · next · ◉ "):
+			second = line
+		}
+	}
+	if !strings.Contains(first, " · approval · 9:01 · /src/api ") {
+		t.Errorf("the first card's title lacks its project: %q", first)
+	}
+	if !strings.Contains(second, " · approval · 8:01 · /other/api ") {
+		t.Errorf("the second card's title lacks its project: %q", second)
+	}
+	for _, title := range []string{first, second} {
+		if !strings.Contains(title, "implement") || strings.Contains(title, long) {
+			t.Errorf("the title does not shorten the long name first: %q", title)
+		}
+	}
+	fitsTheTerminal(t, m)
+
+	// With one card left, the project still follows the long name.
+	decided := m.data.Requests["r2"]
+	decided.Approvals = nil
+	m.data.Requests["r2"] = decided
+	find(t, m, " · approval · 8:01 · /other/api ")
+	fitsTheTerminal(t, m)
+}
+
+func TestCutApprovalCardShowsRightsBelowALongPurpose(t *testing.T) {
+	m, _, _ := twinApprovals(t, 80, 24)
+	request := m.data.Requests["r2"]
+	operation := runtime.HostSandboxDenial(request.Approvals[0].Operation, "Codex's workspace-write sandbox",
+		sandbox.CommandRun{}, nil, 1)
+	request.Approvals[0].Operation = operation
+	m.data.Requests["r2"] = request
+
+	_, purpose := find(t, m, `Purpose "It ran once in Better Orchestrator's host sandbox`)
+	_, rights := find(t, m, `Rights "Run it once more in Codex's workspace-write sandbox`)
+	if rights != purpose+1 {
+		t.Fatalf("purpose on row %d, rights on row %d", purpose, rights)
+	}
+	find(t, m, "more lines")
+	fitsTheTerminal(t, m)
+
+	// The review keeps the whole purpose.
+	m, _ = run(m, tea.KeyMsg{Type: tea.KeyF4})
+	_, start := find(t, m, `Purpose "It ran once in Better Orchestrator's host sandbox`)
+	_, end := find(t, m, ` API package"`)
+	if end != start+2 {
+		t.Fatalf("the review's purpose runs from row %d to row %d", start, end)
 	}
 }

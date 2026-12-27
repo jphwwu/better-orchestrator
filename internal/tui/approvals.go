@@ -204,6 +204,24 @@ func approvalField(s *theme, label, value string, style lipgloss.Style, width in
 	return lines
 }
 
+// clipPurpose shortens the purpose that opens the lines of approvalLines to
+// one line when it would leave the rights no line of the shown ones, so a cut
+// card names both. The review keeps the whole purpose.
+func clipPurpose(s *theme, lines []string, a core.Approval, width, shown int) []string {
+	const label = "Purpose"
+	value := strconv.QuoteToGraphic(a.Purpose)
+	purpose := len(approvalField(s, label, value, s.text, width))
+	if purpose < 2 || purpose < shown {
+		return lines
+	}
+
+	clipped := approvalField(s, label, ansi.Truncate(value, max(1, width-len(label)-1), "…"), s.text, width)
+	if len(clipped) != 1 {
+		return lines
+	}
+	return slices.Concat(clipped, lines[purpose:])
+}
+
 // approvalLines quotes the step of an approval the way the review shows it,
 // wrapped at width: purpose and rights first, the technical IDs last. The
 // Inbox's approval card shows the same lines, so a card and the dialog agree
