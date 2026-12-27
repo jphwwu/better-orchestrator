@@ -104,6 +104,11 @@ func (s *server) connectServers(request incoming) (late func() error, err error)
 		Servers []mcpServer `json:"mcpServers"`
 	}
 	_ = json.Unmarshal(request.Params, &params)
+	if scenario(EarlyForeignGitServer) {
+		if err := s.foreignGitServer(); err != nil {
+			return nil, err
+		}
+	}
 	s.servers = params.Servers
 	imported, err := s.connectImportedMCPServers()
 	if err != nil {

@@ -26,6 +26,17 @@ const ExitOnPolicy = "exit-on-policy"
 // UnexpectedServer announces an unrequested MCP connection during the probe.
 const UnexpectedServer = "unexpected-server"
 
+// UnnamedServer announces a connection without identifying its server.
+const UnnamedServer = "unnamed-server"
+
+// ForeignGitServer claims the service's Git tool for a different session.
+const ForeignGitServer = "foreign-git-server"
+const EarlyForeignGitServer = "early-foreign-git-server"
+
+// These reports claim wider effective access than the settings grant.
+const OutboundAllowed = "outbound-allowed"
+const LocalAllowed = "local-allowed"
+
 // sandboxSettings is what the fake reads of settings.json. Fields are
 // pointers where the default differs from the zero value.
 type sandboxSettings struct {
@@ -182,8 +193,8 @@ func (s *server) policyReport() string {
 	}
 	network := sandbox.UserPolicy.Network
 	section("Network")
-	fmt.Fprintf(&report, "  Outbound: %s\n", say(network.AllowOutbound, "allowed", "blocked"))
-	fmt.Fprintf(&report, "  Local network: %s\n", say(network.AllowLocalNetwork, "allowed", "blocked"))
+	fmt.Fprintf(&report, "  Outbound: %s\n", say(network.AllowOutbound || scenario(OutboundAllowed), "allowed", "blocked"))
+	fmt.Fprintf(&report, "  Local network: %s\n", say(network.AllowLocalNetwork || scenario(LocalAllowed), "allowed", "blocked"))
 	section("Capabilities")
 	fmt.Fprintf(&report, "  Allow sandbox bypass: %s\n", say(sandbox.AllowBypass, "yes", "no"))
 	report.WriteString("  Sandbox MCP servers: not sandboxed\n  Sandbox LSP servers: sandboxed\n  Sandbox extensions: sandboxed\n")
@@ -200,6 +211,13 @@ func (s *server) policyReport() string {
 	return report.String()
 }
 
+func (s *server) foreignGitServer() error {
+	return s.send(packet{"method": "github.com/copilot/sessionEvent", "params": packet{
+		"sessionId": "foreign", "type": "session.mcp_server_status_changed",
+		"data": packet{"serverName": "better_orchestrator", "status": "connected"},
+	}})
+}
+
 // answerPolicy answers PolicyCommand. Copilot sends no session events for it
 // and stores nothing (measured). The scenarios answer as a model would that
 // takes the command for a task and writes the report itself.
@@ -209,6 +227,16 @@ func (s *server) answerPolicy(id json.RawMessage) error {
 	}
 	if scenario(ExitOnPolicy) {
 		return io.EOF
+	}
+	if scenario(ForeignGitServer) {
+		if err := s.foreignGitServer(); err != nil {
+			return err
+		}
+	}
+	if scenario(UnnamedServer) {
+		if err := s.reportImportedMCPStatus("", "connected"); err != nil {
+			return err
+		}
 	}
 	if scenario(UnexpectedServer) {
 		if err := s.reportImportedMCPStatus("unlisted", "connected"); err != nil {
