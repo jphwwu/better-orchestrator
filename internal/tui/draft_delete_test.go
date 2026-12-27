@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -67,3 +69,40 @@ func TestCtrlUScrollsWhileTheDraftIsEmpty(t *testing.T) {
 }
 
 var ctrlDetailsKey = tea.KeyMsg{Type: tea.KeyCtrlE}
+
+// The key help says that deleting before the cursor needs the main screen: the
+// Inbox reads Ctrl+U as page up, also while a message is typed.
+func TestCtrlUDeletesOnTheMainScreenAndScrollsInTheInbox(t *testing.T) {
+	for _, inbox := range []bool{false, true} {
+		for _, typed := range []string{"", "keep this"} {
+			t.Run(fmt.Sprintf("inbox=%v/draft=%v", inbox, typed != ""), func(t *testing.T) {
+				m := testModel(160, 14)
+				m.inboxOpen = inbox
+				if typed != "" {
+					m = typeText(m, typed)
+				}
+				paged, _ := keyOf(m, tea.KeyMsg{Type: tea.KeyPgUp})
+				if paged.offset == m.offset {
+					t.Fatal("the fixture does not scroll; make the terminal shorter")
+				}
+				deletes := !inbox && typed != ""
+				wantDraft, wantOffset := typed, paged.offset
+				if deletes {
+					wantDraft, wantOffset = "", m.offset
+				}
+
+				pressed, _ := keyOf(m, deleteLineKey)
+				if got := string(pressed.drafts["w1"].text); got != wantDraft || pressed.offset != wantOffset {
+					t.Fatalf("Ctrl+U: draft %q, offset %d; want %q, %d", got, pressed.offset, wantDraft, wantOffset)
+				}
+
+				m.openHelp()
+				entry := "Conversation/" + m.keys.ctrl("U")
+				wantHelp(t, m, entry, "Delete all text before the cursor")
+				if got := strings.Contains(helpEntryTexts(m)[entry], "Needs the main screen"); got != inbox {
+					t.Errorf("help entry %q = %q", entry, helpEntryTexts(m)[entry])
+				}
+			})
+		}
+	}
+}
