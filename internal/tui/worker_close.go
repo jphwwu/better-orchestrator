@@ -144,7 +144,7 @@ func (m model) closeConfirmationLines(width int) []string {
 	lines := wrapStyled("Close "+clean(m.closeConfirmation.name)+"?", width, s.bold)
 	lines = append(lines, wrapStyled("This stops the worker and cancels its active and queued requests.", width, s.text)...)
 	lines = append(lines, wrapStyled("The conversation stays in the archive.", width, s.muted)...)
-	return append(lines, wrapStyled("A writer that holds nothing loses its worktree and branch; otherwise both stay.", width, s.muted)...)
+	return append(lines, wrapStyled("A writer that holds nothing, or whose commits are in origin/main, loses its worktree and branch; otherwise both stay.", width, s.muted)...)
 }
 
 func (m *model) closeWorker(client workerCloseClient, workerID string, section *sectionCloseResult) tea.Cmd {

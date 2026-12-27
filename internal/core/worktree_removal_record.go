@@ -45,14 +45,19 @@ type removalAcceptance struct {
 	// acceptance (see branchEvidence). Without it the branch is never deleted.
 	BranchEvidence string `json:"branch_evidence,omitempty"`
 	DeleteBranch   bool   `json:"delete_branch,omitempty"`
+	// Integrated is the commit of origin/main that held the work of a branch
+	// beyond its base. An older build ignores it and keeps such a branch.
+	Integrated string `json:"integrated,omitempty"`
 }
 
 // permitsBranchRemoval checks that the saved record carries the authority and
-// inspected base required for a branch deletion, including on startup.
+// inspected base, or a close's proof that origin/main holds the branch,
+// required for a branch deletion, including on startup.
 func (a *removalAcceptance) permitsBranchRemoval(tree *Worktree) bool {
 	return a.DeleteBranch && a.Operation != "" && a.Token != "" &&
 		(a.Authority == removalByClose || a.Authority == removalByRejectedStart) &&
-		!tree.Restored && tree.BaseCommit != "" && a.Head == tree.BaseCommit && a.BranchTip == tree.BaseCommit
+		!tree.Restored && tree.BaseCommit != "" && a.Head != "" && a.BranchTip == a.Head &&
+		(a.Head == tree.BaseCommit || a.Integrated != "" && a.Authority == removalByClose)
 }
 
 // restoreWorktreeRemovals marks the workers whose worktree removal was
