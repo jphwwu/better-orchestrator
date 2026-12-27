@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	agent "github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 const (
@@ -29,16 +30,15 @@ func (m model) failedRequest(worker core.Worker) (core.Request, bool) {
 	return request, found && request.Status == "failed"
 }
 
-// failureCause is the first line of the error of a worker's failed latest
-// request, or "" when there is none.
+// failureCause is the status and cause of a worker's failed latest request in
+// one line, or "" when its latest request did not fail.
 func (m model) failureCause(worker core.Worker) string {
 	request, failed := m.failedRequest(worker)
 	if !failed {
 		return ""
 	}
 
-	line, _, _ := strings.Cut(strings.TrimSpace(clean(request.Error)), "\n")
-	return oneLine(line)
+	return summarizeFailure(request.Error).line
 }
 
 // selectedFailedWorker returns the selected worker and its failed request.
@@ -126,18 +126,40 @@ func (m model) retryNoticeFinished() bool {
 	return !slices.ContainsFunc(data.Workers, func(worker core.Worker) bool { return worker.ID == target.workerID })
 }
 
+// offersModelRestart reports whether F8 can restart a worker's failed request.
+// Claude Code has no model choice.
+func offersModelRestart(worker core.Worker) bool {
+	return worker.Runtime != core.RuntimeClaudeCode
+}
+
 // failureLines are shown at the top of the history of a worker whose latest
-// request failed: the cause and the actions that lead on.
+// request failed: the status and cause, the actions that lead on, and the
+// warning about a repeated write when the outcome is uncertain.
 func (m model) failureLines(worker core.Worker, width int) []string {
 	s := m.theme()
 
-	cause := m.failureCause(worker)
-	if cause == "" {
+	request, failed := m.failedRequest(worker)
+	if !failed {
 		return nil
 	}
 
+	cause := m.failureCause(worker)
+	actions := m.keys.ctrl("R") + " retry"
+	if offersModelRestart(worker) {
+		actions += " · F8 restart with another model"
+	}
 	lines := wordWrapStyled("✕ Request failed · "+cause, width, s.failure)
-	return append(lines, wordWrapStyled(m.keys.ctrl("R")+" retry · F8 restart with another model · F1 close", width, s.muted)...)
+	lines = append(lines, wordWrapStyled(actions+" · F1 close", width, s.muted)...)
+	if uncertainWrite(request) && !strings.Contains(cause, agent.UncertainWriteNote) {
+		lines = append(lines, wordWrapStyled(agent.UncertainWriteNote, width, s.warning)...)
+	}
+	return lines
+}
+
+// uncertainWrite reports a failed request that may have changed files. A record
+// of an older service says so only in the error's text.
+func uncertainWrite(request core.Request) bool {
+	return request.UncertainWrite || strings.Contains(request.Error, agent.UncertainWriteNote)
 }
 
 // wordWrapStyled wraps text at word boundaries so a cause stays searchable.
