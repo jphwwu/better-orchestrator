@@ -224,7 +224,8 @@ func (s *Service) stopCorrectionLocked(root *requestRun, reason string) error {
 }
 
 // Called with the reviewer's persisted outcome and a live revision captured
-// outside the service mutex. Recheck at dispatch before the writer sees it.
+// outside the service mutex. The round is checked once more right before
+// the writer's prompt.
 func (s *Service) advanceCorrectionLocked(child Request, current RequestRevision) {
 	root := s.activeCorrectionLocked(child)
 	if root == nil {
@@ -237,46 +238,31 @@ func (s *Service) advanceCorrectionLocked(child Request, current RequestRevision
 	}
 
 	review := s.reviewPanelLocked(child)
-	loop := root.request.Correction
-	var reason string
+	trigger := correctionTrigger{
+		writerRequestID: review.WriterRequestID,
+		limit:           "round limit reached",
+		basis:           correctionBasis{revision: review.Revision, stale: "stale or unverified review"},
+		hold:            func() bool { return s.holdCorrectionLocked(root, writer, review, child.RequestID) },
+		task:            func() (string, error) { return s.reviewCorrectionTaskLocked(root, writer, review) },
+	}
+	if len(review.Reviewers) == 1 && !review.verifies(child.RequestID) && child.Status != completed {
+		trigger.outcome = child.Status
+	}
 	switch {
-	case s.context.Err() != nil:
-		reason = interrupted
-	case len(review.Reviewers) == 1 && !review.verifies(child.RequestID) && child.Status != completed:
-		reason = child.Status
-	case writer.worker.Closed || writer.worker.WorktreeRemoved || writer.worker.Worktree == nil || s.removing[writer.worker.Worktree.Path]:
-		reason = "writer unavailable"
-	case writer.worker.OwnerID != root.correctionOwner:
-		reason = "ownership changed"
-	case writer.worker.LatestRequestID != review.WriterRequestID || writer.active != nil || len(writer.queue) > 0:
-		reason = "intervening request"
 	case !review.hasVerdict():
-		reason = "incomplete review"
+		trigger.verdict = "incomplete review"
 	case review.MatchRevision(current) != "verified":
-		reason = "stale or unverified review"
+		trigger.verdict = "stale or unverified review"
 	case review.Status == reviewClean:
-		reason = reviewClean
+		trigger.verdict = reviewClean
 	case review.Status == cleanAfterVerification:
-		reason = correctionNoConfirmedFindings
+		trigger.verdict = correctionNoConfirmedFindings
 	case review.allFindingsRefuted():
-		reason = "incomplete review"
+		trigger.verdict = "incomplete review"
 	case len(review.correctableFindings()) == 0:
-		reason = correctionDismissed
-	case loop.Round >= int(loop.Limit):
-		reason = "round limit reached"
+		trigger.verdict = correctionDismissed
 	}
-	if reason != "" {
-		s.stopCorrectionLocked(root, reason)
-		return
-	}
-	if s.holdCorrectionLocked(root, writer, review, child.RequestID) {
-		return
-	}
-
-	loop.StartsAt = time.Time{}
-	if err := s.startCorrectionLocked(root, writer, review); err != nil {
-		s.stopCorrectionLocked(root, "correction failed: "+err.Error())
-	}
+	s.nextCorrectionRoundLocked(root, writer, trigger)
 }
 
 // holdCorrectionLocked delays a correction whose reviewed change carries later
@@ -324,43 +310,19 @@ func (s *Service) resumeHeldCorrection(childID string) {
 	s.advanceCorrectionLocked(child.request, current)
 }
 
-func (s *Service) startCorrectionLocked(root *requestRun, writer *workerRun, review *Review) error {
+// reviewCorrectionTaskLocked is the prompt of a round for review findings.
+func (s *Service) reviewCorrectionTaskLocked(root *requestRun, writer *workerRun, review *Review) (string, error) {
 	findings, err := json.Marshal(review.correctableFindings())
 	if err != nil {
-		return err
+		return "", err
 	}
 	originalTask := root.request.Task
 	if reviewed := s.requests[review.WriterRequestID]; reviewed != nil {
 		originalTask, _ = s.reviewTaskLocked(writer.worker, reviewed.request)
 	}
-	task := "Correct the following independent review findings for the original task. Rerun relevant tests. " +
+	return "Correct the following independent review findings for the original task. Rerun relevant tests. " +
 		fmt.Sprintf(correctionCommitNote, "review findings") +
-		"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\nOriginal task:\n" + originalTask + "\n\nFindings:\n" + string(findings)
-	return s.dispatchCorrectionLocked(root, writer, task)
-}
-
-// dispatchCorrectionLocked sends task to the writer as the next round of the
-// loop, after a review's findings or a failed check.
-func (s *Service) dispatchCorrectionLocked(root *requestRun, writer *workerRun, task string) error {
-	request := s.newRequest(writer.worker, task, Coordinator, submission{}, ReviewerOptions{})
-	request.request.CorrectionRootID = root.request.RequestID
-	request.request.Reviewer = root.request.Reviewer
-
-	// Reserve this round before the writer can receive it. Recovery stops all
-	// unfinished loops and never replays an uncertain admission.
-	loop := root.request.Correction
-	loop.Rounds = append(loop.Rounds, CorrectionRound{WriterRequestID: request.request.RequestID})
-	loop.Round++
-	err := s.checkpoint(&root.request)
-	if err == nil {
-		_, err = s.acceptLocked(writer, writer.worker, request, deliveryPlan{})
-	}
-	if err != nil {
-		request.cancel()
-		loop.Rounds = loop.Rounds[:loop.Round]
-		loop.Round--
-	}
-	return err
+		"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\nOriginal task:\n" + originalTask + "\n\nFindings:\n" + string(findings), nil
 }
 
 // Compare the source visible to the writer independently of how changes are
