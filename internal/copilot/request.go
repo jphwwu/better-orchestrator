@@ -258,7 +258,7 @@ func (t *turn) converse(stop context.Context) (string, error) {
 		req.ObserveMCPTitleCoverage(s.imported.stdio)
 	}
 
-	detach := req.Steering.Attach(t.sendNow)
+	detach := req.Steering.AttachMessage(t.sendNow)
 	defer detach()
 
 	err := t.await()

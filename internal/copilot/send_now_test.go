@@ -186,6 +186,35 @@ func TestMessageWithoutUserMessageInTimeIsUnknownAndConfirmedLateOnceBeforeTheRe
 	}
 }
 
+// Two receivers can send the same words. A late confirmation names which of
+// their messages the turn took.
+func TestLateConfirmationNamesTheMessageItConfirms(t *testing.T) {
+	f := newFixture(t, copilottest.LateUserMessage)
+	session, d := f.openWorker(t)
+	var seen observed
+	steering := &worker.Steering{}
+	confirmed := make(chan worker.SteeringMessage, 4)
+	steering.OnLateConfirmation(func(message worker.SteeringMessage) { confirmed <- message })
+
+	run := seen.startRunning(t, f, session, d, copilottest.WaitTask, steering)
+	sent := worker.SteeringMessage{Text: "Late addition. " + copilottest.FinishMessage, ID: 7}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if err := steering.SendMessage(ctx, sent); !errors.Is(err, worker.ErrDeliveryUnconfirmed) {
+		t.Fatalf("send now = %v, want an unconfirmed message", err)
+	}
+	run.wait(t, 5*time.Second)
+
+	select {
+	case got := <-confirmed:
+		if got != sent {
+			t.Fatalf("late confirmation = %+v, want %+v", got, sent)
+		}
+	default:
+		t.Fatal("no late confirmation")
+	}
+}
+
 func TestProcessThatExitsAfterAMessageSentNowFailsTheRequest(t *testing.T) {
 	for _, tt := range []struct {
 		scenario string

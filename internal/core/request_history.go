@@ -20,6 +20,7 @@ type requestRecord struct {
 	Delivered     *bool                `json:"delivered,omitempty"`
 	Thinking      []ThinkingBlock      `json:"thinking,omitempty"`
 	CostOwner     *recordedWorkerOwner `json:"cost_owner,omitempty"`
+	UnsettledNow  []SentNowMessage     `json:"unsettled_sent_now,omitempty"`
 }
 
 type workerRecord struct {
@@ -67,7 +68,7 @@ func recordWorker(w Worker) workerRecord {
 
 func recordRequest(r Request) requestRecord {
 	return requestRecord{Request: r, Submission: r.submission, Delivered: &r.delivered, FinishedSince: r.finishedSince,
-		Thinking: r.thinking, CostOwner: (*recordedWorkerOwner)(r.costOwner)}
+		Thinking: r.thinking, CostOwner: (*recordedWorkerOwner)(r.costOwner), UnsettledNow: r.unsettledNow}
 }
 
 func (s *requestState) canSave(id string) error {
@@ -282,6 +283,7 @@ func (s *requestState) restoreRequest(runs map[string]*workerRun, legacy map[str
 		r.costOwner = &owner
 	}
 	r.thinking = record.Thinking
+	r.unsettledNow = record.UnsettledNow
 	filterRestoredOutput(&r)
 	worker.RunLabel = workerLabel(worker.RunLabel)
 	// Records from before delivery existed stay delivered even if recovery interrupts them.

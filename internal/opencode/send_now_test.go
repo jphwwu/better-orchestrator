@@ -156,3 +156,39 @@ func TestOpenCodeSaysBeforeTheTurnWhetherItsSessionSteers(t *testing.T) {
 		}
 	}
 }
+
+// A _session/steering that left for OpenCode without a usable answer may or
+// may not have reached the turn.
+func TestMessageOpenCodeDidNotAnswerIsUnconfirmed(t *testing.T) {
+	for _, test := range []struct{ name, onSteering string }{
+		{"OpenCode ended", `exit 0`},
+		{"unusable answer", `printf '{"jsonrpc":"2.0","id":"%s","result":{}}\n' "$id"`},
+		{"unknown outcome", `printf '{"jsonrpc":"2.0","id":"%s","result":{"outcome":"deferred"}}\n' "$id"`},
+		{"wait given up", `:`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			process := exec.CommandContext(ctx, "/bin/sh", "-c", `
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  `+test.onSteering+`
+done
+`)
+			session, err := startProcess(ctx, process, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(session.Close)
+			session.sessionID, session.canSteer, session.Steering = "session-1", true, &worker.Steering{}
+			defer session.offerSendNow()()
+
+			sending, give := context.WithTimeout(ctx, time.Second)
+			defer give()
+			err = session.Steering.Send(sending, "Use the second approach.")
+			if !errors.Is(err, worker.ErrDeliveryUnconfirmed) {
+				t.Fatalf("send now = %v, want an unconfirmed message", err)
+			}
+		})
+	}
+}

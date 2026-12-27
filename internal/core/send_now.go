@@ -162,6 +162,12 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 		owner:          input.WorkerOwner, label: input.ConversationLabel,
 	}
 	target.unconfirmedNow = append(target.unconfirmedNow, message)
+	// Written before the runtime gets the message: whatever happens to this
+	// process then, its submission ID stays taken.
+	if message.SubmissionID != "" {
+		target.request.unsettledNow = append(slices.Clip(target.request.unsettledNow), message.SentNowMessage)
+		s.saveUnsettledNowLocked(target)
+	}
 	steering := target.steering
 	steering.OnLateConfirmation(func(confirmed worker.SteeringMessage) { s.confirmSentNowLate(run, target, confirmed) })
 	s.mu.Unlock()
@@ -170,9 +176,17 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 	timedOut := deliveryCtx.Err() != nil && s.context.Err() == nil
 	cancel()
 	s.mu.Lock()
-	unknown := err != nil && (timedOut || errors.Is(err, worker.ErrDeliveryUnconfirmed))
+	// A service that stops while it waits cannot tell what the runtime did with
+	// the message, whatever the runtime's error says.
+	stopping := s.context.Err() != nil
+	unknown := err != nil && !errors.Is(err, worker.ErrNoRunningTurn) &&
+		(timedOut || stopping || errors.Is(err, worker.ErrDeliveryUnconfirmed))
 	if !unknown {
 		target.dropUnconfirmed(message)
+	}
+	if err != nil && !unknown && message.SubmissionID != "" {
+		target.request.dropUnsettled(message.SubmissionID)
+		s.saveUnsettledNowLocked(target)
 	}
 
 	if errors.Is(err, worker.ErrNoRunningTurn) {
@@ -186,14 +200,14 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 	}
 	if unknown {
 		why := fmt.Sprintf("the runtime did not answer within %s", sendNowTimeout)
-		if !timedOut {
+		switch {
+		case stopping:
+			why = "the service stopped before the runtime confirmed it"
+		case !timedOut:
 			why = err.Error()
 		}
-		outcome := fmt.Errorf("%w: %s, so the message may or may not have reached the running turn; "+
-			"check request_status of %s (sent_now and its steps) and the worker's reply before you send it again. "+
-			"If the runtime confirms it later, while the request runs, it appears there once, marked confirmed_late. "+
-			"To send it again on purpose, use a new submission ID",
-			ErrSendNowUnknown, why, target.request.RequestID)
+		outcome := sendNowOutcomeUnknown(why, target.request.RequestID,
+			"If the runtime confirms it later, while the request runs, it appears there once, marked confirmed_late. ")
 		// A late confirmation can already have recorded the receipt while
 		// the service lock was released for Send.
 		if id := input.SubmissionID; id != "" && s.submissions[id] == nil {
@@ -207,6 +221,47 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 
 	s.recordSentNowLocked(run, target, message, "Sent by the "+string(sender)+" into the running turn")
 	return target.sentNowReceipt(), nil
+}
+
+// sendNowOutcomeUnknown is the answer for a message that may or may not have
+// reached the turn of the request. later says what can still happen to it, or
+// is empty.
+func sendNowOutcomeUnknown(why, requestID, later string) error {
+	return fmt.Errorf("%w: %s, so the message may or may not have reached the running turn; "+
+		"check request_status of %s (sent_now and its steps) and the worker's reply before you send it again. "+
+		"%sTo send it again on purpose, use a new submission ID", ErrSendNowUnknown, why, requestID, later)
+}
+
+// saveUnsettledNowLocked persists which messages of the request are still
+// unsettled. A failed save costs only the protection against a retry after a
+// restart, so the message is handled all the same.
+func (s *Service) saveUnsettledNowLocked(target *requestRun) {
+	if err := s.checkpoint(&target.request); err != nil {
+		log.Printf("record the unsettled send now of %s: %v", target.request.RequestID, err)
+	}
+}
+
+// dropUnsettled removes a message whose fate the service learned.
+func (r *Request) dropUnsettled(submissionID string) {
+	r.unsettledNow = slices.DeleteFunc(slices.Clone(r.unsettledNow), func(message SentNowMessage) bool {
+		return message.SubmissionID == submissionID
+	})
+}
+
+// restoreUnsettledSendNow answers retries of the messages a stopped service
+// never learned the fate of with that unknown outcome.
+func (s *Service) restoreUnsettledSendNow() {
+	for _, run := range s.requests {
+		request := run.request
+		for _, message := range request.unsettledNow {
+			id := message.SubmissionID
+			if s.submissions[id] != nil {
+				continue
+			}
+			s.unknownNow[id] = unknownSendNow{workerID: request.WorkerID, task: message.Text, sender: message.Sender,
+				outcome: sendNowOutcomeUnknown("the runtime had not confirmed it when the service stopped", request.RequestID, "")}
+		}
+	}
 }
 
 // recordSentNowLocked records a message the runtime took as a step of the
@@ -223,6 +278,7 @@ func (s *Service) recordSentNowLocked(run *workerRun, target *requestRun, messag
 		run.worker.LatestActivity = "Took a message sent now"
 	}
 	if message.SubmissionID != "" {
+		request.dropUnsettled(message.SubmissionID)
 		delete(s.unknownNow, message.SubmissionID)
 		s.submissions[message.SubmissionID] = target
 	}
