@@ -7,13 +7,21 @@ package core
 //     and renames, and leaves explicit close working;
 //   - a follow-up to a closed worker names who closed it, when and why, and a
 //     safe way to continue, without promising recovery from a missing branch;
+//   - the setting stays with the declaring conversation when another one takes
+//     the declaring worker over, and no unowned writer of the shared service is
+//     covered, while a private session needs no conversation ID;
 //   - a start that would ignore the setting is refused.
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/opencode"
+	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 func startKeepRunWriter(f *finishedFixture, owner, label string, keep bool) Receipt {
@@ -123,6 +131,131 @@ func TestKeepRunOpenSurvivesRestartAndRenames(t *testing.T) {
 	f.assertWorkerClosed(sibling, false)
 }
 
+// takeOver sends a follow-up from another conversation, which makes it the
+// writer's owner.
+func (f *finishedFixture) takeOver(receipt Receipt, owner string) {
+	f.Helper()
+	followUp, err := f.service.Submit(SubmitInput{WorkerID: receipt.WorkerID, Task: "Carry on.",
+		WorkerOwner: WorkerOwner{OwnerID: owner}}, Coordinator)
+	if err != nil {
+		f.Fatal(err)
+	}
+	if result, err := f.service.Wait(f.Context(), followUp.RequestID); err != nil || result.Status != completed {
+		f.Fatalf("follow-up = %s, %v: %s", result.Status, err, result.Error)
+	}
+}
+
+func TestKeepRunOpenStaysWithTheDeclaringConversationAfterATakeover(t *testing.T) {
+	t.Parallel()
+	f := newFinishedFixture(t, writing)
+	declaring := startKeepRunWriter(f, "conversation-a", "night", true)
+	sibling := startKeepRunWriter(f, "conversation-a", "night", false)
+	otherConversation := startKeepRunWriter(f, "conversation-b", "night", false)
+	f.takeOver(declaring, "conversation-b")
+	for _, receipt := range []Receipt{declaring, sibling, otherConversation} {
+		f.mergeWriterBranch(receipt)
+	}
+	f.restart()
+
+	f.scan()
+	f.advance(f.wait + time.Second)
+	f.assertWorkerClosed(sibling, false)
+	// Neither the worker taken over nor the new owner's run is covered.
+	f.assertWorkerClosed(declaring, true)
+	f.assertWorkerClosed(otherConversation, true)
+
+	// A follow-up to the closed worker neither changes its owner nor names it.
+	for _, owner := range []string{"conversation-a", "conversation-b", "conversation-c", ""} {
+		_, err := f.service.Submit(SubmitInput{WorkerID: declaring.WorkerID, Task: "More.",
+			WorkerOwner: WorkerOwner{OwnerID: owner}}, Coordinator)
+		if !errors.Is(err, errWorkerClosed) || strings.Contains(err.Error(), "conversation-") {
+			t.Errorf("Submit by %q = %v", owner, err)
+		}
+	}
+	s := f.service
+	s.mu.Lock()
+	run, err := s.workerLocked(declaring.WorkerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := run.worker.OwnerID
+	s.mu.Unlock()
+	if owner != "conversation-b" {
+		t.Errorf("owner of the closed worker = %q", owner)
+	}
+
+	// The lists show the label and no owner ID.
+	lists, err := json.Marshal([]WorkerList{s.ListWorkers("", true), s.ListClosedWorkers("", true, "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(lists), `"keeps_run_open":"night"`) || strings.Contains(string(lists), "conversation-a") {
+		t.Errorf("lists = %s", lists)
+	}
+
+	// The closed declaring worker still covers A, also for later writers.
+	// The restarted service needs the model backend again.
+	f.service.backends.Register(worker.OpenCode, reopeningModelBackend{&modelBackend{}, opencode.Backend{}, opencode.Backend{}})
+	later := startKeepRunWriter(f, "conversation-a", "night", false)
+	f.mergeWriterBranch(later)
+	f.scan()
+	f.advance(f.wait + time.Second)
+	f.assertWorkerClosed(sibling, false)
+	f.assertWorkerClosed(later, false)
+}
+
+func TestKeepRunOpenNeverCoversUnownedWritersOfTheSharedService(t *testing.T) {
+	t.Parallel()
+	f := newFinishedFixture(t, writing)
+	startKeepRunWriter(f, "conversation-a", "night", true)
+	unowned := startKeepRunWriter(f, "", "night", false)
+	f.mergeWriterBranch(unowned)
+
+	_, err := f.service.Start(StartInput{Repository: f.repo, Runtime: RuntimeOpenCode, Role: writing,
+		Task: "Finish the task.", RunLabel: "night", KeepRunOpen: true})
+	if err == nil || !strings.Contains(err.Error(), "keep_run_open requires a conversation ID") {
+		t.Fatalf("Start without a conversation = %v", err)
+	}
+	if workers := f.service.List().Workers; len(workers) != 3 {
+		t.Fatalf("the refused start left a worker: %+v", workers)
+	}
+
+	f.scan()
+	f.advance(f.wait + time.Second)
+	f.assertWorkerClosed(unowned, true)
+}
+
+func TestKeepRunOpenNeedsNoConversationInAPrivateSession(t *testing.T) {
+	t.Parallel()
+	f := newFinishedFixture(t, writing) // No run label: closed as before.
+	f.service.privateSession = true
+	declaring := startKeepRunWriter(f, "", "night", true)
+	sibling := startKeepRunWriter(f, "", "night", false)
+	otherRun := startKeepRunWriter(f, "", "day", false)
+	for _, receipt := range []Receipt{declaring, sibling, otherRun} {
+		f.mergeWriterBranch(receipt)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	service, err := NewSessionService(ctx, f.service.stateDir, "", "")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		service.WaitForShutdown()
+	})
+	f.service = service
+
+	f.scan()
+	f.advance(f.wait + time.Second)
+	f.assertWorkerClosed(declaring, false)
+	f.assertWorkerClosed(sibling, false)
+	f.assertWorkerClosed(otherRun, true)
+	f.assertClosed(true)
+}
+
 func TestKeepRunOpenRefusesAStartThatWouldIgnoreIt(t *testing.T) {
 	t.Parallel()
 	f := newFinishedFixture(t, writing)
@@ -150,7 +283,7 @@ func TestKeepRunOpenIsPartOfTheSubmissionAfterARestart(t *testing.T) {
 	t.Parallel()
 	f := newFinishedFixture(t, writing)
 	input := StartInput{Repository: f.repo, Runtime: RuntimeOpenCode, Role: writing, Task: "Finish the task.",
-		RunLabel: "night", KeepRunOpen: true, SubmissionID: "keep-night"}
+		RunLabel: "night", KeepRunOpen: true, SubmissionID: "keep-night", WorkerOwner: WorkerOwner{OwnerID: "conversation-a"}}
 	first, err := f.service.Start(input)
 	if err != nil {
 		t.Fatal(err)

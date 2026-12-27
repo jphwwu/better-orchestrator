@@ -30,6 +30,7 @@ type workerRecord struct {
 	CopilotSessionCredits map[string]worker.SessionCredits `json:"copilot_session_credits,omitempty"`
 	StartsFreshSession    bool                             `json:"starts_fresh_session,omitempty"`
 	WorktreeReturned      bool                             `json:"worktree_returned,omitempty"`
+	KeepsRunOpenOwner     string                           `json:"keeps_run_open_owner,omitempty"`
 }
 
 // Keep the top-level field names used in request history.
@@ -63,7 +64,8 @@ func recordWorker(w Worker) workerRecord {
 	w.Usage = nil
 	w.NativeSessionRevision = 0
 	return workerRecord{Worker: w, recordedWorkerOwner: recordedWorkerOwner(owner), CopilotSessionCredits: w.copilotSessionCredits,
-		StartsFreshSession: w.startsFreshSession, LegacyCostOwner: (*recordedWorkerOwner)(w.legacyCostOwner), WorktreeReturned: w.worktreeReturned}
+		StartsFreshSession: w.startsFreshSession, LegacyCostOwner: (*recordedWorkerOwner)(w.legacyCostOwner), WorktreeReturned: w.worktreeReturned,
+		KeepsRunOpenOwner: w.keepsRunOpenOwner}
 }
 
 func recordRequest(r Request) requestRecord {
@@ -238,6 +240,7 @@ func readWorkerFiles(files []historyFile) (map[string]Worker, map[string]string,
 		w.copilotSessionCredits = record.CopilotSessionCredits
 		w.startsFreshSession = record.StartsFreshSession
 		w.worktreeReturned = record.WorktreeReturned
+		w.keepsRunOpenOwner = record.KeepsRunOpenOwner
 		if len(w.RequestIDs) == 0 || !slices.Contains(w.RequestIDs, w.LatestRequestID) || ((w.StartupFailed || w.StartupPending) && len(w.RequestIDs) != 1) {
 			unreadable = append(unreadable, unreadableRecord{name, errors.New("invalid request list"), []string{id}})
 			continue

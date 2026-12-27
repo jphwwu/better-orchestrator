@@ -426,6 +426,10 @@ type Worker struct {
 	// KeepsRunOpen is the run label whose writers this worker's start asked
 	// to keep open (keep_run_open.go). A rename does not change it.
 	KeepsRunOpen string `json:"keeps_run_open,omitempty"`
+	// keepsRunOpenOwner is the conversation that declared KeepsRunOpen,
+	// fixed at admission. A later owner of this worker does not change it.
+	// Unexported so that no list carries it.
+	keepsRunOpenOwner string
 
 	// ClosedAt is recorded when the worker closes. Older records can omit it.
 	ClosedAt time.Time `json:"closed_at,omitzero"`
@@ -925,6 +929,11 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 	if input.KeepRunOpen && launch.Role != writing {
 		return Receipt{}, errors.New("keep_run_open applies only to writing workers")
 	}
+	// Without an identity the run would take in every unowned writer of the
+	// shared service. A private session has only one conversation.
+	if input.KeepRunOpen && !s.privateSession && input.WorkerOwner.OwnerID == "" {
+		return Receipt{}, errors.New("keep_run_open requires a conversation ID (CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID)")
+	}
 
 	repository, err := filepath.EvalSymlinks(repositoryPath)
 	if err != nil {
@@ -984,6 +993,9 @@ func (s *Service) Start(input StartInput) (Receipt, error) {
 		return Receipt{}, err
 	}
 	run.worker.WorkerOwner = owner
+	if run.worker.KeepsRunOpen != "" {
+		run.worker.keepsRunOpenOwner = owner.OwnerID
+	}
 	if err := s.checkBudgetMembershipLocked(run.worker); err != nil {
 		s.mu.Unlock()
 		sourceUse.Close()
