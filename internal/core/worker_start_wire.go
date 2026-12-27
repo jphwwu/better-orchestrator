@@ -21,6 +21,7 @@ func (input StartInput) Options() WorkerStartOptions {
 
 func (a askedStart) submission(input StartInput, target string) submission {
 	key := submission{
+		GuidePlan:     input.guidePlan,
 		RequiredCases: slices.Clone(a.RequiredCases), ProjectOnly: a.ProjectOnly,
 		ID: input.SubmissionID, Target: target, Profile: a.Profile, Runtime: a.Runtime, Role: a.Role,
 		AskApprovals: a.AskApprovals, NoQuestions: a.NoQuestions, Base: a.Base, DiffBase: a.DiffBase, DiffPaths: a.DiffPaths,

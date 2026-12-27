@@ -158,6 +158,8 @@ func run(ctx context.Context, args []string) error {
 		return runStatus(ctx, args)
 	case "changes":
 		return runChanges(ctx, args)
+	case "guide":
+		return runGuide(ctx, args, os.Stdin, os.Stdout)
 	case "joint-check":
 		return runJointCheckClient(ctx, args, os.Stdout)
 	case jointCheckRunnerCommand:

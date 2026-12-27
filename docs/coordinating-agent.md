@@ -20,6 +20,7 @@ The MCP tools column lists the registered tools for each command. A dash means t
 | `doctor` | – | Read the setup and report fixes and differences from main. Use `--offline` to skip the update check. |
 | `update` | – | Install the latest main build and restart the idle shared service. Use `--wait` to wait for busy workers. |
 | `version` | – | Print this binary's module version, commit, date and dirty flag. Use `--json` for JSON. |
+| `guide` | – | [Preview, start and resume named writers](#guide-a-run) in one conversation. |
 | `start` | `start_worker`, `preview_worker_start` | `start_worker` starts; `preview_worker_start` resolves settings without starting. |
 | `models` | `list_models` | `list_models` lists the models of each runtime with the source of the list. `--runtime opencode` lists OpenCode's models directly and `--check MODEL` checks one over ACP; `--runtime codex`, `--runtime claude-code` and `--runtime copilot` ask the shared service, the same answer as `list_models`. See Know the runtimes before you start. |
 | `capabilities` | `runtime_capabilities` | `runtime_capabilities` says what each runtime offers each role, before a start. `--runtime` and `--role` narrow it. See Know the runtimes before you start. |
@@ -199,6 +200,64 @@ A status is available, stale (the last values show with their read time, but not
 Every service of one state root writes what it reads to the file plan-limits.json there, newest read first per source (per window for Claude), so a private session shows what the shared service read and the last values show after a restart until new ones arrive. A file written by an older or a newer build, or a broken one, is read without failing: fields it does not know are ignored, a broken file is ignored with a note and replaced by the next write.
 
 **Privacy.** The answer hands the plan type and usage of every account (Codex, Claude, Copilot, OpenCode Go, OpenRouter) to whichever model coordinates, for example the Claude plan usage to a Codex coordinator. That is low risk under one OS account, but know it before you let a model you do not trust call it.
+
+## Guide a run
+
+In a recognized Codex thread or Claude Code conversation, run
+`better-orchestrator guide plan.json` against the shared service. Save a trusted plan outside the
+writers' checkouts. The repository is relative to the CLI working directory. Pick a fresh run label.
+For example, adapt this plan to a repository with these test targets.
+
+```json
+{
+  "run": "checkout",
+  "repository": ".",
+  "tasks": [
+    {"name": "price", "task": "Correct rounding.", "runtime": "codex",
+     "check_commands": ["make test-price"], "reviewer": {"runtime": "codex"}},
+    {"name": "prices", "task": "Show the unit price.", "runtime": "codex",
+     "check_commands": ["make test-display"]},
+    {"name": "prices-net", "task": "Document net prices.", "runtime": "codex",
+     "check_commands": ["make test-docs"]}
+  ],
+  "joint": {"writers": ["price", "prices"], "reviewer": {"runtime": "codex"}}
+}
+```
+
+Use at least two unique one-word task names. Choose `codex` or `copilot` explicitly for each writer
+and reviewer. Omit `model` and `effort` for runtime defaults, or pin exact settings. The guide refuses
+Codex family aliases, profiles and unknown fields. Optional writer settings include `project_only`,
+`ask_approvals`, `commit`, `max_credits` (Copilot only) and
+[required_cases](#set-required-cases-before-a-writer-starts). Set a top-level
+[run_budget](#run-budgets) to require reservations. Without it there is no run limit.
+
+Inspect the assignments, access reports, checks and budget. Type `start` only if you intend to launch
+the writers and their configured individual reviews. An incompatible plan blocks the entire start.
+Each writer gets a new worktree from the displayed commit. Paths become available after creation.
+Runtime startup and the actual policy checks can still fail. If admission stops midway, inspect the
+reported starts and reopen the same plan before deciding whether to start the rest.
+The guide keeps writers open for follow-ups. Close them explicitly when done.
+
+- The guide waits after launch and on reentry. Use `wait` to receive more, `inspect` to refresh
+  current evidence, and `bundle` to read the complete returned delivery. After handling a delivery,
+  type `ack` to confirm that bundle only. A repeated delivery may already have been handled by another
+  reader. Quitting with `quit`, EOF or Ctrl+C leaves unconfirmed results pending.
+- Use `answer price Markdown` for one ordinary prompt. Handle multiple or secret prompts and approvals
+  in the TUI. F5 opens the oldest approval across workers. Verify the worker ID and operation before
+  deciding. A receipt confirmation leaves decisions open.
+- Use `follow prices-net Include fees.` after a request finishes. This starts another turn with the
+  planned review settings. Use `status NAME`, `cause NAME`, `diff NAME` and `costs` for details.
+  A configured reviewer can skip an unchanged turn. If evidence is missing, `review NAME` explicitly
+  requests a paid review of that request using its planned reviewer.
+- Optional `joint` selects the exact writer names in combination order. Each needs a check and at
+  least one needs a reviewer. Type `joint` to run the [combined check](#supervise-and-inspect)
+  and request one paid review. Use `wait`, then `joint-status` to recheck the same selection without
+  another reviewer start. A follow-up changes the selection's request identity. Individual evidence
+  alone never verifies the combined tree. Inspect the evidence and decide manually.
+
+Keep the plan unchanged and reopen it in the same conversation and directory. A transfer, rename or
+another writer under the same label can invalidate the selection. Inspect the original workers using
+the individual commands. The guide cannot take them back, grant approvals, merge or push.
 
 ## Start and follow up
 

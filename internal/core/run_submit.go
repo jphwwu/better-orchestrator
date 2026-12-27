@@ -14,14 +14,18 @@ var (
 )
 
 type runSubmitTarget struct {
-	scope  runScope
-	closed bool
+	expectedRequest string
+	scope           runScope
+	closed          bool
 }
 
 // checkLocked records whether the worker was closed when we tried to send.
 func (target *runSubmitTarget) checkLocked(worker Worker) error {
 	if !target.scope.includesSubmitWorker(worker) {
 		return errRunScopeChanged
+	}
+	if target.expectedRequest != "" && worker.LatestRequestID != target.expectedRequest {
+		return errors.New("request changed, inspect the latest result before submitting")
 	}
 	target.closed = worker.Closed
 	return nil

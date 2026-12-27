@@ -22,6 +22,36 @@ import (
 const jointCheckVersion = 4
 
 func (c *Client) JointCheck(ctx context.Context, repository string, workerIDs []string, options core.JointReviewOptions) (core.JointCheckReport, error) {
+	return c.jointCheck(ctx, repository, workerIDs, nil, options)
+}
+
+// GuideJointCheck pins the selection shown at the prompt. A later request
+// must not inherit the decision to pay for a review of an earlier one.
+func (c *Client) GuideJointCheck(ctx context.Context, plan core.GuidePlan, current []core.CoordinatorRequest, start bool) (core.JointCheckReport, error) {
+	if plan.Joint == nil {
+		return core.JointCheckReport{}, errors.New("no joint review selected in this plan")
+	}
+	var workers, requests []string
+	for _, name := range plan.Joint.Writers {
+		for _, r := range current {
+			if r.Name == name {
+				workers = append(workers, r.WorkerID)
+				requests = append(requests, r.RequestID)
+				break
+			}
+		}
+	}
+	if len(workers) != len(plan.Joint.Writers) {
+		return core.JointCheckReport{}, errors.New("joint selection changed, inspect again")
+	}
+	options := core.JointReviewOptions{SubmissionID: "guide-joint:" + strings.Join(requests, ":")}
+	if start {
+		options.Reviewer = plan.Joint.Reviewer
+	}
+	return c.jointCheck(ctx, plan.Repository, workers, requests, options)
+}
+
+func (c *Client) jointCheck(ctx context.Context, repository string, workerIDs, requestIDs []string, options core.JointReviewOptions) (core.JointCheckReport, error) {
 	client, httpClient := *c, *c.http
 	httpClient.Timeout = 30 * time.Second
 	client.http = &httpClient
@@ -37,6 +67,11 @@ func (c *Client) JointCheck(ctx context.Context, repository string, workerIDs []
 	changes, err := reader.inspect(ctx)
 	if err != nil {
 		return core.JointCheckReport{}, err
+	}
+	for i, id := range requestIDs {
+		if changes[i].RequestID != id {
+			return core.JointCheckReport{}, errors.New("joint selection changed, inspect the latest requests")
+		}
 	}
 	repository, err = filepath.EvalSymlinks(repository)
 	if err != nil {

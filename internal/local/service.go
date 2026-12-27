@@ -345,6 +345,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	identity := registerServiceIdentity(mux)
 	if actor == coordinator {
 		registerJointReview(mux, service, identity)
+		registerGuide(mux, service)
 		mux.HandleFunc("POST /workers/{workerID}/claim", func(w http.ResponseWriter, r *http.Request) {
 			result, err := service.ClaimWorker(r.PathValue("workerID"), requestWorkerOwner(r))
 			if err != nil {

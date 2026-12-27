@@ -7,6 +7,16 @@ var commandPages = map[string]commandHelp{
 		examples:    []string{"help", "help start"},
 		guide:       gettingStarted,
 	},
+	"guide": {
+		summary: "Preview, start or resume a run of named writers.",
+		usage:   []string{"guide PLAN.json"},
+		description: `Use a trusted JSON plan in a recognized conversation. Inspect the access,
+checks and budget before typing start. Reopen the same file to resume.
+Type bundle for full delivery details and ack to confirm receipt.
+Approvals stay in the TUI. The guide never merges or pushes.`,
+		examples: []string{"guide changes.json", "guide plans/release.json"},
+		guide:    coordinatingHelp + "#guide-a-run",
+	},
 	"tui": {
 		summary: "Open the supervision terminal.",
 		usage:   []string{"tui [--session ID] [--repo PATH]"},

@@ -10,6 +10,8 @@ Run `better-orchestrator doctor` to check the setup. The last line should say "E
 
 ## 2. Start a worker
 
+For several independent changes, [guide a run](coordinating-agent.md#guide-a-run) from a single JSON plan.
+
 Give your coordinating agent the absolute path to a disposable Git repository with an initial commit and a README. For example, send this prompt, substituting your repository path for `~/src/acme-api`.
 
 > Use Better Orchestrator to start a Codex writing worker in `~/src/acme-api`. Ask it to add a Quick Start section to README.md, ask me which example command to show, and commit its changes. Give me the command to watch it.

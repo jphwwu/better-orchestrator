@@ -11,6 +11,7 @@ import (
 )
 
 type ReviewRequestInput struct {
+	guideRun      string
 	BudgetOwnerID string          `json:"-"`
 	SubmissionID  string          `json:"submission_id,omitempty" jsonschema:"Unique ID for this review. Reuse it to recover the original receipt without another paid review."`
 	WorkerOwner   WorkerOwner     `json:"-"`
@@ -178,6 +179,8 @@ func (s *Service) reviewTargetLocked(input ReviewRequestInput) (*requestRun, *wo
 
 	w := writer.worker
 	switch {
+	case input.guideRun != "" && (w.OwnerID != input.WorkerOwner.OwnerID || w.RunLabel != input.guideRun || w.LatestRequestID != input.RequestID || w.Closed):
+		return nil, nil, errors.New("guided review requires the current request of your open writer")
 	case w.ProjectOnly:
 		return nil, nil, errProjectReview
 	case w.RunBudget != nil && (input.SubmissionID == "" || w.OwnerID != cmp.Or(input.WorkerOwner.OwnerID, input.BudgetOwnerID)):
