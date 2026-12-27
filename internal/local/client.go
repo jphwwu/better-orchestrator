@@ -201,6 +201,16 @@ func (c *Client) List(ctx context.Context, all bool) (core.WorkerList, error) {
 	return core.CompactWorkerList(list), err
 }
 
+// ListWorkerCosts requires a service that can reconcile explicit assignments.
+// An old list route could silently ignore the selection.
+func (c *Client) ListWorkerCosts(ctx context.Context, all bool, changes []string) (core.WorkerList, error) {
+	query := url.Values{"change": changes}
+	if all {
+		query.Set("all", "true")
+	}
+	return call[core.WorkerList](ctx, c, http.MethodGet, "/v2/workers/costs?"+query.Encode(), nil)
+}
+
 // ListClosedWorkers returns the closed workers visible to this conversation.
 func (c *Client) ListClosedWorkers(ctx context.Context, all bool, label string) (core.WorkerList, error) {
 	query := url.Values{}

@@ -233,10 +233,15 @@ func (m model) workerSections() []workerSection {
 				if visible.Parts != report.Full.Parts {
 					section.detail = "visible " + visible.Summary + " · " + section.detail
 				}
+				if report.LargestCreditStep != "" {
+					section.detail += " · largest credit use: " + oneLine(report.LargestCreditStep)
+				}
 				if budget := report.Budget; budget != nil {
 					switch {
+					case budget.Error != "":
+						section.detail = "budget unknown · " + section.detail
 					case budget.RemainingNanoAIU != nil:
-						section.detail = fmt.Sprintf("%d nano-AIU available · %s", *budget.RemainingNanoAIU, section.detail)
+						section.detail = fmt.Sprintf("%d nano-AIU available · %d reserved · %s", *budget.RemainingNanoAIU, budget.ReservedNanoAIU, section.detail)
 					default:
 						section.detail = "budget unknown · " + section.detail
 					}

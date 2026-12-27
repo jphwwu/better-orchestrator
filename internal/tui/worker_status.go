@@ -92,6 +92,20 @@ func (m model) workerDetailLines(width int) []string {
 	if latest := worker.LatestRequestCost; latest != nil && latest.Credits != nil {
 		lines = append(lines, statusLines("Latest request · "+latest.Credits.Summary(), width, s.muted)...)
 	}
+	if worker.NextPaidStep != "" {
+		lines = append(lines, statusLines("Optional "+oneLine(worker.NextPaidStep)+" · price unknown", width, s.muted)...)
+	}
+	if b := worker.RunBudget; b != nil {
+		status := "budget unknown"
+		if position := m.data.RunCostReports[worker.RunCostGroup].Budget; position != nil && position.Error == "" {
+			status = "remainder unknown"
+			if position.RemainingNanoAIU != nil {
+				status = fmt.Sprintf("%d nano-AIU available", *position.RemainingNanoAIU)
+			}
+			status += fmt.Sprintf(" · %d reserved", position.ReservedNanoAIU)
+		}
+		lines = append(lines, statusLines(status+fmt.Sprintf(" · %d per start (nano-AIU)", b.ReserveNanoAIU), width, s.muted)...)
+	}
 	if worker.CreditCap != nil {
 		lines = append(lines, statusLines(worker.CreditCap.Summary, width, s.muted)...)
 	}
@@ -168,6 +182,17 @@ func (m model) workerDetailLines(width int) []string {
 		}
 	}
 
+	for _, id := range worker.RequestIDs {
+		request := m.data.Requests[id]
+		text := "not reported"
+		if request.Cost != nil && request.Cost.Summary != "" {
+			text = oneLine(request.Cost.Summary)
+		}
+		lines = append(lines, statusLines(oneLine(id)+" · "+text, width, s.muted)...)
+		if total := request.CostTotal; total != nil && total.Summary != "" {
+			lines = append(lines, statusLines("Including related requests · "+oneLine(total.Summary), width, s.muted)...)
+		}
+	}
 	return lines
 }
 

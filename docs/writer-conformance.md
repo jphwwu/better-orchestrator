@@ -97,7 +97,7 @@ After a service crash, wait for the affected writer's runtime records and Git ma
 
 The [resident reader benchmark](reader-benchmarks.md) measures active load, five minutes of readiness, follow-ups and close with fake Codex and Copilot processes.
 
-For paired Copilot costs run `go run ./scripts/costcompare FILE`. See the input example in `scripts/costcompare/testdata`. The tool reads counters only. It reports incomplete evidence when a counter is missing. Synthetic examples cannot establish provider savings.
+For paired Copilot costs, see [Compare Copilot credits offline](coordinating-agent.md#compare-copilot-credits-offline).
 
 ## Gaps
 

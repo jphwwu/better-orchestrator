@@ -60,6 +60,7 @@ type Coordinator interface {
 	Submit(context.Context, core.SubmitInput) (core.Receipt, error)
 	SubmitRun(context.Context, core.SubmitInput) (core.RunSubmitResult, error)
 	List(ctx context.Context, all bool) (core.WorkerList, error)
+	ListWorkerCosts(context.Context, bool, []string) (core.WorkerList, error)
 	ListClosedWorkers(ctx context.Context, all bool, label string) (core.WorkerList, error)
 	Status(context.Context, string, bool) (core.CoordinatorRequest, error)
 	InspectRequestChanges(context.Context, string, bool) (core.RequestChanges, error)
@@ -176,10 +177,19 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 	addSubmitTool(server, coordinator)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_workers", Description: "List orchestrator workers, their model settings, their current activity, a summary of any pending question, and the label of the conversation that owns each. In the shared service the list holds only this conversation's workers; set all to list every worker of the service. latest_check_status gives the latest check outcome when available, including for closed workers. Inspect request_status for commands before accepting a completed request. latest_request_cost is the cost record of the worker's latest request (see request_status); usage stays the worker's session total. Set closed to find the newest 50 closed workers instead, with their run labels, request IDs, latest request status, and recorded close times. omitted counts additional matches."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
-			All      bool   `json:"all,omitempty" jsonschema:"List the workers of every conversation of the shared service. By default, list only this conversation's workers."`
-			Closed   bool   `json:"closed,omitempty" jsonschema:"List closed workers, newest first."`
-			RunLabel string `json:"run_label,omitempty" jsonschema:"With closed, list only workers with this run label."`
+			All            bool     `json:"all,omitempty" jsonschema:"List the workers of every conversation of the shared service. By default, list only this conversation's workers."`
+			Closed         bool     `json:"closed,omitempty" jsonschema:"List closed workers, newest first."`
+			Costs          bool     `json:"costs,omitempty" jsonschema:"Reconcile run costs, separating aborted and unassigned requests."`
+			AdoptedChanges []string `json:"adopted_changes,omitempty" jsonschema:"One group per manually adopted change. Give a completed writer request ID followed by comma-separated IDs of discarded attempts or other contributions. Includes attached reviews and corrections. Reporting only."`
+			RunLabel       string   `json:"run_label,omitempty" jsonschema:"With closed, list only workers with this run label."`
 		}) (*mcp.CallToolResult, core.WorkerList, error) {
+			if input.Costs || len(input.AdoptedChanges) > 0 {
+				if input.Closed || input.RunLabel != "" {
+					return nil, core.WorkerList{}, errors.New("cost attribution covers full runs and cannot filter to closed workers")
+				}
+				workers, err := coordinator.ListWorkerCosts(ctx, input.All, input.AdoptedChanges)
+				return nil, workers, err
+			}
 			if input.Closed {
 				workers, err := coordinator.ListClosedWorkers(ctx, input.All, input.RunLabel)
 				return nil, workers, err
@@ -349,6 +359,10 @@ func (p InProcess) List(context.Context, bool) (core.WorkerList, error) {
 	return p.Service.List(), nil
 }
 
+func (p InProcess) ListWorkerCosts(_ context.Context, _ bool, changes []string) (core.WorkerList, error) {
+	return p.Service.ListWorkerCosts("", true, changes)
+}
+
 func (p InProcess) ListClosedWorkers(_ context.Context, _ bool, label string) (core.WorkerList, error) {
 	return p.Service.ListClosedWorkers("", true, label), nil
 }
@@ -416,5 +430,6 @@ func (p InProcess) AccountQuotas(ctx context.Context) (core.AccountQuotaReport, 
 }
 
 func (p InProcess) StartIndependentReview(ctx context.Context, input core.ReviewRequestInput) (core.Receipt, error) {
+	input.BudgetOwnerID = p.SessionID
 	return p.Service.StartIndependentReview(ctx, input)
 }

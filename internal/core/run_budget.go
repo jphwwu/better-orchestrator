@@ -305,7 +305,7 @@ func (s *Service) awaitBudgetDecisionLocked(run *workerRun, request *requestRun,
 	observer := s.approvalObserver(run, request)
 	result := make(chan error, 1)
 	operation := runtime.Operation{
-		ItemID: id, Kind: "run budget", Purpose: fmt.Sprintf("Start %s in run %q. Budget check: %s.", id, w.RunBudget.RunID, reason),
+		ItemID: id, Kind: "run budget", Purpose: fmt.Sprintf("Start %s %s in run %q. Budget check: %s.", paidStep(w, request.request), id, w.RunBudget.RunID, reason),
 		Rights: fmt.Sprintf("Allow one paid start with a reservation of %d nano-AIU. Run limit %d nano-AIU, %d reserved, %d unknown starts. Running calls can exceed the limit.", w.RunBudget.ReserveNanoAIU, position.status.LimitNanoAIU, position.status.ReservedNanoAIU, position.status.UnknownStarts),
 	}
 	s.mu.Unlock()

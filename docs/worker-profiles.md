@@ -66,7 +66,7 @@ Pass an empty value (`--commit ""`, `--commit-convention ""`) to `profile edit` 
 | `preview_worker_start` | `profile` and any explicit overrides |
 | `start_worker` | `profile`, `repository`, `task` and any explicit overrides |
 | `submit_request` | `profile`, `worker_id`, `task` and any explicit overrides |
-| `review_request` | `profile`, `request_id` and any explicit review overrides |
+| `review_request` | `profile`, `request_id`, optional `submission_id` for [safe replay](coordinating-agent.md#run-budgets) and any explicit review overrides |
 
 Use `profile save NAME --runtime copilot` to select Copilot CLI. Install the CLI and run `copilot login` before using the profile. See [Copilot CLI worker limits](worktree-commands.md#copilot-cli-workers).
 

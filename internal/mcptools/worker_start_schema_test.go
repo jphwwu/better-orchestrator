@@ -36,7 +36,7 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 
 	// Fingerprints of the input and output schemas, including worker options.
 	expected := map[string]string{
-		"review_request":         "6506e71f9a0514d65b65d124503daddbadffa63fb7f32ea8508c3463353f1566",
+		"review_request":         "2b3b13acb1f56c73286796ccf64fa678557b5e6723573e035043dde79c31efa2",
 		"request_changes":        "67d8cbed5dbdfc9eb65116e49583a8366321f86d4750b89214e2b3db6de060f9",
 		"start_worker":           "b7a84f5521a1fb38f6d97586724e8f3a60d8b870bb4e6d21ad57715c90727aed",
 		"preview_worker_start":   "da15d81ef3227b219da377fc755566e066a5af39deca09d58ce59aac5c3dbb7d",
@@ -46,7 +46,7 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 		"list_worker_profiles":   "66ab8ed42a299808a964d5246b4bfab9e6f7dd1683d2eb29c40ba6a8f9b30dc1",
 		"remove_worker_profile":  "fcb14505ac395e4c55ae381b04c6b4d2431fd700350edf08b7374e45c757d007",
 		"restart_request":        "d3a41412729c401f8aacf2ceb7e37657503fa96e020f822253a0d2d71baf3706",
-		"list_workers":           "c91fdbfd7c84310251602e9644307871add58d4870d2cb94f84a493bf912f41e",
+		"list_workers":           "1fd57dff4c113b6106c911001e3bb58bb54d8182503d968f900b03474e31773f",
 		"request_status":         "a205efe43e586628b31519ed26b70aeff6dab47e6f529c018052a2aa96adb88e",
 		"wait_for_reply":         "25badaddb9c62e75de04187576ab7ea66afc5bb8f13e9673c1ab3f9709b6e3a0",
 		"ack_delivery":           "5d05bf1120e47c5a9b1064170c0065843cd55d1ca05bee9a4b4881746cfa39a4",
