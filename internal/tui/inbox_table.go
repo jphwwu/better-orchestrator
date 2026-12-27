@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,7 +35,12 @@ type tableColumn struct {
 	cells     []string
 	style     func(row int, text string) string
 	shorten   func(row, width int) string
-	width     int
+	// refits has shorten write also a cell that fits, because the column can
+	// be wider than the text in cells.
+	refits bool
+	// wanted is the width the column grows to in room that no column needs.
+	wanted int
+	width  int
 }
 
 func (c tableColumn) natural() int {
@@ -48,7 +54,7 @@ func (c tableColumn) natural() int {
 
 func (c tableColumn) cell(row int) string {
 	text := c.cells[row]
-	if lipgloss.Width(text) > c.width {
+	if c.refits || lipgloss.Width(text) > c.width {
 		if c.shorten != nil {
 			text = c.shorten(row, c.width)
 		} else if c.fromFront {
@@ -73,7 +79,12 @@ func fitWorkerName(name string, width int) string {
 	}
 	left := (width - 1) / 2
 	right := width - left - 1
-	return ansi.Truncate(name, left, "") + "…" + ansi.TruncateLeft(name, cells-right, "")
+	// A wide character across the cut stays whole, so cut one cell further.
+	end := ansi.TruncateLeft(name, cells-right, "")
+	for extra := 1; lipgloss.Width(end) > right; extra++ {
+		end = ansi.TruncateLeft(name, cells-right+extra, "")
+	}
+	return ansi.Truncate(name, left, "") + "…" + end
 }
 
 // optionalColumn names a column F9 turns on and off. The id is what the
@@ -188,21 +199,36 @@ func (m model) workerColumns() []tableColumn {
 		return lipgloss.NewStyle().Foreground(infos[row].color(s)).Render(text)
 	}
 
+	// The names of the subagents depend on the room, and on each other.
+	labelled := make(map[int][]string)
+	labels := func(width int) []string {
+		if labelled[width] == nil {
+			labelled[width] = subagentLabels(agents, width)
+		}
+
+		return labelled[width]
+	}
+	name := column(tableColumn{title: "NAME", least: 16, yields: 5, stays: true, refits: true, shorten: func(row, width int) string {
+		if row < len(workers) {
+			return fitWorkerName(workers[row].DisplayName(), width)
+		}
+		return labels(width)[row-len(workers)]
+	}}, func(worker core.Worker, _ cardInfo) string { return oneLine(worker.DisplayName()) },
+		func(row int, text string) string {
+			if row == selectedRow {
+				return s.bold.Render(text)
+			}
+
+			return s.text.Render(text)
+		})
+	copy(name.cells[len(workers):], labels(m.subagentNameCells()))
+	for _, label := range labels(math.MaxInt32) {
+		name.wanted = max(name.wanted, lipgloss.Width(label))
+	}
+
 	columns := []tableColumn{
 		column(tableColumn{least: 1, stays: true}, func(_ core.Worker, info cardInfo) string { return info.state.glyph() }, stateStyle),
-		column(tableColumn{title: "NAME", least: 16, yields: 5, stays: true, shorten: func(row, width int) string {
-			if row < len(workers) {
-				return fitWorkerName(workers[row].DisplayName(), width)
-			}
-			return ansi.Truncate(m.subagentCell("NAME", agents[row-len(workers)]), width, "…")
-		}}, func(worker core.Worker, _ cardInfo) string { return oneLine(worker.DisplayName()) },
-			func(row int, text string) string {
-				if row == selectedRow {
-					return s.bold.Render(text)
-				}
-
-				return s.text.Render(text)
-			}),
+		name,
 		column(tableColumn{title: "STATE", least: stateLeast, yields: 4, stays: true}, func(_ core.Worker, info cardInfo) string { return info.word }, stateStyle),
 	}
 
@@ -328,7 +354,8 @@ const stableColumns = 3
 // width, RUNTIME first and the name last. A column that still does not fit at
 // its least width leaves in the order of its dropOrder (RUNTIME, ROLE, MODEL,
 // CHANGES); one without a dropOrder leaves from the end. So a name is never
-// cut while another column could give room.
+// cut while another column could give room. Room that is left over goes to a
+// column that wants more than its cells.
 func fitColumns(columns []tableColumn, width int) []tableColumn {
 	columns = slices.Clone(columns)
 	for index := range columns {
@@ -404,6 +431,11 @@ func fitColumns(columns []tableColumn, width int) []tableColumn {
 	}
 	if excess := total() - width; excess > 0 && len(columns) > 1 {
 		columns[1].width = max(1, columns[1].width-excess)
+	}
+	for index, c := range columns {
+		if spare := width - total(); spare > 0 && c.wanted > c.width {
+			columns[index].width = min(c.wanted, c.width+spare)
+		}
 	}
 
 	return columns
