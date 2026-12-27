@@ -47,8 +47,8 @@ func (w Worker) wipSubject(why wipReason) string {
 
 // saveWIP commits everything a worker changed in its worktree, tracked and
 // untracked but not ignored, as one commit on its branch through the Git
-// broker. The caller has stopped the runtime first, so nothing writes to the
-// worktree meanwhile. It is the one WIP step: a cancel, a restart and a failed
+// broker, which records it for the request requestID. The caller has stopped
+// the runtime first, so nothing writes to the worktree meanwhile. It is the one WIP step: a cancel, a restart and a failed
 // request call it.
 //
 // It never loses work and never commits what must not be committed. It
@@ -57,7 +57,7 @@ func (w Worker) wipSubject(why wipReason) string {
 // confuse it, so the answer says it was left in progress), or without
 // changes. When Git fails, the worktree stays as it
 // was and the outcome says why.
-func (s *Service) saveWIP(ctx context.Context, w Worker, why wipReason) wipOutcome {
+func (s *Service) saveWIP(ctx context.Context, w Worker, requestID string, why wipReason) wipOutcome {
 	if !w.savesWIP() {
 		return wipOutcome{}
 	}
@@ -67,6 +67,7 @@ func (s *Service) saveWIP(ctx context.Context, w Worker, why wipReason) wipOutco
 	if err != nil {
 		return wipFailure(err)
 	}
+	metadata.WIPRequest = requestID
 
 	commit, err := sandbox.CommitWIP(ctx, tree.Path, metadata, w.wipSubject(why))
 	var refused *sandbox.CommitRefusedError
@@ -141,13 +142,14 @@ func (s *Service) recordWIP(run *workerRun, request *requestRun, why wipReason) 
 	s.mu.Lock()
 	blocked := request.wipBlocked
 	snapshot := run.worker
+	requestID := request.request.RequestID
 	s.mu.Unlock()
 
 	var outcome wipOutcome
 	if blocked != "" {
 		outcome = wipOutcome{Message: "no WIP commit was made: " + blocked + "; the changes stay uncommitted in the worktree"}
 	} else {
-		outcome = s.saveWIP(s.context, snapshot, why)
+		outcome = s.saveWIP(s.context, snapshot, requestID, why)
 	}
 
 	s.mu.Lock()

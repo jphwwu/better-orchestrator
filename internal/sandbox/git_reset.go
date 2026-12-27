@@ -19,6 +19,9 @@ var ErrWIPCommitUnrecorded = errors.New("the WIP commit was made, but the Git br
 type wipRecord struct {
 	Version   int
 	Operation string
+	// Request names whose partial work Commit holds. Records of older builds
+	// have none, and they never stand for a particular request.
+	Request   string `json:",omitempty"`
 	Branch    string
 	Before    string
 	Commit    string
@@ -53,8 +56,13 @@ func readWIPRecord(gitDir string) (wipRecord, error) {
 // WIPEvidence is a read-only observation. Only a broker step holding the
 // lease and comparing the ref can act on its current evidence.
 type WIPEvidence struct {
-	Commit        string
-	State         string
+	Commit string
+	State  string
+	// Request is the request the broker saved the commit for, if it says.
+	Request string
+	// Recovered marks a commit the broker recorded after an interrupted step.
+	Recovered bool
+	// RecoveryReset is the exact command that dissolves a verified commit.
 	RecoveryReset string
 }
 
@@ -66,11 +74,11 @@ func InspectWIPEvidence(gitDir, branch string) (WIPEvidence, error) {
 	var process brokerProcess
 	if json.Unmarshal(data, &process) == nil && process.Kind == commitWIP && process.WIP != nil &&
 		process.WIP.valid() && process.WIP.Branch == branch {
-		return WIPEvidence{Commit: process.WIP.Commit, State: "pending"}, nil
+		return WIPEvidence{Commit: process.WIP.Commit, State: "pending", Request: process.WIP.Request}, nil
 	}
 
 	wip, err := readWIPRecord(gitDir)
-	evidence := WIPEvidence{Commit: wip.Commit}
+	evidence := WIPEvidence{Commit: wip.Commit, Request: wip.Request, Recovered: wip.Recovered}
 	switch {
 	case err != nil:
 		evidence.State = "unproven"
@@ -81,7 +89,7 @@ func InspectWIPEvidence(gitDir, branch string) (WIPEvidence, error) {
 		evidence.State = "consumed"
 	default:
 		evidence.State = "verified"
-		if wip.Recovered && wip.Before != "" {
+		if wip.Before != "" {
 			evidence.RecoveryReset = "git reset --soft " + wip.Commit + "~1"
 		}
 	}

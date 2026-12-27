@@ -37,6 +37,9 @@ type GitMetadata struct {
 	// command of a line that commits and still stages. WorktreeMetadata
 	// does not set it; the runtime sets it on the verified metadata.
 	NoCommit bool
+	// WIPRequest is the ID of the request whose partial work CommitWIP saves.
+	// The broker records it with the commit, before the branch moves.
+	WIPRequest string
 }
 
 var (
