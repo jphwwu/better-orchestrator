@@ -31,6 +31,9 @@ type Stall struct {
 	Seconds int `json:"seconds"`
 	// LimitSeconds is the limit the silence passed.
 	LimitSeconds int `json:"limit_seconds"`
+	// PendingPermission names the tool call of a permission request the
+	// runtime waits for the service to answer (ModelSilence).
+	PendingPermission string `json:"pending_permission,omitempty"`
 }
 
 // StalledRequest names a stalled request that a wait on several reports next
@@ -75,7 +78,11 @@ func (s *Service) stallLimitLocked(run *workerRun) time.Duration {
 func (s *Service) markStalledLocked(run *workerRun, request *requestRun) {
 	request.stalled = true
 	request.stalledAt = time.Now()
-	log.Printf("request %s (worker %s) stalled: its runtime sent nothing for %s", request.request.RequestID, run.worker.ID, s.stallLimitLocked(run))
+	waiting := ""
+	if tool := request.permissions.pending(); tool != "" {
+		waiting = fmt.Sprintf("; it waits for an answer to its permission request for %q", tool)
+	}
+	log.Printf("request %s (worker %s) stalled: its runtime sent nothing for %s%s", request.request.RequestID, run.worker.ID, s.stallLimitLocked(run), waiting)
 	episode := request.quietEpisode
 	s.announceAttentionLocked(run.worker, AttentionStalled, func() bool {
 		return request.quietEpisode == episode && s.stallLocked(run, request) != nil
@@ -93,7 +100,8 @@ func (s *Service) stallLocked(run *workerRun, request *requestRun) *Stall {
 		return nil
 	}
 
-	return &Stall{Since: request.stalledAt, Seconds: int(quiet / time.Second), LimitSeconds: int(s.stallLimitLocked(run) / time.Second)}
+	return &Stall{Since: request.stalledAt, Seconds: int(quiet / time.Second), LimitSeconds: int(s.stallLimitLocked(run) / time.Second),
+		PendingPermission: request.permissions.pending()}
 }
 
 // WaitOptions shape a coordinating agent's wait.
@@ -143,7 +151,8 @@ func (s *Service) waitStallLocked(run *workerRun, request *requestRun, confirmed
 	if options.Stall == nil && request.stalled {
 		since = request.stalledAt
 	}
-	return &Stall{Since: since, Seconds: int(quiet / time.Second), LimitSeconds: int(limit / time.Second)}, 0
+	return &Stall{Since: since, Seconds: int(quiet / time.Second), LimitSeconds: int(limit / time.Second),
+		PendingPermission: request.permissions.pending()}, 0
 }
 
 // confirmStallLocked records that the conversation confirmed the stall

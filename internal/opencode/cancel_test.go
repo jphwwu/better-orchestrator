@@ -3,10 +3,14 @@
 package opencode
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +27,9 @@ import (
 //   - keep answers the prompt with stopReason cancelled after a late update
 //     of the canceled turn, like OpenCode 2.4.6 and 2.5.1;
 //   - permission asks for a permission first, then answers cancelled;
+//   - held asks for a permission while the first prompt runs (HELD), which
+//     the session holds open, and answers the cancel like keep, without the
+//     late update;
 //   - ignore never answers;
 //   - exit ends the process.
 //
@@ -32,6 +39,9 @@ type cancelFixture struct {
 	session *Session
 	log     string
 	process *exec.Cmd
+	// ready, when set, is closed once the first prompt is in the state the
+	// test cancels it in; otherwise Working. in the reply is enough.
+	ready chan struct{}
 }
 
 func newCancelFixture(t *testing.T, mode string) *cancelFixture {
@@ -53,6 +63,8 @@ while IFS= read -r line; do
     keep)
       printf '%s\n' "$LATE"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$first";;
+    held)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$first";;
     permission)
       printf '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"session-1","toolCall":{"toolCallId":"late","name":"shell","kind":"execute","status":"pending","rawInput":{"command":"touch late"}},"options":[{"kind":"allow_once","optionId":"once"},{"kind":"reject_once","optionId":"reject"}]}}\n'
       IFS= read -r answer
@@ -63,21 +75,33 @@ while IFS= read -r line; do
     esac;;
   *'"session/prompt"'*'First request.'*)
     first=$id
-    printf '%s\n' "$WORKING";;
+    printf '%s\n' "$WORKING"
+    if [ "$MODE" = held ]; then printf '%s\n' "$HELD"; fi;;
   *'"session/prompt"'*)
     printf '%s\n' "$SECOND"
     printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id";;
   esac
 done
 `)
-	process.Env = append(process.Environ(), "MODE="+mode, "LOG="+log,
+	checkout, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The held permission is a shell command in the checkout, shown running
+	// first, the way OpenCode asks for one.
+	call := `{"toolCallId":"held","title":"touch held","name":"shell","kind":"execute","status":"%s","rawInput":{"command":"touch held","cwd":"` + checkout + `"}}`
+	held := `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":` +
+		strings.Replace(fmt.Sprintf(call, "in_progress"), "{", `{"sessionUpdate":"tool_call_update",`, 1) + "}}\n" +
+		`{"jsonrpc":"2.0","id":"perm-held","method":"session/request_permission","params":{"sessionId":"session-1","toolCall":` + fmt.Sprintf(call, "pending") +
+		`,"options":[{"kind":"allow_once","optionId":"once"},{"kind":"reject_once","optionId":"reject"}]}}`
+	process.Env = append(process.Environ(), "MODE="+mode, "LOG="+log, "HELD="+held,
 		"WORKING="+chunk("Working."), "LATE="+chunk(" Late."), "SECOND="+chunk("Second."))
 	session, err := startProcess(ctx, process, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(session.Close)
-	session.sessionID = "session-1"
+	session.sessionID, session.checkout = "session-1", checkout
 	return &cancelFixture{session: session, log: log, process: process}
 }
 
@@ -109,6 +133,13 @@ func (f *cancelFixture) cancelFirstPrompt(t *testing.T) (string, error, time.Dur
 	case <-working:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the fixture did not start the first prompt")
+	}
+	if f.ready != nil {
+		select {
+		case <-f.ready:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the first prompt did not get ready for the cancel")
+		}
 	}
 	canceled := time.Now()
 	cancel()
@@ -181,6 +212,53 @@ func TestPermissionRequestAfterTheCancelIsAnsweredCancelled(t *testing.T) {
 	}
 	if len(asked) != 0 || !f.session.Reusable() {
 		t.Fatalf("asked %+v, reusable %v", asked, f.session.Reusable())
+	}
+}
+
+// A permission request that waits for Better Orchestrator's answer when the
+// request is canceled is answered cancelled, as ACP asks, and not dropped
+// with the canceled request's context. While it waits, the session reports
+// it open; the cancel's answer closes it.
+func TestPermissionHeldAtTheCancelIsAnsweredCancelled(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	f := newCancelFixture(t, "held")
+	f.session.private = true
+	f.ready = make(chan struct{})
+	f.session.Approvals = &runtime.ApprovalObserver{
+		// Nobody decides: the permission stays open until the cancel.
+		Pending:  func(string, runtime.Operation, func(runtime.Decision) error) { close(f.ready) },
+		Resolved: func(string) {}, Changed: func(string) {}, Completed: func(string, string, *int) {},
+	}
+	var mu sync.Mutex
+	var observed []string
+	f.session.ObservePermission = func(callbackID, tool string, open bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		observed = append(observed, fmt.Sprintf("%s %q open=%t", callbackID, tool, open))
+	}
+
+	if _, err, _ := f.cancelFirstPrompt(t); err != nil {
+		t.Fatal(err)
+	}
+
+	received := f.received(t)
+	answer := strings.Index(received, `"id":"perm-held","result":{"outcome":{"outcome":"cancelled"}}`)
+	if answer < 0 || answer > strings.Index(received, "session/cancel") {
+		t.Fatalf("the held permission request was not answered cancelled before session/cancel:\n%s", received)
+	}
+	if strings.Contains(logged.String(), "could not answer a permission request") {
+		t.Errorf("service log = %q", logged.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{`"perm-held" "touch held" open=true`, `"perm-held" "touch held" open=false`}
+	if !slices.Equal(observed, want) {
+		t.Errorf("observed permissions = %q, want %q", observed, want)
+	}
+	if !f.session.Reusable() {
+		t.Fatal("a cancel that OpenCode answered must keep the session")
 	}
 }
 

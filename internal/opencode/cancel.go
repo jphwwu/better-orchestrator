@@ -30,7 +30,7 @@ var cancelAnswerLimit = 5 * time.Second
 func (s *Session) endCanceledTurn(turn *turnUpdates) {
 	turn.canceled = true
 	turn.endHostRuns()
-	if err := turn.cancelOpenPermissions(); err != nil {
+	if err := turn.cancelOpenPermissions(s.context); err != nil {
 		log.Printf("OpenCode session %s: could not answer a permission request of the canceled turn: %v", s.sessionID, err)
 	}
 
@@ -115,15 +115,26 @@ func (s *Session) StopEndedSession() string {
 	return s.stopEnded
 }
 
+// openPermission is a permission request OpenCode waits for: what it asks
+// for, and how to answer it on a context.
+type openPermission struct {
+	tool   string
+	answer func(context.Context, string) error
+}
+
 // trackPermission records a permission request OpenCode waits for and
-// returns its answer, which answers it at most once.
-func (turn *turnUpdates) trackPermission(callbackID string, answer func(string) error) func(string) error {
+// returns its answer on ctx, the request's context, which answers it at most
+// once.
+func (turn *turnUpdates) trackPermission(ctx context.Context, callbackID, tool string, answer func(context.Context, string) error) func(string) error {
 	turn.permissionMu.Lock()
-	defer turn.permissionMu.Unlock()
 	if turn.openPermissions == nil {
-		turn.openPermissions = make(map[string]func(string) error)
+		turn.openPermissions = make(map[string]openPermission)
 	}
-	once := func(option string) error {
+	turn.openPermissions[callbackID] = openPermission{tool: tool, answer: answer}
+	turn.permissionMu.Unlock()
+	turn.notePermission(callbackID, tool, true)
+
+	return func(option string) error {
 		turn.permissionMu.Lock()
 		_, open := turn.openPermissions[callbackID]
 		delete(turn.openPermissions, callbackID)
@@ -131,23 +142,33 @@ func (turn *turnUpdates) trackPermission(callbackID string, answer func(string) 
 		if !open {
 			return nil
 		}
-		return answer(option)
+		turn.notePermission(callbackID, tool, false)
+		return answer(ctx, option)
 	}
-	turn.openPermissions[callbackID] = answer
-	return once
+}
+
+// notePermission tells the observer that a permission request opened or
+// was answered.
+func (turn *turnUpdates) notePermission(callbackID, tool string, open bool) {
+	if turn.observePermission != nil {
+		turn.observePermission(callbackID, tool, open)
+	}
 }
 
 // cancelOpenPermissions answers every permission request still open as
-// cancelled: ACP asks the client to do so once it cancels a prompt.
-func (turn *turnUpdates) cancelOpenPermissions() error {
+// cancelled: ACP asks the client to do so once it cancels a prompt. It
+// answers on ctx, the session's context: the canceled request's own context
+// has ended and would drop the answer.
+func (turn *turnUpdates) cancelOpenPermissions(ctx context.Context) error {
 	turn.permissionMu.Lock()
 	open := turn.openPermissions
 	turn.openPermissions = nil
 	turn.permissionMu.Unlock()
 
 	var err error
-	for _, answer := range open {
-		err = errors.Join(err, answer(""))
+	for callbackID, permission := range open {
+		turn.notePermission(callbackID, permission.tool, false)
+		err = errors.Join(err, permission.answer(ctx, ""))
 	}
 	return err
 }

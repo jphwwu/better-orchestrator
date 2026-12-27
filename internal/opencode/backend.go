@@ -118,6 +118,7 @@ func (b Backend) Run(session worker.Session, req worker.Request) (worker.Session
 	}
 	source.Questions = req.Questions
 	source.ObserveEvent = req.ObserveEvent
+	source.ObservePermission = req.ObservePermission
 	source.ObserveThinking = req.ObserveThinking
 	source.Steering = req.Steering
 	source.HeavySlotGate = req.HeavySlotGate
