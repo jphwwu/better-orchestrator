@@ -225,7 +225,7 @@ func TestFailureOffersOnlyAvailableActionsAndKeepsTheWriteWarning(t *testing.T) 
 		request := m.data.Requests["r9"]
 		request.UncertainWrite = recorded
 		m.data.Requests["r9"] = request
-		pinned := strings.Join(strings.Fields(strings.Join(m.failureLines(m.data.Workers[0], 45), " ")), " ")
+		pinned := strings.Join(strings.Fields(strings.Join(m.failureLines(m.data.Workers[0], 45, 20), " ")), " ")
 		all := strings.Join(strings.Fields(allHistory(m)), " ")
 		for _, shown := range []string{ansi.Strip(pinned), all} {
 			if !strings.Contains(shown, "may have changed files") {

@@ -164,8 +164,7 @@ func (m model) historyLayout() (rect, []string) {
 	// The cause of a failed request stays pinned above the scrolling history.
 	var failure []string
 	if worker, _, failed := m.selectedFailedWorker(); failed {
-		failure = m.failureLines(worker, width)
-		failure = failure[:min(len(failure), max(0, rows-3))]
+		failure = m.failureLines(worker, width, rows-1)
 	}
 	return rect{x: h.x + 2, y: h.y + 1 + len(failure), w: width, h: max(1, rows-len(failure))}, failure
 }

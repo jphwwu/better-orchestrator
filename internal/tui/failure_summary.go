@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
@@ -22,10 +23,19 @@ const (
 	// The width of the cause in a summary and of a first line used as one.
 	failureCauseWidth = 140
 	failureLineWidth  = 200
-	// The summary is read on every frame, so only the start of a huge error is
-	// searched for it.
-	failureParsedBytes = 64 << 10
+	// The summary is read on every frame, so that of a longer error is kept.
+	// The cache starts over before it would exceed its entries or the bytes of
+	// errors and summaries it holds; a single error beyond those is not kept.
+	failureCachedBytes   = 4 << 10
+	failureCachedEntries = 64
+	failureCacheBytes    = 2 << 20
 )
+
+var summaryCache = struct {
+	sync.Mutex
+	entries map[string]failureSummary
+	bytes   int
+}{entries: make(map[string]failureSummary)}
 
 // The patterns name the few shapes in which the runtimes report a provider's
 // answer. A number counts as an HTTP status only after one of these words.
@@ -56,15 +66,36 @@ type failureSummary struct {
 }
 
 // summarizeFailure reads the status and the cause out of a provider error. It
-// only quotes the error: what it does not say stays unsaid.
+// only quotes the error: what it does not say stays unsaid. All of the error is
+// read, since a page's cause can follow a long head, and a long one only once.
 func summarizeFailure(raw string) failureSummary {
-	if len(raw) > failureParsedBytes {
-		raw = strings.ToValidUTF8(raw[:failureParsedBytes], "")
-		summary := summarizeFailure(raw)
-		summary.collapsed = true
-		return summary
+	if len(raw) <= failureCachedBytes {
+		return parseFailure(raw)
 	}
 
+	summaryCache.Lock()
+	defer summaryCache.Unlock()
+	summary, cached := summaryCache.entries[raw]
+	if cached {
+		return summary
+	}
+	summary = parseFailure(raw)
+	size := len(raw) + len(summary.line)
+	if size > failureCacheBytes {
+		return summary
+	}
+	if len(summaryCache.entries) >= failureCachedEntries || summaryCache.bytes+size > failureCacheBytes {
+		clear(summaryCache.entries)
+		summaryCache.bytes = 0
+	}
+	// Either string may be a slice of a far larger one, which it would keep.
+	summary.line = strings.Clone(summary.line)
+	summaryCache.entries[strings.Clone(raw)] = summary
+	summaryCache.bytes += size
+	return summary
+}
+
+func parseFailure(raw string) failureSummary {
 	text := strings.TrimSpace(clean(raw))
 	if text == "" {
 		return failureSummary{line: "no cause recorded"}
