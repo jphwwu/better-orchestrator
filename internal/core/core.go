@@ -574,6 +574,9 @@ type requestRun struct {
 	// Recovery keeps its durable links and stops the loop.
 	correctionOwner string
 	reviewedCode    string
+	// correctionBasis is set on a correction round when it is reserved: the
+	// checkout its prompt may go out on.
+	correctionBasis *correctionBasis
 
 	// malformedVerdict is a reviewer's first reply when it held no verdict
 	// and the service asked again.

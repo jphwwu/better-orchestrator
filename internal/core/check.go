@@ -721,42 +721,32 @@ func (s *Service) runCheckCommand(ctx context.Context, command sandbox.HostComma
 // failure back to the writer as the next round, unless the loop must stop.
 // The review of the request did not run and does not start.
 func (s *Service) failedCheckLocked(run *workerRun, request *requestRun, root *requestRun) {
-	loop := root.request.Correction
 	check := request.request.Check
-	var reason string
+	trigger := correctionTrigger{
+		writerRequestID: request.request.RequestID,
+		limit:           correctionCheckFailed,
+		// The failure was reported for the finished revision, taken before
+		// the check (after it, when the check changed the worktree).
+		basis: correctionBasis{revision: request.request.FinishedRevision, stale: correctionCheckWorktree},
+		task: func() (string, error) {
+			limit := s.checkLimitLocked()
+			original, _ := s.reviewTaskLocked(run.worker, request.request)
+			return "Correct the failed check for the original task. The check ran after your last reply, in this worktree, in the host sandbox (" +
+				sandbox.NetworkDescription(run.worker.AllowLocalhost) + "). " +
+				"Fix the cause, run the failed command again, and reply when it passes. " +
+				fmt.Sprintf(correctionCommitNote, "the failed check") +
+				"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\n" +
+				check.correctionText(limit) + "\n\nOriginal task:\n" + original, nil
+		},
+	}
 	switch {
-	case s.context.Err() != nil:
-		reason = interrupted
 	case check.notRun():
-		reason = check.stopReason()
+		trigger.outcome = check.stopReason()
 	case request.request.CorrectionRootID != "" && request.request.Revision.sameCapture(request.request.FinishedRevision):
 		// A correction that changed nothing would fail the same check again.
 		// The first request of the writer is different: its base may fail
 		// the check already, and the writer has not seen the failure yet.
-		reason = "unchanged code"
-	case run.worker.Closed || run.worker.WorktreeRemoved || run.worker.Worktree == nil || s.removing[run.worker.Worktree.Path]:
-		reason = "writer unavailable"
-	case run.worker.OwnerID != root.correctionOwner:
-		reason = "ownership changed"
-	case run.worker.LatestRequestID != request.request.RequestID || run.active != nil || len(run.queue) > 0:
-		reason = "intervening request"
-	case loop.Round >= int(loop.Limit):
-		reason = correctionCheckFailed
+		trigger.outcome = "unchanged code"
 	}
-	if reason != "" {
-		s.stopCorrectionLocked(root, reason)
-		return
-	}
-
-	limit := s.checkLimitLocked()
-	original, _ := s.reviewTaskLocked(run.worker, request.request)
-	task := "Correct the failed check for the original task. The check ran after your last reply, in this worktree, in the host sandbox (" +
-		sandbox.NetworkDescription(run.worker.AllowLocalhost) + "). " +
-		"Fix the cause, run the failed command again, and reply when it passes. " +
-		fmt.Sprintf(correctionCommitNote, "the failed check") +
-		"Report skipped or blocked tests and the reason on a line beginning with \"Test limitations:\" (or say none).\n\n" +
-		check.correctionText(limit) + "\n\nOriginal task:\n" + original
-	if err := s.dispatchCorrectionLocked(root, run, task); err != nil {
-		s.stopCorrectionLocked(root, "correction failed: "+err.Error())
-	}
+	s.nextCorrectionRoundLocked(root, run, trigger)
 }
