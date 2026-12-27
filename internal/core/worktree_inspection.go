@@ -183,7 +183,7 @@ const recoveredWIPMessage = "The request ended before the service recorded this 
 // whether the record is another request's, which leaves nothing to show for
 // this one.
 func (r *WorktreeRecovery) assignWIP(request Request) (others bool) {
-	stopped := request.Status == interrupted || request.Status == canceled || request.Status == failed
+	stopped := stoppedRequest(request)
 	named := r.wip.Request != "" && r.wip.Request == request.RequestID
 	saved := r.wip.State == "verified" || r.wip.State == "consumed"
 	switch {
@@ -200,7 +200,8 @@ func (r *WorktreeRecovery) assignWIP(request Request) (others bool) {
 			r.wipRecoveryReset = r.wip.RecoveryReset
 		}
 	case named:
-		// The request has not ended, so its save may still be under way.
+		// The request did not stop: it runs, and its save may still be under
+		// way, or it completed, which leaves no WIP commit to show.
 	case r.wip.Request != "":
 		r.WIPCommit, r.WIPEvidence, r.wipRecoveryReset = "", "", ""
 		return true
@@ -215,6 +216,12 @@ func (r *WorktreeRecovery) assignWIP(request Request) (others bool) {
 		}
 	}
 	return false
+}
+
+// stoppedRequest reports whether the request ended without completing: it was
+// interrupted, canceled or failed.
+func stoppedRequest(request Request) bool {
+	return request.Status == interrupted || request.Status == canceled || request.Status == failed
 }
 
 func (s *Service) completeRecoveryLocked(r *WorktreeRecovery, inspected Worker, request Request, before string) {
@@ -247,7 +254,7 @@ func (s *Service) completeRecoveryLocked(r *WorktreeRecovery, inspected Worker, 
 		switch {
 		case r.WIPCommit != "":
 			r.WIPEvidence = "unproven"
-		case !w.Commit.NoCommit() && (request.Status == interrupted || request.Status == canceled || request.Status == failed):
+		case !w.Commit.NoCommit() && stoppedRequest(request):
 			r.WIPEvidence = "unproven"
 		}
 	}

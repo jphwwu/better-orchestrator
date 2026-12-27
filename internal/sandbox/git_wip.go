@@ -72,11 +72,11 @@ func wipInterruption(ctxErr error, elapsed time.Duration) error {
 // the Git broker, so the commit has the same limits as a worker's own: the
 // assigned branch, no hooks, no network.
 //
-// The commit is recorded as the service's WIP commit of the branch, with the
-// request recorded.WIPRequest names, which is
-// what lets the worker dissolve it once with git reset --soft HEAD~1 (see
-// dissolveWIPCommit). When that record cannot be written, CommitWIP returns the
-// commit together with ErrWIPCommitUnrecorded.
+// The commit is recorded as the service's WIP commit of the branch, together
+// with the request that recorded.WIPRequest names. That record is what lets
+// the worker dissolve the commit once with git reset --soft HEAD~1 (see
+// dissolveWIPCommit). When it cannot be written, CommitWIP returns the commit
+// together with ErrWIPCommitUnrecorded.
 //
 // It never completes a merge, cherry-pick, revert, rebase or bisect: with one
 // in progress it returns an *InProgressError and changes nothing. A writer started with commit:

@@ -37,7 +37,7 @@ func (f *writerFixture) writerInTree() (first testReceipt, tree workerCheckout, 
 	return first, tree, f.checkpoint(tree, "Checkpoint")
 }
 
-// hold submits a held turn and waits for its partial reply.
+// holdTurn submits a held turn and waits for its partial reply.
 func (f *writerFixture) holdTurn(workerID string) testReceipt {
 	f.t.Helper()
 	held := f.submit(f.h, workerID, f.hold)
