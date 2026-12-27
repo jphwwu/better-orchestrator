@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/redact/redacttest"
+	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
 func TestRestorationFiltersLargeToolOutputWithoutChangingPreviousRecords(t *testing.T) {
@@ -51,5 +52,40 @@ func TestRestorationFiltersLargeToolOutputWithoutChangingPreviousRecords(t *test
 	}
 	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
 		t.Fatalf("restoration rewrote the previous request file: %v", err)
+	}
+}
+
+func TestRestorationFiltersRequiredCaseOutput(t *testing.T) {
+	t.Parallel()
+	input := StartInput{Repository: initStartupTestRepository(t), RequiredCases: []RequiredCase{{"v1", "sh price", "5999", "700"}}}
+	script := &checkScript{answers: []sandbox.CommandRun{{Stdout: "oldFixtureOutput"}}}
+	f := startCheckFixture(t, t.TempDir(), input, script)
+	f.writer.reply <- "Pass"
+	id := f.receipt.RequestID
+	f.wait(id)
+	f.stop()
+	f.WaitForShutdown()
+
+	// Simulate history that contains an unfiltered assignment in both
+	// the command output and the separately recorded comparison.
+	path := filepath.Join(f.stateDir, id+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := bytes.ReplaceAll(data, []byte("oldFixtureOutput"), []byte("password: restoreFixture"))
+	if err := os.WriteFile(path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	status, err := restartService(t, f.stateDir).Status(id)
+	if err != nil || status.Check == nil || status.Check.Status != checkFailed || len(status.Check.Commands) != 1 {
+		t.Fatalf("the restored request lost its failed comparison: %v", err)
+	}
+	cmd := status.Check.Commands[0]
+	if cmd.Case == nil || cmd.Case.Actual != "password=[redacted]" || !strings.Contains(cmd.Output, "password=[redacted]") {
+		t.Fatal("the restored check did not mask both copies of the assignment")
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("restoration rewrote the check record: %v", err)
 	}
 }
