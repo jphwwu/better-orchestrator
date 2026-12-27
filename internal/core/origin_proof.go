@@ -50,7 +50,8 @@ func isAncestor(ctx context.Context, commonDir, commit, descendant string) (bool
 // unproven.
 //
 // The work is held when head is an ancestor of origin/main. A squash has no
-// such ancestry; it counts when the branch has a net change and merging head
+// such ancestry; it counts when a commit of origin/main names head in the
+// message Git writes for a squash, the branch has a net change and merging head
 // into origin/main changes nothing.
 func proveInOriginMain(ctx context.Context, commonDir, base, head string) (string, error) {
 	_, err := proofGit(ctx, commonDir, "symbolic-ref", "--quiet", originMain)
@@ -101,6 +102,14 @@ func proveSquash(ctx context.Context, commonDir, base, head, origin string) erro
 	if trees[head] == trees[base] || trees[head] == trees[bases] {
 		return errors.New("the branch has commits but no net change, so a squash cannot be told apart")
 	}
+	// Equal files alone prove nothing: the same change can be made twice, and
+	// commits added after a squash can cancel each other out.
+	if named, err := namesSquashedTip(ctx, commonDir, head, origin); err != nil {
+		return err
+	} else if !named {
+		return fmt.Errorf("no commit among the newest %d of %s that the branch does not hold "+
+			"names the branch tip %s in Git's squash message", squashSearchLimit, originMain, head)
+	}
 
 	// info/attributes cannot be switched off, and a merge attribute can drop
 	// one side of a change.
@@ -114,12 +123,22 @@ func proveSquash(ctx context.Context, commonDir, base, head, origin string) erro
 		}
 	}
 
+	// A configured driver replaces even a built-in one of the same name, such
+	// as "text", so no merge runs while there is any.
+	drivers, err := proofGit(ctx, commonDir, "config", "--null", "--name-only", "--get-regexp", `^merge\..*\.driver$`)
+	if err != nil && !exitedWith(err, 1) {
+		return err
+	}
+	if drivers != "" {
+		return errors.New("a custom merge driver is configured, so the squash cannot be checked")
+	}
+
 	emptyTree, err := proofGit(ctx, commonDir, "hash-object", "-t", "tree", os.DevNull)
 	if err != nil {
 		return err
 	}
-	// With attributes from an empty tree and the text driver as default, no
-	// configured driver runs.
+	// Attributes come from an empty tree and the default driver is the built-in
+	// text merge.
 	merged, err := proofGit(ctx, commonDir, "--attr-source="+emptyTree,
 		"-c", "merge.default=text", "-c", "merge.renormalize=false",
 		"-c", "merge.renames=false", "-c", "merge.directoryRenames=false",
@@ -132,6 +151,30 @@ func proveSquash(ctx context.Context, commonDir, base, head, origin string) erro
 	}
 
 	return nil
+}
+
+// squashSearchLimit bounds how many commits of origin/main are searched for
+// the message of a squash. An older squash stays unproven.
+const squashSearchLimit = 1000
+
+// namesSquashedTip reports whether a commit of origin that head does not reach
+// has the message "git merge --squash" prepares, unchanged at its start, with
+// head as the newest squashed commit. Git indents the messages it quotes, so
+// only the list itself can match.
+func namesSquashedTip(ctx context.Context, commonDir, head, origin string) (bool, error) {
+	messages, err := proofGit(ctx, commonDir, "log", "-z", "--no-show-signature", "--format=%B",
+		fmt.Sprintf("--max-count=%d", squashSearchLimit), head+".."+origin, "--")
+	if err != nil {
+		return false, err
+	}
+	want := "Squashed commit of the following:\n\ncommit " + head + "\n"
+	for _, message := range splitGitRecords(messages, "\x00") {
+		if strings.HasPrefix(message, want) {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // reflogHoldsLostCommits reports whether the reflog of ref, read in dir, lists

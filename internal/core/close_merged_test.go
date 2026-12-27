@@ -51,8 +51,17 @@ func twoCommits(t *testing.T, checkout string) {
 func squashAndPublish(t *testing.T, repo, branch string) {
 	t.Helper()
 	closeGit(t, repo, "merge", "-q", "--squash", branch)
-	closeGit(t, repo, "commit", "-qm", "Squash")
+	// --no-edit keeps Git's own squash message, which lists the commits.
+	closeGit(t, repo, "commit", "-q", "--no-edit")
 	publish(t, repo, "HEAD")
+}
+
+// claimSquash adds a commit whose message claims a squash of branch without
+// taking its changes, so that the content check alone has to refuse.
+func claimSquash(t *testing.T, repo, branch string) {
+	t.Helper()
+	closeGit(t, repo, "commit", "-q", "--allow-empty", "-m",
+		"Squashed commit of the following:\n\ncommit "+closeGit(t, repo, "rev-parse", branch))
 }
 
 func requireMergedRemoval(t *testing.T, worker Worker, result CloseResult) {
@@ -111,7 +120,7 @@ func TestCloseOfAWriterOnAnIntegrationBranchNeedsOriginMain(t *testing.T) {
 	writeAndCommit(t, repo, "base.txt", "integration work\n")
 	service, worker := startFinishedWriter(t, repo, twoCommits)
 	closeGit(t, repo, "merge", "-q", "--squash", worker.Worktree.Branch)
-	closeGit(t, repo, "commit", "-qm", "Squash")
+	closeGit(t, repo, "commit", "-q", "--no-edit")
 
 	requireWorktreeKept(t, service, worker, closeWriterFor(t, service, worker), "origin/main")
 
@@ -142,6 +151,17 @@ func TestCloseKeepsCommitsThatOriginMainDoesNotProvablyHold(t *testing.T) {
 			writeAndCommit(t, repo, "feature.txt", "feature\n")
 			publish(t, repo, "HEAD")
 		}, "not merged into origin/main"},
+		{"the same changes made independently", twoCommits, func(t *testing.T, repo, _ string) {
+			twoCommits(t, repo)
+			// Another message, so that these are not the very same commits.
+			closeGit(t, repo, "commit", "-q", "--amend", "-m", "Made independently")
+			publish(t, repo, "HEAD")
+		}, "names the branch tip"},
+		{"squash with another message", twoCommits, func(t *testing.T, repo, branch string) {
+			closeGit(t, repo, "merge", "-q", "--squash", branch)
+			closeGit(t, repo, "commit", "-qm", "Squash")
+			publish(t, repo, "HEAD")
+		}, "names the branch tip"},
 		{"squash reverted", twoCommits, func(t *testing.T, repo, branch string) {
 			squashAndPublish(t, repo, branch)
 			closeGit(t, repo, "revert", "--no-edit", "HEAD")
@@ -181,6 +201,107 @@ func TestCloseKeepsCommitsThatOriginMainDoesNotProvablyHold(t *testing.T) {
 	}
 }
 
+// Commits added after the squash leave the files as they were squashed, but
+// origin/main never took them.
+func TestCloseKeepsCommitsAddedAndRevertedAfterTheSquash(t *testing.T) {
+	t.Parallel()
+	repo := initMergedRepository(t)
+	service, worker := startFinishedWriter(t, repo, twoCommits)
+	squashAndPublish(t, repo, worker.Worktree.Branch)
+	writeAndCommit(t, worker.Worktree.Path, "later.txt", "later\n")
+	closeGit(t, worker.Worktree.Path, "revert", "--no-edit", "HEAD")
+
+	requireWorktreeKept(t, service, worker, closeWriterFor(t, service, worker), "names the branch tip")
+}
+
+// A merged worktree stays when its branch could not be deleted with it.
+func TestCloseKeepsAMergedWorktreeWhoseBranchItCannotDelete(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, repo, branch string)
+		reason string
+	}{
+		"packed ref": {func(t *testing.T, repo, _ string) {
+			closeGit(t, repo, "pack-refs", "--all")
+		}, "not a loose file"},
+		"second checkout": {func(t *testing.T, repo, branch string) {
+			closeGit(t, repo, "worktree", "add", "-q", "--force", filepath.Join(t.TempDir(), "second"), branch)
+		}, "also checked out at"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := initMergedRepository(t)
+			service, worker := startFinishedWriter(t, repo, twoCommits)
+			squashAndPublish(t, repo, worker.Worktree.Branch)
+			tc.change(t, repo, worker.Worktree.Branch)
+
+			requireWorktreeKept(t, service, worker, closeWriterFor(t, service, worker), tc.reason)
+			record, err := service.loadWorktreeRemoval(worker)
+			if err != nil || record != nil {
+				t.Fatalf("record = %+v, %v, want no acceptance", record, err)
+			}
+		})
+	}
+}
+
+// What changes after the last inspection keeps the worktree and the branch.
+func TestMergedRemovalRechecksBeforeItRemovesTheWorktree(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, repo string, tree *Worktree)
+		reason string
+	}{
+		"ignored file": {func(t *testing.T, _ string, tree *Worktree) {
+			if err := os.WriteFile(filepath.Join(tree.Path, "late.log"), []byte("late"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}, "ignored files"},
+		"other branch": {func(t *testing.T, _ string, tree *Worktree) {
+			closeGit(t, tree.Path, "switch", "-q", "-c", "other")
+		}, "checkout moved"},
+		"origin/main rewound": {func(t *testing.T, repo string, tree *Worktree) {
+			publish(t, repo, tree.BaseCommit)
+		}, "not merged into origin/main"},
+		"merge driver": {func(t *testing.T, repo string, _ *Worktree) {
+			closeGit(t, repo, "config", "merge.text.driver", "false")
+		}, "custom merge driver"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := initMergedRepository(t)
+			service, worker := startFinishedWriter(t, repo, twoCommits)
+			squashAndPublish(t, repo, worker.Worktree.Branch)
+			review, err := service.cleanupCandidate(worker.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			review.skipIgnored, review.allowMerged, review.deleteBranch = true, true, true
+			review.authority = removalByClose
+			preview, err := service.inspectReview(t.Context(), review)
+			if err != nil || preview.Token == "" {
+				t.Fatalf("preview = %+v, %v", preview, err)
+			}
+			var once sync.Once
+			review.beforeRemove = func(CleanupPreview) string {
+				once.Do(func() { tc.change(t, repo, worker.Worktree) })
+				return ""
+			}
+
+			_, err = service.removeInspectedWorktree(t.Context(), review, preview.Token)
+
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("error = %v, want %q", err, tc.reason)
+			}
+			if _, err := os.Stat(worker.Worktree.Path); err != nil {
+				t.Fatalf("the worktree is gone: %v", err)
+			}
+			if !branchExists(t, repo, worker.Worktree.Branch) {
+				t.Fatal("the branch is gone")
+			}
+		})
+	}
+}
+
 // A merge that changes nothing only because attributes or a driver dropped the
 // writer's side is no proof.
 func TestCloseIgnoresMergeAttributesAndDriversInTheSquashProof(t *testing.T) {
@@ -203,7 +324,11 @@ func TestCloseIgnoresMergeAttributesAndDriversInTheSquashProof(t *testing.T) {
 		"custom driver": {func(t *testing.T, repo string) {
 			writeAndCommit(t, repo, ".gitattributes", "list.txt merge=keep\n")
 			closeGit(t, repo, "config", "merge.keep.driver", "true")
-		}, "not merged into origin/main"},
+		}, "custom merge driver"},
+		// This one would report the writer's side as merged if it ran.
+		"driver named text": {func(t *testing.T, repo string) {
+			closeGit(t, repo, "config", "merge.text.driver", "cp %B %A")
+		}, "custom merge driver"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -214,6 +339,7 @@ func TestCloseIgnoresMergeAttributesAndDriversInTheSquashProof(t *testing.T) {
 			// origin/main changed the line that the writer removed.
 			writeAndCommit(t, repo, "list.txt", strings.Replace(mergedFileLines, "two", "TWO", 1))
 			tc.configure(t, repo)
+			claimSquash(t, repo, worker.Worktree.Branch)
 			publish(t, repo, "HEAD")
 
 			requireWorktreeKept(t, service, worker, closeWriterFor(t, service, worker), tc.reason)

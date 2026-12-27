@@ -197,18 +197,12 @@ func removeAcceptedBranch(ctx context.Context, repository string, tree *Worktree
 		return false, "the branch has a stash", nil
 	}
 
-	listing, err := gitOutput(ctx, repository, "worktree", "list", "--porcelain", "-z")
+	path, err := checkoutOfBranch(ctx, repository, tree.Branch, "")
 	if err != nil {
 		return false, "", err
 	}
-	var path string
-	for _, line := range strings.Split(listing, "\x00") {
-		if value, found := strings.CutPrefix(line, "worktree "); found {
-			path = value
-		}
-		if line == "branch refs/heads/"+tree.Branch {
-			return false, "the branch is checked out at " + path, nil
-		}
+	if path != "" {
+		return false, "the branch is checked out at " + path, nil
 	}
 
 	// The last look comes right before the compare-and-delete.
@@ -234,20 +228,107 @@ func removeAcceptedBranch(ctx context.Context, repository string, tree *Worktree
 	return err == nil, "", err
 }
 
-// checkMergedUnchanged is the last look before Git removes a merged worktree:
-// the branch and origin/main must still be what the acceptance proved.
-func checkMergedUnchanged(ctx context.Context, tree *Worktree, accepted *removalAcceptance) error {
+// checkoutOfBranch returns a checkout other than except that has branch
+// checked out, or "".
+func checkoutOfBranch(ctx context.Context, repository, branch, except string) (string, error) {
+	listing, err := gitOutput(ctx, repository, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return "", err
+	}
+	var path string
+	for _, line := range strings.Split(listing, "\x00") {
+		if value, found := strings.CutPrefix(line, "worktree "); found {
+			path = value
+		}
+		if line == "branch refs/heads/"+branch && path != except {
+			return path, nil
+		}
+	}
+
+	return "", nil
+}
+
+// mergedBranchRefusal says why the branch of merged work could not be deleted
+// after its worktree, or returns "".
+func mergedBranchRefusal(ctx context.Context, repository string, tree *Worktree, accepted *removalAcceptance) string {
+	commonDir, err := gitOutput(ctx, repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err == nil {
+		commonDir, err = filepath.EvalSymlinks(commonDir)
+	}
+	if err != nil || commonDir != tree.CommonDir {
+		return "the repository no longer matches the recorded common Git directory"
+	}
+	if _, err := branchEvidence(tree.CommonDir, tree.Branch, accepted.Head); err != nil {
+		return "the merged branch cannot be verified for deletion: " + err.Error()
+	}
+	if !accepted.permitsBranchRemoval(tree) {
+		return "the merged branch cannot be verified for deletion"
+	}
+	other, err := checkoutOfBranch(ctx, repository, tree.Branch, tree.Path)
+	if err != nil {
+		return "could not check where the branch is checked out: " + err.Error()
+	}
+	if other != "" {
+		return "the branch is also checked out at " + other
+	}
+
+	return ""
+}
+
+// checkMergedUnchanged is the last look before Git removes a merged worktree.
+// It repeats the checks of ownership, checkout and branch identity, files,
+// ignored ones included, and the proof against origin/main. Other removals
+// have nothing to check here.
+func (s *Service) checkMergedUnchanged(ctx context.Context, review cleanupReview, tree *Worktree, accepted *removalAcceptance) error {
 	if accepted.Integrated == "" {
 		return nil
 	}
-	for ref, want := range map[string]string{"refs/heads/" + tree.Branch: accepted.Head, originMain: accepted.Integrated} {
-		now, err := proofGit(ctx, tree.CommonDir, "rev-parse", "--verify", ref+"^{commit}")
-		if err != nil {
-			return err
+
+	s.mu.Lock()
+	// The reservation of this removal would count as a blocker of its own.
+	delete(s.removing, tree.Path)
+	blocker := s.recheckCleanupLocked(review)
+	s.removing[tree.Path] = true
+	s.mu.Unlock()
+	if blocker != "" {
+		return errors.New(blocker)
+	}
+	if err := verifyWorktree(ctx, tree, review.worker.ID); err != nil {
+		return err
+	}
+	ref, err := symbolicHead(ctx, tree.Path)
+	if err != nil {
+		return err
+	}
+	head, err := gitOutput(ctx, tree.Path, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return err
+	}
+	if ref != "refs/heads/"+tree.Branch || head != accepted.Head {
+		return errors.New("the checkout moved while it was checked")
+	}
+	files, err := cleanupChanges(ctx, tree.Path, false)
+	if err != nil {
+		return err
+	}
+	if len(files) > 0 {
+		return errors.New("the checkout holds uncommitted or ignored files")
+	}
+	if review.beforeRemove != nil {
+		if reason := review.beforeRemove(CleanupPreview{Head: head, Integrated: accepted.Integrated}); reason != "" {
+			return errors.New(reason)
 		}
-		if now != want {
-			return errors.New(ref + " moved while the worktree was checked")
-		}
+	}
+	evidence, err := branchEvidence(tree.CommonDir, tree.Branch, accepted.Head)
+	if err != nil || evidence != accepted.BranchEvidence {
+		return errors.Join(errors.New("the branch changed while the worktree was checked"), err)
+	}
+	origin, err := proveInOriginMain(ctx, tree.CommonDir, tree.BaseCommit, head)
+	if err != nil {
+		return fmt.Errorf("not merged into origin/main: %w", err)
+	}
+	if origin != accepted.Integrated {
+		return errors.New(originMain + " moved while the worktree was checked")
 	}
 
 	return nil

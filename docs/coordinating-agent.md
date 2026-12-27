@@ -714,13 +714,15 @@ After you merged a writer's branch, push, make sure `origin/main` is up to date 
 
 The close removes the worktree and branch only when all of this holds:
 
-- `refs/remotes/origin/main` holds the work. Either the branch tip is an ancestor of it, or it is a squash: there is exactly one merge base, the branch has a net change, and merging the branch into `origin/main` changes nothing. A local `main` or an integration branch is no proof. The service never fetches, so a stale ref answers "not merged".
-- The squash check reads no merge attributes and runs no merge driver. It does not apply when the repository has lines in `.git/info/attributes`, or when `origin/main` later changed or reverted the same lines. Fast-forward and merge commits need no such check.
+- `refs/remotes/origin/main` holds the work. Either the branch tip is an ancestor of it (fast-forward or merge commit), or it is a proven squash, as below. A local `main` or an integration branch is no proof. The service never fetches, so a stale ref answers "not merged".
+- A squash is proven only by Git's own squash message: run `git merge --squash BRANCH`, then `git commit --no-edit`, and push. The message must start with `Squashed commit of the following:`, an empty line and `commit ` followed by the full hash of the current branch tip, and the commit must be among the newest 1000 of `origin/main` that the branch does not hold. A squash with another message, such as your own `-m` text or a server's squash merge without that list, is not proven, even when the files are equal: close keeps both.
+- In addition there is exactly one merge base, the branch has a net change, and merging the branch into `origin/main` changes nothing, so a later revert or edit of the same lines keeps both. This check reads no merge attributes and is not run at all while the repository has lines in `.git/info/attributes` or any configuration sets a `merge.<name>.driver`.
+- The branch can be deleted together with the worktree: its ref is a loose file (not packed, as after `git pack-refs` or `git gc`) and no other checkout has it. Otherwise the worktree stays too.
 - The worktree holds no modified, staged, untracked **or ignored** file. Unlike for an unchanged worktree, build output keeps it: delete it, or review the removal in the TUI (F6).
 - Neither reflog lists a commit that the branch no longer reaches, as after an amend, rebase or reset.
 - No other worker, reviewer or process uses the worktree. Close reviewers of the work first.
 
-Otherwise the answer says which of these failed and nothing is removed. If `origin/main` or the branch moves between the check and the removal, the branch stays.
+Otherwise the answer says which of these failed and nothing is removed. Right before Git removes the worktree, the service checks all of it again. If `origin/main` or the branch moves after the worktree is gone, the branch stays.
 
 ### Auto-close and corrections
 

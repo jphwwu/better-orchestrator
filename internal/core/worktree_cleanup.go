@@ -246,12 +246,19 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 
 	// The acceptance is saved before any effect. If it cannot be saved, nothing runs.
 	record := worktreeRemoval{Worktree: *tree, Accepted: newRemovalAcceptance(ctx, review, tree, rechecked, token)}
+	// Merged work loses its worktree only together with its branch, so the
+	// branch deletion must be possible before anything is accepted.
+	if record.Accepted.Integrated != "" {
+		if reason := mergedBranchRefusal(ctx, review.worker.Repository, tree, record.Accepted); reason != "" {
+			return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %s", reason)
+		}
+	}
 	if err := s.writeState(worktreeRemovalFilename(workerID), record); err != nil {
 		return CleanupResult{}, fmt.Errorf("record worktree removal: %w", err)
 	}
 
 	err = removeWorktreeAt(tree.Path, func() error {
-		if err := checkMergedUnchanged(ctx, tree, record.Accepted); err != nil {
+		if err := s.checkMergedUnchanged(ctx, review, tree, record.Accepted); err != nil {
 			return err
 		}
 		_, err := gitOutput(ctx, tree.CommonDir, "--git-dir=.", "worktree", "remove", "--", tree.Path)
