@@ -15,7 +15,7 @@ import (
 
 // The joint check reuses the service's read-only worker and request evidence.
 // A version match establishes that both sides support those semantics.
-const jointCheckVersion = 2
+const jointCheckVersion = 3
 
 func (c *Client) JointCheck(ctx context.Context, repository string, workerIDs []string) (core.JointCheckReport, error) {
 	client, httpClient := *c, *c.http

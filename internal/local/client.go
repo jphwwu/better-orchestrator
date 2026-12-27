@@ -99,6 +99,9 @@ func (c *Client) Start(ctx context.Context, input core.StartInput) (core.Receipt
 		input.Repository = absolute
 	}
 
+	if input.RequiredCases != nil {
+		return c.submit(ctx, "/v4/workers", input)
+	}
 	if input.RunBudget != nil {
 		return c.submit(ctx, "/v3/workers", input)
 	}

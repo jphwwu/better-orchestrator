@@ -73,9 +73,10 @@ type StartInput struct {
 	GitHubRead   []string          `json:"github_read,omitzero" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write, for example specs and tickets in another repository. Each must exist and resolves to a directory without symbolic links at start. Refused: the home directory, its parents and /, dot directories directly under the home directory and everything in them, ~/Library/Keychains, /System/Volumes, the service state, the workers' runtime directories and directories that contain the repository. External links must resolve outside home or into another named read path of this worker, and must pass the same location rules. Dangling links and links to refused targets fail the check at start and each time the runtime opens. Overrides a profile's read paths; an empty list starts without them. Codex workers gain nothing: their sandbox already reads every file"`
 
-	MCPServers    []string `json:"mcp_servers,omitzero" jsonschema:"Names of MCP servers to select for a supported runtime. For Codex, names come from the effective configuration, from plugins, or codex_apps for the ChatGPT connectors, checked at start and again when the thread opens. Replaces a profile's selection. An empty list disables all MCP servers; omission uses the Codex configuration by default."`
-	Skills        []string `json:"skills,omitzero" jsonschema:"Names of skills to import when the selected runtime supports skill imports. An explicit list replaces the profile's list."`
-	CopilotConfig string   `json:"copilot_config,omitempty" jsonschema:"Configuration import mode for runtimes that support it: isolated (default) or user. User mode excludes a server or skill selection."`
+	MCPServers    []string       `json:"mcp_servers,omitzero" jsonschema:"Names of MCP servers to select for a supported runtime. For Codex, names come from the effective configuration, from plugins, or codex_apps for the ChatGPT connectors, checked at start and again when the thread opens. Replaces a profile's selection. An empty list disables all MCP servers; omission uses the Codex configuration by default."`
+	Skills        []string       `json:"skills,omitzero" jsonschema:"Names of skills to import when the selected runtime supports skill imports. An explicit list replaces the profile's list."`
+	CopilotConfig string         `json:"copilot_config,omitempty" jsonschema:"Configuration import mode for runtimes that support it: isolated (default) or user. User mode excludes a server or skill selection."`
+	RequiredCases []RequiredCase `json:"required_cases,omitzero" jsonschema:"Writing workers only. Fixed independent stdout checks set before start and repeated on every completed turn and joint tree. At most eight commands including check_commands."`
 	// CheckCommands are the worker's check (check.go).
 	CheckCommands []string `json:"check_commands,omitzero" jsonschema:"Writing workers only: shell commands the service runs itself, in order, in the worker's worktree in the host sandbox (no network, writes only the worktree and private directories) after each request of the worker completes and before any review starts, for example mvn -q test-compile. A command that exits non-zero or runs longer than the time limit (10 minutes, BETTER_ORCHESTRATOR_CHECK_TIMEOUT) fails the check: with correction_rounds left the failure goes back to the same writer as a correction and the review starts only after a passing check, otherwise the request ends with the failed check and review_outcome says the review did not run. At most 8 commands. Overrides a profile's check commands; an empty list starts without them. The result is the request's check"`
 	// EnvFile and AllowLocalhost give a writer's service-run commands a test
@@ -329,8 +330,9 @@ type RequestWorkerStatus struct {
 	WorktreeRemoved bool      `json:"worktree_removed,omitempty"`
 	DiffBase        *DiffBase `json:"diff_base,omitempty"`
 	worker.StartAccess
-	WorkerClosed bool         `json:"worker_closed,omitempty"`
-	Usage        *WorkerUsage `json:"usage,omitempty"`
+	RequiredCases []RequiredCase `json:"required_cases,omitzero"`
+	WorkerClosed  bool           `json:"worker_closed,omitempty"`
+	Usage         *WorkerUsage   `json:"usage,omitempty"`
 	// CanRetry reports that the request failed and can run again: the worker
 	// accepts a follow-up with the same task, in its worktree.
 	CanRetry bool `json:"can_retry,omitempty"`
@@ -413,6 +415,7 @@ type Worker struct {
 	// worker started with diff_base.
 	DiffBase *DiffBase `json:"diff_base,omitempty"`
 	worker.StartAccess
+	RequiredCases []RequiredCase `json:"required_cases,omitzero"`
 	// WorktreeHandedTo names the worker a restart handed this worker's
 	// worktree and branch to; the worktree is no longer this worker's.
 	WorktreeHandedTo string `json:"worktree_handed_to,omitempty"`
@@ -1530,6 +1533,7 @@ func (w Worker) snapshot() Worker {
 	w.Usage = w.Usage.snapshot()
 	w.DiffBase = w.DiffBase.clone()
 	w.StartAccess = w.StartAccess.Clone()
+	w.RequiredCases = slices.Clone(w.RequiredCases)
 	w.AccountQuota = w.accountQuotaSnapshot(time.Now())
 	w.CreditCap = w.creditCapStatus()
 	w.MaxCredits = clonePtr(w.MaxCredits)

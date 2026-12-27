@@ -56,6 +56,9 @@ func recordWorker(w Worker) workerRecord {
 	if w.ProjectOnly {
 		w.Runtime = projectRuntimeRecord
 	}
+	if w.RequiredCases != nil {
+		w.Role = w.requiredRole()
+	}
 	if w.RunBudget != nil {
 		w.Role = budgetRolePrefix + w.Role
 	}
@@ -221,6 +224,13 @@ func readWorkerFiles(files []historyFile) (map[string]Worker, map[string]string,
 			continue
 		}
 		w.Role = role
+		if w.RequiredCases != nil || strings.HasPrefix(w.Role, requiredRolePrefix) {
+			if w.RequiredCases == nil || w.Role != w.requiredRole() || w.ProjectOnly || w.Runtime == projectRuntimeRecord || validateRequiredCases(w.RequiredCases, len(w.CheckCommands)) != nil {
+				unreadable = append(unreadable, unreadableRecord{name, errors.New("invalid or missing required cases"), []string{id}})
+				continue
+			}
+			w.Role = writing
+		}
 		if w.Runtime == projectRuntimeRecord {
 			// A prior service may have re-saved the record without project_only.
 			w.ProjectOnly = true
