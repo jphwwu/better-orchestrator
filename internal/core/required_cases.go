@@ -1,10 +1,12 @@
 package core
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,7 +16,7 @@ import (
 )
 
 // RequiredCase belongs to the coordinator. Only the invocation, never
-// the comparison or the expected output, runs in the writer's checkout.
+// the comparison or the expected output, runs in the disposable checkout.
 type RequiredCase struct {
 	Version  string `json:"version" jsonschema:"Coordinator's check version"`
 	Command  string `json:"command" jsonschema:"Shell command to invoke with input appended as one argument"`
@@ -152,4 +154,34 @@ func (check *CheckRun) caseStatus(cases []RequiredCase, count int, current Reque
 		return "unverified"
 	}
 	return current.exactMatch(check.Revision)
+}
+
+// Give each invocation its own checkout and private directories, including
+// when a previous required case ran a script supplied by the same writer.
+func runIsolatedCase(ctx context.Context, host sandbox.HostCommand, revision RequestRevision, run func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error), record func(sandbox.HostDirs) (func(), error)) (sandbox.CommandRun, error) {
+	dirs, err := sandbox.NewHostDirs(checkDirectoriesParent, sandbox.RuntimeDirectoryPrefix+"case-")
+	if err != nil {
+		return sandbox.CommandRun{}, err
+	}
+	defer dirs.Remove()
+	checkout := filepath.Join(dirs.Root, "checkout")
+	prepare, cancel := context.WithTimeout(ctx, worktreeAddTimeout)
+	err = materializeCase(prepare, checkout, host.Worktree, revision)
+	cancel()
+	if err != nil {
+		return sandbox.CommandRun{}, fmt.Errorf("prepare required case: %w", err)
+	}
+	if record != nil {
+		release, err := record(dirs)
+		if err != nil {
+			return sandbox.CommandRun{}, err
+		}
+		defer release()
+	}
+	host.Worktree, host.TempDir, host.CacheDir = checkout, dirs.Temp, dirs.Cache
+	out, err := run(ctx, host)
+	if err == nil && !out.Canceled && revision.exactMatch(checkoutRevision(ctx, checkout)) != "verified" {
+		return out, errors.New("required case changed its checkout or made it unverifiable")
+	}
+	return out, err
 }

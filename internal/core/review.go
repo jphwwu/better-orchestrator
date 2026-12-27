@@ -608,7 +608,7 @@ func (r Request) lacksVerdict(reply string) bool {
 	r.Status, r.Error, r.Reply = completed, "", reply
 	if r.Review.verifies(r.RequestID) {
 		_, err := verificationDecisions(verdictText(reply), r.Review.Findings)
-		return err != nil
+		return err != nil && !errors.Is(err, errDuplicateField)
 	}
 	return isMalformedVerdict(reviewOutcome(r, nil).Reason)
 }
@@ -643,7 +643,14 @@ func (review *Review) readVerdict(request Request, ctx context.Context) {
 				Message string `json:"message"`
 			} `json:"findings"`
 		}
-		decoder := json.NewDecoder(strings.NewReader(verdictText(request.Reply)))
+		reply := verdictText(request.Reply)
+		if errors.Is(checkJSONFields(json.NewDecoder(strings.NewReader(reply)), false), errDuplicateField) {
+			// Contradictory claims are incomplete evidence, not a request
+			// to spend another turn reformatting the verdict.
+			review.Reason = "Review contains a duplicate JSON field."
+			break
+		}
+		decoder := json.NewDecoder(strings.NewReader(reply))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&result); err != nil || decoder.Decode(new(any)) != io.EOF {
 			review.Reason = malformedVerdict + "expected one JSON object."
@@ -703,6 +710,9 @@ type findingDecision struct {
 }
 
 func verificationDecisions(reply string, findings []ReviewFinding) (map[string]findingDecision, error) {
+	if errors.Is(checkJSONFields(json.NewDecoder(strings.NewReader(reply)), false), errDuplicateField) {
+		return nil, errDuplicateField
+	}
 	var result struct {
 		Findings []findingDecision `json:"findings"`
 	}
@@ -789,6 +799,15 @@ func (s *Service) restoreReviews() {
 
 func (s *Service) restoreWriterReviews(writer Worker) error {
 	for _, id := range writer.RequestIDs {
+		// A joint reviewer owns its result. Its synthetic scope has no
+		// parent request whose panel could restore this member.
+		if strings.HasPrefix(writer.ReviewOf, jointScopePrefix) {
+			member := ReviewerResult{WorkerID: writer.ID, RequestID: id}
+			if err := s.restoreReviewer(writer.ReviewOf, &member); err != nil {
+				return err
+			}
+			continue
+		}
 		parent := &s.requests[id].request
 		for i := range parent.ReviewHistory {
 			if err := s.restoreReview(parent, &parent.ReviewHistory[i]); err != nil {

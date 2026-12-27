@@ -246,3 +246,56 @@ func TestJointReviewRefusesDifferentRunsAndBudgets(t *testing.T) {
 		})
 	}
 }
+
+func TestJointReviewInterruptedDuringVerdictDoesNotStayPending(t *testing.T) {
+	t.Parallel()
+	repo := initStartupTestRepository(t)
+	start := StartInput{Repository: repo, Role: writing, Task: "Write file", WorkerOwner: WorkerOwner{OwnerID: "owner"}, Reviewer: reviewerWith(0), CheckCommands: []string{"true"}}
+	f := startCheckFixture(t, t.TempDir(), start, nil)
+	commitTestFile(t, f.checkout, "one", "1", "First")
+	f.writer.reply <- "Done"
+	first := f.wait(f.receipt.RequestID)
+	f.turn(f.reviewer)
+	f.reviewer.reply <- coveredClean
+	f.wait(first.Review.ReviewerRequestID)
+	start.Reviewer = ReviewerOptions{}
+	second, err := f.Start(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitTestFile(t, f.turn(f.writer).Checkout, "two", "2", "Second")
+	f.writer.reply <- "Done"
+	f.wait(second.RequestID)
+	s := f.Service
+	input := JointCheckInput{Repository: repo, Run: runJointFixtureCommand, Inspect: func(ctx context.Context) ([]RequestChanges, error) {
+		return []RequestChanges{inspectChanges(t, s, first.RequestID, false), inspectChanges(t, s, second.RequestID, false)}, nil
+	}}
+	opts := JointReviewOptions{SubmissionID: "interrupted", Reviewer: ReviewerSpec{Runtime: RuntimeOpenCode}}
+	pending, err := s.CheckJointReview(t.Context(), input, "owner", opts)
+	if err != nil || pending.CombinedReview == nil {
+		t.Fatalf("joint: %+v %v", pending, err)
+	}
+	turn := f.turn(f.reviewer)
+	f.stop()
+	f.WaitForShutdown()
+	// A crash can also leave the owned snapshot behind.
+	if err := os.MkdirAll(turn.Checkout, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(turn.Checkout, ".owned-by-"+pending.CombinedReview.ReviewerWorkerID), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s = restartService(t, f.stateDir)
+	status, err := s.Status(turn.RequestID)
+	if err != nil || status.Status != interrupted || !status.WorkerClosed || status.Review == nil || status.Review.Status != reviewIncomplete || !strings.Contains(status.Review.Reason, interrupted) {
+		t.Errorf("interrupted request: %s closed=%t err=%v", status.Status, status.WorkerClosed, err)
+	}
+	if _, err := os.Stat(turn.Checkout); !os.IsNotExist(err) {
+		t.Errorf("snapshot still present: %v", err)
+	}
+	opts.Reviewer = ReviewerSpec{}
+	report, err := s.CheckJointReview(t.Context(), input, "owner", opts)
+	if err == nil || report.ReadyForDecision || report.CombinedReview == nil || report.CombinedReview.Status != reviewIncomplete || !strings.Contains(report.Blocker, interrupted) || report.CombinedReview.ReviewerRequestID != turn.RequestID {
+		t.Fatalf("replayed review: %s %s %v", report.ReviewCoverage, report.Blocker, err)
+	}
+}

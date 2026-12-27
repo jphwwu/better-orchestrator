@@ -278,7 +278,13 @@ func runJointCommands(ctx context.Context, input JointCheckInput, dirs sandbox.H
 			host := dirs.Command(command, checkout)
 			host.Timeout, host.OutputLimit = input.Timeout, CheckOutputLimit
 			started := time.Now()
-			out, err := input.Run(ctx, host)
+			var out sandbox.CommandRun
+			var err error
+			if step.required != nil {
+				out, err = runIsolatedCase(ctx, host, combined, input.Run, nil)
+			} else {
+				out, err = input.Run(ctx, host)
+			}
 			if err != nil {
 				return fmt.Errorf("writer %s, request %s, check %q: %w", writer.WorkerID, writer.RequestID, command, (redact.Filter{}).Error(err))
 			}

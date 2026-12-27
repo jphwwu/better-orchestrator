@@ -118,3 +118,21 @@ func TestGuideBindsFollowUpToOriginalOwner(t *testing.T) {
 		t.Fatal("former owner acquired run on resume")
 	}
 }
+
+func TestGuideBlocksProjectOnlyReviewSourceBeforeFirstStart(t *testing.T) {
+	setFakeCopilot(t, t.TempDir()+"/fake.log")
+	s, _, _ := openStartOptionsService(t, t.TempDir(), false)
+	s.backends.Register(worker.Runtime(RuntimeCopilot), s.backends.Registered(worker.Codex))
+	owner := WorkerOwner{OwnerID: "owner"}
+	plan := GuidePlan{Run: "preflight", Repository: initStartupTestRepository(t), Tasks: []GuideTask{
+		{Name: "first", Task: "One", Runtime: RuntimeCodex},
+		{Name: "second", Task: "Two", Runtime: RuntimeCodex},
+		{Name: "third", Task: "Three\nReview source: terms.md", Runtime: RuntimeCopilot, ProjectOnly: true},
+	}}
+	for _, confirm := range []string{"", "stale"} {
+		report, err := s.Guide(t.Context(), owner, GuideInput{Plan: plan, Confirm: confirm})
+		if err == nil || !strings.Contains(err.Error(), "third") || !strings.Contains(err.Error(), "project_only") || !strings.Contains(err.Error(), "review") || report.Confirm != "" || len(s.List().Workers) != 0 {
+			t.Errorf("incompatible plan did not identify required review: confirm=%q err=%v", report.Confirm, err)
+		}
+	}
+}

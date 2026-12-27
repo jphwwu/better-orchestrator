@@ -21,7 +21,9 @@ func (s *Service) preparePanelLocked(writer Worker, parent *Request, options Rev
 	parent.Review = panel
 
 	task, _ := s.reviewTaskLocked(writer, *parent)
-	if snapshot.instructions != "" && snapshot.instructions != task {
+	if _, complete := s.reviewRequestIDsLocked(writer); !complete {
+		snapshot.sourceProblem = "Missing prior writer history. Inspect the worktree handover before requesting another review."
+	} else if snapshot.instructions != "" && snapshot.instructions != task {
 		snapshot.sourceProblem = "Review instructions changed during capture. Request review again."
 	}
 	if snapshot.sourceProblem != "" {
@@ -83,6 +85,33 @@ func (s *Service) newReviewWorker(writer Worker, writerRequestID string, options
 	}
 }
 
+// All writers that used this worktree contribute instructions and review
+// obligations. The successor repeats the active task, but not earlier turns.
+func (s *Service) reviewRequestIDsLocked(w Worker) ([]string, bool) {
+	ids := w.RequestIDs
+	seen := map[string]bool{}
+	for w.AdoptedFrom != "" {
+		if seen[w.ID] || len(w.RequestIDs) == 0 {
+			return nil, false
+		}
+		seen[w.ID] = true
+		first := s.requests[w.RequestIDs[0]]
+		if first == nil {
+			return nil, false
+		}
+		prior := s.requests[first.request.RestartOf]
+		if prior == nil || prior.request.WorkerID != w.AdoptedFrom || s.setAside[w.AdoptedFrom] {
+			return nil, false
+		}
+		w = s.requestWorkerLocked(prior.request)
+		if !slices.Contains(w.RequestIDs, prior.request.RequestID) {
+			return nil, false
+		}
+		ids = slices.Concat(w.RequestIDs, ids)
+	}
+	return ids, true
+}
+
 // reviewTaskLocked is the task a review of parent checks: the first task,
 // then every later follow-up and answered question up to parent, each marked
 // as overriding, in the order the requests ran. A message with delivery
@@ -91,7 +120,8 @@ func (s *Service) newReviewWorker(writer Worker, writerRequestID string, options
 func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, later bool) {
 	const laterInstruction = "\n\nLater instruction (overrides earlier instructions):\n"
 	var requests []Request
-	for _, id := range writer.RequestIDs {
+	ids, _ := s.reviewRequestIDsLocked(writer)
+	for _, id := range ids {
 		run := s.requests[id]
 		if run == nil {
 			continue
@@ -109,7 +139,7 @@ func (s *Service) reviewTaskLocked(writer Worker, parent Request) (task string, 
 	for _, request := range requests {
 		id := request.RequestID
 
-		if request.CorrectionRootID == "" && !s.repeatsDeliveredTaskLocked(request) {
+		if request.CorrectionRootID == "" && request.RestartOf == "" && !s.repeatsDeliveredTaskLocked(request) {
 			if text.Len() > 0 {
 				text.WriteString(laterInstruction)
 				later = true
@@ -228,8 +258,12 @@ func passedCheckNote(writer Worker, check *CheckRun, revision RequestRevision) s
 	if writer.EnvFile != "" || len(writer.AllowLocalhost) > 0 {
 		with = ", with the writer's test database (env file and localhost ports)"
 	}
-	return fmt.Sprintf("\n\nThe writer's check passed on the reviewed revision: the service ran %s in the writer's worktree in the host sandbox%s. "+
-		"You cannot run it yourself: this snapshot is not a buildable checkout and you have no database access.", strings.Join(commands, ", then "), with)
+	location := "in the writer's worktree"
+	if len(writer.RequiredCases) > 0 {
+		location = "with a fresh checkout for each required case"
+	}
+	return fmt.Sprintf("\n\nThe writer's check passed on the reviewed revision: the service ran %s %s in the host sandbox%s. "+
+		"You cannot run it yourself: this snapshot is not a buildable checkout and you have no database access.", strings.Join(commands, ", then "), location, with)
 }
 
 func reviewReadPathsPrompt(w Worker) string {

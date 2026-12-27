@@ -2,8 +2,6 @@ package core
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -70,7 +68,7 @@ func (p GuidePlan) starts(owner WorkerOwner) ([]StartInput, error) {
 		return nil, errors.New("guide requires a run, an absolute repository path and at least two tasks")
 	}
 	seen := map[string]bool{}
-	digest := guideDigest(p)
+	digest := jsonDigest(p)
 	var starts []StartInput
 	for _, task := range p.Tasks {
 		if task.Name == "" || task.Name != workerName(task.Name) || strings.Contains(task.Name, " ") || seen[task.Name] || strings.TrimSpace(task.Task) == "" {
@@ -86,7 +84,7 @@ func (p GuidePlan) starts(owner WorkerOwner) ([]StartInput, error) {
 		if task.Reviewer != nil {
 			input.Reviewer.Reviewers = []ReviewerSpec{*task.Reviewer}
 		}
-		input.SubmissionID = "guide:" + guideDigest([]any{owner.OwnerID, p.Run, len(starts)})
+		input.SubmissionID = "guide:" + jsonDigest([]any{owner.OwnerID, p.Run, len(starts)})
 		input.guidePlan = digest
 		if err := input.validateRunBudget(); err != nil {
 			return nil, err
@@ -136,9 +134,12 @@ func (s *Service) Guide(ctx context.Context, owner WorkerOwner, input GuideInput
 				return GuideReport{}, errors.New("finish the current request before following up in the guide")
 			}
 			start := starts[i]
+			if err := guideReviewAccess(start, input.Follow.Task); err != nil {
+				return GuideReport{}, err
+			}
 			target := runSubmitTarget{scope: runScope{owner: owner.OwnerID, label: start.RunLabel}, expectedRequest: current.RequestID}
 			next := SubmitInput{WorkerOwner: owner, WorkerID: current.WorkerID, Reviewer: start.Reviewer, Task: input.Follow.Task,
-				SubmissionID: "guide-follow:" + guideDigest([]string{start.SubmissionID, current.RequestID})}
+				SubmissionID: "guide-follow:" + jsonDigest([]string{start.SubmissionID, current.RequestID})}
 			if _, err := s.submitScoped(ctx, next, Coordinator, nil, nil, &target); err != nil {
 				return GuideReport{}, err
 			}
@@ -170,7 +171,7 @@ func (s *Service) Guide(ctx context.Context, owner WorkerOwner, input GuideInput
 		}
 		report.JointAccess = access
 	}
-	report.Confirm = guideDigest([]any{owner.OwnerID, starts[0].guidePlan, report.Preview, report.JointAccess})
+	report.Confirm = jsonDigest([]any{owner.OwnerID, starts[0].guidePlan, report.Preview, report.JointAccess})
 	if input.Confirm == "" {
 		return report, nil
 	}
@@ -190,11 +191,6 @@ func (s *Service) Guide(ctx context.Context, owner WorkerOwner, input GuideInput
 		}
 	}
 	return s.guideStatus(starts)
-}
-
-func guideDigest(value any) string {
-	data, _ := json.Marshal(value)
-	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 // Recover by the original owner-scoped submissions, never by display name.
@@ -246,7 +242,17 @@ func (s *Service) guideStatus(starts []StartInput) (GuideReport, error) {
 	return report, nil
 }
 
+func guideReviewAccess(start StartInput, task string) error {
+	if start.ProjectOnly && len(reviewDocuments(task)) > 0 {
+		return errors.New("a named review source requires an independent review, unavailable with project_only. Reconsider the plan before starting")
+	}
+	return nil
+}
+
 func (s *Service) previewGuideTask(ctx context.Context, start StartInput) (WorkerStartPreview, error) {
+	if err := guideReviewAccess(start, start.Task); err != nil {
+		return WorkerStartPreview{}, err
+	}
 	if err := guideRuntime(start.Runtime, start.Model); err != nil {
 		return WorkerStartPreview{}, err
 	}

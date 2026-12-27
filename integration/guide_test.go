@@ -302,6 +302,46 @@ func TestGuideJointSelectionAndRestart(t *testing.T) {
 	if !strings.Contains(resumed, "Joint alpha + beta: ready for a manual decision") || gitInCheckout(h, h.repo, "show-ref") != refs {
 		t.Fatal(resumed)
 	}
+	// A new individual review changes the combined scope without changing
+	// the writer request. The original submission must never spend again.
+	var alpha string
+	for _, w := range cliJSON[core.WorkerList](owner, "list").Workers {
+		if w.ID == workers["alpha"].ID {
+			alpha = w.LatestRequestID
+		}
+	}
+	reviewer := cliJSON[testReceipt](owner, "review", alpha, "--reviewer-runtime", "codex")
+	pollUntil(t, func() bool {
+		change := cliJSON[core.RequestChanges](owner, "changes", alpha)
+		return change.Acceptance.Ready && change.Review != nil && change.Review.ReviewerRequestID == reviewer.RequestID
+	})
+	assertReviewCount := func(want int) {
+		t.Helper()
+		list := cliJSON[core.WorkerList](owner, "list")
+		if len(list.RunCostReports) != 1 {
+			t.Fatal("missing run costs")
+		}
+		for _, costs := range list.RunCostReports {
+			if got := costs.ByStep["review"].Parts; got != want {
+				t.Fatalf("review starts %d, want %d", got, want)
+			}
+		}
+	}
+	stale := guideCLI(t, owner, file, "joint-status\njoint\njoint-status refreshed\n")
+	if strings.Count(stale, "different submission") != 2 || strings.Contains(stale, "ready for a manual decision") {
+		t.Fatalf("stale review reused: %s", stale)
+	}
+	assertReviewCount(3)
+	renewed := guideCLI(t, owner, file, "joint-new refreshed\n")
+	if !strings.Contains(stale, "joint-new NAME") || !strings.Contains(renewed, "Joint alpha + beta: pending") || strings.Contains(renewed, "Refused") {
+		t.Fatalf("no deliberate fresh submission: %s", renewed)
+	}
+	replay := guideCLI(t, owner, file, "joint-new refreshed\njoint-status refreshed\n")
+	if !strings.Contains(replay, "Joint alpha + beta: ready for a manual decision") || strings.Contains(replay, "Refused") || gitInCheckout(h, h.repo, "show-ref") != refs {
+		t.Fatalf("named submission did not replay: %s", replay)
+	}
+	assertReviewCount(4)
+
 }
 
 func TestGuideRejectsConflictingInstructions(t *testing.T) {
