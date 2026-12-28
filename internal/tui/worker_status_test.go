@@ -277,7 +277,7 @@ func TestOpenCodeGoWorkerDetailsExplainPlanUsage(t *testing.T) {
 		m = shortcut(m, tea.KeyCtrlE)
 		body := strings.ReplaceAll(strings.Join(screen(m), " "), "│", " ")
 		text := strings.Join(strings.Fields(body), " ")
-		for _, want := range []string{"Billing unknown", "OpenCode Go", "Ctrl+A", "$0", "plan quota"} {
+		for _, want := range []string{"Billing unknown", "OpenCode Go", "Ctrl+A", "Estimates cannot confirm charges", "$0", "plan quota"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("width %d lacks %q: %s", width, want, text)
 			}
