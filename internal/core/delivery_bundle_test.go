@@ -294,6 +294,12 @@ func TestAnUnreadableOrForeignBundleFileIsSkippedAndDoesNotStopTheService(t *tes
 	if err := os.WriteFile(filepath.Join(directory, confirmedAcksFile), []byte(`{}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The process umask can turn 0644 into a valid private file on creation.
+	for _, name := range []string{"bundle_loose.json", confirmedAcksFile} {
+		if err := os.Chmod(filepath.Join(directory, name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	f.restart()
 	again := f.wait(bundleOwner, "")

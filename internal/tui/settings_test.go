@@ -345,6 +345,10 @@ func writeSettingsFixture(t *testing.T, contents string, mode os.FileMode) strin
 	if err := os.WriteFile(file, []byte(contents), mode); err != nil {
 		t.Fatal(err)
 	}
+	// Set the exact mode under test even when the process umask is restrictive.
+	if err := os.Chmod(file, mode); err != nil {
+		t.Fatal(err)
+	}
 
 	return file
 }
