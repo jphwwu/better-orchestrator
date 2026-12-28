@@ -160,7 +160,11 @@ func (s *theme) claudeSubagentEntry(agent local.ClaudeSubagent, name string, wid
 			word, _ := subagentStatus(agent, time.Now())
 			status = s.styledStatus(word)
 			if lipgloss.Width(status) > room {
-				status = lipgloss.NewStyle().Foreground(s.statusColor(word)).Render(statusGlyph(word))
+				glyph := statusGlyph(word)
+				if word == "unknown" {
+					glyph = "?" // Without the state word, ○ would look finished.
+				}
+				status = lipgloss.NewStyle().Foreground(s.statusColor(word)).Render(glyph)
 			}
 		}
 		return []string{fit(marker+status+" "+style.Render(name), width)}

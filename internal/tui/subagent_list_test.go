@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -63,5 +64,30 @@ func TestMainListKeepsSubagentIDsVisibleWhenNamesMatch(t *testing.T) {
 				m = shortcut(m, tea.KeyDown)
 			}
 		}
+	}
+}
+
+func TestMainListDistinguishesSubagentStatesOnOneLine(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		state, glyph        string
+		lastEvent, finished time.Time
+	}{
+		{"running", "●", now, time.Time{}},
+		{"finished", "○", now, now},
+		{"unknown", "?", now.Add(-3 * time.Hour), time.Time{}},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			m := flatTestModel(80, 7)
+			m.sessions[0].subagents = []local.ClaudeSubagent{{
+				ID: "agent", Description: "Review cleanup script",
+				LastEventAt: tc.lastEvent, FinishedAt: tc.finished,
+			}}
+			m.selectClaudeSubagent("agent")
+			list := ansi.Strip(strings.Join(m.workerList(25, m.geometry()), "\n"))
+			if !strings.Contains(list, "▌ "+tc.glyph+" Review cleanup script") {
+				t.Fatalf("25-column list does not show the %s state beside the name:\n%s", tc.state, list)
+			}
+		})
 	}
 }
