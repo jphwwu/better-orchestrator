@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// keyNotation picks how Control shortcuts are written on screen. The TUI
+// keyNotation picks how Control and Alt shortcuts are written on screen. The TUI
 // decides once at startup from the operating system of its own process, so
 // the shell that launched it does not matter.
 type keyNotation struct {
@@ -76,7 +76,10 @@ func (n keyNotation) show(key string) string {
 		return n.ctrl(strings.ToUpper(letter))
 	}
 	if rest, ok := strings.CutPrefix(key, "alt+"); ok {
-		return "Alt+" + n.show(rest)
+		if len(rest) == 1 {
+			return n.alt(strings.ToUpper(rest))
+		}
+		return n.alt(n.show(rest))
 	}
 	if rest, ok := strings.CutPrefix(key, "shift+"); ok {
 		return "Shift+" + n.show(rest)
@@ -95,7 +98,7 @@ func (n keyNotation) show(key string) string {
 		return "PgUp"
 	case "pgdown":
 		return "PgDn"
-	case "enter", "esc", "tab", "space":
+	case "enter", "esc", "tab", "space", "backspace":
 		return strings.ToUpper(key[:1]) + key[1:]
 	}
 
