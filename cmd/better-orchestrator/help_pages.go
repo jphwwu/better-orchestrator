@@ -1005,10 +1005,11 @@ then be picked up with wait --any.`,
 		summary: "Archive an idle worker owned by this conversation.",
 		usage:   []string{"close WORKER_ID [--wait]"},
 		description: `Archive an idle shared-service worker you own and print its worker ID,
-name and where it went (the archive, TUI Ctrl+Y). Its history and worktree
-remain available for inspection and cleanup. A worker that is still
-canceling is refused; --wait waits up to 30 seconds for it to become ready
-and then closes it.`,
+name and where it went (the archive, TUI Ctrl+Y). History stays available.
+Check the result for worktree and branch removal. Local writer output in
+.bo-out/ at the worktree root keeps both, even when Git ignores it.
+For a worker still canceling, use --wait to wait up to 30 seconds for it
+to become ready and then close it.`,
 		options: `Options
   --wait         Wait up to 30 seconds for a canceling worker.`,
 		examples: []string{"close WORKER_ID", "cancel WORKER_ID && better-orchestrator close WORKER_ID --wait"},

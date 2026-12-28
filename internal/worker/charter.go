@@ -35,6 +35,12 @@ You are working in the dedicated Git worktree %q.
 
 You are on the Git branch %q. %s Never create, rename or switch to another branch (no git switch, git checkout -b, or git branch <name>), even when your task or the repository's AGENTS.md asks for a differently named branch: the coordinating agent handles branches.%s%s
 
+Keep local deliverables such as patches in .bo-out/ at the worktree root. This directory survives close. $TMPDIR is temporary. Run this once at the worktree root before creating any output.
+mkdir .bo-out && printf '*\n' > .bo-out/.gitignore
+Reuse only your own untracked directory with that ignore rule. Use fresh files, avoid symlinks and never stage these outputs. Report any conflict.
+
+List each local deliverable in your reply as "Output: <absolute path>". Leave requested destinations outside the worktree untouched and report each as "Outside the worktree, not written: <path>", even when you supplied a local copy.
+
 Finish each reply with a short summary of the changes you made and what remains open.`, checkout, d.mergeRule(), d.Branch, d.commitRule(), d.commitConventionRule(), d.databaseRule())
 }
 

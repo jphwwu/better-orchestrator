@@ -400,3 +400,19 @@ func TestProcessListingCutShortByItsTimeoutIsNotTrusted(t *testing.T) {
 		t.Fatalf("processes = %v, want an error for a listing that did not finish", processes)
 	}
 }
+
+func TestCloseFlagsALinkInPlaceOfWriterOutput(t *testing.T) {
+	t.Parallel()
+	repo := initStartupTestRepository(t)
+	commitTestFile(t, repo, ".gitignore", "/.bo-out\n", "Ignore local output")
+	service, writer := startFinishedWriter(t, repo, nil)
+	output := filepath.Join(writer.Worktree.Path, ".bo-out")
+	if err := os.Symlink("missing", output); err != nil {
+		t.Fatal(err)
+	}
+
+	requireWorktreeKept(t, service, writer, closeWriterFor(t, service, writer), ".bo-out is a symbolic link")
+	if target, err := os.Readlink(output); err != nil || target != "missing" {
+		t.Fatalf("output link after close = %q, %v", target, err)
+	}
+}

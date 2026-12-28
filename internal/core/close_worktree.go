@@ -18,8 +18,8 @@ import (
 // file, no unfinished Git operation, no stash of the branch, no other worker
 // and no other process whose working directory is in the worktree. A branch at
 // the base the worktree started from must have no other commit in a reflog;
-// files Git ignores do not count, but the result lists them. A branch that
-// moved beyond its base goes only when origin/main provably holds its work
+// only .bo-out keeps it for ignored files. The result lists those removed.
+// A branch beyond its base goes only when origin/main provably holds its work
 // (proveInOriginMain), its reflogs list no discarded commit and the worktree
 // holds no ignored file either. Otherwise everything stays, and the result
 // says why. The worker has stopped when this runs.
@@ -180,6 +180,16 @@ func closedWorktreeHolds(ctx context.Context, tree *Worktree, preview CleanupPre
 	ignored, err = ignoredEntries(ctx, tree.Path)
 	if err != nil {
 		return "could not list its ignored files: " + err.Error(), nil
+	}
+	// A writer can leave local output even in a Git-clean checkout. Check
+	// the entry itself, including a dangling link, without inspecting its target.
+	if info, err := os.Lstat(filepath.Join(tree.Path, ".bo-out")); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return ".bo-out is a symbolic link. Do not follow it", nil
+		}
+		return "it holds .bo-out. Inspect the writer's output before cleanup", nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "could not check .bo-out: " + err.Error(), nil
 	}
 	// The permission to delete ignored files covers an unchanged worktree only.
 	if moved && len(ignored) > 0 {

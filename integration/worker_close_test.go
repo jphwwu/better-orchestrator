@@ -394,3 +394,38 @@ func TestCloseRemovesAnUnchangedWritersWorktreeAndKeepsOneWithWork(t *testing.T)
 	}
 	gitInCheckout(h, h.repo, "show-ref", "--verify", "refs/heads/"+changedTree.Branch)
 }
+
+func TestCloseKeepsLocalWriterOutputUntilCollected(t *testing.T) {
+	const task = "Prepare a patch for another checkout."
+	release := make(chan struct{})
+	close(release)
+	h := newHarness(t, writingModel(map[string]string{
+		task: `mkdir .bo-out && printf '*\n' > .bo-out/.gitignore && printf patch > .bo-out/fix.patch`,
+	}, release))
+	commitInitialFile(h)
+	owner := inCodexThread(h, deliveryOwnerSession)
+	writer := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--role", "writing", "--task", task)
+	if result := cliJSON[testRequest](owner, "wait", writer.RequestID); result.Status != "completed" {
+		t.Fatalf("writing request failed: %+v", result)
+	}
+	tree := findWritingCheckout(t, cliJSON[listedWorktrees](owner, "list"), writer.WorkerID)
+	if status := gitInCheckout(h, tree.Path, "status", "--porcelain"); status != "" {
+		t.Fatalf("local output changed Git status: %s", status)
+	}
+
+	kept := cliJSON[closeWorktreeReceipt](owner, "close", writer.WorkerID)
+	if kept.WorktreeRemoved || kept.BranchRemoved || !strings.Contains(kept.WorktreeKept, ".bo-out") {
+		t.Fatalf("close with output = %+v", kept)
+	}
+	output := filepath.Join(tree.Path, ".bo-out")
+	if got := readFile(t, filepath.Join(output, "fix.patch")); got != "patch" {
+		t.Fatalf("patch after close = %q", got)
+	}
+
+	if err := os.Rename(output, filepath.Join(t.TempDir(), "collected")); err != nil {
+		t.Fatal(err)
+	}
+	if retry := cliJSON[closeWorktreeReceipt](owner, "close", writer.WorkerID); !retry.WorktreeRemoved || !retry.BranchRemoved {
+		t.Fatalf("close after collection = %+v", retry)
+	}
+}
