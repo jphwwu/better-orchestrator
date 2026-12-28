@@ -45,3 +45,41 @@ func TestInterruptedWorkerCardsKeepWorkerAndRequestStateSeparate(t *testing.T) {
 		}
 	}
 }
+
+func TestStateViewKeepsConversationBesideRequestNotice(t *testing.T) {
+	for _, tc := range []struct {
+		status, note string
+	}{
+		{"interrupted", "interrupted"},
+		{"", "outcome unknown"},
+		{"completed", "prior interruption"},
+	} {
+		m := oneWorkerModel("ready", core.Request{Status: tc.status})
+		m.settings = &local.TUISettings{WorkerGrouping: local.GroupByState}
+		w := &m.data.Workers[0]
+		w.OwnerID, w.OwnerLabel = "night", "Night run"
+		w.RequestIDs = []string{"old", "r"}
+		m.data.Requests["old"] = core.Request{Status: "interrupted"}
+		w.Role = writingRole
+		w.Worktree = &core.Worktree{Branch: "worker/night"}
+		m.changeCounts = map[string]changeCount{w.ID: {known: true, changed: 1}}
+		rows := m.groupedWorkerEntry(*w, m.cardInfo(*w), 36, true, "")
+		if !strings.Contains(rows[1], tc.note) || !strings.Contains(rows[1], w.OwnerLabel) {
+			t.Errorf("missing %q or conversation in %q", tc.note, rows[1])
+		}
+	}
+}
+
+func TestStateViewKeepsProgressCheckAfterAnInterruption(t *testing.T) {
+	m := oneWorkerModel("working", core.Request{Status: "working"})
+	m.settings = &local.TUISettings{WorkerGrouping: local.GroupByState}
+	w := &m.data.Workers[0]
+	w.OwnerID, w.OwnerLabel = "night", "Night run"
+	w.RequestIDs = []string{"old", "r"}
+	w.ProgressCheck = &core.ProgressCheck{Episode: 1}
+	m.data.Requests["old"] = core.Request{Status: "interrupted"}
+	rows := m.groupedWorkerEntry(*w, m.cardInfo(*w), 38, true, "")
+	if !strings.Contains(rows[1], "prior interruption") || !strings.Contains(rows[1], "Check progress") {
+		t.Errorf("missing interruption or progress check in %q", rows[1])
+	}
+}
