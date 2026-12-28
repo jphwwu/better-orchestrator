@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
@@ -146,8 +147,7 @@ func (m model) hasSelectedWorker() bool {
 	return m.selected >= 0 && m.selected < len(m.data.Workers) && m.selectedNative == "" && m.focusedSection == nil
 }
 
-func (s *theme) claudeSubagentEntry(agent local.ClaudeSubagent, width, rows int, selected bool) []string {
-	name := subagentName(agent)
+func (s *theme) claudeSubagentEntry(agent local.ClaudeSubagent, name string, width, rows int, selected bool) []string {
 	marker, style := "  ", s.text
 	if selected {
 		marker, style = s.active.Render("▌")+" ", s.bold
@@ -155,6 +155,14 @@ func (s *theme) claudeSubagentEntry(agent local.ClaudeSubagent, width, rows int,
 
 	status := s.claudeSubagentStatus(agent)
 	if rows == 1 {
+		room := width - lipgloss.Width(marker+name) - 1
+		if lipgloss.Width(status) > room {
+			word, _ := subagentStatus(agent, time.Now())
+			status = s.styledStatus(word)
+			if lipgloss.Width(status) > room {
+				status = lipgloss.NewStyle().Foreground(s.statusColor(word)).Render(statusGlyph(word))
+			}
+		}
 		return []string{fit(marker+status+" "+style.Render(name), width)}
 	}
 

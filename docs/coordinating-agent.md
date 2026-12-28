@@ -317,7 +317,9 @@ Use `reply REQUEST_ID` to print the reply without waiting. If the request is sti
 
 ### Name an Inbox row
 
-When you point the user to a row on the Inbox (Ctrl+L), use the words the table can show. A pending approval reads `review approval`, a pending question `answer question`, both together `review + answer`; before the TUI has the request's details, a waiting worker reads `awaiting approval` or `awaiting answer`. A Claude subagent reads `type · description`. In a narrow table a subagent whose type another subagent of the tab shares shows its description alone, which can be cut in the middle, so name a subagent by its description. Subagents whose names would still read the same end in the last characters of their agent ID, such as `general-… · d5a1`. Selecting the row shows the whole type, description and agent ID below the table.
+When you point the user to a row on the Inbox (Ctrl+L), use the words the table can show. A pending approval reads `review approval`, a pending question `answer question`, both together `review + answer`; before the TUI has the request's details, a waiting worker reads `awaiting approval` or `awaiting answer`.
+
+On the main screen and in the Inbox, name a Claude subagent by its description. The list shows `type · description` when it fits. If the type is shared or missing and the label is too wide, the list shows the description alone, shortened in the middle if needed. Matching labels end in distinguishing characters from the agent ID, as in `general-… · d5a1`. A single-line entry on the main screen can drop the elapsed time and show just the status glyph beside the name. Select the row to see the full type, description and agent ID in the history pane.
 
 ### Recover a writer after a lost response
 

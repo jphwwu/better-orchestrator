@@ -24,7 +24,7 @@ func (m model) workerList(width int, g geometry) []string {
 		return lines
 	}
 
-	var lines []string
+	var lines, labels []string
 	for _, entry := range m.workerListEntries(g) {
 		switch entry.selection.kind {
 		case sectionRow:
@@ -35,7 +35,16 @@ func (m model) workerList(width int, g geometry) []string {
 				lines = append(lines, fit(s.bold.Render(subagentHeading(agents[entry.index])), width))
 			}
 
-			lines = append(lines, s.claudeSubagentEntry(agents[entry.index], width, entry.rows, entry.selected)...)
+			if labels == nil {
+				// All subagent entries have the same height. A single line
+				// needs room for the status glyph next to the selection marker.
+				room := width - 2
+				if entry.rows == 1 {
+					room -= 2
+				}
+				labels = subagentLabels(agents, max(1, room))
+			}
+			lines = append(lines, s.claudeSubagentEntry(agents[entry.index], labels[entry.index], width, entry.rows, entry.selected)...)
 			continue
 		}
 
