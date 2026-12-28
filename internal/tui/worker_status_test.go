@@ -265,3 +265,44 @@ func TestWorkerStatusShowsNoQuotaLineForACopilotWorkerWithoutOne(t *testing.T) {
 		t.Fatalf("a Copilot worker without a quota shows a quota line:\n%s", text)
 	}
 }
+
+func TestOpenCodeGoWorkerDetailsExplainPlanUsage(t *testing.T) {
+	for _, width := range []int{36, 80, 120} {
+		m := testModel(width, 32)
+		reader := &fakeQuotaReader{report: quotaReport()}
+		m.quotaReader = reader
+		w := &m.data.Workers[0]
+		w.Runtime, w.Provider, w.BillingMode = core.RuntimeOpenCode, "opencode-go", "unknown"
+		w.AccountQuota = &core.AccountQuota{Status: "unavailable"}
+		m = shortcut(m, tea.KeyCtrlE)
+		body := strings.ReplaceAll(strings.Join(screen(m), " "), "│", " ")
+		text := strings.Join(strings.Fields(body), " ")
+		for _, want := range []string{"Billing unknown", "OpenCode Go", "Ctrl+A", "$0", "plan quota"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("width %d lacks %q: %s", width, want, text)
+			}
+		}
+		if reader.calls != 0 || strings.Contains(text, "% left") {
+			t.Fatalf("worker details fetched or attributed plan usage: %s", text)
+		}
+		m, cmd := pressKeyType(m, tea.KeyCtrlA)
+		if m.quotas == nil || cmd == nil {
+			t.Fatalf("width %d: Ctrl+A from details did not open account quotas", width)
+		}
+	}
+}
+
+func TestOpenCodeGoWorkerHintNeedsProviderAndUnknownBilling(t *testing.T) {
+	for _, tc := range []struct{ provider, billing string }{
+		{"opencode", "unknown"}, {"openai", "unknown"}, {"opencode-go", "api"},
+	} {
+		m := testModel(100, 30)
+		w := &m.data.Workers[0]
+		w.Runtime, w.Provider, w.BillingMode = core.RuntimeOpenCode, tc.provider, worker.BillingMode(tc.billing)
+		w.Model = "opencode-go/glm-5.3"
+		text := strings.Join(screen(shortcut(m, tea.KeyCtrlE)), "\n")
+		if strings.Contains(text, "OpenCode Go") || strings.Contains(text, "plan quota") {
+			t.Fatalf("unrelated worker got Go billing guidance: %s", text)
+		}
+	}
+}

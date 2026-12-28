@@ -76,6 +76,10 @@ func (m model) workerDetailLines(width int) []string {
 	if worker.Runtime == core.RuntimeOpenCode || worker.Runtime == core.RuntimeCopilot {
 		billing := "Billing unknown"
 		switch worker.BillingMode {
+		case opencode.BillingUnknown, "":
+			if worker.Runtime == core.RuntimeOpenCode && worker.Provider == core.QuotaSourceOpenCodeGo {
+				billing += "\nA $0 estimate can still use plan quota.\nOpenCode Go limits · Ctrl+A"
+			}
 		case opencode.BillingChatGPT:
 			billing = "Billing ChatGPT plan"
 		case opencode.BillingAPI:
