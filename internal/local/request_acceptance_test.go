@@ -82,10 +82,10 @@ func TestRequestAcceptanceAgainstOlderService(t *testing.T) {
 	}
 }
 
-func TestRequestAcceptanceKeepsOlderTUIPatchesWithoutReadiness(t *testing.T) {
+func TestRequestAcceptanceKeepsIndexSafeTUIPatchesWithoutReadiness(t *testing.T) {
 	client := clientForDirectory(t.TempDir(), user)
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /workers/w/changes", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /v2/workers/w/changes", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"unstaged":{"patch":"+fixture"}}`))
 	})
 	client.http.Transport = handlerTransport{mux}
@@ -133,5 +133,31 @@ func TestRequestAcceptanceRejectsOlderReadyWithoutTransferEvidence(t *testing.T)
 		if err != nil || got.Acceptance.Ready || got.Check == nil || got.Check.Status != "passed" || !strings.Contains(got.Acceptance.NextAction, "Update the service") {
 			t.Fatalf("older acceptance: %+v %v", got, err)
 		}
+	}
+}
+
+func TestInspectionsNeverAskLegacyServicesToRefreshTheIndex(t *testing.T) {
+	client := clientForDirectory(t.TempDir(), user)
+	mux := http.NewServeMux()
+	legacyReads := 0
+	legacy := func(w http.ResponseWriter, _ *http.Request) {
+		legacyReads++
+		io.WriteString(w, "{}")
+	}
+	mux.HandleFunc("GET /requests/r/changes", legacy)
+	mux.HandleFunc("GET /workers/w/changes", legacy)
+	client.http.Transport = handlerTransport{mux}
+	ctx := t.Context()
+	_, inspectErr := client.InspectRequestChanges(ctx, "r", true)
+	_, tuiErr := client.InspectFinishedWorktree(ctx, "w", "r")
+	_, summaryErr := client.WorktreeChangeSummary(ctx, "w")
+	_, patchErr := client.WorktreeChanges(ctx, "w")
+	for _, err := range []error{inspectErr, tuiErr, summaryErr, patchErr} {
+		if err == nil || !strings.Contains(err.Error(), "older build") {
+			t.Errorf("expected update advice, got %v", err)
+		}
+	}
+	if legacyReads != 0 {
+		t.Fatalf("made %d unsafe requests", legacyReads)
 	}
 }

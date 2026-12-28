@@ -62,7 +62,7 @@ func TestJointCheckInspectionUsesLatestSelectedRequestsAndRejectsServiceReplacem
 			writeJSON(w, http.StatusOK, ServiceIdentity{PID: 1, JointCheckVersion: jointCheckVersion, JointCheckInstance: instance})
 		case "/workers":
 			writeJSON(w, http.StatusOK, workers)
-		case "/requests/request_b/changes", "/requests/request_revised/changes":
+		case "/v2/requests/request_b/changes", "/v2/requests/request_revised/changes":
 			worker := workers.Workers[0]
 			if strings.Contains(r.URL.Path, "request_b") {
 				worker = workers.Workers[1]
@@ -84,7 +84,7 @@ func TestJointCheckInspectionUsesLatestSelectedRequestsAndRejectsServiceReplacem
 	if _, err := r.inspect(t.Context()); err == nil || !strings.Contains(err.Error(), "service changed") {
 		t.Fatalf("replacement service supplied evidence: %v", err)
 	}
-	if !slices.Equal(calls, []string{"GET /service", "GET /workers", "GET /requests/request_b/changes", "GET /requests/request_revised/changes", "GET /service", "GET /service"}) {
+	if !slices.Equal(calls, []string{"GET /service", "GET /workers", "GET /v2/requests/request_b/changes", "GET /v2/requests/request_revised/changes", "GET /service", "GET /service"}) {
 		t.Fatalf("expected read-only inspection of the selected latest requests, got %v", calls)
 	}
 }
@@ -158,7 +158,7 @@ func TestJointReviewRefusesIncompleteServiceReply(t *testing.T) {
 			writeJSON(w, http.StatusOK, ServiceIdentity{JointCheckVersion: jointCheckVersion, JointCheckInstance: "current"})
 		case "/workers":
 			writeJSON(w, http.StatusOK, workers)
-		case "/requests/one/changes", "/requests/two/changes":
+		case "/v2/requests/one/changes", "/v2/requests/two/changes":
 			selected := workers.Workers[0]
 			if strings.Contains(r.URL.Path, "two") {
 				selected = workers.Workers[1]

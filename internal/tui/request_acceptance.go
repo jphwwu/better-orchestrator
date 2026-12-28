@@ -2,8 +2,8 @@ package tui
 
 import (
 	"slices"
-	"strings"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
@@ -35,7 +35,7 @@ func inspectionHistory(w core.Worker) []string {
 	return w.RequestIDs
 }
 
-func acceptanceLines(c *core.RequestChanges) []string {
+func acceptanceLines(c *core.RequestChanges, width int) []string {
 	a := c.Acceptance
 	state := "blocked"
 	if a.Ready {
@@ -76,8 +76,17 @@ func acceptanceLines(c *core.RequestChanges) []string {
 		}
 		lines = append(lines, transfer)
 	}
-	if len(a.Blockers) > 0 {
-		lines = append(lines, oneLine(strings.Join(a.Blockers, " · ")))
+	// Keep each reason together when it fits on a line of its own.
+	for i, reason := range a.Blockers {
+		part := oneLine(reason)
+		if i > 0 {
+			joined := lines[len(lines)-1] + " · " + part
+			if ansi.StringWidth(joined) <= width {
+				lines[len(lines)-1] = joined
+				continue
+			}
+		}
+		lines = append(lines, part)
 	}
 	lines = append(lines, "Next · "+oneLine(a.NextAction))
 	if c.Check != nil {

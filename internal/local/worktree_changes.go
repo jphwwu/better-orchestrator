@@ -34,7 +34,7 @@ func registerWorktreeChanges(mux *http.ServeMux, service *core.Service, actor ro
 		mux.HandleFunc("POST /v3/requests/review", review)
 	}
 	// Both sockets inspect the same evidence without consuming the reply.
-	mux.HandleFunc("GET /requests/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
+	inspectRequest := func(w http.ResponseWriter, r *http.Request) {
 		result, err := service.InspectRequestChanges(r.Context(), r.PathValue("id"), r.URL.Query().Get("patch") == "true")
 		switch {
 		case errors.Is(err, core.ErrRequestNotFound), errors.Is(err, core.ErrWorkerNotFound):
@@ -44,8 +44,8 @@ func registerWorktreeChanges(mux *http.ServeMux, service *core.Service, actor ro
 		default:
 			writeJSON(w, http.StatusOK, result)
 		}
-	})
-	mux.HandleFunc("GET /workers/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
+	}
+	inspectWorker := func(w http.ResponseWriter, r *http.Request) {
 		if actor != user {
 			writeError(w, http.StatusForbidden, errors.New("only the TUI can review worktree changes"))
 			return
@@ -62,20 +62,26 @@ func registerWorktreeChanges(mux *http.ServeMux, service *core.Service, actor ro
 			return
 		}
 		writeJSON(w, http.StatusOK, review)
-	})
+	}
+	// Older clients can still inspect a new service. New clients only
+	// use the routes that isolate Git's automatic index refresh.
+	for _, prefix := range []string{"GET ", "GET /v2"} {
+		mux.HandleFunc(prefix+"/requests/{id}/changes", inspectRequest)
+		mux.HandleFunc(prefix+"/workers/{id}/changes", inspectWorker)
+	}
 }
 
 func (c *Client) WorktreeChanges(ctx context.Context, workerID string) (core.WorktreeChanges, error) {
-	return call[core.WorktreeChanges](ctx, c, http.MethodGet, "/workers/"+url.PathEscape(workerID)+"/changes", nil)
+	return worktreeCall[core.WorktreeChanges](ctx, c, http.MethodGet, workerID, "/changes")
 }
 
 // WorktreeChangeSummary is WorktreeChanges without patches or revisions.
 func (c *Client) WorktreeChangeSummary(ctx context.Context, workerID string) (core.WorktreeChanges, error) {
-	return call[core.WorktreeChanges](ctx, c, http.MethodGet, "/workers/"+url.PathEscape(workerID)+"/changes?summary=true", nil)
+	return worktreeCall[core.WorktreeChanges](ctx, c, http.MethodGet, workerID, "/changes?summary=true")
 }
 
 func (c *Client) InspectRequestChanges(ctx context.Context, requestID string, patch bool) (core.RequestChanges, error) {
-	path := "/requests/" + url.PathEscape(requestID) + "/changes"
+	path := "/v2/requests/" + url.PathEscape(requestID) + "/changes"
 	if patch {
 		path += "?patch=true"
 	}
@@ -90,8 +96,8 @@ func (c *Client) InspectRequestChanges(ctx context.Context, requestID string, pa
 	return result, err
 }
 
-// InspectFinishedWorktree keeps the patch view available on an older TUI
-// socket. It cannot provide an acceptance decision for that response.
+// A worker-only patch is useful without an acceptance decision, but
+// the fallback must also require a service with private index inspection.
 func (c *Client) InspectFinishedWorktree(ctx context.Context, workerID, requestID string) (core.RequestChanges, error) {
 	result, err := c.InspectRequestChanges(ctx, requestID, true)
 	if errors.Is(err, errOlderService) {

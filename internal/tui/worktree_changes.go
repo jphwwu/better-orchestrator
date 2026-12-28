@@ -200,7 +200,7 @@ func (m model) worktreeChangesLines(width int) []string {
 			lines = append(lines, "Acceptance unavailable · request or review changed · R refresh")
 			inspection = nil
 		} else {
-			lines = append(lines, acceptanceLines(inspection)...)
+			lines = append(lines, acceptanceLines(inspection, width)...)
 		}
 	} else if m.client != nil && worker.Role == "writing" {
 		lines = append(lines, "Acceptance unavailable · refresh after the request finishes")

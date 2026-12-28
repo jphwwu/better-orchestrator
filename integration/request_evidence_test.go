@@ -41,8 +41,11 @@ func TestWriterEvidenceAcrossUpdatesAndLostInspections(t *testing.T) {
 	if before.AckID == "" || before.Uncommitted == nil || *before.Uncommitted || !cliJSON[core.RequestChanges](older, "changes", id).Acceptance.Ready {
 		t.Fatal("older build did not reproduce the missing mode")
 	}
-	if got := cliJSON[core.RequestChanges](current, "changes", id); got.Acceptance.Ready || !strings.Contains(got.Acceptance.NextAction, "Update the service") {
-		t.Fatalf("new reader trusted an older assessment: %+v", got.Acceptance)
+	// The old service can refresh the writer index while computing a
+	// diff. Refuse before requesting any legacy inspection.
+	stdout, stderr, err := cliOutput(current, "changes", id, "--patch")
+	if err == nil || stdout != "" || !strings.Contains(stderr, "better-orchestrator update") {
+		t.Fatalf("new reader reached unsafe inspection: %q, %q, %v", stdout, stderr, err)
 	}
 	output, err := waitRun(older, "mode", "--until-quiescent")
 	if err != nil {
