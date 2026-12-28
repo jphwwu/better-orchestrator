@@ -97,10 +97,11 @@ func TestDiffCommitFilesSurviveRestartAndDistinguishRetries(t *testing.T) {
 	entered := make(chan struct{})
 	service := newStartupTestService(t, t.TempDir(), startupTestBackend{entered: entered})
 	input := StartInput{Repository: repo, Runtime: RuntimeOpenCode, DiffBase: "HEAD~1", DiffCommitFiles: true, Task: "Review", SubmissionID: "review"}
-	if _, err := service.Start(input); err != nil {
+	start, err := service.Start(input)
+	if err != nil {
 		t.Fatal(err)
 	}
-	<-entered
+	waitForStartupBackend(t, service, start.RequestID, entered)
 	settings := service.List().Workers[0].startSettings()
 	if restart, err := settings.restartInput(RestartInput{Model: "other"}, ReviewerOptions{}); err != nil || !restart.DiffCommitFiles {
 		t.Errorf("restart option = %t, %v", restart.DiffCommitFiles, err)

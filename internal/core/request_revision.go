@@ -169,6 +169,12 @@ func readRequestRevision(ctx context.Context, checkout string) (RequestRevision,
 	}
 	defer root.Close()
 
+	index, err := reviewGit(ctx, checkout, env, "ls-files", "-v", "--stage", "-z")
+	if err != nil {
+		return revision, err
+	}
+	entries := splitGitRecords(index, "\x00")
+
 	digest := sha256.New()
 	for _, record := range records {
 		if strings.HasPrefix(record, "# ") {
@@ -176,16 +182,13 @@ func readRequestRevision(ctx context.Context, checkout string) (RequestRevision,
 		}
 
 		if err := hashRevisionEntry(ctx, root, digest, record); err != nil {
+			revision.MissingSubmodules = hasMissingSubmodule(root, entries)
 			return revision, err
 		}
 	}
-	index, err := reviewGit(ctx, checkout, env, "ls-files", "-v", "--stage", "-z")
-	if err != nil {
-		return revision, err
-	}
-	entries := splitGitRecords(index, "\x00")
 	gitlinks, err := revision.hashSubmoduleRevisions(ctx, root, entries, digest)
 	if err != nil {
+		revision.MissingSubmodules = revision.MissingSubmodules || hasMissingSubmodule(root, entries)
 		return revision, err
 	}
 
@@ -249,12 +252,33 @@ type checkoutGitlink struct {
 	problem string
 }
 
+func indexGitlink(entry string) (commit, path string, ok bool) {
+	_, metadataAndPath, _ := strings.Cut(entry, " ")
+	metadata, path, found := strings.Cut(metadataAndPath, "\t")
+	if !found || !strings.HasPrefix(metadata, "160000 ") || !strings.HasSuffix(metadata, " 0") {
+		return "", "", false
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(metadata, "160000 "), " 0"), path, true
+}
+
+// When hashing fails, still check for missing modules without running Git inside them.
+func hasMissingSubmodule(root *os.Root, entries []string) bool {
+	for _, entry := range entries {
+		if _, path, ok := indexGitlink(entry); ok {
+			initialized, err := initializedReviewSubmodule(filepath.Join(root.Name(), path))
+			if err == nil && !initialized {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (r *RequestRevision) hashSubmoduleRevisions(ctx context.Context, root *os.Root, entries []string, digest hash.Hash) (map[string]checkoutGitlink, error) {
 	gitlinks := make(map[string]checkoutGitlink)
 	for _, entry := range entries {
-		_, metadataAndPath, _ := strings.Cut(entry, " ")
-		metadata, path, found := strings.Cut(metadataAndPath, "\t")
-		if !found || !strings.HasPrefix(metadata, "160000 ") || !strings.HasSuffix(metadata, " 0") {
+		commit, path, ok := indexGitlink(entry)
+		if !ok {
 			continue
 		}
 
@@ -273,7 +297,7 @@ func (r *RequestRevision) hashSubmoduleRevisions(ctx context.Context, root *os.R
 			}
 			switch err {
 			case io.EOF:
-				gitlinks[path] = checkoutGitlink{commit: strings.TrimSuffix(strings.TrimPrefix(metadata, "160000 "), " 0")}
+				gitlinks[path] = checkoutGitlink{commit: commit}
 			case nil:
 				gitlinks[path] = checkoutGitlink{problem: "cannot verify a nonempty uninitialized submodule"}
 			default:
@@ -286,15 +310,8 @@ func (r *RequestRevision) hashSubmoduleRevisions(ctx context.Context, root *os.R
 		if err != nil {
 			return nil, err
 		}
-		// A gitlink identifies a commit. It describes the checked-out files
-		// only if their raw tree matches that commit, including nested modules.
-		if revision.canMatch() {
-			tree, err := reviewGit(ctx, submodule, []string{"GIT_NO_LAZY_FETCH=1"}, "rev-parse", "--verify", revision.Head+"^{tree}")
-			if err == nil && strings.TrimSpace(tree) == revision.Tree {
-				gitlinks[path] = checkoutGitlink{commit: revision.Head}
-			}
-		}
-		if revision.Changes == "" && metadata == "160000 "+revision.Head+" 0" {
+		gitlinks[path] = revision.checkedGitlink(ctx, submodule)
+		if revision.Changes == "" && commit == revision.Head {
 			continue
 		}
 
@@ -304,6 +321,25 @@ func (r *RequestRevision) hashSubmoduleRevisions(ctx context.Context, root *os.R
 		writeRevisionField(digest, revision.Changes)
 	}
 	return gitlinks, nil
+}
+
+// A gitlink describes checked-out files only when their raw tree matches
+// the commit, including nested modules. TreeError is already sanitized.
+func (r RequestRevision) checkedGitlink(ctx context.Context, submodule string) checkoutGitlink {
+	if r.TreeError != "" {
+		return checkoutGitlink{problem: "submodule: " + r.TreeError}
+	}
+	if !r.canMatch() {
+		return checkoutGitlink{problem: "no verifiable submodule commit"}
+	}
+	tree, err := reviewGit(ctx, submodule, []string{"GIT_NO_LAZY_FETCH=1"}, "rev-parse", "--verify", r.Head+"^{tree}")
+	if err != nil {
+		return checkoutGitlink{problem: treeReadProblem("cannot resolve the submodule commit tree", err)}
+	}
+	if strings.TrimSpace(tree) != r.Tree {
+		return checkoutGitlink{problem: "submodule checkout differs from its commit"}
+	}
+	return checkoutGitlink{commit: r.Head}
 }
 
 func hashRevisionFile(ctx context.Context, root *os.Root, digest hash.Hash, path string) error {
