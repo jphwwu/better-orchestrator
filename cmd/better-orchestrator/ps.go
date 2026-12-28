@@ -27,11 +27,14 @@ const (
 	psGap = 2
 	// shortIDCells is the length of the short worker ID.
 	shortIDCells = 8
+	// The seven other columns and their gaps need at least 65 cells.
+	maxStateWidth = psWidth - 65
 )
 
 // workerRow is one worker's cells in the worker table.
 type workerRow struct {
 	id, name, runtime, model, repository, state, elapsed, needs string
+	stateMinimum                                                int
 	color                                                       lipgloss.TerminalColor
 }
 
@@ -284,6 +287,17 @@ func workerRowFor(data core.Snapshot, worker core.Worker, now time.Time) workerR
 	}
 
 	state := summary.Glyph + " " + summary.Word
+	stateMinimum := 0
+	if summary.RequestNote != "" {
+		state += " · " + summary.RequestNote
+		if lipgloss.Width(state) > maxStateWidth {
+			// The glyph still carries readiness and the unread marker. Keep
+			// the first warning or decision and the complete request note.
+			word, _, _ := strings.Cut(summary.Word, " · ")
+			state = summary.Glyph + " " + strings.TrimPrefix(word, "awaiting ") + " · " + summary.RequestNote
+		}
+		stateMinimum = lipgloss.Width(state)
+	}
 	if summary.Silence != "" {
 		state += " · silent " + summary.Silence
 	}
@@ -295,15 +309,16 @@ func workerRowFor(data core.Snapshot, worker core.Worker, now time.Time) workerR
 	}
 
 	return workerRow{
-		id:         orDash(shortWorkerID(worker.ID)),
-		name:       tui.OneLine(worker.DisplayName()),
-		runtime:    summary.Runtime,
-		model:      modelCell(summary.Model),
-		repository: orDash(repository),
-		state:      state,
-		elapsed:    orDash(summary.Elapsed),
-		needs:      orDash(summary.Needs),
-		color:      summary.Color,
+		id:           orDash(shortWorkerID(worker.ID)),
+		name:         tui.OneLine(worker.DisplayName()),
+		runtime:      summary.Runtime,
+		model:        modelCell(summary.Model),
+		repository:   orDash(repository),
+		state:        state,
+		stateMinimum: stateMinimum,
+		elapsed:      orDash(summary.Elapsed),
+		needs:        orDash(summary.Needs),
+		color:        summary.Color,
 	}
 }
 
@@ -373,6 +388,12 @@ func (c psColumn) natural() int {
 // with its glyph, how long the active request has run, and what waits for the
 // user.
 func psColumns(rows []workerRow) []psColumn {
+	// Keep the request outcome ahead of optional silence, slot and cost
+	// details.
+	stateMinimum := 11
+	for _, row := range rows {
+		stateMinimum = max(stateMinimum, min(maxStateWidth, row.stateMinimum))
+	}
 	column := func(title string, least, yields int, colored bool, cell func(workerRow) string) psColumn {
 		c := psColumn{title: title, least: least, yields: yields, colored: colored}
 		for _, row := range rows {
@@ -388,7 +409,7 @@ func psColumns(rows []workerRow) []psColumn {
 		column("RUNTIME", 4, 4, false, func(row workerRow) string { return row.runtime }),
 		column("MODEL", 10, 3, false, func(row workerRow) string { return row.model }),
 		column("REPOSITORY", 10, 2, false, func(row workerRow) string { return row.repository }),
-		column("STATE", 11, 5, true, func(row workerRow) string { return row.state }),
+		column("STATE", stateMinimum, 5, true, func(row workerRow) string { return row.state }),
 		column("TIME", 7, 0, false, func(row workerRow) string { return row.elapsed }),
 		column("NEEDS", 4, 6, true, func(row workerRow) string { return row.needs }),
 	}
