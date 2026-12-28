@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,17 +32,7 @@ func checkLines(check *core.CheckRun) []string {
 
 		lines = append(lines, fmt.Sprintf("%s %s · %s · %s", glyph, oneLine(command.Command), command.Outcome(), duration))
 		if command.Failed() {
-			output := strings.Split(command.Output, "\n")
-			// Keep the stream label next to the first diagnostic.
-			if len(output) > 1 && (output[0] == "[stdout]" || output[0] == "[stderr]") {
-				label := output[0]
-				output = output[1:]
-				for len(output) > 1 && strings.TrimSpace(output[0]) == "" {
-					output = output[1:]
-				}
-				output[0] = label + " " + output[0]
-			}
-			lines = append(lines, output...)
+			lines = append(lines, checkOutputLines(command.Output)...)
 			for _, denial := range command.Denials {
 				lines = append(lines, "Denied · "+denial)
 			}
@@ -52,5 +43,31 @@ func checkLines(check *core.CheckRun) []string {
 		lines = append(lines, "✕ "+check.ChangedSummary())
 	}
 
+	return lines
+}
+
+// checkOutputLines puts the first retained diagnostic next to the failed
+// command, ahead of any build progress written to stdout.
+func checkOutputLines(output string) []string {
+	lines := strings.Split(output, "\n")
+	nonBlank := func(line string) bool { return strings.TrimSpace(line) != "" }
+	if index := slices.Index(lines, "[stderr]"); index >= 0 {
+		if first := slices.IndexFunc(lines[index+1:], nonBlank); first >= 0 {
+			stderr := lines[index+1+first:]
+			stderr[0] = "[stderr] " + stderr[0]
+			return slices.Concat(stderr, lines[:index])
+		}
+	}
+	first := slices.IndexFunc(lines, nonBlank)
+	if first < 0 {
+		return nil
+	}
+	lines = lines[first:]
+	if lines[0] == "[stdout]" {
+		if first := slices.IndexFunc(lines[1:], nonBlank); first >= 0 {
+			lines = lines[first+1:]
+			lines[0] = "[stdout] " + lines[0]
+		}
+	}
 	return lines
 }

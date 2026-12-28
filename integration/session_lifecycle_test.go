@@ -486,6 +486,11 @@ func serveSessionFixture() error {
 				soakToken, task = token, pendingQuestionTask
 			}
 			switch task {
+			case psRetryTask:
+				if err := finishPSRetryFixture(turnID, emit); err != nil {
+					return err
+				}
+				continue
 			case rateFixtureTask, trackedRateFixtureTask:
 				if err := commitRateFixture(dec, enc, turnID, task == trackedRateFixtureTask); err != nil {
 					return err

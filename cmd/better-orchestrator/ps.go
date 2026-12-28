@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -30,12 +31,13 @@ const (
 	// The other columns and their gaps normally need at least 65 cells.
 	// A full warning with a prior interruption can take two more cells.
 	usualStateWidth = psWidth - 65
-	maxStateWidth   = usualStateWidth + 2
+	usualStateLimit = usualStateWidth + 2
 )
 
 // workerRow is one worker's cells in the worker table.
 type workerRow struct {
 	id, name, runtime, model, repository, state, elapsed, needs string
+	olderFailures                                               string
 	stateMinimum                                                int
 	color                                                       lipgloss.TerminalColor
 }
@@ -290,12 +292,18 @@ func workerRowFor(data core.Snapshot, worker core.Worker, now time.Time) workerR
 
 	state := summary.Glyph + " " + summary.Word
 	stateMinimum := 0
+	if summary.CompactOutcome != "" {
+		stateMinimum = lipgloss.Width(state)
+	}
 	if summary.RequestNote != "" {
 		state += " · " + summary.RequestNote
-		if lipgloss.Width(state) > maxStateWidth {
+		if lipgloss.Width(state) > usualStateLimit {
 			// The glyph still carries readiness and the unread marker. Keep
-			// the first warning or decision and the complete request note.
+			// the outcome or decision and the complete request note.
 			word, _, _ := strings.Cut(summary.Word, " · ")
+			if summary.CompactOutcome != "" {
+				word = summary.CompactOutcome
+			}
 			state = summary.Glyph + " " + strings.TrimPrefix(word, "awaiting ") + " · " + summary.RequestNote
 		}
 		stateMinimum = lipgloss.Width(state)
@@ -309,18 +317,23 @@ func workerRowFor(data core.Snapshot, worker core.Worker, now time.Time) workerR
 	if cost := worker.LatestRequestCost; cost != nil && cost.Credits != nil {
 		state += " · " + cost.Credits.Summary()
 	}
+	olderFailures := ""
+	if summary.OlderUnreadFailures > 0 {
+		olderFailures = "✕" + strconv.Itoa(summary.OlderUnreadFailures)
+	}
 
 	return workerRow{
-		id:           orDash(shortWorkerID(worker.ID)),
-		name:         tui.OneLine(worker.DisplayName()),
-		runtime:      summary.Runtime,
-		model:        modelCell(summary.Model),
-		repository:   orDash(repository),
-		state:        state,
-		stateMinimum: stateMinimum,
-		elapsed:      orDash(summary.Elapsed),
-		needs:        orDash(summary.Needs),
-		color:        summary.Color,
+		id:            orDash(shortWorkerID(worker.ID)),
+		name:          tui.OneLine(worker.DisplayName()),
+		runtime:       summary.Runtime,
+		model:         modelCell(summary.Model),
+		repository:    orDash(repository),
+		state:         state,
+		stateMinimum:  stateMinimum,
+		olderFailures: olderFailures,
+		elapsed:       orDash(summary.Elapsed),
+		needs:         orDash(summary.Needs),
+		color:         summary.Color,
 	}
 }
 
@@ -367,6 +380,8 @@ type psColumn struct {
 	title string
 	// least is the narrowest the column gets before it stops giving room.
 	least int
+	// compactLeast leaves extra room when the request information needs it.
+	compactLeast int
 	// yields orders the columns that give up room when the table is too wide,
 	// lowest first; zero never shrinks.
 	yields int
@@ -388,17 +403,19 @@ func (c psColumn) natural() int {
 // psColumns are the columns of the table, in the order they show: the short
 // worker ID, the name, the runtime and the model, the repository, the state
 // with its glyph, how long the active request has run, and what waits for the
-// user.
+// user. OLD shows an unread failure count when at least one row has one.
 func psColumns(rows []workerRow) []psColumn {
 	// Keep the request outcome ahead of optional silence, slot and cost
 	// details.
 	stateMinimum := 11
+	olderFailures := false
 	for _, row := range rows {
-		stateMinimum = max(stateMinimum, min(maxStateWidth, row.stateMinimum))
+		stateMinimum = max(stateMinimum, row.stateMinimum)
+		olderFailures = olderFailures || row.olderFailures != ""
 	}
-	modelMinimum := 10 - max(0, stateMinimum-usualStateWidth)
-	column := func(title string, least, yields int, colored bool, cell func(workerRow) string) psColumn {
-		c := psColumn{title: title, least: least, yields: yields, colored: colored}
+	modelMinimum := 10 - min(2, max(0, stateMinimum-usualStateWidth))
+	column := func(title string, least, compactLeast, yields int, colored bool, cell func(workerRow) string) psColumn {
+		c := psColumn{title: title, least: least, compactLeast: compactLeast, yields: yields, colored: colored}
 		for _, row := range rows {
 			c.cells = append(c.cells, cell(row))
 		}
@@ -406,23 +423,27 @@ func psColumns(rows []workerRow) []psColumn {
 		return c
 	}
 
-	return []psColumn{
-		column("SHORT ID", shortIDCells, 0, false, func(row workerRow) string { return row.id }),
-		column("NAME", 8, 1, false, func(row workerRow) string { return row.name }),
-		column("RUNTIME", 4, 4, false, func(row workerRow) string { return row.runtime }),
-		column("MODEL", modelMinimum, 3, false, func(row workerRow) string { return row.model }),
-		column("REPOSITORY", 10, 2, false, func(row workerRow) string { return row.repository }),
-		column("STATE", stateMinimum, 5, true, func(row workerRow) string { return row.state }),
-		column("TIME", 7, 0, false, func(row workerRow) string { return row.elapsed }),
-		column("NEEDS", 4, 6, true, func(row workerRow) string { return row.needs }),
+	columns := []psColumn{
+		column("SHORT ID", shortIDCells, 0, 0, false, func(row workerRow) string { return row.id }),
+		column("NAME", 8, 4, 1, false, func(row workerRow) string { return row.name }),
+		column("RUNTIME", 4, 3, 4, false, func(row workerRow) string { return row.runtime }),
+		column("MODEL", modelMinimum, 3, 3, false, func(row workerRow) string { return row.model }),
+		column("REPOSITORY", 10, 3, 2, false, func(row workerRow) string { return row.repository }),
+		column("STATE", stateMinimum, 0, 5, true, func(row workerRow) string { return row.state }),
+		column("TIME", 7, 4, 6, false, func(row workerRow) string { return row.elapsed }),
+		column("NEEDS", 0, 0, 0, true, func(row workerRow) string { return row.needs }),
 	}
+	if olderFailures {
+		columns = append(columns, column("OLD", 0, 0, 0, false, func(row workerRow) string { return orDash(row.olderFailures) }))
+	}
+	return columns
 }
 
 // fitPSColumns sizes the columns to their content within psWidth. The columns
 // that yield give up room in order, down to their least width: the name first,
-// then the repository, the model, the runtime, the state and the marker. The
-// ID and the time never shrink, and the least widths leave room to spare, so a
-// name is always cut before an ID is and the table always fits.
+// then the repository, the model, the runtime, optional state notes and the
+// elapsed time. With long request information the identity columns and time
+// can give up more space. The short ID and attention markers stay full width.
 func fitPSColumns(columns []psColumn) []psColumn {
 	columns = slices.Clone(columns)
 	for index := range columns {
@@ -452,6 +473,11 @@ func fitPSColumns(columns []psColumn) []psColumn {
 	for _, index := range order {
 		if excess := total() - psWidth; excess > 0 {
 			columns[index].width = max(columns[index].least, columns[index].width-excess)
+		}
+	}
+	for _, index := range order {
+		if excess := total() - psWidth; excess > 0 && columns[index].compactLeast > 0 {
+			columns[index].width = max(columns[index].compactLeast, columns[index].width-excess)
 		}
 	}
 

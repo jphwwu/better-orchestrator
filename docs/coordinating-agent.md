@@ -328,6 +328,10 @@ Closing the worker keeps the worktree and branch while a root entry named `.bo-o
 
 ## Supervise and inspect
 
+After a successful retry, `ps` shows `completed` in STATE. The OLD column counts unread failures from earlier requests. A failure of the latest request still shows `failed`. The count drops when F3 opens an earlier failure in the TUI. A delivery acknowledgment from `wait` or `ack` has its own state and leaves this count alone.
+
+`check failed`, `check error` and `check skipped` describe the latest request's check. A failed check ran and did not pass. An error means the check could not run. Inspect `status REQUEST_ID` or the check detail in the TUI for commands, diagnostics and the reason a check was skipped. A later request shows its own check outcome.
+
 After a service restart, `ps` and the worker card show `interrupted` beside a ready worker if its latest request was interrupted, even without a reply. This includes requests that were still queued. A later request keeps its own state and the earlier event reads `prior interruption`. If a ready worker's request history lacks a definite latest outcome, look for `outcome unknown`. Inspect each request with `status REQUEST_ID` before continuing. Viewing the overview neither confirms delivery nor starts work.
 
 Use a structured `wait REQUEST_ID` to catch a question immediately. A text wait ignores questions until it finishes, stalls or times out. On timeout, `wait REQUEST_ID --reply` and an immediate `reply REQUEST_ID` can identify a pending decision. Inspect questions with `status REQUEST_ID`. Leave approvals and secret answers to the user in the TUI. F5 opens the oldest approval, which can belong to a different worker. Check the worker and command before deciding. Older services may only report a running request. For a bounded wait across a labeled group use `wait --run LABEL --timeout SECONDS`. The conversation-wide `wait --any` has no timeout.

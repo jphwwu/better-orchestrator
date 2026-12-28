@@ -11,9 +11,13 @@ import (
 
 // WorkerSummary describes one worker in the CLI's worker table.
 type WorkerSummary struct {
-	// Glyph and Word describe the worker's state and unread failure indicator.
+	// Glyph and Word describe the worker's current state and latest outcome.
 	Glyph string
 	Word  string
+	// CompactOutcome keeps the latest outcome and its check in a narrow row.
+	CompactOutcome string
+	// OlderUnreadFailures counts unread failures before the latest request.
+	OlderUnreadFailures int
 	// RequestNote records an interruption or an unknown outcome separately
 	// from worker availability and unread results.
 	RequestNote string
@@ -37,20 +41,16 @@ type WorkerSummary struct {
 }
 
 // SummarizeWorker describes one worker of a session's snapshot at now. Its
-// state uses the TUI classifier and preserves the CLI's unread failure marker.
+// state and earlier failures use the same rules as the TUI worker card.
 func SummarizeWorker(data core.Snapshot, worker core.Worker, now time.Time) WorkerSummary {
 	counts := countAttention(attentionItems("", data, worker, nil))
 	state := classify(data, worker, counts)
-	// The CLI table has historically shown an unread failure in the state
-	// column. The TUI has room for a separate marker.
-	if counts[failureAttention] > 0 && (state == stateReady || state == stateReplyUnread) {
-		state = stateFailed
-	}
+	info := workerCardState(data, worker, state, nil)
 
 	summary := WorkerSummary{
-		Glyph: state.glyph(), Word: stateWord(data, worker, state), Color: state.color(&themes[0]),
-		RequestNote: requestNote(data, worker),
-		Runtime:     worker.Runtime.Label(), Model: effectiveWorkerModel(worker),
+		Glyph: state.glyph(), Word: info.word, Color: info.color(&themes[0]),
+		CompactOutcome: info.compactOutcome(), RequestNote: info.requestNote, OlderUnreadFailures: info.olderUnreadFailures,
+		Runtime: worker.Runtime.Label(), Model: effectiveWorkerModel(worker),
 	}
 	switch {
 	case counts[approvalAttention] > 0 && counts[questionAttention] > 0:
@@ -65,10 +65,6 @@ func SummarizeWorker(data core.Snapshot, worker core.Worker, now time.Time) Work
 	}
 	if state == stateWorking {
 		summary.Silence = silenceText(worker)
-	}
-
-	if worker.Status == "ready" && checkWarning(data.Requests[worker.LatestRequestID]) != "" {
-		summary.Color = themes[0].palette.warning
 	}
 	return summary
 }
