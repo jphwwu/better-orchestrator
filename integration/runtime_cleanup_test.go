@@ -227,13 +227,7 @@ func runRuntimeCleanupCycles(t *testing.T, cycles int) {
 				fixture.acknowledge(t, "interrupted")
 			}
 			if busy != nil {
-				pollUntil(t, func() bool {
-					log, _ := os.ReadFile(filepath.Join(codex.stateDir, "service.log"))
-					return strings.Contains(string(log), crashedCodex.record.Temporary.Path+" is in use")
-				})
-				if got := readFile(t, busy.Name()); got != "foreign data" {
-					t.Fatalf("occupied directory changed: %q", got)
-				}
+				crashedCodex.requireBusy(t, busy)
 				if err := busy.Close(); err != nil {
 					t.Fatal(err)
 				}
@@ -344,6 +338,34 @@ func (f cleanupWorkerFixture) acknowledge(t *testing.T, want string) {
 		t.Fatalf("wait = %s, ack %q, want %s and a delivery ID", status.Status, status.AckID, want)
 	}
 	cliJSON[core.DeliveryAck](f.owner, "ack", status.AckID)
+}
+
+func (f cleanupWorkerFixture) requireBusy(t *testing.T, busy *os.File) {
+	t.Helper()
+	// A refusal for a different worker, a previous attempt or an incomplete
+	// scan does not establish that the service detected this open file.
+	want := fmt.Sprintf("worker %s: keep the private directory of codex attempt %s: lsof reported possible use of the private directory;",
+		f.receipt.WorkerID, f.record.Attempt)
+	pollUntil(t, func() bool {
+		log := readFile(t, filepath.Join(f.h.stateDir, "service.log"))
+		if strings.Contains(log, f.record.Temporary.Path) || strings.Contains(log, f.path) {
+			f.h.suppressServiceLog = true
+			t.Fatal("service log disclosed a private runtime or record path")
+		}
+		return strings.Contains(log, want)
+	})
+	record := readCleanupRecord(t, f.path)
+	if !record.Ended || record.Attempt != f.record.Attempt || record.Temporary == nil || *record.Temporary != *f.record.Temporary {
+		t.Fatal("cleanup failed to retain the settled ownership record")
+	}
+	open, openErr := busy.Stat()
+	current, statErr := os.Lstat(busy.Name())
+	if openErr != nil || statErr != nil || !os.SameFile(open, current) {
+		t.Fatal("cleanup removed or replaced the open file")
+	}
+	if data, err := os.ReadFile(busy.Name()); err != nil || string(data) != "foreign data" {
+		t.Fatal("cleanup changed the contents of the open file")
+	}
 }
 
 func (f cleanupWorkerFixture) requireCollected(t *testing.T) {
