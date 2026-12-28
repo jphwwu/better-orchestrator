@@ -153,7 +153,7 @@ func publishMergeIndex(index, lockPath string) error {
 	}
 	defer staged.Close()
 	if err := replaceMergeFile(index, func(file *os.File) error {
-		return copyGitIndex(file, staged)
+		return CopyGitIndex(file, staged)
 	}); err != nil {
 		return fmt.Errorf("publish the merge index: %w", err)
 	}

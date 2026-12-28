@@ -100,8 +100,9 @@ func largestPathsNote(ctx context.Context, checkout string, diff DiffBase, untra
 		sizes[name] += size
 	}
 
-	env, err := reviewGitEnvironment(ctx, checkout)
+	env, release, err := reviewDiffEnvironment(ctx, checkout)
 	if err == nil {
+		defer release()
 		for _, comparison := range [][]string{{diff.MergeBase, diff.HeadCommit}, {"--cached", "HEAD"}, nil} {
 			sizer := &patchSizer{sizes: sizes}
 			args := reviewPatchArgs(comparison, diff.Paths)

@@ -329,10 +329,11 @@ func (s *Service) reviewCorrectionTaskLocked(root *requestRun, writer *workerRun
 // divided between HEAD, the index and untracked files. A commit or git add
 // of the already reviewed contents cannot earn another correction round.
 func correctionCodeDigest(ctx context.Context, root *os.Root, w Worker, untracked []string) (string, error) {
-	env, err := reviewGitEnvironment(ctx, w.Worktree.Path)
+	env, release, err := reviewDiffEnvironment(ctx, w.Worktree.Path)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 	var tracked ChangeSet
 	if err := tracked.inspect(ctx, w.Worktree.Path, env, []string{w.Worktree.BaseCommit}, false); err != nil {
 		return "", err
