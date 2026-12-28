@@ -40,39 +40,54 @@ type cardInfo struct {
 	counts                changeCount
 	warning               string
 	requestNote           string
+	outcome               string
 	completedAfterFailure bool
 	olderUnreadFailures   int
 }
 
 func (m model) cardInfo(worker core.Worker) cardInfo {
 	state := m.workerState(worker)
-	info := cardInfo{state: state, word: stateWord(m.data, worker, state), requestNote: requestNote(m.data, worker)}
-	if worker.Status == "ready" && !worker.Closed {
-		info.warning = checkWarning(m.data.Requests[worker.LatestRequestID])
-	}
-	hasEarlierFailure := false
-	for _, id := range worker.RequestIDs {
-		request := m.data.Requests[id]
-		if id == worker.LatestRequestID || request.Status != "failed" {
-			continue
-		}
-		hasEarlierFailure = true
-		if !request.ResultRead && !m.readResults[id] {
-			info.olderUnreadFailures++
-		}
-	}
-	// Keep the successful outcome visible after the earlier failure is read.
-	if hasEarlierFailure && worker.Status == "ready" && !worker.Closed &&
-		(state == stateReady || state == stateReplyUnread) && m.data.Requests[worker.LatestRequestID].Status == "completed" {
-		info.completedAfterFailure = true
-		info.word = readyStateWord(m.data, worker, "completed")
-	}
+	info := workerCardState(m.data, worker, state, m.readResults)
 	if elapsed, ok := m.stateDuration(worker, state); ok {
 		info.elapsed = formatElapsed(elapsed)
 	}
 	if hasCountableWorktree(worker) {
 		info.branch = oneLine(worker.Worktree.Branch)
 		info.counts = m.changeCounts[worker.ID]
+	}
+
+	return info
+}
+
+func workerCardState(data core.Snapshot, worker core.Worker, state workerState, readResults map[string]bool) cardInfo {
+	info := cardInfo{state: state, word: stateWord(data, worker, state), requestNote: requestNote(data, worker)}
+	latest := data.Requests[worker.LatestRequestID]
+	if worker.Status == "ready" && !worker.Closed {
+		info.warning = checkWarning(latest)
+	}
+	hasEarlierFailure := false
+	for _, id := range worker.RequestIDs {
+		request := data.Requests[id]
+		if id == worker.LatestRequestID || request.Status != "failed" {
+			continue
+		}
+		hasEarlierFailure = true
+		if !request.ResultRead && !readResults[id] {
+			info.olderUnreadFailures++
+		}
+	}
+	if worker.Status == "ready" && !worker.Closed {
+		switch state {
+		case stateFailed:
+			info.outcome = "failed"
+		case stateReady, stateReplyUnread:
+			// Keep the successful outcome visible after the earlier failure is read.
+			info.completedAfterFailure = hasEarlierFailure && latest.Status == "completed"
+			if info.completedAfterFailure || latest.Status == "canceled" {
+				info.outcome = latest.Status
+				info.word = readyStateWord(data, worker, info.outcome)
+			}
+		}
 	}
 
 	return info
@@ -202,6 +217,13 @@ func (info cardInfo) resultDetail() string {
 	return info.requestNote + partSeparator + failures
 }
 
+func (info cardInfo) compactOutcome() string {
+	if info.outcome != "" && info.warning != "" {
+		return info.warning + partSeparator + info.outcome
+	}
+	return info.outcome
+}
+
 // compactResult moves the retry's worktree note onto the detail row so the
 // title has room for the name and the completed result.
 func (info cardInfo) compactResult() (cardInfo, string) {
@@ -212,7 +234,7 @@ func (info cardInfo) compactResult() (cardInfo, string) {
 			prefix = info.warning + partSeparator
 		}
 		if note, ok := strings.CutSuffix(strings.TrimPrefix(info.word, prefix), partSeparator+"completed"); ok {
-			info.word = prefix + "completed"
+			info.word = info.compactOutcome()
 			if detail == "" {
 				detail = note
 			} else {

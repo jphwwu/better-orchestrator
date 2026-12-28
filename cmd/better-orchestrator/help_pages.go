@@ -64,8 +64,9 @@ past the silence threshold (2 minutes) adds "· silent 2 min". This command
 reads the running sessions and can be used without starting the service.
 An unavailable snapshot exits 1 with a warning on stderr. Rows from other
 sessions still print. No services or no matching workers exits 0.
-Check failed, error or skipped refers to the latest request. Inspect status
-for its check before accepting a completed request.
+A completed request after a failure shows "completed". OLD counts unread
+earlier failures. Check failed, error or skipped refers to the latest
+request. Inspect its status for check details before accepting the result.
 
 Under the table, one line "run LABEL: ..." gives the run sum of tokens and
 cost for each run label of the listed workers: each root request with its
