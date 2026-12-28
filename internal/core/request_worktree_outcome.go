@@ -24,16 +24,24 @@ func captureRequestWorktreeOutcome(ctx context.Context, w Worker, r Request, fin
 		return outcome
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	dirty := finish.Changes != ""
-	outcome.Uncommitted = &dirty
+	if dirty {
+		outcome.Uncommitted = &dirty
+	} else if finish.canMatch() && finish.Tree != "" {
+		// Git status can miss mode changes or trust a stale stat cache.
+		if tree := commitContentTree(ctx, w.Worktree.Path, finish.Head); tree != "" {
+			dirty = tree != finish.Tree
+			outcome.Uncommitted = &dirty
+		}
+	}
 	start := r.Revision
 	if (start.Head == "" && !start.Unborn) || (start.Head != "" && finish.Unborn) || r.WIPMessage == unnamedWIPMessage || r.WIPMessage == uncertainWIPMessage {
 		return outcome
 	}
 	count := 0
 	if start.Head != finish.Head {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
 		env := []string{"GIT_NO_LAZY_FETCH=1"}
 		args := []string{"rev-list", "--first-parent", "--no-merges", finish.Head}
 		if start.Head != "" {
@@ -56,7 +64,9 @@ func captureRequestWorktreeOutcome(ctx context.Context, w Worker, r Request, fin
 		}
 	}
 	outcome.Commits = &count
-	outcome.WorktreeOutcome = ""
+	if outcome.Uncommitted != nil {
+		outcome.WorktreeOutcome = ""
+	}
 	return outcome
 }
 

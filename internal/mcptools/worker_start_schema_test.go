@@ -37,7 +37,7 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 	// Fingerprints of the input and output schemas, including worker options.
 	expected := map[string]string{
 		"review_request":         "2b3b13acb1f56c73286796ccf64fa678557b5e6723573e035043dde79c31efa2",
-		"request_changes":        "a9af4a8a859730d4a0a365d06ad257920d1c76d4848331a8567e3970859a512f",
+		"request_changes":        "c9e764720f498d728a3b990f12d82ddfbbbc67b6af48a3eadd5a10fad542cea0",
 		"start_worker":           "05f696a56e4ff940bc0f71e79e4583464dc422fdcaea2e43bc366ae78c50a85d",
 		"wait_for_worktree":      "0373348a35aab66281f3f23fae00b98334c0d33a510f53c20f929a6aa1b55639",
 		"preview_worker_start":   "e65f578e9ca700bf1e72d3c84020ca495b721bd8c1954b56f9296ec2122f0b65",

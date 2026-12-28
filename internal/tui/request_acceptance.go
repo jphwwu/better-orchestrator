@@ -69,6 +69,13 @@ func acceptanceLines(c *core.RequestChanges) []string {
 		"Writer tests " + oneLine(tests) + " · Required cases " + oneLine(cases),
 		"Check " + oneLine(check) + " · Review " + oneLine(review) + " · Current " + evidenceRevision(c.Worktree.Revision),
 	}
+	if c.Transfer.Match != "" {
+		transfer := "Transfer · " + oneLine(c.Transfer.Match) + " · HEAD tree " + shortEvidenceID(c.Transfer.HeadTree)
+		if c.Transfer.Tree != c.Transfer.HeadTree || c.Transfer.Match != "verified" {
+			transfer += " · HEAD + patches tree " + shortEvidenceID(c.Transfer.Tree)
+		}
+		lines = append(lines, transfer)
+	}
 	if len(a.Blockers) > 0 {
 		lines = append(lines, oneLine(strings.Join(a.Blockers, " · ")))
 	}
@@ -90,23 +97,24 @@ func acceptanceLines(c *core.RequestChanges) []string {
 	return lines
 }
 
-func evidenceRevision(r core.RequestRevision) string {
-	short := func(id string) string {
-		if id == "" {
-			return "unknown"
-		}
-		return oneLine(id[:min(len(id), 12)])
+func shortEvidenceID(id string) string {
+	if id == "" {
+		return "unknown"
 	}
+	return oneLine(id[:min(len(id), 12)])
+}
+
+func evidenceRevision(r core.RequestRevision) string {
 	if r.Unavailable {
 		return "unavailable"
 	}
-	tree := short(r.Tree)
+	tree := shortEvidenceID(r.Tree)
 	if r.TreeUnavailable {
 		tree = "unavailable"
 	}
-	text := "HEAD " + short(r.Head) + " tree " + tree
+	text := "HEAD " + shortEvidenceID(r.Head) + " tree " + tree
 	if r.Changes != "" {
-		text += " changes " + short(r.Changes)
+		text += " changes " + shortEvidenceID(r.Changes)
 	}
 	return text
 }

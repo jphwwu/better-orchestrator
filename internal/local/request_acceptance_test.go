@@ -122,3 +122,16 @@ func TestReviewCoverageRequiresCurrentService(t *testing.T) {
 		t.Fatalf("uncovered review accepted: %+v %v", got.Acceptance, err)
 	}
 }
+
+func TestRequestAcceptanceRejectsOlderReadyWithoutTransferEvidence(t *testing.T) {
+	for _, actor := range []role{coordinator, user} {
+		client := clientForDirectory(t.TempDir(), actor)
+		client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, `{"request_id":"r","check":{"status":"passed","revision":{"tree":"local"}},"worktree":{"recovery":{},"revision":{"tree":"local"}},"acceptance":{"ready":true,"check_match":"verified","next_action":"accept"}}`)
+		})}
+		got, err := client.InspectRequestChanges(t.Context(), "r", true)
+		if err != nil || got.Acceptance.Ready || got.Check == nil || got.Check.Status != "passed" || !strings.Contains(got.Acceptance.NextAction, "Update the service") {
+			t.Fatalf("older acceptance: %+v %v", got, err)
+		}
+	}
+}
