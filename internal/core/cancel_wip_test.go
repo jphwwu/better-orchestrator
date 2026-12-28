@@ -410,3 +410,36 @@ func TestCancelNamesTheOperationLeftInProgress(t *testing.T) {
 		t.Errorf("cancel = %+v, want the cherry-pick named", result)
 	}
 }
+
+func TestWriterOutputSurvivesCancelAndCloseWithoutACommit(t *testing.T) {
+	t.Parallel()
+	f, tree := cancelWriterFixture(t, worker.CommitAuto)
+	writer := onlyWorker(t, f.service)
+	writeTestFile(t, tree.Path, ".bo-out/.gitignore", "*\n")
+	writeTestFile(t, tree.Path, ".bo-out/fix.patch", "local patch")
+	gitFixture(t, tree.Path, "add", "--all")
+	if files := gitFixture(t, tree.Path, "status", "--porcelain"); files != "" {
+		t.Fatalf("writer output showed up after git add --all: %q", files)
+	}
+
+	result, status := cancelWriterAndRelease(t, f, func() {})
+	if result != (cancelWIPReport{}) || status != result {
+		t.Fatalf("cancel = %+v, status = %+v, want no WIP commit", result, status)
+	}
+
+	for range 2 {
+		closed, err := f.service.CloseSessionWorkerResult(t.Context(), writer.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireWorktreeKept(t, f.service, writer, closed, ".bo-out")
+	}
+	preview, err := f.service.PreviewCleanup(writer.ID)
+	if err != nil || preview.Token != "" || !strings.Contains(strings.Join(preview.Changes, "\n"), ".bo-out") {
+		t.Fatalf("cleanup preview = %+v, %v, want output protected", preview, err)
+	}
+	data, err := os.ReadFile(filepath.Join(tree.Path, ".bo-out/fix.patch"))
+	if err != nil || string(data) != "local patch" {
+		t.Fatalf("writer output after close = %q, %v", data, err)
+	}
+}

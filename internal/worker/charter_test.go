@@ -154,3 +154,22 @@ func TestOnlyCommittingWritersGetIndexGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyWritersGetLocalOutputAndBlockedDestinationInstructions(t *testing.T) {
+	for _, d := range []Descriptor{
+		{Role: Writing},
+		{Role: Writing, StartPolicy: StartPolicy{Commit: CommitNever, AskApprovals: true}},
+		{Role: ReadOnly},
+	} {
+		charter := d.Charter("/worktree")
+		for _, instruction := range []string{
+			"mkdir .bo-out && printf '*\\n' > .bo-out/.gitignore",
+			"symlinks", "never stage", "survives close",
+			"Output: <absolute path>", "Outside the worktree, not written: <path>",
+		} {
+			if strings.Contains(charter, instruction) != (d.Role == Writing) {
+				t.Errorf("%s charter has unexpected guidance for %q", d.Role, instruction)
+			}
+		}
+	}
+}

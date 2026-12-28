@@ -269,3 +269,9 @@ func callHelp(t *testing.T, args ...string) string {
 	}
 	return output.String()
 }
+
+func TestCloseHelpPointsToLocalWriterOutput(t *testing.T) {
+	if page := callHelp(t, "help", "close"); !strings.Contains(page, ".bo-out") {
+		t.Errorf("close help omits the location that survives removal of temporary files:\n%s", page)
+	}
+}
