@@ -922,6 +922,8 @@ The service requires an empty listing with exit status 1. On macOS it accepts on
 
 On macOS, a sandbox marker identifies a process only when it is sandboxed, can write the worker marker and is explicitly denied write access to the adjacent protected marker. A failed marker permission query cannot identify a process for termination. If the final check still cannot verify the permissions of a live candidate, cleanup remains unconfirmed.
 
+If the running service reports `could not end the process group of OpenCode ACP` with `operation not permitted`, check the later messages for that worker and group. The adapter can exit while a child still runs. A live member, an inconclusive process list or a pending adapter exit keeps the writer's worktree held. Once the leader has been reaped, the group number alone cannot identify its members. Compare the recorded leader start time, group membership and sandbox markers before any manual action. Leave the ownership record in place. The service rechecks the group without repeating the signal. A message that the group has no live member clears only that refusal. Worktree use still requires a successful sandbox and ownership check.
+
 After a crash, every worktree use (request, WIP commit, review, removal, handover, also after a failed start) first settles each record that exists when the service starts, the same way for every runtime:
 
 - **Ended** (the record can be retired): the machine booted since, the recorded group has no live member, the leader has another start time (the number was reused; that process is left alone), or the sandbox has no process. A leader with the recorded start time is ended, after the identity is read again just before the signal.

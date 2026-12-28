@@ -23,8 +23,8 @@ type holdingBackend struct {
 	runs *atomic.Int32
 	// block keeps a request running until it is canceled.
 	block bool
-	// plain makes the session offer ProcessEnder only, like Codex, Claude Code
-	// and OpenCode sessions, which have no HoldsWorktree.
+	// plain makes the session offer ProcessEnder only, like Codex
+	// and Claude Code sessions, which have no HoldsWorktree.
 	plain bool
 }
 
@@ -692,8 +692,8 @@ func TestClosedWorkerKeepsItsWorktreeWhileItsCommandsRun(t *testing.T) {
 	}
 }
 
-// A session that offers ProcessEnder but not WorktreeHolder (Codex, Claude Code,
-// OpenCode) holds the worktree after an unconfirmed end just like one that does.
+// A session that offers ProcessEnder but not WorktreeHolder (Codex or Claude
+// Code) holds the worktree after an unconfirmed end just like one that does.
 func TestEnderOnlySessionHoldsWorktreeAfterUnconfirmedEnd(t *testing.T) {
 	t.Parallel()
 	f := newHoldFixtureOf(t, holdingBackend{new(atomic.Bool), new(atomic.Int32), false, true})

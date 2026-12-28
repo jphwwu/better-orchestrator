@@ -66,8 +66,14 @@ type Session struct {
 	closing     chan struct{}
 	stopped     chan struct{}
 	sendMu      sync.Mutex
-	stop        sync.Once
-	stopErr     error
+	// processMu serializes a stop with the sweeps that can release a
+	// closed writer's worktree, including a retry after a refused signal.
+	processMu     sync.Mutex
+	stopRequested bool
+	stopErr       error
+	groupLive     func(int) (bool, error)
+	killLeader    func() error
+	waited        <-chan struct{}
 	// evidence holds the runtime directory back while a closed session has no
 	// confirmed end.
 	evidence worker.ProcessEvidence
@@ -412,7 +418,8 @@ func startProcessAs(ctx context.Context, process *exec.Cmd, directory string, at
 	s := &Session{
 		context: ctx, process: process, credentials: redact.Environment(process.Env), input: input.(*os.File), temporaryDirectory: directory,
 		updates: make(chan message, 16), closing: make(chan struct{}), stopped: make(chan struct{}),
-		sentNow: worker.PendingCalls[message]{Prefix: "send-now-"},
+		sentNow:   worker.PendingCalls[message]{Prefix: "send-now-"},
+		groupLive: processgroup.HasLiveMember, killLeader: process.Process.Kill,
 	}
 	if attempt != nil {
 		s.evidence.ReleaseOnConfirmedEnd(attempt.ReleaseIfEnded)
@@ -918,37 +925,62 @@ func (s *Session) StopBackgroundTerminals() error {
 	return s.terminate()
 }
 
-// terminate ends the OpenCode process, its process group and the shell
-// tool, and removes the runtime directory. It returns why it could not
-// confirm the end of the process group.
+// terminate ends the process group and shell tool. A refused stop can
+// come after the last successful turn sweep. Keep the marker and the
+// record for the next worktree check in that case.
 func (s *Session) terminate() error {
-	s.stop.Do(func() {
-		s.retired.Store(true)
-		// Pending calls of the shell tool fail at once; OpenCode does not
-		// wait for them while it shuts down.
-		s.shellTool.Close()
-		close(s.closing)
-		_ = s.input.Close()
+	s.processMu.Lock()
+	defer s.processMu.Unlock()
+	if s.evidence.Closed() {
+		return s.groupStopError()
+	}
+	s.retired.Store(true)
+	// Pending calls of the shell tool fail at once; OpenCode does not
+	// wait for them while it shuts down.
+	s.shellTool.Close()
+	close(s.closing)
+	_ = s.input.Close()
 
-		grace := time.NewTimer(time.Second)
-		defer grace.Stop()
+	grace := time.NewTimer(time.Second)
+	defer grace.Stop()
+	select {
+	case <-s.stopped:
+	case <-s.context.Done():
+	case <-grace.C:
+	}
+
+	// The unreaped leader reserves the process group ID until Wait.
+	s.endProcessGroup()
+	if s.stopErr != nil && s.killLeader() != nil {
+		// Even the direct stop failed. Reap the adapter when it eventually
+		// exits without making callers wait indefinitely for that exit.
+		done := make(chan struct{})
+		s.waited = done
+		go func() {
+			s.waitForExit()
+			close(done)
+		}()
 		select {
-		case <-s.stopped:
-		case <-s.context.Done():
-		case <-grace.C:
+		case <-done:
+		case <-time.After(time.Second):
 		}
-
-		// The unreaped leader reserves the process group ID until Wait.
-		if !s.endProcessGroup() {
-			_ = s.process.Process.Kill()
-		}
-
-		_ = s.process.Wait()
-		<-s.stopped
-		s.evidence.Close(s.cleanupRuntime)
+	} else {
+		s.waitForExit()
+	}
+	err := s.groupStopError()
+	if err != nil && s.processes != nil {
+		s.evidence.Ended(err)
+	}
+	s.evidence.Close(func() {
+		s.cleanupRuntime()
+		s.processes = nil
 	})
+	return err
+}
 
-	return s.stopErr
+func (s *Session) waitForExit() {
+	_ = s.process.Wait()
+	<-s.stopped
 }
 
 func (s *Session) Close() {

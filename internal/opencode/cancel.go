@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"syscall"
 	"time"
 )
 
@@ -83,7 +84,9 @@ func (s *Session) endCanceledTurn(turn *turnUpdates) {
 // which also reports an end it could not confirm.
 func (s *Session) endProcess() {
 	_ = s.input.Close()
+	s.processMu.Lock()
 	s.endProcessGroup()
+	s.processMu.Unlock()
 
 	grace := time.NewTimer(time.Second)
 	defer grace.Stop()
@@ -93,19 +96,52 @@ func (s *Session) endProcess() {
 	}
 }
 
-// endProcessGroup ends OpenCode's process group and reports whether it
-// ended or had ended already. When it could not, the first such failure
-// becomes what terminate returns, and the service log names it.
-func (s *Session) endProcessGroup() bool {
+// endProcessGroup asks for the group signal once, while the unreaped
+// leader reserves the number. The caller holds processMu.
+func (s *Session) endProcessGroup() {
+	if s.stopRequested {
+		return
+	}
+	s.stopRequested = true
 	err := s.process.Cancel()
 	if err == nil || errors.Is(err, os.ErrProcessDone) {
-		return true
+		return
 	}
-	if s.stopErr == nil {
-		s.stopErr = fmt.Errorf("could not end the process group of OpenCode ACP (pid %d): %w", s.process.Process.Pid, err)
-		log.Printf("OpenCode session %s: %v", s.sessionID, s.stopErr)
+	s.stopErr = fmt.Errorf("could not end the process group of OpenCode ACP (pid %d): %w", s.process.Process.Pid, err)
+	if status := s.groupStopError(); status != nil {
+		log.Printf("%sOpenCode session %s: %v", s.logPrefix(), s.sessionID, status)
 	}
-	return false
+}
+
+// groupStopError rechecks a refusal without ever repeating the signal.
+// After Wait the number might belong to another group. Only an empty
+// group proves absence, and the sandbox still needs its own check.
+func (s *Session) groupStopError() error {
+	if !errors.Is(s.stopErr, syscall.EPERM) {
+		return s.stopErr
+	}
+	group := s.process.Process.Pid
+	live, err := s.groupLive(group)
+	const next = "check the recorded leader start time, group members and sandbox markers before reusing the worktree"
+	if err != nil {
+		return fmt.Errorf("%w; group status unknown (%v); %s", s.stopErr, err, next)
+	}
+	if s.waited != nil {
+		select {
+		case <-s.waited:
+		default:
+			return fmt.Errorf("%w; adapter exit is still unconfirmed; %s", s.stopErr, next)
+		}
+	}
+	if live {
+		if s.evidence.Closed() {
+			return fmt.Errorf("%w; a live member was found but ownership is uncertain after leader exit; %s", s.stopErr, next)
+		}
+		return fmt.Errorf("%w; the group has a live member; %s", s.stopErr, next)
+	}
+	log.Printf("%sOpenCode session %s: %v; the group now has no live member", s.logPrefix(), s.sessionID, s.stopErr)
+	s.stopErr = nil
+	return nil
 }
 
 // StopEndedSession returns what showed that OpenCode itself ended the
