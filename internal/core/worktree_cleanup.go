@@ -151,6 +151,11 @@ func (s *Service) PreviewCleanup(workerID string) (CleanupPreview, error) {
 		return CleanupPreview{}, err
 	}
 	preview.block(review.blocked)
+	if preview.Token != "" {
+		if err := checkRemovalContent(ctx, review.worker.Worktree, preview.Head); err != nil {
+			preview.block(err.Error())
+		}
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -238,6 +243,9 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 	if rechecked.Token != token {
 		return CleanupResult{}, errors.New("worktree changed since preview; review cleanup again")
 	}
+	if err := checkRemovalContent(ctx, tree, rechecked.Head); err != nil {
+		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %w", err)
+	}
 	if review.beforeRemove != nil {
 		if reason := review.beforeRemove(rechecked); reason != "" {
 			return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %s", reason)
@@ -257,14 +265,24 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 		return CleanupResult{}, fmt.Errorf("record worktree removal: %w", err)
 	}
 
+	// A vanished checkout can resolve an uncertain Git result, but never
+	// turn a failed inspection into authority to delete the branch.
+	removalAttempted := false
 	err = removeWorktreeAt(tree.Path, func() error {
 		if err := s.checkMergedUnchanged(ctx, review, tree, record.Accepted); err != nil {
 			return err
 		}
+		if err := checkRemovalContent(ctx, tree, record.Accepted.Head); err != nil {
+			return err
+		}
+		removalAttempted = true
 		_, err := gitOutput(ctx, tree.CommonDir, "--git-dir=.", "worktree", "remove", "--", tree.Path)
 		return err
 	})
-	if err != nil && !worktreeWasRemoved(tree) {
+	if !removalAttempted || !worktreeWasRemoved(tree) {
+		if err == nil {
+			err = errors.New("Cannot confirm worktree removal. Inspect the checkout and its Git registration before retrying cleanup")
+		}
 		if saveErr := s.updateWorktreeRemoval(review.worker, record.Accepted.Operation, func(current *worktreeRemoval) { current.Failed = true }); saveErr != nil {
 			return CleanupResult{}, errors.Join(err, fmt.Errorf("record failed worktree removal: %w", saveErr))
 		}

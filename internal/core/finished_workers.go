@@ -223,6 +223,9 @@ func inspectFinishedWorktree(ctx context.Context, w Worker, eligible bool) (reas
 	if missing {
 		return "worktree removed", true
 	}
+	if err := checkRemovalContent(ctx, tree, head); err != nil {
+		return "", false
+	}
 	return "branch merged", false
 }
 
